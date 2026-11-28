@@ -9,7 +9,6 @@ use crate::graph::HitTestNode;
 
 // Copies the flat float fields a layer animation changes from frame to frame,
 // leaving child space facts, containment inputs and refcounted payloads alone.
-#[inline]
 fn copy_animating_fields(target: &mut GraphicsLayer, next: &GraphicsLayer) {
     target.alpha = next.alpha;
     target.scale = next.scale;
