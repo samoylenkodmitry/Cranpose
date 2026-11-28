@@ -7,17 +7,14 @@ use crate::{gpu_stats::FrameStats, offscreen::OffscreenTarget};
 
 const ATLAS_SIZE_STEP: u32 = 16;
 
-// Fixed power-of-two viewport floor for atlas passes on backends that accept
-// viewports larger than the render target: every atlas up to this size shares
-// one exact clip-space division regardless of texture growth or shrinking.
-const ATLAS_VIEWPORT_FLOOR: u32 = 4096;
+// Power-of-two upper bound for layer surface atlases and their shared clip
+// viewport: a device chooses one legal power-of-two limit once and bounds both
+// atlas packing and atlas projection to it, so clip-space division never
+// changes while the device lives.
+const MAX_SURFACE_ATLAS_DIM: u32 = 4096;
 
-pub(super) fn atlas_viewport_size(size: (u32, u32), limit: u32) -> (u32, u32) {
-    let floor = ATLAS_VIEWPORT_FLOOR.min(prev_power_of_two(limit));
-    (
-        size.0.max(floor).next_power_of_two().min(limit),
-        size.1.max(floor).next_power_of_two().min(limit),
-    )
+pub(super) fn atlas_limit(max_texture_dim: u32) -> u32 {
+    prev_power_of_two(max_texture_dim).min(MAX_SURFACE_ATLAS_DIM)
 }
 
 fn prev_power_of_two(value: u32) -> u32 {
@@ -148,6 +145,7 @@ impl SurfaceAtlases {
         let square = square_width(group, limit);
         let widest = group
             .iter()
+            .filter(|member| member.plan.width <= limit && member.plan.height <= limit)
             .map(|member| member.plan.width)
             .max()
             .unwrap_or(0);
@@ -233,6 +231,7 @@ impl SurfaceAtlases {
 pub(super) fn square_width(group: &[BatchMember], limit: u32) -> u32 {
     let area: u64 = group
         .iter()
+        .filter(|member| member.plan.width <= limit && member.plan.height <= limit)
         .map(|member| u64::from(member.plan.width) * u64::from(member.plan.height))
         .sum();
     u32::try_from(area.isqrt()).unwrap_or(limit)

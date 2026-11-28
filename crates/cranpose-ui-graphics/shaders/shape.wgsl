@@ -420,7 +420,7 @@ struct Uniforms {
     reserved: vec2<f32>,
     inverse: vec4<f32>,
     origin: vec2<f32>,
-    clip_offset: vec2<f32>,
+    origin_reserved: vec2<f32>,
     placement: Placement,
 }
 
@@ -1053,8 +1053,8 @@ fn clip_position(drawn: vec2<f32>) -> vec4<f32> {
             placement.transform.z * position.x + placement.transform.w * position.y,
         ) + placement.translation;
     }
-    let x = ((position.x - uniforms.clip_offset.x) / uniforms.viewport.x) * 2.0 - 1.0;
-    let y = 1.0 - ((position.y - uniforms.clip_offset.y) / uniforms.viewport.y) * 2.0;
+    let x = ((position.x - uniforms.viewport_offset.x) / uniforms.viewport.x) * 2.0 - 1.0;
+    let y = 1.0 - ((position.y - uniforms.viewport_offset.y) / uniforms.viewport.y) * 2.0;
     return vec4<f32>(x, y, 0.0, 1.0);
 }
 

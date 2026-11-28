@@ -173,7 +173,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         keeps: bool,
         surfaces: &mut Vec<(usize, SurfaceRender)>,
     ) -> Result<(), String> {
-        let limit = self.renderer.max_texture_dim();
+        let limit = super::surface_atlas::atlas_limit(self.renderer.max_texture_dim());
         let shelf_width = if keeps {
             square_width(group, limit)
         } else {
@@ -277,16 +277,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 width: atlas.width,
                 height: atlas.height,
             };
-            let layout = if self.renderer.pipelines.adapter_backend == wgpu::Backend::BrowserWebGpu
-            {
-                SegmentLayout::PerMemberViewport
-            } else {
-                SegmentLayout::SideBySide {
-                    viewport: super::surface_atlas::atlas_viewport_size(
-                        (atlas.width, atlas.height),
-                        self.renderer.max_texture_dim(),
-                    ),
-                }
+            let limit = super::surface_atlas::atlas_limit(self.renderer.max_texture_dim());
+            let layout = SegmentLayout::SideBySide {
+                viewport: (limit, limit),
             };
             self.renderer.encode_pass(
                 self.recorder,

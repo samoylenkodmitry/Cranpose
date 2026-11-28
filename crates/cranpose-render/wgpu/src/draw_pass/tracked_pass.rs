@@ -67,7 +67,7 @@ impl BreakCount {
 pub(crate) struct TrackedPass<'a, 'p> {
     pass: &'a mut wgpu::RenderPass<'p>,
     target_size: (u32, u32),
-    viewport: Option<TargetRect>,
+    viewport: Option<(u32, u32)>,
     scissor: Option<TargetRect>,
     /// The bound index buffer's address, offset, size and index format.
     index: Option<(
@@ -117,7 +117,7 @@ impl<'a, 'p> TrackedPass<'a, 'p> {
         Self {
             pass,
             target_size,
-            viewport: Some((0, 0, target_size.0, target_size.1)),
+            viewport: Some(target_size),
             scissor: None,
             index: None,
             pipeline: None,
@@ -127,11 +127,11 @@ impl<'a, 'p> TrackedPass<'a, 'p> {
         }
     }
 
-    pub(crate) fn set_viewport(&mut self, (x, y, width, height): TargetRect) {
-        if self.viewport != Some((x, y, width, height)) {
+    pub(crate) fn set_viewport(&mut self, (width, height): (u32, u32)) {
+        if self.viewport != Some((width, height)) {
             self.pass
-                .set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
-            self.viewport = Some((x, y, width, height));
+                .set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+            self.viewport = Some((width, height));
         }
     }
 
@@ -272,7 +272,7 @@ impl<'a, 'p> TrackedPass<'a, 'p> {
         if let Some(breaks) = &mut self.breaks {
             breaks.untracked_draw();
         }
-        self.set_viewport((0, 0, self.target_size.0, self.target_size.1));
+        self.set_viewport(self.target_size);
         self.viewport = None;
         self.scissor = None;
         self.index = None;

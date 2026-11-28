@@ -1,7 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 use cranpose_ui_graphics::Rect;
 
-use super::{PassDepth, RendererPipelines, RunTier, TargetRect};
+use super::{PassDepth, RendererPipelines, RunTier};
 use crate::{
     draw_pass::TrackedPass,
     frame_graph::{
@@ -24,7 +24,7 @@ pub(super) struct Uniforms {
     pub(super) reserved: [f32; 2],
     pub(super) inverse: [f32; 4],
     pub(super) origin: [f32; 2],
-    pub(super) clip_offset: [f32; 2],
+    pub(super) origin_reserved: [f32; 2],
     pub(super) placement: PlacementData,
 }
 
@@ -35,7 +35,7 @@ impl Uniforms {
         tier: RunTier,
     ) -> Self {
         let (transform, translation, inverse) = params.transform.uniform_parts();
-        let (vp_x, vp_y, vp_w, vp_h) = params.clip_viewport();
+        let (vp_w, vp_h) = params.clip_viewport();
         Self {
             viewport: [vp_w as f32, vp_h as f32],
             viewport_offset: params.offset,
@@ -44,10 +44,7 @@ impl Uniforms {
             reserved: [params.depth_base, f32::from(tier as u8)],
             inverse,
             origin: params.origin,
-            clip_offset: [
-                params.offset[0] + vp_x as f32,
-                params.offset[1] + vp_y as f32,
-            ],
+            origin_reserved: [0.0; 2],
             placement,
         }
     }
@@ -55,7 +52,7 @@ impl Uniforms {
 
 struct ViewportSlot {
     upload: UniformUpload,
-    viewport: TargetRect,
+    viewport: (u32, u32),
 }
 
 #[derive(Default)]
@@ -75,7 +72,7 @@ impl ViewportUniforms {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         uniforms: &Uniforms,
-        viewport: TargetRect,
+        viewport: (u32, u32),
     ) -> usize {
         let slot = self.slots.len();
         let upload = self.uploads.upload_uniform(
@@ -143,23 +140,23 @@ pub(crate) struct ViewportUniformParams {
     // The pass-order index of the batch's first shape record, from which
     // each record's depth counts.
     pub(crate) depth_base: f32,
-    // The render-pass viewport `(x, y, width, height)` when it differs from
-    // the full target `(0, 0, width, height)`, such as a power-of-two atlas
-    // viewport or a per-member atlas viewport.
-    pub(crate) viewport: Option<TargetRect>,
+    // The render-pass viewport `(width, height)` at `(0, 0)` when it differs
+    // from the full target `(width, height)`, such as a fixed power-of-two
+    // atlas viewport.
+    pub(crate) viewport: Option<(u32, u32)>,
 }
 
 impl ViewportUniformParams {
-    pub(crate) fn clip_viewport(self) -> TargetRect {
-        self.viewport.unwrap_or((0, 0, self.width, self.height))
+    pub(crate) fn clip_viewport(self) -> (u32, u32) {
+        self.viewport.unwrap_or((self.width, self.height))
     }
 
     // The fallback meshes' target in this viewport, counting depth from its
     // base in a pass with the depth buffer.
     pub(super) fn mesh_target(self, depth: PassDepth) -> crate::mesh_fallback::MeshTarget {
-        let (vp_x, vp_y, vp_w, vp_h) = self.clip_viewport();
+        let (vp_w, vp_h) = self.clip_viewport();
         crate::mesh_fallback::MeshTarget {
-            offset: [self.offset[0] + vp_x as f32, self.offset[1] + vp_y as f32],
+            offset: self.offset,
             size: [vp_w as f32, vp_h as f32],
             depth_base: depth.is_on().then_some(self.depth_base),
         }

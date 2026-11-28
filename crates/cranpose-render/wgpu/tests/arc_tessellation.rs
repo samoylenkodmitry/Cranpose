@@ -240,14 +240,13 @@ impl ArcRaster {
 }
 
 /// The viewport uniform: the viewport and its offset, the identity segment
-/// transform (forward, translation, quad margin, inverse, vertex origin,
-/// clip offset), then the placement, its identity turn last.
+/// transform (forward, translation, quad margin, inverse, vertex origin),
+/// then the placement, its identity turn last.
 fn placement(scale: f32, offset: [f32; 2], clipped: bool) -> [f32; UNIFORM_FLOATS] {
     let mut values = [0.0f32; UNIFORM_FLOATS];
     values[..4].copy_from_slice(&[SIDE as f32, SIDE as f32, 4.125, 7.75]);
     values[4..8].copy_from_slice(&[1.0, 0.0, 0.0, 1.0]);
     values[12..16].copy_from_slice(&[1.0, 0.0, 0.0, 1.0]);
-    values[18..20].copy_from_slice(&[4.125, 7.75]);
     values[20..24].copy_from_slice(&[
         offset[0],
         offset[1],

@@ -44,23 +44,16 @@ impl<'a> PassSegment<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SegmentLayout {
     Stacked,
-    /// Side-by-side members drawn under one power-of-two viewport covering the
-    /// target, so clip-space division stays exact for every atlas size.
-    SideBySide {
-        viewport: (u32, u32),
-    },
-    /// Side-by-side members each drawn under a viewport matching its own
-    /// placement inside the target, for backends that require viewports to lie
-    /// inside the render attachment.
-    PerMemberViewport,
+    // Side-by-side members drawn under one fixed power-of-two viewport, so
+    // clip-space division stays exact for every atlas size.
+    SideBySide { viewport: (u32, u32) },
 }
 
 impl SegmentLayout {
-    pub(super) fn viewport(self, segment: &PassSegment<'_>) -> Option<crate::render::TargetRect> {
+    pub(super) fn viewport(self) -> Option<(u32, u32)> {
         match self {
             Self::Stacked => None,
-            Self::SideBySide { viewport: (w, h) } => Some((0, 0, w, h)),
-            Self::PerMemberViewport => segment.scissor,
+            Self::SideBySide { viewport } => Some(viewport),
         }
     }
 }

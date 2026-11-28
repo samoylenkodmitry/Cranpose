@@ -165,7 +165,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
         match self.layout {
-            SegmentLayout::Stacked | SegmentLayout::PerMemberViewport => segments
+            SegmentLayout::Stacked => segments
                 .iter()
                 .try_for_each(|segment| self.segment(renderer, segment, scratch)),
             SegmentLayout::SideBySide { .. } => {
@@ -187,7 +187,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             transform: segment.transform,
             origin: [0.0; 2],
             depth_base: 0.0,
-            viewport: self.layout.viewport(segment),
+            viewport: self.layout.viewport(),
         }
     }
 
