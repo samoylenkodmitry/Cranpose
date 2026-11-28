@@ -3,8 +3,7 @@
 use std::sync::Arc;
 
 use crate::{
-    brush_sampler::BrushSampler, color::Color, geometry::Rect, point::Point,
-    render_effect::TileMode,
+    brush_sampler::BrushSampler, color::Color, geometry::Rect, point::Point, tile_mode::TileMode,
 };
 
 /// Describes how a shape, path or text is filled: a flat color or a gradient. Compose's `Brush`.

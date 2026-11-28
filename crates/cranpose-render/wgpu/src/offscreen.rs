@@ -65,6 +65,8 @@ pub(crate) struct OffscreenTarget {
     pub height: u32,
     bytes_per_pixel: u64,
     cached_bind_group: OnceCell<wgpu::BindGroup>,
+    // the size of a transparent input the target stands in for as one texel
+    stands_for: Option<(u32, u32)>,
 }
 
 impl OffscreenTarget {
@@ -102,11 +104,25 @@ impl OffscreenTarget {
             height,
             bytes_per_pixel: crate::frame_graph::texture_format_bytes_per_pixel(format),
             cached_bind_group: OnceCell::new(),
+            stands_for: None,
         }
     }
 
     pub(crate) fn texture(&self) -> &wgpu::Texture {
         self.view.texture()
+    }
+
+    // The size in pixels the target stands for as a shader's input: its
+    // own, or that of the transparent input it stands in for.
+    pub(crate) fn input_size(&self) -> (f32, f32) {
+        let (width, height) = self.stands_for.unwrap_or((self.width, self.height));
+        (width as f32, height as f32)
+    }
+
+    // `self` standing in for a transparent input of `texels`, or for none.
+    pub(crate) fn standing_for(mut self, texels: Option<(u32, u32)>) -> Self {
+        self.stands_for = texels;
+        self
     }
 
     pub(crate) fn format(&self) -> wgpu::TextureFormat {
@@ -153,6 +169,7 @@ impl OffscreenTarget {
             height,
             bytes_per_pixel: crate::frame_graph::texture_format_bytes_per_pixel(format),
             cached_bind_group: OnceCell::new(),
+            stands_for: None,
         }
     }
 }

@@ -70,9 +70,9 @@ struct ShaderSource {
     // modules go, the cache lets it go at the end of the frame that made
     // it. The jobs queued with it keep it until they are done.
     module: LazyGpuResource<Option<RuntimeShaderModule>>,
-    // Whether the shader's output is independent of fragment positions,
-    // once a draw asked: the module goes, the answer stays.
-    position_independent: Option<bool>,
+    // What the module tells of the shader, once a draw asked or the module
+    // went: the module goes, the facts stay.
+    facts: Option<ModuleFacts>,
     // Whether a warm-up asked for the module to be made ahead of it.
     #[cfg(target_arch = "wasm32")]
     module_ahead: bool,
@@ -83,7 +83,7 @@ impl ShaderSource {
         Self {
             text: Arc::from(text),
             module: LazyGpuResource::new(MODULE_LABEL),
-            position_independent: None,
+            facts: None,
             #[cfg(target_arch = "wasm32")]
             module_ahead: false,
         }
@@ -101,7 +101,7 @@ fn pipelines_drop_modules(backend: wgpu::Backend) -> bool {
 
 struct RuntimeShaderModule {
     module: wgpu::ShaderModule,
-    position_independent: bool,
+    facts: ModuleFacts,
 }
 
 #[derive(Clone)]
@@ -349,15 +349,23 @@ impl ShaderPipelineCache {
     }
 
     pub(crate) fn position_independent(&mut self, shader: &RuntimeShader) -> bool {
-        if shader.position_independent() {
-            return true;
-        }
+        shader.position_independent() || self.facts(shader).position_independent
+    }
+
+    // Whether `shader` asks the size of its input texture: a layer that
+    // it alone draws takes a transparent input of one texel where it does
+    // not.
+    pub(crate) fn sizes_input(&mut self, shader: &RuntimeShader) -> bool {
+        self.facts(shader).sizes_input
+    }
+
+    fn facts(&mut self, shader: &RuntimeShader) -> ModuleFacts {
         let hash = shader.source_hash();
         let source = self
             .sources
             .entry(hash)
             .or_insert_with(|| ShaderSource::new(shader.source()));
-        if let Some(known) = source.position_independent {
+        if let Some(known) = source.facts {
             return known;
         }
         let known = source
@@ -366,8 +374,8 @@ impl ShaderPipelineCache {
                 self.factory.module(&source.text, hash)
             })
             .as_ref()
-            .is_some_and(|module| module.position_independent);
-        source.position_independent = Some(known);
+            .map_or(ModuleFacts::UNKNOWN, |module| module.facts);
+        source.facts = Some(known);
         self.note_module_out(hash);
         known
     }
@@ -389,7 +397,9 @@ impl ShaderPipelineCache {
             match source.module.get() {
                 // a queued job makes it
                 None => true,
-                Some(Some(_)) => {
+                Some(Some(module)) => {
+                    let facts = module.facts;
+                    source.facts.get_or_insert(facts);
                     source.module = LazyGpuResource::new(MODULE_LABEL);
                     false
                 }
@@ -854,10 +864,10 @@ fn create_runtime_shader_module(
                 label: Some("RuntimeShader Effect"),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             }),
-            position_independent: false,
+            facts: ModuleFacts::UNKNOWN,
         });
     }
-    let (parsed, position_independent) = match validate_runtime_shader_source(source, backend) {
+    let (parsed, facts) = match validate_runtime_shader_source(source, backend) {
         Ok(validated) => validated,
         Err(err) => {
             log::warn!(
@@ -871,7 +881,7 @@ fn create_runtime_shader_module(
             label: Some("RuntimeShader Effect"),
             source: validated_source(source, parsed),
         }),
-        position_independent,
+        facts,
     })
 }
 
@@ -948,7 +958,7 @@ fn create_app_shader_module(
     }
 }
 mod validation;
-use validation::{validate_runtime_shader_source, validate_shader_source};
+use validation::{ModuleFacts, validate_runtime_shader_source, validate_shader_source};
 
 #[cfg(test)]
 #[path = "tests/shader_cache_tests.rs"]
