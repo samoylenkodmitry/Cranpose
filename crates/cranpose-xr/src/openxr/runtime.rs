@@ -29,6 +29,9 @@ pub(crate) struct Runtime {
     // Whether the layers over a projection layer can test against its depth
     // (`XR_FB_composition_layer_depth_test`)
     pub(crate) depth_test: bool,
+    // Whether a layer can ask the compositor to super sample its image
+    // (`XR_FB_composition_layer_settings`)
+    pub(crate) layer_settings: bool,
     // The tracking that the app asked for, and what the runtime offers of it
     pub(crate) tracking: TrackingSetup,
     // The anchors and planes that the app asked for, and what the runtime offers of them
@@ -74,12 +77,13 @@ impl Runtime {
             return Err("the activity ended before the runtime started".into());
         }
         log::info!(
-            "cranpose xr: cylinder layers {}, passthrough extension {}, layer depth {}, depth test {}, image layout {}",
+            "cranpose xr: cylinder layers {}, passthrough extension {}, layer depth {}, depth test {}, image layout {}, layer settings {}",
             extensions.khr_composition_layer_cylinder,
             extensions.fb_passthrough,
             extensions.khr_composition_layer_depth,
             extensions.fb_composition_layer_depth_test,
             extensions.fb_composition_layer_image_layout,
+            extensions.fb_composition_layer_settings,
         );
         log::info!(
             "cranpose xr: controller models: asked {}, XR_FB_render_model listed {} and enabled {}, XR_EXT_render_model listed {}, XR_EXT_interaction_render_model listed {}",
@@ -128,6 +132,7 @@ impl Runtime {
             cylinders: extensions.khr_composition_layer_cylinder,
             layer_depth: extensions.khr_composition_layer_depth,
             depth_test: extensions.fb_composition_layer_depth_test,
+            layer_settings: extensions.fb_composition_layer_settings,
             tracking: TrackingSetup {
                 request,
                 enabled,
@@ -148,6 +153,8 @@ fn wanted_extensions(available: &xr::ExtensionSet) -> xr::ExtensionSet {
     // The 3D content's projection layer carries its depth, and the layers over it test against it
     extensions.khr_composition_layer_depth = available.khr_composition_layer_depth;
     extensions.fb_composition_layer_depth_test = available.fb_composition_layer_depth_test;
+    // A surface's layer asks the compositor to super sample its picture
+    extensions.fb_composition_layer_settings = available.fb_composition_layer_settings;
     // The room around the panels shows through a passthrough layer
     extensions.fb_passthrough = available.fb_passthrough;
     // The runtime's times on the platform's monotonic clock

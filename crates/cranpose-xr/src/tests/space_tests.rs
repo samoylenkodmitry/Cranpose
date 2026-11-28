@@ -51,6 +51,7 @@ fn a_surface_takes_no_room_in_the_atlas() {
         space.place_surface(
             video,
             StereoMode::Mono,
+            SuperSamplingPattern::Pentagon,
             [640.0, 360.0],
             Pose::IDENTITY,
             Pose::IDENTITY,

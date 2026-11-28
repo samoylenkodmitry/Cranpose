@@ -23,8 +23,8 @@ use cranpose_xr::{
     DEFAULT_PANEL_SIZE, FieldOfView, FollowMode, FollowTarget, FollowingSubspace, Hand,
     OnNotEntitled, Pose, ResizeLimits, ResizePolicy, SpatialCurvedRow, SpatialExternalSurface,
     SpatialPanel, StereoMode, StreamStats, StreamedScene, StreamedView, StreamedViews, Subspace,
-    SubspaceModifier, TrackedDimensions, local_entitlement_check, local_spatial_capabilities,
-    local_spatial_environment,
+    SubspaceModifier, SuperSamplingPattern, TrackedDimensions, local_entitlement_check,
+    local_spatial_capabilities, local_spatial_environment,
 };
 #[cfg(not(target_os = "android"))]
 use player_demo::Clips;
@@ -522,16 +522,21 @@ fn PassthroughButton() {
 #[composable]
 fn PatternSurface(stereo_mode: StereoMode, modifier: SubspaceModifier) {
     let writer = remember(|| Rc::new(RefCell::new(None::<PatternWriter>))).with(Clone::clone);
-    SpatialExternalSurface(stereo_mode, modifier, move |scope| {
-        let started = Rc::clone(&writer);
-        scope.on_surface_created(move |surface| {
-            started.borrow_mut().replace(PatternWriter::start(surface));
-        });
-        let stopped = Rc::clone(&writer);
-        scope.on_surface_destroyed(move |_| {
-            stopped.borrow_mut().take();
-        });
-    });
+    SpatialExternalSurface(
+        stereo_mode,
+        modifier,
+        SuperSamplingPattern::Pentagon,
+        move |scope| {
+            let started = Rc::clone(&writer);
+            scope.on_surface_created(move |surface| {
+                started.borrow_mut().replace(PatternWriter::start(surface));
+            });
+            let stopped = Rc::clone(&writer);
+            scope.on_surface_destroyed(move |_| {
+                stopped.borrow_mut().take();
+            });
+        },
+    );
 }
 
 // A surface that the hardware decoder plays the clip into. A handle at its bottom right corner
@@ -557,22 +562,27 @@ fn ClipSurface(
     );
     let frames = rememberMutableStateOf(|| None::<(DecodedFrames, Duration)>);
     let player = remember(|| Rc::new(RefCell::new(None::<ClipPlayer>))).with(Clone::clone);
-    SpatialExternalSurface(stereo_mode, modifier, move |scope| {
-        let started = Rc::clone(&player);
-        let clock = clock.clone();
-        scope.on_surface_created(move |surface| match ClipPlayer::start(surface) {
-            Ok((clip, decoded)) => {
-                started.borrow_mut().replace(clip);
-                frames.set(Some((decoded, clock.read())));
-            }
-            Err(error) => log::error!("xr demo: no clip: {error}"),
-        });
-        let stopped = Rc::clone(&player);
-        scope.on_surface_destroyed(move |_| {
-            stopped.borrow_mut().take();
-            frames.set(None);
-        });
-    });
+    SpatialExternalSurface(
+        stereo_mode,
+        modifier,
+        SuperSamplingPattern::Pentagon,
+        move |scope| {
+            let started = Rc::clone(&player);
+            let clock = clock.clone();
+            scope.on_surface_created(move |surface| match ClipPlayer::start(surface) {
+                Ok((clip, decoded)) => {
+                    started.borrow_mut().replace(clip);
+                    frames.set(Some((decoded, clock.read())));
+                }
+                Err(error) => log::error!("xr demo: no clip: {error}"),
+            });
+            let stopped = Rc::clone(&player);
+            scope.on_surface_destroyed(move |_| {
+                stopped.borrow_mut().take();
+                frames.set(None);
+            });
+        },
+    );
     if let Some((frames, base)) = frames.get() {
         StreamedScene(frames, move |index| clip_views(index, base), stats);
     }
