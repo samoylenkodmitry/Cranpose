@@ -64,7 +64,7 @@ Cranpose developers too:
   startThresholds)` does.
 - `SpatialRow`, `SpatialColumn`, `SpatialBox`, `SpatialCurvedRow`, `SpatialSpacer`: layouts in
   meters.
-- `SpatialExternalSurface(stereo_mode, modifier, super_sampling_pattern) { scope }`: hands the app
+- `SpatialExternalSurface(stereo_mode, modifier, super_sampling_pattern, sharpening) { scope }`: hands the app
   a surface that a decoder writes into. The scope's `on_surface_created` and `on_surface_destroyed` receive an
   `ExternalSurface`, and its `on_pointer_event` receives the pointer events of a controller's ray
   on the surface.
@@ -1037,6 +1037,23 @@ screen capture would show only one of its two patterns. `SuperSamplingPattern::N
 nothing. The log line of the frame's layers counts the layers that ask for super sampling. On a Quest
 3 the quality filter softened a 3840 pixel wide picture of text on a surface of about 1500 display
 pixels: lines two pixels wide kept 1 to 3 % of their contrast against 4 to 9 % with one sample.
+
+`Sharpening::Normal` and `Sharpening::Quality` set
+`XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SHARPENING_BIT_FB` or
+`XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB` in the same struct, with the bit of the
+super sampling when the surface asks for both. Each layer of the frame's list carries its own
+`XrCompositionLayerSettingsFB`, whose `next` names the layout and the depth test of a layer like it,
+so the list needs no struct for each mix of settings. A layer that asks for nothing, and every layer
+on a runtime without the extension, names the plain chain. The log line of the frame's layers counts
+the layers that ask for sharpening. On a Quest 3 the compositor took 0.2 to 0.6 ms more of its GPU time
+for a sharpened surface of 1500 to 2250 display pixels across, and the normal and the quality
+sharpening cost about the same. A picture of 1920 pixels on a surface of about 2250 display pixels
+kept more contrast with `Normal`. In three captures in a row, 28 to 37 % of the gaps between the
+letters of light 9 point text on dark stayed open, against 21 to 22 % with no sharpening. Lines two
+pixels wide kept 10 to 12 % of their contrast against 8 %. The text also changed more from one capture
+to the next while the head moved by a third of a pixel: 3 % of its range against 1 %. The quality
+sharpening left that picture as it was. A picture of 3840 pixels on 1500 to 2250 display pixels showed
+the same numbers with and without either sharpening.
 
 The app receives the surface as an `ExternalSurface` of `cranpose-services`. The type sits
 there so that a service that produces pictures, such as a hardware video decoder, takes it
