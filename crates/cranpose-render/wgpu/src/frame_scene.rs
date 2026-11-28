@@ -443,9 +443,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if target.samples == Multisample::Off {
             return;
         }
-        let Some(depth) = self.host_depth_target(page) else {
+        if !self.renderer.depth_targets.has_host(page.size) {
             return;
-        };
+        }
         let mut depth_steps = [(
             StepPipeline::Fixed(ScenePipeline::Depth),
             ScenePhase::Opaque,
@@ -467,18 +467,24 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 count += 1;
             }
         }
+        if count == 0 {
+            self.renderer
+                .depth_targets
+                .clear_host(self.recorder, page.size);
+            return;
+        }
+        let Some(depth) = self.host_depth_target(page) else {
+            return;
+        };
         let ran = self.encode_steps(
             (pass, &depth, false),
             &depth_steps[..count],
             (draws, None, None),
         );
         if ran.is_none() {
-            // The pass clears the depth even where it draws nothing
-            drop(self.recorder.begin_scene_pass(
-                "Scene Host Depth",
-                depth.colour(None),
-                depth.depth(),
-            ));
+            self.renderer
+                .depth_targets
+                .clear_host(self.recorder, page.size);
         }
     }
 
@@ -566,6 +572,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             );
         }
         drop(render_pass);
+        self.recorder.record_pass();
+        if target.keeps_depth() {
+            self.renderer.depth_targets.note_host_written();
+        }
         pass.pending.extend(target.composite(resolved));
         Some(drew)
     }
