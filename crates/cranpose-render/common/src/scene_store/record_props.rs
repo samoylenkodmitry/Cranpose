@@ -7,61 +7,10 @@ use cranpose_ui::{GraphicsLayer, Rect};
 use super::{GraphicsLayerId, LayerProps, PropsId, RecordFlags, SceneStore};
 use crate::graph::HitTestNode;
 
-// Whether every field outside the flat float animating fields matches.
-// Exhaustive destructuring keeps new `GraphicsLayer` fields checked here.
-fn same_static_fields(current: &GraphicsLayer, next: &GraphicsLayer) -> bool {
-    let GraphicsLayer {
-        alpha: _,
-        scale: _,
-        scale_x: _,
-        scale_y: _,
-        rotation_x: _,
-        rotation_y: _,
-        rotation_z: _,
-        camera_distance: _,
-        transform_origin: _,
-        translation_x: _,
-        translation_y: _,
-        space,
-        shadow_elevation,
-        ambient_shadow_color,
-        spot_shadow_color,
-        shape,
-        clip,
-        compositing_strategy,
-        blend_mode,
-        color_filter,
-        render_effect,
-        backdrop_effect,
-    } = current;
-    *space == next.space
-        && *shadow_elevation == next.shadow_elevation
-        && *ambient_shadow_color == next.ambient_shadow_color
-        && *spot_shadow_color == next.spot_shadow_color
-        && *shape == next.shape
-        && *clip == next.clip
-        && *compositing_strategy == next.compositing_strategy
-        && *blend_mode == next.blend_mode
-        && *color_filter == next.color_filter
-        && *render_effect == next.render_effect
-        && *backdrop_effect == next.backdrop_effect
-}
-
 // Updates the flat float fields a layer animation changes from frame to frame,
 // leaving child space facts, containment inputs and refcounted payloads alone.
 fn sync_animating_fields(target: &mut GraphicsLayer, next: &GraphicsLayer) -> bool {
-    let same = target.alpha == next.alpha
-        && target.scale == next.scale
-        && target.scale_x == next.scale_x
-        && target.scale_y == next.scale_y
-        && target.rotation_x == next.rotation_x
-        && target.rotation_y == next.rotation_y
-        && target.rotation_z == next.rotation_z
-        && target.camera_distance == next.camera_distance
-        && target.transform_origin == next.transform_origin
-        && target.translation_x == next.translation_x
-        && target.translation_y == next.translation_y;
-    if same {
+    if target.same_animating_fields(next) {
         return false;
     }
     target.alpha = next.alpha;
@@ -184,7 +133,7 @@ impl SceneStore {
         let (slot_update, space_changed, stale) = match (self.warm[index].graphics_layer, layer) {
             (Some(slot), Some(layer)) => {
                 let current = &mut self.graphics_layers[slot.index()];
-                if same_static_fields(current, layer) {
+                if current.same_static_fields(layer) {
                     return sync_animating_fields(current, layer);
                 }
                 let space_changed = current.space.is_some() != layer.space.is_some();
