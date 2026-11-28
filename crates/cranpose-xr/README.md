@@ -514,8 +514,8 @@ averages several samples for each display pixel. It steadies the fine detail of 
 more pixels than the display gives the surface, and it softens that detail. `None` takes one sample.
 It keeps more contrast in still text and costs the compositor less. `Sharpening` tells whether the
 compositor sharpens the picture, which Jetpack XR leaves to the system. `Normal` and `Quality` raise
-the contrast of edges in a picture that the display shows larger than its own pixels. A picture that
-has more pixels than the display gives the surface gains nothing from them.
+the contrast of edges in a picture that the display shows about as large as its own pixels or
+larger. A picture with far more pixels than the display gives the surface gains nothing from them.
 
 ```rust,ignore
 use cranpose_xr::{
