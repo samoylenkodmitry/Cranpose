@@ -56,14 +56,15 @@ pub(crate) enum Level {
     Warn,
 }
 
-// What became of a line.
+// What became of a line. The values of the C writer's `bool`.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub(crate) enum Sent {
+    // The console cannot take it now: the caller may keep it for later.
+    Busy = 0,
     // It went out, or it is longer than `LINE_BYTES` and was dropped and
     // counted, as no console would ever take it.
-    Done,
-    // The console cannot take it now: the caller may keep it for later.
-    Busy,
+    Done = 1,
 }
 
 // Writes `I (STAMP) cranpose: TEXT` when the console takes the whole line
@@ -98,6 +99,8 @@ pub(crate) fn write_or_drop(level: Level, text: fmt::Arguments<'_>) {
     }
 }
 
+// Out of line: one copy of the atomic add serves every caller.
+#[inline(never)]
 pub(crate) fn count_dropped(lines: u32) {
     DROPPED.fetch_add(lines, Ordering::Relaxed);
 }
