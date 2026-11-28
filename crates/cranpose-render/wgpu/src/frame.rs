@@ -4750,7 +4750,7 @@ mod surface_sources;
 mod window_damage;
 
 pub(crate) use window_damage::{
-    Capture, ClearedImages, Damage, DamageBuilder, DamageRects, DamageRectsPool, FULL_SHARE,
+    Capture, ClearedImages, Damage, DamageRects, DamageRectsPool, DamageRun, FULL_SHARE,
     FrameDamages, FrameWindow, HeadDamage, Held, ImageContent, MAX_DAMAGE_RECTS, OwnSake,
     PacketDamage, PresentedImage, Repaint, SharedRects, Since, StandInMark, StandInPixels,
     SwapchainHistory, collect_captures, keeps_copy, whole_when_lighter, widen,

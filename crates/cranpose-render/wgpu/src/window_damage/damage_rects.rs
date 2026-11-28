@@ -43,7 +43,7 @@ impl PartialEq for DamageRects {
 }
 
 impl DamageRects {
-    pub(super) const EMPTY: Self = Self {
+    pub(crate) const EMPTY: Self = Self {
         rects: [DeviceRect {
             x: 0.0,
             y: 0.0,
@@ -144,7 +144,7 @@ impl DamageRects {
     }
 
     // Keeps of each rect the part inside `window`.
-    pub(super) fn keep_within(&mut self, window: DeviceRect) {
+    pub(crate) fn keep_within(&mut self, window: DeviceRect) {
         let mut kept = 0;
         for at in 0..usize::from(self.len) {
             if let Some(part) = self.rects[at].intersect(window) {
@@ -292,71 +292,9 @@ impl SharedRects {
     }
 }
 
-// A frame's damage that takes rects one at a time: it keeps between its
-// adds what their merges need, so a full damage finds its cheapest pair
-// without testing every pair again.
-pub(crate) struct DamageBuilder {
-    rects: Arc<DamageRects>,
-    partners: Option<Partners>,
-}
-
-impl Default for DamageBuilder {
-    fn default() -> Self {
-        Self {
-            rects: Arc::new(DamageRects::EMPTY),
-            partners: None,
-        }
-    }
-}
-
-impl DamageBuilder {
-    pub(crate) fn as_rects(&self) -> &DamageRects {
-        &self.rects
-    }
-
-    pub(crate) fn share(&self) -> SharedRects {
-        SharedRects::from_arc(Arc::clone(&self.rects))
-    }
-
-    pub(crate) fn keep_within(&mut self, window: DeviceRect, pool: &mut DamageRectsPool) {
-        if self.rects.is_empty() {
-            return;
-        }
-        if Arc::strong_count(&self.rects) > 1 {
-            let mut fresh = pool.take();
-            Arc::make_mut(&mut fresh).assign(&self.rects);
-            self.rects = fresh;
-        }
-        Arc::make_mut(&mut self.rects).keep_within(window);
-    }
-
-    pub(crate) fn clear(&mut self, pool: &mut DamageRectsPool) {
-        if let Some(rects) = Arc::get_mut(&mut self.rects) {
-            rects.clear();
-        } else {
-            self.rects = pool.take();
-        }
-        self.start_run();
-    }
-
-    // Starts a run of adds over the rects held: the partners go, so the
-    // run's merges follow the rects alone.
-    pub(crate) fn start_run(&mut self) {
-        self.partners = None;
-    }
-
-    // Adds `rect`, grown out to whole pixels, as `Merge::add` merges it.
-    pub(crate) fn add(&mut self, rect: DeviceRect) {
-        Merge {
-            held: Arc::make_mut(&mut self.rects),
-            partners: &mut self.partners,
-        }
-        .add(rect);
-    }
-}
-
 // A run of adds into a list of rects: it keeps between its adds what their
-// merges need, as `DamageBuilder` does, while the run lasts.
+// merges need while the run lasts, so a full damage finds its cheapest pair
+// without testing every pair again.
 pub(crate) struct DamageRun<'a> {
     held: &'a mut DamageRects,
     partners: Option<Partners>,

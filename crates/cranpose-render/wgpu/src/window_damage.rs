@@ -20,7 +20,7 @@ pub(crate) use cleared_images::{ClearedImages, keeps_copy, whole_when_lighter};
 #[path = "window_damage/damage_rects.rs"]
 mod damage_rects;
 pub(crate) use damage_rects::{
-    DamageBuilder, DamageRects, DamageRectsPool, MAX_DAMAGE_RECTS, SharedRects,
+    DamageRects, DamageRectsPool, DamageRun, MAX_DAMAGE_RECTS, SharedRects,
 };
 #[path = "window_damage/swapchain_history.rs"]
 mod swapchain_history;
