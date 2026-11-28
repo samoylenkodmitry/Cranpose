@@ -1,18 +1,19 @@
 // What a frame changes against the frame its target kept, and what it draws
 // for that.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use super::{FrameOutput, FrameRoot, GpuRenderer, OutputMode, surface_is_direct_root};
 use crate::{
     frame::{
-        ClearedImages, Damage, FrameWindow, Held, ImageContent, OwnSake, PresentedImage, Repaint,
-        Since, StandInPixels, SwapchainHistory, keeps_copy, whole_when_lighter,
+        ClearedImages, Damage, DamageRects, DamageRectsPool, FrameWindow, Held, ImageContent,
+        OwnSake, PresentedImage, Repaint, Since, StandInPixels, SwapchainHistory, keeps_copy,
+        whole_when_lighter,
     },
     frame_packet::{FramePacket, HeldWindow},
     gpu_stats::{FrameDamage, FrameStats},
     offscreen::OffscreenTarget,
-    target_state::TargetDrawn,
+    target_state::{DrawnKind, TargetDrawn},
 };
 
 // The targets a window frame keeps its pixels in.
@@ -21,6 +22,7 @@ pub(super) struct Keepers<'a> {
     pub(super) composition: Option<&'a mut Option<Held>>,
     pub(super) swapchain: &'a mut SwapchainHistory,
     pub(super) cleared: &'a mut ClearedImages,
+    pub(super) pool: &'a mut DamageRectsPool,
 }
 
 /// The kept frame a frame's damage is measured against.
@@ -44,7 +46,7 @@ pub(super) enum Keeper {
 
 /// What a frame changes against the frame its target kept, what it draws
 /// for that, and which target kept it.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct FrameDamagePlan {
     pub(super) damage: Damage,
     pub(super) repaint: Repaint,
@@ -61,18 +63,26 @@ pub(super) struct FrameDamagePlan {
     pub(super) stand_ins: Damage,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FrameStandIns {
+    None,
+    Drew,
+}
+
 impl FrameDamagePlan {
     // A frame that changes `since` in the target `keeper` names, which
     // holds `held` once the frame is drawn: it draws what it changes.
     pub(super) fn new(since: Since, keeper: Keeper, held: Held) -> Self {
+        let repaint = since.damage.repaint();
+        let stand_ins = kept_stand_ins(&since);
         Self {
             damage: since.damage,
-            repaint: since.damage.repaint(),
+            repaint,
             keeper,
             held,
             baseline: since.baseline,
             own_sake: since.own_sake,
-            stand_ins: kept_stand_ins(since),
+            stand_ins,
         }
     }
 
@@ -87,10 +97,12 @@ impl FrameDamagePlan {
 
     // The same frame drawn over a swapchain image, which changes `over`
     // there.
-    fn over(self, over: Since) -> Self {
+    fn over(self, over: &Since) -> Self {
+        let repaint = over.damage.repaint();
+        let stand_ins = kept_stand_ins(over);
         Self {
-            repaint: over.damage.repaint(),
-            stand_ins: kept_stand_ins(over),
+            repaint,
+            stand_ins,
             ..self
         }
     }
@@ -103,15 +115,16 @@ impl FrameDamagePlan {
     // The frame as its target holds it once drawn: with the stand-ins it
     // kept and, while it may show `stand_ins`, the parts it drew, the whole
     // window when it drew whole.
-    pub(super) fn held_with(self, stand_ins: bool) -> Held {
-        let drawn = match self.repaint {
-            Repaint::Window(rects) if stand_ins => Damage::Part(rects),
-            Repaint::Whole if stand_ins => Damage::Full,
+    pub(super) fn held_with(&self, stand_ins: FrameStandIns, pool: &mut DamageRectsPool) -> Held {
+        let drawn = match (&self.repaint, stand_ins) {
+            (Repaint::Window(rects), FrameStandIns::Drew) => Damage::Part(rects.clone()),
+            (Repaint::Whole, FrameStandIns::Drew) => Damage::Full,
             _ => Damage::NONE,
         };
         self.held
-            .with_stand_ins(self.stand_ins)
-            .with_stand_ins(drawn)
+            .clone()
+            .with_stand_ins(&self.stand_ins, pool)
+            .with_stand_ins(&drawn, pool)
     }
 
     // Keeps the frame of the plan in its target as `held`, none when it did
@@ -123,47 +136,51 @@ impl FrameDamagePlan {
             composition,
             swapchain,
             cleared,
+            pool,
         } = keepers;
         let (window, image) = match self.keeper {
             Keeper::Image(image) => {
                 swapchain.record(image, held);
-                return swapchain.held();
+                return swapchain.held(pool);
             }
             Keeper::Composition { image } => {
+                if let Some(image) = image {
+                    swapchain.record(image, held.clone());
+                }
                 let window = composition.and_then(|kept| {
                     *kept = held;
-                    held.map(Held::window)
+                    kept.as_ref().map(Held::window)
                 });
                 (window, image)
             }
             Keeper::Cleared { keeping, image } => {
+                if let Some(image) = image {
+                    swapchain.record(image, held.clone());
+                }
                 cleared.kept = held;
                 let window = composition.and_then(|kept| {
                     if keeping {
                         cleared.hand_over(kept);
                     }
-                    cleared.copied.then_some(*kept).flatten().map(Held::window)
+                    cleared
+                        .copied
+                        .then(|| kept.as_ref().map(Held::window))
+                        .flatten()
                 });
                 (window, image)
             }
         };
-        let Some(image) = image else {
-            return window;
-        };
-        swapchain.record(image, held);
-        // Once no image can come holding no frame, the next frame draws
-        // straight into its image, over the oldest frame they hold.
-        if swapchain.may_hand_out_unknown() {
+        if image.is_none() || swapchain.may_hand_out_unknown() {
             window
         } else {
-            swapchain.held()
+            swapchain.held(pool)
         }
     }
 
     // How `packet` went into the target the plan draws it into.
-    pub(super) fn drawn(self, packet: &FramePacket) -> TargetDrawn {
+    pub(super) fn drawn(&self, packet: &FramePacket) -> TargetDrawn {
         TargetDrawn {
-            damage: self.damage,
+            damage: DrawnKind::of(&self.damage),
             skipped: packet.skipped,
             knew_before: !self.baseline,
             own_sake: self.own_sake,
@@ -173,9 +190,9 @@ impl FrameDamagePlan {
 
 // The stand-ins a frame that changes `since` keeps: none when it draws
 // whole.
-fn kept_stand_ins(since: Since) -> Damage {
-    match since.damage {
-        Damage::Part(_) => since.stand_ins,
+fn kept_stand_ins(since: &Since) -> Damage {
+    match &since.damage {
+        Damage::Part(_) => since.stand_ins.clone(),
         Damage::Full | Damage::Skipped => Damage::NONE,
     }
 }
@@ -184,20 +201,21 @@ fn kept_stand_ins(since: Since) -> Damage {
 pub(super) fn admits(plan: Option<&FrameDamagePlan>, packet: &FramePacket) -> bool {
     packet
         .culled
-        .is_none_or(|region| plan.is_some_and(|plan| plan.repaint.within(&region)))
+        .as_ref()
+        .is_none_or(|region| plan.is_some_and(|plan| plan.repaint.within(region)))
 }
 
 // Counts what a frame of `plan` changes and draws of a page of `viewport`
 // in `stats`, and returns what it draws.
 pub(super) fn count_damage(
-    plan: Option<FrameDamagePlan>,
+    plan: Option<&FrameDamagePlan>,
     viewport: (u32, u32),
     stats: &FrameStats,
 ) -> Repaint {
     stats
         .damage
         .set(plan.map_or(FrameDamage::Untracked, |plan| plan.damage.stats()));
-    let repaint = plan.map_or(Repaint::Whole, |plan| plan.repaint);
+    let repaint = plan.map_or(Repaint::Whole, |plan| plan.repaint.clone());
     stats.repainted_pixels.set(repaint.pixels(viewport));
     stats
         .kept_stand_in_pixels
@@ -315,13 +333,16 @@ impl GpuRenderer {
                 composition,
                 cleared: Some(cleared),
             } => {
-                let damage =
-                    self.cleared
-                        .copied_damage(&self.frame_damages, composition.kept, &frame);
+                let damage = self.cleared.copied_damage(
+                    &self.frame_damages,
+                    composition.kept.as_ref(),
+                    &frame,
+                    &mut self.damage_pool,
+                );
                 // A culled packet holds the draws of a part of the window:
                 // one that needs the whole window goes back unchanged, and
                 // the whole packet decides.
-                if keeps_copy(damage, &frame) || packet.culled.is_some() {
+                if keeps_copy(&damage, &frame) || packet.culled.is_some() {
                     let keeper = Keeper::Composition {
                         image: swapchain_image,
                     };
@@ -345,7 +366,11 @@ impl GpuRenderer {
                 // The swapchain image the frame is copied into holds a frame
                 // the history does not follow.
                 self.swapchain.forget();
-                let damage = self.frame_damages.since(composition.kept, &frame);
+                let damage = self.frame_damages.since(
+                    composition.kept.as_ref(),
+                    &frame,
+                    &mut self.damage_pool,
+                );
                 let keeper = Keeper::Composition { image: None };
                 Some(FrameDamagePlan::new(damage, keeper, held))
             }
@@ -375,22 +400,32 @@ impl GpuRenderer {
                 // The frame changes what the frame presented last showed by
                 // its damage; it draws over what its image holds by the
                 // damages since that image's frame.
-                let damage = self.swapchain.presented_damage(frame, &self.frame_damages);
+                let damage = self.swapchain.presented_damage(
+                    frame,
+                    &self.frame_damages,
+                    &mut self.damage_pool,
+                );
                 if !(self.swapchain.holds_none(image) && self.swapchain.may_hand_out_unknown()) {
-                    let over = self
-                        .swapchain
-                        .changed_since(image, frame, &self.frame_damages);
+                    let over = self.swapchain.changed_since(
+                        image,
+                        frame,
+                        &self.frame_damages,
+                        &mut self.damage_pool,
+                    );
                     return Some(
-                        FrameDamagePlan::new(damage, Keeper::Image(image), held).over(over),
+                        FrameDamagePlan::new(damage, Keeper::Image(image), held).over(&over),
                     );
                 }
                 // An image that comes without a frame while more such
                 // images may follow takes the frame whole.
-                let keeping = keeps_copy(whole_when_lighter(damage, frame), frame);
+                let lighter = whole_when_lighter(damage.clone(), frame);
+                let keeping = keeps_copy(&lighter, frame);
                 (damage, keeping, Some(image))
             }
             ImageContent::Cleared => {
-                let (damage, keeping) = self.cleared.damage(&self.frame_damages, frame);
+                let (damage, keeping) =
+                    self.cleared
+                        .damage(&self.frame_damages, frame, &mut self.damage_pool);
                 (damage, keeping, None)
             }
         };
@@ -399,24 +434,38 @@ impl GpuRenderer {
     }
 
     // Keeps what `packet`, of a window of `viewport`, changes, for the
-    // targets that hold an earlier frame.
-    pub(super) fn note_damage(&mut self, packet: &FramePacket, viewport: (u32, u32)) {
-        self.frame_damages.note(packet.frame_id, &packet.damage);
+    // targets that hold an earlier frame. Returns a uniquely owned displaced
+    // buffer for the producer's pool when one falls off the history.
+    pub(super) fn note_damage(
+        &mut self,
+        packet: &FramePacket,
+        viewport: (u32, u32),
+    ) -> Option<Arc<DamageRects>> {
+        let displaced = self.frame_damages.note(packet.frame_id, &packet.damage);
         self.swapchain.fold(
             packet.frame_id,
             &packet.damage,
             viewport,
             &self.frame_damages,
+            &mut self.damage_pool,
         );
+        displaced.and_then(|old| match old.damage {
+            Damage::Part(rects) => rects.into_arc().filter(|buf| Arc::strong_count(buf) == 1),
+            Damage::Skipped | Damage::Full => None,
+        })
     }
 
     // Whether `packet` draws what the surface shows, so it takes no image and
     // no present; the frame then closes as drawn for the renderer's warm-up.
     pub(crate) fn shows(&mut self, packet: &FramePacket, viewport: (u32, u32)) -> bool {
-        self.note_damage(packet, viewport);
+        if let Some(buf) = self.note_damage(packet, viewport) {
+            self.damage_pool.give(buf);
+        }
         // No frame started: what a swapchain image shows counts the landings of now
         let frame = self.frame_window(packet, viewport, self.pipelines.landings());
-        let shown = self.swapchain.shows(&frame, &self.frame_damages);
+        let shown = self
+            .swapchain
+            .shows(&frame, &self.frame_damages, &mut self.damage_pool);
         if shown {
             self.history.skip_frame();
         }
@@ -454,7 +503,11 @@ impl GpuRenderer {
             Ok(submitted) => *submitted || plan.repaint == Repaint::Nothing,
             Err(_) => false,
         };
-        let stand_ins = self.frame_stats.drew_stand_in() || self.pipelines.stand_ins.kept();
+        let stand_ins = if self.frame_stats.drew_stand_in() || self.pipelines.stand_ins.kept() {
+            FrameStandIns::Drew
+        } else {
+            FrameStandIns::None
+        };
         // Without a placeholder, fallback triangles or an instant draw kept,
         // the frame's stand-ins are general or universal pipelines, which
         // draw the bytes of their specializations.
@@ -463,6 +516,10 @@ impl GpuRenderer {
         } else {
             StandInPixels::Final
         };
+        let held = drawn.then(|| {
+            plan.held_with(stand_ins, &mut self.damage_pool)
+                .with_stand_in_pixels(pixels)
+        });
         let keepers = Keepers {
             composition: self
                 .composition_target
@@ -470,8 +527,8 @@ impl GpuRenderer {
                 .map(|target| &mut target.kept),
             swapchain: &mut self.swapchain,
             cleared: &mut self.cleared,
+            pool: &mut self.damage_pool,
         };
-        let held = drawn.then(|| plan.held_with(stand_ins).with_stand_in_pixels(pixels));
         plan.keep(held, keepers)
     }
 

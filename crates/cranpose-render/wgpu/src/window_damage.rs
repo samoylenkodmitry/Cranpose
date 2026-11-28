@@ -19,7 +19,9 @@ mod cleared_images;
 pub(crate) use cleared_images::{ClearedImages, keeps_copy, whole_when_lighter};
 #[path = "window_damage/damage_rects.rs"]
 mod damage_rects;
-pub(crate) use damage_rects::{DamageBuilder, DamageRects, MAX_DAMAGE_RECTS};
+pub(crate) use damage_rects::{
+    DamageBuilder, DamageRects, DamageRectsPool, MAX_DAMAGE_RECTS, SharedRects,
+};
 #[path = "window_damage/swapchain_history.rs"]
 mod swapchain_history;
 pub(crate) use swapchain_history::SwapchainHistory;
@@ -41,16 +43,10 @@ const COPY_COVERAGE: f32 = 2.0;
 const HISTORY: usize = 8;
 
 /// What a frame changes against the frame before.
-// The part comes first: a damage of no pixel is then all zero bytes, which
-// a write fills in place of a copy from a constant.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a frame's damage stays with its owners, which lend it; a box would allocate every frame"
-)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Damage {
     /// Only the window pixels of these rects; none when no pixel changes.
-    Part(DamageRects),
+    Part(SharedRects),
     /// Recent frames changed most of the window, so this one skipped working
     /// out what it changes.
     Skipped,
@@ -61,7 +57,7 @@ pub(crate) enum Damage {
 
 impl Damage {
     // No pixel.
-    pub(crate) const NONE: Self = Self::Part(DamageRects::EMPTY);
+    pub(crate) const NONE: Self = Self::Part(SharedRects::EMPTY);
 
     // Whether the damage holds no pixel.
     pub(crate) fn is_none(&self) -> bool {
@@ -69,26 +65,51 @@ impl Damage {
     }
 
     // Takes in the pixels `other` changes too, in a window of `viewport`.
-    pub(crate) fn add(&mut self, other: &Self, viewport: (u32, u32)) {
+    pub(crate) fn add(&mut self, other: &Self, viewport: (u32, u32), pool: &mut DamageRectsPool) {
         match (&mut *self, other) {
-            (Self::Part(rects), Self::Part(more)) => {
-                rects.add_all(more);
-                self.settle(viewport);
+            (Self::Part(_), Self::Part(more)) if more.is_empty() => {}
+            (Self::Part(rects), Self::Part(more)) if rects.is_empty() => {
+                *rects = more.clone();
+                self.settle(viewport, pool);
             }
-            (Self::Full, _) | (_, Self::Full) => *self = Self::Full,
-            (Self::Skipped, _) | (_, Self::Skipped) => *self = Self::Skipped,
+            (Self::Part(rects), Self::Part(more)) => {
+                if let Some(more) = more.as_rects() {
+                    rects.make_mut(pool).add_all(more);
+                }
+                self.settle(viewport, pool);
+            }
+            (Self::Full, _) | (_, Self::Full) => {
+                pool.give_damage(std::mem::replace(self, Self::Full));
+            }
+            (Self::Skipped, _) | (_, Self::Skipped) => {
+                pool.give_damage(std::mem::replace(self, Self::Skipped));
+            }
         }
     }
 
     // Cuts a part to a window of `viewport`, or takes the whole window for
     // a part past [`FULL_SHARE`] of it.
-    pub(crate) fn settle(&mut self, viewport: (u32, u32)) {
+    pub(crate) fn settle(&mut self, viewport: (u32, u32), pool: &mut DamageRectsPool) {
         let Self::Part(rects) = self else {
             return;
         };
-        rects.keep_within(window_rect(viewport));
+        if rects.is_empty() {
+            return;
+        }
+        let window = window_rect(viewport);
+        if rects
+            .as_slice()
+            .iter()
+            .any(|rect| rect.intersect(window) != Some(*rect))
+        {
+            rects.make_mut(pool).keep_within(window);
+            if rects.is_empty() {
+                pool.give_shared(std::mem::replace(rects, SharedRects::EMPTY));
+                return;
+            }
+        }
         if self.takes_most_of(viewport) {
-            *self = Self::Full;
+            pool.give_damage(std::mem::replace(self, Self::Full));
         }
     }
 
@@ -102,34 +123,17 @@ impl Damage {
         rects.pixels() > FULL_SHARE * window.width * window.height
     }
 
-    // Takes the value of `other`; a part copies only the rects it holds.
-    pub(crate) fn assign(&mut self, other: &Self) {
-        match other {
-            Self::Skipped => *self = Self::Skipped,
-            Self::Full => *self = Self::Full,
-            Self::Part(rects) => self.assign_part(rects),
-        }
-    }
-
-    // Takes the part `rects` make, copying only the rects they hold.
-    pub(crate) fn assign_part(&mut self, rects: &DamageRects) {
-        match self {
-            Self::Part(held) => held.assign(rects),
-            Self::Skipped | Self::Full => *self = Self::Part(*rects),
-        }
-    }
-
     /// What of the page a frame with this damage draws.
-    pub(crate) fn repaint(self) -> Repaint {
+    pub(crate) fn repaint(&self) -> Repaint {
         match self {
             Self::Skipped | Self::Full => Repaint::Whole,
             Self::Part(rects) if rects.is_empty() => Repaint::Nothing,
-            Self::Part(rects) => Repaint::Window(rects),
+            Self::Part(rects) => Repaint::Window(rects.clone()),
         }
     }
 
     // The damage as a frame's statistics report it.
-    pub(crate) fn stats(self) -> FrameDamage {
+    pub(crate) fn stats(&self) -> FrameDamage {
         match self {
             Self::Skipped => FrameDamage::Skipped,
             Self::Full => FrameDamage::Full,
@@ -146,16 +150,12 @@ impl Damage {
 }
 
 /// What of the page a frame draws.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a frame's repaint moves a few times a frame; a box would allocate every frame"
-)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Repaint {
     Whole,
     /// Only these rects inside the page; the rest keeps the frame before's
     /// pixels.
-    Window(DamageRects),
+    Window(SharedRects),
     /// Nothing: the page holds the frame already.
     Nothing,
 }
@@ -163,16 +163,16 @@ pub(crate) enum Repaint {
 impl Repaint {
     // Whether every pixel the frame draws lies in one of the rects of
     // `region`.
-    pub(crate) fn within(self, region: &DamageRects) -> bool {
+    pub(crate) fn within(&self, region: &SharedRects) -> bool {
         match self {
             Self::Whole => false,
-            Self::Window(rects) => region.covers(&rects),
+            Self::Window(rects) => rects.as_rects().is_none_or(|rects| region.covers(rects)),
             Self::Nothing => true,
         }
     }
 
     /// The pixels the frame draws of a page of `viewport`.
-    pub(crate) fn pixels(self, (width, height): (u32, u32)) -> u64 {
+    pub(crate) fn pixels(&self, (width, height): (u32, u32)) -> u64 {
         match self {
             Self::Whole => u64::from(width) * u64::from(height),
             Self::Window(rects) => rects.pixels() as u64,
@@ -234,8 +234,8 @@ impl Held {
     // The frame held with `stand_ins` drawn with stand-ins besides the parts
     // it holds already, which a frame drawn over it after a landing draws
     // again: the whole window when it may show one anywhere.
-    pub(crate) fn with_stand_ins(mut self, stand_ins: Damage) -> Self {
-        self.stand_ins.add(&stand_ins, self.viewport);
+    pub(crate) fn with_stand_ins(mut self, stand_ins: &Damage, pool: &mut DamageRectsPool) -> Self {
+        self.stand_ins.add(stand_ins, self.viewport, pool);
         self
     }
 
@@ -249,12 +249,12 @@ impl Held {
 
     // What a window whose one target holds this frame holds: with the parts
     // a frame after a landing draws again.
-    pub(crate) fn window(self) -> HeldWindow {
+    pub(crate) fn window(&self) -> HeldWindow {
         HeldWindow {
             oldest: self.frame,
             stand_ins: match self.stand_in_pixels {
                 StandInPixels::Final => Damage::NONE,
-                StandInPixels::Interim => self.stand_ins,
+                StandInPixels::Interim => self.stand_ins.clone(),
             },
             landings: Some(self.landings),
         }
@@ -316,7 +316,7 @@ impl FrameWindow<'_> {
 }
 
 /// What a packet's frame changes against the packet before it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PacketDamage {
     /// The packet the damage is against; `None` when the frame changes
     /// against no packet a target may hold.
@@ -330,16 +330,10 @@ impl PacketDamage {
         since: None,
         damage: Damage::Full,
     };
-
-    // Takes the value of `other`; a part copies only the rects it holds.
-    pub(crate) fn assign(&mut self, other: &Self) {
-        self.since = other.since;
-        self.damage.assign(&other.damage);
-    }
 }
 
 /// The frame a target's pixels hold, drawn whole of the scene.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Held {
     frame: u64,
     setting: u64,
@@ -355,7 +349,7 @@ pub(crate) struct Held {
 /// What a frame changes in a target, and whether a frame between, which
 /// knew no frame before it, drew whole: such a frame is the one later frames
 /// compare with, not a change of most of the window.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Since {
     pub(crate) damage: Damage,
     pub(crate) baseline: bool,
@@ -373,6 +367,14 @@ pub(crate) enum OwnSake {
     NoFrame,
     // The frame the target holds may show a stand-in anywhere.
     StandIns,
+}
+
+// A candidate packet at the head of a history walk, passed by reference so
+// callers inspect its repaint without mutating `FrameDamages`.
+pub(crate) struct HeadDamage<'a> {
+    pub(crate) frame: u64,
+    pub(crate) since: Option<u64>,
+    pub(crate) part: &'a DamageRects,
 }
 
 /// The damages of the packets the renderer took last, by frame.
@@ -395,23 +397,25 @@ impl FrameDamages {
             .map(|(_, damage)| damage)
     }
 
-    /// Keeps the damage of the packet of `frame`.
-    pub(crate) fn note(&mut self, frame: u64, damage: &PacketDamage) {
-        match &mut self.entries[Self::slot(frame)] {
-            Some((noted, held)) => {
-                *noted = frame;
-                held.assign(damage);
-            }
-            empty => *empty = Some((frame, *damage)),
-        }
+    /// Keeps the damage of the packet of `frame`, returning any displaced entry
+    /// so its damage buffer can be recycled.
+    pub(crate) fn note(&mut self, frame: u64, damage: &PacketDamage) -> Option<PacketDamage> {
+        self.entries[Self::slot(frame)]
+            .replace((frame, damage.clone()))
+            .map(|(_, displaced)| displaced)
     }
 
     /// What `frame` changes in a target that holds `held`: the damages since
     /// the held one and, after a landing, its parts drawn with stand-ins; the
     /// whole window when the target holds none, one of another setting, one
     /// that may show a stand-in anywhere after a landing, or no known damage.
-    pub(crate) fn since(&self, held: Option<Held>, frame: &FrameWindow<'_>) -> Since {
-        self.since_over(held, frame, &Damage::Full)
+    pub(crate) fn since(
+        &self,
+        held: Option<&Held>,
+        frame: &FrameWindow<'_>,
+        pool: &mut DamageRectsPool,
+    ) -> Since {
+        self.since_over(held, frame, &Damage::Full, pool)
     }
 
     // `since` for a target that knows what changed since the frame it holds,
@@ -419,9 +423,10 @@ impl FrameDamages {
     // frame are no longer kept.
     pub(crate) fn since_over(
         &self,
-        held: Option<Held>,
+        held: Option<&Held>,
         frame: &FrameWindow<'_>,
         folded: &Damage,
+        pool: &mut DamageRectsPool,
     ) -> Since {
         let changed = |damage| Since {
             damage,
@@ -446,35 +451,66 @@ impl FrameDamages {
         };
         // A stand-in drawn again before a landing draws the same pixels: the
         // frame keeps the held frame's stand-ins until one.
-        let (redrawn, kept) = match held.stand_ins {
-            _ if held.landings == frame.landings => (DamageRects::default(), held.stand_ins),
-            _ if held.stand_in_pixels == StandInPixels::Final => {
-                (DamageRects::default(), Damage::NONE)
-            }
-            Damage::Part(stand_ins) => (stand_ins, Damage::NONE),
+        let (redrawn, kept) = match &held.stand_ins {
+            _ if held.landings == frame.landings => (SharedRects::EMPTY, held.stand_ins.clone()),
+            _ if held.stand_in_pixels == StandInPixels::Final => (SharedRects::EMPTY, Damage::NONE),
+            Damage::Part(stand_ins) => (stand_ins.clone(), Damage::NONE),
             _ => return own_sake(OwnSake::StandIns),
         };
         if (held.setting, held.viewport) != (frame.setting, frame.viewport) {
             return changed(Damage::Full);
         }
-        let mut union = DamageRects::default();
-        match (
-            self.union_back(frame.packet.frame_id, held.frame, &mut union),
-            folded,
-        ) {
+        match self.collect_since_rects(frame.packet.frame_id, held.frame, folded, &redrawn, pool) {
+            Ok(part) => Since {
+                stand_ins: kept,
+                ..changed(Damage::Part(part))
+            },
+            Err(no_part) => Since {
+                baseline: no_part == NoPart::Baseline,
+                ..changed(Damage::Full)
+            },
+        }
+    }
+
+    fn collect_since_rects(
+        &self,
+        frame_id: u64,
+        held_frame: u64,
+        folded: &Damage,
+        redrawn: &SharedRects,
+        pool: &mut DamageRectsPool,
+    ) -> Result<SharedRects, NoPart> {
+        // Single-frame fast path: when `frame_id` directly follows `held_frame`
+        // and no stand-ins redraw, share the noted `SharedRects` without copying.
+        if redrawn.is_empty()
+            && let Some(packet) = self.noted(frame_id)
+            && packet.since == Some(held_frame)
+            && let Damage::Part(part) = &packet.damage
+        {
+            return Ok(part.clone());
+        }
+        let mut buf = pool.take();
+        let union = std::sync::Arc::make_mut(&mut buf);
+        match (self.union_back(frame_id, held_frame, union), folded) {
             (Ok(()), _) => {}
-            (Err(NoPart::Unknown), Damage::Part(rects)) => union = *rects,
+            (Err(NoPart::Unknown), Damage::Part(rects)) => {
+                if let Some(rects) = rects.as_rects() {
+                    union.assign(rects);
+                }
+            }
             (Err(no_part), _) => {
-                return Since {
-                    baseline: no_part == NoPart::Baseline,
-                    ..changed(Damage::Full)
-                };
+                pool.give(buf);
+                return Err(no_part);
             }
         }
-        union.add_all(&redrawn);
-        Since {
-            stand_ins: kept,
-            ..changed(Damage::Part(union))
+        if let Some(redrawn) = redrawn.as_rects() {
+            union.add_all(redrawn);
+        }
+        if union.is_empty() {
+            pool.give(buf);
+            Ok(SharedRects::EMPTY)
+        } else {
+            Ok(SharedRects::from_arc(buf))
         }
     }
 
@@ -487,14 +523,26 @@ impl FrameDamages {
         held: u64,
         union: &mut DamageRects,
     ) -> Result<(), NoPart> {
+        self.union_back_with(at, None, held, union)
+    }
+
+    // `union_back`, optionally overriding the head frame with `head` so callers
+    // can inspect a candidate packet's repaint without mutating `self`.
+    pub(crate) fn union_back_with(
+        &self,
+        at: u64,
+        head: Option<&HeadDamage<'_>>,
+        held: u64,
+        union: &mut DamageRects,
+    ) -> Result<(), NoPart> {
         // A frame that changed nothing against the one before is that one.
         let mut held_frame = held;
         for _ in 0..HISTORY {
             match self.noted(held_frame) {
-                Some(&PacketDamage {
+                Some(PacketDamage {
                     since: Some(since),
-                    damage: Damage::Part(ref changed),
-                }) if changed.is_empty() => held_frame = since,
+                    damage: Damage::Part(changed),
+                }) if changed.is_empty() => held_frame = *since,
                 _ => break,
             }
         }
@@ -503,6 +551,14 @@ impl FrameDamages {
         for _ in 0..=HISTORY {
             if at == held_frame || at == held {
                 return Ok(());
+            }
+            if let Some(head) = head.filter(|head| head.frame == at) {
+                let Some(since) = head.since else {
+                    return Err(NoPart::Baseline);
+                };
+                union.add_all(head.part);
+                at = since;
+                continue;
             }
             let Some(packet) = self.noted(at) else {
                 return Err(NoPart::Unknown);
@@ -513,7 +569,9 @@ impl FrameDamages {
             let Damage::Part(part) = &packet.damage else {
                 return Err(NoPart::Unknown);
             };
-            union.add_all(part);
+            if let Some(part) = part.as_rects() {
+                union.add_all(part);
+            }
             at = since;
         }
         Err(NoPart::Unknown)

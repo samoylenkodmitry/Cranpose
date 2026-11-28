@@ -1,6 +1,8 @@
 //! Window pixels as a few rects that share no pixel.
 
-use super::DeviceRect;
+use std::sync::Arc;
+
+use super::{Damage, DeviceRect, PacketDamage};
 
 // The most rects a frame's damage keeps apart: changes far apart, such as
 // a clock at the top, counters over a dashboard and a caret at the bottom,
@@ -165,13 +167,146 @@ impl DamageRects {
     }
 }
 
+// Maximum number of spare `Arc<DamageRects>` buffers kept between frames.
+const MAX_POOLED_RECTS: usize = 16;
+
+// Bounded pool of uniquely owned `Arc<DamageRects>` buffers recycled across
+// frames so sharing immutable damage across producer and present histories
+// allocates only during warmup.
+#[derive(Default)]
+pub(crate) struct DamageRectsPool {
+    spare: Vec<Arc<DamageRects>>,
+}
+
+impl DamageRectsPool {
+    pub(crate) fn take(&mut self) -> Arc<DamageRects> {
+        while let Some(mut buf) = self.spare.pop() {
+            if let Some(rects) = Arc::get_mut(&mut buf) {
+                rects.clear();
+                return buf;
+            }
+        }
+        Arc::new(DamageRects::EMPTY)
+    }
+
+    pub(crate) fn give(&mut self, buf: Arc<DamageRects>) {
+        if Arc::strong_count(&buf) == 1 && self.spare.len() < MAX_POOLED_RECTS {
+            self.spare.push(buf);
+        }
+    }
+
+    pub(crate) fn give_shared(&mut self, rects: SharedRects) {
+        if let Some(buf) = rects.into_arc() {
+            self.give(buf);
+        }
+    }
+
+    pub(crate) fn give_damage(&mut self, damage: Damage) {
+        if let Damage::Part(rects) = damage {
+            self.give_shared(rects);
+        }
+    }
+
+    pub(crate) fn give_packet(&mut self, packet: PacketDamage) {
+        self.give_damage(packet.damage);
+    }
+}
+
+// Shared, immutable `DamageRects` with an inline empty state (`None`) so an
+// empty part allocates nothing and cloning a non-empty part copies only an
+// 8-byte pointer instead of 512 bytes.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SharedRects(Option<Arc<DamageRects>>);
+
+impl PartialEq for SharedRects {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl SharedRects {
+    pub(crate) const EMPTY: Self = Self(None);
+
+    pub(crate) fn from_arc(rects: Arc<DamageRects>) -> Self {
+        if rects.is_empty() {
+            Self(None)
+        } else {
+            Self(Some(rects))
+        }
+    }
+
+    pub(crate) fn from_rects(rects: &DamageRects, pool: &mut DamageRectsPool) -> Self {
+        if rects.is_empty() {
+            return Self::EMPTY;
+        }
+        let mut buf = pool.take();
+        Arc::make_mut(&mut buf).assign(rects);
+        Self(Some(buf))
+    }
+
+    pub(crate) fn as_slice(&self) -> &[DeviceRect] {
+        self.0.as_deref().map_or(&[], DamageRects::as_slice)
+    }
+
+    pub(crate) fn as_rects(&self) -> Option<&DamageRects> {
+        self.0.as_deref()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.as_deref().is_none_or(DamageRects::is_empty)
+    }
+
+    pub(crate) fn pixels(&self) -> f32 {
+        self.0.as_deref().map_or(0.0, DamageRects::pixels)
+    }
+
+    pub(crate) fn bounds(&self) -> Option<DeviceRect> {
+        self.0.as_deref().and_then(DamageRects::bounds)
+    }
+
+    pub(crate) fn covers(&self, rects: &DamageRects) -> bool {
+        self.0
+            .as_deref()
+            .map_or_else(|| rects.is_empty(), |held| held.covers(rects))
+    }
+
+    pub(crate) fn into_arc(self) -> Option<Arc<DamageRects>> {
+        self.0
+    }
+
+    pub(crate) fn make_mut(&mut self, pool: &mut DamageRectsPool) -> &mut DamageRects {
+        let needs_copy = self
+            .0
+            .as_ref()
+            .is_some_and(|arc| Arc::strong_count(arc) > 1);
+        if needs_copy {
+            let mut fresh = pool.take();
+            if let Some(old) = self.0.as_deref() {
+                Arc::make_mut(&mut fresh).assign(old);
+            }
+            self.0 = Some(fresh);
+        } else if self.0.is_none() {
+            self.0 = Some(pool.take());
+        }
+        Arc::make_mut(self.0.as_mut().expect("shared rects slot populated"))
+    }
+}
+
 // A frame's damage that takes rects one at a time: it keeps between its
 // adds what their merges need, so a full damage finds its cheapest pair
 // without testing every pair again.
-#[derive(Default)]
 pub(crate) struct DamageBuilder {
-    rects: DamageRects,
+    rects: Arc<DamageRects>,
     partners: Option<Partners>,
+}
+
+impl Default for DamageBuilder {
+    fn default() -> Self {
+        Self {
+            rects: Arc::new(DamageRects::EMPTY),
+            partners: None,
+        }
+    }
 }
 
 impl DamageBuilder {
@@ -179,8 +314,28 @@ impl DamageBuilder {
         &self.rects
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.rects.clear();
+    pub(crate) fn share(&self) -> SharedRects {
+        SharedRects::from_arc(Arc::clone(&self.rects))
+    }
+
+    pub(crate) fn keep_within(&mut self, window: DeviceRect, pool: &mut DamageRectsPool) {
+        if self.rects.is_empty() {
+            return;
+        }
+        if Arc::strong_count(&self.rects) > 1 {
+            let mut fresh = pool.take();
+            Arc::make_mut(&mut fresh).assign(&self.rects);
+            self.rects = fresh;
+        }
+        Arc::make_mut(&mut self.rects).keep_within(window);
+    }
+
+    pub(crate) fn clear(&mut self, pool: &mut DamageRectsPool) {
+        if let Some(rects) = Arc::get_mut(&mut self.rects) {
+            rects.clear();
+        } else {
+            self.rects = pool.take();
+        }
         self.start_run();
     }
 
@@ -193,7 +348,7 @@ impl DamageBuilder {
     // Adds `rect`, grown out to whole pixels, as `Merge::add` merges it.
     pub(crate) fn add(&mut self, rect: DeviceRect) {
         Merge {
-            held: &mut self.rects,
+            held: Arc::make_mut(&mut self.rects),
             partners: &mut self.partners,
         }
         .add(rect);

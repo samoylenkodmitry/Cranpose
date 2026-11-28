@@ -1,4 +1,4 @@
-use std::rc::Weak;
+use std::{rc::Weak, sync::Arc};
 
 #[cfg(feature = "layer-tree")]
 use cranpose_render_common::graph::{LayerNode, RenderNode};
@@ -14,7 +14,7 @@ use crate::{
         LayerMotion, LayerScene, LayerSceneRecycler, ShownRecord, collect_overlay, collect_root,
     },
     fill_budget::FreshFillLimit,
-    frame::{Damage, DamageRects, ImageContent, PacketDamage},
+    frame::{Damage, DamageRects, DamageRectsPool, ImageContent, PacketDamage, SharedRects},
     frame_packet::{
         CancelReason, FramePacket, FrameSceneStorage, MAX_FRAMES_IN_FLIGHT, PresentOutcome,
         RenderReturns,
@@ -72,6 +72,10 @@ pub(crate) struct RendererFrontend {
     overlay_target: TargetState,
     // The window packets built last, which a window walk culls against.
     window: WindowPackets,
+    // Recycled `Arc<DamageRects>` buffers shared across packets and histories.
+    damage_pool: DamageRectsPool,
+    // Reusable scratch for predicted damage when a change escapes `begun`.
+    predict_scratch: DamageRects,
     // Whether the next window walk takes every record: an image refused a
     // culled packet.
     uncull_next: bool,
@@ -158,6 +162,8 @@ impl RendererFrontend {
             target: TargetState::default(),
             overlay_target: TargetState::default(),
             window: WindowPackets::default(),
+            damage_pool: DamageRectsPool::default(),
+            predict_scratch: DamageRects::default(),
             uncull_next: false,
             surface_epoch: 0,
             backdrops: false,
@@ -220,7 +226,7 @@ impl RendererFrontend {
         if window {
             if surface_epoch != self.surface_epoch {
                 self.surface_epoch = surface_epoch;
-                self.window.hold(None);
+                self.window.hold(None, &mut self.damage_pool);
             }
             self.begin_targets(TargetSetting {
                 viewport: (width, height),
@@ -233,27 +239,25 @@ impl RendererFrontend {
         self.returned_scenes = self.returned_scenes.saturating_sub(1);
         // The region starts from the areas the targets drew the changed
         // records in, which their ends add the new areas to.
-        let mut cull = None;
+        let mut cull: Option<Arc<DamageRects>> = None;
         if window {
-            let region = cull.insert(DamageRects::default());
-            if !self.cull_region(region) {
-                cull = None;
+            let mut region = self.damage_pool.take();
+            if self.cull_region(Arc::make_mut(&mut region)) {
+                cull = Some(region);
+            } else {
+                self.damage_pool.give(region);
             }
         }
         let mut overlay_damage = Damage::Full;
         let overlay = self.collect_overlays(root_scale, purpose, &mut overlay_damage);
-        // Built field by field: a constant of the whole packet damage would
-        // be copied in.
-        let mut damage = PacketDamage {
-            since: None,
-            damage: Damage::Full,
-        };
+        let mut damage = PacketDamage::WHOLE;
         let root = self.collect_scene(
             (width, height, root_scale),
             purpose,
             (overlay.as_deref(), &overlay_damage),
             (&mut damage, &mut cull),
         );
+        self.damage_pool.give_damage(overlay_damage);
         let after_root_collect = Instant::now();
         self.scene_recyclers[self.returned_scenes].clear();
         self.frame_sequence = self.frame_sequence.wrapping_add(1);
@@ -268,8 +272,17 @@ impl RendererFrontend {
         if window {
             self.window_packet_damage(&mut damage, draws);
         } else {
+            self.damage_pool.give_packet(damage);
             damage = self.window.capture_damage(draws);
         }
+        let culled = cull.map(|region| {
+            if region.is_empty() {
+                self.damage_pool.give(region);
+                SharedRects::EMPTY
+            } else {
+                SharedRects::from_arc(region)
+            }
+        });
         let packet = FramePacket {
             frame_id: self.frame_sequence,
             viewport: (width, height),
@@ -285,7 +298,7 @@ impl RendererFrontend {
             scene_update,
             damage,
             skipped: window && !self.target.records(),
-            culled: cull,
+            culled,
         };
         let after_build = Instant::now();
         if let Some(total_ms) = should_log_wgpu_render_stage(build_start, after_build) {
@@ -313,10 +326,15 @@ impl RendererFrontend {
             collect_overlay(overlay, (root_scale, records.then_some(shown)), recycler)
         });
         if window {
-            self.overlay_target
-                .end(&self.dev_overlay, overlay.as_deref(), damage);
+            self.overlay_target.end(
+                &self.dev_overlay,
+                overlay.as_deref(),
+                damage,
+                &mut self.damage_pool,
+            );
         } else {
-            *damage = Damage::Full;
+            self.damage_pool
+                .give_damage(std::mem::replace(damage, Damage::Full));
         }
         if let Some(overlay) = overlay.as_mut().filter(|_| records) {
             self.overlay_shown = std::mem::take(&mut overlay.shown);
@@ -336,16 +354,22 @@ impl RendererFrontend {
         (width, height, root_scale): (u32, u32, f32),
         purpose: PacketFor,
         (overlay, overlay_damage): (Option<&LayerScene>, &Damage),
-        (damage, cull): (&mut PacketDamage, &mut Option<DamageRects>),
+        (damage, cull): (&mut PacketDamage, &mut Option<Arc<DamageRects>>),
     ) -> Box<LayerScene> {
         let window = purpose == PacketFor::Window;
         let viewport = (width, height);
         damage.since = self.since();
         let next = self.frame_sequence.wrapping_add(1);
         if let Some(region) = cull.as_mut()
-            && !self.widen_by_predicted_repaint(region, next, overlay_damage, viewport, damage)
+            && !self.widen_by_predicted_repaint(
+                Arc::make_mut(region),
+                next,
+                damage.since,
+                overlay_damage,
+                viewport,
+            )
         {
-            *cull = None;
+            Self::drop_cull(&mut self.damage_pool, cull);
         }
         let store = self.scene.store();
         let root_layer = store.root_layer().expect("the scene has a root");
@@ -360,7 +384,9 @@ impl RendererFrontend {
         let mut again = false;
         let mut repaint = DamageRects::default();
         let root = loop {
-            let culled = cull.as_ref().map(|region| self.target.cull(store, region));
+            let culled = cull
+                .as_deref()
+                .map(|region| self.target.cull(store, region));
             let shown = records.then_some(&mut self.root_shown);
             let mut root = collect_root(
                 root_layer,
@@ -375,8 +401,15 @@ impl RendererFrontend {
                 break root;
             }
             if !again {
-                self.target.end(store, Some(&root), &mut damage.damage);
-                damage.damage.add(overlay_damage, viewport);
+                self.target.end(
+                    store,
+                    Some(&root),
+                    &mut damage.damage,
+                    &mut self.damage_pool,
+                );
+                damage
+                    .damage
+                    .add(overlay_damage, viewport, &mut self.damage_pool);
                 if records {
                     self.root_shown = std::mem::take(&mut root.shown);
                 }
@@ -384,24 +417,32 @@ impl RendererFrontend {
                 // The end widened the damage by the captures of the first
                 // walk's backdrops alone. The captures of the later walk's
                 // backdrops widen it again.
-                self.target.end_again(&root, &mut damage.damage);
-                damage.damage.add(overlay_damage, viewport);
+                self.target
+                    .end_again(&root, &mut damage.damage, &mut self.damage_pool);
+                damage
+                    .damage
+                    .add(overlay_damage, viewport, &mut self.damage_pool);
             }
             let Some(region) = cull.as_mut() else {
                 break root;
             };
             let repainted = !(overlay_backdrops || root.contains_backdrop())
-                && self
-                    .window
-                    .repaint(next, damage, viewport, self.landings, &mut repaint);
+                && self.window.repaint(
+                    next,
+                    damage,
+                    viewport,
+                    self.landings,
+                    &mut repaint,
+                    &mut self.damage_pool,
+                );
             if repainted && region.covers(&repaint) {
                 break root;
             }
             recycler.recycle(root);
             if repainted && !again {
-                region.add_all(&repaint);
+                Arc::make_mut(region).add_all(&repaint);
             } else {
-                *cull = None;
+                Self::drop_cull(&mut self.damage_pool, cull);
             }
             again = true;
             records = false;
@@ -413,35 +454,82 @@ impl RendererFrontend {
         root
     }
 
+    fn drop_cull(pool: &mut DamageRectsPool, cull: &mut Option<Arc<DamageRects>>) {
+        if let Some(dropped) = cull.take() {
+            pool.give(dropped);
+        }
+    }
+
     // Widens `region`, which a window walk culls to, by what the next image
     // repaints when the frame changes what the target predicts, so the walk
     // takes in the repaint without walking again; `false`, a walk of every
     // record, when the frame changes most of the window or that image
-    // repaints whole. The predicted damage goes into
-    // `packet`, the damage of the packet `next`, which the frame's own
-    // damage replaces after its walk.
+    // repaints whole.
     fn widen_by_predicted_repaint(
         &mut self,
         region: &mut DamageRects,
         next: u64,
+        since: Option<u64>,
         overlay_damage: &Damage,
         viewport: (u32, u32),
-        packet: &mut PacketDamage,
     ) -> bool {
-        match self
+        let prediction = self
             .target
-            .predict_damage(self.scene.store(), &mut packet.damage)
-        {
+            .predict_damage(self.scene.store(), &mut self.predict_scratch);
+        let predicted_in_scratch = match prediction {
             Prediction::Unknown => return true,
             Prediction::Whole => return false,
-            Prediction::Part => {}
-        }
-        packet.damage.add(overlay_damage, viewport);
+            Prediction::Begun => false,
+            Prediction::Scratch => true,
+        };
         let mut repaint = DamageRects::default();
-        if !self
-            .window
-            .repaint(next, packet, viewport, self.landings, &mut repaint)
-        {
+        let repainted = match overlay_damage {
+            Damage::Full | Damage::Skipped => return false,
+            Damage::Part(more) if more.is_empty() => {
+                let part = if predicted_in_scratch {
+                    &self.predict_scratch
+                } else {
+                    self.target.begun().expect("begun holds predicted areas")
+                };
+                let head = crate::frame::HeadDamage {
+                    frame: next,
+                    since,
+                    part,
+                };
+                self.window.repaint_rects(
+                    &head,
+                    viewport,
+                    self.landings,
+                    &mut repaint,
+                    &mut self.damage_pool,
+                )
+            }
+            Damage::Part(more) => {
+                if !predicted_in_scratch && let Some(begun) = self.target.begun() {
+                    self.predict_scratch.assign(begun);
+                }
+                if let Some(more) = more.as_rects() {
+                    self.predict_scratch.add_all(more);
+                }
+                let limit = crate::frame::FULL_SHARE * (viewport.0 as f32) * (viewport.1 as f32);
+                if self.predict_scratch.pixels() > limit {
+                    return false;
+                }
+                let head = crate::frame::HeadDamage {
+                    frame: next,
+                    since,
+                    part: &self.predict_scratch,
+                };
+                self.window.repaint_rects(
+                    &head,
+                    viewport,
+                    self.landings,
+                    &mut repaint,
+                    &mut self.damage_pool,
+                )
+            }
+        };
+        if !repainted {
             return false;
         }
         region.add_all(&repaint);
@@ -463,9 +551,11 @@ impl RendererFrontend {
         if std::mem::take(&mut self.held_still) {
             self.target.held_still();
         }
-        self.target.begin(self.scene.store(), setting);
+        self.target
+            .begin(self.scene.store(), setting, &mut self.damage_pool);
         self.scene.follow(self.target.followed());
-        self.overlay_target.begin(&self.dev_overlay, setting);
+        self.overlay_target
+            .begin(&self.dev_overlay, setting, &mut self.damage_pool);
         self.dev_overlay.follow(self.overlay_target.followed());
         if self.target.records() {
             self.scene.refresh_reach();
@@ -503,8 +593,10 @@ impl RendererFrontend {
     // packet that draws `draws`, and notes the packet built.
     fn window_packet_damage(&mut self, damage: &mut PacketDamage, draws: PacketDraws) {
         damage.since = self.since();
-        self.window.carry(damage, draws.viewport);
-        self.window.built(self.frame_sequence, damage, draws);
+        self.window
+            .carry(damage, draws.viewport, &mut self.damage_pool);
+        self.window
+            .built(self.frame_sequence, damage, draws, &mut self.damage_pool);
     }
 
     // Takes the window packet at `width` by `height` and draws it with
@@ -565,12 +657,15 @@ impl RendererFrontend {
     // Gives the scene of a packet nothing drew back to the recyclers. The
     // next window packet changes against what the packet changed against.
     pub(crate) fn recycle(&mut self, packet: FramePacket) {
-        self.window.went_back(packet.frame_id, packet.damage);
+        self.window
+            .went_back(packet.frame_id, packet.damage, &mut self.damage_pool);
+        let recycled_culled = packet.culled.and_then(SharedRects::into_arc);
         self.apply_returns(RenderReturns {
             scene: Some(FrameSceneStorage {
                 root: packet.root,
                 overlay: packet.overlay,
             }),
+            recycled_culled,
             ..RenderReturns::default()
         });
     }
@@ -578,13 +673,21 @@ impl RendererFrontend {
     // Forgets the frames the window's targets hold: the renderer let a
     // target's frame go.
     pub(crate) fn forget_held(&mut self) {
-        self.window.hold(None);
+        self.window.hold(None, &mut self.damage_pool);
     }
 
     pub(crate) fn apply_returns(&mut self, returns: RenderReturns) {
-        if let Some(drawn) = &returns.target {
+        if let Some(drawn) = returns.target {
             self.target.drawn(drawn);
-            self.window.hold(returns.held.as_ref());
+            self.window.hold(returns.held, &mut self.damage_pool);
+        } else if let Some(held) = returns.held {
+            self.damage_pool.give_damage(held.stand_ins);
+        }
+        if let Some(buf) = returns.recycled_damage {
+            self.damage_pool.give(buf);
+        }
+        if let Some(buf) = returns.recycled_culled {
+            self.damage_pool.give(buf);
         }
         if returns.outcome == PresentOutcome::Cancelled(CancelReason::NeedsWhole) {
             self.uncull_next = true;

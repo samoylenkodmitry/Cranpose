@@ -1,4 +1,6 @@
-use super::{COPY_COVERAGE, Damage, DeviceRect, FrameDamages, FrameWindow, Held, Since};
+use super::{
+    COPY_COVERAGE, Damage, DamageRectsPool, DeviceRect, FrameDamages, FrameWindow, Held, Since,
+};
 use crate::{collect::LayerScene, draw_pass::op_draw_bounds};
 
 // The frames drawn into presentable images whose pixels the renderer does
@@ -24,9 +26,11 @@ impl ClearedImages {
         &mut self,
         damages: &FrameDamages,
         frame: &FrameWindow<'_>,
+        pool: &mut DamageRectsPool,
     ) -> (Since, bool) {
-        let since = self.copied_damage(damages, self.kept, frame);
-        (since, keeps_copy(since, frame))
+        let since = self.copied_damage(damages, self.kept.as_ref(), frame, pool);
+        let keeping = keeps_copy(&since, frame);
+        (since, keeping)
     }
 
     /// What `frame`, drawn into the composition target that keeps the frame
@@ -36,10 +40,11 @@ impl ClearedImages {
     pub(crate) fn copied_damage(
         &self,
         damages: &FrameDamages,
-        kept: Option<Held>,
+        kept: Option<&Held>,
         frame: &FrameWindow<'_>,
+        pool: &mut DamageRectsPool,
     ) -> Since {
-        whole_when_lighter(damages.since(kept, frame), frame)
+        whole_when_lighter(damages.since(kept, frame, pool), frame)
     }
 
     /// Hands the frame just copied into the composition target to the
@@ -79,8 +84,8 @@ pub(crate) fn whole_when_lighter(since: Since, frame: &FrameWindow<'_>) -> Since
 // pipeline landed. A start draws its first frame whole once and copies it
 // into the images that follow, where each image would otherwise take the
 // whole window again.
-pub(crate) fn keeps_copy(since: Since, frame: &FrameWindow<'_>) -> bool {
-    match since.damage {
+pub(crate) fn keeps_copy(since: &Since, frame: &FrameWindow<'_>) -> bool {
+    match &since.damage {
         Damage::Part(_) => true,
         Damage::Full => since.own_sake.is_some() && !covers_less(frame),
         Damage::Skipped => false,

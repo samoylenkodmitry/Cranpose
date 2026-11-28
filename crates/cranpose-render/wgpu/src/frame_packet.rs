@@ -1,14 +1,16 @@
+use std::sync::Arc;
+
 use cranpose_render_common::scene_store::SceneVersion;
 
 use crate::{
     collect::{ChildLayer, LayerScene},
     fill_budget::FreshFillLimit,
-    frame::{Damage, DamageRects, PacketDamage},
+    frame::{Damage, DamageRects, PacketDamage, SharedRects},
     scene::{
         BackdropLayer, CompositorScene, DrawOp, EffectLayer, ImageDraw, RunDraw, ShadowDraw,
         TextDraw,
     },
-    target_state::TargetDrawn,
+    target_state::{DrawnKind, TargetDrawn},
 };
 
 pub(crate) const MAX_FRAMES_IN_FLIGHT: usize = 2;
@@ -87,7 +89,7 @@ pub(crate) struct FramePacket {
     pub(crate) skipped: bool,
     // The window rects the packet holds every draw within; `None` when it
     // holds every draw of the scene.
-    pub(crate) culled: Option<DamageRects>,
+    pub(crate) culled: Option<SharedRects>,
 }
 
 impl FramePacket {
@@ -151,9 +153,15 @@ impl RenderReturns {
     // What a target that keeps its frames returns for `packet` once it drew
     // the packet's damage over the frame before.
     pub(crate) fn drawn_in_place(packet: FramePacket) -> Self {
+        let damage_kind = DrawnKind::of(&packet.damage.damage);
+        let recycled_damage = match packet.damage.damage {
+            Damage::Part(rects) => rects.into_arc(),
+            Damage::Skipped | Damage::Full => None,
+        };
+        let recycled_culled = packet.culled.and_then(SharedRects::into_arc);
         Self {
             target: Some(TargetDrawn {
-                damage: packet.damage.damage,
+                damage: damage_kind,
                 skipped: packet.skipped,
                 knew_before: packet.damage.since.is_some(),
                 own_sake: None,
@@ -168,6 +176,8 @@ impl RenderReturns {
                 overlay: packet.overlay,
             }),
             frame_id: packet.frame_id,
+            recycled_damage,
+            recycled_culled,
             ..Self::default()
         }
     }
@@ -178,21 +188,11 @@ impl RenderReturns {
 // when they were drawn at different counts: a window frame draws the
 // damages since that frame and, after a landing, those parts again, or
 // whole when a frame may show one anywhere.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HeldWindow {
     pub(crate) oldest: u64,
     pub(crate) stand_ins: Damage,
     pub(crate) landings: Option<u64>,
-}
-
-impl HeldWindow {
-    // Takes the value of `other`; its stand-ins copy only the rects they
-    // hold.
-    pub(crate) fn assign(&mut self, other: &Self) {
-        self.oldest = other.oldest;
-        self.stand_ins.assign(&other.stand_ins);
-        self.landings = other.landings;
-    }
 }
 
 #[derive(Default)]
@@ -206,6 +206,10 @@ pub(crate) struct RenderReturns {
     // The oldest packet the window's next frame finds in its target, and
     // the parts it draws again; `None` when a target holds none known.
     pub(crate) held: Option<HeldWindow>,
+    // Displaced or returned `Arc<DamageRects>` buffers sent back to the
+    // producer's pool so steady frames never allocate.
+    pub(crate) recycled_damage: Option<Arc<DamageRects>>,
+    pub(crate) recycled_culled: Option<Arc<DamageRects>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) timings: PresentTimings,
 }

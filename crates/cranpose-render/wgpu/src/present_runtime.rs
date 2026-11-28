@@ -69,10 +69,6 @@ pub(crate) enum PresentControl {
     Shutdown,
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a frame's packet goes inline: a box would allocate each frame"
-)]
 pub(crate) enum PresentMsg {
     Control(PresentControl),
     Packet(FramePacket),
