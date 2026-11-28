@@ -5,7 +5,7 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::{NodeId, SlotId};
+use cranpose_core::{NodeId, RecyclableShell, SlotId};
 use cranpose_foundation::NodeCapabilities;
 use cranpose_ui_graphics::Size;
 use cranpose_ui_layout::{MeasurePolicy, Placement};
@@ -13,7 +13,7 @@ use cranpose_ui_layout::{MeasurePolicy, Placement};
 use super::{held_policy::held_policy, nodes::LayoutNode, scopes::BoxWithConstraintsScopeImpl};
 use crate::{
     composable,
-    modifier::Modifier,
+    modifier::{Modifier, ModifierSync},
     subcompose_layout::{
         Constraints, MeasurePolicy as SubcomposeMeasurePolicy, MeasureResult, SubcomposeLayoutNode,
         SubcomposeLayoutScope, SubcomposeMeasureScope, SubcomposeMeasureScopeImpl,
@@ -163,8 +163,14 @@ impl<P: MeasurePolicy + Clone + PartialEq> PolicyUpdate for P {
 pub(crate) trait NodeModifier {
     // The composition locals the modifier provides.
     fn provided_locals(&self) -> Vec<cranpose_core::ProvidedValue>;
-    // The modifier, for a node made new.
-    fn to_modifier(&self) -> Modifier;
+    // Fills a new layout node shell with this modifier.
+    fn fill_node(
+        &mut self,
+        node: &mut LayoutNode,
+        policy: Rc<dyn MeasurePolicy>,
+        environment: LayoutEnvironment,
+        shell: RecyclableShell,
+    );
     // Sets the modifier on `node`; a modifier may give its value to the node
     // and stay empty.
     fn set_on(&mut self, node: &mut LayoutNode);
@@ -175,8 +181,14 @@ impl NodeModifier for Modifier {
         self.provided_composition_locals()
     }
 
-    fn to_modifier(&self) -> Modifier {
-        self.clone()
+    fn fill_node(
+        &mut self,
+        node: &mut LayoutNode,
+        policy: Rc<dyn MeasurePolicy>,
+        environment: LayoutEnvironment,
+        shell: RecyclableShell,
+    ) {
+        node.fill(ModifierSync::Whole(self, None), policy, environment, shell);
     }
 
     fn set_on(&mut self, node: &mut LayoutNode) {
@@ -211,7 +223,7 @@ fn emit_layout_node(
     let provided = modifier.provided_locals();
     let emitted = Cell::new(Emitted::Kept);
     let fill = |node: &mut LayoutNode, shell| {
-        node.fill(&modifier.to_modifier(), policy.held(), environment, shell);
+        modifier.fill_node(node, policy.held(), environment, shell);
         let reads_locals = node
             .modifier_capabilities()
             .contains(NodeCapabilities::MODIFIER_LOCALS);

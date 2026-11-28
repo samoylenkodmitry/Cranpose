@@ -5,8 +5,9 @@ use std::{any::TypeId, cell::RefCell, rc::Rc};
 
 use super::{
     AnyModifierElement, DynModifierElement, ElementMaker, InvalidationKind, MAX_DELEGATE_DEPTH,
-    ModifierChainIter, ModifierChainNodeRef, ModifierNode, ModifierNodeContext, NodeCapabilities,
-    NodeMaker, NodePath, chain_node_ref::ChainPosition,
+    ModifierChainIter, ModifierChainNodeRef, ModifierNode, ModifierNodeContext,
+    ModifierNodeElement, NodeCapabilities, NodeMaker, NodePath, any_element::TypedModifierElement,
+    chain_node_ref::ChainPosition, modifier_element,
 };
 mod entry;
 mod entry_element;
@@ -401,6 +402,17 @@ impl ModifierNodeChain {
         context: &mut dyn ModifierNodeContext,
     ) {
         self.update_from_ref_iter(elements.iter(), context);
+    }
+
+    /// Reconciles the chain against `elements` followed by `tail`, keeping
+    /// `tail` on the stack when its node holds its values (`FROM_NODE`).
+    pub fn update_from_slice_with_tail<E: ModifierNodeElement>(
+        &mut self,
+        elements: &[DynModifierElement],
+        tail: E,
+        context: &mut dyn ModifierNodeContext,
+    ) {
+        in_place::update_from_slice_with_tail(self, elements, tail, context);
     }
 
     /// Updates in place the entries `changed` names, one bit an index, for

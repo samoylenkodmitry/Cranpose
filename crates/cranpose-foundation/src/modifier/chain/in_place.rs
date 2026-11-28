@@ -1,6 +1,8 @@
 use super::{
-    DynModifierElement, ElementMaker, EntryElement, ModifierNodeContext, ModifierNodeEntry,
-    request_update_auto_invalidations,
+    AnyModifierElement, DynModifierElement, ElementMaker, EntryElement, ModifierNodeChain,
+    ModifierNodeContext, ModifierNodeElement, ModifierNodeEntry, NodeCapabilities, NodeMaker,
+    RECONCILE_SCRATCH, TypedModifierElement, attach_node_tree, delegates, modifier_element,
+    new_entry, request_auto_invalidations, request_update_auto_invalidations,
 };
 
 // What updating an entry in place did to the chain's links.
@@ -11,6 +13,49 @@ pub(super) enum InPlace {
     // The entry's capabilities changed, or its updated node delegates and
     // may have changed its delegates: the chain links again.
     Relink,
+}
+
+fn update_node_entry_in_place(
+    entry: &mut ModifierNodeEntry,
+    element: &dyn AnyModifierElement,
+    maker: &dyn NodeMaker,
+    new_held: impl FnOnce() -> EntryElement,
+    context: &mut dyn ModifierNodeContext,
+) -> Option<InPlace> {
+    let ModifierNodeEntry::Node {
+        element: held,
+        node,
+        capabilities: held_capabilities,
+        ..
+    } = entry
+    else {
+        return None;
+    };
+    let view = held.view(node, *held_capabilities);
+    if view.element_type() != element.element_type()
+        || view.node_type() != maker.node_type()
+        || held.key() != element.key()
+        || !maker.can_update_node(&*node.borrow())
+    {
+        return None;
+    }
+    let same_element = view.equals(element);
+    let capabilities = element.capabilities();
+    let mut outcome = if capabilities == *held_capabilities {
+        InPlace::LinksHold
+    } else {
+        InPlace::Relink
+    };
+    if !same_element || element.requires_update() {
+        maker.update_node(&mut *node.borrow_mut());
+        *held = new_held();
+        request_update_auto_invalidations(element, context, capabilities);
+        node.borrow()
+            .for_each_delegate(&mut |_| outcome = InPlace::Relink);
+    }
+    *held_capabilities = capabilities;
+    node.borrow().node_state().set_capabilities(capabilities);
+    Some(outcome)
 }
 
 // Updates `entry` for `element` where it is, when the element is of the
@@ -35,41 +80,142 @@ pub(super) fn update_entry_in_place(
             }
             Some(InPlace::LinksHold)
         }
-        (
-            ModifierNodeEntry::Node {
-                element: held,
-                node,
-                capabilities: held_capabilities,
-                ..
-            },
-            ElementMaker::Node(maker),
-        ) => {
-            let view = held.view(node, *held_capabilities);
-            if view.element_type() != element.element_type()
-                || view.node_type() != maker.node_type()
-                || held.key() != element.key()
-                || !maker.can_update_node(&*node.borrow())
-            {
-                return None;
-            }
-            let same_element = view.equals(&**element);
-            let capabilities = element.capabilities();
-            let mut outcome = if capabilities == *held_capabilities {
-                InPlace::LinksHold
-            } else {
-                InPlace::Relink
-            };
-            if !same_element || element.requires_update() {
-                maker.update_node(&mut *node.borrow_mut());
-                *held = EntryElement::new(element, maker);
-                request_update_auto_invalidations(&**element, context, capabilities);
-                node.borrow()
-                    .for_each_delegate(&mut |_| outcome = InPlace::Relink);
-            }
-            *held_capabilities = capabilities;
-            node.borrow().node_state().set_capabilities(capabilities);
-            Some(outcome)
-        }
+        (entry, ElementMaker::Node(maker)) => update_node_entry_in_place(
+            entry,
+            &**element,
+            maker,
+            || EntryElement::new(element, maker),
+            context,
+        ),
         _ => None,
     }
+}
+
+fn build_with_stack_tail(
+    chain: &mut ModifierNodeChain,
+    elements: &[DynModifierElement],
+    held_tail: EntryElement,
+    tail_caps: NodeCapabilities,
+    tail_maker: &dyn NodeMaker,
+    context: &mut dyn ModifierNodeContext,
+) {
+    chain.entries.reserve_exact(elements.len() + 1);
+    let mut capabilities = NodeCapabilities::empty();
+    let mut delegating = false;
+    for element in elements {
+        let (entry, delegated) = new_entry(element, context, chain.attached);
+        capabilities |= entry.capabilities();
+        delegating |= delegated;
+        chain.entries.push(entry);
+    }
+    let tail_entry = ModifierNodeEntry::of_stack_node(held_tail, tail_maker, tail_caps);
+    let tail_delegating = tail_entry.node().is_some_and(|node| {
+        let mut node = node.borrow_mut();
+        if chain.attached {
+            attach_node_tree(&mut *node, context);
+        }
+        tail_maker.update_node(&mut *node);
+        delegates(&*node)
+    });
+    capabilities |= tail_entry.capabilities();
+    delegating |= tail_delegating;
+    chain.entries.push(tail_entry);
+    request_auto_invalidations(context, capabilities);
+    if delegating {
+        chain.order_with_delegates();
+    } else {
+        chain.delegated_order = None;
+    }
+    chain.link_aggregates();
+}
+
+fn rebuild_from<'a, I>(
+    chain: &mut ModifierNodeChain,
+    fail_idx: usize,
+    tail: I,
+    context: &mut dyn ModifierNodeContext,
+) where
+    I: Iterator<Item = &'a DynModifierElement>,
+{
+    let mut scratch = RECONCILE_SCRATCH
+        .try_with(|scratch| std::mem::take(&mut *scratch.borrow_mut()))
+        .unwrap_or_default();
+    scratch.elements.clear();
+    scratch.elements.extend(tail.cloned());
+    chain.rebuild_tail(fail_idx, context, &mut scratch);
+    scratch.elements.clear();
+    scratch.final_slots.clear();
+    if let Ok(()) = RECONCILE_SCRATCH.try_with(|slot| *slot.borrow_mut() = scratch) {}
+}
+
+// Reconciles `chain` against `elements` followed by `tail` without boxing
+// `tail` into an `Rc` when `tail` is held by its node (`FROM_NODE`) and the
+// chain either builds fresh or updates every slot in place.
+pub(super) fn update_from_slice_with_tail<E: ModifierNodeElement>(
+    chain: &mut ModifierNodeChain,
+    elements: &[DynModifierElement],
+    tail: E,
+    context: &mut dyn ModifierNodeContext,
+) {
+    if E::FROM_NODE.is_none() || tail.key().is_some() {
+        let tail = modifier_element(tail);
+        chain.update_from_ref_iter(elements.iter().chain(std::iter::once(&tail)), context);
+        return;
+    }
+    let typed = TypedModifierElement::new(tail);
+    let Some(held_tail) = EntryElement::new_stack(&typed) else {
+        let tail = modifier_element(typed.into_inner());
+        chain.update_from_ref_iter(elements.iter().chain(std::iter::once(&tail)), context);
+        return;
+    };
+    if chain.entries.is_empty() {
+        build_with_stack_tail(
+            chain,
+            elements,
+            held_tail,
+            typed.capabilities(),
+            &typed,
+            context,
+        );
+        return;
+    }
+    if chain.entries.len() == elements.len() + 1 {
+        let mut relink = false;
+        let mut fail_idx = None;
+        for (idx, element) in elements.iter().enumerate() {
+            match update_entry_in_place(&mut chain.entries[idx], element, context) {
+                Some(outcome) => relink |= outcome == InPlace::Relink,
+                None => {
+                    fail_idx = Some(idx);
+                    break;
+                }
+            }
+        }
+        if fail_idx.is_none()
+            && let Some(outcome) = update_node_entry_in_place(
+                &mut chain.entries[elements.len()],
+                &typed,
+                &typed,
+                || held_tail,
+                context,
+            )
+        {
+            relink |= outcome == InPlace::Relink;
+            if relink {
+                chain.sync_chain_links();
+            }
+            return;
+        }
+        let fail_at = fail_idx.unwrap_or(elements.len());
+        let tail = modifier_element(typed.into_inner());
+        rebuild_from(
+            chain,
+            fail_at,
+            elements.iter().skip(fail_at).chain(std::iter::once(&tail)),
+            context,
+        );
+        return;
+    }
+    let tail = modifier_element(typed.into_inner());
+    chain.update_from_ref_iter(elements.iter().chain(std::iter::once(&tail)), context);
 }

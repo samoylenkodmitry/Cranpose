@@ -160,3 +160,75 @@ fn a_plain_element_compares_its_floats_as_compose_data_classes() {
     assert!(!needs_measure, "a NaN equals itself");
     assert!(held == Modifier::empty().padding(f32::NAN));
 }
+
+fn text_modifier(variant: usize) -> Modifier {
+    match variant % 5 {
+        0 => Modifier::empty(),
+        1 => Modifier::empty().padding(6.0),
+        2 => Modifier::empty().padding(6.0).background(RED),
+        3 => Modifier::empty().size_points(80.0, 24.0),
+        _ => Modifier::empty()
+            .padding(2.0)
+            .size_points(90.0, 30.0)
+            .background(BLUE),
+    }
+}
+
+fn text_subject(variant: usize) {
+    let label = ["alpha", "beta gamma", "delta", "alpha"][variant % 4];
+    Box(
+        Modifier::empty().content_description("wrapper"),
+        BoxSpec::default(),
+        move || {
+            Text(label, text_modifier(variant), TextStyle::default());
+        },
+    );
+}
+
+#[test]
+fn text_modifier_transitions_across_empty_and_chains_match_fresh_composition() {
+    let state = Rc::new(Cell::new(None));
+    let slot = Rc::clone(&state);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let variant = cranpose_core::rememberMutableStateOf(|| 0_usize);
+        slot.set(Some(variant));
+        text_subject(variant.get());
+    });
+    layout_composition(&mut composition, VIEWPORT);
+    let variant = state.get().expect("variant state");
+    // Exercises empty->empty (text changes), empty->single, single->multi,
+    // multi->size, size->empty, and returning to the same text with new modifier.
+    for value in [5, 1, 2, 6, 3, 4, 0, 10, 2, 7, 0] {
+        variant.set(value);
+        while composition.process_invalid_scopes().expect("recompose") {}
+        let layout = layout_composition(&mut composition, VIEWPORT);
+        let mut fresh_comp = cranpose_ui::run_test_composition(move || text_subject(value));
+        let fresh = layout_composition(&mut fresh_comp, VIEWPORT);
+        let kept = subject_box(&layout);
+        let made = subject_box(&fresh);
+        assert_eq!(rect(kept), rect(made), "text rect after variant {value}");
+        assert_eq!(
+            kept.node_data
+                .modifier_slices()
+                .text_content()
+                .map(|text| text.to_string()),
+            made.node_data
+                .modifier_slices()
+                .text_content()
+                .map(|text| text.to_string()),
+            "text content after variant {value}"
+        );
+        let held = composition
+            .applier_mut()
+            .with_node::<LayoutNode, _>(kept.node_id, |node| node.modifier())
+            .expect("the subject is a layout node");
+        let fresh_held = fresh_comp
+            .applier_mut()
+            .with_node::<LayoutNode, _>(made.node_id, |node| node.modifier())
+            .expect("the fresh subject is a layout node");
+        assert!(
+            held == fresh_held,
+            "held modifier matches fresh for variant {value}"
+        );
+    }
+}

@@ -50,6 +50,21 @@ impl ModifierNodeEntry {
         }
     }
 
+    pub(super) fn of_stack_node(
+        element: EntryElement,
+        maker: &dyn NodeMaker,
+        capabilities: NodeCapabilities,
+    ) -> Self {
+        let node = maker.create_node();
+        node.borrow().node_state().set_capabilities(capabilities);
+        Self::Node {
+            element,
+            node,
+            capabilities,
+            aggregate: NodeCapabilities::empty(),
+        }
+    }
+
     pub(super) fn of_plain(value: &dyn PlainValue) -> Self {
         let fns = value.fns();
         let mut words = [0; PLAIN_WORDS_MAX];

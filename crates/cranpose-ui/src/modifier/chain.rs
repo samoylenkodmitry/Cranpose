@@ -99,6 +99,14 @@ pub(crate) enum InPlaceReach {
     Resolved,
 }
 
+// How a layout node updates its modifier chain: from a whole modifier (with an
+// optional in-place update mask), or from a caller modifier followed by a
+// stack-held text element.
+pub(crate) enum ModifierSync<'a> {
+    Whole(&'a Modifier, Option<InPlaceUpdate>),
+    WithText(&'a Modifier, TextModifierElement),
+}
+
 /// An update in place of a modifier's chain: how far it reaches, and the
 /// elements whose nodes take it, one bit an element index.
 #[derive(Clone, Copy)]
@@ -291,6 +299,34 @@ impl ModifierChainHandle {
         self.chain.invalidate_last(context);
     }
 
+    // Applies `sync` to the chain; returns whether an in-place update ran and
+    // any modifier-local invalidations.
+    pub(crate) fn apply_sync(
+        &mut self,
+        sync: ModifierSync<'_>,
+        resolver: &mut ModifierLocalAncestorResolver<'_>,
+        context: &mut BasicModifierNodeContext,
+    ) -> (bool, ModifierInvalidations) {
+        match sync {
+            ModifierSync::Whole(modifier, in_place) => {
+                let updated = in_place
+                    .is_some_and(|update| self.update_elements_in_place(modifier, update, context));
+                if updated {
+                    (true, ModifierInvalidations::new())
+                } else {
+                    (
+                        false,
+                        self.update_with_resolver(modifier, resolver, context),
+                    )
+                }
+            }
+            ModifierSync::WithText(modifier, text) => (
+                false,
+                self.update_with_tail_resolver(modifier, text, resolver, context),
+            ),
+        }
+    }
+
     /// Reconciles the chain with `modifier`, its nodes asking `context` for
     /// what they invalidate. Returns the invalidations of its modifier locals.
     pub(crate) fn update_with_resolver(
@@ -302,6 +338,30 @@ impl ModifierChainHandle {
         self.revision = PackedU64::new(next_revision());
         self.chain
             .update_from_ref_iter(modifier.iter_elements(), context);
+        self.finish_update(modifier, resolver, context)
+    }
+
+    // Reconciles the chain with `modifier` followed by `tail`, keeping `tail`
+    // on the stack without allocating an `Rc` when its node holds its values.
+    pub(crate) fn update_with_tail_resolver<E: cranpose_foundation::ModifierNodeElement>(
+        &mut self,
+        modifier: &Modifier,
+        tail: E,
+        resolver: &mut ModifierLocalAncestorResolver<'_>,
+        context: &mut BasicModifierNodeContext,
+    ) -> ModifierInvalidations {
+        self.revision = PackedU64::new(next_revision());
+        self.chain
+            .update_from_slice_with_tail(modifier.as_elements(), tail, context);
+        self.finish_update(modifier, resolver, context)
+    }
+
+    fn finish_update(
+        &mut self,
+        modifier: &Modifier,
+        resolver: &mut ModifierLocalAncestorResolver<'_>,
+        context: &mut BasicModifierNodeContext,
+    ) -> ModifierInvalidations {
         #[cfg(feature = "inspection")]
         {
             self.inspector = inspector_of(modifier);
@@ -388,6 +448,11 @@ impl ModifierChainHandle {
     // The node after `modifier`'s elements, when the chain holds them, as
     // they compare equal, and that one node more.
     pub(crate) fn node_after(&self, modifier: &Modifier) -> Option<&Rc<RefCell<dyn ModifierNode>>> {
+        if modifier.is_empty() {
+            return (self.chain.len() == 1)
+                .then(|| self.chain.get_node_rc(0))
+                .flatten();
+        }
         let elements = modifier.as_elements();
         element_match::elements_match_but_last(
             self.chain.held_elements(),
@@ -396,6 +461,31 @@ impl ModifierChainHandle {
         )
         .then(|| self.chain.get_node_rc(elements.len()))
         .flatten()
+    }
+
+    // Whether the chain matches `modifier` followed by `tail` structurally
+    // (layout-affecting elements and `tail` are unchanged).
+    pub(crate) fn matches_structural_with_tail<E: cranpose_foundation::ModifierNodeElement>(
+        &self,
+        modifier: &Modifier,
+        tail: &E,
+    ) -> bool {
+        let elements = modifier.as_elements();
+        if self.chain.len() != elements.len() + 1 {
+            return false;
+        }
+        let last_equal = self.chain.get_node_rc(elements.len()).is_some_and(|node| {
+            node.borrow()
+                .as_any()
+                .downcast_ref::<E::Node>()
+                .is_some_and(|typed| tail.equals_node(typed))
+        });
+        last_equal
+            && element_match::elements_match_but_last(
+                self.chain.held_elements(),
+                elements,
+                ElementMatch::Structural,
+            )
     }
 
     // How `modifier`'s elements compare with the chain's, for a set of it.

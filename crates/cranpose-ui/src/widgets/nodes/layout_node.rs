@@ -16,10 +16,11 @@ mod tree_node;
 use crate::{
     layout::LayoutRuntimeState,
     modifier::{
-        InPlaceUpdate, Modifier, ModifierChainHandle, ModifierLocalToken, ModifierLocalsHandle,
-        ModifierNodeSlices, Point, ResolvedModifiers, Size,
+        Modifier, ModifierChainHandle, ModifierLocalToken, ModifierLocalsHandle,
+        ModifierNodeSlices, ModifierSync, Point, ResolvedModifiers, Size,
     },
     render_state::AppContext,
+    text_modifier_node::TextModifierElement,
     widgets::{
         layout::LayoutEnvironment,
         nodes::{
@@ -138,7 +139,7 @@ impl LayoutNode {
     // when nothing else holds them; a fresh shell shares the thread's.
     pub(crate) fn fill(
         &mut self,
-        modifier: &Modifier,
+        sync: ModifierSync<'_>,
         measure_policy: Rc<dyn MeasurePolicy>,
         environment: LayoutEnvironment,
         shell: RecyclableShell,
@@ -195,7 +196,7 @@ impl LayoutNode {
         {
             *source_trace = cranpose_core::source_trace::current_source_trace();
         }
-        self.sync_modifier_chain(modifier, None);
+        self.sync_modifier_chain(sync);
     }
 
     fn new_with_virtual(
@@ -206,7 +207,7 @@ impl LayoutNode {
     ) -> Self {
         let parts = Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)));
         let mut node = Self::without_modifier(parts, is_virtual, environment);
-        node.sync_modifier_chain(&modifier, None);
+        node.sync_modifier_chain(ModifierSync::Whole(&modifier, None));
         node
     }
 
@@ -250,9 +251,7 @@ impl LayoutNode {
         self.modifier_chain.modifier()
     }
 
-    /// Replaces the node's modifier and updates its modifier chain, invalidating the work that the
-    /// change affects.
-    pub fn set_modifier(&mut self, modifier: Modifier) {
+    fn record_source_trace(&mut self) {
         #[cfg(feature = "inspection")]
         {
             let trace = cranpose_core::source_trace::current_source_trace();
@@ -260,23 +259,46 @@ impl LayoutNode {
                 self.source_trace = trace;
             }
         }
+    }
+
+    fn reads_modifier_locals(&self) -> bool {
+        self.modifier_capabilities()
+            .contains(NodeCapabilities::MODIFIER_LOCALS)
+    }
+
+    /// Replaces the node's modifier and updates its modifier chain, invalidating the work that the
+    /// change affects.
+    pub fn set_modifier(&mut self, modifier: Modifier) {
+        self.record_source_trace();
         // An equal modifier leaves every element's node as it was. Only a
         // chain reading modifier locals resyncs, since its parent may now
         // provide others.
         let matched = self.modifier_chain.match_for_set(&modifier);
-        if matched.equal
-            && !self
-                .modifier_capabilities()
-                .contains(NodeCapabilities::MODIFIER_LOCALS)
-        {
+        if matched.equal && !self.reads_modifier_locals() {
             return;
         }
         // A change only in elements nothing else reads, as a ticker's text
         // or an animated size, keeps the slices the chain gave.
         let update = matched.in_place;
         let modifier_changed = update.is_some() || !matched.structural;
-        self.sync_modifier_chain(&modifier, update);
+        self.sync_modifier_chain(ModifierSync::Whole(&modifier, update));
         if modifier_changed {
+            self.parts.cache().clear();
+            self.request_semantics_update();
+        }
+    }
+
+    pub(crate) fn set_modifier_with_text(
+        &mut self,
+        modifier: &Modifier,
+        text: TextModifierElement,
+    ) {
+        self.record_source_trace();
+        let structural = self
+            .modifier_chain
+            .matches_structural_with_tail(modifier, &text);
+        self.sync_modifier_chain(ModifierSync::WithText(modifier, text));
+        if !structural {
             self.parts.cache().clear();
             self.request_semantics_update();
         }
@@ -290,19 +312,14 @@ impl LayoutNode {
         &self,
         modifier: &Modifier,
     ) -> Option<&Rc<RefCell<dyn cranpose_foundation::ModifierNode>>> {
-        if self
-            .modifier_capabilities()
-            .contains(NodeCapabilities::MODIFIER_LOCALS)
-        {
+        if self.reads_modifier_locals() {
             return None;
         }
         self.modifier_chain.node_after(modifier)
     }
 
-    // Reconciles the chain with `modifier`. `in_place` says how far the
-    // change reaches when the modifier changed only in elements the chain can
-    // update in place: when it does, the current slices are kept.
-    fn sync_modifier_chain(&mut self, modifier: &Modifier, in_place: Option<InPlaceUpdate>) {
+    // Reconciles the chain with `sync`; an in-place update keeps the current slices.
+    fn sync_modifier_chain(&mut self, sync: ModifierSync<'_>) {
         let prev_caps = self.modifier_capabilities();
         let start_parent = self.parent();
         let mut resolver = move |token: &ModifierLocalToken| {
@@ -311,21 +328,10 @@ impl LayoutNode {
         self.modifier_chain
             .set_debug_logging(self.debug_modifiers.get());
         let mut context = self.modifier_chain.context(self.id.get());
-        let in_place = in_place.is_some_and(|update| {
+        let (in_place, modifier_local_invalidations) =
             self.modifier_chain
-                .update_elements_in_place(modifier, update, &mut context)
-        });
-        let modifier_local_invalidations = if in_place {
-            ModifierInvalidations::new()
-        } else {
-            self.modifier_chain
-                .update_with_resolver(modifier, &mut resolver, &mut context)
-        };
-        if prev_caps.contains(NodeCapabilities::WINDOW_ROOT)
-            != self
-                .modifier_capabilities()
-                .contains(NodeCapabilities::WINDOW_ROOT)
-        {
+                .apply_sync(sync, &mut resolver, &mut context);
+        if prev_caps.contains(NodeCapabilities::WINDOW_ROOT) != self.is_window_root() {
             self.note_semantics_layout_change();
         }
         // An element updated in place reaches nothing, so the update leaves
@@ -971,7 +977,7 @@ impl Clone for LayoutNode {
             modifier_slices_dirty: Cell::new(true),
             parts: Rc::clone(&self.parts),
         };
-        node.sync_modifier_chain(&self.modifier(), None);
+        node.sync_modifier_chain(ModifierSync::Whole(&self.modifier(), None));
         node
     }
 }

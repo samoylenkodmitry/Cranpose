@@ -168,6 +168,12 @@ impl Modifier {
         Self { kind }
     }
 
+    // Whether the modifier carries no elements.
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self.kind, ModifierKind::Empty)
+    }
+
     /// How many elements the modifier holds.
     pub(crate) fn element_count(&self) -> usize {
         self.as_elements().len()
@@ -177,6 +183,7 @@ impl Modifier {
         self.as_elements().iter()
     }
 
+    #[inline]
     pub(crate) fn provided_composition_locals(&self) -> Vec<ProvidedValue> {
         let provides = match &self.kind {
             ModifierKind::Empty => false,
@@ -186,6 +193,12 @@ impl Modifier {
         if !provides {
             return Vec::new();
         }
+        self.collect_provided_composition_locals()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn collect_provided_composition_locals(&self) -> Vec<ProvidedValue> {
         self.iter_elements()
             .flat_map(|element| element.provided_composition_locals())
             .collect()

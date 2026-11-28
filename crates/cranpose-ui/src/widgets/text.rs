@@ -5,17 +5,20 @@
 //! concerns: MeasurePolicy handles child layout, while TextModifierNode handles text content
 //! measurement, drawing, and semantics.
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{rc::Rc, sync::Arc};
 
-use cranpose_core::{MutableState, NodeId, State};
-use cranpose_foundation::modifier_element;
+use cranpose_core::{MutableState, NodeId, RecyclableShell, State};
+use cranpose_ui_layout::MeasurePolicy;
 
 use crate::{
     density::Density,
-    modifier::Modifier,
+    modifier::{Modifier, ModifierSync},
     text::{TextLayoutOptions, TextOptions, TextOverflow, TextStyle},
     text_modifier_node::{TextModifierElement, TextModifierNode, shared_text_style},
-    widgets::{layout::NodeModifier, nodes::LayoutNode},
+    widgets::{
+        layout::{LayoutEnvironment, NodeModifier},
+        nodes::LayoutNode,
+    },
 };
 
 /// Text produced by a callback that runs each time the text composes, so state read in the callback
@@ -257,12 +260,6 @@ impl IntoTextSource for DynamicTextSource {
     }
 }
 
-// The modifier of a text's node: the caller's `modifier`, then the text's
-// `element`.
-fn text_node_modifier(modifier: Modifier, element: TextModifierElement) -> Modifier {
-    modifier.then(Modifier::from_dyn_element(modifier_element(element)))
-}
-
 // The style and options a text lays out with: the style in the locale in
 // force, where the app localizes, and the options normalized.
 fn text_layout_inputs(
@@ -302,30 +299,21 @@ where
 // them already. A node that shows another text takes the text in place.
 struct TextNodeModifier {
     modifier: Modifier,
-    // The text as the widget has it, until a node takes it: then the string
-    // the node shows.
-    text: RefCell<StaticText>,
+    // The text as the widget has it, until a node takes it.
+    text: StaticText,
     style: Arc<TextStyle>,
     options: TextLayoutOptions,
     density: Density,
 }
 
 impl TextNodeModifier {
-    // The text as a node shows it, which the modifier compares from then
-    // on: a node made for the modifier may take it once more.
-    fn shared_text(&self) -> crate::text::AnnotatedString {
-        let mut text = self.text.borrow_mut();
-        if let StaticText::Annotated(shown) = &*text {
-            return shown.clone();
-        }
-        let shown = std::mem::take(&mut *text).into_annotated();
-        *text = StaticText::Annotated(shown.clone());
-        shown
-    }
-
-    fn element(&self) -> TextModifierElement {
+    fn take_element(&mut self) -> TextModifierElement {
+        let text = match std::mem::take(&mut self.text) {
+            StaticText::Annotated(shown) => shown,
+            other => other.into_annotated(),
+        };
         TextModifierElement::with_shared_style(
-            self.shared_text(),
+            text,
             Arc::clone(&self.style),
             self.options,
             self.density,
@@ -342,14 +330,13 @@ impl TextNodeModifier {
         let last = node.node_after(&self.modifier)?;
         let mut last = last.borrow_mut();
         let text_node = last.as_any_mut().downcast_mut::<TextModifierNode>()?;
-        let text = self.text.get_mut();
-        if text_node.shows(text, &self.style, self.options, self.density) {
+        if text_node.shows(&self.text, &self.style, self.options, self.density) {
             return Some(false);
         }
         if cfg!(feature = "inspection") {
             return None;
         }
-        let shown = std::mem::take(text).into_annotated();
+        let shown = std::mem::take(&mut self.text).into_annotated();
         text_node.show(shown, &self.style, self.options, self.density);
         Some(true)
     }
@@ -360,8 +347,20 @@ impl NodeModifier for TextNodeModifier {
         self.modifier.provided_composition_locals()
     }
 
-    fn to_modifier(&self) -> Modifier {
-        text_node_modifier(self.modifier.clone(), self.element())
+    fn fill_node(
+        &mut self,
+        node: &mut LayoutNode,
+        policy: Rc<dyn MeasurePolicy>,
+        environment: LayoutEnvironment,
+        shell: RecyclableShell,
+    ) {
+        let element = self.take_element();
+        node.fill(
+            ModifierSync::WithText(&self.modifier, element),
+            policy,
+            environment,
+            shell,
+        );
     }
 
     fn set_on(&mut self, node: &mut LayoutNode) {
@@ -370,7 +369,10 @@ impl NodeModifier for TextNodeModifier {
         match self.show_in(node) {
             Some(true) => node.note_last_node_updated(),
             Some(false) => {}
-            None => node.set_modifier(self.to_modifier()),
+            None => {
+                let element = self.take_element();
+                node.set_modifier_with_text(&self.modifier, element);
+            }
         }
     }
 }
@@ -378,7 +380,7 @@ impl NodeModifier for TextNodeModifier {
 // The text widget of a fixed text, named `Text` for the source traces
 // inspection shows.
 mod static_text {
-    use std::{cell::RefCell, sync::Arc};
+    use std::sync::Arc;
 
     use cranpose_core::NodeId;
 
@@ -405,7 +407,7 @@ mod static_text {
         compose_empty_layout(
             TextNodeModifier {
                 modifier,
-                text: RefCell::new(text),
+                text,
                 style,
                 options,
                 density: environment.density,
@@ -420,7 +422,7 @@ mod static_text {
 // read recomposes alone, or one in a selection container, which remembers
 // its place in the container's selection.
 mod text_group {
-    use std::{cell::RefCell, sync::Arc};
+    use std::sync::Arc;
 
     use cranpose_core::NodeId;
 
@@ -471,7 +473,7 @@ mod text_group {
         compose_empty_layout(
             TextNodeModifier {
                 modifier,
-                text: RefCell::new(StaticText::Annotated(text)),
+                text: StaticText::Annotated(text),
                 style,
                 options,
                 density: environment.density,
