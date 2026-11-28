@@ -1915,6 +1915,7 @@ impl GpuRenderer {
         page: Rc<OffscreenTarget>,
         output: OutputStep<'_>,
     ) -> Result<(), String> {
+        let scene_motion = draw.scene_motion;
         FrameExecutor::new(self, recorder).render_frame(
             draw.root,
             draw.overlay,
@@ -1923,7 +1924,6 @@ impl GpuRenderer {
             wgpu::LoadOp::Clear(draw.clear),
             draw.repaint,
         )?;
-        self.depth_targets.clear_unwritten_host(recorder);
         match output {
             OutputStep::None => {}
             OutputStep::Convert {
@@ -1960,7 +1960,7 @@ impl GpuRenderer {
         self.stage_frame_uploads(recorder);
         self.pipelines.shape_pipelines.build_wanted();
         self.depth_gate.end_frame();
-        self.pipelines.compiler.end_frame(draw.scene_motion);
+        self.pipelines.compiler.end_frame(scene_motion);
         self.viewport_uniforms.uploads.finish_frame();
         self.run_store.finish_frame();
         Ok(())

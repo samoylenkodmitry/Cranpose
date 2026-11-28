@@ -511,6 +511,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return None;
         }
         let mut drew = 0_u8;
+        let depth = target.depth_for_pass(|| self.renderer.depth_targets.note_host_written());
         let resolved = self.scene_resolved(target);
         let samples = target.samples;
         let renderer = &*self.renderer;
@@ -528,9 +529,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             )
         });
         let colour = target.colour(resolved.as_deref());
-        let mut render_pass =
-            self.recorder
-                .begin_scene_pass("Scene Surfaces", colour, target.depth());
+        let mut render_pass = self
+            .recorder
+            .begin_scene_pass("Scene Surfaces", colour, depth);
         render_pass.set_bind_group(2, shadow_group, &[]);
         for (index, step) in steps.iter().enumerate() {
             // A pipeline no surface takes is not asked for, so never compiles.
@@ -573,9 +574,6 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
         drop(render_pass);
         self.recorder.record_pass();
-        if target.keeps_depth() {
-            self.renderer.depth_targets.note_host_written();
-        }
         pass.pending.extend(target.composite(resolved));
         Some(drew)
     }

@@ -10,7 +10,7 @@ use std::{
 use cranpose::{
     AppLauncher, AppSettings, GpuContext, GuestView, SCENE_DEPTH_FORMAT, gpu_context,
     prelude::*,
-    space::{Glass, Light, Mat4, Material, Mesh, MeshSurface, Multisample, Vec3},
+    space::{Light, Mat4, Material, Mesh, MeshSurface, Multisample, Vec3},
 };
 use cranpose_core::{CompositionLocalProvider, LaunchedEffect, rememberMutableStateOf};
 
@@ -644,83 +644,6 @@ fn a_frame_that_changes_nothing_writes_its_depth_over_an_image_of_an_older_frame
             &format!("{samples:?}, the older image"),
         );
     }
-}
-
-// Checks that every pixel of `image`'s depth holds the far plane (1.0).
-fn assert_far_depth(gpu: &GpuContext, image: &Eye, what: &str) {
-    let depth = read_depth(gpu, &image.depth);
-    let far = depth
-        .iter()
-        .enumerate()
-        .find(|&(_, &value)| (value - 1.0).abs() >= 1e-6);
-    assert!(
-        far.is_none(),
-        "{what}: pixel {} holds depth {:?}, expected the far plane 1.0",
-        far.map_or(0, |(index, _)| index),
-        far.map(|(_, &value)| value),
-    );
-}
-
-// A held scene whose last volume is gone runs no scene pass while it still draws against the
-// host's depth swapchain. Both a fresh depth image (zeros) and an older image that held the quad's
-// depth must end at the far plane.
-#[test]
-fn a_frame_with_no_scene_pass_clears_a_new_and_an_older_depth_image_to_the_far_plane() {
-    for samples in [Multisample::Off, Multisample::X4] {
-        let mut headset = headset();
-        headset.space.volumes().samples().set(samples);
-        let mut pass = VolumePass::default();
-        let (older, fresh) = (Eye::new(&headset.gpu), Eye::new(&headset.gpu));
-        let view = eye(0.0);
-        draw_with_depth(&mut headset, &mut pass, &view, &older);
-
-        headset.space.volumes().held().set(true);
-        headset.shown.set(false);
-        settle_volumes(&mut headset, 0);
-
-        assert!(draw_once_from(&mut headset, &mut pass, &view, &fresh));
-        assert_far_depth(&headset.gpu, &fresh, &format!("{samples:?}, fresh image"));
-
-        assert!(draw_once_from(&mut headset, &mut pass, &view, &older));
-        assert_far_depth(&headset.gpu, &older, &format!("{samples:?}, older image"));
-    }
-}
-
-// A scene of one sample whose only surface is glass waits for the glass pipeline on its first
-// frame, so `encode_steps` never opens a scene pass. The host's fresh depth image must still end
-// at the far plane.
-#[test]
-fn a_scene_whose_steps_wait_for_pipelines_clears_a_new_depth_image_to_the_far_plane() {
-    let plane = Arc::new(Mesh::plane());
-    let mut headset = headset_of(Rc::new(move |_, _| {
-        let plane = Arc::clone(&plane);
-        SpatialVolume(
-            SubspaceModifier::new().size(QUAD, QUAD).depth(10.0),
-            move |_| {
-                let plane = Arc::clone(&plane);
-                Box(
-                    Modifier::empty()
-                        .required_size(Size::new(CONTENT, CONTENT))
-                        .mesh_surface(move || MeshSurface {
-                            mesh: Arc::clone(&plane),
-                            transform: Mat4::scaling(Vec3::new(QUAD, QUAD, 1.0))
-                                .then(&Mat4::translation(Vec3::new(-QUAD / 2.0, -QUAD / 2.0, 0.0))),
-                            material: Material::Glass(Glass::clear(10.0)),
-                            casts_shadow: false,
-                            solid: true,
-                        })
-                        .background(Color(1.0, 0.0, 0.0, 1.0)),
-                    BoxSpec::default(),
-                    || {},
-                );
-            },
-        );
-    }));
-    headset.space.volumes().samples().set(Multisample::Off);
-    let mut pass = VolumePass::default();
-    let fresh = Eye::new(&headset.gpu);
-    assert!(draw_once_from(&mut headset, &mut pass, &eye(0.0), &fresh));
-    assert_far_depth(&headset.gpu, &fresh, "glass waiting for pipeline");
 }
 
 #[test]

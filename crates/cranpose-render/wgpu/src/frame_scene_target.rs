@@ -79,15 +79,14 @@ impl SceneTarget {
         }
     }
 
-    // Whether the passes store their depth into the host's view.
-    pub(super) fn keeps_depth(&self) -> bool {
-        self.keeps_depth
-    }
-
     // The depth and stencil the passes draw against, and how they store the depth: a host's
-    // view keeps it.
-    pub(super) fn depth(&self) -> (&wgpu::TextureView, wgpu::StoreOp) {
+    // view keeps it and notifies `note_host`.
+    pub(super) fn depth_for_pass(
+        &self,
+        note_host: impl FnOnce(),
+    ) -> (&wgpu::TextureView, wgpu::StoreOp) {
         let store = if self.keeps_depth {
+            note_host();
             wgpu::StoreOp::Store
         } else {
             wgpu::StoreOp::Discard

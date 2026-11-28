@@ -136,14 +136,18 @@ impl DepthTargets {
     }
 
     // Clears the host's depth view to the far plane when no scene pass of the frame stored into it.
-    pub(crate) fn clear_unwritten_host(&mut self, recorder: &mut impl FrameCommandRecorder) {
+    pub(crate) fn clear_unwritten_host(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let Some(hosted) = &mut self.hosted_scene else {
             return;
         };
         if hosted.written {
             return;
         }
-        clear_scene_depth(recorder, &hosted.view);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Scene Host Depth"),
+        });
+        drop(encoder.begin_render_pass(&clear_scene_depth_descriptor(&hosted.view)));
+        queue.submit([encoder.finish()]);
         hosted.written = true;
     }
 
@@ -178,26 +182,28 @@ impl DepthTargets {
     }
 }
 
+fn clear_scene_depth_descriptor(depth: &wgpu::TextureView) -> wgpu::RenderPassDescriptor<'_> {
+    wgpu::RenderPassDescriptor {
+        label: Some("Scene Host Depth"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(0),
+                store: wgpu::StoreOp::Discard,
+            }),
+        }),
+        ..Default::default()
+    }
+}
+
 // A pass that clears `depth` to the far plane and stores it, with no colour attachment.
 fn clear_scene_depth(recorder: &mut impl FrameCommandRecorder, depth: &wgpu::TextureView) {
-    drop(
-        recorder.begin_timed_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Scene Host Depth"),
-            color_attachments: &[],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(0),
-                    store: wgpu::StoreOp::Discard,
-                }),
-            }),
-            ..Default::default()
-        }),
-    );
+    drop(recorder.begin_timed_render_pass(&clear_scene_depth_descriptor(depth)));
     recorder.record_pass();
 }
 
