@@ -126,13 +126,7 @@ impl SceneStore {
     #[inline(never)]
     fn replace_graphics_layer(&mut self, id: RecordId, layer: Option<&GraphicsLayer>) -> bool {
         let index = id.index();
-        let slot = self.warm[index].graphics_layer;
-        let space =
-            |layer: Option<&GraphicsLayer>| layer.is_some_and(|layer| layer.space.is_some());
-        if space(slot.map(|slot| &self.graphics_layers[slot.index()])) != space(layer) {
-            super::facts::forget_children(self, index);
-        }
-        match (slot, layer) {
+        let (slot_update, space_changed, stale) = match (self.warm[index].graphics_layer, layer) {
             (Some(slot), Some(layer)) => {
                 let current = &mut self.graphics_layers[slot.index()];
                 if *current == *layer {
@@ -142,26 +136,37 @@ impl SceneStore {
                 if *current == *layer {
                     return true;
                 }
-                if super::facts::layer_inputs(current) != super::facts::layer_inputs(layer) {
-                    self.stale_with_parent(index);
-                }
-                self.graphics_layers[slot.index()].clone_from(layer);
+                let space_changed = current.space.is_some() != layer.space.is_some();
+                let stale =
+                    super::facts::layer_inputs(current) != super::facts::layer_inputs(layer);
+                current.clone_from(layer);
+                (None, space_changed, stale)
             }
             (Some(slot), None) => {
+                let space_changed = self.graphics_layers[slot.index()].space.is_some();
                 self.graphics_layers.remove(slot.index());
-                self.warm[index].graphics_layer = None;
-                let flags = &mut self.tree[index].flags;
-                *flags = flags.without(RecordFlags::HAS_GRAPHICS_LAYER);
-                self.stale_with_parent(index);
+                (Some(None), space_changed, true)
             }
             (None, Some(layer)) => {
                 let slot = GraphicsLayerId::from_index(self.graphics_layers.insert(layer.clone()));
-                self.warm[index].graphics_layer = Some(slot);
-                let flags = &mut self.tree[index].flags;
-                *flags = flags.with(RecordFlags::HAS_GRAPHICS_LAYER);
-                self.stale_with_parent(index);
+                (Some(Some(slot)), layer.space.is_some(), true)
             }
             (None, None) => return false,
+        };
+        if let Some(slot) = slot_update {
+            self.warm[index].graphics_layer = slot;
+            let flags = self.tree[index].flags;
+            self.tree[index].flags = if slot.is_some() {
+                flags.with(RecordFlags::HAS_GRAPHICS_LAYER)
+            } else {
+                flags.without(RecordFlags::HAS_GRAPHICS_LAYER)
+            };
+        }
+        if space_changed {
+            super::facts::forget_children(self, index);
+        }
+        if stale {
+            self.stale_with_parent(index);
         }
         true
     }
