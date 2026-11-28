@@ -20,8 +20,8 @@ pub enum Sharpening {
     /// The compositor's plain sampling.
     #[default]
     None,
-    /// The compositor's cheaper sharpening.
+    /// The compositor's normal sharpening.
     Normal,
-    /// The compositor's better and costlier sharpening.
+    /// The compositor's quality sharpening.
     Quality,
 }
