@@ -676,3 +676,47 @@ fn set_graphics_layer_ignores_equal_writes_and_clears_space_on_removal() {
     );
     assert!(!store.layer(record).has_space());
 }
+
+#[test]
+fn set_graphics_layer_compares_float_fields_by_bits() {
+    use cranpose_render_common::scene_store::{RecordKind, RecordSeed, SceneStore};
+    use cranpose_ui_graphics::TransformOrigin;
+
+    let with_nan = GraphicsLayer {
+        alpha: f32::NAN,
+        translation_x: 0.0,
+        transform_origin: TransformOrigin::new(f32::NAN, 0.5),
+        shadow_elevation: f32::NAN,
+        ..GraphicsLayer::default()
+    };
+    let mut store = SceneStore::new();
+    store.begin_update();
+    let record = store.insert(RecordSeed {
+        kind: RecordKind::Layer,
+        node: None,
+        parent: None,
+    });
+    store.set_graphics_layer(record, Some(&with_nan));
+    store.finish_update();
+
+    let after_first = store.layer(record).changes();
+    store.begin_update();
+    store.set_graphics_layer(record, Some(&with_nan));
+    store.finish_update();
+    assert!(
+        store.layer(record).changes().same_own(after_first),
+        "a repeated NaN field stays unchanged across updates"
+    );
+
+    let with_neg_zero = GraphicsLayer {
+        translation_x: -0.0,
+        ..with_nan
+    };
+    store.begin_update();
+    store.set_graphics_layer(record, Some(&with_neg_zero));
+    store.finish_update();
+    assert!(
+        !store.layer(record).changes().same_own(after_first),
+        "a -0.0 field differs from 0.0 by bits"
+    );
+}

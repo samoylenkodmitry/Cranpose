@@ -10,6 +10,11 @@ pub fn layer_scale_x(layer: &GraphicsLayer) -> f32 {
     layer.scale * layer.scale_x
 }
 
+#[inline]
+fn same_f32(a: f32, b: f32) -> bool {
+    a.to_bits() == b.to_bits()
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "geometry.rs is at its line budget"
@@ -18,17 +23,24 @@ impl GraphicsLayer {
     #[doc(hidden)]
     #[inline(never)]
     pub fn same_animating_fields(&self, other: &Self) -> bool {
-        f32::eq(&self.alpha, &other.alpha)
-            && f32::eq(&self.scale, &other.scale)
-            && f32::eq(&self.scale_x, &other.scale_x)
-            && f32::eq(&self.scale_y, &other.scale_y)
-            && f32::eq(&self.rotation_x, &other.rotation_x)
-            && f32::eq(&self.rotation_y, &other.rotation_y)
-            && f32::eq(&self.rotation_z, &other.rotation_z)
-            && f32::eq(&self.camera_distance, &other.camera_distance)
-            && self.transform_origin == other.transform_origin
-            && f32::eq(&self.translation_x, &other.translation_x)
-            && f32::eq(&self.translation_y, &other.translation_y)
+        same_f32(self.alpha, other.alpha)
+            && same_f32(self.scale, other.scale)
+            && same_f32(self.scale_x, other.scale_x)
+            && same_f32(self.scale_y, other.scale_y)
+            && same_f32(self.rotation_x, other.rotation_x)
+            && same_f32(self.rotation_y, other.rotation_y)
+            && same_f32(self.rotation_z, other.rotation_z)
+            && same_f32(self.camera_distance, other.camera_distance)
+            && same_f32(
+                self.transform_origin.pivot_fraction_x,
+                other.transform_origin.pivot_fraction_x,
+            )
+            && same_f32(
+                self.transform_origin.pivot_fraction_y,
+                other.transform_origin.pivot_fraction_y,
+            )
+            && same_f32(self.translation_x, other.translation_x)
+            && same_f32(self.translation_y, other.translation_y)
     }
 
     #[doc(hidden)]
@@ -59,7 +71,7 @@ impl GraphicsLayer {
             backdrop_effect,
         } = self;
         *space == other.space
-            && f32::eq(shadow_elevation, &other.shadow_elevation)
+            && same_f32(*shadow_elevation, other.shadow_elevation)
             && *ambient_shadow_color == other.ambient_shadow_color
             && *spot_shadow_color == other.spot_shadow_color
             && *shape == other.shape
