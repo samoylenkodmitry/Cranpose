@@ -12,7 +12,7 @@ fn runtime_shader_overrides_change_the_render_hash() {
 }
 
 use super::*;
-use crate::render_effect::TileMode;
+use crate::TileMode;
 
 #[test]
 fn color_render_hash_changes_with_channels() {

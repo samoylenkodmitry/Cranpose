@@ -818,6 +818,48 @@ fn renderer_warmup_keeps_frame_schedule_until_renderer_clears_it() {
     assert!(!shell.frame_schedule().needs_frame);
 }
 
+// A renderer that holds cache work back for a frame `due_in` from now.
+struct HeldWorkRenderer {
+    scene: TestScene,
+    due_in: Duration,
+}
+
+impl Renderer for HeldWorkRenderer {
+    type Scene = TestScene;
+    type Error = ();
+
+    renderer_scene_accessors!();
+    renderer_noop_rebuild!();
+
+    fn frame_warmup_due_in(&self) -> Option<Duration> {
+        Some(self.due_in)
+    }
+}
+
+#[test]
+fn renderer_held_work_wakes_the_shell_at_its_time() {
+    let _guard = test_guard();
+    // sooner than the wake for the shell's own rest
+    let due_in = Duration::from_millis(100);
+    let mut shell = AppShell::new(
+        HeldWorkRenderer {
+            scene: TestScene,
+            due_in,
+        },
+        location_key(file!(), line!(), column!()),
+        || {},
+    );
+    shell.update();
+    let before = Instant::now();
+    let schedule = shell.frame_schedule();
+    assert!(!schedule.needs_frame, "held work asks for no frame now");
+    let deadline = schedule.next_deadline.expect("a wake for the held work");
+    assert!(
+        deadline >= before + due_in && deadline <= Instant::now() + due_in,
+        "the shell wakes when the held work is due"
+    );
+}
+
 #[test]
 fn renderer_warmup_waits_until_no_animation_frame_is_pending() {
     let _guard = test_guard();

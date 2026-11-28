@@ -19,7 +19,7 @@ use crate::{
     Controller, HandAim, HandState, InputSource, MovePolicy, Pinch, Pose, Ray, ResizeLimits,
     ResizePolicy, SpatialExternalSurface, SpatialMoveEvent, SpatialMoveEventType, SpatialPanel,
     SpatialResizeEvent, SpatialResizeEventType, SpatialVolume, StereoMode, SubspaceModifier,
-    TrackedPose, TrackingState, XrFrame,
+    SuperSamplingPattern, TrackedPose, TrackingState, XrFrame,
     aim::{Aim, Buttons},
     atlas_input,
     handle::{HandleFocus, HandleKind},
@@ -792,7 +792,7 @@ fn a_surface_stops_the_ray_and_takes_no_pointer_events() {
     // A video surface of 400 by 300 dp half a meter ahead, in front of the panel
     let video = PanelSlot {
         id: 3,
-        kind: PanelKind::Surface(StereoMode::Mono),
+        kind: PanelKind::Surface(StereoMode::Mono, SuperSamplingPattern::Pentagon),
         atlas: [0.0, 0.0, 400.0, 300.0],
         pose: Pose::at([0.0, 0.0, -0.5]),
         mobility: Mobility::Fixed,
@@ -1018,14 +1018,19 @@ fn surface_headset(
         let (seen, modifier) = (Rc::clone(&seen), modifier.clone());
         CompositionLocalProvider([local_space().provides(Some(space))], move || {
             let seen = Rc::clone(&seen);
-            SpatialExternalSurface(StereoMode::Mono, modifier, move |scope| {
-                let seen = Rc::clone(&seen);
-                scope.on_pointer_event(move |event| {
-                    let primary = event.buttons.contains(PointerButton::Primary);
-                    let place = [event.position.x, event.position.y];
-                    seen.borrow_mut().push((event.kind, place, primary));
-                });
-            });
+            SpatialExternalSurface(
+                StereoMode::Mono,
+                modifier,
+                SuperSamplingPattern::Pentagon,
+                move |scope| {
+                    let seen = Rc::clone(&seen);
+                    scope.on_pointer_event(move |event| {
+                        let primary = event.buttons.contains(PointerButton::Primary);
+                        let place = [event.position.x, event.position.y];
+                        seen.borrow_mut().push((event.kind, place, primary));
+                    });
+                },
+            );
         });
     });
     robot.wait_for_idle();

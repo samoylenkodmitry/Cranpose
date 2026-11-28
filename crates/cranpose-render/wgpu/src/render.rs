@@ -48,7 +48,6 @@ use crate::{
     shape_pipelines::{PipelineDemand, ShapePipelineFactory, ShapePipelines},
     shared_shader::SharedShader,
 };
-const MAX_TRANSPARENT_SOURCES: usize = 16;
 
 pub(crate) const CLEAR_COLOR: wgpu::Color = wgpu::Color {
     r: cranpose_render_common::FRAME_CLEAR_COLOR[0] as f64,
@@ -738,7 +737,7 @@ pub(crate) struct GpuRenderer {
     /// pixel of it.
     pub(crate) window_fill: Option<(wgpu::Color, Rc<OffscreenTarget>)>,
     pub(crate) gates: admission_gate::AdmissionGates,
-    transparent_sources: HashMap<(u32, u32), Rc<OffscreenTarget>>,
+    transparent_sources: transparent_sources::TransparentSources,
     shadow_surfaces: shadow_cache::ShadowSurfaces,
     pub(crate) frame_stats: gpu_stats::FrameStats,
     history: FrameHistory,
@@ -1391,37 +1390,6 @@ impl GpuRenderer {
         )
     }
 
-    /// A texture of the given size that stays transparent: the input of a
-    /// runtime shader whose layer draws nothing itself, so the shader needs
-    /// no surface pass and reads the same empty content every frame.
-    #[inline(never)]
-    pub(crate) fn transparent_source<C: FrameCommandRecorder>(
-        &mut self,
-        recorder: &mut C,
-        width: u32,
-        height: u32,
-    ) -> Rc<OffscreenTarget> {
-        if let Some(source) = self.transparent_sources.get(&(width, height)) {
-            return Rc::clone(source);
-        }
-        if self.transparent_sources.len() >= MAX_TRANSPARENT_SOURCES {
-            for (_, source) in self.transparent_sources.drain() {
-                if let Ok(target) = Rc::try_unwrap(source) {
-                    self.deferred_offscreen_releases.push(target);
-                }
-            }
-        }
-        let source = Rc::new(self.acquire_retained_surface(width, height));
-        self.clear_target(
-            recorder,
-            &source.view,
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-        );
-        self.transparent_sources
-            .insert((width, height), Rc::clone(&source));
-        source
-    }
-
     fn defer_offscreen_release(&mut self, target: OffscreenTarget) {
         self.deferred_offscreen_releases.push(target);
     }
@@ -1439,7 +1407,7 @@ impl GpuRenderer {
                 None => self.effect_renderer.release_offscreen(target),
             }
         }
-        self.effect_renderer.end_offscreen_frame();
+        self.effect_renderer.end_frame();
         executor.end_transient_frame();
         self.depth_targets.end_frame();
         self.sampled_targets.end_frame();
@@ -1483,7 +1451,7 @@ impl GpuRenderer {
         self.warm_requested_shaders();
         self.pipelines.shape_pipelines.begin_frame();
         self.pipelines.recorder.begin_frame((width, height));
-        self.begin_placeholder_frame();
+        self.begin_kept_frame(packet.fresh_fill_limit);
         self.viewport_uniforms.begin_frame();
         self.run_store.begin_frame(gpu_stats_enabled());
         self.text.begin_text_glyph_run_frame();
@@ -2654,6 +2622,7 @@ pub(crate) mod admission_gate;
 mod glyph_atlas;
 mod landings;
 mod renderer_pipelines;
+pub(crate) mod transparent_sources;
 #[cfg(not(target_arch = "wasm32"))]
 use renderer_pipelines::MESH_FALLBACK_PIPELINES;
 use renderer_pipelines::{

@@ -1,19 +1,22 @@
 // How many frames a producer hands the present thread at once, and the
 // frames that go while another is in flight.
 
+use std::{num::NonZeroU32, time::Duration};
+
 use cranpose_render_common::{
     Renderer,
     graph::{LayerNode, ProjectiveTransform, RenderNode},
 };
 use cranpose_render_wgpu::{
-    InlinePresentRuntime, PresentOutcome, PublishOutcome, TestImages, WgpuRenderer,
+    FreshFillLimit, InlinePresentRuntime, PresentOutcome, PublishOutcome, TestImages, WgpuRenderer,
 };
 use cranpose_ui_graphics::{
-    Color, GraphicsLayer, RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect, RuntimeShader,
-    ShaderPlaceholder,
+    Color, CompositingStrategy, GraphicsLayer, RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect,
+    RuntimeShader, ShaderPlaceholder,
 };
 
 use crate::{
+    offscreen_shader_layers,
     present_runtime_contract::{
         HEIGHT, WIDTH, direct_graph, drain_outcomes, publish, shadowed_child_graph, threaded_parts,
     },
@@ -332,4 +335,44 @@ fn the_frames_after_a_whole_frame_with_a_stand_in_go_while_another_is_in_flight(
         overlapping_pair(&mut renderer, &mut runtime, [&pages[1], &pages[0]]),
         "after the whole frame with a stand-in, a frame waited, or one was refused"
     );
+}
+
+// Window frames of a still page under a fresh fill limit: the producer
+// draws a frame only when the renderer asks for one, at once or at the time
+// it names through the present thread. Every kept cell gets filled, a few
+// in each span.
+#[test]
+fn a_still_page_fills_every_cell_held_back_by_the_limit() {
+    let Some((_lock, mut renderer, mut runtime)) = attached("held fills", TestImages::Kept(3))
+    else {
+        return;
+    };
+    renderer.set_fresh_fill_limit(Some(FreshFillLimit {
+        fills: NonZeroU32::new(4).expect("four fills"),
+        span: Duration::from_millis(50),
+    }));
+    let shader = offscreen_shader_layers::shader();
+    let page = offscreen_shader_layers::page(&shader, CompositingStrategy::Offscreen, 0.0);
+    renderer.scene_mut().describe(&page);
+    let mut spans = 0;
+    for _ in 0..256 {
+        publish(&mut renderer);
+        runtime.pump();
+        drain_outcomes(&mut renderer);
+        let stats = renderer.last_frame_stats().expect("frame statistics");
+        if let Some(wait) = renderer.frame_warmup_due_in() {
+            spans += u32::from(!wait.is_zero());
+            support::pause(wait);
+        } else if renderer.needs_frame_warmup() {
+        } else if renderer.awaits_pipelines() {
+            support::wait_for_background_compiler_idle();
+        } else {
+            let shown = stats.layer_cache_hits + stats.layer_cache_misses;
+            assert_eq!(shown, 16, "every cell shows its kept output");
+            assert_eq!(stats.placeholder_draws, 0, "no cell shows its placeholder");
+            assert!(spans >= 3, "the limit held fills over three spans: {spans}");
+            return;
+        }
+    }
+    panic!("the page never settled");
 }

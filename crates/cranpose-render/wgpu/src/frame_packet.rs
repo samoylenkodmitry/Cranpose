@@ -2,6 +2,7 @@ use cranpose_render_common::scene_store::SceneVersion;
 
 use crate::{
     collect::{ChildLayer, LayerScene},
+    fill_budget::FreshFillLimit,
     frame::{Damage, DamageRects, PacketDamage},
     scene::{
         BackdropLayer, CompositorScene, DrawOp, EffectLayer, ImageDraw, RunDraw, ShadowDraw,
@@ -75,6 +76,7 @@ pub(crate) struct FramePacket {
     pub(crate) debug_toggles: u64,
     // Whether a pointer was held on the app's controls for this frame.
     pub(crate) pointer_held: bool,
+    pub(crate) fresh_fill_limit: Option<FreshFillLimit>,
     // The scene update the packet was collected from: a frame drawn from the
     // update the frame before drew shows nothing new of the app's.
     pub(crate) scene_update: SceneVersion,

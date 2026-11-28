@@ -100,6 +100,19 @@ const LANE_FINISH_WAIT: web_time::Duration = web_time::Duration::from_secs(5);
 fn warm_up_threads(backend: wgpu::Backend) -> usize {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     match backend {
+        // A keyboard extension runs in about 177 MB on iOS. Each pipeline the
+        // compiler service builds holds its output in the process until it
+        // lands: a keyboard's first start after an update peaked 13 to 19 MB
+        // lower with one warm-up thread than with four (iPhone 17 Pro Max).
+        wgpu::Backend::Metal
+            if cfg!(any(
+                target_os = "ios",
+                target_os = "visionos",
+                target_os = "watchos"
+            )) =>
+        {
+            1
+        }
         wgpu::Backend::Metal => cores.saturating_sub(2).clamp(3, 10),
         _ => (cores / 2).clamp(1, 3),
     }
