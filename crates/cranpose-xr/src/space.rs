@@ -25,14 +25,15 @@ mod surface_delivery;
 
 #[cfg(any(test, headset))]
 pub(crate) use panel_slot::FacePlace;
-pub(crate) use panel_slot::{Mobility, PanelKind, PanelSlot, Ride, Shape, TrackedSpace};
+pub(crate) use panel_slot::{
+    Mobility, PanelKind, PanelSlot, Ride, Shape, SurfacePicture, TrackedSpace,
+};
 
 #[cfg(any(test, headset))]
 use crate::spatial_store::SpatialStore;
 use crate::{
     FollowTarget, Hand, MovePolicy, Pose, Recenter, ResizeLimits, ResizePolicy, SpatialMoveEvent,
-    SpatialMoveEventType, SpatialResizeEvent, SpatialResizeEventType, StereoMode,
-    SuperSamplingPattern,
+    SpatialMoveEventType, SpatialResizeEvent, SpatialResizeEventType,
     dock::Dock,
     follow_origin::{FollowOrigins, Poses, Standing},
     locals::with_locals,
@@ -450,19 +451,18 @@ impl Space {
     }
 
     // Registers the surface `panel` of `size` dp at `pose`, in a subspace whose origin is
-    // `origin`, with the way the compositor samples its picture. It takes no room in the atlas.
+    // `origin`, with the way the compositor shows its picture. It takes no room in the atlas.
     pub(crate) fn place_surface(
         &self,
         panel: Panel,
-        stereo_mode: StereoMode,
-        sampling: SuperSamplingPattern,
+        picture: SurfacePicture,
         size: [f32; 2],
         origin: impl Into<Origin>,
         pose: Pose,
     ) {
         self.place_kind(
             panel,
-            PanelKind::Surface(stereo_mode, sampling),
+            PanelKind::Surface(picture),
             size,
             origin.into(),
             pose,

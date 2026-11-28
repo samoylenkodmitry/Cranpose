@@ -9,8 +9,9 @@ use cranpose_testing::{
 
 use super::*;
 use crate::{
-    ResizeLimits, ResizePolicy, SpatialPanel, SpatialResizeEventType, SubspaceModifier,
-    space::PanelResize,
+    ResizeLimits, ResizePolicy, Sharpening, SpatialPanel, SpatialResizeEventType, StereoMode,
+    SubspaceModifier, SuperSamplingPattern,
+    space::{PanelResize, SurfacePicture},
 };
 
 fn with_space(test: impl FnOnce(Space)) {
@@ -50,8 +51,11 @@ fn a_surface_takes_no_room_in_the_atlas() {
         space.place(first, [800.0, 500.0], Pose::IDENTITY, Pose::IDENTITY);
         space.place_surface(
             video,
-            StereoMode::Mono,
-            SuperSamplingPattern::Pentagon,
+            SurfacePicture {
+                stereo_mode: StereoMode::Mono,
+                sampling: SuperSamplingPattern::Pentagon,
+                sharpening: Sharpening::None,
+            },
             [640.0, 360.0],
             Pose::IDENTITY,
             Pose::IDENTITY,
