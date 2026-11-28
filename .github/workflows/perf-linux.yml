@@ -27,6 +27,14 @@ on:
 permissions:
   contents: read
 
+env:
+  # The self-hosted runners' user may set core.fsmonitor in ~/.gitconfig,
+  # which actions/checkout copies and which leaves a watcher daemon behind
+  # each checkout: CI's git runs without it.
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: core.fsmonitor
+  GIT_CONFIG_VALUE_0: "false"
+
 jobs:
   linux:
     name: frameworks on a Linux desktop with MangoHud (samarch-1)
