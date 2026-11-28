@@ -76,9 +76,8 @@ impl SpatialExternalSurfaceScope {
 /// the scope that delivers the [`ExternalSurface`] through [`on_surface_created`] and
 /// [`on_surface_destroyed`]. `stereo_mode` tells how the picture divides between the eyes.
 /// `super_sampling_pattern` tells how the compositor samples the picture onto the display's
-/// pixels: [`SuperSamplingPattern::Pentagon`] keeps lines one pixel wide in a picture that has
-/// more pixels than the display gives the surface. A controller's ray stops on the surface. Its trigger does nothing there, unless the content sets
-/// [`on_pointer_event`].
+/// pixels (see [`SuperSamplingPattern`]). A controller's ray stops on the surface. Its trigger does
+/// nothing there, unless the content sets [`on_pointer_event`].
 ///
 /// The modifier's [`resizable`](SubspaceModifier::resizable) lets the user resize the surface. The
 /// picture fills the whole surface, so a resize that does not

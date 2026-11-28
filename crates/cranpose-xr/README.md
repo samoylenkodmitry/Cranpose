@@ -509,9 +509,10 @@ Quest.
 `SpatialExternalSurface` gives the app a surface that a hardware video decoder or a camera
 writes into. The headset's compositor shows the pictures directly as a layer, with no copy through
 Cranpose. `StereoMode` tells how a picture divides between the eyes. `SuperSamplingPattern` tells
-how the compositor samples the picture onto the display's pixels: `Pentagon`, Jetpack XR's default,
-takes several samples for each display pixel, so a picture with more pixels than the display gives
-the surface keeps its lines one pixel wide. `None` takes one sample and costs the compositor less.
+how the compositor samples the picture onto the display's pixels. `Pentagon`, Jetpack XR's default,
+averages several samples for each display pixel. It steadies the fine detail of a picture that has
+more pixels than the display gives the surface, and it softens that detail. `None` takes one sample.
+It keeps more contrast in still text and costs the compositor less.
 
 ```rust,ignore
 use cranpose_xr::{SpatialExternalSurface, StereoMode, SubspaceModifier, SuperSamplingPattern};

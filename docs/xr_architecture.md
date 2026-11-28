@@ -1032,9 +1032,11 @@ front of the surface shows in front of it.
 `SuperSamplingPattern::Pentagon` chains `XrCompositionLayerSettingsFB` with
 `XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB` to the surface's layer, on a runtime
 that has `XR_FB_composition_layer_settings`. The compositor then takes four samples for each display
-pixel, the same in every frame. The quality filter keeps a still picture the same from frame to
-frame. The normal filter alternates two samples between frames. `SuperSamplingPattern::None` asks for
-nothing. The log line of the frame's layers counts the layers that ask for super sampling.
+pixel, the same in every frame. The normal filter alternates two samples between frames, so a still
+screen capture would show only one of its two patterns. `SuperSamplingPattern::None` asks for
+nothing. The log line of the frame's layers counts the layers that ask for super sampling. On a Quest
+3 the quality filter softened a 3840 pixel wide picture of text on a surface of about 1500 display
+pixels: lines two pixels wide kept 1 to 3 % of their contrast against 4 to 9 % with one sample.
 
 The app receives the surface as an `ExternalSurface` of `cranpose-services`. The type sits
 there so that a service that produces pictures, such as a hardware video decoder, takes it
