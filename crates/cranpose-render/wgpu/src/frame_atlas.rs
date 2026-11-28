@@ -134,10 +134,14 @@ impl AtlasSlot {
 }
 
 impl SurfaceAtlases {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(target: &crate::GpuTarget, format: wgpu::TextureFormat) -> Self {
+        let viewport_dims = match (target.device.max_viewport_dims(), target.max_viewport_dims) {
+            (Some([dw, dh]), Some([tw, th])) => Some([dw.min(tw), dh.min(th)]),
+            (device_dims, target_dims) => device_dims.or(target_dims),
+        };
         let limit = atlas_limit(
-            device.limits().max_texture_dimension_2d,
-            device.max_viewport_dims(),
+            target.device.limits().max_texture_dimension_2d,
+            viewport_dims,
         );
         Self {
             format,
@@ -151,13 +155,6 @@ impl SurfaceAtlases {
 
     pub(super) fn limit(&self) -> u32 {
         self.limit
-    }
-
-    #[cfg(test)]
-    pub(crate) fn apply_viewport_dims_limit(&mut self, max_texture_dim: u32, dims: [u32; 2]) {
-        self.limit = atlas_limit(max_texture_dim, Some(dims));
-        self.shelf_width = 0;
-        self.slots.clear();
     }
 
     // The width the members of `group` pack into: the width earlier frames

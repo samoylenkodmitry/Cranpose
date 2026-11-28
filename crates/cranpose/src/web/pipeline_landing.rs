@@ -167,6 +167,7 @@ impl PipelineLanding {
             surface_format: target.surface_format,
             adapter_backend: target.backend,
             adapter_downlevel: target.downlevel,
+            max_viewport_dims: target.device.max_viewport_dims(),
         });
     }
 

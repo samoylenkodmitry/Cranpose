@@ -123,7 +123,7 @@ pub use present_observer::PresentObserver;
 use present_runtime::PresentRuntimeInit;
 #[cfg(not(target_arch = "wasm32"))]
 pub use present_thread::PresentThread;
-use render::{FrameOutput, FrameSubmit, GpuRenderer, GpuRendererInit};
+use render::{FrameOutput, FrameSubmit, GpuRenderer};
 pub use render::{
     frame_clear_color, frames_presented, pipelines_created, pipelines_created_off_frame,
 };
@@ -302,7 +302,7 @@ impl WgpuRenderer {
         &mut self,
         target: GpuTarget,
         pipeline_compilation: PipelineCompilation,
-    ) -> GpuRendererInit {
+    ) -> gpu_target::GpuRendererInit {
         self.retire_live_backend();
         self.renderer_epoch = self.renderer_epoch.wrapping_add(1);
         target.renderer_init(

@@ -14,6 +14,19 @@ pub struct GpuTarget {
     pub adapter_backend: wgpu::Backend,
     /// What the adapter supports below the full WebGPU feature set.
     pub adapter_downlevel: wgpu::DownlevelFlags,
+    /// The backend's maximum viewport width and height when it can be smaller
+    /// than `Limits::max_texture_dimension_2d` (GL's `MAX_VIEWPORT_DIMS` on GL;
+    /// `None` on backends whose viewport limit is at least their texture limit).
+    pub max_viewport_dims: Option<[u32; 2]>,
+}
+
+// What a `GpuRenderer` is built from. It crosses to the present thread
+// whole, so it holds only owned, `Send` parts.
+pub(crate) struct GpuRendererInit {
+    pub(crate) target: GpuTarget,
+    pub(crate) renderer_epoch: u64,
+    pub(crate) pipeline_compilation: crate::pipeline_compiler::PipelineCompilation,
+    pub(crate) device_errors: Arc<crate::device_error_sentry::DeviceErrorSentry>,
 }
 
 impl GpuTarget {
@@ -25,12 +38,14 @@ impl GpuTarget {
         queue: Arc<wgpu::Queue>,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
+        let max_viewport_dims = device.max_viewport_dims();
         Self {
             device,
             queue,
             surface_format,
             adapter_backend: adapter.get_info().backend,
             adapter_downlevel: adapter.get_downlevel_capabilities().flags,
+            max_viewport_dims,
         }
     }
 
@@ -40,22 +55,18 @@ impl GpuTarget {
         renderer_epoch: u64,
         pipeline_compilation: crate::pipeline_compiler::PipelineCompilation,
         on_device_lost: Option<crate::DeviceLostHandler>,
-    ) -> crate::render::GpuRendererInit {
+    ) -> GpuRendererInit {
         let pipeline_compilation = if crate::host_gl::on_host_gl_context(&self.device) {
             crate::pipeline_compiler::PipelineCompilation::Inline
         } else {
             pipeline_compilation
         };
-        crate::render::GpuRendererInit {
+        GpuRendererInit {
             device_errors: crate::device_error_sentry::DeviceErrorSentry::watching(
                 &self.device,
                 on_device_lost,
             ),
-            device: self.device,
-            queue: self.queue,
-            surface_format: self.surface_format,
-            adapter_backend: self.adapter_backend,
-            adapter_downlevel: self.adapter_downlevel,
+            target: self,
             renderer_epoch,
             pipeline_compilation,
         }

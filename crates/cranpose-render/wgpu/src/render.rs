@@ -42,7 +42,7 @@ use crate::{
     lazy_resource::Pending,
     offscreen::{COMPOSITION_BYTES_PER_PIXEL, OffscreenTarget},
     output_conversion::OutputConverter,
-    pipeline_compiler::{CompileLane, CompilerSend, PipelineCompilation, PipelineCompiler},
+    pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler},
     rrect_shadow::{SHADOW_QUAD_CORNERS, ShadowInstance},
     run_store::{ArenaBinding, PlacementData, RunBufferMode, RunDrawCall, RunStore, StoredTables},
     scene::{ImageDraw, RunDraw, ShadowDraw, SnapAnchor, TextDraw},
@@ -635,34 +635,21 @@ pub fn frame_clear_color(transparent: bool) -> wgpu::Color {
     }
 }
 
-/// What a [`GpuRenderer`] is built from. It crosses to the present thread
-/// whole, so it holds only owned, `Send` parts.
-pub(crate) struct GpuRendererInit {
-    pub(crate) device: Arc<wgpu::Device>,
-    pub(crate) queue: Arc<wgpu::Queue>,
-    pub(crate) surface_format: wgpu::TextureFormat,
-    pub(crate) adapter_backend: wgpu::Backend,
-    pub(crate) adapter_downlevel: wgpu::DownlevelFlags,
-    pub(crate) renderer_epoch: u64,
-    pub(crate) pipeline_compilation: PipelineCompilation,
-    pub(crate) device_errors: Arc<DeviceErrorSentry>,
-}
-
 #[expect(clippy::multiple_inherent_impl, reason = "draw passes in draw_pass")]
 impl GpuRenderer {
-    pub(crate) fn new(init: GpuRendererInit) -> Self {
-        let GpuRendererInit {
-            device,
-            queue,
-            surface_format: display_format,
-            adapter_backend,
-            adapter_downlevel,
-            renderer_epoch,
-            pipeline_compilation,
-            device_errors,
-        } = init;
+    pub(crate) fn new(init: crate::gpu_target::GpuRendererInit) -> Self {
         let construction_started = Instant::now();
+        let display_format = init.target.surface_format;
         let composition_format = crate::offscreen::composition_format(display_format);
+        let surface_atlases = crate::frame::SurfaceAtlases::new(&init.target, composition_format);
+        let (device, queue) = (init.target.device, init.target.queue);
+        let (adapter_backend, adapter_downlevel) =
+            (init.target.adapter_backend, init.target.adapter_downlevel);
+        let (renderer_epoch, pipeline_compilation, device_errors) = (
+            init.renderer_epoch,
+            init.pipeline_compilation,
+            init.device_errors,
+        );
         let copy_free = UploadMode::copy_free(&device, adapter_backend);
         let mut run_store = RunStore::new(
             &device,
@@ -863,7 +850,7 @@ impl GpuRenderer {
                 image_nearest_sampler,
                 image_linear_sampler,
             },
-            surface_atlases: crate::frame::SurfaceAtlases::new(&device, composition_format),
+            surface_atlases,
             device,
             depth_targets: DepthTargets::default(),
             sampled_targets: SampledTargets::default(),
