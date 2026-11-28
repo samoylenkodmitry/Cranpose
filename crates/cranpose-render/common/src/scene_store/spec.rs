@@ -48,9 +48,7 @@ fn write_layer(
         RecordKind::Layer | RecordKind::Wrapper | RecordKind::Leaf => layer.origin_in_parent,
     };
     store.set_placement(record, origin, Some(layer.transform_to_parent));
-    if store.graphics_layer(record) != layer.graphics_layer.get() {
-        store.write_graphics_layer(record, layer.graphics_layer.get());
-    }
+    store.write_graphics_layer(record, layer.graphics_layer.get());
     store.edit_props(record, |props| {
         props.layer_bounds = layer_bounds;
         props.translated_content_offset = layer.translated_content_offset;
