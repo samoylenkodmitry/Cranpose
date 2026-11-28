@@ -248,8 +248,8 @@ impl FrameLayers {
 
     // The pointers to the layers' structs, with `bottom` first, for the call that ends the frame.
     // `chains` are the structs that every flat and curved layer names: the layout that says its
-    // image starts with the top row and the depth test. The pointers go stale when the list
-    // changes.
+    // image starts with the top row and the depth test. A layer that asks the compositor for its
+    // filters names its own settings before them. The pointers go stale when the list changes.
     pub(crate) fn headers(
         &mut self,
         bottom: Option<&xr::CompositionLayerBase<'_, Api>>,
