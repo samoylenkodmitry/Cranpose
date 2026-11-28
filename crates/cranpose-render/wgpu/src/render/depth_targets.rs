@@ -143,11 +143,12 @@ impl DepthTargets {
         if hosted.written {
             return;
         }
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Scene Host Depth"),
-        });
-        drop(encoder.begin_render_pass(&clear_scene_depth_descriptor(&hosted.view)));
-        queue.submit([encoder.finish()]);
+        crate::frame_graph::submit_nothing::submit_clear_pass(
+            device,
+            queue,
+            "Scene Host Depth",
+            &clear_scene_depth_descriptor(&hosted.view),
+        );
         hosted.written = true;
     }
 
