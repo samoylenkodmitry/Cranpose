@@ -18,17 +18,17 @@ impl GraphicsLayer {
     #[doc(hidden)]
     #[inline(never)]
     pub fn same_animating_fields(&self, other: &Self) -> bool {
-        self.alpha == other.alpha
-            && self.scale == other.scale
-            && self.scale_x == other.scale_x
-            && self.scale_y == other.scale_y
-            && self.rotation_x == other.rotation_x
-            && self.rotation_y == other.rotation_y
-            && self.rotation_z == other.rotation_z
-            && self.camera_distance == other.camera_distance
+        f32::eq(&self.alpha, &other.alpha)
+            && f32::eq(&self.scale, &other.scale)
+            && f32::eq(&self.scale_x, &other.scale_x)
+            && f32::eq(&self.scale_y, &other.scale_y)
+            && f32::eq(&self.rotation_x, &other.rotation_x)
+            && f32::eq(&self.rotation_y, &other.rotation_y)
+            && f32::eq(&self.rotation_z, &other.rotation_z)
+            && f32::eq(&self.camera_distance, &other.camera_distance)
             && self.transform_origin == other.transform_origin
-            && self.translation_x == other.translation_x
-            && self.translation_y == other.translation_y
+            && f32::eq(&self.translation_x, &other.translation_x)
+            && f32::eq(&self.translation_y, &other.translation_y)
     }
 
     #[doc(hidden)]
@@ -59,7 +59,7 @@ impl GraphicsLayer {
             backdrop_effect,
         } = self;
         *space == other.space
-            && *shadow_elevation == other.shadow_elevation
+            && f32::eq(shadow_elevation, &other.shadow_elevation)
             && *ambient_shadow_color == other.ambient_shadow_color
             && *spot_shadow_color == other.spot_shadow_color
             && *shape == other.shape
