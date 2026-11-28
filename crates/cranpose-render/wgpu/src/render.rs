@@ -740,7 +740,7 @@ pub(crate) struct GpuRenderer {
     /// pixel of it.
     pub(crate) window_fill: Option<(wgpu::Color, Rc<OffscreenTarget>)>,
     pub(crate) gates: admission_gate::AdmissionGates,
-    transparent_sources: HashMap<(u32, u32), Rc<OffscreenTarget>>,
+    transparent_sources: transparent_sources::TransparentSources,
     shadow_surfaces: ShadowSurfaces,
     pub(crate) frame_stats: gpu_stats::FrameStats,
     history: FrameHistory,
@@ -2965,8 +2965,8 @@ use text_resources::TextResources;
 pub(crate) mod admission_gate;
 mod glyph_atlas;
 mod landings;
-mod transparent_sources;
 mod renderer_pipelines;
+pub(crate) mod transparent_sources;
 #[cfg(not(target_arch = "wasm32"))]
 use renderer_pipelines::MESH_FALLBACK_PIPELINES;
 use renderer_pipelines::{

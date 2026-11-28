@@ -2118,7 +2118,6 @@ impl EffectRenderer {
             .get_or_create(item.shader, specialization)?;
         let pipeline = pipeline.clone();
         self.record_shader_pipeline_fit(fit);
-        let mut padded = item.shader.uniforms_padded();
         let (dest_x, dest_y, _, _) = item.dest_viewport;
         let mask = item.rounded_mask.map(|mask| RoundedCompositeMask {
             rect: [
@@ -2129,7 +2128,7 @@ impl EffectRenderer {
             ],
             radii: mask.radii,
         });
-        ReservedShaderUniforms {
+        let padded = ReservedShaderUniforms {
             placement: item.placement.uniform,
             layer_pixel_rect: item.layer_pixel_rect,
             source_region: item.source_region,
@@ -2137,8 +2136,9 @@ impl EffectRenderer {
             mask,
             logical_size: item.source_logical_size,
             alpha: item.alpha,
+            input_size: item.source.input_size(),
         }
-        .write(&mut padded);
+        .padded(item.shader);
         let uniform = recorder.upload_uniform(
             UploadAllocatorId::EffectUniform,
             effect_uniform_spec(),
@@ -2198,8 +2198,7 @@ impl EffectRenderer {
         shader: &RuntimeShader,
         options: ShaderPassOptions,
     ) -> bool {
-        let mut padded = shader.uniforms_padded();
-        ReservedShaderUniforms {
+        let padded = ReservedShaderUniforms {
             placement: [0.0; 4],
             layer_pixel_rect: target.layer_pixel_rect,
             substrate_regions: options.substrate_regions,
@@ -2207,8 +2206,9 @@ impl EffectRenderer {
             mask: None,
             logical_size: options.source_logical_size,
             alpha: 1.0,
+            input_size: target.source.input_size(),
         }
-        .write(&mut padded);
+        .padded(shader);
         let uniform = recorder.upload_uniform(
             UploadAllocatorId::EffectUniform,
             effect_uniform_spec(),

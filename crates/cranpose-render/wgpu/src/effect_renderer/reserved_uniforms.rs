@@ -2,7 +2,7 @@ use cranpose_ui_graphics::RuntimeShader;
 
 use super::{RoundedCompositeMask, SubstrateRegions};
 
-// Fills the renderer-reserved uniform slots of a runtime shader; see
+// The renderer-reserved uniform slots of a runtime shader; see
 // `RuntimeShader`'s slot table.
 pub(super) struct ReservedShaderUniforms {
     pub(super) placement: [f32; 4],
@@ -12,6 +12,7 @@ pub(super) struct ReservedShaderUniforms {
     pub(super) mask: Option<RoundedCompositeMask>,
     pub(super) logical_size: Option<(f32, f32)>,
     pub(super) alpha: f32,
+    pub(super) input_size: (f32, f32),
 }
 
 fn region_slot(region: Option<(f32, f32, f32, f32)>) -> [f32; 4] {
@@ -20,11 +21,16 @@ fn region_slot(region: Option<(f32, f32, f32, f32)>) -> [f32; 4] {
 }
 
 impl ReservedShaderUniforms {
-    pub(super) fn write(&self, padded: &mut [f32; RuntimeShader::MAX_UNIFORMS]) {
+    // The uniforms of `shader` with the reserved slots filled.
+    pub(super) fn padded(&self, shader: &RuntimeShader) -> [f32; RuntimeShader::MAX_UNIFORMS] {
+        let mut padded = shader.uniforms_padded();
         let (mask_rect, mask_radii) = self
             .mask
             .map_or(([0.0; 4], [0.0; 4]), |mask| (mask.rect, mask.radii));
-        let logical = self.logical_size.unwrap_or((0.0, 0.0));
+        let region = self
+            .source_region
+            .map(|(_, _, width, height)| (width, height));
+        let logical = self.logical_size.or(region).unwrap_or(self.input_size);
         for (slot, region) in RuntimeShader::SUBSTRATE_REGION_UNIFORMS
             .iter()
             .zip(self.substrate_regions)
@@ -48,5 +54,6 @@ impl ReservedShaderUniforms {
         for (start, values) in slots {
             padded[start..start + 4].copy_from_slice(&values);
         }
+        padded
     }
 }

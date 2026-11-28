@@ -51,7 +51,7 @@ pub static RUNTIME_SHADER_PRELUDE_WGSL: &str = framework_wgsl!("runtime_shader_p
 /// | 240..244  | composite mask rect `(x, y, w, h)` in region pixels; zero = none |
 /// | 244..248  | composite mask corner radii (top-left, top-right, bottom-left, bottom-right) |
 /// | 248..252  | effect rect `(x, y, w, h)` in region pixels                 |
-/// | 252..254  | logical size the input represents; zero = its texel size   |
+/// | 252..254  | size in pixels the input region stands for, which the prelude's `input_size()` reads |
 /// | 254       | composite alpha                                             |
 ///
 /// A shader that reads the source region, mask and alpha slots declares it
@@ -344,7 +344,12 @@ impl RuntimeShader {
     pub const MASK_RADII_UNIFORM: usize = 244;
     /// Reserved slot of the effect rect `(x, y, w, h)` in region pixels.
     pub const EFFECT_RECT_UNIFORM: usize = 248;
-    /// Reserved slot of the logical size the input represents.
+    /// Reserved slot of the size in pixels the input region stands for,
+    /// which the prelude's `input_size()` reads: the pixels a downscaled
+    /// input stands for, the source region's size, the layer a transparent
+    /// input of one texel stands for, or the input's texel size. A shader
+    /// that never asks `textureDimensions` of its input lets a layer that it
+    /// alone draws take such a transparent input.
     pub const LOGICAL_SIZE_UNIFORM: usize = 252;
     /// Reserved slot of the composite alpha.
     pub const ALPHA_UNIFORM: usize = 254;

@@ -23,17 +23,12 @@ fn region_extent() -> vec4<f32> {
 }
 
 // Renderer-reserved slots 252/253: the LOGICAL pixel extent the input
-// region represents, injected when it is rasterized smaller than that (a
-// blur chain's scratch-size intermediate). Pixel-calibrated offsets divide
-// by the logical extent — dividing by the physical dimensions of a
-// quarter-scale texture would inflate every displacement fourfold. Zero
-// means the input is at its logical size.
+// region represents, larger than the region when it is rasterized smaller
+// (a blur chain's scratch-size intermediate). Pixel-calibrated offsets
+// divide by the logical extent: dividing by the physical dimensions of a
+// quarter-scale texture would inflate every displacement fourfold.
 fn logical_extent() -> vec2<f32> {
-    let logical = get_vec2(252u);
-    if (logical.x > 0.5 && logical.y > 0.5) {
-        return logical;
-    }
-    return region_extent().zw;
+    return get_vec2(252u);
 }
 
 // The region as a map from region-local uv to texture uv, computed once

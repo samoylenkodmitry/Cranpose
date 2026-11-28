@@ -21,6 +21,7 @@ use crate::{
     kept_pixels::disk_key,
     layer_cache::Retained,
     offscreen::OffscreenTarget,
+    render::transparent_sources::TransparentInput,
 };
 
 #[expect(clippy::multiple_inherent_impl, reason = "shader layers in their file")]
@@ -133,9 +134,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         {
             return Some(kept);
         }
-        let source = self
-            .renderer
-            .transparent_source(self.recorder, width, height);
+        let input = self.transparent_input(shader);
+        let source = (self.renderer).transparent_source(self.recorder, (width, height), input);
         let slot = CompositeSlot {
             z,
             source: CompositeSource {
@@ -151,6 +151,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             layer_pixel_rect,
             rounded_mask,
         )))
+    }
+
+    // The transparent input of a layer that `shader` alone draws.
+    fn transparent_input(&mut self, shader: &RuntimeShader) -> TransparentInput {
+        let cache = &mut self.renderer.effect_renderer.shader_cache;
+        if cache.sizes_input(shader) {
+            TransparentInput::Sized
+        } else {
+            TransparentInput::Texel
+        }
     }
 
     // The placeholder of a layer its shader alone draws, over the layer's
@@ -258,9 +268,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             cache.insert(key, retained, None);
             return Some(Some(kept_slot(kept)));
         }
-        let source = self
-            .renderer
-            .transparent_source(self.recorder, width, height);
+        let input = self.transparent_input(shader);
+        let source = (self.renderer).transparent_source(self.recorder, (width, height), input);
         let mark = self.renderer.stand_in_mark();
         self.apply_effect_into(
             &source,

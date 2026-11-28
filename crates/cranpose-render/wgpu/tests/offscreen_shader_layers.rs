@@ -129,3 +129,64 @@ fn offscreen_shader_layers_past_a_frames_fills_reach_their_own_pixels() {
     );
     assert_eq!(still.placeholder_draws, 0);
 }
+
+// A checker of three-texel squares in each cell's shade, which finds its
+// texel from `uv` and the input's size as `texels` gives it.
+fn checker(kind: &str, texels: &str) -> RuntimeShader {
+    let mut shader = RuntimeShader::new(&format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}
+         // offscreen shader layers checker {kind} {}
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+             let texel = vec2<u32>(input.uv * {texels});
+             let odd = f32((texel.x / 3u + texel.y / 3u) % 2u);
+             return vec4<f32>(odd, u[0].x, 1.0, 1.0);
+         }}",
+        std::process::id()
+    ));
+    shader.set_position_independent(true);
+    shader
+}
+
+// The settled page of `shader`'s cells drawn with `strategy` in a fresh
+// renderer, with the bytes of every offscreen texture its frames acquired.
+fn settled_cells(shader: &RuntimeShader, strategy: CompositingStrategy) -> (Vec<u8>, u64) {
+    let page = page(shader, strategy, 0.0);
+    let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    let mut acquired = 0;
+    for _ in 0..64 {
+        let frame = support::capture_graph(&mut renderer, &page, SIZE, SIZE);
+        acquired += renderer
+            .last_frame_stats()
+            .expect("frame statistics")
+            .offscreen_total_bytes;
+        if !renderer.needs_frame_warmup() {
+            return (frame.pixels, acquired);
+        }
+    }
+    panic!("the page never settled");
+}
+
+// A layer that its shader alone draws takes a transparent input of one
+// texel when the shader never asks `textureDimensions` of it: through
+// `input_size()` it finds the same texels, so it draws the same pixels
+// as the shader that asks the size of an input as large as the layer.
+// Kept cells fill from it; other cells draw over the page from it.
+#[test]
+fn a_shader_blind_to_its_input_size_draws_over_one_transparent_texel() {
+    let _lock = support::gpu_test_lock();
+    let blind = checker("blind", "input_size()");
+    let sizing = checker("sizing", "vec2<f32>(textureDimensions(input_texture))");
+    // a cell spans a quarter of the page each way
+    let input = u64::from(SIZE / 4).pow(2) * 4;
+    for strategy in [CompositingStrategy::Offscreen, CompositingStrategy::Auto] {
+        let (blind_pixels, blind_bytes) = settled_cells(&blind, strategy);
+        let (sized_pixels, sized_bytes) = settled_cells(&sizing, strategy);
+        let label = format!("checker cells, {strategy:?}");
+        support::assert_same_bytes(&label, SIZE, &blind_pixels, &sized_pixels);
+        assert_eq!(
+            sized_bytes - blind_bytes,
+            input - 4,
+            "the blind shader's input is one texel, {strategy:?}"
+        );
+    }
+}
