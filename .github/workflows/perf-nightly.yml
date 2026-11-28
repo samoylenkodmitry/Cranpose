@@ -4,7 +4,8 @@ name: perf nightly
 # macm3 builds the other frameworks and measures their desktop and browser
 # apps. The Mate also measures Chrome and compares Cranpose main with the
 # latest release. Both ESP32 boards measure their own firmware on samarch-1,
-# and samarch-1 measures the desktop apps that build on Linux with MangoHud.
+# and perf-linux.yml measures the desktop apps that build on Linux on
+# samarch-1's display with MangoHud.
 # The Performance tab reads the published results from the perf-data branch.
 
 on:
@@ -269,16 +270,6 @@ jobs:
             ${{ runner.temp }}/esp32-${{ github.run_id }}-${{ matrix.board }}/*.build
             ${{ runner.temp }}/esp32-${{ github.run_id }}-${{ matrix.board }}/*.json
           retention-days: 30
-
-  linux:
-    needs: decide
-    if: needs.decide.outputs.run == 'true'
-    # The publish step of the called job pushes the run to the perf-data branch.
-    permissions:
-      contents: write
-    uses: ./.github/workflows/perf-linux.yml
-    with:
-      presents: uncapped
 
   android:
     name: release against main on Mate 20 X and frameworks on both Android devices

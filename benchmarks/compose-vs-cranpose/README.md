@@ -983,9 +983,11 @@ with no wait for the display (`uncapped`: `vsync=1`, Vulkan's IMMEDIATE, and
 `patchwork-vsync`. The protocol names each setting's screens and the
 display's mode by xrandr, and the dashboard shows both. The recipe measures
 each launch for 5 s from its start, the same span for every app, and the
-dashboard names it. The nightly measures the screens with no wait for the
-display every night and the screens at the display's refresh once a week
-(`.github/workflows/perf-linux.yml`, which `--presents` tells which). Every
+dashboard names it. `.github/workflows/perf-linux.yml` measures the screens
+with no wait for the display each night, and on Sundays the screens at the
+display's refresh in the same run, `--presents` naming them. The harness takes
+samarch-1's host lock for one app at a time, on all its screens, so CI jobs
+on the host take it between apps. Every
 toolkit draws at a scale of 1, so each window
 is 1280 x 820 pixels whatever DPI the X server's resources name: the harness
 gives each toolkit its own switch (`SCALE_ONE`), and before each leg it turns

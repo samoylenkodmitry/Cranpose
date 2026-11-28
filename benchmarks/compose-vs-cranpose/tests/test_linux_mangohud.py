@@ -187,11 +187,12 @@ class FailedStartTest(unittest.TestCase):
                                   present='uncapped', max_idle=0.9, max_idle_wait=1.0, max_others=1.5)
         with patch.object(linux, 'measure', fails), patch.object(linux, 'quiet_idle', lambda *_: 0.2), \
                 patch.object(linux, 'clear_app_state', lambda: None), tempfile.TemporaryDirectory() as stage:
-            screen = linux.measure_screen(args, ['makepad'], None, Path(stage))
+            (screen,), held = linux.measure_screens([args], ['makepad'], None, Path(stage))
         reasons = {failure['start']: failure['error'] for failure in screen['failures']}
         self.assertEqual(reasons, {'first': 'makepad ended 0.1 s after its launch',
                                    'second': 'its first start failed: makepad ended 0.1 s after its launch'})
         self.assertEqual(screen['legs'], [])
+        self.assertEqual(list(held), ['makepad'])
 
 
 class PageUpdatesTest(unittest.TestCase):
