@@ -160,7 +160,9 @@ fn shader_clones_share_declarations_and_isolate_mutation() {
 }
 
 use super::*;
-use crate::RoundedCornerShape;
+use crate::{
+    BlurredEdgeTreatment, LayerShape, RoundedCornerShape, runtime_shader_source::hash_shader_bytes,
+};
 
 #[test]
 fn cloned_effect_chains_keep_order_and_isolate_nested_edits() {

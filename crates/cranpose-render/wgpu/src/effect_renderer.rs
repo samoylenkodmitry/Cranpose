@@ -28,6 +28,7 @@ use crate::{
 mod blur_draw;
 mod blur_pipelines;
 mod offscreen_targets;
+mod reserved_uniforms;
 mod scratch_targets;
 mod uniform_values;
 mod upload_specs;
@@ -35,6 +36,7 @@ use blur_draw::{
     BlurDraw, BlurFilter, BlurSource, BlurSourceSet, BlurUniformSpec, PreparedBlurDraw, blur_block,
 };
 use blur_pipelines::{BlurPipeline, BlurPipelines, blur_family};
+use reserved_uniforms::ReservedShaderUniforms;
 use scratch_targets::acquire_recorded_effect_scratch_textures_into;
 pub(crate) use scratch_targets::{
     EffectScratchTargetProvider, RecordedEffectScratchTargets, blur_scratch_size,
@@ -399,55 +401,6 @@ impl QuadPlacement {
 /// The regions of a shader's substrates in its input texture, in slot
 /// order; none where the shader declared fewer or the stage packed none.
 pub(crate) type SubstrateRegions = [Option<(f32, f32, f32, f32)>; MAX_SUBSTRATES];
-
-/// Fills the renderer-reserved uniform slots of a runtime shader; see
-/// `RuntimeShader`'s slot table.
-struct ReservedShaderUniforms {
-    placement: [f32; 4],
-    layer_pixel_rect: [f32; 4],
-    source_region: Option<(f32, f32, f32, f32)>,
-    substrate_regions: SubstrateRegions,
-    mask: Option<RoundedCompositeMask>,
-    logical_size: Option<(f32, f32)>,
-    alpha: f32,
-}
-
-fn region_slot(region: Option<(f32, f32, f32, f32)>) -> [f32; 4] {
-    let region = region.unwrap_or((0.0, 0.0, 0.0, 0.0));
-    [region.0, region.1, region.2, region.3]
-}
-
-impl ReservedShaderUniforms {
-    fn write(&self, padded: &mut [f32; RuntimeShader::MAX_UNIFORMS]) {
-        let (mask_rect, mask_radii) = self
-            .mask
-            .map_or(([0.0; 4], [0.0; 4]), |mask| (mask.rect, mask.radii));
-        let logical = self.logical_size.unwrap_or((0.0, 0.0));
-        for (slot, region) in RuntimeShader::SUBSTRATE_REGION_UNIFORMS
-            .iter()
-            .zip(self.substrate_regions)
-        {
-            padded[*slot..*slot + 4].copy_from_slice(&region_slot(region));
-        }
-        let slots = [
-            (RuntimeShader::QUAD_PLACEMENT_UNIFORM, self.placement),
-            (
-                RuntimeShader::SOURCE_REGION_UNIFORM,
-                region_slot(self.source_region),
-            ),
-            (RuntimeShader::MASK_RECT_UNIFORM, mask_rect),
-            (RuntimeShader::MASK_RADII_UNIFORM, mask_radii),
-            (RuntimeShader::EFFECT_RECT_UNIFORM, self.layer_pixel_rect),
-            (
-                RuntimeShader::LOGICAL_SIZE_UNIFORM,
-                [logical.0, logical.1, self.alpha, 0.0],
-            ),
-        ];
-        for (start, values) in slots {
-            padded[start..start + 4].copy_from_slice(&values);
-        }
-    }
-}
 
 /// The device pixels of the layer an effect draws, however much of it the
 /// target clips: it picks the draw's specialization, which must not flip

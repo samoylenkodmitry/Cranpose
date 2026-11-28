@@ -1,8 +1,6 @@
 //! A brush laid over the rect it fills, for the colors of many points.
 
-use crate::{
-    brush::Brush, color::Color, geometry::Rect, point::Point, render_effect::TileMode, whole,
-};
+use crate::{brush::Brush, color::Color, geometry::Rect, point::Point, tile_mode::TileMode, whole};
 
 /// A [`Brush`] laid over the rect it fills: the color of each point is the
 /// one [`Brush::color_at`] gives, with the work that depends only on the
