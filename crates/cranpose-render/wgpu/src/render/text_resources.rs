@@ -32,6 +32,9 @@ use super::{
         CachedEmit, CachedGpuTextGlyphRun, CachedTextGlyphRun, CachedTextImage,
         TextGlyphRunCacheKey, TextImageCacheKey, emit_cached_text_run, text_draw_scissor,
     },
+    text_item_cache::{
+        CachedPlainAlignment, ExactPlainDraw, StoreTextItem, TextItemCache, TextItemHit,
+    },
     text_raster_geometry_at, text_raster_geometry_for_draw,
 };
 use crate::{
@@ -42,9 +45,6 @@ use crate::{
     gpu_stats::FrameStats,
     rc_slice_pool::RcSlicePool,
     scene::TextDraw,
-    text_item_cache::{
-        CachedPlainAlignment, ExactPlainDraw, StoreTextItem, TextItemCache, TextItemHit,
-    },
 };
 
 pub(crate) struct TextResources {

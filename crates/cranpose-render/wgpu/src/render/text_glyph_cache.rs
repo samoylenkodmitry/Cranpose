@@ -6,15 +6,17 @@ use cranpose_ui_graphics::{ImageBitmap, Rect};
 use super::{
     GlyphAtlasEntry, GlyphDrawCmd, GlyphExtent, GlyphInstance, GlyphInstances, GlyphQuads,
     ImageUvRect, TargetRect, TurnedGlyph, ViewportUniformParams, draw_rect_is_visible_in_viewport,
-    glyph_atlas::TextGlyphAtlas, glyph_atlas_uv_rect, glyph_cut_edges, glyph_rect_aligned,
-    scissor_rect_for_layer, shared_glyph_clip, text_raster_geometry_at,
+    glyph_atlas::TextGlyphAtlas,
+    glyph_atlas_uv_rect, glyph_cut_edges, glyph_rect_aligned, scissor_rect_for_layer,
+    shared_glyph_clip,
+    text_item_cache::{CachedPlainAlignment, CachedTextRun, ExactPlainDraw, MAX_EXACT_ORIGIN},
+    text_raster_geometry_at,
 };
 use crate::{
     glyph_run::{RunGlyphBox, RunGlyphs},
     glyph_run_arena::GlyphRunSpan,
     gpu_stats::FrameStats,
     scene::TextDraw,
-    text_item_cache::{CachedPlainAlignment, CachedTextRun, ExactPlainDraw, MAX_EXACT_ORIGIN},
 };
 
 pub(super) const MAX_TEXT_IMAGE_CACHE_ITEMS: usize = 1024;
