@@ -86,3 +86,5 @@ otTables = "otTables"
 # BUI, Blender's interface as a library, and its `bui-app` in the framework comparison.
 bui = "bui"
 BUI = "BUI"
+# The variable BUI reads its scale factor from.
+BUI_UI_SCALE = "BUI_UI_SCALE"

@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -82,11 +83,16 @@ class PresentsAgainstUpdatesTest(unittest.TestCase):
 class ScanoutTest(unittest.TestCase):
     def connectors(self, states):
         folder = Path(tempfile.mkdtemp())
-        for name, (status, enabled) in states.items():
+        for name, (status, enabled, *power) in states.items():
             (folder / name).mkdir()
             (folder / name / 'status').write_text(status + '\n')
             (folder / name / 'enabled').write_text(enabled + '\n')
+            (folder / name / 'dpms').write_text((power or ['On'])[0] + '\n')
         return linux.outputs(folder)
+
+    def test_a_monitor_that_power_management_turned_off_scans_nothing_out(self):
+        found = self.connectors({'card0-DP-1': ('connected', 'enabled', 'Off')})
+        self.assertFalse(linux.scans_out(found))
 
     def test_a_gpu_with_every_output_disconnected_scans_nothing_out(self):
         found = self.connectors({'card0-HDMI-A-1': ('disconnected', 'disabled'),
@@ -140,6 +146,18 @@ DP-2 disconnected (normal left inverted right x axis y axis)
         self.assertEqual(linux.current_modes(self.XRANDR), 'DP-1 1920 x 1080 at 200 Hz')
         self.assertIsNone(linux.current_modes('Screen 0: minimum 320 x 200, current 1024 x 768\n'
                                               'DP-1 disconnected (normal left inverted right)\n'))
+
+    def test_every_toolkit_draws_at_a_scale_of_one_whatever_dpi_the_server_names(self):
+        scale = linux.scale_one('Xft*dpi:\t96\nXft.dpi:\t130\n')
+        self.assertEqual(scale['GDK_DPI_SCALE'], '0.7385')
+        self.assertEqual(scale['WINIT_X11_SCALE_FACTOR'], '1')
+        self.assertNotIn('GDK_DPI_SCALE', linux.scale_one(''))
+
+    def test_a_night_measures_one_present_setting_and_the_next_night_the_other(self):
+        tonight = linux.presents('by-night', date(2026, 11, 28))
+        tomorrow = linux.presents('by-night', date(2026, 11, 29))
+        self.assertEqual(sorted(tonight + tomorrow), ['uncapped', 'vsync'])
+        self.assertEqual(linux.presents('uncapped,vsync'), ['uncapped', 'vsync'])
 
     def test_each_present_setting_names_the_screens_it_ran(self):
         self.assertEqual(linux.screen_key('wall', 'vsync'), 'wall-vsync')

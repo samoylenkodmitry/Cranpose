@@ -981,7 +981,13 @@ with no wait for the display (`uncapped`: `vsync=1`, Vulkan's IMMEDIATE, and
 `gl_vsync=0`), and at the display's refresh (`vsync`: `vsync=3`, FIFO, and
 `gl_vsync=1`), a screen of the run named `gauntlet-vsync`, `wall-vsync` and
 `patchwork-vsync`. The protocol names each setting's screens and the
-display's mode by xrandr, and the dashboard shows both. With no wait each
+display's mode by xrandr, and the dashboard shows both. Both settings take
+past the nightly job's hour, so the nightly measures one a night by turns
+(`--presents by-night`). Every toolkit draws at a scale of 1, so each window
+is 1280 x 820 pixels whatever DPI the X server's resources name: the harness
+gives each toolkit its own switch (`SCALE_ONE`), and before each leg it turns
+the monitor on and starts the X server's idle time again, as a key press
+would, so power management does not darken it in a run. With no wait each
 framework still paces its frames by its own frame clock, at the display's
 refresh. MangoHud
 0.8.4 starts no log by itself while its HUD is hidden, so the harness starts

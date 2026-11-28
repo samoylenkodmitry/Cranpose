@@ -86,7 +86,7 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import desktop
@@ -112,14 +112,22 @@ APPS = {
     'flutter': [HERE / 'flutter-app/build/linux/x64/release/bundle/perf_flutter'],
     'compose': [HERE / 'compose-desktop-app/build/compose/binaries/main/app/PerfCompose/bin/PerfCompose'],
     'electron': [HERE / 'electron-app/build/PerfElectron-linux-x64/PerfElectron', '--user-data-dir={profile}',
-                 '--enable-logging=stderr', '--page={page}?tier={tier}&freeze={freeze}&scenario={scenario}'],
+                 '--force-device-scale-factor=1', '--enable-logging=stderr',
+                 '--page={page}?tier={tier}&freeze={freeze}&scenario={scenario}'],
     'fyne': [HERE / 'fyne-app/build/perf-compare-fyne'],
     # Without the basic password store Chrome waits for a desktop keyring and
     # never loads the page.
     'web': [CHROME, '--user-data-dir={profile}', '--no-first-run', '--no-default-browser-check',
-            '--password-store=basic', '--enable-logging=stderr', '--window-size=1280,820',
-            '--app={page}?tier={tier}&freeze={freeze}&scenario={scenario}'],
+            '--password-store=basic', '--force-device-scale-factor=1', '--enable-logging=stderr',
+            '--window-size=1280,820', '--app={page}?tier={tier}&freeze={freeze}&scenario={scenario}'],
 }
+# Each toolkit's own switch for a scale of 1, so every window is 1280 x 820
+# pixels whatever DPI the X server's resources name (`Xft.dpi`): winit's,
+# GPUI's, Avalonia's and FerroUI's (the first screen's factor), BUI's, Fyne's
+# and GTK's. Chrome and Electron take `--force-device-scale-factor=1`;
+# WebKitGTK scales a page by the font DPI, which `scale_one` sets to 96.
+SCALE_ONE = {'WINIT_X11_SCALE_FACTOR': '1', 'GPUI_X11_SCALE_FACTOR': '1', 'AVALONIA_SCREEN_SCALE_FACTORS': '1',
+             'FERROUI_SCREEN_SCALE_FACTORS': '1', 'BUI_UI_SCALE': '1', 'FYNE_SCALE': '1', 'GDK_SCALE': '1'}
 # The apps that show the web page and read it from the harness's server.
 PAGE_APPS = {'web', 'tauri', 'electron'}
 # Makepad opens its resources by paths relative to where it runs:
@@ -177,19 +185,48 @@ LIBC = ctypes.CDLL(None, use_errno=True)
 
 
 def outputs(drm=Path('/sys/class/drm')):
-    """Every output of every GPU with its state: `connected` and `enabled`
-    for one that scans a picture out."""
+    """Every output of every GPU with its state: `connected`, `enabled` and
+    its power `On` for one that scans a picture out."""
     found = {}
     for path in sorted(drm.glob('card*-*')):
         if (path / 'status').exists():
-            found[path.name] = {'status': (path / 'status').read_text().strip(),
-                                'enabled': (path / 'enabled').read_text().strip()}
+            found[path.name] = {name: (path / name).read_text().strip() for name in ('status', 'enabled', 'dpms')
+                                if (path / name).exists()}
     return found
 
 
 def scans_out(found):
-    """Whether any of `outputs` scans a picture out."""
-    return any(state['status'] == 'connected' and state['enabled'] == 'enabled' for state in found.values())
+    """Whether any of `outputs` scans a picture out: a monitor that power
+    management turned off scans nothing out, and the X server then paces a
+    window's presents at one a second."""
+    return any(state['status'] == 'connected' and state['enabled'] == 'enabled' and state.get('dpms', 'On') == 'On'
+               for state in found.values())
+
+
+def scale_one(resources):
+    """`SCALE_ONE` and GTK's font DPI multiplier that brings the DPI the X
+    server's `resources` (`xrdb -query`) name back to 96."""
+    dpi = re.search(r'^Xft\.dpi:\s*([\d.]+)', resources, re.M)
+    return {**SCALE_ONE, **({'GDK_DPI_SCALE': f'{96 / float(dpi.group(1)):.4f}'} if dpi else {})}
+
+
+def x_resources(display, xauthority):
+    """The X server's resources, as `xrdb -query` prints them; none without
+    xrdb."""
+    if not shutil.which('xrdb'):
+        return ''
+    return subprocess.run(['xrdb', '-query'], capture_output=True, text=True,
+                          env={**os.environ, 'DISPLAY': display, 'XAUTHORITY': xauthority}).stdout
+
+
+def wake_display(display, xauthority):
+    """Turns the monitor on and starts the X server's idle time again, as a
+    key press would, so power management keeps it on through the next leg."""
+    if not shutil.which('xset'):
+        return
+    environment = {**os.environ, 'DISPLAY': display, 'XAUTHORITY': xauthority}
+    for command in (['xset', 'dpms', 'force', 'on'], ['xset', 's', 'reset']):
+        subprocess.run(command, env=environment, capture_output=True, check=False)
 
 
 def display_mode(display, xauthority):
@@ -215,6 +252,14 @@ def current_modes(text):
         elif not line.startswith(' '):
             output = None
     return ', '.join(modes) or None
+
+
+def presents(text, today=None):
+    """The present settings `--presents` names: a comma list, or `by-night`,
+    one setting a day by turns, as a night's job has the time for one."""
+    if text == 'by-night':
+        return [list(PRESENT)[(today or date.today()).toordinal() % len(PRESENT)]]
+    return text.split(',')
 
 
 def screen_key(name, present):
@@ -497,7 +542,7 @@ class App:
         page = f'{server.base}/index.html' if server else ''
         values = {'scenario': args.scenario, 'tier': args.tier, 'freeze': 0, 'page': page, 'profile': profile}
         command = ['mangohud', *(str(part).format(**values) for part in APPS[name])]
-        environment = {**os.environ, 'MESA_SHADER_CACHE_DIR': str(home / 'mesa-shader-cache'),
+        environment = {**os.environ, **args.scale, 'MESA_SHADER_CACHE_DIR': str(home / 'mesa-shader-cache'),
                        'XAUTHORITY': args.xauthority, 'DISPLAY': args.display,
                        'PERF_SCENARIO': args.scenario, 'PERF_TIER': str(args.tier), 'PERF_FREEZE': '0',
                        'PERF_FONTS': str(stage / 'fonts'), 'PERF_CHAT': str(stage / 'chat-assets'),
@@ -617,6 +662,7 @@ def measure(name, args, server, stage, label, home):
     MangoHud's presents, the CPU the app, its children and the X server spent,
     and the memory it held at the end."""
     work = args.output
+    wake_display(args.display, args.xauthority)
     folder = stage / f'{label}-mangohud'
     folder.mkdir(parents=True)
     created = Created(folder)
@@ -768,7 +814,10 @@ def undisturbed_leg(name, args, server, stage, label, start, home, idle, failure
                              'error': str(failure)[:600]})
             continue
         leg['idle_other_cores'] = round(idle, 2)
-        leg['disturbed'] = leg['other_cores'] > desktop.disturbed_limit(idle, args.max_others, args.max_idle)
+        # A leg whose monitor went dark in a run that started on a lit one
+        # is measured again, as one other processes disturbed.
+        leg['disturbed'] = leg['other_cores'] > desktop.disturbed_limit(idle, args.max_others, args.max_idle) or \
+            (leg['no_scanout'] and args.scanout)
         legs.append(leg)
         print(f'{label:20} fps {leg["fps"]} mangohud {leg["mangohud_fps"]} from {leg["mangohud_from_s"]} s, '
               f'presents {leg["presents"]} updates {leg["updates_in_presents_span"]}, attach {leg["mangohud_attach"]}, '
@@ -881,9 +930,10 @@ def main():
     parser.add_argument('--tier', type=int, default=16)
     parser.add_argument('--rounds', type=int, default=1)
     parser.add_argument('--run', type=float, default=10.0, help='seconds each launch is measured for, from its start')
-    parser.add_argument('--presents', type=lambda text: text.split(','), default=list(PRESENT),
+    parser.add_argument('--presents', type=presents, default=list(PRESENT),
                         help='the present settings each screen runs with, of ' + ', '.join(PRESENT) +
-                             '; a screen at the display\'s refresh is named NAME-vsync')
+                             ", or `by-night`, one of them a day by turns; a screen at the display's refresh is "
+                             'named NAME-vsync')
     parser.add_argument('--display', default=os.environ.get('DISPLAY', ':0'))
     parser.add_argument('--xauthority', default=os.environ.get('XAUTHORITY', str(Path.home() / '.Xauthority')))
     parser.add_argument('--main', help='the commit the Cranpose app was built at, recorded with the run')
@@ -903,7 +953,10 @@ def main():
     print('not built:', ', '.join(missing) or 'none', flush=True)
     args.output.mkdir(parents=True, exist_ok=True)
     started, started_at = time.monotonic(), datetime.now(timezone.utc).isoformat(timespec='seconds')
+    wake_display(args.display, args.xauthority)
     found, mode = outputs(), display_mode(args.display, args.xauthority)
+    args.scanout = scans_out(found)
+    args.scale = scale_one(x_resources(args.display, args.xauthority))
     print('display:', mode, flush=True)
     if not scans_out(found):
         print('no output of the GPU is connected: every leg is marked no_scanout and the run is not published',
@@ -914,10 +967,13 @@ def main():
         shutil.copytree(desktop.FONTS, stage / 'fonts')
         shutil.copytree(desktop.CHAT_ASSETS, stage / 'chat-assets')
         scenarios = []
+        # A screen the run measures at more than one tier is named by its tier.
+        repeated = {name for name, _ in screens if [screen for screen, _ in screens].count(name) > 1}
         for present in args.presents:
             for name, tier in screens:
+                shown = f'{name}-tier-{tier}' if name in repeated else name
                 screen_args = argparse.Namespace(**{**vars(args), 'scenario': name, 'tier': tier, 'present': present,
-                                                    'key': screen_key(name, present)})
+                                                    'key': screen_key(shown, present)})
                 scenarios.append(measure_screen(screen_args, apps, server, stage))
     # An app that did not build stays a subject of the run, its reason the
     # failure of each of its starts.
@@ -935,7 +991,7 @@ def main():
         'protocol': {'run_s': args.run, 'starts': list(STARTS), 'rounds': args.rounds,
                      'max_other_cores': args.max_others, 'max_idle_other_cores': args.max_idle,
                      'present': present_sentence(args.presents, [name for name, _ in screens]),
-                     'display': mode, 'mangohud': mangohud_version(),
+                     'display': mode, 'scale': args.scale, 'mangohud': mangohud_version(),
                      'mangohud_config': {present: mangohud_config('LEG_FOLDER', present) for present in args.presents},
                      **slow_rule()},
         'display': {'name': args.display, 'mode': mode, 'outputs': found, 'scanout': scans_out(found)},
