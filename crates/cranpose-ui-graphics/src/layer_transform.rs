@@ -16,6 +16,7 @@ pub fn layer_scale_x(layer: &GraphicsLayer) -> f32 {
 )]
 impl GraphicsLayer {
     #[doc(hidden)]
+    #[inline(never)]
     pub fn same_animating_fields(&self, other: &Self) -> bool {
         self.alpha == other.alpha
             && self.scale == other.scale
@@ -31,6 +32,7 @@ impl GraphicsLayer {
     }
 
     #[doc(hidden)]
+    #[inline(never)]
     pub fn same_static_fields(&self, other: &Self) -> bool {
         let Self {
             alpha: _,
