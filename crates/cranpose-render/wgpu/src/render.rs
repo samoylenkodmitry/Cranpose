@@ -51,7 +51,6 @@ use crate::{
     shape_pipelines::{PipelineDemand, ShapePipelineFactory, ShapePipelines},
     shared_shader::SharedShader,
 };
-const MAX_TRANSPARENT_SOURCES: usize = 16;
 
 pub(crate) const CLEAR_COLOR: wgpu::Color = wgpu::Color {
     r: cranpose_render_common::FRAME_CLEAR_COLOR[0] as f64,
@@ -1392,37 +1391,6 @@ impl GpuRenderer {
             height.min(max_texture_dim),
             self.pipelines.composition_format,
         )
-    }
-
-    /// A texture of the given size that stays transparent: the input of a
-    /// runtime shader whose layer draws nothing itself, so the shader needs
-    /// no surface pass and reads the same empty content every frame.
-    #[inline(never)]
-    pub(crate) fn transparent_source<C: FrameCommandRecorder>(
-        &mut self,
-        recorder: &mut C,
-        width: u32,
-        height: u32,
-    ) -> Rc<OffscreenTarget> {
-        if let Some(source) = self.transparent_sources.get(&(width, height)) {
-            return Rc::clone(source);
-        }
-        if self.transparent_sources.len() >= MAX_TRANSPARENT_SOURCES {
-            for (_, source) in self.transparent_sources.drain() {
-                if let Ok(target) = Rc::try_unwrap(source) {
-                    self.deferred_offscreen_releases.push(target);
-                }
-            }
-        }
-        let source = Rc::new(self.acquire_retained_surface(width, height));
-        self.clear_target(
-            recorder,
-            &source.view,
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-        );
-        self.transparent_sources
-            .insert((width, height), Rc::clone(&source));
-        source
     }
 
     fn defer_offscreen_release(&mut self, target: OffscreenTarget) {
@@ -2997,6 +2965,7 @@ use text_resources::TextResources;
 pub(crate) mod admission_gate;
 mod glyph_atlas;
 mod landings;
+mod transparent_sources;
 mod renderer_pipelines;
 #[cfg(not(target_arch = "wasm32"))]
 use renderer_pipelines::MESH_FALLBACK_PIPELINES;
