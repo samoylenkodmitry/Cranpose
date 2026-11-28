@@ -193,7 +193,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // The output of a layer its shader alone draws, which the app draws
     // offscreen: from the layer cache, or drawn into it from its first
     // frame while the frame's fills allow. Past them the layer shows its
-    // placeholder, or nothing, until the next frame fills it. `None` when
+    // placeholder, or nothing, until a later frame fills it. `None` when
     // the output cannot be kept and draws over the page.
     fn kept_shader_output(
         &mut self,
@@ -251,10 +251,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .layer_cache
             .disk
             .holds(stored_key, place.size, format);
-        if !stored && !self.renderer.layer_cache.fills.allows(pixels) {
-            self.renderer
-                .pipelines
-                .note_deferred_fill(&self.renderer.frame_stats);
+        if !stored && let Some(deferral) = self.renderer.layer_cache.fills.deferral(pixels) {
+            let stats = &self.renderer.frame_stats;
+            self.renderer.pipelines.note_deferred_fill(stats, deferral);
             return Some(self.shader_placeholder(child, shader, place));
         }
         self.renderer

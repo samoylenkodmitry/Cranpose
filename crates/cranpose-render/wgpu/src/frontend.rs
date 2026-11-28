@@ -13,6 +13,7 @@ use crate::{
     collect::{
         LayerMotion, LayerScene, LayerSceneRecycler, ShownRecord, collect_overlay, collect_root,
     },
+    fill_budget::FreshFillLimit,
     frame::{Damage, DamageRects, ImageContent, PacketDamage},
     frame_packet::{
         CancelReason, FramePacket, FrameSceneStorage, MAX_FRAMES_IN_FLIGHT, PresentOutcome,
@@ -61,6 +62,7 @@ pub(crate) struct RendererFrontend {
     pub(crate) held_still: bool,
     // Whether a pointer is held for the next packet's frame.
     pub(crate) pointer_held: bool,
+    pub(crate) fresh_fill_limit: Option<FreshFillLimit>,
     // The packet a surface did not show yet, kept by `keep_packet` for the
     // frame drawn next.
     kept_packet: Option<FramePacket>,
@@ -151,6 +153,7 @@ impl RendererFrontend {
             transparent_background: false,
             held_still: false,
             pointer_held: false,
+            fresh_fill_limit: None,
             kept_packet: None,
             target: TargetState::default(),
             overlay_target: TargetState::default(),
@@ -278,6 +281,7 @@ impl RendererFrontend {
             clear: frame_clear_color(self.transparent_background),
             debug_toggles,
             pointer_held: std::mem::take(&mut self.pointer_held),
+            fresh_fill_limit: self.fresh_fill_limit,
             scene_update,
             damage,
             skipped: window && !self.target.records(),

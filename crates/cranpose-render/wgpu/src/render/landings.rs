@@ -1,16 +1,20 @@
 // What a frame does once pipelines that earlier frames waited for land.
 
+use web_time::{Duration, Instant};
+
 use super::GpuRenderer;
-use crate::frame::StandInMark;
+use crate::{fill_budget::FreshFillLimit, frame::StandInMark};
 
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "pipeline landings in their file"
 )]
 impl GpuRenderer {
-    /// Starts a frame: once a pipeline a placeholder waited for has landed,
-    /// the retained layers, which may hold that placeholder, are dropped.
-    pub(super) fn begin_placeholder_frame(&mut self) {
+    // Starts a frame whose fresh fills follow `limit`: once a pipeline a
+    // placeholder waited for has landed, the retained layers, which may
+    // hold that placeholder, are dropped.
+    pub(super) fn begin_kept_frame(&mut self, limit: Option<FreshFillLimit>) {
+        self.layer_cache.fills.set_limit(limit);
         self.pipelines.drew_placeholder.set(false);
         if self.pipelines.take_landing_at_frame_start() {
             self.drop_kept_drawing();
@@ -59,5 +63,12 @@ impl GpuRenderer {
         self.history.warming_up()
             || self.pipelines.placeholder_awaits_frame()
             || self.layer_cache.disk.awaits_frame()
+            || self.warmup_due_in() == Some(Duration::ZERO)
+    }
+
+    // How long until a fill the fresh fill limit held back may be drawn.
+    pub(crate) fn warmup_due_in(&self) -> Option<Duration> {
+        let due = self.layer_cache.fills.due()?;
+        Some(due.saturating_duration_since(Instant::now()))
     }
 }

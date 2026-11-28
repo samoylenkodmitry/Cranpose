@@ -1080,6 +1080,12 @@ pub(crate) fn region_pixels(frame: &CapturedFrame, region: Rect) -> Vec<u8> {
     out
 }
 
+// Waits `wait` without drawing, as an app's loop waits for the time its
+// renderer names.
+pub(crate) fn pause(wait: Duration) {
+    std::thread::sleep(wait);
+}
+
 pub(crate) fn wait_for_background_compiler_idle() {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let mut seen = cranpose_render_wgpu::pipelines_created_off_frame();

@@ -428,6 +428,12 @@ pub trait Renderer {
         false
     }
 
+    /// Returns how long until the renderer needs a frame for cache work it held back, such as
+    /// fills past a fresh fill limit: the platform wakes then for that frame.
+    fn frame_warmup_due_in(&self) -> Option<std::time::Duration> {
+        None
+    }
+
     /// Returns whether the last frame drew a placeholder for an effect whose
     /// pipelines are still compiling, so its picture is not final yet; the
     /// renderer asks for the frame that replaces it once they land.

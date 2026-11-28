@@ -25,6 +25,7 @@ use cranpose_ui::{
     pointer_icon_session::PointerIconState,
 };
 use cranpose_ui_graphics::{Point, PointerIcon, Size};
+use web_time::Instant;
 
 use crate::{
     AppShell, FramePacingMode, FrameRatePreference, FrameSchedule, FrameScheduler,
@@ -291,10 +292,11 @@ impl<R: Renderer> RootSurface<R> {
                 || self.renderer_warmup_due(app);
             (app.needs_ui_update_in_context(surfaces_dirty), needs_frame)
         });
+        let warmup = (self.renderer.frame_warmup_due_in()).map(|wait| Instant::now() + wait);
         FrameSchedule {
             needs_update,
             needs_frame,
-            next_deadline: app.next_event_time(),
+            next_deadline: app.next_event_time().into_iter().chain(warmup).min(),
         }
     }
 
