@@ -7,7 +7,6 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -152,12 +151,6 @@ DP-2 disconnected (normal left inverted right x axis y axis)
         self.assertEqual(scale['GDK_DPI_SCALE'], '0.7385')
         self.assertEqual(scale['WINIT_X11_SCALE_FACTOR'], '1')
         self.assertNotIn('GDK_DPI_SCALE', linux.scale_one(''))
-
-    def test_a_night_measures_one_present_setting_and_the_next_night_the_other(self):
-        tonight = linux.presents('by-night', date(2026, 11, 28))
-        tomorrow = linux.presents('by-night', date(2026, 11, 29))
-        self.assertEqual(sorted(tonight + tomorrow), ['uncapped', 'vsync'])
-        self.assertEqual(linux.presents('uncapped,vsync'), ['uncapped', 'vsync'])
 
     def test_each_present_setting_names_the_screens_it_ran(self):
         self.assertEqual(linux.screen_key('wall', 'vsync'), 'wall-vsync')

@@ -86,7 +86,7 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 import desktop
@@ -252,14 +252,6 @@ def current_modes(text):
         elif not line.startswith(' '):
             output = None
     return ', '.join(modes) or None
-
-
-def presents(text, today=None):
-    """The present settings `--presents` names: a comma list, or `by-night`,
-    one setting a day by turns, as a night's job has the time for one."""
-    if text == 'by-night':
-        return [list(PRESENT)[(today or date.today()).toordinal() % len(PRESENT)]]
-    return text.split(',')
 
 
 def screen_key(name, present):
@@ -880,11 +872,14 @@ def cpu_drawn(legs, apps, start):
 
 
 def measure_screen(args, apps, server, stage):
-    """Every app's rounds on the screen `args` names."""
-    legs, failures = [], []
+    """Every app's rounds on the screen `args` names, and how long each app
+    held the host lock at most, which no CI job on the host can take
+    meanwhile."""
+    legs, failures, held = [], [], {}
     for round_index in range(args.rounds):
         for name in apps:
             with desktop.host_lock(args.host_lock):
+                taken = time.monotonic()
                 idle = quiet_idle(args.max_idle, args.max_idle_wait)
                 print(f'round {round_index + 1} {name}: the machine idles at {idle:.2f} cores', flush=True)
                 home = stage / f'home-{name}-{round_index + 1}'
@@ -898,10 +893,11 @@ def measure_screen(args, apps, server, stage):
                                      for later in STARTS[STARTS.index(start) + 1:]]
                         break
                     legs += [{'subject': name, 'round': round_index, 'start': start, **leg} for leg in measured]
+                held[name] = max(held.get(name, 0.0), round(time.monotonic() - taken, 1))
     width, height = desktop.DESKTOP_WINDOW
     return {'scenario': args.key, 'extras': f'tier {args.tier}, {width} x {height} window, '
                                             f'{PRESENT[args.present]["label"]}',
-            'legs': legs, 'failures': failures, 'unimplemented': [],
+            'legs': legs, 'failures': failures, 'unimplemented': [], 'lock_held_s': held,
             'starts': {start: {'summary': summarize(legs, apps, start), 'verdicts': {},
                                'no_presents': no_presents(legs, apps, start),
                                'cpu_drawn': cpu_drawn(legs, apps, start)} for start in STARTS}}
@@ -930,10 +926,9 @@ def main():
     parser.add_argument('--tier', type=int, default=16)
     parser.add_argument('--rounds', type=int, default=1)
     parser.add_argument('--run', type=float, default=10.0, help='seconds each launch is measured for, from its start')
-    parser.add_argument('--presents', type=presents, default=list(PRESENT),
+    parser.add_argument('--presents', type=lambda text: text.split(','), default=list(PRESENT),
                         help='the present settings each screen runs with, of ' + ', '.join(PRESENT) +
-                             ", or `by-night`, one of them a day by turns; a screen at the display's refresh is "
-                             'named NAME-vsync')
+                             "; a screen at the display's refresh is named NAME-vsync")
     parser.add_argument('--display', default=os.environ.get('DISPLAY', ':0'))
     parser.add_argument('--xauthority', default=os.environ.get('XAUTHORITY', str(Path.home() / '.Xauthority')))
     parser.add_argument('--main', help='the commit the Cranpose app was built at, recorded with the run')

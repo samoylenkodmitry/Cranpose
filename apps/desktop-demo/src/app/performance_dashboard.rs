@@ -852,8 +852,12 @@ fn MangoHudNote(palette: Palette, run: Rc<PerfRun>) {
         .display
         .as_ref()
         .map_or_else(String::new, |display| format!(" on {display}"));
+    let span = run.duration_ms() / 1000.0;
     Text(
-        format!("Presents counted by MangoHud {version}{display}; {present}."),
+        format!(
+            "Presents counted by MangoHud {version}{display}; {present}. Each launch is measured \
+             for {span} s from its start."
+        ),
         Modifier::empty(),
         text_style(12.0, palette.muted, None),
     );

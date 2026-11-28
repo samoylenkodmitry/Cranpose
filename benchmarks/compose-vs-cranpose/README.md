@@ -981,9 +981,12 @@ with no wait for the display (`uncapped`: `vsync=1`, Vulkan's IMMEDIATE, and
 `gl_vsync=0`), and at the display's refresh (`vsync`: `vsync=3`, FIFO, and
 `gl_vsync=1`), a screen of the run named `gauntlet-vsync`, `wall-vsync` and
 `patchwork-vsync`. The protocol names each setting's screens and the
-display's mode by xrandr, and the dashboard shows both. Both settings take
-past the nightly job's hour, so the nightly measures one a night by turns
-(`--presents by-night`). Every toolkit draws at a scale of 1, so each window
+display's mode by xrandr, and the dashboard shows both. The recipe measures
+each launch for 5 s from its start, the same span for every app, and the
+dashboard names it. The nightly measures the screens with no wait for the
+display every night and the screens at the display's refresh once a week
+(`.github/workflows/perf-linux.yml`, which `--presents` tells which). Every
+toolkit draws at a scale of 1, so each window
 is 1280 x 820 pixels whatever DPI the X server's resources name: the harness
 gives each toolkit its own switch (`SCALE_ONE`), and before each leg it turns
 the monitor on and starts the X server's idle time again, as a key press

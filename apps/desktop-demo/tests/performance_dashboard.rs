@@ -1159,7 +1159,7 @@ fn methodology_links_open_the_markdown_doc_and_harness_sources() {
 const LINUX_INDEX: &str = r#"{"runs": [{
   "file": "runs/2026-11-28-frameworks-abc123def-Intel-Linux.json", "kind": "frameworks",
   "started_at": "2026-11-28T02:00:00+00:00", "device": "12th Gen Intel Core i5-12400 · UHD Graphics 730 · Linux",
-  "protocol": {"run_s": 10, "starts": ["first", "second"], "mangohud": "v0.8.4",
+  "protocol": {"run_s": 5, "starts": ["first", "second"], "mangohud": "v0.8.4",
                "display": "DP-1 1920 x 1080 at 200 Hz",
                "present": "every subject presents with no wait for the display, on gauntlet"},
   "subjects": [{"name": "cranpose", "label": "Cranpose"}, {"name": "egui", "label": "egui 0.36.2"},
@@ -1198,7 +1198,8 @@ fn a_linux_card_shows_each_frame_rate_beside_mangohuds_and_marks_presents_that_h
          engine did no work for its processes",
         "the app has no Linux runner (flutter-app/linux)",
         "Presents counted by MangoHud v0.8.4 on DP-1 1920 x 1080 at 200 Hz; every subject \
-         presents with no wait for the display, on gauntlet.",
+         presents with no wait for the display, on gauntlet. Each launch is measured for 5 s from \
+         its start.",
     ] {
         assert!(shows(&texts, shown), "{shown}: {texts:?}");
     }
