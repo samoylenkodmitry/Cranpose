@@ -57,8 +57,10 @@ pub(crate) enum Level {
 }
 
 // Writes `I (STAMP) cranpose: TEXT` when the console takes the whole line
-// now, and returns whether it did. A line longer than `LINE_BYTES` never
-// goes out. Out of line: one copy serves every line.
+// now, and returns whether the line is done: it went out, or it is longer
+// than `LINE_BYTES` and was dropped and counted, as no console would ever
+// take it. False while the console cannot take it now: the caller may keep
+// it for later. Out of line: one copy serves every line.
 #[inline(never)]
 pub(crate) fn write(stamp: Stamp, level: Level, text: fmt::Arguments<'_>) -> bool {
     let mut line = Line {
@@ -70,7 +72,8 @@ pub(crate) fn write(stamp: Stamp, level: Level, text: fmt::Arguments<'_>) -> boo
         Level::Warn => 'W',
     };
     if write!(line, "{letter} ({}) cranpose: {text}\r\n", stamp.0).is_err() {
-        return false;
+        count_dropped(1);
+        return true;
     }
     // SAFETY: the writer reads `len` bytes of the buffer and keeps no
     // pointer to it.
@@ -84,6 +87,8 @@ pub(crate) fn write_or_drop(level: Level, text: fmt::Arguments<'_>) {
     }
 }
 
+// Out of line: one copy of the atomic add serves every caller.
+#[inline(never)]
 pub(crate) fn count_dropped(lines: u32) {
     DROPPED.fetch_add(lines, Ordering::Relaxed);
 }
