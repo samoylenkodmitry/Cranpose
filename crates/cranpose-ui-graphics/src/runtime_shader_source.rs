@@ -3,13 +3,13 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-/// The hash [`RuntimeShader::source_hash`] gives a shader built from
+/// The hash [`crate::RuntimeShader::source_hash`] gives a shader built from
 /// `source`.
 pub fn runtime_shader_source_hash(source: &str) -> u64 {
     hash_shader_bytes(source.bytes())
 }
 
-/// The hash [`DrawSpecialization::overrides_hash`] gives a non-empty
+/// The hash [`crate::DrawSpecialization::overrides_hash`] gives a non-empty
 /// override set, its overrides in name order.
 pub fn runtime_shader_overrides_hash<'a>(
     overrides: impl IntoIterator<Item = (&'a str, f64)>,
