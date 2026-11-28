@@ -32,6 +32,7 @@ use crate::spatial_store::SpatialStore;
 use crate::{
     FollowTarget, Hand, MovePolicy, Pose, Recenter, ResizeLimits, ResizePolicy, SpatialMoveEvent,
     SpatialMoveEventType, SpatialResizeEvent, SpatialResizeEventType, StereoMode,
+    SuperSamplingPattern,
     dock::Dock,
     follow_origin::{FollowOrigins, Poses, Standing},
     locals::with_locals,
@@ -237,7 +238,7 @@ impl Entry {
     fn under(&self) -> Option<u64> {
         match self.slot.kind {
             PanelKind::Volume { under, .. } => under,
-            PanelKind::Content | PanelKind::Surface(_) => None,
+            PanelKind::Content | PanelKind::Surface(..) => None,
         }
     }
 
@@ -449,18 +450,19 @@ impl Space {
     }
 
     // Registers the surface `panel` of `size` dp at `pose`, in a subspace whose origin is
-    // `origin`. It takes no room in the atlas.
+    // `origin`, with the way the compositor samples its picture. It takes no room in the atlas.
     pub(crate) fn place_surface(
         &self,
         panel: Panel,
         stereo_mode: StereoMode,
+        sampling: SuperSamplingPattern,
         size: [f32; 2],
         origin: impl Into<Origin>,
         pose: Pose,
     ) {
         self.place_kind(
             panel,
-            PanelKind::Surface(stereo_mode),
+            PanelKind::Surface(stereo_mode, sampling),
             size,
             origin.into(),
             pose,

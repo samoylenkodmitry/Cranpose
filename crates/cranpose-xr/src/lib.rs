@@ -328,6 +328,7 @@ mod streamed_scene;
 mod streamed_view;
 mod subspace;
 mod subspace_modifier;
+mod super_sampling_pattern;
 mod surface_input;
 #[cfg(any(feature = "gltf", test, headset))]
 mod surface_ring;
@@ -496,6 +497,7 @@ pub use subspace::Subspace;
 pub use subspace_modifier::{
     DEFAULT_PANEL_SIZE, DEFAULT_VOLUME_SIZE, METERS_PER_DP, SubspaceModifier,
 };
+pub use super_sampling_pattern::SuperSamplingPattern;
 pub use tracking_availability::TrackingAvailability;
 pub use tracking_capabilities::{TrackingCapabilities, local_tracking_capabilities};
 pub use tracking_feature::TrackingFeature;

@@ -64,8 +64,8 @@ Cranpose developers too:
   startThresholds)` does.
 - `SpatialRow`, `SpatialColumn`, `SpatialBox`, `SpatialCurvedRow`, `SpatialSpacer`: layouts in
   meters.
-- `SpatialExternalSurface(stereo_mode, modifier) { scope }`: hands the app a surface that a
-  decoder writes into. The scope's `on_surface_created` and `on_surface_destroyed` receive an
+- `SpatialExternalSurface(stereo_mode, modifier, super_sampling_pattern) { scope }`: hands the app
+  a surface that a decoder writes into. The scope's `on_surface_created` and `on_surface_destroyed` receive an
   `ExternalSurface`, and its `on_pointer_event` receives the pointer events of a controller's ray
   on the surface.
 - `StreamedScene(frames, views, stats)`: frames that another machine rendered, shown as a projection
@@ -1022,6 +1022,19 @@ compositor shows what a producer posts into the surface as a quad layer at the c
 and size. Cranpose never copies the pictures, and the frame loop does not acquire or release the
 swapchain's images. `StereoMode::SideBySide` and `StereoMode::TopBottom` make one layer for each
 eye, each with its half of the picture.
+
+The layer of a surface stands with the panels, in the order of their distance from the head: a
+panel in front of the surface draws after it. The rays draw after every panel. On a runtime with
+`XR_KHR_composition_layer_depth` and `XR_FB_composition_layer_depth_test`, the surface's layer tests
+against the depth of the projection layer of the 3D content, so a controller's model or a volume in
+front of the surface shows in front of it.
+
+`SuperSamplingPattern::Pentagon` chains `XrCompositionLayerSettingsFB` with
+`XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB` to the surface's layer, on a runtime
+that has `XR_FB_composition_layer_settings`. The compositor then takes four samples for each display
+pixel, the same in every frame. The quality filter keeps a still picture the same from frame to
+frame. The normal filter alternates two samples between frames. `SuperSamplingPattern::None` asks for
+nothing. The log line of the frame's layers counts the layers that ask for super sampling.
 
 The app receives the surface as an `ExternalSurface` of `cranpose-services`. The type sits
 there so that a service that produces pictures, such as a hardware video decoder, takes it
