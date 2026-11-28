@@ -7,12 +7,10 @@ use cranpose_ui::{GraphicsLayer, Rect};
 use super::{GraphicsLayerId, LayerProps, PropsId, RecordFlags, SceneStore};
 use crate::graph::HitTestNode;
 
-// Updates the flat float fields a layer animation changes from frame to frame,
+// Copies the flat float fields a layer animation changes from frame to frame,
 // leaving child space facts, containment inputs and refcounted payloads alone.
-fn sync_animating_fields(target: &mut GraphicsLayer, next: &GraphicsLayer) -> bool {
-    if target.same_animating_fields(next) {
-        return false;
-    }
+#[inline]
+fn copy_animating_fields(target: &mut GraphicsLayer, next: &GraphicsLayer) {
     target.alpha = next.alpha;
     target.scale = next.scale;
     target.scale_x = next.scale_x;
@@ -24,7 +22,6 @@ fn sync_animating_fields(target: &mut GraphicsLayer, next: &GraphicsLayer) -> bo
     target.transform_origin = next.transform_origin;
     target.translation_x = next.translation_x;
     target.translation_y = next.translation_y;
-    true
 }
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
@@ -133,8 +130,13 @@ impl SceneStore {
         let (slot_update, space_changed, stale) = match (self.warm[index].graphics_layer, layer) {
             (Some(slot), Some(layer)) => {
                 let current = &mut self.graphics_layers[slot.index()];
+                let animating_same = current.same_animating_fields(layer);
                 if current.same_static_fields(layer) {
-                    return sync_animating_fields(current, layer);
+                    if animating_same {
+                        return false;
+                    }
+                    copy_animating_fields(current, layer);
+                    return true;
                 }
                 let space_changed = current.space.is_some() != layer.space.is_some();
                 let stale =
