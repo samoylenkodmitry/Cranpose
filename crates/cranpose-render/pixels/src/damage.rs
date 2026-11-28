@@ -203,7 +203,6 @@ fn same_text(old: &TextDraw, new: &TextDraw) -> bool {
         color,
         layer_paint,
         text_style,
-        font_size,
         scale,
         clip,
     } = old;
@@ -215,8 +214,7 @@ fn same_text(old: &TextDraw, new: &TextDraw) -> bool {
         && (Arc::ptr_eq(text_style, &new.text_style) || **text_style == *new.text_style)
         && *color == new.color
         && *layer_paint == new.layer_paint
-        && *font_size == new.font_size
-        && *scale == new.scale
+        && scale.to_bits() == new.scale.to_bits()
         && *clip == new.clip
 }
 
@@ -309,6 +307,13 @@ pub(crate) enum ItemReach<'a> {
     Replaced(&'a mut Option<ClipBounds>),
 }
 
+// Whether a rewritten item draws the same as the old one in its slot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PairChange {
+    Same,
+    Different,
+}
+
 // Adds to `areas` where `new`, which takes the place of `old` in one draw
 // order, draws differently. An item drawn as its pair was reaches where its
 // pair did.
@@ -318,16 +323,16 @@ pub(crate) fn add_changed_pair(
     reach: ItemReach<'_>,
     window: &ClipBounds,
     areas: &mut Vec<ClipBounds>,
-) {
+) -> PairChange {
     if same_item(old, new) {
-        return;
+        return PairChange::Same;
     }
     let window = *window;
     // A moved fill and a swept arc add only the areas their change reaches.
     let narrowing = add_narrowed_areas(old, new, window, areas);
     let narrowed = !matches!(narrowing, Narrowing::Not);
     if narrowed && !matches!(reach, ItemReach::Replaced(_)) {
-        return;
+        return PairChange::Different;
     }
     if !narrowed {
         let old_bounds = match &reach {
@@ -350,6 +355,7 @@ pub(crate) fn add_changed_pair(
     if let ItemReach::Replaced(held) = reach {
         *held = new_bounds;
     }
+    PairChange::Different
 }
 
 // Moves `item` of `scene` by `shift`, a move of its frame, and adds to

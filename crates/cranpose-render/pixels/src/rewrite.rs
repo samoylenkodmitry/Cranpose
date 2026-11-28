@@ -10,13 +10,20 @@
 use std::ops::Range;
 
 use crate::{
-    damage::{self, ItemReach, add_changed_pair, add_changed_runs},
+    damage::{self, ItemReach, PairChange, add_changed_pair, add_changed_runs},
     draw::{ClipBounds, RenderItem},
     pipeline::UpdatedReach,
     scene::{ItemCounts, PassedDown, RasterScene, SubtreeItems},
     scene_item::SceneItem,
     shift::Shift,
 };
+
+// Where a pushed item lands during a subtree rewrite.
+pub(crate) enum Placement {
+    Unchanged,
+    Replaced(usize),
+    Spill,
+}
 
 // Where in a scene's lists a subtree's next item, record and passed-down
 // entry go.
@@ -191,20 +198,17 @@ impl Rewrite {
 
     // The place in `scene`'s list of `item`'s kind that `item` takes: the old
     // item's where the subtree pushes next, when that one is of its kind,
-    // with the areas the two draw differently added. `None` when the item
-    // goes to the spill, as every one after it does.
-    pub(crate) fn place<T: SceneItem>(
-        &mut self,
-        scene: &mut RasterScene,
-        item: &T,
-    ) -> Option<usize> {
+    // with the areas the two draw differently added. `Placement::Unchanged`
+    // keeps the old slot untouched; `Placement::Spill` sends the item and
+    // every one after it to the spill.
+    pub(crate) fn place<T: SceneItem>(&mut self, scene: &mut RasterScene, item: &T) -> Placement {
         if self.spilled_at.is_none() {
             let at = self.next.items.order;
             let slot = *T::count(&mut self.next.items);
             let (list, order) = T::lists(scene);
             if at < self.stop.items.order && T::index_of(order[at]) == Some(slot) {
                 let reach = reach_at(&mut self.reach, self.held, at);
-                add_changed_pair(
+                let change = add_changed_pair(
                     list[slot].as_ref(),
                     item.as_ref(),
                     reach,
@@ -213,11 +217,14 @@ impl Rewrite {
                 );
                 self.next.items.order += 1;
                 *T::count(&mut self.next.items) += 1;
-                return Some(slot);
+                return match change {
+                    PairChange::Same => Placement::Unchanged,
+                    PairChange::Different => Placement::Replaced(slot),
+                };
             }
             self.start_spill();
         }
-        None
+        Placement::Spill
     }
 
     // The subtree's pushes go on in the spill from where it pushes next. A

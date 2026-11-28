@@ -5,7 +5,6 @@ use cranpose_render_common::{
     graph::{ProjectiveTransform, TextPrimitiveNode},
     graph_scene::RenderDiagnostics,
     layer_composition::folded_layer_alpha,
-    layer_paint::LayerPaint,
     layer_shadow::ShadowLight,
     layer_transform::{apply_layer_affine_to_rect, apply_layer_to_rect, layer_uniform_scale},
     primitive_emit::resolve_clip,
@@ -220,7 +219,7 @@ fn push_text_style_draws(
         resolve_text_color_without_gradient_fallback(text_style, Color(1.0, 1.0, 1.0, 1.0));
     // The glyphs take the layer's paint where their colors resolve. The paint
     // reaches the colors of the style and the spans as well as this one.
-    let layer_paint = LayerPaint::of(node_layer);
+    let layer_paint = TextDraw::layer_paint_of(node_layer);
     let glyph_color = text_color.srgb_8bit();
     // The glyphs draw without the shadow and with the brush in the layer's
     // geometry; a style with neither is shared as it is.
@@ -252,9 +251,8 @@ fn push_text_style_draws(
             text: Arc::clone(text),
             layout: layout.clone(),
             color: Color::TRANSPARENT,
-            layer_paint: LayerPaint::NONE,
+            layer_paint: None,
             text_style: Arc::new(shadow_text_style),
-            font_size: node.font_size,
             scale: layer_uniform_scale(node_layer),
             ink: GlyphInk::Hidden,
             clip: text_clip,
@@ -269,7 +267,6 @@ fn push_text_style_draws(
         color: glyph_color,
         layer_paint,
         text_style: transformed_text_style,
-        font_size: node.font_size,
         scale: layer_uniform_scale(node_layer),
         ink: GlyphInk::Painted,
         clip: text_clip,

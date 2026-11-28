@@ -83,5 +83,5 @@ macro_rules! scene_item {
 
 scene_item!(DrawShape, Shape, shapes, DrawShape::take_place);
 scene_item!(ImageDraw, Image, images);
-scene_item!(TextDraw, Text, texts);
+scene_item!(TextDraw, Text, texts, TextDraw::take_place);
 scene_item!(ShadowDraw, Shadow, shadows);

@@ -117,25 +117,31 @@ impl DrawShape {
         self.outline = self.outline.shifted(shift);
     }
 
-    // Takes the place of `old`. A shape with a solid brush owns nothing, so
-    // the old one skips its drop: the brush's drop runs out of line, and a
-    // replace moves the whole old shape out for it. The pattern names every
-    // field, so a new field that owns memory has to be handled here.
+    // Takes the place of `old` field by field, avoiding a whole-struct move.
+    // A shape with a solid brush owns nothing, so the old brush skips its
+    // out-of-line drop. The pattern names every field, so a new field has to
+    // be handled here.
     pub(crate) fn take_place(self, old: &mut Self) {
         let Self {
-            rect: _,
-            snap_anchor: _,
-            snap_to_pixel_grid: _,
+            rect,
+            snap_anchor,
+            snap_to_pixel_grid,
             brush,
-            outline: _,
-            clip: _,
-            blend_mode: _,
-        } = &*old;
-        if matches!(brush, Brush::Solid(_)) {
-            std::mem::forget(std::mem::replace(old, self));
+            outline,
+            clip,
+            blend_mode,
+        } = self;
+        old.rect = rect;
+        old.snap_anchor = snap_anchor;
+        old.snap_to_pixel_grid = snap_to_pixel_grid;
+        if matches!(old.brush, Brush::Solid(_)) {
+            std::mem::forget(std::mem::replace(&mut old.brush, brush));
         } else {
-            drop(std::mem::replace(old, self));
+            old.brush = brush;
         }
+        old.outline = outline;
+        old.clip = clip;
+        old.blend_mode = blend_mode;
     }
 
     pub(crate) fn of_params(params: ShapeDrawParams) -> Self {
@@ -163,11 +169,9 @@ pub(crate) struct TextDraw {
     // The color of glyphs whose style names none, before `layer_paint`.
     pub color: Color,
     // The paint of the layer over every resolved color of the glyphs and
-    // their shadows; `LayerPaint::NONE` for a draw with colors painted by
-    // the pipeline.
-    pub layer_paint: LayerPaint,
+    // their shadows; `None` when the layer leaves every color unchanged.
+    pub layer_paint: Option<Box<LayerPaint>>,
     pub text_style: Arc<TextStyle>,
-    pub font_size: f32,
     pub scale: f32,
     pub clip: Option<Rect>,
 }
@@ -197,6 +201,49 @@ pub(crate) struct ShadowDraw {
 }
 
 impl TextDraw {
+    pub(crate) fn layer_paint(&self) -> &LayerPaint {
+        const NONE: LayerPaint = LayerPaint::NONE;
+        self.layer_paint.as_deref().unwrap_or(&NONE)
+    }
+
+    pub(crate) fn layer_paint_of(
+        layer: &cranpose_ui_graphics::GraphicsLayer,
+    ) -> Option<Box<LayerPaint>> {
+        (layer.alpha != 1.0 || layer.color_filter.is_some())
+            .then(|| Box::new(LayerPaint::of(layer)))
+    }
+
+    // Updates `old` field by field without moving the whole struct through a
+    // temporary. The pattern names every field so new fields cannot be missed.
+    pub(crate) fn take_place(self, old: &mut Self) {
+        let Self {
+            rect,
+            snap_anchor,
+            text,
+            layout,
+            ink,
+            color,
+            layer_paint,
+            text_style,
+            scale,
+            clip,
+        } = self;
+        old.rect = rect;
+        old.snap_anchor = snap_anchor;
+        old.text = text;
+        old.layout = layout;
+        old.ink = ink;
+        old.color = color;
+        if old.layer_paint.is_none() {
+            std::mem::forget(std::mem::replace(&mut old.layer_paint, layer_paint));
+        } else {
+            old.layer_paint = layer_paint;
+        }
+        old.text_style = text_style;
+        old.scale = scale;
+        old.clip = clip;
+    }
+
     // Moves the text by `shift`, where it keeps its clip.
     pub(crate) fn shift_by(&mut self, shift: Shift) {
         self.rect = shift.rect(self.rect);
@@ -706,10 +753,13 @@ impl RasterScene {
         }
         if let Some(mut rewrite) = self.rewrite.take() {
             // The old item in the place stays until the new one is compared
-            // with it; then the new one takes its place.
+            // with it; an unchanged slot skips replacing it.
             match rewrite.place(self, &item) {
-                Some(slot) => item.take_place(&mut T::lists(self).0[slot]),
-                None => rewrite.spill(item),
+                crate::rewrite::Placement::Unchanged => {}
+                crate::rewrite::Placement::Replaced(slot) => {
+                    item.take_place(&mut T::lists(self).0[slot]);
+                }
+                crate::rewrite::Placement::Spill => rewrite.spill(item),
             }
             self.rewrite = Some(rewrite);
             return;
