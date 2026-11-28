@@ -4,13 +4,17 @@ use cranpose_render_common::text_atlas::AtlasGlyph;
 use cranpose_ui_graphics::{ImageBitmap, Rect};
 
 use super::{
-    GlyphAtlasEntry, GlyphInstance, ImageUvRect, ViewportUniformParams,
-    draw_rect_is_visible_in_viewport, glyph_atlas_uv_rect,
+    GlyphAtlasEntry, GlyphDrawCmd, GlyphExtent, GlyphInstance, GlyphInstances, GlyphQuads,
+    ImageUvRect, TargetRect, TurnedGlyph, ViewportUniformParams, draw_rect_is_visible_in_viewport,
+    glyph_atlas::TextGlyphAtlas, glyph_atlas_uv_rect, glyph_cut_edges, glyph_rect_aligned,
+    scissor_rect_for_layer, shared_glyph_clip, text_raster_geometry_at,
 };
 use crate::{
     glyph_run::{RunGlyphBox, RunGlyphs},
     glyph_run_arena::GlyphRunSpan,
+    gpu_stats::FrameStats,
     scene::TextDraw,
+    text_item_cache::{CachedPlainAlignment, CachedTextRun, ExactPlainDraw, MAX_EXACT_ORIGIN},
 };
 
 pub(super) const MAX_TEXT_IMAGE_CACHE_ITEMS: usize = 1024;
@@ -169,6 +173,7 @@ pub(super) struct TextGlyphRunLookup {
 /// A text's glyph run and where it draws.
 pub(super) struct TextGlyphRunDraw<'a> {
     pub(super) text_draw: &'a TextDraw,
+    pub(super) logical_rect: Rect,
     pub(super) raster_rect: Rect,
     pub(super) run_key: TextGlyphRunCacheKey,
     pub(super) run: TextGlyphRunLookup,
@@ -316,6 +321,272 @@ pub(super) fn cached_text_glyph_quad_is_visible_in_viewport(
 ) -> bool {
     cached_text_glyph_quad_logical_rect(source_raster_rect, quad, root_scale)
         .is_some_and(|rect| draw_rect_is_visible_in_viewport(rect, clip, viewport, root_scale))
+}
+
+pub(super) enum CachedEmit {
+    Done(Option<ExactPlainDraw>),
+    Fallback,
+}
+
+#[inline]
+pub(super) fn text_draw_scissor(
+    text_draw: &TextDraw,
+    raster_rect: Rect,
+    root_scale: f32,
+    viewport: ViewportUniformParams,
+) -> Option<TargetRect> {
+    let reach = text_draw.glyph_reach(raster_rect, text_draw.scale * root_scale);
+    let draw_rect = Rect {
+        x: reach.x / root_scale,
+        y: reach.y / root_scale,
+        width: reach.width / root_scale,
+        height: reach.height / root_scale,
+    };
+    scissor_rect_for_layer(draw_rect, text_draw.clip, root_scale, viewport)
+}
+
+// Emits a cached shared text run at its current placement, skipping run-key
+// hashing, LRU lookups, atlas UV math and color clamping.
+pub(super) fn emit_cached_text_run(
+    cached: &CachedTextRun<'_>,
+    atlas: &TextGlyphAtlas,
+    (text_draw, logical): (&TextDraw, (Rect, f32)),
+    (viewport, root_scale): (ViewportUniformParams, f32),
+    glyph_instances: &mut GlyphInstances,
+    glyph_cmds: &mut Vec<GlyphDrawCmd>,
+    stats: &FrameStats,
+) -> CachedEmit {
+    let (_, raster_rect, _, _, _) = text_raster_geometry_at(text_draw, logical, root_scale);
+    let origin = [raster_rect.x, raster_rect.y];
+    if origin[0].abs() >= MAX_EXACT_ORIGIN || origin[1].abs() >= MAX_EXACT_ORIGIN {
+        return CachedEmit::Fallback;
+    }
+    let Some(scissor) = text_draw_scissor(text_draw, raster_rect, root_scale, viewport) else {
+        return CachedEmit::Done(None);
+    };
+    if cached.instances.is_empty() {
+        return CachedEmit::Done(None);
+    }
+    let run_bounds = GlyphRunBounds {
+        min: [cached.run_bounds[0], cached.run_bounds[1]],
+        max: [cached.run_bounds[2], cached.run_bounds[3]],
+    };
+    let cut = glyph_cut_edges(text_draw.clip, scissor, viewport, root_scale);
+    let bounds = run_bounds.at(origin);
+    let delta = [
+        origin[0] - cached.base_origin[0],
+        origin[1] - cached.base_origin[1],
+    ];
+    if (delta[0] != 0.0 || delta[1] != 0.0) && text_draw.text.gradient() {
+        return CachedEmit::Fallback;
+    }
+    let turned = !viewport.transform.is_identity();
+    if !turned
+        && cut.is_none_or(|edges| {
+            bounds[0] >= edges[0]
+                && bounds[1] >= edges[1]
+                && bounds[2] <= edges[2]
+                && bounds[3] <= edges[3]
+        })
+        && run_bounds.within_viewport(raster_rect, text_draw.clip, viewport, root_scale)
+    {
+        return CachedEmit::Done(emit_cached_whole_plain(
+            cached.instances,
+            (origin, delta, bounds),
+            (scissor, viewport),
+            atlas,
+            (&mut glyph_instances.plain, glyph_cmds, stats),
+        ));
+    }
+    let instance_start = glyph_instances.len_for(viewport.transform);
+    let mut extent = GlyphExtent::EMPTY;
+    let kind = if !turned {
+        emit_cached_clipped_plain(
+            cached.instances,
+            delta,
+            (run_bounds, raster_rect, text_draw.clip, cut),
+            (viewport, root_scale),
+            &mut glyph_instances.plain,
+            &mut extent,
+        )
+    } else {
+        emit_cached_turned(
+            cached.instances,
+            delta,
+            (run_bounds, raster_rect, text_draw.clip, cut),
+            (viewport, root_scale),
+            &mut glyph_instances.turned,
+        );
+        GlyphQuads::Turned
+    };
+    let instance_end = glyph_instances.len_for(viewport.transform);
+    let appended = instance_end - instance_start;
+    stats.record_text_glyph_atlas_hits(u32::try_from(appended).unwrap_or(u32::MAX));
+    if appended > 0 {
+        let (clip, cmd_bounds) = if turned {
+            (None, scissor)
+        } else {
+            shared_glyph_clip(extent, scissor, viewport)
+        };
+        glyph_cmds.push(GlyphDrawCmd::shared(
+            (instance_start..instance_end, kind),
+            clip,
+            cmd_bounds,
+            atlas.bind_group(viewport.transform),
+        ));
+    }
+    CachedEmit::Done(None)
+}
+
+#[inline]
+fn emit_cached_whole_plain(
+    instances: &[GlyphInstance],
+    (origin, delta, bounds): ([f32; 2], [f32; 2], [f32; 4]),
+    (scissor, viewport): (TargetRect, ViewportUniformParams),
+    atlas: &TextGlyphAtlas,
+    (plain, glyph_cmds, stats): (&mut Vec<GlyphInstance>, &mut Vec<GlyphDrawCmd>, &FrameStats),
+) -> Option<ExactPlainDraw> {
+    let instance_start = plain.len();
+    append_shifted_plain(instances, delta, plain);
+    let instance_end = plain.len();
+    let mut extent = GlyphExtent::EMPTY;
+    extent.add(bounds);
+    let kind = GlyphQuads::plain_at(
+        [origin[0], origin[1], origin[0], origin[1]],
+        viewport.offset,
+    );
+    let (clip, cmd_bounds) = shared_glyph_clip(extent, scissor, viewport);
+    glyph_cmds.push(GlyphDrawCmd::shared(
+        (instance_start..instance_end, kind),
+        clip,
+        cmd_bounds,
+        atlas.bind_group(viewport.transform),
+    ));
+    stats.record_text_glyph_atlas_hits(
+        u32::try_from(instance_end - instance_start).unwrap_or(u32::MAX),
+    );
+    (delta[0] == 0.0 && delta[1] == 0.0).then_some(ExactPlainDraw {
+        alignment: match kind {
+            GlyphQuads::Aligned => CachedPlainAlignment::Aligned,
+            GlyphQuads::Plain | GlyphQuads::Turned => CachedPlainAlignment::Plain,
+        },
+        scissor: clip,
+        bounds: cmd_bounds,
+    })
+}
+
+#[inline]
+fn append_shifted_plain(
+    instances: &[GlyphInstance],
+    [dx, dy]: [f32; 2],
+    out: &mut Vec<GlyphInstance>,
+) {
+    if dx == 0.0 && dy == 0.0 {
+        out.extend_from_slice(instances);
+        return;
+    }
+    out.reserve(instances.len());
+    for glyph in instances {
+        let mut shifted = *glyph;
+        shifted.rect = [
+            shifted.rect[0] + dx,
+            shifted.rect[1] + dy,
+            shifted.rect[2] + dx,
+            shifted.rect[3] + dy,
+        ];
+        out.push(shifted);
+    }
+}
+
+fn visible_logical_rect(
+    clip: Option<Rect>,
+    viewport: ViewportUniformParams,
+    root_scale: f32,
+) -> Option<Rect> {
+    if !root_scale.is_finite() || root_scale <= 0.0 {
+        return None;
+    }
+    let viewport_rect = viewport.scene_rect(root_scale);
+    match clip {
+        Some(clip) => clip.intersect(viewport_rect),
+        None => Some(viewport_rect),
+    }
+}
+
+#[inline]
+fn for_each_cached_visible_glyph(
+    instances: &[GlyphInstance],
+    [dx, dy]: [f32; 2],
+    (run_bounds, raster_rect, clip, cut): (GlyphRunBounds, Rect, Option<Rect>, Option<[f32; 4]>),
+    (viewport, root_scale): (ViewportUniformParams, f32),
+    mut sink: impl FnMut(GlyphInstance),
+) {
+    let whole_visible = run_bounds.within_viewport(raster_rect, clip, viewport, root_scale);
+    let visible = (!whole_visible).then(|| visible_logical_rect(clip, viewport, root_scale));
+    for glyph in instances {
+        let rect = [
+            glyph.rect[0] + dx,
+            glyph.rect[1] + dy,
+            glyph.rect[2] + dx,
+            glyph.rect[3] + dy,
+        ];
+        if let Some(visible) = visible {
+            let Some(visible) = visible else {
+                break;
+            };
+            let logical = Rect {
+                x: rect[0] / root_scale,
+                y: rect[1] / root_scale,
+                width: (rect[2] - rect[0]) / root_scale,
+                height: (rect[3] - rect[1]) / root_scale,
+            };
+            if logical.intersect(visible).is_none() {
+                continue;
+            }
+        }
+        let shifted = GlyphInstance { rect, ..*glyph };
+        let shifted = match cut {
+            Some(edges) => shifted.clipped_to(edges),
+            None => Some(shifted),
+        };
+        if let Some(shifted) = shifted {
+            sink(shifted);
+        }
+    }
+}
+
+fn emit_cached_clipped_plain(
+    instances: &[GlyphInstance],
+    delta: [f32; 2],
+    clip_state: (GlyphRunBounds, Rect, Option<Rect>, Option<[f32; 4]>),
+    space: (ViewportUniformParams, f32),
+    plain: &mut Vec<GlyphInstance>,
+    extent: &mut GlyphExtent,
+) -> GlyphQuads {
+    let mut aligned = true;
+    for_each_cached_visible_glyph(instances, delta, clip_state, space, |shifted| {
+        aligned &= glyph_rect_aligned(shifted.rect, space.0.offset);
+        extent.add(shifted.rect);
+        plain.push(shifted);
+    });
+    if aligned {
+        GlyphQuads::Aligned
+    } else {
+        GlyphQuads::Plain
+    }
+}
+
+fn emit_cached_turned(
+    instances: &[GlyphInstance],
+    delta: [f32; 2],
+    clip_state: (GlyphRunBounds, Rect, Option<Rect>, Option<[f32; 4]>),
+    space: (ViewportUniformParams, f32),
+    turned: &mut Vec<TurnedGlyph>,
+) {
+    let turn = space.0.transform;
+    for_each_cached_visible_glyph(instances, delta, clip_state, space, |shifted| {
+        turned.push(TurnedGlyph::new(shifted, turn));
+    });
 }
 
 #[cfg(test)]

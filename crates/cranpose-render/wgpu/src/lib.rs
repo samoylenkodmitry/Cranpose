@@ -90,6 +90,7 @@ mod target_state;
 mod test_support;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 mod test_target;
+mod text_item_cache;
 mod text_system;
 mod thread_state;
 mod window_packets;
