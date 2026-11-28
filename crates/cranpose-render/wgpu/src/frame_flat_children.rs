@@ -173,7 +173,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         keeps: bool,
         surfaces: &mut Vec<(usize, SurfaceRender)>,
     ) -> Result<(), String> {
-        let limit = super::surface_atlas::atlas_limit(self.renderer.max_texture_dim());
+        let limit = self.renderer.surface_atlases.limit();
         let shelf_width = if keeps {
             square_width(group, limit)
         } else {
@@ -277,7 +277,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 width: atlas.width,
                 height: atlas.height,
             };
-            let limit = super::surface_atlas::atlas_limit(self.renderer.max_texture_dim());
+            let limit = self.renderer.surface_atlases.limit();
             let layout = SegmentLayout::SideBySide {
                 viewport: (limit, limit),
             };

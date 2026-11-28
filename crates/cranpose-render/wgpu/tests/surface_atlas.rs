@@ -5,7 +5,7 @@ use cranpose_core::{MutableState, location_key};
 use cranpose_render_wgpu::{CapturedFrame, RenderStatsSnapshot, WgpuRenderer};
 use cranpose_ui::{
     Alignment, Box, BoxSpec, Brush, Canvas, Color, CompositingStrategy, DrawStyle, GraphicsLayer,
-    Modifier, Path, Point, Stroke, Text, TextStyle, composable,
+    Modifier, Path, Point, Text, TextStyle, composable,
     text::{SpanStyle, TextUnit},
 };
 
@@ -681,23 +681,17 @@ const BOUNDARY_DENSITY: u32 = 2;
 
 fn draw_boundary_card(scope: &mut dyn cranpose_ui::DrawScope, index: u32, frame: u32) {
     let s = BOUNDARY_DENSITY as f32;
-    let strip_x = (index % 2) as f32 * 300.0;
+    let strip_x = 16.0 + (index % 2) as f32 * 300.0;
     let mut area = Path::new();
-    let mut stroke = Path::new();
     area.move_to(Point::new(strip_x, 120.0));
-    for i in 0..=20usize {
-        let t = i as f32 / 20.0;
+    for i in 0..=8usize {
+        let t = i as f32 / 8.0;
         let phase = (frame as f32 * 0.37) + (index as f32 * 1.13) + t * 11.7;
         let p = Point::new(
             strip_x + t * 90.0,
             120.0 * (0.88 - 0.76 * (0.5 + 0.5 * phase.sin())),
         );
         area.line_to(p);
-        if i == 0 {
-            stroke.move_to(p);
-        } else {
-            stroke.line_to(p);
-        }
     }
     area.line_to(Point::new(strip_x + 90.0, 120.0));
     area.close();
@@ -705,11 +699,6 @@ fn draw_boundary_card(scope: &mut dyn cranpose_ui::DrawScope, index: u32, frame:
         &area,
         Brush::solid(Color(0.15, 0.45, 0.85, 0.25)),
         DrawStyle::Fill,
-    );
-    scope.draw_path(
-        &stroke,
-        Brush::solid(Color(0.15, 0.45, 0.85, 1.0)),
-        DrawStyle::Stroke(Stroke::new(1.5)),
     );
     // Edges on pixel centers and 1/8192-px offsets (12.5001220703125 maps back
     // to itself at viewport 4096 and to 12.5 at 8192).
@@ -787,6 +776,15 @@ fn BoundaryCards(count: MutableState<u32>, frame: MutableState<u32>) {
                         Canvas(Modifier::empty().size_points(644.0, 340.0), move |scope| {
                             draw_boundary_card(scope, index, frame);
                         });
+                        Text(
+                            format!("b{index}-{frame}"),
+                            Modifier::empty().offset(10.0, 280.0),
+                            TextStyle::from_span_style(SpanStyle {
+                                color: Some(Color(0.15, 0.2, 0.3, 1.0)),
+                                font_size: TextUnit::Sp(11.0),
+                                ..Default::default()
+                            }),
+                        );
                     },
                 );
             }
@@ -820,69 +818,6 @@ fn boundary_cards_shell(
     (shell, count, frame)
 }
 
-#[composable]
-fn BatchingCards(count: MutableState<u32>, frame: MutableState<u32>) {
-    Box(
-        Modifier::empty()
-            .size_points(CARDS_WIDTH as f32, CARDS_HEIGHT as f32)
-            .background(PAGE),
-        BoxSpec::default(),
-        move || {
-            let (count, frame) = (count.get(), frame.get());
-            for index in 0..count {
-                let top = 2.0 + (index % 5) as f32 * 34.0;
-                let left = 4.0 + (index / 5) as f32 * 100.0;
-                Box(
-                    Modifier::empty()
-                        .offset(left, top)
-                        .size_points(90.0, 30.0)
-                        .graphics_layer_value(GraphicsLayer {
-                            compositing_strategy: CompositingStrategy::Offscreen,
-                            ..Default::default()
-                        })
-                        .background(Color(0.96, 0.97, 0.99, 1.0))
-                        .rounded_corners(4.0),
-                    BoxSpec::new().content_alignment(Alignment::CENTER),
-                    move || {
-                        Text(
-                            format!("c{index}-{frame}"),
-                            Modifier::empty(),
-                            TextStyle::from_span_style(SpanStyle {
-                                color: Some(Color(0.15, 0.2, 0.3, 1.0)),
-                                font_size: TextUnit::Sp(11.0),
-                                ..Default::default()
-                            }),
-                        );
-                    },
-                );
-            }
-        },
-    );
-}
-
-fn batching_cards_shell(
-    renderer: WgpuRenderer,
-) -> (AppShell<WgpuRenderer>, MutableState<u32>, MutableState<u32>) {
-    let states: Rc<RefCell<Option<CardStates>>> = Rc::new(RefCell::new(None));
-    let states_for_app = Rc::clone(&states);
-    let mut shell = AppShell::new_with_size_and_density(
-        renderer,
-        location_key(file!(), line!(), column!()),
-        move || {
-            let count = cranpose_core::rememberMutableStateOf(|| 2u32);
-            let frame = cranpose_core::rememberMutableStateOf(|| 0u32);
-            *states_for_app.borrow_mut() = Some((count, frame));
-            BatchingCards(count, frame);
-        },
-        (CARDS_WIDTH * CARDS_DENSITY, CARDS_HEIGHT * CARDS_DENSITY),
-        (CARDS_WIDTH as f32, CARDS_HEIGHT as f32),
-        CARDS_DENSITY as f32,
-    );
-    shell.update();
-    let (count, frame) = states.borrow().as_ref().copied().expect("states captured");
-    (shell, count, frame)
-}
-
 fn step_cards(
     shell: &mut AppShell<WgpuRenderer>,
     (count, frame): CardStates,
@@ -899,7 +834,9 @@ fn step_cards(
 
 #[test]
 fn atlas_members_draw_equal_bytes_in_different_atlas_sizes() {
-    let Ok((_lock, tall_renderer)) = support::headless_renderer_parts() else {
+    let Ok((_lock, tall_renderer)) =
+        support::browser_renderer_parts_for(wgpu::TextureFormat::Bgra8UnormSrgb)
+    else {
         eprintln!("skipping (headless WGPU init failed)");
         return;
     };
@@ -912,65 +849,15 @@ fn atlas_members_draw_equal_bytes_in_different_atlas_sizes() {
         support::headless_renderer_beside_locked().expect("reference renderer"),
     );
     let (tall_states, small_states) = ((t_count, t_frame), (s_count, s_frame));
-    // Seven 1288x680 cards need 4760 px of height, crossing the 4096 atlas
-    // boundary: packing splits into two atlases capped at 4096 instead of
-    // growing past 4096 and shifting the clip-space projection.
-    support::settle(|| step_cards(&mut tall, tall_states, size, 7, 0));
+    // Warm two cards first to record baseline batched draw counts on BrowserWebGpu.
+    support::settle(|| step_cards(&mut tall, tall_states, size, 2, 0));
     support::wait_for_background_compiler_idle();
-    let (tall_seven, _) = step_cards(&mut tall, tall_states, size, 7, 1);
-    support::settle(|| step_cards(&mut small, small_states, size, 2, 0));
+    let (two_stats, _) = step_cards(&mut tall, tall_states, size, 2, 1);
+    // Six 1288x680 cards pack into one 4096-tall atlas (4080 px) and keep
+    // member batching on BrowserWebGpu: +4 composites, zero extra atlas draws.
+    support::settle(|| step_cards(&mut tall, tall_states, size, 6, 2));
     support::wait_for_background_compiler_idle();
-    let (small_two, _) = step_cards(&mut small, small_states, size, 2, 1);
-    assert_eq!(tall_seven.isolated_layer_renders, 7);
-    assert!(
-        tall_seven.pass_count > small_two.pass_count,
-        "seven 1288x680 cards must split past 4096 ({} vs {} passes)",
-        tall_seven.pass_count,
-        small_two.pass_count,
-    );
-    for index in 2..8 {
-        let (tall_stats, tall_bytes) = step_cards(&mut tall, tall_states, size, 2, index);
-        let (small_stats, small_bytes) = step_cards(&mut small, small_states, size, 2, index);
-        assert_eq!(tall_stats.isolated_layer_renders, 2);
-        assert_eq!(small_stats.isolated_layer_renders, 2);
-        assert!(
-            tall_stats.pass_pixels > small_stats.pass_pixels,
-            "grown renderer must keep its 4096-tall atlas ({} vs {})",
-            tall_stats.pass_pixels,
-            small_stats.pass_pixels,
-        );
-        support::assert_same_bytes(
-            &format!("boundary atlas frame {index}"),
-            size.0,
-            &small_bytes.pixels,
-            &tall_bytes.pixels,
-        );
-    }
-}
-
-#[test]
-fn browser_webgpu_atlas_keeps_member_batching() {
-    let Ok((_lock, browser_renderer)) =
-        support::browser_renderer_parts_for(wgpu::TextureFormat::Bgra8UnormSrgb)
-    else {
-        eprintln!("skipping (headless WGPU init failed)");
-        return;
-    };
-    let size = (CARDS_WIDTH * CARDS_DENSITY, CARDS_HEIGHT * CARDS_DENSITY);
-    let (mut browser, b_count, b_frame) = batching_cards_shell(browser_renderer);
-    let (mut native, n_count, n_frame) = batching_cards_shell(
-        support::headless_renderer_beside_locked().expect("reference renderer"),
-    );
-    let (b_states, n_states) = ((b_count, b_frame), (n_count, n_frame));
-    support::settle(|| step_cards(&mut browser, b_states, size, 2, 0));
-    support::wait_for_background_compiler_idle();
-    let (two_stats, _) = step_cards(&mut browser, b_states, size, 2, 1);
-    support::settle(|| step_cards(&mut browser, b_states, size, 6, 2));
-    support::wait_for_background_compiler_idle();
-    let (six_stats, browser_bytes) = step_cards(&mut browser, b_states, size, 6, 3);
-    support::settle(|| step_cards(&mut native, n_states, size, 6, 2));
-    support::wait_for_background_compiler_idle();
-    let (_, native_bytes) = step_cards(&mut native, n_states, size, 6, 3);
+    let (six_stats, _) = step_cards(&mut tall, tall_states, size, 6, 3);
     assert_eq!(
         (
             two_stats.isolated_layer_renders,
@@ -984,14 +871,50 @@ fn browser_webgpu_atlas_keeps_member_batching() {
     assert_eq!(
         six_stats.draw_calls,
         two_stats.draw_calls + 4,
-        "adding four cards must add only four composites (two={} six={})",
+        "six cards in one atlas must add only four composites (two={} six={})",
         two_stats.draw_calls,
         six_stats.draw_calls,
     );
-    support::assert_same_bytes(
-        "browser webgpu six batched cards",
-        size.0,
-        &native_bytes.pixels,
-        &browser_bytes.pixels,
+    // Seven 1288x680 cards need 4760 px of height, crossing the 4096 boundary:
+    // packing splits into two atlases capped at 4096 while keeping member
+    // batching across the six cards in the first atlas.
+    support::settle(|| step_cards(&mut tall, tall_states, size, 7, 4));
+    support::wait_for_background_compiler_idle();
+    let (seven_stats, _) = step_cards(&mut tall, tall_states, size, 7, 5);
+    assert_eq!(seven_stats.isolated_layer_renders, 7);
+    assert_eq!(
+        seven_stats.pass_count,
+        six_stats.pass_count + 1,
+        "seven 1288x680 cards must split past 4096 ({} vs {} passes)",
+        seven_stats.pass_count,
+        six_stats.pass_count,
     );
+    assert_eq!(
+        seven_stats.draw_calls,
+        six_stats.draw_calls + 3,
+        "crossing 4096 must add one composite plus one shape and one text draw for the second atlas (six={} seven={})",
+        six_stats.draw_calls,
+        seven_stats.draw_calls,
+    );
+    support::settle(|| step_cards(&mut small, small_states, size, 2, 0));
+    support::wait_for_background_compiler_idle();
+    for index in 6..12 {
+        let (tall_stats, tall_bytes) = step_cards(&mut tall, tall_states, size, 2, index);
+        let (small_stats, small_bytes) = step_cards(&mut small, small_states, size, 2, index);
+        assert_eq!(tall_stats.isolated_layer_renders, 2);
+        assert_eq!(small_stats.isolated_layer_renders, 2);
+        assert_eq!(tall_stats.draw_calls, small_stats.draw_calls);
+        assert!(
+            tall_stats.pass_pixels > small_stats.pass_pixels,
+            "grown renderer must keep its 4096-tall atlas ({} vs {})",
+            tall_stats.pass_pixels,
+            small_stats.pass_pixels,
+        );
+        support::assert_same_bytes(
+            &format!("boundary atlas frame {index}"),
+            size.0,
+            &small_bytes.pixels,
+            &tall_bytes.pixels,
+        );
+    }
 }

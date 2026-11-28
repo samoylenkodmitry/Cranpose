@@ -67,7 +67,7 @@ impl BreakCount {
 pub(crate) struct TrackedPass<'a, 'p> {
     pass: &'a mut wgpu::RenderPass<'p>,
     target_size: (u32, u32),
-    viewport: Option<(u32, u32)>,
+    viewport: (u32, u32),
     scissor: Option<TargetRect>,
     /// The bound index buffer's address, offset, size and index format.
     index: Option<(
@@ -117,7 +117,7 @@ impl<'a, 'p> TrackedPass<'a, 'p> {
         Self {
             pass,
             target_size,
-            viewport: Some(target_size),
+            viewport: target_size,
             scissor: None,
             index: None,
             pipeline: None,
@@ -127,11 +127,11 @@ impl<'a, 'p> TrackedPass<'a, 'p> {
         }
     }
 
-    pub(crate) fn set_viewport(&mut self, (width, height): (u32, u32)) {
-        if self.viewport != Some((width, height)) {
+    pub(crate) fn set_viewport(&mut self, viewport: (u32, u32)) {
+        if self.viewport != viewport {
             self.pass
-                .set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-            self.viewport = Some((width, height));
+                .set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, 0.0, 1.0);
+            self.viewport = viewport;
         }
     }
 
@@ -266,14 +266,14 @@ impl<'a, 'p> TrackedPass<'a, 'p> {
         }
     }
 
-    /// The pass, for a draw that sets what it needs itself: what it binds
-    /// is then no longer known.
+    // The pass, for a draw that sets what it needs itself: what it binds is
+    // then no longer known, while its viewport stays at `target_size` (every
+    // caller leaves the viewport at `target_size` when it returns).
     pub(crate) fn untracked(&mut self) -> &mut wgpu::RenderPass<'p> {
         if let Some(breaks) = &mut self.breaks {
             breaks.untracked_draw();
         }
         self.set_viewport(self.target_size);
-        self.viewport = None;
         self.scissor = None;
         self.index = None;
         self.pipeline = None;

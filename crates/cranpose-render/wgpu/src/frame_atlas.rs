@@ -8,13 +8,18 @@ use crate::{gpu_stats::FrameStats, offscreen::OffscreenTarget};
 const ATLAS_SIZE_STEP: u32 = 16;
 
 // Power-of-two upper bound for layer surface atlases and their shared clip
-// viewport: a device chooses one legal power-of-two limit once and bounds both
-// atlas packing and atlas projection to it, so clip-space division never
-// changes while the device lives.
+// viewport: a device chooses one legal power-of-two limit once from its 2D
+// texture limit and GL viewport limit (when lower) and bounds both atlas
+// packing and atlas projection to it, so clip-space division never changes
+// while the device lives.
 const MAX_SURFACE_ATLAS_DIM: u32 = 4096;
 
-pub(super) fn atlas_limit(max_texture_dim: u32) -> u32 {
-    prev_power_of_two(max_texture_dim).min(MAX_SURFACE_ATLAS_DIM)
+pub(crate) fn atlas_limit(max_texture_dim: u32, max_viewport_dims: Option<[u32; 2]>) -> u32 {
+    let bound = match max_viewport_dims {
+        Some([width, height]) => max_texture_dim.min(width).min(height),
+        None => max_texture_dim,
+    };
+    prev_power_of_two(bound).min(MAX_SURFACE_ATLAS_DIM)
 }
 
 fn prev_power_of_two(value: u32) -> u32 {
@@ -78,6 +83,7 @@ const SHRINK_FRAMES: u32 = 480;
 // differ in height.
 pub(crate) struct SurfaceAtlases {
     format: wgpu::TextureFormat,
+    limit: u32,
     shelf_width: u32,
     slots: SmallVec<[AtlasSlot; 2]>,
     next_slot: usize,
@@ -128,14 +134,30 @@ impl AtlasSlot {
 }
 
 impl SurfaceAtlases {
-    pub(crate) fn new(format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let limit = atlas_limit(
+            device.limits().max_texture_dimension_2d,
+            device.max_viewport_dims(),
+        );
         Self {
             format,
+            limit,
             shelf_width: 0,
             slots: SmallVec::new(),
             next_slot: 0,
             frame: 0,
         }
+    }
+
+    pub(super) fn limit(&self) -> u32 {
+        self.limit
+    }
+
+    #[cfg(test)]
+    pub(crate) fn apply_viewport_dims_limit(&mut self, max_texture_dim: u32, dims: [u32; 2]) {
+        self.limit = atlas_limit(max_texture_dim, Some(dims));
+        self.shelf_width = 0;
+        self.slots.clear();
     }
 
     // The width the members of `group` pack into: the width earlier frames
