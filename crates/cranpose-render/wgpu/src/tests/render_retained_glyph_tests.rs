@@ -25,7 +25,6 @@ fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
     let backend = device.adapter_info().backend;
     let device = Arc::new(device);
     let device_errors = DeviceErrorSentry::watching(&device, None);
-    let max_viewport_dims = device.max_viewport_dims();
     let renderer = GpuRenderer::new(crate::gpu_target::GpuRendererInit {
         target: crate::GpuTarget {
             device,
@@ -33,8 +32,8 @@ fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
             surface_format: wgpu::TextureFormat::Rgba8Unorm,
             adapter_backend: backend,
             adapter_downlevel: wgpu::DownlevelFlags::empty(),
-            max_viewport_dims,
         },
+        max_viewport_dims: None,
         renderer_epoch: 0,
         pipeline_compilation: crate::PipelineCompilation::Inline,
         device_errors,

@@ -641,7 +641,7 @@ impl GpuRenderer {
         let construction_started = Instant::now();
         let display_format = init.target.surface_format;
         let composition_format = crate::offscreen::composition_format(display_format);
-        let surface_atlases = crate::frame::SurfaceAtlases::new(&init.target, composition_format);
+        let surface_atlases = crate::frame::SurfaceAtlases::new(&init, composition_format);
         let (device, queue) = (init.target.device, init.target.queue);
         let (adapter_backend, adapter_downlevel) =
             (init.target.adapter_backend, init.target.adapter_downlevel);

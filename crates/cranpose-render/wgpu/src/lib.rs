@@ -99,7 +99,6 @@ use std::sync::Arc;
 pub use captured_frame::CapturedFrame;
 pub use cpu_allocation_stats::DebugCpuAllocationStats;
 use cranpose_render_common::text_fonts::TextFonts;
-use cranpose_ui_graphics::Rect;
 pub use fill_budget::FreshFillLimit;
 pub use frame_graph::pass_timing::{GpuPassTimingEntry, GpuPassTimingReport};
 pub use frame_packet::PresentTimings;
@@ -107,6 +106,7 @@ use frame_packet::RenderReturns;
 #[doc(hidden)]
 pub use frame_packet::{CancelReason, PresentOutcome};
 use frontend::RendererFrontend;
+pub(crate) use geometry::rect_to_quad;
 pub use gpu_stats::{
     BatchBreaks, FrameDamage, FrameStatsSnapshot as RenderStatsSnapshot, WindowRects,
 };
@@ -133,15 +133,6 @@ pub use shared_shader::{shader_stages_flattened, shader_stages_folded};
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use test_target::TestImages;
 pub use text_system::WgpuTextSystem;
-
-pub(crate) fn rect_to_quad(rect: Rect) -> [[f32; 2]; 4] {
-    [
-        [rect.x, rect.y],
-        [rect.x + rect.width, rect.y],
-        [rect.x, rect.y + rect.height],
-        [rect.x + rect.width, rect.y + rect.height],
-    ]
-}
 
 /// Why a [`WgpuRenderer`] call failed.
 #[derive(Debug)]
@@ -203,6 +194,7 @@ pub struct WgpuRenderer {
     renderer_epoch: u64,
     surface_epoch: u64,
     on_device_lost: Option<DeviceLostHandler>,
+    max_viewport_dims: Option<[u32; 2]>,
 }
 
 /// What a host runs when the device it handed a [`WgpuRenderer`] is lost,
@@ -233,6 +225,7 @@ impl WgpuRenderer {
             renderer_epoch: 0,
             surface_epoch: 0,
             on_device_lost: None,
+            max_viewport_dims: None,
         }
     }
 
@@ -240,6 +233,12 @@ impl WgpuRenderer {
     /// so the host can open another device and hand it over.
     pub fn set_device_lost_handler(&mut self, handler: DeviceLostHandler) {
         self.on_device_lost = Some(handler);
+    }
+
+    /// Bounds layer-surface atlas viewports on later `init_gpu` calls to at
+    /// most `max_viewport_dims`, intersected with the device's own limits.
+    pub fn set_max_viewport_dims(&mut self, max_viewport_dims: Option<[u32; 2]>) {
+        self.max_viewport_dims = max_viewport_dims;
     }
 
     fn sync_gpu_renderer(&self) -> Option<&GpuRenderer> {
@@ -290,14 +289,12 @@ impl WgpuRenderer {
     fn install_gpu(&mut self, target: GpuTarget, pipeline_compilation: PipelineCompilation) {
         let init = self.next_gpu_init(target, pipeline_compilation);
         let submit = FrameSubmit::new(&init);
-        self.backend = PresentBackend::Sync(Box::new(SyncPresenter {
-            renderer: GpuRenderer::new(init),
-            submit,
-        }));
+        let renderer = GpuRenderer::new(init);
+        self.backend = PresentBackend::Sync(Box::new(SyncPresenter { renderer, submit }));
     }
 
-    /// Retires the live backend and bumps the renderer epoch, then describes
-    /// the renderer that replaces it on `target`.
+    // Retires the live backend and bumps the renderer epoch, then describes
+    // the renderer that replaces it on `target`.
     fn next_gpu_init(
         &mut self,
         target: GpuTarget,
@@ -309,6 +306,7 @@ impl WgpuRenderer {
             self.renderer_epoch,
             pipeline_compilation,
             self.on_device_lost.clone(),
+            self.max_viewport_dims,
         )
     }
 

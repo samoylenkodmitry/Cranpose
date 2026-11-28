@@ -134,15 +134,16 @@ impl AtlasSlot {
 }
 
 impl SurfaceAtlases {
-    pub(crate) fn new(target: &crate::GpuTarget, format: wgpu::TextureFormat) -> Self {
-        let viewport_dims = match (target.device.max_viewport_dims(), target.max_viewport_dims) {
-            (Some([dw, dh]), Some([tw, th])) => Some([dw.min(tw), dh.min(th)]),
-            (device_dims, target_dims) => device_dims.or(target_dims),
+    pub(crate) fn new(
+        init: &crate::gpu_target::GpuRendererInit,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let device = &init.target.device;
+        let viewport_dims = match (device.max_viewport_dims(), init.max_viewport_dims) {
+            (Some([dw, dh]), Some([cw, ch])) => Some([dw.min(cw), dh.min(ch)]),
+            (device_dims, cap_dims) => device_dims.or(cap_dims),
         };
-        let limit = atlas_limit(
-            target.device.limits().max_texture_dimension_2d,
-            viewport_dims,
-        );
+        let limit = atlas_limit(device.limits().max_texture_dimension_2d, viewport_dims);
         Self {
             format,
             limit,

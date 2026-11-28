@@ -243,7 +243,6 @@ impl WebDeviceLoss {
                 surface_format: view_format,
                 adapter_backend: backend,
                 adapter_downlevel: downlevel,
-                max_viewport_dims: device.max_viewport_dims(),
             });
             app.request_root_render();
         }

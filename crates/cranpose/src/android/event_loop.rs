@@ -49,6 +49,7 @@ pub(super) struct GpuResources {
     pub(super) device: Arc<wgpu::Device>,
     pub(super) queue: Arc<wgpu::Queue>,
     surface_format: wgpu::TextureFormat,
+    backend: wgpu::Backend,
     config: wgpu::SurfaceConfiguration,
     _native_window: Option<NativeWindow>,
     surface_dirty: bool,
@@ -60,12 +61,13 @@ impl GpuResources {
     }
 
     fn gpu_target(&self) -> cranpose_render_wgpu::GpuTarget {
-        cranpose_render_wgpu::GpuTarget::on_adapter(
-            &self.adapter,
-            Arc::clone(&self.device),
-            Arc::clone(&self.queue),
-            self.surface_format,
-        )
+        cranpose_render_wgpu::GpuTarget {
+            device: Arc::clone(&self.device),
+            queue: Arc::clone(&self.queue),
+            surface_format: self.surface_format,
+            adapter_backend: self.backend,
+            adapter_downlevel: self.adapter.get_downlevel_capabilities().flags,
+        }
     }
 }
 
@@ -1190,6 +1192,7 @@ fn create_android_gpu_resources(
             device,
             queue,
             surface_format: crate::surface_format::display_surface_view_format(config.format),
+            backend: adapter_info.backend,
             config,
             _native_window: native_window_owner,
             surface_dirty: true,
@@ -1220,6 +1223,7 @@ fn create_android_gpu_resources_for_existing_device(
             device: Arc::clone(&existing.device),
             queue: Arc::clone(&existing.queue),
             surface_format: crate::surface_format::display_surface_view_format(config.format),
+            backend: existing.backend,
             config,
             _native_window: native_window_owner,
             surface_dirty: true,

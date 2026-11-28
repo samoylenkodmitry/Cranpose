@@ -345,6 +345,15 @@ fn corner_bounds(rect: Rect, map: impl Fn([f32; 2]) -> [f32; 2]) -> Rect {
     ])
 }
 
+pub(crate) fn rect_to_quad(rect: Rect) -> [[f32; 2]; 4] {
+    [
+        [rect.x, rect.y],
+        [rect.x + rect.width, rect.y],
+        [rect.x, rect.y + rect.height],
+        [rect.x + rect.width, rect.y + rect.height],
+    ]
+}
+
 #[cfg(test)]
 #[path = "tests/geometry_tests.rs"]
 mod tests;

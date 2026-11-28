@@ -153,7 +153,10 @@ pub enum EmbedError {
 
 #[derive(Clone)]
 pub(crate) struct HeadlessGpu {
-    target: cranpose_render_wgpu::GpuTarget,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    backend: wgpu::Backend,
+    downlevel: wgpu::DownlevelFlags,
 }
 
 impl HeadlessGpu {
@@ -175,17 +178,11 @@ impl HeadlessGpu {
         .map_err(EmbedError::DeviceCreate)?;
         log::info!("embed: drawing on {:?}", adapter.get_info());
         Ok(Self {
-            target: cranpose_render_wgpu::GpuTarget::on_adapter(
-                &adapter,
-                Arc::new(device),
-                Arc::new(queue),
-                FRAME_FORMAT,
-            ),
+            device: Arc::new(device),
+            queue: Arc::new(queue),
+            backend: adapter.get_info().backend,
+            downlevel: adapter.get_downlevel_capabilities().flags,
         })
-    }
-
-    fn device(&self) -> &wgpu::Device {
-        &self.target.device
     }
 }
 
@@ -236,7 +233,13 @@ fn renderer_for(
     let mut renderer = WgpuRenderer::with_text_system(text_system.clone());
     renderer.set_root_scale(scale);
     renderer.set_transparent_background(transparent);
-    renderer.init_gpu(gpu.target.clone());
+    renderer.init_gpu(cranpose_render_wgpu::GpuTarget {
+        device: Arc::clone(&gpu.device),
+        queue: Arc::clone(&gpu.queue),
+        surface_format: FRAME_FORMAT,
+        adapter_backend: gpu.backend,
+        adapter_downlevel: gpu.downlevel,
+    });
     renderer
 }
 
@@ -284,7 +287,7 @@ impl EmbeddedHost {
             PRIMARY_SURFACE,
             RootId::Primary,
             SurfaceKind::Primary,
-            &gpu.target.device,
+            &gpu.device,
             size,
         );
         Self {
@@ -403,7 +406,7 @@ impl EmbeddedHost {
         let Some(slot) = self.surfaces.get_mut(&surface) else {
             return;
         };
-        if !slot.resize(&self.gpu.target.device, size) {
+        if !slot.resize(&self.gpu.device, size) {
             return;
         }
         let (width, height) = size.viewport();
@@ -531,7 +534,7 @@ impl EmbeddedHost {
         self.windows.insert(key, surface);
         self.surfaces.insert(
             surface,
-            SurfaceSlot::new(surface, RootId::Window(key), kind, self.gpu.device(), size),
+            SurfaceSlot::new(surface, RootId::Window(key), kind, &self.gpu.device, size),
         );
     }
 
@@ -615,7 +618,7 @@ impl EmbeddedHost {
         self.add_surface(node, renderer, size);
         self.surfaces.insert(
             surface,
-            SurfaceSlot::new(surface, RootId::Window(node), kind, self.gpu.device(), size),
+            SurfaceSlot::new(surface, RootId::Window(node), kind, &self.gpu.device, size),
         );
     }
 
@@ -650,7 +653,7 @@ impl EmbeddedHost {
             let Some(mut target) = shell.surface(slot.root) else {
                 continue;
             };
-            if let Some(frame) = slot.produce(&mut target, &gpu.target.device, &gpu.target.queue)? {
+            if let Some(frame) = slot.produce(&mut target, &gpu.device, &gpu.queue)? {
                 emit(frame)?;
             }
         }

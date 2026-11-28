@@ -97,14 +97,12 @@ impl HeadlessDevice {
         format: wgpu::TextureFormat,
         pipelines: Pipelines,
     ) {
-        let max_viewport_dims = self.device.max_viewport_dims();
         let target = cranpose_render_wgpu::GpuTarget {
             device: self.device,
             queue: self.queue,
             surface_format: format,
             adapter_backend: self.backend,
             adapter_downlevel: self.downlevel,
-            max_viewport_dims,
         };
         match pipelines {
             Pipelines::Background => renderer.init_gpu(target),

@@ -114,6 +114,7 @@ impl App {
             };
         log::warn!("[gpu-device] opened a new device after the last one was lost");
         let backend = adapter.get_info().backend;
+        let downlevel = adapter.get_downlevel_capabilities().flags;
         context.gpu.adapter = adapter;
         context.gpu.device = Arc::new(device);
         context.gpu.queue = Arc::new(queue);
@@ -122,12 +123,13 @@ impl App {
         let gpu = &context.gpu;
         let hand_over = |renderer: &mut cranpose_render_wgpu::WgpuRenderer, format| {
             renderer.set_device_lost_handler(Arc::clone(&handler));
-            renderer.init_gpu(cranpose_render_wgpu::GpuTarget::on_adapter(
-                &gpu.adapter,
-                Arc::clone(&gpu.device),
-                Arc::clone(&gpu.queue),
-                crate::surface_format::display_surface_view_format(format),
-            ));
+            renderer.init_gpu(cranpose_render_wgpu::GpuTarget {
+                device: Arc::clone(&gpu.device),
+                queue: Arc::clone(&gpu.queue),
+                surface_format: crate::surface_format::display_surface_view_format(format),
+                adapter_backend: backend,
+                adapter_downlevel: downlevel,
+            });
         };
         if let (Some(surface), Some(config)) = (&self.surface, &self.surface_config) {
             surface.configure(&gpu.device, config);
