@@ -103,6 +103,7 @@ mod runtime_shader_modules;
 mod runtime_shader_override_updates;
 mod scaled_glass_child_mask;
 mod scene_budgets;
+mod scene_depth;
 mod scene_recycler;
 mod scroll_content_growth;
 mod scroll_translate_pixels;

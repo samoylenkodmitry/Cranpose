@@ -1,11 +1,21 @@
 use super::{DEPTH_FORMAT, damage_plan::FrameDamagePlan};
-use crate::{idle_pool::IdlePool, scene_pass::SCENE_DEPTH_FORMAT};
+use crate::{
+    frame_graph::FrameCommandRecorder, idle_pool::IdlePool, scene_pass::SCENE_DEPTH_FORMAT,
+};
 
 const KEPT_INTERIOR_TARGETS: usize = 4;
 
 const KEPT_SCENE_TARGETS: usize = 2;
 
 const KEPT_PLACEHOLDERS: usize = 2;
+
+// The depth and stencil view provided by the host for the current frame, and whether a pass of the
+// frame has stored into it.
+struct HostedSceneDepth {
+    size: (u32, u32),
+    view: wgpu::TextureView,
+    written: bool,
+}
 
 // The transient depth buffers passes draw against, by target size.
 #[derive(Default)]
@@ -17,7 +27,7 @@ pub(crate) struct DepthTargets {
     scene: IdlePool<((u32, u32), wgpu::TextureView)>,
     // The depth and stencil a host gave for the frame that draws now, whose scenes draw against it
     // and leave their depth in it.
-    hosted_scene: Option<((u32, u32), wgpu::TextureView)>,
+    hosted_scene: Option<HostedSceneDepth>,
     // The colour attachments of the passes that only write depth, by size and format.
     placeholders: IdlePool<((u32, u32), wgpu::TextureFormat, wgpu::TextureView)>,
 }
@@ -43,7 +53,11 @@ impl DepthTargets {
     // so that the host reads the depth they leave. `None` goes back to targets of the renderer's
     // own, which the passes drop.
     pub(crate) fn host_scene(&mut self, hosted: Option<((u32, u32), wgpu::TextureView)>) {
-        self.hosted_scene = hosted;
+        self.hosted_scene = hosted.map(|(size, view)| HostedSceneDepth {
+            size,
+            view,
+            written: false,
+        });
     }
 
     // The plan of a frame that draws `plan`, drawn whole while the host gave a depth. A scene's pass
@@ -65,10 +79,10 @@ impl DepthTargets {
         device: &wgpu::Device,
         size: (u32, u32),
     ) -> (wgpu::TextureView, bool) {
-        if let Some((hosted, view)) = &self.hosted_scene
-            && *hosted == size
+        if let Some(hosted) = &self.hosted_scene
+            && hosted.size == size
         {
-            return (view.clone(), true);
+            return (hosted.view.clone(), true);
         }
         let view = match self.scene.take(|(kept, _)| *kept == size) {
             Some((_, view)) => view,
@@ -83,12 +97,59 @@ impl DepthTargets {
         (view, false)
     }
 
+    // Whether the host gave a depth view of `size` for the frame that draws now.
+    pub(crate) fn has_host(&self, size: (u32, u32)) -> bool {
+        self.hosted_scene
+            .as_ref()
+            .is_some_and(|hosted| hosted.size == size)
+    }
+
     // The view that the host gave for the frame that draws now, if it has `size`.
     pub(crate) fn host(&self, size: (u32, u32)) -> Option<wgpu::TextureView> {
         self.hosted_scene
             .as_ref()
-            .filter(|(hosted, _)| *hosted == size)
-            .map(|(_, view)| view.clone())
+            .filter(|hosted| hosted.size == size)
+            .map(|hosted| hosted.view.clone())
+    }
+
+    // Records that a scene pass of the current frame stored into the host's depth view.
+    pub(crate) fn note_host_written(&mut self) {
+        if let Some(hosted) = &mut self.hosted_scene {
+            hosted.written = true;
+        }
+    }
+
+    // Clears the host's depth view of `size` to the far plane and marks it written.
+    pub(crate) fn clear_host(
+        &mut self,
+        recorder: &mut impl FrameCommandRecorder,
+        size: (u32, u32),
+    ) {
+        let Some(hosted) = &mut self.hosted_scene else {
+            return;
+        };
+        if hosted.size != size {
+            return;
+        }
+        clear_scene_depth(recorder, &hosted.view);
+        hosted.written = true;
+    }
+
+    // Clears the host's depth view to the far plane when no scene pass of the frame stored into it.
+    pub(crate) fn clear_unwritten_host(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let Some(hosted) = &mut self.hosted_scene else {
+            return;
+        };
+        if hosted.written {
+            return;
+        }
+        crate::frame_graph::submit_nothing::submit_clear_pass(
+            device,
+            queue,
+            "Scene Host Depth",
+            &clear_scene_depth_descriptor(&hosted.view),
+        );
+        hosted.written = true;
     }
 
     // A colour target of `format` and `size` for a pass that writes only depth: a scene pipeline
@@ -120,6 +181,31 @@ impl DepthTargets {
         self.interior.end_frame();
         self.placeholders.end_frame();
     }
+}
+
+fn clear_scene_depth_descriptor(depth: &wgpu::TextureView) -> wgpu::RenderPassDescriptor<'_> {
+    wgpu::RenderPassDescriptor {
+        label: Some("Scene Host Depth"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(0),
+                store: wgpu::StoreOp::Discard,
+            }),
+        }),
+        ..Default::default()
+    }
+}
+
+// A pass that clears `depth` to the far plane and stores it, with no colour attachment.
+fn clear_scene_depth(recorder: &mut impl FrameCommandRecorder, depth: &wgpu::TextureView) {
+    drop(recorder.begin_timed_render_pass(&clear_scene_depth_descriptor(depth)));
+    recorder.record_pass();
 }
 
 // A target of `format`, `samples` deep and of `size`, a pass draws into and
