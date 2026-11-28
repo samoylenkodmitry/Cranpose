@@ -100,6 +100,7 @@ pub use captured_frame::CapturedFrame;
 pub use cpu_allocation_stats::DebugCpuAllocationStats;
 use cranpose_render_common::text_fonts::TextFonts;
 use cranpose_ui_graphics::Rect;
+pub use fill_budget::FreshFillLimit;
 pub use frame_graph::pass_timing::{GpuPassTimingEntry, GpuPassTimingReport};
 pub use frame_packet::PresentTimings;
 use frame_packet::RenderReturns;
@@ -372,6 +373,13 @@ impl WgpuRenderer {
     /// effect from the next frame, on either present backend.
     pub fn set_transparent_background(&mut self, transparent: bool) {
         self.frontend.transparent_background = transparent;
+    }
+
+    /// Bounds the fresh fills of the layer cache within any span of time,
+    /// or lifts the bound with `None`. Takes effect from the next frame, on
+    /// either present backend.
+    pub fn set_fresh_fill_limit(&mut self, limit: Option<FreshFillLimit>) {
+        self.frontend.fresh_fill_limit = limit;
     }
 
     /// The scale from logical to device pixels the renderer draws the root with, as last set

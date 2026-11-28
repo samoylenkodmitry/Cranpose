@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     draw_pass::TrackedPass,
+    fill_budget::Deferral,
     gpu_stats::FrameStats,
     instant_triangles::{InstantBuffers, InstantDraw, InstantStandIn, InstantTriangles},
     pipeline_compiler::PipelineCompiler,
@@ -102,8 +103,8 @@ pub(crate) struct StandIns {
     // whether one was drawn since the kept layers and blurred shadows were
     // last dropped, so they may hold it
     kept: Cell<bool>,
-    // whether this frame left a kept shader output to a later frame's fill
-    deferred: Cell<bool>,
+    // the later frame that fills a kept shader output this frame left
+    deferred: Cell<Option<Deferral>>,
     // the frames that did, each counted as a landing by the frame after it
     deferrals: Cell<u64>,
 }
@@ -130,7 +131,7 @@ impl StandIns {
     // Whether the last frame left a kept shader output to this one, counted
     // as a landing once read.
     fn take_deferred(&self) -> bool {
-        let deferred = self.deferred.replace(false);
+        let deferred = self.deferred.replace(None).is_some();
         if deferred {
             self.deferrals.set(self.deferrals.get() + 1);
         }
@@ -725,11 +726,13 @@ impl RendererPipelines {
         }
     }
 
-    // Notes a kept shader output left to a later frame's fill: a stand-in
-    // the next frame replaces, as if a pipeline it waited for landed.
-    pub(crate) fn note_deferred_fill(&self, stats: &FrameStats) {
+    // Notes a kept shader output left to the fill of a later frame: a
+    // stand-in that frame replaces, as if a pipeline it waited for landed.
+    pub(crate) fn note_deferred_fill(&self, stats: &FrameStats, deferral: Deferral) {
         self.note_placeholder(stats);
-        self.stand_ins.deferred.set(true);
+        if self.stand_ins.deferred.get() != Some(Deferral::NextFrame) {
+            self.stand_ins.deferred.set(Some(deferral));
+        }
     }
 
     /// Notes an effect drawn as its placeholder, or a draw left out, while
@@ -823,7 +826,7 @@ impl RendererPipelines {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(landing) = &self.landing {
             return landing.landed()
-                || self.stand_ins.deferred.get()
+                || self.stand_ins.deferred.get() == Some(Deferral::NextFrame)
                 || (self.drew_placeholder.get() && !landing.has_wake());
         }
         self.drew_placeholder.get()

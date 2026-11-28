@@ -3,10 +3,16 @@
 // some of those outputs; the rest show their placeholder, and the frames
 // after fill them until every layer shows its own pixels.
 
+use std::{
+    num::NonZeroU32,
+    time::{Duration, Instant},
+};
+
 use cranpose_render_common::{
     Renderer,
     graph::{CachePolicy, LayerNode, ProjectiveTransform, RenderNode},
 };
+use cranpose_render_wgpu::FreshFillLimit;
 use cranpose_ui_graphics::{
     Color, CompositingStrategy, GraphicsLayer, RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect,
     RuntimeShader, ShaderPlaceholder,
@@ -189,4 +195,57 @@ fn a_shader_blind_to_its_input_size_draws_over_one_transparent_texel() {
             "the blind shader's input is one texel, {strategy:?}"
         );
     }
+}
+
+// The settled page of `page` in a fresh renderer with `limit`, and the
+// frames that filled cells: when each ended and how many it filled. A frame
+// that a held fill waits for comes at the time the renderer names.
+fn settled_with_limit(page: &LayerNode, limit: FreshFillLimit) -> (Vec<u8>, Vec<(Instant, u32)>) {
+    let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    renderer.set_fresh_fill_limit(Some(limit));
+    let mut fills = Vec::new();
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(10) {
+        let frame = support::capture_graph(&mut renderer, page, SIZE, SIZE);
+        let filled = (renderer.last_frame_stats())
+            .expect("frame statistics")
+            .layer_cache_misses;
+        if filled > 0 {
+            fills.push((Instant::now(), filled));
+        }
+        match renderer.frame_warmup_due_in() {
+            Some(wait) => support::pause(wait),
+            None if renderer.needs_frame_warmup() => {}
+            None => return (frame.pixels, fills),
+        }
+    }
+    panic!("the page never settled");
+}
+
+// A renderer with a fresh fill limit fills no more cells within its span
+// than the limit allows. A held cell waits for the time the renderer names,
+// so the sixteen cells under a limit of four take three spans or more. They
+// end with the pixels of a renderer with no limit.
+#[test]
+fn a_fresh_fill_limit_spreads_the_fills_over_its_span() {
+    let _lock = support::gpu_test_lock();
+    let page = page(&shader(), CompositingStrategy::Offscreen, 0.0);
+    let (unlimited, _) = settled_cells(&shader(), CompositingStrategy::Offscreen);
+    let limit = FreshFillLimit {
+        fills: NonZeroU32::new(4).expect("four fills"),
+        span: Duration::from_millis(50),
+    };
+    let (limited, fills) = settled_with_limit(&page, limit);
+    support::assert_same_bytes("cells under a fill limit", SIZE, &unlimited, &limited);
+    let filled: u32 = fills.iter().map(|(_, cells)| cells).sum();
+    assert_eq!(filled, 16, "every cell fills once: {fills:?}");
+    assert!(
+        fills.iter().all(|(_, cells)| *cells <= 4),
+        "a frame fills four cells at most: {fills:?}"
+    );
+    let (first, last) = (fills[0].0, fills[fills.len() - 1].0);
+    assert!(
+        last.duration_since(first) >= Duration::from_millis(140),
+        "the fills take three spans: {fills:?}"
+    );
 }
