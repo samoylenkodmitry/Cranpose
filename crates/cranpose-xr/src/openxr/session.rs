@@ -22,13 +22,16 @@ use super::{
     spatial::SpatialEvents,
     tracked_pose::tracked,
 };
-#[cfg(target_os = "android")]
-use crate::stereo_mode::{Eye, EyeView};
 use crate::{
     FieldOfView, Pose, TrackedPose,
     layer_limit::LayerLimit,
     session_status::{SessionState, SessionStatus},
     volume_plan::VolumePlan,
+};
+#[cfg(target_os = "android")]
+use crate::{
+    SuperSamplingPattern,
+    stereo_mode::{Eye, EyeView},
 };
 
 const VIEW_CONFIGURATION: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
@@ -43,10 +46,11 @@ pub(crate) enum LayerSource {
     // The whole image of this size in pixels, which wgpu drew, to both eyes. The compositor
     // blends its alpha.
     Drawn((u32, u32)),
-    // The part of a picture that a decoder or a camera writes into a surface swapchain. The
-    // picture is opaque. Only an Android headset's compositor shows surfaces.
+    // The part of a picture that a decoder or a camera writes into a surface swapchain, and the
+    // way the compositor samples it. The picture is opaque. Only an Android headset's compositor
+    // shows surfaces.
     #[cfg(target_os = "android")]
-    Surface(EyeView),
+    Surface(EyeView, SuperSamplingPattern),
 }
 
 // The far plane that a layer's depth names, in meters. The scene's depth is that of a far plane at
@@ -187,6 +191,15 @@ pub(crate) struct QuadLayer<'a> {
 }
 
 impl QuadLayer<'_> {
+    // Whether the layer asks the compositor to super sample its image.
+    pub(crate) fn super_samples(&self) -> bool {
+        match self.source {
+            LayerSource::Drawn(_) => false,
+            #[cfg(target_os = "android")]
+            LayerSource::Surface(_, sampling) => sampling == SuperSamplingPattern::Pentagon,
+        }
+    }
+
     // The compositor's struct for the layer in its own space, or in `space` for a layer in the
     // room. It names the swapchain by its handle, so the struct is valid for as long as the
     // swapchain lives.
@@ -196,7 +209,7 @@ impl QuadLayer<'_> {
                 (xr::EyeVisibility::BOTH, [0_u32, 0], [width, height], true)
             }
             #[cfg(target_os = "android")]
-            LayerSource::Surface(view) => {
+            LayerSource::Surface(view, _) => {
                 (eye_visibility(view.eye), view.offset, view.extent, false)
             }
         };
@@ -257,6 +270,8 @@ pub(crate) struct XrSession {
     // Whether a projection layer carries depth, and whether the layers over it test against it
     layer_depth: bool,
     depth_test: bool,
+    // Whether a layer can ask the compositor to super sample its image
+    layer_settings: bool,
     // Whether layers say that their images start with the top row, because the API's own first
     // row is the bottom one and the runtime can flip it
     flips_layers: bool,
@@ -279,6 +294,7 @@ impl XrSession {
             cylinders,
             layer_depth,
             depth_test,
+            layer_settings,
             tracking: _,
             spatial: _,
             render_models: _,
@@ -328,6 +344,7 @@ impl XrSession {
             cylinders,
             layer_depth,
             depth_test,
+            layer_settings,
             flips_layers: flips_layers && !Graphics::TOP_ROW_FIRST,
             status: SessionStatus::Idle,
             layers: FrameLayers::new(local_handle),
@@ -530,9 +547,31 @@ impl XrSession {
                 (false, false) => ptr::null(),
             }
         };
+        let (plain, tested) = (
+            named(self.flips_layers, false),
+            named(self.flips_layers, testing),
+        );
+        // A layer that asks for super sampling names the settings first and the chain of a layer
+        // like it after them. A runtime without the extension would reject the settings, so such
+        // a layer names the plain chain there.
+        let super_sampling = |next: *const c_void| xr::sys::CompositionLayerSettingsFB {
+            ty: xr::sys::CompositionLayerSettingsFB::TYPE,
+            next,
+            layer_flags: xr::sys::CompositionLayerSettingsFlagsFB::QUALITY_SUPER_SAMPLING,
+        };
+        let (super_sampled, super_sampled_tested) = (super_sampling(plain), super_sampling(tested));
+        let settings = |settings: &xr::sys::CompositionLayerSettingsFB, next: *const c_void| {
+            if self.layer_settings {
+                ptr::from_ref(settings).cast()
+            } else {
+                next
+            }
+        };
         let chains = Chains {
-            plain: named(self.flips_layers, false),
-            tested: named(self.flips_layers, testing),
+            plain,
+            tested,
+            super_sampled: settings(&super_sampled, plain),
+            super_sampled_tested: settings(&super_sampled_tested, tested),
             written: if testing {
                 ptr::from_ref(&write_depth).cast()
             } else {
@@ -544,11 +583,12 @@ impl XrSession {
         if counts != self.logged_layers {
             self.logged_layers = counts;
             log::info!(
-                "cranpose xr: the frame has {} layers, {} of them in the space of the head or a controller, {} test depth and {} write it, of {} that the runtime takes",
+                "cranpose xr: the frame has {} layers, {} of them in the space of the head or a controller, {} test depth and {} write it, {} ask for super sampling, of {} that the runtime takes",
                 counts.layers,
                 counts.tracked,
                 counts.tested,
                 counts.written,
+                counts.super_sampled,
                 self.limit.layers(),
             );
         }

@@ -1,16 +1,63 @@
 use naga::ShaderStage;
 
-/// The parsed `source` and whether its fragment stage ignores the pixel
-/// position, once it holds the entry points a runtime shader needs and
-/// validates for `backend`.
+// What a runtime shader's module tells of the shader.
+#[derive(Clone, Copy)]
+pub(super) struct ModuleFacts {
+    // its fragment stage ignores the pixel position
+    pub(super) position_independent: bool,
+    // it asks `textureDimensions` of its input texture
+    pub(super) sizes_input: bool,
+}
+
+impl ModuleFacts {
+    // Facts that hold of any shader.
+    pub(super) const UNKNOWN: Self = Self {
+        position_independent: false,
+        sizes_input: true,
+    };
+}
+
+// The parsed `source` and what it tells of the shader, once it holds the
+// entry points a runtime shader needs and validates for `backend`.
 pub(super) fn validate_runtime_shader_source(
     source: &str,
     backend: wgpu::Backend,
-) -> Result<(naga::Module, bool), String> {
+) -> Result<(naga::Module, ModuleFacts), String> {
     let (module, module_info, fragment) =
         validate_shader_source(source, backend, ("fullscreen_vs", "effect_fs"))?;
-    let position_independent = fragment_position_independent(&module, &module_info, fragment);
-    Ok((module, position_independent))
+    let facts = ModuleFacts {
+        position_independent: fragment_position_independent(&module, &module_info, fragment),
+        sizes_input: sizes_input(&module),
+    };
+    Ok((module, facts))
+}
+
+// Whether any function of `module` asks the size of the input texture,
+// group 0 binding 0. Sampling a transparent input gives zero at any size:
+// its size is all a shader can tell of it. A texture handed to a function
+// as an argument may be the input.
+fn sizes_input(module: &naga::Module) -> bool {
+    let input = module.global_variables.iter().find_map(|(handle, global)| {
+        let binding = global.binding.as_ref()?;
+        (binding.group == 0 && binding.binding == 0).then_some(handle)
+    });
+    let functions = module.functions.iter().map(|(_, function)| function);
+    let entry_points = module.entry_points.iter().map(|entry| &entry.function);
+    functions.chain(entry_points).any(|function| {
+        function.expressions.iter().any(|(_, expression)| {
+            let naga::Expression::ImageQuery {
+                image,
+                query: naga::ImageQuery::Size { .. },
+            } = expression
+            else {
+                return false;
+            };
+            match function.expressions[*image] {
+                naga::Expression::GlobalVariable(global) => Some(global) == input,
+                _ => true,
+            }
+        })
+    })
 }
 
 /// The parsed `source`, what validation learned of it and the index of its

@@ -36,6 +36,7 @@ macro_rules! runtime_shader_wgsl {
 }
 
 pub mod alpha_mask;
+mod blurred_edge_treatment;
 mod brush;
 mod brush_sampler;
 mod color;
@@ -65,6 +66,7 @@ mod rare_list;
 mod record;
 pub mod render_effect;
 mod render_hash;
+mod runtime_shader_source;
 mod runtime_shader_uniforms;
 mod shader_warm_up;
 mod shadow;
@@ -75,6 +77,7 @@ mod stroke;
 mod stroke_outline;
 mod text_primitive;
 mod thread_state;
+mod tile_mode;
 pub mod transform;
 mod typography;
 pub mod unit;
@@ -84,6 +87,7 @@ mod vertex_gradient;
 pub mod whole;
 
 pub use alpha_mask::*;
+pub use blurred_edge_treatment::BlurredEdgeTreatment;
 pub use brush::*;
 pub use brush_sampler::*;
 pub use color::*;
@@ -106,11 +110,13 @@ pub use pointer_icon::*;
 pub use record::*;
 pub use render_effect::*;
 pub use render_hash::*;
+pub use runtime_shader_source::{runtime_shader_overrides_hash, runtime_shader_source_hash};
 pub use shader_warm_up::*;
 pub use shadow::*;
 pub use shape_records::*;
 pub use stroke::*;
 pub use text_primitive::{TextPrimitive, align_text_block};
+pub use tile_mode::TileMode;
 pub use transform::{FrontPolygon, ProjectiveTransform, WindowCoordinates};
 pub use typography::*;
 pub use unit::*;

@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 use cranpose::{ExternalSurface, PointerEvent, prelude::*};
 
 use crate::{
-    StereoMode, SubspaceModifier,
+    StereoMode, SubspaceModifier, SuperSamplingPattern,
     callback_slot::{Callback, invoke},
     space::{Space, local_space, local_subspace_origin},
     subspace_modifier::DEFAULT_PANEL_SIZE,
@@ -69,11 +69,15 @@ impl SpatialExternalSurfaceScope {
 /// pictures. Jetpack XR's `SpatialExternalSurface`.
 ///
 /// In a headset the compositor shows the pictures as a layer at the surface's place, and the
-/// app's own composition and the GPU never copy them. `content` receives the scope that
-/// delivers the [`ExternalSurface`] through [`on_surface_created`] and
-/// [`on_surface_destroyed`]. `stereo_mode` tells how the picture divides between the eyes. A
-/// controller's ray stops on the surface. Its trigger does nothing there, unless the content sets
-/// [`on_pointer_event`].
+/// app's own composition and the GPU never copy them. The layer stands at the surface's place
+/// and size, among the panels in the order of their distance from the head. The controllers'
+/// rays show over it. On a runtime that tests a layer against the depth of the 3D content, a
+/// controller's model or a volume in front of the surface shows in front of it. `content` receives
+/// the scope that delivers the [`ExternalSurface`] through [`on_surface_created`] and
+/// [`on_surface_destroyed`]. `stereo_mode` tells how the picture divides between the eyes.
+/// `super_sampling_pattern` tells how the compositor samples the picture onto the display's
+/// pixels (see [`SuperSamplingPattern`]). A controller's ray stops on the surface. Its trigger does
+/// nothing there, unless the content sets [`on_pointer_event`].
 ///
 /// The modifier's [`resizable`](SubspaceModifier::resizable) lets the user resize the surface. The
 /// picture fills the whole surface, so a resize that does not
@@ -89,11 +93,19 @@ impl SpatialExternalSurfaceScope {
 pub fn SpatialExternalSurface(
     stereo_mode: StereoMode,
     modifier: SubspaceModifier,
+    super_sampling_pattern: SuperSamplingPattern,
     content: impl FnMut(&SpatialExternalSurfaceScope) + 'static,
 ) {
     let size = modifier.size_or(DEFAULT_PANEL_SIZE);
     match local_space().current() {
-        Some(space) => PlacedSurface(space, stereo_mode, modifier, size, content),
+        Some(space) => PlacedSurface(
+            space,
+            stereo_mode,
+            super_sampling_pattern,
+            modifier,
+            size,
+            content,
+        ),
         None => {
             Box(
                 Modifier::empty().size_points(size[0], size[1]),
@@ -108,6 +120,7 @@ pub fn SpatialExternalSurface(
 fn PlacedSurface(
     space: Space,
     stereo_mode: StereoMode,
+    sampling: SuperSamplingPattern,
     modifier: SubspaceModifier,
     size: [f32; 2],
     content: impl FnMut(&SpatialExternalSurfaceScope) + 'static,
@@ -121,6 +134,7 @@ fn PlacedSurface(
     space.place_surface(
         panel,
         stereo_mode,
+        sampling,
         size,
         origin,
         origin.then(&modifier.pose()),
@@ -163,3 +177,7 @@ fn SurfaceEvents(surface: MutableState<Option<ExternalSurface>>, callbacks: Call
         DisposableEffectResult::new(move || invoke(&callbacks.0.destroyed, surface))
     });
 }
+
+#[cfg(test)]
+#[path = "tests/spatial_external_surface_tests.rs"]
+mod tests;

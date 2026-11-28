@@ -10,8 +10,13 @@
     reason = "Objective-C messages to UIKit and NSExtensionMain"
 )]
 
-use std::ffi::{CString, c_char, c_int, c_void};
+use std::{
+    ffi::{CString, c_char, c_int, c_void},
+    num::NonZeroU32,
+    time::Duration,
+};
 
+use cranpose_render_wgpu::FreshFillLimit;
 use cranpose_ui::Size;
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::{
@@ -57,6 +62,14 @@ pub(crate) enum KeyboardSurfaceError {
 
 impl KeyboardWindow for KeyboardLayer {
     type Error = KeyboardSurfaceError;
+
+    // iOS ends a keyboard extension past about 177 MB. A start that fills
+    // every key afresh reached 159 to 167 MB on an iPhone 17 Pro Max with
+    // no limit, and 125 to 138 MB with this one.
+    const FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFillLimit {
+        fills: NonZeroU32::new(12).unwrap(),
+        span: Duration::from_secs(2),
+    });
 
     fn same(&self, other: &Self) -> bool {
         Retained::as_ptr(&self.0) == Retained::as_ptr(&other.0)

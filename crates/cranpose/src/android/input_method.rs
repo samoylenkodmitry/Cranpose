@@ -7,6 +7,7 @@
 //! thread through the service.
 #![expect(unsafe_code, reason = "JNI and NDK calls into the Android system")]
 
+use cranpose_render_wgpu::FreshFillLimit;
 use cranpose_ui::{EdgeInsets, Size};
 use jni::{
     EnvUnowned, Outcome, jni_sig, jni_str,
@@ -29,6 +30,9 @@ pub(crate) struct AndroidWindow(NativeWindow);
 
 impl KeyboardWindow for AndroidWindow {
     type Error = AndroidSurfaceError;
+
+    // No Android device measured a start that a limit would lower.
+    const FRESH_FILL_LIMIT: Option<FreshFillLimit> = None;
 
     fn same(&self, other: &Self) -> bool {
         self.0.ptr() == other.0.ptr()

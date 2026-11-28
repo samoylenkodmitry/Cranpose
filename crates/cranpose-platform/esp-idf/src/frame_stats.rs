@@ -161,7 +161,7 @@ impl<T: LineText> Lines<T> {
     }
 
     // Writes the lines the console takes now, and returns whether all are
-    // written.
+    // done.
     fn write(&mut self) -> bool {
         while self.next < T::LINES {
             if !self.text.write(self.stamp, self.next) {

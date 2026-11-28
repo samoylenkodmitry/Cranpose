@@ -1433,7 +1433,7 @@ fn invisible_text_draws_nothing() {
             stops: None,
             start: Point::ZERO,
             end: Point::new(1.0, 1.0),
-            tile_mode: crate::render_effect::TileMode::Clamp,
+            tile_mode: crate::TileMode::Clamp,
         },
         "AB",
         &style,
