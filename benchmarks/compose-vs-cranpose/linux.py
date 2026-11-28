@@ -403,7 +403,14 @@ def machine_ticks():
     return sum(cells) - idle, sum(cells)
 
 
-def idle_cores(span_s=desktop.IDLE_SPAN_S):
+# How long the machine's own load is read for before each subject: the
+# kernel counts every core's ticks a hundred times a second, so 2 s reads the
+# load to 0.005 cores, and the reading holds the host lock 3 s less than
+# `desktop.py`'s 5 s for each of the 60 subjects and screens of a night.
+IDLE_SPAN_S = 2.0
+
+
+def idle_cores(span_s=IDLE_SPAN_S):
     """The cores the machine keeps busy while no app runs, over `span_s`: its
     own background load. The kernel's tick counts, where `ps`'s whole seconds
     read a light load as none."""
