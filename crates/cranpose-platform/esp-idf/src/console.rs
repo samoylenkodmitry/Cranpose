@@ -56,21 +56,13 @@ pub(crate) enum Level {
     Warn,
 }
 
-// What became of a line. The values of the C writer's `bool`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum Sent {
-    // The console cannot take it now: the caller may keep it for later.
-    Busy = 0,
-    // It went out, or it is longer than `LINE_BYTES` and was dropped and
-    // counted, as no console would ever take it.
-    Done = 1,
-}
-
 // Writes `I (STAMP) cranpose: TEXT` when the console takes the whole line
-// now. Out of line: one copy serves every line.
+// now, and returns whether the line is done: it went out, or it is longer
+// than `LINE_BYTES` and was dropped and counted, as no console would ever
+// take it. False while the console cannot take it now: the caller may keep
+// it for later. Out of line: one copy serves every line.
 #[inline(never)]
-pub(crate) fn write(stamp: Stamp, level: Level, text: fmt::Arguments<'_>) -> Sent {
+pub(crate) fn write(stamp: Stamp, level: Level, text: fmt::Arguments<'_>) -> bool {
     let mut line = Line {
         bytes: [0; LINE_BYTES],
         len: 0,
@@ -81,20 +73,16 @@ pub(crate) fn write(stamp: Stamp, level: Level, text: fmt::Arguments<'_>) -> Sen
     };
     if write!(line, "{letter} ({}) cranpose: {text}\r\n", stamp.0).is_err() {
         count_dropped(1);
-        return Sent::Done;
+        return true;
     }
     // SAFETY: the writer reads `len` bytes of the buffer and keeps no
     // pointer to it.
-    if unsafe { cranpose_console_write_line(line.bytes.as_ptr(), line.len) } {
-        Sent::Done
-    } else {
-        Sent::Busy
-    }
+    unsafe { cranpose_console_write_line(line.bytes.as_ptr(), line.len) }
 }
 
 // Writes the line now, or drops it and counts the drop.
 pub(crate) fn write_or_drop(level: Level, text: fmt::Arguments<'_>) {
-    if write(Stamp::now(), level, text) == Sent::Busy {
+    if !write(Stamp::now(), level, text) {
         count_dropped(1);
     }
 }

@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    console::{self, Hundredths, Level, Sent, Stamp, Tenths},
+    console::{self, Hundredths, Level, Stamp, Tenths},
     memory::MemoryReport,
 };
 
@@ -66,13 +66,13 @@ trait LineText {
     const LINES: u8;
 
     // Writes line `index` when the console takes it now.
-    fn write(&self, stamp: Stamp, index: u8) -> Sent;
+    fn write(&self, stamp: Stamp, index: u8) -> bool;
 }
 
 impl LineText for FirstFrame {
     const LINES: u8 = 2;
 
-    fn write(&self, stamp: Stamp, index: u8) -> Sent {
+    fn write(&self, stamp: Stamp, index: u8) -> bool {
         match index {
             0 => console::write(
                 stamp,
@@ -94,7 +94,7 @@ impl LineText for FirstFrame {
 impl LineText for Report {
     const LINES: u8 = 6;
 
-    fn write(&self, stamp: Stamp, index: u8) -> Sent {
+    fn write(&self, stamp: Stamp, index: u8) -> bool {
         let memory = &self.memory;
         match index {
             0 => console::write(
@@ -164,7 +164,7 @@ impl<T: LineText> Lines<T> {
     // done.
     fn write(&mut self) -> bool {
         while self.next < T::LINES {
-            if self.text.write(self.stamp, self.next) == Sent::Busy {
+            if !self.text.write(self.stamp, self.next) {
                 return false;
             }
             self.next += 1;
