@@ -9,6 +9,7 @@ use cranpose_ui_graphics::{Color, Point};
 
 use super::*;
 use crate::{
+    geometry::SegmentTransform,
     glyph_run::{RunGlyphScratch, RunGlyphs},
     render::{
         text_glyph_cache::{
@@ -129,6 +130,7 @@ fn queue_run(
                 transform: SegmentTransform::IDENTITY,
                 origin: [0.0; 2],
                 depth_base: 0.0,
+                viewport: None,
             },
             Rect {
                 x,
@@ -163,7 +165,7 @@ fn draw_queued(renderer: &mut GpuRenderer, commands: &[GlyphDrawCmd]) -> wgpu::T
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         );
         renderer.draw_glyph_cmds(
-            &mut TrackedPass::new(&mut pass),
+            &mut TrackedPass::new(&mut pass, (8, 8)),
             (None, TurnedGlyphs::Own(None)),
             0,
             commands,
@@ -318,6 +320,7 @@ fn viewport(transform: SegmentTransform) -> ViewportUniformParams {
         transform,
         origin: [0.0; 2],
         depth_base: 0.0,
+        viewport: None,
     }
 }
 

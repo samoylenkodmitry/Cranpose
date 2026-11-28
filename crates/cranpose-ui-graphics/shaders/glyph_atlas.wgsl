@@ -36,6 +36,7 @@ struct Uniforms {
     reserved: vec2<f32>,
     inverse: vec4<f32>,
     origin: vec2<f32>,
+    clip_offset: vec2<f32>,
 }
 
 @group(0) @binding(0)
@@ -81,8 +82,8 @@ fn glyph_vertex(
         turn.x * segment.x + turn.y * segment.y,
         turn.z * segment.x + turn.w * segment.y,
     ) + translation;
-    let x = ((placed.x - uniforms.viewport_offset.x) / uniforms.viewport.x) * 2.0 - 1.0;
-    let y = 1.0 - ((placed.y - uniforms.viewport_offset.y) / uniforms.viewport.y) * 2.0;
+    let x = ((placed.x - uniforms.clip_offset.x) / uniforms.viewport.x) * 2.0 - 1.0;
+    let y = 1.0 - ((placed.y - uniforms.clip_offset.y) / uniforms.viewport.y) * 2.0;
     output.clip_position = vec4<f32>(x, y, batch_depth(), 1.0);
     output.color = glyph.color;
     output.uv = vec2<f32>(

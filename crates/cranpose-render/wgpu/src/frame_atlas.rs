@@ -7,6 +7,26 @@ use crate::{gpu_stats::FrameStats, offscreen::OffscreenTarget};
 
 const ATLAS_SIZE_STEP: u32 = 16;
 
+// Fixed power-of-two viewport floor for atlas passes on backends that accept
+// viewports larger than the render target: every atlas up to this size shares
+// one exact clip-space division regardless of texture growth or shrinking.
+const ATLAS_VIEWPORT_FLOOR: u32 = 4096;
+
+pub(super) fn atlas_viewport_size(size: (u32, u32), limit: u32) -> (u32, u32) {
+    let floor = ATLAS_VIEWPORT_FLOOR.min(prev_power_of_two(limit));
+    (
+        size.0.max(floor).next_power_of_two().min(limit),
+        size.1.max(floor).next_power_of_two().min(limit),
+    )
+}
+
+fn prev_power_of_two(value: u32) -> u32 {
+    if value == 0 {
+        return 1;
+    }
+    1u32 << (u32::BITS - 1 - value.leading_zeros())
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct AtlasPlacement {
     pub(super) atlas: usize,

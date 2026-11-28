@@ -277,10 +277,21 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 width: atlas.width,
                 height: atlas.height,
             };
+            let layout = if self.renderer.pipelines.adapter_backend == wgpu::Backend::BrowserWebGpu
+            {
+                SegmentLayout::PerMemberViewport
+            } else {
+                SegmentLayout::SideBySide {
+                    viewport: super::surface_atlas::atlas_viewport_size(
+                        (atlas.width, atlas.height),
+                        self.renderer.max_texture_dim(),
+                    ),
+                }
+            };
             self.renderer.encode_pass(
                 self.recorder,
                 target,
-                (&segments, SegmentLayout::SideBySide),
+                (&segments, layout),
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 "Layer Surface Atlas Pass",
             )?;

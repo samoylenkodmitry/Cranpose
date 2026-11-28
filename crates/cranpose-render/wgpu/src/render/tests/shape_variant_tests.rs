@@ -121,6 +121,7 @@ fn vertex_shading_requires_an_aligned_placement_and_viewport_without_turns() {
                     transform: SegmentTransform::IDENTITY,
                     origin: [0.0; 2],
                     depth_base: 0.0,
+                    viewport: None,
                 };
                 let key = ShapePipelineKey::of_run(
                     &segment,

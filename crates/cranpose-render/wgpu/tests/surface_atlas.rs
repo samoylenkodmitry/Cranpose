@@ -4,8 +4,8 @@ use cranpose_app_shell::AppShell;
 use cranpose_core::{MutableState, location_key};
 use cranpose_render_wgpu::{CapturedFrame, RenderStatsSnapshot, WgpuRenderer};
 use cranpose_ui::{
-    Alignment, Box, BoxSpec, Color, CompositingStrategy, GraphicsLayer, Modifier, Text, TextStyle,
-    composable,
+    Alignment, Box, BoxSpec, Brush, Canvas, Color, CompositingStrategy, DrawStyle, GraphicsLayer,
+    Modifier, Path, Point, Stroke, Text, TextStyle, composable,
     text::{SpanStyle, TextUnit},
 };
 
@@ -673,4 +673,178 @@ fn an_atlas_whose_surfaces_stay_fewer_keeps_its_texture_a_while_then_shrinks_onc
     });
     let reference = support::settle(|| support::update_and_capture(&mut fresh, width, height));
     support::assert_same_bytes("two cards", width, &reference.pixels, &drawn.pixels);
+}
+
+#[composable]
+fn SparklineCards(count: MutableState<u32>, frame: MutableState<u32>) {
+    Box(
+        Modifier::empty()
+            .size_points(CARDS_WIDTH as f32, CARDS_HEIGHT as f32)
+            .background(PAGE),
+        BoxSpec::default(),
+        move || {
+            let count = count.get();
+            let frame = frame.get();
+            for index in 0..count {
+                let top = 2.0 + (index % 5) as f32 * 34.0;
+                let left = 4.0 + (index / 5) as f32 * 100.0;
+                Box(
+                    Modifier::empty()
+                        .offset(left, top)
+                        .size_points(90.0, 30.0)
+                        .graphics_layer_value(GraphicsLayer {
+                            compositing_strategy: CompositingStrategy::Offscreen,
+                            ..Default::default()
+                        })
+                        .background(Color(0.96, 0.97, 0.99, 1.0))
+                        .rounded_corners(4.0),
+                    BoxSpec::default(),
+                    move || {
+                        Canvas(Modifier::empty().size_points(90.0, 30.0), move |scope| {
+                            let size = scope.size();
+                            let steps = 28usize;
+                            let mut area = Path::new();
+                            let mut stroke = Path::new();
+                            area.move_to(Point::new(0.0, size.height));
+                            for i in 0..=steps {
+                                let t = i as f32 / steps as f32;
+                                let phase =
+                                    (frame as f32 * 0.37) + (index as f32 * 1.13) + t * 11.7;
+                                let v = 0.12 + 0.76 * (0.5 + 0.5 * phase.sin());
+                                let p = Point::new(t * size.width, size.height * (1.0 - v));
+                                area.line_to(p);
+                                if i == 0 {
+                                    stroke.move_to(p);
+                                } else {
+                                    stroke.line_to(p);
+                                }
+                            }
+                            area.line_to(Point::new(size.width, size.height));
+                            area.close();
+                            scope.draw_path(
+                                &area,
+                                Brush::solid(Color(0.15, 0.45, 0.85, 0.25)),
+                                DrawStyle::Fill,
+                            );
+                            scope.draw_path(
+                                &stroke,
+                                Brush::solid(Color(0.15, 0.45, 0.85, 1.0)),
+                                DrawStyle::Stroke(Stroke::new(1.5)),
+                            );
+                            // A 45-degree filled edge whose quad boundary sits on pixel
+                            // centers (`y0 = k + 0.5 + BAND_MARGIN * sqrt(2)`): at that
+                            // boundary analytic coverage is nonzero (~5/255), so the
+                            // 1-ULP rounding difference between two non-power-of-two
+                            // atlas heights flips pixels along the diagonal on and off.
+                            let s = CARDS_DENSITY as f32;
+                            // `line_corner` / `trapezoid_corner` compute `reach = BAND_MARGIN * length(w, w) / w`.
+                            let span_px = 48.0_f32;
+                            let reach = (0.5 + 1.0 / 16.0)
+                                * (span_px * span_px + span_px * span_px).sqrt()
+                                / span_px;
+                            for (band, fine) in [
+                                0.0_f32,
+                                1.0 / 512.0,
+                                -1.0 / 512.0,
+                                1.0 / 256.0,
+                                -1.0 / 256.0,
+                                1.0 / 32.0,
+                                -1.0 / 32.0,
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
+                                let x0 = (6.5 + band as f32 * 30.0) / s;
+                                let y0 = (12.5 + reach + fine) / s;
+                                let span = span_px / s;
+                                let mut tri = Path::new();
+                                tri.move_to(Point::new(x0, y0));
+                                tri.line_to(Point::new(x0 + span, y0 + span));
+                                tri.line_to(Point::new(x0, y0 + span));
+                                tri.close();
+                                scope.draw_path(
+                                    &tri,
+                                    Brush::solid(Color(0.9, 0.2, 0.2, 1.0)),
+                                    DrawStyle::Fill,
+                                );
+                            }
+                        });
+                    },
+                );
+            }
+        },
+    );
+}
+
+fn sparkline_cards_shell(
+    renderer: WgpuRenderer,
+) -> (AppShell<WgpuRenderer>, MutableState<u32>, MutableState<u32>) {
+    let states: Rc<RefCell<Option<CardStates>>> = Rc::new(RefCell::new(None));
+    let states_for_app = Rc::clone(&states);
+    let mut shell = AppShell::new_with_size_and_density(
+        renderer,
+        location_key(file!(), line!(), column!()),
+        move || {
+            let count = cranpose_core::rememberMutableStateOf(|| 2u32);
+            let frame = cranpose_core::rememberMutableStateOf(|| 0u32);
+            *states_for_app.borrow_mut() = Some((count, frame));
+            SparklineCards(count, frame);
+        },
+        (CARDS_WIDTH * CARDS_DENSITY, CARDS_HEIGHT * CARDS_DENSITY),
+        (CARDS_WIDTH as f32, CARDS_HEIGHT as f32),
+        CARDS_DENSITY as f32,
+    );
+    shell.update();
+    let (count, frame) = states.borrow().as_ref().copied().expect("states captured");
+    (shell, count, frame)
+}
+
+#[test]
+fn atlas_members_draw_equal_bytes_in_different_atlas_sizes() {
+    let Ok((_lock, tall_renderer)) = support::headless_renderer_parts() else {
+        eprintln!("skipping (headless WGPU init failed)");
+        return;
+    };
+    let (width, height) = (CARDS_WIDTH * CARDS_DENSITY, CARDS_HEIGHT * CARDS_DENSITY);
+    let (mut tall, tall_count, tall_frame) = sparkline_cards_shell(tall_renderer);
+    let (mut small, small_count, small_frame) = sparkline_cards_shell(
+        support::headless_renderer_beside_locked().expect("reference renderer"),
+    );
+    // Grow `tall`'s atlas texture with 10 cards so it holds a taller texture
+    // when it switches back to drawing 2 cards.
+    let step = |shell: &mut AppShell<WgpuRenderer>,
+                count: MutableState<u32>,
+                frame: MutableState<u32>,
+                cards: u32,
+                index: u32| {
+        shell.debug_enter_app_context(|| {
+            count.set(cards);
+            frame.set(index);
+        });
+        support::update_and_capture(shell, width, height)
+    };
+    support::settle(|| step(&mut tall, tall_count, tall_frame, 7, 0));
+    support::wait_for_background_compiler_idle();
+    step(&mut tall, tall_count, tall_frame, 7, 1);
+    support::settle(|| step(&mut small, small_count, small_frame, 2, 0));
+    support::wait_for_background_compiler_idle();
+
+    for index in 2..14 {
+        let (tall_stats, tall_frame_bytes) = step(&mut tall, tall_count, tall_frame, 2, index);
+        let (small_stats, small_frame_bytes) = step(&mut small, small_count, small_frame, 2, index);
+        assert_eq!(tall_stats.isolated_layer_renders, 2);
+        assert_eq!(small_stats.isolated_layer_renders, 2);
+        assert!(
+            tall_stats.pass_pixels > small_stats.pass_pixels,
+            "the grown renderer must hold a larger atlas texture ({} vs {})",
+            tall_stats.pass_pixels,
+            small_stats.pass_pixels
+        );
+        support::assert_same_bytes(
+            &format!("sparkline atlas frame {index}"),
+            width,
+            &small_frame_bytes.pixels,
+            &tall_frame_bytes.pixels,
+        );
+    }
 }

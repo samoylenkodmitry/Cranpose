@@ -29,13 +29,12 @@ use crate::{
         Repaint, StageSideScratch, SwapchainHistory, Window,
     },
     frame_graph::{
-        BufferUpload, FrameCommandRecorder, FrameCommandStats, FrameTextureDescriptor,
-        FrameUploadAllocators, TextureRegionCopy, UniformUpload, UploadAllocatorId,
+        BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy,
         UploadAllocatorSpec, UploadMode, WgpuFrameGraph, WgpuFrameGraphExecutor,
     },
     frame_packet::{CancelReason, FramePacket, FrameSceneStorage, PresentOutcome, RenderReturns},
     geometry::{
-        DevicePixelBounds, SegmentTransform, anchored_device_rect, canonicalize_device_coordinate,
+        DevicePixelBounds, anchored_device_rect, canonicalize_device_coordinate,
         snap_delta_for_anchor, translate_quad, translation_stable_anchored_device_pixel_bounds,
     },
     gpu_stats::{self, gpu_stats_enabled},
@@ -372,135 +371,7 @@ pub(crate) fn pass_order_depth(index: u32) -> f32 {
     (1.0 - (index as f32 + 1.0) * PASS_DEPTH_STEP).max(0.0)
 }
 
-#[derive(Default)]
-pub(crate) struct ViewportUniforms {
-    uploads: FrameUploadAllocators,
-    slots: Vec<UniformUpload>,
-}
-
-impl ViewportUniforms {
-    fn begin_frame(&mut self) {
-        self.slots.clear();
-        self.uploads.reset();
-    }
-
-    fn claim(
-        &mut self,
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        uniforms: &Uniforms,
-    ) -> usize {
-        let slot = self.slots.len();
-        self.slots.push(self.uploads.upload_uniform(
-            UploadAllocatorId::Viewport,
-            UploadAllocatorSpec::uniform(
-                "Viewport Uniform Buffer",
-                "Viewport Uniform Bind Group",
-                size_of::<Uniforms>() as u64,
-            ),
-            device,
-            layout,
-            bytemuck::bytes_of(uniforms),
-        ));
-        slot
-    }
-
-    // Claims the frame's next slot for a viewport of `params`.
-    pub(crate) fn claim_viewport(
-        &mut self,
-        pipelines: &RendererPipelines,
-        params: ViewportUniformParams,
-    ) -> usize {
-        let uniforms = Uniforms::of(params, PlacementData::zeroed(), RunTier::Arena);
-        self.claim(
-            &pipelines.device,
-            &pipelines.uniform_bind_group_layout,
-            &uniforms,
-        )
-    }
-
-    pub(crate) fn bind(&self, pass: &mut TrackedPass<'_, '_>, slot: usize) -> Result<(), String> {
-        let uniform = self
-            .slots
-            .get(slot)
-            .ok_or_else(|| "viewport uniform slot was never claimed this frame".to_string())?;
-        pass.set_bind_group(0, &uniform.bind_group, &[uniform.offset]);
-        Ok(())
-    }
-
-    fn stage_pending(
-        &mut self,
-        device: &wgpu::Device,
-        recorder: &mut impl FrameCommandRecorder,
-    ) -> FrameCommandStats {
-        self.uploads.stage_pending(|buffer, offset, bytes| {
-            recorder.stage_frame_buffer_copy(device, buffer, offset, bytes)
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ViewportUniformParams {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) offset: [f32; 2],
-    pub(crate) transform: SegmentTransform,
-    /// Where the drawn vertices' origin sits in the segment's device space,
-    /// added before the transform: zero, except for a retained glyph run
-    /// drawn under a transform, whose vertices sit at its raster origin. The
-    /// sum is the one the shared path writes, so both draw the same pixels.
-    pub(crate) origin: [f32; 2],
-    /// The pass-order index of the batch's first shape record, from which
-    /// each record's depth counts.
-    pub(crate) depth_base: f32,
-}
-
-impl ViewportUniformParams {
-    // The fallback meshes' target in this viewport, counting depth from its
-    // base in a pass with the depth buffer.
-    fn mesh_target(self, depth: PassDepth) -> crate::mesh_fallback::MeshTarget {
-        crate::mesh_fallback::MeshTarget {
-            offset: self.offset,
-            size: [self.width as f32, self.height as f32],
-            depth_base: depth.is_on().then_some(self.depth_base),
-        }
-    }
-
-    /// The logical rect of the drawn scene that the target shows.
-    pub(crate) fn scene_rect(self, root_scale: f32) -> Rect {
-        segment_scene_rect(
-            self.transform,
-            Rect {
-                x: self.offset[0],
-                y: self.offset[1],
-                width: self.width as f32,
-                height: self.height as f32,
-            },
-            root_scale,
-        )
-    }
-}
-
-/// The logical rect of a scene drawn under `transform` that the device rect
-/// `device` of the target's scene space shows: the rect itself when the
-/// scene is not transformed, else the bounds it maps back to.
-pub(crate) fn segment_scene_rect(
-    transform: SegmentTransform,
-    device: Rect,
-    root_scale: f32,
-) -> Rect {
-    let device = if transform.is_identity() {
-        device
-    } else {
-        transform.segment_bounds(device)
-    };
-    Rect {
-        x: device.x / root_scale,
-        y: device.y / root_scale,
-        width: device.width / root_scale,
-        height: device.height / root_scale,
-    }
-}
+pub(crate) use viewport_uniform::{ViewportUniformParams, ViewportUniforms, segment_scene_rect};
 
 /// A stored run's draws for one pass: the tables current when it was
 /// prepared, the uniform slot holding its placement, and the range of the
@@ -2395,6 +2266,7 @@ impl GpuRenderer {
             &self.device,
             &self.pipelines.uniform_bind_group_layout,
             &uniforms,
+            viewport.clip_viewport(),
         );
         for draw in run_draws {
             pipelines.add(draw.key);

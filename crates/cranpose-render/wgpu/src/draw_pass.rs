@@ -64,6 +64,7 @@ pub(crate) use window_cut::WindowCut;
 struct PassPrep<'a, 's, C> {
     recorder: &'a mut C,
     target: PassTarget<'a>,
+    layout: SegmentLayout,
     load_op: wgpu::LoadOp<wgpu::Color>,
     batches: Vec<Batch<'s>>,
     /// The arena chunk shapes are being appended to, kept open across held
@@ -120,7 +121,7 @@ struct PassPrep<'a, 's, C> {
 impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     fn new(
         recorder: &'a mut C,
-        (target, load_op): (PassTarget<'a>, wgpu::LoadOp<wgpu::Color>),
+        (target, layout, load_op): (PassTarget<'a>, SegmentLayout, wgpu::LoadOp<wgpu::Color>),
         (depth, depth_keys): (PassDepth, Option<PipelineDemand>),
         mixed_turns: bool,
         scratch: &mut PassScratch,
@@ -128,6 +129,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         Self {
             recorder,
             target,
+            layout,
             load_op,
             batches: Vec::new(),
             chunk: None,
@@ -156,19 +158,17 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         (self.target.width, self.target.height)
     }
 
-    /// Batches the pass's segments in order; side-by-side members that share
-    /// a binding go together (see [`Self::members`]).
     fn segments(
         &mut self,
         renderer: &mut GpuRenderer,
-        (segments, layout): (&'s [PassSegment<'s>], SegmentLayout),
+        segments: &'s [PassSegment<'s>],
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
-        match layout {
-            SegmentLayout::Stacked => segments
+        match self.layout {
+            SegmentLayout::Stacked | SegmentLayout::PerMemberViewport => segments
                 .iter()
                 .try_for_each(|segment| self.segment(renderer, segment, scratch)),
-            SegmentLayout::SideBySide => {
+            SegmentLayout::SideBySide { .. } => {
                 segments
                     .chunk_by(joins_members)
                     .try_for_each(|members| match members {
@@ -179,7 +179,6 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         }
     }
 
-    /// The viewport `segment` draws under in the pass's target.
     fn viewport_of(&self, segment: &PassSegment<'_>) -> ViewportUniformParams {
         ViewportUniformParams {
             width: self.target.width,
@@ -188,6 +187,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             transform: segment.transform,
             origin: [0.0; 2],
             depth_base: 0.0,
+            viewport: self.layout.viewport(segment),
         }
     }
 
