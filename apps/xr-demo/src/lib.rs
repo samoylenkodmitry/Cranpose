@@ -21,10 +21,10 @@ use cranpose::{CropRect, DecodedFrames, prelude::*};
 use cranpose_ui::text::FontWeight;
 use cranpose_xr::{
     DEFAULT_PANEL_SIZE, FieldOfView, FollowMode, FollowTarget, FollowingSubspace, Hand,
-    OnNotEntitled, Pose, ResizeLimits, ResizePolicy, SpatialCurvedRow, SpatialExternalSurface,
-    SpatialPanel, StereoMode, StreamStats, StreamedScene, StreamedView, StreamedViews, Subspace,
-    SubspaceModifier, SuperSamplingPattern, TrackedDimensions, local_entitlement_check,
-    local_spatial_capabilities, local_spatial_environment,
+    OnNotEntitled, Pose, ResizeLimits, ResizePolicy, Sharpening, SpatialCurvedRow,
+    SpatialExternalSurface, SpatialPanel, StereoMode, StreamStats, StreamedScene, StreamedView,
+    StreamedViews, Subspace, SubspaceModifier, SuperSamplingPattern, TrackedDimensions,
+    local_entitlement_check, local_spatial_capabilities, local_spatial_environment,
 };
 #[cfg(not(target_os = "android"))]
 use player_demo::Clips;
@@ -526,6 +526,7 @@ fn PatternSurface(stereo_mode: StereoMode, modifier: SubspaceModifier) {
         stereo_mode,
         modifier,
         SuperSamplingPattern::Pentagon,
+        Sharpening::None,
         move |scope| {
             let started = Rc::clone(&writer);
             scope.on_surface_created(move |surface| {
@@ -566,6 +567,7 @@ fn ClipSurface(
         stereo_mode,
         modifier,
         SuperSamplingPattern::Pentagon,
+        Sharpening::None,
         move |scope| {
             let started = Rc::clone(&player);
             let clock = clock.clone();

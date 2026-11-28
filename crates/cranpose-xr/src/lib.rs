@@ -277,6 +277,7 @@ mod scripted_controller;
 mod scripted_hand;
 #[cfg(any(test, headset))]
 mod session_status;
+mod sharpening;
 mod soft_follow_mode;
 #[cfg(any(test, headset))]
 mod soft_keyboard;
@@ -460,6 +461,7 @@ pub use run_error::RunError;
 pub use scripted_controller::{ScriptedButtons, ScriptedController, script_controller};
 #[cfg(all(feature = "scripted-hand", headset))]
 pub use scripted_hand::{PinchCycle, ScriptedHand, script_hand};
+pub use sharpening::Sharpening;
 pub use soft_follow_mode::SoftFollowMode;
 pub use spatial_button::{ButtonShape, SpatialButton};
 pub use spatial_capabilities::{SpatialCapabilities, local_spatial_capabilities};
