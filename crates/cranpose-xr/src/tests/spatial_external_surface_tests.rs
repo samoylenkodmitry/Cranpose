@@ -6,10 +6,12 @@ use cranpose_testing::create_headless_robot_test;
 
 use super::*;
 use crate::{
-    Pose, Ray,
+    FollowMode, FollowTarget, FollowingSubspace, Hand, Pose, Ray, Recenter, TrackedDimensions,
     aim::Aim,
+    follow_origin::Poses,
     pointer_settings::PointerChoice,
     pointers::Pointers,
+    pose::turn_degrees,
     space::{PanelKind, PanelSlot, Space, SurfaceKey, SurfaceOrigin, SurfacePicture},
     volume_pick::PickMeshes,
 };
@@ -467,4 +469,184 @@ fn surface_placement_survives_a_later_recomposition() {
         Sharpening::Quality,
         live_crop,
     );
+}
+
+fn close_pose(a: Pose, b: Pose) -> bool {
+    a.position
+        .iter()
+        .zip(b.position)
+        .all(|(x, y)| (x - y).abs() < 1e-4)
+        && a.rotate([0.0, 0.0, -1.0])
+            .iter()
+            .zip(b.rotate([0.0, 0.0, -1.0]))
+            .all(|(x, y)| (x - y).abs() < 1e-4)
+        && a.rotate([0.0, 1.0, 0.0])
+            .iter()
+            .zip(b.rotate([0.0, 1.0, 0.0]))
+            .all(|(x, y)| (x - y).abs() < 1e-4)
+}
+
+#[test]
+fn subspace_origin_tracks_following_subspace_recenter_and_removal() {
+    type Held = (Space, SurfacePlacement, MutableState<bool>);
+    let held: Rc<RefCell<Option<Held>>> = Rc::new(RefCell::new(None));
+    let keep = Rc::clone(&held);
+    let mut robot = create_headless_robot_test(500, 400, move || {
+        let space = remember(Space::new).with(Clone::clone);
+        let show = rememberMutableStateOf(|| true);
+        let keep = Rc::clone(&keep);
+        CompositionLocalProvider([local_space().provides(Some(space.clone()))], move || {
+            let space = space.clone();
+            let keep = Rc::clone(&keep);
+            FollowingSubspace(
+                FollowTarget::View(FollowMode::Snap(TrackedDimensions::TranslationAndYaw)),
+                move || {
+                    if show.get() {
+                        let space = space.clone();
+                        let keep = Rc::clone(&keep);
+                        SpatialExternalSurface(
+                            StereoMode::Mono,
+                            SubspaceModifier::new().size(1600.0, 900.0),
+                            SuperSamplingPattern::None,
+                            Sharpening::Normal,
+                            None,
+                            move |scope| {
+                                keep.replace(Some((space.clone(), scope.placement(), show)));
+                            },
+                        );
+                    }
+                },
+            );
+        });
+    });
+    robot.wait_for_idle();
+    let (space, placement, show) = held.take().expect("the content composed");
+
+    // Before tracking, a view-following subspace starts at the default subspace origin.
+    assert_eq!(
+        placement.subspace_origin(),
+        Some(Pose::at([0.0, 0.0, -1.0]))
+    );
+
+    // First tracked frame snaps translation and yaw (dropping pitch/roll) and offsets -1 m ahead.
+    let head_one = Pose {
+        position: [1.0, 1.6, 0.5],
+        orientation: turn_degrees(20.0, 90.0, 5.0),
+    };
+    space.track(
+        &Poses {
+            head: Some(head_one),
+            ..Poses::default()
+        },
+        Duration::from_secs(1),
+        None,
+    );
+    let expected_one = Pose {
+        position: [1.0, 1.6, 0.5],
+        orientation: turn_degrees(0.0, 90.0, 0.0),
+    }
+    .then(&Pose::at([0.0, 0.0, -1.0]));
+    let origin_one = placement.subspace_origin().expect("placed after snap");
+    assert!(
+        close_pose(origin_one, expected_one),
+        "{origin_one:?} != {expected_one:?}"
+    );
+
+    // Further head motion without a recenter leaves the snapped origin unchanged.
+    let head_two = Pose {
+        position: [-0.5, 1.5, 2.0],
+        orientation: turn_degrees(0.0, -45.0, 0.0),
+    };
+    space.track(
+        &Poses {
+            head: Some(head_two),
+            ..Poses::default()
+        },
+        Duration::from_secs(2),
+        None,
+    );
+    assert_eq!(placement.subspace_origin(), Some(origin_one));
+
+    // A recenter re-snaps the subspace origin to the new head pose.
+    let recenter = Recenter {
+        change_time: Duration::from_secs(3),
+        pose_in_previous_space: None,
+    };
+    space.track(
+        &Poses {
+            head: Some(head_two),
+            ..Poses::default()
+        },
+        Duration::from_secs(3),
+        Some(recenter),
+    );
+    let expected_two = Pose {
+        position: head_two.position,
+        orientation: turn_degrees(0.0, -45.0, 0.0),
+    }
+    .then(&Pose::at([0.0, 0.0, -1.0]));
+    let origin_two = placement.subspace_origin().expect("placed after recenter");
+    assert!(
+        close_pose(origin_two, expected_two),
+        "{origin_two:?} != {expected_two:?}"
+    );
+
+    // Removing the surface makes subspace_origin return None.
+    show.set(false);
+    robot.wait_for_idle();
+    assert_eq!(placement.subspace_origin(), None);
+}
+
+#[test]
+fn subspace_origin_is_none_while_a_following_subspace_has_no_place() {
+    let held: Rc<RefCell<Option<(Space, SurfacePlacement)>>> = Rc::new(RefCell::new(None));
+    let keep = Rc::clone(&held);
+    let mut robot = create_headless_robot_test(500, 400, move || {
+        let space = remember(Space::new).with(Clone::clone);
+        let keep = Rc::clone(&keep);
+        CompositionLocalProvider([local_space().provides(Some(space.clone()))], move || {
+            let space = space.clone();
+            let keep = Rc::clone(&keep);
+            FollowingSubspace(
+                FollowTarget::Controller(Hand::Left, FollowMode::Tight(TrackedDimensions::All)),
+                move || {
+                    let space = space.clone();
+                    let keep = Rc::clone(&keep);
+                    SpatialExternalSurface(
+                        StereoMode::Mono,
+                        SubspaceModifier::new().size(400.0, 300.0),
+                        SuperSamplingPattern::None,
+                        Sharpening::None,
+                        None,
+                        move |scope| {
+                            keep.replace(Some((space.clone(), scope.placement())));
+                        },
+                    );
+                },
+            );
+        });
+    });
+    robot.wait_for_idle();
+    let (space, placement) = held.take().expect("the content composed");
+
+    // An untracked controller subspace has no place yet.
+    assert_eq!(placement.subspace_origin(), None);
+
+    // Tracking the controller gives the live origin; losing it returns None again.
+    let hand_pose = Pose {
+        position: [-0.3, 1.1, -0.4],
+        orientation: turn_degrees(15.0, -25.0, 10.0),
+    };
+    space.track(
+        &Poses {
+            controllers: [Some(hand_pose), None],
+            ..Poses::default()
+        },
+        Duration::from_secs(1),
+        None,
+    );
+    assert_eq!(placement.subspace_origin(), Some(hand_pose));
+
+    space.track(&Poses::default(), Duration::from_secs(2), None);
+    assert_eq!(placement.subspace_origin(), None);
 }

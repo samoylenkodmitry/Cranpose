@@ -22,6 +22,7 @@ mod carry_snap;
 pub(crate) mod field_dock;
 mod panel_slot;
 mod surface_delivery;
+mod surface_placement;
 
 #[cfg(any(test, headset))]
 pub(crate) use panel_slot::FacePlace;
@@ -471,19 +472,6 @@ impl Space {
             origin.into(),
             pose,
         );
-    }
-
-    // Moves, resizes or crops a surface panel directly in the frame loop without recomposing.
-    pub(crate) fn update_surface(&self, id: u64, update: SurfaceUpdate) {
-        let mut entries = self.inner.entries.borrow_mut();
-        if let Some(entry) = entries
-            .iter_mut()
-            .find(|e| e.slot.id == id && matches!(e.slot.kind, PanelKind::Surface(..)))
-        {
-            entry.placed.merge(update);
-            let local = entry.follow.as_mut().map(|follow| &mut follow.local);
-            update.apply(&mut entry.slot, entry.origin, &mut entry.carried, local);
-        }
     }
 
     // Registers the volume `panel` with a box of `size` dp (width, height and depth) centered at

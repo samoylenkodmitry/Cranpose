@@ -1,5 +1,7 @@
 //! A place and a turn in the room.
 
+use crate::vector::{add, cross, dot, normalize, perpendicular_unit, scale, sub};
+
 /// A place in meters and a turn as a unit quaternion, in OpenXR's axes: x to the right, y up and
 /// z toward the viewer.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +30,30 @@ impl Pose {
         Self {
             position,
             orientation: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+
+    /// The pose at `position` whose front (`+z`) faces `target`, with `+y` aligned toward `up` as
+    /// far as that facing allows.
+    ///
+    /// When `target` coincides with `position`, `+z` points along `[0.0, 0.0, 1.0]`. When `up` is
+    /// zero or lies along the facing direction, `+y` falls back to `[0.0, 1.0, 0.0]` or
+    /// `[0.0, 0.0, -1.0]`. Jetpack XR has no counterpart.
+    pub fn facing(position: [f32; 3], target: [f32; 3], up: [f32; 3]) -> Self {
+        let to_target = sub(target, position);
+        let z = if dot(to_target, to_target) > 1e-12 {
+            normalize(to_target)
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        let y = perpendicular_unit(up, z)
+            .or_else(|| perpendicular_unit([0.0, 1.0, 0.0], z))
+            .or_else(|| perpendicular_unit([0.0, 0.0, -1.0], z))
+            .unwrap_or([0.0, 1.0, 0.0]);
+        let x = cross(y, z);
+        Self {
+            position,
+            orientation: turn_of_axes(x, y, z),
         }
     }
 
@@ -137,7 +163,6 @@ pub(crate) fn heading_degrees(pose: &Pose) -> Option<f32> {
 
 // The unit quaternion x, y, z, w of the turn that takes the x, y and z axes to `x`, `y` and
 // `z`, which are unit vectors at right angles with `x` cross `y` equal to `z`.
-#[cfg(any(test, headset))]
 pub(crate) fn turn_of_axes(x: [f32; 3], y: [f32; 3], z: [f32; 3]) -> [f32; 4] {
     // The turn's matrix has these axes as its columns: m[row][column]
     let m = [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]];
@@ -192,21 +217,10 @@ fn multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     let u = [q[0], q[1], q[2]];
     let w = q[3];
-    let cross = |a: [f32; 3], b: [f32; 3]| {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
     // v + 2w(u x v) + 2 u x (u x v)
     let t = cross(u, v);
     let t2 = cross(u, t);
-    [
-        v[0] + 2.0 * (w * t[0] + t2[0]),
-        v[1] + 2.0 * (w * t[1] + t2[1]),
-        v[2] + 2.0 * (w * t[2] + t2[2]),
-    ]
+    add(v, scale(add(scale(t, w), t2), 2.0))
 }
 
 #[cfg(test)]

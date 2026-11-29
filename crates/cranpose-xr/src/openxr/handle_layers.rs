@@ -15,7 +15,6 @@ use super::{
 };
 use crate::{
     Pose,
-    billboard_pose::billboard_pose,
     eye_camera::FirstRow,
     handle::{HANDLE_RADIUS, HandleFocus, HandleKind},
     projected_pass::{Picture, ProjectedLayer},
@@ -132,7 +131,7 @@ pub(crate) fn placed(
                     position: center,
                     orientation: slot.pose.orientation,
                 },
-                |head| billboard_pose(center, head),
+                |head| Pose::facing(center, head, [0.0, 1.0, 0.0]),
             );
             let scale = active
                 .iter()

@@ -297,24 +297,13 @@ impl Immersive {
             self.headset
                 .sample(&mut self.xr_session, &frame, status, host),
         );
-        self.xr_session
-            .spatial_events
-            .take_into(&mut self.room_events);
-        self.room.sample(&RoomFrame {
-            xr_session: &self.xr_session,
-            host,
-            store: &self.store,
-            events: &self.room_events,
-            now: self.headset.now(),
-            time: frame.predicted_display_time,
-            head_tracked: self.headset.device_pose().is_some(),
-        });
-        self.room_events.clear();
+        self.sample_room(host, frame.predicted_display_time);
         self.space.track(
             &self.headset.follow_poses(),
             self.headset.display_time(),
             self.headset.recenter(),
         );
+        self.headset.run_effects(&mut self.xr_session);
         self.show_controllers();
         let shown = status.shows() && frame.should_render;
         let time = Duration::from_nanos(
@@ -389,6 +378,23 @@ impl Immersive {
             log::warn!("cranpose xr: device poll: {error}");
         }
         Ok(())
+    }
+
+    // Samples spatial room events, planes and anchors for the current frame.
+    fn sample_room(&mut self, host: &Host, time: xr::Time) {
+        self.xr_session
+            .spatial_events
+            .take_into(&mut self.room_events);
+        self.room.sample(&RoomFrame {
+            xr_session: &self.xr_session,
+            host,
+            store: &self.store,
+            events: &self.room_events,
+            now: self.headset.now(),
+            time,
+            head_tracked: self.headset.device_pose().is_some(),
+        });
+        self.room_events.clear();
     }
 
     // Draws the panels that changed and ends the frame with the layers. `panels` takes the

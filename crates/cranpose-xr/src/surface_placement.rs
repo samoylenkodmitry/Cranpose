@@ -56,8 +56,8 @@ impl SurfaceUpdate {
 }
 
 /// Handle that moves, resizes and crops a [`SpatialExternalSurface`](crate::SpatialExternalSurface)
-/// or [`SpatialExternalSurfaceView`](crate::SpatialExternalSurfaceView) from a frame effect
-/// without recomposing or redrawing content panels.
+/// or [`SpatialExternalSurfaceView`](crate::SpatialExternalSurfaceView) and reads its subspace's
+/// live origin from a frame effect without recomposing or redrawing content panels.
 ///
 /// Obtain one from [`SpatialExternalSurfaceScope::placement`](crate::SpatialExternalSurfaceScope::placement)
 /// or [`SpatialExternalSurfaceViewScope::placement`](crate::SpatialExternalSurfaceViewScope::placement).
@@ -78,6 +78,13 @@ impl PartialEq for SurfacePlacement {
 impl SurfacePlacement {
     pub(crate) fn new(space: Space, id: u64) -> Self {
         Self { space, id }
+    }
+
+    /// Returns the live origin in the room's frame of the subspace that holds this surface, or
+    /// `None` once the surface has left the composition or while its following subspace has no
+    /// place.
+    pub fn subspace_origin(&self) -> Option<Pose> {
+        self.space.surface_subspace_origin(self.id)
     }
 
     /// Sets the surface's pose in its subspace, its width and height in dp, and its normalized
