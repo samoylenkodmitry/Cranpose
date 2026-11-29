@@ -134,6 +134,15 @@ impl Metric {
         } else if run.protocol.mangohud.is_some() && self == Self::CpuPerFrame {
             "CPU time of all threads of the app, its child processes and the X server, per frame \
              drawn."
+        } else if run.protocol.mangohud.is_some() && self == Self::GpuRam {
+            "Resident memory of the app's DRM clients from Linux DRM fdinfo (drm-resident-*), \
+             read once at the run's end. Integrated GPUs like UHD 730 have no separate VRAM; \
+             omitted when unavailable or when the app drew on the CPU."
+        } else if run.protocol.mangohud.is_some() && self == Self::CpuClock {
+            "Mean CPU clock over the run from MangoHud's per-frame log; omitted when unavailable."
+        } else if run.protocol.mangohud.is_some() && self == Self::GpuClock {
+            "Mean active GPU clock over the run from MangoHud's per-frame log (positive samples \
+             only; omitted when every sample was in RC6 sleep or the app drew on the CPU)."
         } else {
             self.about()
         }

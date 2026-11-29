@@ -91,7 +91,9 @@ import time
 import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
+from app_size import artifact_bytes
 import desktop
 import versions
 from timelines import SLOW_FPS, SLOW_SECONDS, STARTS, per_second, slow_rule
@@ -134,9 +136,42 @@ SCALE_ONE = {'WINIT_X11_SCALE_FACTOR': '1', 'GPUI_X11_SCALE_FACTOR': '1', 'AVALO
              'FERROUI_SCREEN_SCALE_FACTORS': '1', 'BUI_UI_SCALE': '1', 'FYNE_SCALE': '1', 'GDK_SCALE': '1'}
 # The apps that show the web page and read it from the harness's server.
 PAGE_APPS = {'web', 'tauri', 'electron'}
+# Apps whose executable loads sibling libraries or assets from its own folder.
+BUNDLE_DIR_APPS = {'avalonia', 'flutter', 'electron'}
+# Compose places its executable at `PerfCompose/bin/PerfCompose`.
+GRANDPARENT_BUNDLE_APPS = {'compose'}
 # Makepad opens its resources by paths relative to where it runs:
 # `build_apps.sh linux` puts them beside its program.
 WORKING_DIRECTORY = {'makepad': HERE / 'makepad-app/target/release'}
+
+
+def install_source(name):
+    """The file or bundle directory launched for `name` on Linux."""
+    executable = Path(APPS[name][0])
+    if name in BUNDLE_DIR_APPS:
+        return executable.parent
+    if name in GRANDPARENT_BUNDLE_APPS:
+        return executable.parent.parent
+    return executable
+
+
+def app_bytes(name):
+    """Logical bytes in `name`'s Linux build and the loose resources supplied
+    to it, measured before any leg runs."""
+    if name == 'makepad':
+        executable = Path(APPS[name][0])
+        size = artifact_bytes(executable)
+        resources = executable.parent / 'makepad'
+        if resources.is_dir():
+            size += artifact_bytes(resources)
+        return size
+    size = sum(file.stat().st_size for file in desktop.FONTS.glob('*.ttf'))
+    size += sum((desktop.CHAT_ASSETS / file).stat().st_size for file in ('spin.gif', 'progress.svg'))
+    if name in PAGE_APPS:
+        size += artifact_bytes(HERE / 'web-app/www')
+    if name != 'web':
+        size += artifact_bytes(install_source(name))
+    return size
 # Why an app that `build_apps.sh linux` did not build is missing, one
 # `NAME: REASON` a line.
 UNBUILT = HERE / 'linux-unbuilt.txt'
@@ -343,10 +378,28 @@ def mangohud_config(folder, present):
                      *PRESENT[present]['options']))
 
 
+class LogRow(NamedTuple):
+    """One per-frame row from MangoHud's CSV log."""
+    frametime: float
+    elapsed: int
+    cpu_mhz: float | None = None
+    gpu_mhz: float | None = None
+
+
+def _positive_float(cells, index):
+    if index is None:
+        return None
+    try:
+        value = float(cells[index])
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
 def read_log(text):
     """MangoHud's log: the system line above the column names, and each row's
-    `frametime` in milliseconds and `elapsed` in nanoseconds since MangoHud
-    started the log."""
+    `frametime` in milliseconds, `elapsed` in nanoseconds since MangoHud
+    started the log, and positive `cpu_mhz` / `gpu_core_clock` readings."""
     lines = text.splitlines()
     header = next((at for at, line in enumerate(lines) if line.startswith('fps,frametime')), None)
     if header is None:
@@ -354,11 +407,18 @@ def read_log(text):
     system = dict(zip(lines[header - 2].split(','), lines[header - 1].split(','))) if header >= 2 else {}
     names = lines[header].split(',')
     frametime, elapsed = names.index('frametime'), names.index('elapsed')
+    cpu_col = names.index('cpu_mhz') if 'cpu_mhz' in names else None
+    gpu_col = names.index('gpu_core_clock') if 'gpu_core_clock' in names else None
     rows = []
     for line in lines[header + 1:]:
         cells = line.split(',')
         if len(cells) == len(names):
-            rows.append((float(cells[frametime]), int(cells[elapsed])))
+            rows.append(LogRow(
+                float(cells[frametime]),
+                int(cells[elapsed]),
+                _positive_float(cells, cpu_col),
+                _positive_float(cells, gpu_col),
+            ))
     return system, rows
 
 
@@ -368,7 +428,43 @@ def present_times(rows, created):
     if not rows:
         return []
     start = created - rows[0][1] / 1e9
-    return [start + elapsed / 1e9 for _, elapsed in rows]
+    return [start + row[1] / 1e9 for row in rows]
+
+
+def clock_readings(rows, created, launched, run_s, cpu_drawn=False):
+    """Leg mean and per-second `cpu_mhz` and active `gpu_mhz` parsed from
+    MangoHud's per-frame CSV without adding any sampler during the run.
+    Returns `None` for any metric without positive readings (never 0)."""
+    if not rows or created is None or run_s <= 0:
+        return {'cpu_mhz': None, 'gpu_mhz': None}
+    stamps = present_times(rows, created)
+    buckets = math.ceil(run_s)
+    cpu_all, gpu_all = [], []
+    cpu_sec = [[] for _ in range(buckets)]
+    gpu_sec = [[] for _ in range(buckets)]
+    for stamp, row in zip(stamps, rows):
+        offset = stamp - launched
+        if not (0.0 <= offset < run_s):
+            continue
+        sec = min(int(offset), buckets - 1)
+        if row.cpu_mhz is not None and row.cpu_mhz > 0:
+            cpu_all.append(row.cpu_mhz)
+            cpu_sec[sec].append(row.cpu_mhz)
+        if not cpu_drawn and row.gpu_mhz is not None and row.gpu_mhz > 0:
+            gpu_all.append(row.gpu_mhz)
+            gpu_sec[sec].append(row.gpu_mhz)
+    out = {
+        'cpu_mhz': round(statistics.mean(cpu_all)) if cpu_all else None,
+        'gpu_mhz': round(statistics.mean(gpu_all)) if gpu_all else None,
+    }
+    if cpu_all or gpu_all:
+        samples = {'t_ms': [round(min((second + 1) * 1000.0, run_s * 1000.0), 1) for second in range(buckets)]}
+        if cpu_all:
+            samples['cpu_mhz'] = [round(statistics.mean(vals)) if vals else None for vals in cpu_sec]
+        if gpu_all:
+            samples['gpu_mhz'] = [round(statistics.mean(vals)) if vals else None for vals in gpu_sec]
+        out['samples'] = samples
+    return out
 
 
 def exceeds(presents, updates):
@@ -608,10 +704,39 @@ def attachments(pids):
     return sorted(hooks), sorted(apis)
 
 
+DRM_SIZE_UNITS = {'b': 1, 'kib': 1024, 'mib': 1024 ** 2, 'gib': 1024 ** 3}
+
+
+def parse_drm_bytes(value):
+    """Bytes named by a Linux DRM fdinfo memory value (`2316 KiB`, `0`, ...)."""
+    parts = value.split()
+    if not parts:
+        return 0
+    try:
+        amount = int(parts[0])
+    except ValueError:
+        return 0
+    unit = parts[1].lower() if len(parts) > 1 else 'b'
+    return amount * DRM_SIZE_UNITS.get(unit, 1)
+
+
+def parse_drm_fdinfo(text):
+    """`(client_key, driver, render_ns, resident_bytes)` from one DRM fdinfo
+    entry, or None when it carries no `drm-client-id`."""
+    info = {key.strip(): value.strip() for key, _, value in
+            (line.partition(':') for line in text.splitlines())}
+    if 'drm-client-id' not in info:
+        return None
+    render_ns = int(info.get('drm-engine-render', '0').split()[0])
+    resident_bytes = sum(parse_drm_bytes(val) for key, val in info.items() if key.startswith('drm-resident-'))
+    return (info.get('drm-pdev'), info['drm-client-id']), info.get('drm-driver'), render_ns, resident_bytes
+
+
 def gpu_work(pids):
     """The milliseconds the GPU's render engine worked for the app's
-    processes, by the DRM fdinfo of each `/dev/dri` file they hold (each DRM
-    client once), and the kernel drivers of those GPUs."""
+    processes, the kernel drivers of those GPUs, and the resident GPU memory
+    in MB of their DRM clients (`drm-resident-*`, or None when 0/absent),
+    deduplicated by `(drm-pdev, drm-client-id)`."""
     clients = {}
     for pid in pids:
         try:
@@ -625,13 +750,15 @@ def gpu_work(pids):
                 text = (Path(f'/proc/{pid}/fdinfo') / file.name).read_text()
             except OSError:
                 continue
-            info = {key.strip(): value.strip() for key, _, value in
-                    (line.partition(':') for line in text.splitlines())}
-            if 'drm-client-id' in info:
-                clients[(info.get('drm-pdev'), info['drm-client-id'])] = \
-                    (info.get('drm-driver'), int(info.get('drm-engine-render', '0').split()[0]))
-    drivers = sorted({driver for driver, _ in clients.values() if driver})
-    return round(sum(ns for _, ns in clients.values()) / 1e6, 1), drivers
+            parsed = parse_drm_fdinfo(text)
+            if parsed is not None:
+                client_key, driver, render_ns, resident_bytes = parsed
+                clients[client_key] = (driver, render_ns, resident_bytes)
+    drivers = sorted({driver for driver, _, _ in clients.values() if driver})
+    render_ms = round(sum(ns for _, ns, _ in clients.values()) / 1e6, 1)
+    resident_total = sum(mem for _, _, mem in clients.values())
+    gpu_ram_mb = round(resident_total / MB, 1) if resident_total > 0 else None
+    return render_ms, drivers, gpu_ram_mb
 
 
 # The renderers that draw on the CPU, as MangoHud's log names its GPU.
@@ -955,7 +1082,7 @@ def measure(name, args, server, stage, label, home):
         snapshots.append(snapshot_processes())
         ram = resident_mb(mine)
         hooks, apis = attachments(mine)
-        render_ms, gpu_drivers = gpu_work(mine)
+        render_ms, gpu_drivers, gpu_ram_mb = gpu_work(mine)
         window, geom = window_info(app.pid, args.display, args.xauthority)
         control.finish()
         counted = page_updates_until(server, since, deadline) if paged else app.updates
@@ -981,13 +1108,15 @@ def measure(name, args, server, stage, label, home):
     cores = cpu / wall + server_cpu / wall
     excluded = mine_seen | ({xserver} if xserver else set())
     disturbers = top_disturbers(snapshots, excluded, wall)
+    is_cpu_drawn = drawn_on_cpu(render_ms, system.get('gpu'))
     leg = {
         'run_s': round(run_s, 3), 'stopped': stopped, 'first_frame_s': round(first - launched, 3),
         'cpu_cores': round(cores, 2), 'server_cores': round(server_cpu / wall, 2),
         'other_cores': round(max(0.0, busy - cores), 2), 'ram_mb': ram,
+        'gpu_ram_mb': None if is_cpu_drawn else gpu_ram_mb,
         'mangohud_attach': hooks, 'graphics_api': apis, 'window': window,
         'gpu_render_ms': render_ms, 'gpu_drivers': gpu_drivers,
-        'drawn_on_cpu': drawn_on_cpu(render_ms, system.get('gpu')),
+        'drawn_on_cpu': is_cpu_drawn,
         # The window manager left the window at another size than every
         # app asks for: a screen smaller than the window clamps it.
         'window_mismatch': window is not None and window != '{} x {}'.format(*desktop.DESKTOP_WINDOW),
@@ -1003,6 +1132,7 @@ def measure(name, args, server, stage, label, home):
         leg['page'] = server.page_record(since, launched, ended)
     leg.update(update_counts(updates, launched, run_s))
     leg.update(present_counts(presents, launched, run_s, updates))
+    leg.update(clock_readings(rows, created.at, launched, run_s, cpu_drawn=is_cpu_drawn))
     xrandr = getattr(args, 'xrandr', None)
     leg_refresh_hz = current_refresh_hz(xrandr, geom) if xrandr is not None else getattr(args, 'refresh_hz', None)
     leg['display_hz'] = leg_refresh_hz
@@ -1128,7 +1258,7 @@ def undisturbed_leg(name, args, server, stage, label, start, home, idle, failure
 
 
 SUMMARY = ('fps', 'shown_fps', 'mangohud_fps', 'first_frame_s', 'cpu_ms_per_frame', 'gpu_ms_per_frame',
-           'cpu_cores', 'server_cores', 'other_cores', 'ram_mb')
+           'cpu_cores', 'server_cores', 'other_cores', 'ram_mb', 'gpu_ram_mb', 'cpu_mhz', 'gpu_mhz')
 
 
 def kept_legs(legs, name, start):
@@ -1195,7 +1325,7 @@ def measure_starts(name, args, server, stage, round_index, idle, home, screen):
         screen['legs'] += [{'subject': name, 'round': round_index, 'start': start, **leg} for leg in measured]
 
 
-def measure_screens(screens, apps, server, stage):
+def measure_screens(screens, apps, server, stage, sizes=None):
     """Every app's rounds on every screen, `screens` holding each screen's
     arguments: one app at a time under the host lock, on all its screens, so
     CI jobs on the host take the lock between apps. Each screen's report, and
@@ -1213,7 +1343,7 @@ def measure_screens(screens, apps, server, stage):
                 for args in screens:
                     measure_starts(name, args, server, stage, round_index, idle, home, found[args.key])
                 held[name] = max(held.get(name, 0.0), round(time.monotonic() - taken, 1))
-    return [screen_report(args, apps, found[args.key]) for args in screens], held
+    return [screen_report(args, apps, found[args.key], sizes=sizes) for args in screens], held
 
 
 retried_attempts = desktop.retried_attempts
@@ -1240,12 +1370,13 @@ def disturbed_processes(legs, apps, start, limit=3):
     return found
 
 
-def screen_report(args, apps, screen):
+def screen_report(args, apps, screen, sizes=None):
     """One screen's legs, failures and each start's summary."""
     legs = screen['legs']
     width, height = desktop.DESKTOP_WINDOW
     return {'scenario': args.key, 'extras': f'tier {args.tier}, {width} x {height} window, '
                                             f'{PRESENT[args.present]["label"]}',
+            'app_bytes': dict(sizes or {}),
             'legs': legs, 'failures': screen['failures'], 'unimplemented': [],
             'starts': {start: {'summary': summarize(legs, apps, start), 'verdicts': {},
                                'attempts': retried_attempts(legs, apps, start, screen['failures']),
@@ -1326,6 +1457,7 @@ def main():
     if not scans_out(found):
         print('no output of the GPU is connected: every leg is marked no_scanout and the run is not published',
               flush=True)
+    sizes = {name: app_bytes(name) for name in apps}
     server = desktop.serve_page() if any(name in PAGE_APPS for name in apps) else None
     with tempfile.TemporaryDirectory(prefix='gauntlet-linux-') as folder:
         stage = Path(folder)
@@ -1337,7 +1469,7 @@ def main():
                                              'key': screen_key(f'{name}-tier-{tier}' if name in repeated else name,
                                                                present)})
                        for present in args.presents for name, tier in screens]
-        scenarios, held = measure_screens(screen_args, apps, server, stage)
+        scenarios, held = measure_screens(screen_args, apps, server, stage, sizes=sizes)
     # An app that did not build stays a subject of the run, its reason the
     # failure of each of its starts.
     absent = {name: reason for name, reason in missing.items() if name not in apps}

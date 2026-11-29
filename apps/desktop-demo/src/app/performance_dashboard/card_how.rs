@@ -314,6 +314,12 @@ fn linux_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
             " CPU ms per frame sums all threads of the app and the X server",
             cost_tail,
         ]),
+        "Size, memory and clocks: App size counts the launched build and supplied resources \
+         before any leg runs; GPU RAM MB reads resident memory of the app's DRM clients from \
+         Linux DRM fdinfo (integrated GPUs like UHD 730 have no separate VRAM); CPU MHz and \
+         active GPU MHz come from MangoHud's per-frame log (omitted when unavailable or in RC6 \
+         sleep)."
+            .to_string(),
         "Marks: drawn on the CPU means no GPU render time or a software renderer; presents exceed \
          updates means more presents than new frames; updates exceed presents means new frames \
          never presented; disturbed means other processes spent more than the limit (retried up to \

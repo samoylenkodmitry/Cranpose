@@ -2174,3 +2174,213 @@ fn browser_card_shows_retry_labels_from_frames_fallback() {
         "clean browser subject must not show retry label: {shown:?}"
     );
 }
+
+const LINUX_SIZE_CLOCKS_INDEX: &str = r#"{"runs": [{
+    "file": "runs/linux-size-clocks.json",
+    "kind": "frameworks",
+    "started_at": "2026-11-30T04:00:00+00:00",
+    "device": "12th Gen Intel Core i5-12400 · Intel(R) UHD Graphics 730 (ADL-S GT1) · Linux",
+    "protocol": {
+        "run_s": 5, "rounds": 1, "starts": ["first", "second"],
+        "max_other_cores": 1.5, "mangohud": "v0.8.4",
+        "display": "DP-1 1920 x 1080 at 200 Hz", "display_hz": 200.0,
+        "update_reader": 2, "driver": "Mesa 26.3.1 (i915)"
+    },
+    "subjects": [
+        {"name": "cranpose", "label": "Cranpose"},
+        {"name": "egui", "label": "egui 0.36.2"},
+        {"name": "bui", "label": "BUI 0.1.0"}
+    ],
+    "scenarios": {"gauntlet": {
+        "legs": 4,
+        "app_bytes": {"cranpose": 12582912, "egui": 8388608},
+        "starts": {
+            "first": {"summary": {
+                "cranpose": {
+                    "fps": 182.2, "shown_fps": 182.2, "mangohud_fps": 181.4,
+                    "cpu_ms_per_frame": 6.1, "gpu_ms_per_frame": 3.4,
+                    "ram_mb": 140.0, "gpu_ram_mb": 64.0,
+                    "cpu_mhz": 4120.0, "gpu_mhz": 1350.0
+                },
+                "egui": {
+                    "fps": 119.4, "shown_fps": 119.4, "mangohud_fps": 119.0,
+                    "cpu_ms_per_frame": 9.2, "gpu_ms_per_frame": 2.1,
+                    "ram_mb": 95.0, "gpu_ram_mb": 42.0,
+                    "cpu_mhz": 3980.0, "gpu_mhz": 1150.0
+                }
+            }},
+            "second": {"summary": {
+                "cranpose": {
+                    "fps": 183.0, "shown_fps": 183.0, "mangohud_fps": 182.5,
+                    "cpu_ms_per_frame": 6.0, "gpu_ms_per_frame": 3.3,
+                    "ram_mb": 138.0, "gpu_ram_mb": 62.0,
+                    "cpu_mhz": 4150.0, "gpu_mhz": 1400.0
+                },
+                "egui": {
+                    "fps": 120.0, "shown_fps": 120.0, "mangohud_fps": 119.6,
+                    "cpu_ms_per_frame": 9.1, "gpu_ms_per_frame": 2.0,
+                    "ram_mb": 94.0, "gpu_ram_mb": 40.0,
+                    "cpu_mhz": 4010.0, "gpu_mhz": 1200.0
+                }
+            }}
+        }
+    }}
+}]}"#;
+
+const LINUX_SIZE_CLOCKS_FRAMES: &str = r#"{"scenarios": [{
+    "scenario": "gauntlet",
+    "extras": "tier 11, 1280 x 820 window",
+    "legs": [
+        {
+            "subject": "cranpose", "start": "first",
+            "frame_ms": [200.0, 500.0, 1000.0, 2000.0, 3000.0, 4000.0],
+            "present_ms": [200.0, 500.0, 1000.0, 2000.0, 3000.0, 4000.0],
+            "samples": {
+                "t_ms": [1000.0, 2000.0, 3000.0, 4000.0, 5000.0],
+                "cpu_mhz": [3800, 4100, 4200, 4200, 4300],
+                "gpu_mhz": [900, 1300, 1450, 1450, 1400]
+            }
+        },
+        {
+            "subject": "egui", "start": "first",
+            "frame_ms": [200.0, 500.0, 1000.0, 2000.0, 3000.0, 4000.0],
+            "present_ms": [200.0, 500.0, 1000.0, 2000.0, 3000.0, 4000.0],
+            "samples": {
+                "t_ms": [1000.0, 2000.0, 3000.0, 4000.0, 5000.0],
+                "cpu_mhz": [3700, 3950, 4000, 4050, 4100],
+                "gpu_mhz": [850, 1100, 1200, 1250, 1200]
+            }
+        }
+    ]
+}]}"#;
+
+#[test]
+fn a_linux_card_shows_app_size_drm_gpu_memory_and_mangohud_clocks() {
+    let mut files = BTreeMap::new();
+    files.insert(
+        "runs/linux-size-clocks.json".to_string(),
+        LINUX_SIZE_CLOCKS_FRAMES.to_string(),
+    );
+    let mut robot = dashboard_of(LINUX_SIZE_CLOCKS_INDEX, FrameSource::Files(Rc::new(files)));
+
+    let initial = robot.get_all_text();
+    assert!(
+        initial.iter().any(|text| text.contains("Size, memory and clocks:")
+            && text.contains("DRM clients")
+            && text.contains("no separate VRAM")),
+        "Linux card method text must document app size, DRM client GPU memory, and clocks: {initial:?}"
+    );
+    assert!(
+        shows(&initial, "This run recorded no measurement for BUI 0.1.0"),
+        "Linux omitted subject must not be mislabeled as unimplemented when app_bytes is present: {initial:?}"
+    );
+
+    choose(&mut robot, "App size MiB", 0);
+    let texts = robot.get_all_text();
+    assert!(
+        shows(&texts, "12.00") && shows(&texts, "8.00"),
+        "Linux card must display App size MiB from app_bytes: {texts:?}"
+    );
+
+    choose(&mut robot, "GPU RAM MB", 0);
+    let texts = robot.get_all_text();
+    assert!(
+        shows(&texts, "64") && shows(&texts, "42"),
+        "Linux card must display GPU RAM MB from DRM fdinfo: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("drm-resident-*") && text.contains("no separate VRAM")),
+        "Linux GPU RAM method text must describe DRM fdinfo resident memory: {texts:?}"
+    );
+
+    choose(&mut robot, "CPU MHz", 0);
+    let texts = robot.get_all_text();
+    assert!(
+        shows(&texts, "4120") && shows(&texts, "3980"),
+        "Linux card must display CPU MHz from MangoHud log: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "4000"),
+        "Linux CPU MHz chart must draw per-second samples from MangoHud log: {texts:?}"
+    );
+
+    choose(&mut robot, "GPU MHz", 0);
+    let texts = robot.get_all_text();
+    assert!(
+        shows(&texts, "1350") && shows(&texts, "1150"),
+        "Linux card must display active GPU MHz from MangoHud log: {texts:?}"
+    );
+    assert!(
+        shows(&texts, "500") && shows(&texts, "1000") && shows(&texts, "1500"),
+        "Linux GPU MHz chart must draw per-second samples from MangoHud log: {texts:?}"
+    );
+}
+
+#[test]
+fn a_linux_card_shows_a_dash_and_never_zero_when_gpu_memory_or_clocks_are_absent() {
+    let index = serde_json::json!({"runs": [{
+        "file": "runs/linux-missing-clocks.json",
+        "kind": "frameworks",
+        "started_at": "2026-11-30T04:10:00+00:00",
+        "device": "12th Gen Intel Core i5-12400 · Intel(R) UHD Graphics 730 (ADL-S GT1) · Linux",
+        "protocol": {
+            "run_s": 5, "rounds": 1, "starts": ["first", "second"],
+            "max_other_cores": 1.5, "mangohud": "v0.8.4",
+            "display": "DP-1 1920 x 1080 at 200 Hz", "display_hz": 200.0,
+            "update_reader": 2
+        },
+        "subjects": [
+            {"name": "cranpose", "label": "Cranpose"},
+            {"name": "bui", "label": "BUI 0.1.0"}
+        ],
+        "scenarios": {"gauntlet": {
+            "legs": 4,
+            "app_bytes": {"cranpose": 12_582_912, "bui": 4_194_304},
+            "starts": {
+                "first": {
+                    "summary": {
+                        "cranpose": {
+                            "fps": 180.0, "shown_fps": 180.0, "mangohud_fps": 179.8,
+                            "cpu_ms_per_frame": 6.0, "gpu_ms_per_frame": 3.5, "ram_mb": 140.0
+                        },
+                        "bui": {
+                            "fps": 15.0, "shown_fps": 15.0,
+                            "cpu_ms_per_frame": 65.0, "ram_mb": 80.0
+                        }
+                    },
+                    "cpu_drawn": {
+                        "bui": "drawn on the CPU: the GPU's render engine did no work for its processes"
+                    }
+                },
+                "second": {
+                    "summary": {
+                        "cranpose": {
+                            "fps": 180.0, "shown_fps": 180.0, "mangohud_fps": 179.8,
+                            "cpu_ms_per_frame": 6.0, "gpu_ms_per_frame": 3.5, "ram_mb": 140.0
+                        },
+                        "bui": {
+                            "fps": 15.0, "shown_fps": 15.0,
+                            "cpu_ms_per_frame": 65.0, "ram_mb": 80.0
+                        }
+                    }
+                }
+            }
+        }}
+    }]});
+    let mut robot = dashboard_of(&index.to_string(), FrameSource::Files(Rc::default()));
+    for metric in ["GPU RAM MB", "CPU MHz", "GPU MHz"] {
+        choose(&mut robot, metric, 0);
+        let texts = robot.get_all_text();
+        assert_eq!(
+            count(&texts, "–"),
+            2,
+            "{metric} absent on both subjects must show two dashes: {texts:?}"
+        );
+        assert!(
+            !shows(&texts, "0"),
+            "{metric} absent must never show 0: {texts:?}"
+        );
+    }
+}

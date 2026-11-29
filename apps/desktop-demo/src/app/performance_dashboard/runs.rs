@@ -439,7 +439,9 @@ impl PerfRun {
     pub(super) fn omission(&self, scenario: &str, subject: &PerfSubject) -> String {
         let measured = &self.scenarios[scenario];
         // The desktop sampler first recorded only the app sizes of supported layouts.
-        let desktop = self.kind == "frameworks" && self.protocol.max_other_cores.is_some();
+        let desktop = self.kind == "frameworks"
+            && self.protocol.max_other_cores.is_some()
+            && self.protocol.mangohud.is_none();
         if measured.unimplemented.contains(&subject.name)
             || (desktop && !measured.app_bytes.is_empty())
         {
