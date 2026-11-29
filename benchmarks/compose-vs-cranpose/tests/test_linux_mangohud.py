@@ -433,21 +433,25 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
             shim = bin_dir / 'mangohud'
             shim.write_text('#!/bin/sh\nexec "$@"\n')
             shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
-            if xwininfo_output is not None:
-                xdotool = bin_dir / 'xdotool'
-                xdotool.write_text('#!/bin/sh\necho 0x123456\n')
-                xdotool.chmod(xdotool.stat().st_mode | stat.S_IXUSR)
-                xwininfo = bin_dir / 'xwininfo'
-                xwininfo.write_text(f"#!/bin/sh\ncat <<'EOF'\n{xwininfo_output}\nEOF\n")
-                xwininfo.chmod(xwininfo.stat().st_mode | stat.S_IXUSR)
-            helper = root / 'app.py'
-            helper.write_text(script)
             args = argparse.Namespace(
-                output=out, display=':0', xauthority=str(root / '.Xauthority'),
+                output=out, display=':7', xauthority=str(root / 'selected.Xauthority'),
                 run=run_s, scenario='gauntlet', key='gauntlet', tier=16,
                 present='uncapped', refresh_hz=refresh_hz, xrandr=xrandr, scale={}, scanout=True,
                 max_others=1.5, max_idle=0.9, max_idle_wait=1.0,
             )
+            if xwininfo_output is not None:
+                env_check = (
+                    f'[ "$DISPLAY" = "{args.display}" ] && '
+                    f'[ "$XAUTHORITY" = "{args.xauthority}" ] || exit 1\n'
+                )
+                xdotool = bin_dir / 'xdotool'
+                xdotool.write_text(f'#!/bin/sh\n{env_check}echo 0x123456\n')
+                xdotool.chmod(xdotool.stat().st_mode | stat.S_IXUSR)
+                xwininfo = bin_dir / 'xwininfo'
+                xwininfo.write_text(f"#!/bin/sh\n{env_check}cat <<'EOF'\n{xwininfo_output}\nEOF\n")
+                xwininfo.chmod(xwininfo.stat().st_mode | stat.S_IXUSR)
+            helper = root / 'app.py'
+            helper.write_text(script)
 
             class FakeCreated:
                 def __init__(self, _folder):
@@ -464,7 +468,13 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
                     pass
 
             with ExitStack() as stack:
-                stack.enter_context(patch.dict(os.environ, {'PATH': f'{bin_dir}:{os.environ.get("PATH", "")}'}))
+                # Parent environment holds different DISPLAY/XAUTHORITY so probes must use
+                # the selected args.display and args.xauthority explicitly.
+                stack.enter_context(patch.dict(os.environ, {
+                    'PATH': f'{bin_dir}:{os.environ.get("PATH", "")}',
+                    'DISPLAY': ':99',
+                    'XAUTHORITY': str(root / 'wrong.Xauthority'),
+                }))
                 stack.enter_context(patch.dict(linux.APPS, {'testapp': [sys.executable, '-u', str(helper)]}))
                 stack.enter_context(patch.object(linux, 'Created', FakeCreated))
                 stack.enter_context(patch.object(linux, 'wake_display', lambda *_: None))

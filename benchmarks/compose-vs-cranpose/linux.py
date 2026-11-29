@@ -573,7 +573,7 @@ def drawn_on_cpu(render_ms, mangohud_gpu):
     return not render_ms or any(name in (mangohud_gpu or '').lower() for name in CPU_RENDERERS)
 
 
-def window_info(pid):
+def window_info(pid, display=None, xauthority=None):
     """`(size_str, geometry)` of the visible window of `pid` on the X screen,
     by its `_NET_WM_PID`, where `xdotool` and `xwininfo` are installed.
     `geometry` is `(x, y, width, height)` only when `xwininfo` reports both
@@ -581,10 +581,15 @@ def window_info(pid):
     never guesses `(0, 0)`."""
     if not shutil.which('xdotool') or not shutil.which('xwininfo'):
         return None, None
+    env = dict(os.environ)
+    if display is not None:
+        env['DISPLAY'] = display
+    if xauthority is not None:
+        env['XAUTHORITY'] = xauthority
     windows = subprocess.run(['xdotool', 'search', '--onlyvisible', '--pid', str(pid)], capture_output=True,
-                             text=True).stdout.split()
+                             text=True, env=env).stdout.split()
     for window in windows:
-        info = subprocess.run(['xwininfo', '-id', window], capture_output=True, text=True).stdout
+        info = subprocess.run(['xwininfo', '-id', window], capture_output=True, text=True, env=env).stdout
         width, height = re.search(r'Width: (\d+)', info), re.search(r'Height: (\d+)', info)
         if width and height and int(width.group(1)) > 100:
             w, h = int(width.group(1)), int(height.group(1))
@@ -596,16 +601,16 @@ def window_info(pid):
     return None, None
 
 
-def window_geometry(pid):
+def window_geometry(pid, display=None, xauthority=None):
     """`(x, y, width, height)` of the visible window of `pid` on the X screen,
     or None when coordinates or tools are missing."""
-    return window_info(pid)[1]
+    return window_info(pid, display, xauthority)[1]
 
 
-def window_size(pid):
+def window_size(pid, display=None, xauthority=None):
     """The size of the window of `pid`, by its `_NET_WM_PID`, where `xdotool`
     and `xwininfo` are installed; None elsewhere."""
-    return window_info(pid)[0]
+    return window_info(pid, display, xauthority)[0]
 
 
 UPDATE_PREFIX = 'PERF update '
@@ -843,7 +848,7 @@ def measure(name, args, server, stage, label, home):
         ram = resident_mb(mine)
         hooks, apis = attachments(mine)
         render_ms, gpu_drivers = gpu_work(mine)
-        window, geom = window_info(app.pid)
+        window, geom = window_info(app.pid, args.display, args.xauthority)
         control.finish()
         counted = page_updates_until(server, since, deadline) if paged else app.updates
     finally:
