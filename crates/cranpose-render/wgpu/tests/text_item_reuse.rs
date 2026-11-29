@@ -2,9 +2,9 @@ use std::{cell::RefCell, rc::Rc};
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{MutableState, location_key};
-use cranpose_render_wgpu::CapturedFrame;
+use cranpose_render_wgpu::{CapturedFrame, RenderStatsSnapshot};
 use cranpose_ui::{
-    Box, BoxSpec, Color, Modifier, Text, TextStyle, composable,
+    Box, BoxSpec, Color, CompositingStrategy, GraphicsLayer, Modifier, Text, TextStyle, composable,
     text::{SpanStyle, TextUnit},
 };
 
@@ -22,6 +22,8 @@ struct ProbeState {
     clip_width: f32,
     clip_height: f32,
     font_size: f32,
+    alpha: f32,
+    rotation_z: f32,
     phase: u32,
 }
 
@@ -33,6 +35,8 @@ impl ProbeState {
             clip_width: 240.0,
             clip_height: 80.0,
             font_size: 16.0,
+            alpha: 1.0,
+            rotation_z: 0.0,
             phase: 0,
         }
     }
@@ -47,24 +51,36 @@ fn TextReuseProbe(state: MutableState<ProbeState>) {
             .background(PAGE),
         BoxSpec::default(),
         move || {
-            Box(
+            let mut container = Modifier::empty()
+                .absolute_offset(current.x, current.y)
+                .size_points(current.clip_width, current.clip_height)
+                .clip_to_bounds();
+            if current.rotation_z.to_bits() != 0.0f32.to_bits() {
+                container = container.graphics_layer(move || GraphicsLayer {
+                    rotation_z: current.rotation_z,
+                    ..GraphicsLayer::default()
+                });
+            }
+            let text_modifier = if current.alpha.to_bits() != 1.0f32.to_bits() {
+                Modifier::empty().graphics_layer(move || GraphicsLayer {
+                    alpha: current.alpha,
+                    compositing_strategy: CompositingStrategy::ModulateAlpha,
+                    ..GraphicsLayer::default()
+                })
+            } else {
                 Modifier::empty()
-                    .absolute_offset(current.x, current.y)
-                    .size_points(current.clip_width, current.clip_height)
-                    .clip_to_bounds(),
-                BoxSpec::default(),
-                move || {
-                    Text(
-                        "Sphinx of black quartz 12345".to_string(),
-                        Modifier::empty(),
-                        TextStyle::from_span_style(SpanStyle {
-                            color: Some(INK),
-                            font_size: TextUnit::Sp(current.font_size),
-                            ..Default::default()
-                        }),
-                    );
-                },
-            );
+            };
+            Box(container, BoxSpec::default(), move || {
+                Text(
+                    "Sphinx of black quartz 12345".to_string(),
+                    text_modifier.clone(),
+                    TextStyle::from_span_style(SpanStyle {
+                        color: Some(INK),
+                        font_size: TextUnit::Sp(current.font_size),
+                        ..Default::default()
+                    }),
+                );
+            });
         },
     );
 }
@@ -78,9 +94,22 @@ fn AtlasEvictionProbe(phase: MutableState<u32>) {
             .background(PAGE),
         BoxSpec::default(),
         move || {
+            // Keep the target label mounted across the atlas overflow so its
+            // NodeId survives; only atlas-generation invalidation can refresh it.
+            Text(
+                "Stable label across atlas reset".to_string(),
+                Modifier::empty()
+                    .absolute_offset(18.0, 28.0)
+                    .size_points(280.0, 40.0),
+                TextStyle::from_span_style(SpanStyle {
+                    color: Some(INK),
+                    font_size: TextUnit::Sp(16.0),
+                    ..Default::default()
+                }),
+            );
             if current == 1 {
-                // Draw enough distinct large glyphs across multiple sizes to
-                // overflow and reset the glyph atlas in one frame.
+                // Draw enough distinct large glyphs across multiple sizes after
+                // the target label to overflow and reset the glyph atlas.
                 let rows = [
                     "ABCDEFGHIJKLMNOP",
                     "QRSTUVWXYZ012345",
@@ -103,18 +132,6 @@ fn AtlasEvictionProbe(phase: MutableState<u32>) {
                         );
                     }
                 }
-            } else {
-                Text(
-                    "Stable label across atlas reset".to_string(),
-                    Modifier::empty()
-                        .absolute_offset(18.0, 28.0)
-                        .size_points(280.0, 40.0),
-                    TextStyle::from_span_style(SpanStyle {
-                        color: Some(INK),
-                        font_size: TextUnit::Sp(16.0),
-                        ..Default::default()
-                    }),
-                );
             }
         },
     );
@@ -161,7 +178,10 @@ fn RecycledSlotProbe(phase: MutableState<u32>) {
     );
 }
 
-fn render_sequence(states: &[ProbeState], density: f32) -> Option<Vec<CapturedFrame>> {
+fn render_sequence_with_stats(
+    states: &[ProbeState],
+    density: f32,
+) -> Option<Vec<(CapturedFrame, RenderStatsSnapshot)>> {
     let (_lock, renderer) = match support::headless_renderer_parts() {
         Ok(parts) => parts,
         Err(err) => {
@@ -195,9 +215,18 @@ fn render_sequence(states: &[ProbeState], density: f32) -> Option<Vec<CapturedFr
             .renderer()
             .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
             .expect("frame capture should succeed");
-        frames.push(frame);
+        let stats = shell
+            .renderer()
+            .last_frame_stats()
+            .expect("frame stats should exist");
+        frames.push((frame, stats));
     }
     Some(frames)
+}
+
+fn render_sequence(states: &[ProbeState], density: f32) -> Option<Vec<CapturedFrame>> {
+    render_sequence_with_stats(states, density)
+        .map(|frames| frames.into_iter().map(|(frame, _)| frame).collect())
 }
 
 #[test]
@@ -390,5 +419,127 @@ fn recycled_node_slot_matches_fresh_frame() {
     assert_eq!(
         frames[3].pixels, fresh[0].pixels,
         "a new text in a recycled node slot must match a fresh draw"
+    );
+}
+
+#[test]
+fn moved_and_stopped_text_reuses_exact_draw_and_matches_fresh_frame() {
+    let start = ProbeState {
+        x: 16.0,
+        y: 20.0,
+        ..ProbeState::base()
+    };
+    let moved = ProbeState {
+        x: 48.0,
+        y: 36.0,
+        ..start
+    };
+    let Some(frames) = render_sequence_with_stats(&[start, moved, moved], 1.0) else {
+        return;
+    };
+    let fresh = render_sequence(&[moved], 1.0).expect("headless WGPU init failed mid-suite");
+    assert_eq!(
+        frames[1].0.pixels, fresh[0].pixels,
+        "shifted frame must match a fresh draw at the new origin"
+    );
+    assert_eq!(
+        frames[2].0.pixels, fresh[0].pixels,
+        "stopped frame must match a fresh draw at the new origin"
+    );
+    assert!(
+        frames[1].1.text_item_shifted_hits >= 1,
+        "moving to a new whole-pixel origin shifts the cached run: {:?}",
+        frames[1].1
+    );
+    assert!(
+        frames[2].1.text_item_exact_hits >= 1 && frames[2].1.text_item_shifted_hits == 0,
+        "a text that moved and stopped must reuse its exact prepared draw without shifting again: {:?}",
+        frames[2].1
+    );
+}
+
+#[test]
+fn toggling_alpha_reuses_one_paint_slot_and_matches_fresh_frame() {
+    let opaque = ProbeState::base();
+    let faded = ProbeState {
+        alpha: 0.5,
+        ..opaque
+    };
+    let mut states = Vec::with_capacity(44);
+    for _ in 0..20 {
+        states.push(opaque);
+        states.push(faded);
+    }
+    states.push(opaque);
+    states.push(opaque);
+    states.push(faded);
+    states.push(faded);
+    let Some(frames) = render_sequence_with_stats(&states, 1.0) else {
+        return;
+    };
+    let fresh_opaque =
+        render_sequence(&[opaque], 1.0).expect("headless WGPU init failed mid-suite");
+    let fresh_faded = render_sequence(&[faded], 1.0).expect("headless WGPU init failed mid-suite");
+    let (steady_opaque_frame, steady_opaque_stats) = &frames[frames.len() - 3];
+    let (steady_faded_frame, steady_faded_stats) = &frames[frames.len() - 1];
+    assert_ne!(steady_opaque_frame.pixels, steady_faded_frame.pixels);
+    assert_eq!(steady_opaque_frame.pixels, fresh_opaque[0].pixels);
+    assert_eq!(steady_faded_frame.pixels, fresh_faded[0].pixels);
+    assert_eq!(
+        steady_faded_stats.text_item_paint_slots, 1,
+        "repeated alpha changes must allocate and reuse the entry's single paint slot without leaking: {steady_faded_stats:?}"
+    );
+    assert_eq!(
+        steady_opaque_stats.text_item_paint_slots, 1,
+        "returning to alpha 1.0 keeps the entry's single reusable paint slot: {steady_opaque_stats:?}"
+    );
+    assert!(
+        steady_opaque_stats.text_item_exact_hits >= 1
+            && steady_opaque_stats.text_item_shifted_hits == 0,
+        "returning to alpha 1.0 and repeating must hit the exact draw cache: {steady_opaque_stats:?}"
+    );
+    assert!(
+        steady_faded_stats.text_item_exact_hits >= 1
+            && steady_faded_stats.text_item_shifted_hits == 0,
+        "returning to alpha 0.5 and repeating must hit the exact draw cache: {steady_faded_stats:?}"
+    );
+}
+
+#[test]
+fn clipped_and_transformed_text_reuses_exact_draw_across_equal_frames() {
+    let clipped = ProbeState {
+        clip_width: 68.0,
+        ..ProbeState::base()
+    };
+    let Some(clipped_frames) = render_sequence_with_stats(&[clipped, clipped], 1.0) else {
+        return;
+    };
+    let fresh_clipped =
+        render_sequence(&[clipped], 1.0).expect("headless WGPU init failed mid-suite");
+    assert_eq!(clipped_frames[0].0.pixels, fresh_clipped[0].pixels);
+    assert_eq!(clipped_frames[1].0.pixels, fresh_clipped[0].pixels);
+    assert!(
+        clipped_frames[1].1.text_item_exact_hits >= 1
+            && clipped_frames[1].1.text_item_shifted_hits == 0,
+        "a clipped text across two equal frames must reuse its exact prepared draw: {:?}",
+        clipped_frames[1].1
+    );
+
+    let rotated = ProbeState {
+        rotation_z: 12.0,
+        ..ProbeState::base()
+    };
+    let Some(rotated_frames) = render_sequence_with_stats(&[rotated, rotated], 1.0) else {
+        return;
+    };
+    let fresh_rotated =
+        render_sequence(&[rotated], 1.0).expect("headless WGPU init failed mid-suite");
+    assert_eq!(rotated_frames[0].0.pixels, fresh_rotated[0].pixels);
+    assert_eq!(rotated_frames[1].0.pixels, fresh_rotated[0].pixels);
+    assert!(
+        rotated_frames[1].1.text_item_exact_hits >= 1
+            && rotated_frames[1].1.text_item_shifted_hits == 0,
+        "a transformed text across two equal frames must reuse its exact prepared draw: {:?}",
+        rotated_frames[1].1
     );
 }

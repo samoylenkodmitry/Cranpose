@@ -7,7 +7,7 @@ use cranpose_ui_graphics::Rect;
 
 use crate::{
     idle_pool::RecentPeak,
-    render::{GlyphInstance, TargetRect, ViewportUniformParams},
+    render::{GlyphInstance, TargetRect, TurnedGlyph, ViewportUniformParams},
     scene::TextDraw,
 };
 
@@ -20,9 +20,10 @@ const NO_ENTRY: u32 = u32::MAX;
 const NO_PAINT: u32 = u32::MAX;
 const MIN_ENTRY_TRIM: usize = 512;
 const MIN_PLAIN_TRIM: usize = 8192;
+const MIN_EXACT_TRIM: usize = 2048;
 // Sentinel or synthetic ids far above real node ranges skip the radix table so
 // `IdPages`'s directory vector stays small.
-const MAX_INDEXED_NODE_ID: usize = 1 << 22;
+pub(crate) const MAX_INDEXED_NODE_ID: usize = 1 << 22;
 
 const FLAG_SNAPPED: u8 = 1 << 0;
 const FLAG_HAS_CLIP: u8 = 1 << 1;
@@ -54,6 +55,14 @@ pub(crate) struct ExactPlainDraw {
 }
 
 #[derive(Clone, Copy)]
+enum ExactDraw {
+    Empty,
+    WholePlain(ExactPlainDraw),
+    ClippedPlain(ExactPlainDraw),
+    Turned { scissor: TargetRect },
+}
+
+#[derive(Clone, Copy)]
 struct ContentKey {
     text_hash: u64,
     style_hash: u64,
@@ -62,11 +71,11 @@ struct ContentKey {
     scale: u32,
     root_scale: u32,
     color: [u32; 4],
-    paint: u32,
+    has_paint: bool,
 }
 
 impl ContentKey {
-    fn of(text_draw: &TextDraw, root_scale: f32, paint: u32) -> Self {
+    fn of(text_draw: &TextDraw, root_scale: f32, has_paint: bool) -> Self {
         Self {
             text_hash: text_draw.text.render_hash(),
             style_hash: text_draw.style_hash,
@@ -80,12 +89,18 @@ impl ContentKey {
                 text_draw.color.b().to_bits(),
                 text_draw.color.a().to_bits(),
             ],
-            paint,
+            has_paint,
         }
     }
 
     #[inline]
-    fn matches(self, text_draw: &TextDraw, root_scale: f32, paints: &[LayerPaint]) -> bool {
+    fn matches(
+        self,
+        text_draw: &TextDraw,
+        root_scale: f32,
+        paint_slot: u32,
+        paints: &[LayerPaint],
+    ) -> bool {
         if self.text_hash != text_draw.text.render_hash()
             || self.layout_id != text_draw.layout.id()
             || self.style_hash != text_draw.style_hash
@@ -102,11 +117,11 @@ impl ContentKey {
         {
             return false;
         }
-        if self.paint == NO_PAINT {
+        if !self.has_paint {
             text_draw.layer_paint == LayerPaint::NONE
         } else {
             paints
-                .get(self.paint as usize)
+                .get(paint_slot as usize)
                 .is_some_and(|paint| *paint == text_draw.layer_paint)
         }
     }
@@ -118,6 +133,7 @@ struct ExactKey {
     clip: [u32; 4],
     vp_offset: [u32; 2],
     vp_size: [u32; 2],
+    transform: [u32; 6],
     flags: u8,
 }
 
@@ -127,6 +143,7 @@ impl ExactKey {
         clip: [0; 4],
         vp_offset: [0; 2],
         vp_size: [0; 2],
+        transform: [0; 6],
         flags: 0,
     };
 
@@ -155,6 +172,7 @@ impl ExactKey {
             clip,
             vp_offset: [viewport.offset[0].to_bits(), viewport.offset[1].to_bits()],
             vp_size: [viewport.width, viewport.height],
+            transform: viewport.transform.bits(),
             flags,
         }
     }
@@ -169,6 +187,7 @@ impl ExactKey {
             || self.vp_offset[1] != viewport.offset[1].to_bits()
             || self.vp_size[0] != viewport.width
             || self.vp_size[1] != viewport.height
+            || self.transform != viewport.transform.bits()
         {
             return false;
         }
@@ -193,31 +212,71 @@ impl ExactKey {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct SlabSpan {
+    start: u32,
+    len: u32,
+    cap: u32,
+}
+
+impl SlabSpan {
+    fn range(self) -> std::ops::Range<usize> {
+        let start = self.start as usize;
+        start..start + self.len as usize
+    }
+
+    fn write_slice<T: Copy>(&mut self, slab: &mut Vec<T>, src: &[T]) -> bool {
+        let Ok(len) = u32::try_from(src.len()) else {
+            return false;
+        };
+        if len <= self.cap {
+            let start = self.start as usize;
+            slab[start..start + src.len()].copy_from_slice(src);
+            self.len = len;
+            return true;
+        }
+        let Ok(start) = u32::try_from(slab.len()) else {
+            return false;
+        };
+        slab.extend_from_slice(src);
+        self.start = start;
+        self.len = len;
+        self.cap = len;
+        true
+    }
+}
+
 struct TextItemEntry {
     content: ContentKey,
+    // Reusable slot owned by this entry in `TextItemCache::paints`, kept
+    // across transitions to `LayerPaint::NONE` so toggling alpha never leaks.
+    paint_slot: u32,
     base_origin: [f32; 2],
-    run_start: u32,
-    run_len: u32,
-    run_cap: u32,
+    run: SlabSpan,
     run_bounds: [i32; 4],
     exact_key: ExactKey,
-    exact: Option<ExactPlainDraw>,
+    exact: Option<ExactDraw>,
+    exact_plain: SlabSpan,
+    exact_turned: SlabSpan,
     last_frame: u64,
 }
 
-pub(crate) struct CachedTextRun<'a> {
-    pub(crate) slot: u32,
-    pub(crate) base_origin: [f32; 2],
-    pub(crate) run_bounds: [i32; 4],
-    pub(crate) instances: &'a [GlyphInstance],
-}
-
-pub(crate) enum TextItemHit<'a> {
-    Exact {
+#[derive(Clone, Copy)]
+pub(crate) enum ExactHit<'a> {
+    Empty,
+    Plain {
         instances: &'a [GlyphInstance],
         draw: ExactPlainDraw,
     },
-    Content(CachedTextRun<'a>),
+    Turned {
+        instances: &'a [TurnedGlyph],
+        scissor: TargetRect,
+    },
+}
+
+pub(crate) enum TextItemHit<'a> {
+    Exact(ExactHit<'a>),
+    Content(u32),
     Miss,
 }
 
@@ -233,36 +292,51 @@ pub(crate) struct StoreTextItem<'a> {
     pub(crate) root_scale: f32,
     pub(crate) base_origin: [f32; 2],
     pub(crate) run_bounds: [i32; 4],
-    pub(crate) exact: Option<ExactPlainDraw>,
 }
 
-// Per-node cache of pre-built glyph instances and exact shared draw commands.
-// Indexed densely by `NodeId` through `IdPages` into a compact `entries` table;
-// keeps one flat instance slab with in-place overwrite for same-length updates
-// and resets whenever its size passes twice the recent frame peak.
+// Per-node cache of pre-built glyph instances and latest prepared draw
+// commands (plain, clipped plain, and transformed). Indexed densely by
+// `NodeId` through `IdPages` into `entries`; each entry owns one reusable
+// paint slot and overwrites its slabs in place when lengths fit.
 #[derive(Default)]
 pub(crate) struct TextItemCache {
     index: IdPages<EntryIndex, 128, 128>,
     entries: Vec<TextItemEntry>,
     plain: Vec<GlyphInstance>,
+    exact_plain: Vec<GlyphInstance>,
+    exact_turned: Vec<TurnedGlyph>,
     paints: Vec<LayerPaint>,
     atlas_generation: u64,
     frame: u64,
     seen_entries: u64,
     seen_instances: u64,
+    seen_exact_plain: u64,
+    seen_exact_turned: u64,
     entry_peak: RecentPeak,
     plain_peak: RecentPeak,
+    exact_plain_peak: RecentPeak,
+    exact_turned_peak: RecentPeak,
 }
 
 impl TextItemCache {
+    pub(crate) fn paint_slots(&self) -> u32 {
+        u32::try_from(self.paints.len()).unwrap_or(u32::MAX)
+    }
+
     pub(crate) fn begin_frame(&mut self, atlas_generation: u64) {
         self.frame = self.frame.wrapping_add(1);
         self.entry_peak.reach(self.seen_entries);
         self.plain_peak.reach(self.seen_instances);
+        self.exact_plain_peak.reach(self.seen_exact_plain);
+        self.exact_turned_peak.reach(self.seen_exact_turned);
         self.seen_entries = 0;
         self.seen_instances = 0;
+        self.seen_exact_plain = 0;
+        self.seen_exact_turned = 0;
         self.entry_peak.end_frame();
         self.plain_peak.end_frame();
+        self.exact_plain_peak.end_frame();
+        self.exact_turned_peak.end_frame();
         if self.atlas_generation != atlas_generation {
             self.reset_for_atlas(atlas_generation);
             return;
@@ -272,14 +346,20 @@ impl TextItemCache {
         }
         let entry_peak = usize::try_from(self.entry_peak.value()).unwrap_or(usize::MAX);
         let plain_peak = usize::try_from(self.plain_peak.value()).unwrap_or(usize::MAX);
+        let exact_plain_peak = usize::try_from(self.exact_plain_peak.value()).unwrap_or(usize::MAX);
+        let exact_turned_peak =
+            usize::try_from(self.exact_turned_peak.value()).unwrap_or(usize::MAX);
         if entry_peak == 0 {
-            self.clear_and_shrink(0, 0);
+            self.clear_and_shrink((0, 0, 0, 0));
             return;
         }
         if self.entries.len() > entry_peak.saturating_mul(2).max(MIN_ENTRY_TRIM)
+            || self.paints.len() > entry_peak.saturating_mul(2).max(MIN_ENTRY_TRIM)
             || self.plain.len() > plain_peak.saturating_mul(2).max(MIN_PLAIN_TRIM)
+            || self.exact_plain.len() > exact_plain_peak.saturating_mul(2).max(MIN_EXACT_TRIM)
+            || self.exact_turned.len() > exact_turned_peak.saturating_mul(2).max(MIN_EXACT_TRIM)
         {
-            self.clear_and_shrink(entry_peak, plain_peak);
+            self.clear_and_shrink((entry_peak, plain_peak, exact_plain_peak, exact_turned_peak));
         }
     }
 
@@ -296,14 +376,21 @@ impl TextItemCache {
         self.index = IdPages::default();
         self.entries.clear();
         self.plain.clear();
+        self.exact_plain.clear();
+        self.exact_turned.clear();
         self.paints.clear();
     }
 
     #[inline(never)]
-    fn clear_and_shrink(&mut self, entry_peak: usize, plain_peak: usize) {
+    fn clear_and_shrink(
+        &mut self,
+        (entry_peak, plain_peak, exact_plain_peak, exact_turned_peak): (usize, usize, usize, usize),
+    ) {
         self.index = IdPages::default();
         self.entries.clear();
         self.plain.clear();
+        self.exact_plain.clear();
+        self.exact_turned.clear();
         self.paints.clear();
         if self.entries.capacity() > entry_peak.saturating_mul(2) {
             self.entries.shrink_to(entry_peak);
@@ -311,8 +398,14 @@ impl TextItemCache {
         if self.plain.capacity() > plain_peak.saturating_mul(2) {
             self.plain.shrink_to(plain_peak);
         }
-        if self.paints.capacity() > 64 {
-            self.paints.shrink_to(0);
+        if self.exact_plain.capacity() > exact_plain_peak.saturating_mul(2) {
+            self.exact_plain.shrink_to(exact_plain_peak);
+        }
+        if self.exact_turned.capacity() > exact_turned_peak.saturating_mul(2) {
+            self.exact_turned.shrink_to(exact_turned_peak);
+        }
+        if self.paints.capacity() > entry_peak.saturating_mul(2).max(64) {
+            self.paints.shrink_to(entry_peak);
         }
     }
 
@@ -334,126 +427,243 @@ impl TextItemCache {
         if slot.is_vacant() {
             return TextItemHit::Miss;
         }
-        let slot_index = slot.0 as usize;
-        let entry = &mut self.entries[slot_index];
-        if !entry.content.matches(text_draw, root_scale, &self.paints) {
+        let entry = &mut self.entries[slot.0 as usize];
+        if !entry
+            .content
+            .matches(text_draw, root_scale, entry.paint_slot, &self.paints)
+        {
             return TextItemHit::Miss;
         }
         if entry.last_frame != self.frame {
             entry.last_frame = self.frame;
             self.seen_entries += 1;
-            self.seen_instances += u64::from(entry.run_len);
+            self.seen_instances += u64::from(entry.run.len);
+            self.seen_exact_plain += u64::from(entry.exact_plain.len);
+            self.seen_exact_turned += u64::from(entry.exact_turned.len);
         }
-        let start = entry.run_start as usize;
-        let end = start + entry.run_len as usize;
-        let instances = &self.plain[start..end];
-        if let Some(draw) = entry.exact
-            && viewport.transform.is_identity()
+        if let Some(exact) = entry.exact
             && entry.exact_key.matches(text_draw, logical, viewport)
         {
-            return TextItemHit::Exact { instances, draw };
+            return TextItemHit::Exact(match exact {
+                ExactDraw::Empty => ExactHit::Empty,
+                ExactDraw::WholePlain(draw) => ExactHit::Plain {
+                    instances: &self.plain[entry.run.range()],
+                    draw,
+                },
+                ExactDraw::ClippedPlain(draw) => ExactHit::Plain {
+                    instances: &self.exact_plain[entry.exact_plain.range()],
+                    draw,
+                },
+                ExactDraw::Turned { scissor } => ExactHit::Turned {
+                    instances: &self.exact_turned[entry.exact_turned.range()],
+                    scissor,
+                },
+            });
         }
-        TextItemHit::Content(CachedTextRun {
-            slot: slot.0,
-            base_origin: entry.base_origin,
-            run_bounds: entry.run_bounds,
-            instances,
-        })
+        TextItemHit::Content(slot.0)
     }
 
     #[inline]
-    pub(crate) fn remember_exact(
+    pub(crate) fn run_meta(&self, slot: u32) -> ([f32; 2], [i32; 4], usize) {
+        let entry = &self.entries[slot as usize];
+        (entry.base_origin, entry.run_bounds, entry.run.len as usize)
+    }
+
+    #[inline]
+    pub(crate) fn run_instances(&self, slot: u32) -> &[GlyphInstance] {
+        let entry = &self.entries[slot as usize];
+        &self.plain[entry.run.range()]
+    }
+
+    // Shifts the cached run in place to `origin`, appends the shifted instances
+    // to `out`, and records `draw` as the entry's latest exact output so a
+    // subsequent frame at the same origin hits `Exact` with no shift.
+    #[inline]
+    pub(crate) fn shift_whole_plain_in_place(
         &mut self,
         slot: u32,
-        text_draw: &TextDraw,
-        logical: Rect,
-        viewport: ViewportUniformParams,
+        origin: [f32; 2],
+        (text_draw, logical, viewport): (&TextDraw, Rect, ViewportUniformParams),
         draw: ExactPlainDraw,
+        out: &mut Vec<GlyphInstance>,
+    ) {
+        let entry = &mut self.entries[slot as usize];
+        let range = entry.run.range();
+        let dx = origin[0] - entry.base_origin[0];
+        let dy = origin[1] - entry.base_origin[1];
+        if dx == 0.0 && dy == 0.0 {
+            out.extend_from_slice(&self.plain[range]);
+        } else {
+            let slice = &mut self.plain[range];
+            out.reserve(slice.len());
+            for glyph in slice.iter_mut() {
+                glyph.rect = [
+                    glyph.rect[0] + dx,
+                    glyph.rect[1] + dy,
+                    glyph.rect[2] + dx,
+                    glyph.rect[3] + dy,
+                ];
+                out.push(*glyph);
+            }
+            entry.base_origin = origin;
+        }
+        entry.exact_key = ExactKey::of(text_draw, logical, viewport);
+        entry.exact = Some(ExactDraw::WholePlain(draw));
+    }
+
+    #[inline]
+    pub(crate) fn remember_exact_empty(
+        &mut self,
+        slot: u32,
+        (text_draw, logical, viewport): (&TextDraw, Rect, ViewportUniformParams),
     ) {
         if let Some(entry) = self.entries.get_mut(slot as usize) {
             entry.exact_key = ExactKey::of(text_draw, logical, viewport);
-            entry.exact = Some(draw);
+            entry.exact = Some(ExactDraw::Empty);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn remember_exact_plain(
+        &mut self,
+        slot: u32,
+        (text_draw, logical, viewport): (&TextDraw, Rect, ViewportUniformParams),
+        draw: ExactPlainDraw,
+        instances: &[GlyphInstance],
+    ) {
+        let Some(entry) = self.entries.get_mut(slot as usize) else {
+            return;
+        };
+        let old_len = entry.exact_plain.len;
+        if entry
+            .exact_plain
+            .write_slice(&mut self.exact_plain, instances)
+        {
+            entry.exact_key = ExactKey::of(text_draw, logical, viewport);
+            entry.exact = Some(ExactDraw::ClippedPlain(draw));
+            if entry.exact_plain.len > old_len {
+                self.seen_exact_plain += u64::from(entry.exact_plain.len - old_len);
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn remember_exact_turned(
+        &mut self,
+        slot: u32,
+        (text_draw, logical, viewport): (&TextDraw, Rect, ViewportUniformParams),
+        scissor: TargetRect,
+        instances: &[TurnedGlyph],
+    ) {
+        let Some(entry) = self.entries.get_mut(slot as usize) else {
+            return;
+        };
+        let old_len = entry.exact_turned.len;
+        if entry
+            .exact_turned
+            .write_slice(&mut self.exact_turned, instances)
+        {
+            entry.exact_key = ExactKey::of(text_draw, logical, viewport);
+            entry.exact = Some(ExactDraw::Turned { scissor });
+            if entry.exact_turned.len > old_len {
+                self.seen_exact_turned += u64::from(entry.exact_turned.len - old_len);
+            }
         }
     }
 
     #[inline(never)]
-    pub(crate) fn store_slice(&mut self, item: &StoreTextItem<'_>, instances: &[GlyphInstance]) {
-        self.store_with(item, instances.len(), |target| match target {
+    pub(crate) fn store_whole_plain(
+        &mut self,
+        item: &StoreTextItem<'_>,
+        instances: &[GlyphInstance],
+        exact: Option<ExactPlainDraw>,
+    ) {
+        let exact = match exact {
+            Some(draw) => Some(ExactDraw::WholePlain(draw)),
+            None if instances.is_empty() => Some(ExactDraw::Empty),
+            None => None,
+        };
+        self.store_with(item, instances.len(), exact, |target| match target {
             WriteTarget::Overwrite(dst) => dst.copy_from_slice(instances),
             WriteTarget::Append(dst) => dst.extend_from_slice(instances),
         });
     }
 
     #[inline(never)]
-    pub(crate) fn store_iter(
+    pub(crate) fn store_run_iter(
         &mut self,
         item: &StoreTextItem<'_>,
         len: usize,
         instances: impl Iterator<Item = GlyphInstance>,
-    ) {
-        self.store_with(item, len, |target| match target {
+    ) -> Option<u32> {
+        self.store_with(item, len, None, |target| match target {
             WriteTarget::Overwrite(dst) => {
                 for (slot, glyph) in dst.iter_mut().zip(instances) {
                     *slot = glyph;
                 }
             }
             WriteTarget::Append(dst) => dst.extend(instances),
-        });
+        })
     }
 
     fn store_with(
         &mut self,
         item: &StoreTextItem<'_>,
         len: usize,
+        exact: Option<ExactDraw>,
         write: impl FnOnce(WriteTarget<'_>),
-    ) {
+    ) -> Option<u32> {
         if item.base_origin[0].abs() >= MAX_EXACT_ORIGIN
             || item.base_origin[1].abs() >= MAX_EXACT_ORIGIN
         {
-            return;
+            return None;
         }
-        let Ok(run_len) = u32::try_from(len) else {
-            return;
-        };
+        let run_len = u32::try_from(len).ok()?;
         let node_id: NodeId = item.text_draw.node_id;
         if node_id.0 >= MAX_INDEXED_NODE_ID {
-            return;
+            return None;
         }
         let existing = self
             .index
             .entry(node_id.0)
             .copied()
             .filter(|slot| !slot.is_vacant());
-        let paint = self.store_paint(
+        let (paint_slot, has_paint) = self.store_paint(
             &item.text_draw.layer_paint,
-            existing.map(|slot| self.entries[slot.0 as usize].content.paint),
+            existing.map_or(NO_PAINT, |slot| self.entries[slot.0 as usize].paint_slot),
         );
-        let content = ContentKey::of(item.text_draw, item.root_scale, paint);
-        let exact_key = if item.exact.is_some() {
+        let content = ContentKey::of(item.text_draw, item.root_scale, has_paint);
+        let exact_key = if exact.is_some() {
             ExactKey::of(item.text_draw, item.logical, item.viewport)
         } else {
             ExactKey::EMPTY
         };
         if let Some(slot) = existing {
-            self.update_entry(slot.0 as usize, (content, exact_key, item, run_len), write);
-            return;
+            return self
+                .update_entry(
+                    slot.0 as usize,
+                    (content, paint_slot, exact_key, exact, item, run_len),
+                    write,
+                )
+                .then_some(slot.0);
         }
-        let Ok(entry_index) = u32::try_from(self.entries.len()) else {
-            return;
-        };
-        let Ok(run_start) = u32::try_from(self.plain.len()) else {
-            return;
-        };
+        let entry_index = u32::try_from(self.entries.len()).ok()?;
+        let run_start = u32::try_from(self.plain.len()).ok()?;
         write(WriteTarget::Append(&mut self.plain));
         self.entries.push(TextItemEntry {
             content,
+            paint_slot,
             base_origin: item.base_origin,
-            run_start,
-            run_len,
-            run_cap: run_len,
+            run: SlabSpan {
+                start: run_start,
+                len: run_len,
+                cap: run_len,
+            },
             run_bounds: item.run_bounds,
             exact_key,
-            exact: item.exact,
+            exact,
+            exact_plain: SlabSpan::default(),
+            exact_turned: SlabSpan::default(),
             last_frame: self.frame,
         });
         self.index.update(node_id.0, |slot| {
@@ -461,55 +671,68 @@ impl TextItemCache {
         });
         self.seen_entries += 1;
         self.seen_instances += u64::from(run_len);
+        Some(entry_index)
     }
 
     fn update_entry(
         &mut self,
         slot_index: usize,
-        (content, exact_key, item, run_len): (ContentKey, ExactKey, &StoreTextItem<'_>, u32),
+        (content, paint_slot, exact_key, exact, item, run_len): (
+            ContentKey,
+            u32,
+            ExactKey,
+            Option<ExactDraw>,
+            &StoreTextItem<'_>,
+            u32,
+        ),
         write: impl FnOnce(WriteTarget<'_>),
-    ) {
+    ) -> bool {
         let entry = &mut self.entries[slot_index];
         if entry.last_frame != self.frame {
             entry.last_frame = self.frame;
             self.seen_entries += 1;
             self.seen_instances += u64::from(run_len);
+            self.seen_exact_plain += u64::from(entry.exact_plain.len);
+            self.seen_exact_turned += u64::from(entry.exact_turned.len);
         }
-        if run_len <= entry.run_cap {
-            let start = entry.run_start as usize;
+        if run_len <= entry.run.cap {
+            let start = entry.run.start as usize;
             let len = run_len as usize;
             write(WriteTarget::Overwrite(&mut self.plain[start..start + len]));
         } else {
             let Ok(run_start) = u32::try_from(self.plain.len()) else {
-                return;
+                return false;
             };
             write(WriteTarget::Append(&mut self.plain));
-            entry.run_start = run_start;
-            entry.run_cap = run_len;
+            entry.run.start = run_start;
+            entry.run.cap = run_len;
         }
         entry.content = content;
+        entry.paint_slot = paint_slot;
         entry.base_origin = item.base_origin;
-        entry.run_len = run_len;
+        entry.run.len = run_len;
         entry.run_bounds = item.run_bounds;
         entry.exact_key = exact_key;
-        entry.exact = item.exact;
+        entry.exact = exact;
+        true
     }
 
-    fn store_paint(&mut self, paint: &LayerPaint, existing: Option<u32>) -> u32 {
+    // Stores `paint` in `existing_slot` when the entry already owns one,
+    // preserving `existing_slot` even when `paint` returns to `LayerPaint::NONE`.
+    fn store_paint(&mut self, paint: &LayerPaint, existing_slot: u32) -> (u32, bool) {
         if *paint == LayerPaint::NONE {
-            return NO_PAINT;
+            return (existing_slot, false);
         }
-        if let Some(slot) = existing
-            && slot != NO_PAINT
-            && let Some(kept) = self.paints.get_mut(slot as usize)
+        if existing_slot != NO_PAINT
+            && let Some(kept) = self.paints.get_mut(existing_slot as usize)
         {
             kept.clone_from(paint);
-            return slot;
+            return (existing_slot, true);
         }
         let Ok(slot) = u32::try_from(self.paints.len()) else {
-            return NO_PAINT;
+            return (existing_slot, false);
         };
         self.paints.push(paint.clone());
-        slot
+        (slot, true)
     }
 }
