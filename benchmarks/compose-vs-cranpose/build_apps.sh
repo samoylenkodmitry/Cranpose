@@ -33,7 +33,7 @@ cache=${PERF_BUILD_CACHE:-$HOME/ci-cache/gauntlet}
 mode=${1:?usage: build_apps.sh desktop | android DIR | release TAG | browser DIR | linux}
 mkdir -p "$cache"
 
-export PATH="$cache/flutter/bin:/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
+export PATH="$cache/flutter/bin:$HOME/flutter/bin:/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
 export DOTNET_ROOT=${DOTNET_ROOT:-$cache/dotnet}
 export PATH="$DOTNET_ROOT:$PATH"
 export DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
@@ -472,6 +472,9 @@ release)
 linux)
     # Avalonia's desktop build needs .NET alone, no workload.
     dotnet_sdk
+    if ! command -v flutter >/dev/null; then
+        flutter_ready
+    fi
     tools=$(toolchains)
     : > "$unbuilt_file"
     # Cranpose's app reads the whole workspace, which moves every night.
@@ -506,10 +509,8 @@ linux)
         attempt web bash -c "cd '$here/web-app' && npm ci --no-audit --no-fund && npx tsc -p tsconfig.json"
     build electron electron-app/build/PerfElectron-linux-x64 electron-app -- \
         attempt electron bash -c "cd '$here/electron-app' && npm ci --no-audit --no-fund && npx --no-install electron-packager . PerfElectron --platform=linux --arch=x64 --out=build --overwrite"
-    # Flutter's app has no Linux runner (flutter-app/linux) to build.
-    if [[ ! -d $here/flutter-app/linux ]]; then
-        echo "flutter: the app has no Linux runner (flutter-app/linux)" >> "$unbuilt_file"
-    fi
+    build flutter flutter-app/build/linux/x64/release/bundle flutter-app -- \
+        bash -c "cd '$here/flutter-app' && flutter build linux --release"
     python3 "$here/versions.py" write "$here/linux-versions.json" --platform linux
     ;;
 *)

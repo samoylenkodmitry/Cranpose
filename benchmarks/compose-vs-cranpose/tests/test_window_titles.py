@@ -281,6 +281,7 @@ class LiveAppWindowTitleTest(unittest.TestCase):
         ('jvm-kotlin', 'compose', 'gauntlet', 16),
         ('go', 'fyne', 'wall', 20),
         ('dotnet', 'avalonia', 'patchwork', 17),
+        ('flutter', 'flutter', 'gauntlet', 11),
     )
 
     def _app_command(self, app_name, scenario, tier, server, profile):
