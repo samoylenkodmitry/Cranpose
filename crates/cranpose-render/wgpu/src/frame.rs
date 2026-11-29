@@ -25,7 +25,7 @@ use crate::{
         ChildLayer, LayerScene, in_place_content_scale, similarity_scale, uniform_scale_translation,
     },
     draw_pass::{
-        PassSegment, PassTarget, ResolvedComposite, ResolvedCompositeKind, SegmentLayout,
+        FirstRun, PassSegment, PassTarget, ResolvedComposite, ResolvedCompositeKind, SegmentLayout,
         SourceContent, op_draw_bounds, segment_draws_anything,
     },
     effect_renderer::{
@@ -39,7 +39,7 @@ use crate::{
     geometry::{SegmentTransform, snap_delta_for_anchor},
     layer_cache::{Retained, RetainedContent},
     offscreen::OffscreenTarget,
-    opaque_prefix::{OpaquePrefix, PrefixContext, opaque_prefix, page_fill_color},
+    opaque_prefix::{OpaquePrefix, PageFill, PrefixContext, opaque_prefix, page_fill_color},
     render::{
         GpuRenderer,
         admission_gate::{AdmissionGate, NodeGate},
@@ -1423,9 +1423,9 @@ fn page_fill_clear(
     ops: &[DrawOp],
     composites: &[ResolvedComposite],
     first_in_place_z: usize,
-) -> Option<wgpu::LoadOp<wgpu::Color>> {
-    let (color, z) = page_fill_color(context, ops)?;
-    (!drawn_beneath(z, composites, first_in_place_z)).then_some(wgpu::LoadOp::Clear(color))
+) -> Option<PageFill> {
+    let fill = page_fill_color(context, ops)?;
+    (!drawn_beneath(fill.z_index, composites, first_in_place_z)).then_some(fill)
 }
 
 fn hash_base<H: Hasher>(base: wgpu::LoadOp<wgpu::Color>, state: &mut H) {
@@ -2101,7 +2101,7 @@ struct Flush<'a> {
     ops: &'a [DrawOp],
     composites: &'a [ResolvedComposite],
     in_place: &'a [usize],
-    first_run_window: Option<Range<u32>>,
+    first_run_window: Option<FirstRun>,
 }
 
 /// The segments a flush's parts draw as, in order, at the page's offset.
@@ -2965,7 +2965,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             composites: &[],
             offset: pass.page.offset,
             scissor: None,
-            first_run_window: Some(0..1),
+            first_run_window: Some(FirstRun::Window(0..1)),
             transform: SegmentTransform::IDENTITY,
             scale: pass.scale,
         };
@@ -2988,7 +2988,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         composites: &mut Vec<ResolvedComposite>,
         load_op: &mut Option<wgpu::LoadOp<wgpu::Color>>,
         first_in_place_z: usize,
-    ) -> Result<Option<Range<u32>>, String> {
+    ) -> Result<Option<FirstRun>, String> {
         if cranpose_core::DIAGNOSTICS.no_fill_cache.flag() {
             return Ok(None);
         }
@@ -3000,15 +3000,14 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             page_size,
             scale: pass.scale,
         };
-        if let Some(clear) = page_fill_clear(&context, ops, composites, first_in_place_z) {
-            // A page drawn in a window keeps its pixels outside it: the fill
-            // then covers the window as it is drawn, in place of a clear.
+        if let Some(fill) = page_fill_clear(&context, ops, composites, first_in_place_z) {
+            // A windowed page keeps outside pixels; snap record 0 to the clear colour.
             if pass.page.window.is_some() {
                 *load_op = Some(wgpu::LoadOp::Load);
-                return Ok(None);
+                return Ok(fill.snapped_if_changed.map(FirstRun::SnappedPageFill));
             }
-            *load_op = Some(clear);
-            return Ok(Some(1..u32::MAX));
+            *load_op = Some(wgpu::LoadOp::Clear(fill.clear));
+            return Ok(Some(FirstRun::Window(1..u32::MAX)));
         }
         let Some(prefix) = opaque_prefix(&context, ops) else {
             return Ok(None);
@@ -3029,7 +3028,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             }
             composites.push(prefix_blit(&prefix, retained.texture));
             ensure_sorted_by_key(composites, composite_z);
-            return Ok(Some(1..u32::MAX));
+            return Ok(Some(FirstRun::Window(1..u32::MAX)));
         }
         // A frame that draws a window of the page draws only that part of
         // the prefix, which leaves nothing whole to keep.
@@ -3082,7 +3081,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             }
         }
         *load_op = Some(wgpu::LoadOp::Load);
-        Ok(Some(1..u32::MAX))
+        Ok(Some(FirstRun::Window(1..u32::MAX)))
     }
 
     fn run_stages(&mut self, pass: &mut LayerPass<'_>) -> Result<(), String> {

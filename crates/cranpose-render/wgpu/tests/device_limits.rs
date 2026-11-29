@@ -61,11 +61,10 @@ fn many_shapes_graph(shape_count: usize, width: f32, height: f32) -> LayerNode {
                     width: cell.max(1.0) - 0.5,
                     height: 2.5,
                 },
-                Color(
-                    0.2 + (index % 5) as f32 * 0.15,
-                    0.3,
-                    0.9 - (index % 7) as f32 * 0.1,
-                    1.0,
+                Color::from_rgb_u8(
+                    52 + (index % 5) as u8 * 38,
+                    77,
+                    230 - (index % 7) as u8 * 26,
                 ),
             )
         })
@@ -109,17 +108,10 @@ fn renderer_survives_downlevel_uniform_binding_limit() {
     );
     let frame = frame.expect("capture should succeed on a downlevel-uniform device");
     let index = ((frame.width + 17) * 4) as usize;
-    let pixel = &frame.pixels[index..index + 3];
-    // Green is 0.3 (`76.5 / 255`), a half-integer tie that Metal rounds to 77
-    // while Intel Gen12 Vulkan ROP rounds to 76.
-    let matches = if support::renders_copy_free() {
-        pixel == [128, 77, 178]
-    } else {
-        pixel[0] == 128 && (76..=77).contains(&pixel[1]) && pixel[2] == 178
-    };
-    assert!(
-        matches,
-        "an interior shape pixel must preserve the deterministic linear output bytes: {pixel:?}"
+    assert_eq!(
+        &frame.pixels[index..index + 3],
+        &[128, 77, 178],
+        "an interior shape pixel must preserve the deterministic linear output bytes"
     );
 }
 

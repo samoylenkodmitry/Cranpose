@@ -1,4 +1,4 @@
-use super::{PassSegment, ResolvedCompositeKind};
+use super::{FirstRun, PassSegment, ResolvedCompositeKind};
 use crate::scene::DrawOpKind;
 
 /// Whether passes on `backend` may lay opaque interiors down first. On GL
@@ -35,10 +35,11 @@ fn segment_has_occluders(segment: &PassSegment<'_>) -> bool {
         .enumerate()
         .any(|(op_index, op)| match op.kind {
             DrawOpKind::Run(index) => {
-                let window = (op_index == 0)
-                    .then(|| segment.first_run_window.clone())
-                    .flatten()
-                    .unwrap_or(0..u32::MAX);
+                let window = FirstRun::drawn_range(
+                    (op_index == 0)
+                        .then(|| segment.first_run_window.clone())
+                        .flatten(),
+                );
                 let run = &segment.scene.runs[index];
                 let shapes = &run.tables().shapes;
                 let mut first = 0;

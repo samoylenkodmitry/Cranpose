@@ -1242,12 +1242,7 @@ impl RunStore {
         )
     }
 
-    /// Copies `run` into the open chunk, one placement for all its records,
-    /// its brushes and painted stops re-based onto the chunk's tables, and
-    /// records the draw each segment takes, its records in order at the
-    /// segment's vertex budget. Returns how many records were taken from
-    /// `from`; the caller continues with the rest in a new chunk when a
-    /// uniform chunk fills mid-run.
+    // Copies `run` into the open chunk and returns how many records were taken.
     pub(crate) fn append_arena(
         &mut self,
         chunk: usize,
@@ -1362,8 +1357,12 @@ impl RunStore {
         taken
     }
 
-    /// The open, or last closed, arena chunk's tables and placements, which
-    /// its draws' records index into.
+    pub(crate) fn recolor_last_arena_body(&mut self, color: [f32; 4]) {
+        if let Some(body) = self.arena.staging.bodies.last_mut() {
+            body.color = color;
+        }
+    }
+
     pub(crate) fn arena_mesh_records(
         &self,
     ) -> (crate::mesh_fallback::MeshRecords<'_>, &[PlacementData]) {

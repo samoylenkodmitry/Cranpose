@@ -4,6 +4,32 @@ use crate::{
     scene::{CompositorScene, DrawOp},
 };
 
+/// How a segment's first run is restricted: a record window after a clear or
+/// prefix replaced record 0, or a partial-damage page fill whose record 0
+/// takes the clear's exact 8-bit colour so damaged and cleared pixels match.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum FirstRun {
+    Window(std::ops::Range<u32>),
+    SnappedPageFill([f32; 4]),
+}
+
+impl FirstRun {
+    pub(super) fn split(first: Option<Self>) -> (Option<[f32; 4]>, std::ops::Range<u32>) {
+        match first {
+            Some(Self::SnappedPageFill(color)) => (Some(color), 1..u32::MAX),
+            Some(Self::Window(window)) => (None, window),
+            None => (None, 0..u32::MAX),
+        }
+    }
+
+    pub(super) fn drawn_range(first: Option<Self>) -> std::ops::Range<u32> {
+        match first {
+            Some(Self::Window(window)) => window,
+            Some(Self::SnappedPageFill(_)) | None => 0..u32::MAX,
+        }
+    }
+}
+
 /// One scene's contribution to a pass: its ops in z order, the composites
 /// resolved for it, where its device space origin sits in the target's
 /// scene space, the target pixels it may touch (the whole target when
@@ -17,7 +43,7 @@ pub(crate) struct PassSegment<'a> {
     pub(crate) composites: &'a [ResolvedComposite],
     pub(crate) offset: [f32; 2],
     pub(crate) scissor: Option<(u32, u32, u32, u32)>,
-    pub(crate) first_run_window: Option<std::ops::Range<u32>>,
+    pub(crate) first_run_window: Option<FirstRun>,
     pub(crate) transform: SegmentTransform,
     pub(crate) scale: f32,
 }

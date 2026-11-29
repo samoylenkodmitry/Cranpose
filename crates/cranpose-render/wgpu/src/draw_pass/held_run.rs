@@ -1,6 +1,6 @@
 use cranpose_ui_graphics::Rect;
 
-use super::SegmentRun;
+use super::{FirstRun, SegmentRun};
 use crate::scene::RunDraw;
 
 // A run of shapes held behind the glyphs and images it overlaps: the item
@@ -8,14 +8,14 @@ use crate::scene::RunDraw;
 // run joins the chunk after them.
 pub(super) struct HeldRun<'s> {
     pub(super) draw: &'s RunDraw,
-    pub(super) window: Option<std::ops::Range<u32>>,
+    pub(super) window: Option<FirstRun>,
     pub(super) bounds: Rect,
     pub(super) run: SegmentRun<'s, 's>,
 }
 
 impl<'s> HeldRun<'s> {
     pub(super) fn new(
-        (draw, window, bounds): (&'s RunDraw, Option<std::ops::Range<u32>>, Rect),
+        (draw, window, bounds): (&'s RunDraw, Option<FirstRun>, Rect),
         run: &SegmentRun<'s, 's>,
     ) -> Self {
         Self {

@@ -1,7 +1,7 @@
 use cranpose_ui_graphics::Rect;
 
 use super::{
-    Item, PassSegment, PassTarget, ResolvedComposite, op_bounds::run_draw_bounds,
+    FirstRun, Item, PassSegment, PassTarget, ResolvedComposite, op_bounds::run_draw_bounds,
     op_is_visible_in_rect, target_space::dest_in_target,
 };
 use crate::{
@@ -97,7 +97,7 @@ impl<'a> OpItems<'a> {
     pub(super) fn of(
         scene: &'a CompositorScene,
         op: &DrawOp,
-        window: Option<std::ops::Range<u32>>,
+        window: Option<FirstRun>,
         (viewport_rect, root_scale, texts): (Rect, f32, Texts),
     ) -> Self {
         let (first, texts) = match op_item(scene, op, window, (viewport_rect, root_scale, texts)) {
@@ -136,7 +136,7 @@ impl<'a> Iterator for OpItems<'a> {
 fn op_item<'a>(
     scene: &'a CompositorScene,
     op: &DrawOp,
-    window: Option<std::ops::Range<u32>>,
+    window: Option<FirstRun>,
     (viewport_rect, root_scale, texts): (Rect, f32, Texts),
 ) -> OpItem<'a> {
     let item = match op.kind {
