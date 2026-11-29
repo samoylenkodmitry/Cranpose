@@ -5,7 +5,7 @@
 use std::{collections::BTreeMap, rc::Rc};
 
 use cranpose_core::{self, MutableState};
-use cranpose_services::{isSystemInDarkTheme, local_http_client, local_uri_handler, HttpClientRef};
+use cranpose_services::{isSystemInDarkTheme, local_http_client, HttpClientRef};
 use cranpose_ui::{
     composable,
     text::FontWeight,
@@ -17,6 +17,7 @@ use cranpose_ui::{
 
 use super::demo_text::text_style;
 
+mod card_how;
 mod chart_view;
 mod curve_plot;
 mod focus;
@@ -28,6 +29,9 @@ mod plot;
 mod runs;
 mod subject_bars;
 mod table;
+use card_how::{
+    CardHowItMeasures, LinuxGauntletProfileNote, LinuxProvisionalNotice, NightlyHowItMeasures,
+};
 use focus::Focus;
 use launch_chart::{launch_lines, LaunchChart};
 use methodology::{LayoutLinks, MethodologyCard};
@@ -393,6 +397,7 @@ fn LatestNightly(
             start.get(),
             Metric::Fps,
         );
+        NightlyHowItMeasures(palette, Rc::clone(&run));
     });
 }
 
@@ -816,8 +821,11 @@ fn Frameworks(palette: Palette, run: Rc<PerfRun>, source: FrameSource) {
             Modifier::empty(),
             text_style(12.0, palette.muted, None),
         );
+        let active_scenario = shown_scenario(&run, &scenario.get());
+        LinuxGauntletProfileNote(palette, Rc::clone(&run), &active_scenario);
         MangoHudNote(palette, Rc::clone(&run));
         PanelNote(palette, Rc::clone(&run));
+        CardHowItMeasures(palette, Rc::clone(&run));
     });
 }
 
@@ -840,56 +848,16 @@ fn PanelNote(palette: Palette, run: Rc<PerfRun>) {
     );
 }
 
-// Marks the Linux card as provisional while the four open measurement and
-// reporting issues are fixed and re-measured.
-const LINUX_PROVISIONAL_NOTES: [&str; 4] = [
-    "Cranpose's second start on the still wall stops counting updates after 2 s (1.6 fps) while \
-     MangoHud counts presents near 200 fps; the cause is not yet fixed.",
-    "Uncapped legs mix pacing models (Freya and Vizia draw past the 200 Hz display while \
-     Cranpose and Slint pace to it); shown fps and per-frame CPU/GPU cost are pending.",
-    "Cranpose's gauntlet reads 62-64 fps on the 200 Hz display with one CPU core busy (about \
-     16 ms a frame at tier 16), not a 60 Hz cap; a CPU profile is pending.",
-    "A \"How this card measures\" section (machine, display, start rules, app updates against \
-     MangoHud presents, marks, and rerun recipe) is not on the card yet.",
-];
-
-#[composable]
-fn LinuxProvisionalNotice(palette: Palette, run: Rc<PerfRun>) {
-    if run.protocol.mangohud.is_none() {
-        return;
-    }
-    Column(
-        Modifier::empty()
-            .fill_max_width()
-            .background(palette.background)
-            .rounded_corners(10.0)
-            .padding(10.0),
-        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
-        move || {
-            Text(
-                "Provisional — Linux card numbers are under review",
-                Modifier::empty(),
-                text_style(12.5, palette.open, Some(FontWeight::BOLD)),
-            );
-            for note in LINUX_PROVISIONAL_NOTES {
-                Text(
-                    format!("• {note}"),
-                    Modifier::empty(),
-                    text_style(12.0, palette.muted, None),
-                );
-            }
-        },
-    );
-}
-
 // What counted a Linux run's presents, the present setting every subject
-// had on each screen, the display's mode, and the link to MangoHud's raw log
-// of each leg.
+// had on each screen, and the display's mode.
 #[composable]
 fn MangoHudNote(palette: Palette, run: Rc<PerfRun>) {
-    let (Some(version), Some(logs)) = (run.protocol.mangohud.clone(), run.mangohud_logs()) else {
+    let Some(version) = run.protocol.mangohud.clone() else {
         return;
     };
+    if run.mangohud_logs().is_none() {
+        return;
+    }
     let present = run.protocol.present.clone().unwrap_or_default();
     let display = run
         .protocol
@@ -904,16 +872,5 @@ fn MangoHudNote(palette: Palette, run: Rc<PerfRun>) {
         ),
         Modifier::empty(),
         text_style(12.0, palette.muted, None),
-    );
-    let uri_handler = local_uri_handler().current();
-    let url = format!("{DATA_TREE_URL}/{logs}");
-    Text(
-        "MangoHud's raw log of each launch",
-        Modifier::empty().clickable(move |_| {
-            if let Err(error) = uri_handler.open_uri(&url) {
-                log::error!("Could not open {url}: {error:#}");
-            }
-        }),
-        text_style(12.0, palette.text, None),
     );
 }

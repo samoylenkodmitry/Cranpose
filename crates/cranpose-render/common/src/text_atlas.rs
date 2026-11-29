@@ -2,7 +2,6 @@
 //! atlas of their masks.
 
 use cranpose_ui::{Color, text::TextMotion};
-use cranpose_ui_graphics::whole;
 
 use crate::{
     glyph_mask::{GlyphMaskCache, GlyphMaskKey},
@@ -49,31 +48,23 @@ pub fn collect_solid_text_atlas_run(
     {
         return None;
     }
-    let origin = request.origin;
-    visit_placed_glyphs(
-        request.layout,
-        &paints,
-        (origin, request.scale),
-        TextMotion::Static,
-        |glyph| {
-            let Some(color) = glyph.paint.solid_color() else {
-                return;
-            };
-            let key = GlyphMaskKey::of(glyph.typeface, glyph.glyph, glyph.size, glyph.raster);
-            let Some(mask) =
-                glyph_cache.mask(glyph.typeface, glyph.glyph, glyph.size, glyph.raster)
-            else {
-                return;
-            };
-            out.push(AtlasGlyph {
-                key,
-                x: whole::to_i32(whole::round(glyph.x - origin.x)) + mask.left,
-                y: whole::to_i32(whole::round(glyph.y - origin.y)) + mask.top,
-                width: mask.width,
-                height: mask.height,
-                color,
-            });
-        },
-    );
+    visit_placed_glyphs(request.layout, &paints, request.scale, |glyph| {
+        let Some(color) = glyph.paint.solid_color() else {
+            return;
+        };
+        let key = GlyphMaskKey::of(glyph.typeface, glyph.glyph, glyph.size, glyph.raster);
+        let Some(mask) = glyph_cache.mask(glyph.typeface, glyph.glyph, glyph.size, glyph.raster)
+        else {
+            return;
+        };
+        out.push(AtlasGlyph {
+            key,
+            x: glyph.x + mask.left,
+            y: glyph.y + mask.top,
+            width: mask.width,
+            height: mask.height,
+            color,
+        });
+    });
     Some(())
 }

@@ -37,9 +37,11 @@ def run():
                     'verdicts': {'fps': 'same', 'cpu_ms_per_frame': 'same', 'desired_to_present_p50_ms': 'same'},
                 },
                 'second': {
-                    'summary': {'cranpose-release': {'fps': 50.0, 'cpu_ms_per_frame': 33.0, 'gpu_mhz': 139,
+                    'summary': {'cranpose-release': {'fps': 50.0, 'shown_fps': 50.0, 'cpu_ms_per_frame': 33.0,
+                                                     'gpu_ms_per_frame': 4.2, 'gpu_mhz': 139,
                                                      'interval_p99_ms': 41.0},
-                                'cranpose': {'fps': 52.8, 'cpu_ms_per_frame': 32.0, 'gpu_mhz': 139,
+                                'cranpose': {'fps': 52.8, 'shown_fps': 52.8, 'cpu_ms_per_frame': 32.0,
+                                             'gpu_ms_per_frame': 3.9, 'gpu_mhz': 139,
                                              'interval_p99_ms': 38.0}},
                     'verdicts': {'fps': 'better', 'cpu_ms_per_frame': 'same',
                                  'desired_to_present_p50_ms': 'same'},
@@ -58,6 +60,8 @@ class IndexEntryTest(unittest.TestCase):
         first, second = gauntlet['starts']['first'], gauntlet['starts']['second']
         self.assertEqual(first['summary']['cranpose']['fps'], 33.5)
         self.assertEqual(second['summary']['cranpose']['fps'], 52.8)
+        self.assertEqual(second['summary']['cranpose']['shown_fps'], 52.8)
+        self.assertEqual(second['summary']['cranpose']['gpu_ms_per_frame'], 3.9)
         self.assertEqual(second['summary']['cranpose']['gpu_mhz'], 139)
         self.assertNotIn('interval_p99_ms', second['summary']['cranpose'], 'only the charted metrics')
         self.assertEqual(first['verdicts']['fps'], 'same')

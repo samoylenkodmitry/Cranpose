@@ -220,30 +220,47 @@ fn paint_glyphs<'a>(
     // The span paint of the glyph before as the canvas paints it, and its
     // margin: a text's glyphs mostly share one.
     let mut last: Option<(&'a SpanPaint, CanvasPaint<'a>, i32)> = None;
-    visit_placed_glyphs(
-        request.layout,
-        paints,
-        (request.origin, scale),
-        motion,
-        |glyph| {
-            let Some(mask) = cache.mask(glyph.typeface, glyph.glyph, glyph.size, glyph.raster)
-            else {
-                return;
-            };
-            let placed = PlacedMask {
-                mask,
-                x: whole::to_i32(whole::round(glyph.x - rect.x)) + mask.left,
-                y: whole::to_i32(whole::round(glyph.y - rect.y)) + mask.top,
-            };
-            let (_, paint, margin) = match &last {
-                Some(found) if std::ptr::eq(found.0, glyph.paint) => found,
-                _ => &*last.insert((glyph.paint, canvas_paint(glyph.paint), margin(glyph.paint))),
-            };
-            if overlaps(placed, area, *margin) {
-                canvas.paint(placed, paint);
-            }
-        },
-    );
+    let (offset_x, offset_y) = if request.origin.x == rect.x && request.origin.y == rect.y {
+        (0, 0)
+    } else {
+        origin_offset(request.origin, Point::new(rect.x, rect.y), motion)
+    };
+    visit_placed_glyphs(request.layout, paints, scale, |glyph| {
+        let Some(mask) = cache.mask(glyph.typeface, glyph.glyph, glyph.size, glyph.raster) else {
+            return;
+        };
+        let placed = PlacedMask {
+            mask,
+            x: glyph.x + offset_x + mask.left,
+            y: glyph.y + offset_y + mask.top,
+        };
+        let (_, paint, margin) = match &last {
+            Some(found) if std::ptr::eq(found.0, glyph.paint) => found,
+            _ => &*last.insert((glyph.paint, canvas_paint(glyph.paint), margin(glyph.paint))),
+        };
+        if overlaps(placed, area, *margin) {
+            canvas.paint(placed, paint);
+        }
+    });
+}
+
+// One out-of-line copy of software rounding for the cold clipped-origin path,
+// keeping `whole::round`'s `#[inline(always)]` body from multiplying on Xtensa.
+#[cold]
+#[inline(never)]
+fn round_offset_i32(value: f32) -> i32 {
+    whole::to_i32(whole::round(value))
+}
+
+// Whole-pixel canvas offset from the text origin to the clip origin.
+#[cold]
+#[inline(never)]
+fn origin_offset(origin: Point, clip: Point, motion: TextMotion) -> (i32, i32) {
+    let axis = |from: f32, to: f32| match motion {
+        TextMotion::Static => round_offset_i32(from).saturating_sub(round_offset_i32(to)),
+        TextMotion::Animated => round_offset_i32(from - to),
+    };
+    (axis(origin.x, clip.x), axis(origin.y, clip.y))
 }
 
 // The cache of a raster made while the renderer's is in use elsewhere. Out

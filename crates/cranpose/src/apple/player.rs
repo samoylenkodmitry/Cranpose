@@ -10,13 +10,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use block2::RcBlock;
 use cranpose_services::{
     AudioRole, CueGroup, DecodedFrames, FrameInfo, FrameProducer, LoadControl, MediaItem,
     PlaybackParameters, PlayerBackend, PlayerBackendFactory, PlayerCapabilities, PlayerError,
     PlayerSink, PlayerState, TrackSelectionParameters, VideoCodec, VideoContainer, VideoRotation,
     set_platform_player_factory, video_frame_from_pixel_buffer_ptr,
 };
-use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
+use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, runtime::Bool};
 use objc2_av_foundation::{
     AVPlayer, AVPlayerItem, AVPlayerItemLegibleOutput, AVPlayerItemStatus, AVPlayerItemVideoOutput,
     AVPlayerTimeControlStatus,
@@ -106,6 +107,14 @@ fn probe_apple_capabilities() -> PlayerCapabilities {
     }
 }
 
+// A seek not yet finished by AVPlayer: its generation among the session's
+// seeks and the position it goes to.
+#[derive(Clone, Copy)]
+struct SeekInFlight {
+    generation: u64,
+    position: Duration,
+}
+
 struct ActiveSession {
     player: Retained<AVPlayer>,
     item: Retained<AVPlayerItem>,
@@ -124,6 +133,10 @@ struct ActiveSession {
     metadata_published: bool,
     pending_frame_deadline: Option<Instant>,
     pending_seek_target: Option<Duration>,
+    // The number of seeks issued by the session, which is the generation of
+    // the latest one.
+    seeks: u64,
+    seek_in_flight: Option<SeekInFlight>,
     frame_sequence: u64,
     last_state: Option<PlayerState>,
     last_loading: Option<bool>,
@@ -132,6 +145,21 @@ struct ActiveSession {
 }
 
 impl ActiveSession {
+    // The session's position for an item time of `item_time`. During a seek
+    // not yet finished by AVPlayer it is the seek's target, because AVPlayer
+    // can still report the time before the seek. Otherwise it is the item's
+    // time.
+    fn position_at(&self, item_time: CMTime) -> Duration {
+        self.seek_in_flight.map_or_else(
+            || {
+                cm_time_to_duration(item_time)
+                    .unwrap_or(Duration::ZERO)
+                    .saturating_sub(self.clip_start)
+            },
+            |seek| seek.position,
+        )
+    }
+
     fn teardown(&mut self) {
         self.observer.detach();
         unsafe {
@@ -189,7 +217,9 @@ impl ApplePlayerWorker {
             let active_wait = self.needs_active_tick().then_some(ACTIVE_POLL_INTERVAL);
             self.control.park_until(active_wait, || {
                 self.session.as_ref().is_some_and(|s| {
-                    s.signal.ended.load(Ordering::Acquire)
+                    s.seek_in_flight
+                        .is_some_and(|seek| s.signal.seek_landed(seek.generation))
+                        || s.signal.ended.load(Ordering::Acquire)
                         || s.signal
                             .failed
                             .lock()
@@ -236,9 +266,7 @@ impl ApplePlayerWorker {
             if let Some(session) = &mut self.session {
                 session.active_sidecar =
                     apply_track_selection(&session.item, &self.track_selection, &session.sidecars);
-                let pos = cm_time_to_duration(unsafe { session.item.currentTime() })
-                    .unwrap_or(Duration::ZERO)
-                    .saturating_sub(session.clip_start);
+                let pos = session.position_at(unsafe { session.item.currentTime() });
                 Self::publish_sidecar_cue(session, &self.sink, pos);
             }
         }
@@ -276,6 +304,10 @@ impl ApplePlayerWorker {
             .clipping
             .map_or(Duration::ZERO, |clip| clip.start_position);
         let target_start = clip_start.saturating_add(start_position);
+        let start_seek = (!target_start.is_zero()).then_some(SeekInFlight {
+            generation: 1,
+            position: start_position,
+        });
         let (producer, decoded_frames) = DecodedFrames::channel(FRAME_QUEUE_DEPTH);
         let (wake_lock, wake_cv) = self.control.wake_pair();
         let signal = ItemSignal::new(wake_lock, wake_cv);
@@ -297,12 +329,8 @@ impl ApplePlayerWorker {
             let player = AVPlayer::initWithPlayerItem(AVPlayer::alloc(mtm), Some(&item));
             player.setAutomaticallyWaitsToMinimizeStalling(true);
             player.setVolume(self.effective_volume());
-            if !target_start.is_zero() {
-                player.seekToTime_toleranceBefore_toleranceAfter(
-                    cm_time(target_start),
-                    cm_time_zero(),
-                    cm_time_zero(),
-                );
+            if let Some(seek) = start_seek {
+                seek_exactly(&player, &signal, target_start, seek.generation);
             }
             (
                 player,
@@ -333,6 +361,8 @@ impl ApplePlayerWorker {
             metadata_published: false,
             pending_frame_deadline: Some(Instant::now() + INITIAL_FRAME_WAIT_LIMIT),
             pending_seek_target: (!target_start.is_zero()).then_some(target_start),
+            seeks: u64::from(start_seek.is_some()),
+            seek_in_flight: start_seek,
             frame_sequence: 0,
             last_state: Some(PlayerState::Buffering),
             last_loading: Some(true),
@@ -365,13 +395,12 @@ impl ApplePlayerWorker {
         session.producer.clear();
         session.pending_frame_deadline = Some(Instant::now() + INITIAL_FRAME_WAIT_LIMIT);
         session.pending_seek_target = Some(target);
-        unsafe {
-            session.player.seekToTime_toleranceBefore_toleranceAfter(
-                cm_time(target),
-                cm_time_zero(),
-                cm_time_zero(),
-            );
-        }
+        session.seeks += 1;
+        session.seek_in_flight = Some(SeekInFlight {
+            generation: session.seeks,
+            position,
+        });
+        seek_exactly(&session.player, &session.signal, target, session.seeks);
         let buffered = buffered_position_of(&session.item).saturating_sub(session.clip_start);
         self.sink.set_progress(position, buffered);
         Self::publish_sidecar_cue(session, &self.sink, position);
@@ -511,13 +540,16 @@ impl ApplePlayerWorker {
             sink.set_loading(waiting);
         }
 
+        let signal = &session.signal;
+        let landed = session
+            .seek_in_flight
+            .take_if(|seek| signal.seek_landed(seek.generation))
+            .is_some();
         let item_time = unsafe { session.item.currentTime() };
         Self::pull_video_frame(session, item_time);
 
-        if session.last_progress_at.elapsed() >= PROGRESS_INTERVAL {
-            let pos = cm_time_to_duration(item_time)
-                .unwrap_or(Duration::ZERO)
-                .saturating_sub(session.clip_start);
+        if landed || session.last_progress_at.elapsed() >= PROGRESS_INTERVAL {
+            let pos = session.position_at(item_time);
             let buffered = buffered_position_of(&session.item).saturating_sub(session.clip_start);
             sink.set_progress(pos, buffered);
             session.last_progress_at = Instant::now();
@@ -579,5 +611,21 @@ impl ApplePlayerWorker {
             session.pending_frame_deadline = None;
             session.pending_seek_target = None;
         }
+    }
+}
+
+// Seeks `player` to `target` with no tolerance. The handler tells `signal`
+// that the seek of `generation` finished, or gave way to a later seek or
+// operation.
+fn seek_exactly(player: &AVPlayer, signal: &Arc<ItemSignal>, target: Duration, generation: u64) {
+    let signal = Arc::clone(signal);
+    let landed = RcBlock::new(move |_finished: Bool| signal.land_seek(generation));
+    unsafe {
+        player.seekToTime_toleranceBefore_toleranceAfter_completionHandler(
+            cm_time(target),
+            cm_time_zero(),
+            cm_time_zero(),
+            &landed,
+        );
     }
 }
