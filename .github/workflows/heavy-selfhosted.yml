@@ -82,7 +82,7 @@ jobs:
         run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
 
   feature-tests-mac:
-    name: feature tests: localization & watchOS (mac)
+    name: feature tests, localization and watchOS (mac)
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 65
@@ -129,7 +129,7 @@ jobs:
         run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
 
   feature-tests-ui-mac:
-    name: feature tests: core & UI (mac)
+    name: feature tests, core and UI (mac)
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 65
@@ -164,7 +164,7 @@ jobs:
         run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
 
   feature-tests-platform-mac:
-    name: feature tests: platform & IDE (mac)
+    name: feature tests, platform and IDE (mac)
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 65
