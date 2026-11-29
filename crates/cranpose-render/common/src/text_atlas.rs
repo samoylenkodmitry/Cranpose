@@ -2,7 +2,7 @@
 //! atlas of their masks.
 
 use cranpose_ui::{Color, text::TextMotion};
-use cranpose_ui_graphics::whole;
+use cranpose_ui_graphics::{Point, whole};
 
 use crate::{
     glyph_mask::{GlyphMaskCache, GlyphMaskKey},
@@ -49,11 +49,13 @@ pub fn collect_solid_text_atlas_run(
     {
         return None;
     }
-    let origin = request.origin;
+    // Place glyphs from the text's own origin: the returned coordinates are
+    // relative to the text's top left corner and cached independent of where
+    // the text sits on screen.
     visit_placed_glyphs(
         request.layout,
         &paints,
-        (origin, request.scale),
+        (Point::ZERO, request.scale),
         TextMotion::Static,
         |glyph| {
             let Some(color) = glyph.paint.solid_color() else {
@@ -67,8 +69,8 @@ pub fn collect_solid_text_atlas_run(
             };
             out.push(AtlasGlyph {
                 key,
-                x: whole::to_i32(whole::round(glyph.x - origin.x)) + mask.left,
-                y: whole::to_i32(whole::round(glyph.y - origin.y)) + mask.top,
+                x: whole::to_i32(whole::round(glyph.x)) + mask.left,
+                y: whole::to_i32(whole::round(glyph.y)) + mask.top,
                 width: mask.width,
                 height: mask.height,
                 color,

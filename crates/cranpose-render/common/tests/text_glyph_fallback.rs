@@ -419,3 +419,46 @@ fn a_prepared_text_takes_the_line_height_of_the_faces_it_draws_in() {
         in_latin.alignment_lines().first_baseline()
     );
 }
+
+#[test]
+fn solid_text_atlas_run_placements_are_independent_of_request_origin() {
+    let (fonts, family, _) = font_set();
+    let text = AnnotatedString::from("Sphinx of black quartz, judge my vow 0123456789");
+    let base_style = TextStyle {
+        span_style: style(&family, FontWeight::NORMAL),
+        ..Default::default()
+    };
+    let prepared = prepare(&text, &base_style, &fonts);
+    let at_origin = |x: f32, y: f32| {
+        let mut glyphs = Vec::new();
+        collect_solid_text_atlas_run(
+            TextRasterRequest::new(
+                &prepared.layout,
+                &text,
+                Rect {
+                    x,
+                    y,
+                    width: 320.0,
+                    height: 48.0,
+                },
+                &base_style,
+                Color::BLACK,
+                1.0,
+            ),
+            &mut GlyphMaskCache::with_capacity_at_least_one(128),
+            &mut glyphs,
+        )
+        .expect("solid text produces atlas glyphs");
+        glyphs
+    };
+
+    let at_zero = at_origin(0.0, 0.0);
+    assert!(!at_zero.is_empty());
+    for (x, y) in [(0.4, 0.4), (113.0, 200.0), (257.5, 419.5), (1024.0, 513.0)] {
+        assert_eq!(
+            at_origin(x, y),
+            at_zero,
+            "atlas glyph placements from the text's top left corner must not depend on request origin ({x}, {y})"
+        );
+    }
+}
