@@ -25,8 +25,8 @@ use crate::{
     effect_renderer::{BlurDest, BlurSpec, CompositeSampleMode, EffectRenderer},
     fixed_pipeline::{FixedPipeline, FixedPipelineJob},
     frame::{
-        ClearedImages, DeviceRect, FrameDamages, FrameExecutor, FrameRecording, Held, ImageContent,
-        Repaint, StageSideScratch, SwapchainHistory, Window,
+        DeviceRect, FrameExecutor, FrameRecording, Held, ImageContent, Repaint, StageSideScratch,
+        Window,
     },
     frame_graph::{
         BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy,
@@ -601,10 +601,7 @@ pub(crate) struct GpuRenderer {
     pub(crate) ablation: Ablation,
     pub(crate) ablation_frames: u32,
     pub(crate) nesting_overflow_reported: bool,
-    frame_damages: FrameDamages,
-    damage_pool: crate::frame::DamageRectsPool,
-    swapchain: SwapchainHistory,
-    cleared: ClearedImages,
+    pub(crate) damage: PresentDamage,
     // Last window-fill colour and its 1x1 target.
     pub(crate) window_fill: Option<(wgpu::Color, Rc<OffscreenTarget>)>,
     pub(crate) gates: admission_gate::AdmissionGates,
@@ -865,10 +862,7 @@ impl GpuRenderer {
             ablation: Ablation::default(),
             ablation_frames: 0,
             nesting_overflow_reported: false,
-            frame_damages: FrameDamages::default(),
-            damage_pool: crate::frame::DamageRectsPool::default(),
-            swapchain: SwapchainHistory::default(),
-            cleared: ClearedImages::default(),
+            damage: PresentDamage::default(),
             window_fill: None,
             gates: admission_gate::AdmissionGates::default(),
             transparent_sources: HashMap::default(),
@@ -1281,7 +1275,7 @@ impl GpuRenderer {
     ) -> Result<(), String> {
         let (width, height) = viewport;
         let (output_mode, output_view, image) = (output.mode, output.view, output.image);
-        returns.recycled_damage = self.note_damage(&packet, viewport);
+        self.note_damage(&packet, viewport, returns);
         let cancel_reason = if packet.renderer_epoch != self.renderer_epoch {
             Some(CancelReason::RendererEpoch)
         } else if packet.surface_epoch != surface_epoch {
@@ -1321,14 +1315,12 @@ impl GpuRenderer {
             image,
         );
         if !admits(plan.as_ref(), &packet) {
-            if let Some(composition) = frame_root.into_composition() {
-                self.composition_target = Some(composition);
-            }
-            Self::cancel_packet(packet, CancelReason::NeedsWhole, returns);
+            self.reject_unadmitted_plan(plan, frame_root, packet, returns);
             return Ok(());
         }
         returns.target = plan.as_ref().map(|plan| plan.drawn(&packet));
-        let repaint = count_damage(plan.as_ref(), (width, height), &self.frame_stats);
+        count_damage(plan.as_ref(), (width, height), &self.frame_stats);
+        let repaint = plan.as_ref().map_or(&Repaint::Whole, |plan| &plan.repaint);
         let root = frame_root.target();
         let screenshot_bind_group = output_view.and_then(|_| {
             matches!(output_mode, OutputMode::Screenshot).then(|| {
@@ -1337,7 +1329,7 @@ impl GpuRenderer {
             })
         });
         let output = frame_root.output(output_view, screenshot_bind_group.as_ref());
-        let submitted = self.render_graph(submit, root, packet, &repaint, returns, output);
+        let submitted = self.render_graph(submit, root, packet, repaint, returns, output);
         #[cfg(not(target_arch = "wasm32"))]
         self.effect_renderer
             .compiler()
@@ -1425,6 +1417,9 @@ impl GpuRenderer {
             overlay: packet.overlay,
         });
         returns.recycled_culled = packet.culled.and_then(crate::frame::SharedRects::into_arc);
+        if returns.recycled_damage.is_none() {
+            returns.recycled_damage = packet.damage.damage.into_unique_producer_arc();
+        }
         returns.frame_id = packet.frame_id;
         returns.outcome = PresentOutcome::Cancelled(reason);
     }
@@ -1463,6 +1458,7 @@ impl GpuRenderer {
                 + self.pass_scratch.glyph_instances.turned.capacity(),
             layer_cache_len: self.layer_cache.len(),
             layer_cache_bytes: self.layer_cache.bytes(),
+            render_damage_allocations: self.damage.pool.allocations(),
             ..DebugCpuAllocationStats::default()
         }
     }
@@ -2855,6 +2851,7 @@ mod damage_plan;
 mod frame_history;
 mod frame_submit;
 mod frame_uploads;
+pub(crate) use damage_plan::{PresentDamage, ShowsResult};
 use damage_plan::{admits, count_damage};
 use frame_history::FrameHistory;
 pub use frame_history::frames_presented;

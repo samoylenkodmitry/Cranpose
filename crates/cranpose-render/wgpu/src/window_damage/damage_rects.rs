@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{Damage, DeviceRect, PacketDamage};
+use super::{Damage, DeviceRect, Held, PacketDamage, Repaint};
 
 // The most rects a frame's damage keeps apart: changes far apart, such as
 // a clock at the top, counters over a dashboard and a caret at the bottom,
@@ -167,30 +167,105 @@ impl DamageRects {
     }
 }
 
-// Maximum number of spare `Arc<DamageRects>` buffers kept between frames.
+// Maximum number of spare `Arc<OwnedRects>` buffers kept between frames.
 const MAX_POOLED_RECTS: usize = 16;
 
-// Bounded pool of uniquely owned `Arc<DamageRects>` buffers recycled across
-// frames so sharing immutable damage across producer and present histories
-// allocates only during warmup.
-#[derive(Default)]
+// Which thread owns a pooled `DamageRects` buffer. Producer buffers always
+// return to the producer pool via `RenderReturns`; render buffers stay in the
+// render pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PoolOwner {
+    Producer,
+    Render,
+}
+
+// `DamageRects` paired with the pool that owns its heap slot. The 1-byte
+// owner fits inside `DamageRects`'s tail padding (516 B total).
+#[derive(Debug)]
+pub(crate) struct OwnedRects {
+    owner: PoolOwner,
+    rects: DamageRects,
+}
+
+impl OwnedRects {
+    fn empty(owner: PoolOwner) -> Self {
+        Self {
+            owner,
+            rects: DamageRects::EMPTY,
+        }
+    }
+
+    pub(crate) fn owner(&self) -> PoolOwner {
+        self.owner
+    }
+
+    pub(crate) fn rects(&self) -> &DamageRects {
+        &self.rects
+    }
+
+    pub(crate) fn rects_mut(&mut self) -> &mut DamageRects {
+        &mut self.rects
+    }
+}
+
+impl std::ops::Deref for OwnedRects {
+    type Target = DamageRects;
+
+    fn deref(&self) -> &Self::Target {
+        &self.rects
+    }
+}
+
+// Bounded pool of uniquely owned `Arc<OwnedRects>` buffers recycled on the
+// thread that created them so sharing immutable damage across producer and
+// present histories allocates only during warmup.
 pub(crate) struct DamageRectsPool {
-    spare: Vec<Arc<DamageRects>>,
+    owner: PoolOwner,
+    spare: Vec<Arc<OwnedRects>>,
+    allocations: u64,
 }
 
 impl DamageRectsPool {
-    pub(crate) fn take(&mut self) -> Arc<DamageRects> {
+    pub(crate) fn producer() -> Self {
+        Self {
+            owner: PoolOwner::Producer,
+            spare: Vec::new(),
+            allocations: 0,
+        }
+    }
+
+    pub(crate) fn render() -> Self {
+        Self {
+            owner: PoolOwner::Render,
+            spare: Vec::new(),
+            allocations: 0,
+        }
+    }
+
+    pub(crate) fn owner(&self) -> PoolOwner {
+        self.owner
+    }
+
+    pub(crate) fn allocations(&self) -> u64 {
+        self.allocations
+    }
+
+    pub(crate) fn take(&mut self) -> Arc<OwnedRects> {
         while let Some(mut buf) = self.spare.pop() {
-            if let Some(rects) = Arc::get_mut(&mut buf) {
-                rects.clear();
+            if let Some(owned) = Arc::get_mut(&mut buf) {
+                owned.rects.clear();
                 return buf;
             }
         }
-        Arc::new(DamageRects::EMPTY)
+        self.allocations += 1;
+        Arc::new(OwnedRects::empty(self.owner))
     }
 
-    pub(crate) fn give(&mut self, buf: Arc<DamageRects>) {
-        if Arc::strong_count(&buf) == 1 && self.spare.len() < MAX_POOLED_RECTS {
+    pub(crate) fn give(&mut self, buf: Arc<OwnedRects>) {
+        if buf.owner == self.owner
+            && Arc::strong_count(&buf) == 1
+            && self.spare.len() < MAX_POOLED_RECTS
+        {
             self.spare.push(buf);
         }
     }
@@ -207,6 +282,18 @@ impl DamageRectsPool {
         }
     }
 
+    pub(crate) fn give_repaint(&mut self, repaint: Repaint) {
+        if let Repaint::Window(rects) = repaint {
+            self.give_shared(rects);
+        }
+    }
+
+    pub(crate) fn give_held(&mut self, held: Option<Held>) {
+        if let Some(held) = held {
+            self.give_damage(held.into_stand_ins());
+        }
+    }
+
     pub(crate) fn give_packet(&mut self, packet: PacketDamage) {
         self.give_damage(packet.damage);
     }
@@ -216,7 +303,7 @@ impl DamageRectsPool {
 // empty part allocates nothing and cloning a non-empty part copies only an
 // 8-byte pointer instead of 512 bytes.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct SharedRects(Option<Arc<DamageRects>>);
+pub(crate) struct SharedRects(Option<Arc<OwnedRects>>);
 
 impl PartialEq for SharedRects {
     fn eq(&self, other: &Self) -> bool {
@@ -227,7 +314,7 @@ impl PartialEq for SharedRects {
 impl SharedRects {
     pub(crate) const EMPTY: Self = Self(None);
 
-    pub(crate) fn from_arc(rects: Arc<DamageRects>) -> Self {
+    pub(crate) fn from_arc(rects: Arc<OwnedRects>) -> Self {
         if rects.is_empty() {
             Self(None)
         } else {
@@ -240,55 +327,84 @@ impl SharedRects {
             return Self::EMPTY;
         }
         let mut buf = pool.take();
-        Arc::make_mut(&mut buf).assign(rects);
+        Arc::get_mut(&mut buf)
+            .expect("pooled rects buffer is uniquely owned")
+            .rects_mut()
+            .assign(rects);
         Self(Some(buf))
     }
 
+    // Shares `self` directly when it already belongs to `pool`'s owner; else
+    // copies its rects into a buffer owned by `pool` so long-lived render
+    // state never retains a producer buffer past `FrameDamages`.
+    pub(crate) fn clone_for_owner(&self, pool: &mut DamageRectsPool) -> Self {
+        let Some(arc) = self.0.as_ref() else {
+            return Self::EMPTY;
+        };
+        if arc.owner == pool.owner() {
+            Self(Some(Arc::clone(arc)))
+        } else {
+            Self::from_rects(arc.rects(), pool)
+        }
+    }
+
     pub(crate) fn as_slice(&self) -> &[DeviceRect] {
-        self.0.as_deref().map_or(&[], DamageRects::as_slice)
+        self.0
+            .as_deref()
+            .map_or(&[], |owned| owned.rects.as_slice())
     }
 
     pub(crate) fn as_rects(&self) -> Option<&DamageRects> {
-        self.0.as_deref()
+        self.0.as_deref().map(OwnedRects::rects)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.as_deref().is_none_or(DamageRects::is_empty)
+        self.0.as_deref().is_none_or(|owned| owned.rects.is_empty())
     }
 
     pub(crate) fn pixels(&self) -> f32 {
-        self.0.as_deref().map_or(0.0, DamageRects::pixels)
+        self.0.as_deref().map_or(0.0, |owned| owned.rects.pixels())
     }
 
     pub(crate) fn bounds(&self) -> Option<DeviceRect> {
-        self.0.as_deref().and_then(DamageRects::bounds)
+        self.0.as_deref().and_then(|owned| owned.rects.bounds())
     }
 
     pub(crate) fn covers(&self, rects: &DamageRects) -> bool {
         self.0
             .as_deref()
-            .map_or_else(|| rects.is_empty(), |held| held.covers(rects))
+            .map_or_else(|| rects.is_empty(), |owned| owned.rects.covers(rects))
     }
 
-    pub(crate) fn into_arc(self) -> Option<Arc<DamageRects>> {
+    pub(crate) fn into_arc(self) -> Option<Arc<OwnedRects>> {
         self.0
+    }
+
+    pub(crate) fn into_unique_arc(self, owner: PoolOwner) -> Option<Arc<OwnedRects>> {
+        self.0
+            .filter(|buf| buf.owner() == owner && Arc::strong_count(buf) == 1)
     }
 
     pub(crate) fn make_mut(&mut self, pool: &mut DamageRectsPool) -> &mut DamageRects {
         let needs_copy = self
             .0
             .as_ref()
-            .is_some_and(|arc| Arc::strong_count(arc) > 1);
+            .is_some_and(|arc| arc.owner != pool.owner() || Arc::strong_count(arc) > 1);
         if needs_copy {
             let mut fresh = pool.take();
             if let Some(old) = self.0.as_deref() {
-                Arc::make_mut(&mut fresh).assign(old);
+                Arc::get_mut(&mut fresh)
+                    .expect("pooled rects buffer is uniquely owned")
+                    .rects_mut()
+                    .assign(old.rects());
             }
             self.0 = Some(fresh);
         } else if self.0.is_none() {
             self.0 = Some(pool.take());
         }
-        Arc::make_mut(self.0.as_mut().expect("shared rects slot populated"))
+        Arc::get_mut(self.0.as_mut().expect("shared rects slot populated"))
+            .expect("shared rects slot is uniquely owned")
+            .rects_mut()
     }
 }
 

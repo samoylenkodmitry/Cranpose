@@ -14,7 +14,9 @@ use crate::{
         LayerMotion, LayerScene, LayerSceneRecycler, ShownRecord, collect_overlay, collect_root,
     },
     fill_budget::FreshFillLimit,
-    frame::{Damage, DamageRects, DamageRectsPool, ImageContent, PacketDamage, SharedRects},
+    frame::{
+        Damage, DamageRects, DamageRectsPool, ImageContent, OwnedRects, PacketDamage, SharedRects,
+    },
     frame_packet::{
         CancelReason, FramePacket, FrameSceneStorage, MAX_FRAMES_IN_FLIGHT, PresentOutcome,
         RenderReturns,
@@ -89,6 +91,8 @@ pub(crate) struct RendererFrontend {
     // a frame draws the stand-ins of the frame its target holds again only
     // once the count moved. `None` while no renderer counts them.
     pub(crate) landings: Option<u64>,
+    // Offline swapchain damage-planning state for GPU-free presenting benches.
+    present_sim: Option<Box<(crate::render::PresentDamage, u32)>>,
 }
 
 impl RendererFrontend {
@@ -162,12 +166,13 @@ impl RendererFrontend {
             target: TargetState::default(),
             overlay_target: TargetState::default(),
             window: WindowPackets::default(),
-            damage_pool: DamageRectsPool::default(),
+            damage_pool: DamageRectsPool::producer(),
             predict_scratch: DamageRects::default(),
             uncull_next: false,
             surface_epoch: 0,
             backdrops: false,
             landings: None,
+            present_sim: None,
         }
     }
 
@@ -239,10 +244,14 @@ impl RendererFrontend {
         self.returned_scenes = self.returned_scenes.saturating_sub(1);
         // The region starts from the areas the targets drew the changed
         // records in, which their ends add the new areas to.
-        let mut cull: Option<Arc<DamageRects>> = None;
+        let mut cull: Option<Arc<OwnedRects>> = None;
         if window {
             let mut region = self.damage_pool.take();
-            if self.cull_region(Arc::make_mut(&mut region)) {
+            if self.cull_region(
+                Arc::get_mut(&mut region)
+                    .expect("cull buffer is uniquely owned")
+                    .rects_mut(),
+            ) {
                 cull = Some(region);
             } else {
                 self.damage_pool.give(region);
@@ -354,7 +363,7 @@ impl RendererFrontend {
         (width, height, root_scale): (u32, u32, f32),
         purpose: PacketFor,
         (overlay, overlay_damage): (Option<&LayerScene>, &Damage),
-        (damage, cull): (&mut PacketDamage, &mut Option<Arc<DamageRects>>),
+        (damage, cull): (&mut PacketDamage, &mut Option<Arc<OwnedRects>>),
     ) -> Box<LayerScene> {
         let window = purpose == PacketFor::Window;
         let viewport = (width, height);
@@ -362,7 +371,9 @@ impl RendererFrontend {
         let next = self.frame_sequence.wrapping_add(1);
         if let Some(region) = cull.as_mut()
             && !self.widen_by_predicted_repaint(
-                Arc::make_mut(region),
+                Arc::get_mut(region)
+                    .expect("cull buffer is uniquely owned")
+                    .rects_mut(),
                 next,
                 damage.since,
                 overlay_damage,
@@ -440,7 +451,7 @@ impl RendererFrontend {
             }
             recycler.recycle(root);
             if repainted && !again {
-                Arc::make_mut(region).add_all(&repaint);
+                Self::grow_cull(region, &repaint);
             } else {
                 Self::drop_cull(&mut self.damage_pool, cull);
             }
@@ -454,7 +465,14 @@ impl RendererFrontend {
         root
     }
 
-    fn drop_cull(pool: &mut DamageRectsPool, cull: &mut Option<Arc<DamageRects>>) {
+    fn grow_cull(region: &mut Arc<OwnedRects>, repaint: &DamageRects) {
+        Arc::get_mut(region)
+            .expect("cull buffer is uniquely owned")
+            .rects_mut()
+            .add_all(repaint);
+    }
+
+    fn drop_cull(pool: &mut DamageRectsPool, cull: &mut Option<Arc<OwnedRects>>) {
         if let Some(dropped) = cull.take() {
             pool.give(dropped);
         }
@@ -654,6 +672,31 @@ impl RendererFrontend {
         self.kept_packet = Some(packet);
     }
 
+    // Completes a `shows_scene` check: returns any displaced damage buffer,
+    // then recycles `packet` when shown or keeps it for the draw that follows.
+    pub(crate) fn finish_shows(
+        &mut self,
+        packet: FramePacket,
+        outcome: crate::render::ShowsResult,
+    ) -> bool {
+        match outcome {
+            crate::render::ShowsResult::Shown(displaced) => {
+                if let Some(buf) = displaced {
+                    self.damage_pool.give(buf);
+                }
+                self.recycle(packet);
+                true
+            }
+            crate::render::ShowsResult::Changed(displaced) => {
+                if let Some(buf) = displaced {
+                    self.damage_pool.give(buf);
+                }
+                self.keep_packet(packet);
+                false
+            }
+        }
+    }
+
     // Gives the scene of a packet nothing drew back to the recyclers. The
     // next window packet changes against what the packet changed against.
     pub(crate) fn recycle(&mut self, packet: FramePacket) {
@@ -674,6 +717,54 @@ impl RendererFrontend {
     // target's frame go.
     pub(crate) fn forget_held(&mut self) {
         self.window.hold(None, &mut self.damage_pool);
+    }
+
+    pub(crate) fn fill_cpu_allocation_stats(&self, stats: &mut crate::DebugCpuAllocationStats) {
+        stats.scene_graph_node_count = self.scene.store().node_count();
+        stats.scene_graph_heap_bytes = self.scene.store().heap_bytes();
+        stats.scene_hits = self.scene.hit_storage();
+        stats.producer_damage_allocations = self.damage_pool.allocations();
+        if let Some(sim) = self.present_sim.as_deref() {
+            stats.render_damage_allocations = sim.0.pool.allocations();
+        }
+    }
+
+    // Runs `packet` through `PresentDamage::simulate_swapchain_present` on a
+    // kept swapchain of `images` images and folds the returns back in. If the
+    // image refuses a culled packet, rebuilds and presents the whole packet.
+    pub(crate) fn present_held_packet(
+        &mut self,
+        mut packet: FramePacket,
+        images: u32,
+    ) -> PresentOutcome {
+        let images = images.max(1);
+        let (width, height) = packet.viewport;
+        let (renderer_epoch, surface_epoch) = (packet.renderer_epoch, packet.surface_epoch);
+        loop {
+            let sim = self
+                .present_sim
+                .get_or_insert_with(|| Box::new((crate::render::PresentDamage::default(), 0)));
+            let index = sim.1 % images;
+            let image = crate::frame::PresentedImage {
+                index,
+                kept: true,
+                images,
+            };
+            let returns = sim.0.simulate_swapchain_present(packet, image);
+            let outcome = returns.outcome;
+            if outcome == PresentOutcome::Presented {
+                sim.1 = sim.1.wrapping_add(1);
+            }
+            self.apply_returns(returns);
+            if outcome != PresentOutcome::Cancelled(CancelReason::NeedsWhole) {
+                return outcome;
+            }
+            let Some(whole) = self.build_frame_packet(width, height, renderer_epoch, surface_epoch)
+            else {
+                return outcome;
+            };
+            packet = whole;
+        }
     }
 
     pub(crate) fn apply_returns(&mut self, returns: RenderReturns) {

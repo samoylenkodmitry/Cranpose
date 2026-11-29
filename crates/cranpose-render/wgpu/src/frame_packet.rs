@@ -5,7 +5,7 @@ use cranpose_render_common::scene_store::SceneVersion;
 use crate::{
     collect::{ChildLayer, LayerScene},
     fill_budget::FreshFillLimit,
-    frame::{Damage, DamageRects, PacketDamage, SharedRects},
+    frame::{Damage, OwnedRects, PacketDamage, SharedRects},
     scene::{
         BackdropLayer, CompositorScene, DrawOp, EffectLayer, ImageDraw, RunDraw, ShadowDraw,
         TextDraw,
@@ -206,10 +206,10 @@ pub(crate) struct RenderReturns {
     // The oldest packet the window's next frame finds in its target, and
     // the parts it draws again; `None` when a target holds none known.
     pub(crate) held: Option<HeldWindow>,
-    // Displaced or returned `Arc<DamageRects>` buffers sent back to the
-    // producer's pool so steady frames never allocate.
-    pub(crate) recycled_damage: Option<Arc<DamageRects>>,
-    pub(crate) recycled_culled: Option<Arc<DamageRects>>,
+    // Displaced or returned producer `Arc<OwnedRects>` buffers sent back to
+    // the producer's pool so steady frames never allocate.
+    pub(crate) recycled_damage: Option<Arc<OwnedRects>>,
+    pub(crate) recycled_culled: Option<Arc<OwnedRects>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) timings: PresentTimings,
 }

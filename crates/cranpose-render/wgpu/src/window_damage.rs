@@ -20,7 +20,7 @@ pub(crate) use cleared_images::{ClearedImages, keeps_copy, whole_when_lighter};
 #[path = "window_damage/damage_rects.rs"]
 mod damage_rects;
 pub(crate) use damage_rects::{
-    DamageRects, DamageRectsPool, DamageRun, MAX_DAMAGE_RECTS, SharedRects,
+    DamageRects, DamageRectsPool, DamageRun, MAX_DAMAGE_RECTS, OwnedRects, PoolOwner, SharedRects,
 };
 #[path = "window_damage/swapchain_history.rs"]
 mod swapchain_history;
@@ -69,7 +69,7 @@ impl Damage {
         match (&mut *self, other) {
             (Self::Part(_), Self::Part(more)) if more.is_empty() => {}
             (Self::Part(rects), Self::Part(more)) if rects.is_empty() => {
-                *rects = more.clone();
+                *rects = more.clone_for_owner(pool);
                 self.settle(viewport, pool);
             }
             (Self::Part(rects), Self::Part(more)) => {
@@ -129,6 +129,22 @@ impl Damage {
             Self::Skipped | Self::Full => Repaint::Whole,
             Self::Part(rects) if rects.is_empty() => Repaint::Nothing,
             Self::Part(rects) => Repaint::Window(rects.clone()),
+        }
+    }
+
+    // Moves this damage into a `Repaint` without bumping refcounts.
+    pub(crate) fn into_repaint(self) -> Repaint {
+        match self {
+            Self::Skipped | Self::Full => Repaint::Whole,
+            Self::Part(rects) if rects.is_empty() => Repaint::Nothing,
+            Self::Part(rects) => Repaint::Window(rects),
+        }
+    }
+
+    pub(crate) fn into_unique_producer_arc(self) -> Option<std::sync::Arc<OwnedRects>> {
+        match self {
+            Self::Part(rects) => rects.into_unique_arc(PoolOwner::Producer),
+            Self::Skipped | Self::Full => None,
         }
     }
 
@@ -245,6 +261,10 @@ impl Held {
             stand_in_pixels: pixels,
             ..self
         }
+    }
+
+    pub(crate) fn into_stand_ins(self) -> Damage {
+        self.stand_ins
     }
 
     // What a window whose one target holds this frame holds: with the parts
@@ -397,12 +417,49 @@ impl FrameDamages {
             .map(|(_, damage)| damage)
     }
 
-    /// Keeps the damage of the packet of `frame`, returning any displaced entry
-    /// so its damage buffer can be recycled.
+    // Keeps the damage of the packet of `frame`, returning any displaced entry
+    // so its damage buffer can be recycled. Noting the same `frame` again is a
+    // no-op so an early `shows` check followed by `render` does not lose the
+    // displaced buffer.
     pub(crate) fn note(&mut self, frame: u64, damage: &PacketDamage) -> Option<PacketDamage> {
-        self.entries[Self::slot(frame)]
-            .replace((frame, damage.clone()))
+        let slot = &mut self.entries[Self::slot(frame)];
+        if slot.as_ref().is_some_and(|(noted, _)| *noted == frame) {
+            return None;
+        }
+        slot.replace((frame, damage.clone()))
             .map(|(_, displaced)| displaced)
+    }
+
+    // Whether `frame` changes nothing against `held`, using `scratch` with no
+    // pool allocations.
+    pub(crate) fn is_unchanged(
+        &self,
+        held: Option<&Held>,
+        frame: &FrameWindow<'_>,
+        scratch: &mut DamageRects,
+    ) -> bool {
+        if self
+            .noted(frame.packet.frame_id)
+            .is_some_and(|packet| packet.damage == Damage::Skipped)
+        {
+            return false;
+        }
+        let Some(held) = held else {
+            return false;
+        };
+        let stand_ins_redraw = held.landings != frame.landings
+            && held.stand_in_pixels != StandInPixels::Final
+            && !held.stand_ins.is_none();
+        if stand_ins_redraw || (held.setting, held.viewport) != (frame.setting, frame.viewport) {
+            return false;
+        }
+        let frame_id = frame.packet.frame_id;
+        if let Some(packet) = self.noted(frame_id)
+            && packet.since == Some(held.frame)
+        {
+            return packet.damage.is_none();
+        }
+        self.union_back(frame_id, held.frame, scratch).is_ok() && scratch.is_empty()
     }
 
     /// What `frame` changes in a target that holds `held`: the damages since
@@ -480,17 +537,31 @@ impl FrameDamages {
         redrawn: &SharedRects,
         pool: &mut DamageRectsPool,
     ) -> Result<SharedRects, NoPart> {
-        // Single-frame fast path: when `frame_id` directly follows `held_frame`
-        // and no stand-ins redraw, share the noted `SharedRects` without copying.
+        // Single-frame fast path: when `frame_id` follows `held_frame` directly
+        // (or across unchanged empty frames) and no stand-ins redraw, share the
+        // noted `SharedRects` without copying or taking a render buffer.
         if redrawn.is_empty()
             && let Some(packet) = self.noted(frame_id)
-            && packet.since == Some(held_frame)
             && let Damage::Part(part) = &packet.damage
         {
-            return Ok(part.clone());
+            let mut cursor = packet.since;
+            for _ in 0..HISTORY {
+                if cursor == Some(held_frame) {
+                    return Ok(part.clone());
+                }
+                match cursor.and_then(|id| self.noted(id)) {
+                    Some(PacketDamage {
+                        since,
+                        damage: Damage::Part(changed),
+                    }) if changed.is_empty() => cursor = *since,
+                    _ => break,
+                }
+            }
         }
         let mut buf = pool.take();
-        let union = std::sync::Arc::make_mut(&mut buf);
+        let union = std::sync::Arc::get_mut(&mut buf)
+            .expect("pooled rects buffer is uniquely owned")
+            .rects_mut();
         match (self.union_back(frame_id, held_frame, union), folded) {
             (Ok(()), _) => {}
             (Err(NoPart::Unknown), Damage::Part(rects)) => {

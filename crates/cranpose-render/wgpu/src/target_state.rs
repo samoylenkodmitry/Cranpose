@@ -19,8 +19,8 @@ use cranpose_ui_graphics::{Point, Rect};
 use crate::{
     collect::{LayerScene, ShownArea},
     frame::{
-        Capture, Damage, DamageRects, DamageRectsPool, DamageRun, DeviceRect, OwnSake, SharedRects,
-        collect_captures, widen,
+        Capture, Damage, DamageRects, DamageRectsPool, DamageRun, DeviceRect, OwnSake, OwnedRects,
+        SharedRects, collect_captures, widen,
     },
 };
 
@@ -349,7 +349,7 @@ pub(crate) struct TargetState {
     setting: Option<TargetSetting>,
     // The frame's damage: from its begin to its end the damage of the old
     // areas, which the end adds the new areas to.
-    damage: Option<Arc<DamageRects>>,
+    damage: Option<Arc<OwnedRects>>,
     // Whether the frame changes the whole window: an area it changes is not
     // known.
     whole: bool,
@@ -397,14 +397,16 @@ impl TargetState {
     }
 
     fn damage_rects(&self) -> &DamageRects {
-        self.damage.as_deref().unwrap_or(&DamageRects::EMPTY)
+        self.damage
+            .as_deref()
+            .map_or(&DamageRects::EMPTY, OwnedRects::rects)
     }
 
-    fn take_cleared_damage(&mut self, pool: &mut DamageRectsPool) -> Arc<DamageRects> {
+    fn take_cleared_damage(&mut self, pool: &mut DamageRectsPool) -> Arc<OwnedRects> {
         if let Some(mut buf) = self.damage.take()
-            && let Some(rects) = Arc::get_mut(&mut buf)
+            && let Some(owned) = Arc::get_mut(&mut buf)
         {
-            rects.clear();
+            owned.rects_mut().clear();
             return buf;
         }
         pool.take()
@@ -447,7 +449,10 @@ impl TargetState {
                 );
             }
             JournalRead::Changes(entries) => {
-                let mut run = Arc::make_mut(&mut buf).run();
+                let mut run = Arc::get_mut(&mut buf)
+                    .expect("target damage buffer is uniquely owned")
+                    .rects_mut()
+                    .run();
                 for entry in entries {
                     if self.whole || self.unknown_before {
                         break;
@@ -498,27 +503,37 @@ impl TargetState {
         if self.damage_rects().pixels() > window_limit {
             return Prediction::Whole;
         }
-        let mut widened = false;
-        for at in 0..self.changed.len() {
+        let mut indices = 0..self.changed.len();
+        let mut first_escaped = None;
+        for at in &mut indices {
             let change = self.changed[at];
             match self.own_area(store, change, Moment::Predicted, setting) {
                 Area::Drawn(pixels) | Area::Composite(pixels) => {
                     let rect = pixels.rect().snap_out();
-                    if !widened {
-                        if self.damage_rects().holds(rect) {
-                            continue;
-                        }
-                        scratch.assign(self.damage_rects());
-                        widened = true;
+                    if !self.damage_rects().holds(rect) {
+                        first_escaped = Some(rect);
+                        break;
                     }
-                    scratch.add(rect);
                 }
                 Area::Hidden => {}
                 Area::Unknown => return Prediction::Whole,
             }
         }
-        if !widened {
+        let Some(first) = first_escaped else {
             return Prediction::Begun;
+        };
+        scratch.assign(self.damage_rects());
+        let mut run = scratch.run();
+        run.add(first);
+        for at in indices {
+            let change = self.changed[at];
+            match self.own_area(store, change, Moment::Predicted, setting) {
+                Area::Drawn(pixels) | Area::Composite(pixels) => {
+                    run.add(pixels.rect().snap_out());
+                }
+                Area::Hidden => {}
+                Area::Unknown => return Prediction::Whole,
+            }
         }
         if scratch.pixels() > window_limit {
             Prediction::Whole
@@ -718,7 +733,10 @@ impl TargetState {
             // The end's adds start a run of their own over the old areas: the
             // merges of the frame's damage follow those areas, not the order
             // the begin merged them in.
-            let mut run = Arc::make_mut(&mut buf).run();
+            let mut run = Arc::get_mut(&mut buf)
+                .expect("target damage buffer is uniquely owned")
+                .rects_mut()
+                .run();
             if let Some(before) = self.lost_root {
                 let now = store
                     .root()
@@ -799,10 +817,16 @@ impl TargetState {
         {
             if Arc::strong_count(buf) > 1 {
                 let mut fresh = pool.take();
-                Arc::make_mut(&mut fresh).assign(buf);
+                Arc::get_mut(&mut fresh)
+                    .expect("pooled rects buffer is uniquely owned")
+                    .rects_mut()
+                    .assign(buf.rects());
                 *buf = fresh;
             }
-            Arc::make_mut(buf).keep_within(window);
+            Arc::get_mut(buf)
+                .expect("target damage buffer is uniquely owned")
+                .rects_mut()
+                .keep_within(window);
         }
         let next = if self.damage_rects().pixels()
             > crate::frame::FULL_SHARE * window.width * window.height

@@ -63,11 +63,15 @@ fn main() {
     let warmup = frames_arg("warmup");
     let frames = frames_arg("frames");
     let density: f32 = arg_or("density", 2.0);
+    let present_images: u32 = arg_or("present-images", 0);
     set_platform_launch_args(Arc::new(launch_args_from_command_line(
         std::env::args().skip(1),
         false,
     )));
-    let window = DesktopWindow::new(density);
+    let window = match present_images {
+        0 => DesktopWindow::new(density),
+        images => DesktopWindow::with_present_images(density, images),
+    };
     begin("start");
     let region = Region::new(GLOBAL);
     let mut shell = start(window);
