@@ -57,7 +57,7 @@ impl LossSignal {
     }
 
     /// Marks the current device lost, as its loss callback does.
-    #[cfg(all(feature = "web", target_arch = "wasm32"))]
+    #[cfg(all(feature = "web-shell", target_arch = "wasm32"))]
     pub(crate) fn report_loss(&self) {
         self.lost.store(self.generation, Ordering::SeqCst);
     }

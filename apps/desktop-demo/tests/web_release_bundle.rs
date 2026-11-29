@@ -2,10 +2,13 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::Value;
+
+static NEXT_TEST_DIR_ID: AtomicU64 = AtomicU64::new(0);
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -20,8 +23,9 @@ fn unique_test_root(workspace_root: &Path) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .expect("system time should follow the Unix epoch")
         .as_nanos();
+    let seq = NEXT_TEST_DIR_ID.fetch_add(1, Ordering::Relaxed);
     workspace_root.join(format!(
-        "target/test-output/web-release-bundle-{}-{nonce}",
+        "target/test-output/web-release-bundle-{}-{nonce}-{seq}",
         std::process::id()
     ))
 }
@@ -240,4 +244,51 @@ fn browser_boot_surface_uses_the_content_addressed_manifest() {
             && workflow.contains("path: ${{ env.CRANPOSE_PAGES_SITE_ROOT }}"),
         "Pages must upload the content-addressed packaged site from a unique runner path"
     );
+}
+
+#[test]
+fn cpu_fallback_bundle_is_content_addressed_separately() {
+    let workspace_root = workspace_root();
+    let test_root = unique_test_root(&workspace_root);
+    let package_dir = test_root.join("pkg");
+    let cpu_dir = package_dir.join("cpu");
+    let index = test_root.join("index.html");
+    fs::create_dir_all(&test_root).expect("test output root should be created");
+    fs::write(&index, "<!doctype html><title>fixture</title>\n")
+        .expect("fixture index should be written");
+
+    let script = workspace_root.join("apps/desktop-demo/package-web.sh");
+    write_fixture(&package_dir, b"gpu-wasm");
+    write_fixture(&cpu_dir, b"cpu-wasm-one");
+    let first_output = test_root.join("site-one");
+    let first_manifest = package_site(&script, &first_output, &package_dir, &index);
+
+    write_fixture(&cpu_dir, b"cpu-wasm-two");
+    let second_output = test_root.join("site-two");
+    let second_manifest = package_site(&script, &second_output, &package_dir, &index);
+
+    assert_eq!(
+        first_manifest["module"], second_manifest["module"],
+        "changing only the CPU fallback must not bust the GPU bundle URL"
+    );
+    let first_cpu = first_manifest["cpu_module"]
+        .as_str()
+        .expect("manifest cpu_module should be a string");
+    let second_cpu = second_manifest["cpu_module"]
+        .as_str()
+        .expect("manifest cpu_module should be a string");
+    assert_ne!(
+        first_cpu, second_cpu,
+        "changing the CPU fallback must invalidate its content-addressed URL"
+    );
+    for (output, manifest) in [
+        (&first_output, &first_manifest),
+        (&second_output, &second_manifest),
+    ] {
+        let cpu_module = Path::new(manifest["cpu_module"].as_str().unwrap());
+        let cpu_wasm = Path::new(manifest["cpu_wasm"].as_str().unwrap());
+        assert_eq!(cpu_module.parent(), cpu_wasm.parent());
+        assert!(output.join(cpu_module).is_file());
+        assert!(output.join(cpu_wasm).is_file());
+    }
 }

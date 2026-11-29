@@ -13,14 +13,15 @@ use std::{
 use cranpose_app_shell::{AppShell, PointerSource};
 use cranpose_foundation::PointerId;
 use cranpose_platform_web::WebPlatform;
-use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_ui::PointerButton;
 use cranpose_ui_graphics::Point;
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{HtmlCanvasElement, PointerEvent};
 
-type App = Rc<RefCell<AppShell<WgpuRenderer>>>;
-type Handler = fn(&Pointers, &PointerEvent, &mut AppShell<WgpuRenderer>, Point);
+use super::renderer::WebRenderer;
+
+type App = Rc<RefCell<AppShell<WebRenderer>>>;
+type Handler = fn(&Pointers, &PointerEvent, &mut AppShell<WebRenderer>, Point);
 
 #[derive(Clone)]
 struct Pointers {
@@ -136,7 +137,7 @@ impl Pointers {
         Ok(())
     }
 
-    fn moved(&self, event: &PointerEvent, app: &mut AppShell<WgpuRenderer>, at: Point) {
+    fn moved(&self, event: &PointerEvent, app: &mut AppShell<WebRenderer>, at: Point) {
         match secondary_id(event) {
             Some(id) => {
                 app.secondary_pointer_moved(id, at.x, at.y, event_ms(event));
@@ -156,7 +157,7 @@ impl Pointers {
     fn mouse_buttons_changed(
         &self,
         event: &PointerEvent,
-        app: &mut AppShell<WgpuRenderer>,
+        app: &mut AppShell<WebRenderer>,
         at: Point,
     ) {
         let held = event.buttons();
@@ -187,7 +188,7 @@ impl Pointers {
         }
     }
 
-    fn pressed(&self, event: &PointerEvent, app: &mut AppShell<WgpuRenderer>, at: Point) {
+    fn pressed(&self, event: &PointerEvent, app: &mut AppShell<WebRenderer>, at: Point) {
         let _ = self.canvas.set_pointer_capture(event.pointer_id());
         if is_mouse(event) {
             self.mouse_buttons_changed(event, app, at);
@@ -205,7 +206,7 @@ impl Pointers {
         }
     }
 
-    fn released(&self, event: &PointerEvent, app: &mut AppShell<WgpuRenderer>, at: Point) {
+    fn released(&self, event: &PointerEvent, app: &mut AppShell<WebRenderer>, at: Point) {
         match secondary_id(event) {
             Some(id) => self.release_secondary(event, app, id, at),
             None if is_mouse(event) => self.mouse_buttons_changed(event, app, at),
@@ -221,7 +222,7 @@ impl Pointers {
         let _ = self.canvas.release_pointer_capture(event.pointer_id());
     }
 
-    fn cancelled(&self, event: &PointerEvent, app: &mut AppShell<WgpuRenderer>, at: Point) {
+    fn cancelled(&self, event: &PointerEvent, app: &mut AppShell<WebRenderer>, at: Point) {
         match secondary_id(event) {
             Some(id) => self.release_secondary(event, app, id, at),
             None => {
@@ -236,7 +237,7 @@ impl Pointers {
     fn release_secondary(
         &self,
         event: &PointerEvent,
-        app: &mut AppShell<WgpuRenderer>,
+        app: &mut AppShell<WebRenderer>,
         id: PointerId,
         at: Point,
     ) {

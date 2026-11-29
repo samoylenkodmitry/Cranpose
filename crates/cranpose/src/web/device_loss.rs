@@ -19,11 +19,14 @@ use std::{
 };
 
 use cranpose_app_shell::AppShell;
-use cranpose_render_wgpu::{DeviceLostHandler, WgpuRenderer};
+use cranpose_render_wgpu::DeviceLostHandler;
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::HtmlCanvasElement;
 
-use super::pipeline_landing::{GpuTarget, PipelineLanding};
+use super::{
+    pipeline_landing::{GpuTarget, PipelineLanding},
+    renderer::WebRenderer,
+};
 use crate::{GpuContext, GpuRequirements, gpu_loss::LossSignal};
 
 /// How long the page draws before the drill loses its device.
@@ -109,8 +112,9 @@ impl WebDeviceLoss {
                 .upgrade()
                 .as_ref()
                 .and_then(|app| app.try_borrow_mut().ok())
+                && let Some(renderer) = app.renderer().as_wgpu()
             {
-                app.renderer().release_gpu();
+                renderer.release_gpu();
             }
             if let Some(extension) = loss.restoring.borrow_mut().take() {
                 restore_after_event(extension);
@@ -199,7 +203,9 @@ impl WebDeviceLoss {
         let (loss, recovery) = (Rc::clone(self), Rc::clone(recovery));
         wasm_bindgen_futures::spawn_local(async move {
             let instance = loss.gpu.borrow().instance.clone();
-            match super::open_device(&instance, &recovery.surface, loss.requirements).await {
+            match super::wgpu_host::open_device(&instance, &recovery.surface, loss.requirements)
+                .await
+            {
                 Ok((adapter, device, queue)) => loss.hand_over(&recovery, adapter, device, queue),
                 Err(error) => {
                     log::error!("[gpu-device] no new device after a loss: {error}");
@@ -235,15 +241,16 @@ impl WebDeviceLoss {
         drop(config);
         {
             let mut app = recovery.app.borrow_mut();
-            let renderer = app.renderer();
-            renderer.set_device_lost_handler(self.handler());
-            renderer.init_gpu(cranpose_render_wgpu::GpuTarget {
-                device: Arc::clone(&device),
-                queue: Arc::clone(&queue),
-                surface_format: view_format,
-                adapter_backend: backend,
-                adapter_downlevel: downlevel,
-            });
+            if let Some(renderer) = app.renderer().as_wgpu() {
+                renderer.set_device_lost_handler(self.handler());
+                renderer.init_gpu(cranpose_render_wgpu::GpuTarget {
+                    device: Arc::clone(&device),
+                    queue: Arc::clone(&queue),
+                    surface_format: view_format,
+                    adapter_backend: backend,
+                    adapter_downlevel: downlevel,
+                });
+            }
             app.request_root_render();
         }
         recovery.surface_dirty.set(true);
@@ -259,7 +266,7 @@ impl WebDeviceLoss {
 
 /// What a recovery hands the next device to.
 pub(crate) struct Recovery {
-    pub(crate) app: Rc<RefCell<AppShell<WgpuRenderer>>>,
+    pub(crate) app: Rc<RefCell<AppShell<WebRenderer>>>,
     pub(crate) surface: Rc<wgpu::Surface<'static>>,
     pub(crate) config: Rc<RefCell<wgpu::SurfaceConfiguration>>,
     pub(crate) surface_dirty: Rc<Cell<bool>>,

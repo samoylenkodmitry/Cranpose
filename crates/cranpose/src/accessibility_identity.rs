@@ -20,7 +20,7 @@ pub(crate) enum AccessibilityIdentityError {
         target_os = "android",
         target_os = "ios",
         all(feature = "desktop-shell", feature = "renderer-wgpu"),
-        all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+        cranpose_web_runtime
     )),
     allow(
         dead_code,

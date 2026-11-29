@@ -7,6 +7,9 @@ PACKAGE_DIR="${2:-$SCRIPT_DIR/pkg}"
 INDEX_HTML="${3:-$SCRIPT_DIR/index.html}"
 MODULE_FILE="$PACKAGE_DIR/desktop_app.js"
 WASM_FILE="$PACKAGE_DIR/desktop_app_bg.wasm"
+CPU_DIR="$PACKAGE_DIR/cpu"
+CPU_MODULE_FILE="$CPU_DIR/desktop_app.js"
+CPU_WASM_FILE="$CPU_DIR/desktop_app_bg.wasm"
 # The exact GLSL of the first screen's WebGL stages, which a release built
 # with first-screen records fetches beside its wasm.
 GLSL_FILE="$PACKAGE_DIR/first_screen_glsl.txt"
@@ -26,12 +29,36 @@ sha256() {
     fi
 }
 
+hash_snippets() {
+    local dir="$1"
+    if [ -d "$dir/snippets" ]; then
+        (
+            cd "$dir"
+            find snippets -type f | LC_ALL=C sort | while IFS= read -r file; do
+                printf '%s\0' "$file"
+                sha256 "$file"
+            done
+        )
+    fi | sha256
+}
+
 for required_file in "$INDEX_HTML" "$MODULE_FILE" "$WASM_FILE" "$FAVICON_FILE" "$TOUCH_ICON_FILE"; do
     if [ ! -f "$required_file" ]; then
         echo "Required web release file is missing: $required_file" >&2
         exit 1
     fi
 done
+
+has_cpu=0
+if [ -f "$CPU_MODULE_FILE" ] || [ -f "$CPU_WASM_FILE" ]; then
+    for required_file in "$CPU_MODULE_FILE" "$CPU_WASM_FILE"; do
+        if [ ! -f "$required_file" ]; then
+            echo "Required CPU fallback web release file is missing: $required_file" >&2
+            exit 1
+        fi
+    done
+    has_cpu=1
+fi
 
 if [ -e "$OUTPUT_DIR" ]; then
     echo "Web release output already exists: $OUTPUT_DIR" >&2
@@ -40,15 +67,7 @@ fi
 
 module_hash="$(sha256 "$MODULE_FILE")"
 wasm_hash="$(sha256 "$WASM_FILE")"
-snippet_hash="$(
-    if [ -d "$PACKAGE_DIR/snippets" ]; then
-        cd "$PACKAGE_DIR"
-        find snippets -type f | LC_ALL=C sort | while IFS= read -r file; do
-            printf '%s\0' "$file"
-            sha256 "$file"
-        done
-    fi | sha256
-)"
+snippet_hash="$(hash_snippets "$PACKAGE_DIR")"
 glsl_hash="$(if [ -f "$GLSL_FILE" ]; then sha256 "$GLSL_FILE"; fi)"
 bundle_hash="$(printf '%s%s%s%s' "$module_hash" "$wasm_hash" "$snippet_hash" "$glsl_hash" | sha256)"
 bundle_relative="assets/$bundle_hash"
@@ -66,6 +85,23 @@ fi
 if [ -f "$GLSL_FILE" ]; then
     cp "$GLSL_FILE" "$bundle_dir/first_screen_glsl.txt"
 fi
+
+cpu_bundle_relative=""
+if [ "$has_cpu" -eq 1 ]; then
+    cpu_module_hash="$(sha256 "$CPU_MODULE_FILE")"
+    cpu_wasm_hash="$(sha256 "$CPU_WASM_FILE")"
+    cpu_snippet_hash="$(hash_snippets "$CPU_DIR")"
+    cpu_bundle_hash="$(printf '%s%s%s' "$cpu_module_hash" "$cpu_wasm_hash" "$cpu_snippet_hash" | sha256)"
+    cpu_bundle_relative="assets/$cpu_bundle_hash"
+    cpu_bundle_dir="$OUTPUT_DIR/$cpu_bundle_relative"
+    mkdir -p "$cpu_bundle_dir"
+    cp "$CPU_MODULE_FILE" "$cpu_bundle_dir/desktop_app.js"
+    cp "$CPU_WASM_FILE" "$cpu_bundle_dir/desktop_app_bg.wasm"
+    if [ -d "$CPU_DIR/snippets" ]; then
+        cp -R "$CPU_DIR/snippets" "$cpu_bundle_dir/snippets"
+    fi
+fi
+
 VIDEO_ASSETS_DIR="$SCRIPT_DIR/../player-demo/assets"
 if [ -d "$VIDEO_ASSETS_DIR" ]; then
     mkdir -p "$OUTPUT_DIR/assets/video"
@@ -75,9 +111,18 @@ if [ -d "$VIDEO_ASSETS_DIR" ]; then
 fi
 touch "$OUTPUT_DIR/.nojekyll"
 
-printf '{\n  "version": 1,\n  "module": "%s/desktop_app.js",\n  "wasm": "%s/desktop_app_bg.wasm"\n}\n' \
-    "$bundle_relative" \
-    "$bundle_relative" \
-    > "$OUTPUT_DIR/asset-manifest.json"
-
-echo "Packaged content-addressed web bundle: $bundle_relative"
+if [ -n "$cpu_bundle_relative" ]; then
+    printf '{\n  "version": 1,\n  "module": "%s/desktop_app.js",\n  "wasm": "%s/desktop_app_bg.wasm",\n  "cpu_module": "%s/desktop_app.js",\n  "cpu_wasm": "%s/desktop_app_bg.wasm"\n}\n' \
+        "$bundle_relative" \
+        "$bundle_relative" \
+        "$cpu_bundle_relative" \
+        "$cpu_bundle_relative" \
+        > "$OUTPUT_DIR/asset-manifest.json"
+    echo "Packaged content-addressed web bundles: $bundle_relative (GPU), $cpu_bundle_relative (CPU)"
+else
+    printf '{\n  "version": 1,\n  "module": "%s/desktop_app.js",\n  "wasm": "%s/desktop_app_bg.wasm"\n}\n' \
+        "$bundle_relative" \
+        "$bundle_relative" \
+        > "$OUTPUT_DIR/asset-manifest.json"
+    echo "Packaged content-addressed web bundle: $bundle_relative"
+fi

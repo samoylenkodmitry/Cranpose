@@ -15,9 +15,10 @@ use std::{
 
 use cranpose_app_shell::{AppShell, FrameSchedule};
 use cranpose_render_common::Renderer;
-use cranpose_render_wgpu::WgpuRenderer;
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_time::Instant;
+
+use super::renderer::WebRenderer;
 
 // Where the browser has no idle callbacks: how long after a frame's start
 // the passes may run, a 60 Hz interval less a margin for the next frame.
@@ -29,7 +30,7 @@ const TIMEOUT_IDLE_BUDGET: Duration = Duration::from_millis(12);
 const TIMEOUT_BUILD_POLL_MS: i32 = 50;
 
 pub(crate) struct IdleWork {
-    app: Weak<RefCell<AppShell<WgpuRenderer>>>,
+    app: Weak<RefCell<AppShell<WebRenderer>>>,
     // Whether the page has asked for its next frame.
     frame_pending: Rc<Cell<bool>>,
     // Whether the app asked for nothing at its last frame's end: no frame,
@@ -40,7 +41,7 @@ pub(crate) struct IdleWork {
 
 impl IdleWork {
     pub(crate) fn new(
-        app: &Rc<RefCell<AppShell<WgpuRenderer>>>,
+        app: &Rc<RefCell<AppShell<WebRenderer>>>,
         frame_pending: &Rc<Cell<bool>>,
     ) -> Rc<Self> {
         Rc::new(Self {

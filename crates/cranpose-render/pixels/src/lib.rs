@@ -108,11 +108,16 @@ impl PixelsRenderer {
     /// the embedded default font when the `embedded-default-font` feature is
     /// on, and draws no text otherwise.
     pub fn with_fonts(fonts: &[&'static [u8]]) -> Self {
+        Self::with_text_fonts(TextFonts::from_fonts_or_default(fonts))
+    }
+
+    /// A renderer that draws text using pre-resolved [`TextFonts`].
+    pub fn with_text_fonts(fonts: TextFonts) -> Self {
         let mut scene = Scene::new();
         scene.follow(RecordEvents::STAMPS);
         Self {
             scene,
-            text: draw::TextRaster::new(TextFonts::from_fonts_or_default(fonts)),
+            text: draw::TextRaster::new(fonts),
             app_context: None,
         }
     }

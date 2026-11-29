@@ -22,7 +22,7 @@ pub(super) fn web_key_event_prefix(
 // Hands a key going down to `shell`, and answers whether the page takes it
 // from the browser.
 pub(super) fn key_down_taken(
-    shell: &mut cranpose_app_shell::AppShell<cranpose_render_wgpu::WgpuRenderer>,
+    shell: &mut cranpose_app_shell::AppShell<super::renderer::WebRenderer>,
     event: &cranpose_app_shell::KeyEvent,
 ) -> bool {
     shell.on_key_event(event) || take_back_key(event.key())

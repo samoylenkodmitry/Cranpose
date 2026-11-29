@@ -1,27 +1,22 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::Arc,
 };
 
 use cranpose_app_shell::{AppShell, FrameSchedule, PlatformFrameDriver, default_root_key};
 use cranpose_platform_web::WebPlatform;
-use cranpose_render_wgpu::WgpuRenderer;
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 
+#[cfg(feature = "renderer-wgpu")]
+use super::backend_host::BackendStart;
 use super::{
-    backend_preference::{
-        limit_webgl_extensions, requested_web_backend, required_limits_for_web_backend,
-        resolve_web_backend,
+    backend_host::{
+        CanvasMetrics, WebReshapeTarget, build_presenter, start_backend, unpack_started,
     },
-    canvas_presenter::CanvasPresenter,
-    pipeline_landing::{GpuTarget, PipelineLanding},
+    renderer::WebRenderer,
 };
-use crate::{
-    app_launcher::AppSettings,
-    wgpu_surface::{SurfaceFrame, current_surface_texture, present_initial_placeholder_frame},
-};
+use crate::app_launcher::AppSettings;
 
 type RenderLoop = Rc<RefCell<Option<Closure<dyn FnMut()>>>>;
 
@@ -100,7 +95,6 @@ fn resize_owed_floating_window(
     }
 }
 
-/// Resizes a floating window that owes a size as soon as a gesture lets it.
 fn resize_owed_on_release(
     canvas: &HtmlCanvasElement,
     page: &web_sys::Window,
@@ -118,9 +112,9 @@ fn resize_owed_on_release(
     Ok(())
 }
 
-/// The canvas's CSS size as laid out, fractions included: at a device pixel
-/// ratio of 1.5 a canvas is seldom a whole number of CSS pixels, and the
-/// rounded `clientWidth` would size its buffer a pixel short.
+// The canvas's CSS size as laid out, fractions included: at a device pixel
+// ratio of 1.5 a canvas is seldom a whole number of CSS pixels, and the
+// rounded `clientWidth` would size its buffer a pixel short.
 fn canvas_css_size(canvas: &HtmlCanvasElement) -> (f64, f64) {
     let rect = canvas.get_bounding_client_rect();
     (rect.width().max(1.0), rect.height().max(1.0))
@@ -146,15 +140,6 @@ fn wheel_uptime_millis() -> u64 {
     })
 }
 
-#[derive(Debug)]
-struct BrowserDisplayHandle;
-
-impl wgpu::rwh::HasDisplayHandle for BrowserDisplayHandle {
-    fn display_handle(&self) -> Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
-        Ok(wgpu::rwh::DisplayHandle::web())
-    }
-}
-
 #[derive(Default)]
 struct WebFrameTimer {
     generation: Cell<u64>,
@@ -168,9 +153,6 @@ struct WebPlatformFrameDriver<'a> {
 }
 
 impl WebPlatformFrameDriver<'_> {
-    /// Asks for a frame at `wake` too, unless the app's own schedule brings
-    /// one sooner. The accessibility mirror holds back changes until its next
-    /// sync, and a frame must come then even when the app asks for none.
     fn also_wake_at(&self, schedule: FrameSchedule, wake: Option<web_time::Instant>) {
         let Some(wake) = wake else {
             return;
@@ -207,27 +189,285 @@ impl PlatformFrameDriver for WebPlatformFrameDriver<'_> {
     }
 }
 
-async fn create_web_instance(
-    window: &web_sys::Window,
+fn attach_dom_listeners(
+    document: &web_sys::Document,
     canvas: &HtmlCanvasElement,
-    gpu_requirements: crate::GpuRequirements,
-) -> Result<
-    (
-        super::backend_preference::WebBackendPreference,
-        wgpu::Instance,
-    ),
-    JsValue,
-> {
-    let preference = requested_web_backend(window);
-    let backend = resolve_web_backend(canvas, preference).await?;
-    limit_webgl_extensions(gpu_requirements);
-    let mut descriptor =
-        wgpu::InstanceDescriptor::new_with_display_handle(Box::new(BrowserDisplayHandle));
-    descriptor.backends = backend.wgpu_backends();
-    Ok((preference, wgpu::Instance::new(descriptor)))
+    app: &Rc<RefCell<AppShell<WebRenderer>>>,
+    platform: &Rc<RefCell<WebPlatform>>,
+    request_frame: &Rc<dyn Fn()>,
+) -> Result<(), JsValue> {
+    {
+        let app = Rc::clone(app);
+        let platform = Rc::clone(platform);
+        let wheel_canvas = canvas.clone();
+        let request_frame = Rc::clone(request_frame);
+        let closure = Closure::wrap(Box::new(move |event: WheelEvent| {
+            let (x, y) = super::pointer::canvas_position(&wheel_canvas, &event);
+            let logical = platform.borrow().pointer_position(x, y);
+            let wheel = super::wheel::wheel_scroll_from_dom(
+                event.delta_x() as f32,
+                event.delta_y() as f32,
+                event.delta_mode(),
+                super::wheel::WebWheelPage {
+                    width: wheel_canvas.client_width() as f32,
+                    height: wheel_canvas.client_height() as f32,
+                },
+                web_modifiers(&event),
+                wheel_uptime_millis(),
+            );
+            if let Ok(mut app_mut) = app.try_borrow_mut() {
+                app_mut.set_cursor(logical.x, logical.y);
+                if app_mut.wheel_scrolled(wheel) {
+                    event.prevent_default();
+                }
+                request_frame();
+            }
+        }) as Box<dyn FnMut(_)>);
+        canvas.add_event_listener_with_callback("wheel", closure.as_ref().unchecked_ref())?;
+        closure.forget();
+    }
+
+    super::pointer::listen(
+        canvas,
+        Rc::clone(app),
+        Rc::clone(platform),
+        Rc::clone(request_frame),
+    )?;
+
+    attach_keyboard_listeners(document, app, request_frame)?;
+    attach_clipboard_listeners(document, app, request_frame)
 }
 
-/// Runs a web Compose application with wgpu rendering.
+fn attach_keyboard_listeners(
+    document: &web_sys::Document,
+    app: &Rc<RefCell<AppShell<WebRenderer>>>,
+    request_frame: &Rc<dyn Fn()>,
+) -> Result<(), JsValue> {
+    {
+        let app = Rc::clone(app);
+        let request_frame = Rc::clone(request_frame);
+        let closure = Closure::wrap(Box::new(move |event: web_sys::KeyboardEvent| {
+            use cranpose_app_shell::{KeyEvent, KeyEventType};
+            let Some((key, modifiers)) = super::keys::web_key_event_prefix(&event) else {
+                return;
+            };
+            let text = {
+                let key = event.key();
+                if key.len() == 1 { key } else { String::new() }
+            };
+            let key_event = KeyEvent::new(key, text, modifiers, KeyEventType::KeyDown)
+                .with_repeat_count(u32::from(event.repeat()));
+            if let Ok(mut app_mut) = app.try_borrow_mut() {
+                if super::keys::key_down_taken(&mut app_mut, &key_event) {
+                    event.prevent_default();
+                }
+                request_frame();
+            }
+        }) as Box<dyn FnMut(_)>);
+        document.add_event_listener_with_callback("keydown", closure.as_ref().unchecked_ref())?;
+        closure.forget();
+    }
+    {
+        let app = Rc::clone(app);
+        let request_frame = Rc::clone(request_frame);
+        let closure = Closure::wrap(Box::new(move |event: web_sys::KeyboardEvent| {
+            use cranpose_app_shell::{KeyEvent, KeyEventType};
+            let Some((key, modifiers)) = super::keys::web_key_event_prefix(&event) else {
+                return;
+            };
+            let key_event = KeyEvent::new(key, "", modifiers, KeyEventType::KeyUp);
+            if let Ok(mut app_mut) = app.try_borrow_mut() {
+                app_mut.on_key_event(&key_event);
+                request_frame();
+            }
+        }) as Box<dyn FnMut(_)>);
+        document.add_event_listener_with_callback("keyup", closure.as_ref().unchecked_ref())?;
+        closure.forget();
+    }
+    Ok(())
+}
+
+fn attach_clipboard_listeners(
+    document: &web_sys::Document,
+    app: &Rc<RefCell<AppShell<WebRenderer>>>,
+    request_frame: &Rc<dyn Fn()>,
+) -> Result<(), JsValue> {
+    {
+        let app = Rc::clone(app);
+        let request_frame = Rc::clone(request_frame);
+        let closure = Closure::wrap(Box::new(move |event: web_sys::ClipboardEvent| {
+            if let Some(data) = event.clipboard_data()
+                && let Ok(text) = data.get_data("text/plain")
+                && !text.is_empty()
+                && let Ok(mut app_mut) = app.try_borrow_mut()
+            {
+                if app_mut.on_paste(&text) {
+                    event.prevent_default();
+                }
+                request_frame();
+            }
+        }) as Box<dyn FnMut(_)>);
+        document.add_event_listener_with_callback("paste", closure.as_ref().unchecked_ref())?;
+        closure.forget();
+    }
+    {
+        let app = Rc::clone(app);
+        let request_frame = Rc::clone(request_frame);
+        let closure = Closure::wrap(Box::new(move |event: web_sys::ClipboardEvent| {
+            if let Ok(mut app_mut) = app.try_borrow_mut()
+                && let Some(text) = app_mut.on_copy()
+            {
+                if let Some(data) = event.clipboard_data() {
+                    let _ = data.set_data("text/plain", &text);
+                    event.prevent_default();
+                }
+                request_frame();
+            }
+        }) as Box<dyn FnMut(_)>);
+        document.add_event_listener_with_callback("copy", closure.as_ref().unchecked_ref())?;
+        closure.forget();
+    }
+    {
+        let app = Rc::clone(app);
+        let request_frame = Rc::clone(request_frame);
+        let closure = Closure::wrap(Box::new(move |event: web_sys::ClipboardEvent| {
+            if let Ok(mut app_mut) = app.try_borrow_mut()
+                && let Some(text) = app_mut.on_cut()
+            {
+                if let Some(data) = event.clipboard_data() {
+                    let _ = data.set_data("text/plain", &text);
+                    event.prevent_default();
+                }
+                request_frame();
+            }
+        }) as Box<dyn FnMut(_)>);
+        document.add_event_listener_with_callback("cut", closure.as_ref().unchecked_ref())?;
+        closure.forget();
+    }
+    Ok(())
+}
+
+fn watch_system_theme(
+    window: &web_sys::Window,
+    platform_env: &Rc<crate::platform_env::PlatformEnvironment>,
+    app: &Rc<RefCell<AppShell<WebRenderer>>>,
+    request_frame: &Rc<dyn Fn()>,
+) -> Result<(), JsValue> {
+    if let Ok(Some(query)) = window.match_media("(prefers-color-scheme: dark)") {
+        let initial = if query.matches() {
+            cranpose_services::SystemTheme::Dark
+        } else {
+            cranpose_services::SystemTheme::Light
+        };
+        platform_env.set_system_theme(initial);
+        let env = Rc::clone(platform_env);
+        let app_for_theme = Rc::clone(app);
+        let request_frame_for_theme = Rc::clone(request_frame);
+        let closure = Closure::wrap(Box::new(move |event: web_sys::MediaQueryListEvent| {
+            let theme = if event.matches() {
+                cranpose_services::SystemTheme::Dark
+            } else {
+                cranpose_services::SystemTheme::Light
+            };
+            if env.set_system_theme(theme) {
+                app_for_theme.borrow_mut().request_root_render();
+                request_frame_for_theme();
+            }
+        }) as Box<dyn FnMut(_)>);
+        query.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref())?;
+        closure.forget();
+    }
+    Ok(())
+}
+
+struct ReshapeContext {
+    canvas: HtmlCanvasElement,
+    window: web_sys::Window,
+    app: Rc<RefCell<AppShell<WebRenderer>>>,
+    platform: Rc<RefCell<WebPlatform>>,
+    target: WebReshapeTarget,
+    surface_dirty: Rc<Cell<bool>>,
+    request_frame: Rc<dyn Fn()>,
+    floating_size_owed: Rc<Cell<Option<(f32, f32)>>>,
+    device_size: Rc<Cell<Option<(u32, u32)>>>,
+}
+
+fn make_reshape(ctx: ReshapeContext) -> ReshapeFn {
+    let ReshapeContext {
+        canvas,
+        window,
+        app,
+        platform,
+        target,
+        surface_dirty,
+        request_frame,
+        floating_size_owed,
+        device_size,
+    } = ctx;
+    Rc::new(move |requested: Option<(f32, f32)>| {
+        if let Some(size) = requested {
+            apply_requested_canvas_size(&canvas, &window, size, &floating_size_owed);
+        }
+        let host = canvas_window(&canvas, &window);
+        let scale_factor = host.device_pixel_ratio();
+        let (width, height) = canvas_css_size(&canvas);
+        let (buffer_width, buffer_height) = super::surface_scale::web_canvas_device_size(
+            width,
+            height,
+            scale_factor,
+            device_size.get(),
+        );
+        let render_scale = super::surface_scale::web_canvas_buffer_scale(scale_factor);
+        let unchanged = match &target {
+            #[cfg(feature = "renderer-wgpu")]
+            WebReshapeTarget::Wgpu { surface_config, .. } => {
+                let config = surface_config.borrow();
+                config.width == buffer_width && config.height == buffer_height
+            }
+            #[cfg(feature = "renderer-pixels")]
+            WebReshapeTarget::Pixels(presenter) => {
+                presenter.size() == (buffer_width, buffer_height)
+            }
+        };
+        if unchanged && requested.is_none() {
+            return;
+        }
+        canvas.set_width(buffer_width);
+        canvas.set_height(buffer_height);
+        {
+            let mut app_mut = app.borrow_mut();
+            match &target {
+                #[cfg(feature = "renderer-wgpu")]
+                WebReshapeTarget::Wgpu {
+                    surface,
+                    surface_config,
+                } => {
+                    let mut config = surface_config.borrow_mut();
+                    config.width = buffer_width;
+                    config.height = buffer_height;
+                    if let Some(device) = app_mut.renderer().as_wgpu().and_then(|r| r.try_device())
+                    {
+                        surface.configure(device, &config);
+                    }
+                }
+                #[cfg(feature = "renderer-pixels")]
+                WebReshapeTarget::Pixels(presenter) => {
+                    presenter.resize(buffer_width, buffer_height, render_scale as f32);
+                }
+            }
+            app_mut.set_buffer_size(buffer_width, buffer_height);
+            app_mut.set_viewport(width as f32, height as f32);
+            app_mut.set_density(render_scale as f32);
+            app_mut.request_root_render();
+        }
+        platform.borrow_mut().set_scale_factor(scale_factor);
+        super::host_surface::publish(width as f32, height as f32, render_scale as f32);
+        surface_dirty.set(true);
+        request_frame();
+    })
+}
+
+/// Runs a web Compose application with WebGPU, WebGL2, or CPU 2D canvas rendering.
 ///
 /// Called by `AppLauncher::run_web()`. This is the framework-level
 /// entrypoint that manages the web canvas and rendering.
@@ -256,7 +496,7 @@ pub async fn run(
         .document()
         .ok_or("should have a document on window")?;
 
-    let canvas = document
+    let mut canvas = document
         .get_element_by_id(canvas_id)
         .ok_or_else(|| format!("canvas with id '{canvas_id}' not found"))?
         .dyn_into::<HtmlCanvasElement>()?;
@@ -275,148 +515,50 @@ pub async fn run(
     let (css_width, css_height) = canvas_css_size(&canvas);
     let width = css_width.round() as u32;
     let height = css_height.round() as u32;
-    let (backend_preference, instance) =
-        create_web_instance(&window, &canvas, settings.gpu_requirements).await?;
-
-    // Sized before its context exists, the canvas gets its drawing buffer
-    // at this size; sized after, WebGL makes it again.
     let render_scale = super::surface_scale::web_canvas_buffer_scale(scale_factor);
-    let (buffer_width, buffer_height) =
+    let buffer_dims =
         super::surface_scale::web_canvas_device_size(css_width, css_height, scale_factor, None);
-    canvas.set_width(buffer_width);
-    canvas.set_height(buffer_height);
-    let surface = instance
-        .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
-        .map_err(|e| format!("failed to create surface: {e:?}"))?;
-    // WebGL keeps its frame in wgpu's own texture; a WebGPU canvas keeps
-    // none, and its frames draw whole.
-    surface.keep_presented_images(true);
+    let surface_dirty = Rc::new(Cell::new(true));
 
-    let (adapter, device, queue) =
-        open_device(&instance, &surface, settings.gpu_requirements).await?;
-    let adapter_info = adapter.get_info();
-    log::info!(
-        "Web backend preference={:?}, selected backend={:?}, max_texture_dimension_2d={}",
-        backend_preference,
-        adapter_info.backend,
-        adapter.limits().max_texture_dimension_2d
-    );
-
-    let surface_caps = surface.get_capabilities(&adapter);
-    let surface_format =
-        crate::surface_format::select_display_surface_format(&surface_caps.formats)
-            .ok_or_else(|| JsValue::from_str("web surface reports no supported formats"))?;
-    let alpha_mode = surface_caps
-        .alpha_modes
-        .first()
-        .copied()
-        .ok_or_else(|| JsValue::from_str("web surface reports no supported alpha modes"))?;
-
-    let present_mode = crate::present_mode::select_present_mode(&surface_caps);
-    let surface_config = crate::wgpu_surface::root_surface_config(
-        &surface_caps,
-        surface_format,
-        (buffer_width, buffer_height),
-        present_mode,
-        alpha_mode,
-        2,
-    );
-
-    // The renderer starts, and with it the first screen's recorded
-    // pipelines, before the surface: the page reads nothing back from the
-    // GPU process until its first frame, so on WebGL the GPU process links
-    // their programs, one at a time, while the page sets up its surface and
-    // composes. On a Mate 20 X the gauntlet's programs started linking
-    // 30-40 ms sooner, and its first content in a cold Chrome came about
-    // 35 ms sooner.
-    let fonts = settings.resolve_fonts();
-    fold_glass_on_mobile_devices(&window);
-    let mut renderer = WgpuRenderer::with_text_fonts(fonts);
-    let (device, queue) = (Arc::new(device), Arc::new(queue));
-    let device_loss = super::device_loss::WebDeviceLoss::new(
-        crate::GpuContext {
-            instance: instance.clone(),
-            adapter: adapter.clone(),
-            device: Arc::clone(&device),
-            queue: Arc::clone(&queue),
+    let started = start_backend(
+        &window,
+        &mut canvas,
+        &settings,
+        CanvasMetrics {
+            css: (width, height),
+            buffer: buffer_dims,
+            render_scale,
+            scale_factor,
         },
-        settings.gpu_requirements,
-        adapter_info.backend,
-    );
-    renderer.set_device_lost_handler(device_loss.handler());
-    let landing = Rc::new(PipelineLanding::new(GpuTarget {
-        device: Arc::clone(&device),
-        queue: Arc::clone(&queue),
-        surface_format: crate::surface_format::display_surface_view_format(surface_format),
-        backend: adapter_info.backend,
-        downlevel: adapter.get_downlevel_capabilities().flags,
-        surface_size: (buffer_width, buffer_height),
-    }));
-    landing.start(&mut renderer).await;
+        &surface_dirty,
+    )
+    .await?;
 
-    surface.configure(&device, &surface_config);
-
-    let mut surface_config = surface_config;
-    let (actual_width, actual_height, effective_scale) =
-        if adapter_info.backend == wgpu::Backend::BrowserWebGpu {
-            present_initial_placeholder_frame(
-                &surface,
-                &device,
-                &queue,
-                surface_format,
-                "web initial present",
-            );
-            (surface_config.width, surface_config.height, render_scale)
-        } else {
-            let probe = match current_surface_texture(&surface, "web probe") {
-                SurfaceFrame::Ready(probe) => probe,
-                SurfaceFrame::Reconfigure => {
-                    return Err(
-                        "failed to probe surface texture: surface needs reconfiguration".into(),
-                    );
-                }
-                SurfaceFrame::Skip => {
-                    return Err("failed to probe surface texture: surface unavailable".into());
-                }
-            };
-            let actual_width = probe.texture.width();
-            let actual_height = probe.texture.height();
-            let probe_view = probe.texture.create_view(&wgpu::TextureViewDescriptor {
-                format: Some(surface_format.remove_srgb_suffix()),
-                ..Default::default()
-            });
-            cranpose_render_wgpu::clear_to_default_background(&device, &queue, &probe_view);
-            queue.present(probe);
-            let effective_scale =
-                if actual_width < surface_config.width || actual_height < surface_config.height {
-                    let fit_x = actual_width as f64 / width as f64;
-                    let fit_y = actual_height as f64 / height as f64;
-                    let s = fit_x.min(fit_y);
-                    surface_config.width = actual_width;
-                    surface_config.height = actual_height;
-                    s
-                } else {
-                    render_scale
-                };
-            (actual_width, actual_height, effective_scale)
-        };
-    log::info!(
-        "Web canvas css={width}x{height}, buffer={actual_width}x{actual_height}, effective_scale={effective_scale:.2}, device_scale={scale_factor:.2}"
+    #[cfg(feature = "renderer-wgpu")]
+    let gpu_share = match &started {
+        BackendStart::Wgpu(wgpu) => Some(Rc::clone(&wgpu.device_loss)),
+        #[cfg(feature = "renderer-pixels")]
+        BackendStart::Pixels { .. } => None,
+    };
+    #[cfg(feature = "renderer-wgpu")]
+    let content = crate::gpu_context::provide_optional_gpu_context(
+        move || gpu_share.as_ref().map(|loss| loss.share()()),
+        content,
     );
 
-    let content = crate::gpu_context::provide_current_gpu_context(device_loss.share(), content);
+    let unpacked = unpack_started(started);
 
     // The page runs idle prefetch passes between frames (`IdleWork`): a lazy
     // list leaves them the items beyond its viewport that its scroll does
     // not soon reach.
     cranpose_ui::set_idle_prefetch_passes(true);
     let app = Rc::new(RefCell::new(AppShell::new_with_size_and_density(
-        renderer,
+        unpacked.renderer,
         default_root_key(),
         content,
-        (actual_width, actual_height),
+        (unpacked.actual_width, unpacked.actual_height),
         (css_width as f32, css_height as f32),
-        effective_scale as f32,
+        unpacked.effective_scale as f32,
     )));
     app.borrow_mut()
         .set_semantics_enabled(settings.web_accessibility_on_start);
@@ -425,12 +567,9 @@ pub async fn run(
     let platform = Rc::new(RefCell::new(WebPlatform::default()));
     platform.borrow_mut().set_scale_factor(scale_factor);
 
-    let surface = Rc::new(surface);
-    let surface_config = Rc::new(RefCell::new(surface_config));
     let render_loop: RenderLoop = Rc::new(RefCell::new(None));
     let frame_pending = Rc::new(Cell::new(false));
     let frame_timer = Rc::new(WebFrameTimer::default());
-    let surface_dirty = Rc::new(Cell::new(true));
     let request_frame: Rc<dyn Fn()> = {
         let frame_pending = Rc::clone(&frame_pending);
         let render_loop = Rc::clone(&render_loop);
@@ -452,248 +591,34 @@ pub async fn run(
         Rc::clone(&frame_running),
         woken_task_pump(Rc::downgrade(&app)),
     ));
-
     super::clipboard::install(&app, Rc::clone(&request_frame));
-
     super::drop::install(&canvas, Rc::clone(&request_frame))?;
-
     super::power::start_battery_probe(Rc::clone(&request_frame));
-
     app.borrow_mut()
         .set_platform_text_input(accessibility.borrow().text_input_handler());
-
-    if let Ok(Some(query)) = window.match_media("(prefers-color-scheme: dark)") {
-        let initial = if query.matches() {
-            cranpose_services::SystemTheme::Dark
-        } else {
-            cranpose_services::SystemTheme::Light
-        };
-        platform_env.set_system_theme(initial);
-        let env = Rc::clone(&platform_env);
-        let app_for_theme = Rc::clone(&app);
-        let request_frame_for_theme = Rc::clone(&request_frame);
-        let closure = Closure::wrap(Box::new(move |event: web_sys::MediaQueryListEvent| {
-            let theme = if event.matches() {
-                cranpose_services::SystemTheme::Dark
-            } else {
-                cranpose_services::SystemTheme::Light
-            };
-            if env.set_system_theme(theme) {
-                app_for_theme.borrow_mut().request_root_render();
-                request_frame_for_theme();
-            }
-        }) as Box<dyn FnMut(_)>);
-        query.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref())?;
-        closure.forget();
-    }
+    watch_system_theme(&window, &platform_env, &app, &request_frame)?;
     super::accessibility_options::watch(&window, Rc::clone(&app), Rc::clone(&request_frame));
     super::lifecycle::watch(&window, Rc::clone(&request_frame));
-
-    {
-        let app = Rc::clone(&app);
-        let platform = Rc::clone(&platform);
-        let wheel_canvas = canvas.clone();
-        let request_frame = Rc::clone(&request_frame);
-        let closure = Closure::wrap(Box::new(move |event: WheelEvent| {
-            let (x, y) = super::pointer::canvas_position(&wheel_canvas, &event);
-            let logical = platform.borrow().pointer_position(x, y);
-
-            let wheel = super::wheel::wheel_scroll_from_dom(
-                event.delta_x() as f32,
-                event.delta_y() as f32,
-                event.delta_mode(),
-                super::wheel::WebWheelPage {
-                    width: wheel_canvas.client_width() as f32,
-                    height: wheel_canvas.client_height() as f32,
-                },
-                web_modifiers(&event),
-                wheel_uptime_millis(),
-            );
-
-            if let Ok(mut app_mut) = app.try_borrow_mut() {
-                app_mut.set_cursor(logical.x, logical.y);
-                if app_mut.wheel_scrolled(wheel) {
-                    event.prevent_default();
-                }
-                request_frame();
-            }
-        }) as Box<dyn FnMut(_)>);
-        canvas.add_event_listener_with_callback("wheel", closure.as_ref().unchecked_ref())?;
-        closure.forget();
-    }
-
-    super::pointer::listen(
-        &canvas,
-        Rc::clone(&app),
-        Rc::clone(&platform),
-        Rc::clone(&request_frame),
-    )?;
-
-    {
-        let app = Rc::clone(&app);
-        let request_frame = Rc::clone(&request_frame);
-        let closure = Closure::wrap(Box::new(move |event: web_sys::KeyboardEvent| {
-            use cranpose_app_shell::{KeyEvent, KeyEventType};
-
-            let Some((key, modifiers)) = super::keys::web_key_event_prefix(&event) else {
-                return;
-            };
-            let text = {
-                let key = event.key();
-                if key.len() == 1 { key } else { String::new() }
-            };
-
-            let key_event = KeyEvent::new(key, text, modifiers, KeyEventType::KeyDown)
-                .with_repeat_count(u32::from(event.repeat()));
-
-            if let Ok(mut app_mut) = app.try_borrow_mut() {
-                if super::keys::key_down_taken(&mut app_mut, &key_event) {
-                    event.prevent_default();
-                }
-                request_frame();
-            }
-        }) as Box<dyn FnMut(_)>);
-        document.add_event_listener_with_callback("keydown", closure.as_ref().unchecked_ref())?;
-        closure.forget();
-    }
-
-    {
-        let app = Rc::clone(&app);
-        let request_frame = Rc::clone(&request_frame);
-        let closure = Closure::wrap(Box::new(move |event: web_sys::KeyboardEvent| {
-            use cranpose_app_shell::{KeyEvent, KeyEventType};
-
-            let Some((key, modifiers)) = super::keys::web_key_event_prefix(&event) else {
-                return;
-            };
-
-            let key_event = KeyEvent::new(key, "", modifiers, KeyEventType::KeyUp);
-
-            if let Ok(mut app_mut) = app.try_borrow_mut() {
-                app_mut.on_key_event(&key_event);
-                request_frame();
-            }
-        }) as Box<dyn FnMut(_)>);
-        document.add_event_listener_with_callback("keyup", closure.as_ref().unchecked_ref())?;
-        closure.forget();
-    }
-
-    {
-        let app = Rc::clone(&app);
-        let request_frame = Rc::clone(&request_frame);
-        let closure = Closure::wrap(Box::new(move |event: web_sys::ClipboardEvent| {
-            if let Some(data) = event.clipboard_data()
-                && let Ok(text) = data.get_data("text/plain")
-                && !text.is_empty()
-                && let Ok(mut app_mut) = app.try_borrow_mut()
-            {
-                if app_mut.on_paste(&text) {
-                    event.prevent_default();
-                }
-                request_frame();
-            }
-        }) as Box<dyn FnMut(_)>);
-        document.add_event_listener_with_callback("paste", closure.as_ref().unchecked_ref())?;
-        closure.forget();
-    }
-
-    {
-        let app = Rc::clone(&app);
-        let request_frame = Rc::clone(&request_frame);
-        let closure = Closure::wrap(Box::new(move |event: web_sys::ClipboardEvent| {
-            if let Ok(mut app_mut) = app.try_borrow_mut()
-                && let Some(text) = app_mut.on_copy()
-            {
-                if let Some(data) = event.clipboard_data() {
-                    let _ = data.set_data("text/plain", &text);
-                    event.prevent_default();
-                }
-                request_frame();
-            }
-        }) as Box<dyn FnMut(_)>);
-        document.add_event_listener_with_callback("copy", closure.as_ref().unchecked_ref())?;
-        closure.forget();
-    }
-
-    {
-        let app = Rc::clone(&app);
-        let request_frame = Rc::clone(&request_frame);
-        let closure = Closure::wrap(Box::new(move |event: web_sys::ClipboardEvent| {
-            if let Ok(mut app_mut) = app.try_borrow_mut()
-                && let Some(text) = app_mut.on_cut()
-            {
-                if let Some(data) = event.clipboard_data() {
-                    let _ = data.set_data("text/plain", &text);
-                    event.prevent_default();
-                }
-                request_frame();
-            }
-        }) as Box<dyn FnMut(_)>);
-        document.add_event_listener_with_callback("cut", closure.as_ref().unchecked_ref())?;
-        closure.forget();
-    }
+    attach_dom_listeners(&document, &canvas, &app, &platform, &request_frame)?;
 
     let floating_size_owed: Rc<Cell<Option<(f32, f32)>>> = Rc::new(Cell::new(None));
     let device_size: Rc<Cell<Option<(u32, u32)>>> = Rc::new(Cell::new(None));
-
-    let reshape: ReshapeFn = {
-        let canvas = canvas.clone();
-        let window = window.clone();
-        let app = Rc::clone(&app);
-        let surface = Rc::clone(&surface);
-        let surface_config = Rc::clone(&surface_config);
-        let surface_dirty = Rc::clone(&surface_dirty);
-        let request_frame = Rc::clone(&request_frame);
-        let floating_size_owed = Rc::clone(&floating_size_owed);
-        let device_size = Rc::clone(&device_size);
-        Rc::new(move |requested: Option<(f32, f32)>| {
-            if let Some(size) = requested {
-                apply_requested_canvas_size(&canvas, &window, size, &floating_size_owed);
-            }
-            let host = canvas_window(&canvas, &window);
-
-            let scale_factor = host.device_pixel_ratio();
-            let (width, height) = canvas_css_size(&canvas);
-            let (buffer_width, buffer_height) = super::surface_scale::web_canvas_device_size(
-                width,
-                height,
-                scale_factor,
-                device_size.get(),
-            );
-            let render_scale = super::surface_scale::web_canvas_buffer_scale(scale_factor);
-
-            let unchanged = {
-                let config = surface_config.borrow();
-                config.width == buffer_width && config.height == buffer_height
-            };
-            if unchanged && requested.is_none() {
-                return;
-            }
-
-            canvas.set_width(buffer_width);
-            canvas.set_height(buffer_height);
-            {
-                let mut config = surface_config.borrow_mut();
-                config.width = buffer_width;
-                config.height = buffer_height;
-                let mut app_mut = app.borrow_mut();
-                if let Some(device) = app_mut.renderer().try_device() {
-                    surface.configure(device, &config);
-                }
-                app_mut.set_buffer_size(buffer_width, buffer_height);
-                app_mut.set_viewport(width as f32, height as f32);
-                app_mut.set_density(render_scale as f32);
-                app_mut.request_root_render();
-            }
-            platform.borrow_mut().set_scale_factor(scale_factor);
-            super::host_surface::publish(width as f32, height as f32, render_scale as f32);
-            surface_dirty.set(true);
-            request_frame();
-        })
-    };
-
-    super::host_surface::publish(css_width as f32, css_height as f32, effective_scale as f32);
-
+    let reshape = make_reshape(ReshapeContext {
+        canvas: canvas.clone(),
+        window: window.clone(),
+        app: Rc::clone(&app),
+        platform: Rc::clone(&platform),
+        target: unpacked.reshape_target,
+        surface_dirty: Rc::clone(&surface_dirty),
+        request_frame: Rc::clone(&request_frame),
+        floating_size_owed: Rc::clone(&floating_size_owed),
+        device_size: Rc::clone(&device_size),
+    });
+    super::host_surface::publish(
+        css_width as f32,
+        css_height as f32,
+        unpacked.effective_scale as f32,
+    );
     resize_owed_on_release(&canvas, &window, floating_size_owed)?;
     let canvas_watch = Rc::new(super::canvas_watch::CanvasWatch::new(
         canvas.clone(),
@@ -705,27 +630,18 @@ pub async fn run(
     ));
     canvas_watch.follow();
 
+    let presenter = build_presenter(
+        unpacked.presenter_handles,
+        &window,
+        &canvas,
+        &app,
+        &surface_dirty,
+        &request_frame,
+    )?;
+
     let render_loop_for_deadline = Rc::clone(&render_loop);
     #[cfg(feature = "webview")]
     let request_frame_for_loop = Rc::clone(&request_frame);
-    let recovery = Rc::new(super::device_loss::Recovery {
-        app: Rc::clone(&app),
-        surface: Rc::clone(&surface),
-        config: Rc::clone(&surface_config),
-        surface_dirty: Rc::clone(&surface_dirty),
-        request_frame: Rc::clone(&request_frame),
-        landing: Rc::clone(&landing),
-    });
-    device_loss.watch_canvas(&canvas, &recovery)?;
-    device_loss.schedule_drill(&window, &canvas);
-    let presenter = CanvasPresenter::new(
-        Rc::clone(&surface),
-        surface_config,
-        Rc::clone(&surface_dirty),
-        Rc::clone(&request_frame),
-        landing,
-        Rc::downgrade(&app),
-    );
     let document_for_loop = document.clone();
     let cursors_for_loop = RefCell::new(super::cursor::WebCursors::new(
         &canvas,
@@ -733,13 +649,12 @@ pub async fn run(
     ));
     let canvas_for_cursor = canvas.clone();
     let reshape_for_loop = Rc::clone(&reshape);
-
     #[cfg(feature = "webview")]
     let mut webviews = super::webview::BrowserViews::default();
     #[cfg(feature = "webview")]
     let webview_canvas = canvas.clone();
-
     let idle_work = super::idle_work::IdleWork::new(&app, &frame_pending);
+
     *render_loop.borrow_mut() = Some(Closure::wrap(Box::new(move || {
         let frame_started_at = web_time::Instant::now();
         frame_pending.set(false);
@@ -775,11 +690,7 @@ pub async fn run(
             log::error!("web accessibility sync failed: {error:?}");
         }
 
-        let presents = presenter.presents(&app, update_result);
-        device_loss.recover(&recovery);
-        if presents && !device_loss.paused() && presenter.present(&app, frame_started_at) {
-            device_loss.presented();
-        }
+        presenter.present_if_needed(&app, update_result, frame_started_at);
 
         frame_running.set(false);
         let frame_driver = WebPlatformFrameDriver {
@@ -798,53 +709,14 @@ pub async fn run(
     Ok(())
 }
 
-/// Opens a device on an adapter that draws to `surface`, with the features and
-/// limits the app asks for: at startup and after a device is lost.
-pub(crate) async fn open_device(
-    instance: &wgpu::Instance,
-    surface: &wgpu::Surface<'static>,
-    requirements: crate::GpuRequirements,
-) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), String> {
-    let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(surface),
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        })
-        .await
-        .map_err(|e| format!("failed to find suitable adapter: {e:?}"))?;
-    let backend = adapter.get_info().backend;
-    let required_limits = requirements.limits_on(
-        &adapter,
-        required_limits_for_web_backend(backend, adapter.limits()),
-    );
-    let (device, queue) = adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some("Main Device"),
-            required_features: cranpose_render_wgpu::optional_device_features(&adapter)
-                | requirements.features_on(&adapter),
-            required_limits,
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::default(),
-            trace: wgpu::Trace::Off,
-        })
-        .await
-        .map_err(|e| format!("failed to create device: {e:?}"))?;
-    Ok((adapter, device, queue))
-}
-
-/// Once the app holds still, the copy of the frame the renderer may keep for
-/// the canvas goes until frames change again.
-fn release_kept_copy_when_idle(app: &RefCell<AppShell<WgpuRenderer>>, schedule: FrameSchedule) {
+// Once the app holds still, the copy of the frame the renderer may keep for
+// the canvas goes until frames change again.
+fn release_kept_copy_when_idle(app: &RefCell<AppShell<WebRenderer>>, schedule: FrameSchedule) {
     if schedule.is_idle() {
         app.borrow_mut().renderer().release_kept_copy();
     }
 }
 
-/// The app's frame waker: a wake outside a frame asks the window for one; a
-/// wake inside a running frame only runs the woken tasks, since the frame asks
-/// for the next one at its end from what the app still needs.
 fn frame_waker(
     request_frame: Rc<dyn Fn()>,
     frame_running: Rc<Cell<bool>>,
@@ -858,11 +730,7 @@ fn frame_waker(
     }
 }
 
-/// Runs the tasks a wake-up made ready as a microtask once the running script
-/// yields, rather than in the next animation frame: a coroutine whose `delay`
-/// ran out resumes when its timer fires, as Compose's main dispatcher resumes
-/// one, and the frame draws what it changed. One pump is queued at a time.
-fn woken_task_pump(app: std::rc::Weak<RefCell<AppShell<WgpuRenderer>>>) -> impl Fn() + 'static {
+fn woken_task_pump(app: std::rc::Weak<RefCell<AppShell<WebRenderer>>>) -> impl Fn() + 'static {
     let queued = Rc::new(Cell::new(false));
     move || {
         if queued.replace(true) {
@@ -920,7 +788,6 @@ fn request_web_frame_at_deadline(
     if frame_pending.get() || timer.pending.get() {
         return;
     }
-
     timer.pending.set(true);
     let generation = timer.generation.get();
     let delay = deadline
@@ -941,14 +808,12 @@ fn request_web_frame_at_deadline(
             Some(&timer_for_timeout),
         );
     });
-
     let Some(window) = super::frame_host::window() else {
         log::error!("setTimeout unavailable: browser window is not available");
         timer.pending.set(false);
         request_web_frame(frame_pending, render_loop, Some(timer));
         return;
     };
-
     if let Err(error) = window
         .set_timeout_with_callback_and_timeout_and_arguments_0(callback.unchecked_ref(), delay_ms)
     {
@@ -963,20 +828,4 @@ fn clear_web_frame_wake(timer: &WebFrameTimer) {
     timer
         .generation
         .set(timer.generation.get().saturating_add(1));
-}
-
-/// Turns the liquid glass material folds on when the page runs on a phone or
-/// tablet: a user agent that says so, or iPadOS Safari, which reports a
-/// desktop one but takes touch. Their tile-based GPUs are where the folds
-/// repay their compiles: a Mali-G76 shades a full-screen unfolded glass in
-/// about half a second and a folded one within the frame.
-fn fold_glass_on_mobile_devices(window: &web_sys::Window) {
-    let navigator = window.navigator();
-    let agent = navigator.user_agent().unwrap_or_default();
-    if agent.contains("Mobi")
-        || agent.contains("Android")
-        || (agent.contains("Macintosh") && navigator.max_touch_points() > 1)
-    {
-        cranpose_ui_graphics::set_glass_material_folds(true);
-    }
 }

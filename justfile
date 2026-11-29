@@ -140,9 +140,14 @@ _dylint-tools:
 # A plain build does not catch `Arc<dyn Trait>` values that pay for
 # synchronisation the single-threaded wasm target cannot use; only clippy does.
 
-# Lint the exact package and feature set the web demo ships.
+# Lint the exact package and feature sets the web demo ships, plus the
+# single-module web+wgpu configuration third-party web apps use.
 clippy-wasm:
     scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
+    scripts/ci/with_host_lock.sh --shared \
+      cargo clippy --target wasm32-unknown-unknown -p desktop-app-platform --no-default-features --features web-shell,renderer-wgpu -- -D warnings
+    scripts/ci/with_host_lock.sh --shared \
+      cargo clippy --target wasm32-unknown-unknown -p desktop-app-platform --no-default-features --features web-shell,renderer-pixels -- -D warnings
     scripts/ci/with_host_lock.sh --shared \
       cargo clippy --target wasm32-unknown-unknown -p desktop-app-platform --no-default-features --features web,renderer-wgpu -- -D warnings
     scripts/ci/with_host_lock.sh --shared \
@@ -536,12 +541,19 @@ _size-ceiling path max what:
 # fixed-duration DASH / fMP4 HLS audio MSE support, and 8K/4K open catalog
 # brought the CI module to ~17.63 MB (+149 KB after de-monomorphizing chips
 # and sharing video frame intake).
-web-size-budget: (_size-ceiling "apps/desktop-demo/pkg/desktop_app_bg.wasm" "17720000" "web demo wasm")
+web-size-budget: (_size-ceiling "apps/desktop-demo/pkg/desktop_app_bg.wasm" "17720000" "web demo GPU wasm") (_size-ceiling "apps/desktop-demo/pkg/cpu/desktop_app_bg.wasm" "14500000" "web demo CPU wasm")
 
 # Fail when a built wasm module needs a WebAssembly feature past Safari 15.
 # WebKit rejects such a module whole, in Safari and in every other iOS browser.
-wasm-feature-floor module="apps/desktop-demo/pkg/desktop_app_bg.wasm":
-    scripts/ci/wasm_feature_floor.sh {{quote(module)}}
+wasm-feature-floor module="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -n {{quote(module)}} ]; then
+        scripts/ci/wasm_feature_floor.sh {{quote(module)}}
+    else
+        scripts/ci/wasm_feature_floor.sh apps/desktop-demo/pkg/desktop_app_bg.wasm
+        scripts/ci/wasm_feature_floor.sh apps/desktop-demo/pkg/cpu/desktop_app_bg.wasm
+    fi
 
 # The ESP32-S3 app image after `just esp32-build`: 3.3 MiB, the image of
 # 2026-10-29 (3,366,944 bytes) and about 2.4%. The text engine of #1961 added
@@ -562,7 +574,7 @@ features:
       --exclude desktop-app --exclude desktop-app-platform --exclude xtask \
       --exclude coroflow-demo --exclude coroflow-demo-web --exclude coroflow-demo-android \
       --exclude cranpose-native-demo --exclude perf-compare-cranpose --exclude perf-data \
-      --exclude-features android,ios,watchos,web,cranpose-platform-android,cranpose-platform-web,native-windows,uri-android,uri-web,file-picker-web,preferences-web,system-theme-web,web-http,wearable,heart-rate,device-auth,device-motion,storekit,playbilling,aaudio,avaudio
+      --exclude-features android,ios,watchos,web,web-shell,cranpose-platform-android,cranpose-platform-web,native-windows,uri-android,uri-web,file-picker-web,preferences-web,system-theme-web,web-http,wearable,heart-rate,device-auth,device-motion,storekit,playbilling,aaudio,avaudio
 
 # The generic functions that copy most LLVM IR into the desktop binary, the
 # 40 largest. A report for the nightly summary.
@@ -1007,9 +1019,10 @@ web-webgl-smoke site output:
 web-music-check site output:
     python3 scripts/a11y/web_robot.py --check music --site {{quote(site)}} --output {{quote(output)}}
 
-# Open a packaged web demo in headless Chrome without WebAssembly, as Safari's
-# Lockdown Mode leaves it, and without scripts; check the page says why the
-# demo cannot start.
+# Open a packaged web demo in headless Chrome across boot-failure and CPU
+# fallback paths: Lockdown Mode (no WebAssembly), noscript, no-GPU CPU 2D
+# canvas fallback, forced GPU backend errors, and native-vs-browser CPU
+# frame-hash parity.
 web-boot-check site output:
     python3 scripts/a11y/web_robot.py --check boot --site {{quote(site)}} --output {{quote(output)}}
 

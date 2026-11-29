@@ -15,7 +15,6 @@ use std::{
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::collections::map::HashMap;
-use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_ui::{
     ContentType, ImeAction, KeyboardCapitalization, KeyboardOptions, KeyboardType,
     text_field_focus::{self, ImeCaretGeometry, ImeEditorState},
@@ -27,6 +26,7 @@ use web_sys::{
 
 use super::{
     accessibility::{MirrorLinks, Placement, node_id_attribute, on_live_tree},
+    renderer::WebRenderer,
     text_span::changed_span,
 };
 use crate::accessibility::{self, AccessibilityRect};
@@ -56,7 +56,7 @@ fn field_owner(target: &Element, links: &MirrorLinks) -> Option<FieldOwner> {
 /// `value`, when `edited_text` says they changed it, and the ends of its
 /// selection in the UTF-16 units a browser counts, the anchor first.
 fn edit_field(
-    app: &Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: &Rc<RefCell<AppShell<WebRenderer>>>,
     links: &MirrorLinks,
     owner: FieldOwner,
     value: &str,
@@ -95,7 +95,7 @@ fn edit_field(
 
 /// Makes the focused field hold `value`. The stretch of its text that
 /// differs is selected and replaced, the way a keyboard replaces it.
-fn replace_focused_text(shell: &mut AppShell<WgpuRenderer>, value: &str) {
+fn replace_focused_text(shell: &mut AppShell<WebRenderer>, value: &str) {
     let Some(state) = shell.ime_editor_state() else {
         return;
     };
@@ -226,7 +226,7 @@ fn composition_range(target: &Element) -> Option<(usize, usize)> {
 /// echoes the ends the app published is not sent back.
 pub(crate) fn attach_selection_listener(
     document: &Document,
-    app: Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: Rc<RefCell<AppShell<WebRenderer>>>,
     links: Rc<MirrorLinks>,
 ) -> Result<(), JsValue> {
     let page = document.clone();
@@ -265,7 +265,7 @@ pub(crate) fn attach_selection_listener(
 /// clipboard handed to the app.
 pub(crate) fn attach_field_listeners(
     target: &HtmlElement,
-    app: Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: Rc<RefCell<AppShell<WebRenderer>>>,
     links: Rc<MirrorLinks>,
 ) -> Result<(), JsValue> {
     attach_blur_listener(target, Rc::clone(&app))?;
@@ -278,7 +278,7 @@ pub(crate) fn attach_field_listeners(
 /// focus, finishing a composition left open.
 fn attach_blur_listener(
     target: &HtmlElement,
-    app: Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: Rc<RefCell<AppShell<WebRenderer>>>,
 ) -> Result<(), JsValue> {
     let focus_out = Closure::wrap(Box::new(move |event: web_sys::Event| {
         let Some(target) = event
@@ -367,7 +367,7 @@ fn browser_handles_key(event: &web_sys::KeyboardEvent, target: &Element) -> bool
 
 fn attach_input_listener(
     target: &HtmlElement,
-    app: Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: Rc<RefCell<AppShell<WebRenderer>>>,
     links: Rc<MirrorLinks>,
 ) -> Result<(), JsValue> {
     let input = Closure::wrap(Box::new(move |event: web_sys::Event| {
@@ -386,7 +386,7 @@ fn attach_input_listener(
 
 fn sync_field_input(
     target: &Element,
-    app: &Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: &Rc<RefCell<AppShell<WebRenderer>>>,
     links: &MirrorLinks,
 ) {
     let Some(owner) = field_owner(target, links) else {
@@ -412,7 +412,7 @@ fn sync_field_input(
 
 fn attach_composition_listener(
     target: &HtmlElement,
-    app: Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: Rc<RefCell<AppShell<WebRenderer>>>,
     links: Rc<MirrorLinks>,
 ) -> Result<(), JsValue> {
     for name in ["compositionstart", "compositionupdate", "compositionend"] {
@@ -621,7 +621,7 @@ pub(crate) struct WebTextInput {
     me: Weak<Self>,
     document: Document,
     canvas: HtmlCanvasElement,
-    app: Weak<RefCell<AppShell<WgpuRenderer>>>,
+    app: Weak<RefCell<AppShell<WebRenderer>>>,
     links: Rc<MirrorLinks>,
     /// The mirror's field nodes by the field each stands for, while the
     /// mirror is on.
@@ -647,7 +647,7 @@ impl WebTextInput {
     pub(crate) fn new(
         document: Document,
         canvas: HtmlCanvasElement,
-        app: Weak<RefCell<AppShell<WgpuRenderer>>>,
+        app: Weak<RefCell<AppShell<WebRenderer>>>,
         links: Rc<MirrorLinks>,
     ) -> Rc<Self> {
         Rc::new_cyclic(|me| Self {
@@ -706,7 +706,7 @@ impl WebTextInput {
     /// the app focused without asking for the keyboard opens in its own
     /// editor. Nothing is written while the field is as the editor last
     /// showed it.
-    pub(crate) fn follow(&self, shell: &mut AppShell<WgpuRenderer>) -> Result<(), JsValue> {
+    pub(crate) fn follow(&self, shell: &mut AppShell<WebRenderer>) -> Result<(), JsValue> {
         if !self.wanted.get() {
             return Ok(());
         }
@@ -744,7 +744,7 @@ impl WebTextInput {
     /// from the field's own semantics. The shell stays borrowed while the
     /// focus moves, so the editor the focus leaves does not end the field's
     /// focus in the app.
-    fn open(&self, shell: &mut AppShell<WgpuRenderer>) -> Result<(), JsValue> {
+    fn open(&self, shell: &mut AppShell<WebRenderer>) -> Result<(), JsValue> {
         self.field.set(
             shell
                 .app_context()

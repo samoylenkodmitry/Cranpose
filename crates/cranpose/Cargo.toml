@@ -148,7 +148,10 @@ android = [
     "cranpose-render-wgpu?/backend-gles",
     "cranpose-services/uri-android",
 ]
-web = [
+# Internal: the web runtime shell shared by `web` and split GPU/CPU web
+# bundles. Use `web` unless splitting GPU and CPU wasm builds to keep the
+# primary GPU bundle small.
+web-shell = [
     "cranpose-platform-web",
     "cranpose-render-wgpu?/gl-templates",
     "dep:wasm-bindgen",
@@ -158,6 +161,10 @@ web = [
     "cranpose-services/file-picker-web",
     "cranpose-services/system-theme-web",
     "cranpose-services/preferences-web",
+]
+web = [
+    "web-shell",
+    "renderer-pixels",
 ]
 # The real-time audio engine (`cranpose_audio`), registered into
 # `cranpose_services::audio`. Off by default: an app that plays no sound should

@@ -42,8 +42,8 @@ export function firstScreenWebGpu() {
 const backend = new URLSearchParams(location.search).get("backend");
 let hasGpuApi = false;
 try { hasGpuApi = !!navigator.gpu; } catch (_) {}
-if (backend === "gl" || (backend !== "webgpu" && !hasGpuApi)) fetchFile();
-else if (backend !== "webgpu") requestAnimationFrame(() => requestAnimationFrame(firstScreenWebGpu));
+if (backend === "gl" || (backend !== "webgpu" && backend !== "cpu" && !hasGpuApi)) fetchFile();
+else if (backend !== "webgpu" && backend !== "cpu") requestAnimationFrame(() => requestAnimationFrame(firstScreenWebGpu));
 export function firstScreenGlsl() {
     return file;
 }
