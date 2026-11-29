@@ -1562,8 +1562,8 @@ perf-browser serial output pages:
 # Every desktop app that builds on Linux, on this machine's X display, with
 # MangoHud counting each app's presents from outside it beside the frames the
 # app moved on to: the three screens at the Linux desktop's tiers, every app at
-# the same present setting on a screen, uncapped and at the display's refresh by
-# default (`--presents`), each launch for 5 s from its start. Needs MangoHud
+# the display's refresh by default (`--presents vsync`; pass `--presents
+# uncapped` for no wait), each launch for 10 s from its start. Needs MangoHud
 # (the distribution's `mangohud` package). A run on a GPU that drives no
 # connected output is kept, marked no_scanout, and `perf-publish` refuses it.
 perf-linux output *args:
@@ -1572,7 +1572,7 @@ perf-linux output *args:
 
 # Measures the apps `build_apps.sh linux` built, as `perf-linux` does.
 perf-linux-measure output *args:
-    python3 benchmarks/compose-vs-cranpose/linux.py --output {{quote(output)}} --scenario gauntlet:11 --scenario wall:20 --scenario patchwork:9 --run 5 --main "$(git rev-parse HEAD)" {{args}}
+    python3 benchmarks/compose-vs-cranpose/linux.py --output {{quote(output)}} --scenario gauntlet:11 --scenario wall:20 --scenario patchwork:9 --run 10 --main "$(git rev-parse HEAD)" {{args}}
 
 # Adds a comparison run to the perf-data branch the performance dashboard reads.
 perf-publish run:

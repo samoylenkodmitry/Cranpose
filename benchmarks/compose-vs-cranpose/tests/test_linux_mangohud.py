@@ -222,11 +222,51 @@ HDMI-1 connected 1920x1080+1920+0 (normal)
         self.assertNotIn('GDK_DPI_SCALE', linux.scale_one(''))
 
     def test_each_present_setting_names_the_screens_it_ran(self):
-        self.assertEqual(linux.screen_key('wall', 'vsync'), 'wall-vsync')
-        sentence = linux.present_sentence(['uncapped', 'vsync'], ['gauntlet', 'wall', 'patchwork'])
-        self.assertTrue(sentence.startswith('every subject presents with no wait for the display'))
+        self.assertEqual(linux.screen_key('wall', 'vsync'), 'wall')
+        self.assertEqual(linux.screen_key('wall', 'uncapped'), 'wall-uncapped')
+        sentence = linux.present_sentence(['vsync', 'uncapped'], ['gauntlet', 'wall', 'patchwork'])
+        self.assertTrue(sentence.startswith("every subject presents at the display's refresh"))
         self.assertIn('on gauntlet, wall and patchwork; ', sentence)
-        self.assertTrue(sentence.endswith('on gauntlet-vsync, wall-vsync and patchwork-vsync'))
+        self.assertTrue(sentence.endswith('on gauntlet-uncapped, wall-uncapped and patchwork-uncapped'))
+
+    def test_present_mode_records_vulkan_fifo_gl_swap_interval_cpu_and_unverified(self):
+        self.assertEqual(
+            linux.present_mode_for('vsync', ['vulkan'], {'gpu': 'Intel(R) UHD Graphics 730 (ADL-S GT1)'}, 200, False),
+            'Vulkan FIFO',
+        )
+        self.assertEqual(
+            linux.present_mode_for('vsync', ['gl', 'vulkan'], {'gpu': 'Intel(R) UHD Graphics 730 (ADL-S GT1)'}, 200, False),
+            'Vulkan FIFO',
+        )
+        self.assertEqual(
+            linux.present_mode_for('vsync', ['gl'], {'gpu': 'Mesa Intel UHD Graphics 730 '}, 200, False),
+            'GL swap interval 1',
+        )
+        self.assertEqual(
+            linux.present_mode_for('vsync', ['gl', 'vulkan'], {'gpu': 'Mesa Intel UHD Graphics 730 '}, 200, False),
+            'GL swap interval 1',
+        )
+        self.assertEqual(
+            linux.present_mode_for('uncapped', ['vulkan'], {'gpu': 'Intel(R) UHD Graphics 730 (ADL-S GT1)'}, 200, False),
+            'Vulkan IMMEDIATE',
+        )
+        self.assertEqual(
+            linux.present_mode_for('uncapped', ['gl'], {'gpu': 'Mesa Intel UHD Graphics 730 '}, 200, False),
+            'GL swap interval 0',
+        )
+        self.assertEqual(linux.present_mode_for('vsync', [], {}, 0, True), 'CPU')
+        self.assertEqual(linux.present_mode_for('vsync', ['gl'], {}, 0, False), 'unverified')
+
+        legs = [
+            {'subject': 'cranpose', 'start': 'first', 'disturbed': False, 'present_mode': 'Vulkan FIFO'},
+            {'subject': 'vizia', 'start': 'first', 'disturbed': False, 'present_mode': 'GL swap interval 1'},
+            {'subject': 'bui', 'start': 'first', 'disturbed': False, 'present_mode': 'CPU'},
+            {'subject': 'tauri', 'start': 'first', 'disturbed': False, 'present_mode': 'unverified'},
+        ]
+        self.assertEqual(
+            linux.present_modes(legs, ['cranpose', 'vizia', 'bui', 'tauri'], 'first'),
+            {'cranpose': 'Vulkan FIFO', 'vizia': 'GL swap interval 1', 'bui': 'CPU', 'tauri': 'unverified'},
+        )
 
 
 class CpuDrawingTest(unittest.TestCase):
@@ -1202,7 +1242,7 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
 
             report = json.loads((work / 'report.json').read_text())
             entry = publish.index_entry(report, 'runs/partial.json')
-            scenario = entry['scenarios']['gauntlet-vsync']
+            scenario = entry['scenarios']['gauntlet']
             self.assertIn('egui', scenario['app_bytes'])
             self.assertNotIn('avalonia', scenario['app_bytes'])
             for start in ('first', 'second'):

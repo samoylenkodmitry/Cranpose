@@ -158,19 +158,41 @@ fn linux_presents(run: &PerfRun) -> &'static str {
             };
         }
     }
-    let has_vsync = run
+    let has_vsync_suffix = run
         .scenarios
         .keys()
         .any(|scenario| scenario.ends_with("-vsync"));
-    let has_uncapped = run
+    let has_uncapped_suffix = run
         .scenarios
         .keys()
-        .any(|scenario| !scenario.ends_with("-vsync"));
-    match (has_uncapped, has_vsync) {
-        (true, true) => "uncapped,vsync",
-        (false, true) => "vsync",
-        _ => "uncapped",
+        .any(|scenario| scenario.ends_with("-uncapped"));
+    if has_uncapped_suffix {
+        let has_plain = run
+            .scenarios
+            .keys()
+            .any(|scenario| !scenario.ends_with("-uncapped"));
+        return if has_plain {
+            "uncapped,vsync"
+        } else {
+            "uncapped"
+        };
     }
+    if has_vsync_suffix {
+        let has_plain = run
+            .scenarios
+            .keys()
+            .any(|scenario| !scenario.ends_with("-vsync"));
+        return if has_plain { "uncapped,vsync" } else { "vsync" };
+    }
+    if run
+        .protocol
+        .present
+        .as_deref()
+        .is_some_and(|text| text.contains("display's refresh") && !text.contains("no wait"))
+    {
+        return "vsync";
+    }
+    "uncapped"
 }
 
 fn repeat_recipe(base: &str, protocol: &PerfProtocol) -> String {
@@ -265,7 +287,7 @@ fn linux_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
         .protocol
         .present
         .as_deref()
-        .unwrap_or("uncapped (no wait: Vulkan IMMEDIATE, GL swap interval 0) and vsync (Vulkan FIFO, GL swap interval 1)");
+        .unwrap_or("vsync (Vulkan FIFO, GL swap interval 1)");
     let span = span_sentence(&run.protocol);
     let summary = run.measured_summary();
     let headline = linux_headline(run, summary);
@@ -301,7 +323,7 @@ fn linux_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
         cat(&[
             "Present modes and clocks: ",
             present,
-            ". Each framework keeps its own frame clock (display-paced or uncapped loop).",
+            ". Each subject's recorded present mode appears beside its bar, and each framework keeps its own frame clock.",
         ]),
         cat(&[
             "Counters: the harness counts frames whose picture is new, reported by each app; MangoHud ",

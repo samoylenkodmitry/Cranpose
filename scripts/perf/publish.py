@@ -172,8 +172,8 @@ def index_entry(run, file):
                         # The metrics a second run judged worse again.
                         'confirmed': run.get('confirmed_regressions', {}).get(scenario['scenario'], {}).get(start, []),
                         # Subjects MangoHud logged no present of, with what it did,
-                        # and subjects that drew on the CPU, with what showed it.
-                        **{key: judged[key] for key in ('no_presents', 'cpu_drawn') if judged.get(key)},
+                        # subjects that drew on the CPU, and each subject's present mode.
+                        **{key: judged[key] for key in ('no_presents', 'cpu_drawn', 'present_mode') if judged.get(key)},
                     }
                     for start, judged in scenario['starts'].items()
                 },

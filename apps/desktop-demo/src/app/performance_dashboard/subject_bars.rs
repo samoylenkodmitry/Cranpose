@@ -180,6 +180,19 @@ fn build_subject_row(
     }
 }
 
+fn append_present_mode(
+    run: &PerfRun,
+    scenario: &str,
+    start: &str,
+    subject: usize,
+    text: String,
+) -> String {
+    match run.present_mode(scenario, start, subject) {
+        Some(mode) if !matches!(mode, "CPU" | "unverified") => format!("{text} · {mode}"),
+        _ => text,
+    }
+}
+
 // On a board run, the frames drawn a second beside the frames shown, the
 // rate the bar stands for. On a run MangoHud counted presents in, the app's
 // frame rate with MangoHud's for the same launches beside it; where a
@@ -207,21 +220,26 @@ fn beside_other_rate(ctx: &BarContext<'_>, subject: usize, value: String) -> Str
     let counted = run
         .median(scenario, start, subject, Metric::MangoHudFps.key())
         .is_some();
+    let with_mode = |text: String| append_present_mode(run, scenario, start, subject, text);
     if ctx.selection.metric == Metric::Fps
         && run.median(scenario, start, subject, SHOWN_FPS).is_some()
     {
-        return noted(linux_shown_fps_label(ctx, subject, &value, counted, &mark));
+        return noted(with_mode(linux_shown_fps_label(
+            ctx, subject, &value, counted, &mark,
+        )));
     }
     match ctx.selection.metric {
-        Metric::Fps | Metric::MangoHudFps if !counted => noted(value),
-        Metric::Fps => noted(format!(
+        Metric::Fps | Metric::MangoHudFps if !counted => noted(with_mode(value)),
+        Metric::Fps => noted(with_mode(format!(
             "{value} · MangoHud {}{mark}",
             rate(Metric::MangoHudFps)
-        )),
-        Metric::MangoHudFps if mismatch.is_some() => {
-            noted(format!("{value}{mark}, {} updates/s", rate(Metric::Fps)))
-        }
-        Metric::MangoHudFps | Metric::GpuPerFrame => noted(value),
+        ))),
+        Metric::MangoHudFps if mismatch.is_some() => noted(with_mode(format!(
+            "{value}{mark}, {} updates/s",
+            rate(Metric::Fps)
+        ))),
+        Metric::MangoHudFps => noted(with_mode(value)),
+        Metric::GpuPerFrame => noted(value),
         _ => value,
     }
 }

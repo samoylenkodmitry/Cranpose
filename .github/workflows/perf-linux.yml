@@ -3,24 +3,22 @@ name: perf linux
 # samarch-1 measures the desktop apps that build on Linux on its display, with
 # MangoHud counting each app's presents beside the frames the app moved on
 # to, and publishes the run to the perf-data branch. Each night it measures
-# the presents with no wait for the display; on Sundays the same run measures
-# the presents at the display's refresh as well. A workflow of its own: a job
-# that waits for samarch-1's host lock past its limit leaves the nightly of
-# the other devices a success, which its late schedule checks before it runs
-# the night again.
+# with vsync at the display's refresh (Vulkan FIFO, GL swap interval 1) for
+# 10 s per launch; uncapped (no wait) stays available via manual dispatch. A
+# workflow of its own: a job that waits for samarch-1's host lock past its
+# limit leaves the nightly of the other devices a success, which its late
+# schedule checks before it runs the night again.
 
 on:
   schedule:
-    - cron: '0 3 * * 1-6'
-    # Sundays: both present settings, in one run of the day.
-    - cron: '0 3 * * 0'
+    - cron: '0 3 * * *'
   workflow_dispatch:
     inputs:
       presents:
         description: the present settings, as linux.py's --presents takes them
         type: choice
-        options: [uncapped, vsync, 'uncapped,vsync']
-        default: uncapped
+        options: [vsync, uncapped, 'uncapped,vsync']
+        default: vsync
 
 permissions:
   contents: read
@@ -62,8 +60,8 @@ jobs:
     env:
       # The X session of samarch-1's display, which the runners' user owns.
       DISPLAY: ':0'
-      # A schedule passes no inputs: Sunday's runs both settings.
-      PRESENTS: ${{ inputs.presents || (github.event.schedule == '0 3 * * 0' && 'uncapped,vsync') || 'uncapped' }}
+      # A schedule passes no inputs: every night measures with vsync.
+      PRESENTS: ${{ inputs.presents || 'vsync' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

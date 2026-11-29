@@ -459,6 +459,37 @@ class PublishPushTest(unittest.TestCase):
             self.assertEqual(entry['scenarios']['gauntlet']['starts']['first']['attempts'], {'egui': 3})
             self.assertNotIn('attempts', entry['scenarios']['gauntlet']['starts']['second'])
 
+    def test_linux_report_preserves_per_subject_present_mode_in_index_entry(self):
+        report = run()
+        report['kind'] = 'frameworks'
+        report['subjects'] = [
+            {'name': 'cranpose', 'label': 'Cranpose'},
+            {'name': 'vizia', 'label': 'Vizia 0.4.0'},
+        ]
+        report['scenarios'] = [{
+            'scenario': 'wall',
+            'legs': [],
+            'failures': [],
+            'starts': {
+                'first': {
+                    'summary': {'cranpose': {'fps': 180.0}, 'vizia': {'fps': 187.0}},
+                    'present_mode': {'cranpose': 'Vulkan FIFO', 'vizia': 'GL swap interval 1'},
+                    'verdicts': {},
+                },
+                'second': {
+                    'summary': {'cranpose': {'fps': 181.0}, 'vizia': {'fps': 187.5}},
+                    'present_mode': {},
+                    'verdicts': {},
+                },
+            },
+        }]
+        entry = publish.index_entry(report, 'runs/linux-present-mode.json')
+        self.assertEqual(
+            entry['scenarios']['wall']['starts']['first']['present_mode'],
+            {'cranpose': 'Vulkan FIFO', 'vizia': 'GL swap interval 1'},
+        )
+        self.assertNotIn('present_mode', entry['scenarios']['wall']['starts']['second'])
+
 
 if __name__ == '__main__':
     unittest.main()
