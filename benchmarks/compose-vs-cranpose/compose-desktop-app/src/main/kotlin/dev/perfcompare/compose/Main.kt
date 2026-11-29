@@ -56,7 +56,7 @@ private val countsUpdates = System.getenv("PERF_UPDATES") != null
 
 /** Writes `PERF update [frame]` when the launch counts updates (`PERF_UPDATES`), as `linux.py` asks. */
 fun perfUpdate(frame: Int) {
-    if (countsUpdates) System.err.println("PERF update $frame")
+    if (countsUpdates) System.err.print("PERF update $frame\n")
 }
 
 /** Avatar [index] as an image: Skia's pixels are premultiplied BGRA, the avatar opaque ARGB. */

@@ -46,11 +46,18 @@
 # The ticker's copied spread holds both modes of the scene store's shape
 # chunk compaction (`keep_live_runs`), whose copies differ by 2,920 B from
 # run to run of one binary for a reason not yet known (#2247).
+# The ticker-present rows come from three runs on samarch-1 at the head of
+# #2568 (shared pooled DamageRects on the real headless 3-image swapchain
+# presenting path: WgpuRenderer::init_gpu + render_swapchain_image_for_tests;
+# -36,571 B/f vs main 5185eb775: 295,008 -> 258,437 B/f across 3 repeats).
+# The copied budgets of wall-t20, gauntlet-t16, gauntlet-t12, feed, ticker,
+# particles, layers, grid, grid-layer, deep, deep-layer and charts were
+# lowered by #2568 from its ledger A/B on main 5185eb775.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
-wall-t20         copied                       5476          0
+wall-t20         copied                        668          0
 wall-t20         realloc_bytes                  68          0
 wall-t20-start   malloc                       9.73       0.01
 wall-t20-start   realloc                      0.03       0.00
@@ -72,57 +79,62 @@ patchwork-t17    realloc_bytes               10248       6256
 gauntlet-t16     malloc                    1436.80       0.55
 gauntlet-t16     realloc                     23.53       0.02
 gauntlet-t16     live                         2.77       0.67
-gauntlet-t16     copied                     514336        374
+gauntlet-t16     copied                     509698        374
 gauntlet-t16     realloc_bytes               53282          3
 gauntlet-t12     malloc                     602.25       1.65
 gauntlet-t12     realloc                     10.17       0.05
 gauntlet-t12     live                        78.05       3.95
-gauntlet-t12     copied                     233521        253
+gauntlet-t12     copied                     229133        253
 gauntlet-t12     realloc_bytes               22343          5
 feed             malloc                     351.10       0.00
 feed             realloc                      2.17       0.00
 feed             live                         8.95       0.00
-feed             copied                      34014          0
+feed             copied                      29859          0
 feed             realloc_bytes                1300          0
 ticker           malloc                     303.28       0.42
 ticker           realloc                      0.05       0.00
 ticker           live                        16.18       0.53
-ticker           copied                      29777       2920
+ticker           copied                      26001       2920
 ticker           realloc_bytes                1783          0
+ticker-present   malloc                     387.03       0.07
+ticker-present   realloc                     29.00       0.00
+ticker-present   live                        16.92       0.47
+ticker-present   copied                     258437          0
+ticker-present   realloc_bytes               35417          0
 particles        malloc                       0.05       0.00
 particles        realloc                      0.02       0.00
 particles        live                         0.00       0.00
-particles        copied                       4500          0
+particles        copied                        350          0
 particles        realloc_bytes                   2          0
 layers           malloc                       0.05       0.00
 layers           realloc                      0.27       0.00
 layers           live                         0.00       0.00
-layers           copied                     125057        216
+layers           copied                     120805        216
 layers           realloc_bytes                1223          0
 grid             malloc                       5.05       0.00
 grid             realloc                      0.30       0.00
 grid             live                         0.00       0.00
-grid             copied                      20048          0
+grid             copied                      15907          0
 grid             realloc_bytes                1598          0
 grid-layer       malloc                       5.05       0.00
 grid-layer       realloc                      0.30       0.00
 grid-layer       live                         0.00       0.00
-grid-layer       copied                      99176          0
+grid-layer       copied                      95035          0
 grid-layer       realloc_bytes                1597          0
 deep             malloc                       3.05       0.00
 deep             realloc                      0.33       0.00
 deep             live                         0.00       0.00
-deep             copied                      12580          0
+deep             copied                       8440          0
 deep             realloc_bytes                1009          0
 deep-layer       malloc                       3.05       0.00
 deep-layer       realloc                      0.22       0.00
 deep-layer       live                         0.00       0.00
-deep-layer       copied                      23115          0
+deep-layer       copied                      18974          0
 deep-layer       realloc_bytes                 482          0
 charts           malloc                      28.05       0.00
 charts           realloc                      0.13       0.00
 charts           live                         0.00       0.00
-charts           copied                       5024          0
+charts           copied                        876          0
 charts           realloc_bytes                  76          0
 dashboard        malloc                      27.67       0.05
 dashboard        realloc                      0.50       0.20

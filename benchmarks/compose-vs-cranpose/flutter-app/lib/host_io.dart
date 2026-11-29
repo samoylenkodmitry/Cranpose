@@ -25,7 +25,7 @@ final bool _countsUpdates = Platform.environment.containsKey('PERF_UPDATES');
 /// Writes `PERF update FRAME` on standard error when the launch counts
 /// updates: the screen shows frame [frame], new content, from now on.
 void perfUpdate(int frame) {
-  if (_countsUpdates) stderr.writeln('PERF update $frame');
+  if (_countsUpdates) stderr.write('PERF update $frame\n');
 }
 
 /// The tier, the freeze frame and the screen: `am start`'s arguments on

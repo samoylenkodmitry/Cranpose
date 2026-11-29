@@ -4,6 +4,8 @@
 // after the collect, which records how it drew each record, it adds the
 // areas they are drawn in now.
 
+use std::sync::Arc;
+
 use cranpose_core::{RecordId, RecordRef, collections::growth_slack::GrowthSlack};
 use cranpose_render_common::{
     scene_store::{
@@ -17,7 +19,8 @@ use cranpose_ui_graphics::{Point, Rect};
 use crate::{
     collect::{LayerScene, ShownArea},
     frame::{
-        Capture, Damage, DamageBuilder, DamageRects, DeviceRect, OwnSake, collect_captures, widen,
+        Capture, Damage, DamageRects, DamageRectsPool, DamageRun, DeviceRect, OwnSake, OwnedRects,
+        SharedRects, collect_captures, widen,
     },
 };
 
@@ -212,8 +215,11 @@ pub(crate) enum Prediction {
     // The frame changes most of the window, or an area it cannot place:
     // the walk takes every record.
     Whole,
-    // The damage holds where the changes land.
-    Part,
+    // Every predicted area already fits inside `TargetState::begun()`, so no
+    // copy of the damage list was needed.
+    Begun,
+    // The caller's scratch list holds the widened predicted areas.
+    Scratch,
 }
 
 // How a culled walk takes a record.
@@ -303,11 +309,29 @@ const MAX_SKIPPED: u32 = 256;
 /// window.
 const RELEASE_SKIPS: u32 = 64;
 
+// Summary of how a frame's damage landed in a target that keeps its frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DrawnKind {
+    Part,
+    Skipped,
+    Full,
+}
+
+impl DrawnKind {
+    pub(crate) fn of(damage: &Damage) -> Self {
+        match damage {
+            Damage::Part(_) => Self::Part,
+            Damage::Skipped => Self::Skipped,
+            Damage::Full => Self::Full,
+        }
+    }
+}
+
 /// How a frame went into a target that keeps its frames.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TargetDrawn {
-    /// What the frame changed in the target.
-    pub(crate) damage: Damage,
+    /// What kind of damage the frame changed in the target.
+    pub(crate) damage: DrawnKind,
     /// Whether the packet was one to skip working out its damage.
     pub(crate) skipped: bool,
     /// Whether the packet knew the frame before it.
@@ -325,7 +349,7 @@ pub(crate) struct TargetState {
     setting: Option<TargetSetting>,
     // The frame's damage: from its begin to its end the damage of the old
     // areas, which the end adds the new areas to.
-    damage: DamageBuilder,
+    damage: Option<Arc<OwnedRects>>,
     // Whether the frame changes the whole window: an area it changes is not
     // known.
     whole: bool,
@@ -372,20 +396,44 @@ impl TargetState {
         self.full_frames = 0;
     }
 
+    fn damage_rects(&self) -> &DamageRects {
+        self.damage
+            .as_deref()
+            .map_or(&DamageRects::EMPTY, OwnedRects::rects)
+    }
+
+    fn take_cleared_damage(&mut self, pool: &mut DamageRectsPool) -> Arc<OwnedRects> {
+        if let Some(mut buf) = self.damage.take()
+            && let Some(owned) = Arc::get_mut(&mut buf)
+        {
+            owned.rects_mut().clear();
+            return buf;
+        }
+        pool.take()
+    }
+
     /// Starts a frame of `setting` of the records of `source`: reads their
     /// changes since the frame before, and puts the areas the frame before
     /// drew the changed records in into the frame's damage.
-    pub(crate) fn begin(&mut self, store: &SceneStore, setting: TargetSetting) {
-        self.damage.clear();
+    pub(crate) fn begin(
+        &mut self,
+        store: &SceneStore,
+        setting: TargetSetting,
+        pool: &mut DamageRectsPool,
+    ) {
         self.changed.clear();
         let read = self.read.replace(store.version());
         self.recording = self.skipped == 0;
         if !self.recording {
+            if let Some(buf) = self.damage.take() {
+                pool.give(buf);
+            }
             // A frame that changes nothing says so, skipped or not.
             let same = self.setting == Some(setting);
             self.still = same && !store.changed_since(read);
             return;
         }
+        let mut buf = self.take_cleared_damage(pool);
         self.whole = false;
         self.lost_root = None;
         self.unknown_before = std::mem::take(&mut self.stale) || self.setting != Some(setting);
@@ -401,14 +449,19 @@ impl TargetState {
                 );
             }
             JournalRead::Changes(entries) => {
+                let mut run = Arc::get_mut(&mut buf)
+                    .expect("target damage buffer is uniquely owned")
+                    .rects_mut()
+                    .run();
                 for entry in entries {
                     if self.whole || self.unknown_before {
                         break;
                     }
-                    self.note(store, entry);
+                    self.note(store, entry, &mut run);
                 }
             }
         }
+        self.damage = Some(buf);
     }
 
     // The changes the records keep for the target from the next update on:
@@ -427,39 +480,65 @@ impl TargetState {
     // out no damage or one of them is not known.
     pub(crate) fn begun(&self) -> Option<&DamageRects> {
         let known = self.recording && !self.unknown_before && self.lost_root.is_none();
-        (known && !self.whole).then_some(self.damage.as_rects())
+        (known && !self.whole).then_some(self.damage_rects())
     }
 
-    // Writes into `damage` the damage the frame takes when each change whose
-    // record may draw past its old area lands as the store and the frame
-    // before's origins tell, as `own_area` predicts it.
-    pub(crate) fn predict_damage(&mut self, store: &SceneStore, damage: &mut Damage) -> Prediction {
-        let (Some(setting), Some(begun)) = (self.setting, self.begun()) else {
+    // Predicts the frame's damage when each change lands at the frame before's
+    // origins. Avoids copying `begun` when every predicted area already lies
+    // inside `begun`; otherwise copies `begun` into `scratch` once and adds
+    // the escaping areas.
+    pub(crate) fn predict_damage(
+        &mut self,
+        store: &SceneStore,
+        scratch: &mut DamageRects,
+    ) -> Prediction {
+        let Some(setting) = self.setting else {
             return Prediction::Unknown;
         };
+        if self.begun().is_none() {
+            return Prediction::Unknown;
+        }
         let viewport = setting.viewport;
-        // The damage stays a part: the end then copies only the rects it
-        // holds into it.
-        damage.assign_part(begun);
-        if damage.takes_most_of(viewport) {
+        let window_limit = crate::frame::FULL_SHARE * (viewport.0 as f32) * (viewport.1 as f32);
+        if self.damage_rects().pixels() > window_limit {
             return Prediction::Whole;
         }
-        if let Damage::Part(rects) = damage {
-            // One run: at the bound of rects, a lone add searches every pair.
-            let mut run = rects.run();
-            for at in 0..self.changed.len() {
-                let change = self.changed[at];
-                match self.own_area(store, change, Moment::Predicted, setting) {
-                    Area::Drawn(pixels) | Area::Composite(pixels) => run.add(pixels.rect()),
-                    Area::Hidden => {}
-                    Area::Unknown => return Prediction::Whole,
+        let mut indices = 0..self.changed.len();
+        let mut first_escaped = None;
+        for at in &mut indices {
+            let change = self.changed[at];
+            match self.own_area(store, change, Moment::Predicted, setting) {
+                Area::Drawn(pixels) | Area::Composite(pixels) => {
+                    let rect = pixels.rect().snap_out();
+                    if !self.damage_rects().holds(rect) {
+                        first_escaped = Some(rect);
+                        break;
+                    }
                 }
+                Area::Hidden => {}
+                Area::Unknown => return Prediction::Whole,
             }
         }
-        if damage.takes_most_of(viewport) {
+        let Some(first) = first_escaped else {
+            return Prediction::Begun;
+        };
+        scratch.assign(self.damage_rects());
+        let mut run = scratch.run();
+        run.add(first);
+        for at in indices {
+            let change = self.changed[at];
+            match self.own_area(store, change, Moment::Predicted, setting) {
+                Area::Drawn(pixels) | Area::Composite(pixels) => {
+                    run.add(pixels.rect().snap_out());
+                }
+                Area::Hidden => {}
+                Area::Unknown => return Prediction::Whole,
+            }
+        }
+        if scratch.pixels() > window_limit {
             Prediction::Whole
         } else {
-            Prediction::Part
+            Prediction::Scratch
         }
     }
 
@@ -504,7 +583,7 @@ impl TargetState {
 
     // Puts the area the frame before drew the record of `entry` in into the
     // damage, and keeps the record to add its area after the collect.
-    fn note(&mut self, store: &SceneStore, entry: &JournalEntry) {
+    fn note(&mut self, store: &SceneStore, entry: &JournalEntry, run: &mut DamageRun<'_>) {
         let scope = Scope::of(entry.event);
         // A record that moves and changes in one update logs the two one
         // after the other, as a layer that a translation moves does. Each
@@ -525,7 +604,7 @@ impl TargetState {
         let takes_area = !matches!(entry.event, RecordEvent::Inserted | RecordEvent::Claimed);
         if takes_area {
             let area = self.area_of(store, (entry.record, scope), entry.parent);
-            self.add(area);
+            Self::add_area(&mut self.whole, run, area);
         }
         if entry.event != RecordEvent::Removed {
             self.changed.push((entry.record, scope));
@@ -547,16 +626,17 @@ impl TargetState {
         store: &SceneStore,
         root: Option<&LayerScene>,
         damage: &mut Damage,
+        pool: &mut DamageRectsPool,
     ) {
         if !self.recording {
             if self.still {
-                damage.assign_part(&DamageRects::default());
+                pool.give_damage(std::mem::replace(damage, Damage::NONE));
             } else {
-                *damage = Damage::Skipped;
+                pool.give_damage(std::mem::replace(damage, Damage::Skipped));
             }
             return;
         }
-        self.ended(store, root, damage);
+        self.ended(store, root, damage, pool);
         self.last_root = store.root().map(|root| store.record_ref(root));
     }
 
@@ -573,18 +653,18 @@ impl TargetState {
     /// [`MAX_SKIPPED`] frames, each such frame in a row quadrupling them;
     /// past [`RELEASE_SKIPS`], the areas go until a frame records them
     /// again.
-    pub(crate) fn drawn(&mut self, drawn: &TargetDrawn) {
+    pub(crate) fn drawn(&mut self, drawn: TargetDrawn) {
         if drawn.skipped {
             self.skipped = self.skipped.saturating_sub(1);
             return;
         }
-        match (&drawn.damage, drawn.own_sake) {
+        match (drawn.damage, drawn.own_sake) {
             // Stand-ins go once their pipelines land: a frame drawn whole
             // over them says nothing of what the page changes.
-            (Damage::Full, Some(OwnSake::StandIns)) => return,
-            (Damage::Full, _) if drawn.knew_before => {}
-            (Damage::Full | Damage::Skipped, _) => return,
-            (Damage::Part(_), _) => {
+            (DrawnKind::Full, Some(OwnSake::StandIns)) => return,
+            (DrawnKind::Full, _) if drawn.knew_before => {}
+            (DrawnKind::Full | DrawnKind::Skipped, _) => return,
+            (DrawnKind::Part, _) => {
                 self.full_frames = 0;
                 return;
             }
@@ -607,15 +687,17 @@ impl TargetState {
         }
     }
 
-    fn ended(&mut self, store: &SceneStore, root: Option<&LayerScene>, damage: &mut Damage) {
+    fn ended(
+        &mut self,
+        store: &SceneStore,
+        root: Option<&LayerScene>,
+        damage: &mut Damage,
+        pool: &mut DamageRectsPool,
+    ) {
         let Some(setting) = self.setting else {
-            *damage = Damage::Full;
+            pool.give_damage(std::mem::replace(damage, Damage::Full));
             return;
         };
-        // The end's adds start a run of their own over the old areas: the
-        // merges of the frame's damage follow those areas, not the order the
-        // begin merged them in.
-        self.damage.start_run();
         let shown = root.map_or(&[][..], |root| &root.shown);
         let grid = PixelGrid::of(setting);
         for shown in shown {
@@ -643,67 +725,120 @@ impl TargetState {
         self.shown.trim_growth_slack();
         self.marks.trim_growth_slack();
         if self.unknown_before {
-            *damage = Damage::Full;
+            pool.give_damage(std::mem::replace(damage, Damage::Full));
             return;
         }
-        if let Some(before) = self.lost_root {
-            let now = store
-                .root()
-                .and_then(|root| self.shown(store.record_ref(root)))
-                .map_or(Area::Hidden, |shown| shown.area);
-            self.add(before);
-            self.add(now);
-        }
-        for at in 0..self.changed.len() {
-            if self.whole {
-                break;
+        let mut buf = self.damage.take().unwrap_or_else(|| pool.take());
+        if !self.whole {
+            // The end's adds start a run of their own over the old areas: the
+            // merges of the frame's damage follow those areas, not the order
+            // the begin merged them in.
+            let mut run = Arc::get_mut(&mut buf)
+                .expect("target damage buffer is uniquely owned")
+                .rects_mut()
+                .run();
+            if let Some(before) = self.lost_root {
+                let now = store
+                    .root()
+                    .and_then(|root| self.shown(store.record_ref(root)))
+                    .map_or(Area::Hidden, |shown| shown.area);
+                Self::add_area(&mut self.whole, &mut run, before);
+                Self::add_area(&mut self.whole, &mut run, now);
             }
-            let (record, scope) = self.changed[at];
-            if store.resolve(record).is_some() {
-                let area = self.area_of(store, (record, scope), None);
-                self.add(area);
+            for at in 0..self.changed.len() {
+                if self.whole {
+                    break;
+                }
+                let (record, scope) = self.changed[at];
+                if store.resolve(record).is_some() {
+                    let area = self.area_of(store, (record, scope), None);
+                    Self::add_area(&mut self.whole, &mut run, area);
+                }
             }
         }
-        self.write_damage(setting, root, damage);
+        self.damage = Some(buf);
+        self.write_damage(setting, root, damage, pool);
     }
 
     // Writes into `damage` the frame's damage again for `root`, a later walk
     // of the frame. That walk takes in every record the first walk took. The
     // areas and the damage stay as the frame's end worked them out. The
     // captures of `root`'s backdrops widen the damage.
-    pub(crate) fn end_again(&mut self, root: &LayerScene, damage: &mut Damage) {
+    pub(crate) fn end_again(
+        &mut self,
+        root: &LayerScene,
+        damage: &mut Damage,
+        pool: &mut DamageRectsPool,
+    ) {
         if let (true, false, Some(setting)) = (self.recording, self.unknown_before, self.setting) {
-            self.write_damage(setting, Some(root), damage);
+            self.write_damage(setting, Some(root), damage, pool);
         }
     }
 
     // Writes into `damage` the damage the frame's end worked out, widened by
-    // the captures of the backdrops of `root`, a walk of the frame. The
-    // target's own list stays as the end left it.
+    // the captures of the backdrops of `root`, a walk of the frame. When no
+    // backdrop widens it, shares the target's built `Arc<DamageRects>` directly
+    // with zero copy.
     fn write_damage(
         &mut self,
         setting: TargetSetting,
         root: Option<&LayerScene>,
         damage: &mut Damage,
+        pool: &mut DamageRectsPool,
     ) {
         if self.whole {
-            *damage = Damage::Full;
+            pool.give_damage(std::mem::replace(damage, Damage::Full));
             return;
         }
-        damage.assign_part(self.damage.as_rects());
-        if let (Some(root), Damage::Part(rects)) = (root, &mut *damage)
-            && !rects.is_empty()
+        let window = DeviceRect {
+            x: 0.0,
+            y: 0.0,
+            width: setting.viewport.0 as f32,
+            height: setting.viewport.1 as f32,
+        };
+        if let Some(root) = root
+            && !self.damage_rects().is_empty()
             && root.contains_backdrop()
         {
             self.captures.clear();
             let place = (setting.root_scale, setting.viewport);
             if !collect_captures(root, place, &mut self.captures) {
-                *damage = Damage::Full;
+                pool.give_damage(std::mem::replace(damage, Damage::Full));
                 return;
             }
-            widen(&self.captures, rects);
+            let mut rects = SharedRects::from_rects(self.damage_rects(), pool);
+            widen(&self.captures, rects.make_mut(pool));
+            pool.give_damage(std::mem::replace(damage, Damage::Part(rects)));
+            damage.settle(setting.viewport, pool);
+            return;
         }
-        damage.settle(setting.viewport);
+        if let Some(buf) = self.damage.as_mut()
+            && !buf.is_empty()
+        {
+            if Arc::strong_count(buf) > 1 {
+                let mut fresh = pool.take();
+                Arc::get_mut(&mut fresh)
+                    .expect("pooled rects buffer is uniquely owned")
+                    .rects_mut()
+                    .assign(buf.rects());
+                *buf = fresh;
+            }
+            Arc::get_mut(buf)
+                .expect("target damage buffer is uniquely owned")
+                .rects_mut()
+                .keep_within(window);
+        }
+        let next = if self.damage_rects().pixels()
+            > crate::frame::FULL_SHARE * window.width * window.height
+        {
+            Damage::Full
+        } else {
+            let shared = self.damage.as_ref().map_or(SharedRects::EMPTY, |buf| {
+                SharedRects::from_arc(Arc::clone(buf))
+            });
+            Damage::Part(shared)
+        };
+        pool.give_damage(std::mem::replace(damage, next));
     }
 
     // The area a change of `record` of `scope` takes, as the target's areas
@@ -845,11 +980,11 @@ impl TargetState {
             .copied()
     }
 
-    fn add(&mut self, area: Area) {
+    fn add_area(whole: &mut bool, run: &mut DamageRun<'_>, area: Area) {
         match area {
-            Area::Drawn(pixels) | Area::Composite(pixels) => self.damage.add(pixels.rect()),
+            Area::Drawn(pixels) | Area::Composite(pixels) => run.add(pixels.rect()),
             Area::Hidden => {}
-            Area::Unknown => self.whole = true,
+            Area::Unknown => *whole = true,
         }
     }
 }

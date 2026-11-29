@@ -65,6 +65,7 @@ readonly LAYOUTS=(
     "gauntlet-t12 steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=12"
     "feed steady_frames steady_frames::steady_frames --scenario=feed --speed=12000 --fcols=4 --ui=0.3"
     "ticker steady_frames steady_frames::steady_frames --scenario=ticker --quotes=72"
+    "ticker-present steady_frames steady_frames::steady_frames --scenario=ticker --quotes=72 --present-images=3"
     "particles steady_frames steady_frames::steady_frames --scenario=particles --particles=20000"
     "layers steady_frames steady_frames::steady_frames --scenario=layers --tcols=12 --trows=22"
     "grid steady_frames steady_frames::steady_frames --scenario=grid --rows=30 --cols=12"
@@ -91,7 +92,7 @@ readonly INSTRUCTION_ROWS=" gauntlet-t12 patchwork-t17 feed charts movable-heavy
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
 # one commit), so the comparison prints that count and leaves it out of the
 # verdict. Every other row must leave nothing live.
-readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 feed ticker "
+readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 feed ticker ticker-present "
 
 # What the A/Bs of all lanes on a host share: the lock that lets one fat LTO
 # build run at a time, and the measured bases. STEADY_LEDGER_SHARED moves
@@ -100,7 +101,7 @@ readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 feed ticker "
 # of its own. FORMAT names the rows that this script writes; a new one
 # measures a kept base again.
 readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
-readonly FORMAT=4
+readonly FORMAT=5
 
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
@@ -167,6 +168,9 @@ jobs_of() {
     for layout in "${LAYOUTS[@]}"; do
         read -r row bin _ <<< "$layout"
         [ -x "$dir/bin/$side-$bin" ] || continue
+        if [[ " $layout " == *" --present-images="* ]] && ! grep -q "present-images" "$dir/bin/$side-$bin" 2>/dev/null; then
+            continue
+        fi
         echo "$row" >> "$dir/runs/$run/order"
         # The longest jobs first, so that they do not end the run alone.
         if [ "$row" = "$START_ROW" ]; then

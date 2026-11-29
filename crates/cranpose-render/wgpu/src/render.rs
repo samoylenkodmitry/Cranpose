@@ -21,10 +21,7 @@ use crate::{
     draw_pass::{RunCalls, TrackedPass},
     effect_renderer::EffectRenderer,
     fixed_pipeline::{FixedPipeline, FixedPipelineJob},
-    frame::{
-        ClearedImages, FrameDamages, FrameExecutor, Held, ImageContent, Repaint, StageSideScratch,
-        SwapchainHistory,
-    },
+    frame::{FrameExecutor, Held, ImageContent, Repaint, StageSideScratch},
     frame_graph::{
         BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy,
         UploadAllocatorSpec, UploadMode, WgpuFrameGraph, WgpuFrameGraphExecutor,
@@ -519,15 +516,14 @@ fn surface_is_direct_root(
         && (texture.width(), texture.height()) == viewport
 }
 
-/// What a frame draws into its page: the root and overlay scenes at the
-/// root's scale over the clear colour, all of the page or a part of it.
+// What a frame draws into its page: root and overlay scenes, whole or partial.
 #[derive(Clone, Copy)]
 struct FrameDraw<'a> {
     root: &'a LayerScene,
     overlay: Option<&'a LayerScene>,
     root_scale: f32,
     clear: wgpu::Color,
-    repaint: Repaint,
+    repaint: &'a Repaint,
     scene_motion: crate::frame_packet::SceneMotion,
 }
 
@@ -598,24 +594,18 @@ pub(crate) struct GpuRenderer {
     pub(crate) ablation: Ablation,
     pub(crate) ablation_frames: u32,
     pub(crate) nesting_overflow_reported: bool,
-    frame_damages: FrameDamages,
-    /// The frames the swapchain's images hold.
-    swapchain: SwapchainHistory,
-    /// The frames drawn into images that come cleared.
-    cleared: ClearedImages,
-    /// The colour a frame drawn in a window last filled it with, and a
-    /// pixel of it.
+    pub(crate) damage: PresentDamage,
+    // Last window-fill colour and its 1x1 target.
     pub(crate) window_fill: Option<(wgpu::Color, Rc<OffscreenTarget>)>,
     pub(crate) gates: admission_gate::AdmissionGates,
     transparent_sources: transparent_sources::TransparentSources,
     shadow_surfaces: shadow_cache::ShadowSurfaces,
     pub(crate) frame_stats: gpu_stats::FrameStats,
     history: FrameHistory,
-    /// Whether the pipeline cache file holds the last launch's first screen,
-    /// which builds ahead of this renderer's first frame.
+    // Whether the pipeline cache file holds the last launch's first screen.
     #[cfg(not(target_arch = "wasm32"))]
     first_screen_recorded: bool,
-    /// How many requested shader warm-ups this renderer has queued.
+    // How many requested shader warm-ups this renderer has queued.
     shader_warm_ups_queued: usize,
     // The scene update of the frame drawn last.
     drawn_scene_update: Option<SceneVersion>,
@@ -865,9 +855,7 @@ impl GpuRenderer {
             ablation: Ablation::default(),
             ablation_frames: 0,
             nesting_overflow_reported: false,
-            frame_damages: FrameDamages::default(),
-            swapchain: SwapchainHistory::default(),
-            cleared: ClearedImages::default(),
+            damage: PresentDamage::default(),
             window_fill: None,
             gates: admission_gate::AdmissionGates::default(),
             transparent_sources: HashMap::default(),
@@ -882,11 +870,9 @@ impl GpuRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         renderer.warm_first_screen(&records, first_screen_pipelines);
         renderer.warm_requested_shaders();
+        let ready_ms = instant_ms(construction_started, Instant::now());
         log::info!(
-            "[gpu-init] {:?} renderer ready in {:.1} ms (effects {:.1} ms)",
-            adapter_backend,
-            instant_ms(construction_started, Instant::now()),
-            effects_ms,
+            "[gpu-init] {adapter_backend:?} renderer ready in {ready_ms:.1} ms (effects {effects_ms:.1} ms)"
         );
         renderer
     }
@@ -1283,7 +1269,7 @@ impl GpuRenderer {
     ) -> Result<(), String> {
         let (width, height) = viewport;
         let (output_mode, output_view, image) = (output.mode, output.view, output.image);
-        self.note_damage(&packet, viewport);
+        self.note_damage(&packet, viewport, returns);
         let cancel_reason = if packet.renderer_epoch != self.renderer_epoch {
             Some(CancelReason::RendererEpoch)
         } else if packet.surface_epoch != surface_epoch {
@@ -1323,14 +1309,12 @@ impl GpuRenderer {
             image,
         );
         if !admits(plan.as_ref(), &packet) {
-            if let Some(composition) = frame_root.into_composition() {
-                self.composition_target = Some(composition);
-            }
-            Self::cancel_packet(packet, CancelReason::NeedsWhole, returns);
+            self.reject_unadmitted_plan(plan, frame_root, packet, returns);
             return Ok(());
         }
-        returns.target = plan.map(|plan| plan.drawn(&packet));
-        let repaint = count_damage(plan, (width, height), &self.frame_stats);
+        returns.target = plan.as_ref().map(|plan| plan.drawn(&packet));
+        count_damage(plan.as_ref(), (width, height), &self.frame_stats);
+        let repaint = plan.as_ref().map_or(&Repaint::Whole, |plan| &plan.repaint);
         let root = frame_root.target();
         let screenshot_bind_group = output_view.and_then(|_| {
             matches!(output_mode, OutputMode::Screenshot).then(|| {
@@ -1426,6 +1410,10 @@ impl GpuRenderer {
             root: packet.root,
             overlay: packet.overlay,
         });
+        returns.recycled_culled = packet.culled.and_then(crate::frame::SharedRects::into_arc);
+        if returns.recycled_damage.is_none() {
+            returns.recycled_damage = packet.damage.damage.into_unique_producer_arc();
+        }
         returns.frame_id = packet.frame_id;
         returns.outcome = PresentOutcome::Cancelled(reason);
     }
@@ -1464,6 +1452,7 @@ impl GpuRenderer {
                 + self.pass_scratch.glyph_instances.turned.capacity(),
             layer_cache_len: self.layer_cache.len(),
             layer_cache_bytes: self.layer_cache.bytes(),
+            render_damage_allocations: self.damage.pool.allocations(),
             ..DebugCpuAllocationStats::default()
         }
     }
@@ -1615,7 +1604,7 @@ impl GpuRenderer {
         submit: &mut FrameSubmit,
         root_target: &Rc<OffscreenTarget>,
         packet: FramePacket,
-        repaint: Repaint,
+        repaint: &Repaint,
         returns: &mut RenderReturns,
         output: OutputStep<'_>,
     ) -> Result<bool, String> {
@@ -1628,8 +1617,10 @@ impl GpuRenderer {
             overlay,
             root_scale,
             clear,
+            culled,
             ..
         } = packet;
+        returns.recycled_culled = culled.and_then(crate::frame::SharedRects::into_arc);
         let page = Rc::clone(root_target);
         let draw = FrameDraw {
             root: &root,
@@ -2512,6 +2503,7 @@ mod damage_plan;
 mod frame_history;
 mod frame_submit;
 mod frame_uploads;
+pub(crate) use damage_plan::{PresentDamage, ShowsResult};
 use damage_plan::{admits, count_damage};
 use frame_history::FrameHistory;
 pub use frame_history::frames_presented;

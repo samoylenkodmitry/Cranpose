@@ -403,7 +403,14 @@ def machine_ticks():
     return sum(cells) - idle, sum(cells)
 
 
-def idle_cores(span_s=desktop.IDLE_SPAN_S):
+# How long the machine's own load is read for before each subject: the
+# kernel counts every core's ticks a hundred times a second, so 2 s reads the
+# load to 0.005 cores, and the reading holds the host lock 3 s less than
+# `desktop.py`'s 5 s for each of the 60 subjects and screens of a night.
+IDLE_SPAN_S = 2.0
+
+
+def idle_cores(span_s=IDLE_SPAN_S):
     """The cores the machine keeps busy while no app runs, over `span_s`: its
     own background load. The kernel's tick counts, where `ps`'s whole seconds
     read a light load as none."""
@@ -523,6 +530,31 @@ def window_size(pid):
     return None
 
 
+UPDATE_PREFIX = 'PERF update '
+# A complete `PERF update FRAME` record where FRAME ends at end-of-line,
+# whitespace, or a log prefix (`[` from MangoHud, `(` from GTK) — never
+# mid-token such as a timestamp `2026-11-29`.
+UPDATE_LINE = re.compile(r'PERF update (\d+)(?=$|[\s\[(])')
+# The second half of an `eprintln!("PERF update {frame}")` split across lines
+# when another thread wrote a newline-terminated message between `"PERF update "`
+# and `"{frame}\n"`: bare digits, digits before a log prefix, or digits before
+# non-numeric text (excluding dates/times/floats/paths/hex).
+SPLIT_FRAME = re.compile(r'^(\d+)(?:\s*$|([\[(].*)|([^\d\s.:/xX-].*))')
+
+
+def split_frame(line, expected):
+    """The frame number and trailing text from the continuation line of a split
+    `PERF update ` record, or None when `line` is unrelated stderr. Raises
+    `ValueError` when a candidate continuation does not match `expected`."""
+    match = SPLIT_FRAME.match(line)
+    if not match:
+        return None
+    frame = int(match.group(1))
+    if frame != expected:
+        raise ValueError(f'ambiguous PERF update continuation {frame}, expected {expected}: {line!r}')
+    return frame, (match.group(2) or match.group(3) or '').strip()
+
+
 class App:
     """One app started through `mangohud`, its output read by a thread that
     stamps each `PERF update` line as it arrives."""
@@ -542,6 +574,8 @@ class App:
         self.updates = []
         self.first_frame = None
         self.lines = []
+        self.pending_update = None
+        self.read_error = None
         self.process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment,
                                         cwd=WORKING_DIRECTORY.get(name, home), start_new_session=True)
         self.pid = self.process.pid
@@ -549,18 +583,45 @@ class App:
         self.reader.start()
 
     def read(self):
-        with self.log.open('w') as log:
-            for raw in self.process.stdout:
-                stamp = time.monotonic()
-                line = raw.decode(errors='replace').rstrip('\n')
-                found = line.find('PERF update ')
-                if found >= 0:
-                    self.updates.append((stamp, int(line[found + 12:].split()[0])))
-                    continue
-                if self.first_frame is None and 'PERF first_frame' in line:
-                    self.first_frame = stamp
-                log.write(line + '\n')
-                self.lines.append(line)
+        try:
+            with self.log.open('w') as log:
+                for raw in self.process.stdout:
+                    stamp = time.monotonic()
+                    line = raw.decode(errors='replace').rstrip('\r\n')
+                    if self.pending_update is not None:
+                        expected = (self.updates[-1][1] + 1) if self.updates else 1
+                        if continued := split_frame(line, expected):
+                            frame, line = continued
+                            self.updates.append((self.pending_update[0], frame))
+                            self.pending_update = None
+                            if not line:
+                                continue
+                        elif 'PERF update' in line:
+                            raise ValueError(
+                                f'incomplete PERF update before next update: {self.pending_update[1]!r}')
+                    had_update = False
+                    if matches := list(UPDATE_LINE.finditer(line)):
+                        had_update = True
+                        for match in matches:
+                            self.updates.append((stamp, int(match.group(1))))
+                        line = UPDATE_LINE.sub('', line)
+                    if 'PERF update' in line:
+                        remainder = line.replace(UPDATE_PREFIX, '', 1)
+                        if UPDATE_PREFIX in line and 'PERF update' not in remainder:
+                            had_update = True
+                            self.pending_update = (stamp, line)
+                            line = remainder
+                        else:
+                            raise ValueError(f'damaged PERF update record: {line!r}')
+                    line = line.strip()
+                    if had_update and not line:
+                        continue
+                    if self.first_frame is None and 'PERF first_frame' in line:
+                        self.first_frame = stamp
+                    log.write(line + '\n')
+                    self.lines.append(line)
+        except Exception as error:
+            self.read_error = error
 
     def state(self):
         running = 'the app was still running' if self.process.poll() is None else 'the app had ended'
@@ -579,6 +640,8 @@ class App:
             except subprocess.TimeoutExpired:
                 continue
         self.reader.join(timeout=5)
+        if self.process.stdout is not None:
+            self.process.stdout.close()
         shutil.copy(self.log, work / self.log.name)
 
 
@@ -671,6 +734,8 @@ def measure(name, args, server, stage, label, home):
     try:
         deadline, stopped, judged = launched + args.run, False, launched
         while (now := time.monotonic()) < deadline:
+            if app.read_error is not None:
+                raise RuntimeError(f'{name} output reader failed: {app.read_error}')
             if app.process.poll() is not None:
                 raise RuntimeError(f'{name} ended {now - launched:.1f} s after its launch; {app.state()}')
             # The slow rule speaks of whole seconds: it is read once a second.
@@ -683,6 +748,8 @@ def measure(name, args, server, stage, label, home):
             time.sleep(0.05)
         ended = time.monotonic()
         run_s = deadline - launched
+        if app.read_error is not None:
+            raise RuntimeError(f'{name} output reader failed: {app.read_error}')
         first = app.first_frame or (app.updates[0][0] if app.updates else None) or \
             (server.heard_at('PERF first_frame', since) if paged else None)
         # The app's state is read before the harness stops it.
@@ -705,6 +772,10 @@ def measure(name, args, server, stage, label, home):
         control.stopped.set()
         app.stop(work)
         created.close()
+    if app.read_error is not None:
+        raise RuntimeError(f'{name} output reader failed: {app.read_error}')
+    if app.pending_update is not None:
+        raise RuntimeError(f'{name} output reader saw an incomplete PERF update: {app.pending_update[1]!r}')
     logs = sorted(path for path in folder.glob('*.csv') if not path.name.endswith('_summary.csv'))
     system, rows = read_log(logs[0].read_text()) if logs else ({}, [])
     if logs:
@@ -871,33 +942,48 @@ def cpu_drawn(legs, apps, start):
     return reasons
 
 
-def measure_screen(args, apps, server, stage):
-    """Every app's rounds on the screen `args` names, and how long each app
-    held the host lock at most, which no CI job on the host can take
-    meanwhile."""
-    legs, failures, held = [], [], {}
-    for round_index in range(args.rounds):
+def measure_starts(name, args, server, stage, round_index, idle, home, screen):
+    """Both starts of `name` on the screen `args` names, into `screen`'s legs
+    and failures; a start after one that failed fails for its reason."""
+    for start in STARTS:
+        label = f'{args.key}-{name}-{round_index + 1}-{start}'
+        measured = undisturbed_leg(name, args, server, stage, label, start, home, idle, screen['failures'])
+        if not measured:
+            reason = next(failure['error'] for failure in reversed(screen['failures']) if failure['subject'] == name)
+            screen['failures'] += [{'subject': name, 'start': later, 'error': f'its {start} start failed: {reason}'}
+                                   for later in STARTS[STARTS.index(start) + 1:]]
+            return
+        screen['legs'] += [{'subject': name, 'round': round_index, 'start': start, **leg} for leg in measured]
+
+
+def measure_screens(screens, apps, server, stage):
+    """Every app's rounds on every screen, `screens` holding each screen's
+    arguments: one app at a time under the host lock, on all its screens, so
+    CI jobs on the host take the lock between apps. Each screen's report, and
+    how long each app held the lock at most."""
+    first = screens[0]
+    found = {args.key: {'legs': [], 'failures': []} for args in screens}
+    held = {}
+    for round_index in range(first.rounds):
         for name in apps:
-            with desktop.host_lock(args.host_lock):
+            with desktop.host_lock(first.host_lock):
                 taken = time.monotonic()
-                idle = quiet_idle(args.max_idle, args.max_idle_wait)
+                idle = quiet_idle(first.max_idle, first.max_idle_wait)
                 print(f'round {round_index + 1} {name}: the machine idles at {idle:.2f} cores', flush=True)
                 home = stage / f'home-{name}-{round_index + 1}'
-                for start in STARTS:
-                    label = f'{args.key}-{name}-{round_index + 1}-{start}'
-                    measured = undisturbed_leg(name, args, server, stage, label, start, home, idle, failures)
-                    if not measured:
-                        # A later start needs this one: it fails for its reason.
-                        reason = next(failure['error'] for failure in reversed(failures) if failure['subject'] == name)
-                        failures += [{'subject': name, 'start': later, 'error': f'its {start} start failed: {reason}'}
-                                     for later in STARTS[STARTS.index(start) + 1:]]
-                        break
-                    legs += [{'subject': name, 'round': round_index, 'start': start, **leg} for leg in measured]
+                for args in screens:
+                    measure_starts(name, args, server, stage, round_index, idle, home, found[args.key])
                 held[name] = max(held.get(name, 0.0), round(time.monotonic() - taken, 1))
+    return [screen_report(args, apps, found[args.key]) for args in screens], held
+
+
+def screen_report(args, apps, screen):
+    """One screen's legs, failures and each start's summary."""
+    legs = screen['legs']
     width, height = desktop.DESKTOP_WINDOW
     return {'scenario': args.key, 'extras': f'tier {args.tier}, {width} x {height} window, '
                                             f'{PRESENT[args.present]["label"]}',
-            'legs': legs, 'failures': failures, 'unimplemented': [], 'lock_held_s': held,
+            'legs': legs, 'failures': screen['failures'], 'unimplemented': [],
             'starts': {start: {'summary': summarize(legs, apps, start), 'verdicts': {},
                                'no_presents': no_presents(legs, apps, start),
                                'cpu_drawn': cpu_drawn(legs, apps, start)} for start in STARTS}}
@@ -961,15 +1047,13 @@ def main():
         stage = Path(folder)
         shutil.copytree(desktop.FONTS, stage / 'fonts')
         shutil.copytree(desktop.CHAT_ASSETS, stage / 'chat-assets')
-        scenarios = []
         # A screen the run measures at more than one tier is named by its tier.
         repeated = {name for name, _ in screens if [screen for screen, _ in screens].count(name) > 1}
-        for present in args.presents:
-            for name, tier in screens:
-                shown = f'{name}-tier-{tier}' if name in repeated else name
-                screen_args = argparse.Namespace(**{**vars(args), 'scenario': name, 'tier': tier, 'present': present,
-                                                    'key': screen_key(shown, present)})
-                scenarios.append(measure_screen(screen_args, apps, server, stage))
+        screen_args = [argparse.Namespace(**{**vars(args), 'scenario': name, 'tier': tier, 'present': present,
+                                             'key': screen_key(f'{name}-tier-{tier}' if name in repeated else name,
+                                                               present)})
+                       for present in args.presents for name, tier in screens]
+        scenarios, held = measure_screens(screen_args, apps, server, stage)
     # An app that did not build stays a subject of the run, its reason the
     # failure of each of its starts.
     absent = {name: reason for name, reason in missing.items() if name not in apps}
@@ -991,6 +1075,8 @@ def main():
                      **slow_rule()},
         'display': {'name': args.display, 'mode': mode, 'outputs': found, 'scanout': scans_out(found)},
         'scenarios': scenarios,
+        # The longest each app held the host lock, on all its screens.
+        'lock_held_s': held,
         'duration_s': round(time.monotonic() - started),
     }
     (args.output / 'report.json').write_text(json.dumps(report, indent=1))

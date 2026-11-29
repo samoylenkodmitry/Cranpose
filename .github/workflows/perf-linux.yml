@@ -2,20 +2,18 @@ name: perf linux
 
 # samarch-1 measures the desktop apps that build on Linux on its display, with
 # MangoHud counting each app's presents beside the frames the app moved on
-# to, and publishes the run to the perf-data branch. The nightly calls it for
-# the presents with no wait for the display; once a week the schedule runs
-# the presents at the display's refresh.
+# to, and publishes the run to the perf-data branch. Each night it measures
+# the presents with no wait for the display; on Sundays the same run measures
+# the presents at the display's refresh as well. A workflow of its own: a job
+# that waits for samarch-1's host lock past its limit leaves the nightly of
+# the other devices a success, which its late schedule checks before it runs
+# the night again.
 
 on:
-  workflow_call:
-    inputs:
-      presents:
-        description: the present settings, as linux.py's --presents takes them
-        type: string
-        required: true
   schedule:
-    # Sunday after the nightly: the presents at the display's refresh.
-    - cron: '0 5 * * 0'
+    - cron: '0 3 * * 1-6'
+    # Sundays: both present settings, in one run of the day.
+    - cron: '0 3 * * 0'
   workflow_dispatch:
     inputs:
       presents:
@@ -46,7 +44,11 @@ jobs:
     # Only samarch-1's two GPU runners carry `samarch1`; the overflow runner
     # on samarch, which takes `cranpose-linux` jobs, has no GPU.
     runs-on: [self-hosted, Linux, samarch1]
-    timeout-minutes: 60
+    # The apps hold the host lock about 15 minutes in all, one app at a time;
+    # between apps the job waits for the CI steps, builds and board measures
+    # that took the lock, which on 2026-11-28 came to 43 minutes in 55 and to
+    # 103 in 117.
+    timeout-minutes: 120
     # One measure at a time on the one display.
     concurrency:
       group: perf-linux
@@ -60,8 +62,8 @@ jobs:
     env:
       # The X session of samarch-1's display, which the runners' user owns.
       DISPLAY: ':0'
-      # The weekly schedule passes no inputs.
-      PRESENTS: ${{ inputs.presents || 'vsync' }}
+      # A schedule passes no inputs: Sunday's runs both settings.
+      PRESENTS: ${{ inputs.presents || (github.event.schedule == '0 3 * * 0' && 'uncapped,vsync') || 'uncapped' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,7 +79,7 @@ jobs:
 
       - name: Measure the apps with MangoHud
         # Outside the job's shared lock: linux.py takes the exclusive host
-        # lock around each subject and releases it between subjects, so
+        # lock around each app's screens and releases it between apps, so
         # 20-minute CI jobs pass between measurements (#2417).
         shell: bash --noprofile --norc -eo pipefail {0}
         run: |

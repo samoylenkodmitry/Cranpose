@@ -63,9 +63,13 @@ impl DepthTargets {
     // The plan of a frame that draws `plan`, drawn whole while the host gave a depth. A scene's pass
     // clears the whole depth and writes it only where the frame draws. The host's view may hold the
     // depth of any frame, as the images of a swapchain do.
-    pub(super) fn host_plan(&self, plan: FrameDamagePlan) -> FrameDamagePlan {
+    pub(super) fn host_plan(
+        &self,
+        plan: FrameDamagePlan,
+        pool: &mut crate::frame::DamageRectsPool,
+    ) -> FrameDamagePlan {
         if self.hosted_scene.is_some() {
-            plan.whole()
+            plan.whole(pool)
         } else {
             plan
         }

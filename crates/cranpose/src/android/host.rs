@@ -16,7 +16,6 @@ use super::jni::{AndroidContext, clear_pending_android_jni_exception, with_andro
 
 #[derive(Clone)]
 struct AndroidHost {
-    #[cfg(feature = "localization")]
     context: &'static AndroidContext,
     directories: Option<PlatformDirectories>,
     /// The activity once one runs; what needs a window waits for it.
@@ -80,7 +79,6 @@ impl HostController for AndroidHost {
         self.call_activity(jni_str!("cranposeMoveToBackground"), jni_sig!("()V"), &[]);
     }
 
-    #[cfg(feature = "localization")]
     fn preferred_languages(&self) -> Vec<String> {
         let result = self.context.with_env(|env, context| {
             let query = |env: &mut Env<'_>| -> jni::errors::Result<String> {
@@ -247,7 +245,6 @@ pub(crate) fn install_process(context: &'static AndroidContext) {
         log::warn!("cranpose: the Android package name is not a usable application id: {error}");
     }
     let host = PROCESS_HOST.get_or_init(|| AndroidHost {
-        #[cfg(feature = "localization")]
         context,
         directories,
         activity: None,

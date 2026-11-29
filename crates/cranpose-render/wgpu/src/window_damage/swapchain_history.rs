@@ -1,6 +1,6 @@
 use super::{
-    Capture, Damage, DamageRects, FrameDamages, FrameWindow, HISTORY, Held, PacketDamage,
-    PresentedImage, Since,
+    Capture, Damage, DamageRects, DamageRectsPool, FrameDamages, FrameWindow, HISTORY, Held,
+    PacketDamage, PresentedImage, SharedRects, Since,
     captures::{collect, widen},
 };
 use crate::frame_packet::HeldWindow;
@@ -48,22 +48,28 @@ pub(crate) struct SwapchainHistory {
 impl SwapchainHistory {
     /// Starts a frame on the surface of `surface_epoch`: a new surface's
     /// images hold none of the frames before.
-    pub(crate) fn begin(&mut self, surface_epoch: u64) {
+    pub(crate) fn begin(&mut self, surface_epoch: u64, pool: &mut DamageRectsPool) {
         if surface_epoch != self.surface_epoch {
             self.surface_epoch = surface_epoch;
-            self.forget();
+            self.forget(pool);
         }
     }
 
-    // Forgets what the images hold.
-    pub(crate) fn forget(&mut self) {
-        self.held = [None; IMAGES];
-        self.changed = [None; IMAGES];
+    // Forgets what the images hold, returning render-owned buffers to `pool`.
+    pub(crate) fn forget(&mut self, pool: &mut DamageRectsPool) {
+        for slot in &mut self.held {
+            pool.give_held(slot.take());
+        }
+        for slot in &mut self.changed {
+            if let Some(damage) = slot.take() {
+                pool.give_damage(damage);
+            }
+        }
         self.last_folded = None;
         self.seen = 0;
         self.cycled = false;
         self.reused = 0;
-        self.presented = None;
+        pool.give_held(self.presented.take());
     }
 
     // Whether the surface may still hand out an image that holds no frame
@@ -89,8 +95,7 @@ impl SwapchainHistory {
             || self
                 .held
                 .get(image.index as usize)
-                .copied()
-                .flatten()
+                .and_then(Option::as_ref)
                 .is_none()
     }
 
@@ -98,7 +103,7 @@ impl SwapchainHistory {
     // parts of their frames drawn with stand-ins; `None` while one of them
     // holds none known, or while the next image may be one the surface never
     // handed out.
-    pub(crate) fn held(&self) -> Option<HeldWindow> {
+    pub(crate) fn held(&self, pool: &mut DamageRectsPool) -> Option<HeldWindow> {
         if !self.cycled && self.seen.count_ones() < self.images.min(u8::BITS) {
             return None;
         }
@@ -119,8 +124,18 @@ impl SwapchainHistory {
                         }
                     }
                     match (&mut window.stand_ins, image.stand_ins) {
-                        (Damage::Part(parts), Damage::Part(more)) => parts.add_all(&more),
-                        (stand_ins, _) => *stand_ins = Damage::Full,
+                        (Damage::Part(_), Damage::Part(more)) if more.is_empty() => {}
+                        (Damage::Part(parts), Damage::Part(more)) if parts.is_empty() => {
+                            *parts = more;
+                        }
+                        (Damage::Part(parts), Damage::Part(more)) => {
+                            if let Some(more) = more.as_rects() {
+                                parts.make_mut(pool).add_all(more);
+                            }
+                        }
+                        (stand_ins, _) => {
+                            pool.give_damage(std::mem::replace(stand_ins, Damage::Full));
+                        }
                     }
                 }
                 None => window = Some(image),
@@ -143,12 +158,14 @@ impl SwapchainHistory {
     // Whether `frame` draws what the surface shows: the frame presented last
     // on the frame's surface, into an image the history follows, with
     // nothing changed since. Such a frame needs no image and no present.
-    pub(crate) fn shows(&self, frame: &FrameWindow<'_>, damages: &FrameDamages) -> bool {
+    pub(crate) fn shows(
+        &self,
+        frame: &FrameWindow<'_>,
+        damages: &FrameDamages,
+        scratch: &mut DamageRects,
+    ) -> bool {
         frame.packet.surface_epoch == self.surface_epoch
-            && matches!(
-                damages.since(self.presented, frame).damage,
-                Damage::Part(changed) if changed.is_empty()
-            )
+            && damages.is_unchanged(self.presented.as_ref(), frame, scratch)
     }
 
     /// What `frame` changes against the frame presented last.
@@ -156,8 +173,9 @@ impl SwapchainHistory {
         &self,
         frame: &FrameWindow<'_>,
         damages: &FrameDamages,
+        pool: &mut DamageRectsPool,
     ) -> Since {
-        damages.since(self.presented, frame)
+        damages.since(self.presented.as_ref(), frame, pool)
     }
 
     /// What `frame` changes in `image`: the union of the damages since the
@@ -169,16 +187,17 @@ impl SwapchainHistory {
         image: PresentedImage,
         frame: &FrameWindow<'_>,
         damages: &FrameDamages,
+        pool: &mut DamageRectsPool,
     ) -> Since {
         let index = image.index as usize;
-        let held = self.held.get(index).copied().flatten();
+        let held = self.held.get(index).and_then(Option::as_ref);
         let changed = self
             .changed
             .get(index)
             .and_then(Option::as_ref)
             .unwrap_or(&Damage::Full);
-        let since = damages.since_over(held.filter(|_| image.kept), frame, changed);
-        let Damage::Part(mut rects) = since.damage else {
+        let mut since = damages.since_over(held.filter(|_| image.kept), frame, changed, pool);
+        let Damage::Part(ref mut rects) = since.damage else {
             return since;
         };
         if rects.is_empty() || !frame.packet.root.contains_backdrop() {
@@ -186,28 +205,33 @@ impl SwapchainHistory {
         }
         self.captures.clear();
         let place = (frame.packet.root_scale, frame.viewport);
-        let damage = if collect(&frame.packet.root, place, &mut self.captures) {
-            widen(&self.captures, &mut rects);
-            let mut damage = Damage::Part(rects);
-            damage.settle(frame.viewport);
-            damage
+        if collect(&frame.packet.root, place, &mut self.captures) {
+            widen(&self.captures, rects.make_mut(pool));
+            since.damage.settle(frame.viewport, pool);
         } else {
-            Damage::Full
-        };
-        Since { damage, ..since }
+            pool.give_damage(std::mem::replace(&mut since.damage, Damage::Full));
+        }
+        since
     }
 
     /// Ends the frame drawn into `image`, which holds `held`: none when the
     /// frame did not draw there whole.
-    pub(crate) fn record(&mut self, image: PresentedImage, held: Option<Held>) {
+    pub(crate) fn record(
+        &mut self,
+        image: PresentedImage,
+        held: Option<Held>,
+        pool: &mut DamageRectsPool,
+    ) {
         self.see(image);
         let index = image.index as usize;
         if let (Some(slot), Some(changed)) = (self.held.get_mut(index), self.changed.get_mut(index))
         {
-            *slot = held;
-            *changed = None;
+            pool.give_held(std::mem::replace(slot, held.clone()));
+            if let Some(old) = changed.take() {
+                pool.give_damage(old);
+            }
         }
-        self.presented = held;
+        pool.give_held(std::mem::replace(&mut self.presented, held));
     }
 
     // Takes the damage of the packet of `frame`, in a window of `viewport`,
@@ -221,6 +245,7 @@ impl SwapchainHistory {
         damage: &PacketDamage,
         viewport: (u32, u32),
         damages: &FrameDamages,
+        pool: &mut DamageRectsPool,
     ) {
         if self.last_folded == Some(frame) {
             return;
@@ -238,18 +263,35 @@ impl SwapchainHistory {
                 continue;
             };
             match changed {
-                Some(changed) if follows => changed.add(&damage.damage, viewport),
-                Some(changed) => *changed = Damage::Full,
+                Some(changed) if follows => changed.add(&damage.damage, viewport, pool),
+                Some(changed) => pool.give_damage(std::mem::replace(changed, Damage::Full)),
                 None if frame.saturating_sub(held.frame) + 1 >= HISTORY as u64 => {
-                    let mut union = DamageRects::default();
-                    *changed = Some(match damages.union_back(frame, held.frame, &mut union) {
-                        Ok(()) => {
-                            let mut kept = Damage::Part(union);
-                            kept.settle(viewport);
-                            kept
-                        }
-                        Err(_) => Damage::Full,
-                    });
+                    let mut buf = pool.take();
+                    *changed = Some(
+                        match damages.union_back(
+                            frame,
+                            held.frame,
+                            std::sync::Arc::get_mut(&mut buf)
+                                .expect("pooled rects buffer is uniquely owned")
+                                .rects_mut(),
+                        ) {
+                            Ok(()) => {
+                                let part = if buf.is_empty() {
+                                    pool.give(buf);
+                                    SharedRects::EMPTY
+                                } else {
+                                    SharedRects::from_arc(buf)
+                                };
+                                let mut kept = Damage::Part(part);
+                                kept.settle(viewport, pool);
+                                kept
+                            }
+                            Err(_) => {
+                                pool.give(buf);
+                                Damage::Full
+                            }
+                        },
+                    );
                 }
                 None => {}
             }

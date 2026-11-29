@@ -40,7 +40,7 @@ public static class Clock
         Frame += 1;
         if (CountsUpdates)
         {
-            Console.Error.WriteLine($"PERF update {Frame}");
+            Console.Error.Write($"PERF update {Frame}\n");
         }
         Advanced?.Invoke(Frame);
         return Frame;

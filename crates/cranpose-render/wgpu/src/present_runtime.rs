@@ -69,10 +69,6 @@ pub(crate) enum PresentControl {
     Shutdown,
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a frame's packet goes inline: a box would allocate each frame"
-)]
 pub(crate) enum PresentMsg {
     Control(PresentControl),
     Packet(FramePacket),
@@ -96,6 +92,7 @@ pub(crate) struct PresentStatus {
     pub(crate) placeholder_frames: AtomicU64,
     pub(crate) last_present_outcome: AtomicU64,
     pub(crate) last_error_frame: AtomicU64,
+    pub(crate) render_damage_allocations: AtomicU64,
     /// The present thread's OS id once it has started, `0` before.
     pub(crate) thread_id: AtomicI32,
 }
@@ -405,20 +402,30 @@ impl PresentState {
             self.cancel_packet(packet, CancelReason::DeviceLost);
             return;
         }
-        if self.gpu_renderer.shows(&packet, (width, height)) {
-            self.finish_returns(RenderReturns {
-                scene: Some(FrameSceneStorage {
-                    root: packet.root,
-                    overlay: packet.overlay,
-                }),
-                frame_id: packet.frame_id,
-                outcome: PresentOutcome::Unchanged,
-                ..RenderReturns::default()
-            });
-            return;
-        }
+        let displaced = match self.gpu_renderer.shows(&packet, (width, height)) {
+            crate::render::ShowsResult::Shown(displaced) => {
+                self.finish_returns(RenderReturns {
+                    scene: Some(FrameSceneStorage {
+                        root: packet.root,
+                        overlay: packet.overlay,
+                    }),
+                    frame_id: packet.frame_id,
+                    outcome: PresentOutcome::Unchanged,
+                    recycled_damage: displaced,
+                    recycled_culled: packet.culled.and_then(crate::frame::SharedRects::into_arc),
+                    ..RenderReturns::default()
+                });
+                return;
+            }
+            crate::render::ShowsResult::Changed(displaced) => displaced,
+        };
         let Some(image) = self.undrawn.take().or_else(|| self.acquire_image()) else {
-            self.cancel_packet(packet, CancelReason::SurfaceUnavailable);
+            let mut returns = RenderReturns {
+                recycled_damage: displaced,
+                ..RenderReturns::default()
+            };
+            GpuRenderer::cancel_packet(packet, CancelReason::SurfaceUnavailable, &mut returns);
+            self.finish_returns(returns);
             return;
         };
         let after_acquire_ns = self.now();
@@ -438,7 +445,10 @@ impl PresentState {
             format: Some(self.gpu_renderer.surface_format().remove_srgb_suffix()),
             ..Default::default()
         });
-        let mut returns = RenderReturns::default();
+        let mut returns = RenderReturns {
+            recycled_damage: displaced,
+            ..RenderReturns::default()
+        };
         let result = self.gpu_renderer.render(
             &mut self.submit,
             (width, height),
@@ -620,6 +630,10 @@ impl PresentState {
         }
         self.status.last_present_outcome.store(
             encode_present_outcome(returns.outcome, returns.frame_id),
+            Ordering::Relaxed,
+        );
+        self.status.render_damage_allocations.store(
+            self.gpu_renderer.damage.pool.allocations(),
             Ordering::Relaxed,
         );
         match self.returns_tx.try_send(returns) {

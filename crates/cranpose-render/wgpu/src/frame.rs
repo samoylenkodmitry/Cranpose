@@ -141,8 +141,8 @@ impl DeviceRect {
         }
     }
 
-    /// Snaps to whole pixels, growing outward.
-    fn snap_out(self) -> Self {
+    // Snaps to whole pixels, growing outward.
+    pub(crate) fn snap_out(self) -> Self {
         let left = self.x.floor();
         let top = self.y.floor();
         let right = (self.x + self.width).ceil();
@@ -336,19 +336,19 @@ fn page_blit(
 
 /// The part of a page a frame draws: all of it, or the rects of the frame's
 /// damage inside it.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Window {
     /// What holds all the frame draws.
     bounds: DeviceRect,
     /// The rects the frame draws; `None` for all of `bounds`.
-    parts: Option<DamageRects>,
+    parts: Option<SharedRects>,
 }
 
 impl Window {
     /// The part of `rect` the frame draws: the bounds of its pieces in the
     /// window's rects; `None` when it draws none of it.
     pub(crate) fn cut(&self, rect: DeviceRect) -> Option<DeviceRect> {
-        match self.parts {
+        match &self.parts {
             None => rect.intersect(self.bounds),
             Some(_) => self.cut_near(rect, 0.0),
         }
@@ -377,18 +377,15 @@ struct Page {
     /// The parts of the page the frame draws again, in whole device pixels
     /// inside it; the rest keeps what the frame before drew. `None` draws
     /// all of it.
-    window: Option<DamageRects>,
+    window: Option<SharedRects>,
 }
 
 impl Page {
-    /// What the frame draws of the page.
     fn window(&self) -> Window {
+        let bounds = self.window.as_ref().and_then(SharedRects::bounds);
         Window {
-            bounds: self
-                .window
-                .and_then(|parts| parts.bounds())
-                .unwrap_or_else(|| self.rect()),
-            parts: self.window,
+            bounds: bounds.unwrap_or_else(|| self.rect()),
+            parts: self.window.clone(),
         }
     }
 
@@ -398,7 +395,7 @@ impl Page {
         let size = (self.texture.width, self.texture.height);
         self.window
             .iter()
-            .flat_map(DamageRects::as_slice)
+            .flat_map(SharedRects::as_slice)
             .filter_map(move |part| scissor_in_target(part.tuple(), size, self.offset))
     }
 
@@ -2432,11 +2429,11 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         page: Rc<OffscreenTarget>,
         root_scale: f32,
         load_op: wgpu::LoadOp<wgpu::Color>,
-        repaint: Repaint,
+        repaint: &Repaint,
     ) -> Result<(), String> {
         let window = match repaint {
             Repaint::Whole => None,
-            Repaint::Window(parts) => Some(parts),
+            Repaint::Window(parts) => Some(parts.clone()),
             Repaint::Nothing => return Ok(()),
         };
         let page = Page {
@@ -2912,7 +2909,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         page: &Page,
         load_op: wgpu::LoadOp<wgpu::Color>,
     ) -> (wgpu::LoadOp<wgpu::Color>, Option<ResolvedComposite>) {
-        match (page.window, load_op) {
+        match (&page.window, load_op) {
             (Some(_), wgpu::LoadOp::Clear(color)) => (
                 wgpu::LoadOp::Load,
                 Some(self.window_fill(color, page.window().bounds)),
@@ -4321,171 +4318,6 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         self.render_planned_surface(child, &plan, retain, &beneath)
             .map(Some)
     }
-
-    /// Whether the child's surface comes from the cache or is rendered, and
-    /// whether a rendered one is kept; `gate` makes a new node's source gate.
-    fn source_decision(
-        &mut self,
-        child: &ChildLayer,
-        plan: &SurfacePlan,
-        gate: fn(LayerRasterCacheKey) -> AdmissionGate,
-    ) -> SourceDecision {
-        let key = plan.cache_key(child);
-        if let Some(key) = key
-            && let Some(retained) = self.cached_source(child, key, plan.width, plan.height)
-        {
-            return SourceDecision::Cached(plan.surface(
-                CompositeSource {
-                    texture: retained.texture,
-                    content: SourceContent::retained(&key),
-                },
-                retained.region,
-                retained.pixels,
-            ));
-        }
-        SourceDecision::Render(
-            key.filter(|key| {
-                self.admits_source(child.node_id, *key, (plan.width, plan.height), gate)
-            }),
-        )
-    }
-
-    fn render_planned_surface(
-        &mut self,
-        child: &ChildLayer,
-        plan: &SurfacePlan,
-        retain: Option<LayerRasterCacheKey>,
-        beneath: &Beneath<'_>,
-    ) -> Result<SurfaceRender, String> {
-        let texture = if retain.is_some() {
-            Rc::new(
-                self.renderer
-                    .acquire_retained_surface(plan.width, plan.height),
-            )
-        } else {
-            self.acquire_transient("Layer Surface", plan.width, plan.height)
-        };
-        let child_page = Page {
-            texture: Rc::clone(&texture),
-            offset: [plan.surface_rect.x, plan.surface_rect.y],
-            window: None,
-        };
-        self.renderer.frame_stats.record_isolated_layer_render(
-            plan.width,
-            plan.height,
-            child.node_id,
-            plan.surface_logical,
-        );
-        let mark = self.renderer.stand_in_mark();
-        self.render_layer(
-            &child.content,
-            child_page,
-            plan.surface_scale,
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-            beneath,
-        )?;
-        let pixels = self.pixels_since(mark);
-        let retained = retain.filter(|key| {
-            self.retain_source(
-                child.node_id,
-                *key,
-                Retained::surface(Rc::clone(&texture), pixels),
-                None,
-            )
-        });
-        Ok(plan.surface(
-            CompositeSource {
-                texture,
-                content: retained.map_or(SourceContent::Transient, |key| {
-                    SourceContent::retained(&key)
-                }),
-            },
-            None,
-            pixels,
-        ))
-    }
-
-    /// The child's retained surface under `key`. A surface kept in place in
-    /// an atlas serves only a child that composites it flat: an effect
-    /// reads its source texture whole.
-    fn cached_source(
-        &mut self,
-        child: &ChildLayer,
-        key: LayerRasterCacheKey,
-        width: u32,
-        height: u32,
-    ) -> Option<Retained> {
-        let node_id = child.node_id;
-        let retained = self
-            .renderer
-            .layer_cache
-            .get(&key)
-            .filter(|retained| retained.region.is_none() || renders_flat(child))?;
-        self.renderer
-            .frame_stats
-            .record_layer_cache_hit(&key, width, height);
-        self.supersede_source(node_id, key);
-        if let Some(gate) = self.source_gate(node_id) {
-            gate.hit(key);
-        }
-        Some(retained)
-    }
-
-    /// Keeps `retained` under `key`; `transient` names the pool texture a
-    /// surface kept in place in a frame's atlas returns to.
-    fn retain_source(
-        &mut self,
-        node_id: Option<NodeId>,
-        key: LayerRasterCacheKey,
-        retained: Retained,
-        transient: Option<FrameTextureDescriptor>,
-    ) -> bool {
-        let (width, height) = match retained.region {
-            Some(region) => (region.width as u32, region.height as u32),
-            None => (retained.texture.width, retained.texture.height),
-        };
-        self.renderer
-            .frame_stats
-            .record_layer_cache_miss(&key, width, height);
-        let inserted = self.renderer.layer_cache.insert(key, retained, transient);
-        if inserted && let Some(gate) = self.source_gate(node_id) {
-            gate.admitted();
-        }
-        inserted
-    }
-
-    fn source_gate(&mut self, node_id: Option<NodeId>) -> Option<&mut AdmissionGate> {
-        node_id.and_then(|node_id| self.renderer.gates.node(node_id, NodeGate::Source))
-    }
-
-    fn supersede_source(&mut self, node_id: Option<NodeId>, key: LayerRasterCacheKey) {
-        let Some(previous) = self.source_gate(node_id).map(|gate| gate.key()) else {
-            return;
-        };
-        if previous.draws_other_content(key) {
-            self.renderer.layer_cache.remove(&previous);
-        }
-    }
-
-    fn admits_source(
-        &mut self,
-        node_id: Option<NodeId>,
-        key: LayerRasterCacheKey,
-        (width, height): (u32, u32),
-        gate: fn(LayerRasterCacheKey) -> AdmissionGate,
-    ) -> bool {
-        self.supersede_source(node_id, key);
-        let admits = match node_id {
-            None => true,
-            Some(node_id) => self.renderer.gates.observe_node(
-                (node_id, NodeGate::Source),
-                key,
-                gate,
-                &mut self.renderer.layer_cache,
-            ),
-        };
-        admits && self.renderer.layer_cache.fits(width, height)
-    }
 }
 
 fn backdrop_reach(layer: &LayerScene) -> f32 {
@@ -4911,14 +4743,17 @@ mod stand_ins;
 #[path = "frame_shader_layers.rs"]
 mod shader_layers;
 
+#[path = "frame_surface_sources.rs"]
+mod surface_sources;
+
 #[path = "window_damage.rs"]
 mod window_damage;
 
 pub(crate) use window_damage::{
-    Capture, ClearedImages, Damage, DamageBuilder, DamageRects, FrameDamages, FrameWindow, Held,
-    ImageContent, MAX_DAMAGE_RECTS, OwnSake, PacketDamage, PresentedImage, Repaint, Since,
-    StandInMark, StandInPixels, SwapchainHistory, collect_captures, keeps_copy, whole_when_lighter,
-    widen,
+    Capture, ClearedImages, Damage, DamageRects, DamageRectsPool, DamageRun, FULL_SHARE,
+    FrameDamages, FrameWindow, HeadDamage, Held, ImageContent, MAX_DAMAGE_RECTS, OwnSake,
+    OwnedRects, PacketDamage, PresentedImage, Repaint, SharedRects, Since, StandInMark,
+    StandInPixels, SwapchainHistory, collect_captures, keeps_copy, whole_when_lighter, widen,
 };
 
 #[cfg(test)]
