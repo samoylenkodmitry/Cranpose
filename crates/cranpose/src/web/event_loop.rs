@@ -209,7 +209,6 @@ impl PlatformFrameDriver for WebPlatformFrameDriver<'_> {
 
 async fn create_web_instance(
     window: &web_sys::Window,
-    document: &web_sys::Document,
     canvas: &HtmlCanvasElement,
     gpu_requirements: crate::GpuRequirements,
 ) -> Result<
@@ -220,18 +219,11 @@ async fn create_web_instance(
     JsValue,
 > {
     let preference = requested_web_backend(window);
-    let resolved = match resolve_web_backend(window, document, preference).await {
-        Ok(backend) => backend,
-        Err(failure) => {
-            return Err(super::no_gpu::show_startup_error(
-                window, document, canvas, &failure,
-            ));
-        }
-    };
+    let backend = resolve_web_backend(canvas, preference).await?;
     limit_webgl_extensions(gpu_requirements);
     let mut descriptor =
         wgpu::InstanceDescriptor::new_with_display_handle(Box::new(BrowserDisplayHandle));
-    descriptor.backends = resolved.wgpu_backends();
+    descriptor.backends = backend.wgpu_backends();
     Ok((preference, wgpu::Instance::new(descriptor)))
 }
 
@@ -284,7 +276,7 @@ pub async fn run(
     let width = css_width.round() as u32;
     let height = css_height.round() as u32;
     let (backend_preference, instance) =
-        create_web_instance(&window, &document, &canvas, settings.gpu_requirements).await?;
+        create_web_instance(&window, &canvas, settings.gpu_requirements).await?;
 
     // Sized before its context exists, the canvas gets its drawing buffer
     // at this size; sized after, WebGL makes it again.
