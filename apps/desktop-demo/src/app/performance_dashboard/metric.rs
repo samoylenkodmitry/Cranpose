@@ -126,8 +126,9 @@ impl Metric {
             && run.protocol.display_hz.is_some()
         {
             "Bars rank by shown fps (each second's frames capped at the display's refresh rate \
-             from the first frame on), so uncapped and display-paced loops compare fairly. Drawn \
-             fps, per-frame CPU and GPU cost, and MangoHud's present rate appear beside each bar."
+             from the first frame on), so uncapped and display-paced loops compare fairly. \
+             Subjects without shown fps stay unranked. Drawn fps, per-frame CPU and GPU cost, \
+             and MangoHud's present rate appear beside each bar."
         } else if run.protocol.mangohud.is_some() && self == Self::Fps {
             "Frames the app moved on to per second over the whole run from the launch, each \
              line the app wrote for one stamped by the harness as it arrived, a page's at \

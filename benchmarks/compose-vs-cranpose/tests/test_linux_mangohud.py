@@ -2,8 +2,10 @@
 updates, marks a leg whose presents outnumber its updates, and marks every
 leg of a display whose GPU scans nothing out."""
 import argparse
+import contextlib
 import importlib.util
 import os
+import stat
 import sys
 import tempfile
 import unittest
@@ -152,12 +154,30 @@ DP-2 disconnected (normal left inverted right x axis y axis)
                                                    'DP-1 disconnected (normal left inverted right)\n'))
 
     def test_shown_fps_caps_each_second_at_the_displays_refresh_rate(self):
+        launched = 10.0
         # Uncapped loop far above 200 Hz (e.g. Freya on wall): second 0 starts at
         # 0.35 s so at most 130 pictures fit in it, then 200 in seconds 1..4.
-        self.assertEqual(linux.shown_fps_for([1193, 1831, 1861, 1821, 1844], 0.35, 5.0, 200.0), 186.0)
+        uncapped = [(launched + 0.35 + i * 0.0005, i + 1) for i in range(9000)]
+        self.assertEqual(linux.shown_fps_for(uncapped, launched, launched + 0.35, 5.0, 200.0), 186.0)
         # Paced at 200 Hz: every frame stays within the refresh rate.
-        self.assertEqual(linux.shown_fps_for([4, 6, 198, 200, 200], 0.1, 5.0, 200.0), 121.6)
-        self.assertIsNone(linux.shown_fps_for([60, 60], 0.1, 2.0, None))
+        paced = (
+            [(launched + 0.1 + i * 0.2, i + 1) for i in range(4)]
+            + [(launched + 1.0 + i * 0.15, i + 5) for i in range(6)]
+            + [(launched + 2.0 + i / 200.0, i + 11) for i in range(198)]
+            + [(launched + 3.0 + i / 200.0, i + 209) for i in range(200)]
+            + [(launched + 4.0 + i / 200.0, i + 409) for i in range(200)]
+        )
+        self.assertEqual(linux.shown_fps_for(paced, launched, launched + 0.1, 5.0, 200.0), 121.6)
+        # A 2.5 s run at 100 fps keeps its final partial 0.5 s bucket and divides by 2.5 s.
+        fractional = [(launched + i / 100.0, i + 1) for i in range(250)]
+        self.assertEqual(linux.shown_fps_for(fractional, launched, launched, 2.5, 200.0), 100.0)
+        # Uncapped 2.5 s run at 1000 fps on a 200 Hz display caps the final 0.5 s bucket to 100.
+        fast_fractional = [(launched + i / 1000.0, i + 1) for i in range(2500)]
+        self.assertEqual(linux.shown_fps_for(fast_fractional, launched, launched, 2.5, 200.0), 200.0)
+        # Early-stopped 5.4 s slow leg keeps the frames in its final 0.4 s partial second.
+        early = [(launched + 0.4 + i * 0.45, i + 1) for i in range(11)]
+        self.assertEqual(linux.shown_fps_for(early, launched, launched + 0.4, 5.4, 200.0), 2.0)
+        self.assertIsNone(linux.shown_fps_for(fractional, launched, launched, 2.5, None))
 
     def test_driver_name_combines_mangohud_and_kernel_drivers(self):
         legs = [{'mangohud_system': {'driver': 'Mesa 26.3.1'}, 'gpu_drivers': ['i915']}]
@@ -364,6 +384,113 @@ time.sleep(10)
                 )
                 with self.assertRaisesRegex(RuntimeError, 'ambiguous PERF update continuation'):
                     self.run_measured(writer)
+
+
+class MeasureShownFpsIntegrationTest(unittest.TestCase):
+    """Run real subprocesses through `linux.measure()` to verify shown_fps on
+    fractional durations and legs that stop early on the slow-second rule."""
+
+    def _run_measure(self, script, run_s, refresh_hz=200.0, slow_seconds=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / 'out'
+            stage = root / 'stage'
+            home = root / 'home'
+            bin_dir = root / 'bin'
+            for directory in (out, stage, home, bin_dir):
+                directory.mkdir()
+            shim = bin_dir / 'mangohud'
+            shim.write_text('#!/bin/sh\nexec "$@"\n')
+            shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+            helper = root / 'app.py'
+            helper.write_text(script)
+            args = argparse.Namespace(
+                output=out, display=':0', xauthority=str(root / '.Xauthority'),
+                run=run_s, scenario='gauntlet', key='gauntlet', tier=16,
+                present='uncapped', refresh_hz=refresh_hz, scale={}, scanout=True,
+                max_others=1.5, max_idle=0.9, max_idle_wait=1.0,
+            )
+
+            class FakeCreated:
+                def __init__(self, _folder):
+                    self.at = None
+
+                def close(self):
+                    pass
+
+            class FakeControl:
+                def __init__(self, _app):
+                    self.stopped = type('E', (), {'set': lambda _self: None})()
+
+                def finish(self):
+                    pass
+
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.dict(os.environ, {'PATH': f'{bin_dir}:{os.environ.get("PATH", "")}'}))
+                stack.enter_context(patch.dict(linux.APPS, {'testapp': [sys.executable, '-u', str(helper)]}))
+                stack.enter_context(patch.object(linux, 'Created', FakeCreated))
+                stack.enter_context(patch.object(linux, 'wake_display', lambda *_: None))
+                stack.enter_context(patch.object(linux, 'display_server', lambda *_: None))
+                stack.enter_context(patch.object(linux, 'machine_ticks', lambda: (0, 0)))
+                stack.enter_context(patch.object(linux, 'tree', lambda pid: [pid]))
+                stack.enter_context(patch.object(linux, 'tree_ticks', lambda *_: 0))
+                stack.enter_context(patch.object(linux, 'resident_mb', lambda *_: 10.0))
+                stack.enter_context(patch.object(linux, 'attachments', lambda *_: ([], [])))
+                stack.enter_context(patch.object(linux, 'gpu_work', lambda *_: (0.0, [])))
+                stack.enter_context(patch.object(linux, 'window_size', lambda *_: '1280 x 820'))
+                stack.enter_context(patch.object(linux, 'outputs', lambda *_: {}))
+                stack.enter_context(patch.object(linux, 'scans_out', lambda *_: True))
+                stack.enter_context(patch.object(linux, 'Control', FakeControl))
+                if slow_seconds is not None:
+                    stack.enter_context(patch.object(linux, 'SLOW_SECONDS', slow_seconds))
+                return linux.measure('testapp', args, None, stage, 'leg-1', home)
+
+    def test_fractional_duration_keeps_its_partial_second_in_shown_fps(self):
+        script = (
+            'import sys, time\n'
+            'print("PERF first_frame 10 ms", flush=True)\n'
+            'for frame in range(1, 500):\n'
+            '    print(f"PERF update {frame}", flush=True)\n'
+            '    time.sleep(0.01)\n'
+        )
+        leg = self._run_measure(script, run_s=0.6, refresh_hz=200.0)
+        self.assertFalse(leg['stopped'])
+        self.assertEqual(leg['fps_by_second'], [])
+        self.assertGreater(leg['frames'], 10)
+        # Below the 200 Hz cap, shown_fps keeps the partial 0.6 s bucket and matches drawn fps.
+        self.assertEqual(leg['shown_fps'], leg['fps'])
+
+    def test_fractional_uncapped_leg_caps_partial_second_to_refresh_hz(self):
+        script = (
+            'import sys, time\n'
+            'print("PERF first_frame 10 ms", flush=True)\n'
+            'frame = 1\n'
+            'end = time.monotonic() + 2.0\n'
+            'while time.monotonic() < end:\n'
+            '    print(f"PERF update {frame}", flush=True)\n'
+            '    frame += 1\n'
+        )
+        leg = self._run_measure(script, run_s=0.6, refresh_hz=200.0)
+        self.assertGreater(leg['fps'], 200.0)
+        self.assertGreater(leg['shown_fps'], 0.0)
+        self.assertLessEqual(leg['shown_fps'], 200.0)
+
+    def test_leg_stopped_early_keeps_frames_in_final_partial_second(self):
+        # 2 fps (< SLOW_FPS=10) stops after SLOW_SECONDS=1 whole second since first frame;
+        # the actual run_s is fractional (> 1.0 s) and shown_fps must keep the tail frame.
+        script = (
+            'import sys, time\n'
+            'time.sleep(0.15)\n'
+            'print("PERF first_frame 150 ms", flush=True)\n'
+            'for frame in range(1, 30):\n'
+            '    print(f"PERF update {frame}", flush=True)\n'
+            '    time.sleep(0.4)\n'
+        )
+        leg = self._run_measure(script, run_s=10.0, refresh_hz=200.0, slow_seconds=1)
+        self.assertTrue(leg['stopped'])
+        self.assertLess(leg['run_s'], 5.0)
+        self.assertGreaterEqual(leg['frames'], 2)
+        self.assertEqual(leg['shown_fps'], leg['fps'])
 
 
 if __name__ == '__main__':

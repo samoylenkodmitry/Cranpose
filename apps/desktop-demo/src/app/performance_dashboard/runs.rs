@@ -36,6 +36,15 @@ pub struct PerfProtocol {
     /// Seconds each launch was measured for, from its start.
     #[serde(default)]
     pub run_s: Option<f64>,
+    // Rounds of first+second starts measured per subject.
+    #[serde(default)]
+    pub rounds: Option<u32>,
+    // Early-stop rule: ends a leg after `stop_seconds_in_a_row` whole seconds
+    // below `stop_below_fps` since the first frame.
+    #[serde(default)]
+    pub stop_below_fps: Option<u32>,
+    #[serde(default)]
+    pub stop_seconds_in_a_row: Option<u32>,
     // The desktop sampler's limit on CPU use by other processes.
     #[serde(default)]
     pub max_other_cores: Option<f64>,
@@ -50,12 +59,18 @@ pub struct PerfProtocol {
     #[serde(default)]
     pub mangohud: Option<String>,
     #[serde(default)]
+    pub mangohud_config: BTreeMap<String, String>,
+    #[serde(default)]
     pub present: Option<String>,
     #[serde(default)]
     pub display: Option<String>,
     // Refresh rate in Hz of the Linux display's active mode from xrandr.
     #[serde(default)]
     pub display_hz: Option<f64>,
+    // Version of the Linux `PERF update` reader that counted this run (2 =
+    // atomic writer + validated split-line reader).
+    #[serde(default)]
+    pub update_reader: Option<u32>,
     // Graphics driver logged by MangoHud and Linux DRM fdinfo.
     #[serde(default)]
     pub driver: Option<String>,
@@ -253,6 +268,28 @@ impl PerfRun {
 
     pub(super) fn refresh_hz(&self) -> Option<f64> {
         self.protocol.panel_hz.or(self.protocol.display_hz)
+    }
+
+    pub(super) fn has_metric(&self, metric: &str) -> bool {
+        self.scenarios.values().any(|scenario| {
+            scenario.starts.values().any(|start| {
+                start
+                    .summary
+                    .values()
+                    .any(|metrics| metrics.contains_key(metric))
+            })
+        })
+    }
+
+    pub(super) fn has_gpu_drawn_subject(&self) -> bool {
+        self.scenarios.values().any(|scenario| {
+            scenario.starts.values().any(|start| {
+                start
+                    .summary
+                    .keys()
+                    .any(|subject| !start.cpu_drawn.contains_key(subject))
+            })
+        })
     }
 
     pub(super) fn omission(&self, scenario: &str, subject: &PerfSubject) -> String {

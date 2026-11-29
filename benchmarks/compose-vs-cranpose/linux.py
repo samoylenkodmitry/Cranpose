@@ -73,6 +73,7 @@ import bisect
 import ctypes
 import gzip
 import json
+import math
 import os
 import re
 import select
@@ -831,7 +832,7 @@ def measure(name, args, server, stage, label, home):
         leg['page'] = server.page_record(since, launched, ended)
     leg.update(update_counts(updates, launched, run_s))
     leg.update(present_counts(presents, launched, run_s, updates))
-    leg['shown_fps'] = shown_fps_for(leg['fps_by_second'], leg['first_frame_s'], run_s,
+    leg['shown_fps'] = shown_fps_for(updates, launched, first, run_s,
                                      getattr(args, 'refresh_hz', None))
     rate = leg['fps'] or leg['mangohud_fps']
     leg['cpu_ms_per_frame'] = round(cores * 1000 / rate, 2) if rate else None
@@ -839,14 +840,23 @@ def measure(name, args, server, stage, label, home):
     return leg
 
 
-def shown_fps_for(fps_by_second, first_frame_s, run_s, refresh_hz):
-    """The frames per second the display can show: each second's frames capped
-    at `refresh_hz` over the part of that second from `first_frame_s` on."""
-    if not fps_by_second or not refresh_hz or run_s <= 0:
+def shown_fps_for(updates, launched, first, run_s, refresh_hz):
+    """The frames per second the display can show: each second's frames (the
+    final partial second included) capped at `refresh_hz` over the part of
+    that second from `first` on, divided by `run_s`."""
+    if not updates or not refresh_hz or run_s <= 0:
         return None
+    buckets = math.ceil(run_s)
+    counts = [0] * buckets
+    for stamp, _ in updates:
+        offset = stamp - launched
+        if 0.0 <= offset < run_s:
+            counts[min(int(offset), buckets - 1)] += 1
+    start = min(first, updates[0][0]) if first is not None else updates[0][0]
+    first_s = max(0.0, start - launched)
     shown = 0.0
-    for second, count in enumerate(fps_by_second):
-        active = max(0.0, min(second + 1.0, run_s) - max(float(second), first_frame_s))
+    for second, count in enumerate(counts):
+        active = max(0.0, min(second + 1.0, run_s) - max(float(second), first_s))
         shown += min(count, refresh_hz * active)
     return round(shown / run_s, 1)
 
@@ -1052,6 +1062,11 @@ def driver_name(legs):
     return driver or kernel or None
 
 
+# Version of this file's `PERF update` reader (bumped to 2 once the atomic
+# emitter and validated split-line reader land).
+UPDATE_READER_VERSION = 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--output', required=True, type=Path)
@@ -1121,6 +1136,7 @@ def main():
                      'max_other_cores': args.max_others, 'max_idle_other_cores': args.max_idle,
                      'present': present_sentence(args.presents, [name for name, _ in screens]),
                      'display': mode, 'display_hz': args.refresh_hz, 'driver': driver_name(legs),
+                     'update_reader': UPDATE_READER_VERSION,
                      'scale': args.scale, 'mangohud': mangohud_version(),
                      'mangohud_config': {present: mangohud_config('LEG_FOLDER', present) for present in args.presents},
                      **slow_rule()},
