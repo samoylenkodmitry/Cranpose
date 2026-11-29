@@ -357,6 +357,10 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         run: just web-boot-check "$RUNNER_TEMP/web-demo" "$RUNNER_TEMP/boot-check"
 
+      - name: Check combined-bundle CPU fallback in a floating window
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        run: just web-combined-check "$RUNNER_TEMP/combined-check"
+
       - name: Check headless Chrome exits with the script that started it
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         run: just web-chrome-lifeline

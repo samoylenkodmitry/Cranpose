@@ -561,6 +561,7 @@ impl Canonical {
             top: window.min_y,
             width,
             height,
+            stride: width,
         };
         draw_item(&mut target, &scene, item, diagnostics, text);
         Some((

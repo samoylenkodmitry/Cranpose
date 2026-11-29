@@ -118,6 +118,7 @@ pub(crate) fn rasterize_surface(
         top: 0,
         width,
         height,
+        stride: width,
     };
     for &item in &items.order {
         draw_item(&mut target, items, item, diagnostics, text);

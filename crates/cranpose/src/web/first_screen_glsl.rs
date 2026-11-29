@@ -27,10 +27,19 @@ function fetchFile() {
         .then((response) => (response.ok ? response.arrayBuffer() : null))
         .catch(() => null);
 }
+function preloadedWebGpu() {
+    const pre = globalThis.__cranposeGpuProbe;
+    if (pre && typeof pre.webgpu === "string") return Promise.resolve(pre.webgpu);
+    const pending = globalThis.__cranposeGpuProbePromise;
+    if (pending && typeof pending.then === "function") {
+        return pending.then((result) => (typeof result?.webgpu === "string" ? result.webgpu : "null"));
+    }
+    return null;
+}
 let probe;
 export function firstScreenWebGpu() {
     if (!probe) {
-        probe = Promise.resolve()
+        probe = preloadedWebGpu() ?? Promise.resolve()
             .then(() => navigator.gpu
                 ? Promise.resolve(navigator.gpu.requestAdapter()).then((a) => (a ? "ok" : "null"))
                 : "no-api")
@@ -40,10 +49,20 @@ export function firstScreenWebGpu() {
     return probe;
 }
 const backend = new URLSearchParams(location.search).get("backend");
+const preloaded = preloadedWebGpu();
 let hasGpuApi = false;
 try { hasGpuApi = !!navigator.gpu; } catch (_) {}
-if (backend === "gl" || (backend !== "webgpu" && backend !== "cpu" && !hasGpuApi)) fetchFile();
-else if (backend !== "webgpu" && backend !== "cpu") requestAnimationFrame(() => requestAnimationFrame(firstScreenWebGpu));
+if (preloaded) {
+    probe = preloaded;
+    if (backend === "gl") fetchFile();
+    else if (backend !== "webgpu" && backend !== "cpu") {
+        probe.then((status) => { if (status !== "ok") fetchFile(); });
+    }
+} else if (backend === "gl" || (backend !== "webgpu" && backend !== "cpu" && !hasGpuApi)) {
+    fetchFile();
+} else if (backend !== "webgpu" && backend !== "cpu") {
+    requestAnimationFrame(() => requestAnimationFrame(firstScreenWebGpu));
+}
 export function firstScreenGlsl() {
     return file;
 }

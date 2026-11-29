@@ -502,7 +502,6 @@ pub async fn run(
         .dyn_into::<HtmlCanvasElement>()?;
 
     let scale_factor = window.device_pixel_ratio();
-    super::frame_host::follow(&canvas);
 
     if let Some(html_element) = canvas.dyn_ref::<web_sys::HtmlElement>() {
         let style = html_element.style();
@@ -533,6 +532,9 @@ pub async fn run(
         &surface_dirty,
     )
     .await?;
+    // Register the canvas after backend startup: a GPU-to-CPU fallback replaces
+    // the element in the DOM, and floating windows must follow the live canvas.
+    super::frame_host::follow(&canvas);
 
     #[cfg(feature = "renderer-wgpu")]
     let gpu_share = match &started {

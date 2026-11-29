@@ -12,7 +12,7 @@ use web_sys::HtmlCanvasElement;
 #[cfg(feature = "renderer-pixels")]
 use super::{
     backend_preference::CpuFallbackReason,
-    pixels_presenter::{PixelsCanvasPresenter, open_2d_context},
+    pixels_presenter::{PixelsCanvasPresenter, PixelsPresentOutcome, open_2d_context},
 };
 use super::{
     backend_preference::{
@@ -87,7 +87,10 @@ pub(super) enum WebPresenter {
         recovery: Rc<Recovery>,
     },
     #[cfg(feature = "renderer-pixels")]
-    Pixels(Rc<PixelsCanvasPresenter>),
+    Pixels {
+        presenter: Rc<PixelsCanvasPresenter>,
+        request_frame: Rc<dyn Fn()>,
+    },
 }
 
 impl WebPresenter {
@@ -111,9 +114,14 @@ impl WebPresenter {
                 }
             }
             #[cfg(feature = "renderer-pixels")]
-            Self::Pixels(presenter) => {
-                if presenter.presents(update_result) {
-                    presenter.present(app, frame_started_at);
+            Self::Pixels {
+                presenter,
+                request_frame,
+            } => {
+                if presenter.presents(update_result)
+                    && presenter.present(app, frame_started_at) == PixelsPresentOutcome::RetryUpload
+                {
+                    request_frame();
                 }
             }
         }
@@ -307,10 +315,6 @@ pub(super) fn build_presenter(
         reason = "pixels presenter already holds surface_dirty"
     )]
     surface_dirty: &Rc<Cell<bool>>,
-    #[allow(
-        unused_variables,
-        reason = "only wgpu presenter requests redraw on recovery"
-    )]
     request_frame: &Rc<dyn Fn()>,
 ) -> Result<WebPresenter, JsValue> {
     match handles {
@@ -346,6 +350,9 @@ pub(super) fn build_presenter(
             })
         }
         #[cfg(feature = "renderer-pixels")]
-        PresenterHandles::Pixels(presenter) => Ok(WebPresenter::Pixels(presenter)),
+        PresenterHandles::Pixels(presenter) => Ok(WebPresenter::Pixels {
+            presenter,
+            request_frame: Rc::clone(request_frame),
+        }),
     }
 }

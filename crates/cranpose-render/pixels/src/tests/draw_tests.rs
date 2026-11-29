@@ -62,6 +62,7 @@ fn alpha_masks_render_exactly_as_rgba_images() {
                         top: 0,
                         width: 32,
                         height: 32,
+                        stride: 32,
                     };
                     draw_image(&mut target, &draw, &RenderDiagnostics::new());
                     frame
@@ -110,6 +111,7 @@ fn shape_snap_does_not_move_its_fixed_ancestor_clip() {
         top: 0,
         width: 8,
         height: 8,
+        stride: 8,
     };
     draw_shape(&mut target, &draw, &RenderDiagnostics::new());
 
