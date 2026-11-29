@@ -399,10 +399,9 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         };
         let records = renderer.open_arena_records();
         let paint_start = self.arena_draws.len();
-        renderer.cut_arena(open, &mut self.arena_draws);
+        renderer.close_arena(open, &mut self.arena_draws);
         let end = self.arena_draws.len();
         self.mesh_arena(renderer, binding, paint_start..end);
-        renderer.close_arena(open, &mut self.arena_draws);
         if end == self.chunk_start {
             return;
         }

@@ -5,15 +5,16 @@
 
 use cranpose_render_common::{
     Renderer,
-    graph::{CachePolicy, DrawRunNode, LayerNode, PrimitivePhase, RenderNode},
+    graph::{CachePolicy, DrawRunNode, LayerNode, PrimitivePhase, ProjectiveTransform, RenderNode},
 };
 use cranpose_render_wgpu::RenderStatsSnapshot;
 use cranpose_ui_graphics::{
-    Brush, Color, DrawScope, DrawScopeDefault, Point, Rect, Size, Stroke, StrokeCap, StrokeJoin,
+    Brush, Color, DrawScope, DrawScopeDefault, GraphicsLayer, LayerShape, Point, Rect,
+    RoundedCornerShape, Size, Stroke, StrokeCap, StrokeJoin,
 };
 use support::SIZE;
 
-use crate::support;
+use crate::{shared_test_support, support};
 
 /// A root scale that puts edges between whole pixels.
 const ROOT_SCALE: f32 = 1.25;
@@ -273,5 +274,132 @@ fn fractional_coverage_edge_preserves_unquantized_color_precision() {
         20,
         "shape pipeline edge must preserve unquantized colour precision: {:?}",
         &settled.pixels[edge_at..edge_at + 4]
+    );
+}
+
+#[test]
+fn scaled_one_unit_rectangle_preserves_unquantized_color_precision() {
+    let side = 64u32;
+    let scale = 0.8f32;
+    let logical = side as f32 / scale;
+    let mut recording = cranpose_ui_graphics::CommandRecording::default();
+    let mut scope = DrawScopeDefault::new(Size::new(logical, logical), &mut recording);
+    scope.draw_rect_at(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: logical,
+            height: logical,
+        },
+        Brush::solid(Color::BLACK),
+    );
+    // One logical unit wide scaled by 0.8 spans device x in [10.2, 11.0],
+    // covering 80% of pixel (10, 20): 0.1 * 0.8 * 255 = 20.4 -> 20 (snapping
+    // 0.1 to 26/255 before coverage would yield 20.8 -> 21).
+    scope.draw_rect_at(
+        Rect {
+            x: 12.75,
+            y: 12.5,
+            width: 1.0,
+            height: 25.0,
+        },
+        Brush::solid(Color(0.1, 0.3, 0.7, 1.0)),
+    );
+    let scene = LayerNode {
+        cache_policy: CachePolicy::None,
+        size: Size::new(logical, logical),
+        children: vec![RenderNode::DrawRun(DrawRunNode::new(
+            PrimitivePhase::BeforeChildren,
+            scope.into_primitives(),
+        ))],
+        ..LayerNode::default()
+    };
+    let mut renderer = support::headless_renderer().expect("GPU required");
+    let settled = support::capture_settled(&mut renderer, |renderer| {
+        renderer.scene_mut().describe(&scene);
+        renderer
+            .capture_frame_with_scale(side, side, scale)
+            .expect("scaled capture")
+    });
+    let at = ((20 * side + 10) * 4) as usize;
+    assert_eq!(
+        settled.pixels[at],
+        20,
+        "scaled 1-unit rectangle must preserve unquantized colour precision: {:?}",
+        &settled.pixels[at..at + 4]
+    );
+}
+
+#[test]
+fn rounded_clip_over_opaque_rect_preserves_unquantized_color_precision() {
+    let side = 64u32;
+    let mut background = cranpose_ui_graphics::CommandRecording::default();
+    let mut bg_scope = DrawScopeDefault::new(Size::new(side as f32, side as f32), &mut background);
+    bg_scope.draw_rect_at(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: side as f32,
+            height: side as f32,
+        },
+        Brush::solid(Color::BLACK),
+    );
+    let mut fill = cranpose_ui_graphics::CommandRecording::default();
+    let mut fill_scope = DrawScopeDefault::new(Size::new(40.0, 40.0), &mut fill);
+    fill_scope.draw_rect_at(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 40.0,
+            height: 40.0,
+        },
+        Brush::solid(Color(0.1, 0.3, 0.7, 1.0)),
+    );
+    let clipped = shared_test_support::layer_node(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 40.0,
+            height: 40.0,
+        },
+        ProjectiveTransform::translation(10.0, 10.0),
+        GraphicsLayer {
+            clip: true,
+            shape: LayerShape::Rounded(RoundedCornerShape::uniform(12.0)),
+            ..GraphicsLayer::default()
+        },
+        vec![RenderNode::DrawRun(DrawRunNode::new(
+            PrimitivePhase::BeforeChildren,
+            fill_scope.into_primitives(),
+        ))],
+    );
+    let scene = LayerNode {
+        cache_policy: CachePolicy::None,
+        size: Size::new(side as f32, side as f32),
+        children: vec![
+            RenderNode::DrawRun(DrawRunNode::new(
+                PrimitivePhase::BeforeChildren,
+                bg_scope.into_primitives(),
+            )),
+            RenderNode::Layer(Box::new(clipped)),
+        ],
+        ..LayerNode::default()
+    };
+    let mut renderer = support::headless_renderer().expect("GPU required");
+    let settled = support::capture_settled(&mut renderer, |renderer| {
+        renderer.scene_mut().describe(&scene);
+        renderer
+            .capture_frame_with_scale(side, side, 1.0)
+            .expect("rounded clip capture")
+    });
+    // Pixel (11, 16) sits on the top-left radius-12 clip arc centered at
+    // (22, 22): distance sqrt(10.5^2 + 5.5^2) = 11.853, coverage 0.7141, so
+    // 0.1 * 0.7141 * 255 = 18.21 -> 18 (pre-snapping 0.1 to 26/255 yields 19).
+    let at = ((16 * side + 11) * 4) as usize;
+    assert_eq!(
+        settled.pixels[at],
+        18,
+        "rounded clip edge over opaque rect must preserve unquantized colour precision: {:?}",
+        &settled.pixels[at..at + 4]
     );
 }
