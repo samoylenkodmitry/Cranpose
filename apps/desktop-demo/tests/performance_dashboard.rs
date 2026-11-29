@@ -1191,6 +1191,15 @@ fn a_linux_card_shows_each_frame_rate_beside_mangohuds_and_marks_presents_that_h
     });
     let texts = robot.get_all_text();
     for shown in [
+        "Provisional — Linux card numbers are under review",
+        "• Cranpose's second start on the still wall stops counting updates after 2 s (1.6 fps) \
+         while MangoHud counts presents near 200 fps; the cause is not yet fixed.",
+        "• Uncapped legs mix pacing models (Freya and Vizia draw past the 200 Hz display while \
+         Cranpose and Slint pace to it); shown fps and per-frame CPU/GPU cost are pending.",
+        "• Cranpose's gauntlet reads 62-64 fps on the 200 Hz display with one CPU core busy \
+         (about 16 ms a frame at tier 16), not a 60 Hz cap; a CPU profile is pending.",
+        "• A \"How this card measures\" section (machine, display, start rules, app updates \
+         against MangoHud presents, marks, and rerun recipe) is not on the card yet.",
         "50.7 · MangoHud 50.3",
         "20.0 · MangoHud 40.0 · presents exceed updates",
         "– · MangoHud 30.0",
@@ -1218,6 +1227,15 @@ fn a_linux_card_shows_each_frame_rate_beside_mangohuds_and_marks_presents_that_h
     assert_eq!(
         opened.lock().expect("lock").clone(),
         vec!["https://github.com/samoylenkodmitry/Cranpose/tree/perf-data/mangohud/2026-11-28-frameworks-abc123def-Intel-Linux"]
+    );
+    let mut mac = disturbed_dashboard();
+    let mac_texts = mac.get_all_text();
+    assert!(
+        !shows(
+            &mac_texts,
+            "Provisional — Linux card numbers are under review"
+        ),
+        "non-Linux cards must not show the Linux provisional notice: {mac_texts:?}"
     );
 }
 
