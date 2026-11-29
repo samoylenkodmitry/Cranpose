@@ -4,16 +4,16 @@
 use std::rc::Rc;
 
 use cranpose_render_common::{
-    graph::CachePolicy,
+    graph::{CachePolicy, ProjectiveTransform},
     raster_cache::{LayerRasterCacheKey, RasterScale},
 };
 use cranpose_ui_graphics::{BlendMode, Point, Rect, RenderEffect, RenderHash, RuntimeShader};
 
 use super::{
-    ChildLayer, CompositeSlot, CompositeSource, DeviceRect, FrameExecutor, MAX_SURFACE_PIXELS,
-    ResolvedComposite, SourceContent, StandInPixels, SurfaceRender, TRANSPARENT_SOURCE,
-    child_composite_support, child_surface_rect, draws_nothing, grid_rounded_mask,
-    layer_pixel_rect, placeholder_mask,
+    ChildFrame, ChildLayer, CompositeSlot, CompositeSource, DeviceRect, FrameExecutor,
+    MAX_SURFACE_PIXELS, ResolvedComposite, SourceContent, StandInPixels, SurfaceRender,
+    TRANSPARENT_SOURCE, child_composite_support, child_surface_rect, draws_nothing, expand_rect,
+    grid_rounded_mask, layer_pixel_rect, placeholder_mask, projected_child_composite,
 };
 use crate::{
     effect_renderer::{EffectReads, RoundedCompositeMask},
@@ -81,52 +81,29 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         )))
     }
 
-    /// A child that draws only its shader, composited without a surface of
-    /// its own: `None` when the child is not one, and no composite while its
-    /// shader compiles without a placeholder.
+    // A child that draws only its shader, composited without a surface of
+    // its own: `None` when the child is not one, and no composite while its
+    // shader compiles without a placeholder. An `Offscreen` shader-only child
+    // under an axis-aligned downscale reuses the kept texture at the parent's
+    // scale and composites it through its transform with linear filtering.
     pub(super) fn shader_only_child(
         &mut self,
         child: &ChildLayer,
         z: usize,
         scale: f32,
+        frame: &ChildFrame,
         visible: DeviceRect,
-        translation: Option<Point>,
-        snap: Point,
     ) -> Option<Option<ResolvedComposite>> {
-        let translation = translation?;
         let effect = child.effect.as_ref()?;
         let RenderEffect::Shader { shader } = effect else {
             return None;
         };
-        let support =
-            child_composite_support(child, shader.output_support(), snap, scale, visible)?;
         if !draws_nothing(&child.content) || !self.shader_tail_composites(child, shader) {
             return None;
         }
-        let surface_logical = child_surface_rect(child, scale)?;
-        let surface_rect = DeviceRect::from_logical(surface_logical, scale).snap_out();
-        let (width, height) = surface_rect.pixel_size();
-        if u64::from(width) * u64::from(height) > MAX_SURFACE_PIXELS {
-            return None;
-        }
-        let dest = DeviceRect {
-            x: (surface_rect.x + translation.x * scale).round(),
-            y: (surface_rect.y + translation.y * scale).round(),
-            width: surface_rect.width,
-            height: surface_rect.height,
-        };
-        let place = ShaderPlace {
-            z,
-            dest,
-            visible: support,
-            layer_pixel_rect: layer_pixel_rect(child, surface_rect, scale),
-            size: (width, height),
-            scale,
-            snap,
-            rounded_mask: grid_rounded_mask(child, snap, scale),
-        };
+        let place = shader_only_place(child, effect, shader, z, scale, frame, visible)?;
         let (layer_pixel_rect, rounded_mask) = (place.layer_pixel_rect, place.rounded_mask);
-        if !self.effect_draws_now(effect, layer_pixel_rect, (width, height)) {
+        if !self.effect_draws_now(effect, layer_pixel_rect, place.size) {
             return Some(self.shader_placeholder(child, shader, &place));
         }
         if child.cache_policy == CachePolicy::Offscreen
@@ -134,8 +111,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         {
             return Some(kept);
         }
+        let ShaderPlacement::Grid(dest) = place.placement else {
+            return None;
+        };
         let input = self.transparent_input(shader);
-        let source = (self.renderer).transparent_source(self.recorder, (width, height), input);
+        let source = (self.renderer).transparent_source(self.recorder, place.size, input);
         let slot = CompositeSlot {
             z,
             source: CompositeSource {
@@ -143,7 +123,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 content: SourceContent::retained(&TRANSPARENT_SOURCE),
             },
             dest,
-            visible: support,
+            visible: place.visible,
         };
         Some(Some(slot.shader_tail(
             child,
@@ -172,12 +152,17 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         place: &ShaderPlace,
     ) -> Option<ResolvedComposite> {
         let placeholder = shader.placeholder()?;
-        let [x, y, width, height] = place.layer_pixel_rect;
-        let layer = DeviceRect {
-            x: place.dest.x + x,
-            y: place.dest.y + y,
-            width,
-            height,
+        let layer = match place.placement {
+            ShaderPlacement::Grid(dest) => {
+                let [x, y, width, height] = place.layer_pixel_rect;
+                DeviceRect {
+                    x: dest.x + x,
+                    y: dest.y + y,
+                    width,
+                    height,
+                }
+            }
+            ShaderPlacement::Projected { dest } => dest,
         };
         let mask = placeholder_mask(placeholder, layer, place.scale).or(place.rounded_mask);
         Some(self.placeholder_fill(
@@ -218,23 +203,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             (width, height),
             RasterScale::from_scale(place.scale),
         );
-        let kept_slot = |texture: Rc<OffscreenTarget>| {
-            CompositeSlot {
-                z: place.z,
-                source: CompositeSource {
-                    texture,
-                    content: SourceContent::retained(&key),
-                },
-                dest: place.dest,
-                visible: place.visible,
-            }
-            .grid_child(child, None, place.snap, place.scale)
-        };
         if let Some(cached) = self.renderer.layer_cache.get(&key) {
             self.renderer
                 .frame_stats
                 .record_layer_cache_hit(&key, width, height);
-            return Some(Some(kept_slot(cached.texture)));
+            return Some(composite_kept_shader(child, place, key, cached.texture));
         }
         if !self.renderer.layer_cache.fits(width, height) {
             return None;
@@ -262,7 +235,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             self.renderer.frame_stats.record_command_stats(stats);
             let retained = Retained::surface(Rc::clone(&kept), StandInPixels::Final);
             cache.insert(key, retained, None);
-            return Some(Some(kept_slot(kept)));
+            return Some(composite_kept_shader(child, place, key, kept));
         }
         let input = self.transparent_input(shader);
         let source = (self.renderer).transparent_source(self.recorder, (width, height), input);
@@ -283,14 +256,136 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             let gpu = (&*self.renderer.device, &*self.renderer.queue);
             cache.disk.drew(gpu, key);
         }
-        Some(Some(kept_slot(kept)))
+        Some(composite_kept_shader(child, place, key, kept))
     }
+}
+
+fn shader_only_place(
+    child: &ChildLayer,
+    effect: &RenderEffect,
+    shader: &RuntimeShader,
+    z: usize,
+    scale: f32,
+    frame: &ChildFrame,
+    visible: DeviceRect,
+) -> Option<ShaderPlace> {
+    let downscaled_offscreen = frame.translation.is_none() && can_project_kept_shader(child);
+    if frame.translation.is_none() && !downscaled_offscreen {
+        return None;
+    }
+    let support =
+        child_composite_support(child, shader.output_support(), frame.snap, scale, visible)?;
+    let surface_logical = if downscaled_offscreen {
+        let padding = effect.input_padding() + effect.output_padding();
+        let rect = expand_rect(child.local_bounds, padding);
+        (rect.width > 0.0 && rect.height > 0.0).then_some(rect)?
+    } else {
+        child_surface_rect(child, scale)?
+    };
+    let surface_rect = DeviceRect::from_logical(surface_logical, scale).snap_out();
+    let (width, height) = surface_rect.pixel_size();
+    if u64::from(width) * u64::from(height) > MAX_SURFACE_PIXELS {
+        return None;
+    }
+    let placement = match frame.translation {
+        Some(translation) => ShaderPlacement::Grid(DeviceRect {
+            x: (surface_rect.x + translation.x * scale).round(),
+            y: (surface_rect.y + translation.y * scale).round(),
+            width: surface_rect.width,
+            height: surface_rect.height,
+        }),
+        None => ShaderPlacement::Projected { dest: frame.dest },
+    };
+    Some(ShaderPlace {
+        z,
+        surface_rect,
+        placement,
+        visible: support,
+        layer_pixel_rect: layer_pixel_rect(child, surface_rect, scale),
+        size: (width, height),
+        scale,
+        snap: frame.snap,
+        rounded_mask: grid_rounded_mask(child, frame.snap, scale),
+    })
+}
+
+fn can_project_kept_shader(child: &ChildLayer) -> bool {
+    child.cache_policy == CachePolicy::Offscreen
+        && child.mesh.is_empty()
+        && child.rounded_clip.is_none()
+        && axis_aligned_downscale(child.transform)
+}
+
+fn composite_kept_shader(
+    child: &ChildLayer,
+    place: &ShaderPlace,
+    key: LayerRasterCacheKey,
+    texture: Rc<OffscreenTarget>,
+) -> Option<ResolvedComposite> {
+    let source = CompositeSource {
+        texture,
+        content: SourceContent::retained(&key),
+    };
+    match place.placement {
+        ShaderPlacement::Grid(dest) => Some(
+            CompositeSlot {
+                z: place.z,
+                source,
+                dest,
+                visible: place.visible,
+            }
+            .grid_child(child, None, place.snap, place.scale),
+        ),
+        ShaderPlacement::Projected { .. } => {
+            let surface = SurfaceRender {
+                source: source.clone(),
+                rect: place.surface_rect,
+                scale: place.scale,
+                grid_dest: None,
+                region: None,
+                pixels: StandInPixels::Final,
+            };
+            projected_child_composite(
+                child,
+                place.z,
+                source,
+                &surface,
+                place.snap,
+                place.scale,
+                place.visible,
+            )
+        }
+    }
+}
+
+// Whether `transform` is an axis-aligned downscale (or unit scale) plus
+// translation with no rotation, shear, or perspective.
+pub(super) fn axis_aligned_downscale(transform: ProjectiveTransform) -> bool {
+    let [[a, b, _], [c, d, _], [p, q, w]] = transform.matrix();
+    const EPS: f32 = 1e-4;
+    b.abs() <= EPS
+        && c.abs() <= EPS
+        && p.abs() <= EPS
+        && q.abs() <= EPS
+        && (w - 1.0).abs() <= EPS
+        && a > EPS
+        && d > EPS
+        && a <= 1.0 + EPS
+        && d <= 1.0 + EPS
+}
+
+// How a shader-only layer composites onto its parent page.
+#[derive(Clone, Copy)]
+enum ShaderPlacement {
+    Grid(DeviceRect),
+    Projected { dest: DeviceRect },
 }
 
 // Where a layer that its shader alone draws goes.
 struct ShaderPlace {
     z: usize,
-    dest: DeviceRect,
+    surface_rect: DeviceRect,
+    placement: ShaderPlacement,
     visible: DeviceRect,
     layer_pixel_rect: [f32; 4],
     size: (u32, u32),

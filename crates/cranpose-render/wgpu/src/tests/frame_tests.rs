@@ -607,3 +607,44 @@ fn deferred_coverage_blocks_later_draws_across_its_entire_extent() {
     assert!(blocked_coverage(&mut blockers, 4, rect(8.0, 1.0)));
     assert!(!blocked_coverage(&mut blockers, 4, rect(12.0, 1.0)));
 }
+
+#[test]
+fn axis_aligned_downscale_accepts_non_expanding_scales_and_rejects_upscale_or_rotation() {
+    use super::shader_layers::axis_aligned_downscale;
+
+    let scale_xy = |sx, sy, tx, ty| {
+        ProjectiveTransform::from_homogeneous([[sx, 0.0, tx], [0.0, sy, ty], [0.0, 0.0, 1.0]])
+    };
+    assert!(axis_aligned_downscale(scale_xy(
+        10.0 / 12.0,
+        1.0,
+        12.5,
+        4.0
+    )));
+    assert!(axis_aligned_downscale(scale_xy(
+        10.0 / 12.0,
+        0.75,
+        0.0,
+        20.0
+    )));
+    assert!(axis_aligned_downscale(ProjectiveTransform::translation(
+        8.0, 12.0
+    )));
+    assert!(
+        !axis_aligned_downscale(scale_xy(1.1, 1.0, 0.0, 0.0)),
+        "upscaling horizontally must not reuse a lower-res kept texture"
+    );
+    assert!(
+        !axis_aligned_downscale(scale_xy(0.9, 1.15, 0.0, 0.0)),
+        "upscaling vertically must not reuse a lower-res kept texture"
+    );
+    assert!(
+        !axis_aligned_downscale(scale_xy(-0.8, 1.0, 0.0, 0.0)),
+        "reflection must not match"
+    );
+    let rotated = ProjectiveTransform::from_rect_to_quad(
+        CHILD_BOUNDS,
+        [[20.0, 0.0], [40.0, 20.0], [20.0, 40.0], [0.0, 20.0]],
+    );
+    assert!(!axis_aligned_downscale(rotated), "rotation must not match");
+}
