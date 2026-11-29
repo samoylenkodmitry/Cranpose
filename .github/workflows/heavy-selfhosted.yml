@@ -299,9 +299,11 @@ jobs:
           RUNNER_NAME: ${{ runner.name }}
         run: |
           if [[ "$RUNNER_NAME" == samarch-1-cranpose* ]]; then
-            echo "CRANPOSE_HOST_MAX_TEMP_C=97" >> "$GITHUB_ENV"
-            echo "CRANPOSE_HOST_RESUME_TEMP_C=93" >> "$GITHUB_ENV"
-            echo "SCCACHE_DIR=/home/s/ci-cache/cranpose/sccache" >> "$GITHUB_ENV"
+            {
+              echo "CRANPOSE_HOST_MAX_TEMP_C=97"
+              echo "CRANPOSE_HOST_RESUME_TEMP_C=93"
+              echo "SCCACHE_DIR=/home/s/ci-cache/cranpose/sccache"
+            } >> "$GITHUB_ENV"
           fi
           echo "$(eval echo "~$(id -un)")/.cargo/bin" >> "$GITHUB_PATH"
 

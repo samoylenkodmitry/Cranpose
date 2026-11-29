@@ -1,0 +1,8 @@
+self-hosted-runner:
+  labels:
+    - cranpose-heavy
+    - cranpose-linux
+    - cranpose-mac
+    - idle-mac
+    - recent-repo
+    - samarch1
