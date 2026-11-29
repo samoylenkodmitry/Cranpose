@@ -19,14 +19,15 @@ const PROFILED_LINUX_GAUNTLET_RUN: &str =
 
 fn linux_provisional_warnings(run: &PerfRun) -> Vec<&'static str> {
     let mut warnings = Vec::new();
-    if run.protocol.update_reader.unwrap_or(1) < VALIDATED_UPDATE_READER {
+    let older_reader = run.protocol.update_reader.unwrap_or(1) < VALIDATED_UPDATE_READER;
+    if older_reader {
         warnings.push(
             "Recorded with an older Linux update reader (before protocol.update_reader 2): \
              concurrent MangoHud stderr could truncate an app's update count (such as the 1.6 \
              fps still-wall reading while MangoHud counted presents near 200 fps).",
         );
     }
-    if run.protocol.display_hz.is_none() {
+    if !run.uses_shown_fps() {
         warnings.push(
             "Recorded before display-refresh shown_fps capping (display_hz missing): uncapped \
              legs mix pacing models (apps drawing past the display's refresh rate rank beside \
@@ -39,7 +40,7 @@ fn linux_provisional_warnings(run: &PerfRun) -> Vec<&'static str> {
         );
     }
     if run.any_gpu_subject_missing_gpu_ms() {
-        if run.any_gpu_subject_has_gpu_ms() {
+        if !older_reader || run.any_gpu_subject_has_gpu_ms() {
             warnings.push(
                 "One or more GPU-drawn subjects in this run lack per-frame GPU render time \
                  (gpu_ms_per_frame from Linux DRM fdinfo).",
@@ -240,34 +241,39 @@ fn LinuxHowItMeasures(palette: Palette, run: Rc<PerfRun>) {
     let span = span_sentence(&run.protocol);
     let any_shown = run.has_metric("shown_fps");
     let missing_shown = run.any_subject_missing_shown_fps();
-    let headline = match run.protocol.display_hz {
-        Some(hz) if any_shown && !missing_shown => format!(
-            "shown fps caps each second's frames at {} Hz from the first frame on so pacing \
-             models stay comparable; drawn fps appears beside it.",
-            format_seconds(hz)
-        ),
-        Some(hz) if any_shown => format!(
-            "bars rank by shown fps (each second capped at {} Hz from the first frame on); \
+    let rate = run.protocol.display_hz.map_or_else(
+        || "the window's display refresh rate".to_string(),
+        |hz| format!("{} Hz", format_seconds(hz)),
+    );
+    let headline = if !run.uses_shown_fps() {
+        "this run predates display_hz / shown_fps capping, so bars show raw drawn updates/s with \
+         MangoHud presents beside them."
+            .to_string()
+    } else if any_shown && !missing_shown {
+        format!(
+            "shown fps caps each second's frames at {rate} from the first frame on so pacing \
+             models stay comparable; drawn fps appears beside it."
+        )
+    } else if any_shown {
+        format!(
+            "bars rank by shown fps (each second capped at {rate} from the first frame on); \
              subjects without shown fps stay unranked and show \"no shown fps\" beside their \
-             drawn or MangoHud rate.",
-            format_seconds(hz)
-        ),
-        Some(hz) => format!(
-            "display refresh is {} Hz, so bars rank only by shown fps; no subject in this run \
-             recorded shown_fps, so measured subjects stay unranked with \"no shown fps\".",
-            format_seconds(hz)
-        ),
-        None => "this run predates display_hz / shown_fps capping, so bars show raw drawn \
-                 updates/s with MangoHud presents beside them."
-            .to_string(),
+             drawn or MangoHud rate."
+        )
+    } else {
+        format!(
+            "bars rank only by shown fps (capped at {rate}); no subject in this run recorded \
+             shown_fps, so measured subjects stay unranked with \"no shown fps\"."
+        )
     };
+    let older_reader = run.protocol.update_reader.unwrap_or(1) < VALIDATED_UPDATE_READER;
     let cost = if !run.has_gpu_drawn_subject() {
         "CPU ms per frame sums all threads of the app and the X server (no GPU-drawn subject in \
          this run)."
     } else if !run.any_gpu_subject_missing_gpu_ms() {
         "CPU ms per frame sums all threads of the app and the X server; GPU ms per frame reads \
          Linux DRM fdinfo (drm-engine-render)."
-    } else if run.any_gpu_subject_has_gpu_ms() {
+    } else if !older_reader || run.any_gpu_subject_has_gpu_ms() {
         "CPU ms per frame sums all threads of the app and the X server; GPU ms per frame reads \
          Linux DRM fdinfo (drm-engine-render) where recorded (missing for one or more GPU-drawn \
          subjects in this run)."

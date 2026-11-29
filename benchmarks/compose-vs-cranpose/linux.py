@@ -573,31 +573,39 @@ def drawn_on_cpu(render_ms, mangohud_gpu):
     return not render_ms or any(name in (mangohud_gpu or '').lower() for name in CPU_RENDERERS)
 
 
-def window_geometry(pid):
-    """`(x, y, width, height)` of the visible window of `pid` on the X screen,
-    by its `_NET_WM_PID`, where `xdotool` and `xwininfo` are installed; None
-    elsewhere."""
+def window_info(pid):
+    """`(size_str, geometry)` of the visible window of `pid` on the X screen,
+    by its `_NET_WM_PID`, where `xdotool` and `xwininfo` are installed.
+    `geometry` is `(x, y, width, height)` only when `xwininfo` reports both
+    absolute coordinates; otherwise `geometry` is None so a multi-monitor setup
+    never guesses `(0, 0)`."""
     if not shutil.which('xdotool') or not shutil.which('xwininfo'):
-        return None
+        return None, None
     windows = subprocess.run(['xdotool', 'search', '--onlyvisible', '--pid', str(pid)], capture_output=True,
                              text=True).stdout.split()
     for window in windows:
         info = subprocess.run(['xwininfo', '-id', window], capture_output=True, text=True).stdout
         width, height = re.search(r'Width: (\d+)', info), re.search(r'Height: (\d+)', info)
         if width and height and int(width.group(1)) > 100:
+            w, h = int(width.group(1)), int(height.group(1))
+            size = f'{w} x {h}'
             x = re.search(r'Absolute upper-left X:\s*(-?\d+)', info)
             y = re.search(r'Absolute upper-left Y:\s*(-?\d+)', info)
-            if x and y:
-                return (int(x.group(1)), int(y.group(1)), int(width.group(1)), int(height.group(1)))
-            return (0, 0, int(width.group(1)), int(height.group(1)))
-    return None
+            geom = (int(x.group(1)), int(y.group(1)), w, h) if (x and y) else None
+            return size, geom
+    return None, None
+
+
+def window_geometry(pid):
+    """`(x, y, width, height)` of the visible window of `pid` on the X screen,
+    or None when coordinates or tools are missing."""
+    return window_info(pid)[1]
 
 
 def window_size(pid):
     """The size of the window of `pid`, by its `_NET_WM_PID`, where `xdotool`
     and `xwininfo` are installed; None elsewhere."""
-    geom = window_geometry(pid)
-    return f'{geom[2]} x {geom[3]}' if geom else None
+    return window_info(pid)[0]
 
 
 UPDATE_PREFIX = 'PERF update '
@@ -835,8 +843,7 @@ def measure(name, args, server, stage, label, home):
         ram = resident_mb(mine)
         hooks, apis = attachments(mine)
         render_ms, gpu_drivers = gpu_work(mine)
-        geom = window_geometry(app.pid)
-        window = f'{geom[2]} x {geom[3]}' if geom else None
+        window, geom = window_info(app.pid)
         control.finish()
         counted = page_updates_until(server, since, deadline) if paged else app.updates
     finally:

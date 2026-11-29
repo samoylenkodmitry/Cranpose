@@ -90,9 +90,10 @@ fn ranked_value(
     if disturbed && selection.metric != Metric::AppSize {
         return None;
     }
-    // Runs with a known display or panel refresh rate rank fps bars strictly
-    // by shown_fps; a subject without shown_fps stays unranked.
-    let key = if run.refresh_hz().is_some() && selection.metric == Metric::Fps {
+    // Runs that record shown_fps (display/panel refresh or current Linux runs)
+    // rank fps bars strictly by shown_fps; a subject without shown_fps stays
+    // unranked.
+    let key = if run.uses_shown_fps() && selection.metric == Metric::Fps {
         SHOWN_FPS
     } else {
         selection.metric.key()
@@ -130,10 +131,7 @@ fn build_subject_row(
             beside_other_rate(ctx, index, ctx.selection.metric.format(value)),
         ),
         None if disturbed => (None, "disturbed".to_string()),
-        None if measured
-            && ctx.run.refresh_hz().is_some()
-            && ctx.selection.metric == Metric::Fps =>
-        {
+        None if measured && ctx.run.uses_shown_fps() && ctx.selection.metric == Metric::Fps => {
             (None, unranked_missing_shown_label(ctx, index))
         }
         None if measured => (None, beside_other_rate(ctx, index, "–".to_string())),
@@ -186,7 +184,6 @@ fn beside_other_rate(ctx: &BarContext<'_>, subject: usize, value: String) -> Str
         .median(scenario, start, subject, Metric::MangoHudFps.key())
         .is_some();
     if ctx.selection.metric == Metric::Fps
-        && run.protocol.display_hz.is_some()
         && run.median(scenario, start, subject, SHOWN_FPS).is_some()
     {
         return noted(linux_shown_fps_label(ctx, subject, &value, counted, &mark));

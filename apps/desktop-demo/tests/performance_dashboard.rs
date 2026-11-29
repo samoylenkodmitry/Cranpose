@@ -1643,6 +1643,112 @@ fn per_subject_missing_metrics_keep_provisional_warnings_and_accurate_method_tex
 }
 
 #[test]
+fn a_current_linux_run_with_null_display_hz_still_ranks_by_shown_fps() {
+    // A current run whose protocol.display_hz is cleared (null) because one leg
+    // ran on an unknown or different monitor must STILL rank by each subject's
+    // recorded shown_fps, leave subjects without shown_fps unranked, and NOT
+    // describe the current run as an old pre-shown_fps run.
+    let mixed_monitor = r#"{"runs": [{
+      "file": "runs/2026-11-30-frameworks-mixed-Linux.json", "kind": "frameworks",
+      "started_at": "2026-11-30T02:00:00+00:00",
+      "device": "12th Gen Intel Core i5-12400 · UHD Graphics 730 · Linux",
+      "protocol": {
+        "run_s": 5, "starts": ["first", "second"], "mangohud": "v0.8.4",
+        "display": "DP-1 1920 x 1080 at 200 Hz, HDMI-1 2560 x 1440 at 60 Hz",
+        "display_hz": null, "update_reader": 2
+      },
+      "subjects": [
+        {"name": "freya", "label": "Freya 0.4.0"},
+        {"name": "cranpose", "label": "Cranpose"}
+      ],
+      "scenarios": {"wall": {"legs": 4, "starts": {
+        "first": {"summary": {
+          "freya": {"fps": 1710.0, "mangohud_fps": 1709.4, "cpu_ms_per_frame": 0.4, "gpu_ms_per_frame": 0.3},
+          "cranpose": {"fps": 188.0, "shown_fps": 188.0, "mangohud_fps": 187.8, "cpu_ms_per_frame": 1.2, "gpu_ms_per_frame": 0.4}
+        }},
+        "second": {"summary": {
+          "freya": {"fps": 1700.0, "gpu_ms_per_frame": 0.3},
+          "cranpose": {"fps": 190.0, "shown_fps": 190.0, "gpu_ms_per_frame": 0.4}
+        }}
+      }}}
+    }]}"#;
+    let mixed_labels = labels_of(mixed_monitor, FrameSource::Files(Rc::default()));
+    let mixed_card =
+        "Frameworks · 12th Gen Intel Core i5-12400 · UHD Graphics 730 · Linux · 2026-11-30";
+    let mixed_cranpose = after(&mixed_labels, mixed_card, "Cranpose");
+    let mixed_freya = after(&mixed_labels, mixed_card, "Freya 0.4.0");
+    assert!(
+        mixed_cranpose < mixed_freya,
+        "recorded shown_fps must still rank ahead of missing shown_fps when protocol.display_hz is null: {mixed_labels:?}"
+    );
+    assert!(
+        shows(
+            &mixed_labels,
+            "188.0 shown · 188.0 drawn · 1.2 CPU, 0.4 GPU ms · MangoHud 187.8"
+        ),
+        "subject with shown_fps must keep its shown_fps bar even when protocol.display_hz is null: {mixed_labels:?}"
+    );
+    assert!(
+        shows(
+            &mixed_labels,
+            "no shown fps · 1710.0 drawn · MangoHud 1709.4"
+        ),
+        "subject missing shown_fps in a current report with null display_hz must stay unranked: {mixed_labels:?}"
+    );
+    assert!(
+        !shows(&mixed_labels, "Freya 0.4.0 on the chart"),
+        "missing shown_fps must not render a ranked bar: {mixed_labels:?}"
+    );
+    assert!(
+        !mixed_labels
+            .iter()
+            .any(|text| text.contains("predates") || text.contains("Recorded before")),
+        "current report with null display_hz must not be described as an old run: {mixed_labels:?}"
+    );
+    assert!(
+        mixed_labels.iter().any(|text| {
+            text.contains("the window's display refresh rate")
+                && text.contains("subjects without shown fps stay unranked")
+        }),
+        "method text must explain per-window refresh capping and unranked rows: {mixed_labels:?}"
+    );
+
+    // Current report with display_hz: null and NO subject having shown_fps
+    // (e.g., dual-monitor coordinates missing on every leg) must keep every
+    // subject unranked and never describe itself as an old run.
+    let current_all_unknown = r#"{"runs": [{
+      "file": "runs/2026-11-30-frameworks-unknown-Linux.json", "kind": "frameworks",
+      "started_at": "2026-11-30T02:00:00+00:00",
+      "device": "12th Gen Intel Core i5-12400 · UHD Graphics 730 · Linux",
+      "protocol": {
+        "run_s": 5, "starts": ["first", "second"], "mangohud": "v0.8.4",
+        "display": "DP-1 1920 x 1080 at 200 Hz, HDMI-1 2560 x 1440 at 60 Hz",
+        "display_hz": null, "update_reader": 2
+      },
+      "subjects": [{"name": "freya", "label": "Freya 0.4.0"}],
+      "scenarios": {"wall": {"legs": 2, "starts": {
+        "first": {"summary": {"freya": {"fps": 1710.0, "gpu_ms_per_frame": 0.3}}},
+        "second": {"summary": {"freya": {"fps": 1700.0, "gpu_ms_per_frame": 0.3}}}
+      }}}
+    }]}"#;
+    let unknown_labels = labels_of(current_all_unknown, FrameSource::Files(Rc::default()));
+    assert!(
+        shows(&unknown_labels, "no shown fps · 1710.0 drawn"),
+        "current run with null display_hz and missing shown_fps must leave subject unranked: {unknown_labels:?}"
+    );
+    assert!(
+        !shows(&unknown_labels, "Freya 0.4.0 on the chart"),
+        "missing shown_fps in current run must not draw a ranked bar: {unknown_labels:?}"
+    );
+    assert!(
+        !unknown_labels
+            .iter()
+            .any(|text| text.contains("predates") || text.contains("Recorded before")),
+        "current run with null display_hz must not be called an old run: {unknown_labels:?}"
+    );
+}
+
+#[test]
 fn a_subject_without_shown_fps_stays_unranked_on_linux_and_esp32() {
     let index = r#"{"runs": [
       {

@@ -121,10 +121,7 @@ impl Metric {
         if run.kind == "esp32" && self != Self::AppSize {
             "The firmware counts drawn frames in each second from ESP timer startup, and the \
              run keeps each app's frame period. First frame shows milliseconds on that clock."
-        } else if run.protocol.mangohud.is_some()
-            && self == Self::Fps
-            && run.protocol.display_hz.is_some()
-        {
+        } else if run.protocol.mangohud.is_some() && self == Self::Fps && run.uses_shown_fps() {
             "Bars rank by shown fps (each second's frames capped at the display's refresh rate \
              from the first frame on), so uncapped and display-paced loops compare fairly. \
              Subjects without shown fps stay unranked. Drawn fps, per-frame CPU and GPU cost, \

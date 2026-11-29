@@ -324,7 +324,7 @@ class MeasureOutputIntegrationTest(unittest.TestCase):
                 stack.enter_context(patch.object(linux, 'resident_mb', lambda *_: 0.0))
                 stack.enter_context(patch.object(linux, 'attachments', lambda *_: ([], [])))
                 stack.enter_context(patch.object(linux, 'gpu_work', lambda *_: (0.0, [])))
-                stack.enter_context(patch.object(linux, 'window_geometry', lambda *_: None))
+                stack.enter_context(patch.object(linux, 'window_info', lambda *_: (None, None)))
                 stack.enter_context(patch.object(linux, 'outputs', lambda: {}))
                 leg = linux.measure('stub', args, None, stage, 'wall-stub-1-first-1', home)
                 log_text = (work / 'wall-stub-1-first-1.log').read_text()
@@ -420,7 +420,8 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
     multi-monitor window placement."""
 
     def _run_measure(self, script, run_s, refresh_hz=200.0, slow_seconds=None,
-                     xrandr=None, window_geom=(100, 100, 1280, 820), sleep_hook=None):
+                     xrandr=None, window_geom=(100, 100, 1280, 820), sleep_hook=None,
+                     xwininfo_output=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             out = root / 'out'
@@ -432,6 +433,13 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
             shim = bin_dir / 'mangohud'
             shim.write_text('#!/bin/sh\nexec "$@"\n')
             shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+            if xwininfo_output is not None:
+                xdotool = bin_dir / 'xdotool'
+                xdotool.write_text('#!/bin/sh\necho 0x123456\n')
+                xdotool.chmod(xdotool.stat().st_mode | stat.S_IXUSR)
+                xwininfo = bin_dir / 'xwininfo'
+                xwininfo.write_text(f"#!/bin/sh\ncat <<'EOF'\n{xwininfo_output}\nEOF\n")
+                xwininfo.chmod(xwininfo.stat().st_mode | stat.S_IXUSR)
             helper = root / 'app.py'
             helper.write_text(script)
             args = argparse.Namespace(
@@ -467,7 +475,9 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
                 stack.enter_context(patch.object(linux, 'resident_mb', lambda *_: 10.0))
                 stack.enter_context(patch.object(linux, 'attachments', lambda *_: ([], [])))
                 stack.enter_context(patch.object(linux, 'gpu_work', lambda *_: (0.0, [])))
-                stack.enter_context(patch.object(linux, 'window_geometry', lambda *_: window_geom))
+                if xwininfo_output is None:
+                    size = f'{window_geom[2]} x {window_geom[3]}' if window_geom else None
+                    stack.enter_context(patch.object(linux, 'window_info', lambda *_: (size, window_geom)))
                 stack.enter_context(patch.object(linux, 'outputs', lambda *_: {}))
                 stack.enter_context(patch.object(linux, 'scans_out', lambda *_: True))
                 stack.enter_context(patch.object(linux, 'Control', FakeControl))
@@ -559,15 +569,33 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
             '    print(f"PERF update {frame}", flush=True)\n'
             '    frame += 1\n'
         )
-        # Window on HDMI-1 (60 Hz) beside DP-1 (200 Hz) must cap at 60 Hz, not 200 Hz.
+        # Window on HDMI-1 (60 Hz) beside DP-1 (200 Hz) via real xdotool/xwininfo
+        # output must cap at 60 Hz, not 200 Hz.
         on_hdmi = self._run_measure(
             script, run_s=0.6, refresh_hz=None, xrandr=DisplayTest.DUAL_XRANDR,
-            window_geom=(2000, 100, 1280, 820),
+            xwininfo_output=(
+                '  Absolute upper-left X:  2000\n'
+                '  Absolute upper-left Y:  100\n'
+                '  Width: 1280\n'
+                '  Height: 820\n'
+            ),
         )
+        self.assertEqual(on_hdmi['window'], '1280 x 820')
         self.assertEqual(on_hdmi['display_hz'], 60.0)
         self.assertGreater(on_hdmi['fps'], 200.0)
         self.assertGreater(on_hdmi['shown_fps'], 0.0)
         self.assertLessEqual(on_hdmi['shown_fps'], 60.0)
+
+        # When xwininfo reports size without Absolute upper-left X/Y on mismatched
+        # dual monitors, linux.py must NOT fall back to (0, 0) on DP-1 (200 Hz);
+        # display_hz and shown_fps must both stay None while window size is kept.
+        missing_coords = self._run_measure(
+            script, run_s=0.6, refresh_hz=None, xrandr=DisplayTest.DUAL_XRANDR,
+            xwininfo_output='  Width: 1280\n  Height: 820\n',
+        )
+        self.assertEqual(missing_coords['window'], '1280 x 820')
+        self.assertIsNone(missing_coords['display_hz'])
+        self.assertIsNone(missing_coords['shown_fps'])
 
         # Without window geometry on mismatched dual monitors, refresh rate stays unknown
         # and shown_fps is omitted (None).

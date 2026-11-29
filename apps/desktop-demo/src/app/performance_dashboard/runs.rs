@@ -270,6 +270,12 @@ impl PerfRun {
         self.protocol.panel_hz.or(self.protocol.display_hz)
     }
 
+    pub(super) fn uses_shown_fps(&self) -> bool {
+        self.refresh_hz().is_some()
+            || self.has_metric("shown_fps")
+            || self.protocol.update_reader.unwrap_or(1) >= 2
+    }
+
     pub(super) fn has_metric(&self, metric: &str) -> bool {
         self.measured_entries()
             .any(|(_, _, metrics)| metrics.contains_key(metric))
