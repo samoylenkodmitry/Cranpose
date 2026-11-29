@@ -26,7 +26,8 @@ mod surface_delivery;
 #[cfg(any(test, headset))]
 pub(crate) use panel_slot::FacePlace;
 pub(crate) use panel_slot::{
-    Mobility, PanelKind, PanelSlot, Ride, Shape, SurfacePicture, TrackedSpace,
+    Mobility, PanelKind, PanelSlot, Ride, Shape, SurfaceKey, SurfaceOrigin, SurfacePicture,
+    TrackedSpace,
 };
 
 #[cfg(any(test, headset))]

@@ -527,6 +527,7 @@ fn PatternSurface(stereo_mode: StereoMode, modifier: SubspaceModifier) {
         modifier,
         SuperSamplingPattern::Pentagon,
         Sharpening::None,
+        None,
         move |scope| {
             let started = Rc::clone(&writer);
             scope.on_surface_created(move |surface| {
@@ -568,6 +569,7 @@ fn ClipSurface(
         modifier,
         SuperSamplingPattern::Pentagon,
         Sharpening::None,
+        None,
         move |scope| {
             let started = Rc::clone(&player);
             let clock = clock.clone();

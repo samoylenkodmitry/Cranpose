@@ -327,6 +327,7 @@ fn a_touch_on_a_surface_is_a_click_at_the_touched_point() {
             SubspaceModifier::new().size(960.0, 540.0),
             SuperSamplingPattern::Pentagon,
             Sharpening::None,
+            None,
             move |scope| {
                 let shown = Rc::clone(&shown);
                 scope.on_pointer_event(move |event| {

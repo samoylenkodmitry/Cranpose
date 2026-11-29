@@ -44,8 +44,13 @@ impl StereoMode {
         expect(dead_code, reason = "the headset backend calls it")
     )]
     // The parts of a picture of `size` pixels, one for each layer that shows the picture. An odd
-    // side leaves its last pixel out of both halves.
-    pub(crate) fn views(self, size: (u32, u32)) -> impl Iterator<Item = EyeView> {
+    // side leaves its last pixel out of both halves. `source_rect` crops each eye's part to
+    // normalized `[u0, v0, u1, v1]` coordinates in `[0.0, 1.0]`.
+    pub(crate) fn views(
+        self,
+        size: (u32, u32),
+        source_rect: Option<[f32; 4]>,
+    ) -> impl Iterator<Item = EyeView> {
         let (width, height) = size;
         let (half_width, half_height) = (width / 2, height / 2);
         let views = match self {
@@ -82,7 +87,43 @@ impl StereoMode {
                 }),
             ],
         };
-        views.into_iter().flatten()
+        views
+            .into_iter()
+            .flatten()
+            .map(move |view| match source_rect {
+                Some(rect) => crop_view(view, rect),
+                None => view,
+            })
+    }
+}
+
+#[cfg_attr(
+    not(any(test, all(headset, target_os = "android"))),
+    expect(dead_code, reason = "the headset backend calls it")
+)]
+// Maps normalized `[u0, v0, u1, v1]` crop bounds into pixel offset and extent inside `view`.
+// Non-finite inputs fall back to the full eye view. Degenerate or out-of-range coordinates clamp
+// inside `view` with an extent of at least one pixel when `view` itself is non-empty.
+fn crop_view(view: EyeView, rect: [f32; 4]) -> EyeView {
+    if !rect.iter().all(|value| value.is_finite()) || view.extent[0] == 0 || view.extent[1] == 0 {
+        return view;
+    }
+    let u0 = rect[0].clamp(0.0, 1.0);
+    let v0 = rect[1].clamp(0.0, 1.0);
+    let u1 = rect[2].clamp(u0, 1.0);
+    let v1 = rect[3].clamp(v0, 1.0);
+    let x0 = (f64::from(u0) * f64::from(view.extent[0])).round() as u32;
+    let y0 = (f64::from(v0) * f64::from(view.extent[1])).round() as u32;
+    let x1 = (f64::from(u1) * f64::from(view.extent[0])).round() as u32;
+    let y1 = (f64::from(v1) * f64::from(view.extent[1])).round() as u32;
+    let left = x0.min(view.extent[0] - 1);
+    let top = y0.min(view.extent[1] - 1);
+    let width = x1.saturating_sub(left).max(1).min(view.extent[0] - left);
+    let height = y1.saturating_sub(top).max(1).min(view.extent[1] - top);
+    EyeView {
+        eye: view.eye,
+        offset: [view.offset[0] + left, view.offset[1] + top],
+        extent: [width, height],
     }
 }
 

@@ -527,12 +527,20 @@ SpatialExternalSurface(
     SubspaceModifier::new().size(960.0, 540.0),
     SuperSamplingPattern::Pentagon,
     Sharpening::None,
+    None,
     |scope| {
         scope.on_surface_created(|surface| start_decoder(surface));
         scope.on_surface_destroyed(|_| stop_decoder());
     },
 );
 ```
+
+`source_rect: Option<[f32; 4]>` crops each eye's picture to normalized `[u0, v0, u1, v1]`
+coordinates in `[0.0, 1.0]`, or shows the whole picture when `None`. `SpatialExternalSurfaceView`
+shows a second view of an existing `ExternalSurface` at its own place, size and crop while sharing
+the owning `SpatialExternalSurface`'s compositor swapchain with no copy. The view never owns the
+surface: it draws nothing once the owner leaves the composition, and its layer leaves with the
+view composable.
 
 The callbacks receive an `ExternalSurface` from `cranpose-services`. Outside a headset the
 composable shows an empty box, and the callbacks never run.
