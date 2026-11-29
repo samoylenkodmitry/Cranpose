@@ -111,8 +111,10 @@ impl<F: Copy + Eq> TouchRouter<F> {
     }
 
     /// A finger, or the mouse, lifted at `sample`. The primary finger's lift
-    /// ends the gesture: the secondary fingers are released first, there, and
-    /// the next finger down drives the primary pointer.
+    /// ends its gesture: the secondary fingers that joined it are released
+    /// first, there, and the next finger down drives the primary pointer. A
+    /// secondary finger with a gesture of its own, such as a second key of a
+    /// keyboard, stays down until it lifts.
     pub fn release<R: Renderer<Error: Debug>>(
         &mut self,
         shell: &mut AppShell<R>,
@@ -125,13 +127,22 @@ impl<F: Copy + Eq> TouchRouter<F> {
         };
         if self.primary == Some(finger) {
             let mut changed = false;
-            for (_, id) in self.secondaries.drain(..) {
-                changed |= shell.secondary_pointer_released(id, x, y, time_ms);
+            let mut own = Vec::new();
+            for (tracked, id) in self.secondaries.drain(..) {
+                if shell.secondary_pointer_has_own_gesture(id) {
+                    own.push((tracked, id));
+                } else {
+                    changed |= shell.secondary_pointer_released(id, x, y, time_ms);
+                }
             }
             self.end_gesture();
+            self.keep_own(own);
             return release_primary(shell, x, y, time_ms) | changed;
         }
         if let Some(id) = self.take_secondary(finger) {
+            if self.is_idle() {
+                self.end_gesture();
+            }
             return shell.secondary_pointer_released(id, x, y, time_ms);
         }
         // A lift after the gesture ended, as some platforms send one per
@@ -216,6 +227,15 @@ impl<F: Copy + Eq> TouchRouter<F> {
         self.primary = None;
         self.secondaries.clear();
         self.next_secondary_id = PointerId::PRIMARY;
+    }
+
+    // Keeps the secondary fingers that act on gestures of their own past
+    // the primary finger's lift, with their ids, which no new finger takes.
+    fn keep_own(&mut self, own: Vec<(F, PointerId)>) {
+        if let Some(highest) = own.iter().map(|(_, id)| id.0).max() {
+            self.next_secondary_id = PointerId(highest);
+        }
+        self.secondaries = own;
     }
 }
 
