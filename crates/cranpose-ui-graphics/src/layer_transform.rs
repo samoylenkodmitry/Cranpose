@@ -15,14 +15,21 @@ fn same_f32(a: f32, b: f32) -> bool {
     a.to_bits() == b.to_bits()
 }
 
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphicsLayerDiff {
+    Unchanged,
+    AnimatingOnly,
+    Full,
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "geometry.rs is at its line budget"
 )]
 impl GraphicsLayer {
-    #[doc(hidden)]
-    #[inline(never)]
-    pub fn same_animating_fields(&self, other: &Self) -> bool {
+    #[inline]
+    fn same_animating_fields(&self, other: &Self) -> bool {
         same_f32(self.alpha, other.alpha)
             && same_f32(self.scale, other.scale)
             && same_f32(self.scale_x, other.scale_x)
@@ -43,9 +50,8 @@ impl GraphicsLayer {
             && same_f32(self.translation_y, other.translation_y)
     }
 
-    #[doc(hidden)]
-    #[inline(never)]
-    pub fn same_static_fields(&self, other: &Self) -> bool {
+    #[inline]
+    fn same_static_fields(&self, other: &Self) -> bool {
         let Self {
             alpha: _,
             scale: _,
@@ -82,11 +88,24 @@ impl GraphicsLayer {
             && *render_effect == other.render_effect
             && *backdrop_effect == other.backdrop_effect
     }
+
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn diff_kind(&self, other: &Self) -> GraphicsLayerDiff {
+        if !self.same_static_fields(other) {
+            return GraphicsLayerDiff::Full;
+        }
+        if self.same_animating_fields(other) {
+            GraphicsLayerDiff::Unchanged
+        } else {
+            GraphicsLayerDiff::AnimatingOnly
+        }
+    }
 }
 
 impl PartialEq for GraphicsLayer {
     fn eq(&self, other: &Self) -> bool {
-        self.same_animating_fields(other) && self.same_static_fields(other)
+        self.diff_kind(other) == GraphicsLayerDiff::Unchanged
     }
 }
 

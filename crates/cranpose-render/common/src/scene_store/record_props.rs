@@ -3,6 +3,7 @@
 
 use cranpose_core::RecordId;
 use cranpose_ui::{GraphicsLayer, Rect};
+use cranpose_ui_graphics::layer_transform::GraphicsLayerDiff;
 
 use super::{GraphicsLayerId, LayerProps, PropsId, RecordFlags, SceneStore};
 use crate::graph::HitTestNode;
@@ -118,8 +119,12 @@ impl SceneStore {
         id: RecordId,
         layer: Option<&GraphicsLayer>,
     ) -> bool {
-        // Most records keep no graphics layer.
-        (layer.is_some() || self.warm[id.index()].graphics_layer.is_some())
+        // Most records keep no graphics layer; test the hot flag before
+        // touching the cold `warm` table.
+        (layer.is_some()
+            || self.tree[id.index()]
+                .flags
+                .contains(RecordFlags::HAS_GRAPHICS_LAYER))
             && self.replace_graphics_layer(id, layer)
     }
 
@@ -129,19 +134,20 @@ impl SceneStore {
         let (slot_update, space_changed, stale) = match (self.warm[index].graphics_layer, layer) {
             (Some(slot), Some(layer)) => {
                 let current = &mut self.graphics_layers[slot.index()];
-                let animating_same = current.same_animating_fields(layer);
-                if current.same_static_fields(layer) {
-                    if animating_same {
-                        return false;
+                match current.diff_kind(layer) {
+                    GraphicsLayerDiff::Unchanged => return false,
+                    GraphicsLayerDiff::AnimatingOnly => {
+                        copy_animating_fields(current, layer);
+                        return true;
                     }
-                    copy_animating_fields(current, layer);
-                    return true;
+                    GraphicsLayerDiff::Full => {
+                        let space_changed = current.space.is_some() != layer.space.is_some();
+                        let stale = super::facts::layer_inputs(current)
+                            != super::facts::layer_inputs(layer);
+                        current.clone_from(layer);
+                        (None, space_changed, stale)
+                    }
                 }
-                let space_changed = current.space.is_some() != layer.space.is_some();
-                let stale =
-                    super::facts::layer_inputs(current) != super::facts::layer_inputs(layer);
-                current.clone_from(layer);
-                (None, space_changed, stale)
             }
             (Some(slot), None) => {
                 let space_changed = self.graphics_layers[slot.index()].space.is_some();
