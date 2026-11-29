@@ -44,7 +44,9 @@ fn kept_keys(path: &Path) -> HashSet<u64> {
 // next launch draws none of them again.
 #[test]
 fn a_launch_keeps_every_output_it_draws_in_a_full_file() {
-    let path = std::env::temp_dir().join(format!("kept-pixels-test-{}.pixels", std::process::id()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/test-output/kept-pixels");
+    std::fs::create_dir_all(&dir).expect("the test output folder");
+    let path = dir.join(format!("{}.pixels", std::process::id()));
     run_launch(&path, 1, &[], &[&[1, 2, 3, 4, 5, 6, 7, 8]]);
     assert_eq!(kept_keys(&path).len(), 8, "eight outputs fill the file");
     run_launch(&path, 2, &[1, 2], &[&[101], &[102, 103]]);
