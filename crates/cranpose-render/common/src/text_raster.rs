@@ -220,30 +220,37 @@ fn paint_glyphs<'a>(
     // The span paint of the glyph before as the canvas paints it, and its
     // margin: a text's glyphs mostly share one.
     let mut last: Option<(&'a SpanPaint, CanvasPaint<'a>, i32)> = None;
-    visit_placed_glyphs(
-        request.layout,
-        paints,
-        (request.origin, scale),
-        motion,
-        |glyph| {
-            let Some(mask) = cache.mask(glyph.typeface, glyph.glyph, glyph.size, glyph.raster)
-            else {
-                return;
-            };
-            let placed = PlacedMask {
-                mask,
-                x: whole::to_i32(whole::round(glyph.x - rect.x)) + mask.left,
-                y: whole::to_i32(whole::round(glyph.y - rect.y)) + mask.top,
-            };
-            let (_, paint, margin) = match &last {
-                Some(found) if std::ptr::eq(found.0, glyph.paint) => found,
-                _ => &*last.insert((glyph.paint, canvas_paint(glyph.paint), margin(glyph.paint))),
-            };
-            if overlaps(placed, area, *margin) {
-                canvas.paint(placed, paint);
-            }
-        },
-    );
+    let offset_x = axis_offset(request.origin.x, rect.x, motion);
+    let offset_y = axis_offset(request.origin.y, rect.y, motion);
+    visit_placed_glyphs(request.layout, paints, scale, |glyph| {
+        let Some(mask) = cache.mask(glyph.typeface, glyph.glyph, glyph.size, glyph.raster) else {
+            return;
+        };
+        let placed = PlacedMask {
+            mask,
+            x: glyph.x + offset_x + mask.left,
+            y: glyph.y + offset_y + mask.top,
+        };
+        let (_, paint, margin) = match &last {
+            Some(found) if std::ptr::eq(found.0, glyph.paint) => found,
+            _ => &*last.insert((glyph.paint, canvas_paint(glyph.paint), margin(glyph.paint))),
+        };
+        if overlaps(placed, area, *margin) {
+            canvas.paint(placed, paint);
+        }
+    });
+}
+
+// Whole-pixel canvas offset along one axis from the text origin to the clip
+// origin. Out of line so software `whole::round` targets do not duplicate its
+// rounding branches into `paint_glyphs` for both axes.
+#[inline(never)]
+fn axis_offset(origin: f32, clip: f32, motion: TextMotion) -> i32 {
+    let delta = match motion {
+        TextMotion::Static => whole::round(origin) - whole::round(clip),
+        TextMotion::Animated => whole::round(origin - clip),
+    };
+    whole::to_i32(delta)
 }
 
 // The cache of a raster made while the renderer's is in use elsewhere. Out

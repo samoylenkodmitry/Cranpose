@@ -77,3 +77,45 @@ fn changed_text_draws_as_a_fresh_renderer_draws_it() {
         );
     }
 }
+
+#[test]
+fn static_text_at_integer_origin_draws_same_bytes_as_origin_zero() {
+    // At 13 sp, 10 'B' glyphs place 'H' at local x = 84.49999237, which crosses
+    // a half-pixel boundary when added to integer origin 64 before rounding.
+    const SAMPLE: &str = "BBBBBBBBBBH";
+    const CROP_W: usize = 120;
+    const CROP_H: usize = 32;
+    const OFFSET_X: usize = 64;
+
+    let render_at = |ox: f32| {
+        let mut app = AppShell::new_with_size(
+            PixelsRenderer::new(),
+            location_key(file!(), line!(), column!()),
+            move || {
+                Text(SAMPLE, Modifier::empty().offset(ox, 0.0), style(13.0));
+            },
+            (WIDTH, HEIGHT),
+            (WIDTH as f32, HEIGHT as f32),
+        );
+        frame(&mut app)
+    };
+    let crop = |pixels: &[u8], start_x: usize| {
+        let mut out = Vec::with_capacity(CROP_W * CROP_H * 4);
+        for row in 0..CROP_H {
+            let from = (row * WIDTH as usize + start_x) * 4;
+            out.extend_from_slice(&pixels[from..from + CROP_W * 4]);
+        }
+        out
+    };
+
+    let at_zero = crop(&render_at(0.0), 0);
+    let at_offset = crop(&render_at(OFFSET_X as f32), OFFSET_X);
+    assert!(
+        at_zero.iter().any(|&b| b != 0),
+        "boundary text must draw visible pixels"
+    );
+    assert_eq!(
+        at_offset, at_zero,
+        "PixelsRenderer static text at integer origin {OFFSET_X} must match origin 0 byte for byte"
+    );
+}

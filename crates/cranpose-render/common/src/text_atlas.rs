@@ -2,7 +2,6 @@
 //! atlas of their masks.
 
 use cranpose_ui::{Color, text::TextMotion};
-use cranpose_ui_graphics::{Point, whole};
 
 use crate::{
     glyph_mask::{GlyphMaskCache, GlyphMaskKey},
@@ -49,33 +48,23 @@ pub fn collect_solid_text_atlas_run(
     {
         return None;
     }
-    // Place glyphs from the text's own origin: the returned coordinates are
-    // relative to the text's top left corner and cached independent of where
-    // the text sits on screen.
-    visit_placed_glyphs(
-        request.layout,
-        &paints,
-        (Point::ZERO, request.scale),
-        TextMotion::Static,
-        |glyph| {
-            let Some(color) = glyph.paint.solid_color() else {
-                return;
-            };
-            let key = GlyphMaskKey::of(glyph.typeface, glyph.glyph, glyph.size, glyph.raster);
-            let Some(mask) =
-                glyph_cache.mask(glyph.typeface, glyph.glyph, glyph.size, glyph.raster)
-            else {
-                return;
-            };
-            out.push(AtlasGlyph {
-                key,
-                x: whole::to_i32(whole::round(glyph.x)) + mask.left,
-                y: whole::to_i32(whole::round(glyph.y)) + mask.top,
-                width: mask.width,
-                height: mask.height,
-                color,
-            });
-        },
-    );
+    visit_placed_glyphs(request.layout, &paints, request.scale, |glyph| {
+        let Some(color) = glyph.paint.solid_color() else {
+            return;
+        };
+        let key = GlyphMaskKey::of(glyph.typeface, glyph.glyph, glyph.size, glyph.raster);
+        let Some(mask) = glyph_cache.mask(glyph.typeface, glyph.glyph, glyph.size, glyph.raster)
+        else {
+            return;
+        };
+        out.push(AtlasGlyph {
+            key,
+            x: glyph.x + mask.left,
+            y: glyph.y + mask.top,
+            width: mask.width,
+            height: mask.height,
+            color,
+        });
+    });
     Some(())
 }

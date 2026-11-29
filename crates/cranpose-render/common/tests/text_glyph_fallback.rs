@@ -5,9 +5,9 @@ use cranpose_render_common::{
     font_source::FontRegistry,
     glyph_mask::{GlyphMaskCache, GlyphMaskKey},
     text_atlas::{AtlasGlyph, collect_solid_text_atlas_run},
-    text_canvas::TextPixels,
+    text_canvas::{TextPixelRows, TextPixelWindow, TextPixels},
     text_fonts::TextFonts,
-    text_raster::{TextRasterRequest, rasterize_text},
+    text_raster::{TextRasterRequest, paint_text, rasterize_text},
 };
 use cranpose_text::{CaretDirection, Typeface};
 use cranpose_ui::{
@@ -459,6 +459,126 @@ fn solid_text_atlas_run_placements_are_independent_of_request_origin() {
             at_origin(x, y),
             at_zero,
             "atlas glyph placements from the text's top left corner must not depend on request origin ({x}, {y})"
+        );
+    }
+}
+
+#[test]
+fn solid_text_pixels_at_integer_origin_match_origin_zero_and_clipped_window() {
+    let (fonts, family, _) = font_set();
+    // At 13 sp, 10 'B' glyphs advance 84.49999237 px; adding integer origin 64
+    // crosses the f32 half-integer boundary to 148.5 if origin is added before rounding.
+    let text = AnnotatedString::from("BBBBBBBBBBH");
+    let base_style = TextStyle {
+        span_style: SpanStyle {
+            font_size: TextUnit::Sp(13.0),
+            ..style(&family, FontWeight::NORMAL)
+        },
+        ..Default::default()
+    };
+    let prepared = prepare(&text, &base_style, &fonts);
+    let (width, height) = (128u32, 32u32);
+    let request_at = |x: f32, y: f32| {
+        TextRasterRequest::new(
+            &prepared.layout,
+            &text,
+            Rect {
+                x,
+                y,
+                width: width as f32,
+                height: height as f32,
+            },
+            &base_style,
+            Color::WHITE,
+            1.0,
+        )
+    };
+    let raster_at = |x: f32, y: f32| {
+        rasterize_text(
+            request_at(x, y),
+            Some(&mut GlyphMaskCache::with_capacity_at_least_one(64)),
+        )
+        .expect("boundary text rasterizes")
+        .pixels
+    };
+    let paint_at = |x: f32, y: f32| {
+        let mut pixels = vec![[0u8, 0, 0, 255]; (width * height) as usize];
+        let painted = paint_text(
+            request_at(x, y),
+            Some(&mut GlyphMaskCache::with_capacity_at_least_one(64)),
+            TextPixelWindow {
+                pixels: TextPixelRows::Rgba(&mut pixels),
+                stride: width as usize,
+                width,
+                height,
+            },
+        );
+        assert!(painted, "solid static text paints straight into the window");
+        pixels.into_flattened()
+    };
+
+    let origin_zero_raster = raster_at(0.0, 0.0);
+    assert!(origin_zero_raster.iter().any(|&b| b != 0));
+    let origin_zero_paint = paint_at(0.0, 0.0);
+
+    for (ox, oy) in [(64.0, 0.0), (113.0, 20.0), (256.0, 17.0)] {
+        assert_eq!(
+            raster_at(ox, oy),
+            origin_zero_raster,
+            "rasterize_text pixels at integer origin ({ox}, {oy}) must match origin (0, 0)"
+        );
+        assert_eq!(
+            paint_at(ox, oy),
+            origin_zero_paint,
+            "paint_text pixels at integer origin ({ox}, {oy}) must match origin (0, 0)"
+        );
+        assert_clipped_matches_origin_zero(
+            &prepared.layout,
+            &text,
+            &base_style,
+            (width, height),
+            (ox, oy),
+            &origin_zero_raster,
+        );
+    }
+}
+
+fn assert_clipped_matches_origin_zero(
+    layout: &cranpose_text::TextLayout,
+    text: &AnnotatedString,
+    style: &TextStyle,
+    (width, height): (u32, u32),
+    (ox, oy): (f32, f32),
+    origin_zero_raster: &[u8],
+) {
+    let clip_x = 48u32;
+    let clip_w = width - clip_x;
+    let clipped = rasterize_text(
+        TextRasterRequest::new(
+            layout,
+            text,
+            Rect {
+                x: ox + clip_x as f32,
+                y: oy,
+                width: clip_w as f32,
+                height: height as f32,
+            },
+            style,
+            Color::WHITE,
+            1.0,
+        )
+        .with_origin(Point::new(ox, oy)),
+        Some(&mut GlyphMaskCache::with_capacity_at_least_one(64)),
+    )
+    .expect("clipped boundary text rasterizes")
+    .pixels;
+    for row in 0..height as usize {
+        let expected_start = (row * width as usize + clip_x as usize) * 4;
+        let actual_start = row * clip_w as usize * 4;
+        assert_eq!(
+            &clipped[actual_start..actual_start + clip_w as usize * 4],
+            &origin_zero_raster[expected_start..expected_start + clip_w as usize * 4],
+            "clipped software pixels at origin ({ox}, {oy}) row {row} must match origin (0, 0)"
         );
     }
 }
