@@ -331,6 +331,12 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), viewWillAppear: animated] };
             with_own_session(self, |session| {
                 session.document = None;
+                // The board's view left the root when the board hid.
+                if session.view.superview().is_none()
+                    && let Some(root) = self.view()
+                {
+                    root.addSubview(&session.view);
+                }
                 // The board left its surface when it hid; the layout makes one again.
                 session.view.setNeedsLayout();
             });
@@ -351,6 +357,17 @@ define_class!(
             if own.is_some() {
                 // A hidden board keeps no surface images.
                 with_keyboard(KeyboardState::surface_destroyed);
+            }
+            // UIKit keeps the root view of a controller it let go, and the
+            // board's view in it would keep its layer's images: on an iPhone
+            // 17 Pro Max ten shows held about 55 MB more GPU memory. The
+            // board's view leaves the root.
+            if let Some(root) = self.view() {
+                for view in root.subviews() {
+                    if view.isKindOfClass(KeyboardView::class()) {
+                        view.removeFromSuperview();
+                    }
+                }
             }
         }
 
