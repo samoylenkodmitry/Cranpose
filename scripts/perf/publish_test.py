@@ -351,6 +351,43 @@ class PublishPushTest(unittest.TestCase):
             self.assertEqual([entry['file'] for entry in index['runs']],
                              ['runs/2026-10-05-nightly-abc123def-EVR-AL00.json'])
 
+    def test_index_entry_records_retry_attempts_and_disturbers(self):
+        report = run()
+        report['subjects'] = [
+            {'name': 'cranpose', 'label': 'Cranpose'},
+            {'name': 'egui', 'label': 'egui 0.36.2'},
+            {'name': 'zgui', 'label': 'zgui 0.1.0'},
+        ]
+        report['scenarios'] = [{
+            'scenario': 'gauntlet',
+            'legs': [
+                {'subject': 'cranpose', 'round': 0, 'start': 'first', 'disturbed': False},
+                {'subject': 'egui', 'round': 0, 'start': 'first', 'disturbed': True,
+                 'disturbers': [{'command': 'rustc', 'user': 's', 'cores': 4.0}]},
+                {'subject': 'egui', 'round': 0, 'start': 'first', 'disturbed': False},
+                {'subject': 'zgui', 'round': 0, 'start': 'first', 'disturbed': True,
+                 'disturbers': [{'command': 'rustc', 'user': 's', 'cores': 6.4}]},
+                {'subject': 'zgui', 'round': 0, 'start': 'first', 'disturbed': True,
+                 'disturbers': [{'command': 'rustc', 'user': 's', 'cores': 5.1},
+                                {'command': 'cargo', 'user': 's', 'cores': 1.2}]},
+            ],
+            'failures': [],
+            'starts': {
+                'first': {
+                    'summary': {'cranpose': {'fps': 60.0}, 'egui': {'fps': 50.0}, 'zgui': {}},
+                    'verdicts': {},
+                },
+            },
+        }]
+        entry = publish.index_entry(report, 'runs/test.json')
+        first = entry['scenarios']['gauntlet']['starts']['first']
+        self.assertEqual(first['disturbed'], ['zgui'])
+        self.assertEqual(first['attempts'], {'egui': 2})
+        self.assertEqual(first['disturbers'], {'zgui': [
+            {'command': 'rustc', 'user': 's', 'cores': 6.4},
+            {'command': 'cargo', 'user': 's', 'cores': 1.2},
+        ]})
+
 
 if __name__ == '__main__':
     unittest.main()

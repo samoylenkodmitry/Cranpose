@@ -17,6 +17,7 @@ use super::{
     focus::{faded, Focus},
     launch_chart::LaunchLine,
     motion::{fade, settle, GONE},
+    runs::format_disturbers,
     text_style, Dot, Metric, Palette, PerfRun, PerfSubject, Selection, SOURCE_URL,
 };
 
@@ -105,6 +106,28 @@ fn ranked_value(
 // frames up to the panel's rate.
 const SHOWN_FPS: &str = "shown_fps";
 
+fn disturbed_mark(line: Option<&LaunchLine>) -> String {
+    match line.map_or(&[][..], |line| line.disturbers.as_slice()) {
+        [] => "disturbed".to_string(),
+        disturbers => format!("disturbed: {}", format_disturbers(disturbers)),
+    }
+}
+
+fn measured_bar_label(
+    ctx: &BarContext<'_>,
+    index: usize,
+    value: f64,
+    line: Option<&LaunchLine>,
+) -> String {
+    let mut label = beside_other_rate(ctx, index, ctx.selection.metric.format(value));
+    if ctx.selection.metric == Metric::Fps {
+        if let Some(attempts) = line.and_then(|line| line.attempts) {
+            label.push_str(&format!(" · {attempts} attempts"));
+        }
+    }
+    label
+}
+
 fn build_subject_row(
     ctx: &BarContext<'_>,
     (index, subject): (usize, &PerfSubject),
@@ -128,9 +151,9 @@ fn build_subject_row(
             } else {
                 0.0
             }),
-            beside_other_rate(ctx, index, ctx.selection.metric.format(value)),
+            measured_bar_label(ctx, index, value, line),
         ),
-        None if disturbed => (None, "disturbed".to_string()),
+        None if disturbed => (None, disturbed_mark(line)),
         None if measured && ctx.run.uses_shown_fps() && ctx.selection.metric == Metric::Fps => {
             (None, unranked_missing_shown_label(ctx, index))
         }

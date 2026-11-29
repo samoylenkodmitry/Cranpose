@@ -1899,3 +1899,68 @@ fn the_linux_gauntlet_profile_note_appears_only_for_the_profiled_run_and_links_e
         "a different run file must not inherit the pinned profile note: {other_labels:?}"
     );
 }
+
+#[test]
+fn a_linux_card_shows_retry_attempts_and_names_persistent_disturbers() {
+    let index = serde_json::json!({"runs": [{
+        "file": "runs/linux-disturbed.json",
+        "kind": "frameworks",
+        "started_at": "2026-11-30T02:00:00+00:00",
+        "device": "12th Gen Intel Core i5-12400 · Intel(R) UHD Graphics 730 · Linux",
+        "protocol": {
+            "run_s": 10, "rounds": 1, "starts": ["first", "second"],
+            "max_other_cores": 1.5, "mangohud": "v0.8.4",
+            "display": "DP-1 1920 x 1080 at 200 Hz", "display_hz": 200.0,
+            "update_reader": 2
+        },
+        "subjects": [
+            {"name": "cranpose", "label": "Cranpose"},
+            {"name": "egui", "label": "egui 0.36.2"},
+            {"name": "zgui", "label": "zgui 0.1.0"}
+        ],
+        "scenarios": {"gauntlet": {
+            "legs": 6,
+            "starts": {
+                "first": {
+                    "summary": {
+                        "cranpose": {"fps": 62.0, "shown_fps": 62.0, "mangohud_fps": 62.0, "cpu_ms_per_frame": 16.0, "gpu_ms_per_frame": 5.5},
+                        "egui": {"fps": 55.0, "shown_fps": 55.0, "mangohud_fps": 55.0, "cpu_ms_per_frame": 18.0, "gpu_ms_per_frame": 4.2},
+                        "zgui": {}
+                    },
+                    "disturbed": ["zgui"],
+                    "attempts": {"egui": 2},
+                    "disturbers": {"zgui": [
+                        {"command": "rustc", "user": "s", "cores": 6.4},
+                        {"command": "cargo", "user": "s", "cores": 1.2}
+                    ]}
+                },
+                "second": {
+                    "summary": {
+                        "cranpose": {"fps": 63.0, "shown_fps": 63.0, "mangohud_fps": 63.0, "cpu_ms_per_frame": 15.8, "gpu_ms_per_frame": 5.4},
+                        "egui": {"fps": 56.0, "shown_fps": 56.0, "mangohud_fps": 56.0, "cpu_ms_per_frame": 17.8, "gpu_ms_per_frame": 4.1},
+                        "zgui": {"fps": 40.0, "shown_fps": 40.0, "mangohud_fps": 40.0, "cpu_ms_per_frame": 20.0, "gpu_ms_per_frame": 3.0}
+                    }
+                }
+            }
+        }}
+    }]});
+    let shown = labels_of(&index.to_string(), FrameSource::Files(Rc::default()));
+    assert!(
+        shown
+            .iter()
+            .any(|text| text.contains("55.0 shown") && text.contains("2 attempts")),
+        "recovered retried subject must show its undisturbed fps and attempt count: {shown:?}"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|text| text.contains("62.0 shown") && text.contains("attempts")),
+        "a clean single-attempt subject must not carry a retry label: {shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|text| text == "disturbed: rustc (s, 6.4 cores), cargo (s, 1.2 cores)"),
+        "a persistently disturbed subject must name the top disturbers on its mark: {shown:?}"
+    );
+}

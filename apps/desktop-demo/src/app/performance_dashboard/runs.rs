@@ -102,6 +102,14 @@ impl PerfFramesScenario {
     }
 }
 
+// A busy process outside the benchmarked app recorded during a disturbed leg.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Disturber {
+    pub command: String,
+    pub user: String,
+    pub cores: f64,
+}
+
 /// One launch of one subject.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct PerfFramesLeg {
@@ -121,6 +129,9 @@ pub struct PerfFramesLeg {
     /// leg's page was hidden: it is shown, and left out of the medians.
     #[serde(default)]
     pub disturbed: bool,
+    // Top busy processes recorded when this leg was disturbed.
+    #[serde(default)]
+    pub disturbers: Vec<Disturber>,
     /// The run at each of the sampler's intervals; none in a run before the
     /// sampler.
     #[serde(default)]
@@ -179,6 +190,66 @@ impl PerfRunFrames {
             .filter(|leg| leg.subject == subject && leg.start == start)
             .peekable();
         legs.peek().is_some() && legs.all(|leg| leg.disturbed)
+    }
+
+    pub(super) fn attempts(&self, scenario: &str, start: &str, subject: &str) -> Option<u32> {
+        let entry = self
+            .scenarios
+            .iter()
+            .find(|case| case.scenario == scenario)?;
+        let (mut total, mut disturbed, mut clean) = (0u32, false, false);
+        for leg in entry
+            .legs
+            .iter()
+            .filter(|leg| leg.subject == subject && leg.start == start)
+        {
+            total += 1;
+            if leg.disturbed {
+                disturbed = true;
+            } else {
+                clean = true;
+            }
+        }
+        (disturbed && clean && total > 1).then_some(total)
+    }
+
+    pub(super) fn disturbers(&self, scenario: &str, start: &str, subject: &str) -> Vec<Disturber> {
+        let Some(entry) = self.scenarios.iter().find(|case| case.scenario == scenario) else {
+            return Vec::new();
+        };
+        let legs: Vec<&PerfFramesLeg> = entry
+            .legs
+            .iter()
+            .filter(|leg| leg.subject == subject && leg.start == start)
+            .collect();
+        if legs.is_empty() || !legs.iter().all(|leg| leg.disturbed) {
+            return Vec::new();
+        }
+        let mut peaks: BTreeMap<(&str, &str), f64> = BTreeMap::new();
+        for leg in legs {
+            for proc in &leg.disturbers {
+                let entry = peaks
+                    .entry((proc.command.as_str(), proc.user.as_str()))
+                    .or_insert(0.0);
+                *entry = entry.max(proc.cores);
+            }
+        }
+        let mut ranked: Vec<Disturber> = peaks
+            .into_iter()
+            .map(|((command, user), cores)| Disturber {
+                command: command.to_string(),
+                user: user.to_string(),
+                cores,
+            })
+            .collect();
+        ranked.sort_by(|a, b| {
+            b.cores
+                .total_cmp(&a.cores)
+                .then_with(|| a.command.cmp(&b.command))
+                .then_with(|| a.user.cmp(&b.user))
+        });
+        ranked.truncate(3);
+        ranked
     }
 
     pub fn parse(json: &str) -> Result<Self, String> {
@@ -240,6 +311,12 @@ pub struct PerfStart {
     // Subjects whose legs of the start all stayed disturbed.
     #[serde(default)]
     pub disturbed: Vec<String>,
+    // Attempt counts for subjects that recovered on a retry after a disturbed leg.
+    #[serde(default)]
+    pub attempts: BTreeMap<String, u32>,
+    // Top busy processes recorded for subjects whose legs of the start all stayed disturbed.
+    #[serde(default)]
+    pub disturbers: BTreeMap<String, Vec<Disturber>>,
     /// The metrics a second run judged worse again.
     #[serde(default)]
     pub confirmed: Vec<String>,
@@ -361,6 +438,20 @@ impl PerfRun {
     pub(super) fn is_disturbed(&self, scenario: &str, start: &str, subject: &str) -> bool {
         self.start(scenario, start)
             .is_some_and(|entry| entry.disturbed.iter().any(|name| name == subject))
+    }
+
+    pub(super) fn attempts(&self, scenario: &str, start: &str, subject: &str) -> Option<u32> {
+        self.start(scenario, start)?
+            .attempts
+            .get(subject)
+            .copied()
+            .filter(|&count| count > 1)
+    }
+
+    pub(super) fn disturbers(&self, scenario: &str, start: &str, subject: &str) -> &[Disturber] {
+        self.start(scenario, start)
+            .and_then(|entry| entry.disturbers.get(subject))
+            .map_or(&[], Vec::as_slice)
     }
 
     pub(super) fn undisturbed_median(
@@ -512,4 +603,22 @@ impl PerfIndex {
             })
             .collect()
     }
+}
+
+pub(super) fn format_disturbers(disturbers: &[Disturber]) -> String {
+    let mut out = String::new();
+    for (index, proc) in disturbers.iter().enumerate() {
+        if index > 0 {
+            out.push_str(", ");
+        }
+        let cores = format!("{:.2}", proc.cores);
+        let cores = cores.trim_end_matches('0').trim_end_matches('.');
+        out.push_str(&proc.command);
+        out.push_str(" (");
+        out.push_str(&proc.user);
+        out.push_str(", ");
+        out.push_str(cores);
+        out.push_str(" cores)");
+    }
+    out
 }

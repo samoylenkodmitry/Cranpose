@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import importlib.util
 import os
+import shutil
 import stat
 import sys
 import tempfile
@@ -615,6 +616,157 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
         )
         self.assertIsNone(unknown['display_hz'])
         self.assertIsNone(unknown['shown_fps'])
+
+
+class DisturbedRetryAndNamingTest(unittest.TestCase):
+    def _write_proc_stat(self, proc_root, pid, comm, utime, stime=0, starttime=100):
+        pid_dir = proc_root / str(pid)
+        pid_dir.mkdir(exist_ok=True)
+        # /proc/<pid>/stat: pid (comm) state ppid ... utime(14) stime(15) ... starttime(22)
+        fields = ['S'] + ['0'] * 10 + [str(utime), str(stime), '0', '0', '20', '0', '1', '0', str(starttime), '0']
+        (pid_dir / 'stat').write_text(f'{pid} ({comm}) ' + ' '.join(fields) + '\n')
+
+    def _run_screens_with_load(self, load_per_attempt):
+        class StubCreated:
+            at = None
+
+            def __init__(self, _folder):
+                pass
+
+            def close(self):
+                pass
+
+        class StubControl:
+            def __init__(self, _app):
+                self.stopped = threading.Event()
+
+            def finish(self):
+                pass
+
+        writer_code = (
+            'import sys, time\n'
+            'print("PERF first_frame 10 ms", flush=True)\n'
+            'for frame in range(1, 200):\n'
+            '    print(f"PERF update {frame}", flush=True)\n'
+            '    time.sleep(0.02)\n'
+        )
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            bin_dir = root / 'bin'
+            bin_dir.mkdir()
+            shim = bin_dir / 'mangohud'
+            shim.write_text('#!/bin/sh\nexec "$@"\n')
+            shim.chmod(0o755)
+            writer = root / 'writer.py'
+            writer.write_text(writer_code)
+            stage, work, proc_root = root / 'stage', root / 'work', root / 'proc'
+            for folder in (stage, work, proc_root):
+                folder.mkdir()
+
+            state = {'attempt': -1, 'ticks': 0, 'quiet_calls': 0}
+
+            def fake_machine_ticks():
+                idx = max(0, min(state['attempt'], len(load_per_attempt) - 1))
+                extra_cores = load_per_attempt[idx]
+                if state['ticks'] == 0:
+                    state['ticks'] = 1000
+                    return (1000, 10000)
+                # Advance busy ticks to reflect `extra_cores` over the 0.25 s leg.
+                delta = int(round(extra_cores * linux.TICKS * 0.25))
+                state['ticks'] += delta
+                return (state['ticks'], state['ticks'] + 10000)
+
+            real_snapshot = linux.snapshot_processes
+
+            def fake_snapshot():
+                idx = max(0, min(state['attempt'], len(load_per_attempt) - 1))
+                extra_cores = load_per_attempt[idx]
+                # App tree (pid 9001) and X server (pid 9002) are always excluded.
+                self._write_proc_stat(proc_root, 9001, 'perf-compare', 500 + state['ticks'])
+                self._write_proc_stat(proc_root, 9002, 'Xorg', 200 + state['ticks'])
+                if extra_cores > 0:
+                    busy_ticks = int(round(extra_cores * linux.TICKS * 0.25)) if state['ticks'] > 1000 else 10
+                    self._write_proc_stat(proc_root, 4242, 'rustc', busy_ticks)
+                elif (proc_root / '4242').exists():
+                    shutil.rmtree(proc_root / '4242')
+                return real_snapshot(proc_root)
+
+            real_measure = linux.measure
+
+            def counting_measure(*m_args, **m_kwargs):
+                state['attempt'] += 1
+                state['ticks'] = 0
+                return real_measure(*m_args, **m_kwargs)
+
+            def fake_quiet_idle(*_args):
+                state['quiet_calls'] += 1
+                return 0.1
+
+            args = argparse.Namespace(
+                output=work, display=':0', xauthority='', scenario='gauntlet', key='gauntlet',
+                tier=16, scale={}, present='uncapped', run=0.25, rounds=1, host_lock=False,
+                max_others=1.5, max_idle=0.9, max_idle_wait=0.0, scanout=True, refresh_hz=200.0,
+                xrandr=None,
+            )
+            with ExitStack() as stack:
+                stack.enter_context(patch.dict(os.environ, {'PATH': f'{bin_dir}:{os.environ.get("PATH", "")}'}))
+                stack.enter_context(patch.dict(linux.APPS, {'stub': [sys.executable, str(writer)]}))
+                stack.enter_context(patch.object(linux, 'STARTS', ('first',)))
+                stack.enter_context(patch.object(linux, 'measure', counting_measure))
+                stack.enter_context(patch.object(linux, 'quiet_idle', fake_quiet_idle))
+                stack.enter_context(patch.object(linux, 'clear_app_state', lambda: None))
+                stack.enter_context(patch.object(linux, 'wake_display', lambda *_: None))
+                stack.enter_context(patch.object(linux, 'Created', StubCreated))
+                stack.enter_context(patch.object(linux, 'Control', StubControl))
+                stack.enter_context(patch.object(linux, 'display_server', lambda *_: 9002))
+                stack.enter_context(patch.object(linux, 'machine_ticks', fake_machine_ticks))
+                stack.enter_context(patch.object(linux, 'snapshot_processes', fake_snapshot))
+                stack.enter_context(patch.object(linux, 'tree', lambda *_: {9001}))
+                stack.enter_context(patch.object(linux, 'tree_ticks', lambda *_: 0))
+                stack.enter_context(patch.object(linux, 'resident_mb', lambda *_: 0.0))
+                stack.enter_context(patch.object(linux, 'attachments', lambda *_: ([], [])))
+                stack.enter_context(patch.object(linux, 'gpu_work', lambda *_: (10.0, ['i915'])))
+                stack.enter_context(patch.object(linux, 'window_info', lambda *_: ('1280 x 820', None)))
+                stack.enter_context(patch.object(linux, 'outputs', lambda: {'card0-DP-1': {'status': 'connected', 'enabled': 'enabled', 'dpms': 'On'}}))
+                (screen,), _held = linux.measure_screens([args], ['stub'], None, stage)
+                return screen, state['quiet_calls']
+
+    def test_busy_process_causes_retry_and_keeps_both_attempts(self):
+        screen, quiet_calls = self._run_screens_with_load([4.0, 0.0])
+        # Initial quiet_idle before the subject plus one before the disturbed retry.
+        self.assertEqual(quiet_calls, 2)
+        self.assertEqual(len(screen['legs']), 2)
+        first, second = screen['legs']
+        self.assertTrue(first['disturbed'])
+        self.assertEqual(first['attempt'], 1)
+        self.assertTrue(first['disturbers'], f'expected disturbers on disturbed leg: {first}')
+        self.assertEqual(first['disturbers'][0]['command'], 'rustc')
+        self.assertGreater(first['disturbers'][0]['cores'], 1.5)
+        self.assertFalse(second['disturbed'])
+        self.assertEqual(second['attempt'], 2)
+        self.assertNotIn('disturbers', second)
+        start = screen['starts']['first']
+        self.assertIn('fps', start['summary']['stub'])
+        self.assertEqual(start['attempts'], {'stub': 2})
+        self.assertEqual(start['disturbers'], {})
+
+    def test_persistent_busy_process_keeps_all_three_attempts_with_process_named(self):
+        screen, quiet_calls = self._run_screens_with_load([4.0, 4.0, 4.0])
+        self.assertEqual(quiet_calls, 3)
+        self.assertEqual(len(screen['legs']), 3)
+        self.assertTrue(all(leg['disturbed'] for leg in screen['legs']))
+        start = screen['starts']['first']
+        self.assertEqual(start['summary']['stub'], {})
+        self.assertEqual(start['attempts'], {})
+        self.assertIn('stub', start['disturbers'])
+        top = start['disturbers']['stub'][0]
+        self.assertEqual(top['command'], 'rustc')
+        self.assertTrue(top['user'])
+        self.assertGreater(top['cores'], 1.5)
+        # App process and Xorg must never be reported as disturbers.
+        names = {proc['command'] for proc in start['disturbers']['stub']}
+        self.assertNotIn('perf-compare', names)
+        self.assertNotIn('Xorg', names)
 
 
 if __name__ == '__main__':

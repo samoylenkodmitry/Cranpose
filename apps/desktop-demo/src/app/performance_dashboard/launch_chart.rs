@@ -12,8 +12,10 @@ use super::{
     chart_view::{reach, ChartView, Plotted},
     curve_plot::CurvePlot,
     focus::Focus,
-    launch_fps, text_style, Curve, FramesState, Palette, PerfFramesLeg, PerfRun, PerfRunFrames,
-    PerfSubject, Selection, CHART_STEP_MS,
+    launch_fps,
+    runs::{format_disturbers, Disturber},
+    text_style, Curve, FramesState, Palette, PerfFramesLeg, PerfRun, PerfRunFrames, PerfSubject,
+    Selection, CHART_STEP_MS,
 };
 
 /// One subject's line on a [`LaunchChart`].
@@ -27,6 +29,8 @@ pub(super) struct LaunchLine {
     /// Why the subject has no legs, when a launch failed.
     pub(super) failure: Option<String>,
     pub(super) disturbed: bool,
+    pub(super) attempts: Option<u32>,
+    pub(super) disturbers: Vec<Disturber>,
 }
 
 /// Colours for the subjects' lines, in turn; Cranpose's take the accent.
@@ -73,6 +77,20 @@ pub(super) fn launch_lines(
                     FramesState::Loaded(detail)
                         if detail.is_disturbed(scenario, start, &subject.name)
                 );
+            let attempts = run
+                .attempts(scenario, start, &subject.name)
+                .or_else(|| match frames {
+                    FramesState::Loaded(detail) => detail.attempts(scenario, start, &subject.name),
+                    _ => None,
+                });
+            let index_disturbers = run.disturbers(scenario, start, &subject.name);
+            let disturbers = if !index_disturbers.is_empty() {
+                index_disturbers.to_vec()
+            } else if let FramesState::Loaded(detail) = frames {
+                detail.disturbers(scenario, start, &subject.name)
+            } else {
+                Vec::new()
+            };
             LaunchLine {
                 subject: *index,
                 name: subject.name.clone(),
@@ -83,6 +101,8 @@ pub(super) fn launch_lines(
                     .start(scenario, start)
                     .and_then(|entry| entry.failures.get(&subject.name).cloned()),
                 disturbed,
+                attempts,
+                disturbers,
             }
         })
         .collect()
@@ -244,19 +264,24 @@ pub(super) fn LaunchChart(
         _ => Vec::new(),
     };
     if curves.is_empty() {
-        Note(
-            palette.muted,
-            if curve == Curve::Frames && lines.iter().any(|line| line.disturbed) {
-                "Every launch of this start was disturbed."
-            } else if curve == Curve::Frames {
-                "No launch of this start kept its frames."
-            } else if curve == Curve::Presents {
-                "MangoHud logged no present of a launch of this start."
-            } else {
-                "No launch of this start kept samples of it: runs before the sampler have none."
+        let message = if curve == Curve::Frames && lines.iter().any(|line| line.disturbed) {
+            let named = lines
+                .iter()
+                .find(|line| line.disturbed && !line.disturbers.is_empty())
+                .map(|line| format_disturbers(&line.disturbers));
+            match named {
+                Some(procs) => format!("Every launch of this start was disturbed ({procs})."),
+                None => "Every launch of this start was disturbed.".to_string(),
             }
-            .to_string(),
-        );
+        } else if curve == Curve::Frames {
+            "No launch of this start kept its frames.".to_string()
+        } else if curve == Curve::Presents {
+            "MangoHud logged no present of a launch of this start.".to_string()
+        } else {
+            "No launch of this start kept samples of it: runs before the sampler have none."
+                .to_string()
+        };
+        Note(palette.muted, message);
         return;
     }
     ChartBody(

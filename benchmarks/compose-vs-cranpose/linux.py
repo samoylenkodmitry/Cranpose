@@ -75,6 +75,7 @@ import gzip
 import json
 import math
 import os
+import pwd
 import re
 import select
 import shutil
@@ -463,6 +464,74 @@ def machine_ticks():
     return sum(cells) - idle, sum(cells)
 
 
+# How often `/proc` is sampled during a leg to identify busy processes outside
+# the measured app, and the cutoffs for the recorded disturber list.
+DISTURBER_SAMPLE_S = 0.5
+DISTURBER_MIN_CORES = 0.05
+DISTURBER_LIMIT = 5
+
+
+def snapshot_processes(proc_root=Path('/proc')):
+    """Per-PID `(starttime, command, user, cpu_ticks)` across `proc_root`."""
+    found = {}
+    users = {}
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            text = (entry / 'stat').read_text()
+            uid = os.stat(entry).st_uid
+        except OSError:
+            continue
+        left = text.find('(')
+        right = text.rfind(')')
+        if left < 0 or right <= left:
+            continue
+        fields = text[right + 2:].split()
+        if len(fields) <= 19:
+            continue
+        if uid not in users:
+            try:
+                users[uid] = pwd.getpwuid(uid).pw_name
+            except KeyError:
+                users[uid] = str(uid)
+        found[int(entry.name)] = (
+            int(fields[19]),
+            text[left + 1:right],
+            users[uid],
+            int(fields[11]) + int(fields[12]),
+        )
+    return found
+
+
+def top_disturbers(snapshots, excluded_pids, wall, limit=DISTURBER_LIMIT, min_cores=DISTURBER_MIN_CORES):
+    """Top processes outside `excluded_pids` by CPU cores spent over `wall`,
+    grouped by `(command, user)` across consecutive `/proc` snapshots."""
+    if len(snapshots) < 2 or wall <= 0:
+        return []
+    ticks = {}
+    for before, after in zip(snapshots, snapshots[1:]):
+        for pid, (starttime, command, user, cpu) in after.items():
+            if pid in excluded_pids:
+                continue
+            earlier = before.get(pid)
+            delta = cpu - earlier[3] if earlier and earlier[0] == starttime else cpu
+            if delta > 0:
+                key = (command, user)
+                ticks[key] = ticks.get(key, 0) + delta
+    ranked = [
+        {'command': command, 'user': user, 'cores': round(spent / TICKS / wall, 2)}
+        for (command, user), spent in ticks.items()
+    ]
+    ranked = [row for row in ranked if row['cores'] >= min_cores]
+    ranked.sort(key=lambda row: (-row['cores'], row['command'], row['user']))
+    return ranked[:limit]
+
+
 # How long the machine's own load is read for before each subject: the
 # kernel counts every core's ticks a hundred times a second, so 2 s reads the
 # load to 0.005 cores, and the reading holds the host lock 3 s less than
@@ -838,6 +907,8 @@ def measure(name, args, server, stage, label, home):
     xserver = display_server(args.display)
     server_before = tree_ticks([xserver], None) if xserver else 0
     machine_before = machine_ticks()
+    snapshots = [snapshot_processes()]
+    mine_seen = set()
     # A page says its first frame to the server, not on its program's output.
     since = server.mark() if server else 0
     launched = time.monotonic()
@@ -846,12 +917,16 @@ def measure(name, args, server, stage, label, home):
     # A page tells its frames to the server, a program on its output.
     paged = server is not None and name in PAGE_APPS
     try:
-        deadline, stopped, judged = launched + args.run, False, launched
+        deadline, stopped, judged, sampled = launched + args.run, False, launched, launched
         while (now := time.monotonic()) < deadline:
             if app.read_error is not None:
                 raise RuntimeError(f'{name} output reader failed: {app.read_error}')
             if app.process.poll() is not None:
                 raise RuntimeError(f'{name} ended {now - launched:.1f} s after its launch; {app.state()}')
+            if now - sampled >= DISTURBER_SAMPLE_S:
+                sampled = now
+                mine_seen.update(tree(app.pid))
+                snapshots.append(snapshot_processes())
             # The slow rule speaks of whole seconds: it is read once a second.
             if now - judged >= 1.0:
                 judged = now
@@ -873,9 +948,11 @@ def measure(name, args, server, stage, label, home):
             raise RuntimeError(f'{name} logged its first frame {first - launched:.1f} s after its launch, after its '
                                f'{run_s:.0f} s run; {app.state()}')
         mine = tree(app.pid)
+        mine_seen.update(mine)
         cpu = tree_ticks(mine, app.pid) / TICKS
         server_cpu = (tree_ticks([xserver], None) - server_before) / TICKS if xserver else 0.0
         machine_after = machine_ticks()
+        snapshots.append(snapshot_processes())
         ram = resident_mb(mine)
         hooks, apis = attachments(mine)
         render_ms, gpu_drivers = gpu_work(mine)
@@ -902,6 +979,8 @@ def measure(name, args, server, stage, label, home):
     wall = ended - launched
     busy = (machine_after[0] - machine_before[0]) / TICKS / wall
     cores = cpu / wall + server_cpu / wall
+    excluded = mine_seen | ({xserver} if xserver else set())
+    disturbers = top_disturbers(snapshots, excluded, wall)
     leg = {
         'run_s': round(run_s, 3), 'stopped': stopped, 'first_frame_s': round(first - launched, 3),
         'cpu_cores': round(cores, 2), 'server_cores': round(server_cpu / wall, 2),
@@ -917,6 +996,8 @@ def measure(name, args, server, stage, label, home):
         'mangohud_rows': len(rows),
         'mangohud_system': {key: system[key] for key in ('cpu', 'gpu', 'kernel', 'driver') if key in system},
     }
+    if disturbers:
+        leg['disturbers'] = disturbers
     if server and name in PAGE_APPS:
         # What the page said of itself, its frame requests among it.
         leg['page'] = server.page_record(since, launched, ended)
@@ -1000,11 +1081,19 @@ def present_counts(presents, launched, run_s, updates):
     }
 
 
+def format_disturbers(disturbers):
+    """Readable summary of the top processes that disturbed a leg."""
+    return ', '.join(f'{row["command"]} ({row["user"]}, {row["cores"]:g} cores)' for row in disturbers)
+
+
 def undisturbed_leg(name, args, server, stage, label, start, home, idle, failures):
     """A leg of `start`, measured again up to three times while it fails or
     other processes disturb it; every leg measured is kept."""
     legs = []
+    current_idle = idle
     for attempt in range(3):
+        if attempt > 0 and legs and legs[-1]['disturbed'] and not legs[-1]['no_scanout']:
+            current_idle = quiet_idle(args.max_idle, args.max_idle_wait)
         if start == STARTS[0]:
             clear_app_state()
             shutil.rmtree(home, ignore_errors=True)
@@ -1016,15 +1105,21 @@ def undisturbed_leg(name, args, server, stage, label, start, home, idle, failure
             failures.append({'subject': name, 'start': start, 'label': f'{label}-{attempt + 1}',
                              'error': str(failure)[:600]})
             continue
-        leg['idle_other_cores'] = round(idle, 2)
+        leg['attempt'] = attempt + 1
+        leg['idle_other_cores'] = round(current_idle, 2)
         # A leg whose monitor went dark in a run that started on a lit one
         # is measured again, as one other processes disturbed.
-        leg['disturbed'] = leg['other_cores'] > desktop.disturbed_limit(idle, args.max_others, args.max_idle) or \
-            (leg['no_scanout'] and args.scanout)
+        leg['disturbed'] = leg['other_cores'] > desktop.disturbed_limit(current_idle, args.max_others, args.max_idle) \
+            or (leg['no_scanout'] and args.scanout)
+        if not leg['disturbed']:
+            leg.pop('disturbers', None)
+        else:
+            leg.setdefault('disturbers', [])
         legs.append(leg)
+        extra = f', disturbers [{format_disturbers(leg["disturbers"])}]' if leg.get('disturbers') else ''
         print(f'{label:20} fps {leg["fps"]} mangohud {leg["mangohud_fps"]} from {leg["mangohud_from_s"]} s, '
               f'presents {leg["presents"]} updates {leg["updates_in_presents_span"]}, attach {leg["mangohud_attach"]}, '
-              f'others {leg["other_cores"]}', flush=True)
+              f'others {leg["other_cores"]}{extra}', flush=True)
         if not leg['disturbed']:
             break
     return legs
@@ -1117,6 +1212,43 @@ def measure_screens(screens, apps, server, stage):
     return [screen_report(args, apps, found[args.key]) for args in screens], held
 
 
+def retried_attempts(legs, apps, start):
+    """Per app that recovered after one or more disturbed legs of `start`, the
+    highest attempt count needed in any round."""
+    attempts = {}
+    for name in apps:
+        subject_legs = [leg for leg in legs if leg['subject'] == name and leg['start'] == start]
+        if any(leg.get('disturbed') for leg in subject_legs) and any(not leg.get('disturbed') for leg in subject_legs):
+            by_round = {}
+            for leg in subject_legs:
+                by_round.setdefault(leg.get('round', 0), []).append(leg)
+            needed = max(len(group) for group in by_round.values())
+            if needed > 1:
+                attempts[name] = needed
+    return attempts
+
+
+def disturbed_processes(legs, apps, start, limit=3):
+    """Per app whose legs of `start` all stayed disturbed, the top processes
+    recorded across those legs by peak CPU cores."""
+    found = {}
+    for name in apps:
+        subject_legs = [leg for leg in legs if leg['subject'] == name and leg['start'] == start]
+        if not subject_legs or not all(leg.get('disturbed') for leg in subject_legs):
+            continue
+        peaks = {}
+        for leg in subject_legs:
+            for proc in leg.get('disturbers') or []:
+                key = (proc['command'], proc['user'])
+                peaks[key] = max(peaks.get(key, 0.0), float(proc['cores']))
+        if peaks:
+            ranked = [{'command': command, 'user': user, 'cores': round(cores, 2)}
+                      for (command, user), cores in peaks.items()]
+            ranked.sort(key=lambda row: (-row['cores'], row['command'], row['user']))
+            found[name] = ranked[:limit]
+    return found
+
+
 def screen_report(args, apps, screen):
     """One screen's legs, failures and each start's summary."""
     legs = screen['legs']
@@ -1125,6 +1257,8 @@ def screen_report(args, apps, screen):
                                             f'{PRESENT[args.present]["label"]}',
             'legs': legs, 'failures': screen['failures'], 'unimplemented': [],
             'starts': {start: {'summary': summarize(legs, apps, start), 'verdicts': {},
+                               'attempts': retried_attempts(legs, apps, start),
+                               'disturbers': disturbed_processes(legs, apps, start),
                                'no_presents': no_presents(legs, apps, start),
                                'cpu_drawn': cpu_drawn(legs, apps, start)} for start in STARTS}}
 

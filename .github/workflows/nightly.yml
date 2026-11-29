@@ -102,10 +102,14 @@ jobs:
     if: needs.decide.outputs.run == 'true'
     runs-on: [self-hosted, Linux, cranpose-heavy]
     timeout-minutes: 120
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Configure machine-local knobs
+        shell: bash --noprofile --norc -eo pipefail {0}
         env:
           RUNNER_NAME: ${{ runner.name }}
         run: |
@@ -126,6 +130,8 @@ jobs:
       # merge runs never leave a day without the full robot suite.
       - name: Run the robot suite's parallel half
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        # run_robot_test.sh acquires the host lock itself; an outer lock deadlocks.
+        shell: bash --noprofile --norc -eo pipefail {0}
         run: just robot-linux-fast
 
       - name: Check the MPRIS player over a session bus
@@ -142,10 +148,13 @@ jobs:
 
       - name: Run the robot suite's measuring half
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        # run_robot_test.sh acquires the host lock itself; an outer lock deadlocks.
+        shell: bash --noprofile --norc -eo pipefail {0}
         run: just robot-linux serial
 
       - name: sccache stats
         if: always()
+        shell: bash --noprofile --norc -eo pipefail {0}
         run: '"$RUSTC_WRAPPER" --show-stats || true'
 
   tests-mac:
