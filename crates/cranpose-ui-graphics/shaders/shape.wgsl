@@ -377,8 +377,9 @@ fn full_from_gradient_fill(fill: GradientFillOutput) -> VertexOutput {
 //                device coordinate rounds to the 1/16 px grid
 //   flags bit 1  clip: `clip` holds a device clip rect
 //   flags bit 2  color filter: `color_matrix`/`color_offset` apply
-//   flags bit 3  painted: the layer's alpha or filter applies after the
-//                solid colour is quantized to 8-bit sRGB
+//   flags bit 3  painted: the layer's alpha or filter applies, so a solid
+//                colour is quantized to 8-bit sRGB first, as the CPU
+//                brush resolution did; an unpainted colour passes as is
 //   flags bit 4  turned: `transform` and `translation` apply
 struct Placement {
     offset: vec2<f32>,
@@ -668,30 +669,12 @@ fn record_geometry(record: ShapeRecord) -> RecordGeometry {
     return geometry;
 }
 
-// Snaps each channel in 0..=1 to its exact 8-bit unorm level (floor(c * 255 + 0.5) / 255
-// in exact real arithmetic via 255*c = 256*c - c), so GPUs with lower-precision ROP unorm
-// conversion match CPU clears and other GPUs on half-levels.
-fn snap_unorm8(color: vec4<f32>) -> vec4<f32> {
-    let c = clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
-    let s = c * 256.0;
-    let hi = floor(s);
-    let lo = s - hi;
-    let level = hi
-        + select(vec4<f32>(0.0), vec4<f32>(1.0), (lo - 0.5) >= c)
-        - select(vec4<f32>(0.0), vec4<f32>(1.0), (c - 0.5) > lo);
-    return level / 255.0;
-}
-
 // The colour a record paints with under its placement. An unpainted
-// opaque colour snaps to exact 8-bit unorm (so half-levels match CPU
-// clears and every GPU without double-quantizing translucent blends); a
-// painting placement quantizes to 8-bit sRGB first, applies the layer
-// alpha and then the colour filter, as the CPU brush resolution does.
+// placement passes the colour through; a painting one quantizes it to
+// 8-bit sRGB, applies the layer alpha and then the colour filter, in the
+// order the CPU brush resolution applies them.
 fn paint(color: vec4<f32>) -> vec4<f32> {
     if ((placement.flags & PLACEMENT_PAINTED) == 0u) {
-        if (color.a >= 1.0) {
-            return snap_unorm8(color);
-        }
         return color;
     }
     var painted = floor(clamp(color, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0 + 0.5) / 255.0;

@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use cranpose_core::collections::map::{Entry, HashMap};
-use cranpose_render_common::{graph::DrawCommandId, style_shared::apply_paint_to_color};
+use cranpose_render_common::graph::DrawCommandId;
 use cranpose_ui_graphics::{
-    ARC_BUCKETS, BrushRecord, Color, FRAGMENT_KIND_ARC, GradientStopRecord, RecordLane,
-    RecordSegment, RecordTables, ShapeRecordBody, ShapeRecordCurve, band_class_segments,
-    strip_index_pattern, strip_indices,
+    ARC_BUCKETS, BrushRecord, FRAGMENT_KIND_ARC, GradientStopRecord, RecordLane, RecordSegment,
+    RecordTables, ShapeRecordBody, ShapeRecordCurve, band_class_segments, strip_index_pattern,
+    strip_indices,
 };
 
 use crate::{
@@ -18,7 +18,7 @@ use crate::{
     geometry::SegmentTransform,
     idle_pool::IDLE_FRAMES,
     run_geometry::ShapeFill,
-    scene::{Placement, RunDraw},
+    scene::RunDraw,
 };
 
 pub(crate) const RECORD_CHUNK: usize = 128;
@@ -40,12 +40,14 @@ const INITIAL_PLACEMENTS: usize = 64;
 mod arena_staging;
 mod arena_tables;
 mod occlusion_cut;
+mod opaque_colors;
 mod placement_data;
 #[cfg(test)]
 #[path = "../tests/unit/uniform_placement_chunks.rs"]
 mod uniform_placement_chunks;
 use arena_staging::ArenaStaging;
 use arena_tables::ArenaTables;
+use opaque_colors::{PaintKey, painted_stops, prepare_bodies, snap_arena_bodies};
 pub(crate) use placement_data::PlacementData;
 
 /// The run-table binding mode the device supports: storage buffers hold a
@@ -114,47 +116,6 @@ const CURVE_BUFFER: usize = 1;
 const BRUSH_BUFFER: usize = 2;
 const STOP_BUFFER: usize = 3;
 const PLACEMENT_BUFFER: usize = 4;
-
-/// The paint a run's gradient stops were uploaded with: the stops carry
-/// the placement's alpha and filter, applied on the CPU once per upload,
-/// so a change of paint re-uploads them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PaintKey {
-    alpha_bits: u32,
-    filter: Option<[u32; 20]>,
-}
-
-impl PaintKey {
-    fn of(placement: &Placement) -> Self {
-        Self {
-            alpha_bits: placement.alpha.to_bits(),
-            filter: placement
-                .color_filter
-                .as_deref()
-                .map(|filter| filter.as_matrix().map(f32::to_bits)),
-        }
-    }
-}
-
-fn painted_stops(
-    stops: &[GradientStopRecord],
-    placement: &Placement,
-    out: &mut Vec<GradientStopRecord>,
-) {
-    out.clear();
-    let filter = placement.color_filter.as_deref();
-    out.extend(stops.iter().map(|stop| {
-        let color = apply_paint_to_color(
-            Color(stop.color[0], stop.color[1], stop.color[2], stop.color[3]),
-            placement.alpha,
-            filter,
-        );
-        GradientStopRecord {
-            color: [color.0, color.1, color.2, color.3],
-            position: stop.position,
-        }
-    }));
-}
 
 /// Bytes compared at a time when a stored run's tables change, so the
 /// arena whose ball moved re-uploads the ball's chunk, not the arena.
@@ -366,10 +327,13 @@ impl StoredTables {
 }
 
 /// A run's tables as the update writes them: the recorded ones it compares
-/// against `previous`, and the stops painted with the run's paint.
+/// against `previous`, the CPU-prepared bodies for GPU upload, and the stops
+/// painted with the run's paint.
 struct TableUpdate<'a> {
     previous: &'a RecordTables,
     tables: &'a RecordTables,
+    prepared_bodies: &'a [ShapeRecordBody],
+    bodies_paint_changed: bool,
     painted_stops: &'a [GradientStopRecord],
     stops_changed: bool,
 }
@@ -377,7 +341,7 @@ struct TableUpdate<'a> {
 impl TableUpdate<'_> {
     fn bytes(&self, table: usize) -> &[u8] {
         match table {
-            BODY_BUFFER => bytemuck::cast_slice(self.tables.shapes.bodies()),
+            BODY_BUFFER => bytemuck::cast_slice(self.prepared_bodies),
             CURVE_BUFFER => bytemuck::cast_slice(self.tables.shapes.curves()),
             BRUSH_BUFFER => bytemuck::cast_slice(self.tables.brushes()),
             _ => bytemuck::cast_slice(self.painted_stops),
@@ -387,14 +351,24 @@ impl TableUpdate<'_> {
     /// Calls `changed` with each byte range of `table` that differs from
     /// the previous tables.
     fn changes(&self, table: usize, changed: impl FnMut(std::ops::Range<usize>)) {
-        let previous: &[u8] = match table {
-            BODY_BUFFER => bytemuck::cast_slice(self.previous.shapes.bodies()),
-            CURVE_BUFFER => bytemuck::cast_slice(self.previous.shapes.curves()),
-            BRUSH_BUFFER => bytemuck::cast_slice(self.previous.brushes()),
-            _ if self.stops_changed => &[],
-            _ => self.bytes(table),
+        let (previous, current): (&[u8], &[u8]) = match table {
+            BODY_BUFFER if self.bodies_paint_changed => (&[], self.bytes(table)),
+            BODY_BUFFER => (
+                bytemuck::cast_slice(self.previous.shapes.bodies()),
+                bytemuck::cast_slice(self.tables.shapes.bodies()),
+            ),
+            CURVE_BUFFER => (
+                bytemuck::cast_slice(self.previous.shapes.curves()),
+                self.bytes(table),
+            ),
+            BRUSH_BUFFER => (
+                bytemuck::cast_slice(self.previous.brushes()),
+                self.bytes(table),
+            ),
+            _ if self.stops_changed => (&[], self.bytes(table)),
+            _ => (self.bytes(table), self.bytes(table)),
         };
-        changed_ranges(previous, self.bytes(table), changed);
+        changed_ranges(previous, current, changed);
     }
 }
 
@@ -653,6 +627,47 @@ impl StoredRun {
         self.spares.recycle(replaced, requests);
         stats
     }
+
+    fn fill_for(
+        &mut self,
+        run: &RunDraw,
+        root_scale: f32,
+        window: &std::ops::Range<u32>,
+        draws: &[RunDrawCall],
+    ) -> ShapeFill {
+        let offset_bits = [
+            run.placement.offset.x.to_bits(),
+            run.placement.offset.y.to_bits(),
+        ];
+        let fill_window = [
+            run.segments.start,
+            run.segments.end,
+            window.start,
+            window.end,
+        ];
+        if self.fill_scale_bits != root_scale.to_bits()
+            || self.fill_offset_bits != offset_bits
+            || self.fill_window != fill_window
+        {
+            self.fill = None;
+            self.fill_scale_bits = root_scale.to_bits();
+            self.fill_offset_bits = offset_bits;
+            self.fill_window = fill_window;
+        }
+        *self.fill.get_or_insert_with(|| {
+            ShapeFill::of_draws(
+                run.tables(),
+                run.placement.offset,
+                root_scale,
+                draws.iter().map(|draw| {
+                    (
+                        draw.records.clone(),
+                        Some(band_class_segments(draw.band_class)),
+                    )
+                }),
+            )
+        })
+    }
 }
 
 const JOINED_PLAIN_RECORDS: u32 = 16;
@@ -895,6 +910,7 @@ pub(crate) struct RunStore {
     stored: HashMap<DrawCommandId, StoredRun>,
     empty_tables: EmptyRunTables,
     arena: ArenaTables,
+    scratch_bodies: Vec<ShapeRecordBody>,
     scratch_stops: Vec<GradientStopRecord>,
     strip_indices: [StripIndexBuffer; ARC_BUCKETS],
     frame: u64,
@@ -941,6 +957,7 @@ impl RunStore {
             empty_tables: EmptyRunTables::new(device, mode, upload),
             arena: ArenaTables::new(mode, upload, alignment),
             fill_stats: false,
+            scratch_bodies: Vec::new(),
             scratch_stops: Vec::new(),
             strip_indices: Default::default(),
             frame: 0,
@@ -1132,6 +1149,7 @@ impl RunStore {
             alignment: self.alignment,
         };
         let tables = run.tables();
+        let scratch_bodies = &mut self.scratch_bodies;
         let scratch_stops = &mut self.scratch_stops;
         let (entry, stats) = match self.stored.entry(command) {
             Entry::Occupied(entry) => {
@@ -1142,10 +1160,15 @@ impl RunStore {
                         std::mem::replace(&mut entry.recorder, Arc::clone(&run.recorder));
                     let previous = previous_recorder.tables();
                     let stops_changed = entry.paint != paint || previous.stops() != tables.stops();
+                    let bodies_paint_changed = entry.paint.paints() != paint.paints();
+                    let prepared_bodies =
+                        prepare_bodies(tables.shapes.bodies(), paint, scratch_bodies);
                     painted_stops(tables.stops(), &run.placement, scratch_stops);
                     let update = TableUpdate {
                         previous,
                         tables,
+                        prepared_bodies,
+                        bodies_paint_changed,
                         painted_stops: scratch_stops,
                         stops_changed,
                     };
@@ -1162,10 +1185,13 @@ impl RunStore {
                 (entry, stats)
             }
             Entry::Vacant(slot) => {
+                let prepared_bodies = prepare_bodies(tables.shapes.bodies(), paint, scratch_bodies);
                 painted_stops(tables.stops(), &run.placement, scratch_stops);
                 let update = TableUpdate {
                     previous: tables,
                     tables,
+                    prepared_bodies,
+                    bodies_paint_changed: true,
                     painted_stops: scratch_stops,
                     stops_changed: true,
                 };
@@ -1203,40 +1229,7 @@ impl RunStore {
             }
         };
         entry.last_used_frame = frame;
-        let fill = fill_stats.then(|| {
-            let offset_bits = [
-                run.placement.offset.x.to_bits(),
-                run.placement.offset.y.to_bits(),
-            ];
-            let fill_window = [
-                run.segments.start,
-                run.segments.end,
-                window.start,
-                window.end,
-            ];
-            if entry.fill_scale_bits != root_scale.to_bits()
-                || entry.fill_offset_bits != offset_bits
-                || entry.fill_window != fill_window
-            {
-                entry.fill = None;
-                entry.fill_scale_bits = root_scale.to_bits();
-                entry.fill_offset_bits = offset_bits;
-                entry.fill_window = fill_window;
-            }
-            *entry.fill.get_or_insert_with(|| {
-                ShapeFill::of_draws(
-                    run.tables(),
-                    run.placement.offset,
-                    root_scale,
-                    draws.iter().map(|draw| {
-                        (
-                            draw.records.clone(),
-                            Some(band_class_segments(draw.band_class)),
-                        )
-                    }),
-                )
-            })
-        });
+        let fill = fill_stats.then(|| entry.fill_for(run, root_scale, window, draws));
         (stats, fill, entry.tables.bound())
     }
 
@@ -1441,7 +1434,8 @@ impl RunStore {
             return None;
         }
         self.cut_arena(device, chunk, out);
-        let staging = std::mem::take(&mut self.arena.staging);
+        let mut staging = std::mem::take(&mut self.arena.staging);
+        snap_arena_bodies(&mut staging.bodies, &staging.placements);
         let placed = self.arena.place(
             device,
             &self.layout,

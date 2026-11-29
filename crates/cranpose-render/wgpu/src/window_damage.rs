@@ -509,8 +509,8 @@ impl FrameDamages {
         // A stand-in drawn again before a landing draws the same pixels: the
         // frame keeps the held frame's stand-ins until one.
         let (redrawn, kept) = match &held.stand_ins {
-            _ if held.landings == frame.landings => (SharedRects::EMPTY, held.stand_ins.clone()),
             _ if held.stand_in_pixels == StandInPixels::Final => (SharedRects::EMPTY, Damage::NONE),
+            _ if held.landings == frame.landings => (SharedRects::EMPTY, held.stand_ins.clone()),
             Damage::Part(stand_ins) => (stand_ins.clone(), Damage::NONE),
             _ => return own_sake(OwnSake::StandIns),
         };

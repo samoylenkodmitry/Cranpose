@@ -1,12 +1,12 @@
 use cranpose_core::NodeId;
 use cranpose_ui_graphics::{
-    BlendMode, Brush, ColorFilter, DrawScope, DrawScopeDefault, Point, Rect, Size, Stroke,
+    BlendMode, Brush, Color, ColorFilter, DrawScope, DrawScopeDefault, Point, Rect, Size, Stroke,
 };
 
 use super::*;
 use crate::scene::{
     PLACEMENT_CANONICALIZE, PLACEMENT_CLIPPED, PLACEMENT_FILTERED, PLACEMENT_PAINTED,
-    PLACEMENT_TURNED,
+    PLACEMENT_TURNED, Placement,
 };
 
 /// A shape segment of one record: its kinds' bits, blend and interior flags.

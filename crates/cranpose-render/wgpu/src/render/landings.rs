@@ -13,7 +13,7 @@ impl GpuRenderer {
     // Starts a frame whose fresh fills follow `limit`: once a pipeline a
     // placeholder waited for has landed, the retained layers, which may
     // hold that placeholder, are dropped.
-    pub(super) fn begin_kept_frame(&mut self, limit: Option<FreshFillLimit>) {
+    pub(super) fn begin_kept_frame(&mut self, limit: Option<FreshFillLimit>) -> StandInMark {
         self.layer_cache.fills.set_limit(limit);
         self.layer_cache
             .set_idle_floor(limit.map_or(0, |limit| limit.idle_bytes));
@@ -21,6 +21,7 @@ impl GpuRenderer {
         if self.pipelines.take_landing_at_frame_start() {
             self.drop_kept_drawing();
         }
+        self.stand_in_mark()
     }
 
     /// Counts the landing of pipelines the browser compiled in the
@@ -37,7 +38,8 @@ impl GpuRenderer {
         StandInMark(
             self.pipelines.stand_ins.drawn()
                 + self.effect_renderer.skipped_draws()
-                + self.layer_cache.interim_reads(),
+                + self.layer_cache.interim_reads()
+                + self.shadow_surfaces.interim_reads(),
         )
     }
 

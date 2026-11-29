@@ -355,7 +355,8 @@ pub(crate) fn rect_to_quad(rect: Rect) -> [[f32; 2]; 4] {
 }
 
 // Snaps `value` in 0..=1 to its exact 8-bit unorm level (`floor(c * 255 + 0.5) / 255`
-// in real arithmetic via `255*c = 256*c - c`), matching `shape.wgsl::snap_unorm8`.
+// in real arithmetic via `255*c = 256*c - c`), shared by page clear colours and plain
+// opaque solid rectangles encoded for GPU upload.
 pub(crate) fn snap_unorm8(value: f32) -> f32 {
     let c = value.clamp(0.0, 1.0);
     let s = c * 256.0;
