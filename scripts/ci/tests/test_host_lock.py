@@ -275,6 +275,49 @@ class HostLockProcesses(unittest.TestCase):
             release.touch()
             self.assert_success(first)
 
+    def test_lock_wait_does_not_count_against_work_budget(self):
+        self.env["CRANPOSE_HOST_LOCK_MAX_WAIT_SECS"] = "10"
+        holder, release = self.holder("--exclusive")
+        self.env["CRANPOSE_HOST_WORK_BUDGET_SECS"] = "1.5"
+        self.env["CRANPOSE_HOST_WORK_BUDGET_FILE"] = str(self.root / "work-secs")
+        try:
+            child = self.start("--shared", "import time; time.sleep(0.5)")
+            time.sleep(1.8)
+            self.assertIsNone(child.poll(), "Shared waiter should still wait for the exclusive lock")
+        finally:
+            release.touch()
+            self.assert_success(holder)
+        self.assert_success(child)
+        spent = float((self.root / "work-secs").read_text().strip())
+        self.assertGreaterEqual(spent, 0.4)
+        self.assertLess(spent, 1.5, f"Lock wait leaked into work budget: {spent}s")
+
+    def test_work_budget_kills_runaway_command_and_releases_lock(self):
+        self.env["CRANPOSE_HOST_WORK_BUDGET_SECS"] = "0.6"
+        self.env["CRANPOSE_HOST_WORK_BUDGET_FILE"] = str(self.root / "work-kill")
+        started = time.monotonic()
+        child = self.start("--exclusive", "import time; time.sleep(10)")
+        output, _ = child.communicate(timeout=5)
+        elapsed = time.monotonic() - started
+        self.assertEqual(child.returncode, 124, output)
+        self.assertLess(elapsed, 4.0, f"Runaway command was not stopped promptly ({elapsed:.2f}s)")
+        with open(self.env["CRANPOSE_HOST_LOCK_FILE"], "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_work_budget_accumulates_across_steps(self):
+        budget_file = self.root / "work-accum"
+        self.env["CRANPOSE_HOST_WORK_BUDGET_SECS"] = "1.2"
+        self.env["CRANPOSE_HOST_WORK_BUDGET_FILE"] = str(budget_file)
+        first = self.start("--shared", "import time; time.sleep(0.5)")
+        self.assert_success(first)
+        second = self.start("--shared", "import time; time.sleep(3.0)")
+        output, _ = second.communicate(timeout=5)
+        self.assertEqual(second.returncode, 124, output)
+        third = self.start("--shared", "print('should not run')")
+        output, _ = third.communicate(timeout=5)
+        self.assertEqual(third.returncode, 124, output)
+        self.assertNotIn("should not run", output)
+
 
 if __name__ == "__main__":
     unittest.main()

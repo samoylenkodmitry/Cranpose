@@ -39,6 +39,7 @@
 - Missing Apple signing intermediates can coexist with a valid identity listing; import the pinned intermediate into the job's signing keychain.
 - Keep runner `.env` files free of comments and send a User-Agent in release-monitor HTTP requests.
 - Required checks must report even for documentation-only changes; the tested diff predicate handles root Markdown and both rename endpoints.
+- Pull request runs execute only Linux jobs (`rust.yml`). Mac, iOS, watchOS, Android release and robot jobs run on `main` and nightly (`heavy-selfhosted.yml`, `nightly.yml`); add the `ci-full` label or run `workflow_dispatch` on a branch to request them before merge.
 - Verify CI against the intended repository, SHA and complete expected check set; empty, partial, skipped or cancelled results are not success.
 - A nonresponsive test needs stack, CPU and artifact evidence; pool deadlocks and macOS signature validation require different fixes.
 

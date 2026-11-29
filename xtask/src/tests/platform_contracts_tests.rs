@@ -74,13 +74,20 @@ fn problems_after_edit(file: &str, after: &str, from: &str, to: &str) -> String 
 
 // Each edit breaks one rule: the file, the text the edit comes after, the text
 // it replaces, its replacement, and a part of the problem that names the rule.
-const EDITS: [(&str, &str, &str, &str, &str); 19] = [
+const EDITS: [(&str, &str, &str, &str, &str); 20] = [
     (
         ".github/workflows/rust.yml",
         "concurrency:",
-        "cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}",
         "cancel-in-progress: true",
+        "cancel-in-progress: false",
         "rust.yml: cancel-in-progress",
+    ),
+    (
+        ".github/workflows/rust.yml",
+        "  lint:",
+        "runs-on: [self-hosted, Linux, cranpose-linux]",
+        "runs-on: [self-hosted, macOS, ARM64, cranpose-mac]",
+        "rust.yml: lint runs on macOS",
     ),
     (
         ".github/workflows/nightly.yml",
@@ -141,9 +148,9 @@ const EDITS: [(&str, &str, &str, &str, &str); 19] = [
     (
         ".github/workflows/heavy-selfhosted.yml",
         "  android-apk:",
-        "if: github.event_name != 'pull_request'",
+        "if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))",
         "if: always()",
-        "android-apk must not run on a pull request",
+        "android-apk must not run on a normal pull request",
     ),
     (
         ".github/workflows/nightly.yml",

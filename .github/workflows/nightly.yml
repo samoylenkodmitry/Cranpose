@@ -122,15 +122,234 @@ jobs:
         id: provision
         run: scripts/ci/provision_toolchain.sh
 
-      # The serial class only. The 100 parallel-class examples ran on the
-      # merge board for this same commit, in `robot-linux-fast`; running them
-      # again here checks nothing new and costs both Linux slots the build of
-      # 100 extra example crates. 78 + 100 = 178, so nothing goes unrun --
-      # the two boards partition the suite rather than overlap it.
+      # Both robot classes run nightly as separate steps so main's cancelled
+      # merge runs never leave a day without the full robot suite.
+      - name: Run the robot suite's parallel half
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just robot-linux-fast
+
+      - name: Check the MPRIS player over a session bus
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just mpris
+
+      - name: Check the wgpu fork's Vulkan synchronization
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just vulkan-sync
+
+      - name: Check X11 custom cursors shown again
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just x11-cursor
+
       - name: Run the robot suite's measuring half
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just robot-linux serial
 
+      - name: sccache stats
+        if: always()
+        run: '"$RUSTC_WRAPPER" --show-stats || true'
+
+  tests-mac:
+    name: tests (mac)
+    needs: decide
+    if: needs.decide.outputs.run == 'true'
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision toolchain
+        id: provision
+        run: scripts/ci/provision_toolchain.sh
+      - name: Run workspace tests
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just test
+      - name: Test the wgpu fork's Metal backend when forks/ changed
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just test-forks
+
+  feature-tests-mac:
+    name: feature tests (mac)
+    needs: decide
+    if: needs.decide.outputs.run == 'true'
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision toolchain
+        id: provision
+        run: |
+          scripts/ci/provision_toolchain.sh
+          scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
+      - name: Run feature permutations the default build skips
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just test-features
+      - name: Test the inspection and preview features the IDE uses
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just test-ide
+      - name: Run the deterministic slot-table model check
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just test-property
+      - name: Run the slot-table Criterion smoke
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just bench-smoke
+
+  clippy-mac:
+    name: clippy + docs (mac)
+    needs: decide
+    if: needs.decide.outputs.run == 'true'
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision toolchain
+        id: provision
+        run: scripts/ci/provision_toolchain.sh
+      - name: Run workspace clippy
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy
+      - name: Run clippy in the release profile
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-release
+      - name: Run clippy on the optional desktop backends
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-optional-backends
+      - name: Run clippy on the SVG image painter
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-svg
+      - name: Run clippy on the embedded hyphenation dictionary
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-hyphenation
+      - name: Run clippy on the robot runners
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-robot
+      - name: Run clippy for a CPU without 64-bit atomics
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-no-atomic64
+      - name: Build documentation
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just doc
+
+  ios-build:
+    name: iOS build (macOS)
+    needs: decide
+    if: needs.decide.outputs.run == 'true'
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision iOS Rust targets
+        id: provision
+        run: |
+          scripts/ci/provision_toolchain.sh
+          rustc --version
+          scripts/ci/rustup_locked.sh target add \
+            aarch64-apple-ios-sim \
+            aarch64-apple-ios
+      - name: Clippy iOS simulator
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-ios
+      - name: Build iOS device binary
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just ios-device
+      - name: Assemble simulator app bundle
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just ios-sim
+      - name: Build UIKit embedding demo and framework
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just ios-native-demo
+
+  watchos-build:
+    name: watchOS device and simulator
+    needs: decide
+    if: needs.decide.outputs.run == 'true'
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision toolchain
+        run: scripts/ci/provision_toolchain.sh
+      - name: Build both targets and launch the simulator
+        run: just watchos
+      - name: Keep bundles and simulator evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: watchos
+          path: |
+            target/watchos/*.zip
+            target/watchos/evidence/
+          if-no-files-found: error
+
+  android-release:
+    name: Android release build (macOS)
+    needs: decide
+    if: needs.decide.outputs.run == 'true'
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure machine-local SDK and cache paths
+        env:
+          RUNNER_NAME: ${{ runner.name }}
+          RUNNER_OS: ${{ runner.os }}
+        run: scripts/ci/android_env.sh
+      - name: Provision toolchains and start sccache
+        id: provision
+        run: |
+          scripts/ci/install_toolchains.sh
+          rustc --version
+          scripts/ci/rustup_locked.sh target add \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            i686-linux-android \
+            x86_64-linux-android
+          command -v just >/dev/null || cargo install just --locked
+          command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
+          if [[ ! -f "$ANDROID_NDK_HOME/source.properties" ]]; then
+            yes | sdkmanager "ndk;30.0.16248370"
+          fi
+          cargo ndk --version
+          scripts/ci/start_sccache.sh
+          java -version
+          test -f "$ANDROID_NDK_HOME/source.properties"
+      - name: Clippy Android ABIs
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-android
+      - name: Type-check the Cranpose Gradle plugin
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just android-plugin-check
+      - name: Build Android embedding demo and framework
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just android-native-demo
       - name: sccache stats
         if: always()
         run: '"$RUSTC_WRAPPER" --show-stats || true'

@@ -1,40 +1,32 @@
 name: heavy (self-hosted)
 
-# The fleet workflow: Android builds and the robot suite on the repo's
-# own runners. Every pull_request job explicitly rejects fork heads before
-# allocating a runner so untrusted fork code never runs on self-hosted hosts.
+# Main and opt-in fleet board: Mac tests and clippy, iOS, watchOS, Android,
+# the Linux robot suite and architecture budgets.
 #
-# The robot suite is the most expensive job on the board, and the two Linux
-# runners that carry [self-hosted, Linux, cranpose-heavy] are the whole pool
-# it can use, so a prose-only pull request that occupies them delays a
-# release. Both of its halves run in ONE job: they take the same exclusive
-# host lock and each produces the load the other's quiet guard waits out, so
-# as separate jobs they spent minutes blocking each other and occupied the
-# entire Linux pool doing it. Every job here therefore checks the diff first and
-# short-circuits to success on one, via scripts/ci/docs_only_change.sh.
+# Normal pull requests do not run any job here so they never starve the Mac
+# runners or occupy the Linux GPU slots before review. Every job runs:
+#   - on every push to `main` (with `cancel-in-progress: true` so a newer merge
+#     replaces an older main run),
+#   - on `workflow_dispatch` for any branch, or
+#   - on a same-repository pull request carrying the `ci-full` label.
 #
-# Deliberately not `paths-ignore`. A trigger filter stops the check from
-# reporting at all, which turns any job that is later made a required
-# status check into a permanent merge block rather than a fast one. Nothing
-# on main is required today, but a `main` ruleset already exists (currently
-# disabled), so the pattern that survives it being enabled is the one used
-# here: run the job, decide inside it.
+# Fork pull requests are rejected before allocating a runner.
 on:
   push:
     branches: ["main"]
   pull_request:
     branches: ["main"]
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Supersede older runs of the same pull request: fleet minutes are real
-# machines. A run on main finishes, as in rust.yml, so main gets an answer while
-# merges keep coming; GitHub keeps one pending main run, the newest.
+# A newer push replaces the older run on both pull requests and main. An
+# unrelated label event gets its own group so it never cancels an active run.
 concurrency:
-  group: heavy-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci-full' && format('heavy-noop-{0}', github.run_id) || format('heavy-{0}', github.ref) }}
+  cancel-in-progress: true
 
 env:
   # The self-hosted Macs' runner user has core.fsmonitor on in ~/.gitconfig,
@@ -44,37 +36,185 @@ env:
   GIT_CONFIG_COUNT: "1"
   GIT_CONFIG_KEY_0: core.fsmonitor
   GIT_CONFIG_VALUE_0: "false"
+  CARGO_TERM_COLOR: always
+  SCCACHE_CACHE_SIZE: 40G
+  CARGO_INCREMENTAL: "0"
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
 
 jobs:
-  robot-linux:
-    name: robot suite (self-hosted Linux)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # X11 suite: Linux runners only — the macOS boxes serve the Android
-    # builds. The workspace persists between runs on a self-hosted runner,
-    # so the robot-profile target stays warm.
-    runs-on: [self-hosted, Linux, cranpose-heavy]
-    timeout-minutes: 20
+  tests-mac:
+    name: tests (mac)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    timeout-minutes: 65
     env:
-      SCCACHE_CACHE_SIZE: 40G
-      CARGO_INCREMENTAL: "0"
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
+      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Both parents of the merge commit, for the diff below.
+          persist-credentials: false
+
+      - name: Skip work this exact tree already passed
+        id: memo
+        if: github.run_attempt == 1
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
+
+      - name: Provision toolchain
+        id: provision
+        if: steps.memo.outputs.passed != 'true'
+        run: scripts/ci/provision_toolchain.sh
+
+      - name: Run workspace tests
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just test
+
+      - name: Test the wgpu fork's Metal backend when forks/ changed
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just test-forks
+
+      - name: Remember that this tree passed
+        if: ${{ success() && steps.memo.outputs.passed != 'true' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
+
+  feature-tests-mac:
+    name: feature tests (mac)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    timeout-minutes: 65
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
+      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Skip work this exact tree already passed
+        id: memo
+        if: github.run_attempt == 1
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
+
+      - name: Provision toolchain
+        id: provision
+        if: steps.memo.outputs.passed != 'true'
+        run: |
+          scripts/ci/provision_toolchain.sh
+          scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
+
+      - name: Run feature permutations the default build skips
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just test-features
+
+      - name: Test the inspection and preview features the IDE uses
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just test-ide
+
+      - name: Run the deterministic slot-table model check
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just test-property
+
+      - name: Run the slot-table Criterion smoke
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just bench-smoke
+
+      - name: Remember that this tree passed
+        if: ${{ success() && steps.memo.outputs.passed != 'true' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
+
+  clippy-mac:
+    name: clippy + docs (mac)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    timeout-minutes: 65
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
+      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Skip work this exact tree already passed
+        id: memo
+        if: github.run_attempt == 1
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
+
+      - name: Provision toolchain
+        id: provision
+        if: steps.memo.outputs.passed != 'true'
+        run: scripts/ci/provision_toolchain.sh
+
+      - name: Run workspace clippy
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy
+
+      - name: Run clippy in the release profile
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-release
+
+      - name: Run clippy on the optional desktop backends
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-optional-backends
+
+      - name: Run clippy on the SVG image painter
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-svg
+
+      - name: Run clippy on the embedded hyphenation dictionary
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-hyphenation
+
+      - name: Run clippy on the robot runners
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-robot
+
+      - name: Run clippy for a CPU without 64-bit atomics
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just clippy-no-atomic64
+
+      - name: Build documentation
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just doc
+
+      - name: Remember that this tree passed
+        if: ${{ success() && steps.memo.outputs.passed != 'true' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
+
+  robot-linux:
+    name: robot suite (self-hosted Linux)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
+    runs-on: [self-hosted, Linux, cranpose-heavy]
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           fetch-depth: 2
           persist-credentials: false
 
       - name: Skip work this exact tree already passed
         id: memo
-        # A re-run is someone asking for the work again, so only a first
-        # attempt may skip it.
         if: github.run_attempt == 1
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
 
       - name: Detect a docs-only change
         id: changes
-        # Why a short-circuit and not paths-ignore: see the header.
         run: scripts/ci/docs_only_change.sh
 
       - name: Configure machine-local knobs
@@ -83,16 +223,6 @@ jobs:
           RUNNER_NAME: ${{ runner.name }}
         run: |
           if [[ "$RUNNER_NAME" == samarch-1-cranpose* ]]; then
-            # Every runner registered on this host shares its name prefix
-            # (samarch-1-cranpose, samarch-1-cranpose-2, ...) — match the
-            # prefix, not one runner's exact name, so a second runner on
-            # the same physical box still gets the host's real knobs
-            # instead of silently falling back to defaults that lie about
-            # this machine.
-            #
-            # This host idles near 91-93C ambient; the suite's thermal
-            # governor needs both knobs raised or the resume wait arms
-            # against an unreachable temperature.
             echo "CRANPOSE_HOST_MAX_TEMP_C=97" >> "$GITHUB_ENV"
             echo "CRANPOSE_HOST_RESUME_TEMP_C=93" >> "$GITHUB_ENV"
             echo "SCCACHE_DIR=/home/s/ci-cache/cranpose/sccache" >> "$GITHUB_ENV"
@@ -101,17 +231,10 @@ jobs:
 
       - name: Start sccache
         if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
-        run: |
-          scripts/ci/provision_toolchain.sh
+        run: scripts/ci/provision_toolchain.sh
 
       - name: Run the robot suite
         if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
-        # The examples that assert on pixels and structure, all at once.
-        # The load-sensitive half lives in nightly.yml: it runs one at a time
-        # on a machine the exclusive host lock has emptied, and on a box
-        # shared with nineteen other repositories' runners that is both slow
-        # and unreliable. Nothing on this board stalls waiting for a quiet
-        # machine.
         run: just robot-linux-fast
 
       - name: Check the MPRIS player over a session bus
@@ -120,8 +243,6 @@ jobs:
 
       - name: Lint the optional desktop backends on Linux
         if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
-        # The mac clippy job never compiles the Linux-only code that these
-        # features turn on, such as the MPRIS player.
         run: just clippy-optional-backends
 
       - name: Check the wgpu fork's Vulkan synchronization
@@ -143,32 +264,30 @@ jobs:
 
   ios-build:
     name: iOS build (self-hosted)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
-    timeout-minutes: 20
+    timeout-minutes: 65
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
+      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
-    env:
-      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Both parents of the merge commit, for the diff below.
           fetch-depth: 2
           persist-credentials: false
 
       - name: Skip work this exact tree already passed
         id: memo
-        # A re-run is someone asking for the work again, so only a first
-        # attempt may skip it.
         if: github.run_attempt == 1
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
 
       - name: Detect a docs-only change
         id: changes
-        # Why a short-circuit and not paths-ignore: see the header.
+        shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/docs_only_change.sh
 
       - name: Provision iOS Rust targets
@@ -204,9 +323,12 @@ jobs:
 
   watchos-build:
     name: watchOS device and simulator
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
-    timeout-minutes: 20
+    timeout-minutes: 65
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
+      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -230,36 +352,30 @@ jobs:
 
   android-release:
     name: Android release build (self-hosted)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # macOS, not the shared `cranpose-heavy` label: the Android toolchain is
-    # provisioned on both, but the two Linux slots are the fleet's scarce
-    # resource and the robot suite cannot run anywhere else.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
-    timeout-minutes: 20
+    timeout-minutes: 65
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
+      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
-    env:
-      SCCACHE_CACHE_SIZE: 40G
-      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Both parents of the merge commit, for the diff below.
           fetch-depth: 2
           persist-credentials: false
 
       - name: Skip work this exact tree already passed
         id: memo
-        # A re-run is someone asking for the work again, so only a first
-        # attempt may skip it.
         if: github.run_attempt == 1
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
 
       - name: Detect a docs-only change
         id: changes
-        # Why a short-circuit and not paths-ignore: see the header.
+        shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/docs_only_change.sh
 
       - name: Configure machine-local SDK and cache paths
@@ -273,7 +389,6 @@ jobs:
         id: provision
         if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
         run: |
-          # rust-toolchain.toml owns the version; the targets land on it.
           scripts/ci/install_toolchains.sh
           rustc --version
           scripts/ci/rustup_locked.sh target add \
@@ -293,17 +408,10 @@ jobs:
 
       - name: Clippy Android ABIs
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        # Gradle does not deny warnings, so the APK build below cannot be the
-        # zero-warning gate for this target. Runs first: a lint failure should
-        # not wait behind a full release APK.
         run: just clippy-android
 
       - name: Type-check the Cranpose Gradle plugin
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        # Runs on pull requests too, unlike the APK below. Assembling the APK
-        # is what used to compile this plugin's Kotlin, and moving that to
-        # main took the only compile of it off pull requests -- a plugin with
-        # two companion objects reached main before anything said so.
         run: just android-plugin-check
 
       - name: Build Android embedding demo and framework
@@ -314,17 +422,6 @@ jobs:
         if: always() && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
         run: '"$RUSTC_WRAPPER" --show-stats || true'
 
-  # Both of these ran on the nightly board. They are short and they answer
-  # questions about the tree that just landed, so they answer them now rather
-  # than hours later.
-  #
-  # `github.event_name != 'pull_request'` is the exact string
-  # scripts/ci/pr_budget_test.sh treats as "no pull request waits for this", so
-  # neither counts against the twenty-minute budget. Nothing a merge waits for
-  # gets slower; what changes is that a push to main now holds BOTH Linux
-  # slots, the robot suite and the budgets, so a pull request landing right
-  # behind a merge can queue for the length of the budgets run.
-
       - name: Remember that this tree passed
         if: ${{ success() && steps.memo.outputs.passed != 'true' }}
         shell: bash --noprofile --norc -eo pipefail {0}
@@ -332,11 +429,15 @@ jobs:
 
   architecture-budget:
     name: architecture budgets (linux)
-    if: github.event_name != 'pull_request'
-    # The binary-size budget is pinned against Linux codegen. Needs no GPU,
-    # so it also takes samarch's overflow runner.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, Linux, cranpose-linux]
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
+      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -344,8 +445,6 @@ jobs:
 
       - name: Skip work this exact tree already passed
         id: memo
-        # A re-run is someone asking for the work again, so only a first
-        # attempt may skip it.
         if: github.run_attempt == 1
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
@@ -357,14 +456,10 @@ jobs:
 
       - name: Run the host capacity lock suite
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        # Here rather than on a mac: this is the machine the lock exists to
-        # protect, and the only one of the two with flock(1).
         run: just test-host-lock
 
       - name: Check architecture budgets
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        # Featureless and all-features builds, the per-backend winit checks,
-        # the duplicate-dependency budgets and the desktop binary-size ceiling.
         run: just budgets
 
       - name: Remember that this tree passed
@@ -374,9 +469,12 @@ jobs:
 
   android-apk:
     name: Android release APK (macOS)
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
+      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -387,8 +485,6 @@ jobs:
 
       - name: Skip work this exact tree already passed
         id: memo
-        # A re-run is someone asking for the work again, so only a first
-        # attempt may skip it.
         if: github.run_attempt == 1
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
@@ -414,9 +510,6 @@ jobs:
 
       - name: Build Android release APK
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        # A pull request gets `clippy-android` and the plugin's Kotlin; this
-        # is the one step that proves the Gradle and packaging side, and
-        # nothing about that answer depends on the branch.
         run: just android
 
       - name: Remember that this tree passed
