@@ -78,22 +78,30 @@ def disturbed_subjects(scenario, start):
 
 
 def retried_attempts(scenario, start, judged):
-    """Per subject that recovered after a disturbed leg of `start`, how many
-    attempts its round took."""
+    """Per subject with an undisturbed leg of `start`, the highest recorded
+    launch attempt number needed in any round."""
     if judged.get('attempts'):
         return judged['attempts']
-    grouped = {}
+    legs_by_subject = {}
     for leg in scenario.get('legs', []):
         if leg.get('start') == start and 'subject' in leg:
-            grouped.setdefault(leg['subject'], []).append(leg)
+            legs_by_subject.setdefault(leg['subject'], []).append(leg)
+    failures_by_subject = {}
+    for failure in scenario.get('failures', []):
+        if failure.get('start') == start and 'subject' in failure:
+            failures_by_subject.setdefault(failure['subject'], []).append(failure)
     out = {}
-    for name, legs in sorted(grouped.items()):
-        if any(leg.get('disturbed') for leg in legs) and any(not leg.get('disturbed') for leg in legs):
-            rounds = {}
-            for leg in legs:
-                rounds[leg.get('round', 0)] = rounds.get(leg.get('round', 0), 0) + 1
-            if (needed := max(rounds.values())) > 1:
-                out[name] = needed
+    for name, legs in sorted(legs_by_subject.items()):
+        if not any(not leg.get('disturbed') for leg in legs):
+            continue
+        by_round = {}
+        for entry in (*legs, *failures_by_subject.get(name, ())):
+            attempt = entry.get('attempt')
+            if isinstance(attempt, int) and not isinstance(attempt, bool):
+                round_id = entry.get('round', 0)
+                by_round[round_id] = max(by_round.get(round_id, 0), attempt)
+        if (needed := max(by_round.values(), default=0)) > 1:
+            out[name] = needed
     return out
 
 

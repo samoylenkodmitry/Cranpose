@@ -92,6 +92,20 @@ pub struct PerfFramesScenario {
     #[serde(default)]
     extras: String,
     pub legs: Vec<PerfFramesLeg>,
+    #[serde(default)]
+    failures: Vec<PerfFramesFailure>,
+}
+
+// One failed launch recorded in a run file.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+struct PerfFramesFailure {
+    subject: String,
+    #[serde(default)]
+    start: String,
+    #[serde(default)]
+    round: Option<u32>,
+    #[serde(default)]
+    attempt: Option<u32>,
 }
 
 impl PerfFramesScenario {
@@ -114,10 +128,16 @@ pub struct Disturber {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct PerfFramesLeg {
     pub subject: String,
+    // Which round of the run the launch belonged to, counted from zero.
+    #[serde(default)]
+    pub round: Option<u32>,
     /// Which start of its round the launch was: `first`, after the subject's
     /// data was cleared as its install leaves it, or `second`.
     #[serde(default)]
     pub start: String,
+    // Which launch attempt within that round this leg was, counted from one.
+    #[serde(default)]
+    pub attempt: Option<u32>,
     /// When each frame was presented, in milliseconds since the launch.
     // On Linux, when the app moved on to each frame; `present_ms` holds when
     // MangoHud counted each present.
@@ -197,20 +217,35 @@ impl PerfRunFrames {
             .scenarios
             .iter()
             .find(|case| case.scenario == scenario)?;
-        let (mut total, mut disturbed, mut clean) = (0u32, false, false);
+        let mut has_clean = false;
+        let mut by_round: BTreeMap<u32, u32> = BTreeMap::new();
         for leg in entry
             .legs
             .iter()
             .filter(|leg| leg.subject == subject && leg.start == start)
         {
-            total += 1;
-            if leg.disturbed {
-                disturbed = true;
-            } else {
-                clean = true;
+            if !leg.disturbed {
+                has_clean = true;
+            }
+            if let Some(attempt) = leg.attempt {
+                let slot = by_round.entry(leg.round.unwrap_or(0)).or_insert(0);
+                *slot = (*slot).max(attempt);
             }
         }
-        (disturbed && clean && total > 1).then_some(total)
+        if !has_clean {
+            return None;
+        }
+        for failure in entry
+            .failures
+            .iter()
+            .filter(|failure| failure.subject == subject && failure.start == start)
+        {
+            if let Some(attempt) = failure.attempt {
+                let slot = by_round.entry(failure.round.unwrap_or(0)).or_insert(0);
+                *slot = (*slot).max(attempt);
+            }
+        }
+        by_round.into_values().max().filter(|&needed| needed > 1)
     }
 
     pub(super) fn disturbers(&self, scenario: &str, start: &str, subject: &str) -> Vec<Disturber> {

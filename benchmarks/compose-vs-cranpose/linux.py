@@ -1086,7 +1086,7 @@ def format_disturbers(disturbers):
     return ', '.join(f'{row["command"]} ({row["user"]}, {row["cores"]:g} cores)' for row in disturbers)
 
 
-def undisturbed_leg(name, args, server, stage, label, start, home, idle, failures):
+def undisturbed_leg(name, args, server, stage, label, start, home, idle, failures, round_index=0):
     """A leg of `start`, measured again up to three times while it fails or
     other processes disturb it; every leg measured is kept."""
     legs = []
@@ -1102,9 +1102,11 @@ def undisturbed_leg(name, args, server, stage, label, start, home, idle, failure
             leg = measure(name, args, server, stage, f'{label}-{attempt + 1}', home)
         except (RuntimeError, OSError, subprocess.SubprocessError) as failure:
             print(f'{label:20} failed: {failure}', flush=True)
-            failures.append({'subject': name, 'start': start, 'label': f'{label}-{attempt + 1}',
+            failures.append({'subject': name, 'round': round_index, 'start': start,
+                             'attempt': attempt + 1, 'label': f'{label}-{attempt + 1}',
                              'error': str(failure)[:600]})
             continue
+        leg['round'] = round_index
         leg['attempt'] = attempt + 1
         leg['idle_other_cores'] = round(current_idle, 2)
         # A leg whose monitor went dark in a run that started on a lit one
@@ -1182,10 +1184,12 @@ def measure_starts(name, args, server, stage, round_index, idle, home, screen):
     and failures; a start after one that failed fails for its reason."""
     for start in STARTS:
         label = f'{args.key}-{name}-{round_index + 1}-{start}'
-        measured = undisturbed_leg(name, args, server, stage, label, start, home, idle, screen['failures'])
+        measured = undisturbed_leg(name, args, server, stage, label, start, home, idle, screen['failures'],
+                                   round_index=round_index)
         if not measured:
             reason = next(failure['error'] for failure in reversed(screen['failures']) if failure['subject'] == name)
-            screen['failures'] += [{'subject': name, 'start': later, 'error': f'its {start} start failed: {reason}'}
+            screen['failures'] += [{'subject': name, 'round': round_index, 'start': later,
+                                    'error': f'its {start} start failed: {reason}'}
                                    for later in STARTS[STARTS.index(start) + 1:]]
             return
         screen['legs'] += [{'subject': name, 'round': round_index, 'start': start, **leg} for leg in measured]
@@ -1212,19 +1216,24 @@ def measure_screens(screens, apps, server, stage):
     return [screen_report(args, apps, found[args.key]) for args in screens], held
 
 
-def retried_attempts(legs, apps, start):
-    """Per app that recovered after one or more disturbed legs of `start`, the
-    highest attempt count needed in any round."""
+def retried_attempts(legs, apps, start, failures=()):
+    """Per app with an undisturbed leg of `start`, the highest recorded launch
+    attempt number needed in any round."""
     attempts = {}
     for name in apps:
         subject_legs = [leg for leg in legs if leg['subject'] == name and leg['start'] == start]
-        if any(leg.get('disturbed') for leg in subject_legs) and any(not leg.get('disturbed') for leg in subject_legs):
-            by_round = {}
-            for leg in subject_legs:
-                by_round.setdefault(leg.get('round', 0), []).append(leg)
-            needed = max(len(group) for group in by_round.values())
-            if needed > 1:
-                attempts[name] = needed
+        if not any(not leg.get('disturbed') for leg in subject_legs):
+            continue
+        by_round = {}
+        for entry in (*subject_legs, *(f for f in failures
+                                       if f.get('subject') == name and f.get('start') == start)):
+            attempt = entry.get('attempt')
+            if isinstance(attempt, int) and not isinstance(attempt, bool):
+                round_id = entry.get('round', 0)
+                by_round[round_id] = max(by_round.get(round_id, 0), attempt)
+        needed = max(by_round.values(), default=0)
+        if needed > 1:
+            attempts[name] = needed
     return attempts
 
 
@@ -1257,7 +1266,7 @@ def screen_report(args, apps, screen):
                                             f'{PRESENT[args.present]["label"]}',
             'legs': legs, 'failures': screen['failures'], 'unimplemented': [],
             'starts': {start: {'summary': summarize(legs, apps, start), 'verdicts': {},
-                               'attempts': retried_attempts(legs, apps, start),
+                               'attempts': retried_attempts(legs, apps, start, screen['failures']),
                                'disturbers': disturbed_processes(legs, apps, start),
                                'no_presents': no_presents(legs, apps, start),
                                'cpu_drawn': cpu_drawn(legs, apps, start)} for start in STARTS}}
