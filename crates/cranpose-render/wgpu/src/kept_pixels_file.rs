@@ -181,7 +181,8 @@ impl Drop for Writer {
 
 // Writes each burst of drawn outputs once it pauses: the launch's first
 // write replaces the file with its outputs and the kept ones; a later
-// write adds its outputs at the file's end.
+// write adds its outputs at the file's end while they fit, and replaces the
+// file again when they do not, so older outputs make room for them.
 fn run(path: &Path, launch: u32, batches: &mpsc::Receiver<Batch>) {
     // the bytes of pixels in the file, once this launch replaced it
     let mut total = None;
@@ -201,15 +202,15 @@ fn run(path: &Path, launch: u32, batches: &mpsc::Receiver<Batch>) {
             }
         };
         let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-        let count = drawn.len();
+        let bytes: u64 = drawn.iter().map(|drawn| u64::from(drawn.head.len)).sum();
         let written = match total {
-            None => replace(path, launch, drawn, &used),
-            Some(total) => append(path, total, drawn),
+            Some(total) if total + bytes <= MOST_BYTES => append(path, total, drawn),
+            _ => replace(path, launch, drawn, &used),
         };
         total = match written {
-            Ok(written) => {
-                log::info!("[kept-pixels] wrote {count} outputs, {written} B of pixels");
-                Some(written)
+            Ok(Written { outputs, total }) => {
+                log::info!("[kept-pixels] wrote {outputs} outputs, {total} B of pixels");
+                Some(total)
             }
             Err(error) => {
                 log::warn!("[kept-pixels] write {path:?}: {error}");
@@ -222,35 +223,36 @@ fn run(path: &Path, launch: u32, batches: &mpsc::Receiver<Batch>) {
     }
 }
 
+// What a write put into the file.
+struct Written {
+    // the drawn outputs it took
+    outputs: usize,
+    // the bytes of pixels the file then holds
+    total: u64,
+}
+
 // Replaces the file with `drawn` and with the outputs it kept that this
-// launch `used` or that a recent launch used; returns the bytes of pixels
-// written.
+// launch `used` or drew, or that a recent launch used, the most recent
+// first while they fit.
 fn replace(
     path: &Path,
     launch: u32,
     drawn: Vec<Drawn>,
     used: &HashSet<u64>,
-) -> std::io::Result<u64> {
+) -> std::io::Result<Written> {
     let tmp = path.with_extension("pixels.tmp");
     let mut writer = BufWriter::new(File::create(&tmp)?);
     writer.write_all(MAGIC)?;
     writer.write_all(&file_key().to_le_bytes())?;
     writer.write_all(&launch.to_le_bytes())?;
     let fresh: HashSet<u64> = drawn.iter().map(|drawn| drawn.head.key).collect();
-    let mut total = write_drawn(&mut writer, 0, drawn)?;
+    let written = write_drawn(&mut writer, 0, drawn)?;
+    let mut total = written.total;
     if let Some((_, mut earlier, index)) = File::open(path).ok().and_then(read_index) {
-        let mut kept: Vec<Indexed> = index
-            .into_values()
-            .filter(|indexed| !fresh.contains(&indexed.head.key))
-            .collect();
-        kept.sort_unstable_by_key(|indexed| indexed.offset);
         let mut bytes = Vec::new();
-        for Indexed { mut head, offset } in kept {
-            if used.contains(&head.key) {
-                head.last = launch;
-            }
+        for Indexed { head, offset } in kept_order(index, &fresh, used, launch) {
             let len = u64::from(head.len);
-            if launch.wrapping_sub(head.last) >= KEPT_LAUNCHES || total + len > MOST_BYTES {
+            if total + len > MOST_BYTES {
                 continue;
             }
             bytes.resize(head.len as usize, 0);
@@ -262,25 +264,60 @@ fn replace(
     }
     writer.into_inner()?.sync_all()?;
     std::fs::rename(&tmp, path)?;
-    Ok(total)
+    Ok(Written {
+        outputs: written.outputs,
+        total,
+    })
 }
 
-// Adds `drawn` at the end of the file, which holds `total` bytes of pixels;
-// returns the bytes of pixels it then holds.
-fn append(path: &Path, total: u64, drawn: Vec<Drawn>) -> std::io::Result<u64> {
+// The entries of the file that `launch` keeps beside its `fresh` outputs:
+// those a recent launch used, the most recent first.
+fn kept_order(
+    index: HashMap<u64, Indexed>,
+    fresh: &HashSet<u64>,
+    used: &HashSet<u64>,
+    launch: u32,
+) -> Vec<Indexed> {
+    let mut kept: Vec<Indexed> = index
+        .into_values()
+        .filter(|indexed| !fresh.contains(&indexed.head.key))
+        .map(|mut indexed| {
+            if used.contains(&indexed.head.key) {
+                indexed.head.last = launch;
+            }
+            indexed
+        })
+        .filter(|indexed| launch.wrapping_sub(indexed.head.last) < KEPT_LAUNCHES)
+        .collect();
+    kept.sort_unstable_by_key(|indexed| (launch.wrapping_sub(indexed.head.last), indexed.offset));
+    kept
+}
+
+// Adds `drawn` at the end of the file, which holds `total` bytes of pixels.
+fn append(path: &Path, total: u64, drawn: Vec<Drawn>) -> std::io::Result<Written> {
     let mut writer = BufWriter::new(OpenOptions::new().append(true).open(path)?);
-    let total = write_drawn(&mut writer, total, drawn)?;
+    let written = write_drawn(&mut writer, total, drawn)?;
     writer.into_inner()?.sync_all()?;
-    Ok(total)
+    Ok(written)
 }
 
-fn write_drawn(writer: &mut impl Write, mut total: u64, drawn: Vec<Drawn>) -> std::io::Result<u64> {
+fn write_drawn(
+    writer: &mut impl Write,
+    mut total: u64,
+    drawn: Vec<Drawn>,
+) -> std::io::Result<Written> {
+    let mut outputs = 0;
     for drawn in drawn {
         let len = u64::from(drawn.head.len);
         if total + len <= MOST_BYTES {
             write_entry(writer, drawn.head, &drawn.bytes)?;
             total += len;
+            outputs += 1;
         }
     }
-    Ok(total)
+    Ok(Written { outputs, total })
 }
+
+#[cfg(test)]
+#[path = "tests/kept_pixels_file_tests.rs"]
+mod tests;
