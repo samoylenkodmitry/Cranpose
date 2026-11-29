@@ -5,13 +5,24 @@ use crate::{
     SuperSamplingPattern,
 };
 
-// How the compositor shows a surface's picture: the way it divides between the eyes, the way the
-// compositor samples it and whether the compositor sharpens it.
+// Whether a surface panel creates its own swapchain or borrows the swapchain of an existing
+// `ExternalSurface` identified by its native handle address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SurfaceOrigin {
+    Own,
+    Shared(usize),
+}
+
+// How the compositor shows a surface's picture: the way it divides between the eyes, the way the
+// compositor samples it, whether the compositor sharpens it, an optional normalized crop rectangle
+// `[u0, v0, u1, v1]` and whether it owns or borrows the swapchain.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SurfacePicture {
     pub(crate) stereo_mode: StereoMode,
     pub(crate) sampling: SuperSamplingPattern,
     pub(crate) sharpening: Sharpening,
+    pub(crate) source_rect: Option<[f32; 4]>,
+    pub(crate) origin: SurfaceOrigin,
 }
 
 // What a panel shows.

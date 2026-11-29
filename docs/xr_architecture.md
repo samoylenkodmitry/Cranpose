@@ -64,10 +64,15 @@ Cranpose developers too:
   startThresholds)` does.
 - `SpatialRow`, `SpatialColumn`, `SpatialBox`, `SpatialCurvedRow`, `SpatialSpacer`: layouts in
   meters.
-- `SpatialExternalSurface(stereo_mode, modifier, super_sampling_pattern, sharpening) { scope }`: hands the app
-  a surface that a decoder writes into. The scope's `on_surface_created` and `on_surface_destroyed` receive an
-  `ExternalSurface`, and its `on_pointer_event` receives the pointer events of a controller's ray
-  on the surface.
+- `SpatialExternalSurface(stereo_mode, modifier, super_sampling_pattern, sharpening, source_rect) { scope }`: hands the app
+  a surface that a decoder writes into. `source_rect` crops each eye's picture to normalized
+  `[u0, v0, u1, v1]` coordinates, or shows the full picture when `None`. The scope's
+  `on_surface_created` and `on_surface_destroyed` receive an `ExternalSurface`, and its
+  `on_pointer_event` receives the pointer events of a controller's ray on the surface.
+- `SpatialExternalSurfaceView(surface, stereo_mode, modifier, super_sampling_pattern, sharpening, source_rect) { scope }`:
+  shows a second quad layer that borrows the compositor swapchain of an existing `ExternalSurface`
+  at its own place, size and crop, with no copy and no new surface. Its scope receives
+  `on_pointer_event`. It draws nothing once the owner leaves the composition.
 - `StreamedScene(frames, views, stats)`: frames that another machine rendered, shown as a projection
   layer. Jetpack XR has no such composable. It has no `Spatial` prefix, because it is not placed
   in a `Subspace`: it fills the viewer's view. Outside a headset it fills its box in the layout

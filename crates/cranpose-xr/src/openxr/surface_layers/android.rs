@@ -1,8 +1,8 @@
-//! The surfaces of the surface panels: a surface swapchain for each, which the compositor shows
-//! as quad layers.
+//! The surfaces of the surface panels: a surface swapchain for each owning panel, which the
+//! compositor shows as quad layers for the owner and any borrowed views.
 //!
 //! A decoder or a camera writes into the surface from its own thread. The compositor reads the
-//! pictures with no copy, so a surface costs the frame loop nothing but its layers.
+//! pictures with no copy, so a surface and its views cost the frame loop nothing but their layers.
 
 use openxr as xr;
 
@@ -14,82 +14,61 @@ use crate::{
         session::{LayerSource, QuadLayer, XrSession},
         surface_swapchain,
     },
-    space::{PanelKind, PanelSlot, Space},
+    space::{PanelSlot, Space},
+    surface_table::SurfaceTable,
 };
 
-struct SurfaceImage {
-    id: u64,
-    size: (u32, u32),
-    // `None` when the runtime could not make the swapchain, so the panel shows nothing.
-    swapchain: Option<xr::Swapchain<Api>>,
-}
-
 pub(crate) struct SurfaceLayers {
-    images: Vec<SurfaceImage>,
+    table: SurfaceTable<xr::Swapchain<Api>>,
 }
 
 impl SurfaceLayers {
     pub(crate) fn new() -> Self {
-        Self { images: Vec::new() }
-    }
-
-    // Makes the swapchain of each new surface panel and gives the panel its surface. Drops the
-    // swapchain of a panel that left.
-    pub(crate) fn sync(&mut self, xr_session: &XrSession, space: &Space, panels: &[PanelSlot]) {
-        self.images
-            .retain(|image| panels.iter().any(|slot| slot.id == image.id));
-        for slot in panels
-            .iter()
-            .filter(|slot| matches!(slot.kind, PanelKind::Surface(..)))
-        {
-            if self.images.iter().any(|image| image.id == slot.id) {
-                continue;
-            }
-            // The producer picks the size of its buffers. This one is the size that fills the
-            // panel at the density of the panels' images.
-            let [width, height] = slot.size().map(|dp| ((dp * DENSITY).round() as u32).max(1));
-            let swapchain = match surface_swapchain::create(&xr_session.session, (width, height)) {
-                Ok((swapchain, surface)) => {
-                    space.publish_surface(slot.id, surface);
-                    Some(swapchain)
-                }
-                Err(error) => {
-                    log::error!("cranpose xr: no surface for panel {}: {error}", slot.id);
-                    None
-                }
-            };
-            self.images.push(SurfaceImage {
-                id: slot.id,
-                size: (width, height),
-                swapchain,
-            });
+        Self {
+            table: SurfaceTable::new(),
         }
     }
 
-    // The layers of a surface panel: one layer for a mono panel and one for each eye of a stereo
-    // panel. Another kind of panel has none.
+    // Makes the swapchain of each new owning surface panel and gives the panel its surface. Drops
+    // the swapchain of an owning panel that left. Borrowed views never create or own swapchains.
+    pub(crate) fn sync(&mut self, xr_session: &XrSession, space: &Space, panels: &[PanelSlot]) {
+        self.table.sync(
+            panels,
+            DENSITY,
+            |panel_id, size| match surface_swapchain::create(&xr_session.session, size) {
+                Ok((swapchain, surface)) => {
+                    let key = surface.as_ptr() as usize;
+                    space.publish_surface(panel_id, surface);
+                    Some((swapchain, key))
+                }
+                Err(error) => {
+                    log::error!("cranpose xr: no surface for panel {panel_id}: {error}");
+                    None
+                }
+            },
+        );
+    }
+
+    // The layers of a surface panel or borrowed view: one layer for a mono surface and one for
+    // each eye of a stereo surface. Another kind of panel or a view whose owner left has none.
     pub(crate) fn layers<'a>(
         &'a self,
         slot: &'a PanelSlot,
     ) -> impl Iterator<Item = QuadLayer<'a>> + use<'a> {
-        let shown = match slot.kind {
-            PanelKind::Surface(picture) => self
-                .images
-                .iter()
-                .find(|image| image.id == slot.id)
-                .and_then(|image| Some((image.swapchain.as_ref()?, image.size, picture))),
-            PanelKind::Content | PanelKind::Volume { .. } => None,
-        };
-        shown
+        self.table
+            .resolve(slot)
             .into_iter()
             .flat_map(move |(swapchain, size, picture)| {
-                picture.stereo_mode.views(size).map(move |view| QuadLayer {
-                    swapchain,
-                    source: LayerSource::Surface(view, picture),
-                    pose: slot.pose,
-                    size: slot.size().map(|dp| dp * METERS_PER_DP),
-                    space: None,
-                })
+                picture
+                    .stereo_mode
+                    .views(size, picture.source_rect)
+                    .map(move |view| QuadLayer {
+                        swapchain,
+                        source: LayerSource::Surface(view, picture),
+                        pose: slot.pose,
+                        size: slot.size().map(|dp| dp * METERS_PER_DP),
+                        space: None,
+                    })
             })
     }
 }

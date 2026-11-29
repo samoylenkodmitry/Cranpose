@@ -7,7 +7,7 @@ use cranpose::{ExternalSurface, PointerEvent, prelude::*};
 use crate::{
     Sharpening, StereoMode, SubspaceModifier, SuperSamplingPattern,
     callback_slot::{Callback, invoke},
-    space::{Space, SurfacePicture, local_space, local_subspace_origin},
+    space::{SurfaceOrigin, SurfacePicture, local_space, local_subspace_origin},
     subspace_modifier::DEFAULT_PANEL_SIZE,
     surface_input::PointerSink,
 };
@@ -65,6 +65,20 @@ impl SpatialExternalSurfaceScope {
     }
 }
 
+/// The scope of the content of a [`SpatialExternalSurfaceView`], which receives pointer events.
+/// Jetpack XR has no counterpart.
+pub struct SpatialExternalSurfaceViewScope {
+    callbacks: Callbacks,
+}
+
+impl SpatialExternalSurfaceViewScope {
+    /// Sets the callback that receives the pointer events of a controller's ray on the view, in
+    /// dp from the view's top left corner. See [`SpatialExternalSurfaceScope::on_pointer_event`].
+    pub fn on_pointer_event(&self, callback: impl FnMut(PointerEvent) + 'static) {
+        *self.callbacks.0.pointer.borrow_mut() = Some(Box::new(callback));
+    }
+}
+
 /// A surface of the size that `modifier` gives, into which a video decoder or a camera writes
 /// pictures. Jetpack XR's `SpatialExternalSurface`.
 ///
@@ -77,9 +91,11 @@ impl SpatialExternalSurfaceScope {
 /// [`on_surface_destroyed`]. `stereo_mode` tells how the picture divides between the eyes.
 /// `super_sampling_pattern` tells how the compositor samples the picture onto the display's
 /// pixels (see [`SuperSamplingPattern`]). `sharpening` tells whether the compositor sharpens it
-/// (see [`Sharpening`]). Jetpack XR's `SpatialExternalSurface` has no such parameter. A
-/// controller's ray stops on the surface. Its trigger does nothing there, unless the content sets
-/// [`on_pointer_event`].
+/// (see [`Sharpening`]). `source_rect` crops each eye's picture to normalized `[u0, v0, u1, v1]`
+/// coordinates in `[0.0, 1.0]`, or shows the whole picture when `None`. Jetpack XR's
+/// `SpatialExternalSurface` has no `super_sampling_pattern`, `sharpening` or `source_rect`
+/// parameter. A controller's ray stops on the surface. Its trigger does nothing there, unless the
+/// content sets [`on_pointer_event`].
 ///
 /// The modifier's [`resizable`](SubspaceModifier::resizable) lets the user resize the surface. The
 /// picture fills the whole surface, so a resize that does not
@@ -97,36 +113,72 @@ pub fn SpatialExternalSurface(
     modifier: SubspaceModifier,
     super_sampling_pattern: SuperSamplingPattern,
     sharpening: Sharpening,
+    source_rect: Option<[f32; 4]>,
     content: impl FnMut(&SpatialExternalSurfaceScope) + 'static,
 ) {
-    let size = modifier.size_or(DEFAULT_PANEL_SIZE);
-    match local_space().current() {
-        Some(space) => {
-            let picture = SurfacePicture {
-                stereo_mode,
-                sampling: super_sampling_pattern,
-                sharpening,
-            };
-            PlacedSurface(space, picture, modifier, size, content);
-        }
-        None => {
-            Box(
-                Modifier::empty().size_points(size[0], size[1]),
-                BoxSpec::default(),
-                || {},
-            );
-        }
-    }
+    let mut content = content;
+    PlacedSurface(
+        SurfacePicture {
+            stereo_mode,
+            sampling: super_sampling_pattern,
+            sharpening,
+            source_rect,
+            origin: SurfaceOrigin::Own,
+        },
+        modifier,
+        move |callbacks| content(&SpatialExternalSurfaceScope { callbacks }),
+    );
+}
+
+/// A second view of an existing [`ExternalSurface`] at its own place, size and crop.
+///
+/// The view borrows the compositor swapchain of the [`SpatialExternalSurface`] that owns
+/// `surface`, with no copy and no new surface. The owner controls the lifetime of the swapchain:
+/// a view whose owner has left the composition draws nothing, and this view's compositor layer
+/// leaves as soon as this composable leaves the composition. `source_rect` crops each eye's
+/// picture to normalized `[u0, v0, u1, v1]` coordinates in `[0.0, 1.0]`, or shows the whole
+/// picture when `None`. `content` receives [`SpatialExternalSurfaceViewScope`] to listen for
+/// pointer events on the view. Outside a headset the view draws as an empty box of its size.
+/// Jetpack XR has no counterpart.
+#[composable]
+pub fn SpatialExternalSurfaceView(
+    surface: ExternalSurface,
+    stereo_mode: StereoMode,
+    modifier: SubspaceModifier,
+    super_sampling_pattern: SuperSamplingPattern,
+    sharpening: Sharpening,
+    source_rect: Option<[f32; 4]>,
+    content: impl FnMut(&SpatialExternalSurfaceViewScope) + 'static,
+) {
+    let mut content = content;
+    PlacedSurface(
+        SurfacePicture {
+            stereo_mode,
+            sampling: super_sampling_pattern,
+            sharpening,
+            source_rect,
+            origin: SurfaceOrigin::Shared(surface.as_ptr() as usize),
+        },
+        modifier,
+        move |callbacks| content(&SpatialExternalSurfaceViewScope { callbacks }),
+    );
 }
 
 #[composable]
 fn PlacedSurface(
-    space: Space,
     picture: SurfacePicture,
     modifier: SubspaceModifier,
-    size: [f32; 2],
-    content: impl FnMut(&SpatialExternalSurfaceScope) + 'static,
+    register: impl FnOnce(Callbacks) + 'static,
 ) {
+    let size = modifier.size_or(DEFAULT_PANEL_SIZE);
+    let Some(space) = local_space().current() else {
+        Box(
+            Modifier::empty().size_points(size[0], size[1]),
+            BoxSpec::default(),
+            || {},
+        );
+        return;
+    };
     let panel = remember({
         let space = space.clone();
         move || space.new_panel()
@@ -139,10 +191,7 @@ fn PlacedSurface(
     space.set_point_source(id, modifier.attached_point_source());
     space.set_resizable(id, modifier.resize());
     let callbacks = remember(Callbacks::default).with(Clone::clone);
-    let mut content = content;
-    content(&SpatialExternalSurfaceScope {
-        callbacks: callbacks.clone(),
-    });
+    register(callbacks.clone());
     // The sink is made once and stays while the content sets a pointer callback. A surface with
     // no callback takes no pointer events.
     let sink = remember({
@@ -158,7 +207,9 @@ fn PlacedSurface(
     DisposableEffect(id, move |_| {
         DisposableEffectResult::new(move || space.remove(id))
     });
-    SurfaceEvents(panel.surface, callbacks);
+    if picture.origin == SurfaceOrigin::Own {
+        SurfaceEvents(panel.surface, callbacks);
+    }
 }
 
 // The effect reads the surface's state, so a new surface composes only this function.

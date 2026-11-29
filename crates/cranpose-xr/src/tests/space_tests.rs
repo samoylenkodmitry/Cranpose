@@ -11,7 +11,7 @@ use super::*;
 use crate::{
     ResizeLimits, ResizePolicy, Sharpening, SpatialPanel, SpatialResizeEventType, StereoMode,
     SubspaceModifier, SuperSamplingPattern,
-    space::{PanelResize, SurfacePicture},
+    space::{PanelResize, SurfaceOrigin, SurfacePicture},
 };
 
 fn with_space(test: impl FnOnce(Space)) {
@@ -55,6 +55,8 @@ fn a_surface_takes_no_room_in_the_atlas() {
                 stereo_mode: StereoMode::Mono,
                 sampling: SuperSamplingPattern::Pentagon,
                 sharpening: Sharpening::None,
+                source_rect: None,
+                origin: SurfaceOrigin::Own,
             },
             [640.0, 360.0],
             Pose::IDENTITY,
