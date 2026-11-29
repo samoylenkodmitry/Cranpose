@@ -1,7 +1,7 @@
 //! The surface panels on a desktop: they have no layers.
 
 use crate::{
-    openxr::session::{QuadLayer, XrSession},
+    openxr::{frame_layers::Layer, session::XrSession},
     space::{PanelSlot, Space},
 };
 
@@ -19,7 +19,7 @@ impl SurfaceLayers {
     pub(crate) fn layers<'a>(
         &'a self,
         _slot: &'a PanelSlot,
-    ) -> impl Iterator<Item = QuadLayer<'a>> + use<'a> {
+    ) -> impl Iterator<Item = Layer<'a>> + use<'a> {
         std::iter::empty()
     }
 }

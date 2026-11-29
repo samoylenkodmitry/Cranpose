@@ -437,7 +437,7 @@ impl Immersive {
         // The compositor draws layers in list order, so the panels go back to front
         let head = self.headset.device_pose().map(|head| head.position);
         if let Some(head) = head {
-            sort_back_to_front(panels, head, |slot| &slot.pose);
+            sort_back_to_front(panels, head);
         }
         self.plan_layers(panels, head);
         self.volumes.draw(
@@ -554,7 +554,7 @@ impl Immersive {
                     .filter(move |_| placement.handles == Place::Own);
                 content
                     .into_iter()
-                    .chain(surfaces.map(Layer::Quad))
+                    .chain(surfaces)
                     .chain(handles.map(Layer::Quad))
                     .map(move |layer| layer.in_space(place))
             });

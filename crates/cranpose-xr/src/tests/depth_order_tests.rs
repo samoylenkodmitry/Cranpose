@@ -7,7 +7,7 @@ use crate::{
 // The panels in the order of their distance from the head, farthest first.
 fn back_to_front(space: &Space, head: [f32; 3]) -> Vec<PanelSlot> {
     let mut slots = space.panels();
-    sort_back_to_front(&mut slots, head, |slot| &slot.pose);
+    sort_back_to_front(&mut slots, head);
     slots
 }
 
@@ -123,5 +123,77 @@ fn curved_panels_draw_in_one_order_with_flat_panels_and_surfaces() {
         for x in [-0.2, 0.0, 0.2] {
             assert_eq!(order(space, [x, 0.0, 0.0]), [panel, flat], "head at {x} m");
         }
+    });
+}
+
+#[test]
+fn panels_in_front_of_a_wide_curved_surface_edge_stay_over_it_as_the_head_leans() {
+    // A 3.0 m x 1.6875 m display on a 1.5 m cylinder centered at the origin, plus a cursor 4 mm
+    // in front of its right edge (u = 0.9, angle = 0.8 rad), a flat overlay 4 cm in front facing
+    // the head, and a flat panel behind the right wing.
+    let radius = 1.5_f32;
+    let angle = 0.8_f32;
+    let at_r = |r: f32| [r * angle.sin(), 0.0, -r * angle.cos()];
+    let cursor_pos = at_r(radius - 0.004);
+    let overlay_pos = at_r(radius - 0.04);
+    let behind_pos = at_r(radius + 0.2);
+
+    curved_scene(|space| {
+        let display = put_surface(space, [3000.0, 1687.5], [0.0, 0.0, -radius]);
+        space.set_layer(display, Shape::Curved { radius }, 0);
+
+        let cursor_panel = space.new_panel();
+        let cursor_pose = Pose::facing(cursor_pos, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        space.place(cursor_panel, [40.0, 40.0], Pose::IDENTITY, cursor_pose);
+
+        let overlay_panel = space.new_panel();
+        let overlay_pose = Pose::facing(overlay_pos, [-0.2, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        space.place_surface(
+            overlay_panel,
+            SurfacePicture {
+                stereo_mode: StereoMode::Mono,
+                sampling: SuperSamplingPattern::None,
+                sharpening: Sharpening::Normal,
+                source_rect: Some([0.7, 0.4, 0.9, 0.6]),
+                origin: SurfaceOrigin::Own,
+            },
+            [480.0, 270.0],
+            Pose::IDENTITY,
+            overlay_pose,
+        );
+
+        let behind_wing = put(space, Shape::Flat, [300.0, 200.0], behind_pos);
+
+        for head in [
+            [-0.4, 0.0, 0.0],
+            [-0.2, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.2, 0.0, 0.0],
+            [0.4, 0.0, 0.0],
+            [0.0, 0.0, 2.0],
+        ] {
+            let ids = order(space, head);
+            let pos = |id| ids.iter().position(|&x| x == id).unwrap();
+            assert!(
+                pos(behind_wing) < pos(display),
+                "behind wing must draw before display at {head:?}: {ids:?}"
+            );
+            assert!(
+                pos(display) < pos(cursor_panel.id),
+                "cursor must draw after display at {head:?}: {ids:?}"
+            );
+            assert!(
+                pos(cursor_panel.id) < pos(overlay_panel.id),
+                "overlay must draw after cursor at {head:?}: {ids:?}"
+            );
+        }
+
+        // Standing behind the curved panel reverses the visibility order relative to the display.
+        let behind_head = [0.0, 0.0, -3.0];
+        let ids = order(space, behind_head);
+        let pos = |id| ids.iter().position(|&x| x == id).unwrap();
+        assert!(pos(overlay_panel.id) < pos(display), "{ids:?}");
+        assert!(pos(cursor_panel.id) < pos(display), "{ids:?}");
+        assert!(pos(display) < pos(behind_wing), "{ids:?}");
     });
 }

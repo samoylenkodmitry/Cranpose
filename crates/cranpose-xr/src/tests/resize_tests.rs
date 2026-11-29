@@ -148,9 +148,71 @@ fn a_panel_with_no_limits_has_no_handle_to_grab() {
         ..panel()
     };
     assert_eq!(Resize::grab(&through(0.44, -0.29), &fixed), None);
+}
+
+fn ray_to(origin: [f32; 3], target: [f32; 3]) -> Ray {
+    let d = [
+        target[0] - origin[0],
+        target[1] - origin[1],
+        target[2] - origin[2],
+    ];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    Ray {
+        origin,
+        direction: d.map(|c| c / len),
+    }
+}
+
+#[test]
+fn a_curved_panel_corner_sits_on_its_cylinder_and_drags_along_the_arc() {
+    let radius = 1.0_f32;
     let curved = PanelSlot {
-        shape: Shape::Curved { radius: 1.0 },
+        shape: Shape::Curved { radius },
         ..panel()
     };
-    assert_eq!(Resize::grab(&through(0.44, -0.29), &curved), None);
+    let center = corner_center(&curved);
+    let grab_angle = 0.44 / radius;
+    let expected = [radius * grab_angle.sin(), -0.29, -radius * grab_angle.cos()];
+    assert!(
+        center
+            .iter()
+            .zip(expected)
+            .all(|(a, b)| (a - b).abs() < 1e-5),
+        "{center:?} != {expected:?}"
+    );
+
+    // Drag from inside the cylinder: +100 mm arc, -50 mm y -> +200 dp width, +100 dp height.
+    let drag_angle = 0.54 / radius;
+    let target = [radius * drag_angle.sin(), -0.34, -radius * drag_angle.cos()];
+    let resize =
+        Resize::grab(&ray_to([0.0; 3], center), &curved).expect("curved panel has a corner handle");
+    assert_eq!(
+        resize.size(&ray_to([0.0; 3], target), &curved.pose),
+        Some([1000.0, 600.0])
+    );
+
+    // Drag from outside the cylinder in front (z = +2.0) still tracks the concave front corner
+    // instead of the invisible back wall of the cylinder.
+    let outside = [0.0, 0.0, 2.0];
+    let resize_outside = Resize::grab(&ray_to(outside, center), &curved).expect("handle outside");
+    assert_eq!(
+        resize_outside.size(&ray_to(outside, target), &curved.pose),
+        Some([1000.0, 600.0])
+    );
+
+    // Aspect ratio lock holds on curved panels too.
+    let locked = PanelSlot {
+        resize: Some(ResizeLimits::new().maintain_aspect_ratio(true)),
+        ..curved
+    };
+    let target_diag = [
+        radius * (0.54 / radius).sin(),
+        -0.29 - 0.0625,
+        -radius * (0.54 / radius).cos(),
+    ];
+    let resize_locked = Resize::grab(&ray_to([0.0; 3], center), &locked).expect("locked handle");
+    assert_eq!(
+        resize_locked.size(&ray_to([0.0; 3], target_diag), &locked.pose),
+        Some([1000.0, 625.0])
+    );
 }

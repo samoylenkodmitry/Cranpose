@@ -68,7 +68,7 @@ pub(crate) struct PanelSlot {
     pub(crate) pose: Pose,
     // Whether the user may carry the panel with a controller.
     pub(crate) mobility: Mobility,
-    // The shape the panel shows on. A surface panel is flat.
+    // The shape the panel shows on.
     pub(crate) shape: Shape,
     // How strongly the panel holds a layer of the compositor of its own
     pub(crate) priority: i32,
@@ -113,9 +113,9 @@ impl PanelSlot {
         expect(dead_code, reason = "the headset backend calls it")
     )]
     // The sizes that the user may give the panel with its corner handle, or `None` for a panel
-    // that has none. A panel on a curve has none: its corner does not lie on its tangent plane.
+    // that has none.
     pub(crate) fn resize_limits(&self) -> Option<ResizeLimits> {
-        self.resize.filter(|_| self.shape == Shape::Flat)
+        self.resize
     }
 
     #[cfg_attr(
@@ -199,6 +199,19 @@ pub(crate) enum Shape {
     // A cylinder of `radius` meters. Its upright axis stands that far from the panel's center
     // along the panel's +z, and the panel's width is arc length.
     Curved { radius: f32 },
+}
+
+impl Shape {
+    // A cylinder of `radius_dp` dp, or flat when the radius is not positive or not finite.
+    pub(crate) fn from_radius_dp(radius_dp: f32) -> Self {
+        if radius_dp.is_finite() && radius_dp > 0.0 {
+            Self::Curved {
+                radius: radius_dp * METERS_PER_DP,
+            }
+        } else {
+            Self::Flat
+        }
+    }
 }
 
 // How a following subspace places a panel.

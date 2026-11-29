@@ -4,8 +4,8 @@ use cranpose::prelude::*;
 
 use crate::{
     SubspaceModifier,
-    space::{Dot, Shape, Space, local_space, local_subspace_origin},
-    spatial_curved_row::local_curve,
+    space::{Dot, Space, local_space, local_subspace_origin},
+    spatial_curved_row::resolve_placement,
     subspace_modifier::DEFAULT_PANEL_SIZE,
 };
 
@@ -56,10 +56,7 @@ pub(crate) fn PlacedPanel(
     })
     .with(|panel| *panel);
     let origin = local_subspace_origin().current();
-    let (pose, shape) = match local_curve().current() {
-        Some(curve) => curve.place(&modifier),
-        None => (origin.then(&modifier.pose()), Shape::Flat),
-    };
+    let (pose, shape) = resolve_placement(origin, &modifier);
     space.place(panel, size, origin, pose);
     let id = panel.id;
     space.set_move_policy(id, modifier.move_policy());

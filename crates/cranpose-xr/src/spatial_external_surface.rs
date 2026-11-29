@@ -8,6 +8,7 @@ use crate::{
     Sharpening, StereoMode, SubspaceModifier, SuperSamplingPattern, SurfacePlacement,
     callback_slot::{Callback, invoke},
     space::{SurfaceKey, SurfaceOrigin, SurfacePicture, local_space, local_subspace_origin},
+    spatial_curved_row::resolve_placement,
     subspace_modifier::DEFAULT_PANEL_SIZE,
     surface_input::PointerSink,
 };
@@ -111,8 +112,9 @@ impl SpatialExternalSurfaceViewScope {
 /// parameter. A controller's ray stops on the surface. Its trigger does nothing there, unless the
 /// content sets [`on_pointer_event`].
 ///
-/// The modifier's [`resizable`](SubspaceModifier::resizable) lets the user resize the surface. The
-/// picture fills the whole surface, so a resize that does not
+/// The modifier's [`curved`](SubspaceModifier::curved) bends the surface onto a cylinder layer
+/// when the runtime supports cylinder layers, and [`resizable`](SubspaceModifier::resizable) lets
+/// the user resize the surface. The picture fills the whole surface, so a resize that does not
 /// [maintain the aspect ratio](crate::ResizeLimits::maintain_aspect_ratio) stretches it. On a
 /// runtime with `XR_FB_swapchain_update_state_android_surface`, reporting the producer's pixel
 /// dimensions through [`ExternalSurface::set_buffer_size`] updates the swapchain's declared size
@@ -220,11 +222,13 @@ fn PlacedSurface(
     })
     .with(|panel| *panel);
     let origin = local_subspace_origin().current();
-    space.place_surface(panel, picture, size, origin, origin.then(&modifier.pose()));
+    let (pose, shape) = resolve_placement(origin, &modifier);
+    space.place_surface(panel, picture, size, origin, pose);
     let id = panel.id;
     space.set_move_policy(id, modifier.move_policy());
     space.set_point_source(id, modifier.attached_point_source());
     space.set_resizable(id, modifier.resize());
+    space.set_layer(id, shape, modifier.priority());
     let callbacks = remember(Callbacks::default).with(Clone::clone);
     register(callbacks.clone(), SurfacePlacement::new(space.clone(), id));
     // The sink is made once and stays while the content sets a pointer callback. A surface with
