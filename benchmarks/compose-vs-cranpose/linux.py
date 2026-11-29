@@ -73,6 +73,7 @@ import bisect
 import ctypes
 import gzip
 import json
+import math
 import os
 import re
 import select
@@ -229,29 +230,86 @@ def wake_display(display, xauthority):
         subprocess.run(command, env=environment, capture_output=True, check=False)
 
 
+def xrandr_query(display, xauthority):
+    """The raw text of `xrandr --query`, or '' where xrandr is missing."""
+    if not shutil.which('xrandr'):
+        return ''
+    return subprocess.run(['xrandr', '--query'], capture_output=True, text=True,
+                          env={**os.environ, 'DISPLAY': display, 'XAUTHORITY': xauthority}).stdout
+
+
 def display_mode(display, xauthority):
     """Each output the X screen shows a picture on, as `NAME WIDTH x HEIGHT at
     RATE Hz` by xrandr's current mode; None where xrandr is missing or no
     output is on."""
-    if not shutil.which('xrandr'):
-        return None
-    return current_modes(subprocess.run(['xrandr', '--query'], capture_output=True, text=True,
-                                        env={**os.environ, 'DISPLAY': display, 'XAUTHORITY': xauthority}).stdout)
+    return current_modes(xrandr_query(display, xauthority))
 
 
 def current_modes(text):
     """The current mode of each connected output in `xrandr --query`'s text."""
-    modes, output = [], None
+    modes = [f'{output} {width} x {height} at {rate:g} Hz' for output, width, height, rate, _ in parsed_modes(text)]
+    return ', '.join(modes) or None
+
+
+def _rects_intersect(a, b):
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    return ax < bx + bw and ax + aw > bx and ay < by + bh and ay + ah > by
+
+
+def current_refresh_hz(text, window_rect=None):
+    """The refresh rate in Hz of the active output displaying `window_rect` in
+    `xrandr --query`'s text. Returns the rate directly when there is one active
+    output or all active outputs share one rate; with multiple mismatched
+    outputs, requires `window_rect` to intersect outputs of a single rate, or
+    returns None."""
+    found = parsed_modes(text)
+    if not found:
+        return None
+    rates = {rate for *_, rate, _ in found}
+    if len(rates) == 1:
+        return found[0][3]
+    if window_rect is None:
+        return None
+    hit_rates = {rate for *_, rate, rect in found if rect is not None and _rects_intersect(rect, window_rect)}
+    return next(iter(hit_rates)) if len(hit_rates) == 1 else None
+
+
+def parsed_modes(text):
+    """`(output, width, height, rate_hz, geometry)` for each connected output
+    active in `xrandr --query`'s text, where `geometry` is `(x, y, w, h)` or
+    None."""
+    modes, output, geometry = [], None, None
     for line in text.splitlines():
-        if found := re.match(r'(\S+) connected', line):
+        if found := re.match(r'(\S+) connected(?:\s+primary)?(?:\s+(\d+)x(\d+)([+-]\d+)([+-]\d+))?', line):
             output = found.group(1)
+            geometry = (int(found.group(4)), int(found.group(5)), int(found.group(2)), int(found.group(3))) \
+                if found.group(2) else None
         elif output and (size := re.match(r'\s+(\d+)x(\d+)', line)) and \
                 (rate := re.search(r'(?<![\d.])([\d.]+)\*', line)):
-            modes.append(f'{output} {size.group(1)} x {size.group(2)} at {float(rate.group(1)):g} Hz')
-            output = None
+            modes.append((output, size.group(1), size.group(2), float(rate.group(1)), geometry))
+            output, geometry = None, None
         elif not line.startswith(' '):
-            output = None
-    return ', '.join(modes) or None
+            output, geometry = None, None
+    return modes
+
+
+def display_refresh_hz(display, xauthority, window_rect=None):
+    """The active output's refresh rate in Hz by xrandr; None where missing or
+    ambiguous across monitors."""
+    return current_refresh_hz(xrandr_query(display, xauthority), window_rect)
+
+
+def report_refresh_hz(legs, xrandr_text):
+    """Single display refresh rate for the run's protocol: the common rate
+    measured across legs, or None when any leg's output rate was unknown or
+    legs ran on outputs with different rates."""
+    if not legs:
+        return current_refresh_hz(xrandr_text)
+    rates = {leg.get('display_hz') for leg in legs}
+    if None in rates or len(rates) != 1:
+        return None
+    return next(iter(rates))
 
 
 def screen_key(name, present):
@@ -515,19 +573,44 @@ def drawn_on_cpu(render_ms, mangohud_gpu):
     return not render_ms or any(name in (mangohud_gpu or '').lower() for name in CPU_RENDERERS)
 
 
-def window_size(pid):
-    """The size of the window of `pid`, by its `_NET_WM_PID`, where `xdotool`
-    and `xwininfo` are installed; None elsewhere."""
+def window_info(pid, display=None, xauthority=None):
+    """`(size_str, geometry)` of the visible window of `pid` on the X screen,
+    by its `_NET_WM_PID`, where `xdotool` and `xwininfo` are installed.
+    `geometry` is `(x, y, width, height)` only when `xwininfo` reports both
+    absolute coordinates; otherwise `geometry` is None so a multi-monitor setup
+    never guesses `(0, 0)`."""
     if not shutil.which('xdotool') or not shutil.which('xwininfo'):
-        return None
+        return None, None
+    env = dict(os.environ)
+    if display is not None:
+        env['DISPLAY'] = display
+    if xauthority is not None:
+        env['XAUTHORITY'] = xauthority
     windows = subprocess.run(['xdotool', 'search', '--onlyvisible', '--pid', str(pid)], capture_output=True,
-                             text=True).stdout.split()
+                             text=True, env=env).stdout.split()
     for window in windows:
-        info = subprocess.run(['xwininfo', '-id', window], capture_output=True, text=True).stdout
+        info = subprocess.run(['xwininfo', '-id', window], capture_output=True, text=True, env=env).stdout
         width, height = re.search(r'Width: (\d+)', info), re.search(r'Height: (\d+)', info)
         if width and height and int(width.group(1)) > 100:
-            return f'{width.group(1)} x {height.group(1)}'
-    return None
+            w, h = int(width.group(1)), int(height.group(1))
+            size = f'{w} x {h}'
+            x = re.search(r'Absolute upper-left X:\s*(-?\d+)', info)
+            y = re.search(r'Absolute upper-left Y:\s*(-?\d+)', info)
+            geom = (int(x.group(1)), int(y.group(1)), w, h) if (x and y) else None
+            return size, geom
+    return None, None
+
+
+def window_geometry(pid, display=None, xauthority=None):
+    """`(x, y, width, height)` of the visible window of `pid` on the X screen,
+    or None when coordinates or tools are missing."""
+    return window_info(pid, display, xauthority)[1]
+
+
+def window_size(pid, display=None, xauthority=None):
+    """The size of the window of `pid`, by its `_NET_WM_PID`, where `xdotool`
+    and `xwininfo` are installed; None elsewhere."""
+    return window_info(pid, display, xauthority)[0]
 
 
 UPDATE_PREFIX = 'PERF update '
@@ -765,7 +848,7 @@ def measure(name, args, server, stage, label, home):
         ram = resident_mb(mine)
         hooks, apis = attachments(mine)
         render_ms, gpu_drivers = gpu_work(mine)
-        window = window_size(app.pid)
+        window, geom = window_info(app.pid, args.display, args.xauthority)
         control.finish()
         counted = page_updates_until(server, since, deadline) if paged else app.updates
     finally:
@@ -808,9 +891,35 @@ def measure(name, args, server, stage, label, home):
         leg['page'] = server.page_record(since, launched, ended)
     leg.update(update_counts(updates, launched, run_s))
     leg.update(present_counts(presents, launched, run_s, updates))
+    xrandr = getattr(args, 'xrandr', None)
+    leg_refresh_hz = current_refresh_hz(xrandr, geom) if xrandr is not None else getattr(args, 'refresh_hz', None)
+    leg['display_hz'] = leg_refresh_hz
+    leg['shown_fps'] = shown_fps_for(updates, launched, first, run_s, leg_refresh_hz)
     rate = leg['fps'] or leg['mangohud_fps']
     leg['cpu_ms_per_frame'] = round(cores * 1000 / rate, 2) if rate else None
+    leg['gpu_ms_per_frame'] = round((render_ms / wall) / rate, 2) if (rate and not leg['drawn_on_cpu']) else None
     return leg
+
+
+def shown_fps_for(updates, launched, first, run_s, refresh_hz):
+    """The frames per second the display can show: each second's frames (the
+    final partial second included) capped at `refresh_hz` over the part of
+    that second from `first` on, divided by `run_s`."""
+    if not updates or not refresh_hz or run_s <= 0:
+        return None
+    buckets = math.ceil(run_s)
+    counts = [0] * buckets
+    for stamp, _ in updates:
+        offset = stamp - launched
+        if 0.0 <= offset < run_s:
+            counts[min(int(offset), buckets - 1)] += 1
+    start = min(first, updates[0][0]) if first is not None else updates[0][0]
+    first_s = max(0.0, start - launched)
+    shown = 0.0
+    for second, count in enumerate(counts):
+        active = max(0.0, min(second + 1.0, run_s) - max(float(second), first_s))
+        shown += min(count, refresh_hz * active)
+    return round(shown / run_s, 1)
 
 
 def update_counts(updates, launched, run_s):
@@ -890,8 +999,8 @@ def undisturbed_leg(name, args, server, stage, label, start, home, idle, failure
     return legs
 
 
-SUMMARY = ('fps', 'mangohud_fps', 'first_frame_s', 'cpu_ms_per_frame', 'cpu_cores', 'server_cores', 'other_cores',
-           'ram_mb')
+SUMMARY = ('fps', 'shown_fps', 'mangohud_fps', 'first_frame_s', 'cpu_ms_per_frame', 'gpu_ms_per_frame',
+           'cpu_cores', 'server_cores', 'other_cores', 'ram_mb')
 
 
 def kept_legs(legs, name, start):
@@ -1003,6 +1112,22 @@ def device_name(legs):
     return ' · '.join(part.strip() for part in (cpu, system.get('gpu', ''), 'Linux') if part.strip())
 
 
+def driver_name(legs):
+    """The graphics driver MangoHud logged, with the kernel DRM driver when
+    recorded."""
+    system = next((leg['mangohud_system'] for leg in legs if leg.get('mangohud_system', {}).get('driver')), {})
+    driver = system.get('driver', '').strip()
+    kernel = next((', '.join(leg['gpu_drivers']) for leg in legs if leg.get('gpu_drivers')), '')
+    if driver and kernel:
+        return f'{driver} ({kernel})'
+    return driver or kernel or None
+
+
+# Version of this file's `PERF update` reader (2 = atomic emitter and validated
+# split-line reader).
+UPDATE_READER_VERSION = 2
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--output', required=True, type=Path)
@@ -1035,7 +1160,10 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     started, started_at = time.monotonic(), datetime.now(timezone.utc).isoformat(timespec='seconds')
     wake_display(args.display, args.xauthority)
-    found, mode = outputs(), display_mode(args.display, args.xauthority)
+    xrandr = xrandr_query(args.display, args.xauthority)
+    found, mode = outputs(), current_modes(xrandr)
+    args.xrandr = xrandr
+    args.refresh_hz = current_refresh_hz(xrandr)
     args.scanout = scans_out(found)
     args.scale = scale_one(x_resources(args.display, args.xauthority))
     print('display:', mode, flush=True)
@@ -1070,7 +1198,9 @@ def main():
         'protocol': {'run_s': args.run, 'starts': list(STARTS), 'rounds': args.rounds,
                      'max_other_cores': args.max_others, 'max_idle_other_cores': args.max_idle,
                      'present': present_sentence(args.presents, [name for name, _ in screens]),
-                     'display': mode, 'scale': args.scale, 'mangohud': mangohud_version(),
+                     'display': mode, 'display_hz': report_refresh_hz(legs, xrandr), 'driver': driver_name(legs),
+                     'update_reader': UPDATE_READER_VERSION,
+                     'scale': args.scale, 'mangohud': mangohud_version(),
                      'mangohud_config': {present: mangohud_config('LEG_FOLDER', present) for present in args.presents},
                      **slow_rule()},
         'display': {'name': args.display, 'mode': mode, 'outputs': found, 'scanout': scans_out(found)},

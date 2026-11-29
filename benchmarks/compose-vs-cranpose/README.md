@@ -248,9 +248,21 @@ layer of its own; Tauri shows that page in WKWebView, and Dioxus renders the
 same grid from a tiles component that reads no signal. Xilem memoizes the
 tiles on the grid. SwiftUI's tiles read nothing the clock changes, so it
 evaluates them once. AppKit makes a Core Animation layer for each tile, its
-dot and its texts once. Avalonia and Fyne place the tiles' controls and
-canvas objects once. In every app a frame changes the clock's text and the
-cursor's place, nothing else.
+dot and its texts once. Avalonia and Fyne place the tiles' controls and canvas objects once. Freya and
+Vizia share `wall-canvas/skia_wall.rs`, which rasterizes the static tiles once
+into one offscreen Skia `Image` snapshot and each frame blits that image, draws
+the cursor outline and updates the clock text. In every app a frame advances an
+integer index `k` (never wall time) and changes **0 tiles** — only the **1 clock
+line** and **1 cursor outline** change each frame:
+
+| Apps | Driver | Moving tiles / frame | Changing items / frame | Static tile cache |
+| --- | --- | ---: | --- | --- |
+| `cranpose`, `compose` | Frame index `k` | 0 | 1 clock text + 1 cursor outline | Argument-stable tile call; cursor in graphics layer |
+| `flutter`, `avalonia`, `fyne`, `swiftui`, `appkit` | Frame index `k` | 0 | 1 clock text + 1 cursor outline | RepaintBoundary / persistent controls / Core Animation layers |
+| `slint`, `gpui`, `rune`, `floem`, `xilem`, `iced`, `zgui` | Frame index `k` | 0 | 1 clock text + 1 cursor outline | Cached layer / cached view / lazy / memoized grid |
+| `freya`, `vizia` | Frame index `k` | 0 | 1 clock text + 1 cursor outline | Shared `wall-canvas/skia_wall.rs` offscreen Skia image blit |
+| `egui`, `bui`, `makepad` | Frame index `k` | 0 | 1 clock text + 1 cursor outline | Immediate / full redraw from pre-laid-out tile data |
+| `web`, `tauri`, `electron`, `dioxus`, `ferro` | Frame index `k` | 0 | 1 clock text + 1 cursor outline | Static DOM / control grid; cursor moved by transform |
 
 | Tier | Tile (points) | Grid | Tiles |
 | --- | --- | --- | --- |
@@ -993,8 +1005,16 @@ is 1280 x 820 pixels whatever DPI the X server's resources name: the harness
 gives each toolkit its own switch (`SCALE_ONE`), and before each leg it turns
 the monitor on and starts the X server's idle time again, as a key press
 would, so power management does not darken it in a run. With no wait each
-framework still paces its frames by its own frame clock, at the display's
-refresh. MangoHud
+framework still runs its own frame clock: frameworks such as Cranpose and Slint
+pace to the display's refresh (200 Hz on `samarch-1`), while frameworks such as
+Freya and Vizia run an uncapped loop that draws past the refresh rate. Because
+frames above the display's refresh never reach the screen, each leg also
+computes **`shown_fps`** (each second's frames capped at the display's refresh
+rate from `xrandr`, from the first frame on) as the dashboard's headline, with
+drawn `fps` and MangoHud's present rate beside it, plus **`cpu_ms_per_frame`**
+(all threads of the app and the X server) and **`gpu_ms_per_frame`** (from
+Linux DRM fdinfo `drm-engine-render`) as the per-frame cost across every
+subject. MangoHud
 0.8.4 starts no log by itself while its HUD is hidden, so the harness starts
 it through MangoHud's control socket (`control=mangohud-%p`, `:logging=1;`)
 the moment the app opens it; `mangohud_from_s` says when its first row came.

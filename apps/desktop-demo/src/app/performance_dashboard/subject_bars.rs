@@ -90,8 +90,10 @@ fn ranked_value(
     if disturbed && selection.metric != Metric::AppSize {
         return None;
     }
-    // A board's bars rank by the frames its panel can show.
-    let key = if run.protocol.panel_hz.is_some() && selection.metric == Metric::Fps {
+    // Runs that record shown_fps (display/panel refresh or current Linux runs)
+    // rank fps bars strictly by shown_fps; a subject without shown_fps stays
+    // unranked.
+    let key = if run.uses_shown_fps() && selection.metric == Metric::Fps {
         SHOWN_FPS
     } else {
         selection.metric.key()
@@ -129,6 +131,9 @@ fn build_subject_row(
             beside_other_rate(ctx, index, ctx.selection.metric.format(value)),
         ),
         None if disturbed => (None, "disturbed".to_string()),
+        None if measured && ctx.run.uses_shown_fps() && ctx.selection.metric == Metric::Fps => {
+            (None, unranked_missing_shown_label(ctx, index))
+        }
         None if measured => (None, beside_other_rate(ctx, index, "–".to_string())),
         None => (
             None,
@@ -178,6 +183,11 @@ fn beside_other_rate(ctx: &BarContext<'_>, subject: usize, value: String) -> Str
     let counted = run
         .median(scenario, start, subject, Metric::MangoHudFps.key())
         .is_some();
+    if ctx.selection.metric == Metric::Fps
+        && run.median(scenario, start, subject, SHOWN_FPS).is_some()
+    {
+        return noted(linux_shown_fps_label(ctx, subject, &value, counted, &mark));
+    }
     match ctx.selection.metric {
         Metric::Fps | Metric::MangoHudFps if !counted => noted(value),
         Metric::Fps => noted(format!(
@@ -187,8 +197,62 @@ fn beside_other_rate(ctx: &BarContext<'_>, subject: usize, value: String) -> Str
         Metric::MangoHudFps if mismatch.is_some() => {
             noted(format!("{value}{mark}, {} updates/s", rate(Metric::Fps)))
         }
-        Metric::MangoHudFps => noted(value),
+        Metric::MangoHudFps | Metric::GpuPerFrame => noted(value),
         _ => value,
+    }
+}
+
+fn unranked_missing_shown_label(ctx: &BarContext<'_>, subject: usize) -> String {
+    let run = ctx.run;
+    let (scenario, start) = (ctx.selection.scenario.as_str(), ctx.selection.start);
+    let drawn = run.median(scenario, start, subject, Metric::Fps.key());
+    if run.protocol.panel_hz.is_some() {
+        return match drawn {
+            Some(fps) => format!("{} drawn · no shown fps", figure(Some(fps))),
+            None => "no shown fps".to_string(),
+        };
+    }
+    let mut parts = vec!["no shown fps".to_string()];
+    if let Some(fps) = drawn {
+        parts.push(format!("{} drawn", figure(Some(fps))));
+    }
+    if let Some(mh) = run.median(scenario, start, subject, Metric::MangoHudFps.key()) {
+        let mismatch = run.count_mismatch(scenario, start, subject);
+        let mark = mismatch.map_or_else(String::new, |mark| format!(" · {mark}"));
+        parts.push(format!("MangoHud {}{mark}", figure(Some(mh))));
+    }
+    parts.extend(
+        run.notes(scenario, start, subject)
+            .into_iter()
+            .map(str::to_string),
+    );
+    parts.join(" · ")
+}
+
+fn linux_shown_fps_label(
+    ctx: &BarContext<'_>,
+    subject: usize,
+    shown: &str,
+    counted: bool,
+    mark: &str,
+) -> String {
+    let run = ctx.run;
+    let (scenario, start) = (ctx.selection.scenario.as_str(), ctx.selection.start);
+    let drawn = figure(run.median(scenario, start, subject, Metric::Fps.key()));
+    let cost = match (
+        run.median(scenario, start, subject, Metric::CpuPerFrame.key()),
+        run.median(scenario, start, subject, Metric::GpuPerFrame.key()),
+    ) {
+        (Some(cpu), Some(gpu)) => format!(" · {cpu:.1} CPU, {gpu:.1} GPU ms"),
+        (Some(cpu), None) => format!(" · {cpu:.1} CPU ms"),
+        _ => String::new(),
+    };
+    let head = format!("{shown} shown · {drawn} drawn{cost}");
+    if counted {
+        let mh = figure(run.median(scenario, start, subject, Metric::MangoHudFps.key()));
+        format!("{head} · MangoHud {mh}{mark}")
+    } else {
+        head
     }
 }
 

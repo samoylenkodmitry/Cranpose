@@ -33,6 +33,7 @@ pub(super) enum Metric {
     MangoHudFps,
     FirstFrame,
     CpuPerFrame,
+    GpuPerFrame,
     CpuCores,
     Ram,
     GpuRam,
@@ -54,12 +55,14 @@ impl Metric {
         Self::AppSize,
     ];
 
-    // A run MangoHud counted presents in shows their rate beside the app's.
-    const WITH_MANGOHUD: [Self; 10] = [
+    // A run MangoHud counted presents in shows their rate beside the app's,
+    // plus GPU render time per frame from Linux DRM fdinfo.
+    const WITH_MANGOHUD: [Self; 11] = [
         Self::Fps,
         Self::MangoHudFps,
         Self::FirstFrame,
         Self::CpuPerFrame,
+        Self::GpuPerFrame,
         Self::CpuCores,
         Self::Ram,
         Self::GpuRam,
@@ -86,6 +89,7 @@ impl Metric {
             Self::MangoHudFps => "mangohud_fps",
             Self::FirstFrame => "first_frame_s",
             Self::CpuPerFrame => "cpu_ms_per_frame",
+            Self::GpuPerFrame => "gpu_ms_per_frame",
             Self::CpuCores => "cpu_cores",
             Self::Ram => "ram_mb",
             Self::GpuRam => "gpu_ram_mb",
@@ -101,6 +105,7 @@ impl Metric {
             Self::MangoHudFps => "MangoHud fps",
             Self::FirstFrame => "first frame ms",
             Self::CpuPerFrame => "CPU ms per frame",
+            Self::GpuPerFrame => "GPU ms per frame",
             Self::CpuCores => "CPU cores",
             Self::Ram => "RAM MB",
             Self::GpuRam => "GPU RAM MB",
@@ -116,11 +121,19 @@ impl Metric {
         if run.kind == "esp32" && self != Self::AppSize {
             "The firmware counts drawn frames in each second from ESP timer startup, and the \
              run keeps each app's frame period. First frame shows milliseconds on that clock."
+        } else if run.protocol.mangohud.is_some() && self == Self::Fps && run.uses_shown_fps() {
+            "Bars rank by shown fps (each second's frames capped at the display's refresh rate \
+             from the first frame on), so uncapped and display-paced loops compare fairly. \
+             Subjects without shown fps stay unranked. Drawn fps, per-frame CPU and GPU cost, \
+             and MangoHud's present rate appear beside each bar."
         } else if run.protocol.mangohud.is_some() && self == Self::Fps {
             "Frames the app moved on to per second over the whole run from the launch, each \
              line the app wrote for one stamped by the harness as it arrived, a page's at \
              the page's own clock; beside each, the presents MangoHud counted for the same \
              launch."
+        } else if run.protocol.mangohud.is_some() && self == Self::CpuPerFrame {
+            "CPU time of all threads of the app, its child processes and the X server, per frame \
+             drawn."
         } else {
             self.about()
         }
@@ -144,6 +157,10 @@ impl Metric {
             Self::CpuPerFrame => {
                 "CPU time of the app and every process it started, per frame shown; on macOS \
                  the window server's too."
+            }
+            Self::GpuPerFrame => {
+                "GPU render-engine time of the app's processes per frame, from Linux DRM fdinfo \
+                 (drm-engine-render). Omitted when the app drew on the CPU."
             }
             Self::CpuCores => {
                 "Cores the app and every process it started kept busy: their CPU seconds per \
@@ -171,7 +188,7 @@ impl Metric {
     pub(super) fn curve_unit(self) -> &'static str {
         match self {
             Self::Fps | Self::MangoHudFps | Self::FirstFrame => "fps",
-            Self::CpuPerFrame => "ms/frame",
+            Self::CpuPerFrame | Self::GpuPerFrame => "ms/frame",
             Self::CpuCores => "cores",
             Self::Ram | Self::GpuRam => "MB",
             Self::CpuClock | Self::GpuClock => "MHz",
@@ -188,7 +205,9 @@ impl Metric {
 
     pub(super) fn format(self, value: f64) -> String {
         match self {
-            Self::Fps | Self::MangoHudFps | Self::CpuPerFrame => format!("{value:.1}"),
+            Self::Fps | Self::MangoHudFps | Self::CpuPerFrame | Self::GpuPerFrame => {
+                format!("{value:.1}")
+            }
             Self::CpuCores | Self::AppSize => format!("{value:.2}"),
             // Medians in seconds, shown in milliseconds.
             Self::FirstFrame => format!("{:.0}", value * 1000.0),
@@ -203,6 +222,9 @@ impl Metric {
             Self::Fps | Self::FirstFrame => Curve::Frames,
             Self::MangoHudFps => Curve::Presents,
             Self::CpuPerFrame => Curve::Samples("cpu_ms_per_frame"),
+            Self::GpuPerFrame => Curve::None(
+                "No curve: GPU render time is read once from Linux DRM fdinfo at the run's end.",
+            ),
             Self::CpuCores => Curve::Samples("cores"),
             Self::Ram => Curve::Samples("ram_mb"),
             Self::CpuClock => Curve::Samples("cpu_mhz"),

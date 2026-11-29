@@ -36,6 +36,15 @@ pub struct PerfProtocol {
     /// Seconds each launch was measured for, from its start.
     #[serde(default)]
     pub run_s: Option<f64>,
+    // Rounds of first+second starts measured per subject.
+    #[serde(default)]
+    pub rounds: Option<u32>,
+    // Early-stop rule: ends a leg after `stop_seconds_in_a_row` whole seconds
+    // below `stop_below_fps` since the first frame.
+    #[serde(default)]
+    pub stop_below_fps: Option<u32>,
+    #[serde(default)]
+    pub stop_seconds_in_a_row: Option<u32>,
     // The desktop sampler's limit on CPU use by other processes.
     #[serde(default)]
     pub max_other_cores: Option<f64>,
@@ -50,9 +59,21 @@ pub struct PerfProtocol {
     #[serde(default)]
     pub mangohud: Option<String>,
     #[serde(default)]
+    pub mangohud_config: BTreeMap<String, String>,
+    #[serde(default)]
     pub present: Option<String>,
     #[serde(default)]
     pub display: Option<String>,
+    // Refresh rate in Hz of the Linux display's active mode from xrandr.
+    #[serde(default)]
+    pub display_hz: Option<f64>,
+    // Version of the Linux `PERF update` reader that counted this run (2 =
+    // atomic writer + validated split-line reader).
+    #[serde(default)]
+    pub update_reader: Option<u32>,
+    // Graphics driver logged by MangoHud and Linux DRM fdinfo.
+    #[serde(default)]
+    pub driver: Option<String>,
     // How many pictures a second a board's panel scans onto its glass: no
     // more of the frames an app draws a second show whole.
     #[serde(default)]
@@ -243,6 +264,56 @@ impl PerfRun {
 
     pub(super) fn duration_ms(&self) -> f64 {
         self.protocol.run_s.unwrap_or(10.0) * 1000.0
+    }
+
+    pub(super) fn refresh_hz(&self) -> Option<f64> {
+        self.protocol.panel_hz.or(self.protocol.display_hz)
+    }
+
+    pub(super) fn uses_shown_fps(&self) -> bool {
+        self.refresh_hz().is_some()
+            || self.has_metric("shown_fps")
+            || self.protocol.update_reader.unwrap_or(1) >= 2
+    }
+
+    pub(super) fn has_metric(&self, metric: &str) -> bool {
+        self.measured_entries()
+            .any(|(_, _, metrics)| metrics.contains_key(metric))
+    }
+
+    pub(super) fn any_subject_missing_shown_fps(&self) -> bool {
+        self.measured_entries()
+            .any(|(_, _, metrics)| !metrics.contains_key("shown_fps"))
+    }
+
+    pub(super) fn has_gpu_drawn_subject(&self) -> bool {
+        self.measured_entries()
+            .any(|(start, subject, _)| !start.cpu_drawn.contains_key(subject))
+    }
+
+    pub(super) fn any_gpu_subject_has_gpu_ms(&self) -> bool {
+        self.measured_entries().any(|(start, subject, metrics)| {
+            !start.cpu_drawn.contains_key(subject) && metrics.contains_key("gpu_ms_per_frame")
+        })
+    }
+
+    pub(super) fn any_gpu_subject_missing_gpu_ms(&self) -> bool {
+        self.measured_entries().any(|(start, subject, metrics)| {
+            !start.cpu_drawn.contains_key(subject) && !metrics.contains_key("gpu_ms_per_frame")
+        })
+    }
+
+    fn measured_entries(&self) -> impl Iterator<Item = (&PerfStart, &str, &BTreeMap<String, f64>)> {
+        self.scenarios.values().flat_map(|scenario| {
+            scenario.starts.values().flat_map(|start| {
+                start.summary.iter().filter_map(move |(subject, metrics)| {
+                    let undisturbed = !start.disturbed.iter().any(|name| name == subject);
+                    let measured =
+                        metrics.contains_key("fps") || metrics.contains_key("mangohud_fps");
+                    (undisturbed && measured).then_some((start, subject.as_str(), metrics))
+                })
+            })
+        })
     }
 
     pub(super) fn omission(&self, scenario: &str, subject: &PerfSubject) -> String {
