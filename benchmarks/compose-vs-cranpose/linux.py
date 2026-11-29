@@ -530,7 +530,26 @@ def window_size(pid):
     return None
 
 
-UPDATE_LINE = re.compile(r'PERF update (\d+)')
+UPDATE_PREFIX = 'PERF update '
+# A complete `PERF update FRAME` record where FRAME ends at end-of-line,
+# whitespace, or a log prefix (`[` from MangoHud, `(` from GTK) — never
+# mid-token such as a timestamp `2026-11-29`.
+UPDATE_LINE = re.compile(r'PERF update (\d+)(?=$|[\s\[(])')
+# The second half of an `eprintln!("PERF update {frame}")` split across lines
+# when another thread wrote a newline-terminated message between `"PERF update "`
+# and `"{frame}\n"`.
+SPLIT_FRAME = re.compile(r'^(\d+)(?:\s*$|([\[(].*))')
+
+
+def split_frame(line, last_frame):
+    """The frame number and trailing text from the continuation line of a split
+    `PERF update ` record, or None when `line` is unrelated stderr."""
+    if match := SPLIT_FRAME.match(line):
+        return int(match.group(1)), (match.group(2) or '').strip()
+    if last_frame is not None and (match := re.match(r'^(\d+)([^\d\s.:/xX-].*)$', line)):
+        if int(match.group(1)) == last_frame + 1:
+            return int(match.group(1)), match.group(2).strip()
+    return None
 
 
 class App:
@@ -552,6 +571,7 @@ class App:
         self.updates = []
         self.first_frame = None
         self.lines = []
+        self.pending_update = None
         self.read_error = None
         self.process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment,
                                         cwd=WORKING_DIRECTORY.get(name, home), start_new_session=True)
@@ -564,14 +584,35 @@ class App:
             with self.log.open('w') as log:
                 for raw in self.process.stdout:
                     stamp = time.monotonic()
-                    line = raw.decode(errors='replace').rstrip('\n')
+                    line = raw.decode(errors='replace').rstrip('\r\n')
+                    if self.pending_update is not None:
+                        last_frame = self.updates[-1][1] if self.updates else None
+                        if continued := split_frame(line, last_frame):
+                            frame, line = continued
+                            self.updates.append((self.pending_update[0], frame))
+                            self.pending_update = None
+                            if not line:
+                                continue
+                        elif 'PERF update' in line:
+                            raise ValueError(
+                                f'incomplete PERF update before next update: {self.pending_update[1]!r}')
+                    had_update = False
                     if matches := list(UPDATE_LINE.finditer(line)):
+                        had_update = True
                         for match in matches:
                             self.updates.append((stamp, int(match.group(1))))
-                        remainder = UPDATE_LINE.sub('', line).strip()
-                        if not remainder:
-                            continue
-                        line = remainder
+                        line = UPDATE_LINE.sub('', line)
+                    if 'PERF update' in line:
+                        remainder = line.replace(UPDATE_PREFIX, '', 1)
+                        if UPDATE_PREFIX in line and 'PERF update' not in remainder:
+                            had_update = True
+                            self.pending_update = (stamp, line)
+                            line = remainder
+                        else:
+                            raise ValueError(f'damaged PERF update record: {line!r}')
+                    line = line.strip()
+                    if had_update and not line:
+                        continue
                     if self.first_frame is None and 'PERF first_frame' in line:
                         self.first_frame = stamp
                     log.write(line + '\n')
@@ -596,6 +637,8 @@ class App:
             except subprocess.TimeoutExpired:
                 continue
         self.reader.join(timeout=5)
+        if self.process.stdout is not None:
+            self.process.stdout.close()
         shutil.copy(self.log, work / self.log.name)
 
 
@@ -688,6 +731,8 @@ def measure(name, args, server, stage, label, home):
     try:
         deadline, stopped, judged = launched + args.run, False, launched
         while (now := time.monotonic()) < deadline:
+            if app.read_error is not None:
+                raise RuntimeError(f'{name} output reader failed: {app.read_error}')
             if app.process.poll() is not None:
                 raise RuntimeError(f'{name} ended {now - launched:.1f} s after its launch; {app.state()}')
             # The slow rule speaks of whole seconds: it is read once a second.
@@ -700,6 +745,8 @@ def measure(name, args, server, stage, label, home):
             time.sleep(0.05)
         ended = time.monotonic()
         run_s = deadline - launched
+        if app.read_error is not None:
+            raise RuntimeError(f'{name} output reader failed: {app.read_error}')
         first = app.first_frame or (app.updates[0][0] if app.updates else None) or \
             (server.heard_at('PERF first_frame', since) if paged else None)
         # The app's state is read before the harness stops it.
@@ -724,6 +771,8 @@ def measure(name, args, server, stage, label, home):
         created.close()
     if app.read_error is not None:
         raise RuntimeError(f'{name} output reader failed: {app.read_error}')
+    if app.pending_update is not None and app.pending_update[0] < launched + run_s:
+        raise RuntimeError(f'{name} output reader saw an incomplete PERF update: {app.pending_update[1]!r}')
     logs = sorted(path for path in folder.glob('*.csv') if not path.name.endswith('_summary.csv'))
     system, rows = read_log(logs[0].read_text()) if logs else ({}, [])
     if logs:

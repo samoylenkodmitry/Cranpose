@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from contextlib import ExitStack
+import threading
 from unittest.mock import patch
 
 BENCHMARK = Path(__file__).resolve().parents[1]
@@ -210,54 +212,113 @@ class PageUpdatesTest(unittest.TestCase):
         self.assertEqual(server.page_updates(server.mark()), ([], None))
 
 
-class OutputReaderTest(unittest.TestCase):
-    def test_interleaved_mangohud_stderr_does_not_kill_the_update_reader(self):
-        # On 2026-11-29 (wall-cranpose-1-second-1), MangoHud's background thread
-        # wrote its stderr error between `eprintln!`'s `"PERF update "` and
-        # `"9\n"`, crashing `App.read` with ValueError and leaving updates stuck
-        # at 8 frames while presents kept running.
-        lines = [
-            b'PERF first_frame\n',
-            b'PERF update 1\n',
-            b'PERF update 8\n',
-            b'PERF update [2026-11-29 02:18:27.974] [MANGOHUD] [error] [cpu.cpp:794] Failed to initialize CPU power data\n',
-            b'9\n',
-            b'PERF update 10\n',
-            b'PERF update 11[2026-11-29 02:18:28.000] [MANGOHUD] [info] trailing\n',
-            b'[2026-11-29 02:18:28.005] prefix PERF update 12 PERF update 13\n',
-        ]
-        with tempfile.TemporaryDirectory() as folder:
-            app = linux.App.__new__(linux.App)
-            app.log = Path(folder) / 'wall-cranpose-1-second-1.log'
-            app.updates = []
-            app.first_frame = None
-            app.lines = []
-            app.read_error = None
-            app.process = argparse.Namespace(stdout=iter(lines))
-            app.read()
-            self.assertIsNone(app.read_error)
-            self.assertIsNotNone(app.first_frame)
-            self.assertEqual([frame for _, frame in app.updates], [1, 8, 10, 11, 12, 13])
-            saved = app.log.read_text()
-            self.assertIn('Failed to initialize CPU power data', saved)
+class MeasureOutputIntegrationTest(unittest.TestCase):
+    def run_measured(self, writer_code, run_s=0.35):
+        class StubCreated:
+            at = None
 
-    def test_unexpected_reader_error_is_recorded_instead_of_dying_silently(self):
-        class BrokenPipe:
-            def __iter__(self):
-                yield b'PERF update 1\n'
-                raise OSError('broken pipe')
+            def __init__(self, _folder):
+                pass
 
-        with tempfile.TemporaryDirectory() as folder:
-            app = linux.App.__new__(linux.App)
-            app.log = Path(folder) / 'broken.log'
-            app.updates = []
-            app.first_frame = None
-            app.lines = []
-            app.read_error = None
-            app.process = argparse.Namespace(stdout=BrokenPipe())
-            app.read()
-            self.assertIsInstance(app.read_error, OSError)
-            self.assertEqual([frame for _, frame in app.updates], [1])
+            def close(self):
+                pass
+
+        class StubControl:
+            def __init__(self, _app):
+                self.stopped = threading.Event()
+
+            def finish(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            bin_dir = root / 'bin'
+            bin_dir.mkdir()
+            shim = bin_dir / 'mangohud'
+            shim.write_text('#!/bin/sh\nexec "$@"\n')
+            shim.chmod(0o755)
+            writer = root / 'writer.py'
+            writer.write_text(writer_code)
+            stage, work, home = root / 'stage', root / 'work', root / 'home'
+            for folder in (stage, work, home):
+                folder.mkdir()
+            args = argparse.Namespace(
+                output=work, display=':0', xauthority='', scenario='wall', tier=20,
+                scale={}, present='uncapped', run=run_s,
+            )
+            with ExitStack() as stack:
+                stack.enter_context(patch.dict(os.environ, {'PATH': f'{bin_dir}:{os.environ.get("PATH", "")}'}))
+                stack.enter_context(patch.dict(linux.APPS, {'stub': [sys.executable, str(writer)]}))
+                stack.enter_context(patch.object(linux, 'wake_display', lambda *_: None))
+                stack.enter_context(patch.object(linux, 'Created', StubCreated))
+                stack.enter_context(patch.object(linux, 'Control', StubControl))
+                stack.enter_context(patch.object(linux, 'display_server', lambda *_: None))
+                stack.enter_context(patch.object(linux, 'machine_ticks', lambda: (0, 1)))
+                stack.enter_context(patch.object(linux, 'tree', lambda *_: set()))
+                stack.enter_context(patch.object(linux, 'tree_ticks', lambda *_: 0))
+                stack.enter_context(patch.object(linux, 'resident_mb', lambda *_: 0.0))
+                stack.enter_context(patch.object(linux, 'attachments', lambda *_: ([], [])))
+                stack.enter_context(patch.object(linux, 'gpu_work', lambda *_: (0.0, [])))
+                stack.enter_context(patch.object(linux, 'window_size', lambda *_: None))
+                stack.enter_context(patch.object(linux, 'outputs', lambda: {}))
+                leg = linux.measure('stub', args, None, stage, 'wall-stub-1-first-1', home)
+                log_text = (work / 'wall-stub-1-first-1.log').read_text()
+                return leg, log_text
+
+    def test_measure_reassembles_eprintln_split_updates_and_counts_every_frame(self):
+        # Reproduces `cranpose-release`'s `eprintln!` 3-write split with MangoHud
+        # stderr interleaved between `"PERF update "` and `"{frame}\n"` through
+        # `measure()` and a real child subprocess. Every frame 1..20 must be
+        # counted with zero drops.
+        writer = """import os, time
+os.write(2, b'PERF first_frame\\n')
+for frame in range(1, 9):
+    os.write(2, f'PERF update {frame}\\n'.encode())
+os.write(2, b'PERF update ')
+os.write(2, b'[2026-11-29 02:18:27.974] [MANGOHUD] [error] [cpu.cpp:794] Failed to initialize CPU power data\\n')
+os.write(2, b'9\\n')
+os.write(2, b'PERF update 10\\n')
+os.write(2, b'PERF update 11')
+os.write(2, b'[2026-11-29 02:18:28.000] [MANGOHUD] [info] trailing\\n')
+os.write(2, b'\\n')
+os.write(2, b'[2026-11-29 02:18:28.005] prefix PERF update 12 PERF update 13\\n')
+os.write(2, b'PERF update ')
+os.write(2, b'[2026-11-29 02:18:28.010] [MANGOHUD] [error] line 1\\n')
+os.write(2, b'[2026-11-29 02:18:28.011] [MANGOHUD] [error] line 2\\n')
+os.write(2, b'14[2026-11-29 02:18:28.012] [MANGOHUD] [info] after\\n')
+os.write(2, b'\\n')
+for frame in range(15, 21):
+    os.write(2, f'PERF update {frame}\\n'.encode())
+time.sleep(10)
+"""
+        leg, log_text = self.run_measured(writer)
+        self.assertEqual(leg['frames'], 20)
+        self.assertEqual(leg['updates_skipped'], 0)
+        self.assertEqual(len(leg['frame_ms']), 20)
+        self.assertEqual(leg['fps'], round(20 / leg['run_s'], 1))
+        self.assertIn('Failed to initialize CPU power data', log_text)
+        self.assertIn('[MANGOHUD] [error] line 2', log_text)
+
+    def test_measure_fails_when_a_split_update_loses_its_frame_number(self):
+        writer = """import os, time
+os.write(2, b'PERF first_frame\\n')
+os.write(2, b'PERF update 1\\n')
+os.write(2, b'PERF update [2026-11-29 02:18:27.974] [MANGOHUD] [error] dropped frame\\n')
+os.write(2, b'PERF update 3\\n')
+time.sleep(10)
+"""
+        with self.assertRaisesRegex(RuntimeError, 'output reader failed'):
+            self.run_measured(writer)
+
+    def test_measure_fails_when_an_incomplete_update_never_finishes(self):
+        writer = """import os, time
+os.write(2, b'PERF first_frame\\n')
+os.write(2, b'PERF update 1\\n')
+os.write(2, b'PERF update [2026-11-29 02:18:27.974] [MANGOHUD] [error] truncated\\n')
+time.sleep(10)
+"""
+        with self.assertRaisesRegex(RuntimeError, 'incomplete PERF update'):
+            self.run_measured(writer, run_s=0.25)
 
 
 if __name__ == '__main__':

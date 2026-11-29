@@ -792,6 +792,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_ab_decisions.py
     python3 benchmarks/compose-vs-cranpose/tests/test_desktop_accounting.py
     python3 benchmarks/compose-vs-cranpose/tests/test_linux_mangohud.py
+    cargo test --manifest-path benchmarks/compose-vs-cranpose/perf-data/Cargo.toml
     python3 scripts/esp32/board_ab_test.py
     python3 scripts/esp32/hot_code_test.py
     python3 scripts/esp32/nightly_test.py
