@@ -1,12 +1,12 @@
 use cranpose_ui_graphics::Rect;
 
-use super::ResolvedComposite;
+use super::{FirstRun, ResolvedComposite};
 use crate::scene::{RRectShadowDraw, RunDraw, TextDraw};
 
 pub(super) enum Item<'a> {
     /// A run, the window of its records the segment draws, and its draw
     /// bounds: see [`op_bounds::run_draw_bounds`].
-    Run(&'a RunDraw, Option<std::ops::Range<u32>>, Rect),
+    Run(&'a RunDraw, Option<FirstRun>, Rect),
     Image(usize),
     /// A text with its logical geometry: see
     /// [`crate::render::text_logical_geometry_for_draw`].

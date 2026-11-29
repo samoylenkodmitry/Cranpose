@@ -49,7 +49,7 @@ fn shadow_run_items_preserve_geometry_culling_and_first_run_window() {
         composites: &[],
         offset: [0.0, 0.0],
         scissor: None,
-        first_run_window: Some(1..2),
+        first_run_window: Some(FirstRun::Window(1..2)),
         transform: SegmentTransform::IDENTITY,
         scale: 1.0,
     };
@@ -70,7 +70,7 @@ fn shadow_run_items_preserve_geometry_culling_and_first_run_window() {
         panic!("expected the ordinary run")
     };
     assert!(std::ptr::eq(*ordinary, &scene.runs[0]));
-    assert_eq!(*window, Some(1..2));
+    assert_eq!(*window, Some(FirstRun::Window(1..2)));
     let Item::Run(shadow, window, _) = &items[1] else {
         panic!("expected the visible shadow run")
     };

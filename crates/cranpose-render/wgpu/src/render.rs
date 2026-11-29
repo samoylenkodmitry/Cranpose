@@ -580,7 +580,7 @@ pub(crate) struct GpuRenderer {
     pub(crate) surface_atlases: crate::frame::SurfaceAtlases,
     text: TextResources,
     pub(crate) viewport_uniforms: ViewportUniforms,
-    run_store: RunStore,
+    pub(crate) run_store: RunStore,
     images: ImageTextures,
     /// How run tables and retained glyph runs reach the GPU, and whether
     /// kept layer surfaces stay in their atlas: see [`UploadMode::copy_free`].

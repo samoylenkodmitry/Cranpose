@@ -41,7 +41,7 @@ mod pass_target;
 pub(crate) use pass_target::PassTarget;
 mod pass_segment;
 use pass_segment::joins_members;
-pub(crate) use pass_segment::{PassSegment, SegmentLayout};
+pub(crate) use pass_segment::{FirstRun, PassSegment, SegmentLayout};
 mod resolved_composite;
 pub(crate) use resolved_composite::{ResolvedComposite, ResolvedCompositeKind, SourceContent};
 mod encode_pass;
@@ -253,16 +253,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         self.items(renderer, &mut items, &run, scratch)
     }
 
-    /// Draws `members`, segments side by side that [`is_member`] lets share
-    /// one binding, without their scissors: the binding draws the target's
-    /// own space, each member's records, glyphs and images move into it by
-    /// the member's offset, and a draw that may reach past a member's
-    /// scissor keeps to it. A glyph or image quad moves on the CPU by the
-    /// one subtraction the vertex stage made of it, so it lands where it
-    /// did. Their ops go in lockstep, every member's first, then every
-    /// member's second, so members drawn from one template, as an atlas's
-    /// cards are, fill each batch together; no pixel of one is another's,
-    /// so the order between them shows nowhere.
+    // Draws side-by-side atlas members in lockstep under one shared binding.
     fn members(
         &mut self,
         renderer: &mut GpuRenderer,
@@ -351,16 +342,14 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         Ok(())
     }
 
-    /// Draws what the open binding still holds; the next segment binds
-    /// afresh.
+    // Draws what the open binding still holds; the next segment binds afresh.
     fn finish(&mut self, renderer: &mut GpuRenderer, scratch: &mut PassScratch) {
         if let Some(open) = self.open.take() {
             self.flush(renderer, open, scratch);
         }
     }
 
-    /// Opens the arena chunk shapes append to next, its records placed
-    /// next in the pass's order.
+    // Opens the arena chunk shapes append to next.
     fn open_chunk(&mut self, renderer: &mut GpuRenderer) -> usize {
         let open = renderer.open_arena();
         self.chunk = Some(open);
@@ -370,9 +359,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         open
     }
 
-    /// The uniform slot the open chunk's batches bind: the segment's, or in a
-    /// pass with a depth buffer one that places the chunk's records from its
-    /// base in the pass's order.
+    // The uniform slot the open chunk's batches bind.
     fn chunk_uniform_slot(&mut self, renderer: &mut GpuRenderer, binding: SegmentBinding) -> usize {
         if let Some(slot) = self.chunk_slot {
             return slot;
@@ -457,8 +444,14 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let mut runs = std::mem::take(&mut self.held_runs);
         for held in runs.drain(..) {
             let mut reach = RunReach::new(held.draw, held.bounds, &held.run);
-            let window = held.window.unwrap_or(0..u32::MAX);
-            self.append_run(renderer, (held.draw, window), &mut reach, &held.run);
+            let (snapped, window) = FirstRun::split(held.window);
+            if let Some(color) = snapped {
+                self.append_run(renderer, (held.draw, 0..1), &mut reach, &held.run);
+                renderer.run_store.recolor_last_arena_body(color);
+            }
+            if held.draw.record_count() > window.start {
+                self.append_run(renderer, (held.draw, window), &mut reach, &held.run);
+            }
         }
         self.held_runs = runs;
         let base = self.chunk.map(|open| {
@@ -774,7 +767,14 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                     self.draw_held(renderer, run.binding, scratch);
                 }
             }
-            let window = window.unwrap_or(0..u32::MAX);
+            let (snapped, window) = FirstRun::split(window);
+            if let Some(color) = snapped {
+                self.append_run(renderer, (draw, 0..1), &mut reach, run);
+                renderer.run_store.recolor_last_arena_body(color);
+                if draw.record_count() <= 1 {
+                    continue;
+                }
+            }
             if !stored {
                 self.append_run(renderer, (draw, window), &mut reach, run);
                 continue;

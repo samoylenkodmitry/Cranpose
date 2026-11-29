@@ -30,6 +30,7 @@ enum First {
     Radial,
     RadialFiveStops,
     Solid,
+    HalfGrey,
     OtherRadial,
     TranslucentStop,
     RepeatedTile,
@@ -118,6 +119,7 @@ fn primitives(spec: Spec, phase: u32) -> Vec<cranpose_ui_graphics::DrawPrimitive
             TileMode::Clamp,
         )),
         First::Solid => scope.draw_rect(Brush::solid(Color::from_rgb_u8(11, 10, 26))),
+        First::HalfGrey => scope.draw_rect(Brush::solid(Color(0.5, 0.5, 0.5, 1.0))),
         First::TranslucentStop => scope.draw_rect(radial(
             vec![
                 (0.0, Color::from_rgb_u8(24, 20, 46)),
@@ -461,6 +463,40 @@ fn a_solid_fill_over_the_whole_page_is_cleared_to_instead_of_drawn() {
             assert_eq!(cleared.prefix_admissions, 0, "a clear caches nothing");
         }
     }
+}
+
+#[test]
+fn a_half_level_grey_page_fill_clears_to_the_snapped_byte() {
+    let Some(mut pair) = Pair::new() else {
+        return;
+    };
+    let page = u64::from(FRAME_WIDTH) * u64::from(FRAME_HEIGHT);
+    let spec = Spec {
+        stars: 0,
+        ..Spec::of(First::HalfGrey).covering_page()
+    };
+    let cleared = support::capture_graph_with_scale(
+        &mut pair.cached,
+        &graph(spec, 0),
+        FRAME_WIDTH,
+        FRAME_HEIGHT,
+        1.0,
+    );
+    let cleared_stats = pair.cached.last_frame_stats().expect("stats");
+    let (_, reference_stats) = pair.frame_within("half grey page fill", spec, 0, 1.0, 0);
+    assert!(
+        cleared_stats.shape_fill_pixels + page / 2 < reference_stats.shape_fill_pixels,
+        "0.5 grey page fill must clear instead of shading: {} against {}",
+        cleared_stats.shape_fill_pixels,
+        reference_stats.shape_fill_pixels
+    );
+    assert_eq!(cleared_stats.prefix_admissions, 0, "a clear caches nothing");
+    let center = (((FRAME_HEIGHT / 2) * FRAME_WIDTH + FRAME_WIDTH / 2) * 4) as usize;
+    assert_eq!(
+        &cleared.pixels[center..center + 4],
+        &[128, 128, 128, 255],
+        "0.5 grey page clear must produce the round-half-up byte 128"
+    );
 }
 
 #[test]
