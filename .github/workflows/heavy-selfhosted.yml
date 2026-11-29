@@ -49,7 +49,6 @@ jobs:
     timeout-minutes: 65
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
-      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -89,7 +88,6 @@ jobs:
     timeout-minutes: 65
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
-      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -139,7 +137,6 @@ jobs:
     timeout-minutes: 65
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
-      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -269,7 +266,6 @@ jobs:
     timeout-minutes: 65
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
-      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -328,7 +324,6 @@ jobs:
     timeout-minutes: 65
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
-      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -357,7 +352,6 @@ jobs:
     timeout-minutes: 65
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
-      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -434,7 +428,6 @@ jobs:
     timeout-minutes: 90
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
-      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -474,7 +467,6 @@ jobs:
     timeout-minutes: 90
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
-      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}

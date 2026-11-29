@@ -305,11 +305,14 @@ class HostLockProcesses(unittest.TestCase):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_work_budget_accumulates_across_steps(self):
-        budget_file = self.root / "work-accum"
+        runner_temp = self.root / "runner-temp"
+        runner_temp.mkdir()
+        self.env.pop("CRANPOSE_HOST_WORK_BUDGET_FILE", None)
+        self.env["RUNNER_TEMP"] = str(runner_temp)
         self.env["CRANPOSE_HOST_WORK_BUDGET_SECS"] = "1.2"
-        self.env["CRANPOSE_HOST_WORK_BUDGET_FILE"] = str(budget_file)
         first = self.start("--shared", "import time; time.sleep(0.5)")
         self.assert_success(first)
+        self.assertTrue((runner_temp / "cranpose-host-work-secs").exists())
         second = self.start("--shared", "import time; time.sleep(3.0)")
         output, _ = second.communicate(timeout=5)
         self.assertEqual(second.returncode, 124, output)

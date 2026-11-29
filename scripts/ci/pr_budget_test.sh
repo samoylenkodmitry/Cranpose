@@ -79,7 +79,6 @@ def judge(path, name, attrs, job_lines, workflow_env):
 
     if uses_host_lock:
         budget_secs_raw = job_env.get("CRANPOSE_HOST_WORK_BUDGET_SECS")
-        budget_file = job_env.get("CRANPOSE_HOST_WORK_BUDGET_FILE")
         if budget_secs_raw is None or not budget_secs_raw.isdigit():
             failures.append(
                 f"{path.name}:{name} uses with_host_lock.sh without an integer CRANPOSE_HOST_WORK_BUDGET_SECS"
@@ -87,10 +86,6 @@ def judge(path, name, attrs, job_lines, workflow_env):
         elif int(budget_secs_raw) > WORK_BUDGET_SECS:
             failures.append(
                 f"{path.name}:{name} allows {budget_secs_raw}s of work (max {WORK_BUDGET_SECS}s)"
-            )
-        if not budget_file:
-            failures.append(
-                f"{path.name}:{name} uses with_host_lock.sh without CRANPOSE_HOST_WORK_BUDGET_FILE"
             )
         max_wall = LOCK_WALL_BUDGET_MIN
     else:

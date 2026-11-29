@@ -55,8 +55,6 @@ jobs:
     # runner beside samarch-1's two.
     runs-on: [self-hosted, Linux, cranpose-linux]
     timeout-minutes: 65
-    env:
-      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -164,8 +162,6 @@ jobs:
     # Needs no GPU and no Emscripten, so samarch's overflow runner can take it.
     runs-on: [self-hosted, Linux, cranpose-linux]
     timeout-minutes: 65
-    env:
-      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -231,8 +227,6 @@ jobs:
     # Runs headless wgpu and EGL integration tests, which need samarch-1's GPU.
     runs-on: [self-hosted, Linux, cranpose-heavy]
     timeout-minutes: 65
-    env:
-      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -266,8 +260,6 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, cranpose-heavy]
     timeout-minutes: 65
-    env:
-      CRANPOSE_HOST_WORK_BUDGET_FILE: ${{ runner.temp }}/host-work-secs
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
