@@ -91,8 +91,6 @@ pub(crate) struct RendererFrontend {
     // a frame draws the stand-ins of the frame its target holds again only
     // once the count moved. `None` while no renderer counts them.
     pub(crate) landings: Option<u64>,
-    // Offline swapchain damage-planning state for GPU-free presenting benches.
-    present_sim: Option<Box<(crate::render::PresentDamage, u32)>>,
 }
 
 impl RendererFrontend {
@@ -172,7 +170,6 @@ impl RendererFrontend {
             surface_epoch: 0,
             backdrops: false,
             landings: None,
-            present_sim: None,
         }
     }
 
@@ -724,47 +721,6 @@ impl RendererFrontend {
         stats.scene_graph_heap_bytes = self.scene.store().heap_bytes();
         stats.scene_hits = self.scene.hit_storage();
         stats.producer_damage_allocations = self.damage_pool.allocations();
-        if let Some(sim) = self.present_sim.as_deref() {
-            stats.render_damage_allocations = sim.0.pool.allocations();
-        }
-    }
-
-    // Runs `packet` through `PresentDamage::simulate_swapchain_present` on a
-    // kept swapchain of `images` images and folds the returns back in. If the
-    // image refuses a culled packet, rebuilds and presents the whole packet.
-    pub(crate) fn present_held_packet(
-        &mut self,
-        mut packet: FramePacket,
-        images: u32,
-    ) -> PresentOutcome {
-        let images = images.max(1);
-        let (width, height) = packet.viewport;
-        let (renderer_epoch, surface_epoch) = (packet.renderer_epoch, packet.surface_epoch);
-        loop {
-            let sim = self
-                .present_sim
-                .get_or_insert_with(|| Box::new((crate::render::PresentDamage::default(), 0)));
-            let index = sim.1 % images;
-            let image = crate::frame::PresentedImage {
-                index,
-                kept: true,
-                images,
-            };
-            let returns = sim.0.simulate_swapchain_present(packet, image);
-            let outcome = returns.outcome;
-            if outcome == PresentOutcome::Presented {
-                sim.1 = sim.1.wrapping_add(1);
-            }
-            self.apply_returns(returns);
-            if outcome != PresentOutcome::Cancelled(CancelReason::NeedsWhole) {
-                return outcome;
-            }
-            let Some(whole) = self.build_frame_packet(width, height, renderer_epoch, surface_epoch)
-            else {
-                return outcome;
-            };
-            packet = whole;
-        }
     }
 
     pub(crate) fn apply_returns(&mut self, returns: RenderReturns) {

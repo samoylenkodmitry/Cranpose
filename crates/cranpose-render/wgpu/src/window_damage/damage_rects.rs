@@ -216,12 +216,15 @@ impl std::ops::Deref for OwnedRects {
     }
 }
 
-// Bounded pool of uniquely owned `Arc<OwnedRects>` buffers recycled on the
-// thread that created them so sharing immutable damage across producer and
-// present histories allocates only during warmup.
+// Bounded pool of `Arc<OwnedRects>` buffers recycled on the thread that
+// created them so sharing immutable damage across producer and present
+// histories allocates only during warmup. Buffers whose handles temporarily
+// cross to a reader (such as `HeldWindow::stand_ins`) stay in `retained` until
+// their readers drop them and `Arc::strong_count` returns to 1.
 pub(crate) struct DamageRectsPool {
     owner: PoolOwner,
     spare: Vec<Arc<OwnedRects>>,
+    retained: Vec<Arc<OwnedRects>>,
     allocations: u64,
 }
 
@@ -230,6 +233,7 @@ impl DamageRectsPool {
         Self {
             owner: PoolOwner::Producer,
             spare: Vec::new(),
+            retained: Vec::new(),
             allocations: 0,
         }
     }
@@ -238,6 +242,7 @@ impl DamageRectsPool {
         Self {
             owner: PoolOwner::Render,
             spare: Vec::new(),
+            retained: Vec::new(),
             allocations: 0,
         }
     }
@@ -251,22 +256,85 @@ impl DamageRectsPool {
     }
 
     pub(crate) fn take(&mut self) -> Arc<OwnedRects> {
-        while let Some(mut buf) = self.spare.pop() {
-            if let Some(owned) = Arc::get_mut(&mut buf) {
-                owned.rects.clear();
-                return buf;
-            }
+        if let Some(buf) = self.pop_spare() {
+            return buf;
+        }
+        self.reclaim_retained();
+        if let Some(buf) = self.pop_spare() {
+            return buf;
         }
         self.allocations += 1;
         Arc::new(OwnedRects::empty(self.owner))
     }
 
+    fn pop_spare(&mut self) -> Option<Arc<OwnedRects>> {
+        while let Some(mut buf) = self.spare.pop() {
+            if let Some(owned) = Arc::get_mut(&mut buf) {
+                owned.rects.clear();
+                return Some(buf);
+            }
+        }
+        None
+    }
+
+    fn reclaim_retained(&mut self) {
+        let mut index = 0;
+        while index < self.retained.len() {
+            if Arc::strong_count(&self.retained[index]) == 1 {
+                let buf = self.retained.swap_remove(index);
+                if self.spare.len() < MAX_POOLED_RECTS {
+                    self.spare.push(buf);
+                }
+            } else {
+                index += 1;
+            }
+        }
+    }
+
     pub(crate) fn give(&mut self, buf: Arc<OwnedRects>) {
-        if buf.owner == self.owner
-            && Arc::strong_count(&buf) == 1
-            && self.spare.len() < MAX_POOLED_RECTS
+        if buf.owner != self.owner {
+            return;
+        }
+        if Arc::strong_count(&buf) == 1 {
+            if self.spare.len() < MAX_POOLED_RECTS {
+                self.spare.push(buf);
+            }
+            return;
+        }
+        if let Some(index) = self
+            .retained
+            .iter()
+            .position(|held| Arc::ptr_eq(held, &buf))
         {
-            self.spare.push(buf);
+            drop(buf);
+            if Arc::strong_count(&self.retained[index]) == 1 {
+                let reclaimed = self.retained.swap_remove(index);
+                if self.spare.len() < MAX_POOLED_RECTS {
+                    self.spare.push(reclaimed);
+                }
+            }
+            return;
+        }
+        self.retain(buf);
+    }
+
+    // Keeps a render-owned handle in bounded storage until every cross-thread
+    // reader drops its clone so the next `take` reclaims it without allocating.
+    pub(crate) fn retain(&mut self, buf: Arc<OwnedRects>) {
+        if buf.owner != self.owner || self.retained.iter().any(|held| Arc::ptr_eq(held, &buf)) {
+            return;
+        }
+        self.reclaim_retained();
+        if self.retained.len() < MAX_POOLED_RECTS {
+            self.retained.push(buf);
+        }
+    }
+
+    pub(crate) fn retain_damage(&mut self, damage: &Damage) {
+        if let Damage::Part(rects) = damage
+            && let Some(buf) = rects.arc()
+        {
+            self.retain(Arc::clone(buf));
         }
     }
 
@@ -374,6 +442,10 @@ impl SharedRects {
         self.0
             .as_deref()
             .map_or_else(|| rects.is_empty(), |owned| owned.rects.covers(rects))
+    }
+
+    pub(crate) fn arc(&self) -> Option<&Arc<OwnedRects>> {
+        self.0.as_ref()
     }
 
     pub(crate) fn into_arc(self) -> Option<Arc<OwnedRects>> {

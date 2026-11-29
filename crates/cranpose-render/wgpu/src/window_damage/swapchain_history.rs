@@ -133,7 +133,9 @@ impl SwapchainHistory {
                                 parts.make_mut(pool).add_all(more);
                             }
                         }
-                        (stand_ins, _) => *stand_ins = Damage::Full,
+                        (stand_ins, _) => {
+                            pool.give_damage(std::mem::replace(stand_ins, Damage::Full));
+                        }
                     }
                 }
                 None => window = Some(image),

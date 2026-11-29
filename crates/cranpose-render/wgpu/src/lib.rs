@@ -943,11 +943,6 @@ impl WgpuRenderer {
     }
 
     #[doc(hidden)]
-    pub fn present_held_packet(&mut self, packet: HeldFramePacket, images: u32) -> PresentOutcome {
-        self.frontend.present_held_packet(packet.0, images)
-    }
-
-    #[doc(hidden)]
     pub fn render_held_packet_for_tests(
         &mut self,
         texture: &wgpu::Texture,

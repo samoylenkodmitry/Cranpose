@@ -47,11 +47,12 @@
 # chunk compaction (`keep_live_runs`), whose copies differ by 2,920 B from
 # run to run of one binary for a reason not yet known (#2247).
 # The ticker-present rows come from three runs on samarch-1 at the head of
-# #2568 (shared pooled DamageRects over a 3-image kept swapchain); copied keeps
-# ticker's 2,920 B keep_live_runs spread. The copied budgets of wall-t20,
-# gauntlet-t16, gauntlet-t12, feed, ticker, particles, layers, grid,
-# grid-layer, deep, deep-layer and charts were lowered by #2568 from its ledger
-# A/B on main 5185eb775.
+# #2568 (shared pooled DamageRects on the real headless 3-image swapchain
+# presenting path: WgpuRenderer::init_gpu + render_swapchain_image_for_tests;
+# -36,571 B/f vs main 5185eb775: 295,008 -> 258,437 B/f across 3 repeats).
+# The copied budgets of wall-t20, gauntlet-t16, gauntlet-t12, feed, ticker,
+# particles, layers, grid, grid-layer, deep, deep-layer and charts were
+# lowered by #2568 from its ledger A/B on main 5185eb775.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -95,11 +96,11 @@ ticker           realloc                      0.05       0.00
 ticker           live                        16.18       0.53
 ticker           copied                      26001       2920
 ticker           realloc_bytes                1783          0
-ticker-present   malloc                     303.30       0.10
-ticker-present   realloc                      0.05       0.00
-ticker-present   live                        16.25       0.10
-ticker-present   copied                      26177       2920
-ticker-present   realloc_bytes                1783          0
+ticker-present   malloc                     387.03       0.07
+ticker-present   realloc                     29.00       0.00
+ticker-present   live                        16.92       0.47
+ticker-present   copied                     258437          0
+ticker-present   realloc_bytes               35417          0
 particles        malloc                       0.05       0.00
 particles        realloc                      0.02       0.00
 particles        live                         0.00       0.00

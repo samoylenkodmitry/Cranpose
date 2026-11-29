@@ -7,12 +7,10 @@ use super::{FrameOutput, FrameRoot, GpuRenderer, OutputMode, surface_is_direct_r
 use crate::{
     frame::{
         ClearedImages, Damage, DamageRects, DamageRectsPool, FrameDamages, FrameWindow, Held,
-        ImageContent, OwnSake, OwnedRects, PresentedImage, Repaint, SharedRects, Since,
-        StandInPixels, SwapchainHistory, keeps_copy, whole_when_lighter,
+        ImageContent, OwnSake, OwnedRects, PresentedImage, Repaint, Since, StandInPixels,
+        SwapchainHistory, keeps_copy, whole_when_lighter,
     },
-    frame_packet::{
-        CancelReason, FramePacket, FrameSceneStorage, HeldWindow, PresentOutcome, RenderReturns,
-    },
+    frame_packet::{CancelReason, FramePacket, HeldWindow, RenderReturns},
     gpu_stats::{FrameDamage, FrameStats},
     offscreen::OffscreenTarget,
     target_state::{DrawnKind, TargetDrawn},
@@ -132,73 +130,6 @@ impl PresentDamage {
         };
         let keeper = Keeper::Cleared { keeping, image };
         Some(FrameDamagePlan::new(since, keeper, held).whole(&mut self.pool))
-    }
-
-    // Runs the swapchain damage-planning and `RenderReturns` recycling path on
-    // `packet` without a GPU, for offline presenting-path benchmarks.
-    pub(crate) fn simulate_swapchain_present(
-        &mut self,
-        packet: FramePacket,
-        image: PresentedImage,
-    ) -> RenderReturns {
-        let viewport = packet.viewport;
-        let setting = packet.debug_toggles;
-        let (shown, displaced) = self.shows(&packet, viewport, setting, 0);
-        if shown {
-            return RenderReturns {
-                scene: Some(FrameSceneStorage {
-                    root: packet.root,
-                    overlay: packet.overlay,
-                }),
-                frame_id: packet.frame_id,
-                outcome: PresentOutcome::Unchanged,
-                recycled_damage: displaced,
-                recycled_culled: packet.culled.and_then(SharedRects::into_arc),
-                ..RenderReturns::default()
-            };
-        }
-        self.swapchain.begin(packet.surface_epoch, &mut self.pool);
-        let mut returns = RenderReturns {
-            frame_id: packet.frame_id,
-            recycled_damage: displaced,
-            ..RenderReturns::default()
-        };
-        let frame = FrameWindow {
-            packet: &packet,
-            viewport,
-            setting,
-            landings: 0,
-        };
-        let plan = self.straight_damage(&frame, ImageContent::Numbered(image));
-        if !admits(plan.as_ref(), &packet) {
-            if let Some(plan) = plan {
-                plan.recycle(&mut self.pool);
-            }
-            GpuRenderer::cancel_packet(packet, CancelReason::NeedsWhole, &mut returns);
-            return returns;
-        }
-        returns.target = plan.as_ref().map(|plan| plan.drawn(&packet));
-        returns.recycled_culled = packet.culled.and_then(SharedRects::into_arc);
-        returns.scene = Some(FrameSceneStorage {
-            root: packet.root,
-            overlay: packet.overlay,
-        });
-        returns.held = plan.and_then(|plan| {
-            let held = plan
-                .held_with(FrameStandIns::None, &mut self.pool)
-                .with_stand_in_pixels(StandInPixels::Final);
-            plan.keep(
-                Some(held),
-                Keepers {
-                    composition: None,
-                    swapchain: &mut self.swapchain,
-                    cleared: &mut self.cleared,
-                    pool: &mut self.pool,
-                },
-            )
-        });
-        returns.outcome = PresentOutcome::Presented;
-        returns
     }
 }
 
@@ -378,6 +309,9 @@ impl FrameDamagePlan {
                 }
             }
         };
+        if let Some(window) = &result {
+            pool.retain_damage(&window.stand_ins);
+        }
         pool.give_damage(damage);
         pool.give_repaint(repaint);
         pool.give_damage(stand_ins);
