@@ -128,3 +128,224 @@ fn a_frame_of_more_texts_than_the_cache_floor_keeps_every_run_for_the_next() {
         "later frames take every run from the cache"
     );
 }
+
+// At 13 sp, 10 'B' glyphs place 'H' at local x = 84.49999237, which crosses a
+// half-pixel boundary when added to integer origin 64 before rounding.
+const BOUNDARY_SAMPLE: &str = "BBBBBBBBBBH";
+const BOUNDARY_ORIGIN_X: u32 = 64;
+const BOUNDARY_ORIGIN_Y: u32 = 8;
+const BOUNDARY_BOX_W: u32 = 130;
+const BOUNDARY_BOX_H: u32 = 24;
+
+fn boundary_rect(x: u32) -> Rect {
+    Rect {
+        x: x as f32,
+        y: BOUNDARY_ORIGIN_Y as f32,
+        width: BOUNDARY_BOX_W as f32,
+        height: BOUNDARY_BOX_H as f32,
+    }
+}
+
+fn crop_boundary_box(pixels: &[u8], start_x: u32) -> Vec<u8> {
+    let box_w = BOUNDARY_BOX_W as usize;
+    let box_h = BOUNDARY_BOX_H as usize;
+    let start_y = BOUNDARY_ORIGIN_Y as usize;
+    let mut out = Vec::with_capacity(box_w * box_h * 4);
+    for row in start_y..start_y + box_h {
+        let from = (row * WIDTH as usize + start_x as usize) * 4;
+        out.extend_from_slice(&pixels[from..from + box_w * 4]);
+    }
+    out
+}
+
+fn paint_boundary_static_software(origin_x: u32) -> Vec<u8> {
+    use cranpose_render_common::{
+        glyph_mask::GlyphMaskCache,
+        text_canvas::{TextPixelRows, TextPixelWindow},
+        text_fonts::TextFonts,
+        text_raster::{TextRasterRequest, paint_text},
+    };
+    use cranpose_ui::{
+        AppContext, TextLayoutOptions,
+        text::{AnnotatedString, SpanStyle, TextStyle, TextUnit},
+    };
+
+    let mut pixels = vec![[0u8, 0, 0, 255]; (BOUNDARY_BOX_W as usize) * (BOUNDARY_BOX_H as usize)];
+    let style = TextStyle::from_span_style(SpanStyle {
+        color: Some(Color::WHITE),
+        font_size: TextUnit::Sp(13.0),
+        ..Default::default()
+    });
+    let fonts = TextFonts::from_fonts_or_default(&[support::TEST_FONT]);
+    let annotated = AnnotatedString::from(BOUNDARY_SAMPLE);
+    let prepared = AppContext::new().enter(|| {
+        cranpose_ui::text::set_text_fonts(fonts.resolver());
+        cranpose_ui::text::prepare_text_layout(
+            &annotated,
+            &style,
+            TextLayoutOptions::default(),
+            None,
+        )
+    });
+    let painted = paint_text(
+        TextRasterRequest::new(
+            &prepared.layout,
+            &annotated,
+            boundary_rect(origin_x),
+            &style,
+            Color::WHITE,
+            1.0,
+        ),
+        Some(&mut GlyphMaskCache::with_capacity_at_least_one(64)),
+        TextPixelWindow {
+            pixels: TextPixelRows::Rgba(&mut pixels),
+            stride: BOUNDARY_BOX_W as usize,
+            width: BOUNDARY_BOX_W,
+            height: BOUNDARY_BOX_H,
+        },
+    );
+    assert!(
+        painted,
+        "static software path paints directly into RGBA window"
+    );
+    pixels.into_flattened()
+}
+
+#[test]
+fn text_at_integer_origin_draws_same_bytes_after_cache_eviction() {
+    let mut renderer = match support::headless_renderer_unencoded() {
+        Ok(renderer) => renderer,
+        Err(err) => {
+            eprintln!("skipping eviction rounding test: headless WGPU init failed: {err}");
+            return;
+        }
+    };
+    let mut draw = |graph: &LayerNode| {
+        renderer.scene_mut().describe(graph);
+        let pixels = renderer
+            .capture_frame_with_scale(WIDTH, HEIGHT, 1.0)
+            .expect("frame renders")
+            .pixels;
+        let collected = renderer
+            .last_frame_stats()
+            .expect("frame stats")
+            .text_glyph_runs_collected;
+        (pixels, collected)
+    };
+
+    let at_zero_node = text_node(11, BOUNDARY_SAMPLE, boundary_rect(0), 13.0);
+    let mut at_offset_node = at_zero_node.clone();
+    if let RenderNode::Primitive(entry) = &mut at_offset_node
+        && let PrimitiveNode::Text(text) = &mut entry.node
+    {
+        text.rect = boundary_rect(BOUNDARY_ORIGIN_X);
+    }
+    let at_zero_graph = page(vec![at_zero_node]);
+    let at_offset_graph = page(vec![at_offset_node]);
+    let blank = page(vec![]);
+
+    let (at_zero, collected) = draw(&at_zero_graph);
+    assert_eq!(collected, 1, "first frame collects run at origin 0");
+    let (before_eviction, collected) = draw(&at_offset_graph);
+    assert_eq!(collected, 0, "moved text reuses cached glyph run");
+
+    for _ in 0..35 {
+        let _: (Vec<u8>, u32) = draw(&blank);
+    }
+
+    let (after_eviction, collected) = draw(&at_offset_graph);
+    drop(renderer);
+    assert_eq!(
+        collected, 1,
+        "idle frames evict the cached glyph run so origin {BOUNDARY_ORIGIN_X} collects fresh"
+    );
+    assert_eq!(
+        after_eviction, before_eviction,
+        "text at integer origin {BOUNDARY_ORIGIN_X} must draw the same pixels before and after cache eviction"
+    );
+    assert_eq!(
+        crop_boundary_box(&after_eviction, BOUNDARY_ORIGIN_X),
+        crop_boundary_box(&at_zero, 0),
+        "atlas text at integer origin {BOUNDARY_ORIGIN_X} must match origin 0 byte for byte"
+    );
+}
+
+#[test]
+fn atlas_and_software_text_paths_draw_same_bytes_at_integer_origin() {
+    use cranpose_ui::text::{ParagraphStyle, SpanStyle, TextMotion, TextStyle, TextUnit};
+
+    let (atlas_pixels, atlas_stats, software_pixels, software_stats, zero_pixels) = {
+        let mut renderer = match support::headless_renderer_unencoded() {
+            Ok(renderer) => renderer,
+            Err(err) => {
+                eprintln!("skipping atlas/software parity test: headless WGPU init failed: {err}");
+                return;
+            }
+        };
+        let atlas_node = text_node(21, BOUNDARY_SAMPLE, boundary_rect(BOUNDARY_ORIGIN_X), 13.0);
+        let mut software_node =
+            text_node(22, BOUNDARY_SAMPLE, boundary_rect(BOUNDARY_ORIGIN_X), 13.0);
+        if let RenderNode::Primitive(entry) = &mut software_node
+            && let PrimitiveNode::Text(text) = &mut entry.node
+        {
+            text.text_style = std::sync::Arc::new(TextStyle {
+                span_style: SpanStyle {
+                    color: Some(Color::WHITE),
+                    font_size: TextUnit::Sp(13.0),
+                    ..Default::default()
+                },
+                paragraph_style: ParagraphStyle {
+                    text_motion: Some(TextMotion::Animated),
+                    ..Default::default()
+                },
+            });
+        }
+
+        renderer.scene_mut().describe(&page(vec![atlas_node]));
+        let atlas_pixels = renderer
+            .capture_frame_with_scale(WIDTH, HEIGHT, 1.0)
+            .expect("atlas frame renders")
+            .pixels;
+        let atlas_stats = renderer.last_frame_stats().expect("atlas stats");
+
+        renderer.scene_mut().describe(&page(vec![software_node]));
+        let software_pixels = renderer
+            .capture_frame_with_scale(WIDTH, HEIGHT, 1.0)
+            .expect("software fallback frame renders")
+            .pixels;
+        let software_stats = renderer.last_frame_stats().expect("software stats");
+
+        let zero_node = text_node(23, BOUNDARY_SAMPLE, boundary_rect(0), 13.0);
+        renderer.scene_mut().describe(&page(vec![zero_node]));
+        let zero_pixels = renderer
+            .capture_frame_with_scale(WIDTH, HEIGHT, 1.0)
+            .expect("origin zero frame renders")
+            .pixels;
+        drop(renderer);
+        (
+            atlas_pixels,
+            atlas_stats,
+            software_pixels,
+            software_stats,
+            zero_pixels,
+        )
+    };
+    assert_eq!(atlas_stats.text_glyph_runs_collected, 1);
+    assert_eq!(atlas_stats.text_image_cache_misses, 0);
+    assert_eq!(software_stats.text_image_cache_misses, 1);
+
+    assert_eq!(
+        atlas_pixels, software_pixels,
+        "atlas path and software fallback path must draw identical bytes at integer origin {BOUNDARY_ORIGIN_X}"
+    );
+    assert_eq!(
+        crop_boundary_box(&software_pixels, BOUNDARY_ORIGIN_X),
+        crop_boundary_box(&zero_pixels, 0),
+        "software fallback path at integer origin {BOUNDARY_ORIGIN_X} must match atlas origin 0 byte for byte"
+    );
+    assert_eq!(
+        crop_boundary_box(&atlas_pixels, BOUNDARY_ORIGIN_X),
+        paint_boundary_static_software(BOUNDARY_ORIGIN_X),
+        "GPU atlas path and static software path must draw identical bytes at integer origin {BOUNDARY_ORIGIN_X}"
+    );
+}

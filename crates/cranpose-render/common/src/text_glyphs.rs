@@ -8,10 +8,10 @@ use cranpose_ui::{
     Brush, Color,
     text::{
         FontStyle, FontWeight, RangeStyle, RenderString, Shadow, SpanBoundaries, SpanStyle,
-        TextDrawStyle, TextMotion, TextStyle,
+        TextDrawStyle, TextStyle,
     },
 };
-use cranpose_ui_graphics::{Point, whole};
+use cranpose_ui_graphics::whole;
 use smallvec::SmallVec;
 
 use crate::{glyph_mask::GlyphRaster, layer_paint::LayerPaint, text_raster::TextRasterRequest};
@@ -233,34 +233,30 @@ impl SpanPaints {
     }
 }
 
-/// A glyph of a text placed on the device's pixels.
+// A glyph of a text placed in whole device pixels from the text's top left
+// corner.
 pub(crate) struct PlacedGlyph<'a> {
     pub(crate) typeface: &'a Typeface,
     pub(crate) glyph: GlyphId,
     // Device pixels per em.
     pub(crate) size: f32,
     pub(crate) raster: GlyphRaster,
-    // The glyph's origin on the device's pixels: whole pixels for a static
-    // text, whole pixels from `origin` for one in motion.
-    pub(crate) x: f32,
-    pub(crate) y: f32,
+    // The glyph's origin in whole device pixels from the text's top left
+    // corner.
+    pub(crate) x: i32,
+    pub(crate) y: i32,
     pub(crate) paint: &'a SpanPaint,
 }
 
-/// Calls `visit` with each glyph `layout` draws, its top left corner at
-/// `origin` in device pixels, `scale` device pixels a layout pixel, in the
-/// paint `paints` give it.
+// Calls `visit` with each glyph `layout` draws, placed in whole device pixels
+// from the text's top left corner at `scale` device pixels a layout pixel, in
+// the paint `paints` give it.
 pub(crate) fn visit_placed_glyphs<'a>(
     layout: &'a TextLayout,
     paints: &'a SpanPaints,
-    (origin, scale): (Point, f32),
-    motion: TextMotion,
+    scale: f32,
     mut visit: impl FnMut(PlacedGlyph<'a>),
 ) {
-    let place = |value: f32, from: f32| match motion {
-        TextMotion::Static => whole::round(from + value * scale),
-        TextMotion::Animated => from + whole::round(value * scale),
-    };
     for line in 0..layout.line_count() {
         for run in layout.glyph_runs(line) {
             let size = run.size * scale;
@@ -280,8 +276,8 @@ pub(crate) fn visit_placed_glyphs<'a>(
                     glyph: glyph.id,
                     size,
                     raster,
-                    x: place(glyph.x, origin.x),
-                    y: place(glyph.y, origin.y),
+                    x: whole::to_i32(whole::round(glyph.x * scale)),
+                    y: whole::to_i32(whole::round(glyph.y * scale)),
                     paint,
                 });
             }
