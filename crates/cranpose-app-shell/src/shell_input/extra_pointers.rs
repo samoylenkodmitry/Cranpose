@@ -90,10 +90,13 @@ where
 {
     /// Dispatches an event for a secondary pointer (`pointer_id != 0`).
     ///
-    /// Multi-touch gestures act on the element the first finger grabbed, so
-    /// secondary pointers are routed to the hit path captured by the primary
-    /// pointer's Down. They carry no hover/click semantics and are ignored
-    /// when no primary gesture is in progress.
+    /// A finger that lands on what the primary finger grabbed, or on
+    /// nothing, joins the primary gesture: its events reach the primary
+    /// pointer's hit path, as a pinch needs. A finger that lands on another
+    /// element takes that element as its own gesture, as a second key of a
+    /// keyboard does, and its later events reach only it. A joined finger
+    /// carries no hover/click semantics and is ignored when no primary
+    /// gesture is in progress.
     ///
     /// Returns `true` when the event was dispatched to at least one target.
     pub fn secondary_pointer_pressed(
@@ -151,6 +154,35 @@ where
         let result = {
             let _app_context = self.shell.app.app_context.enter_scope();
             run_in_mutable_snapshot(|| {
+                let pos = Point { x, y };
+                let event = self
+                    .pointer_event(kind, pos, pos, event_time)
+                    .with_buttons(self.surface().buttons_pressed)
+                    .with_id(pointer_id)
+                    .with_source(self.surface().pointer_source);
+                // a finger with a gesture of its own holds its own button,
+                // whatever the primary finger does
+                let own_buttons = match kind {
+                    PointerEventKind::Up | PointerEventKind::Cancel => PointerButtons::NONE,
+                    _ => PointerButtons::NONE.with(PointerButton::Primary),
+                };
+                if kind == PointerEventKind::Down
+                    && let Some(hits) = self.own_secondary_hits(x, y)
+                {
+                    return self.press_hits(hits, event.with_buttons(own_buttons), pointer_id);
+                }
+                if self.surface().hit_path_tracker.has_path(pointer_id) {
+                    let event = event.with_buttons(own_buttons);
+                    let targets = self.resolve_gesture_targets(pointer_id);
+                    if matches!(kind, PointerEventKind::Up | PointerEventKind::Cancel) {
+                        self.surface_mut().hit_path_tracker.remove_path(pointer_id);
+                    }
+                    if targets.is_empty() {
+                        return false;
+                    }
+                    self.dispatch_targets(targets, event, Stop::Never);
+                    return true;
+                }
                 if !self.surface().hit_path_tracker.has_path(PointerId::PRIMARY) {
                     return false;
                 }
@@ -158,12 +190,6 @@ where
                 if targets.is_empty() {
                     return false;
                 }
-                let pos = Point { x, y };
-                let event = self
-                    .pointer_event(kind, pos, pos, event_time)
-                    .with_buttons(self.surface().buttons_pressed)
-                    .with_id(pointer_id)
-                    .with_source(self.surface().pointer_source);
                 self.dispatch_targets(targets, event, Stop::Never);
                 true
             })
@@ -179,6 +205,30 @@ where
             event_time.animation_time_nanos,
         );
         result
+    }
+
+    // The hits of a secondary finger down at `(x, y)` when it takes them as
+    // a gesture of its own: its top hit is not among the nodes the primary
+    // finger grabbed. `None` when it joins the primary gesture.
+    fn own_secondary_hits(
+        &self,
+        x: f32,
+        y: f32,
+    ) -> Option<Vec<<<R as Renderer>::Scene as RenderScene>::HitTarget>> {
+        let hits = self.surface().renderer.scene().hit_test(x, y);
+        let top = hits.first()?.node_id();
+        let grabbed = self
+            .surface()
+            .hit_path_tracker
+            .dispatch_order(PointerId::PRIMARY)
+            .is_some_and(|nodes| nodes.contains(&top));
+        (!grabbed).then_some(hits)
+    }
+
+    /// Whether the secondary pointer `pointer_id` acts on a gesture of its
+    /// own, not on the primary pointer's.
+    pub fn secondary_pointer_has_own_gesture(&self, pointer_id: PointerId) -> bool {
+        self.surface().hit_path_tracker.has_path(pointer_id)
     }
 
     /// Points pointer `pointer_id` along `ray` in the 3D scene the node
@@ -569,6 +619,12 @@ where
     R: Renderer,
     R::Error: Debug,
 {
+    /// Primary-surface form of
+    /// [`SurfaceMut::secondary_pointer_has_own_gesture`].
+    pub fn secondary_pointer_has_own_gesture(&mut self, pointer_id: PointerId) -> bool {
+        self.primary().secondary_pointer_has_own_gesture(pointer_id)
+    }
+
     /// Primary-surface form of [`SurfaceMut::secondary_pointer_pressed`].
     pub fn secondary_pointer_pressed(
         &mut self,

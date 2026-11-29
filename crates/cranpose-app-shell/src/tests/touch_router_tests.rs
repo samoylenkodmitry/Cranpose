@@ -306,3 +306,98 @@ fn press_at_position_clicks_without_synthesizing_hover_enter() {
         events.borrow()
     );
 }
+
+type SideLog = Rc<RefCell<Vec<(&'static str, u64, PointerEventKind)>>>;
+
+// A box that records the pointer id and kind of each press, release,
+// cancel and pressed move it gets, under `side`.
+fn recording_box(side: &'static str, modifier: Modifier, log: &SideLog) {
+    let sink = Rc::clone(log);
+    Box(
+        modifier.pointer_input((), move |scope: PointerInputScope| {
+            let sink = Rc::clone(&sink);
+            async move {
+                scope
+                    .await_pointer_event_scope(|events| async move {
+                        loop {
+                            let event = events.await_pointer_event().await;
+                            let pressed = event.buttons.contains(PointerButton::Primary);
+                            let kept = match event.kind {
+                                Down | Up | Cancel => true,
+                                Move => pressed,
+                                _ => false,
+                            };
+                            if kept {
+                                sink.borrow_mut().push((side, event.id.0, event.kind));
+                            }
+                        }
+                    })
+                    .await;
+            }
+        }),
+        BoxSpec::default(),
+        || {},
+    );
+}
+
+// A shell of two boxes side by side, 200 wide each, that record what they
+// get, as two keys of a keyboard would.
+fn two_key_shell() -> (AppShell<HitGraphRenderer>, TouchRouter<u32>, SideLog) {
+    let log = SideLog::default();
+    let keys = Rc::clone(&log);
+    let mut shell = AppShell::new(
+        HitGraphRenderer::default(),
+        location_key(file!(), line!(), column!()),
+        move || {
+            let keys = Rc::clone(&keys);
+            Box(
+                Modifier::empty().fill_max_size(),
+                BoxSpec::default(),
+                move || {
+                    recording_box("left", Modifier::empty().size_points(200.0, 400.0), &keys);
+                    recording_box(
+                        "right",
+                        Modifier::empty()
+                            .offset(200.0, 0.0)
+                            .size_points(200.0, 400.0),
+                        &keys,
+                    );
+                },
+            );
+        },
+    );
+    shell.set_viewport(400.0, 400.0);
+    shell.update();
+    (shell, TouchRouter::default(), log)
+}
+
+#[test]
+fn a_finger_on_another_element_takes_it_as_its_own_gesture() {
+    let _guard = test_guard();
+    let (mut shell, mut router, log) = two_key_shell();
+    router.press(&mut shell, Some(11), TouchSample::new(50.0, 50.0));
+    router.press(&mut shell, Some(22), TouchSample::new(300.0, 50.0));
+    // the first finger lifts while the second is still down
+    router.release(&mut shell, Some(11), TouchSample::new(50.0, 50.0));
+    router.moved(&mut shell, Some(22), TouchSample::new(305.0, 52.0));
+    router.release(&mut shell, Some(22), TouchSample::new(305.0, 52.0));
+    let events = std::mem::take(&mut *log.borrow_mut());
+    let side = |name: &str| -> Vec<(u64, PointerEventKind)> {
+        events
+            .iter()
+            .filter(|(seen, _, _)| *seen == name)
+            .map(|(_, id, kind)| (*id, *kind))
+            .collect()
+    };
+    assert_eq!(side("left"), vec![(0, Down), (0, Up)], "{events:?}");
+    assert_eq!(
+        side("right"),
+        vec![(1, Down), (1, Move), (1, Up)],
+        "{events:?}"
+    );
+    // the next finger down drives the primary pointer again
+    router.press(&mut shell, Some(33), TouchSample::new(300.0, 50.0));
+    router.release(&mut shell, Some(33), TouchSample::new(300.0, 50.0));
+    let events = std::mem::take(&mut *log.borrow_mut());
+    assert_eq!(events, vec![("right", 0, Down), ("right", 0, Up)]);
+}
