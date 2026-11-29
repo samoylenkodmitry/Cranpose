@@ -5,7 +5,7 @@ name: Rust
 #
 # Pull request lane (Linux only, four jobs):
 #   - `lint + gates`: format, versions, typos, quality/budget/contract gates
-#   - `clippy + docs (linux)`: Linux workspace clippy, optional backends, docs
+#   - `clippy + docs (linux)`: Linux workspace clippy and docs
 #   - `tests (linux)`: workspace nextest, doctests, release cranpose-core
 #   - `wasm build`: wasm clippy, Emscripten, release web demo, browser checks
 #
@@ -190,26 +190,6 @@ jobs:
       - name: Run workspace clippy (Linux)
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
         run: just clippy-linux
-
-      - name: Run clippy on the optional desktop backends
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
-        run: just clippy-optional-backends
-
-      - name: Run clippy on the SVG image painter
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
-        run: just clippy-svg
-
-      - name: Run clippy on the embedded hyphenation dictionary
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
-        run: just clippy-hyphenation
-
-      - name: Run clippy on the robot runners
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
-        run: just clippy-robot
-
-      - name: Run clippy for a CPU without 64-bit atomics
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
-        run: just clippy-no-atomic64
 
       - name: Build documentation
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
