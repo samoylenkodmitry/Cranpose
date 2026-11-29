@@ -281,6 +281,7 @@ fn a_fresh_fill_limit_spreads_the_fills_over_its_span() {
     let limit = FreshFillLimit {
         fills: NonZeroU32::new(4).expect("four fills"),
         span: Duration::from_millis(50),
+        idle_bytes: 0,
     };
     let (limited, fills) = settled_with_limit(&page, limit);
     support::assert_same_bytes("cells under a fill limit", SIZE, &unlimited, &limited);

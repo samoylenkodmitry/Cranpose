@@ -29,6 +29,12 @@ pub struct FreshFillLimit {
     pub fills: NonZeroU32,
     /// The span of time that counts the fills.
     pub span: Duration,
+    /// The bytes of kept outputs the layer cache holds on to while no frame
+    /// reads them. Below this, a page the app left and shows again comes
+    /// back from the cache, not as fresh outputs with their driver memory:
+    /// a keyboard that went from its letters to its digits every three
+    /// seconds rose by about 30 MB at each switch on an iPhone without it.
+    pub idle_bytes: u64,
 }
 
 // The later frame that fills a kept output a frame shows without it.
