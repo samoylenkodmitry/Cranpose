@@ -324,7 +324,10 @@ fn kept_atlas_surfaces_are_read_in_place_without_copies() {
     };
     support::settle(&mut frame);
     support::wait_for_background_compiler_idle();
-    frame();
+    let warmups = if support::renders_copy_free() { 1 } else { 3 };
+    for _ in 0..warmups {
+        frame();
+    }
     let (_, kept) = frame();
     assert!(
         hits > 0,

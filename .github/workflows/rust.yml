@@ -207,6 +207,11 @@ jobs:
     # Runs headless wgpu and EGL integration tests, which need samarch-1's GPU.
     runs-on: [self-hosted, Linux, cranpose-heavy]
     timeout-minutes: 65
+    env:
+      # Disable Mesa's persistent on-disk shader cache so background-compiler
+      # readiness tests observe cold pipeline compilation instead of instant
+      # disk cache hits across CI runs on the same runner.
+      MESA_SHADER_CACHE_DISABLE: "1"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}

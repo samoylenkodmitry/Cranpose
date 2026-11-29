@@ -112,10 +112,10 @@ fn crop_view(view: EyeView, rect: [f32; 4]) -> EyeView {
     let v0 = rect[1].clamp(0.0, 1.0);
     let u1 = rect[2].clamp(u0, 1.0);
     let v1 = rect[3].clamp(v0, 1.0);
-    let x0 = (f64::from(u0) * f64::from(view.extent[0])).round() as u32;
-    let y0 = (f64::from(v0) * f64::from(view.extent[1])).round() as u32;
-    let x1 = (f64::from(u1) * f64::from(view.extent[0])).round() as u32;
-    let y1 = (f64::from(v1) * f64::from(view.extent[1])).round() as u32;
+    let x0 = crop_pixel(u0, view.extent[0]);
+    let y0 = crop_pixel(v0, view.extent[1]);
+    let x1 = crop_pixel(u1, view.extent[0]);
+    let y1 = crop_pixel(v1, view.extent[1]);
     let left = x0.min(view.extent[0] - 1);
     let top = y0.min(view.extent[1] - 1);
     let width = x1.saturating_sub(left).max(1).min(view.extent[0] - left);
@@ -125,6 +125,19 @@ fn crop_view(view: EyeView, rect: [f32; 4]) -> EyeView {
         offset: [view.offset[0] + left, view.offset[1] + top],
         extent: [width, height],
     }
+}
+
+#[cfg_attr(
+    not(any(test, all(headset, target_os = "android"))),
+    expect(dead_code, reason = "crop_view calls it")
+)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "coord is clamped to 0..=1 so coord * extent stays within 0..=extent"
+)]
+fn crop_pixel(coord: f32, extent: u32) -> u32 {
+    (f64::from(coord) * f64::from(extent)).round() as u32
 }
 
 #[cfg(test)]

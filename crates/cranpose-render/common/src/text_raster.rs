@@ -220,7 +220,9 @@ fn paint_glyphs<'a>(
     // The span paint of the glyph before as the canvas paints it, and its
     // margin: a text's glyphs mostly share one.
     let mut last: Option<(&'a SpanPaint, CanvasPaint<'a>, i32)> = None;
-    let (offset_x, offset_y) = if request.origin.x == rect.x && request.origin.y == rect.y {
+    let (offset_x, offset_y) = if request.origin.x.to_bits() == rect.x.to_bits()
+        && request.origin.y.to_bits() == rect.y.to_bits()
+    {
         (0, 0)
     } else {
         origin_offset(request.origin, Point::new(rect.x, rect.y), motion)

@@ -282,7 +282,10 @@ pub(crate) fn page_fill_color(
         && edges.top <= page_y
         && edges.right >= page_x + context.page_size.0 as f32
         && edges.bottom >= page_y + context.page_size.1 as f32;
-    let [r, g, b, a] = candidate.record.color.map(f64::from);
+    let [r, g, b, a] = candidate
+        .record
+        .color
+        .map(|channel| f64::from(crate::geometry::snap_unorm8(channel)));
     covers.then_some((wgpu::Color { r, g, b, a }, op.z_index))
 }
 

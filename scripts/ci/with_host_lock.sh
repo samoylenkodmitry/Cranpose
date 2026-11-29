@@ -77,7 +77,11 @@ if ! host_capacity_lock_available; then
   echo "with_host_lock: cannot lock this host; refusing to run the $mode command" >&2
   exit 1
 fi
-if [[ "${CRANPOSE_HOST_LOCK_HELD:-}" == "exclusive" || ( "${CRANPOSE_HOST_LOCK_HELD:-}" == "shared" && "$mode" == "shared" ) ]]; then
+same_lock_file=0
+if [[ -z "${CRANPOSE_HOST_LOCK_HELD_FILE:-}" || "${CRANPOSE_HOST_LOCK_HELD_FILE:-}" == "$HOST_CAPACITY_LOCK_FILE" ]]; then
+  same_lock_file=1
+fi
+if [[ "$same_lock_file" -eq 1 && ( "${CRANPOSE_HOST_LOCK_HELD:-}" == "exclusive" || ( "${CRANPOSE_HOST_LOCK_HELD:-}" == "shared" && "$mode" == "shared" ) ) ]]; then
   echo "with_host_lock: already inside the $CRANPOSE_HOST_LOCK_HELD lock; running the nested $mode command under it"
   exec "$@"
 fi
@@ -133,9 +137,11 @@ fi
 # time there automatically without needing runner.temp in workflow YAML.
 if [[ -n "${CRANPOSE_HOST_WORK_BUDGET_SECS:-}" ]]; then
   work_budget_file="${CRANPOSE_HOST_WORK_BUDGET_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP%/}/cranpose-host-work-secs}}"
-  CRANPOSE_HOST_LOCK_HELD="$mode" python3 "$SCRIPT_DIR/work_timeout.py" \
+  CRANPOSE_HOST_LOCK_HELD="$mode" CRANPOSE_HOST_LOCK_HELD_FILE="$HOST_CAPACITY_LOCK_FILE" \
+    python3 "$SCRIPT_DIR/work_timeout.py" \
     "$CRANPOSE_HOST_WORK_BUDGET_SECS" "$work_budget_file" \
     -- "$@" 7>&- 8>&- 9>&-
 else
-  CRANPOSE_HOST_LOCK_HELD="$mode" "$@" 7>&- 8>&- 9>&-
+  CRANPOSE_HOST_LOCK_HELD="$mode" CRANPOSE_HOST_LOCK_HELD_FILE="$HOST_CAPACITY_LOCK_FILE" \
+    "$@" 7>&- 8>&- 9>&-
 fi

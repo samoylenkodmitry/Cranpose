@@ -53,7 +53,7 @@ impl<S> SurfaceTable<S> {
                 continue;
             }
             // The producer picks the size of its buffers. This one fills the panel at `density`.
-            let [width, height] = slot.size().map(|dp| ((dp * density).round() as u32).max(1));
+            let [width, height] = slot.size().map(|dp| surface_pixels(dp, density));
             let (swapchain, surface_key) = match create(slot.id, (width, height)) {
                 Some((swapchain, key)) => (Some(swapchain), Some(key)),
                 None => (None, None),
@@ -82,6 +82,15 @@ impl<S> SurfaceTable<S> {
         }?;
         Some((entry.swapchain.as_ref()?, entry.size, picture))
     }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "panel pixel extent is clamped to at least 1 and fits u32"
+)]
+fn surface_pixels(dp: f32, density: f32) -> u32 {
+    (dp * density).round().max(1.0) as u32
 }
 
 #[cfg(test)]

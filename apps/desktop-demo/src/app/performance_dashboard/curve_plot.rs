@@ -17,8 +17,8 @@ use super::{
     focus::{faded, Focus, DIMMED_WEIGHT},
     launch_chart::LaunchCurve,
     motion::{fade, settle, GONE},
-    plot::{Axis, Plot, CHART_HEIGHT},
-    text_style, Dot, Palette, CHART_STEP_MS,
+    plot::{render_plot, Axis, CHART_HEIGHT},
+    render_dot, text_style, Palette, CHART_STEP_MS,
 };
 
 // The opacity of a curve's band, and of the lifted curve's.
@@ -291,12 +291,16 @@ pub(super) fn CurvePlot(palette: Palette, focus: Focus, plotted: Rc<Plotted>, vi
                     read.iter().map(|read| (read.value, read.color)).collect(),
                 )
             });
-            Plot(palette, axis, move |scope| {
-                draw_curves(scope, &drawn, &looks, axis);
-                if let Some((step, marks)) = &marks {
-                    draw_hover(scope, palette, &drawn, axis, *step, marks);
-                }
-            });
+            render_plot(
+                palette,
+                axis,
+                Rc::new(move |scope| {
+                    draw_curves(scope, &drawn, &looks, axis);
+                    if let Some((step, marks)) = &marks {
+                        draw_hover(scope, palette, &drawn, axis, *step, marks);
+                    }
+                }),
+            );
             if let Some((at, read)) = pointed.clone().filter(|(_, read)| !read.is_empty()) {
                 let time = format!("{:.2} s", at.step as f64 * CHART_STEP_MS / 1000.0);
                 Tooltip(palette, time, read, at);
@@ -358,7 +362,7 @@ fn Tooltip(palette: Palette, time: String, readings: Vec<Reading>, at: ChartHove
                                 .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
                                 .vertical_alignment(VerticalAlignment::CenterVertically),
                             move || {
-                                Dot(reading.color);
+                                render_dot(reading.color);
                                 Text(
                                     reading.label.clone(),
                                     Modifier::empty(),

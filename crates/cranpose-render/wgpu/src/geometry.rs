@@ -354,6 +354,25 @@ pub(crate) fn rect_to_quad(rect: Rect) -> [[f32; 2]; 4] {
     ]
 }
 
+// Snaps `value` in 0..=1 to its exact 8-bit unorm level (`floor(c * 255 + 0.5) / 255`
+// in real arithmetic via `255*c = 256*c - c`), matching `shape.wgsl::snap_unorm8`.
+pub(crate) fn snap_unorm8(value: f32) -> f32 {
+    let c = value.clamp(0.0, 1.0);
+    let s = c * 256.0;
+    let hi = s.floor();
+    let lo = s - hi;
+    let level = hi + f32::from((lo - 0.5) >= c) - f32::from((c - 0.5) > lo);
+    level / 255.0
+}
+
+pub(crate) fn snap_opaque_unorm8(color: [f32; 4]) -> [f32; 4] {
+    if color[3] >= 1.0 {
+        color.map(snap_unorm8)
+    } else {
+        color
+    }
+}
+
 #[cfg(test)]
 #[path = "tests/geometry_tests.rs"]
 mod tests;
