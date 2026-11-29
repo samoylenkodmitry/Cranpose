@@ -104,7 +104,6 @@ pub trait HostController: Send + Sync {
     fn background(&self);
     /// Ordered BCP 47 language preferences supplied by an embedded or native host.
     /// An empty list lets the application use the operating system's default query.
-    #[cfg(feature = "localization")]
     fn preferred_languages(&self) -> Vec<String> {
         Vec::new()
     }
