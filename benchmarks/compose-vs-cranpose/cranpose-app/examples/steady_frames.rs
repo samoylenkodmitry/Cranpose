@@ -26,13 +26,95 @@ use std::{alloc::System, hint::black_box, sync::Arc};
 
 use cranpose::{launch_args_from_command_line, set_platform_launch_args};
 use cranpose_app_shell::AppShell;
-use cranpose_render_wgpu::WgpuRenderer;
+use cranpose_render_wgpu::{GpuTarget, WgpuRenderer, optional_device_features};
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
 #[path = "../benches/support/desktop_window.rs"]
 mod desktop_window;
 
-use desktop_window::{DesktopWindow, arg, arg_or};
+use desktop_window::{DesktopWindow, FRAME, arg, arg_or};
+
+struct PresentSurface {
+    images: Vec<(wgpu::Texture, wgpu::TextureView)>,
+    presented: usize,
+}
+
+impl PresentSurface {
+    fn new(renderer: &mut WgpuRenderer, size: (u32, u32), count: u32) -> Self {
+        let count = count.max(1) as usize;
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::from_env().unwrap_or_else(wgpu::Backends::all);
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference:
+                wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower),
+            ..wgpu::RequestAdapterOptions::default()
+        }))
+        .or_else(|_| {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                force_fallback_adapter: true,
+                ..wgpu::RequestAdapterOptions::default()
+            }))
+        })
+        .expect("a headless wgpu adapter is required for --present-images");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("steady_frames present surface"),
+            required_features: optional_device_features(&adapter),
+            required_limits: wgpu::Limits::default(),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::default(),
+            trace: wgpu::Trace::Off,
+        }))
+        .expect("headless wgpu device");
+        let device = Arc::new(device);
+        let queue = Arc::new(queue);
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::TEXTURE_BINDING;
+        let descriptor = wgpu::TextureDescriptor {
+            label: Some("steady_frames swapchain"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        };
+        let images = (0..count)
+            .map(|_| {
+                let texture = device.create_texture(&descriptor);
+                let view = texture.create_view(&Default::default());
+                (texture, view)
+            })
+            .collect();
+        renderer.init_gpu(GpuTarget::on_adapter(&adapter, device, queue, format));
+        Self {
+            images,
+            presented: 0,
+        }
+    }
+
+    fn frame(&mut self, shell: &mut AppShell<WgpuRenderer>) {
+        shell.update_after_exact_interval(FRAME);
+        let count = self.images.len();
+        let index = self.presented % count;
+        let kept = self.presented >= count;
+        self.presented += 1;
+        let (texture, view) = &self.images[index];
+        shell
+            .renderer()
+            .render_swapchain_image_for_tests(texture, view, index as u32, count as u32, kept)
+            .expect("swapchain frame renders");
+    }
+}
 
 #[global_allocator]
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
@@ -48,14 +130,36 @@ fn frames_arg(name: &str) -> usize {
 }
 
 #[inline(never)]
-fn start(window: DesktopWindow) -> AppShell<WgpuRenderer> {
-    window.start()
+fn start(
+    window: DesktopWindow,
+    present_images: u32,
+) -> (AppShell<WgpuRenderer>, Option<PresentSurface>) {
+    if present_images > 0 {
+        let mut renderer = DesktopWindow::new_renderer();
+        let mut surface = PresentSurface::new(&mut renderer, window.size, present_images);
+        let mut shell = window.new_shell(renderer);
+        surface.frame(&mut shell);
+        (shell, Some(surface))
+    } else {
+        (window.start(), None)
+    }
 }
 
 #[inline(never)]
-fn steady_frames(shell: &mut AppShell<WgpuRenderer>, window: DesktopWindow, frames: usize) {
-    for _ in 0..frames {
-        window.frame(shell);
+fn steady_frames(
+    shell: &mut AppShell<WgpuRenderer>,
+    window: DesktopWindow,
+    surface: Option<&mut PresentSurface>,
+    frames: usize,
+) {
+    if let Some(surface) = surface {
+        for _ in 0..frames {
+            surface.frame(shell);
+        }
+    } else {
+        for _ in 0..frames {
+            window.frame(shell);
+        }
     }
 }
 
@@ -63,6 +167,7 @@ fn main() {
     let warmup = frames_arg("warmup");
     let frames = frames_arg("frames");
     let density: f32 = arg_or("density", 2.0);
+    let present_images: u32 = arg_or("present-images", 0);
     set_platform_launch_args(Arc::new(launch_args_from_command_line(
         std::env::args().skip(1),
         false,
@@ -70,21 +175,26 @@ fn main() {
     let window = DesktopWindow::new(density);
     begin("start");
     let region = Region::new(GLOBAL);
-    let mut shell = start(window);
+    let (mut shell, mut surface) = start(window, present_images);
     let started = region.change();
     begin("warmup");
     let nodes = shell.debug_runtime_leak_stats().applier_stats.nodes_len;
     for _ in 0..warmup {
-        window.frame(&mut shell);
+        if let Some(surface) = surface.as_mut() {
+            surface.frame(&mut shell);
+        } else {
+            window.frame(&mut shell);
+        }
     }
     begin("steady");
     let region = Region::new(GLOBAL);
-    steady_frames(&mut shell, window, frames);
+    steady_frames(&mut shell, window, surface.as_mut(), frames);
     let steady = region.change();
     begin("end");
     black_box(&mut shell);
     // The shell's teardown is no part of the counts.
     std::mem::forget(shell);
+    std::mem::forget(surface);
     // The heap bytes the process holds at the end of the counted frames.
     let held = GLOBAL.stats();
     let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128

@@ -125,6 +125,9 @@ enum Scene {
     // A layer painted by a shader whose compile outlasts a few frames, at
     // the spot from the first frame on.
     SlowShader,
+    // A pending slow shader alongside a small box whose colour changes each
+    // step so every swapchain image carries stand-ins across partial frames.
+    SlowShaderAndSpot,
     // A line at the top new each step, as the wall's clock is, and a cursor
     // that rests on another place of a row each step, as the wall's does.
     WallCursor,
@@ -456,7 +459,8 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::TurnedSurface
         | Scene::ShrunkParent
         | Scene::LazyLabel
-        | Scene::WallCursor => return None,
+        | Scene::WallCursor
+        | Scene::SlowShaderAndSpot => return None,
     })
 }
 
@@ -501,6 +505,31 @@ fn slow_shader() -> RenderEffect {
     RenderEffect::runtime_shader(shader)
 }
 
+// Same shape as `slow_shader`, salted in the fragment body so its compiled
+// pipeline never collides with `slow_shader` or another salted shader in the
+// driver's cache.
+fn slow_shader_salted(salt: u32) -> RenderEffect {
+    let process = std::process::id();
+    let steps: String = (0..SLOW_SHADER_STEPS)
+        .map(|step| {
+            format!("v = fract(sin(v * {step}.{process} + input.uv.x + {salt}.0) * 43758.5453);\n")
+        })
+        .collect();
+    let mut shader = RuntimeShader::new(&format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+             var v = input.uv.y;
+             {steps}
+             return vec4<f32>(0.1, 0.8, min(v, 0.0) + input.uv.y, 1.0);
+         }}"
+    ));
+    shader.set_placeholder(Some(ShaderPlaceholder {
+        color: Color(1.0, 0.0, 0.0, 1.0),
+        shape: None,
+    }));
+    RenderEffect::runtime_shader(shader)
+}
+
 // The steps of the slow shader.
 const SLOW_SHADER_STEPS: u32 = 2000;
 
@@ -528,6 +557,7 @@ fn Changing(scene: Scene, step: MutableState<u32>) {
         }
         Scene::TenSpots | Scene::ManySpots => Spots(scene, step),
         Scene::WallCursor => WallCursor(step),
+        Scene::SlowShaderAndSpot => SlowShaderAndSpot(step),
         Scene::MovedCaster => {
             let [x, y, width, height] = SPOT;
             Box(
@@ -578,6 +608,37 @@ fn Changing(scene: Scene, step: MutableState<u32>) {
             }
         }
     }
+}
+
+// Keep both boxes in the tree from step 0 and attach the slow shaders once
+// the 3-image swapchain is in partial-repaint mode so every image holds
+// `Damage::Part` stand-ins across partial frames.
+#[composable]
+fn SlowShaderAndSpot(step: MutableState<u32>) {
+    let shader_a = remember(|| slow_shader_salted(1)).with(Clone::clone);
+    let shader_b = remember(|| slow_shader_salted(2)).with(Clone::clone);
+    let active = step.get() >= 5;
+    Box(
+        spot().graphics_layer(move || GraphicsLayer {
+            render_effect: active.then(|| shader_a.clone()),
+            ..Default::default()
+        }),
+        BoxSpec::default(),
+        || {},
+    );
+    Box(
+        rect_modifier([60.0, 20.0, 24.0, 24.0]).graphics_layer(move || GraphicsLayer {
+            render_effect: active.then(|| shader_b.clone()),
+            ..Default::default()
+        }),
+        BoxSpec::default(),
+        || {},
+    );
+    Box(
+        rect_modifier(SPINNER).background(shade(step.get())),
+        BoxSpec::default(),
+        || {},
+    );
 }
 
 // The line of `Scene::WallCursor`, new each step, and its cursor, on
@@ -2510,4 +2571,273 @@ fn a_surface_shows_the_scene_right_after_a_frame_that_moved_the_page() {
         harness.shell.renderer().shows_scene(WIDTH, HEIGHT),
         "the page as it was drawn"
     );
+}
+
+// A swapchain of three returning drawables unions damage from prior frames on
+// every partial frame; once steady, neither the producer nor the render thread
+// allocates another damage buffer.
+#[test]
+fn a_returning_drawable_over_many_partial_frames_allocates_no_damage_buffers() {
+    let Some((_lock, renderer)) = renderer() else {
+        return;
+    };
+    let mut harness = Harness::new(renderer, Scene::WallCursor, 1.0, Keeper::Swapchain(DIRECT));
+    let whole = u64::from(WIDTH * HEIGHT);
+    for step in 0..24 {
+        let frame = harness.frame(step);
+        support::assert_same_bytes(&format!("warmup {step}"), WIDTH, &frame.kept, &frame.direct);
+    }
+    let before = harness.shell.renderer().debug_cpu_allocation_stats();
+    for step in 24..72 {
+        let frame = harness.frame(step);
+        let label = format!("steady {step}: {:?}", frame.stats);
+        support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
+        assert!(
+            frame.stats.repainted_pixels < whole,
+            "{label}: expected partial repaint"
+        );
+    }
+    let after = harness.shell.renderer().debug_cpu_allocation_stats();
+    assert_eq!(
+        after.producer_damage_allocations, before.producer_damage_allocations,
+        "steady partial frames must not allocate producer damage buffers"
+    );
+    assert_eq!(
+        after.render_damage_allocations, before.render_damage_allocations,
+        "steady partial frames must recycle render union buffers without allocating"
+    );
+}
+
+// An unchanged frame on the threaded present runtime returns both its cull
+// region and any displaced producer damage buffer to the producer's pool.
+#[test]
+fn an_unchanged_threaded_frame_recycles_producer_damage_and_cull_buffers() {
+    use cranpose_render_wgpu::{PresentOutcome, PublishOutcome, TestImages};
+
+    let Ok((_lock, mut renderer, target)) =
+        crate::present_runtime_contract::threaded_parts(wgpu::TextureFormat::Bgra8UnormSrgb)
+    else {
+        return;
+    };
+    let mut runtime = renderer.init_gpu_inline_for_tests(target);
+    let ack = renderer
+        .present_thread()
+        .and_then(|thread| {
+            thread.send_attach_offscreen_unacked_for_tests(WIDTH, HEIGHT, TestImages::Kept(3))
+        })
+        .expect("inline runtime accepts attach control");
+    runtime.pump();
+    ack.try_recv().expect("test swapchain attached");
+
+    let step_state: Rc<RefCell<Option<MutableState<u32>>>> = Rc::new(RefCell::new(None));
+    let slot = Rc::clone(&step_state);
+    let mut shell = AppShell::new(
+        renderer,
+        location_key(file!(), line!(), column!()),
+        move || {
+            let state = cranpose_core::rememberMutableStateOf(|| 0u32);
+            *slot.borrow_mut() = Some(state);
+            Page(Scene::Shape, state);
+        },
+    );
+    shell.set_density(1.0);
+    shell.set_buffer_size(WIDTH, HEIGHT);
+    shell.set_viewport(WIDTH as f32, HEIGHT as f32);
+    shell.update();
+
+    let run_frame = |shell: &mut AppShell<WgpuRenderer>,
+                     runtime: &mut cranpose_render_wgpu::InlinePresentRuntime,
+                     step_val: u32|
+     -> PresentOutcome {
+        let state = step_state
+            .borrow()
+            .as_ref()
+            .copied()
+            .expect("step state initialized");
+        shell.debug_enter_app_context(|| state.set(step_val));
+        shell.update();
+        assert_eq!(
+            shell.renderer().publish_frame(WIDTH, HEIGHT),
+            PublishOutcome::Published
+        );
+        runtime.pump();
+        let outcomes = crate::present_runtime_contract::drain_outcomes(shell.renderer());
+        assert_eq!(outcomes.len(), 1);
+        if shell
+            .renderer()
+            .last_frame_stats()
+            .is_some_and(|stats| !stats.pipelines_settled())
+        {
+            support::wait_for_background_compiler_idle();
+        }
+        outcomes[0].1
+    };
+
+    for step in 0..16 {
+        let _: PresentOutcome = run_frame(&mut shell, &mut runtime, step);
+        let _: PresentOutcome = run_frame(&mut shell, &mut runtime, step);
+    }
+    let before = shell.renderer().debug_cpu_allocation_stats();
+    let mut unchanged = 0usize;
+    for step in 16..64 {
+        let presented = run_frame(&mut shell, &mut runtime, step);
+        assert_eq!(
+            presented,
+            PresentOutcome::Presented,
+            "step {step} changed scene and must present"
+        );
+        let still = run_frame(&mut shell, &mut runtime, step);
+        assert_eq!(
+            still,
+            PresentOutcome::Unchanged,
+            "step {step} repeated unchanged must be skipped"
+        );
+        unchanged += 1;
+    }
+    assert_eq!(unchanged, 48);
+    let after = shell.renderer().debug_cpu_allocation_stats();
+    assert_eq!(
+        after.producer_damage_allocations, before.producer_damage_allocations,
+        "unchanged threaded frames must return producer damage and cull buffers"
+    );
+    assert_eq!(
+        after.render_damage_allocations, before.render_damage_allocations,
+        "unchanged threaded frames must not allocate render damage buffers"
+    );
+}
+
+// Checking `shows_scene` ahead of drawing (both when the frame changed and
+// when it stayed still) returns displaced producer damage buffers to the
+// producer's pool rather than leaking them into the render pool.
+#[test]
+fn an_early_shows_scene_check_recycles_producer_buffers_across_steady_frames() {
+    let Some((_lock, renderer)) = renderer() else {
+        return;
+    };
+    let mut harness = Harness::new(renderer, Scene::Shape, 1.0, Keeper::Swapchain(DIRECT));
+    for step in 0..16 {
+        harness.update(step);
+        let _: bool = harness.shell.renderer().shows_scene(WIDTH, HEIGHT);
+        let frame = harness.draw();
+        support::assert_same_bytes(&format!("warmup {step}"), WIDTH, &frame.kept, &frame.direct);
+        harness.update(step);
+        let _: bool = harness.shell.renderer().shows_scene(WIDTH, HEIGHT);
+    }
+    let before = harness.shell.renderer().debug_cpu_allocation_stats();
+    for step in 16..64 {
+        harness.update(step);
+        assert!(
+            !harness.shell.renderer().shows_scene(WIDTH, HEIGHT),
+            "step {step}: changed scene must not report shown"
+        );
+        let frame = harness.draw();
+        support::assert_same_bytes(&format!("steady {step}"), WIDTH, &frame.kept, &frame.direct);
+        harness.update(step);
+        assert!(
+            harness.shell.renderer().shows_scene(WIDTH, HEIGHT),
+            "step {step}: still scene after draw must report shown"
+        );
+    }
+    let after = harness.shell.renderer().debug_cpu_allocation_stats();
+    assert_eq!(
+        after.producer_damage_allocations, before.producer_damage_allocations,
+        "early shows_scene checks must return displaced producer buffers to the producer pool"
+    );
+    assert_eq!(
+        after.render_damage_allocations, before.render_damage_allocations,
+        "early shows_scene checks must not allocate render damage buffers"
+    );
+}
+
+// Partial frames presented over a 3-image swapchain while a runtime shader
+// stays pending keep stand-in summaries in bounded render-owned slots instead
+// of leaking a new buffer on every frame.
+#[test]
+fn a_pending_shader_across_partial_frames_allocates_no_damage_buffers() {
+    let Some((_lock, renderer)) = support::headless_renderer_parts_compiling_in_background_for(
+        wgpu::TextureFormat::Rgba8Unorm,
+    )
+    .map_err(|err| eprintln!("skipping (headless WGPU init failed): {err}"))
+    .ok() else {
+        return;
+    };
+    let mut harness = Harness::new(
+        renderer,
+        Scene::SlowShaderAndSpot,
+        1.0,
+        Keeper::Swapchain(DIRECT),
+    );
+    let whole = u64::from(WIDTH * HEIGHT);
+    let draw_swapchain = |harness: &mut Harness, step: u32| -> RenderStatsSnapshot {
+        harness.update(step);
+        let index = harness.presented % SWAPCHAIN_IMAGES;
+        let kept = harness.handed_out[index];
+        harness.handed_out[index] = true;
+        harness.presented += 1;
+        let image = &harness.swapchain[index];
+        let image_index = u32::try_from(index).expect("swapchain index fits u32");
+        let image_count = u32::try_from(SWAPCHAIN_IMAGES).expect("swapchain count fits u32");
+        harness
+            .shell
+            .renderer()
+            .render_swapchain_image_for_tests(
+                &image.texture,
+                &image.view,
+                image_index,
+                image_count,
+                kept,
+            )
+            .expect("swapchain frame renders");
+        harness
+            .shell
+            .renderer()
+            .last_frame_stats()
+            .expect("frame statistics")
+    };
+
+    // Warm up the 3-image swapchain and fill `FrameDamages` (8 entries) plus
+    // one full swapchain rotation with the pending shaders active so every
+    // image carries `Damage::Part` stand-ins.
+    for step in 0..5 {
+        draw_swapchain(&mut harness, step);
+    }
+    let mut pending_warmup = 0usize;
+    for step in 5..18 {
+        let stats = draw_swapchain(&mut harness, step);
+        if stats.kept_stand_in_pixels > 0 {
+            pending_warmup += 1;
+        }
+    }
+    assert!(
+        pending_warmup > 0,
+        "expected shaders to remain pending across initial swapchain partial frames"
+    );
+
+    let before = harness.shell.renderer().debug_cpu_allocation_stats();
+    let mut pending_steady = 0usize;
+    for step in 18..50 {
+        let stats = draw_swapchain(&mut harness, step);
+        if stats.kept_stand_in_pixels == 0 {
+            break;
+        }
+        assert!(
+            stats.repainted_pixels < whole,
+            "step {step}: expected partial repaint while shader stays pending: {stats:?}"
+        );
+        pending_steady += 1;
+    }
+    assert!(
+        pending_steady >= 12,
+        "expected at least 12 steady partial frames while shader compiles, got {pending_steady}"
+    );
+    let after = harness.shell.renderer().debug_cpu_allocation_stats();
+    assert_eq!(
+        after.producer_damage_allocations, before.producer_damage_allocations,
+        "pending-shader partial frames must not allocate producer damage buffers"
+    );
+    assert_eq!(
+        after.render_damage_allocations, before.render_damage_allocations,
+        "pending-shader partial frames must recycle render stand-in summary buffers"
+    );
+    support::wait_for_background_compiler_idle();
 }

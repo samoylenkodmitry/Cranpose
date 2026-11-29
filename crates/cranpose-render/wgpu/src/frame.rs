@@ -141,8 +141,8 @@ impl DeviceRect {
         }
     }
 
-    /// Snaps to whole pixels, growing outward.
-    fn snap_out(self) -> Self {
+    // Snaps to whole pixels, growing outward.
+    pub(crate) fn snap_out(self) -> Self {
         let left = self.x.floor();
         let top = self.y.floor();
         let right = (self.x + self.width).ceil();
@@ -336,19 +336,19 @@ fn page_blit(
 
 /// The part of a page a frame draws: all of it, or the rects of the frame's
 /// damage inside it.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Window {
     /// What holds all the frame draws.
     bounds: DeviceRect,
     /// The rects the frame draws; `None` for all of `bounds`.
-    parts: Option<DamageRects>,
+    parts: Option<SharedRects>,
 }
 
 impl Window {
     /// The part of `rect` the frame draws: the bounds of its pieces in the
     /// window's rects; `None` when it draws none of it.
     pub(crate) fn cut(&self, rect: DeviceRect) -> Option<DeviceRect> {
-        match self.parts {
+        match &self.parts {
             None => rect.intersect(self.bounds),
             Some(_) => self.cut_near(rect, 0.0),
         }
@@ -377,18 +377,15 @@ struct Page {
     /// The parts of the page the frame draws again, in whole device pixels
     /// inside it; the rest keeps what the frame before drew. `None` draws
     /// all of it.
-    window: Option<DamageRects>,
+    window: Option<SharedRects>,
 }
 
 impl Page {
-    /// What the frame draws of the page.
     fn window(&self) -> Window {
+        let bounds = self.window.as_ref().and_then(SharedRects::bounds);
         Window {
-            bounds: self
-                .window
-                .and_then(|parts| parts.bounds())
-                .unwrap_or_else(|| self.rect()),
-            parts: self.window,
+            bounds: bounds.unwrap_or_else(|| self.rect()),
+            parts: self.window.clone(),
         }
     }
 
@@ -398,7 +395,7 @@ impl Page {
         let size = (self.texture.width, self.texture.height);
         self.window
             .iter()
-            .flat_map(DamageRects::as_slice)
+            .flat_map(SharedRects::as_slice)
             .filter_map(move |part| scissor_in_target(part.tuple(), size, self.offset))
     }
 
@@ -2432,11 +2429,11 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         page: Rc<OffscreenTarget>,
         root_scale: f32,
         load_op: wgpu::LoadOp<wgpu::Color>,
-        repaint: Repaint,
+        repaint: &Repaint,
     ) -> Result<(), String> {
         let window = match repaint {
             Repaint::Whole => None,
-            Repaint::Window(parts) => Some(parts),
+            Repaint::Window(parts) => Some(parts.clone()),
             Repaint::Nothing => return Ok(()),
         };
         let page = Page {
@@ -2912,7 +2909,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         page: &Page,
         load_op: wgpu::LoadOp<wgpu::Color>,
     ) -> (wgpu::LoadOp<wgpu::Color>, Option<ResolvedComposite>) {
-        match (page.window, load_op) {
+        match (&page.window, load_op) {
             (Some(_), wgpu::LoadOp::Clear(color)) => (
                 wgpu::LoadOp::Load,
                 Some(self.window_fill(color, page.window().bounds)),
@@ -4753,10 +4750,10 @@ mod surface_sources;
 mod window_damage;
 
 pub(crate) use window_damage::{
-    Capture, ClearedImages, Damage, DamageBuilder, DamageRects, FrameDamages, FrameWindow, Held,
-    ImageContent, MAX_DAMAGE_RECTS, OwnSake, PacketDamage, PresentedImage, Repaint, Since,
-    StandInMark, StandInPixels, SwapchainHistory, collect_captures, keeps_copy, whole_when_lighter,
-    widen,
+    Capture, ClearedImages, Damage, DamageRects, DamageRectsPool, DamageRun, FULL_SHARE,
+    FrameDamages, FrameWindow, HeadDamage, Held, ImageContent, MAX_DAMAGE_RECTS, OwnSake,
+    OwnedRects, PacketDamage, PresentedImage, Repaint, SharedRects, Since, StandInMark,
+    StandInPixels, SwapchainHistory, collect_captures, keeps_copy, whole_when_lighter, widen,
 };
 
 #[cfg(test)]

@@ -17,4 +17,6 @@ pub struct DebugCpuAllocationStats {
     pub scratch_glyph_instances_cap: usize,
     pub layer_cache_len: usize,
     pub layer_cache_bytes: u64,
+    pub producer_damage_allocations: u64,
+    pub render_damage_allocations: u64,
 }

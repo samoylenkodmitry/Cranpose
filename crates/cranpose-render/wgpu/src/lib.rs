@@ -551,13 +551,8 @@ impl WgpuRenderer {
         else {
             return false;
         };
-        let shown = sync.renderer.shows(&packet, (width, height));
-        if shown {
-            self.frontend.recycle(packet);
-        } else {
-            self.frontend.keep_packet(packet);
-        }
-        shown
+        let outcome = sync.renderer.shows(&packet, (width, height));
+        self.frontend.finish_shows(packet, outcome)
     }
 
     /// Render the current scene into an RGBA pixel buffer for robot tests.
@@ -855,9 +850,11 @@ impl WgpuRenderer {
         let mut stats = self
             .sync_gpu_renderer()
             .map_or_default(GpuRenderer::debug_cpu_allocation_stats);
-        stats.scene_graph_node_count = self.frontend.scene.store().node_count();
-        stats.scene_graph_heap_bytes = self.frontend.scene.store().heap_bytes();
-        stats.scene_hits = self.frontend.scene.hit_storage();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let PresentBackend::Threaded(handle) = &self.backend {
+            stats.render_damage_allocations = handle.render_damage_allocations();
+        }
+        self.frontend.fill_cpu_allocation_stats(&mut stats);
         stats
     }
 
@@ -937,18 +934,8 @@ impl WgpuRenderer {
         }
     }
 
-    /// Return a producer-built packet without presenting it, as a target
-    /// that keeps its frames returns a packet whose damage it drew. This
-    /// exercises the bounded scene-storage recycler and the damage back-off
-    /// that normal present returns drive, in offline producer benchmarks.
-    ///
-    /// ```
-    /// use cranpose_render_wgpu::{HeldFramePacket, WgpuRenderer};
-    ///
-    /// fn return_without_presenting(renderer: &mut WgpuRenderer, packet: HeldFramePacket) {
-    ///     renderer.return_held_packet_for_tests(packet);
-    /// }
-    /// ```
+    /// Return a producer-built packet without presenting it, exercising the
+    /// bounded scene-storage recycler and damage back-off offline.
     #[doc(hidden)]
     pub fn return_held_packet_for_tests(&mut self, packet: HeldFramePacket) {
         self.frontend

@@ -80,6 +80,12 @@ impl PresentHandle {
         &self.status
     }
 
+    pub(crate) fn render_damage_allocations(&self) -> u64 {
+        self.status
+            .render_damage_allocations
+            .load(Ordering::Relaxed)
+    }
+
     pub(crate) fn has_credit(&self) -> bool {
         self.outstanding < MAX_FRAMES_IN_FLIGHT
     }

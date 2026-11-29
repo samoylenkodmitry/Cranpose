@@ -1,4 +1,6 @@
-use super::{COPY_COVERAGE, Damage, DeviceRect, FrameDamages, FrameWindow, Held, Since};
+use super::{
+    COPY_COVERAGE, Damage, DamageRectsPool, DeviceRect, FrameDamages, FrameWindow, Held, Since,
+};
 use crate::{collect::LayerScene, draw_pass::op_draw_bounds};
 
 // The frames drawn into presentable images whose pixels the renderer does
@@ -24,9 +26,11 @@ impl ClearedImages {
         &mut self,
         damages: &FrameDamages,
         frame: &FrameWindow<'_>,
+        pool: &mut DamageRectsPool,
     ) -> (Since, bool) {
-        let since = self.copied_damage(damages, self.kept, frame);
-        (since, keeps_copy(since, frame))
+        let since = self.copied_damage(damages, self.kept.as_ref(), frame, pool);
+        let keeping = keeps_copy(&since, frame);
+        (since, keeping)
     }
 
     /// What `frame`, drawn into the composition target that keeps the frame
@@ -36,24 +40,25 @@ impl ClearedImages {
     pub(crate) fn copied_damage(
         &self,
         damages: &FrameDamages,
-        kept: Option<Held>,
+        kept: Option<&Held>,
         frame: &FrameWindow<'_>,
+        pool: &mut DamageRectsPool,
     ) -> Since {
-        whole_when_lighter(damages.since(kept, frame), frame)
+        whole_when_lighter(damages.since(kept, frame, pool), frame, pool)
     }
 
     /// Hands the frame just copied into the composition target to the
     /// target's `kept`. Over a frame drawn whole with a stand-in, the frame
     /// after the next landing draws whole into the target.
-    pub(crate) fn hand_over(&mut self, target: &mut Option<Held>) {
-        *target = self.kept.take();
+    pub(crate) fn hand_over(&mut self, target: &mut Option<Held>, pool: &mut DamageRectsPool) {
+        pool.give_held(std::mem::replace(target, self.kept.take()));
         self.copied = true;
     }
 
     /// Takes back the frame the composition target kept, which goes: frames
     /// draw straight into their images again.
-    pub(crate) fn take_back(&mut self, target: &mut Option<Held>) {
-        self.kept = target.take();
+    pub(crate) fn take_back(&mut self, target: &mut Option<Held>, pool: &mut DamageRectsPool) {
+        pool.give_held(std::mem::replace(&mut self.kept, target.take()));
         self.copied = false;
     }
 }
@@ -61,14 +66,18 @@ impl ClearedImages {
 // `since`, or the whole window for a frame whose draws cover less than
 // COPY_COVERAGE windows: it costs less drawn whole than copied, unless its
 // packet holds the draws of a part of the window only.
-pub(crate) fn whole_when_lighter(since: Since, frame: &FrameWindow<'_>) -> Since {
-    match since.damage {
-        Damage::Part(_) if frame.packet.culled.is_none() && covers_less(frame) => Since {
-            damage: Damage::Full,
-            ..since
-        },
-        _ => since,
+pub(crate) fn whole_when_lighter(
+    mut since: Since,
+    frame: &FrameWindow<'_>,
+    pool: &mut DamageRectsPool,
+) -> Since {
+    if matches!(since.damage, Damage::Part(_))
+        && frame.packet.culled.is_none()
+        && covers_less(frame)
+    {
+        pool.give_damage(std::mem::replace(&mut since.damage, Damage::Full));
     }
+    since
 }
 
 // Whether the composition target keeps a copy of `frame` for images whose
@@ -79,8 +88,8 @@ pub(crate) fn whole_when_lighter(since: Since, frame: &FrameWindow<'_>) -> Since
 // pipeline landed. A start draws its first frame whole once and copies it
 // into the images that follow, where each image would otherwise take the
 // whole window again.
-pub(crate) fn keeps_copy(since: Since, frame: &FrameWindow<'_>) -> bool {
-    match since.damage {
+pub(crate) fn keeps_copy(since: &Since, frame: &FrameWindow<'_>) -> bool {
+    match &since.damage {
         Damage::Part(_) => true,
         Damage::Full => since.own_sake.is_some() && !covers_less(frame),
         Damage::Skipped => false,

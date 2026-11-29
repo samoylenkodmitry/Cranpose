@@ -1,5 +1,5 @@
-// The bench app in the desktop apps' window on the wgpu renderer without a
-// GPU: what `first_screen` and `steady_frames` start and step.
+// The bench app in the desktop apps' window on the wgpu renderer: what
+// `first_screen` and `steady_frames` start and step.
 
 use std::time::Duration;
 
@@ -7,7 +7,7 @@ use cranpose_app_shell::AppShell;
 use cranpose_render_wgpu::WgpuRenderer;
 use perf_compare::PerfCompareApp;
 
-const FRAME: Duration = Duration::from_nanos(16_666_667);
+pub(crate) const FRAME: Duration = Duration::from_nanos(16_666_667);
 const FACES: [&[u8]; 3] = [
     include_bytes!("../../../fonts/Roboto-Regular.ttf"),
     include_bytes!("../../../fonts/Roboto-Medium.ttf"),
@@ -28,7 +28,7 @@ pub(crate) fn arg_or<T: std::str::FromStr>(name: &str, default: T) -> T {
 // The 1280 by 820 point window of the desktop apps at a density.
 #[derive(Clone, Copy)]
 pub(crate) struct DesktopWindow {
-    size: (u32, u32),
+    pub(crate) size: (u32, u32),
     viewport: (f32, f32),
     density: f32,
 }
@@ -48,17 +48,25 @@ impl DesktopWindow {
         }
     }
 
-    // The app's start: the shell with the app composed in it, and its first
-    // frame.
-    pub(crate) fn start(self) -> AppShell<WgpuRenderer> {
-        let mut shell = AppShell::new_with_size_and_density(
-            WgpuRenderer::new(&FACES),
+    pub(crate) fn new_renderer() -> WgpuRenderer {
+        WgpuRenderer::new(&FACES)
+    }
+
+    pub(crate) fn new_shell(self, renderer: WgpuRenderer) -> AppShell<WgpuRenderer> {
+        AppShell::new_with_size_and_density(
+            renderer,
             cranpose_core::location_key(file!(), line!(), column!()),
             PerfCompareApp,
             self.size,
             self.viewport,
             self.density,
-        );
+        )
+    }
+
+    // The app's start: the shell with the app composed in it, and its first
+    // frame.
+    pub(crate) fn start(self) -> AppShell<WgpuRenderer> {
+        let mut shell = self.new_shell(Self::new_renderer());
         self.frame(&mut shell);
         shell
     }
