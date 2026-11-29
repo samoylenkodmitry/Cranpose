@@ -256,6 +256,17 @@ pub struct PerfStart {
 /// leaves it, and its second start.
 pub const STARTS: [(&str, &str); 2] = [("first", "First start"), ("second", "Second start")];
 
+// Aggregate presence of `shown_fps` and `gpu_ms_per_frame` across every
+// undisturbed measured subject in a run.
+#[derive(Clone, Copy, Default)]
+pub(super) struct MeasuredSummary {
+    pub has_shown_fps: bool,
+    pub missing_shown_fps: bool,
+    pub has_gpu_drawn: bool,
+    pub has_gpu_ms: bool,
+    pub missing_gpu_ms: bool,
+}
+
 impl PerfRun {
     /// The day the run started, as its start time writes it.
     pub(super) fn date(&self) -> &str {
@@ -272,48 +283,53 @@ impl PerfRun {
 
     pub(super) fn uses_shown_fps(&self) -> bool {
         self.refresh_hz().is_some()
-            || self.has_metric("shown_fps")
             || self.protocol.update_reader.unwrap_or(1) >= 2
+            || self.has_metric("shown_fps")
     }
 
     pub(super) fn has_metric(&self, metric: &str) -> bool {
-        self.measured_entries()
-            .any(|(_, _, metrics)| metrics.contains_key(metric))
+        for scenario in self.scenarios.values() {
+            for start in scenario.starts.values() {
+                for (subject, metrics) in &start.summary {
+                    if !start.disturbed.iter().any(|name| name == subject)
+                        && (metrics.contains_key("fps") || metrics.contains_key("mangohud_fps"))
+                        && metrics.contains_key(metric)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
-    pub(super) fn any_subject_missing_shown_fps(&self) -> bool {
-        self.measured_entries()
-            .any(|(_, _, metrics)| !metrics.contains_key("shown_fps"))
-    }
-
-    pub(super) fn has_gpu_drawn_subject(&self) -> bool {
-        self.measured_entries()
-            .any(|(start, subject, _)| !start.cpu_drawn.contains_key(subject))
-    }
-
-    pub(super) fn any_gpu_subject_has_gpu_ms(&self) -> bool {
-        self.measured_entries().any(|(start, subject, metrics)| {
-            !start.cpu_drawn.contains_key(subject) && metrics.contains_key("gpu_ms_per_frame")
-        })
-    }
-
-    pub(super) fn any_gpu_subject_missing_gpu_ms(&self) -> bool {
-        self.measured_entries().any(|(start, subject, metrics)| {
-            !start.cpu_drawn.contains_key(subject) && !metrics.contains_key("gpu_ms_per_frame")
-        })
-    }
-
-    fn measured_entries(&self) -> impl Iterator<Item = (&PerfStart, &str, &BTreeMap<String, f64>)> {
-        self.scenarios.values().flat_map(|scenario| {
-            scenario.starts.values().flat_map(|start| {
-                start.summary.iter().filter_map(move |(subject, metrics)| {
-                    let undisturbed = !start.disturbed.iter().any(|name| name == subject);
-                    let measured =
-                        metrics.contains_key("fps") || metrics.contains_key("mangohud_fps");
-                    (undisturbed && measured).then_some((start, subject.as_str(), metrics))
-                })
-            })
-        })
+    pub(super) fn measured_summary(&self) -> MeasuredSummary {
+        let mut summary = MeasuredSummary::default();
+        for scenario in self.scenarios.values() {
+            for start in scenario.starts.values() {
+                for (subject, metrics) in &start.summary {
+                    if start.disturbed.iter().any(|name| name == subject)
+                        || !(metrics.contains_key("fps") || metrics.contains_key("mangohud_fps"))
+                    {
+                        continue;
+                    }
+                    if metrics.contains_key("shown_fps") {
+                        summary.has_shown_fps = true;
+                    } else {
+                        summary.missing_shown_fps = true;
+                    }
+                    if !start.cpu_drawn.contains_key(subject.as_str()) {
+                        summary.has_gpu_drawn = true;
+                        if metrics.contains_key("gpu_ms_per_frame") {
+                            summary.has_gpu_ms = true;
+                        } else {
+                            summary.missing_gpu_ms = true;
+                        }
+                    }
+                }
+            }
+        }
+        summary
     }
 
     pub(super) fn omission(&self, scenario: &str, subject: &PerfSubject) -> String {
