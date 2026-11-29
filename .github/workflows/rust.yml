@@ -86,6 +86,10 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just typos
 
+      - name: Lint GitHub Actions workflows
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just workflow-lint
+
       - name: Check the forks build as publishing verifies them
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just check-forks

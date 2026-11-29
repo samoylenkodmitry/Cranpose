@@ -602,9 +602,13 @@ shear:
 twin-matrix-check:
     python3 tools/compose-twin/generate_matrix.py --check
 
+# Validate every GitHub Actions workflow file with pinned actionlint.
+workflow-lint *files:
+    @scripts/ci/workflow_lint.sh {{files}}
+
 # The gates fast enough to run before every commit: what `.githooks/pre-commit`
 # runs. Everything here finishes in seconds against a warm xtask build.
-precommit: fmt-check typos complexity-gate duplication-gate wrapper-gate thread-local-budget source-budgets shear twin-matrix-check ci-contract-gates
+precommit: fmt-check typos workflow-lint complexity-gate duplication-gate wrapper-gate thread-local-budget source-budgets shear twin-matrix-check ci-contract-gates
 
 # The gates that describe CI to itself: which scheduling class each robot
 # example is in, what a parallel worker can reach, and the twenty-minute cap
@@ -622,6 +626,7 @@ ci-contract-gates:
     scripts/ci/tree_memo_test.sh
     scripts/ci/so_crate_sizes_test.sh
     scripts/ci/msrv_toolchain_test.sh
+    scripts/ci/workflow_lint_test.sh
 
 # Check the workspace with the oldest toolchain the crates declare
 # (`rust-version`), so the declared minimum stays true.
@@ -1493,7 +1498,7 @@ _disk-guard:
 # all seven on every pull request.
 
 # What a pull request is gated on. Run this before pushing.
-ci: fmt-check typos versions twin-matrix-check check-forks test-forks test clippy clippy-linux clippy-release clippy-optional-backends clippy-svg clippy-hyphenation clippy-robot clippy-no-atomic64 clippy-wasm doc budgets complexity-gate duplication-gate source-budgets deny shear public-api-diff test-robot-discovery test-shell-helpers test-host-lock test-ci-filters test-features test-property bench-smoke test-ci-gate-reachability test-layout platform-contracts test-robot-suite-partition test-android-accessibility-contract test-ide
+ci: fmt-check typos workflow-lint versions twin-matrix-check check-forks test-forks test clippy clippy-linux clippy-release clippy-optional-backends clippy-svg clippy-hyphenation clippy-robot clippy-no-atomic64 clippy-wasm doc budgets complexity-gate duplication-gate source-budgets deny shear public-api-diff test-robot-discovery test-shell-helpers test-host-lock test-ci-filters test-features test-property bench-smoke test-ci-gate-reachability test-layout platform-contracts test-robot-suite-partition test-android-accessibility-contract test-ide
 
 # Needs a Linux box with the X11 stack, an Android SDK and (on macOS) Xcode.
 
