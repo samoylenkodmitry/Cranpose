@@ -40,14 +40,14 @@ const INITIAL_PLACEMENTS: usize = 64;
 mod arena_staging;
 mod arena_tables;
 mod occlusion_cut;
-mod opaque_colors;
+mod paint;
 mod placement_data;
 #[cfg(test)]
 #[path = "../tests/unit/uniform_placement_chunks.rs"]
 mod uniform_placement_chunks;
 use arena_staging::ArenaStaging;
 use arena_tables::ArenaTables;
-use opaque_colors::{PaintKey, painted_stops, prepare_bodies, snap_arena_bodies};
+use paint::{PaintKey, painted_stops};
 pub(crate) use placement_data::PlacementData;
 
 /// The run-table binding mode the device supports: storage buffers hold a
@@ -327,13 +327,10 @@ impl StoredTables {
 }
 
 /// A run's tables as the update writes them: the recorded ones it compares
-/// against `previous`, the CPU-prepared bodies for GPU upload, and the stops
-/// painted with the run's paint.
+/// against `previous`, and the stops painted with the run's paint.
 struct TableUpdate<'a> {
     previous: &'a RecordTables,
     tables: &'a RecordTables,
-    prepared_bodies: &'a [ShapeRecordBody],
-    bodies_paint_changed: bool,
     painted_stops: &'a [GradientStopRecord],
     stops_changed: bool,
 }
@@ -341,7 +338,7 @@ struct TableUpdate<'a> {
 impl TableUpdate<'_> {
     fn bytes(&self, table: usize) -> &[u8] {
         match table {
-            BODY_BUFFER => bytemuck::cast_slice(self.prepared_bodies),
+            BODY_BUFFER => bytemuck::cast_slice(self.tables.shapes.bodies()),
             CURVE_BUFFER => bytemuck::cast_slice(self.tables.shapes.curves()),
             BRUSH_BUFFER => bytemuck::cast_slice(self.tables.brushes()),
             _ => bytemuck::cast_slice(self.painted_stops),
@@ -351,24 +348,14 @@ impl TableUpdate<'_> {
     /// Calls `changed` with each byte range of `table` that differs from
     /// the previous tables.
     fn changes(&self, table: usize, changed: impl FnMut(std::ops::Range<usize>)) {
-        let (previous, current): (&[u8], &[u8]) = match table {
-            BODY_BUFFER if self.bodies_paint_changed => (&[], self.bytes(table)),
-            BODY_BUFFER => (
-                bytemuck::cast_slice(self.previous.shapes.bodies()),
-                bytemuck::cast_slice(self.tables.shapes.bodies()),
-            ),
-            CURVE_BUFFER => (
-                bytemuck::cast_slice(self.previous.shapes.curves()),
-                self.bytes(table),
-            ),
-            BRUSH_BUFFER => (
-                bytemuck::cast_slice(self.previous.brushes()),
-                self.bytes(table),
-            ),
-            _ if self.stops_changed => (&[], self.bytes(table)),
-            _ => (self.bytes(table), self.bytes(table)),
+        let previous: &[u8] = match table {
+            BODY_BUFFER => bytemuck::cast_slice(self.previous.shapes.bodies()),
+            CURVE_BUFFER => bytemuck::cast_slice(self.previous.shapes.curves()),
+            BRUSH_BUFFER => bytemuck::cast_slice(self.previous.brushes()),
+            _ if self.stops_changed => &[],
+            _ => self.bytes(table),
         };
-        changed_ranges(previous, current, changed);
+        changed_ranges(previous, self.bytes(table), changed);
     }
 }
 
@@ -910,7 +897,6 @@ pub(crate) struct RunStore {
     stored: HashMap<DrawCommandId, StoredRun>,
     empty_tables: EmptyRunTables,
     arena: ArenaTables,
-    scratch_bodies: Vec<ShapeRecordBody>,
     scratch_stops: Vec<GradientStopRecord>,
     strip_indices: [StripIndexBuffer; ARC_BUCKETS],
     frame: u64,
@@ -957,7 +943,6 @@ impl RunStore {
             empty_tables: EmptyRunTables::new(device, mode, upload),
             arena: ArenaTables::new(mode, upload, alignment),
             fill_stats: false,
-            scratch_bodies: Vec::new(),
             scratch_stops: Vec::new(),
             strip_indices: Default::default(),
             frame: 0,
@@ -1149,7 +1134,6 @@ impl RunStore {
             alignment: self.alignment,
         };
         let tables = run.tables();
-        let scratch_bodies = &mut self.scratch_bodies;
         let scratch_stops = &mut self.scratch_stops;
         let (entry, stats) = match self.stored.entry(command) {
             Entry::Occupied(entry) => {
@@ -1160,15 +1144,10 @@ impl RunStore {
                         std::mem::replace(&mut entry.recorder, Arc::clone(&run.recorder));
                     let previous = previous_recorder.tables();
                     let stops_changed = entry.paint != paint || previous.stops() != tables.stops();
-                    let bodies_paint_changed = entry.paint.paints() != paint.paints();
-                    let prepared_bodies =
-                        prepare_bodies(tables.shapes.bodies(), paint, scratch_bodies);
                     painted_stops(tables.stops(), &run.placement, scratch_stops);
                     let update = TableUpdate {
                         previous,
                         tables,
-                        prepared_bodies,
-                        bodies_paint_changed,
                         painted_stops: scratch_stops,
                         stops_changed,
                     };
@@ -1185,13 +1164,10 @@ impl RunStore {
                 (entry, stats)
             }
             Entry::Vacant(slot) => {
-                let prepared_bodies = prepare_bodies(tables.shapes.bodies(), paint, scratch_bodies);
                 painted_stops(tables.stops(), &run.placement, scratch_stops);
                 let update = TableUpdate {
                     previous: tables,
                     tables,
-                    prepared_bodies,
-                    bodies_paint_changed: true,
                     painted_stops: scratch_stops,
                     stops_changed: true,
                 };
@@ -1434,8 +1410,7 @@ impl RunStore {
             return None;
         }
         self.cut_arena(device, chunk, out);
-        let mut staging = std::mem::take(&mut self.arena.staging);
-        snap_arena_bodies(&mut staging.bodies, &staging.placements);
+        let staging = std::mem::take(&mut self.arena.staging);
         let placed = self.arena.place(
             device,
             &self.layout,

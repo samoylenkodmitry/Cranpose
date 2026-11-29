@@ -263,6 +263,16 @@ fn placed_edges(candidate: &Candidate<'_>, scale: f32) -> Option<(Edges, Point)>
     Some((edges, snap))
 }
 
+// Margin from a half-integer 8-bit level (`n + 0.5`): strictly inside
+// `0.5 - 255 / 2048` (`0.375`), so IEEE f32 clears and f16/round-to-even
+// fragment ROPs always quantize the channel to the exact same byte.
+const UNAMBIGUOUS_UNORM8_MARGIN: f32 = 0.37;
+
+fn unambiguous_unorm8(channel: f32) -> bool {
+    let scaled = channel.clamp(0.0, 1.0) * 255.0;
+    (scaled - scaled.round()).abs() < UNAMBIGUOUS_UNORM8_MARGIN
+}
+
 /// The color a flush's first op paints its whole page with, and that op's
 /// z, when the op starts with one solid opaque rectangle covering the page:
 /// the pass clears to the color instead of shading and blending every pixel
@@ -273,7 +283,13 @@ pub(crate) fn page_fill_color(
 ) -> Option<(wgpu::Color, usize)> {
     let op = ops.first()?;
     let candidate = candidate(context.scene, op)?;
-    if candidate.brush.is_some() || !is_opaque(&candidate) {
+    if candidate.brush.is_some()
+        || !is_opaque(&candidate)
+        || !candidate.record.color[..3]
+            .iter()
+            .copied()
+            .all(unambiguous_unorm8)
+    {
         return None;
     }
     let (edges, _) = placed_edges(&candidate, context.scale)?;

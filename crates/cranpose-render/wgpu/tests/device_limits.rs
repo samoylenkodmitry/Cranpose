@@ -109,10 +109,17 @@ fn renderer_survives_downlevel_uniform_binding_limit() {
     );
     let frame = frame.expect("capture should succeed on a downlevel-uniform device");
     let index = ((frame.width + 17) * 4) as usize;
+    let pixel = &frame.pixels[index..index + 3];
+    // Green is 0.3 (`76.5 / 255`), a half-integer tie that Metal rounds to 77
+    // while Intel Gen12 Vulkan ROP rounds to 76.
+    let matches = if support::renders_copy_free() {
+        pixel == [128, 77, 178]
+    } else {
+        pixel[0] == 128 && (76..=77).contains(&pixel[1]) && pixel[2] == 178
+    };
     assert!(
-        frame.pixels[index..index + 3] == [128, 77, 178],
-        "an interior shape pixel must preserve the deterministic linear output bytes: {:?}",
-        &frame.pixels[index..index + 3]
+        matches,
+        "an interior shape pixel must preserve the deterministic linear output bytes: {pixel:?}"
     );
 }
 
