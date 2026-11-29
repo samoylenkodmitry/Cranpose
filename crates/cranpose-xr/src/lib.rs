@@ -349,7 +349,6 @@ mod tray_meshes;
 mod tray_part;
 mod tray_scene;
 mod uuid;
-#[cfg(any(test, headset))]
 mod vector;
 #[cfg(any(test, headset))]
 mod volume_host;

@@ -1,5 +1,7 @@
 //! A place and a turn in the room.
 
+use crate::vector::{add, cross, dot, normalize, perpendicular_unit, scale, sub};
+
 /// A place in meters and a turn as a unit quaternion, in OpenXR's axes: x to the right, y up and
 /// z toward the viewer.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,12 +40,12 @@ impl Pose {
     /// zero or lies along the facing direction, `+y` falls back to `[0.0, 1.0, 0.0]` or
     /// `[0.0, 0.0, -1.0]`. Jetpack XR has no counterpart.
     pub fn facing(position: [f32; 3], target: [f32; 3], up: [f32; 3]) -> Self {
-        let to_target = [
-            target[0] - position[0],
-            target[1] - position[1],
-            target[2] - position[2],
-        ];
-        let z = normalize_or(to_target, [0.0, 0.0, 1.0]);
+        let to_target = sub(target, position);
+        let z = if dot(to_target, to_target) > 1e-12 {
+            normalize(to_target)
+        } else {
+            [0.0, 0.0, 1.0]
+        };
         let y = perpendicular_unit(up, z)
             .or_else(|| perpendicular_unit([0.0, 1.0, 0.0], z))
             .or_else(|| perpendicular_unit([0.0, 0.0, -1.0], z))
@@ -212,57 +214,13 @@ fn multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn normalize_or(v: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
-    let sq = dot(v, v);
-    if sq > 1e-12 {
-        let inv = 1.0 / sq.sqrt();
-        [v[0] * inv, v[1] * inv, v[2] * inv]
-    } else {
-        fallback
-    }
-}
-
-fn perpendicular_unit(v: [f32; 3], axis: [f32; 3]) -> Option<[f32; 3]> {
-    let v_sq = dot(v, v);
-    if v_sq <= 1e-12 {
-        return None;
-    }
-    let along = dot(v, axis);
-    let perp = [
-        v[0] - axis[0] * along,
-        v[1] - axis[1] * along,
-        v[2] - axis[2] * along,
-    ];
-    let sq = dot(perp, perp);
-    (sq > 1e-8 * v_sq).then(|| {
-        let inv = 1.0 / sq.sqrt();
-        [perp[0] * inv, perp[1] * inv, perp[2] * inv]
-    })
-}
-
 fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     let u = [q[0], q[1], q[2]];
     let w = q[3];
     // v + 2w(u x v) + 2 u x (u x v)
     let t = cross(u, v);
     let t2 = cross(u, t);
-    [
-        v[0] + 2.0 * (w * t[0] + t2[0]),
-        v[1] + 2.0 * (w * t[1] + t2[1]),
-        v[2] + 2.0 * (w * t[2] + t2[2]),
-    ]
+    add(v, scale(add(scale(t, w), t2), 2.0))
 }
 
 #[cfg(test)]
