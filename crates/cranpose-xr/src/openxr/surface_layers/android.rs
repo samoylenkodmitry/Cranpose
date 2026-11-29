@@ -49,6 +49,11 @@ impl SurfaceLayers {
             spec,
             |panel_id, size| match surface_swapchain::create(&xr_session.session, size) {
                 Ok((swapchain, surface)) => {
+                    log::info!(
+                        "cranpose xr: surface swapchain for panel {panel_id} declared at {}x{}",
+                        size.0,
+                        size.1,
+                    );
                     let key = SurfaceKey::of(&surface);
                     space.publish_surface(panel_id, surface.clone());
                     Some((SurfaceSwapchain { surface, swapchain }, key))
@@ -63,7 +68,15 @@ impl SurfaceLayers {
                 &entry.swapchain,
                 size,
             ) {
-                Ok(updated) => updated,
+                Ok(true) => {
+                    log::info!(
+                        "cranpose xr: surface swapchain declared size updated to {}x{}",
+                        size.0,
+                        size.1,
+                    );
+                    true
+                }
+                Ok(false) => false,
                 Err(error) => {
                     log::warn!(
                         "cranpose xr: surface swapchain update to {}x{} failed: {error}",
