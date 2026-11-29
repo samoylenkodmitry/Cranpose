@@ -31,6 +31,30 @@ impl Pose {
         }
     }
 
+    /// The pose at `position` whose front (`+z`) faces `target`, with `+y` aligned toward `up` as
+    /// far as that facing allows.
+    ///
+    /// When `target` coincides with `position`, `+z` points along `[0.0, 0.0, 1.0]`. When `up` is
+    /// zero or lies along the facing direction, `+y` falls back to `[0.0, 1.0, 0.0]` or
+    /// `[0.0, 0.0, -1.0]`. Jetpack XR has no counterpart.
+    pub fn facing(position: [f32; 3], target: [f32; 3], up: [f32; 3]) -> Self {
+        let to_target = [
+            target[0] - position[0],
+            target[1] - position[1],
+            target[2] - position[2],
+        ];
+        let z = normalize_or(to_target, [0.0, 0.0, 1.0]);
+        let y = perpendicular_unit(up, z)
+            .or_else(|| perpendicular_unit([0.0, 1.0, 0.0], z))
+            .or_else(|| perpendicular_unit([0.0, 0.0, -1.0], z))
+            .unwrap_or([0.0, 1.0, 0.0]);
+        let x = cross(y, z);
+        Self {
+            position,
+            orientation: turn_of_axes(x, y, z),
+        }
+    }
+
     /// Turns the direction `v` by this pose's turn.
     pub fn rotate(&self, v: [f32; 3]) -> [f32; 3] {
         rotate(self.orientation, v)
@@ -137,7 +161,6 @@ pub(crate) fn heading_degrees(pose: &Pose) -> Option<f32> {
 
 // The unit quaternion x, y, z, w of the turn that takes the x, y and z axes to `x`, `y` and
 // `z`, which are unit vectors at right angles with `x` cross `y` equal to `z`.
-#[cfg(any(test, headset))]
 pub(crate) fn turn_of_axes(x: [f32; 3], y: [f32; 3], z: [f32; 3]) -> [f32; 4] {
     // The turn's matrix has these axes as its columns: m[row][column]
     let m = [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]];
@@ -189,16 +212,49 @@ fn multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn normalize_or(v: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
+    let sq = dot(v, v);
+    if sq > 1e-12 {
+        let inv = 1.0 / sq.sqrt();
+        [v[0] * inv, v[1] * inv, v[2] * inv]
+    } else {
+        fallback
+    }
+}
+
+fn perpendicular_unit(v: [f32; 3], axis: [f32; 3]) -> Option<[f32; 3]> {
+    let v_sq = dot(v, v);
+    if v_sq <= 1e-12 {
+        return None;
+    }
+    let along = dot(v, axis);
+    let perp = [
+        v[0] - axis[0] * along,
+        v[1] - axis[1] * along,
+        v[2] - axis[2] * along,
+    ];
+    let sq = dot(perp, perp);
+    (sq > 1e-8 * v_sq).then(|| {
+        let inv = 1.0 / sq.sqrt();
+        [perp[0] * inv, perp[1] * inv, perp[2] * inv]
+    })
+}
+
 fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     let u = [q[0], q[1], q[2]];
     let w = q[3];
-    let cross = |a: [f32; 3], b: [f32; 3]| {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
     // v + 2w(u x v) + 2 u x (u x v)
     let t = cross(u, v);
     let t2 = cross(u, t);

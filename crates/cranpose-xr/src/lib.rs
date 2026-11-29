@@ -73,8 +73,6 @@ mod anchors;
 mod atlas_input;
 #[cfg(any(test, headset))]
 mod beam_pose;
-#[cfg(any(test, headset))]
-mod billboard_pose;
 mod body_joint;
 mod body_joint_type;
 mod body_state;

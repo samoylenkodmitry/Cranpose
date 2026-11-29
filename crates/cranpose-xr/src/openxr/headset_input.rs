@@ -182,9 +182,8 @@ impl HeadsetInput {
         }
     }
 
-    // Samples the headset for the frame that `state` describes, runs the app's frame effects and
-    // plays the vibrations that they or the app's handlers asked for. Returns where each hand
-    // points, for the pointer: its controller, or its tracked hand while it holds no controller.
+    // Samples the headset for the frame that `state` describes. Returns where each hand points,
+    // for the pointer: its controller, or its tracked hand while it holds no controller.
     pub(crate) fn sample(
         &mut self,
         xr_session: &mut XrSession,
@@ -230,12 +229,18 @@ impl HeadsetInput {
         let aims = Hand::BOTH
             .map(|side| pointer_aim(frame.controller(side), hands.then_some(frame.hand(side))));
         [frame.left_pointer, frame.right_pointer] = aims.map(|aim| aim.map(|aim| aim.source));
+        aims
+    }
+
+    // Runs the app's frame effects for the frame sampled last and plays any vibrations that they
+    // or the app's handlers asked for. Runs after `Space::track` so effects read this frame's
+    // live subspace origins and their surface placement updates take effect on this frame.
+    pub(crate) fn run_effects(&mut self, xr_session: &mut XrSession) {
         self.effects.run(&self.frame);
         let asks = controller_asks(
             self.haptics.take(),
             [self.frame.left_pointer, self.frame.right_pointer],
         );
         self.controllers.vibrate(xr_session, asks);
-        aims
     }
 }
