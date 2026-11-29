@@ -128,47 +128,6 @@ fn quit_reason_of(event: &NSAppleEventDescriptor) -> Option<u32> {
     (reason != 0).then_some(reason)
 }
 
-#[cfg(test)]
-fn test_quit_apple_event() -> Retained<NSAppleEventDescriptor> {
-    let class = u32::from_be_bytes(*b"aevt");
-    let id = u32::from_be_bytes(*b"quit");
-    let target: Option<&NSAppleEventDescriptor> = None;
-    // SAFETY: `appleEventWithEventClass:eventID:targetDescriptor:returnID:transactionID:`
-    // constructs a valid `NSAppleEventDescriptor` with the given four-character codes.
-    unsafe {
-        msg_send![
-            objc2::class!(NSAppleEventDescriptor),
-            appleEventWithEventClass: class,
-            eventID: id,
-            targetDescriptor: target,
-            returnID: 0i16,
-            transactionID: 0i32
-        ]
-    }
-}
-
-#[cfg(test)]
-fn set_test_quit_reason_attribute(event: &NSAppleEventDescriptor, reason: u32) {
-    // SAFETY: `descriptorWithEnumCode:` and `setAttributeDescriptor:forKeyword:`
-    // take 32-bit `OSType`/`AEKeyword` codes.
-    unsafe {
-        let desc: Retained<NSAppleEventDescriptor> =
-            msg_send![objc2::class!(NSAppleEventDescriptor), descriptorWithEnumCode: reason];
-        let _: () = msg_send![event, setAttributeDescriptor: &*desc, forKeyword: KAE_QUIT_REASON];
-    }
-}
-
-#[cfg(test)]
-fn set_test_quit_reason_param_type(event: &NSAppleEventDescriptor, reason: u32) {
-    // SAFETY: `descriptorWithTypeCode:` and `setParamDescriptor:forKeyword:`
-    // take 32-bit `OSType`/`AEKeyword` codes.
-    unsafe {
-        let desc: Retained<NSAppleEventDescriptor> =
-            msg_send![objc2::class!(NSAppleEventDescriptor), descriptorWithTypeCode: reason];
-        let _: () = msg_send![event, setParamDescriptor: &*desc, forKeyword: KAE_QUIT_REASON];
-    }
-}
-
 // Interactive quits cancel AppKit's direct `exit(0)` and ask the event loop to
 // exit instead, so `AppLauncher::try_run` returns and caller cleanup runs.
 fn termination_reply(
