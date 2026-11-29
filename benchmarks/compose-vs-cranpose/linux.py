@@ -537,24 +537,22 @@ UPDATE_PREFIX = 'PERF update '
 UPDATE_LINE = re.compile(r'PERF update (\d+)(?=$|[\s\[(])')
 # The second half of an `eprintln!("PERF update {frame}")` split across lines
 # when another thread wrote a newline-terminated message between `"PERF update "`
-# and `"{frame}\n"`.
-SPLIT_FRAME = re.compile(r'^(\d+)(?:\s*$|([\[(].*))')
+# and `"{frame}\n"`: bare digits, digits before a log prefix, or digits before
+# non-numeric text (excluding dates/times/floats/paths/hex).
+SPLIT_FRAME = re.compile(r'^(\d+)(?:\s*$|([\[(].*)|([^\d\s.:/xX-].*))')
 
 
 def split_frame(line, expected):
     """The frame number and trailing text from the continuation line of a split
     `PERF update ` record, or None when `line` is unrelated stderr. Raises
     `ValueError` when a candidate continuation does not match `expected`."""
-    if match := SPLIT_FRAME.match(line):
-        frame = int(match.group(1))
-        if frame != expected:
-            raise ValueError(f'ambiguous PERF update continuation {frame}, expected {expected}: {line!r}')
-        return frame, (match.group(2) or '').strip()
-    if match := re.match(r'^(\d+)([^\d\s.:/xX-].*)$', line):
-        frame = int(match.group(1))
-        if frame == expected:
-            return frame, match.group(2).strip()
-    return None
+    match = SPLIT_FRAME.match(line)
+    if not match:
+        return None
+    frame = int(match.group(1))
+    if frame != expected:
+        raise ValueError(f'ambiguous PERF update continuation {frame}, expected {expected}: {line!r}')
+    return frame, (match.group(2) or match.group(3) or '').strip()
 
 
 class App:
