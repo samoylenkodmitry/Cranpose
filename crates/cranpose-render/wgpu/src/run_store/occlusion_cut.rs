@@ -18,10 +18,9 @@ use cranpose_ui_graphics::{
     band_class_segments, interior_occludes, record_fragment_kind, strip_vertices,
 };
 
-use super::{PlacementData, RunDrawCall};
+use super::{DrawnSegment, PlacementData, RunDrawCall};
 use crate::{
     ablation::Ablation,
-    render::ShapePipelineKey,
     run_geometry::ShapeFill,
     scene::{PLACEMENT_CLIPPED, PLACEMENT_FILTERED, PLACEMENT_PAINTED, PLACEMENT_TURNED},
 };
@@ -41,17 +40,16 @@ pub(super) fn joins(into: u8, class: u8) -> bool {
     into == class || (into == FRAME_CLASS && class == 0)
 }
 
-// The vertices `draw` adds past its own by joining a draw at class `into`:
-// its records instance over the longer strip.
-pub(super) fn joined_vertices(into: Option<u8>, draw: &RunDrawCall) -> u64 {
-    into.filter(|&into| into != draw.band_class)
-        .map_or(0, |into| {
-            widened_vertices(draw.band_class, into, &draw.records)
-        })
-}
-
 // The vertices `records`, drawn at band class `from`, add when they instance
 // over the strip of class `to` instead.
+pub(super) fn joined_vertices(into: u8, from: u8, records: &std::ops::Range<u32>) -> u64 {
+    if into == from {
+        0
+    } else {
+        widened_vertices(from, into, records)
+    }
+}
+
 fn widened_vertices(from: u8, to: u8, records: &std::ops::Range<u32>) -> u64 {
     let added = strip_vertices(band_class_segments(to)) - strip_vertices(band_class_segments(from));
     u64::from(added) * u64::from(records.end - records.start)
@@ -61,30 +59,24 @@ fn widened_vertices(from: u8, to: u8, records: &std::ops::Range<u32>) -> u64 {
 // opaque fill hides what was painted shortly before it: a nested background
 // hides its parent's background, a card hides the panel under it.
 const KEPT_FILLS: usize = 8;
+const KEPT_MASK: usize = KEPT_FILLS - 1;
+const FILL_KIND_BIT: u8 = 1 << FRAGMENT_KIND_FILL;
 
 // A rect in the device pixels where the vertex stage places a chunk's
 // records: left, top, right, bottom.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct DeviceRect([f32; 4]);
 
 impl DeviceRect {
-    // The rect that `body` rasterizes under `placement`, as
-    // `record_geometry` places an unstroked record.
-    fn of(body: &ShapeRecordBody, placement: &PlacementData) -> Self {
-        let [x, y, width, height] = body.rect;
-        let [dx, dy] = placement.offset;
-        let scale = placement.root_scale;
-        Self([
-            (x + dx) * scale,
-            (y + dy) * scale,
-            (x + width + dx) * scale,
-            (y + height + dy) * scale,
-        ])
-    }
-
     fn area(self) -> f32 {
         let [left, top, right, bottom] = self.0;
         (right - left).max(0.0) * (bottom - top).max(0.0)
+    }
+
+    fn overlaps(self, other: Self) -> bool {
+        let [left, top, right, bottom] = self.0;
+        let [other_left, other_top, other_right, other_bottom] = other.0;
+        left < other_right && right > other_left && top < other_bottom && bottom > other_top
     }
 
     fn contains(self, other: Self) -> bool {
@@ -105,26 +97,31 @@ impl DeviceRect {
     }
 }
 
-// A fill laid since the chunk's last cut.
-#[derive(Clone, Copy, Debug)]
-struct KeptFill {
+// Cold metadata of a fill kept since the chunk's last cut; its device rect
+// lives in `OcclusionCut::rects` so overlap tests touch only the rects.
+#[derive(Clone, Copy, Debug, Default)]
+struct KeptMeta {
     // Its index in the chunk's records. Its draw's index in the chunk's draws.
-    record: usize,
-    draw: usize,
-    rect: DeviceRect,
-    // Whether its pixels take their colour from the fragment position and
-    // flat values alone, so a strip shades each one as the quad did.
-    shades_flat: bool,
+    record: u32,
+    draw: u32,
     // The device area of its part that later interiors hide so far. The
     // least area worth a frame: the strip costs its draw six more vertices
     // a record.
     hidden: f32,
     least_hidden: f32,
+    // Whether its pixels take their colour from the fragment position and
+    // flat values alone, so a strip shades each one as the quad did.
+    shades_flat: bool,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct OcclusionCut {
-    kept: Vec<KeptFill>,
+    rects: [DeviceRect; KEPT_FILLS],
+    meta: [KeptMeta; KEPT_FILLS],
+    // Ring cursor of the oldest kept fill. Invariant: `len < KEPT_FILLS`
+    // implies `head == 0`, so live entries always occupy slots `0..len`.
+    head: usize,
+    len: usize,
     // `CRANPOSE_ABLATE=occlusion_cut`, read as each chunk opens: every fill
     // draws whole.
     left_out: bool,
@@ -132,72 +129,129 @@ pub(super) struct OcclusionCut {
 
 impl OcclusionCut {
     pub(super) fn open(&mut self) {
-        self.kept.clear();
+        self.head = 0;
+        self.len = 0;
         self.left_out = Ablation::current().occlusion_cut;
     }
 
     pub(super) fn clear(&mut self) {
-        self.kept.clear();
+        self.head = 0;
+        self.len = 0;
     }
 
-    // Cuts what each of `records`, just laid under `key`, hides of the fills
-    // laid before it, then keeps it for the records after it. `draw_index`
-    // is the chunk's draw that holds them.
+    // Fast filter run inline at `push_draw`: rejects segments with no fills,
+    // turned placements, and segments whose records are all smaller than
+    // `OCCLUDER_MIN_AREA` before entering the outlined `lay` path.
+    #[inline]
+    pub(super) fn may_lay(
+        &self,
+        bodies: &[ShapeRecordBody],
+        placement: &PlacementData,
+        segment: &DrawnSegment,
+    ) -> bool {
+        if self.left_out
+            || segment.kinds & FILL_KIND_BIT == 0
+            || placement.flags & PLACEMENT_TURNED != 0
+        {
+            return false;
+        }
+        if segment.occluders {
+            return true;
+        }
+        bodies[segment.records.start as usize..segment.records.end as usize]
+            .iter()
+            .any(|body| {
+                let [_, _, width, height] = body.rect;
+                width > 0.0 && height > 0.0 && width * height >= OCCLUDER_MIN_AREA
+            })
+    }
+
+    // Cuts what each of `segment`'s records, just laid under `placement`,
+    // hides of the fills laid before it, then keeps it for the records after
+    // it. `draw_index` is the chunk's draw that holds them.
+    #[inline(never)]
     pub(super) fn lay(
         &mut self,
-        (bodies, curves, placements): (
-            &mut [ShapeRecordBody],
-            &[ShapeRecordCurve],
-            &[PlacementData],
-        ),
+        (bodies, curves, placement): (&mut [ShapeRecordBody], &[ShapeRecordCurve], &PlacementData),
         (draws, draw_index): (&mut [RunDrawCall], usize),
-        (key, records): (ShapePipelineKey, std::ops::Range<u32>),
-        fill: &mut ShapeFill,
+        segment: &DrawnSegment,
+        mut fill: Option<&mut ShapeFill>,
     ) {
-        if self.left_out {
-            return;
-        }
-        let shades_flat = key.variant.shades_flat();
-        let src_over = key.blend_mode == BlendMode::SrcOver;
-        for index in records.start as usize..records.end as usize {
+        let all_fills = segment.kinds == FILL_KIND_BIT;
+        let can_hide = segment.key.blend_mode == BlendMode::SrcOver
+            && segment.occluders
+            && placement_can_occlude(placement);
+        let shades_flat = segment.key.variant.shades_flat();
+        let [dx, dy] = placement.offset;
+        let scale = placement.root_scale;
+        let least_hidden = OCCLUDER_MIN_AREA * scale * scale;
+        let clip = (placement.flags & PLACEMENT_CLIPPED != 0).then(|| {
+            let [x, y, width, height] = placement.clip;
+            DeviceRect([x, y, x + width, y + height])
+        });
+        for index in segment.records.start as usize..segment.records.end as usize {
             let body = &bodies[index];
-            if record_fragment_kind(body.flags) != FRAGMENT_KIND_FILL {
+            let [x, y, width, height] = body.rect;
+            if width <= 0.0 || height <= 0.0 || width * height < OCCLUDER_MIN_AREA {
                 continue;
             }
-            let placement = &placements[body.placement as usize];
-            if placement.flags & PLACEMENT_TURNED != 0 {
+            if !all_fills && record_fragment_kind(body.flags) != FRAGMENT_KIND_FILL {
                 continue;
             }
-            let rect = DeviceRect::of(body, placement);
-            let interior = (src_over && interior_occludes(body, &curves[index]))
-                .then(|| opaque_interior(rect, &curves[index], placement))
-                .flatten();
-            let [_, _, width, height] = body.rect;
-            let kept = (width * height >= OCCLUDER_MIN_AREA).then_some(KeptFill {
-                record: index,
-                draw: draw_index,
+            let rect = DeviceRect([
+                (x + dx) * scale,
+                (y + dy) * scale,
+                (x + width + dx) * scale,
+                (y + height + dy) * scale,
+            ]);
+            let brush = body.brush;
+            if can_hide
+                && self.len > 0
+                && brush == 0
+                && body.color[3] >= 1.0
+                && self.overlaps_any(rect)
+            {
+                let curve = &curves[index];
+                let max_radius = max_corner_radius(curve.radii);
+                if let Some(interior) = opaque_interior(rect, max_radius, scale, clip)
+                    && fill_occludes(body, curve, max_radius)
+                {
+                    self.hide(interior, (bodies, draws), fill.as_deref_mut());
+                }
+            }
+            self.keep(
                 rect,
-                shades_flat: shades_flat && body.brush == 0,
-                hidden: 0.0,
-                least_hidden: OCCLUDER_MIN_AREA * placement.root_scale * placement.root_scale,
-            });
-            if let Some(interior) = interior {
-                self.hide(interior, (bodies, draws), fill);
-            }
-            if let Some(kept) = kept {
-                self.keep(kept);
-            }
+                KeptMeta {
+                    record: index as u32,
+                    draw: draw_index as u32,
+                    hidden: 0.0,
+                    least_hidden,
+                    shades_flat: shades_flat && brush == 0,
+                },
+            );
         }
     }
 
-    // Keeps `fill` in the place of the earliest laid kept fill once the list
-    // is full, so no kept fill moves.
-    fn keep(&mut self, fill: KeptFill) {
-        if self.kept.len() < KEPT_FILLS {
-            self.kept.push(fill);
-        } else if let Some(earliest) = self.kept.iter_mut().min_by_key(|kept| kept.record) {
-            *earliest = fill;
-        }
+    fn overlaps_any(&self, rect: DeviceRect) -> bool {
+        self.rects[..self.len]
+            .iter()
+            .any(|&kept| rect.overlaps(kept))
+    }
+
+    // Keeps a fill in record order in a ring buffer, overwriting the earliest
+    // kept fill once full.
+    fn keep(&mut self, rect: DeviceRect, meta: KeptMeta) {
+        let slot = if self.len < KEPT_FILLS {
+            let slot = self.len;
+            self.len += 1;
+            slot
+        } else {
+            let slot = self.head;
+            self.head = (self.head + 1) & KEPT_MASK;
+            slot
+        };
+        self.rects[slot] = rect;
+        self.meta[slot] = meta;
     }
 
     // Drops the kept fills that `interior` covers whole. Frames each kept
@@ -206,59 +260,116 @@ impl OcclusionCut {
         &mut self,
         interior: DeviceRect,
         (bodies, draws): (&mut [ShapeRecordBody], &mut [RunDrawCall]),
-        fill: &mut ShapeFill,
+        mut fill: Option<&mut ShapeFill>,
     ) {
-        self.kept.retain_mut(|kept| {
-            let body = &mut bodies[kept.record];
-            if interior.contains(kept.rect) {
-                fill.hide(body, f64::from(kept.rect.area() - kept.hidden));
+        let mut removed_mask = 0u8;
+        for slot in 0..self.len {
+            let kept_rect = self.rects[slot];
+            if !interior.overlaps(kept_rect) {
+                continue;
+            }
+            let kept = &mut self.meta[slot];
+            let body = &mut bodies[kept.record as usize];
+            if interior.contains(kept_rect) {
+                if let Some(fill) = fill.as_deref_mut() {
+                    fill.hide(body, f64::from(kept_rect.area() - kept.hidden));
+                }
                 body.rect[2] = 0.0;
                 body.rect[3] = 0.0;
                 body.flags &= !RECORD_FRAMED;
-                return false;
+                removed_mask |= 1 << slot;
+                continue;
             }
-            let hole = interior.intersection(kept.rect);
+            let hole = interior.intersection(kept_rect);
             let hidden = hole.area();
             if kept.shades_flat && hidden >= kept.least_hidden && hidden > kept.hidden {
-                fill.hide(body, f64::from(hidden - kept.hidden));
+                if let Some(fill) = fill.as_deref_mut() {
+                    fill.hide(body, f64::from(hidden - kept.hidden));
+                }
                 body.flags |= RECORD_FRAMED;
                 body.arc_geometry = hole.0;
-                let draw = &mut draws[kept.draw];
+                let draw = &mut draws[kept.draw as usize];
                 if draw.band_class < FRAME_CLASS {
-                    fill.vertices += widened_vertices(draw.band_class, FRAME_CLASS, &draw.records);
+                    if let Some(fill) = fill.as_deref_mut() {
+                        fill.vertices +=
+                            widened_vertices(draw.band_class, FRAME_CLASS, &draw.records);
+                    }
                     draw.band_class = FRAME_CLASS;
                 }
                 kept.hidden = hidden;
             }
-            true
-        });
+        }
+        if removed_mask != 0 {
+            self.compact(removed_mask);
+        }
     }
+
+    #[cold]
+    fn compact(&mut self, removed_mask: u8) {
+        let mut next_rects = [DeviceRect::default(); KEPT_FILLS];
+        let mut next_meta = [KeptMeta::default(); KEPT_FILLS];
+        let mut write = 0;
+        for offset in 0..self.len {
+            let slot = (self.head + offset) & KEPT_MASK;
+            if removed_mask & (1 << slot) != 0 {
+                continue;
+            }
+            next_rects[write] = self.rects[slot];
+            next_meta[write] = self.meta[slot];
+            write += 1;
+        }
+        self.rects[..write].copy_from_slice(&next_rects[..write]);
+        self.meta[..write].copy_from_slice(&next_meta[..write]);
+        self.head = 0;
+        self.len = write;
+    }
+}
+
+fn placement_can_occlude(placement: &PlacementData) -> bool {
+    let paint_passes = placement.flags & PLACEMENT_PAINTED == 0 || placement.alpha >= 1.0;
+    paint_passes && placement.flags & PLACEMENT_FILTERED == 0 && placement.clip_radius <= 0.0
+}
+
+fn max_corner_radius(radii: [f32; 4]) -> f32 {
+    0.0_f32
+        .max(radii[0])
+        .max(radii[1])
+        .max(radii[2])
+        .max(radii[3])
+}
+
+#[inline]
+fn fill_occludes(body: &ShapeRecordBody, curve: &ShapeRecordCurve, max_radius: f32) -> bool {
+    if max_radius == 0.0 {
+        return true;
+    }
+    let [_, _, width, height] = body.rect;
+    let inset_span = 2.0 * max_radius;
+    let safe_band = width > inset_span
+        && height > inset_span
+        && ((width - inset_span) * height).max(width * (height - inset_span)) >= OCCLUDER_MIN_AREA;
+    safe_band || interior_occludes(body, curve)
 }
 
 // The part of an opaque fill at `rect` where the fill covers every pixel
 // centre with its whole colour: the rect inset by its largest corner radius
-// and a pixel, cut to its clip, with its edges on whole pixels. `None` under
-// a paint that lets anything through (an alpha below 1, a colour filter),
-// under a rounded clip, or when nothing is left.
+// and a pixel, cut to its clip, with its edges on whole pixels. `None` when
+// nothing is left.
 fn opaque_interior(
     rect: DeviceRect,
-    curve: &ShapeRecordCurve,
-    placement: &PlacementData,
+    max_radius: f32,
+    scale: f32,
+    clip: Option<DeviceRect>,
 ) -> Option<DeviceRect> {
-    let paint_passes = placement.flags & PLACEMENT_PAINTED == 0 || placement.alpha >= 1.0;
-    if !paint_passes || placement.flags & PLACEMENT_FILTERED != 0 || placement.clip_radius > 0.0 {
-        return None;
-    }
-    let radius = curve
-        .radii
-        .iter()
-        .fold(0.0_f32, |largest, &radius| largest.max(radius));
-    let inset = radius * placement.root_scale + 1.0;
+    let inset = if max_radius == 0.0 {
+        1.0
+    } else {
+        max_radius * scale + 1.0
+    };
     let [left, top, right, bottom] = rect.0;
     let mut interior = DeviceRect([left + inset, top + inset, right - inset, bottom - inset]);
-    if placement.flags & PLACEMENT_CLIPPED != 0 {
-        let [x, y, width, height] = placement.clip;
-        interior = interior.intersection(DeviceRect([x, y, x + width, y + height]));
+    if let Some(clip) = clip {
+        interior = interior.intersection(clip);
     }
     let [left, top, right, bottom] = interior.0;
     let snapped = DeviceRect([left.ceil(), top.ceil(), right.floor(), bottom.floor()]);

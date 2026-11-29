@@ -204,6 +204,21 @@ fn draws_keyed_apart_by_more_than_the_interior_test_stay_apart() {
     assert_eq!(draws, [(0..1, over), (1..2, multiply)]);
 }
 
+fn test_draw(
+    key: crate::render::ShapePipelineKey,
+    band_class: u8,
+    records: std::ops::Range<u32>,
+    occluders: bool,
+) -> RunDrawCall {
+    RunDrawCall::new(&DrawnSegment {
+        key,
+        band_class,
+        records,
+        occluders,
+        kinds: 0,
+    })
+}
+
 #[test]
 fn only_plain_source_over_draws_in_a_depth_pass_lay_interiors_down() {
     let tested = crate::render::ShapePipelineKey {
@@ -237,11 +252,11 @@ fn interiors_go_down_last_first_in_as_few_draws_as_their_pipeline_allows() {
     let multiply = tested(fill_key(false, BlendMode::Multiply));
     let interior = card.interior().expect("a source-over fill has interiors");
     let draws = [
-        RunDrawCall::new(card, 0, 0..2, true),
-        RunDrawCall::new(chip, 3, 2..5, true),
-        RunDrawCall::new(multiply, 0, 5..6, true),
-        RunDrawCall::new(card, 0, 6..9, true),
-        RunDrawCall::new(chip, 0, 9..12, false),
+        test_draw(card, 0, 0..2, true),
+        test_draw(chip, 3, 2..5, true),
+        test_draw(multiply, 0, 5..6, true),
+        test_draw(card, 0, 6..9, true),
+        test_draw(chip, 0, 9..12, false),
     ];
     let planned: Vec<_> = interior_run_draws(&draws)
         .into_iter()
@@ -266,11 +281,11 @@ fn a_card_s_plain_draws_ride_along_with_the_interiors_around_them() {
     let bars = tested(fill_key(false, BlendMode::SrcOver));
     let interior = card.interior().expect("a source-over fill has interiors");
     let draws = [
-        RunDrawCall::new(bars, 0, 0..4, false),
-        RunDrawCall::new(card, 0, 4..5, true),
-        RunDrawCall::new(bars, 3, 5..9, false),
-        RunDrawCall::new(card, 0, 9..10, true),
-        RunDrawCall::new(bars, 0, 10..14, false),
+        test_draw(bars, 0, 0..4, false),
+        test_draw(card, 0, 4..5, true),
+        test_draw(bars, 3, 5..9, false),
+        test_draw(card, 0, 9..10, true),
+        test_draw(bars, 0, 10..14, false),
     ];
     let planned: Vec<_> = interior_run_draws(&draws)
         .into_iter()

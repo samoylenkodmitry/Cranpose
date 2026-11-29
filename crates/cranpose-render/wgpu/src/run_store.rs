@@ -5,7 +5,6 @@ use cranpose_render_common::graph::DrawCommandId;
 use cranpose_ui_graphics::{
     ARC_BUCKETS, BrushRecord, FRAGMENT_KIND_ARC, GradientStopRecord, RecordLane, RecordSegment,
     RecordTables, ShapeRecordBody, ShapeRecordCurve, band_class_segments, strip_index_pattern,
-    strip_indices,
 };
 
 use crate::{
@@ -39,14 +38,19 @@ const INITIAL_PLACEMENTS: usize = 64;
 
 mod arena_staging;
 mod arena_tables;
+mod draw_call;
 mod occlusion_cut;
 mod paint;
 mod placement_data;
 #[cfg(test)]
 #[path = "../tests/unit/uniform_placement_chunks.rs"]
 mod uniform_placement_chunks;
-use arena_staging::ArenaStaging;
+use arena_staging::{ArenaStaging, FillTracking};
 use arena_tables::ArenaTables;
+use draw_call::DrawnSegment;
+#[cfg(test)]
+use draw_call::JOINED_PLAIN_RECORDS;
+pub(crate) use draw_call::RunDrawCall;
 use paint::{PaintKey, painted_stops};
 pub(crate) use placement_data::PlacementData;
 
@@ -657,73 +661,6 @@ impl StoredRun {
     }
 }
 
-const JOINED_PLAIN_RECORDS: u32 = 16;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RunDrawCall {
-    pub(crate) key: crate::render::ShapePipelineKey,
-    pub(crate) band_class: u8,
-    pub(crate) records: std::ops::Range<u32>,
-    plain: u32,
-    /// Whether one of the draw's records is an opaque fill with an
-    /// interior worth laying down ahead of the paint.
-    pub(crate) occluders: bool,
-}
-
-impl RunDrawCall {
-    fn new(
-        key: crate::render::ShapePipelineKey,
-        band_class: u8,
-        records: std::ops::Range<u32>,
-        occluders: bool,
-    ) -> Self {
-        Self {
-            key,
-            band_class,
-            records,
-            plain: 0,
-            occluders,
-        }
-    }
-
-    fn absorb(
-        &mut self,
-        key: crate::render::ShapePipelineKey,
-        band_class: u8,
-        records: std::ops::Range<u32>,
-        occluders: bool,
-    ) -> bool {
-        if !occlusion_cut::joins(self.band_class, band_class) || self.records.end != records.start {
-            return false;
-        }
-        let joined = self.key.joined();
-        let plain = if key == self.key {
-            self.plain
-        } else if key.joined() != joined {
-            return false;
-        } else if self.key == joined {
-            self.plain + (records.end - records.start)
-        } else {
-            self.records.end - self.records.start
-        };
-        if plain > JOINED_PLAIN_RECORDS {
-            return false;
-        }
-        if key != self.key {
-            self.key = joined;
-        }
-        self.plain = plain;
-        self.records.end = records.end;
-        self.occluders |= occluders;
-        true
-    }
-
-    /// The indices each record of the draw is instanced over.
-    pub(crate) fn indices(&self) -> std::ops::Range<u32> {
-        0..strip_indices(band_class_segments(self.band_class))
-    }
-}
-
 /// The index buffer every draw at one band class instances over: the
 /// class's strip pattern, once.
 #[derive(Default)]
@@ -897,6 +834,7 @@ pub(crate) struct RunStore {
     stored: HashMap<DrawCommandId, StoredRun>,
     empty_tables: EmptyRunTables,
     arena: ArenaTables,
+    staging: ArenaStaging,
     scratch_stops: Vec<GradientStopRecord>,
     strip_indices: [StripIndexBuffer; ARC_BUCKETS],
     frame: u64,
@@ -942,6 +880,7 @@ impl RunStore {
             stored: HashMap::default(),
             empty_tables: EmptyRunTables::new(device, mode, upload),
             arena: ArenaTables::new(mode, upload, alignment),
+            staging: ArenaStaging::default(),
             fill_stats: false,
             scratch_stops: Vec::new(),
             strip_indices: Default::default(),
@@ -1000,19 +939,22 @@ impl RunStore {
     ) {
         let start = out.len();
         for segment in run.segment_records() {
-            let key = key_for(segment);
-            let band_class = if self.mode.storage {
-                segment.band_class
-            } else {
-                0
+            let drawn = DrawnSegment {
+                key: key_for(segment),
+                band_class: if self.mode.storage {
+                    segment.band_class
+                } else {
+                    0
+                },
+                records: segment.start..segment.start + segment.count,
+                occluders: segment.occluders,
+                kinds: segment.kinds,
             };
-            let records = segment.start..segment.start + segment.count;
-            let occluders = segment.occluders;
             if !out[start..]
                 .last_mut()
-                .is_some_and(|last| last.absorb(key, band_class, records.clone(), occluders))
+                .is_some_and(|last| last.absorb(&drawn))
             {
-                out.push(RunDrawCall::new(key, band_class, records, occluders));
+                out.push(RunDrawCall::new(&drawn));
             }
         }
         self.ensure_strip_indices(device, &out[start..]);
@@ -1075,7 +1017,7 @@ impl RunStore {
     }
 
     pub(crate) fn arena_staging_bytes(&self) -> usize {
-        self.arena.staging.heap_bytes()
+        self.staging.heap_bytes()
             + self
                 .arena
                 .generations
@@ -1213,13 +1155,13 @@ impl RunStore {
     pub(crate) fn open_arena(&mut self) -> usize {
         let chunk = self.arena.chunks.len();
         self.arena.chunks.push(ArenaChunk::default());
-        self.arena.staging.clear();
+        self.staging.clear();
         chunk
     }
 
     /// The records the open chunk holds, the instance index of its next.
     pub(crate) fn open_arena_records(&self) -> u32 {
-        self.arena.staging.bodies.len() as u32
+        self.staging.bodies.len() as u32
     }
 
     /// Whether `run`'s next part fits the open chunk; a uniform chunk that
@@ -1230,16 +1172,23 @@ impl RunStore {
             self.arena.chunks.len(),
             "only the open chunk accepts"
         );
-        let staging = &self.arena.staging;
-        if staging.is_empty() {
+        if self.staging.is_empty() {
             return true;
         }
-        staging.fits(
+        self.staging.fits(
             self.mode,
             1,
             run.tables().brushes().len().min(BRUSH_CHUNK),
             run.tables().stops().len().min(STOP_CHUNK),
         )
+    }
+
+    fn fill_tracking(&self) -> FillTracking {
+        if self.fill_stats {
+            FillTracking::On
+        } else {
+            FillTracking::Off
+        }
     }
 
     // Copies `run` into the open chunk and returns how many records were taken.
@@ -1254,13 +1203,13 @@ impl RunStore {
     ) -> u32 {
         let from = window.start;
         let mode = self.mode;
-        let fill_stats = self.fill_stats;
+        let fill_tracking = self.fill_tracking();
         debug_assert_eq!(
             chunk + 1,
             self.arena.chunks.len(),
             "only the open chunk appends"
         );
-        let staging = &mut self.arena.staging;
+        let staging = &mut self.staging;
         let tables = run.tables();
         let placement_index = staging.placements.len() as u32;
         let placement = PlacementData::of(&run.placement, root_scale, turn, shift);
@@ -1293,7 +1242,7 @@ impl RunStore {
             let records_start = staging.bodies.len() as u32;
             let segment_start = taken;
             let mut stopped = false;
-            if segment.brushes <= 1 && !fill_stats {
+            if segment.brushes <= 1 && fill_tracking == FillTracking::Off {
                 staging
                     .bodies
                     .extend(
@@ -1329,7 +1278,7 @@ impl RunStore {
                     body.placement = placement_index;
                     staging.bodies.push(body);
                     staging.curves.push(tables.shapes.curves()[index]);
-                    if fill_stats {
+                    if fill_tracking == FillTracking::On {
                         staging.fill.add_record(
                             &tables.shapes.get(index).expect("recorded shape index"),
                             run.placement.offset,
@@ -1341,13 +1290,13 @@ impl RunStore {
                 }
             }
             if taken > segment_start {
-                let records_end = staging.bodies.len() as u32;
-                staging.push_draw(RunDrawCall::new(
+                let drawn = DrawnSegment::of(
                     key,
                     band_class,
-                    records_start..records_end,
-                    segment.occluders,
-                ));
+                    records_start..staging.bodies.len() as u32,
+                    segment,
+                );
+                staging.push_draw(&drawn, placement_index, fill_tracking);
                 pipelines.add(key);
             }
             if stopped || available < segment.count - skip_in_segment {
@@ -1358,7 +1307,7 @@ impl RunStore {
     }
 
     pub(crate) fn recolor_last_arena_body(&mut self, color: [f32; 4]) {
-        if let Some(body) = self.arena.staging.bodies.last_mut() {
+        if let Some(body) = self.staging.bodies.last_mut() {
             body.color = color;
         }
     }
@@ -1366,7 +1315,7 @@ impl RunStore {
     pub(crate) fn arena_mesh_records(
         &self,
     ) -> (crate::mesh_fallback::MeshRecords<'_>, &[PlacementData]) {
-        let staging = &self.arena.staging;
+        let staging = &self.staging;
         (
             crate::mesh_fallback::MeshRecords {
                 bodies: &staging.bodies,
@@ -1393,7 +1342,7 @@ impl RunStore {
             "only the open chunk cuts"
         );
         let start = out.len();
-        self.arena.staging.take_draws(out);
+        self.staging.take_draws(out);
         self.ensure_strip_indices(device, &out[start..]);
     }
 
@@ -1405,27 +1354,24 @@ impl RunStore {
         chunk: usize,
         out: &mut Vec<RunDrawCall>,
     ) -> Option<ShapeFill> {
-        if self.arena.staging.is_empty() {
+        if self.staging.is_empty() {
             return None;
         }
         self.cut_arena(device, chunk, out);
-        let staging = std::mem::take(&mut self.arena.staging);
         let placed = self.arena.place(
             device,
             &self.layout,
             [
-                bytemuck::cast_slice(&staging.bodies),
-                bytemuck::cast_slice(&staging.curves),
-                bytemuck::cast_slice(&staging.brushes),
-                bytemuck::cast_slice(&staging.stops),
-                bytemuck::cast_slice(&staging.placements),
+                bytemuck::cast_slice(&self.staging.bodies),
+                bytemuck::cast_slice(&self.staging.curves),
+                bytemuck::cast_slice(&self.staging.brushes),
+                bytemuck::cast_slice(&self.staging.stops),
+                bytemuck::cast_slice(&self.staging.placements),
             ],
         );
-        self.arena.generations[placed.generation].arcs |= staging.arcs;
+        self.arena.generations[placed.generation].arcs |= self.staging.arcs;
         self.arena.chunks[chunk] = placed;
-        let fill = self.fill_stats.then_some(staging.fill);
-        self.arena.staging = staging;
-        fill
+        self.fill_stats.then_some(self.staging.fill)
     }
 }
 

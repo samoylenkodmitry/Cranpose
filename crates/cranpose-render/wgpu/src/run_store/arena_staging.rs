@@ -3,12 +3,18 @@ use cranpose_ui_graphics::{
 };
 
 use super::{
-    BRUSH_CHUNK, PLACEMENT_CHUNK, PlacementData, RECORD_CHUNK, RunBufferMode, RunDrawCall,
-    STOP_CHUNK,
+    BRUSH_CHUNK, DrawnSegment, PLACEMENT_CHUNK, PlacementData, RECORD_CHUNK, RunBufferMode,
+    RunDrawCall, STOP_CHUNK,
     occlusion_cut::{OcclusionCut, joined_vertices},
     painted_stops,
 };
 use crate::{run_geometry::ShapeFill, scene::Placement};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FillTracking {
+    Off,
+    On,
+}
 
 /// The CPU side of one arena chunk while a pass fills it.
 #[derive(Default)]
@@ -67,30 +73,35 @@ impl ArenaStaging {
             && self.placements.len() < PLACEMENT_CHUNK
     }
 
-    // Adds `draw` of the records just laid, then cuts what they hide of the
-    // fills laid before them.
-    pub(super) fn push_draw(&mut self, draw: RunDrawCall) {
-        let (key, records) = (draw.key, draw.records.clone());
-        let into = self.draws.last().map(|last| last.band_class);
-        if self.draws.last_mut().is_some_and(|last| {
-            last.absorb(
-                draw.key,
-                draw.band_class,
-                draw.records.clone(),
-                draw.occluders,
-            )
-        }) {
-            self.fill.vertices += joined_vertices(into, &draw);
+    // Adds a draw of the records just laid under `placement`, then cuts what
+    // they hide of the fills laid before them.
+    pub(super) fn push_draw(
+        &mut self,
+        segment: &DrawnSegment,
+        placement: u32,
+        fill_tracking: FillTracking,
+    ) {
+        if let Some(last) = self.draws.last_mut()
+            && last.absorb(segment)
+        {
+            if fill_tracking == FillTracking::On {
+                self.fill.vertices +=
+                    joined_vertices(last.band_class, segment.band_class, &segment.records);
+            }
         } else {
-            self.draws.push(draw);
+            self.draws.push(RunDrawCall::new(segment));
         }
-        let draw_index = self.draws.len() - 1;
-        self.cut.lay(
-            (&mut self.bodies, &self.curves, &self.placements),
-            (&mut self.draws, draw_index),
-            (key, records),
-            &mut self.fill,
-        );
+        let placement_data = &self.placements[placement as usize];
+        if self.cut.may_lay(&self.bodies, placement_data, segment) {
+            let draw_index = self.draws.len() - 1;
+            let fill = (fill_tracking == FillTracking::On).then_some(&mut self.fill);
+            self.cut.lay(
+                (&mut self.bodies, &self.curves, placement_data),
+                (&mut self.draws, draw_index),
+                segment,
+                fill,
+            );
+        }
     }
 
     // Moves the chunk's draws since its last cut to `out`: the draws after
