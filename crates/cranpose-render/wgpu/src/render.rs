@@ -1243,7 +1243,7 @@ impl GpuRenderer {
             self.effect_renderer.release_offscreen(target);
         }
         self.layer_cache.end_frame();
-        self.shadow_surfaces.end_frame();
+        self.shadow_surfaces.end_frame(&self.frame_stats);
         for (transient, target) in self.layer_cache.take_released() {
             match transient {
                 Some(descriptor) => executor.return_cached_transient(descriptor, target),

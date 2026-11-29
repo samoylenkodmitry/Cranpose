@@ -3,10 +3,7 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::{
-    NodeId,
-    collections::{bounded_lru::BoundedLruCache, map::HashMap},
-};
+use cranpose_core::{NodeId, collections::bounded_lru::BoundedLruCache};
 use cranpose_ui_graphics::{BlendMode, FxHasher, Rect};
 
 use super::{expand_rect, mask_rect};
@@ -14,6 +11,7 @@ use crate::{
     capture_hash::{CaptureWindow, hash_shadow_casters},
     effect_renderer::RoundedCompositeMask,
     geometry::{DevicePixelBounds, anchored_device_rect, offscreen_byte_size},
+    gpu_stats::FrameStats,
     idle_pool::IDLE_FRAMES,
     offscreen::OffscreenTarget,
     scene::{CompositorScene, DrawOp, DrawOpKind, RunDraw, ShadowDraw, SnapAnchor, TextDraw},
@@ -42,6 +40,12 @@ struct CachedShadowSurface {
     used: u64,
 }
 
+// The surface a text's shadow drew last and the frame that drew it.
+struct OwnedSurface {
+    key: ShadowSurfaceCacheKey,
+    used: u64,
+}
+
 // The blurred shadow surfaces, kept for the frames that draw them again,
 // bounded by count and by bytes. A surface no frame has drawn for
 // [`IDLE_FRAMES`] goes, and so does the surface of a text that an earlier
@@ -49,8 +53,8 @@ struct CachedShadowSurface {
 // keeps one surface, not one for each frame it changed in.
 pub(super) struct ShadowSurfaces {
     cache: BoundedLruCache<ShadowSurfaceCacheKey, CachedShadowSurface>,
-    // The surface each text's shadow drew last.
-    owners: HashMap<NodeId, ShadowSurfaceCacheKey>,
+    // The surface each text drew last, for the texts the last frame drew.
+    owners: BoundedLruCache<NodeId, OwnedSurface>,
     bytes: u64,
     frame: u64,
 }
@@ -59,7 +63,7 @@ impl ShadowSurfaces {
     pub(super) fn new() -> Self {
         Self {
             cache: BoundedLruCache::with_capacity_at_least_one(MAX_SHADOW_SURFACE_CACHE_ITEMS),
-            owners: HashMap::default(),
+            owners: BoundedLruCache::with_capacity_at_least_one(MAX_SHADOW_SURFACE_CACHE_ITEMS),
             bytes: 0,
             frame: 0,
         }
@@ -74,7 +78,13 @@ impl ShadowSurfaces {
         let cached = self.cache.get_mut(key)?;
         cached.used = frame;
         if let Some(owner) = owner {
-            self.owners.insert(owner, *key);
+            self.owners.push(
+                owner,
+                OwnedSurface {
+                    key: *key,
+                    used: frame,
+                },
+            );
         }
         Some(&cached.target)
     }
@@ -89,10 +99,20 @@ impl ShadowSurfaces {
         target: Rc<OffscreenTarget>,
         owner: Option<NodeId>,
     ) -> Option<Rc<OffscreenTarget>> {
-        let replaced = owner
-            .and_then(|owner| self.owners.insert(owner, key))
-            .filter(|earlier| *earlier != key)
-            .and_then(|earlier| self.remove_undrawn(&earlier));
+        let used = self.frame;
+        // The push hands back the owner's earlier entry, or the least recently
+        // drawn owner of a full map, which keeps its surface.
+        let replaced =
+            owner.and_then(
+                |owner| match self.owners.push(owner, OwnedSurface { key, used }) {
+                    Some((earlier_owner, earlier))
+                        if earlier_owner == owner && earlier.key != key =>
+                    {
+                        self.remove_undrawn(&earlier.key)
+                    }
+                    _ => None,
+                },
+            );
         let byte_size = offscreen_byte_size(target.width, target.height);
         while self.bytes + byte_size > MAX_SHADOW_SURFACE_CACHE_BYTES {
             let Some((_, evicted)) = self.cache.pop_lru() else {
@@ -103,7 +123,7 @@ impl ShadowSurfaces {
         let cached = CachedShadowSurface {
             target,
             byte_size,
-            used: self.frame,
+            used,
         };
         if let Some((_, replaced)) = self.cache.push(key, cached) {
             self.bytes = self.bytes.saturating_sub(replaced.byte_size);
@@ -122,9 +142,20 @@ impl ShadowSurfaces {
         Some(removed.target)
     }
 
-    // Ends a frame, dropping every surface no frame has drawn for
-    // [`IDLE_FRAMES`].
-    pub(super) fn end_frame(&mut self) {
+    // Ends a frame. The texts the frame did not draw leave the owners, and
+    // every surface no frame has drawn for [`IDLE_FRAMES`] goes. `stats`
+    // takes the number of owners left.
+    pub(super) fn end_frame(&mut self, stats: &FrameStats) {
+        while self
+            .owners
+            .peek_lru()
+            .is_some_and(|(_, owned)| owned.used < self.frame)
+        {
+            self.owners.pop_lru();
+        }
+        stats
+            .shadow_surface_owners
+            .set(u32::try_from(self.owners.len()).unwrap_or(u32::MAX));
         self.frame += 1;
         let oldest_kept = self.frame.saturating_sub(IDLE_FRAMES);
         while self
@@ -137,8 +168,6 @@ impl ShadowSurfaces {
             };
             self.bytes = self.bytes.saturating_sub(idle.byte_size);
         }
-        let cache = &self.cache;
-        self.owners.retain(|_, key| cache.contains(key));
     }
 
     pub(super) fn clear(&mut self) {

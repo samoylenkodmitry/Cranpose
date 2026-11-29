@@ -43,22 +43,24 @@ fn shadowed(blur: f32, tint: i32, drop: f32) -> TextStyle {
 // Two labels over a page whose color `shade` picks, their shadows blurred
 // `blur` pixels. The first shows `text` `nudge` pixels right of its place,
 // its shadow takes `tint` and `drop`, and it lies in a wide box while
-// `wide` holds.
+// `wide` holds. A new `generation` draws the first label as a new node.
 #[composable]
 fn Labels(states: States) {
     let page = page_color(states.shade.get());
     FramePage(FRAME, FRAME, page, move || {
         let blur = states.blur.get();
         let label = Modifier::empty().offset(24.0 + states.nudge.get(), 20.0);
-        Text(
-            states.text.get(),
-            if states.wide.get() {
-                label.width(130.0)
-            } else {
-                label
-            },
-            shadowed(blur, states.tint.get(), states.drop.get()),
-        );
+        cranpose_core::key(states.generation.get(), || {
+            Text(
+                states.text.get(),
+                if states.wide.get() {
+                    label.width(130.0)
+                } else {
+                    label
+                },
+                shadowed(blur, states.tint.get(), states.drop.get()),
+            );
+        });
         Text(
             "Key",
             Modifier::empty().offset(24.0, 80.0),
@@ -77,6 +79,7 @@ struct States {
     drop: MutableState<f32>,
     blur: MutableState<f32>,
     nudge: MutableState<f32>,
+    generation: MutableState<u32>,
 }
 
 struct Page {
@@ -112,6 +115,7 @@ impl Page {
                     drop: mutableStateOf(2.0),
                     blur: mutableStateOf(2.0),
                     nudge: mutableStateOf(0.0),
+                    generation: mutableStateOf(0),
                 })
                 .with(|states| *states);
                 *remembered_by_app.borrow_mut() = Some(states);
@@ -305,4 +309,26 @@ fn a_label_shadow_surface_does_not_grow_with_its_offset() {
         "the shadow dropped 8 pixels blurs a surface of {} bytes, dropped 2 of {}",
         far.offscreen_total_bytes, near.offscreen_total_bytes
     );
+}
+
+// A label drawn in place of an identical one, 50 times over, draws the
+// shadow kept for the identical label below it. The renderer tracks the two
+// labels on the page after each frame and none of the labels that left.
+#[test]
+fn replaced_identical_labels_leave_no_tracked_shadows_behind() {
+    let Some((_lock, mut page)) = Page::open() else {
+        return;
+    };
+    page.states.text.set("Key");
+    page.frame();
+    for generation in 1..=50 {
+        page.states.generation.set(generation);
+        let (stats, _) = page.frame();
+        assert_eq!(
+            (stats.blur_passes, stats.shadow_surface_owners),
+            (0, 2),
+            "label {generation} draws the kept shadow, and the renderer tracks only the labels \
+             on the page"
+        );
+    }
 }

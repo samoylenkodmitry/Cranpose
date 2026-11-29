@@ -351,6 +351,10 @@ pub struct FrameStatsSnapshot {
     pub layer_cache_size: u32,
     /// Bytes of the layer cache's textures at the end of the frame.
     pub layer_cache_bytes: u64,
+    /// Texts whose kept shadow surface the renderer tracks at the end of the
+    /// frame, so that a text drops its earlier surface once its shadow
+    /// changes. They are the texts whose blurred shadows the frame drew.
+    pub shadow_surface_owners: u32,
     /// Image textures cached at the end of the frame.
     pub image_cache_size: u32,
     /// The largest isolated layers of the frame by pixel area, largest first, in the first
