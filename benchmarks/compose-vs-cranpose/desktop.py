@@ -1132,7 +1132,7 @@ def disturbed_limit(idle, max_others, max_idle):
 
 
 def undisturbed_leg(name, args, server, stage, label, earlier, failures, profile, start, idle, install,
-                    idle_waited=0.0):
+                    idle_waited=0.0, round_index=0, attempt_offset=0):
     """A leg of `start`, measured again, up to three times, while other
     processes spend more than `--max-others` cores above a quiet `idle`
     baseline in it or it fails. Every
@@ -1147,6 +1147,7 @@ def undisturbed_leg(name, args, server, stage, label, earlier, failures, profile
     max_idle_wait = getattr(args, 'max_idle_wait', MAX_IDLE_WAIT_S)
     current_idle, current_waited = idle, idle_waited
     for attempt in range(3):
+        attempt_number = attempt_offset + attempt + 1
         if attempt > 0 and legs and legs[-1]['disturbed'] and not legs[-1].get('display_problems'):
             current_idle, current_waited = quiet_idle(max_idle, max_idle_wait)
         checks_waited = None
@@ -1163,9 +1164,12 @@ def undisturbed_leg(name, args, server, stage, label, earlier, failures, profile
                           install[0] if install else None)
         except (RuntimeError, subprocess.SubprocessError) as failure:
             print(f'{label:16} failed: {failure}', flush=True)
-            failures.append({'subject': name, 'start': start, 'label': f'{label}-{attempt + 1}',
+            failures.append({'subject': name, 'round': round_index, 'start': start,
+                             'attempt': attempt_number, 'label': f'{label}-{attempt + 1}',
                              'error': str(failure)[:600]})
             continue
+        leg['round'] = round_index
+        leg['attempt'] = attempt_number
         leg['idle_other_cores'] = round(current_idle, 2)
         leg['idle_waited_s'] = round(current_waited, 2)
         if checks_waited is not None:
@@ -1178,6 +1182,24 @@ def undisturbed_leg(name, args, server, stage, label, earlier, failures, profile
         if not leg['disturbed']:
             break
     return legs
+
+
+def retried_attempts(legs, apps, start, failures=()):
+    """Per app with an undisturbed leg of `start`, the highest recorded launch
+    attempt number needed in any round."""
+    attempts = {}
+    for name in apps:
+        subject_legs = [leg for leg in legs if leg['subject'] == name and leg['start'] == start]
+        if not any(not leg.get('disturbed') for leg in subject_legs):
+            continue
+        subject_failures = (f for f in failures if f.get('subject') == name and f.get('start') == start)
+        needed = max(
+            (entry['attempt'] for entry in (*subject_legs, *subject_failures) if 'attempt' in entry),
+            default=0,
+        )
+        if needed > 1:
+            attempts[name] = needed
+    return attempts
 
 
 def summarize(legs, apps, start):
@@ -1299,7 +1321,7 @@ def measure_screen(args, apps, server, stage, window):
                                if leg['subject'] == name and leg['start'] == start and not leg['disturbed']]
                     label = f'{name}-{round_index + 1}-{start}'
                     measured = undisturbed_leg(name, args, server, stage, label, earlier, failures, profile, start,
-                                               idle, install, idle_waited)
+                                               idle, install, idle_waited, round_index=round_index)
                     if not measured:
                         # No second start without a first one.
                         break
@@ -1310,12 +1332,23 @@ def measure_screen(args, apps, server, stage, window):
                     if kept and disagrees(kept[-1]['fps'], earlier):
                         print(f'{name}: {kept[-1]["fps"]} fps disagrees with its earlier legs; measuring once more',
                               flush=True)
+                        prior_attempts = max(
+                            (entry['attempt'] for entry in (
+                                *measured,
+                                *(f for f in failures
+                                  if f['subject'] == name and f['start'] == start and f.get('round') == round_index),
+                            )),
+                            default=0,
+                        )
                         again = undisturbed_leg(name, args, server, stage, f'{label}-again', earlier, failures,
-                                                profile, start, idle, install, idle_waited)
+                                                profile, start, idle, install, idle_waited,
+                                                round_index=round_index, attempt_offset=prior_attempts)
                         legs += [{'subject': name, 'round': round_index, 'start': start, **leg} for leg in again]
     return {'scenario': args.scenario, 'extras': f'tier {args.tier}, {window}', 'legs': legs, 'failures': failures,
             'unimplemented': skipped,
-            'starts': {start: {'summary': summarize(legs, apps, start), 'verdicts': {}} for start in STARTS}}
+            'starts': {start: {'summary': summarize(legs, apps, start),
+                               'attempts': retried_attempts(legs, apps, start, failures),
+                               'verdicts': {}} for start in STARTS}}
 
 
 if __name__ == '__main__':

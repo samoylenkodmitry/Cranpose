@@ -420,6 +420,45 @@ class PublishPushTest(unittest.TestCase):
         first = entry['scenarios']['gauntlet']['starts']['first']
         self.assertEqual(first['attempts'], {'egui': 3, 'floem': 2})
 
+    def test_macos_and_browser_reports_preserve_retry_attempts_in_index_entry(self):
+        for kind, device, file_name in [
+            ('frameworks', 'Apple M3 Pro', 'runs/macos-retry.json'),
+            ('browser', 'Apple M3 Pro · Chrome 156', 'runs/browser-retry.json'),
+        ]:
+            report = run()
+            report['kind'] = kind
+            report['device'] = {'ro.product.model': device}
+            report['subjects'] = [
+                {'name': 'cranpose', 'label': 'Cranpose'},
+                {'name': 'egui', 'label': 'egui 0.36.2'},
+            ]
+            report['scenarios'] = [{
+                'scenario': 'gauntlet',
+                'legs': [
+                    {'subject': 'cranpose', 'round': 0, 'start': 'first', 'attempt': 1, 'disturbed': False},
+                    {'subject': 'egui', 'round': 0, 'start': 'first', 'attempt': 1, 'disturbed': True},
+                    {'subject': 'egui', 'round': 0, 'start': 'first', 'attempt': 3, 'disturbed': False},
+                ],
+                'failures': [
+                    {'subject': 'egui', 'round': 0, 'start': 'first', 'attempt': 2, 'error': 'window closed'},
+                ],
+                'starts': {
+                    'first': {
+                        'summary': {'cranpose': {'fps': 60.0}, 'egui': {'fps': 50.0}},
+                        'attempts': {'egui': 3},
+                        'verdicts': {},
+                    },
+                    'second': {
+                        'summary': {'cranpose': {'fps': 60.0}, 'egui': {'fps': 50.0}},
+                        'attempts': {},
+                        'verdicts': {},
+                    },
+                },
+            }]
+            entry = publish.index_entry(report, file_name)
+            self.assertEqual(entry['scenarios']['gauntlet']['starts']['first']['attempts'], {'egui': 3})
+            self.assertNotIn('attempts', entry['scenarios']['gauntlet']['starts']['second'])
+
 
 if __name__ == '__main__':
     unittest.main()

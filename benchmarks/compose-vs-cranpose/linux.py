@@ -1216,25 +1216,7 @@ def measure_screens(screens, apps, server, stage):
     return [screen_report(args, apps, found[args.key]) for args in screens], held
 
 
-def retried_attempts(legs, apps, start, failures=()):
-    """Per app with an undisturbed leg of `start`, the highest recorded launch
-    attempt number needed in any round."""
-    attempts = {}
-    for name in apps:
-        subject_legs = [leg for leg in legs if leg['subject'] == name and leg['start'] == start]
-        if not any(not leg.get('disturbed') for leg in subject_legs):
-            continue
-        by_round = {}
-        for entry in (*subject_legs, *(f for f in failures
-                                       if f.get('subject') == name and f.get('start') == start)):
-            attempt = entry.get('attempt')
-            if isinstance(attempt, int) and not isinstance(attempt, bool):
-                round_id = entry.get('round', 0)
-                by_round[round_id] = max(by_round.get(round_id, 0), attempt)
-        needed = max(by_round.values(), default=0)
-        if needed > 1:
-            attempts[name] = needed
-    return attempts
+retried_attempts = desktop.retried_attempts
 
 
 def disturbed_processes(legs, apps, start, limit=3):
