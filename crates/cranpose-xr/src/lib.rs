@@ -277,6 +277,7 @@ mod scripted_controller;
 mod scripted_hand;
 #[cfg(any(test, headset))]
 mod session_status;
+mod sharpening;
 mod soft_follow_mode;
 #[cfg(any(test, headset))]
 mod soft_keyboard;
@@ -328,6 +329,7 @@ mod streamed_scene;
 mod streamed_view;
 mod subspace;
 mod subspace_modifier;
+mod super_sampling_pattern;
 mod surface_input;
 #[cfg(any(feature = "gltf", test, headset))]
 mod surface_ring;
@@ -459,6 +461,7 @@ pub use run_error::RunError;
 pub use scripted_controller::{ScriptedButtons, ScriptedController, script_controller};
 #[cfg(all(feature = "scripted-hand", headset))]
 pub use scripted_hand::{PinchCycle, ScriptedHand, script_hand};
+pub use sharpening::Sharpening;
 pub use soft_follow_mode::SoftFollowMode;
 pub use spatial_button::{ButtonShape, SpatialButton};
 pub use spatial_capabilities::{SpatialCapabilities, local_spatial_capabilities};
@@ -496,6 +499,7 @@ pub use subspace::Subspace;
 pub use subspace_modifier::{
     DEFAULT_PANEL_SIZE, DEFAULT_VOLUME_SIZE, METERS_PER_DP, SubspaceModifier,
 };
+pub use super_sampling_pattern::SuperSamplingPattern;
 pub use tracking_availability::TrackingAvailability;
 pub use tracking_capabilities::{TrackingCapabilities, local_tracking_capabilities};
 pub use tracking_feature::TrackingFeature;

@@ -7,13 +7,16 @@ use std::{
     time::Duration,
 };
 
+use web_time::Instant;
+
 #[cfg(feature = "test-support")]
 use crate::{TestImages, test_target::TestTarget};
 use crate::{
     frame_packet::{
         CancelReason, FramePacket, FrameSceneStorage, PresentOutcome, PresentTimings, RenderReturns,
     },
-    render::{FrameOutput, FrameSubmit, GpuRenderer, GpuRendererInit},
+    gpu_target::GpuRendererInit,
+    render::{FrameOutput, FrameSubmit, GpuRenderer},
 };
 
 // The image a present thread's frame draws into: the surface's next image,
@@ -79,6 +82,8 @@ pub(crate) enum PresentMsg {
 pub(crate) struct PresentStatus {
     pub(crate) last_frame_stats: Mutex<Option<crate::gpu_stats::FrameStatsSnapshot>>,
     pub(crate) needs_frame_warmup: AtomicBool,
+    // When a fill the fresh fill limit held back may be drawn.
+    pub(crate) fill_due: Mutex<Option<Instant>>,
     /// Whether the last frame drew a placeholder for an effect whose
     /// pipelines compile.
     pub(crate) drew_placeholder: AtomicBool,
@@ -104,6 +109,13 @@ impl PresentStatus {
     pub(crate) fn warmup_due(&self) -> bool {
         self.needs_frame_warmup.load(Ordering::Relaxed)
             || self.landing_is(crate::pipeline_compiler::Landing::landed)
+            || self.warmup_due_in() == Some(Duration::ZERO)
+    }
+
+    // How long until a fill the fresh fill limit held back may be drawn.
+    pub(crate) fn warmup_due_in(&self) -> Option<Duration> {
+        let due = *self.fill_due.lock().unwrap_or_else(PoisonError::into_inner);
+        due.map(|due| due.saturating_duration_since(Instant::now()))
     }
 
     // Whether the renderer's compiler account says `ask`.
@@ -169,7 +181,7 @@ impl PresentState {
             clock,
             observer,
         } = init;
-        let device = Arc::clone(&gpu.device);
+        let device = Arc::clone(&gpu.target.device);
         let renderer_epoch = gpu.renderer_epoch;
         let submit = FrameSubmit::new(&gpu);
         let gpu_renderer = GpuRenderer::new(gpu);
@@ -594,6 +606,11 @@ impl PresentState {
         self.status
             .needs_frame_warmup
             .store(self.gpu_renderer.needs_frame_warmup(), Ordering::Relaxed);
+        *self
+            .status
+            .fill_due
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = self.gpu_renderer.layer_cache.fills.due();
         self.status.drew_placeholder.store(
             self.gpu_renderer.pipelines.drew_placeholder.get(),
             Ordering::Relaxed,

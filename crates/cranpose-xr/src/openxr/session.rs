@@ -22,13 +22,17 @@ use super::{
     spatial::SpatialEvents,
     tracked_pose::tracked,
 };
-#[cfg(target_os = "android")]
-use crate::stereo_mode::{Eye, EyeView};
 use crate::{
     FieldOfView, Pose, TrackedPose,
     layer_limit::LayerLimit,
     session_status::{SessionState, SessionStatus},
     volume_plan::VolumePlan,
+};
+#[cfg(target_os = "android")]
+use crate::{
+    Sharpening, SuperSamplingPattern,
+    space::SurfacePicture,
+    stereo_mode::{Eye, EyeView},
 };
 
 const VIEW_CONFIGURATION: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
@@ -43,10 +47,11 @@ pub(crate) enum LayerSource {
     // The whole image of this size in pixels, which wgpu drew, to both eyes. The compositor
     // blends its alpha.
     Drawn((u32, u32)),
-    // The part of a picture that a decoder or a camera writes into a surface swapchain. The
-    // picture is opaque. Only an Android headset's compositor shows surfaces.
+    // The part of a picture that a decoder or a camera writes into a surface swapchain, the way
+    // the compositor samples it and whether the compositor sharpens it. The picture is opaque. Only
+    // an Android headset's compositor shows surfaces.
     #[cfg(target_os = "android")]
-    Surface(EyeView),
+    Surface(EyeView, SurfacePicture),
 }
 
 // The far plane that a layer's depth names, in meters. The scene's depth is that of a far plane at
@@ -187,6 +192,27 @@ pub(crate) struct QuadLayer<'a> {
 }
 
 impl QuadLayer<'_> {
+    // The filters that the layer asks of the compositor (`XR_FB_composition_layer_settings`).
+    pub(crate) fn settings(&self) -> xr::sys::CompositionLayerSettingsFlagsFB {
+        type Flags = xr::sys::CompositionLayerSettingsFlagsFB;
+        match self.source {
+            LayerSource::Drawn(_) => Flags::EMPTY,
+            #[cfg(target_os = "android")]
+            LayerSource::Surface(_, picture) => {
+                let sampled = match picture.sampling {
+                    SuperSamplingPattern::Pentagon => Flags::QUALITY_SUPER_SAMPLING,
+                    SuperSamplingPattern::None => Flags::EMPTY,
+                };
+                let sharpened = match picture.sharpening {
+                    Sharpening::None => Flags::EMPTY,
+                    Sharpening::Normal => Flags::NORMAL_SHARPENING,
+                    Sharpening::Quality => Flags::QUALITY_SHARPENING,
+                };
+                sampled | sharpened
+            }
+        }
+    }
+
     // The compositor's struct for the layer in its own space, or in `space` for a layer in the
     // room. It names the swapchain by its handle, so the struct is valid for as long as the
     // swapchain lives.
@@ -196,7 +222,7 @@ impl QuadLayer<'_> {
                 (xr::EyeVisibility::BOTH, [0_u32, 0], [width, height], true)
             }
             #[cfg(target_os = "android")]
-            LayerSource::Surface(view) => {
+            LayerSource::Surface(view, ..) => {
                 (eye_visibility(view.eye), view.offset, view.extent, false)
             }
         };
@@ -257,6 +283,8 @@ pub(crate) struct XrSession {
     // Whether a projection layer carries depth, and whether the layers over it test against it
     layer_depth: bool,
     depth_test: bool,
+    // Whether a layer can ask the compositor to super sample or sharpen its image
+    layer_settings: bool,
     // Whether layers say that their images start with the top row, because the API's own first
     // row is the bottom one and the runtime can flip it
     flips_layers: bool,
@@ -279,6 +307,7 @@ impl XrSession {
             cylinders,
             layer_depth,
             depth_test,
+            layer_settings,
             tracking: _,
             spatial: _,
             render_models: _,
@@ -328,6 +357,7 @@ impl XrSession {
             cylinders,
             layer_depth,
             depth_test,
+            layer_settings,
             flips_layers: flips_layers && !Graphics::TOP_ROW_FIRST,
             status: SessionStatus::Idle,
             layers: FrameLayers::new(local_handle),
@@ -533,6 +563,7 @@ impl XrSession {
         let chains = Chains {
             plain: named(self.flips_layers, false),
             tested: named(self.flips_layers, testing),
+            layer_settings: self.layer_settings,
             written: if testing {
                 ptr::from_ref(&write_depth).cast()
             } else {
@@ -544,11 +575,13 @@ impl XrSession {
         if counts != self.logged_layers {
             self.logged_layers = counts;
             log::info!(
-                "cranpose xr: the frame has {} layers, {} of them in the space of the head or a controller, {} test depth and {} write it, of {} that the runtime takes",
+                "cranpose xr: the frame has {} layers, {} of them in the space of the head or a controller, {} test depth and {} write it, {} ask for super sampling and {} for sharpening, of {} that the runtime takes",
                 counts.layers,
                 counts.tracked,
                 counts.tested,
                 counts.written,
+                counts.super_sampled,
+                counts.sharpened,
                 self.limit.layers(),
             );
         }

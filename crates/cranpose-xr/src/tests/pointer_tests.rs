@@ -17,9 +17,9 @@ use cranpose_testing::{
 use super::*;
 use crate::{
     Controller, HandAim, HandState, InputSource, MovePolicy, Pinch, Pose, Ray, ResizeLimits,
-    ResizePolicy, SpatialExternalSurface, SpatialMoveEvent, SpatialMoveEventType, SpatialPanel,
-    SpatialResizeEvent, SpatialResizeEventType, SpatialVolume, StereoMode, SubspaceModifier,
-    TrackedPose, TrackingState, XrFrame,
+    ResizePolicy, Sharpening, SpatialExternalSurface, SpatialMoveEvent, SpatialMoveEventType,
+    SpatialPanel, SpatialResizeEvent, SpatialResizeEventType, SpatialVolume, StereoMode,
+    SubspaceModifier, SuperSamplingPattern, TrackedPose, TrackingState, XrFrame,
     aim::{Aim, Buttons},
     atlas_input,
     handle::{HandleFocus, HandleKind},
@@ -28,7 +28,7 @@ use crate::{
     scripted_hand::{PinchCycle, ScriptedHand, play},
     space::{
         Cursor, Mobility, PanelKind, PanelMove, PanelResize, PanelSlot, Ride, SUBSPACE_ORIGIN,
-        Shape, Space, local_space,
+        Shape, Space, SurfacePicture, local_space,
     },
     surface_input::{Gesture, HandGesture},
     volume_host::VolumeScene,
@@ -792,7 +792,11 @@ fn a_surface_stops_the_ray_and_takes_no_pointer_events() {
     // A video surface of 400 by 300 dp half a meter ahead, in front of the panel
     let video = PanelSlot {
         id: 3,
-        kind: PanelKind::Surface(StereoMode::Mono),
+        kind: PanelKind::Surface(SurfacePicture {
+            stereo_mode: StereoMode::Mono,
+            sampling: SuperSamplingPattern::Pentagon,
+            sharpening: Sharpening::None,
+        }),
         atlas: [0.0, 0.0, 400.0, 300.0],
         pose: Pose::at([0.0, 0.0, -0.5]),
         mobility: Mobility::Fixed,
@@ -1018,14 +1022,20 @@ fn surface_headset(
         let (seen, modifier) = (Rc::clone(&seen), modifier.clone());
         CompositionLocalProvider([local_space().provides(Some(space))], move || {
             let seen = Rc::clone(&seen);
-            SpatialExternalSurface(StereoMode::Mono, modifier, move |scope| {
-                let seen = Rc::clone(&seen);
-                scope.on_pointer_event(move |event| {
-                    let primary = event.buttons.contains(PointerButton::Primary);
-                    let place = [event.position.x, event.position.y];
-                    seen.borrow_mut().push((event.kind, place, primary));
-                });
-            });
+            SpatialExternalSurface(
+                StereoMode::Mono,
+                modifier,
+                SuperSamplingPattern::Pentagon,
+                Sharpening::None,
+                move |scope| {
+                    let seen = Rc::clone(&seen);
+                    scope.on_pointer_event(move |event| {
+                        let primary = event.buttons.contains(PointerButton::Primary);
+                        let place = [event.position.x, event.position.y];
+                        seen.borrow_mut().push((event.kind, place, primary));
+                    });
+                },
+            );
         });
     });
     robot.wait_for_idle();

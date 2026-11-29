@@ -196,7 +196,7 @@ fn settle(
             std::time::Instant::now() < deadline,
             "the glass specializations never finished compiling"
         );
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        support::pause(std::time::Duration::from_millis(5));
     }
 }
 

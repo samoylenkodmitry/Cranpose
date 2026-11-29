@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    StereoMode,
-    space::{PanelKind, PanelSlot, Shape, Space},
+    Sharpening, StereoMode, SuperSamplingPattern,
+    space::{PanelKind, PanelSlot, Shape, Space, SurfacePicture},
 };
 
 // The panels in the order of their distance from the head, farthest first.
@@ -20,7 +20,11 @@ fn desktop_and_cursor(cursor: Pose) -> Space {
         space.place(cursor_panel, [20.0, 20.0], Pose::IDENTITY, cursor);
         space.place_surface(
             surface,
-            StereoMode::Mono,
+            SurfacePicture {
+                stereo_mode: StereoMode::Mono,
+                sampling: SuperSamplingPattern::Pentagon,
+                sharpening: Sharpening::None,
+            },
             [2000.0, 1125.0],
             Pose::IDENTITY,
             Pose::at([0.0, 0.0, -1.0]),
@@ -37,13 +41,13 @@ fn a_panel_in_front_of_a_surface_draws_after_it() {
     let space = desktop_and_cursor(corner);
     let head = [0.0, 0.0, 0.0];
     let order = back_to_front(&space, head);
-    assert!(matches!(order[0].kind, PanelKind::Surface(_)));
+    assert!(matches!(order[0].kind, PanelKind::Surface(..)));
     assert_eq!(order[1].pose, corner);
 
     // The head on the other side of the surface sees the cursor behind it
     let behind = back_to_front(&space, [0.0, 0.0, -2.0]);
     assert_eq!(behind[0].pose, corner);
-    assert!(matches!(behind[1].kind, PanelKind::Surface(_)));
+    assert!(matches!(behind[1].kind, PanelKind::Surface(..)));
 }
 
 // Registers a panel of `size` dp at `position`, facing +z. Returns its id.
@@ -59,7 +63,11 @@ fn put_surface(space: &Space, size: [f32; 2], position: [f32; 3]) -> u64 {
     let panel = space.new_panel();
     space.place_surface(
         panel,
-        StereoMode::Mono,
+        SurfacePicture {
+            stereo_mode: StereoMode::Mono,
+            sampling: SuperSamplingPattern::Pentagon,
+            sharpening: Sharpening::None,
+        },
         size,
         Pose::IDENTITY,
         Pose::at(position),

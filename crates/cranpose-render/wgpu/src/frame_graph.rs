@@ -2,7 +2,6 @@ mod buffer_uploads;
 pub(crate) mod fence_profile;
 mod mapped_pool;
 pub(crate) mod pass_timing;
-#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod submit_nothing;
 pub(crate) mod texture_copies;
 

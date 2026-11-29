@@ -40,7 +40,7 @@ impl SurfaceLayers {
             .retain(|image| panels.iter().any(|slot| slot.id == image.id));
         for slot in panels
             .iter()
-            .filter(|slot| matches!(slot.kind, PanelKind::Surface(_)))
+            .filter(|slot| matches!(slot.kind, PanelKind::Surface(..)))
         {
             if self.images.iter().any(|image| image.id == slot.id) {
                 continue;
@@ -73,19 +73,19 @@ impl SurfaceLayers {
         slot: &'a PanelSlot,
     ) -> impl Iterator<Item = QuadLayer<'a>> + use<'a> {
         let shown = match slot.kind {
-            PanelKind::Surface(stereo_mode) => self
+            PanelKind::Surface(picture) => self
                 .images
                 .iter()
                 .find(|image| image.id == slot.id)
-                .and_then(|image| Some((image.swapchain.as_ref()?, image.size, stereo_mode))),
+                .and_then(|image| Some((image.swapchain.as_ref()?, image.size, picture))),
             PanelKind::Content | PanelKind::Volume { .. } => None,
         };
         shown
             .into_iter()
-            .flat_map(move |(swapchain, size, stereo_mode)| {
-                stereo_mode.views(size).map(move |view| QuadLayer {
+            .flat_map(move |(swapchain, size, picture)| {
+                picture.stereo_mode.views(size).map(move |view| QuadLayer {
                     swapchain,
-                    source: LayerSource::Surface(view),
+                    source: LayerSource::Surface(view, picture),
                     pose: slot.pose,
                     size: slot.size().map(|dp| dp * METERS_PER_DP),
                     space: None,

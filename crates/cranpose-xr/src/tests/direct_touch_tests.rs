@@ -18,8 +18,9 @@ use cranpose_core::{SideEffect, remember};
 
 use super::two_pointer_tests::{Headset, LEFT, Log, RIGHT, headset, recording, recording_panel};
 use crate::{
-    Controller, Hand as Side, HandJoint, HandJointType, PointerSettings, Pose, SpatialCurvedRow,
-    SpatialExternalSurface, SpatialPanel, StereoMode, SubspaceModifier, XrFrame,
+    Controller, Hand as Side, HandJoint, HandJointType, PointerSettings, Pose, Sharpening,
+    SpatialCurvedRow, SpatialExternalSurface, SpatialPanel, StereoMode, SubspaceModifier,
+    SuperSamplingPattern, XrFrame,
     aim::Aim,
     pointer_aim::pointer_aim,
     scripted_hand::{PinchCycle, ScriptedHand, play},
@@ -324,6 +325,8 @@ fn a_touch_on_a_surface_is_a_click_at_the_touched_point() {
         SpatialExternalSurface(
             StereoMode::Mono,
             SubspaceModifier::new().size(960.0, 540.0),
+            SuperSamplingPattern::Pentagon,
+            Sharpening::None,
             move |scope| {
                 let shown = Rc::clone(&shown);
                 scope.on_pointer_event(move |event| {

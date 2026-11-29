@@ -12,6 +12,7 @@ use std::{
 
 use cranpose_app_shell::{TouchRouter, TouchSample};
 use cranpose_core::{MutableState, rememberMutableStateOf};
+use cranpose_render_wgpu::FreshFillLimit;
 use cranpose_services::{HapticsRef, local_haptics};
 use cranpose_ui::{EdgeInsets, PointerSource, Size, local_safe_area_insets};
 
@@ -24,6 +25,10 @@ use crate::{
 // What a platform's keyboard window gives the shared host.
 pub(crate) trait KeyboardWindow: Sized + 'static {
     type Error: std::error::Error + 'static;
+
+    // The bound on the board's fresh fills, where the platform's memory
+    // limit for a keyboard needs one.
+    const FRESH_FILL_LIMIT: Option<FreshFillLimit>;
 
     // Whether `other` is this window, which keeps its surface at a new size.
     fn same(&self, other: &Self) -> bool;
@@ -247,6 +252,7 @@ impl<W: KeyboardWindow> KeyboardState<W> {
                     self.root(keyboard.content),
                 )?;
                 view.shell().set_frame_waker(W::request_frame);
+                (view.shell().renderer()).set_fresh_fill_limit(W::FRESH_FILL_LIMIT);
                 *slot = Some(Host {
                     gpu,
                     target: Some(target),

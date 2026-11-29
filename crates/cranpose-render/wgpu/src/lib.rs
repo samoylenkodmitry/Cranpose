@@ -99,13 +99,14 @@ use std::sync::Arc;
 pub use captured_frame::CapturedFrame;
 pub use cpu_allocation_stats::DebugCpuAllocationStats;
 use cranpose_render_common::text_fonts::TextFonts;
-use cranpose_ui_graphics::Rect;
+pub use fill_budget::FreshFillLimit;
 pub use frame_graph::pass_timing::{GpuPassTimingEntry, GpuPassTimingReport};
 pub use frame_packet::PresentTimings;
 use frame_packet::RenderReturns;
 #[doc(hidden)]
 pub use frame_packet::{CancelReason, PresentOutcome};
 use frontend::RendererFrontend;
+pub(crate) use geometry::rect_to_quad;
 pub use gpu_stats::{
     BatchBreaks, FrameDamage, FrameStatsSnapshot as RenderStatsSnapshot, WindowRects,
 };
@@ -122,7 +123,7 @@ pub use present_observer::PresentObserver;
 use present_runtime::PresentRuntimeInit;
 #[cfg(not(target_arch = "wasm32"))]
 pub use present_thread::PresentThread;
-use render::{FrameOutput, FrameSubmit, GpuRenderer, GpuRendererInit};
+use render::{FrameOutput, FrameSubmit, GpuRenderer};
 pub use render::{
     frame_clear_color, frames_presented, pipelines_created, pipelines_created_off_frame,
 };
@@ -132,15 +133,6 @@ pub use shared_shader::{shader_stages_flattened, shader_stages_folded};
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use test_target::TestImages;
 pub use text_system::WgpuTextSystem;
-
-pub(crate) fn rect_to_quad(rect: Rect) -> [[f32; 2]; 4] {
-    [
-        [rect.x, rect.y],
-        [rect.x + rect.width, rect.y],
-        [rect.x, rect.y + rect.height],
-        [rect.x + rect.width, rect.y + rect.height],
-    ]
-}
 
 /// Why a [`WgpuRenderer`] call failed.
 #[derive(Debug)]
@@ -202,6 +194,7 @@ pub struct WgpuRenderer {
     renderer_epoch: u64,
     surface_epoch: u64,
     on_device_lost: Option<DeviceLostHandler>,
+    max_viewport_dims: Option<[u32; 2]>,
 }
 
 /// What a host runs when the device it handed a [`WgpuRenderer`] is lost,
@@ -232,6 +225,7 @@ impl WgpuRenderer {
             renderer_epoch: 0,
             surface_epoch: 0,
             on_device_lost: None,
+            max_viewport_dims: None,
         }
     }
 
@@ -239,6 +233,12 @@ impl WgpuRenderer {
     /// so the host can open another device and hand it over.
     pub fn set_device_lost_handler(&mut self, handler: DeviceLostHandler) {
         self.on_device_lost = Some(handler);
+    }
+
+    /// Bounds layer-surface atlas viewports on later `init_gpu` calls to at
+    /// most `max_viewport_dims`, intersected with the device's own limits.
+    pub fn set_max_viewport_dims(&mut self, max_viewport_dims: Option<[u32; 2]>) {
+        self.max_viewport_dims = max_viewport_dims;
     }
 
     fn sync_gpu_renderer(&self) -> Option<&GpuRenderer> {
@@ -289,25 +289,24 @@ impl WgpuRenderer {
     fn install_gpu(&mut self, target: GpuTarget, pipeline_compilation: PipelineCompilation) {
         let init = self.next_gpu_init(target, pipeline_compilation);
         let submit = FrameSubmit::new(&init);
-        self.backend = PresentBackend::Sync(Box::new(SyncPresenter {
-            renderer: GpuRenderer::new(init),
-            submit,
-        }));
+        let renderer = GpuRenderer::new(init);
+        self.backend = PresentBackend::Sync(Box::new(SyncPresenter { renderer, submit }));
     }
 
-    /// Retires the live backend and bumps the renderer epoch, then describes
-    /// the renderer that replaces it on `target`.
+    // Retires the live backend and bumps the renderer epoch, then describes
+    // the renderer that replaces it on `target`.
     fn next_gpu_init(
         &mut self,
         target: GpuTarget,
         pipeline_compilation: PipelineCompilation,
-    ) -> GpuRendererInit {
+    ) -> gpu_target::GpuRendererInit {
         self.retire_live_backend();
         self.renderer_epoch = self.renderer_epoch.wrapping_add(1);
         target.renderer_init(
             self.renderer_epoch,
             pipeline_compilation,
             self.on_device_lost.clone(),
+            self.max_viewport_dims,
         )
     }
 
@@ -372,6 +371,13 @@ impl WgpuRenderer {
     /// effect from the next frame, on either present backend.
     pub fn set_transparent_background(&mut self, transparent: bool) {
         self.frontend.transparent_background = transparent;
+    }
+
+    /// Bounds the fresh fills of the layer cache within any span of time,
+    /// or lifts the bound with `None`. Takes effect from the next frame, on
+    /// either present backend.
+    pub fn set_fresh_fill_limit(&mut self, limit: Option<FreshFillLimit>) {
+        self.frontend.fresh_fill_limit = limit;
     }
 
     /// The scale from logical to device pixels the renderer draws the root with, as last set

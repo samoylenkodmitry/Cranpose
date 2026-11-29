@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use cranpose_render_wgpu::FreshFillLimit;
 use cranpose_services::{HapticFeedback, Haptics, HapticsRef, set_platform_haptics};
 use cranpose_ui::{EdgeInsets, Size};
 use jni::{
@@ -32,6 +33,9 @@ pub(crate) struct AndroidWindow(NativeWindow);
 
 impl KeyboardWindow for AndroidWindow {
     type Error = AndroidSurfaceError;
+
+    // No Android device measured a start that a limit would lower.
+    const FRESH_FILL_LIMIT: Option<FreshFillLimit> = None;
 
     fn same(&self, other: &Self) -> bool {
         self.0.ptr() == other.0.ptr()

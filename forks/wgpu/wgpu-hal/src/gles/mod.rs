@@ -306,6 +306,11 @@ struct AdapterShared {
     /// Cached here so it doesn't need to be queried every time texture format capabilities are requested.
     /// (this has been shown to be a significant enough overhead)
     max_msaa_samples: i32,
+
+    /// Result of `gl.get_parameter_i32_slice(glow::MAX_VIEWPORT_DIMS, ...)`.
+    /// Cached once at adapter exposure so callers do not lock the GL context
+    /// again to read the viewport limit.
+    max_viewport_dims: [u32; 2],
 }
 
 impl fmt::Debug for AdapterShared {
@@ -323,6 +328,7 @@ impl fmt::Debug for AdapterShared {
             unread_links,
             es,
             max_msaa_samples,
+            max_viewport_dims,
         } = self;
         f.debug_struct("AdapterShared")
             .field("private_caps", private_caps)
@@ -335,6 +341,7 @@ impl fmt::Debug for AdapterShared {
             .field("unread_links", unread_links)
             .field("es", es)
             .field("max_msaa_samples", max_msaa_samples)
+            .field("max_viewport_dims", max_viewport_dims)
             .finish_non_exhaustive()
     }
 }

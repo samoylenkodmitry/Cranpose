@@ -21,6 +21,7 @@ use crate::{
     kept_pixels::disk_key,
     layer_cache::Retained,
     offscreen::OffscreenTarget,
+    render::transparent_sources::TransparentInput,
 };
 
 #[expect(clippy::multiple_inherent_impl, reason = "shader layers in their file")]
@@ -133,9 +134,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         {
             return Some(kept);
         }
-        let source = self
-            .renderer
-            .transparent_source(self.recorder, width, height);
+        let input = self.transparent_input(shader);
+        let source = (self.renderer).transparent_source(self.recorder, (width, height), input);
         let slot = CompositeSlot {
             z,
             source: CompositeSource {
@@ -151,6 +151,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             layer_pixel_rect,
             rounded_mask,
         )))
+    }
+
+    // The transparent input of a layer that `shader` alone draws.
+    fn transparent_input(&mut self, shader: &RuntimeShader) -> TransparentInput {
+        let cache = &mut self.renderer.effect_renderer.shader_cache;
+        if cache.sizes_input(shader) {
+            TransparentInput::Sized
+        } else {
+            TransparentInput::Texel
+        }
     }
 
     // The placeholder of a layer its shader alone draws, over the layer's
@@ -183,7 +193,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // The output of a layer its shader alone draws, which the app draws
     // offscreen: from the layer cache, or drawn into it from its first
     // frame while the frame's fills allow. Past them the layer shows its
-    // placeholder, or nothing, until the next frame fills it. `None` when
+    // placeholder, or nothing, until a later frame fills it. `None` when
     // the output cannot be kept and draws over the page.
     fn kept_shader_output(
         &mut self,
@@ -224,9 +234,6 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             self.renderer
                 .frame_stats
                 .record_layer_cache_hit(&key, width, height);
-            let gpu = (&*self.renderer.device, &*self.renderer.queue);
-            let disk = &mut self.renderer.layer_cache.disk;
-            disk.shown(gpu, &key, &cached.texture);
             return Some(Some(kept_slot(cached.texture)));
         }
         if !self.renderer.layer_cache.fits(width, height) {
@@ -241,10 +248,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .layer_cache
             .disk
             .holds(stored_key, place.size, format);
-        if !stored && !self.renderer.layer_cache.fills.allows(pixels) {
-            self.renderer
-                .pipelines
-                .note_deferred_fill(&self.renderer.frame_stats);
+        if !stored && let Some(deferral) = self.renderer.layer_cache.fills.deferral(pixels) {
+            let stats = &self.renderer.frame_stats;
+            self.renderer.pipelines.note_deferred_fill(stats, deferral);
             return Some(self.shader_placeholder(child, shader, place));
         }
         self.renderer
@@ -258,9 +264,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             cache.insert(key, retained, None);
             return Some(Some(kept_slot(kept)));
         }
-        let source = self
-            .renderer
-            .transparent_source(self.recorder, width, height);
+        let input = self.transparent_input(shader);
+        let source = (self.renderer).transparent_source(self.recorder, (width, height), input);
         let mark = self.renderer.stand_in_mark();
         self.apply_effect_into(
             &source,
@@ -275,7 +280,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let cache = &mut self.renderer.layer_cache;
         cache.insert(key, Retained::surface(Rc::clone(&kept), held), None);
         if held == StandInPixels::Final {
-            cache.disk.drew(stored_key);
+            let gpu = (&*self.renderer.device, &*self.renderer.queue);
+            cache.disk.drew(gpu, key);
         }
         Some(Some(kept_slot(kept)))
     }

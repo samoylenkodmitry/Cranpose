@@ -64,8 +64,8 @@ Cranpose developers too:
   startThresholds)` does.
 - `SpatialRow`, `SpatialColumn`, `SpatialBox`, `SpatialCurvedRow`, `SpatialSpacer`: layouts in
   meters.
-- `SpatialExternalSurface(stereo_mode, modifier) { scope }`: hands the app a surface that a
-  decoder writes into. The scope's `on_surface_created` and `on_surface_destroyed` receive an
+- `SpatialExternalSurface(stereo_mode, modifier, super_sampling_pattern, sharpening) { scope }`: hands the app
+  a surface that a decoder writes into. The scope's `on_surface_created` and `on_surface_destroyed` receive an
   `ExternalSurface`, and its `on_pointer_event` receives the pointer events of a controller's ray
   on the surface.
 - `StreamedScene(frames, views, stats)`: frames that another machine rendered, shown as a projection
@@ -1022,6 +1022,39 @@ compositor shows what a producer posts into the surface as a quad layer at the c
 and size. Cranpose never copies the pictures, and the frame loop does not acquire or release the
 swapchain's images. `StereoMode::SideBySide` and `StereoMode::TopBottom` make one layer for each
 eye, each with its half of the picture.
+
+The layer of a surface stands with the panels, in the order of their distance from the head: a
+panel in front of the surface draws after it. The rays draw after every panel. On a runtime with
+`XR_KHR_composition_layer_depth` and `XR_FB_composition_layer_depth_test`, the surface's layer tests
+against the depth of the projection layer of the 3D content, so a controller's model or a volume in
+front of the surface shows in front of it.
+
+`SuperSamplingPattern::Pentagon` chains `XrCompositionLayerSettingsFB` with
+`XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB` to the surface's layer, on a runtime
+that has `XR_FB_composition_layer_settings`. The compositor then takes four samples for each display
+pixel, the same in every frame. The normal filter alternates two samples between frames, so a still
+screen capture would show only one of its two patterns. `SuperSamplingPattern::None` asks for
+nothing. The log line of the frame's layers counts the layers that ask for super sampling. On a Quest
+3 the quality filter softened a 3840 pixel wide picture of text on a surface of about 1500 display
+pixels: lines two pixels wide kept 1 to 3 % of their contrast against 4 to 9 % with one sample.
+
+`Sharpening::Normal` and `Sharpening::Quality` set
+`XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SHARPENING_BIT_FB` or
+`XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB` in the same struct, with the bit of the
+super sampling when the surface asks for both. Each layer of the frame's list carries its own
+`XrCompositionLayerSettingsFB`, whose `next` names the layout and the depth test of a layer like it,
+so the list needs no struct for each mix of settings. A layer that asks for nothing, and every layer
+on a runtime without the extension, names the plain chain. The log line of the frame's layers counts
+the layers that ask for sharpening. On a Quest 3 the compositor took 0.2 to 0.6 ms more of its GPU time
+for a sharpened surface of 1500 to 2250 display pixels across, and the normal and the quality
+sharpening cost about the same. Pictures of 2560 and 1920 pixels on a surface of about 2250 display
+pixels kept more contrast with `Normal`. At 2560, 45 to 47 % of the gaps between the letters of light
+9 point text on dark stayed open in three captures in a row, against 32 % with no sharpening. At 1920,
+28 to 37 % stayed open, against 21 to 22 %, and lines two pixels wide kept 10 to 12 % of their
+contrast against 8 %. The text of 1920 changed more from one capture to the next while the head moved
+by a third of a pixel: 3 % of its range against 1 %. At 2560 that change stayed at 1 to 2 % either
+way. The quality sharpening left the picture of 1920 as it was. A picture of 3840 pixels on 1500 to
+2250 display pixels showed the same numbers with and without either sharpening.
 
 The app receives the surface as an `ExternalSurface` of `cranpose-services`. The type sits
 there so that a service that produces pictures, such as a hardware video decoder, takes it

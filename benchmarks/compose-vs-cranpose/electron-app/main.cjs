@@ -12,6 +12,8 @@ app.whenReady().then(async () => {
     height: 820,
     useContentSize: true,
     resizable: false,
+    // On Linux the window has no menu bar above the page, as on a Mac.
+    autoHideMenuBar: true,
     webPreferences: { sandbox: true }
   });
   await window.loadURL(page.href);

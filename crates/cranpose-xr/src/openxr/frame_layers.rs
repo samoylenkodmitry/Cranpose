@@ -17,6 +17,8 @@ use super::{
 };
 use crate::volume_plan::{STAGES, Stage, VolumePlan, tests_depth, writes_depth};
 
+type Flags = xr::sys::CompositionLayerSettingsFlagsFB;
+
 // A layer of a panel: flat or curved.
 pub(crate) enum Layer<'a> {
     Quad(QuadLayer<'a>),
@@ -74,6 +76,27 @@ enum Depth {
 struct Raw {
     layer: RawLayer,
     depth: Depth,
+    // The filters that the layer asks of the compositor. The layer's chain names this struct first
+    // when it asks for any and the runtime takes them.
+    settings: xr::sys::CompositionLayerSettingsFB,
+}
+
+impl Raw {
+    fn new(layer: RawLayer, depth: Depth, flags: Flags) -> Self {
+        Self {
+            layer,
+            depth,
+            settings: xr::sys::CompositionLayerSettingsFB {
+                ty: xr::sys::CompositionLayerSettingsFB::TYPE,
+                next: ptr::null(),
+                layer_flags: flags,
+            },
+        }
+    }
+
+    fn asks(&self, flags: Flags) -> bool {
+        self.settings.layer_flags.intersects(flags)
+    }
 }
 
 // What a frame holds, for the log that names each change once.
@@ -87,6 +110,10 @@ pub(crate) struct Counts {
     pub(crate) written: usize,
     // How many ride in a tracked space: the head's or a controller's aim
     pub(crate) tracked: usize,
+    // How many ask the compositor to super sample their images
+    pub(crate) super_sampled: usize,
+    // How many ask the compositor to sharpen their images
+    pub(crate) sharpened: usize,
 }
 
 // The structs that the `next` pointer of a quad or a cylinder names, by what the layer is.
@@ -96,6 +123,9 @@ pub(crate) struct Chains {
     pub(crate) plain: *const c_void,
     // For a layer that tests against the depth of the projection layer
     pub(crate) tested: *const c_void,
+    // Whether the runtime takes a layer's settings (`XR_FB_composition_layer_settings`). A runtime
+    // without the extension would reject them.
+    pub(crate) layer_settings: bool,
     // For the projection layer that writes its depth into the compositor's buffer
     pub(crate) written: *const c_void,
 }
@@ -150,7 +180,10 @@ impl FrameLayers {
             } else {
                 Depth::Ignored
             };
-            let raw = |layer| Raw { layer, depth };
+            let raw = |layer| Raw::new(layer, depth, Flags::EMPTY);
+            let quad = |quad: &QuadLayer<'_>| {
+                Raw::new(RawLayer::Quad(quad.to_raw(space)), depth, quad.settings())
+            };
             match stage {
                 Stage::Streams => {
                     for stream in streams.take().into_iter().flatten() {
@@ -167,15 +200,14 @@ impl FrameLayers {
                     }
                 }
                 Stage::Panels => {
-                    self.layers
-                        .extend(panels.take().into_iter().flatten().map(|panel| {
-                            raw(match panel {
-                                Layer::Quad(quad) => RawLayer::Quad(quad.to_raw(space)),
-                                Layer::Cylinder(cylinder) => {
-                                    RawLayer::Cylinder(cylinder.to_raw(space))
-                                }
-                            })
-                        }));
+                    self.layers.extend(panels.take().into_iter().flatten().map(
+                        |panel| match panel {
+                            Layer::Quad(layer) => quad(&layer),
+                            Layer::Cylinder(cylinder) => {
+                                raw(RawLayer::Cylinder(cylinder.to_raw(space)))
+                            }
+                        },
+                    ));
                 }
                 Stage::Overlay => {
                     self.layers.extend(
@@ -183,7 +215,7 @@ impl FrameLayers {
                             .take()
                             .into_iter()
                             .flatten()
-                            .map(|quad| raw(RawLayer::Quad(quad.to_raw(space)))),
+                            .map(|layer| quad(&layer)),
                     );
                 }
             }
@@ -198,10 +230,11 @@ impl FrameLayers {
     // Puts `count` copies of the empty `layer` over the others, for a frame that tries how many
     // layers the runtime takes.
     pub(crate) fn pad(&mut self, layer: &QuadLayer<'_>, count: usize) {
-        let raw = Raw {
-            layer: RawLayer::Quad(layer.to_raw(self.space)),
-            depth: Depth::Ignored,
-        };
+        let raw = Raw::new(
+            RawLayer::Quad(layer.to_raw(self.space)),
+            Depth::Ignored,
+            Flags::EMPTY,
+        );
         self.layers.extend(std::iter::repeat_n(raw, count));
         self.padding = count;
     }
@@ -215,8 +248,8 @@ impl FrameLayers {
 
     // The pointers to the layers' structs, with `bottom` first, for the call that ends the frame.
     // `chains` are the structs that every flat and curved layer names: the layout that says its
-    // image starts with the top row and the depth test. The pointers go stale when the list
-    // changes.
+    // image starts with the top row and the depth test. A layer that asks the compositor for its
+    // filters names its own settings before them. The pointers go stale when the list changes.
     pub(crate) fn headers(
         &mut self,
         bottom: Option<&xr::CompositionLayerBase<'_, Api>>,
@@ -225,11 +258,22 @@ impl FrameLayers {
         self.headers.clear();
         self.headers
             .extend(bottom.map(|layer| ptr::from_ref(layer).cast()));
-        for Raw { layer, depth } in &mut self.layers {
+        for Raw {
+            layer,
+            depth,
+            settings,
+        } in &mut self.layers
+        {
             let chain = if *depth == Depth::Tested {
                 chains.tested
             } else {
                 chains.plain
+            };
+            let chain = if chains.layer_settings && !settings.layer_flags.is_empty() {
+                settings.next = chain;
+                ptr::from_ref(&*settings).cast()
+            } else {
+                chain
             };
             let header = match layer {
                 RawLayer::Projection(index) => {
@@ -268,6 +312,7 @@ impl FrameLayers {
     // What the frame holds, when the runtime gets `layers` layers.
     pub(crate) fn counts(&self, layers: usize) -> Counts {
         let count = |wanted| self.layers.iter().filter(|raw| raw.depth == wanted).count();
+        let asking = |flags| self.layers.iter().filter(|raw| raw.asks(flags)).count();
         let tracked = self
             .layers
             .iter()
@@ -282,6 +327,8 @@ impl FrameLayers {
             tested: count(Depth::Tested),
             written: count(Depth::Written),
             tracked,
+            super_sampled: asking(Flags::NORMAL_SUPER_SAMPLING | Flags::QUALITY_SUPER_SAMPLING),
+            sharpened: asking(Flags::NORMAL_SHARPENING | Flags::QUALITY_SHARPENING),
         }
     }
 

@@ -7,6 +7,13 @@ struct VertexOutput {
 @group(0) @binding(1) var input_sampler: sampler;
 @group(1) @binding(0) var<uniform> u: array<vec4<f32>, 64>;
 
+// The size in pixels the input region stands for (slots 252..254). A layer that
+// its shader alone draws takes a transparent input of one texel when the
+// shader asks its size only here, never of `textureDimensions`.
+fn input_size() -> vec2<f32> {
+    return u[63].xy;
+}
+
 // A quad whose `uv` spans the effect's rect. The pass's viewport stays
 // inside its target, as Safari's WebGPU requires, so u[55] (slots 220..224)
 // places the rect in it: the clip-space scale minus one in xy and the

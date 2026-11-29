@@ -44,7 +44,18 @@ impl<'a> PassSegment<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SegmentLayout {
     Stacked,
-    SideBySide,
+    // Side-by-side members drawn under one fixed power-of-two viewport, so
+    // clip-space division stays exact for every atlas size.
+    SideBySide { viewport: (u32, u32) },
+}
+
+impl SegmentLayout {
+    pub(super) fn viewport(self) -> Option<(u32, u32)> {
+        match self {
+            Self::Stacked => None,
+            Self::SideBySide { viewport } => Some(viewport),
+        }
+    }
 }
 
 /// Whether side-by-side segments `a` and `b`, next to each other, share one

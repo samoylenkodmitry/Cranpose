@@ -200,6 +200,12 @@ impl super::Device {
         true
     }
 
+    /// Result of `gl.get_parameter_i32_slice(glow::MAX_VIEWPORT_DIMS, ...)`,
+    /// queried once when the adapter is exposed.
+    pub fn max_viewport_dims(&self) -> [u32; 2] {
+        self.shared.max_viewport_dims
+    }
+
     /// # Safety
     ///
     /// - `name` must be created respecting `desc`

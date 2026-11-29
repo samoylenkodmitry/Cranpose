@@ -1,4 +1,13 @@
-use super::{ATLAS_SIZE_STEP, AtlasPacker, padded_dimension};
+use super::{ATLAS_SIZE_STEP, AtlasPacker, atlas_limit, padded_dimension};
+
+#[test]
+fn atlas_limit_chooses_power_of_two_from_texture_and_both_viewport_dims() {
+    assert_eq!(atlas_limit(8192, None), 4096);
+    assert_eq!(atlas_limit(4096, Some([2048, 4096])), 2048);
+    assert_eq!(atlas_limit(4096, Some([4096, 2048])), 2048);
+    assert_eq!(atlas_limit(4096, Some([3000, 2500])), 2048);
+    assert_eq!(atlas_limit(2048, Some([4096, 4096])), 2048);
+}
 
 #[test]
 fn padded_dimensions_step_by_an_eighth_of_their_magnitude_and_never_exceed_the_limit() {

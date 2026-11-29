@@ -1092,6 +1092,11 @@ impl Global {
         self.hub.devices.get(device_id).read_program_links()
     }
 
+    /// [`crate::device::resource::Device::max_viewport_dims`].
+    pub fn device_max_viewport_dims(&self, device_id: DeviceId) -> Option<[u32; 2]> {
+        self.hub.devices.get(device_id).max_viewport_dims()
+    }
+
     /// A module of GLSL templates for the GL backend.
     ///
     /// # Safety

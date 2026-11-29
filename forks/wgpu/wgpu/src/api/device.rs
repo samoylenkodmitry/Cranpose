@@ -216,6 +216,23 @@ impl Device {
             .is_some_and(crate::backend::wgpu_core::CoreDevice::read_program_links)
     }
 
+    /// The maximum viewport width and height the backend accepts when it can
+    /// be smaller than [`Limits::max_texture_dimension_2d`]: GL's
+    /// `MAX_VIEWPORT_DIMS` on the GL/GLES/WebGL backend, `None` on other
+    /// backends.
+    pub fn max_viewport_dims(&self) -> Option<[u32; 2]> {
+        #[cfg(wgpu_core)]
+        {
+            self.inner
+                .as_core_opt()
+                .and_then(crate::backend::wgpu_core::CoreDevice::max_viewport_dims)
+        }
+        #[cfg(not(wgpu_core))]
+        {
+            None
+        }
+    }
+
     /// Creates a shader module from GLSL ES templates, one per entry point,
     /// on a WebGL device; `None` on a device of another backend.
     ///

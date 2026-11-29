@@ -1,15 +1,27 @@
 //! A panel as the headset's backend sees it: what it shows, where it stands and how it moves.
 
-use crate::{Hand, METERS_PER_DP, PanelHit, Pose, Ray, ResizeLimits, StereoMode};
+use crate::{
+    Hand, METERS_PER_DP, PanelHit, Pose, Ray, ResizeLimits, Sharpening, StereoMode,
+    SuperSamplingPattern,
+};
+
+// How the compositor shows a surface's picture: the way it divides between the eyes, the way the
+// compositor samples it and whether the compositor sharpens it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SurfacePicture {
+    pub(crate) stereo_mode: StereoMode,
+    pub(crate) sampling: SuperSamplingPattern,
+    pub(crate) sharpening: Sharpening,
+}
 
 // What a panel shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PanelKind {
     // Cranpose content, drawn into the atlas.
     Content,
-    // A surface that another producer writes into. It has no part of the atlas, and no
-    // composition: a ray stops on it and presses nothing.
-    Surface(StereoMode),
+    // A surface that another producer writes into, and how the compositor shows its picture. It
+    // has no part of the atlas, and no composition: a ray stops on it and presses nothing.
+    Surface(SurfacePicture),
     // 3D content that the scene of the volumes draws. The panel's pose is the center of its box,
     // its size is the box's width and height in dp, and `depth` is the box's depth in dp. It has no
     // part of the atlas: a ray stops on the box. A volume `under` a panel of content stands where
@@ -65,7 +77,7 @@ impl PanelSlot {
                 self.pose
                     .then(&Pose::at([0.0, 0.0, depth * METERS_PER_DP / 2.0]))
             }
-            PanelKind::Content | PanelKind::Surface(_) => self.pose,
+            PanelKind::Content | PanelKind::Surface(..) => self.pose,
         }
     }
 

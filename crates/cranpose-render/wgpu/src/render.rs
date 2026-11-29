@@ -29,13 +29,12 @@ use crate::{
         Repaint, StageSideScratch, SwapchainHistory, Window,
     },
     frame_graph::{
-        BufferUpload, FrameCommandRecorder, FrameCommandStats, FrameTextureDescriptor,
-        FrameUploadAllocators, TextureRegionCopy, UniformUpload, UploadAllocatorId,
+        BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy,
         UploadAllocatorSpec, UploadMode, WgpuFrameGraph, WgpuFrameGraphExecutor,
     },
     frame_packet::{CancelReason, FramePacket, FrameSceneStorage, PresentOutcome, RenderReturns},
     geometry::{
-        DevicePixelBounds, SegmentTransform, anchored_device_rect, canonicalize_device_coordinate,
+        DevicePixelBounds, anchored_device_rect, canonicalize_device_coordinate,
         snap_delta_for_anchor, translate_quad, translation_stable_anchored_device_pixel_bounds,
     },
     gpu_stats::{self, gpu_stats_enabled},
@@ -43,7 +42,7 @@ use crate::{
     lazy_resource::Pending,
     offscreen::{COMPOSITION_BYTES_PER_PIXEL, OffscreenTarget},
     output_conversion::OutputConverter,
-    pipeline_compiler::{CompileLane, CompilerSend, PipelineCompilation, PipelineCompiler},
+    pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler},
     rrect_shadow::{SHADOW_QUAD_CORNERS, ShadowInstance},
     run_store::{ArenaBinding, PlacementData, RunBufferMode, RunDrawCall, RunStore, StoredTables},
     scene::{ImageDraw, RunDraw, ShadowDraw, SnapAnchor, TextDraw},
@@ -51,7 +50,6 @@ use crate::{
     shape_pipelines::{PipelineDemand, ShapePipelineFactory, ShapePipelines},
     shared_shader::SharedShader,
 };
-const MAX_TRANSPARENT_SOURCES: usize = 16;
 
 pub(crate) const CLEAR_COLOR: wgpu::Color = wgpu::Color {
     r: cranpose_render_common::FRAME_CLEAR_COLOR[0] as f64,
@@ -372,135 +370,7 @@ pub(crate) fn pass_order_depth(index: u32) -> f32 {
     (1.0 - (index as f32 + 1.0) * PASS_DEPTH_STEP).max(0.0)
 }
 
-#[derive(Default)]
-pub(crate) struct ViewportUniforms {
-    uploads: FrameUploadAllocators,
-    slots: Vec<UniformUpload>,
-}
-
-impl ViewportUniforms {
-    fn begin_frame(&mut self) {
-        self.slots.clear();
-        self.uploads.reset();
-    }
-
-    fn claim(
-        &mut self,
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        uniforms: &Uniforms,
-    ) -> usize {
-        let slot = self.slots.len();
-        self.slots.push(self.uploads.upload_uniform(
-            UploadAllocatorId::Viewport,
-            UploadAllocatorSpec::uniform(
-                "Viewport Uniform Buffer",
-                "Viewport Uniform Bind Group",
-                size_of::<Uniforms>() as u64,
-            ),
-            device,
-            layout,
-            bytemuck::bytes_of(uniforms),
-        ));
-        slot
-    }
-
-    // Claims the frame's next slot for a viewport of `params`.
-    pub(crate) fn claim_viewport(
-        &mut self,
-        pipelines: &RendererPipelines,
-        params: ViewportUniformParams,
-    ) -> usize {
-        let uniforms = Uniforms::of(params, PlacementData::zeroed(), RunTier::Arena);
-        self.claim(
-            &pipelines.device,
-            &pipelines.uniform_bind_group_layout,
-            &uniforms,
-        )
-    }
-
-    pub(crate) fn bind(&self, pass: &mut TrackedPass<'_, '_>, slot: usize) -> Result<(), String> {
-        let uniform = self
-            .slots
-            .get(slot)
-            .ok_or_else(|| "viewport uniform slot was never claimed this frame".to_string())?;
-        pass.set_bind_group(0, &uniform.bind_group, &[uniform.offset]);
-        Ok(())
-    }
-
-    fn stage_pending(
-        &mut self,
-        device: &wgpu::Device,
-        recorder: &mut impl FrameCommandRecorder,
-    ) -> FrameCommandStats {
-        self.uploads.stage_pending(|buffer, offset, bytes| {
-            recorder.stage_frame_buffer_copy(device, buffer, offset, bytes)
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ViewportUniformParams {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) offset: [f32; 2],
-    pub(crate) transform: SegmentTransform,
-    /// Where the drawn vertices' origin sits in the segment's device space,
-    /// added before the transform: zero, except for a retained glyph run
-    /// drawn under a transform, whose vertices sit at its raster origin. The
-    /// sum is the one the shared path writes, so both draw the same pixels.
-    pub(crate) origin: [f32; 2],
-    /// The pass-order index of the batch's first shape record, from which
-    /// each record's depth counts.
-    pub(crate) depth_base: f32,
-}
-
-impl ViewportUniformParams {
-    // The fallback meshes' target in this viewport, counting depth from its
-    // base in a pass with the depth buffer.
-    fn mesh_target(self, depth: PassDepth) -> crate::mesh_fallback::MeshTarget {
-        crate::mesh_fallback::MeshTarget {
-            offset: self.offset,
-            size: [self.width as f32, self.height as f32],
-            depth_base: depth.is_on().then_some(self.depth_base),
-        }
-    }
-
-    /// The logical rect of the drawn scene that the target shows.
-    pub(crate) fn scene_rect(self, root_scale: f32) -> Rect {
-        segment_scene_rect(
-            self.transform,
-            Rect {
-                x: self.offset[0],
-                y: self.offset[1],
-                width: self.width as f32,
-                height: self.height as f32,
-            },
-            root_scale,
-        )
-    }
-}
-
-/// The logical rect of a scene drawn under `transform` that the device rect
-/// `device` of the target's scene space shows: the rect itself when the
-/// scene is not transformed, else the bounds it maps back to.
-pub(crate) fn segment_scene_rect(
-    transform: SegmentTransform,
-    device: Rect,
-    root_scale: f32,
-) -> Rect {
-    let device = if transform.is_identity() {
-        device
-    } else {
-        transform.segment_bounds(device)
-    };
-    Rect {
-        x: device.x / root_scale,
-        y: device.y / root_scale,
-        width: device.width / root_scale,
-        height: device.height / root_scale,
-    }
-}
+pub(crate) use viewport_uniform::{ViewportUniformParams, ViewportUniforms, segment_scene_rect};
 
 /// A stored run's draws for one pass: the tables current when it was
 /// prepared, the uniform slot holding its placement, and the range of the
@@ -741,7 +611,7 @@ pub(crate) struct GpuRenderer {
     /// pixel of it.
     pub(crate) window_fill: Option<(wgpu::Color, Rc<OffscreenTarget>)>,
     pub(crate) gates: admission_gate::AdmissionGates,
-    transparent_sources: HashMap<(u32, u32), Rc<OffscreenTarget>>,
+    transparent_sources: transparent_sources::TransparentSources,
     shadow_surfaces: ShadowSurfaces,
     pub(crate) frame_stats: gpu_stats::FrameStats,
     history: FrameHistory,
@@ -765,34 +635,21 @@ pub fn frame_clear_color(transparent: bool) -> wgpu::Color {
     }
 }
 
-/// What a [`GpuRenderer`] is built from. It crosses to the present thread
-/// whole, so it holds only owned, `Send` parts.
-pub(crate) struct GpuRendererInit {
-    pub(crate) device: Arc<wgpu::Device>,
-    pub(crate) queue: Arc<wgpu::Queue>,
-    pub(crate) surface_format: wgpu::TextureFormat,
-    pub(crate) adapter_backend: wgpu::Backend,
-    pub(crate) adapter_downlevel: wgpu::DownlevelFlags,
-    pub(crate) renderer_epoch: u64,
-    pub(crate) pipeline_compilation: PipelineCompilation,
-    pub(crate) device_errors: Arc<DeviceErrorSentry>,
-}
-
 #[expect(clippy::multiple_inherent_impl, reason = "draw passes in draw_pass")]
 impl GpuRenderer {
-    pub(crate) fn new(init: GpuRendererInit) -> Self {
-        let GpuRendererInit {
-            device,
-            queue,
-            surface_format: display_format,
-            adapter_backend,
-            adapter_downlevel,
-            renderer_epoch,
-            pipeline_compilation,
-            device_errors,
-        } = init;
+    pub(crate) fn new(init: crate::gpu_target::GpuRendererInit) -> Self {
         let construction_started = Instant::now();
+        let display_format = init.target.surface_format;
         let composition_format = crate::offscreen::composition_format(display_format);
+        let surface_atlases = crate::frame::SurfaceAtlases::new(&init, composition_format);
+        let (device, queue) = (init.target.device, init.target.queue);
+        let (adapter_backend, adapter_downlevel) =
+            (init.target.adapter_backend, init.target.adapter_downlevel);
+        let (renderer_epoch, pipeline_compilation, device_errors) = (
+            init.renderer_epoch,
+            init.pipeline_compilation,
+            init.device_errors,
+        );
         let copy_free = UploadMode::copy_free(&device, adapter_backend);
         let mut run_store = RunStore::new(
             &device,
@@ -993,12 +850,12 @@ impl GpuRenderer {
                 image_nearest_sampler,
                 image_linear_sampler,
             },
+            surface_atlases,
             device,
             depth_targets: DepthTargets::default(),
             sampled_targets: SampledTargets::default(),
             scene_pass: crate::scene_pass::ScenePass::default(),
             depth_gate,
-            surface_atlases: crate::frame::SurfaceAtlases::new(composition_format),
             text: TextResources::new(text_glyph_atlas, copy_free),
             viewport_uniforms: ViewportUniforms::default(),
             run_store,
@@ -1394,37 +1251,6 @@ impl GpuRenderer {
         )
     }
 
-    /// A texture of the given size that stays transparent: the input of a
-    /// runtime shader whose layer draws nothing itself, so the shader needs
-    /// no surface pass and reads the same empty content every frame.
-    #[inline(never)]
-    pub(crate) fn transparent_source<C: FrameCommandRecorder>(
-        &mut self,
-        recorder: &mut C,
-        width: u32,
-        height: u32,
-    ) -> Rc<OffscreenTarget> {
-        if let Some(source) = self.transparent_sources.get(&(width, height)) {
-            return Rc::clone(source);
-        }
-        if self.transparent_sources.len() >= MAX_TRANSPARENT_SOURCES {
-            for (_, source) in self.transparent_sources.drain() {
-                if let Ok(target) = Rc::try_unwrap(source) {
-                    self.deferred_offscreen_releases.push(target);
-                }
-            }
-        }
-        let source = Rc::new(self.acquire_retained_surface(width, height));
-        self.clear_target(
-            recorder,
-            &source.view,
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-        );
-        self.transparent_sources
-            .insert((width, height), Rc::clone(&source));
-        source
-    }
-
     fn defer_offscreen_release(&mut self, target: OffscreenTarget) {
         self.deferred_offscreen_releases.push(target);
     }
@@ -1441,7 +1267,7 @@ impl GpuRenderer {
                 None => self.effect_renderer.release_offscreen(target),
             }
         }
-        self.effect_renderer.end_offscreen_frame();
+        self.effect_renderer.end_frame();
         executor.end_transient_frame();
         self.depth_targets.end_frame();
         self.sampled_targets.end_frame();
@@ -1485,7 +1311,7 @@ impl GpuRenderer {
         self.warm_requested_shaders();
         self.pipelines.shape_pipelines.begin_frame();
         self.pipelines.recorder.begin_frame((width, height));
-        self.begin_placeholder_frame();
+        self.begin_kept_frame(packet.fresh_fill_limit);
         self.viewport_uniforms.begin_frame();
         self.run_store.begin_frame(gpu_stats_enabled());
         self.text.begin_text_glyph_run_frame();
@@ -2395,6 +2221,7 @@ impl GpuRenderer {
             &self.device,
             &self.pipelines.uniform_bind_group_layout,
             &uniforms,
+            viewport.clip_viewport(),
         );
         for draw in run_draws {
             pipelines.add(draw.key);
@@ -2998,6 +2825,7 @@ pub(crate) mod admission_gate;
 mod glyph_atlas;
 mod landings;
 mod renderer_pipelines;
+pub(crate) mod transparent_sources;
 #[cfg(not(target_arch = "wasm32"))]
 use renderer_pipelines::MESH_FALLBACK_PIPELINES;
 use renderer_pipelines::{
