@@ -37,14 +37,16 @@ def acquire_fd(fd, operation, *, nonblocking=False, wait_seconds=None):
 def exclusive_lock(max_wait_seconds=None):
     import fcntl
 
+    lock_path = os.environ.get("CRANPOSE_HOST_LOCK_FILE") or DEFAULT_LOCK_FILE
     held = os.environ.get("CRANPOSE_HOST_LOCK_HELD")
-    if held == "exclusive":
+    held_file = os.environ.get("CRANPOSE_HOST_LOCK_HELD_FILE")
+    same_lock_file = not held_file or held_file == lock_path
+    if same_lock_file and held == "exclusive":
         yield
         return
-    if held == "shared":
+    if same_lock_file and held == "shared":
         raise RuntimeError("cannot take exclusive host lock inside a shared host lock")
 
-    lock_path = os.environ.get("CRANPOSE_HOST_LOCK_FILE") or DEFAULT_LOCK_FILE
     turnstile_path = (
         os.environ.get("CRANPOSE_HOST_LOCK_TURNSTILE_FILE") or DEFAULT_TURNSTILE_FILE
     )
@@ -78,6 +80,7 @@ def exclusive_lock(max_wait_seconds=None):
     # queue on the capacity lock and pass when this leg releases it.
     turnstile.close()
     os.environ["CRANPOSE_HOST_LOCK_HELD"] = "exclusive"
+    os.environ["CRANPOSE_HOST_LOCK_HELD_FILE"] = lock_path
     try:
         yield
     finally:
@@ -85,6 +88,10 @@ def exclusive_lock(max_wait_seconds=None):
             os.environ.pop("CRANPOSE_HOST_LOCK_HELD", None)
         else:
             os.environ["CRANPOSE_HOST_LOCK_HELD"] = held
+        if held_file is None:
+            os.environ.pop("CRANPOSE_HOST_LOCK_HELD_FILE", None)
+        else:
+            os.environ["CRANPOSE_HOST_LOCK_HELD_FILE"] = held_file
         lock.close()
 
 

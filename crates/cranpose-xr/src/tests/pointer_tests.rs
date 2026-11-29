@@ -28,7 +28,7 @@ use crate::{
     scripted_hand::{PinchCycle, ScriptedHand, play},
     space::{
         Cursor, Mobility, PanelKind, PanelMove, PanelResize, PanelSlot, Ride, SUBSPACE_ORIGIN,
-        Shape, Space, SurfacePicture, local_space,
+        Shape, Space, SurfaceOrigin, SurfacePicture, local_space,
     },
     surface_input::{Gesture, HandGesture},
     volume_host::VolumeScene,
@@ -796,6 +796,8 @@ fn a_surface_stops_the_ray_and_takes_no_pointer_events() {
             stereo_mode: StereoMode::Mono,
             sampling: SuperSamplingPattern::Pentagon,
             sharpening: Sharpening::None,
+            source_rect: None,
+            origin: SurfaceOrigin::Own,
         }),
         atlas: [0.0, 0.0, 400.0, 300.0],
         pose: Pose::at([0.0, 0.0, -0.5]),
@@ -1027,6 +1029,7 @@ fn surface_headset(
                 modifier,
                 SuperSamplingPattern::Pentagon,
                 Sharpening::None,
+                None,
                 move |scope| {
                     let seen = Rc::clone(&seen);
                     scope.on_pointer_event(move |event| {

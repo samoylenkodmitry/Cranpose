@@ -495,7 +495,7 @@ fn slow_shader() -> RenderEffect {
          @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
              var v = input.uv.y;
              {steps}
-             return vec4<f32>(0.1, 0.8, min(v, 0.0) + input.uv.y, 1.0);
+             return vec4<f32>(0.1, 0.8, v, 1.0);
          }}"
     ));
     shader.set_placeholder(Some(ShaderPlaceholder {
@@ -520,7 +520,7 @@ fn slow_shader_salted(salt: u32) -> RenderEffect {
          @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
              var v = input.uv.y;
              {steps}
-             return vec4<f32>(0.1, 0.8, min(v, 0.0) + input.uv.y, 1.0);
+             return vec4<f32>(0.1, 0.8, v, 1.0);
          }}"
     ));
     shader.set_placeholder(Some(ShaderPlaceholder {

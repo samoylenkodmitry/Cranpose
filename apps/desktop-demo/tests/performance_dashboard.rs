@@ -1964,3 +1964,89 @@ fn a_linux_card_shows_retry_attempts_and_names_persistent_disturbers() {
         "a persistently disturbed subject must name the top disturbers on its mark: {shown:?}"
     );
 }
+
+#[test]
+fn a_linux_card_reads_round_and_attempt_for_failed_middle_attempt_and_two_rounds() {
+    let run_file = "runs/linux-rounds-attempts.json";
+    let index = serde_json::json!({"runs": [{
+        "file": run_file,
+        "kind": "frameworks",
+        "started_at": "2026-11-30T03:00:00+00:00",
+        "device": "12th Gen Intel Core i5-12400 · Intel(R) UHD Graphics 730 · Linux",
+        "protocol": {
+            "run_s": 10, "rounds": 2, "starts": ["first", "second"],
+            "max_other_cores": 1.5, "mangohud": "v0.8.4",
+            "display": "DP-1 1920 x 1080 at 200 Hz", "display_hz": 200.0,
+            "update_reader": 2
+        },
+        "subjects": [
+            {"name": "cranpose", "label": "Cranpose"},
+            {"name": "egui", "label": "egui 0.36.2"},
+            {"name": "floem", "label": "Floem 0.1.0"}
+        ],
+        "scenarios": {"gauntlet": {
+            "legs": 7,
+            "starts": {
+                "first": {
+                    "summary": {
+                        "cranpose": {"fps": 62.0, "shown_fps": 62.0, "mangohud_fps": 62.0},
+                        "egui": {"fps": 55.0, "shown_fps": 55.0, "mangohud_fps": 55.0},
+                        "floem": {"fps": 48.0, "shown_fps": 48.0, "mangohud_fps": 48.0}
+                    }
+                },
+                "second": {
+                    "summary": {
+                        "cranpose": {"fps": 63.0, "shown_fps": 63.0, "mangohud_fps": 63.0},
+                        "egui": {"fps": 56.0, "shown_fps": 56.0, "mangohud_fps": 56.0},
+                        "floem": {"fps": 49.0, "shown_fps": 49.0, "mangohud_fps": 49.0}
+                    }
+                }
+            }
+        }}
+    }]});
+    let frames_json = serde_json::json!({
+        "scenarios": [{
+            "scenario": "gauntlet",
+            "extras": "tier 16, 1280 x 820 window",
+            "legs": [
+                {"subject": "cranpose", "round": 0, "start": "first", "attempt": 1, "disturbed": false, "present_ms": [100.0, 200.0]},
+                {"subject": "cranpose", "round": 1, "start": "first", "attempt": 1, "disturbed": false, "present_ms": [100.0, 200.0]},
+                {"subject": "egui", "round": 0, "start": "first", "attempt": 1, "disturbed": true, "present_ms": [100.0, 200.0]},
+                {"subject": "egui", "round": 0, "start": "first", "attempt": 3, "disturbed": false, "present_ms": [100.0, 200.0]},
+                {"subject": "floem", "round": 0, "start": "first", "attempt": 1, "disturbed": false, "present_ms": [100.0, 200.0]},
+                {"subject": "floem", "round": 1, "start": "first", "attempt": 1, "disturbed": true, "present_ms": [100.0, 200.0]},
+                {"subject": "floem", "round": 1, "start": "first", "attempt": 2, "disturbed": false, "present_ms": [100.0, 200.0]}
+            ],
+            "failures": [
+                {"subject": "egui", "round": 0, "start": "first", "attempt": 2, "error": "window closed"}
+            ]
+        }]
+    });
+    let mut files = BTreeMap::new();
+    files.insert(run_file.to_string(), frames_json.to_string());
+    let shown = labels_of(&index.to_string(), FrameSource::Files(Rc::new(files)));
+    assert!(
+        shown
+            .iter()
+            .any(|text| text.contains("55.0 shown") && text.contains("3 attempts")),
+        "failed middle attempt (launch 1 disturbed, launch 2 failed, launch 3 clean) must report 3 attempts: {shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|text| text.contains("48.0 shown") && text.contains("2 attempts")),
+        "two rounds with one retry must report 2 attempts, not 3: {shown:?}"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|text| text.contains("48.0 shown") && text.contains("3 attempts")),
+        "two rounds with one retry must not sum legs across rounds: {shown:?}"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|text| text.contains("62.0 shown") && text.contains("attempts")),
+        "two clean single-attempt rounds must not show a retry count: {shown:?}"
+    );
+}

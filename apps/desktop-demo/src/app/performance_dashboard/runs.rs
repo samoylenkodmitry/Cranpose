@@ -92,6 +92,18 @@ pub struct PerfFramesScenario {
     #[serde(default)]
     extras: String,
     pub legs: Vec<PerfFramesLeg>,
+    #[serde(default)]
+    failures: Vec<PerfFramesFailure>,
+}
+
+// One failed launch recorded in a run file.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+struct PerfFramesFailure {
+    subject: String,
+    #[serde(default)]
+    start: String,
+    #[serde(default)]
+    attempt: Option<u32>,
 }
 
 impl PerfFramesScenario {
@@ -114,10 +126,16 @@ pub struct Disturber {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct PerfFramesLeg {
     pub subject: String,
+    // Which round of the run the launch belonged to, counted from zero.
+    #[serde(default)]
+    pub round: Option<u32>,
     /// Which start of its round the launch was: `first`, after the subject's
     /// data was cleared as its install leaves it, or `second`.
     #[serde(default)]
     pub start: String,
+    // Which launch attempt within that round this leg was, counted from one.
+    #[serde(default)]
+    pub attempt: Option<u32>,
     /// When each frame was presented, in milliseconds since the launch.
     // On Linux, when the app moved on to each frame; `present_ms` holds when
     // MangoHud counted each present.
@@ -197,20 +215,33 @@ impl PerfRunFrames {
             .scenarios
             .iter()
             .find(|case| case.scenario == scenario)?;
-        let (mut total, mut disturbed, mut clean) = (0u32, false, false);
+        let mut has_clean = false;
+        let mut max_attempt = 0u32;
         for leg in entry
             .legs
             .iter()
             .filter(|leg| leg.subject == subject && leg.start == start)
         {
-            total += 1;
-            if leg.disturbed {
-                disturbed = true;
-            } else {
-                clean = true;
+            if !leg.disturbed {
+                has_clean = true;
+            }
+            if let Some(attempt) = leg.attempt {
+                max_attempt = max_attempt.max(attempt);
             }
         }
-        (disturbed && clean && total > 1).then_some(total)
+        if !has_clean {
+            return None;
+        }
+        for failure in entry
+            .failures
+            .iter()
+            .filter(|failure| failure.subject == subject && failure.start == start)
+        {
+            if let Some(attempt) = failure.attempt {
+                max_attempt = max_attempt.max(attempt);
+            }
+        }
+        (max_attempt > 1).then_some(max_attempt)
     }
 
     pub(super) fn disturbers(&self, scenario: &str, start: &str, subject: &str) -> Vec<Disturber> {
@@ -225,23 +256,19 @@ impl PerfRunFrames {
         if legs.is_empty() || !legs.iter().all(|leg| leg.disturbed) {
             return Vec::new();
         }
-        let mut peaks: BTreeMap<(&str, &str), f64> = BTreeMap::new();
+        let mut ranked: Vec<Disturber> = Vec::new();
         for leg in legs {
             for proc in &leg.disturbers {
-                let entry = peaks
-                    .entry((proc.command.as_str(), proc.user.as_str()))
-                    .or_insert(0.0);
-                *entry = entry.max(proc.cores);
+                if let Some(existing) = ranked
+                    .iter_mut()
+                    .find(|item| item.command == proc.command && item.user == proc.user)
+                {
+                    existing.cores = existing.cores.max(proc.cores);
+                } else {
+                    ranked.push(proc.clone());
+                }
             }
         }
-        let mut ranked: Vec<Disturber> = peaks
-            .into_iter()
-            .map(|((command, user), cores)| Disturber {
-                command: command.to_string(),
-                user: user.to_string(),
-                cores,
-            })
-            .collect();
         ranked.sort_by(|a, b| {
             b.cores
                 .total_cmp(&a.cores)

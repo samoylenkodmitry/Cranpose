@@ -361,13 +361,13 @@ class PublishPushTest(unittest.TestCase):
         report['scenarios'] = [{
             'scenario': 'gauntlet',
             'legs': [
-                {'subject': 'cranpose', 'round': 0, 'start': 'first', 'disturbed': False},
-                {'subject': 'egui', 'round': 0, 'start': 'first', 'disturbed': True,
+                {'subject': 'cranpose', 'round': 0, 'start': 'first', 'attempt': 1, 'disturbed': False},
+                {'subject': 'egui', 'round': 0, 'start': 'first', 'attempt': 1, 'disturbed': True,
                  'disturbers': [{'command': 'rustc', 'user': 's', 'cores': 4.0}]},
-                {'subject': 'egui', 'round': 0, 'start': 'first', 'disturbed': False},
-                {'subject': 'zgui', 'round': 0, 'start': 'first', 'disturbed': True,
+                {'subject': 'egui', 'round': 0, 'start': 'first', 'attempt': 2, 'disturbed': False},
+                {'subject': 'zgui', 'round': 0, 'start': 'first', 'attempt': 1, 'disturbed': True,
                  'disturbers': [{'command': 'rustc', 'user': 's', 'cores': 6.4}]},
-                {'subject': 'zgui', 'round': 0, 'start': 'first', 'disturbed': True,
+                {'subject': 'zgui', 'round': 0, 'start': 'first', 'attempt': 2, 'disturbed': True,
                  'disturbers': [{'command': 'rustc', 'user': 's', 'cores': 5.1},
                                 {'command': 'cargo', 'user': 's', 'cores': 1.2}]},
             ],
@@ -387,6 +387,38 @@ class PublishPushTest(unittest.TestCase):
             {'command': 'rustc', 'user': 's', 'cores': 6.4},
             {'command': 'cargo', 'user': 's', 'cores': 1.2},
         ]})
+
+    def test_index_entry_reads_round_and_attempt_across_failed_attempt_and_two_rounds(self):
+        report = run()
+        report['subjects'] = [
+            {'name': 'cranpose', 'label': 'Cranpose'},
+            {'name': 'egui', 'label': 'egui 0.36.2'},
+            {'name': 'floem', 'label': 'Floem 0.1.0'},
+        ]
+        report['scenarios'] = [{
+            'scenario': 'gauntlet',
+            'legs': [
+                {'subject': 'cranpose', 'round': 0, 'start': 'first', 'attempt': 1, 'disturbed': False},
+                {'subject': 'cranpose', 'round': 1, 'start': 'first', 'attempt': 1, 'disturbed': False},
+                {'subject': 'egui', 'round': 0, 'start': 'first', 'attempt': 1, 'disturbed': True},
+                {'subject': 'egui', 'round': 0, 'start': 'first', 'attempt': 3, 'disturbed': False},
+                {'subject': 'floem', 'round': 0, 'start': 'first', 'attempt': 1, 'disturbed': False},
+                {'subject': 'floem', 'round': 1, 'start': 'first', 'attempt': 1, 'disturbed': True},
+                {'subject': 'floem', 'round': 1, 'start': 'first', 'attempt': 2, 'disturbed': False},
+            ],
+            'failures': [
+                {'subject': 'egui', 'round': 0, 'start': 'first', 'attempt': 2, 'error': 'window closed'},
+            ],
+            'starts': {
+                'first': {
+                    'summary': {'cranpose': {'fps': 60.0}, 'egui': {'fps': 50.0}, 'floem': {'fps': 45.0}},
+                    'verdicts': {},
+                },
+            },
+        }]
+        entry = publish.index_entry(report, 'runs/test-rounds.json')
+        first = entry['scenarios']['gauntlet']['starts']['first']
+        self.assertEqual(first['attempts'], {'egui': 3, 'floem': 2})
 
 
 if __name__ == '__main__':

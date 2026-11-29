@@ -1,6 +1,8 @@
 // In-app measurement explainability card and links to the methodology doc and
 // external benchmark harnesses.
 
+use std::rc::Rc;
+
 use cranpose_core::rememberMutableStateOf;
 use cranpose_services::local_uri_handler;
 use cranpose_ui::{
@@ -70,7 +72,7 @@ pub(super) fn MethodologyCard(palette: Palette) {
                             .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
                             .vertical_alignment(VerticalAlignment::CenterVertically),
                         move || {
-                            LinkChip(
+                            render_link_chip(
                                 palette,
                                 "Full methodology",
                                 METHODOLOGY_URL,
@@ -114,7 +116,7 @@ pub(super) fn MethodologyCard(palette: Palette) {
                 text_style(12.5, palette.muted, None),
             );
             if expanded.get() {
-                ExpandedDetails(palette);
+                render_expanded_details(palette);
             }
         },
     );
@@ -135,12 +137,17 @@ pub(super) fn LayoutLinks(palette: Palette) {
                     (DemoTab::StillWall, "Open Still Wall"),
                     (DemoTab::Patchwork, "Open Patchwork"),
                 ] {
-                    ActionChip(palette, label, ChipStyle::Plain, move || {
-                        active.set(tab);
-                    });
+                    render_action_chip(
+                        palette,
+                        label,
+                        ChipStyle::Plain,
+                        Rc::new(move || {
+                            active.set(tab);
+                        }),
+                    );
                 }
             }
-            LinkChip(
+            render_link_chip(
                 palette,
                 "ESP32 benchmark layouts",
                 "https://samoylenkodmitry.github.io/cranpose-esp32/benchmarks/",
@@ -150,26 +157,25 @@ pub(super) fn LayoutLinks(palette: Palette) {
     );
 }
 
-#[composable]
-fn ExpandedDetails(palette: Palette) {
+fn render_expanded_details(palette: Palette) {
     Column(
         Modifier::empty().fill_max_width(),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
         move || {
-            DetailLine(
+            render_detail_line(
                 palette,
                 "macOS desktop & browser: ",
                 "FrameCount.app captures each window externally and hashes pixels at 1/8 scale so \
                  only changed frames count. CPU includes child processes, WebKit services, and \
                  WindowServer.",
             );
-            DetailLine(
+            render_detail_line(
                 palette,
                 "Android native & browser: ",
                 "perf_window.sh polls SurfaceFlinger --latency on the device for actual present \
                  timestamps and reads /proc, meminfo, devfreq, and thermalservice.",
             );
-            DetailLine(
+            render_detail_line(
                 palette,
                 "Reading the numbers: ",
                 "Every leg runs for a fixed span from launch (startup included) on a 60 Hz \
@@ -184,7 +190,7 @@ fn ExpandedDetails(palette: Palette) {
                 move || {
                     for (label, path) in HARNESS_LINKS {
                         let url = format!("{SOURCE_URL}/main/{path}");
-                        LinkChip(palette, label, &url, ChipStyle::Plain);
+                        render_link_chip(palette, label, &url, ChipStyle::Plain);
                     }
                 },
             );
@@ -192,8 +198,7 @@ fn ExpandedDetails(palette: Palette) {
     );
 }
 
-#[composable]
-fn DetailLine(palette: Palette, heading: &'static str, body: &'static str) {
+fn render_detail_line(palette: Palette, heading: &'static str, body: &'static str) {
     Text(
         format!("{heading}{body}"),
         Modifier::empty(),
@@ -201,23 +206,26 @@ fn DetailLine(palette: Palette, heading: &'static str, body: &'static str) {
     );
 }
 
-#[composable]
-fn LinkChip(palette: Palette, label: &'static str, url: &str, style: ChipStyle) {
+fn render_link_chip(palette: Palette, label: &'static str, url: &str, style: ChipStyle) {
     let uri_handler = local_uri_handler().current();
     let target = url.to_string();
-    ActionChip(palette, label, style, move || {
-        if let Err(error) = uri_handler.open_uri(&target) {
-            log::error!("Could not open {target}: {error:#}");
-        }
-    });
+    render_action_chip(
+        palette,
+        label,
+        style,
+        Rc::new(move || {
+            if let Err(error) = uri_handler.open_uri(&target) {
+                log::error!("Could not open {target}: {error:#}");
+            }
+        }),
+    );
 }
 
-#[composable]
-fn ActionChip(
+fn render_action_chip(
     palette: Palette,
     label: &'static str,
     style: ChipStyle,
-    action: impl Fn() + Clone + 'static,
+    action: Rc<dyn Fn()>,
 ) {
     let primary = style == ChipStyle::Accent;
     Button(
@@ -231,7 +239,7 @@ fn ActionChip(
             .rounded_corners(14.0)
             .padding_symmetric(10.0, 4.0),
         ButtonSpec::default(),
-        action,
+        move || action(),
         move || {
             Text(
                 label,

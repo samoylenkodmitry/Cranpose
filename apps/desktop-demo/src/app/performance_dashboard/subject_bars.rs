@@ -17,8 +17,9 @@ use super::{
     focus::{faded, Focus},
     launch_chart::LaunchLine,
     motion::{fade, settle, GONE},
+    render_dot,
     runs::format_disturbers,
-    text_style, Dot, Metric, Palette, PerfRun, PerfSubject, Selection, SOURCE_URL,
+    text_style, Metric, Palette, PerfRun, PerfSubject, Selection, SOURCE_URL,
 };
 
 // A row holds two lines of its name, which a narrow card wraps.
@@ -316,7 +317,7 @@ fn SubjectBar(palette: Palette, focus: Focus, row: SubjectRow, position: usize) 
             .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
-            Dot(faded(row.color, weight));
+            render_dot(faded(row.color, weight));
             RowName(palette, row.clone(), weight);
             let look = BarLook {
                 weight,

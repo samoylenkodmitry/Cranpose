@@ -245,11 +245,11 @@ pub(super) fn LaunchChart(
     let metric = selection.metric;
     let curve = metric.curve();
     if let Curve::None(why) = curve {
-        Note(palette.muted, why.to_string());
+        render_note(palette.muted, why.to_string());
         return;
     }
     if let Some((note, failed)) = frames_note(&frames) {
-        Note(if failed { palette.worse } else { palette.muted }, note);
+        render_note(if failed { palette.worse } else { palette.muted }, note);
         return;
     }
     let curves = match &frames {
@@ -281,7 +281,7 @@ pub(super) fn LaunchChart(
             "No launch of this start kept samples of it: runs before the sampler have none."
                 .to_string()
         };
-        Note(palette.muted, message);
+        render_note(palette.muted, message);
         return;
     }
     ChartBody(
@@ -305,17 +305,15 @@ fn ChartBody(palette: Palette, focus: Focus, plotted: Rc<Plotted>) {
         |(_, picked)| Rc::new(ChartView::new(&plotted, picked)),
     );
     CurvePlot(palette, focus, Rc::clone(&plotted), Rc::clone(&view));
-    TimeRuler(palette, plotted.run_ms);
+    render_time_ruler(palette, plotted.run_ms);
     ChartNote(palette, focus, plotted, view);
 }
 
-#[composable]
-fn Note(color: Color, text: String) {
+fn render_note(color: Color, text: String) {
     Text(text, Modifier::empty(), text_style(12.0, color, None));
 }
 
-#[composable]
-fn TimeRuler(palette: Palette, run_ms: f64) {
+fn render_time_ruler(palette: Palette, run_ms: f64) {
     Row(
         Modifier::empty().fill_max_width(),
         RowSpec::new().horizontal_arrangement(LinearArrangement::SpaceBetween),
@@ -342,7 +340,7 @@ fn TimeRuler(palette: Palette, run_ms: f64) {
 fn ChartNote(palette: Palette, focus: Focus, plotted: Rc<Plotted>, view: Rc<ChartView>) {
     if !view.picking {
         if let Some(note) = left_out_note(&plotted, &view) {
-            Note(palette.muted, note);
+            render_note(palette.muted, note);
         }
         return;
     }

@@ -384,16 +384,18 @@ fn overlapping_capture_stages_preserve_translucent_draw_order() {
         let actual = capture(&mut renderer, &scene(true));
         assert!(renderer.last_frame_stats().unwrap().stages >= 2);
         assert_eq!(renderer.device_error_count_for_tests(), 0);
-        let differences = image_difference_stats(
+        // Hardware alpha blending vs fragment-shader tint can round each RGB
+        // channel by 1 LSB on 8-bit UNORM targets (e.g. [191, 95, 31] vs
+        // [191, 96, 32]); check every channel independently within 1 LSB.
+        support::assert_bytes_within(
+            &format!(
+                "tinted captures must match direct alpha blending for every translucent draw in \
+                 order {order:?}, isolated={isolated}"
+            ),
+            FRAME_WIDTH,
             &expected.pixels,
             &actual.pixels,
-            FRAME_WIDTH,
-            FRAME_HEIGHT,
             1,
-        );
-        assert_eq!(
-            differences.differing_pixels, 0,
-            "tinted captures must match direct alpha blending for every translucent draw in order {order:?}, isolated={isolated}: {differences:?}",
         );
     }
 }

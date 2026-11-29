@@ -50,10 +50,28 @@ fn tab_lighting_at_zero_glow_leaves_the_page_untouched() {
     );
     let stats = renderer.last_frame_stats().expect("frame statistics");
     assert!(stats.shader_pixels > 0, "the lighting must have drawn");
-    let differing = support::differing_pixels(WIDTH, &plain.pixels, &lit.pixels);
+    // Premultiplied SrcOver of `source * coverage` over `source` on 8-bit UNORM
+    // targets can lose 1 LSB on antialiased rounded-corner pixels (`0 < coverage < 1`)
+    // under fixed-point ROP blending (Vulkan/Mesa), while every full-coverage
+    // interior pixel must stay byte-identical.
+    let beyond_one = support::pixels_differing_beyond(WIDTH, &plain.pixels, &lit.pixels, 1);
     assert!(
-        differing.is_empty(),
-        "lighting at zero glow changed the page: {}",
-        support::describe_differing(&differing)
+        beyond_one.is_empty(),
+        "lighting at zero glow changed the page by more than 1 LSB: {}",
+        support::describe_differing(&beyond_one)
+    );
+    let radius = BAR.height * 0.5;
+    let interior_diff: Vec<_> = support::differing_pixels(WIDTH, &plain.pixels, &lit.pixels)
+        .into_iter()
+        .filter(|&(x, y, _, _)| {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            (BAR.x + radius..=BAR.x + BAR.width - radius).contains(&fx)
+                && (BAR.y + 1.0..=BAR.y + BAR.height - 1.0).contains(&fy)
+        })
+        .collect();
+    assert!(
+        interior_diff.is_empty(),
+        "lighting at zero glow changed full-coverage interior pixels: {}",
+        support::describe_differing(&interior_diff)
     );
 }

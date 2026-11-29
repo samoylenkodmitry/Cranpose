@@ -626,7 +626,7 @@ class DisturbedRetryAndNamingTest(unittest.TestCase):
         fields = ['S'] + ['0'] * 10 + [str(utime), str(stime), '0', '0', '20', '0', '1', '0', str(starttime), '0']
         (pid_dir / 'stat').write_text(f'{pid} ({comm}) ' + ' '.join(fields) + '\n')
 
-    def _run_screens_with_load(self, load_per_attempt):
+    def _run_screens_with_load(self, load_per_attempt, *, rounds=1, fail_attempts=()):
         class StubCreated:
             at = None
 
@@ -696,6 +696,8 @@ class DisturbedRetryAndNamingTest(unittest.TestCase):
             def counting_measure(*m_args, **m_kwargs):
                 state['attempt'] += 1
                 state['ticks'] = 0
+                if state['attempt'] in fail_attempts:
+                    raise RuntimeError(f'simulated crash on launch {state["attempt"] + 1}')
                 return real_measure(*m_args, **m_kwargs)
 
             def fake_quiet_idle(*_args):
@@ -704,7 +706,7 @@ class DisturbedRetryAndNamingTest(unittest.TestCase):
 
             args = argparse.Namespace(
                 output=work, display=':0', xauthority='', scenario='gauntlet', key='gauntlet',
-                tier=16, scale={}, present='uncapped', run=0.25, rounds=1, host_lock=False,
+                tier=16, scale={}, present='uncapped', run=0.25, rounds=rounds, host_lock=False,
                 max_others=1.5, max_idle=0.9, max_idle_wait=0.0, scanout=True, refresh_hz=200.0,
                 xrandr=None,
             )
@@ -767,6 +769,27 @@ class DisturbedRetryAndNamingTest(unittest.TestCase):
         names = {proc['command'] for proc in start['disturbers']['stub']}
         self.assertNotIn('perf-compare', names)
         self.assertNotIn('Xorg', names)
+
+    def test_failed_middle_attempt_records_round_and_attempt_and_reports_three_attempts(self):
+        screen, _quiet_calls = self._run_screens_with_load([4.0, 0.0, 0.0], fail_attempts={1})
+        self.assertEqual(len(screen['legs']), 2)
+        self.assertEqual([(leg['round'], leg['attempt'], leg['disturbed']) for leg in screen['legs']],
+                         [(0, 1, True), (0, 3, False)])
+        self.assertEqual(len(screen['failures']), 1)
+        failure = screen['failures'][0]
+        self.assertEqual((failure['subject'], failure['round'], failure['start'], failure['attempt']),
+                         ('stub', 0, 'first', 2))
+        start = screen['starts']['first']
+        self.assertIn('fps', start['summary']['stub'])
+        self.assertEqual(start['attempts'], {'stub': 3})
+
+    def test_two_rounds_with_one_retry_reports_two_attempts_not_three(self):
+        screen, _quiet_calls = self._run_screens_with_load([0.0, 4.0, 0.0], rounds=2)
+        self.assertEqual([(leg['round'], leg['attempt'], leg['disturbed']) for leg in screen['legs']],
+                         [(0, 1, False), (1, 1, True), (1, 2, False)])
+        start = screen['starts']['first']
+        self.assertIn('fps', start['summary']['stub'])
+        self.assertEqual(start['attempts'], {'stub': 2})
 
 
 if __name__ == '__main__':

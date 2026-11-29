@@ -389,6 +389,23 @@ fn the_card_material_raises_most_specialization_flags() {
     );
 }
 
+// Constant-folded shader overrides can cause Vulkan/NIR compilers (Intel ANV)
+// to contract an FMA differently than uniform loads on a handful of half-step
+// boundary pixels; require exact bytes on Metal and at most 1 LSB on <= 16
+// bytes (out of 1.38M) on other backends.
+fn assert_specialization_parity(label: &str, width: u32, a: &[u8], b: &[u8]) {
+    if support::renders_copy_free() {
+        support::assert_same_bytes(label, width, a, b);
+        return;
+    }
+    support::assert_bytes_within(label, width, a, b, 1);
+    let differing = a.iter().zip(b).filter(|(x, y)| x != y).count();
+    assert!(
+        differing <= 16,
+        "{label}: {differing} bytes differed by 1 LSB (limit 16)"
+    );
+}
+
 #[test]
 fn a_specialized_glass_pipeline_matches_the_general_one_byte_for_byte() {
     let specialized = match capture_card(false) {
@@ -424,7 +441,7 @@ fn a_specialized_glass_pipeline_matches_the_general_one_byte_for_byte() {
         "{distinct} distinct colors — the scene must carry a refracted star field, not a \
          flat fill"
     );
-    support::assert_same_bytes(
+    assert_specialization_parity(
         "material-specialized glass pipeline vs the general one; a raised flag must substitute \
          exactly the value its uniform held",
         FRAME_WIDTH,
@@ -450,7 +467,7 @@ fn a_floating_button_draws_the_same_with_its_general_and_its_own_pipelines() {
     let (settled, settled_stats) =
         settle(&mut shell, (FRAME_WIDTH, FRAME_HEIGHT)).expect("settled capture");
     assert!(settled_stats.shader_specialized_draws > 0);
-    support::assert_same_bytes(
+    assert_specialization_parity(
         "the floating button's glass, glyph and ring shadow with its own pipelines",
         FRAME_WIDTH,
         &general.pixels,

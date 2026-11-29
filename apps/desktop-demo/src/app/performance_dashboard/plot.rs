@@ -2,9 +2,7 @@
 
 use std::rc::Rc;
 
-use cranpose_ui::{
-    composable, Box, BoxSpec, Brush, Canvas, DrawScope, Modifier, Point, Stroke, Text,
-};
+use cranpose_ui::{Box, BoxSpec, Brush, Canvas, DrawScope, Modifier, Point, Stroke, Text};
 
 use super::{text_style, Palette};
 
@@ -89,11 +87,9 @@ fn nice_step(span: f64) -> f64 {
 /// What a chart paints over its grid.
 type ChartDraw = Rc<dyn Fn(&mut dyn DrawScope)>;
 
-/// A chart's area: a labelled grid line on its `axis`, under what `draw`
-/// paints.
-#[composable]
-pub(super) fn Plot(palette: Palette, axis: Axis, draw: impl Fn(&mut dyn DrawScope) + 'static) {
-    let draw: ChartDraw = Rc::new(draw);
+// A chart's area: a labelled grid line on its `axis`, under what `draw`
+// paints.
+pub(super) fn render_plot(palette: Palette, axis: Axis, draw: ChartDraw) {
     Box(
         Modifier::empty().fill_max_width().height(CHART_HEIGHT),
         BoxSpec::default(),

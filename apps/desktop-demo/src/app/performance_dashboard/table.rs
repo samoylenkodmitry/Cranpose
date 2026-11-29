@@ -22,7 +22,7 @@ pub(super) fn NightlyTable(palette: Palette, run: Rc<PerfRun>, start: &'static s
         "app MiB",
     ]
     .map(|header| TableCell::new(header.to_string(), palette.muted));
-    TableRow(palette, headers.to_vec(), true);
+    render_table_row(palette, headers.to_vec(), true);
     for scenario in run.scenarios.keys() {
         let entry = run.start(scenario, start).cloned().unwrap_or_default();
         let verdict = |metric: &str| palette.verdict(entry.verdicts.get(metric));
@@ -74,11 +74,11 @@ pub(super) fn NightlyTable(palette: Palette, run: Rc<PerfRun>, start: &'static s
             pair("desired_to_present_p50_ms"),
             pair("app_mib"),
         ];
-        TableRow(palette, cells, false);
+        render_table_row(palette, cells, false);
     }
 }
 
-/// A table cell: its text, and the release's value under main's.
+// A table cell: its text, and the release's value under main's.
 #[derive(Clone, Debug, PartialEq)]
 struct TableCell {
     text: String,
@@ -96,8 +96,7 @@ impl TableCell {
     }
 }
 
-#[composable]
-fn TableRow(palette: Palette, cells: Vec<TableCell>, header: bool) {
+fn render_table_row(palette: Palette, cells: Vec<TableCell>, header: bool) {
     Row(
         Modifier::empty().fill_max_width(),
         RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),

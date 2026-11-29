@@ -964,7 +964,7 @@ impl Record<'_, '_> {
 /// the layer alpha and filtered, as the shape stage paints it.
 fn paint(color: [f32; 4], paint: Option<MeshPaint>) -> [f32; 4] {
     let Some(paint) = paint else {
-        return color;
+        return crate::geometry::snap_opaque_unorm8(color);
     };
     let mut painted = color.map(|value| (value.clamp(0.0, 1.0) * 255.0 + 0.5).floor() / 255.0);
     painted[3] = (painted[3] * paint.alpha).clamp(0.0, 1.0);

@@ -107,6 +107,8 @@ pub(crate) struct StandIns {
     deferred: Cell<Option<Deferral>>,
     // the frames that did, each counted as a landing by the frame after it
     deferrals: Cell<u64>,
+    #[cfg(not(target_arch = "wasm32"))]
+    shape_landings_at_frame_start: u64,
 }
 
 impl StandIns {
@@ -257,11 +259,19 @@ impl RendererPipelines {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let deferred = self.stand_ins.take_deferred();
+            let shape_landings = self.shape_pipelines.landings();
+            let shape_landed = std::mem::replace(
+                &mut self.stand_ins.shape_landings_at_frame_start,
+                shape_landings,
+            ) != shape_landings
+                && self.stand_ins.kept();
             let Some(landing) = &self.landing else {
-                return deferred;
+                return deferred | shape_landed;
             };
-            self.built_at_frame_start = landing.built();
-            landing.take_landed() | deferred
+            let built = landing.built();
+            let built_landed = std::mem::replace(&mut self.built_at_frame_start, built) != built
+                && self.stand_ins.kept();
+            landing.take_landed() | deferred | shape_landed | built_landed
         }
         #[cfg(target_arch = "wasm32")]
         {

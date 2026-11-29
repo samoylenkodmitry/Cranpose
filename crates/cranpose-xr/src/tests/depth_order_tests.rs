@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Sharpening, StereoMode, SuperSamplingPattern,
-    space::{PanelKind, PanelSlot, Shape, Space, SurfacePicture},
+    space::{PanelKind, PanelSlot, Shape, Space, SurfaceOrigin, SurfacePicture},
 };
 
 // The panels in the order of their distance from the head, farthest first.
@@ -24,6 +24,8 @@ fn desktop_and_cursor(cursor: Pose) -> Space {
                 stereo_mode: StereoMode::Mono,
                 sampling: SuperSamplingPattern::Pentagon,
                 sharpening: Sharpening::None,
+                source_rect: None,
+                origin: SurfaceOrigin::Own,
             },
             [2000.0, 1125.0],
             Pose::IDENTITY,
@@ -67,6 +69,8 @@ fn put_surface(space: &Space, size: [f32; 2], position: [f32; 3]) -> u64 {
             stereo_mode: StereoMode::Mono,
             sampling: SuperSamplingPattern::Pentagon,
             sharpening: Sharpening::None,
+            source_rect: None,
+            origin: SurfaceOrigin::Own,
         },
         size,
         Pose::IDENTITY,

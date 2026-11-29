@@ -30,8 +30,13 @@ impl DecoderCapabilitySource for Device {
     }
 }
 
-// Apple platforms have a source of their own
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+// Apple, Linux and Windows platforms have built-in decoder capability sources
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "windows"
+)))]
 #[test]
 fn a_platform_without_a_source_reports_the_decoder_as_unavailable() {
     let _guard = test_service_guard();

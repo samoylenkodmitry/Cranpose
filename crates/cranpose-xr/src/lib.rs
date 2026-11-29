@@ -333,6 +333,8 @@ mod super_sampling_pattern;
 mod surface_input;
 #[cfg(any(feature = "gltf", test, headset))]
 mod surface_ring;
+#[cfg(any(test, all(headset, target_os = "android")))]
+mod surface_table;
 #[cfg(any(test, headset))]
 mod system_support;
 mod tracking_availability;
@@ -469,7 +471,10 @@ pub use spatial_choice_group::{ChoiceForm, SpatialChoiceGroup};
 pub use spatial_curved_row::SpatialCurvedRow;
 pub use spatial_emblem::SpatialEmblem;
 pub use spatial_environment::{SpatialEnvironment, local_spatial_environment};
-pub use spatial_external_surface::{SpatialExternalSurface, SpatialExternalSurfaceScope};
+pub use spatial_external_surface::{
+    SpatialExternalSurface, SpatialExternalSurfaceScope, SpatialExternalSurfaceView,
+    SpatialExternalSurfaceViewScope,
+};
 pub use spatial_frame_effect::SpatialFrameEffect;
 pub use spatial_gem::{GemGlow, SpatialGem};
 #[cfg(feature = "gltf")]

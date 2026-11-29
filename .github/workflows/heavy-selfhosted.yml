@@ -47,8 +47,6 @@ jobs:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 65
-    env:
-      CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -86,8 +84,6 @@ jobs:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 65
-    env:
-      CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -135,8 +131,6 @@ jobs:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 65
-    env:
-      CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -272,8 +266,6 @@ jobs:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 65
-    env:
-      CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -330,8 +322,6 @@ jobs:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 65
-    env:
-      CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -358,8 +348,6 @@ jobs:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 65
-    env:
-      CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
