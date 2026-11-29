@@ -316,7 +316,9 @@ fn linux_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
         ]),
         "Marks: drawn on the CPU means no GPU render time or a software renderer; presents exceed \
          updates means more presents than new frames; updates exceed presents means new frames \
-         never presented; a failed leg states no first frame or why MangoHud logged no present."
+         never presented; disturbed means other processes spent more than the limit (retried up to \
+         three times, with persistent disturbers named); a failed leg states no first frame or why \
+         MangoHud logged no present."
             .to_string(),
         recipe,
     ];

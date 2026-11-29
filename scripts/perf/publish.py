@@ -77,6 +77,52 @@ def disturbed_subjects(scenario, start):
     return [name for name in disturbed if name not in undisturbed]
 
 
+def retried_attempts(scenario, start, judged):
+    """Per subject that recovered after a disturbed leg of `start`, how many
+    attempts its round took."""
+    if judged.get('attempts'):
+        return judged['attempts']
+    grouped = {}
+    for leg in scenario.get('legs', []):
+        if leg.get('start') == start and 'subject' in leg:
+            grouped.setdefault(leg['subject'], []).append(leg)
+    out = {}
+    for name, legs in sorted(grouped.items()):
+        if any(leg.get('disturbed') for leg in legs) and any(not leg.get('disturbed') for leg in legs):
+            rounds = {}
+            for leg in legs:
+                rounds[leg.get('round', 0)] = rounds.get(leg.get('round', 0), 0) + 1
+            if (needed := max(rounds.values())) > 1:
+                out[name] = needed
+    return out
+
+
+def start_disturbers(scenario, start, judged, limit=3):
+    """Per subject whose legs of `start` all stayed disturbed, the top busy
+    processes recorded across those legs."""
+    if judged.get('disturbers'):
+        return {name: procs[:limit] for name, procs in judged['disturbers'].items() if procs}
+    grouped = {}
+    for leg in scenario.get('legs', []):
+        if leg.get('start') == start and 'subject' in leg:
+            grouped.setdefault(leg['subject'], []).append(leg)
+    out = {}
+    for name, legs in sorted(grouped.items()):
+        if not all(leg.get('disturbed') for leg in legs):
+            continue
+        peaks = {}
+        for leg in legs:
+            for proc in leg.get('disturbers') or []:
+                key = (proc['command'], proc['user'])
+                peaks[key] = max(peaks.get(key, 0.0), float(proc['cores']))
+        if peaks:
+            out[name] = sorted(
+                ({'command': c, 'user': u, 'cores': round(v, 2)} for (c, u), v in peaks.items()),
+                key=lambda row: (-row['cores'], row['command'], row['user']),
+            )[:limit]
+    return out
+
+
 def index_entry(run, file):
     """What the dashboard needs of a run without opening it."""
     names = [subject['name'] for subject in run['subjects']]
@@ -112,6 +158,11 @@ def index_entry(run, file):
                                      if failure['start'] == start},
                         # Subjects whose legs of the start all stayed disturbed.
                         'disturbed': disturbed_subjects(scenario, start),
+                        # Attempt counts for subjects that succeeded after a disturbed retry,
+                        # and top busy processes for subjects that stayed disturbed.
+                        **({'attempts': attempts} if (attempts := retried_attempts(scenario, start, judged)) else {}),
+                        **({'disturbers': disturbers}
+                           if (disturbers := start_disturbers(scenario, start, judged)) else {}),
                         # The metrics a second run judged worse again.
                         'confirmed': run.get('confirmed_regressions', {}).get(scenario['scenario'], {}).get(start, []),
                         # Subjects MangoHud logged no present of, with what it did,

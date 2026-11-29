@@ -198,6 +198,9 @@ jobs:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, Linux, cranpose-heavy]
     timeout-minutes: 65
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -212,10 +215,12 @@ jobs:
 
       - name: Detect a docs-only change
         id: changes
+        shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/docs_only_change.sh
 
       - name: Configure machine-local knobs
         if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
+        shell: bash --noprofile --norc -eo pipefail {0}
         env:
           RUNNER_NAME: ${{ runner.name }}
         run: |
@@ -232,6 +237,8 @@ jobs:
 
       - name: Run the robot suite
         if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
+        # run_robot_test.sh acquires the host lock itself; an outer lock deadlocks.
+        shell: bash --noprofile --norc -eo pipefail {0}
         run: just robot-linux-fast
 
       - name: Check the MPRIS player over a session bus
@@ -252,6 +259,7 @@ jobs:
 
       - name: sccache stats
         if: always() && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
+        shell: bash --noprofile --norc -eo pipefail {0}
         run: '"$RUSTC_WRAPPER" --show-stats || true'
 
       - name: Remember that this tree passed

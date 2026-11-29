@@ -321,6 +321,55 @@ class HostLockProcesses(unittest.TestCase):
         self.assertEqual(third.returncode, 124, output)
         self.assertNotIn("should not run", output)
 
+    def test_linux_self_hosted_heavy_steps_take_host_lock(self):
+        import re
+
+        workflows = WRAPPER.parents[2] / ".github" / "workflows"
+        heavy_markers = (
+            "just ",
+            "cargo ",
+            "provision_toolchain.sh",
+            "build_apps.sh",
+            "vulkan_sync.sh",
+        )
+        self_locking_markers = (
+            "with_host_lock.sh",
+            "run_robot_test.sh",
+            "just robot-linux",
+            "just robot-accessibility-linux",
+            "just perf-linux-measure",
+            "just perf-esp32",
+        )
+        unlocked = []
+        for path in sorted(workflows.glob("*.yml")):
+            text = path.read_text()
+            for match in re.finditer(
+                r"^  ([a-zA-Z0-9_-]+):\s*\n((?:^    .*\n|^\s*\n)*)", text, re.M
+            ):
+                job, body = match.group(1), match.group(2)
+                header = body.split("steps:", 1)[0]
+                if not any(
+                    tag in header
+                    for tag in ("samarch1", "cranpose-heavy", "cranpose-linux", "self-hosted, Linux")
+                ):
+                    continue
+                default_locked = "with_host_lock.sh" in header
+                for step in re.finditer(
+                    r"^      -\s+name:\s*(.+)\n((?:^        .*\n|^\s*\n)*)", body, re.M
+                ):
+                    step_name, step_body = step.group(1).strip(), step.group(2)
+                    if "uses:" in step_body or "run:" not in step_body:
+                        continue
+                    shell = re.search(r"^\s+shell:\s*(.+)$", step_body, re.M)
+                    step_locked = (
+                        (default_locked and shell is None)
+                        or (shell is not None and "with_host_lock.sh" in shell.group(1))
+                        or any(marker in step_body for marker in self_locking_markers)
+                    )
+                    if not step_locked and any(marker in step_body for marker in heavy_markers):
+                        unlocked.append(f"{path.name}:{job}:{step_name}")
+        self.assertEqual(unlocked, [], f"Heavy Linux self-hosted steps missing host lock: {unlocked}")
+
 
 if __name__ == "__main__":
     unittest.main()
