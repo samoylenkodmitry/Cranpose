@@ -350,6 +350,7 @@ fn a_still_page_fills_every_cell_held_back_by_the_limit() {
     renderer.set_fresh_fill_limit(Some(FreshFillLimit {
         fills: NonZeroU32::new(4).expect("four fills"),
         span: Duration::from_millis(50),
+        idle_bytes: 0,
     }));
     let shader = offscreen_shader_layers::shader();
     let page = offscreen_shader_layers::page(&shader, CompositingStrategy::Offscreen, 0.0);

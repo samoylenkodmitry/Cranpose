@@ -4063,13 +4063,8 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     ) -> Result<(), String> {
         let scale = pass.scale;
         let z = child.z_index;
-        let ChildFrame {
-            snap,
-            grid,
-            translation,
-            dest,
-            visible: visible_device,
-        } = ChildFrame::of(child, scale, &pass.window());
+        let frame = ChildFrame::of(child, scale, &pass.window());
+        let (snap, grid, dest) = (frame.snap, frame.grid, frame.dest);
         let layer_rect = dest;
 
         if !self.renderer.ablation.stages
@@ -4093,14 +4088,13 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             }
         }
 
-        let Some(visible) = visible_device else {
+        let Some(visible) = frame.visible else {
             return Ok(());
         };
         if composites_nothing(child) {
             return Ok(());
         }
-        if let Some(composite) = self.shader_only_child(child, z, scale, visible, translation, snap)
-        {
+        if let Some(composite) = self.shader_only_child(child, z, scale, &frame, visible) {
             pass.pending.extend(composite);
             return Ok(());
         }

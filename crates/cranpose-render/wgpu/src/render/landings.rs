@@ -15,6 +15,8 @@ impl GpuRenderer {
     // hold that placeholder, are dropped.
     pub(super) fn begin_kept_frame(&mut self, limit: Option<FreshFillLimit>) -> StandInMark {
         self.layer_cache.fills.set_limit(limit);
+        self.layer_cache
+            .set_idle_floor(limit.map_or(0, |limit| limit.idle_bytes));
         self.pipelines.drew_placeholder.set(false);
         if self.pipelines.take_landing_at_frame_start() {
             self.drop_kept_drawing();
