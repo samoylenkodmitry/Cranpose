@@ -221865,6 +221865,3115 @@
      }
     }
    }
+  },
+  {
+   "file": "runs/2026-11-29-frameworks-c504c2296-12th-Gen-Intel-Core-i5-12400-\u00b7-Intel(R)-UHD-Graphics-730-(ADL-S-GT1)-\u00b7-Linux.json",
+   "kind": "frameworks",
+   "started_at": "2026-11-29T12:41:48+00:00",
+   "device": "12th Gen Intel Core i5-12400 \u00b7 Intel(R) UHD Graphics 730 (ADL-S GT1) \u00b7 Linux",
+   "main": "c504c2296c1709b8e7b6dfe560f15af23caeeda5",
+   "release": null,
+   "subjects": [
+    {
+     "name": "cranpose",
+     "label": "Cranpose 0.29.0 main c504c2296",
+     "source": "benchmarks/compose-vs-cranpose/cranpose-app/src/screens/gauntlet.rs"
+    },
+    {
+     "name": "egui",
+     "label": "egui 0.37.0",
+     "source": "benchmarks/compose-vs-cranpose/egui-app/src/lib.rs"
+    },
+    {
+     "name": "slint",
+     "label": "Slint 1.19.1",
+     "source": "benchmarks/compose-vs-cranpose/slint-app/ui/gauntlet.slint"
+    },
+    {
+     "name": "iced",
+     "label": "iced 0.14.0",
+     "source": "benchmarks/compose-vs-cranpose/iced-app/src/lib.rs"
+    },
+    {
+     "name": "gpui",
+     "label": "GPUI 0.3.14",
+     "source": "benchmarks/compose-vs-cranpose/gpui-app/src/main.rs"
+    },
+    {
+     "name": "dioxus",
+     "label": "Dioxus 0.7.10, WebKitGTK 2.54.3",
+     "source": "benchmarks/compose-vs-cranpose/dioxus-app/src/main.rs"
+    },
+    {
+     "name": "xilem",
+     "label": "Xilem 0.4.0",
+     "source": "benchmarks/compose-vs-cranpose/xilem-app/src/main.rs"
+    },
+    {
+     "name": "rune",
+     "label": "Rune 3ff3cc615",
+     "source": "benchmarks/compose-vs-cranpose/rune-app/src/gauntlet.rs"
+    },
+    {
+     "name": "bui",
+     "label": "BUI 0.6.0",
+     "source": "benchmarks/compose-vs-cranpose/bui-app/src/main.rs"
+    },
+    {
+     "name": "ferro",
+     "label": "FerroUI 0.5.0",
+     "source": "benchmarks/compose-vs-cranpose/ferro-app/src/main.rs"
+    },
+    {
+     "name": "zgui",
+     "label": "zgui 80baa3c7c",
+     "source": "benchmarks/compose-vs-cranpose/zgui-app/src/gauntlet.rs"
+    },
+    {
+     "name": "floem",
+     "label": "Floem 0.2.0",
+     "source": "benchmarks/compose-vs-cranpose/floem-app/src/gauntlet.rs"
+    },
+    {
+     "name": "freya",
+     "label": "Freya 0.5.4",
+     "source": "benchmarks/compose-vs-cranpose/freya-app/src/gauntlet.rs"
+    },
+    {
+     "name": "vizia",
+     "label": "Vizia 0.4.0",
+     "source": "benchmarks/compose-vs-cranpose/vizia-app/src/main.rs"
+    },
+    {
+     "name": "makepad",
+     "label": "Makepad 1.0.0",
+     "source": "benchmarks/compose-vs-cranpose/makepad-app/src/main.rs"
+    },
+    {
+     "name": "tauri",
+     "label": "Tauri 2.12.7, WebKitGTK 2.54.3",
+     "source": "benchmarks/compose-vs-cranpose/web-app/src/gauntlet.ts"
+    },
+    {
+     "name": "avalonia",
+     "label": "Avalonia 12.2.0",
+     "source": "benchmarks/compose-vs-cranpose/avalonia-app/Gauntlet.cs"
+    },
+    {
+     "name": "compose",
+     "label": "Compose Multiplatform 1.12.2",
+     "source": "benchmarks/compose-vs-cranpose/shared-compose/dev/perfcompare/compose/Gauntlet.kt"
+    },
+    {
+     "name": "electron",
+     "label": "Electron 45.5.0",
+     "source": "benchmarks/compose-vs-cranpose/web-app/src/gauntlet.ts"
+    },
+    {
+     "name": "fyne",
+     "label": "Fyne 2.8.3",
+     "source": "benchmarks/compose-vs-cranpose/fyne-app/main.go"
+    },
+    {
+     "name": "web",
+     "label": "Web Chrome 158.0.8127.88",
+     "source": "benchmarks/compose-vs-cranpose/web-app/src/gauntlet.ts"
+    },
+    {
+     "name": "flutter",
+     "label": "Flutter unknown",
+     "source": "benchmarks/compose-vs-cranpose/flutter-app/lib/main.dart"
+    }
+   ],
+   "duration_s": 2938,
+   "protocol": {
+    "run_s": 5.0,
+    "starts": [
+     "first",
+     "second"
+    ],
+    "rounds": 1,
+    "max_other_cores": 1.5,
+    "max_idle_other_cores": 0.9,
+    "present": "every subject presents with no wait for the display: Vulkan IMMEDIATE, GL swap interval 0 (MangoHud vsync=1, gl_vsync=0), each framework on its own frame clock, on gauntlet, wall and patchwork; presents at the display's refresh: Vulkan FIFO, GL swap interval 1 (MangoHud vsync=3, gl_vsync=1), on gauntlet-vsync, wall-vsync and patchwork-vsync",
+    "display": "DP-1 1920 x 1080 at 200 Hz",
+    "display_hz": 200.0,
+    "driver": "i915",
+    "update_reader": 2,
+    "scale": {
+     "WINIT_X11_SCALE_FACTOR": "1",
+     "GPUI_X11_SCALE_FACTOR": "1",
+     "AVALONIA_SCREEN_SCALE_FACTORS": "1",
+     "FERROUI_SCREEN_SCALE_FACTORS": "1",
+     "BUI_UI_SCALE": "1",
+     "FYNE_SCALE": "1",
+     "GDK_SCALE": "1",
+     "GDK_DPI_SCALE": "0.7385"
+    },
+    "mangohud": "v0.8.4",
+    "mangohud_config": {
+     "uncapped": "no_display,control=mangohud-%p,output_folder=LEG_FOLDER,log_interval=0,vsync=1,gl_vsync=0",
+     "vsync": "no_display,control=mangohud-%p,output_folder=LEG_FOLDER,log_interval=0,vsync=3,gl_vsync=1"
+    },
+    "stop_below_fps": 10,
+    "stop_seconds_in_a_row": 5
+   },
+   "scenarios": {
+    "gauntlet": {
+     "legs": 41,
+     "app_bytes": {},
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "cranpose": {
+         "fps": 56.8,
+         "shown_fps": 56.8,
+         "mangohud_fps": 56.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.17,
+         "cpu_ms_per_frame": 18.84,
+         "gpu_ms_per_frame": 5.75,
+         "cpu_cores": 1.07,
+         "ram_mb": 184.5
+        },
+        "egui": {
+         "fps": 36.2,
+         "shown_fps": 36.2,
+         "mangohud_fps": 35.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.21,
+         "cpu_ms_per_frame": 27.79,
+         "gpu_ms_per_frame": 7.71,
+         "cpu_cores": 1.01,
+         "ram_mb": 223.8
+        },
+        "slint": {
+         "fps": 10.8,
+         "shown_fps": 10.8,
+         "mangohud_fps": 10.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.41,
+         "cpu_ms_per_frame": 93.83,
+         "gpu_ms_per_frame": 10.02,
+         "cpu_cores": 1.01,
+         "ram_mb": 171.7
+        },
+        "iced": {
+         "fps": 10.8,
+         "shown_fps": 10.8,
+         "mangohud_fps": 10.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.61,
+         "cpu_ms_per_frame": 92.39,
+         "gpu_ms_per_frame": 32.27,
+         "cpu_cores": 1.0,
+         "ram_mb": 337.3
+        },
+        "gpui": {
+         "fps": 9.8,
+         "shown_fps": 9.8,
+         "mangohud_fps": 8.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.25,
+         "cpu_ms_per_frame": 100.96,
+         "gpu_ms_per_frame": 7.56,
+         "cpu_cores": 0.99,
+         "ram_mb": 311.2
+        },
+        "dioxus": {
+         "fps": 4.2,
+         "shown_fps": 4.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.36,
+         "cpu_ms_per_frame": 300.92,
+         "gpu_ms_per_frame": 21.52,
+         "cpu_cores": 1.26,
+         "ram_mb": 855.9
+        },
+        "xilem": {
+         "fps": 3.6,
+         "shown_fps": 3.6,
+         "mangohud_fps": 3.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.26,
+         "cpu_ms_per_frame": 228.81,
+         "gpu_ms_per_frame": 86.74,
+         "cpu_cores": 0.82,
+         "ram_mb": 476.7
+        },
+        "rune": {
+         "fps": 11.0,
+         "shown_fps": 11.0,
+         "mangohud_fps": 10.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.32,
+         "cpu_ms_per_frame": 91.62,
+         "gpu_ms_per_frame": 18.28,
+         "cpu_cores": 1.01,
+         "ram_mb": 449.4
+        },
+        "bui": {
+         "fps": 10.0,
+         "shown_fps": 10.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.03,
+         "cpu_ms_per_frame": 148.49,
+         "cpu_cores": 1.48,
+         "ram_mb": 229.5
+        },
+        "ferro": {
+         "fps": 26.6,
+         "shown_fps": 26.6,
+         "mangohud_fps": 25.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.25,
+         "cpu_ms_per_frame": 66.7,
+         "gpu_ms_per_frame": 4.45,
+         "cpu_cores": 1.77,
+         "ram_mb": 350.3
+        },
+        "zgui": {
+         "fps": 3.8,
+         "shown_fps": 3.8,
+         "mangohud_fps": 3.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.13,
+         "cpu_ms_per_frame": 338.69,
+         "gpu_ms_per_frame": 46.86,
+         "cpu_cores": 1.29,
+         "ram_mb": 759.6
+        },
+        "floem": {
+         "fps": 5.0,
+         "shown_fps": 5.0,
+         "mangohud_fps": 4.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.13,
+         "cpu_ms_per_frame": 236.24,
+         "gpu_ms_per_frame": 48.33,
+         "cpu_cores": 1.18,
+         "ram_mb": 757.3
+        },
+        "freya": {
+         "fps": 4.4,
+         "shown_fps": 4.4,
+         "mangohud_fps": 3.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.77,
+         "cpu_ms_per_frame": 229.84,
+         "gpu_ms_per_frame": 6.42,
+         "cpu_cores": 1.01,
+         "ram_mb": 546.8
+        },
+        "vizia": {
+         "fps": 19.4,
+         "shown_fps": 19.4,
+         "mangohud_fps": 18.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.11,
+         "cpu_ms_per_frame": 54.71,
+         "gpu_ms_per_frame": 4.28,
+         "cpu_cores": 1.06,
+         "ram_mb": 163.5
+        },
+        "makepad": {},
+        "tauri": {
+         "fps": 6.2,
+         "shown_fps": 6.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.62,
+         "cpu_ms_per_frame": 203.74,
+         "gpu_ms_per_frame": 17.64,
+         "cpu_cores": 1.26,
+         "ram_mb": 725.9
+        },
+        "avalonia": {
+         "fps": 9.6,
+         "shown_fps": 9.6,
+         "mangohud_fps": 8.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.38,
+         "cpu_ms_per_frame": 158.44,
+         "gpu_ms_per_frame": 9.09,
+         "cpu_cores": 1.52,
+         "ram_mb": 358.3
+        },
+        "compose": {
+         "fps": 3.4,
+         "shown_fps": 3.4,
+         "mangohud_fps": 3.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.63,
+         "cpu_ms_per_frame": 801.85,
+         "gpu_ms_per_frame": 5.91,
+         "cpu_cores": 2.73,
+         "ram_mb": 1611.6
+        },
+        "electron": {
+         "fps": 11.0,
+         "shown_fps": 11.0,
+         "mangohud_fps": 21.4,
+         "presents_exceed_updates_legs": 1,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.57,
+         "cpu_ms_per_frame": 206.13,
+         "gpu_ms_per_frame": 17.57,
+         "cpu_cores": 2.27,
+         "ram_mb": 1047.8
+        },
+        "fyne": {
+         "fps": 5.2,
+         "shown_fps": 5.2,
+         "mangohud_fps": 5.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.8,
+         "cpu_ms_per_frame": 233.42,
+         "gpu_ms_per_frame": 45.25,
+         "cpu_cores": 1.21,
+         "ram_mb": 265.0
+        },
+        "web": {
+         "fps": 12.0,
+         "shown_fps": 12.0,
+         "mangohud_fps": 23.4,
+         "presents_exceed_updates_legs": 1,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.7,
+         "cpu_ms_per_frame": 190.62,
+         "gpu_ms_per_frame": 17.82,
+         "cpu_cores": 2.29,
+         "ram_mb": 1574.3
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "flutter": "the app has no Linux runner (flutter-app/linux)",
+        "makepad": "makepad ended 0.1 s after its launch; the app had ended, drew no frame yet, panic: called `Option::unwrap()` on a `None` value"
+       },
+       "disturbed": [],
+       "confirmed": [],
+       "no_presents": {
+        "dioxus": "MangoHud's gl hook loaded and logged no present",
+        "bui": "MangoHud loaded into none of its processes",
+        "tauri": "MangoHud's gl hook loaded and logged no present"
+       },
+       "cpu_drawn": {
+        "bui": "drawn on the CPU: the GPU's render engine did no work for its processes"
+       }
+      },
+      "second": {
+       "summary": {
+        "cranpose": {
+         "fps": 59.0,
+         "shown_fps": 59.0,
+         "mangohud_fps": 58.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.14,
+         "cpu_ms_per_frame": 17.63,
+         "gpu_ms_per_frame": 5.71,
+         "cpu_cores": 1.04,
+         "ram_mb": 168.5
+        },
+        "egui": {
+         "fps": 36.4,
+         "shown_fps": 36.4,
+         "mangohud_fps": 35.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.17,
+         "cpu_ms_per_frame": 27.74,
+         "gpu_ms_per_frame": 7.68,
+         "cpu_cores": 1.01,
+         "ram_mb": 223.7
+        },
+        "slint": {
+         "fps": 10.8,
+         "shown_fps": 10.8,
+         "mangohud_fps": 10.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.34,
+         "cpu_ms_per_frame": 94.39,
+         "gpu_ms_per_frame": 9.99,
+         "cpu_cores": 1.02,
+         "ram_mb": 167.5
+        },
+        "iced": {
+         "fps": 11.4,
+         "shown_fps": 11.4,
+         "mangohud_fps": 10.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.46,
+         "cpu_ms_per_frame": 89.1,
+         "gpu_ms_per_frame": 32.24,
+         "cpu_cores": 1.02,
+         "ram_mb": 333.6
+        },
+        "gpui": {
+         "fps": 10.0,
+         "shown_fps": 10.0,
+         "mangohud_fps": 9.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.13,
+         "cpu_ms_per_frame": 99.38,
+         "gpu_ms_per_frame": 7.52,
+         "cpu_cores": 0.99,
+         "ram_mb": 305.2
+        },
+        "dioxus": {
+         "fps": 4.4,
+         "shown_fps": 4.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.21,
+         "cpu_ms_per_frame": 291.23,
+         "gpu_ms_per_frame": 21.96,
+         "cpu_cores": 1.28,
+         "ram_mb": 859.4
+        },
+        "xilem": {
+         "fps": 3.6,
+         "shown_fps": 3.6,
+         "mangohud_fps": 3.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.21,
+         "cpu_ms_per_frame": 196.74,
+         "gpu_ms_per_frame": 87.95,
+         "cpu_cores": 0.71,
+         "ram_mb": 406.8
+        },
+        "rune": {
+         "fps": 11.8,
+         "shown_fps": 11.8,
+         "mangohud_fps": 11.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.13,
+         "cpu_ms_per_frame": 85.54,
+         "gpu_ms_per_frame": 18.4,
+         "cpu_cores": 1.01,
+         "ram_mb": 437.6
+        },
+        "bui": {
+         "fps": 10.2,
+         "shown_fps": 10.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.01,
+         "cpu_ms_per_frame": 145.38,
+         "cpu_cores": 1.48,
+         "ram_mb": 233.8
+        },
+        "ferro": {
+         "fps": 28.4,
+         "shown_fps": 28.4,
+         "mangohud_fps": 27.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.23,
+         "cpu_ms_per_frame": 63.79,
+         "gpu_ms_per_frame": 4.41,
+         "cpu_cores": 1.81,
+         "ram_mb": 334.4
+        },
+        "zgui": {
+         "fps": 3.8,
+         "shown_fps": 3.8,
+         "mangohud_fps": 3.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.1,
+         "cpu_ms_per_frame": 338.82,
+         "gpu_ms_per_frame": 47.59,
+         "cpu_cores": 1.29,
+         "ram_mb": 759.5
+        },
+        "floem": {
+         "fps": 5.2,
+         "shown_fps": 5.2,
+         "mangohud_fps": 4.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.88,
+         "cpu_ms_per_frame": 195.33,
+         "gpu_ms_per_frame": 47.77,
+         "cpu_cores": 1.02,
+         "ram_mb": 683.3
+        },
+        "freya": {
+         "fps": 4.6,
+         "shown_fps": 4.6,
+         "mangohud_fps": 4.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.71,
+         "cpu_ms_per_frame": 220.3,
+         "gpu_ms_per_frame": 6.13,
+         "cpu_cores": 1.01,
+         "ram_mb": 541.7
+        },
+        "vizia": {
+         "fps": 19.2,
+         "shown_fps": 19.2,
+         "mangohud_fps": 18.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.09,
+         "cpu_ms_per_frame": 55.3,
+         "gpu_ms_per_frame": 4.32,
+         "cpu_cores": 1.06,
+         "ram_mb": 160.5
+        },
+        "makepad": {},
+        "tauri": {
+         "fps": 6.6,
+         "shown_fps": 6.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.57,
+         "cpu_ms_per_frame": 190.86,
+         "gpu_ms_per_frame": 18.23,
+         "cpu_cores": 1.26,
+         "ram_mb": 716.1
+        },
+        "avalonia": {
+         "fps": 10.2,
+         "shown_fps": 10.2,
+         "mangohud_fps": 9.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.38,
+         "cpu_ms_per_frame": 150.66,
+         "gpu_ms_per_frame": 8.91,
+         "cpu_cores": 1.54,
+         "ram_mb": 350.7
+        },
+        "compose": {
+         "fps": 3.4,
+         "shown_fps": 3.4,
+         "mangohud_fps": 3.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.6,
+         "cpu_ms_per_frame": 809.14,
+         "gpu_ms_per_frame": 6.31,
+         "cpu_cores": 2.75,
+         "ram_mb": 1597.5
+        },
+        "electron": {
+         "fps": 12.2,
+         "shown_fps": 12.2,
+         "mangohud_fps": 23.8,
+         "presents_exceed_updates_legs": 1,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.35,
+         "cpu_ms_per_frame": 197.82,
+         "gpu_ms_per_frame": 17.49,
+         "cpu_cores": 2.41,
+         "ram_mb": 1045.4
+        },
+        "fyne": {
+         "fps": 5.6,
+         "shown_fps": 5.6,
+         "mangohud_fps": 5.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.58,
+         "cpu_ms_per_frame": 218.11,
+         "gpu_ms_per_frame": 44.9,
+         "cpu_cores": 1.22,
+         "ram_mb": 256.8
+        },
+        "web": {
+         "fps": 12.8,
+         "shown_fps": 12.8,
+         "mangohud_fps": 24.8,
+         "presents_exceed_updates_legs": 1,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.38,
+         "cpu_ms_per_frame": 183.09,
+         "gpu_ms_per_frame": 17.33,
+         "cpu_cores": 2.34,
+         "ram_mb": 1419.8
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "flutter": "the app has no Linux runner (flutter-app/linux)",
+        "makepad": "its first start failed: makepad ended 0.2 s after its launch; the app had ended, drew no frame yet, panic: called `Option::unwrap()` on a `None` value"
+       },
+       "disturbed": [],
+       "confirmed": [],
+       "no_presents": {
+        "dioxus": "MangoHud's gl hook loaded and logged no present",
+        "bui": "MangoHud loaded into none of its processes",
+        "tauri": "MangoHud's gl hook loaded and logged no present"
+       },
+       "cpu_drawn": {
+        "bui": "drawn on the CPU: the GPU's render engine did no work for its processes"
+       }
+      }
+     }
+    },
+    "wall": {
+     "legs": 32,
+     "app_bytes": {},
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "cranpose": {
+         "fps": 122.0,
+         "shown_fps": 122.0,
+         "mangohud_fps": 121.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.5,
+         "cpu_ms_per_frame": 6.17,
+         "gpu_ms_per_frame": 0.66,
+         "cpu_cores": 0.75,
+         "ram_mb": 808.5
+        },
+        "egui": {
+         "fps": 12.4,
+         "shown_fps": 12.4,
+         "mangohud_fps": 11.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.15,
+         "cpu_ms_per_frame": 80.78,
+         "gpu_ms_per_frame": 13.12,
+         "cpu_cores": 1.0,
+         "ram_mb": 294.9
+        },
+        "slint": {
+         "fps": 92.8,
+         "shown_fps": 92.8,
+         "mangohud_fps": 92.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.47,
+         "cpu_ms_per_frame": 8.47,
+         "gpu_ms_per_frame": 0.9,
+         "cpu_cores": 0.79,
+         "ram_mb": 1146.4
+        },
+        "iced": {
+         "fps": 7.0,
+         "shown_fps": 7.0,
+         "mangohud_fps": 6.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.69,
+         "cpu_ms_per_frame": 144.57,
+         "gpu_ms_per_frame": 15.86,
+         "cpu_cores": 1.01,
+         "ram_mb": 628.5
+        },
+        "gpui": {
+         "fps": 0.6,
+         "shown_fps": 0.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.22,
+         "cpu_ms_per_frame": 1685.73,
+         "gpu_ms_per_frame": 8.71,
+         "cpu_cores": 1.01,
+         "ram_mb": 2058.9
+        },
+        "dioxus": {
+         "fps": 0.2,
+         "shown_fps": 0.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 4.93,
+         "cpu_ms_per_frame": 5738.41,
+         "gpu_ms_per_frame": 33.83,
+         "cpu_cores": 1.15,
+         "ram_mb": 1851.5
+        },
+        "xilem": {},
+        "rune": {
+         "fps": 7.0,
+         "shown_fps": 7.0,
+         "mangohud_fps": 6.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.3,
+         "cpu_ms_per_frame": 143.9,
+         "gpu_ms_per_frame": 2.55,
+         "cpu_cores": 1.01,
+         "ram_mb": 1163.4
+        },
+        "bui": {
+         "fps": 1.6,
+         "shown_fps": 1.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.01,
+         "cpu_ms_per_frame": 633.71,
+         "cpu_cores": 1.01,
+         "ram_mb": 690.3
+        },
+        "ferro": {
+         "fps": 13.6,
+         "shown_fps": 13.6,
+         "mangohud_fps": 12.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.43,
+         "cpu_ms_per_frame": 75.73,
+         "gpu_ms_per_frame": 0.76,
+         "cpu_cores": 1.03,
+         "ram_mb": 2778.3
+        },
+        "zgui": {
+         "fps": 0.2,
+         "shown_fps": 0.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.65,
+         "cpu_ms_per_frame": 7373.71,
+         "gpu_ms_per_frame": 0.5,
+         "cpu_cores": 1.47,
+         "ram_mb": 3593.1
+        },
+        "floem": {
+         "fps": 178.0,
+         "shown_fps": 133.8,
+         "mangohud_fps": 177.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.66,
+         "cpu_ms_per_frame": 6.36,
+         "gpu_ms_per_frame": 3.37,
+         "cpu_cores": 1.13,
+         "ram_mb": 559.2
+        },
+        "freya": {
+         "fps": 1751.8,
+         "shown_fps": 186.7,
+         "mangohud_fps": 1751.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.33,
+         "cpu_ms_per_frame": 0.39,
+         "gpu_ms_per_frame": 0.3,
+         "cpu_cores": 0.69,
+         "ram_mb": 152.1
+        },
+        "vizia": {
+         "fps": 1595.8,
+         "shown_fps": 196.4,
+         "mangohud_fps": 1595.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.09,
+         "cpu_ms_per_frame": 0.4,
+         "gpu_ms_per_frame": 0.32,
+         "cpu_cores": 0.64,
+         "ram_mb": 124.3
+        },
+        "makepad": {},
+        "tauri": {
+         "fps": 23.6,
+         "shown_fps": 23.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.22,
+         "cpu_ms_per_frame": 45.49,
+         "gpu_ms_per_frame": 0.86,
+         "cpu_cores": 1.07,
+         "ram_mb": 1638.6
+        },
+        "avalonia": {},
+        "compose": {},
+        "electron": {
+         "fps": 4.2,
+         "shown_fps": 4.2,
+         "mangohud_fps": 4.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.32,
+         "cpu_ms_per_frame": 312.14,
+         "gpu_ms_per_frame": 12.26,
+         "cpu_cores": 1.31,
+         "ram_mb": 1593.0
+        },
+        "fyne": {},
+        "web": {
+         "fps": 4.4,
+         "shown_fps": 4.4,
+         "mangohud_fps": 4.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.46,
+         "cpu_ms_per_frame": 316.64,
+         "gpu_ms_per_frame": 10.03,
+         "cpu_cores": 1.39,
+         "ram_mb": 2347.4
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "flutter": "the app has no Linux runner (flutter-app/linux)",
+        "fyne": "fyne logged no first frame within its 5 s run; the app was still running, drew no frame yet, last log line: [2026-11-29 14:28:23.547] [MANGOHUD] [error] [cpu.cpp:794] Failed to initialize CPU power data",
+        "compose": "compose logged no first frame within its 5 s run; the app was still running, drew no frame yet, last log line: WARNING: Restricted methods will be blocked in a future release unless native access is enabled",
+        "avalonia": "avalonia logged no first frame within its 5 s run; the app was still running, drew no frame yet, logged nothing",
+        "makepad": "makepad ended 0.1 s after its launch; the app had ended, drew no frame yet, panic: called `Option::unwrap()` on a `None` value",
+        "xilem": "xilem logged no first frame within its 5 s run; the app was still running, drew no frame yet, last log line: Initialising shader modules in parallel using 10 threads"
+       },
+       "disturbed": [],
+       "confirmed": [],
+       "no_presents": {
+        "gpui": "MangoHud's gl and vulkan hook loaded and logged no present",
+        "dioxus": "MangoHud's gl hook loaded and logged no present",
+        "bui": "MangoHud loaded into none of its processes",
+        "zgui": "MangoHud's vulkan hook loaded and logged no present",
+        "tauri": "MangoHud's gl hook loaded and logged no present"
+       },
+       "cpu_drawn": {
+        "bui": "drawn on the CPU: the GPU's render engine did no work for its processes"
+       }
+      },
+      "second": {
+       "summary": {
+        "cranpose": {
+         "fps": 123.6,
+         "shown_fps": 123.6,
+         "mangohud_fps": 123.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.49,
+         "cpu_ms_per_frame": 5.94,
+         "gpu_ms_per_frame": 0.6,
+         "cpu_cores": 0.73,
+         "ram_mb": 798.5
+        },
+        "egui": {
+         "fps": 13.2,
+         "shown_fps": 13.2,
+         "mangohud_fps": 12.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.11,
+         "cpu_ms_per_frame": 76.15,
+         "gpu_ms_per_frame": 12.9,
+         "cpu_cores": 1.01,
+         "ram_mb": 317.5
+        },
+        "slint": {
+         "fps": 97.4,
+         "shown_fps": 97.4,
+         "mangohud_fps": 96.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.35,
+         "cpu_ms_per_frame": 8.13,
+         "gpu_ms_per_frame": 0.9,
+         "cpu_cores": 0.79,
+         "ram_mb": 1141.5
+        },
+        "iced": {
+         "fps": 6.8,
+         "shown_fps": 6.8,
+         "mangohud_fps": 6.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.64,
+         "cpu_ms_per_frame": 149.3,
+         "gpu_ms_per_frame": 16.75,
+         "cpu_cores": 1.02,
+         "ram_mb": 623.3
+        },
+        "gpui": {
+         "fps": 0.6,
+         "shown_fps": 0.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.13,
+         "cpu_ms_per_frame": 1681.84,
+         "gpu_ms_per_frame": 8.81,
+         "cpu_cores": 1.01,
+         "ram_mb": 2052.0
+        },
+        "dioxus": {
+         "fps": 0.2,
+         "shown_fps": 0.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 4.88,
+         "cpu_ms_per_frame": 5737.22,
+         "gpu_ms_per_frame": 38.02,
+         "cpu_cores": 1.15,
+         "ram_mb": 1844.8
+        },
+        "xilem": {},
+        "rune": {
+         "fps": 7.2,
+         "shown_fps": 7.2,
+         "mangohud_fps": 6.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.12,
+         "cpu_ms_per_frame": 139.67,
+         "gpu_ms_per_frame": 2.47,
+         "cpu_cores": 1.01,
+         "ram_mb": 1158.2
+        },
+        "bui": {
+         "fps": 1.6,
+         "shown_fps": 1.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.02,
+         "cpu_ms_per_frame": 630.9,
+         "cpu_cores": 1.01,
+         "ram_mb": 690.5
+        },
+        "ferro": {
+         "fps": 13.4,
+         "shown_fps": 13.4,
+         "mangohud_fps": 12.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.45,
+         "cpu_ms_per_frame": 77.02,
+         "gpu_ms_per_frame": 0.85,
+         "cpu_cores": 1.03,
+         "ram_mb": 2766.9
+        },
+        "zgui": {
+         "fps": 0.2,
+         "shown_fps": 0.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.63,
+         "cpu_ms_per_frame": 7262.93,
+         "gpu_ms_per_frame": 0.5,
+         "cpu_cores": 1.45,
+         "ram_mb": 3709.7
+        },
+        "floem": {
+         "fps": 188.8,
+         "shown_fps": 141.9,
+         "mangohud_fps": 188.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.45,
+         "cpu_ms_per_frame": 5.05,
+         "gpu_ms_per_frame": 3.36,
+         "cpu_cores": 0.95,
+         "ram_mb": 444.3
+        },
+        "freya": {
+         "fps": 1730.0,
+         "shown_fps": 186.6,
+         "mangohud_fps": 1729.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.34,
+         "cpu_ms_per_frame": 0.39,
+         "gpu_ms_per_frame": 0.3,
+         "cpu_cores": 0.67,
+         "ram_mb": 147.4
+        },
+        "vizia": {
+         "fps": 1602.8,
+         "shown_fps": 196.6,
+         "mangohud_fps": 1602.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.09,
+         "cpu_ms_per_frame": 0.39,
+         "gpu_ms_per_frame": 0.32,
+         "cpu_cores": 0.62,
+         "ram_mb": 123.1
+        },
+        "makepad": {},
+        "tauri": {
+         "fps": 23.2,
+         "shown_fps": 23.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.27,
+         "cpu_ms_per_frame": 46.1,
+         "gpu_ms_per_frame": 0.98,
+         "cpu_cores": 1.07,
+         "ram_mb": 1632.8
+        },
+        "avalonia": {},
+        "compose": {},
+        "electron": {
+         "fps": 4.2,
+         "shown_fps": 4.2,
+         "mangohud_fps": 4.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.39,
+         "cpu_ms_per_frame": 306.55,
+         "gpu_ms_per_frame": 12.33,
+         "cpu_cores": 1.29,
+         "ram_mb": 1572.7
+        },
+        "fyne": {},
+        "web": {
+         "fps": 4.6,
+         "shown_fps": 4.6,
+         "mangohud_fps": 4.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.39,
+         "cpu_ms_per_frame": 294.23,
+         "gpu_ms_per_frame": 9.69,
+         "cpu_cores": 1.35,
+         "ram_mb": 2001.7
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "flutter": "the app has no Linux runner (flutter-app/linux)",
+        "fyne": "its first start failed: fyne logged no first frame within its 5 s run; the app was still running, drew no frame yet, last log line: [2026-11-29 14:28:34.559] [MANGOHUD] [error] [cpu.cpp:794] Failed to initialize CPU power data",
+        "compose": "its first start failed: compose logged no first frame within its 5 s run; the app was still running, drew no frame yet, last log line: WARNING: Restricted methods will be blocked in a future release unless native access is enabled",
+        "avalonia": "its first start failed: avalonia logged no first frame within its 5 s run; the app was still running, drew no frame yet, logged nothing",
+        "makepad": "its first start failed: makepad ended 0.1 s after its launch; the app had ended, drew no frame yet, panic: called `Option::unwrap()` on a `None` value",
+        "xilem": "its first start failed: xilem logged no first frame within its 5 s run; the app was still running, drew no frame yet, panic: wgpu error: Validation Error Caused by: In Device::create_bind_group Buffer binding 1 range 201326592 exceeds `max_*_buffer_binding_size` limit 134217728"
+       },
+       "disturbed": [],
+       "confirmed": [],
+       "no_presents": {
+        "gpui": "MangoHud's gl and vulkan hook loaded and logged no present",
+        "dioxus": "MangoHud's gl hook loaded and logged no present",
+        "bui": "MangoHud loaded into none of its processes",
+        "zgui": "MangoHud's vulkan hook loaded and logged no present",
+        "tauri": "MangoHud's gl hook loaded and logged no present"
+       },
+       "cpu_drawn": {
+        "bui": "drawn on the CPU: the GPU's render engine did no work for its processes"
+       }
+      }
+     }
+    },
+    "patchwork": {
+     "legs": 40,
+     "app_bytes": {},
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "cranpose": {
+         "fps": 24.2,
+         "shown_fps": 24.2,
+         "mangohud_fps": 23.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.23,
+         "cpu_ms_per_frame": 43.45,
+         "gpu_ms_per_frame": 17.77,
+         "cpu_cores": 1.05,
+         "ram_mb": 454.6
+        },
+        "egui": {
+         "fps": 15.4,
+         "shown_fps": 15.4,
+         "mangohud_fps": 14.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.16,
+         "cpu_ms_per_frame": 65.02,
+         "gpu_ms_per_frame": 13.28,
+         "cpu_cores": 1.0,
+         "ram_mb": 218.3
+        },
+        "slint": {
+         "fps": 8.2,
+         "shown_fps": 8.2,
+         "mangohud_fps": 7.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.69,
+         "cpu_ms_per_frame": 124.59,
+         "gpu_ms_per_frame": 3.5,
+         "cpu_cores": 1.02,
+         "ram_mb": 354.1
+        },
+        "iced": {
+         "fps": 9.4,
+         "shown_fps": 9.4,
+         "mangohud_fps": 9.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.86,
+         "cpu_ms_per_frame": 107.01,
+         "gpu_ms_per_frame": 22.94,
+         "cpu_cores": 1.01,
+         "ram_mb": 364.9
+        },
+        "gpui": {
+         "fps": 1.6,
+         "shown_fps": 1.6,
+         "mangohud_fps": 0.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.24,
+         "cpu_ms_per_frame": 628.49,
+         "gpu_ms_per_frame": 38.62,
+         "cpu_cores": 1.01,
+         "ram_mb": 750.7
+        },
+        "dioxus": {
+         "fps": 5.0,
+         "shown_fps": 5.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.92,
+         "cpu_ms_per_frame": 261.42,
+         "gpu_ms_per_frame": 12.82,
+         "cpu_cores": 1.31,
+         "ram_mb": 1094.9
+        },
+        "xilem": {
+         "fps": 2.2,
+         "shown_fps": 2.2,
+         "mangohud_fps": 1.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.35,
+         "cpu_ms_per_frame": 423.51,
+         "gpu_ms_per_frame": 93.63,
+         "cpu_cores": 0.93,
+         "ram_mb": 1226.8
+        },
+        "rune": {
+         "fps": 4.6,
+         "shown_fps": 4.6,
+         "mangohud_fps": 3.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.3,
+         "cpu_ms_per_frame": 219.05,
+         "gpu_ms_per_frame": 7.74,
+         "cpu_cores": 1.01,
+         "ram_mb": 749.5
+        },
+        "bui": {
+         "fps": 6.4,
+         "shown_fps": 6.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.02,
+         "cpu_ms_per_frame": 194.28,
+         "cpu_cores": 1.24,
+         "ram_mb": 358.4
+        },
+        "ferro": {
+         "fps": 9.2,
+         "shown_fps": 9.2,
+         "mangohud_fps": 8.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.74,
+         "cpu_ms_per_frame": 118.2,
+         "gpu_ms_per_frame": 14.2,
+         "cpu_cores": 1.09,
+         "ram_mb": 916.0
+        },
+        "zgui": {
+         "fps": 2.2,
+         "shown_fps": 2.2,
+         "mangohud_fps": 1.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.23,
+         "cpu_ms_per_frame": 499.64,
+         "gpu_ms_per_frame": 40.27,
+         "cpu_cores": 1.1,
+         "ram_mb": 1047.2
+        },
+        "floem": {
+         "fps": 16.6,
+         "shown_fps": 16.6,
+         "mangohud_fps": 16.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.9,
+         "cpu_ms_per_frame": 49.77,
+         "gpu_ms_per_frame": 49.07,
+         "cpu_cores": 0.83,
+         "ram_mb": 410.6
+        },
+        "freya": {
+         "fps": 3.8,
+         "shown_fps": 3.8,
+         "mangohud_fps": 3.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.76,
+         "cpu_ms_per_frame": 267.21,
+         "gpu_ms_per_frame": 15.82,
+         "cpu_cores": 1.02,
+         "ram_mb": 547.6
+        },
+        "vizia": {
+         "fps": 9.4,
+         "shown_fps": 9.4,
+         "mangohud_fps": 8.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.09,
+         "cpu_ms_per_frame": 123.81,
+         "gpu_ms_per_frame": 25.42,
+         "cpu_cores": 1.16,
+         "ram_mb": 443.2
+        },
+        "makepad": {},
+        "tauri": {
+         "fps": 9.8,
+         "shown_fps": 9.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.95,
+         "cpu_ms_per_frame": 140.55,
+         "gpu_ms_per_frame": 13.5,
+         "cpu_cores": 1.38,
+         "ram_mb": 945.8
+        },
+        "avalonia": {
+         "fps": 1.4,
+         "shown_fps": 1.4,
+         "mangohud_fps": 0.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.92,
+         "cpu_ms_per_frame": 778.17,
+         "gpu_ms_per_frame": 67.38,
+         "cpu_cores": 1.09,
+         "ram_mb": 889.1
+        },
+        "compose": {
+         "fps": 0.8,
+         "shown_fps": 0.8,
+         "mangohud_fps": 0.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.47,
+         "cpu_ms_per_frame": 3542.36,
+         "gpu_ms_per_frame": 22.53,
+         "cpu_cores": 2.83,
+         "ram_mb": 2702.5
+        },
+        "electron": {
+         "fps": 15.6,
+         "shown_fps": 15.6,
+         "mangohud_fps": 16.6,
+         "presents_exceed_updates_legs": 1,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.63,
+         "cpu_ms_per_frame": 126.8,
+         "gpu_ms_per_frame": 9.75,
+         "cpu_cores": 1.98,
+         "ram_mb": 1171.5
+        },
+        "fyne": {
+         "fps": 3.2,
+         "shown_fps": 3.2,
+         "mangohud_fps": 3.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.34,
+         "cpu_ms_per_frame": 441.66,
+         "gpu_ms_per_frame": 77.36,
+         "cpu_cores": 1.41,
+         "ram_mb": 278.0
+        },
+        "web": {
+         "fps": 15.6,
+         "shown_fps": 15.6,
+         "mangohud_fps": 17.2,
+         "presents_exceed_updates_legs": 1,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.69,
+         "cpu_ms_per_frame": 120.28,
+         "gpu_ms_per_frame": 8.94,
+         "cpu_cores": 1.88,
+         "ram_mb": 1841.6
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "flutter": "the app has no Linux runner (flutter-app/linux)",
+        "makepad": "makepad ended 0.1 s after its launch; the app had ended, drew no frame yet, panic: called `Option::unwrap()` on a `None` value"
+       },
+       "disturbed": [],
+       "confirmed": [],
+       "no_presents": {
+        "dioxus": "MangoHud's gl hook loaded and logged no present",
+        "bui": "MangoHud loaded into none of its processes",
+        "tauri": "MangoHud's gl hook loaded and logged no present"
+       },
+       "cpu_drawn": {
+        "bui": "drawn on the CPU: the GPU's render engine did no work for its processes"
+       }
+      },
+      "second": {
+       "summary": {
+        "cranpose": {
+         "fps": 24.4,
+         "shown_fps": 24.4,
+         "mangohud_fps": 23.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.22,
+         "cpu_ms_per_frame": 42.04,
+         "gpu_ms_per_frame": 17.09,
+         "cpu_cores": 1.03,
+         "ram_mb": 441.5
+        },
+        "egui": {
+         "fps": 15.0,
+         "shown_fps": 15.0,
+         "mangohud_fps": 14.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.12,
+         "cpu_ms_per_frame": 66.75,
+         "gpu_ms_per_frame": 13.18,
+         "cpu_cores": 1.0,
+         "ram_mb": 200.6
+        },
+        "slint": {
+         "fps": 8.0,
+         "shown_fps": 8.0,
+         "mangohud_fps": 7.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.67,
+         "cpu_ms_per_frame": 127.44,
+         "gpu_ms_per_frame": 3.61,
+         "cpu_cores": 1.02,
+         "ram_mb": 348.7
+        },
+        "iced": {
+         "fps": 10.2,
+         "shown_fps": 10.2,
+         "mangohud_fps": 9.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.79,
+         "cpu_ms_per_frame": 98.97,
+         "gpu_ms_per_frame": 21.98,
+         "cpu_cores": 1.01,
+         "ram_mb": 355.8
+        },
+        "gpui": {
+         "fps": 1.6,
+         "shown_fps": 1.6,
+         "mangohud_fps": 0.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.12,
+         "cpu_ms_per_frame": 629.7,
+         "gpu_ms_per_frame": 38.72,
+         "cpu_cores": 1.01,
+         "ram_mb": 738.5
+        },
+        "dioxus": {
+         "fps": 5.4,
+         "shown_fps": 5.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.92,
+         "cpu_ms_per_frame": 243.15,
+         "gpu_ms_per_frame": 13.91,
+         "cpu_cores": 1.31,
+         "ram_mb": 1087.7
+        },
+        "xilem": {
+         "fps": 2.4,
+         "shown_fps": 2.4,
+         "mangohud_fps": 1.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.12,
+         "cpu_ms_per_frame": 332.45,
+         "gpu_ms_per_frame": 93.58,
+         "cpu_cores": 0.8,
+         "ram_mb": 1102.4
+        },
+        "rune": {
+         "fps": 5.0,
+         "shown_fps": 5.0,
+         "mangohud_fps": 4.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.12,
+         "cpu_ms_per_frame": 200.29,
+         "gpu_ms_per_frame": 7.52,
+         "cpu_cores": 1.0,
+         "ram_mb": 734.7
+        },
+        "bui": {
+         "fps": 6.2,
+         "shown_fps": 6.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.01,
+         "cpu_ms_per_frame": 202.54,
+         "cpu_cores": 1.26,
+         "ram_mb": 357.8
+        },
+        "ferro": {
+         "fps": 9.4,
+         "shown_fps": 9.4,
+         "mangohud_fps": 8.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.73,
+         "cpu_ms_per_frame": 115.89,
+         "gpu_ms_per_frame": 14.45,
+         "cpu_cores": 1.09,
+         "ram_mb": 902.0
+        },
+        "zgui": {
+         "fps": 2.2,
+         "shown_fps": 2.2,
+         "mangohud_fps": 1.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.23,
+         "cpu_ms_per_frame": 505.96,
+         "gpu_ms_per_frame": 39.29,
+         "cpu_cores": 1.11,
+         "ram_mb": 1046.4
+        },
+        "floem": {
+         "fps": 17.2,
+         "shown_fps": 17.2,
+         "mangohud_fps": 16.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.74,
+         "cpu_ms_per_frame": 36.78,
+         "gpu_ms_per_frame": 49.28,
+         "cpu_cores": 0.63,
+         "ram_mb": 311.6
+        },
+        "freya": {
+         "fps": 3.8,
+         "shown_fps": 3.8,
+         "mangohud_fps": 3.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.74,
+         "cpu_ms_per_frame": 266.86,
+         "gpu_ms_per_frame": 15.78,
+         "cpu_cores": 1.01,
+         "ram_mb": 543.0
+        },
+        "vizia": {
+         "fps": 9.2,
+         "shown_fps": 9.2,
+         "mangohud_fps": 8.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.09,
+         "cpu_ms_per_frame": 126.46,
+         "gpu_ms_per_frame": 25.31,
+         "cpu_cores": 1.16,
+         "ram_mb": 417.1
+        },
+        "makepad": {},
+        "tauri": {
+         "fps": 10.0,
+         "shown_fps": 10.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.98,
+         "cpu_ms_per_frame": 137.54,
+         "gpu_ms_per_frame": 14.29,
+         "cpu_cores": 1.38,
+         "ram_mb": 927.7
+        },
+        "avalonia": {
+         "fps": 1.4,
+         "shown_fps": 1.4,
+         "mangohud_fps": 0.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.88,
+         "cpu_ms_per_frame": 783.7,
+         "gpu_ms_per_frame": 67.34,
+         "cpu_cores": 1.1,
+         "ram_mb": 884.3
+        },
+        "compose": {
+         "fps": 0.8,
+         "shown_fps": 0.8,
+         "mangohud_fps": 0.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.57,
+         "cpu_ms_per_frame": 3553.06,
+         "gpu_ms_per_frame": 23.03,
+         "cpu_cores": 2.84,
+         "ram_mb": 2721.9
+        },
+        "electron": {
+         "fps": 15.8,
+         "shown_fps": 15.8,
+         "mangohud_fps": 17.0,
+         "presents_exceed_updates_legs": 1,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.6,
+         "cpu_ms_per_frame": 126.1,
+         "gpu_ms_per_frame": 9.72,
+         "cpu_cores": 1.99,
+         "ram_mb": 1143.7
+        },
+        "fyne": {
+         "fps": 3.2,
+         "shown_fps": 3.2,
+         "mangohud_fps": 3.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.2,
+         "cpu_ms_per_frame": 445.84,
+         "gpu_ms_per_frame": 80.73,
+         "cpu_cores": 1.43,
+         "ram_mb": 267.7
+        },
+        "web": {
+         "fps": 15.2,
+         "shown_fps": 15.2,
+         "mangohud_fps": 15.8,
+         "presents_exceed_updates_legs": 1,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.67,
+         "cpu_ms_per_frame": 123.43,
+         "gpu_ms_per_frame": 9.17,
+         "cpu_cores": 1.88,
+         "ram_mb": 1518.8
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "flutter": "the app has no Linux runner (flutter-app/linux)",
+        "makepad": "its first start failed: makepad ended 0.1 s after its launch; the app had ended, drew no frame yet, panic: called `Option::unwrap()` on a `None` value"
+       },
+       "disturbed": [],
+       "confirmed": [],
+       "no_presents": {
+        "dioxus": "MangoHud's gl hook loaded and logged no present",
+        "bui": "MangoHud loaded into none of its processes",
+        "tauri": "MangoHud's gl hook loaded and logged no present"
+       },
+       "cpu_drawn": {
+        "bui": "drawn on the CPU: the GPU's render engine did no work for its processes"
+       }
+      }
+     }
+    },
+    "gauntlet-vsync": {
+     "legs": 40,
+     "app_bytes": {},
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "cranpose": {
+         "fps": 59.0,
+         "shown_fps": 59.0,
+         "mangohud_fps": 58.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.14,
+         "cpu_ms_per_frame": 18.47,
+         "gpu_ms_per_frame": 5.86,
+         "cpu_cores": 1.09,
+         "ram_mb": 183.5
+        },
+        "egui": {
+         "fps": 36.2,
+         "shown_fps": 36.2,
+         "mangohud_fps": 35.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.2,
+         "cpu_ms_per_frame": 27.96,
+         "gpu_ms_per_frame": 7.78,
+         "cpu_cores": 1.01,
+         "ram_mb": 229.3
+        },
+        "slint": {
+         "fps": 10.6,
+         "shown_fps": 10.6,
+         "mangohud_fps": 10.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.4,
+         "cpu_ms_per_frame": 95.98,
+         "gpu_ms_per_frame": 10.01,
+         "cpu_cores": 1.02,
+         "ram_mb": 172.4
+        },
+        "iced": {
+         "fps": 11.4,
+         "shown_fps": 11.4,
+         "mangohud_fps": 10.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.48,
+         "cpu_ms_per_frame": 88.93,
+         "gpu_ms_per_frame": 32.32,
+         "cpu_cores": 1.01,
+         "ram_mb": 339.7
+        },
+        "gpui": {
+         "fps": 10.0,
+         "shown_fps": 10.0,
+         "mangohud_fps": 9.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.22,
+         "cpu_ms_per_frame": 99.57,
+         "gpu_ms_per_frame": 7.7,
+         "cpu_cores": 1.0,
+         "ram_mb": 311.8
+        },
+        "dioxus": {
+         "fps": 4.2,
+         "shown_fps": 4.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.21,
+         "cpu_ms_per_frame": 308.92,
+         "gpu_ms_per_frame": 20.94,
+         "cpu_cores": 1.3,
+         "ram_mb": 868.9
+        },
+        "xilem": {
+         "fps": 3.8,
+         "shown_fps": 3.8,
+         "mangohud_fps": 3.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.18,
+         "cpu_ms_per_frame": 212.65,
+         "gpu_ms_per_frame": 86.4,
+         "cpu_cores": 0.81,
+         "ram_mb": 476.4
+        },
+        "rune": {
+         "fps": 11.4,
+         "shown_fps": 11.4,
+         "mangohud_fps": 10.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.3,
+         "cpu_ms_per_frame": 88.87,
+         "gpu_ms_per_frame": 18.49,
+         "cpu_cores": 1.01,
+         "ram_mb": 447.7
+        },
+        "bui": {
+         "fps": 10.8,
+         "shown_fps": 10.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.03,
+         "cpu_ms_per_frame": 135.49,
+         "cpu_cores": 1.46,
+         "ram_mb": 231.3
+        },
+        "ferro": {
+         "fps": 26.8,
+         "shown_fps": 26.8,
+         "mangohud_fps": 26.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.23,
+         "cpu_ms_per_frame": 66.34,
+         "gpu_ms_per_frame": 4.47,
+         "cpu_cores": 1.78,
+         "ram_mb": 347.6
+        },
+        "zgui": {
+         "fps": 3.6,
+         "shown_fps": 3.6,
+         "mangohud_fps": 2.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.1,
+         "cpu_ms_per_frame": 357.02,
+         "gpu_ms_per_frame": 47.99,
+         "cpu_cores": 1.29,
+         "ram_mb": 754.7
+        },
+        "floem": {
+         "fps": 5.2,
+         "shown_fps": 5.2,
+         "mangohud_fps": 4.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.09,
+         "cpu_ms_per_frame": 227.91,
+         "gpu_ms_per_frame": 47.52,
+         "cpu_cores": 1.19,
+         "ram_mb": 767.4
+        },
+        "freya": {
+         "fps": 4.2,
+         "shown_fps": 4.2,
+         "mangohud_fps": 3.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.76,
+         "cpu_ms_per_frame": 241.38,
+         "gpu_ms_per_frame": 6.82,
+         "cpu_cores": 1.01,
+         "ram_mb": 546.9
+        },
+        "vizia": {
+         "fps": 19.2,
+         "shown_fps": 19.2,
+         "mangohud_fps": 18.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.1,
+         "cpu_ms_per_frame": 54.96,
+         "gpu_ms_per_frame": 4.33,
+         "cpu_cores": 1.06,
+         "ram_mb": 165.0
+        },
+        "makepad": {},
+        "tauri": {
+         "fps": 6.6,
+         "shown_fps": 6.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.59,
+         "cpu_ms_per_frame": 189.93,
+         "gpu_ms_per_frame": 18.67,
+         "cpu_cores": 1.25,
+         "ram_mb": 726.9
+        },
+        "avalonia": {
+         "fps": 9.0,
+         "shown_fps": 9.0,
+         "mangohud_fps": 8.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.4,
+         "cpu_ms_per_frame": 169.22,
+         "gpu_ms_per_frame": 9.2,
+         "cpu_cores": 1.52,
+         "ram_mb": 366.8
+        },
+        "compose": {
+         "fps": 3.4,
+         "shown_fps": 3.4,
+         "mangohud_fps": 3.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.62,
+         "cpu_ms_per_frame": 810.8,
+         "gpu_ms_per_frame": 5.5,
+         "cpu_cores": 2.76,
+         "ram_mb": 1622.0
+        },
+        "electron": {
+         "fps": 12.0,
+         "shown_fps": 12.0,
+         "mangohud_fps": 23.0,
+         "presents_exceed_updates_legs": 1,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.37,
+         "cpu_ms_per_frame": 205.6,
+         "gpu_ms_per_frame": 19.14,
+         "cpu_cores": 2.47,
+         "ram_mb": 1090.5
+        },
+        "fyne": {
+         "fps": 5.4,
+         "shown_fps": 5.4,
+         "mangohud_fps": 5.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.75,
+         "cpu_ms_per_frame": 226.94,
+         "gpu_ms_per_frame": 47.26,
+         "cpu_cores": 1.23,
+         "ram_mb": 261.0
+        },
+        "web": {
+         "fps": 12.4,
+         "shown_fps": 12.4,
+         "mangohud_fps": 24.4,
+         "presents_exceed_updates_legs": 1,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.44,
+         "cpu_ms_per_frame": 189.63,
+         "gpu_ms_per_frame": 18.38,
+         "cpu_cores": 2.35,
+         "ram_mb": 1731.8
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "flutter": "the app has no Linux runner (flutter-app/linux)",
+        "makepad": "makepad ended 0.1 s after its launch; the app had ended, drew no frame yet, panic: called `Option::unwrap()` on a `None` value"
+       },
+       "disturbed": [],
+       "confirmed": [],
+       "no_presents": {
+        "dioxus": "MangoHud's gl hook loaded and logged no present",
+        "bui": "MangoHud loaded into none of its processes",
+        "tauri": "MangoHud's gl hook loaded and logged no present"
+       },
+       "cpu_drawn": {
+        "bui": "drawn on the CPU: the GPU's render engine did no work for its processes"
+       }
+      },
+      "second": {
+       "summary": {
+        "cranpose": {
+         "fps": 59.8,
+         "shown_fps": 59.8,
+         "mangohud_fps": 59.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.14,
+         "cpu_ms_per_frame": 17.39,
+         "gpu_ms_per_frame": 5.83,
+         "cpu_cores": 1.04,
+         "ram_mb": 169.2
+        },
+        "egui": {
+         "fps": 36.4,
+         "shown_fps": 36.4,
+         "mangohud_fps": 35.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.17,
+         "cpu_ms_per_frame": 27.69,
+         "gpu_ms_per_frame": 7.84,
+         "cpu_cores": 1.01,
+         "ram_mb": 224.1
+        },
+        "slint": {
+         "fps": 10.8,
+         "shown_fps": 10.8,
+         "mangohud_fps": 10.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.35,
+         "cpu_ms_per_frame": 94.02,
+         "gpu_ms_per_frame": 10.09,
+         "cpu_cores": 1.02,
+         "ram_mb": 166.7
+        },
+        "iced": {
+         "fps": 11.4,
+         "shown_fps": 11.4,
+         "mangohud_fps": 10.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.42,
+         "cpu_ms_per_frame": 89.1,
+         "gpu_ms_per_frame": 32.41,
+         "cpu_cores": 1.02,
+         "ram_mb": 333.2
+        },
+        "gpui": {
+         "fps": 10.2,
+         "shown_fps": 10.2,
+         "mangohud_fps": 9.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.12,
+         "cpu_ms_per_frame": 96.83,
+         "gpu_ms_per_frame": 7.65,
+         "cpu_cores": 0.99,
+         "ram_mb": 307.1
+        },
+        "dioxus": {
+         "fps": 4.4,
+         "shown_fps": 4.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.21,
+         "cpu_ms_per_frame": 291.22,
+         "gpu_ms_per_frame": 20.24,
+         "cpu_cores": 1.28,
+         "ram_mb": 858.7
+        },
+        "xilem": {
+         "fps": 4.0,
+         "shown_fps": 4.0,
+         "mangohud_fps": 3.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.95,
+         "cpu_ms_per_frame": 167.04,
+         "gpu_ms_per_frame": 89.62,
+         "cpu_cores": 0.67,
+         "ram_mb": 406.4
+        },
+        "rune": {
+         "fps": 11.6,
+         "shown_fps": 11.6,
+         "mangohud_fps": 10.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.12,
+         "cpu_ms_per_frame": 87.05,
+         "gpu_ms_per_frame": 18.45,
+         "cpu_cores": 1.01,
+         "ram_mb": 440.1
+        },
+        "bui": {
+         "fps": 10.8,
+         "shown_fps": 10.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.04,
+         "cpu_ms_per_frame": 134.36,
+         "cpu_cores": 1.45,
+         "ram_mb": 227.0
+        },
+        "ferro": {
+         "fps": 27.4,
+         "shown_fps": 27.4,
+         "mangohud_fps": 26.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.23,
+         "cpu_ms_per_frame": 66.29,
+         "gpu_ms_per_frame": 4.45,
+         "cpu_cores": 1.82,
+         "ram_mb": 333.4
+        },
+        "zgui": {
+         "fps": 3.8,
+         "shown_fps": 3.8,
+         "mangohud_fps": 3.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.1,
+         "cpu_ms_per_frame": 338.25,
+         "gpu_ms_per_frame": 47.47,
+         "cpu_cores": 1.29,
+         "ram_mb": 759.8
+        },
+        "floem": {
+         "fps": 5.4,
+         "shown_fps": 5.4,
+         "mangohud_fps": 4.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.89,
+         "cpu_ms_per_frame": 188.47,
+         "gpu_ms_per_frame": 48.02,
+         "cpu_cores": 1.02,
+         "ram_mb": 683.1
+        },
+        "freya": {
+         "fps": 4.4,
+         "shown_fps": 4.4,
+         "mangohud_fps": 3.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.73,
+         "cpu_ms_per_frame": 230.83,
+         "gpu_ms_per_frame": 7.27,
+         "cpu_cores": 1.02,
+         "ram_mb": 541.7
+        },
+        "vizia": {
+         "fps": 19.4,
+         "shown_fps": 19.4,
+         "mangohud_fps": 18.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.1,
+         "cpu_ms_per_frame": 54.92,
+         "gpu_ms_per_frame": 4.32,
+         "cpu_cores": 1.07,
+         "ram_mb": 158.9
+        },
+        "makepad": {},
+        "tauri": {
+         "fps": 6.2,
+         "shown_fps": 6.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.6,
+         "cpu_ms_per_frame": 201.89,
+         "gpu_ms_per_frame": 18.03,
+         "cpu_cores": 1.25,
+         "ram_mb": 718.4
+        },
+        "avalonia": {
+         "fps": 8.0,
+         "shown_fps": 8.0,
+         "mangohud_fps": 7.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.43,
+         "cpu_ms_per_frame": 192.14,
+         "gpu_ms_per_frame": 9.22,
+         "cpu_cores": 1.54,
+         "ram_mb": 354.6
+        },
+        "compose": {
+         "fps": 3.6,
+         "shown_fps": 3.6,
+         "mangohud_fps": 3.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.6,
+         "cpu_ms_per_frame": 761.91,
+         "gpu_ms_per_frame": 5.18,
+         "cpu_cores": 2.74,
+         "ram_mb": 1597.6
+        },
+        "electron": {
+         "fps": 12.6,
+         "shown_fps": 12.6,
+         "mangohud_fps": 24.4,
+         "presents_exceed_updates_legs": 1,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.36,
+         "cpu_ms_per_frame": 193.92,
+         "gpu_ms_per_frame": 18.42,
+         "cpu_cores": 2.44,
+         "ram_mb": 1052.4
+        },
+        "fyne": {
+         "fps": 5.4,
+         "shown_fps": 5.4,
+         "mangohud_fps": 5.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.61,
+         "cpu_ms_per_frame": 227.01,
+         "gpu_ms_per_frame": 45.87,
+         "cpu_cores": 1.23,
+         "ram_mb": 252.0
+        },
+        "web": {
+         "fps": 13.2,
+         "shown_fps": 13.2,
+         "mangohud_fps": 25.6,
+         "presents_exceed_updates_legs": 1,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.4,
+         "cpu_ms_per_frame": 181.33,
+         "gpu_ms_per_frame": 17.44,
+         "cpu_cores": 2.39,
+         "ram_mb": 1296.9
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "flutter": "the app has no Linux runner (flutter-app/linux)",
+        "makepad": "its first start failed: makepad ended 0.1 s after its launch; the app had ended, drew no frame yet, panic: called `Option::unwrap()` on a `None` value"
+       },
+       "disturbed": [],
+       "confirmed": [],
+       "no_presents": {
+        "dioxus": "MangoHud's gl hook loaded and logged no present",
+        "bui": "MangoHud loaded into none of its processes",
+        "tauri": "MangoHud's gl hook loaded and logged no present"
+       },
+       "cpu_drawn": {
+        "bui": "drawn on the CPU: the GPU's render engine did no work for its processes"
+       }
+      }
+     }
+    },
+    "wall-vsync": {
+     "legs": 32,
+     "app_bytes": {},
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "cranpose": {
+         "fps": 122.6,
+         "shown_fps": 122.6,
+         "mangohud_fps": 122.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.51,
+         "cpu_ms_per_frame": 6.22,
+         "gpu_ms_per_frame": 0.58,
+         "cpu_cores": 0.76,
+         "ram_mb": 809.2
+        },
+        "egui": {
+         "fps": 12.6,
+         "shown_fps": 12.6,
+         "mangohud_fps": 11.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.15,
+         "cpu_ms_per_frame": 79.32,
+         "gpu_ms_per_frame": 13.37,
+         "cpu_cores": 1.0,
+         "ram_mb": 294.7
+        },
+        "slint": {
+         "fps": 97.4,
+         "shown_fps": 97.4,
+         "mangohud_fps": 96.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.34,
+         "cpu_ms_per_frame": 8.15,
+         "gpu_ms_per_frame": 0.87,
+         "cpu_cores": 0.79,
+         "ram_mb": 1147.2
+        },
+        "iced": {
+         "fps": 7.0,
+         "shown_fps": 7.0,
+         "mangohud_fps": 6.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.72,
+         "cpu_ms_per_frame": 145.07,
+         "gpu_ms_per_frame": 15.96,
+         "cpu_cores": 1.02,
+         "ram_mb": 628.7
+        },
+        "gpui": {
+         "fps": 0.6,
+         "shown_fps": 0.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.23,
+         "cpu_ms_per_frame": 1686.25,
+         "gpu_ms_per_frame": 9.51,
+         "cpu_cores": 1.01,
+         "ram_mb": 2059.0
+        },
+        "dioxus": {
+         "fps": 0.2,
+         "shown_fps": 0.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 4.86,
+         "cpu_ms_per_frame": 5748.24,
+         "gpu_ms_per_frame": 44.21,
+         "cpu_cores": 1.15,
+         "ram_mb": 1866.9
+        },
+        "xilem": {},
+        "rune": {
+         "fps": 7.0,
+         "shown_fps": 7.0,
+         "mangohud_fps": 6.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.28,
+         "cpu_ms_per_frame": 143.94,
+         "gpu_ms_per_frame": 2.72,
+         "cpu_cores": 1.01,
+         "ram_mb": 1166.0
+        },
+        "bui": {
+         "fps": 1.6,
+         "shown_fps": 1.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.01,
+         "cpu_ms_per_frame": 630.17,
+         "cpu_cores": 1.01,
+         "ram_mb": 689.5
+        },
+        "ferro": {
+         "fps": 13.6,
+         "shown_fps": 13.6,
+         "mangohud_fps": 12.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.43,
+         "cpu_ms_per_frame": 75.88,
+         "gpu_ms_per_frame": 0.76,
+         "cpu_cores": 1.03,
+         "ram_mb": 2775.3
+        },
+        "zgui": {
+         "fps": 0.2,
+         "shown_fps": 0.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.63,
+         "cpu_ms_per_frame": 7233.22,
+         "gpu_ms_per_frame": 0.5,
+         "cpu_cores": 1.45,
+         "ram_mb": 3713.1
+        },
+        "floem": {
+         "fps": 132.6,
+         "shown_fps": 132.6,
+         "mangohud_fps": 132.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.67,
+         "cpu_ms_per_frame": 7.3,
+         "gpu_ms_per_frame": 3.41,
+         "cpu_cores": 0.97,
+         "ram_mb": 575.6
+        },
+        "freya": {
+         "fps": 187.6,
+         "shown_fps": 186.8,
+         "mangohud_fps": 187.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.33,
+         "cpu_ms_per_frame": 1.97,
+         "gpu_ms_per_frame": 0.5,
+         "cpu_cores": 0.37,
+         "ram_mb": 151.6
+        },
+        "vizia": {
+         "fps": 187.8,
+         "shown_fps": 187.8,
+         "mangohud_fps": 187.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.08,
+         "cpu_ms_per_frame": 2.21,
+         "gpu_ms_per_frame": 0.35,
+         "cpu_cores": 0.42,
+         "ram_mb": 123.3
+        },
+        "makepad": {},
+        "tauri": {
+         "fps": 23.6,
+         "shown_fps": 23.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.24,
+         "cpu_ms_per_frame": 45.17,
+         "gpu_ms_per_frame": 0.93,
+         "cpu_cores": 1.07,
+         "ram_mb": 1637.3
+        },
+        "avalonia": {},
+        "compose": {},
+        "electron": {
+         "fps": 4.2,
+         "shown_fps": 4.2,
+         "mangohud_fps": 4.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.31,
+         "cpu_ms_per_frame": 312.23,
+         "gpu_ms_per_frame": 12.41,
+         "cpu_cores": 1.31,
+         "ram_mb": 1614.9
+        },
+        "fyne": {},
+        "web": {
+         "fps": 4.2,
+         "shown_fps": 4.2,
+         "mangohud_fps": 4.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.4,
+         "cpu_ms_per_frame": 326.96,
+         "gpu_ms_per_frame": 10.5,
+         "cpu_cores": 1.37,
+         "ram_mb": 2331.5
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "flutter": "the app has no Linux runner (flutter-app/linux)",
+        "fyne": "fyne logged no first frame within its 5 s run; the app was still running, drew no frame yet, last log line: [2026-11-29 14:29:03.304] [MANGOHUD] [error] [cpu.cpp:794] Failed to initialize CPU power data",
+        "compose": "compose logged no first frame within its 5 s run; the app was still running, drew no frame yet, last log line: WARNING: Restricted methods will be blocked in a future release unless native access is enabled",
+        "avalonia": "avalonia logged no first frame within its 5 s run; the app was still running, drew no frame yet, logged nothing",
+        "makepad": "makepad ended 0.1 s after its launch; the app had ended, drew no frame yet, panic: called `Option::unwrap()` on a `None` value",
+        "xilem": "xilem ended 5.0 s after its launch; the app had ended, drew no frame yet, panic: wgpu error: Validation Error Caused by: In Device::create_bind_group Buffer binding 1 range 201326592 exceeds `max_*_buffer_binding_size` limit 134217728"
+       },
+       "disturbed": [],
+       "confirmed": [],
+       "no_presents": {
+        "gpui": "MangoHud's gl and vulkan hook loaded and logged no present",
+        "dioxus": "MangoHud's gl hook loaded and logged no present",
+        "bui": "MangoHud loaded into none of its processes",
+        "zgui": "MangoHud's vulkan hook loaded and logged no present",
+        "tauri": "MangoHud's gl hook loaded and logged no present"
+       },
+       "cpu_drawn": {
+        "bui": "drawn on the CPU: the GPU's render engine did no work for its processes"
+       }
+      },
+      "second": {
+       "summary": {
+        "cranpose": {
+         "fps": 122.8,
+         "shown_fps": 122.8,
+         "mangohud_fps": 122.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.51,
+         "cpu_ms_per_frame": 5.98,
+         "gpu_ms_per_frame": 0.59,
+         "cpu_cores": 0.73,
+         "ram_mb": 798.2
+        },
+        "egui": {
+         "fps": 12.8,
+         "shown_fps": 12.8,
+         "mangohud_fps": 12.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.12,
+         "cpu_ms_per_frame": 78.58,
+         "gpu_ms_per_frame": 13.05,
+         "cpu_cores": 1.01,
+         "ram_mb": 374.4
+        },
+        "slint": {
+         "fps": 94.0,
+         "shown_fps": 94.0,
+         "mangohud_fps": 93.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.41,
+         "cpu_ms_per_frame": 8.6,
+         "gpu_ms_per_frame": 0.91,
+         "cpu_cores": 0.81,
+         "ram_mb": 1141.2
+        },
+        "iced": {
+         "fps": 6.8,
+         "shown_fps": 6.8,
+         "mangohud_fps": 6.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.63,
+         "cpu_ms_per_frame": 149.02,
+         "gpu_ms_per_frame": 16.41,
+         "cpu_cores": 1.01,
+         "ram_mb": 622.4
+        },
+        "gpui": {
+         "fps": 0.6,
+         "shown_fps": 0.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.13,
+         "cpu_ms_per_frame": 1685.26,
+         "gpu_ms_per_frame": 9.11,
+         "cpu_cores": 1.01,
+         "ram_mb": 2049.0
+        },
+        "dioxus": {
+         "fps": 0.2,
+         "shown_fps": 0.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 4.91,
+         "cpu_ms_per_frame": 5767.17,
+         "gpu_ms_per_frame": 38.91,
+         "cpu_cores": 1.15,
+         "ram_mb": 1839.1
+        },
+        "xilem": {},
+        "rune": {
+         "fps": 7.2,
+         "shown_fps": 7.2,
+         "mangohud_fps": 6.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.12,
+         "cpu_ms_per_frame": 140.47,
+         "gpu_ms_per_frame": 2.97,
+         "cpu_cores": 1.01,
+         "ram_mb": 1156.6
+        },
+        "bui": {
+         "fps": 1.6,
+         "shown_fps": 1.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.02,
+         "cpu_ms_per_frame": 629.78,
+         "cpu_cores": 1.01,
+         "ram_mb": 689.3
+        },
+        "ferro": {
+         "fps": 14.4,
+         "shown_fps": 14.4,
+         "mangohud_fps": 13.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.42,
+         "cpu_ms_per_frame": 71.38,
+         "gpu_ms_per_frame": 0.74,
+         "cpu_cores": 1.03,
+         "ram_mb": 2767.5
+        },
+        "zgui": {
+         "fps": 0.2,
+         "shown_fps": 0.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.63,
+         "cpu_ms_per_frame": 7240.88,
+         "gpu_ms_per_frame": 0.5,
+         "cpu_cores": 1.45,
+         "ram_mb": 3713.3
+        },
+        "floem": {
+         "fps": 142.0,
+         "shown_fps": 142.0,
+         "mangohud_fps": 141.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.44,
+         "cpu_ms_per_frame": 4.95,
+         "gpu_ms_per_frame": 3.37,
+         "cpu_cores": 0.7,
+         "ram_mb": 442.8
+        },
+        "freya": {
+         "fps": 188.0,
+         "shown_fps": 187.1,
+         "mangohud_fps": 187.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.32,
+         "cpu_ms_per_frame": 1.94,
+         "gpu_ms_per_frame": 0.59,
+         "cpu_cores": 0.37,
+         "ram_mb": 147.5
+        },
+        "vizia": {
+         "fps": 187.6,
+         "shown_fps": 187.6,
+         "mangohud_fps": 187.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.09,
+         "cpu_ms_per_frame": 1.86,
+         "gpu_ms_per_frame": 0.37,
+         "cpu_cores": 0.35,
+         "ram_mb": 122.3
+        },
+        "makepad": {},
+        "tauri": {
+         "fps": 24.4,
+         "shown_fps": 24.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.18,
+         "cpu_ms_per_frame": 43.82,
+         "gpu_ms_per_frame": 0.96,
+         "cpu_cores": 1.07,
+         "ram_mb": 1636.2
+        },
+        "avalonia": {},
+        "compose": {},
+        "electron": {
+         "fps": 4.2,
+         "shown_fps": 4.2,
+         "mangohud_fps": 4.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.31,
+         "cpu_ms_per_frame": 310.25,
+         "gpu_ms_per_frame": 11.41,
+         "cpu_cores": 1.3,
+         "ram_mb": 1602.3
+        },
+        "fyne": {},
+        "web": {
+         "fps": 4.6,
+         "shown_fps": 4.6,
+         "mangohud_fps": 4.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.42,
+         "cpu_ms_per_frame": 293.73,
+         "gpu_ms_per_frame": 9.64,
+         "cpu_cores": 1.35,
+         "ram_mb": 1983.8
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "flutter": "the app has no Linux runner (flutter-app/linux)",
+        "fyne": "its first start failed: fyne logged no first frame within its 5 s run; the app was still running, drew no frame yet, last log line: [2026-11-29 14:29:14.358] [MANGOHUD] [error] [cpu.cpp:794] Failed to initialize CPU power data",
+        "compose": "its first start failed: compose logged no first frame within its 5 s run; the app was still running, drew no frame yet, last log line: WARNING: Restricted methods will be blocked in a future release unless native access is enabled",
+        "avalonia": "its first start failed: avalonia logged no first frame within its 5 s run; the app was still running, drew no frame yet, logged nothing",
+        "makepad": "its first start failed: makepad ended 0.1 s after its launch; the app had ended, drew no frame yet, panic: called `Option::unwrap()` on a `None` value",
+        "xilem": "its first start failed: xilem logged no first frame within its 5 s run; the app was still running, drew no frame yet, panic: wgpu error: Validation Error Caused by: In Device::create_bind_group Buffer binding 1 range 201326592 exceeds `max_*_buffer_binding_size` limit 134217728"
+       },
+       "disturbed": [],
+       "confirmed": [],
+       "no_presents": {
+        "gpui": "MangoHud's gl and vulkan hook loaded and logged no present",
+        "dioxus": "MangoHud's gl hook loaded and logged no present",
+        "bui": "MangoHud loaded into none of its processes",
+        "zgui": "MangoHud's vulkan hook loaded and logged no present",
+        "tauri": "MangoHud's gl hook loaded and logged no present"
+       },
+       "cpu_drawn": {
+        "bui": "drawn on the CPU: the GPU's render engine did no work for its processes"
+       }
+      }
+     }
+    },
+    "patchwork-vsync": {
+     "legs": 40,
+     "app_bytes": {},
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "cranpose": {
+         "fps": 24.0,
+         "shown_fps": 24.0,
+         "mangohud_fps": 23.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.23,
+         "cpu_ms_per_frame": 43.9,
+         "gpu_ms_per_frame": 18.06,
+         "cpu_cores": 1.05,
+         "ram_mb": 458.8
+        },
+        "egui": {
+         "fps": 15.8,
+         "shown_fps": 15.8,
+         "mangohud_fps": 15.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.14,
+         "cpu_ms_per_frame": 63.4,
+         "gpu_ms_per_frame": 13.28,
+         "cpu_cores": 1.0,
+         "ram_mb": 219.0
+        },
+        "slint": {
+         "fps": 8.0,
+         "shown_fps": 8.0,
+         "mangohud_fps": 7.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.73,
+         "cpu_ms_per_frame": 127.22,
+         "gpu_ms_per_frame": 3.52,
+         "cpu_cores": 1.02,
+         "ram_mb": 353.6
+        },
+        "iced": {
+         "fps": 9.8,
+         "shown_fps": 9.8,
+         "mangohud_fps": 9.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.83,
+         "cpu_ms_per_frame": 102.62,
+         "gpu_ms_per_frame": 22.81,
+         "cpu_cores": 1.01,
+         "ram_mb": 364.4
+        },
+        "gpui": {
+         "fps": 1.6,
+         "shown_fps": 1.6,
+         "mangohud_fps": 0.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.23,
+         "cpu_ms_per_frame": 630.09,
+         "gpu_ms_per_frame": 39.52,
+         "cpu_cores": 1.01,
+         "ram_mb": 749.3
+        },
+        "dioxus": {
+         "fps": 5.4,
+         "shown_fps": 5.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.9,
+         "cpu_ms_per_frame": 241.06,
+         "gpu_ms_per_frame": 14.6,
+         "cpu_cores": 1.3,
+         "ram_mb": 1113.1
+        },
+        "xilem": {
+         "fps": 2.2,
+         "shown_fps": 2.2,
+         "mangohud_fps": 1.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.36,
+         "cpu_ms_per_frame": 421.52,
+         "gpu_ms_per_frame": 94.4,
+         "cpu_cores": 0.93,
+         "ram_mb": 1203.1
+        },
+        "rune": {
+         "fps": 4.8,
+         "shown_fps": 4.8,
+         "mangohud_fps": 4.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.29,
+         "cpu_ms_per_frame": 209.05,
+         "gpu_ms_per_frame": 7.89,
+         "cpu_cores": 1.0,
+         "ram_mb": 743.8
+        },
+        "bui": {
+         "fps": 6.4,
+         "shown_fps": 6.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.03,
+         "cpu_ms_per_frame": 196.46,
+         "cpu_cores": 1.26,
+         "ram_mb": 358.1
+        },
+        "ferro": {
+         "fps": 9.2,
+         "shown_fps": 9.2,
+         "mangohud_fps": 8.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.72,
+         "cpu_ms_per_frame": 118.19,
+         "gpu_ms_per_frame": 14.26,
+         "cpu_cores": 1.09,
+         "ram_mb": 915.8
+        },
+        "zgui": {
+         "fps": 1.8,
+         "shown_fps": 1.8,
+         "mangohud_fps": 1.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.25,
+         "cpu_ms_per_frame": 620.79,
+         "gpu_ms_per_frame": 46.81,
+         "cpu_cores": 1.12,
+         "ram_mb": 1051.4
+        },
+        "floem": {
+         "fps": 16.4,
+         "shown_fps": 16.4,
+         "mangohud_fps": 15.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.94,
+         "cpu_ms_per_frame": 51.48,
+         "gpu_ms_per_frame": 49.16,
+         "cpu_cores": 0.84,
+         "ram_mb": 404.8
+        },
+        "freya": {
+         "fps": 3.8,
+         "shown_fps": 3.8,
+         "mangohud_fps": 3.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.76,
+         "cpu_ms_per_frame": 266.22,
+         "gpu_ms_per_frame": 15.89,
+         "cpu_cores": 1.01,
+         "ram_mb": 547.2
+        },
+        "vizia": {
+         "fps": 9.4,
+         "shown_fps": 9.4,
+         "mangohud_fps": 8.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.09,
+         "cpu_ms_per_frame": 123.59,
+         "gpu_ms_per_frame": 25.3,
+         "cpu_cores": 1.16,
+         "ram_mb": 428.4
+        },
+        "makepad": {},
+        "tauri": {
+         "fps": 10.2,
+         "shown_fps": 10.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.97,
+         "cpu_ms_per_frame": 133.05,
+         "gpu_ms_per_frame": 15.11,
+         "cpu_cores": 1.36,
+         "ram_mb": 934.4
+        },
+        "avalonia": {
+         "fps": 1.6,
+         "shown_fps": 1.6,
+         "mangohud_fps": 0.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.73,
+         "cpu_ms_per_frame": 685.92,
+         "gpu_ms_per_frame": 70.16,
+         "cpu_cores": 1.1,
+         "ram_mb": 890.0
+        },
+        "compose": {
+         "fps": 0.4,
+         "shown_fps": 0.4,
+         "mangohud_fps": 0.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.64,
+         "cpu_ms_per_frame": 6949.14,
+         "gpu_ms_per_frame": 30.13,
+         "cpu_cores": 2.78,
+         "ram_mb": 2646.3
+        },
+        "electron": {
+         "fps": 15.6,
+         "shown_fps": 15.6,
+         "mangohud_fps": 16.6,
+         "presents_exceed_updates_legs": 1,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.6,
+         "cpu_ms_per_frame": 127.31,
+         "gpu_ms_per_frame": 10.45,
+         "cpu_cores": 1.99,
+         "ram_mb": 1165.2
+        },
+        "fyne": {
+         "fps": 3.2,
+         "shown_fps": 3.2,
+         "mangohud_fps": 3.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.33,
+         "cpu_ms_per_frame": 441.04,
+         "gpu_ms_per_frame": 78.23,
+         "cpu_cores": 1.41,
+         "ram_mb": 277.9
+        },
+        "web": {
+         "fps": 16.2,
+         "shown_fps": 16.2,
+         "mangohud_fps": 17.6,
+         "presents_exceed_updates_legs": 1,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.67,
+         "cpu_ms_per_frame": 119.27,
+         "gpu_ms_per_frame": 9.73,
+         "cpu_cores": 1.93,
+         "ram_mb": 1832.5
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "flutter": "the app has no Linux runner (flutter-app/linux)",
+        "makepad": "makepad ended 0.1 s after its launch; the app had ended, drew no frame yet, panic: called `Option::unwrap()` on a `None` value"
+       },
+       "disturbed": [],
+       "confirmed": [],
+       "no_presents": {
+        "dioxus": "MangoHud's gl hook loaded and logged no present",
+        "bui": "MangoHud loaded into none of its processes",
+        "tauri": "MangoHud's gl hook loaded and logged no present"
+       },
+       "cpu_drawn": {
+        "bui": "drawn on the CPU: the GPU's render engine did no work for its processes"
+       }
+      },
+      "second": {
+       "summary": {
+        "cranpose": {
+         "fps": 24.8,
+         "shown_fps": 24.8,
+         "mangohud_fps": 24.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.22,
+         "cpu_ms_per_frame": 41.37,
+         "gpu_ms_per_frame": 17.53,
+         "cpu_cores": 1.03,
+         "ram_mb": 439.1
+        },
+        "egui": {
+         "fps": 14.8,
+         "shown_fps": 14.8,
+         "mangohud_fps": 14.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.11,
+         "cpu_ms_per_frame": 67.82,
+         "gpu_ms_per_frame": 13.28,
+         "cpu_cores": 1.0,
+         "ram_mb": 272.6
+        },
+        "slint": {
+         "fps": 8.2,
+         "shown_fps": 8.2,
+         "mangohud_fps": 7.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.67,
+         "cpu_ms_per_frame": 124.56,
+         "gpu_ms_per_frame": 3.55,
+         "cpu_cores": 1.02,
+         "ram_mb": 348.9
+        },
+        "iced": {
+         "fps": 9.6,
+         "shown_fps": 9.6,
+         "mangohud_fps": 9.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.78,
+         "cpu_ms_per_frame": 104.97,
+         "gpu_ms_per_frame": 22.55,
+         "cpu_cores": 1.01,
+         "ram_mb": 358.6
+        },
+        "gpui": {
+         "fps": 1.6,
+         "shown_fps": 1.6,
+         "mangohud_fps": 0.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.12,
+         "cpu_ms_per_frame": 628.87,
+         "gpu_ms_per_frame": 39.18,
+         "cpu_cores": 1.01,
+         "ram_mb": 741.4
+        },
+        "dioxus": {
+         "fps": 5.6,
+         "shown_fps": 5.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.84,
+         "cpu_ms_per_frame": 233.75,
+         "gpu_ms_per_frame": 16.33,
+         "cpu_cores": 1.31,
+         "ram_mb": 1113.4
+        },
+        "xilem": {
+         "fps": 2.4,
+         "shown_fps": 2.4,
+         "mangohud_fps": 1.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.12,
+         "cpu_ms_per_frame": 330.05,
+         "gpu_ms_per_frame": 94.83,
+         "cpu_cores": 0.79,
+         "ram_mb": 1101.1
+        },
+        "rune": {
+         "fps": 4.8,
+         "shown_fps": 4.8,
+         "mangohud_fps": 4.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.12,
+         "cpu_ms_per_frame": 209.98,
+         "gpu_ms_per_frame": 7.78,
+         "cpu_cores": 1.01,
+         "ram_mb": 725.6
+        },
+        "bui": {
+         "fps": 6.4,
+         "shown_fps": 6.4,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.03,
+         "cpu_ms_per_frame": 194.61,
+         "cpu_cores": 1.25,
+         "ram_mb": 356.9
+        },
+        "ferro": {
+         "fps": 9.2,
+         "shown_fps": 9.2,
+         "mangohud_fps": 8.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.74,
+         "cpu_ms_per_frame": 118.87,
+         "gpu_ms_per_frame": 14.27,
+         "cpu_cores": 1.09,
+         "ram_mb": 902.2
+        },
+        "zgui": {
+         "fps": 2.0,
+         "shown_fps": 2.0,
+         "mangohud_fps": 1.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.24,
+         "cpu_ms_per_frame": 559.6,
+         "gpu_ms_per_frame": 42.45,
+         "cpu_cores": 1.12,
+         "ram_mb": 1048.3
+        },
+        "floem": {
+         "fps": 17.2,
+         "shown_fps": 17.2,
+         "mangohud_fps": 16.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.73,
+         "cpu_ms_per_frame": 37.0,
+         "gpu_ms_per_frame": 49.39,
+         "cpu_cores": 0.64,
+         "ram_mb": 311.2
+        },
+        "freya": {
+         "fps": 3.8,
+         "shown_fps": 3.8,
+         "mangohud_fps": 3.2,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.76,
+         "cpu_ms_per_frame": 267.31,
+         "gpu_ms_per_frame": 15.88,
+         "cpu_cores": 1.02,
+         "ram_mb": 542.1
+        },
+        "vizia": {
+         "fps": 9.4,
+         "shown_fps": 9.4,
+         "mangohud_fps": 8.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.09,
+         "cpu_ms_per_frame": 122.73,
+         "gpu_ms_per_frame": 25.39,
+         "cpu_cores": 1.15,
+         "ram_mb": 440.9
+        },
+        "makepad": {},
+        "tauri": {
+         "fps": 10.0,
+         "shown_fps": 10.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.97,
+         "cpu_ms_per_frame": 134.75,
+         "gpu_ms_per_frame": 13.44,
+         "cpu_cores": 1.35,
+         "ram_mb": 941.5
+        },
+        "avalonia": {
+         "fps": 1.6,
+         "shown_fps": 1.6,
+         "mangohud_fps": 0.8,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.74,
+         "cpu_ms_per_frame": 688.67,
+         "gpu_ms_per_frame": 72.35,
+         "cpu_cores": 1.1,
+         "ram_mb": 887.7
+        },
+        "compose": {
+         "fps": 0.6,
+         "shown_fps": 0.6,
+         "mangohud_fps": 0.6,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 2.49,
+         "cpu_ms_per_frame": 4580.68,
+         "gpu_ms_per_frame": 26.61,
+         "cpu_cores": 2.75,
+         "ram_mb": 2870.7
+        },
+        "electron": {
+         "fps": 16.2,
+         "shown_fps": 16.2,
+         "mangohud_fps": 17.8,
+         "presents_exceed_updates_legs": 1,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.6,
+         "cpu_ms_per_frame": 122.85,
+         "gpu_ms_per_frame": 9.95,
+         "cpu_cores": 1.99,
+         "ram_mb": 1131.8
+        },
+        "fyne": {
+         "fps": 3.2,
+         "shown_fps": 3.2,
+         "mangohud_fps": 3.0,
+         "presents_exceed_updates_legs": 0,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 1.18,
+         "cpu_ms_per_frame": 447.14,
+         "gpu_ms_per_frame": 81.5,
+         "cpu_cores": 1.43,
+         "ram_mb": 262.5
+        },
+        "web": {
+         "fps": 16.2,
+         "shown_fps": 16.2,
+         "mangohud_fps": 18.2,
+         "presents_exceed_updates_legs": 1,
+         "updates_exceed_presents_legs": 0,
+         "first_frame_s": 0.65,
+         "cpu_ms_per_frame": 115.1,
+         "gpu_ms_per_frame": 9.15,
+         "cpu_cores": 1.86,
+         "ram_mb": 1512.8
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "flutter": "the app has no Linux runner (flutter-app/linux)",
+        "makepad": "its first start failed: makepad ended 0.1 s after its launch; the app had ended, drew no frame yet, panic: called `Option::unwrap()` on a `None` value"
+       },
+       "disturbed": [],
+       "confirmed": [],
+       "no_presents": {
+        "dioxus": "MangoHud's gl hook loaded and logged no present",
+        "bui": "MangoHud loaded into none of its processes",
+        "tauri": "MangoHud's gl hook loaded and logged no present"
+       },
+       "cpu_drawn": {
+        "bui": "drawn on the CPU: the GPU's render engine did no work for its processes"
+       }
+      }
+     }
+    }
+   }
   }
  ]
 }
