@@ -335,6 +335,8 @@ define_class!(
                 if session.view.superview().is_none()
                     && let Some(root) = self.view()
                 {
+                    // The host may have changed the board's height meanwhile.
+                    session.view.setFrame(root.bounds());
                     root.addSubview(&session.view);
                 }
                 // The board left its surface when it hid; the layout makes one again.
