@@ -7,7 +7,7 @@ use std::{
     fs,
     sync::{
         Arc, Condvar, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -70,6 +70,8 @@ pub(super) struct OpenedAsset {
 
 pub(super) struct ItemSignal {
     pub(super) ended: AtomicBool,
+    // The generation of the latest seek finished by AVPlayer.
+    landed_seek: AtomicU64,
     pub(super) failed: Mutex<Option<String>>,
     pub(super) wake_lock: Arc<Mutex<()>>,
     pub(super) wake_cv: Arc<Condvar>,
@@ -79,10 +81,23 @@ impl ItemSignal {
     pub(super) fn new(wake_lock: Arc<Mutex<()>>, wake_cv: Arc<Condvar>) -> Arc<Self> {
         Arc::new(Self {
             ended: AtomicBool::new(false),
+            landed_seek: AtomicU64::new(0),
             failed: Mutex::new(None),
             wake_lock,
             wake_cv,
         })
+    }
+
+    // Notes that AVPlayer finished the seek of `generation` or gave it up.
+    // Then it wakes the worker.
+    pub(super) fn land_seek(&self, generation: u64) {
+        self.landed_seek.fetch_max(generation, Ordering::AcqRel);
+        self.notify();
+    }
+
+    // Whether AVPlayer finished the seek of `generation` or a later one.
+    pub(super) fn seek_landed(&self, generation: u64) -> bool {
+        self.landed_seek.load(Ordering::Acquire) >= generation
     }
 
     fn notify(&self) {
