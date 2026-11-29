@@ -1,16 +1,32 @@
 //! A panel as the headset's backend sees it: what it shows, where it stands and how it moves.
 
+use cranpose::ExternalSurface;
+
 use crate::{
     Hand, METERS_PER_DP, PanelHit, Pose, Ray, ResizeLimits, Sharpening, StereoMode,
     SuperSamplingPattern,
 };
 
+// Identity of an owning `ExternalSurface`, derived from its native window address.
+//
+// Each `SpatialExternalSurfaceView` holds a clone of the borrowed `ExternalSurface` for its
+// lifetime in the composition. That keeps the underlying native window alive, so its address
+// cannot be assigned to a new surface while any view still carries this key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SurfaceKey(pub(crate) usize);
+
+impl SurfaceKey {
+    pub(crate) fn of(surface: &ExternalSurface) -> Self {
+        Self(surface.as_ptr() as usize)
+    }
+}
+
 // Whether a surface panel creates its own swapchain or borrows the swapchain of an existing
-// `ExternalSurface` identified by its native handle address.
+// `ExternalSurface`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SurfaceOrigin {
     Own,
-    Shared(usize),
+    Shared(SurfaceKey),
 }
 
 // How the compositor shows a surface's picture: the way it divides between the eyes, the way the

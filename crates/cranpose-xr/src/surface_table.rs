@@ -4,11 +4,11 @@
 //! `SurfaceOrigin::Shared(key)` borrows the matching owner's swapchain while the owner lives and
 //! resolves to nothing once the owner leaves.
 
-use crate::space::{PanelKind, PanelSlot, SurfaceOrigin, SurfacePicture};
+use crate::space::{PanelKind, PanelSlot, SurfaceKey, SurfaceOrigin, SurfacePicture};
 
 struct Entry<S> {
     owner_id: u64,
-    surface_key: Option<usize>,
+    surface_key: Option<SurfaceKey>,
     size: (u32, u32),
     // `None` when the runtime could not make the swapchain, so the panel shows nothing.
     swapchain: Option<S>,
@@ -41,7 +41,7 @@ impl<S> SurfaceTable<S> {
         &mut self,
         panels: &[PanelSlot],
         density: f32,
-        mut create: impl FnMut(u64, (u32, u32)) -> Option<(S, usize)>,
+        mut create: impl FnMut(u64, (u32, u32)) -> Option<(S, SurfaceKey)>,
     ) {
         self.entries.retain(|entry| {
             panels

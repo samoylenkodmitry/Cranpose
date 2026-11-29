@@ -14,7 +14,7 @@ use crate::{
         session::{LayerSource, QuadLayer, XrSession},
         surface_swapchain,
     },
-    space::{PanelSlot, Space},
+    space::{PanelSlot, Space, SurfaceKey},
     surface_table::SurfaceTable,
 };
 
@@ -37,7 +37,7 @@ impl SurfaceLayers {
             DENSITY,
             |panel_id, size| match surface_swapchain::create(&xr_session.session, size) {
                 Ok((swapchain, surface)) => {
-                    let key = surface.as_ptr() as usize;
+                    let key = SurfaceKey::of(&surface);
                     space.publish_surface(panel_id, surface);
                     Some((swapchain, key))
                 }

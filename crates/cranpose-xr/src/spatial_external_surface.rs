@@ -7,7 +7,7 @@ use cranpose::{ExternalSurface, PointerEvent, prelude::*};
 use crate::{
     Sharpening, StereoMode, SubspaceModifier, SuperSamplingPattern,
     callback_slot::{Callback, invoke},
-    space::{SurfaceOrigin, SurfacePicture, local_space, local_subspace_origin},
+    space::{SurfaceKey, SurfaceOrigin, SurfacePicture, local_space, local_subspace_origin},
     subspace_modifier::DEFAULT_PANEL_SIZE,
     surface_input::PointerSink,
 };
@@ -150,6 +150,14 @@ pub fn SpatialExternalSurfaceView(
     source_rect: Option<[f32; 4]>,
     content: impl FnMut(&SpatialExternalSurfaceViewScope) + 'static,
 ) {
+    let key = SurfaceKey::of(&surface);
+    // Keep the borrowed surface alive while this view stays composed so the native window address
+    // in `key` cannot be reused for a new surface.
+    DisposableEffect(key, move |_| {
+        DisposableEffectResult::new(move || {
+            let _held = surface;
+        })
+    });
     let mut content = content;
     PlacedSurface(
         SurfacePicture {
@@ -157,7 +165,7 @@ pub fn SpatialExternalSurfaceView(
             sampling: super_sampling_pattern,
             sharpening,
             source_rect,
-            origin: SurfaceOrigin::Shared(surface.as_ptr() as usize),
+            origin: SurfaceOrigin::Shared(key),
         },
         modifier,
         move |callbacks| content(&SpatialExternalSurfaceViewScope { callbacks }),

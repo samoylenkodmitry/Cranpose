@@ -38,7 +38,7 @@ fn slot(
 fn borrowed_view_shares_owner_swapchain_with_its_own_crop_and_leaves_without_dropping_owner() {
     let mut table: SurfaceTable<u32> = SurfaceTable::new();
     let created = Cell::new(0u32);
-    let surface_key = 0x1234_usize;
+    let surface_key = SurfaceKey(0x1234);
 
     let owner = slot(1, [1600.0, 900.0], None, SurfaceOrigin::Own);
     let view = slot(
@@ -99,7 +99,7 @@ fn borrowed_view_shares_owner_swapchain_with_its_own_crop_and_leaves_without_dro
 #[test]
 fn borrowed_view_draws_nothing_once_owner_leaves_and_never_keeps_swapchain_alive() {
     let mut table: SurfaceTable<u32> = SurfaceTable::new();
-    let surface_key = 0xABCD_usize;
+    let surface_key = SurfaceKey(0xABCD);
 
     let owner = slot(10, [1600.0, 900.0], None, SurfaceOrigin::Own);
     let view = slot(
@@ -112,7 +112,7 @@ fn borrowed_view_draws_nothing_once_owner_leaves_and_never_keeps_swapchain_alive
         12,
         [400.0, 225.0],
         None,
-        SurfaceOrigin::Shared(0xDEAD_usize),
+        SurfaceOrigin::Shared(SurfaceKey(0xDEAD)),
     );
 
     table.sync(&[owner, view, unknown], 1.5, |_, _| Some((7, surface_key)));

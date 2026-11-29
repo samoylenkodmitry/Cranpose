@@ -1,10 +1,18 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
+use cranpose::{PointerButton, PointerEventKind};
 use cranpose_core::{CompositionLocalProvider, MutableState, remember, rememberMutableStateOf};
 use cranpose_testing::create_headless_robot_test;
 
 use super::*;
-use crate::space::{PanelKind, PanelSlot, Space, SurfaceOrigin, SurfacePicture};
+use crate::{
+    Pose, Ray,
+    aim::Aim,
+    pointer_settings::PointerChoice,
+    pointers::Pointers,
+    space::{PanelKind, PanelSlot, Space, SurfaceKey, SurfaceOrigin, SurfacePicture},
+    volume_pick::PickMeshes,
+};
 
 // The surface panels of `space` as the headset's compositor gets them.
 fn surfaces(space: &Space) -> Vec<PanelSlot> {
@@ -145,7 +153,7 @@ fn a_shared_surface_view_registers_its_own_crop_and_leaves_with_its_composable()
                     sampling: SuperSamplingPattern::None,
                     sharpening: Sharpening::Normal,
                     source_rect: crop.get(),
-                    origin: SurfaceOrigin::Shared(0xBEEF),
+                    origin: SurfaceOrigin::Shared(SurfaceKey(0xBEEF)),
                 };
                 PlacedSurface(
                     picture,
@@ -168,7 +176,7 @@ fn a_shared_surface_view_registers_its_own_crop_and_leaves_with_its_composable()
             sampling: SuperSamplingPattern::None,
             sharpening: Sharpening::Normal,
             source_rect: Some([0.2, 0.3, 0.4, 0.5]),
-            origin: SurfaceOrigin::Shared(0xBEEF),
+            origin: SurfaceOrigin::Shared(SurfaceKey(0xBEEF)),
         })
     );
 
@@ -185,7 +193,7 @@ fn a_shared_surface_view_registers_its_own_crop_and_leaves_with_its_composable()
             sampling: SuperSamplingPattern::None,
             sharpening: Sharpening::Normal,
             source_rect: Some([0.3, 0.4, 0.5, 0.6]),
-            origin: SurfaceOrigin::Shared(0xBEEF),
+            origin: SurfaceOrigin::Shared(SurfaceKey(0xBEEF)),
         })
     );
 
@@ -195,4 +203,123 @@ fn a_shared_surface_view_registers_its_own_crop_and_leaves_with_its_composable()
     let after = surfaces(&space);
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].id, shown[0].id);
+}
+
+type Seen = (PointerEventKind, [f32; 2], bool);
+
+fn record(log: &Rc<RefCell<Vec<Seen>>>, event: &PointerEvent) {
+    log.borrow_mut().push((
+        event.kind,
+        [event.position.x, event.position.y],
+        event.buttons.contains(PointerButton::Primary),
+    ));
+}
+
+fn assert_events(got: &[Seen], expected: &[Seen]) {
+    assert_eq!(got.len(), expected.len(), "{got:?} != {expected:?}");
+    for (a, b) in got.iter().zip(expected) {
+        assert_eq!((a.0, a.2), (b.0, b.2));
+        assert!((a.1[0] - b.1[0]).abs() < 0.1 && (a.1[1] - b.1[1]).abs() < 0.1);
+    }
+}
+
+#[test]
+fn a_ray_on_a_shared_surface_view_delivers_events_in_the_views_dp_without_reaching_the_owner() {
+    let owner_seen: Rc<RefCell<Vec<Seen>>> = Rc::new(RefCell::new(Vec::new()));
+    let view_seen: Rc<RefCell<Vec<Seen>>> = Rc::new(RefCell::new(Vec::new()));
+    let held: Rc<RefCell<Option<Space>>> = Rc::new(RefCell::new(None));
+    let (keep, owner_cb, view_cb) = (
+        Rc::clone(&held),
+        Rc::clone(&owner_seen),
+        Rc::clone(&view_seen),
+    );
+    let mut robot = create_headless_robot_test(500, 400, move || {
+        let space = remember(Space::new).with(Clone::clone);
+        keep.replace(Some(space.clone()));
+        let (owner_cb, view_cb) = (Rc::clone(&owner_cb), Rc::clone(&view_cb));
+        CompositionLocalProvider([local_space().provides(Some(space))], move || {
+            let owner_cb = Rc::clone(&owner_cb);
+            SpatialExternalSurface(
+                StereoMode::Mono,
+                SubspaceModifier::new().size(960.0, 540.0),
+                SuperSamplingPattern::None,
+                Sharpening::Normal,
+                None,
+                move |scope| {
+                    let owner_cb = Rc::clone(&owner_cb);
+                    scope.on_pointer_event(move |event| record(&owner_cb, &event));
+                },
+            );
+            let view_cb = Rc::clone(&view_cb);
+            PlacedSurface(
+                SurfacePicture {
+                    stereo_mode: StereoMode::Mono,
+                    sampling: SuperSamplingPattern::None,
+                    sharpening: Sharpening::Normal,
+                    source_rect: Some([0.25, 0.25, 0.75, 0.75]),
+                    origin: SurfaceOrigin::Shared(SurfaceKey(0xCAFE)),
+                },
+                SubspaceModifier::new()
+                    .size(480.0, 270.0)
+                    .offset(0.0, 0.0, 40.0),
+                move |callbacks| {
+                    let view_cb = Rc::clone(&view_cb);
+                    let scope = SpatialExternalSurfaceViewScope { callbacks };
+                    scope.on_pointer_event(move |event| record(&view_cb, &event));
+                },
+            );
+        });
+    });
+    robot.wait_for_idle();
+    let space = held.take().expect("the content composed");
+
+    let mut pointers = Pointers::default();
+    let picks = PickMeshes::default();
+    let mut step = 0_u64;
+    let mut frame = |x: f32, trigger: f32| {
+        step += 1;
+        let ray = Ray {
+            origin: [x, 0.0, 0.0],
+            direction: [0.0, 0.0, -1.0],
+        };
+        let aim = Aim::pulling(ray, Pose::at([x, 0.0, 0.0]), trigger);
+        let panels = space.panels();
+        pointers.update(
+            [None, Some(aim)],
+            Duration::from_millis(10 * step),
+            (&panels, &picks),
+            PointerChoice::default(),
+        );
+        for gesture in pointers.surface_events() {
+            space.deliver_to_surface(gesture);
+        }
+        (owner_seen.take(), view_seen.take())
+    };
+
+    // The view stands 40 mm in front of the owner: aiming at the middle hits the view at 240x135 dp.
+    let (owner_ev, view_ev) = frame(0.0, 0.0);
+    assert!(owner_ev.is_empty(), "owner must not receive events on view");
+    assert_events(
+        &view_ev,
+        &[(PointerEventKind::Enter, [240.0, 135.0], false)],
+    );
+
+    // Shifting 100 mm right inside the view delivers Move and Down in the view's dp.
+    let (owner_ev, view_ev) = frame(0.1, 0.0);
+    assert!(owner_ev.is_empty());
+    assert_events(&view_ev, &[(PointerEventKind::Move, [340.0, 135.0], false)]);
+    let (owner_ev, view_ev) = frame(0.1, 1.0);
+    assert!(owner_ev.is_empty());
+    assert_events(&view_ev, &[(PointerEventKind::Down, [340.0, 135.0], true)]);
+
+    // Releasing and moving outside the view (x = +0.35 m) hands the ray back to the owner behind it.
+    let (owner_ev, view_ev) = frame(0.1, 0.0);
+    assert!(owner_ev.is_empty());
+    assert_events(&view_ev, &[(PointerEventKind::Up, [340.0, 135.0], false)]);
+    let (owner_ev, view_ev) = frame(0.35, 0.0);
+    assert_events(&view_ev, &[(PointerEventKind::Exit, [340.0, 135.0], false)]);
+    assert_events(
+        &owner_ev,
+        &[(PointerEventKind::Enter, [830.0, 270.0], false)],
+    );
 }
