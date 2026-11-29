@@ -64,12 +64,14 @@ pub(crate) enum KeyboardSurfaceError {
 impl KeyboardWindow for KeyboardLayer {
     type Error = KeyboardSurfaceError;
 
-    // iOS ends a keyboard extension past about 177 MB. A start that fills
-    // every key afresh reached 159 to 167 MB on an iPhone 17 Pro Max with
-    // no limit, and 125 to 138 MB with this one. The idle bytes keep a
-    // keyboard's pages in the cache between switches.
+    // iOS ends a keyboard extension past about 177 MB. On an iPhone 17 Pro
+    // Max each fresh fill of a key holds about 4.5 MB of driver memory for
+    // about 1.25 s. Twelve fills a span added 50 to 66 MB, and a switch to
+    // night that filled every key afresh ended a keyboard at 171 MB; six
+    // keep the fills under about 27 MB. The idle bytes keep a keyboard's
+    // pages in the cache between switches.
     const FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFillLimit {
-        fills: NonZeroU32::new(12).unwrap(),
+        fills: NonZeroU32::new(6).unwrap(),
         span: Duration::from_secs(2),
         idle_bytes: 32 * 1024 * 1024,
     });
