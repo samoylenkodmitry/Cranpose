@@ -530,6 +530,9 @@ def window_size(pid):
     return None
 
 
+UPDATE_LINE = re.compile(r'PERF update (\d+)')
+
+
 class App:
     """One app started through `mangohud`, its output read by a thread that
     stamps each `PERF update` line as it arrives."""
@@ -549,6 +552,7 @@ class App:
         self.updates = []
         self.first_frame = None
         self.lines = []
+        self.read_error = None
         self.process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment,
                                         cwd=WORKING_DIRECTORY.get(name, home), start_new_session=True)
         self.pid = self.process.pid
@@ -556,18 +560,24 @@ class App:
         self.reader.start()
 
     def read(self):
-        with self.log.open('w') as log:
-            for raw in self.process.stdout:
-                stamp = time.monotonic()
-                line = raw.decode(errors='replace').rstrip('\n')
-                found = line.find('PERF update ')
-                if found >= 0:
-                    self.updates.append((stamp, int(line[found + 12:].split()[0])))
-                    continue
-                if self.first_frame is None and 'PERF first_frame' in line:
-                    self.first_frame = stamp
-                log.write(line + '\n')
-                self.lines.append(line)
+        try:
+            with self.log.open('w') as log:
+                for raw in self.process.stdout:
+                    stamp = time.monotonic()
+                    line = raw.decode(errors='replace').rstrip('\n')
+                    if matches := list(UPDATE_LINE.finditer(line)):
+                        for match in matches:
+                            self.updates.append((stamp, int(match.group(1))))
+                        remainder = UPDATE_LINE.sub('', line).strip()
+                        if not remainder:
+                            continue
+                        line = remainder
+                    if self.first_frame is None and 'PERF first_frame' in line:
+                        self.first_frame = stamp
+                    log.write(line + '\n')
+                    self.lines.append(line)
+        except Exception as error:
+            self.read_error = error
 
     def state(self):
         running = 'the app was still running' if self.process.poll() is None else 'the app had ended'
@@ -712,6 +722,8 @@ def measure(name, args, server, stage, label, home):
         control.stopped.set()
         app.stop(work)
         created.close()
+    if app.read_error is not None:
+        raise RuntimeError(f'{name} output reader failed: {app.read_error}')
     logs = sorted(path for path in folder.glob('*.csv') if not path.name.endswith('_summary.csv'))
     system, rows = read_log(logs[0].read_text()) if logs else ({}, [])
     if logs:

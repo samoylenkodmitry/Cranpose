@@ -210,5 +210,55 @@ class PageUpdatesTest(unittest.TestCase):
         self.assertEqual(server.page_updates(server.mark()), ([], None))
 
 
+class OutputReaderTest(unittest.TestCase):
+    def test_interleaved_mangohud_stderr_does_not_kill_the_update_reader(self):
+        # On 2026-11-29 (wall-cranpose-1-second-1), MangoHud's background thread
+        # wrote its stderr error between `eprintln!`'s `"PERF update "` and
+        # `"9\n"`, crashing `App.read` with ValueError and leaving updates stuck
+        # at 8 frames while presents kept running.
+        lines = [
+            b'PERF first_frame\n',
+            b'PERF update 1\n',
+            b'PERF update 8\n',
+            b'PERF update [2026-11-29 02:18:27.974] [MANGOHUD] [error] [cpu.cpp:794] Failed to initialize CPU power data\n',
+            b'9\n',
+            b'PERF update 10\n',
+            b'PERF update 11[2026-11-29 02:18:28.000] [MANGOHUD] [info] trailing\n',
+            b'[2026-11-29 02:18:28.005] prefix PERF update 12 PERF update 13\n',
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            app = linux.App.__new__(linux.App)
+            app.log = Path(folder) / 'wall-cranpose-1-second-1.log'
+            app.updates = []
+            app.first_frame = None
+            app.lines = []
+            app.read_error = None
+            app.process = argparse.Namespace(stdout=iter(lines))
+            app.read()
+            self.assertIsNone(app.read_error)
+            self.assertIsNotNone(app.first_frame)
+            self.assertEqual([frame for _, frame in app.updates], [1, 8, 10, 11, 12, 13])
+            saved = app.log.read_text()
+            self.assertIn('Failed to initialize CPU power data', saved)
+
+    def test_unexpected_reader_error_is_recorded_instead_of_dying_silently(self):
+        class BrokenPipe:
+            def __iter__(self):
+                yield b'PERF update 1\n'
+                raise OSError('broken pipe')
+
+        with tempfile.TemporaryDirectory() as folder:
+            app = linux.App.__new__(linux.App)
+            app.log = Path(folder) / 'broken.log'
+            app.updates = []
+            app.first_frame = None
+            app.lines = []
+            app.read_error = None
+            app.process = argparse.Namespace(stdout=BrokenPipe())
+            app.read()
+            self.assertIsInstance(app.read_error, OSError)
+            self.assertEqual([frame for _, frame in app.updates], [1])
+
+
 if __name__ == '__main__':
     unittest.main()
