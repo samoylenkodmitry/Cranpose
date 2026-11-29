@@ -241,17 +241,40 @@ def display_mode(display, xauthority):
 
 def current_modes(text):
     """The current mode of each connected output in `xrandr --query`'s text."""
+    modes = [f'{output} {width} x {height} at {rate:g} Hz' for output, width, height, rate in parsed_modes(text)]
+    return ', '.join(modes) or None
+
+
+def current_refresh_hz(text):
+    """The current refresh rate in Hz of the first active connected output in
+    `xrandr --query`'s text, or None."""
+    found = parsed_modes(text)
+    return found[0][3] if found else None
+
+
+def parsed_modes(text):
+    """`(output, width, height, rate_hz)` for each connected output active in
+    `xrandr --query`'s text."""
     modes, output = [], None
     for line in text.splitlines():
         if found := re.match(r'(\S+) connected', line):
             output = found.group(1)
         elif output and (size := re.match(r'\s+(\d+)x(\d+)', line)) and \
                 (rate := re.search(r'(?<![\d.])([\d.]+)\*', line)):
-            modes.append(f'{output} {size.group(1)} x {size.group(2)} at {float(rate.group(1)):g} Hz')
+            modes.append((output, size.group(1), size.group(2), float(rate.group(1))))
             output = None
         elif not line.startswith(' '):
             output = None
-    return ', '.join(modes) or None
+    return modes
+
+
+def display_refresh_hz(display, xauthority):
+    """The active output's refresh rate in Hz by xrandr; None where missing."""
+    if not shutil.which('xrandr'):
+        return None
+    text = subprocess.run(['xrandr', '--query'], capture_output=True, text=True,
+                          env={**os.environ, 'DISPLAY': display, 'XAUTHORITY': xauthority}).stdout
+    return current_refresh_hz(text)
 
 
 def screen_key(name, present):
@@ -808,9 +831,24 @@ def measure(name, args, server, stage, label, home):
         leg['page'] = server.page_record(since, launched, ended)
     leg.update(update_counts(updates, launched, run_s))
     leg.update(present_counts(presents, launched, run_s, updates))
+    leg['shown_fps'] = shown_fps_for(leg['fps_by_second'], leg['first_frame_s'], run_s,
+                                     getattr(args, 'refresh_hz', None))
     rate = leg['fps'] or leg['mangohud_fps']
     leg['cpu_ms_per_frame'] = round(cores * 1000 / rate, 2) if rate else None
+    leg['gpu_ms_per_frame'] = round((render_ms / wall) / rate, 2) if (rate and not leg['drawn_on_cpu']) else None
     return leg
+
+
+def shown_fps_for(fps_by_second, first_frame_s, run_s, refresh_hz):
+    """The frames per second the display can show: each second's frames capped
+    at `refresh_hz` over the part of that second from `first_frame_s` on."""
+    if not fps_by_second or not refresh_hz or run_s <= 0:
+        return None
+    shown = 0.0
+    for second, count in enumerate(fps_by_second):
+        active = max(0.0, min(second + 1.0, run_s) - max(float(second), first_frame_s))
+        shown += min(count, refresh_hz * active)
+    return round(shown / run_s, 1)
 
 
 def update_counts(updates, launched, run_s):
@@ -890,8 +928,8 @@ def undisturbed_leg(name, args, server, stage, label, start, home, idle, failure
     return legs
 
 
-SUMMARY = ('fps', 'mangohud_fps', 'first_frame_s', 'cpu_ms_per_frame', 'cpu_cores', 'server_cores', 'other_cores',
-           'ram_mb')
+SUMMARY = ('fps', 'shown_fps', 'mangohud_fps', 'first_frame_s', 'cpu_ms_per_frame', 'gpu_ms_per_frame',
+           'cpu_cores', 'server_cores', 'other_cores', 'ram_mb')
 
 
 def kept_legs(legs, name, start):
@@ -1003,6 +1041,17 @@ def device_name(legs):
     return ' · '.join(part.strip() for part in (cpu, system.get('gpu', ''), 'Linux') if part.strip())
 
 
+def driver_name(legs):
+    """The graphics driver MangoHud logged, with the kernel DRM driver when
+    recorded."""
+    system = next((leg['mangohud_system'] for leg in legs if leg.get('mangohud_system', {}).get('driver')), {})
+    driver = system.get('driver', '').strip()
+    kernel = next((', '.join(leg['gpu_drivers']) for leg in legs if leg.get('gpu_drivers')), '')
+    if driver and kernel:
+        return f'{driver} ({kernel})'
+    return driver or kernel or None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--output', required=True, type=Path)
@@ -1036,6 +1085,7 @@ def main():
     started, started_at = time.monotonic(), datetime.now(timezone.utc).isoformat(timespec='seconds')
     wake_display(args.display, args.xauthority)
     found, mode = outputs(), display_mode(args.display, args.xauthority)
+    args.refresh_hz = display_refresh_hz(args.display, args.xauthority)
     args.scanout = scans_out(found)
     args.scale = scale_one(x_resources(args.display, args.xauthority))
     print('display:', mode, flush=True)
@@ -1070,7 +1120,8 @@ def main():
         'protocol': {'run_s': args.run, 'starts': list(STARTS), 'rounds': args.rounds,
                      'max_other_cores': args.max_others, 'max_idle_other_cores': args.max_idle,
                      'present': present_sentence(args.presents, [name for name, _ in screens]),
-                     'display': mode, 'scale': args.scale, 'mangohud': mangohud_version(),
+                     'display': mode, 'display_hz': args.refresh_hz, 'driver': driver_name(legs),
+                     'scale': args.scale, 'mangohud': mangohud_version(),
                      'mangohud_config': {present: mangohud_config('LEG_FOLDER', present) for present in args.presents},
                      **slow_rule()},
         'display': {'name': args.display, 'mode': mode, 'outputs': found, 'scanout': scans_out(found)},

@@ -1210,6 +1210,12 @@ fn a_linux_card_shows_each_frame_rate_beside_mangohuds_and_marks_presents_that_h
         "Presents counted by MangoHud v0.8.4 on DP-1 1920 x 1080 at 200 Hz; every subject \
          presents with no wait for the display, on gauntlet. Each launch is measured for 5 s from \
          its start.",
+        "Gauntlet tier 16 CPU note: Cranpose runs near 62–64 fps on the 200 Hz display because \
+         one CPU thread takes about 15.7 ms a frame on this i5-12400 (not a 60 Hz cap; GPU \
+         render time is 5.7 ms a frame). Profile on samarch-1 (65.6M instructions/frame): scene \
+         rebuild 9.4 ms / 44.3% (update_named_nodes 5.5%, record_path_fill 4.9%, LineRun::push \
+         4.5%), layout 6.3 ms / 23.5% (measure_node_untimed 5.1%, FlexMeasurePolicy 2.4%), wgpu \
+         packet collect 19.3% (push_content 3.9%, collect_into 2.6%), recomposition 9.2%.",
     ] {
         assert!(shows(&texts, shown), "{shown}: {texts:?}");
     }
@@ -1347,5 +1353,132 @@ fn a_disturbed_subject_shows_its_mark_and_stays_out_of_the_ranking() {
     assert!(
         shows(&sizes, "4.00"),
         "cranpose app size still renders when its legs were disturbed: {sizes:?}"
+    );
+}
+
+const LINUX_V2_AND_ALL_CARDS_INDEX: &str = r#"{"runs": [
+  {
+    "file": "runs/2026-11-30-frameworks-def456abc-Intel-Linux.json", "kind": "frameworks",
+    "started_at": "2026-11-30T02:00:00+00:00",
+    "device": "12th Gen Intel Core i5-12400 · Intel(R) UHD Graphics 730 · Linux",
+    "protocol": {
+      "run_s": 5, "starts": ["first", "second"], "mangohud": "v0.8.4",
+      "display": "DP-1 1920 x 1080 at 200 Hz", "display_hz": 200.0,
+      "driver": "Mesa 26.3.1 (i915)",
+      "present": "every subject presents with no wait for the display, on wall; presents at the display's refresh, on wall-vsync"
+    },
+    "subjects": [
+      {"name": "cranpose", "label": "Cranpose"},
+      {"name": "freya", "label": "Freya 0.4.0"},
+      {"name": "bui", "label": "BUI 0.1.0"}
+    ],
+    "scenarios": {"wall": {"legs": 6, "starts": {
+      "first": {"summary": {
+        "cranpose": {"fps": 188.0, "shown_fps": 188.0, "mangohud_fps": 187.8, "cpu_ms_per_frame": 1.2, "gpu_ms_per_frame": 0.4},
+        "freya": {"fps": 1710.0, "shown_fps": 186.0, "mangohud_fps": 1709.4, "cpu_ms_per_frame": 0.4, "gpu_ms_per_frame": 0.3},
+        "bui": {"fps": 2.0, "shown_fps": 2.0, "cpu_ms_per_frame": 630.0}
+      },
+      "cpu_drawn": {"bui": "drawn on the CPU: the GPU's render engine did no work for its processes"}},
+      "second": {"summary": {
+        "cranpose": {"fps": 192.0, "shown_fps": 192.0, "mangohud_fps": 191.6, "cpu_ms_per_frame": 1.1, "gpu_ms_per_frame": 0.4}
+      }}
+    }}}
+  },
+  {
+    "file": "runs/2026-11-30-frameworks-def456abc-Apple-M3-Pro.json", "kind": "frameworks",
+    "started_at": "2026-11-30T02:00:00+00:00", "device": "Apple M3 Pro",
+    "protocol": {"run_s": 10, "starts": ["first", "second"], "max_other_cores": 1.5},
+    "subjects": [{"name": "cranpose", "label": "Cranpose"}],
+    "scenarios": {"gauntlet": {"legs": 2, "starts": {
+      "first": {"summary": {"cranpose": {"fps": 55.0}}},
+      "second": {"summary": {"cranpose": {"fps": 58.0}}}
+    }}}
+  },
+  {
+    "file": "runs/2026-11-30-browser-def456abc-EVR-AL00-Chrome.json", "kind": "browser",
+    "started_at": "2026-11-30T02:00:00+00:00", "device": "EVR-AL00 · Chrome 157",
+    "protocol": {"run_s": 10, "starts": ["first", "second"]},
+    "subjects": [{"name": "cranpose", "label": "Cranpose"}],
+    "scenarios": {"gauntlet": {"legs": 2, "starts": {
+      "first": {"summary": {"cranpose": {"fps": 40.0}}},
+      "second": {"summary": {"cranpose": {"fps": 45.0}}}
+    }}}
+  },
+  {
+    "file": "runs/2026-11-30-frameworks-def456abc-EVR-AL00.json", "kind": "frameworks",
+    "started_at": "2026-11-30T02:00:00+00:00", "device": "EVR-AL00",
+    "protocol": {"run_s": 10, "starts": ["first", "second"]},
+    "subjects": [{"name": "cranpose", "label": "Cranpose"}],
+    "scenarios": {"gauntlet": {"legs": 2, "starts": {
+      "first": {"summary": {"cranpose": {"fps": 48.0}}},
+      "second": {"summary": {"cranpose": {"fps": 52.0}}}
+    }}}
+  },
+  {
+    "file": "runs/2026-11-30-esp32-def456abc-ES3C35P.json", "kind": "esp32",
+    "started_at": "2026-11-30T02:00:00+00:00", "device": "ES3C35P",
+    "protocol": {"run_s": 5, "starts": ["first", "second"], "panel_hz": 59.9},
+    "subjects": [{"name": "cranpose", "label": "Cranpose"}],
+    "scenarios": {"animated": {"legs": 2, "starts": {
+      "first": {"summary": {"cranpose": {"fps": 56.6, "shown_fps": 56.5}}},
+      "second": {"summary": {"cranpose": {"fps": 56.0, "shown_fps": 56.0}}}
+    }}}
+  }
+]}"#;
+
+#[test]
+fn a_linux_card_ranks_by_shown_fps_shows_frame_cost_and_explains_how_every_card_measures() {
+    let index = Rc::new(PerfIndex::parse(LINUX_V2_AND_ALL_CARDS_INDEX).expect("fixture parses"));
+    let mut robot = create_headless_robot_test(1100, 6000, move || {
+        let index = Rc::clone(&index);
+        PerformanceDashboard(index, None, FrameSource::Files(Rc::default()));
+    });
+    let texts = robot.get_all_text();
+    assert!(
+        !shows(&texts, "Provisional — Linux card numbers are under review"),
+        "a Linux run with display_hz and shown_fps must not show the provisional banner: {texts:?}"
+    );
+    let linux_card = "Frameworks · 12th Gen Intel Core i5-12400 · Intel(R) UHD Graphics 730 · Linux · 2026-11-30";
+    let cranpose_at = after(&texts, linux_card, "Cranpose");
+    let freya_at = after(&texts, linux_card, "Freya 0.4.0");
+    assert!(
+        cranpose_at < freya_at,
+        "shown_fps ranks 188.0 shown ahead of 186.0 shown even when drawn fps is 1710.0: {texts:?}"
+    );
+    for expected in [
+        "188.0 shown · 188.0 drawn · 1.2 CPU, 0.4 GPU ms · MangoHud 187.8",
+        "186.0 shown · 1710.0 drawn · 0.4 CPU, 0.3 GPU ms · MangoHud 1709.4",
+        "2.0 shown · 2.0 drawn · 630.0 CPU ms · drawn on the CPU: the GPU's render engine did no work for its processes",
+        "How this card measures",
+        "Machine, display and window: 12th Gen Intel Core i5-12400 · Intel(R) UHD Graphics 730 · Linux, driver Mesa 26.3.1 (i915), on DP-1 1920 x 1080 at 200 Hz, in a 1280 × 820 window at scale 1.",
+        "Repeat: just perf-linux benchmarks/compose-vs-cranpose/results/linux",
+        "Machine and window: Apple M3 Pro on a 60 Hz 2x display in a 1280 × 820 window.",
+        "Repeat: just perf-browser SERIAL OUTPUT PAGES_DIR",
+        "Repeat: just perf-android-devices OUTPUT SERIAL",
+        "Repeat: just perf-esp32 BOARD OUTPUT",
+    ] {
+        assert!(shows(&texts, expected), "missing `{expected}` in {texts:?}");
+    }
+    // Every one of the 5 framework cards shows a "How this card measures" section.
+    assert_eq!(count(&texts, "How this card measures"), 5, "{texts:?}");
+    // The Linux gauntlet profile note is omitted on Still Wall.
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.starts_with("Gauntlet tier 16 CPU note:")),
+        "gauntlet CPU profile note must only show on gauntlet legs: {texts:?}"
+    );
+
+    // GPU ms per frame chip shows GPU cost and explains why CPU-drawn apps have none.
+    choose(&mut robot, "GPU ms per frame", 0);
+    let gpu_texts = robot.get_all_text();
+    assert!(shows(&gpu_texts, "0.3"), "{gpu_texts:?}");
+    assert!(shows(&gpu_texts, "0.4"), "{gpu_texts:?}");
+    assert!(
+        shows(
+            &gpu_texts,
+            "– · drawn on the CPU: the GPU's render engine did no work for its processes"
+        ),
+        "{gpu_texts:?}"
     );
 }

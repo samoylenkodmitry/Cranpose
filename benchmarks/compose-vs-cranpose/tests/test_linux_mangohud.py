@@ -145,8 +145,25 @@ DP-2 disconnected (normal left inverted right x axis y axis)
 
     def test_the_run_names_the_mode_each_connected_output_shows(self):
         self.assertEqual(linux.current_modes(self.XRANDR), 'DP-1 1920 x 1080 at 200 Hz')
+        self.assertEqual(linux.current_refresh_hz(self.XRANDR), 200.0)
         self.assertIsNone(linux.current_modes('Screen 0: minimum 320 x 200, current 1024 x 768\n'
                                               'DP-1 disconnected (normal left inverted right)\n'))
+        self.assertIsNone(linux.current_refresh_hz('Screen 0: minimum 320 x 200, current 1024 x 768\n'
+                                                   'DP-1 disconnected (normal left inverted right)\n'))
+
+    def test_shown_fps_caps_each_second_at_the_displays_refresh_rate(self):
+        # Uncapped loop far above 200 Hz (e.g. Freya on wall): second 0 starts at
+        # 0.35 s so at most 130 pictures fit in it, then 200 in seconds 1..4.
+        self.assertEqual(linux.shown_fps_for([1193, 1831, 1861, 1821, 1844], 0.35, 5.0, 200.0), 186.0)
+        # Paced at 200 Hz: every frame stays within the refresh rate.
+        self.assertEqual(linux.shown_fps_for([4, 6, 198, 200, 200], 0.1, 5.0, 200.0), 121.6)
+        self.assertIsNone(linux.shown_fps_for([60, 60], 0.1, 2.0, None))
+
+    def test_driver_name_combines_mangohud_and_kernel_drivers(self):
+        legs = [{'mangohud_system': {'driver': 'Mesa 26.3.1'}, 'gpu_drivers': ['i915']}]
+        self.assertEqual(linux.driver_name(legs), 'Mesa 26.3.1 (i915)')
+        self.assertEqual(linux.driver_name([{'mangohud_system': {}, 'gpu_drivers': ['xe']}]), 'xe')
+        self.assertIsNone(linux.driver_name([{'mangohud_system': {}, 'gpu_drivers': []}]))
 
     def test_every_toolkit_draws_at_a_scale_of_one_whatever_dpi_the_server_names(self):
         scale = linux.scale_one('Xft*dpi:\t96\nXft.dpi:\t130\n')

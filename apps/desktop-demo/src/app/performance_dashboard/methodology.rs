@@ -25,8 +25,9 @@ enum ChipStyle {
     Plain,
 }
 
-const HARNESS_LINKS: [(&str, &str); 4] = [
+const HARNESS_LINKS: [(&str, &str); 5] = [
     ("desktop.py", "benchmarks/compose-vs-cranpose/desktop.py"),
+    ("linux.py", "benchmarks/compose-vs-cranpose/linux.py"),
     (
         "FrameCount.swift",
         "benchmarks/compose-vs-cranpose/framecount/FrameCount.swift",

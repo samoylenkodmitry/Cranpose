@@ -53,6 +53,12 @@ pub struct PerfProtocol {
     pub present: Option<String>,
     #[serde(default)]
     pub display: Option<String>,
+    // Refresh rate in Hz of the Linux display's active mode from xrandr.
+    #[serde(default)]
+    pub display_hz: Option<f64>,
+    // Graphics driver logged by MangoHud and Linux DRM fdinfo.
+    #[serde(default)]
+    pub driver: Option<String>,
     // How many pictures a second a board's panel scans onto its glass: no
     // more of the frames an app draws a second show whole.
     #[serde(default)]
@@ -243,6 +249,10 @@ impl PerfRun {
 
     pub(super) fn duration_ms(&self) -> f64 {
         self.protocol.run_s.unwrap_or(10.0) * 1000.0
+    }
+
+    pub(super) fn refresh_hz(&self) -> Option<f64> {
+        self.protocol.panel_hz.or(self.protocol.display_hz)
     }
 
     pub(super) fn omission(&self, scenario: &str, subject: &PerfSubject) -> String {
