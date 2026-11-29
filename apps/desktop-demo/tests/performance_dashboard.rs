@@ -1195,9 +1195,9 @@ fn a_linux_card_shows_each_frame_rate_beside_mangohuds_and_marks_presents_that_h
         "• Recorded with an older Linux update reader (before protocol.update_reader 2): \
          concurrent MangoHud stderr could truncate an app's update count (such as the 1.6 \
          fps still-wall reading while MangoHud counted presents near 200 fps).",
-        "• Recorded before display-refresh shown_fps capping (display_hz / shown_fps missing): \
-         uncapped legs mix pacing models (apps drawing past the display's refresh rate rank \
-         beside display-paced apps).",
+        "• Recorded before display-refresh shown_fps capping (display_hz missing): uncapped \
+         legs mix pacing models (apps drawing past the display's refresh rate rank beside \
+         display-paced apps).",
         "• Recorded before per-frame GPU render time (gpu_ms_per_frame from Linux DRM fdinfo) \
          was collected.",
         "50.7 · MangoHud 50.3",
@@ -1210,9 +1210,9 @@ fn a_linux_card_shows_each_frame_rate_beside_mangohuds_and_marks_presents_that_h
         "Presents counted by MangoHud v0.8.4 on DP-1 1920 x 1080 at 200 Hz; every subject \
          presents with no wait for the display, on gauntlet. Each launch is measured for 5 s from \
          its start.",
-        "Headline and cost: this run predates shown_fps capping, so bars show raw drawn \
-         updates/s with MangoHud presents beside them. CPU ms per frame sums all threads of the \
-         app and the X server (this run did not record per-frame GPU render time).",
+        "Headline and cost: this run predates display_hz / shown_fps capping, so bars show raw \
+         drawn updates/s with MangoHud presents beside them. CPU ms per frame sums all threads of \
+         the app and the X server (this run did not record per-frame GPU render time).",
         "Repeat: just perf-linux benchmarks/compose-vs-cranpose/results/linux --run 5 --presents \
          uncapped",
     ] {
@@ -1533,19 +1533,113 @@ fn a_linux_run_without_update_reader_2_keeps_the_update_reader_provisional_warni
     assert!(
         !labels
             .iter()
-            .any(|text| text.contains("display_hz / shown_fps missing")),
-        "shown_fps is present so its warning must not appear: {labels:?}"
+            .any(|text| text.contains("display_hz missing") || text.contains("lack shown_fps")),
+        "shown_fps is present for every subject so its warning must not appear: {labels:?}"
     );
     assert!(
         !labels
             .iter()
             .any(|text| text.contains("gpu_ms_per_frame from Linux DRM fdinfo")),
-        "gpu_ms_per_frame is present so its warning must not appear: {labels:?}"
+        "gpu_ms_per_frame is present for every GPU subject so its warning must not appear: {labels:?}"
     );
     assert!(shows(
         &labels,
         "Repeat: just perf-linux benchmarks/compose-vs-cranpose/results/linux --run 10 --rounds 2 --presents uncapped"
     ));
+}
+
+#[test]
+fn per_subject_missing_metrics_keep_provisional_warnings_and_accurate_method_text() {
+    // Cranpose has shown_fps + gpu_ms_per_frame, while Freya lacks both;
+    // the card must keep warnings for the missing subject fields and must not
+    // claim raw drawn bars appear when display_hz is present.
+    let partial = r#"{"runs": [{
+      "file": "runs/2026-11-30-frameworks-partial-Linux.json", "kind": "frameworks",
+      "started_at": "2026-11-30T02:00:00+00:00",
+      "device": "12th Gen Intel Core i5-12400 · UHD Graphics 730 · Linux",
+      "protocol": {
+        "run_s": 0.04, "starts": ["first", "second"], "mangohud": "v0.8.4",
+        "display": "DP-1 1920 x 1080 at 200 Hz", "display_hz": 200.0, "update_reader": 2
+      },
+      "subjects": [
+        {"name": "cranpose", "label": "Cranpose"},
+        {"name": "freya", "label": "Freya 0.4.0"}
+      ],
+      "scenarios": {"wall": {"legs": 4, "starts": {
+        "first": {"summary": {
+          "cranpose": {"fps": 188.0, "shown_fps": 188.0, "gpu_ms_per_frame": 0.4},
+          "freya": {"fps": 1710.0}
+        }},
+        "second": {"summary": {
+          "cranpose": {"fps": 190.0, "shown_fps": 190.0, "gpu_ms_per_frame": 0.4},
+          "freya": {"fps": 1700.0}
+        }}
+      }}}
+    }]}"#;
+    let labels = labels_of(partial, FrameSource::Files(Rc::default()));
+    assert!(shows(
+        &labels,
+        "Provisional — Linux card numbers are under review"
+    ));
+    assert!(
+        labels.iter().any(|text| text.contains("lack shown_fps")),
+        "missing shown_fps on one subject must keep its warning: {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|text| text
+            .contains("One or more GPU-drawn subjects in this run lack per-frame GPU render time")),
+        "missing gpu_ms_per_frame on one GPU subject must keep its warning: {labels:?}"
+    );
+    assert!(
+        labels
+            .iter()
+            .any(|text| text.contains("subjects without shown fps stay unranked")),
+        "method text must match unranked behavior when display_hz is present: {labels:?}"
+    );
+    assert!(
+        !labels
+            .iter()
+            .any(|text| text.contains("bars show raw drawn")),
+        "method text must not claim raw drawn bars appear when display_hz is present: {labels:?}"
+    );
+    // Lossless recipe duration: 0.04 s must not round to --run 0.0.
+    assert!(
+        shows(
+            &labels,
+            "Repeat: just perf-linux benchmarks/compose-vs-cranpose/results/linux --run 0.04 --presents uncapped"
+        ),
+        "recipe must keep 0.04 without rounding loss: {labels:?}"
+    );
+
+    // When display_hz is set and NO subject recorded shown_fps, method text must
+    // still say measured subjects stay unranked (never that raw bars appear).
+    let none_shown = r#"{"runs": [{
+      "file": "runs/2026-11-30-frameworks-noshown-Linux.json", "kind": "frameworks",
+      "started_at": "2026-11-30T02:00:00+00:00",
+      "device": "12th Gen Intel Core i5-12400 · UHD Graphics 730 · Linux",
+      "protocol": {
+        "run_s": 5, "starts": ["first", "second"], "mangohud": "v0.8.4",
+        "display": "DP-1 1920 x 1080 at 200 Hz", "display_hz": 200.0, "update_reader": 2
+      },
+      "subjects": [{"name": "freya", "label": "Freya 0.4.0"}],
+      "scenarios": {"wall": {"legs": 2, "starts": {
+        "first": {"summary": {"freya": {"fps": 1710.0, "gpu_ms_per_frame": 0.3}}},
+        "second": {"summary": {"freya": {"fps": 1700.0, "gpu_ms_per_frame": 0.3}}}
+      }}}
+    }]}"#;
+    let none_labels = labels_of(none_shown, FrameSource::Files(Rc::default()));
+    assert!(
+        none_labels.iter().any(|text| text.contains(
+            "no subject in this run recorded shown_fps, so measured subjects stay unranked"
+        )),
+        "all-missing shown_fps with display_hz must explain unranked rows: {none_labels:?}"
+    );
+    assert!(
+        !none_labels
+            .iter()
+            .any(|text| text.contains("bars show raw drawn")),
+        "must not claim raw drawn bars appear when display_hz is present: {none_labels:?}"
+    );
 }
 
 #[test]
@@ -1639,11 +1733,11 @@ fn a_subject_without_shown_fps_stays_unranked_on_linux_and_esp32() {
 
 #[test]
 fn the_linux_gauntlet_profile_note_appears_only_for_the_profiled_run_and_links_evidence() {
-    let make_index = |main: &str, device: &str| {
+    let make_index = |file: &str, main: &str, device: &str| {
         format!(
             r#"{{"runs": [{{
-              "file": "runs/2026-11-30-frameworks-profile-Linux.json", "kind": "frameworks",
-              "started_at": "2026-11-30T02:00:00+00:00", "main": "{main}", "device": "{device}",
+              "file": "{file}", "kind": "frameworks",
+              "started_at": "2026-11-29T02:00:00+00:00", "main": "{main}", "device": "{device}",
               "protocol": {{
                 "run_s": 5, "starts": ["first", "second"], "mangohud": "v0.8.4",
                 "display": "DP-1 1920 x 1080 at 200 Hz", "display_hz": 200.0, "update_reader": 2
@@ -1657,8 +1751,9 @@ fn the_linux_gauntlet_profile_note_appears_only_for_the_profiled_run_and_links_e
         )
     };
     let profiled = make_index(
-        "b311be0241234567",
-        "12th Gen Intel Core i5-12400 · Intel(R) UHD Graphics 730 · Linux",
+        "runs/2026-11-29-frameworks-b4780d118-12th-Gen-Intel-Core-i5-12400-·-Intel(R)-UHD-Graphics-730-(ADL-S-GT1)-·-Linux.json",
+        "b4780d1180810c1737d3f98bc9dcffbecf0bb993",
+        "12th Gen Intel Core i5-12400 · Intel(R) UHD Graphics 730 (ADL-S GT1) · Linux",
     );
     let opened = Arc::new(Mutex::new(Vec::new()));
     let handler: UriHandlerRef = Rc::new(RecordingUriHandler(Arc::clone(&opened)));
@@ -1672,11 +1767,11 @@ fn the_linux_gauntlet_profile_note_appears_only_for_the_profiled_run_and_links_e
     let texts = robot.get_all_text();
     assert!(
         texts.iter().any(|text| {
-            text.starts_with("Gauntlet tier 16 CPU note (samarch-1 i5-12400")
+            text.starts_with("Gauntlet tier 16 CPU note (for this 2026-11-29 b4780d118 run")
                 && text.contains("excludes first-frame recomposition")
                 && text.contains("outer frame/wgpu submit work")
         }),
-        "profiled run must show note with explicit measurement scope: {texts:?}"
+        "exact profiled b4780d118 run must show note with explicit measurement scope: {texts:?}"
     );
     click_on(&mut robot, "Gauntlet tier 16 CPU profile evidence");
     assert_eq!(
@@ -1684,24 +1779,17 @@ fn the_linux_gauntlet_profile_note_appears_only_for_the_profiled_run_and_links_e
         vec!["https://github.com/samoylenkodmitry/Cranpose/blob/main/docs/benchmarks/linux_gauntlet_t16_profile.md"]
     );
 
-    let other_commit = make_index(
-        "deadbeef12345678",
-        "12th Gen Intel Core i5-12400 · Intel(R) UHD Graphics 730 · Linux",
+    // Even with the same SHA and CPU model, a different run file must NOT inherit the note.
+    let other_run = make_index(
+        "runs/2026-12-01-frameworks-b4780d118-12th-Gen-Intel-Core-i5-12400-·-Linux.json",
+        "b4780d1180810c1737d3f98bc9dcffbecf0bb993",
+        "12th Gen Intel Core i5-12400 · Intel(R) UHD Graphics 730 (ADL-S GT1) · Linux",
     );
-    let other_labels = labels_of(&other_commit, FrameSource::Files(Rc::default()));
+    let other_labels = labels_of(&other_run, FrameSource::Files(Rc::default()));
     assert!(
         !other_labels
             .iter()
             .any(|text| text.starts_with("Gauntlet tier 16 CPU note")),
-        "different commit must not inherit fixed profile numbers: {other_labels:?}"
-    );
-
-    let other_cpu = make_index("b311be0241234567", "AMD Ryzen 9 7950X · Linux");
-    let cpu_labels = labels_of(&other_cpu, FrameSource::Files(Rc::default()));
-    assert!(
-        !cpu_labels
-            .iter()
-            .any(|text| text.starts_with("Gauntlet tier 16 CPU note")),
-        "different machine must not inherit fixed i5-12400 profile numbers: {cpu_labels:?}"
+        "a different run file must not inherit the pinned profile note: {other_labels:?}"
     );
 }

@@ -271,23 +271,41 @@ impl PerfRun {
     }
 
     pub(super) fn has_metric(&self, metric: &str) -> bool {
-        self.scenarios.values().any(|scenario| {
-            scenario.starts.values().any(|start| {
-                start
-                    .summary
-                    .values()
-                    .any(|metrics| metrics.contains_key(metric))
-            })
-        })
+        self.measured_entries()
+            .any(|(_, _, metrics)| metrics.contains_key(metric))
+    }
+
+    pub(super) fn any_subject_missing_shown_fps(&self) -> bool {
+        self.measured_entries()
+            .any(|(_, _, metrics)| !metrics.contains_key("shown_fps"))
     }
 
     pub(super) fn has_gpu_drawn_subject(&self) -> bool {
-        self.scenarios.values().any(|scenario| {
-            scenario.starts.values().any(|start| {
-                start
-                    .summary
-                    .keys()
-                    .any(|subject| !start.cpu_drawn.contains_key(subject))
+        self.measured_entries()
+            .any(|(start, subject, _)| !start.cpu_drawn.contains_key(subject))
+    }
+
+    pub(super) fn any_gpu_subject_has_gpu_ms(&self) -> bool {
+        self.measured_entries().any(|(start, subject, metrics)| {
+            !start.cpu_drawn.contains_key(subject) && metrics.contains_key("gpu_ms_per_frame")
+        })
+    }
+
+    pub(super) fn any_gpu_subject_missing_gpu_ms(&self) -> bool {
+        self.measured_entries().any(|(start, subject, metrics)| {
+            !start.cpu_drawn.contains_key(subject) && !metrics.contains_key("gpu_ms_per_frame")
+        })
+    }
+
+    fn measured_entries(&self) -> impl Iterator<Item = (&PerfStart, &str, &BTreeMap<String, f64>)> {
+        self.scenarios.values().flat_map(|scenario| {
+            scenario.starts.values().flat_map(|start| {
+                start.summary.iter().filter_map(move |(subject, metrics)| {
+                    let undisturbed = !start.disturbed.iter().any(|name| name == subject);
+                    let measured =
+                        metrics.contains_key("fps") || metrics.contains_key("mangohud_fps");
+                    (undisturbed && measured).then_some((start, subject.as_str(), metrics))
+                })
             })
         })
     }

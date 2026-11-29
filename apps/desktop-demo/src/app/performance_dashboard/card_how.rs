@@ -14,6 +14,8 @@ use super::{text_style, Palette, PerfProtocol, PerfRun, DATA_TREE_URL, SOURCE_UR
 const VALIDATED_UPDATE_READER: u32 = 2;
 
 const GAUNTLET_PROFILE_DOC_PATH: &str = "docs/benchmarks/linux_gauntlet_t16_profile.md";
+const PROFILED_LINUX_GAUNTLET_RUN: &str =
+    "runs/2026-11-29-frameworks-b4780d118-12th-Gen-Intel-Core-i5-12400-·-Intel(R)-UHD-Graphics-730-(ADL-S-GT1)-·-Linux.json";
 
 fn linux_provisional_warnings(run: &PerfRun) -> Vec<&'static str> {
     let mut warnings = Vec::new();
@@ -24,18 +26,30 @@ fn linux_provisional_warnings(run: &PerfRun) -> Vec<&'static str> {
              fps still-wall reading while MangoHud counted presents near 200 fps).",
         );
     }
-    if run.protocol.display_hz.is_none() || !run.has_metric("shown_fps") {
+    if run.protocol.display_hz.is_none() {
         warnings.push(
-            "Recorded before display-refresh shown_fps capping (display_hz / shown_fps missing): \
-             uncapped legs mix pacing models (apps drawing past the display's refresh rate rank \
-             beside display-paced apps).",
+            "Recorded before display-refresh shown_fps capping (display_hz missing): uncapped \
+             legs mix pacing models (apps drawing past the display's refresh rate rank beside \
+             display-paced apps).",
+        );
+    } else if run.any_subject_missing_shown_fps() {
+        warnings.push(
+            "One or more measured subjects in this run lack shown_fps; those subjects stay \
+             unranked instead of ranking raw drawn fps beside shown fps.",
         );
     }
-    if run.has_gpu_drawn_subject() && !run.has_metric("gpu_ms_per_frame") {
-        warnings.push(
-            "Recorded before per-frame GPU render time (gpu_ms_per_frame from Linux DRM fdinfo) \
-             was collected.",
-        );
+    if run.any_gpu_subject_missing_gpu_ms() {
+        if run.any_gpu_subject_has_gpu_ms() {
+            warnings.push(
+                "One or more GPU-drawn subjects in this run lack per-frame GPU render time \
+                 (gpu_ms_per_frame from Linux DRM fdinfo).",
+            );
+        } else {
+            warnings.push(
+                "Recorded before per-frame GPU render time (gpu_ms_per_frame from Linux DRM \
+                 fdinfo) was collected.",
+            );
+        }
     }
     warnings
 }
@@ -74,13 +88,7 @@ pub(super) fn LinuxProvisionalNotice(palette: Palette, run: Rc<PerfRun>) {
 }
 
 fn matches_profiled_linux_gauntlet(run: &PerfRun, scenario: &str) -> bool {
-    run.protocol.mangohud.is_some()
-        && matches!(scenario, "gauntlet" | "gauntlet-vsync")
-        && run.device.contains("i5-12400")
-        && run
-            .main
-            .as_deref()
-            .is_some_and(|sha| sha.starts_with("b311be024") || sha.starts_with("b7054bdf3"))
+    run.file == PROFILED_LINUX_GAUNTLET_RUN && matches!(scenario, "gauntlet" | "gauntlet-vsync")
 }
 
 #[composable]
@@ -94,16 +102,17 @@ pub(super) fn LinuxGauntletProfileNote(palette: Palette, run: Rc<PerfRun>, scena
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
         move || {
             Text(
-                "Gauntlet tier 16 CPU note (samarch-1 i5-12400, 1280 × 820 at scale 1, profiled \
-                 on framework b311be024): Cranpose runs near 62–64 fps on the 200 Hz display \
-                 because one CPU thread limits it (not a 60 Hz cap; GPU render time is 5.7 ms a \
-                 frame). The in-app stage timer (CRANPOSE_FRAME_STAGE_TELEMETRY_MS=0, 73 steady \
-                 frames) measures 15.7 ms/frame inside AppShell::update (scene rebuild 9.4 ms / \
-                 59.8%, layout 6.3 ms / 39.8%, dispatch 0.05 ms) and excludes first-frame \
-                 recomposition (95.5 ms CPU-only first screen) and outer frame/wgpu submit work. \
-                 Steady CPU-only callgrind (steady_frames, 20 frames after warmup, no GPU submit) \
-                 measures 65.6M instructions/frame: scene rebuild 44.3%, layout 23.5%, wgpu \
-                 packet collect 19.3%, recomposition 9.2%.",
+                "Gauntlet tier 16 CPU note (for this 2026-11-29 b4780d118 run; profiled on \
+                 samarch-1 i5-12400, 1280 × 820 at scale 1, framework b7054bdf3 / b311be024): \
+                 Cranpose runs near 62–64 fps on the 200 Hz display because one CPU thread \
+                 limits it (not a 60 Hz cap; GPU render time is 5.7 ms a frame). The in-app stage \
+                 timer (CRANPOSE_FRAME_STAGE_TELEMETRY_MS=0, 73 steady frames) measures 15.7 \
+                 ms/frame inside AppShell::update (scene rebuild 9.4 ms / 59.8%, layout 6.3 ms / \
+                 39.8%, dispatch 0.05 ms) and excludes first-frame recomposition (95.5 ms \
+                 CPU-only first screen) and outer frame/wgpu submit work. Steady CPU-only \
+                 callgrind (steady_frames, 20 frames after warmup, no GPU submit) measures 65.6M \
+                 instructions/frame: scene rebuild 44.3%, layout 23.5%, wgpu packet collect \
+                 19.3%, recomposition 9.2%.",
                 Modifier::empty(),
                 text_style(12.0, palette.muted, None),
             );
@@ -132,10 +141,10 @@ pub(super) fn CardHowItMeasures(palette: Palette, run: Rc<PerfRun>) {
 }
 
 fn format_seconds(seconds: f64) -> String {
-    if (seconds - seconds.round()).abs() < 1e-6 {
-        format!("{:.0}", seconds.round())
+    if seconds.fract() == 0.0 && seconds.abs() < 1e15 {
+        format!("{seconds:.0}")
     } else {
-        format!("{seconds:.1}")
+        seconds.to_string()
     }
 }
 
@@ -229,21 +238,39 @@ fn LinuxHowItMeasures(palette: Palette, run: Rc<PerfRun>) {
         .as_deref()
         .unwrap_or("uncapped (no wait: Vulkan IMMEDIATE, GL swap interval 0) and vsync (Vulkan FIFO, GL swap interval 1)");
     let span = span_sentence(&run.protocol);
-    let has_shown = run.protocol.display_hz.is_some() && run.has_metric("shown_fps");
-    let has_gpu = run.has_metric("gpu_ms_per_frame");
-    let headline = match (has_shown, run.protocol.display_hz) {
-        (true, Some(hz)) => format!(
+    let any_shown = run.has_metric("shown_fps");
+    let missing_shown = run.any_subject_missing_shown_fps();
+    let headline = match run.protocol.display_hz {
+        Some(hz) if any_shown && !missing_shown => format!(
             "shown fps caps each second's frames at {} Hz from the first frame on so pacing \
              models stay comparable; drawn fps appears beside it.",
             format_seconds(hz)
         ),
-        _ => "this run predates shown_fps capping, so bars show raw drawn updates/s with \
-              MangoHud presents beside them."
+        Some(hz) if any_shown => format!(
+            "bars rank by shown fps (each second capped at {} Hz from the first frame on); \
+             subjects without shown fps stay unranked and show \"no shown fps\" beside their \
+             drawn or MangoHud rate.",
+            format_seconds(hz)
+        ),
+        Some(hz) => format!(
+            "display refresh is {} Hz, so bars rank only by shown fps; no subject in this run \
+             recorded shown_fps, so measured subjects stay unranked with \"no shown fps\".",
+            format_seconds(hz)
+        ),
+        None => "this run predates display_hz / shown_fps capping, so bars show raw drawn \
+                 updates/s with MangoHud presents beside them."
             .to_string(),
     };
-    let cost = if has_gpu {
+    let cost = if !run.has_gpu_drawn_subject() {
+        "CPU ms per frame sums all threads of the app and the X server (no GPU-drawn subject in \
+         this run)."
+    } else if !run.any_gpu_subject_missing_gpu_ms() {
         "CPU ms per frame sums all threads of the app and the X server; GPU ms per frame reads \
          Linux DRM fdinfo (drm-engine-render)."
+    } else if run.any_gpu_subject_has_gpu_ms() {
+        "CPU ms per frame sums all threads of the app and the X server; GPU ms per frame reads \
+         Linux DRM fdinfo (drm-engine-render) where recorded (missing for one or more GPU-drawn \
+         subjects in this run)."
     } else {
         "CPU ms per frame sums all threads of the app and the X server (this run did not record \
          per-frame GPU render time)."

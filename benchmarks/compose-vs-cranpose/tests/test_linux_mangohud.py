@@ -145,6 +145,20 @@ HDMI-1 disconnected (normal left inverted right x axis y axis)
 DP-2 disconnected (normal left inverted right x axis y axis)
 """
 
+    DUAL_XRANDR = """Screen 0: minimum 320 x 200, current 4480 x 1440, maximum 16384 x 16384
+DP-1 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 597mm x 336mm
+   1920x1080     60.00 + 200.00*  144.00
+HDMI-1 connected 2560x1440+1920+0 (normal left inverted right x axis y axis) 597mm x 336mm
+   2560x1440     60.00*+
+"""
+
+    SAME_RATE_DUAL_XRANDR = """Screen 0: minimum 320 x 200, current 3840 x 1080, maximum 16384 x 16384
+DP-1 connected primary 1920x1080+0+0 (normal)
+   1920x1080     60.00*+
+HDMI-1 connected 1920x1080+1920+0 (normal)
+   1920x1080     60.00*+
+"""
+
     def test_the_run_names_the_mode_each_connected_output_shows(self):
         self.assertEqual(linux.current_modes(self.XRANDR), 'DP-1 1920 x 1080 at 200 Hz')
         self.assertEqual(linux.current_refresh_hz(self.XRANDR), 200.0)
@@ -152,6 +166,20 @@ DP-2 disconnected (normal left inverted right x axis y axis)
                                               'DP-1 disconnected (normal left inverted right)\n'))
         self.assertIsNone(linux.current_refresh_hz('Screen 0: minimum 320 x 200, current 1024 x 768\n'
                                                    'DP-1 disconnected (normal left inverted right)\n'))
+
+    def test_multi_monitor_refresh_hz_follows_the_windows_output_or_stays_unknown(self):
+        # Mismatched dual monitors without window geometry stay unknown (None).
+        self.assertIsNone(linux.current_refresh_hz(self.DUAL_XRANDR))
+        # Window on DP-1 gets 200 Hz; window on HDMI-1 gets 60 Hz.
+        self.assertEqual(linux.current_refresh_hz(self.DUAL_XRANDR, (100, 100, 1280, 820)), 200.0)
+        self.assertEqual(linux.current_refresh_hz(self.DUAL_XRANDR, (2000, 100, 1280, 820)), 60.0)
+        # Window straddling mismatched monitors stays unknown (None).
+        self.assertIsNone(linux.current_refresh_hz(self.DUAL_XRANDR, (1400, 100, 1280, 820)))
+        # Dual monitors with identical refresh rate resolve unambiguously even without window geometry.
+        self.assertEqual(linux.current_refresh_hz(self.SAME_RATE_DUAL_XRANDR), 60.0)
+        self.assertEqual(linux.report_refresh_hz([{'display_hz': 60.0}, {'display_hz': 60.0}], self.DUAL_XRANDR), 60.0)
+        self.assertIsNone(linux.report_refresh_hz([{'display_hz': 200.0}, {'display_hz': 60.0}], self.DUAL_XRANDR))
+        self.assertIsNone(linux.report_refresh_hz([{'display_hz': 200.0}, {'display_hz': None}], self.DUAL_XRANDR))
 
     def test_shown_fps_caps_each_second_at_the_displays_refresh_rate(self):
         launched = 10.0
@@ -296,7 +324,7 @@ class MeasureOutputIntegrationTest(unittest.TestCase):
                 stack.enter_context(patch.object(linux, 'resident_mb', lambda *_: 0.0))
                 stack.enter_context(patch.object(linux, 'attachments', lambda *_: ([], [])))
                 stack.enter_context(patch.object(linux, 'gpu_work', lambda *_: (0.0, [])))
-                stack.enter_context(patch.object(linux, 'window_size', lambda *_: None))
+                stack.enter_context(patch.object(linux, 'window_geometry', lambda *_: None))
                 stack.enter_context(patch.object(linux, 'outputs', lambda: {}))
                 leg = linux.measure('stub', args, None, stage, 'wall-stub-1-first-1', home)
                 log_text = (work / 'wall-stub-1-first-1.log').read_text()
@@ -388,9 +416,11 @@ time.sleep(10)
 
 class MeasureShownFpsIntegrationTest(unittest.TestCase):
     """Run real subprocesses through `linux.measure()` to verify shown_fps on
-    fractional durations and legs that stop early on the slow-second rule."""
+    fractional durations, legs stopped early on the slow-second rule, and
+    multi-monitor window placement."""
 
-    def _run_measure(self, script, run_s, refresh_hz=200.0, slow_seconds=None):
+    def _run_measure(self, script, run_s, refresh_hz=200.0, slow_seconds=None,
+                     xrandr=None, window_geom=(100, 100, 1280, 820), sleep_hook=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             out = root / 'out'
@@ -407,7 +437,7 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
             args = argparse.Namespace(
                 output=out, display=':0', xauthority=str(root / '.Xauthority'),
                 run=run_s, scenario='gauntlet', key='gauntlet', tier=16,
-                present='uncapped', refresh_hz=refresh_hz, scale={}, scanout=True,
+                present='uncapped', refresh_hz=refresh_hz, xrandr=xrandr, scale={}, scanout=True,
                 max_others=1.5, max_idle=0.9, max_idle_wait=1.0,
             )
 
@@ -420,12 +450,12 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
 
             class FakeControl:
                 def __init__(self, _app):
-                    self.stopped = type('E', (), {'set': lambda _self: None})()
+                    self.stopped = threading.Event()
 
                 def finish(self):
                     pass
 
-            with contextlib.ExitStack() as stack:
+            with ExitStack() as stack:
                 stack.enter_context(patch.dict(os.environ, {'PATH': f'{bin_dir}:{os.environ.get("PATH", "")}'}))
                 stack.enter_context(patch.dict(linux.APPS, {'testapp': [sys.executable, '-u', str(helper)]}))
                 stack.enter_context(patch.object(linux, 'Created', FakeCreated))
@@ -437,12 +467,14 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
                 stack.enter_context(patch.object(linux, 'resident_mb', lambda *_: 10.0))
                 stack.enter_context(patch.object(linux, 'attachments', lambda *_: ([], [])))
                 stack.enter_context(patch.object(linux, 'gpu_work', lambda *_: (0.0, [])))
-                stack.enter_context(patch.object(linux, 'window_size', lambda *_: '1280 x 820'))
+                stack.enter_context(patch.object(linux, 'window_geometry', lambda *_: window_geom))
                 stack.enter_context(patch.object(linux, 'outputs', lambda *_: {}))
                 stack.enter_context(patch.object(linux, 'scans_out', lambda *_: True))
                 stack.enter_context(patch.object(linux, 'Control', FakeControl))
                 if slow_seconds is not None:
                     stack.enter_context(patch.object(linux, 'SLOW_SECONDS', slow_seconds))
+                if sleep_hook is not None:
+                    stack.enter_context(patch.object(linux.time, 'sleep', sleep_hook))
                 return linux.measure('testapp', args, None, stage, 'leg-1', home)
 
     def test_fractional_duration_keeps_its_partial_second_in_shown_fps(self):
@@ -451,13 +483,16 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
             'print("PERF first_frame 10 ms", flush=True)\n'
             'for frame in range(1, 500):\n'
             '    print(f"PERF update {frame}", flush=True)\n'
-            '    time.sleep(0.01)\n'
+            '    time.sleep(0.02)\n'
         )
-        leg = self._run_measure(script, run_s=0.6, refresh_hz=200.0)
+        # 1.6 s run: one whole second plus a 0.6 s partial tail that MUST hold frames.
+        leg = self._run_measure(script, run_s=1.6, refresh_hz=200.0)
         self.assertFalse(leg['stopped'])
-        self.assertEqual(leg['fps_by_second'], [])
-        self.assertGreater(leg['frames'], 10)
-        # Below the 200 Hz cap, shown_fps keeps the partial 0.6 s bucket and matches drawn fps.
+        self.assertEqual(len(leg['fps_by_second']), 1)
+        tail_frames = [t for t in leg['frame_ms'] if t >= 1000.0]
+        self.assertGreaterEqual(len(tail_frames), 5, f'expected tail frames in partial second: {leg["frame_ms"]}')
+        dropped_tail_shown = round(sum(leg['fps_by_second']) / leg['run_s'], 1)
+        self.assertGreater(leg['shown_fps'], dropped_tail_shown)
         self.assertEqual(leg['shown_fps'], leg['fps'])
 
     def test_fractional_uncapped_leg_caps_partial_second_to_refresh_hz(self):
@@ -471,26 +506,77 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
             '    frame += 1\n'
         )
         leg = self._run_measure(script, run_s=0.6, refresh_hz=200.0)
+        self.assertEqual(leg['fps_by_second'], [])
         self.assertGreater(leg['fps'], 200.0)
         self.assertGreater(leg['shown_fps'], 0.0)
         self.assertLessEqual(leg['shown_fps'], 200.0)
 
     def test_leg_stopped_early_keeps_frames_in_final_partial_second(self):
-        # 2 fps (< SLOW_FPS=10) stops after SLOW_SECONDS=1 whole second since first frame;
-        # the actual run_s is fractional (> 1.0 s) and shown_fps must keep the tail frame.
+        # Emit first_frame + update 1 at ~0.25 s, then emit updates every 50 ms
+        # starting at ~2.05 s so every whole second from first ([0.25, 1.25) and
+        # [1.25, 2.25)) stays below SLOW_FPS=10. A single 0.45 s poll delay lands
+        # the slow-stop deadline at ~2.4 s, guaranteeing ~6-7 tail frames in [2.0, 2.4).
         script = (
             'import sys, time\n'
-            'time.sleep(0.15)\n'
-            'print("PERF first_frame 150 ms", flush=True)\n'
-            'for frame in range(1, 30):\n'
+            'start = time.monotonic()\n'
+            'time.sleep(0.25)\n'
+            'print("PERF first_frame 250 ms", flush=True)\n'
+            'print("PERF update 1", flush=True)\n'
+            'while time.monotonic() - start < 2.05:\n'
+            '    time.sleep(0.02)\n'
+            'for frame in range(2, 200):\n'
             '    print(f"PERF update {frame}", flush=True)\n'
-            '    time.sleep(0.4)\n'
+            '    time.sleep(0.05)\n'
         )
-        leg = self._run_measure(script, run_s=10.0, refresh_hz=200.0, slow_seconds=1)
+        real_sleep = linux.time.sleep
+        started_at = linux.time.monotonic()
+        delayed = [False]
+
+        def delay_poll(seconds):
+            if not delayed[0] and seconds == 0.05 and linux.time.monotonic() - started_at >= 1.9:
+                delayed[0] = True
+                real_sleep(0.45)
+                return
+            real_sleep(seconds)
+
+        leg = self._run_measure(script, run_s=10.0, refresh_hz=200.0, slow_seconds=1, sleep_hook=delay_poll)
         self.assertTrue(leg['stopped'])
         self.assertLess(leg['run_s'], 5.0)
-        self.assertGreaterEqual(leg['frames'], 2)
+        whole_s = int(leg['run_s'])
+        tail_frames = [t for t in leg['frame_ms'] if t >= whole_s * 1000.0]
+        self.assertGreater(len(tail_frames), 0, f'expected tail frames >= {whole_s * 1000} ms in {leg["frame_ms"]}')
+        dropped_tail_shown = round(sum(leg['fps_by_second']) / leg['run_s'], 1)
+        self.assertGreater(leg['shown_fps'], dropped_tail_shown)
         self.assertEqual(leg['shown_fps'], leg['fps'])
+
+    def test_dual_monitor_leg_uses_windows_output_or_omits_shown_fps_when_unknown(self):
+        script = (
+            'import sys, time\n'
+            'print("PERF first_frame 10 ms", flush=True)\n'
+            'frame = 1\n'
+            'end = time.monotonic() + 2.0\n'
+            'while time.monotonic() < end:\n'
+            '    print(f"PERF update {frame}", flush=True)\n'
+            '    frame += 1\n'
+        )
+        # Window on HDMI-1 (60 Hz) beside DP-1 (200 Hz) must cap at 60 Hz, not 200 Hz.
+        on_hdmi = self._run_measure(
+            script, run_s=0.6, refresh_hz=None, xrandr=DisplayTest.DUAL_XRANDR,
+            window_geom=(2000, 100, 1280, 820),
+        )
+        self.assertEqual(on_hdmi['display_hz'], 60.0)
+        self.assertGreater(on_hdmi['fps'], 200.0)
+        self.assertGreater(on_hdmi['shown_fps'], 0.0)
+        self.assertLessEqual(on_hdmi['shown_fps'], 60.0)
+
+        # Without window geometry on mismatched dual monitors, refresh rate stays unknown
+        # and shown_fps is omitted (None).
+        unknown = self._run_measure(
+            script, run_s=0.6, refresh_hz=None, xrandr=DisplayTest.DUAL_XRANDR,
+            window_geom=None,
+        )
+        self.assertIsNone(unknown['display_hz'])
+        self.assertIsNone(unknown['shown_fps'])
 
 
 if __name__ == '__main__':
