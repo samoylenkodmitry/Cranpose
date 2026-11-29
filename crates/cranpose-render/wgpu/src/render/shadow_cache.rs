@@ -10,6 +10,7 @@ use super::{expand_rect, mask_rect};
 use crate::{
     capture_hash::{CaptureWindow, hash_shadow_casters},
     effect_renderer::RoundedCompositeMask,
+    frame::StandInPixels,
     geometry::{DevicePixelBounds, anchored_device_rect, offscreen_byte_size},
     gpu_stats::FrameStats,
     idle_pool::IDLE_FRAMES,
@@ -38,6 +39,7 @@ struct CachedShadowSurface {
     byte_size: u64,
     // The last frame that drew the surface.
     used: u64,
+    pixels: StandInPixels,
 }
 
 // The surface a text's shadow drew last and the frame that drew it.
@@ -57,6 +59,7 @@ pub(super) struct ShadowSurfaces {
     owners: BoundedLruCache<NodeId, OwnedSurface>,
     bytes: u64,
     frame: u64,
+    interim_reads: u64,
 }
 
 impl ShadowSurfaces {
@@ -66,7 +69,12 @@ impl ShadowSurfaces {
             owners: BoundedLruCache::with_capacity_at_least_one(MAX_SHADOW_SURFACE_CACHE_ITEMS),
             bytes: 0,
             frame: 0,
+            interim_reads: 0,
         }
+    }
+
+    pub(super) fn interim_reads(&self) -> u64 {
+        self.interim_reads
     }
 
     pub(super) fn get(
@@ -77,6 +85,9 @@ impl ShadowSurfaces {
         let frame = self.frame;
         let cached = self.cache.get_mut(key)?;
         cached.used = frame;
+        if cached.pixels == StandInPixels::Interim {
+            self.interim_reads += 1;
+        }
         if let Some(owner) = owner {
             self.owners.push(
                 owner,
@@ -98,6 +109,7 @@ impl ShadowSurfaces {
         key: ShadowSurfaceCacheKey,
         target: Rc<OffscreenTarget>,
         owner: Option<NodeId>,
+        pixels: StandInPixels,
     ) -> Option<Rc<OffscreenTarget>> {
         let used = self.frame;
         // The push hands back the owner's earlier entry, or the least recently
@@ -124,6 +136,7 @@ impl ShadowSurfaces {
             target,
             byte_size,
             used,
+            pixels,
         };
         if let Some((_, replaced)) = self.cache.push(key, cached) {
             self.bytes = self.bytes.saturating_sub(replaced.byte_size);

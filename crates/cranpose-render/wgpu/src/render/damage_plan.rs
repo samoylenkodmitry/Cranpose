@@ -606,6 +606,7 @@ impl GpuRenderer {
         &mut self,
         plan: Option<FrameDamagePlan>,
         submitted: &Result<bool, String>,
+        stand_ins_at_start: crate::frame::StandInMark,
     ) -> Option<HeldWindow> {
         let plan = plan?;
         if plan.keeps_stand_ins() {
@@ -615,15 +616,17 @@ impl GpuRenderer {
             Ok(submitted) => *submitted || plan.repaint == Repaint::Nothing,
             Err(_) => false,
         };
-        let stand_ins = if self.frame_stats.drew_stand_in() || self.pipelines.stand_ins.kept() {
+        let drew_interim = self.stand_in_mark() != stand_ins_at_start;
+        let stand_ins = if self.frame_stats.drew_stand_in() || drew_interim {
             FrameStandIns::Drew
         } else {
             FrameStandIns::None
         };
-        // Without a placeholder, fallback triangles or an instant draw kept,
-        // the frame's stand-ins are general or universal pipelines, which
-        // draw the bytes of their specializations.
-        let pixels = if self.pipelines.stand_ins.kept() {
+        // Without a placeholder, fallback triangles, an instant draw or an
+        // interim cached read in this frame (or interim stand-ins kept from an
+        // earlier frame), any stand-ins are general or universal pipelines,
+        // which draw the bytes of their specializations.
+        let pixels = if drew_interim || plan.keeps_stand_ins() {
             StandInPixels::Interim
         } else {
             StandInPixels::Final

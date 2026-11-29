@@ -191,3 +191,87 @@ fn a_first_frame_draws_more_corners_than_one_index_range_holds() {
 fn a_first_frame_draws_gradients_with_their_colours() {
     assert_fallback_matches(support::record_mixed_scene);
 }
+
+#[test]
+fn fractional_coverage_edge_preserves_unquantized_color_precision() {
+    let side = 64u32;
+    let mut recording = cranpose_ui_graphics::CommandRecording::default();
+    let mut scope = DrawScopeDefault::new(Size::new(side as f32, side as f32), &mut recording);
+    scope.draw_rect_at(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: side as f32,
+            height: side as f32,
+        },
+        Brush::solid(Color::BLACK),
+    );
+    // 1. A 0.8 px stroke centered on `x = 20.5`: stroked pipelines are not
+    //    pre-warmed at startup, so the first frame renders through fallback
+    //    triangles with vertex coverage 0.8 (`0.1 * 0.8 * 255 = 20.4` -> 20;
+    //    pre-quantizing 0.1 to 26/255 before coverage would yield 20.8 -> 21).
+    // 2. A rounded rect with straight left edge at `x = 40.29`: at pixel
+    //    center `(40.5, 22.5)` the SDF smoothstep evaluates `t = 0.71`,
+    //    coverage `0.71^2 * (3 - 2*0.71) = 0.7965`: `0.1 * 0.7965 * 255 = 20.31`
+    //    -> byte 20 (pre-quantizing 0.1 to 26/255 would yield 20.71 -> byte 21).
+    scope.draw_rect_at_stroked(
+        Rect {
+            x: 20.5,
+            y: 12.0,
+            width: 12.0,
+            height: 20.0,
+        },
+        Brush::solid(Color(0.1, 0.3, 0.7, 1.0)),
+        Stroke::new(0.8),
+    );
+    scope.draw_round_rect_at(
+        Rect {
+            x: 40.29,
+            y: 12.0,
+            width: 16.0,
+            height: 20.0,
+        },
+        Brush::solid(Color(0.1, 0.3, 0.7, 1.0)),
+        cranpose_ui_graphics::CornerRadii::uniform(4.0),
+    );
+    let scene = LayerNode {
+        cache_policy: CachePolicy::None,
+        size: Size::new(side as f32, side as f32),
+        children: vec![RenderNode::DrawRun(DrawRunNode::new(
+            PrimitivePhase::BeforeChildren,
+            scope.into_primitives(),
+        ))],
+        ..LayerNode::default()
+    };
+    let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
+    support::wait_for_background_compiler_idle();
+    renderer.scene_mut().describe(&scene);
+    let fallback = renderer
+        .capture_frame_with_scale(side, side, 1.0)
+        .expect("fallback capture");
+    let stats = renderer.last_frame_stats().expect("frame statistics");
+    assert!(
+        stats.shape_pipeline_fallback_draws > 0,
+        "first frame must render through fallback triangles: {stats:?}"
+    );
+    let settled = support::capture_settled(&mut renderer, |renderer| {
+        renderer.scene_mut().describe(&scene);
+        renderer
+            .capture_frame_with_scale(side, side, 1.0)
+            .expect("settled capture")
+    });
+    let stroke_at = ((22 * side + 20) * 4) as usize;
+    assert_eq!(
+        fallback.pixels[stroke_at],
+        20,
+        "fallback edge must quantize once after coverage: {:?}",
+        &fallback.pixels[stroke_at..stroke_at + 4]
+    );
+    let edge_at = ((22 * side + 40) * 4) as usize;
+    assert_eq!(
+        settled.pixels[edge_at],
+        20,
+        "shape pipeline edge must preserve unquantized colour precision: {:?}",
+        &settled.pixels[edge_at..edge_at + 4]
+    );
+}

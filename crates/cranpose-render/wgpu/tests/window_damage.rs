@@ -1373,6 +1373,44 @@ fn a_still_page_over_a_stand_in_draws_nothing_until_a_pipeline_lands() {
     assert!(kept > 0, "no frame came before the shader landed");
 }
 
+#[test]
+fn a_settled_frame_after_a_pipeline_replaces_a_stand_in_draws_nothing_next() {
+    let Some((_lock, renderer)) = support::headless_renderer_parts_compiling_in_background_for(
+        wgpu::TextureFormat::Rgba8Unorm,
+    )
+    .map_err(|err| eprintln!("skipping (headless WGPU init failed): {err}"))
+    .ok() else {
+        return;
+    };
+    let mut harness = Harness::new(renderer, Scene::EarlyShader, 1.0, Keeper::Composition);
+    let whole = u64::from(WIDTH * HEIGHT);
+    let first = harness.frame(0);
+    assert!(
+        first.stats.placeholder_draws > 0 && first.stats.repainted_pixels == whole,
+        "first frame draws whole with the placeholder: {:?}",
+        first.stats
+    );
+    support::wait_for_background_compiler_idle();
+    let replaced = harness.frame(0);
+    assert!(
+        replaced.stats.pipelines_settled(),
+        "frame after background compiler settles must replace stand-ins: {:?}",
+        replaced.stats
+    );
+    support::assert_same_bytes("replaced frame", WIDTH, &replaced.kept, &replaced.direct);
+    for index in 0..3 {
+        let still = harness.frame(0);
+        let label = format!("still frame {index} after replacement: {:?}", still.stats);
+        assert!(still.stats.pipelines_settled(), "{label}");
+        assert_eq!(still.stats.repainted_pixels, 0, "{label}: drawn again");
+        assert_eq!(
+            still.stats.kept_stand_in_pixels, 0,
+            "{label}: stand-in kept"
+        );
+        support::assert_same_bytes(&label, WIDTH, &still.kept, &still.direct);
+    }
+}
+
 // A still page whose first frames draw a stand-in while a shader compiles,
 // in images that come cleared: the renderer keeps a copy from the first
 // small change after the shader landed, and no frame after that draws the

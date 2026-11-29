@@ -14,9 +14,14 @@ use support::{SIZE, record_mixed_scene, record_solid_scene};
 use crate::{shared_test_support, support};
 
 fn fixture_path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/record_path")
-        .join(format!("{name}.png"))
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/record_path");
+    if support::is_vulkan() {
+        let vulkan = base.join("vulkan").join(format!("{name}.png"));
+        if vulkan.exists() || std::env::var_os(support::WRITE_GOLDENS_ENV).is_some() {
+            return vulkan;
+        }
+    }
+    base.join(format!("{name}.png"))
 }
 
 fn scope(size: u32, recording: &mut CommandRecording) -> DrawScopeDefault<'_> {

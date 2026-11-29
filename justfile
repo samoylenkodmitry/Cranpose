@@ -710,7 +710,9 @@ test-ide:
     cargo test --profile ci -p cranpose-macros preview_tests::
     cargo test --profile ci -p cranpose --no-default-features --features desktop,preview -- embed::tests:: inspection::tests:: recomposition_inspection preview::tests:: desktop_launcher_uses_embed_endpoint_before_event_loop
 
-test-features: test-watchos test-localization
+test-features: test-watchos test-localization test-features-ui test-features-platform
+
+test-features-ui:
     cargo test --profile ci -p cranpose-core --features std-hash
     cargo test --profile ci -p cranpose-core --features internal
     cargo test --profile ci -p cranpose-core --features host-timers --test integration host_timers
@@ -721,6 +723,8 @@ test-features: test-watchos test-localization
     cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/hyphenation-embedded,cranpose-ui/text-hyphenation-embedded -- -D warnings
     cargo test --profile ci -p cranpose-ui --features southeast-asian-line-breaks --test integration thai_line_breaks
     cargo clippy -p cranpose-ui --all-targets --features southeast-asian-line-breaks -- -D warnings
+
+test-features-platform:
     # The pixel host alone builds the scene store without window damage.
     cargo test --profile ci -p cranpose-render-pixels
     cargo test --profile ci -p cranpose-render-pixels --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts

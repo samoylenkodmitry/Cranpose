@@ -392,17 +392,17 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         slot
     }
 
-    /// Closes the open arena chunk: a batch paints its draws since the last
-    /// cut and lays down the opaque interiors of all of its draws.
+    // Closes the open arena chunk and lays down its opaque interiors.
     fn close_chunk(&mut self, renderer: &mut GpuRenderer, binding: SegmentBinding) {
         let Some(open) = self.chunk.take() else {
             return;
         };
         let records = renderer.open_arena_records();
         let paint_start = self.arena_draws.len();
-        renderer.close_arena(open, &mut self.arena_draws);
+        renderer.cut_arena(open, &mut self.arena_draws);
         let end = self.arena_draws.len();
         self.mesh_arena(renderer, binding, paint_start..end);
+        renderer.close_arena(open, &mut self.arena_draws);
         if end == self.chunk_start {
             return;
         }

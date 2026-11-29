@@ -50,6 +50,15 @@ fn tab_lighting_at_zero_glow_leaves_the_page_untouched() {
     );
     let stats = renderer.last_frame_stats().expect("frame statistics");
     assert!(stats.shader_pixels > 0, "the lighting must have drawn");
+    if support::renders_copy_free() {
+        let differing = support::differing_pixels(WIDTH, &plain.pixels, &lit.pixels);
+        assert!(
+            differing.is_empty(),
+            "lighting at zero glow changed the page: {}",
+            support::describe_differing(&differing)
+        );
+        return;
+    }
     // Premultiplied SrcOver of `source * coverage` over `source` on 8-bit UNORM
     // targets can lose 1 LSB on antialiased rounded-corner pixels (`0 < coverage < 1`)
     // under fixed-point ROP blending (Vulkan/Mesa), while every full-coverage

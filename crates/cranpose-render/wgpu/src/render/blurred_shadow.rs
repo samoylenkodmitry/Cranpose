@@ -74,6 +74,7 @@ impl GpuRenderer {
         if !shape_only {
             self.frame_stats.record_shadow_text_blur_fallback();
         }
+        let mark = self.stand_in_mark();
         let source = self.render_shadow_source(
             frame,
             shadow,
@@ -82,6 +83,7 @@ impl GpuRenderer {
             root_scale,
             key.is_some(),
         )?;
+        let pixels = mark.pixels_until(self.stand_in_mark());
         let Some(key) = key else {
             return Some((source, false, content));
         };
@@ -96,7 +98,9 @@ impl GpuRenderer {
                 shadow.clip,
             );
         }
-        if let Some(replaced) = self.shadow_surfaces.insert(key, Rc::clone(&source), owner)
+        if let Some(replaced) = self
+            .shadow_surfaces
+            .insert(key, Rc::clone(&source), owner, pixels)
             && let Ok(target) = Rc::try_unwrap(replaced)
         {
             self.defer_offscreen_release(target);

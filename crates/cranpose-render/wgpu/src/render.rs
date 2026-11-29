@@ -1294,7 +1294,7 @@ impl GpuRenderer {
         self.warm_requested_shaders();
         self.pipelines.shape_pipelines.begin_frame();
         self.pipelines.recorder.begin_frame((width, height));
-        self.begin_kept_frame(packet.fresh_fill_limit);
+        let stand_ins_at_start = self.begin_kept_frame(packet.fresh_fill_limit);
         self.viewport_uniforms.begin_frame();
         self.run_store.begin_frame(gpu_stats_enabled());
         self.text.begin_text_glyph_run_frame();
@@ -1341,7 +1341,7 @@ impl GpuRenderer {
         self.record_pool_sizes(&submit.executor);
         self.effect_renderer
             .merge_and_reset_debug_counters(&self.frame_stats);
-        returns.held = self.keep_window(plan, &submitted);
+        returns.held = self.keep_window(plan, &submitted, stand_ins_at_start);
         let result = submitted.map(drop);
         submit.executor.reset_upload_allocators();
         self.close_frame_stats(submit);
