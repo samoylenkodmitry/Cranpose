@@ -27,27 +27,30 @@ function fetchFile() {
         .then((response) => (response.ok ? response.arrayBuffer() : null))
         .catch(() => null);
 }
-let adapter;
+let probe;
 export function firstScreenWebGpu() {
-    if (!adapter) {
-        adapter = navigator.gpu
-            ? Promise.resolve()
-                .then(() => navigator.gpu.requestAdapter())
-                .then((found) => !!found, () => false)
-            : Promise.resolve(false);
-        adapter.then((found) => { if (!found) fetchFile(); });
+    if (!probe) {
+        probe = Promise.resolve()
+            .then(() => navigator.gpu
+                ? Promise.resolve(navigator.gpu.requestAdapter()).then((a) => (a ? "ok" : "null"))
+                : "no-api")
+            .catch((e) => "error:" + (e?.name && e?.message ? `${e.name}: ${e.message}` : e?.message || String(e)));
+        probe.then((status) => { if (status !== "ok") fetchFile(); });
     }
-    return adapter;
+    return probe;
 }
 const backend = new URLSearchParams(location.search).get("backend");
-if (backend === "gl" || (backend !== "webgpu" && !navigator.gpu)) fetchFile();
+let hasGpuApi = false;
+try { hasGpuApi = !!navigator.gpu; } catch (_) {}
+if (backend === "gl" || (backend !== "webgpu" && !hasGpuApi)) fetchFile();
 else if (backend !== "webgpu") requestAnimationFrame(() => requestAnimationFrame(firstScreenWebGpu));
 export function firstScreenGlsl() {
     return file;
 }
 "#)]
 extern "C" {
-    // Whether the browser gave the page a WebGPU adapter, asked once.
+    // Outcome of the snippet's single WebGPU adapter request (`"ok"`, `"no-api"`,
+    // `"null"`, or `"error:<message>"`).
     #[wasm_bindgen(js_name = firstScreenWebGpu)]
     fn webgpu_adapter() -> js_sys::Promise;
 
@@ -82,10 +85,7 @@ pub(super) async fn take() {
     }
 }
 
-// Whether the browser gave the page a WebGPU adapter, from the snippet's one
-// adapter request.
-pub(super) async fn has_webgpu_adapter() -> bool {
-    wasm_bindgen_futures::JsFuture::from(webgpu_adapter())
-        .await
-        .is_ok_and(|found| found.is_truthy())
+// The snippet's single WebGPU adapter request promise.
+pub(super) fn webgpu_adapter_promise() -> js_sys::Promise {
+    webgpu_adapter()
 }
