@@ -331,12 +331,29 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), viewWillAppear: animated] };
             with_own_session(self, |session| {
                 session.document = None;
+                // The board's view left the root when the board hid.
+                if session.view.superview().is_none()
+                    && let Some(root) = self.view()
+                {
+                    // The host may have changed the board's height meanwhile.
+                    session.view.setFrame(root.bounds());
+                    root.addSubview(&session.view);
+                }
                 // The board left its surface when it hid; the layout makes one again.
                 session.view.setNeedsLayout();
             });
-            self.read_field();
             self.start_frames();
             with_keyboard(|keyboard| keyboard.set_visible(true));
+        }
+
+        // The text proxy can read freed state in viewWillAppear when UIKit
+        // shows the board again soon after it hid: an iPhone 17 Pro Max
+        // crashed within ten shows two seconds apart. By viewDidAppear the
+        // proxy holds the field's state; thirty shows ran clean.
+        #[unsafe(method(viewDidAppear:))]
+        fn view_did_appear(&self, animated: bool) {
+            let _: () = unsafe { msg_send![super(self), viewDidAppear: animated] };
+            self.read_field();
         }
 
         #[unsafe(method(viewDidDisappear:))]
@@ -351,6 +368,17 @@ define_class!(
             if own.is_some() {
                 // A hidden board keeps no surface images.
                 with_keyboard(KeyboardState::surface_destroyed);
+            }
+            // UIKit keeps the root view of a controller it let go, and the
+            // board's view in it would keep its layer's images: on an iPhone
+            // 17 Pro Max ten shows held about 55 MB more GPU memory. The
+            // board's view leaves the root.
+            if let Some(root) = self.view() {
+                for view in root.subviews() {
+                    if view.isKindOfClass(KeyboardView::class()) {
+                        view.removeFromSuperview();
+                    }
+                }
             }
         }
 
