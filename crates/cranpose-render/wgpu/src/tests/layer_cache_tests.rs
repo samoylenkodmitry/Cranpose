@@ -212,6 +212,36 @@ fn a_raster_no_frame_reads_for_the_idle_frames_is_released() {
 }
 
 #[test]
+fn idle_rasters_stay_within_the_idle_floor() {
+    let (_lock, device, _queue) = upload_test_device();
+    let mut cache = LayerCache::new();
+    // room for two rasters of eight pixels, not three
+    cache.set_idle_floor(offscreen_byte_size(8, 1) * 2);
+    for index in 1..=3 {
+        cache.insert(
+            key(index),
+            Retained::surface(texture(&device, 8), StandInPixels::Final),
+            None,
+        );
+    }
+    for _ in 0..=IDLE_FRAMES * 2 {
+        cache.end_frame();
+    }
+    assert_eq!(cache.len(), 2, "idle rasters leave only down to the floor");
+    assert!(
+        cache.get(&key(1)).is_none(),
+        "the oldest idle raster leaves"
+    );
+    assert!(cache.get(&key(2)).is_some());
+    assert!(cache.get(&key(3)).is_some());
+    cache.set_idle_floor(0);
+    for _ in 0..=IDLE_FRAMES {
+        cache.end_frame();
+    }
+    assert_eq!(cache.len(), 0, "with no floor every idle raster leaves");
+}
+
+#[test]
 fn a_texture_over_the_budget_is_refused_without_evicting_anything() {
     let (_lock, device, _queue) = upload_test_device();
     let bytes = offscreen_byte_size(64, 1);

@@ -66,10 +66,12 @@ impl KeyboardWindow for KeyboardLayer {
 
     // iOS ends a keyboard extension past about 177 MB. A start that fills
     // every key afresh reached 159 to 167 MB on an iPhone 17 Pro Max with
-    // no limit, and 125 to 138 MB with this one.
+    // no limit, and 125 to 138 MB with this one. The idle bytes keep a
+    // keyboard's pages in the cache between switches.
     const FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFillLimit {
         fills: NonZeroU32::new(12).unwrap(),
         span: Duration::from_secs(2),
+        idle_bytes: 32 * 1024 * 1024,
     });
 
     fn same(&self, other: &Self) -> bool {

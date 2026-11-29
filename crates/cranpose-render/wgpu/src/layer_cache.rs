@@ -157,6 +157,9 @@ pub(crate) struct LayerCache {
     /// at the frame's end, so the texture goes back to its pool.
     sparse: Vec<usize>,
     max_bytes: u64,
+    // The bytes idle rasters stay within: one no frame read for
+    // [`IDLE_FRAMES`] leaves only while the cache holds more.
+    idle_floor: u64,
     frame: u64,
     // Reads of entries that may hold a stand-in: a layer drawn from one
     // holds it too.
@@ -177,6 +180,7 @@ impl LayerCache {
             retired: Vec::new(),
             sparse: Vec::new(),
             max_bytes,
+            idle_floor: 0,
             frame: 0,
             interim_reads: 0,
             fills: FillBudget::default(),
@@ -246,17 +250,22 @@ impl LayerCache {
         true
     }
 
-    /// Ends a frame, releasing every raster no frame has read for
-    /// [`IDLE_FRAMES`].
+    pub(crate) fn set_idle_floor(&mut self, bytes: u64) {
+        self.idle_floor = bytes;
+    }
+
+    /// Ends a frame, releasing the rasters no frame has read for
+    /// [`IDLE_FRAMES`], down to the idle floor.
     pub(crate) fn end_frame(&mut self) {
         self.fills.end_frame();
         self.disk.end_frame();
         self.frame += 1;
         let oldest_kept = self.frame.saturating_sub(IDLE_FRAMES);
-        while self
-            .entries
-            .peek_lru()
-            .is_some_and(|(_, entry)| entry.used < oldest_kept)
+        while self.ledger.bytes > self.idle_floor
+            && self
+                .entries
+                .peek_lru()
+                .is_some_and(|(_, entry)| entry.used < oldest_kept)
         {
             let Some((_, idle)) = self.entries.pop_lru() else {
                 break;
