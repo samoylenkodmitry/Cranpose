@@ -12,8 +12,8 @@ use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 
 use super::{
     backend_preference::{
-        WebBackendPreference, instance_backends, limit_webgl_extensions, requested_web_backend,
-        required_limits_for_web_backend,
+        limit_webgl_extensions, requested_web_backend, required_limits_for_web_backend,
+        resolve_web_backend,
     },
     canvas_presenter::CanvasPresenter,
     pipeline_landing::{GpuTarget, PipelineLanding},
@@ -207,6 +207,34 @@ impl PlatformFrameDriver for WebPlatformFrameDriver<'_> {
     }
 }
 
+async fn create_web_instance(
+    window: &web_sys::Window,
+    document: &web_sys::Document,
+    canvas: &HtmlCanvasElement,
+    gpu_requirements: crate::GpuRequirements,
+) -> Result<
+    (
+        super::backend_preference::WebBackendPreference,
+        wgpu::Instance,
+    ),
+    JsValue,
+> {
+    let preference = requested_web_backend(window);
+    let resolved = match resolve_web_backend(window, document, preference).await {
+        Ok(backend) => backend,
+        Err(failure) => {
+            return Err(super::no_gpu::show_startup_error(
+                window, document, canvas, &failure,
+            ));
+        }
+    };
+    limit_webgl_extensions(gpu_requirements);
+    let mut descriptor =
+        wgpu::InstanceDescriptor::new_with_display_handle(Box::new(BrowserDisplayHandle));
+    descriptor.backends = resolved.wgpu_backends();
+    Ok((preference, wgpu::Instance::new(descriptor)))
+}
+
 /// Runs a web Compose application with wgpu rendering.
 ///
 /// Called by `AppLauncher::run_web()`. This is the framework-level
@@ -255,17 +283,8 @@ pub async fn run(
     let (css_width, css_height) = canvas_css_size(&canvas);
     let width = css_width.round() as u32;
     let height = css_height.round() as u32;
-    let backend_preference = requested_web_backend(&window);
-    limit_webgl_extensions(settings.gpu_requirements);
-    let mut instance_desc =
-        wgpu::InstanceDescriptor::new_with_display_handle(Box::new(BrowserDisplayHandle));
-    instance_desc.backends = instance_backends(backend_preference);
-    let instance = match backend_preference {
-        WebBackendPreference::Auto => super::backend_preference::auto_instance(instance_desc).await,
-        WebBackendPreference::WebGpu | WebBackendPreference::Gl => {
-            wgpu::Instance::new(instance_desc)
-        }
-    };
+    let (backend_preference, instance) =
+        create_web_instance(&window, &document, &canvas, settings.gpu_requirements).await?;
 
     // Sized before its context exists, the canvas gets its drawing buffer
     // at this size; sized after, WebGL makes it again.

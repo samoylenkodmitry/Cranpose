@@ -344,6 +344,11 @@
         function showFailure(error) {
             const message = error instanceof Error ? error.message : String(error);
             updateAppState('error', { error: message });
+            if (error && error.cranposeStartupError) {
+                bootSurface.style.display = 'none';
+                bootSurface.setAttribute('aria-hidden', 'true');
+                return;
+            }
             errorMessage.textContent = message;
         }
 
@@ -616,18 +621,6 @@
                 // and WebGPU, so the missing WebAssembly names the cause.
                 if (typeof WebAssembly !== 'object') {
                     throw new Error('This browser runs no WebAssembly. Safari turns WebAssembly off in Lockdown Mode. Turn Lockdown Mode off for this site in Safari’s Website Settings.');
-                }
-                const hasWebGpu = 'gpu' in navigator;
-                const probeCanvas = document.createElement('canvas');
-                const hasWebGl2 = !!probeCanvas.getContext('webgl2');
-                if (backend === 'webgpu' && !hasWebGpu) {
-                    throw new Error('WebGPU is unavailable. Reload without the WebGPU override.');
-                }
-                if (backend === 'gl' && !hasWebGl2) {
-                    throw new Error('WebGL2 is unavailable in this browser.');
-                }
-                if (!hasWebGpu && !hasWebGl2) {
-                    throw new Error('This browser does not provide WebGPU or WebGL2.');
                 }
 
                 console.log(`Graphics startup preference: backend=${backend}`);
