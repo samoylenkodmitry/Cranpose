@@ -160,7 +160,7 @@ fn a_shared_surface_view_registers_its_own_crop_and_leaves_with_its_composable()
                     SubspaceModifier::new()
                         .size(480.0, 270.0)
                         .offset(0.0, 0.0, 40.0),
-                    |_| {},
+                    |_, _| {},
                 );
             }
         });
@@ -262,9 +262,12 @@ fn a_ray_on_a_shared_surface_view_delivers_events_in_the_views_dp_without_reachi
                 SubspaceModifier::new()
                     .size(480.0, 270.0)
                     .offset(0.0, 0.0, 40.0),
-                move |callbacks| {
+                move |callbacks, placement| {
                     let view_cb = Rc::clone(&view_cb);
-                    let scope = SpatialExternalSurfaceViewScope { callbacks };
+                    let scope = SpatialExternalSurfaceViewScope {
+                        callbacks,
+                        placement,
+                    };
                     scope.on_pointer_event(move |event| record(&view_cb, &event));
                 },
             );
@@ -322,4 +325,81 @@ fn a_ray_on_a_shared_surface_view_delivers_events_in_the_views_dp_without_reachi
         &owner_ev,
         &[(PointerEventKind::Enter, [830.0, 270.0], false)],
     );
+}
+
+#[test]
+fn surface_placement_updates_pose_size_and_source_rect_without_recomposing() {
+    let compositions = Rc::new(std::cell::Cell::new(0u32));
+    let held: Rc<RefCell<Option<(Space, SurfacePlacement)>>> = Rc::new(RefCell::new(None));
+    let (keep, count) = (Rc::clone(&held), Rc::clone(&compositions));
+    let mut robot = create_headless_robot_test(500, 400, move || {
+        count.set(count.get() + 1);
+        let space = remember(Space::new).with(Clone::clone);
+        let keep = Rc::clone(&keep);
+        CompositionLocalProvider([local_space().provides(Some(space.clone()))], move || {
+            let space = space.clone();
+            let keep = Rc::clone(&keep);
+            SpatialExternalSurface(
+                StereoMode::Mono,
+                SubspaceModifier::new().size(1600.0, 900.0),
+                SuperSamplingPattern::None,
+                Sharpening::Normal,
+                None,
+                move |scope| {
+                    keep.replace(Some((space.clone(), scope.placement())));
+                },
+            );
+        });
+    });
+    robot.wait_for_idle();
+    let (space, placement) = held.take().expect("the content composed");
+    let before = compositions.get();
+
+    // Updating pose, size and source_rect through SurfacePlacement takes effect immediately and
+    // triggers zero recompositions.
+    let moved_pose = Pose::at([0.2, 0.1, -0.4]);
+    let crop = Some([0.4, 0.4, 0.6, 0.6]);
+    placement.set(moved_pose, [960.0, 540.0], crop);
+    robot.wait_for_idle();
+    assert_eq!(compositions.get(), before);
+    let shown = surfaces(&space);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].size(), [960.0, 540.0]);
+    let expected = [0.2, 0.1, -1.4];
+    assert!(
+        shown[0]
+            .pose
+            .position
+            .iter()
+            .zip(expected)
+            .all(|(a, b)| (a - b).abs() < 1e-5),
+        "{:?}",
+        shown[0].pose.position
+    );
+    assert_eq!(
+        shown[0].kind,
+        PanelKind::Surface(SurfacePicture {
+            stereo_mode: StereoMode::Mono,
+            sampling: SuperSamplingPattern::None,
+            sharpening: Sharpening::Normal,
+            source_rect: crop,
+            origin: SurfaceOrigin::Own,
+        })
+    );
+
+    // Individual setters also update without recomposing.
+    placement.set_source_rect(None);
+    placement.set_size(800.0, 450.0);
+    placement.set_pose(Pose::at([0.0, 0.0, 0.0]));
+    robot.wait_for_idle();
+    assert_eq!(compositions.get(), before);
+    let reset = surfaces(&space);
+    assert_eq!(reset[0].size(), [800.0, 450.0]);
+    assert!(matches!(
+        reset[0].kind,
+        PanelKind::Surface(SurfacePicture {
+            source_rect: None,
+            ..
+        })
+    ));
 }

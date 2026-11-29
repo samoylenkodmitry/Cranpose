@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 use cranpose::{ExternalSurface, PointerEvent, prelude::*};
 
 use crate::{
-    Sharpening, StereoMode, SubspaceModifier, SuperSamplingPattern,
+    Sharpening, StereoMode, SubspaceModifier, SuperSamplingPattern, SurfacePlacement,
     callback_slot::{Callback, invoke},
     space::{SurfaceKey, SurfaceOrigin, SurfacePicture, local_space, local_subspace_origin},
     subspace_modifier::DEFAULT_PANEL_SIZE,
@@ -34,9 +34,16 @@ impl PartialEq for Callbacks {
 /// Jetpack XR's `SpatialExternalSurfaceScope`.
 pub struct SpatialExternalSurfaceScope {
     callbacks: Callbacks,
+    placement: SurfacePlacement,
 }
 
 impl SpatialExternalSurfaceScope {
+    /// Returns a handle that updates this surface's pose, size and crop in the frame loop without
+    /// recomposing.
+    pub fn placement(&self) -> SurfacePlacement {
+        self.placement.clone()
+    }
+
     /// Sets the callback that receives the surface once the headset has made it, on the
     /// thread of the composition. A decoder or a camera writes into the surface from any thread.
     /// Jetpack XR's `onSurfaceCreated`.
@@ -69,9 +76,16 @@ impl SpatialExternalSurfaceScope {
 /// Jetpack XR has no counterpart.
 pub struct SpatialExternalSurfaceViewScope {
     callbacks: Callbacks,
+    placement: SurfacePlacement,
 }
 
 impl SpatialExternalSurfaceViewScope {
+    /// Returns a handle that updates this view's pose, size and crop in the frame loop without
+    /// recomposing.
+    pub fn placement(&self) -> SurfacePlacement {
+        self.placement.clone()
+    }
+
     /// Sets the callback that receives the pointer events of a controller's ray on the view, in
     /// dp from the view's top left corner. See [`SpatialExternalSurfaceScope::on_pointer_event`].
     pub fn on_pointer_event(&self, callback: impl FnMut(PointerEvent) + 'static) {
@@ -126,7 +140,12 @@ pub fn SpatialExternalSurface(
             origin: SurfaceOrigin::Own,
         },
         modifier,
-        move |callbacks| content(&SpatialExternalSurfaceScope { callbacks }),
+        move |callbacks, placement| {
+            content(&SpatialExternalSurfaceScope {
+                callbacks,
+                placement,
+            });
+        },
     );
 }
 
@@ -168,7 +187,12 @@ pub fn SpatialExternalSurfaceView(
             origin: SurfaceOrigin::Shared(key),
         },
         modifier,
-        move |callbacks| content(&SpatialExternalSurfaceViewScope { callbacks }),
+        move |callbacks, placement| {
+            content(&SpatialExternalSurfaceViewScope {
+                callbacks,
+                placement,
+            });
+        },
     );
 }
 
@@ -176,7 +200,7 @@ pub fn SpatialExternalSurfaceView(
 fn PlacedSurface(
     picture: SurfacePicture,
     modifier: SubspaceModifier,
-    register: impl FnOnce(Callbacks) + 'static,
+    register: impl FnOnce(Callbacks, SurfacePlacement) + 'static,
 ) {
     let size = modifier.size_or(DEFAULT_PANEL_SIZE);
     let Some(space) = local_space().current() else {
@@ -199,7 +223,7 @@ fn PlacedSurface(
     space.set_point_source(id, modifier.attached_point_source());
     space.set_resizable(id, modifier.resize());
     let callbacks = remember(Callbacks::default).with(Clone::clone);
-    register(callbacks.clone());
+    register(callbacks.clone(), SurfacePlacement::new(space.clone(), id));
     // The sink is made once and stays while the content sets a pointer callback. A surface with
     // no callback takes no pointer events.
     let sink = remember({

@@ -470,6 +470,30 @@ impl Space {
         );
     }
 
+    // Moves, resizes or crops a surface panel directly in the frame loop without recomposing.
+    pub(crate) fn update_surface(&self, id: u64, update: crate::surface_placement::SurfaceUpdate) {
+        let mut entries = self.inner.entries.borrow_mut();
+        let Some(entry) = entries.iter_mut().find(|entry| entry.slot.id == id) else {
+            return;
+        };
+        if let PanelKind::Surface(picture) = &mut entry.slot.kind {
+            if let Some(rect) = update.source_rect {
+                picture.source_rect = rect;
+            }
+            if let Some(size) = update.size {
+                entry.slot.atlas = [entry.slot.atlas[0], entry.slot.atlas[1], size[0], size[1]];
+                entry.slot.room = size;
+            }
+            if let Some(pose) = update.pose {
+                if let Some(follow) = &mut entry.follow {
+                    follow.local = pose;
+                }
+                entry.carried = None;
+                entry.slot.pose = entry.origin.then(&pose);
+            }
+        }
+    }
+
     // Registers the volume `panel` with a box of `size` dp (width, height and depth) centered at
     // `pose`, in a subspace whose origin is `origin`. It takes no room in the atlas.
     #[cfg(test)]
@@ -537,7 +561,7 @@ impl Space {
                 };
                 // A room is the size or a multiple of ROOM_STEP, so two equal rooms compare equal
                 #[expect(clippy::float_cmp, reason = "a room is not a computed float")]
-                let changed = slot.room != room;
+                let changed = kind == PanelKind::Content && slot.room != room;
                 slot.room = room;
                 (index, changed)
             }
