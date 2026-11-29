@@ -320,6 +320,31 @@ time.sleep(10)
         with self.assertRaisesRegex(RuntimeError, 'incomplete PERF update'):
             self.run_measured(writer, run_s=0.25)
 
+    def test_measure_fails_when_an_unfinished_update_has_no_newline_before_stop(self):
+        # Without a newline, the reader only receives `PERF update ` after
+        # `app.stop()` ends the child past the deadline; it must still fail.
+        writer = """import os, time
+os.write(2, b'PERF first_frame\\n')
+os.write(2, b'PERF update 1\\n')
+os.write(2, b'PERF update ')
+time.sleep(10)
+"""
+        with self.assertRaisesRegex(RuntimeError, 'incomplete PERF update'):
+            self.run_measured(writer, run_s=0.25)
+
+    def test_measure_fails_when_noise_integer_makes_a_split_update_ambiguous(self):
+        writer = """import os, time
+os.write(2, b'PERF first_frame\\n')
+os.write(2, b'PERF update 1\\n')
+os.write(2, b'PERF update [2026-11-29 02:18:27.974] [MANGOHUD] [error] split\\n')
+os.write(2, b'999\\n')
+os.write(2, b'2\\n')
+os.write(2, b'PERF update 3\\n')
+time.sleep(10)
+"""
+        with self.assertRaisesRegex(RuntimeError, 'ambiguous PERF update continuation'):
+            self.run_measured(writer)
+
 
 if __name__ == '__main__':
     unittest.main()

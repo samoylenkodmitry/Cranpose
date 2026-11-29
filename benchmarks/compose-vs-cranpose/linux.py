@@ -541,14 +541,19 @@ UPDATE_LINE = re.compile(r'PERF update (\d+)(?=$|[\s\[(])')
 SPLIT_FRAME = re.compile(r'^(\d+)(?:\s*$|([\[(].*))')
 
 
-def split_frame(line, last_frame):
+def split_frame(line, expected):
     """The frame number and trailing text from the continuation line of a split
-    `PERF update ` record, or None when `line` is unrelated stderr."""
+    `PERF update ` record, or None when `line` is unrelated stderr. Raises
+    `ValueError` when a candidate continuation does not match `expected`."""
     if match := SPLIT_FRAME.match(line):
-        return int(match.group(1)), (match.group(2) or '').strip()
-    if last_frame is not None and (match := re.match(r'^(\d+)([^\d\s.:/xX-].*)$', line)):
-        if int(match.group(1)) == last_frame + 1:
-            return int(match.group(1)), match.group(2).strip()
+        frame = int(match.group(1))
+        if frame != expected:
+            raise ValueError(f'ambiguous PERF update continuation {frame}, expected {expected}: {line!r}')
+        return frame, (match.group(2) or '').strip()
+    if match := re.match(r'^(\d+)([^\d\s.:/xX-].*)$', line):
+        frame = int(match.group(1))
+        if frame == expected:
+            return frame, match.group(2).strip()
     return None
 
 
@@ -586,8 +591,8 @@ class App:
                     stamp = time.monotonic()
                     line = raw.decode(errors='replace').rstrip('\r\n')
                     if self.pending_update is not None:
-                        last_frame = self.updates[-1][1] if self.updates else None
-                        if continued := split_frame(line, last_frame):
+                        expected = (self.updates[-1][1] + 1) if self.updates else 1
+                        if continued := split_frame(line, expected):
                             frame, line = continued
                             self.updates.append((self.pending_update[0], frame))
                             self.pending_update = None
@@ -771,7 +776,7 @@ def measure(name, args, server, stage, label, home):
         created.close()
     if app.read_error is not None:
         raise RuntimeError(f'{name} output reader failed: {app.read_error}')
-    if app.pending_update is not None and app.pending_update[0] < launched + run_s:
+    if app.pending_update is not None:
         raise RuntimeError(f'{name} output reader saw an incomplete PERF update: {app.pending_update[1]!r}')
     logs = sorted(path for path in folder.glob('*.csv') if not path.name.endswith('_summary.csv'))
     system, rows = read_log(logs[0].read_text()) if logs else ({}, [])
