@@ -5,7 +5,7 @@ use cranpose_render_common::{
         DrawCommandId, DrawRunNode, LayerNode, PrimitivePhase, ProjectiveTransform, RenderNode,
     },
 };
-use cranpose_render_wgpu::{RenderStatsSnapshot, WgpuRenderer};
+use cranpose_render_wgpu::{FrameDamage, RenderStatsSnapshot, WgpuRenderer};
 use cranpose_ui_graphics::{
     Brush, Color, CornerRadii, DrawPlacement, DrawScope, DrawScopeDefault, GraphicsLayer, Point,
     Rect, RenderEffect, Size, Stroke, TileMode,
@@ -30,7 +30,6 @@ enum First {
     Radial,
     RadialFiveStops,
     Solid,
-    HalfGrey,
     OtherRadial,
     TranslucentStop,
     RepeatedTile,
@@ -119,7 +118,6 @@ fn primitives(spec: Spec, phase: u32) -> Vec<cranpose_ui_graphics::DrawPrimitive
             TileMode::Clamp,
         )),
         First::Solid => scope.draw_rect(Brush::solid(Color::from_rgb_u8(11, 10, 26))),
-        First::HalfGrey => scope.draw_rect(Brush::solid(Color(0.5, 0.5, 0.5, 1.0))),
         First::TranslucentStop => scope.draw_rect(radial(
             vec![
                 (0.0, Color::from_rgb_u8(24, 20, 46)),
@@ -465,37 +463,146 @@ fn a_solid_fill_over_the_whole_page_is_cleared_to_instead_of_drawn() {
     }
 }
 
+fn point_three_page_with_spot(spot_x: f32) -> LayerNode {
+    let page = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: FRAME_WIDTH as f32,
+        height: FRAME_HEIGHT as f32,
+    };
+    let mut recording = cranpose_ui_graphics::CommandRecording::default();
+    let mut scope = DrawScopeDefault::new(Size::new(page.width, page.height), &mut recording);
+    scope.draw_rect(Brush::solid(Color(0.3, 0.3, 0.3, 1.0)));
+    let background = RenderNode::Layer(Box::new(shared_test_support::layer_node(
+        page,
+        ProjectiveTransform::identity(),
+        GraphicsLayer::default(),
+        vec![RenderNode::DrawRun(DrawRunNode::for_command(
+            PrimitivePhase::BeforeChildren,
+            Some(DrawCommandId {
+                node_id: NodeId(7),
+                command_index: 0,
+                placement: DrawPlacement::Behind,
+            }),
+            scope.into_primitives(),
+        ))],
+    )));
+    let mut spot_recording = cranpose_ui_graphics::CommandRecording::default();
+    let mut spot_scope = DrawScopeDefault::new(Size::new(24.0, 24.0), &mut spot_recording);
+    spot_scope.draw_rect(Brush::solid(Color::from_rgb_u8(200, 80, 60)));
+    let spot = RenderNode::Layer(Box::new(shared_test_support::layer_node(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 24.0,
+            height: 24.0,
+        },
+        ProjectiveTransform::translation(spot_x, 50.0),
+        GraphicsLayer::default(),
+        vec![RenderNode::DrawRun(DrawRunNode::for_command(
+            PrimitivePhase::BeforeChildren,
+            Some(DrawCommandId {
+                node_id: NodeId(8),
+                command_index: 0,
+                placement: DrawPlacement::Behind,
+            }),
+            spot_scope.into_primitives(),
+        ))],
+    )));
+    support::page_graph(FRAME_WIDTH, FRAME_HEIGHT, vec![background, spot])
+}
+
 #[test]
-fn a_half_level_grey_page_fill_clears_to_the_snapped_byte() {
-    let Some(mut pair) = Pair::new() else {
-        return;
-    };
-    let page = u64::from(FRAME_WIDTH) * u64::from(FRAME_HEIGHT);
-    let spec = Spec {
-        stars: 0,
-        ..Spec::of(First::HalfGrey).covering_page()
-    };
-    let cleared = support::capture_graph_with_scale(
-        &mut pair.cached,
-        &graph(spec, 0),
+fn a_point_three_page_fill_matches_between_full_and_partial_frames() {
+    let mut renderer =
+        match support::headless_renderer_with_display_format(wgpu::TextureFormat::Rgba8Unorm) {
+            Ok(renderer) => renderer,
+            Err(err) => {
+                eprintln!("skipping (headless WGPU init failed): {err}");
+                return;
+            }
+        };
+    struct StatsGuard;
+    impl Drop for StatsGuard {
+        fn drop(&mut self) {
+            cranpose_core::debug_toggles::set_debug_toggle(GPU_STATS, None);
+        }
+    }
+    cranpose_core::debug_toggles::set_debug_toggle(GPU_STATS, Some("1"));
+    let _guard = StatsGuard;
+
+    let mut reference = support::headless_renderer_beside_locked().expect("second renderer");
+    let device = renderer.try_device().expect("device").clone();
+    let queue = renderer.try_queue_for_tests().expect("queue").clone();
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+    let (swapchain_tex, swapchain_view) = support::render_target(
+        &device,
         FRAME_WIDTH,
         FRAME_HEIGHT,
-        1.0,
+        wgpu::TextureFormat::Rgba8Unorm,
+        usage,
     );
-    let cleared_stats = pair.cached.last_frame_stats().expect("stats");
-    let (_, reference_stats) = pair.frame_within("half grey page fill", spec, 0, 1.0, 0);
+    let page = u64::from(FRAME_WIDTH) * u64::from(FRAME_HEIGHT);
+
+    // Frame 0 draws whole and clears the 0.3 page fill to round-half-up byte 77.
+    renderer
+        .scene_mut()
+        .describe(&point_three_page_with_spot(60.0));
+    renderer
+        .render_swapchain_image_for_tests(&swapchain_tex, &swapchain_view, 0, 2, false)
+        .expect("frame 0 renders");
+    let frame0_stats = renderer.last_frame_stats().expect("frame 0 stats");
+    assert_eq!(frame0_stats.repainted_pixels, page);
     assert!(
-        cleared_stats.shape_fill_pixels + page / 2 < reference_stats.shape_fill_pixels,
-        "0.5 grey page fill must clear instead of shading: {} against {}",
-        cleared_stats.shape_fill_pixels,
-        reference_stats.shape_fill_pixels
+        frame0_stats.shape_fill_pixels > 0 && frame0_stats.shape_fill_pixels < page / 2,
+        "0.3 page fill must clear instead of shading: {} pixels shaded on {page}-pixel page",
+        frame0_stats.shape_fill_pixels
     );
-    assert_eq!(cleared_stats.prefix_admissions, 0, "a clear caches nothing");
-    let center = (((FRAME_HEIGHT / 2) * FRAME_WIDTH + FRAME_WIDTH / 2) * 4) as usize;
+    assert_eq!(frame0_stats.prefix_admissions, 0, "a clear caches nothing");
+
+    // Frame 1 moves the spot so partial damage must repaint the vacated 0.3 background.
+    let frame1 = point_three_page_with_spot(120.0);
+    renderer.scene_mut().describe(&frame1);
+    renderer
+        .render_swapchain_image_for_tests(&swapchain_tex, &swapchain_view, 0, 2, true)
+        .expect("partial frame 1 renders");
+    let partial_stats = renderer.last_frame_stats().expect("partial frame 1 stats");
+    assert!(
+        matches!(partial_stats.damage, FrameDamage::Part(rects) if !rects.rects().is_empty())
+            && partial_stats.repainted_pixels > 0
+            && partial_stats.repainted_pixels < page,
+        "moving the spot must repaint a non-empty partial window: {partial_stats:?}"
+    );
+    let partial_pixels = support::read_texture(&device, &queue, &swapchain_tex);
+
+    // Full frame of the exact same frame 1 scene on a fresh renderer clears the page.
+    reference.scene_mut().describe(&frame1);
+    let full = reference
+        .capture_frame_with_scale(FRAME_WIDTH, FRAME_HEIGHT, 1.0)
+        .expect("full frame 1 captures");
+    let full_stats = reference.last_frame_stats().expect("full frame 1 stats");
     assert_eq!(
-        &cleared.pixels[center..center + 4],
-        &[128, 128, 128, 255],
-        "0.5 grey page clear must produce the round-half-up byte 128"
+        full_stats.repainted_pixels, page,
+        "full frame 1 must repaint the whole page: {full_stats:?}"
+    );
+    assert!(
+        full_stats.shape_fill_pixels > 0 && full_stats.shape_fill_pixels < page / 2,
+        "full frame 1 must clear the 0.3 page fill: {} pixels shaded",
+        full_stats.shape_fill_pixels
+    );
+
+    support::assert_bytes_within(
+        "0.3 page fill full vs partial frame",
+        FRAME_WIDTH,
+        &partial_pixels,
+        &full.pixels,
+        0,
+    );
+    let vacated = ((60 * FRAME_WIDTH + 70) * 4) as usize;
+    assert_eq!(
+        &partial_pixels[vacated..vacated + 4],
+        &[77, 77, 77, 255],
+        "vacated 0.3 background in partial frame must match the round-half-up clear byte 77"
     );
 }
 
