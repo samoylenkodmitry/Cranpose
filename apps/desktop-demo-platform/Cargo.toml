@@ -35,13 +35,18 @@ path = "src/lib.rs"
 [features]
 default = ["renderer-wgpu"]
 renderer-wgpu = ["cranpose/renderer-wgpu", "desktop_demo/renderer-wgpu"]
+renderer-pixels = ["cranpose/renderer-pixels", "desktop_demo/renderer-pixels"]
 android = ["cranpose/android", "desktop_demo/android"]
-web = [
-    "cranpose/web",
-    "desktop_demo/web",
+web-shell = [
+    "cranpose/web-shell",
+    "desktop_demo/web-shell",
     "dep:wasm-bindgen",
     "dep:wasm-bindgen-futures",
     "dep:wasm-logger",
+]
+web = [
+    "web-shell",
+    "cranpose/web",
 ]
 logging = ["desktop_demo/logging"]
 

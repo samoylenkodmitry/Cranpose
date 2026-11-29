@@ -3,13 +3,26 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_app_shell::{AppShell, FrameUpdateResult};
-use cranpose_render_wgpu::WgpuRenderer;
+use cranpose_app_shell::{AppShell, FrameUpdateResult, SurfaceMut};
 
-use super::pipeline_landing::PipelineLanding;
+use super::{pipeline_landing::PipelineLanding, renderer::WebRenderer};
 use crate::wgpu_surface::{
-    PresentStep, SurfaceFrame, current_surface_texture, surface_present_step, surface_view,
+    PresentStep, PresentSurface, SurfaceFrame, current_surface_texture, surface_present_step,
+    surface_view,
 };
+
+impl PresentSurface for SurfaceMut<'_, WebRenderer> {
+    fn needs_redraw(&self) -> bool {
+        Self::needs_redraw(self)
+    }
+
+    fn shows_scene(&mut self) -> bool {
+        let (width, height) = self.buffer_size();
+        self.renderer()
+            .as_wgpu()
+            .is_some_and(|renderer| renderer.shows_scene(width, height))
+    }
+}
 
 // Draws frames into the canvas.
 pub(crate) struct CanvasPresenter {
@@ -35,7 +48,7 @@ impl CanvasPresenter {
         dirty: Rc<Cell<bool>>,
         request_frame: Rc<dyn Fn()>,
         landing: Rc<PipelineLanding>,
-        app: std::rc::Weak<RefCell<AppShell<WgpuRenderer>>>,
+        app: std::rc::Weak<RefCell<AppShell<WebRenderer>>>,
     ) -> Rc<Self> {
         let redraw: Rc<dyn Fn()> = {
             let dirty = Rc::clone(&dirty);
@@ -75,7 +88,7 @@ impl CanvasPresenter {
     // the canvas shows the scene: the question builds the frame's packet.
     pub(crate) fn presents(
         &self,
-        app: &RefCell<AppShell<WgpuRenderer>>,
+        app: &RefCell<AppShell<WebRenderer>>,
         update: FrameUpdateResult,
     ) -> bool {
         self.landing.may_draw()
@@ -94,7 +107,7 @@ impl CanvasPresenter {
     // counts in the frame statistics from `started_at`.
     pub(crate) fn present(
         &self,
-        app: &RefCell<AppShell<WgpuRenderer>>,
+        app: &RefCell<AppShell<WebRenderer>>,
         started_at: web_time::Instant,
     ) -> bool {
         if !self.landing.may_draw() || self.landing.yields_first_frame(&self.draw_now) {
@@ -106,9 +119,12 @@ impl CanvasPresenter {
                 let size = (output.texture.width(), output.texture.height());
                 {
                     let mut app_mut = app.borrow_mut();
-                    self.landing.begin_frame(app_mut.renderer());
+                    let Some(wgpu_renderer) = app_mut.renderer().as_wgpu() else {
+                        return false;
+                    };
+                    self.landing.begin_frame(wgpu_renderer);
                     if let Err(err) = crate::wgpu_surface::render_surface_frame(
-                        app_mut.renderer(),
+                        wgpu_renderer,
                         &output,
                         config.format,
                         size,
@@ -116,11 +132,9 @@ impl CanvasPresenter {
                         log::error!("render failed: {err:?}");
                     }
                     if self.landing.end_frame(&self.redraw, &self.draw_now) {
-                        app_mut
-                            .renderer()
-                            .hide_drawn_frame(&surface_view(&output, config.format));
+                        wgpu_renderer.hide_drawn_frame(&surface_view(&output, config.format));
                     }
-                    app_mut.renderer().present(output);
+                    wgpu_renderer.present(output);
                     app_mut.record_presented_frame(started_at, web_time::Instant::now());
                 }
                 self.dirty.set(false);
@@ -129,7 +143,8 @@ impl CanvasPresenter {
             SurfaceFrame::Reconfigure => {
                 {
                     let mut app_mut = app.borrow_mut();
-                    if let Some(device) = app_mut.renderer().try_device() {
+                    if let Some(device) = app_mut.renderer().as_wgpu().and_then(|r| r.try_device())
+                    {
                         self.surface.configure(device, &config);
                     } else {
                         log::error!(

@@ -27,14 +27,14 @@ pub(crate) use identity::AccessibilityIdentityError;
 pub(crate) use identity::AccessibilitySnapshot;
 #[cfg(any(
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) use identity::Replaced;
 use window_bounds::WindowBounds;
 
 #[cfg(any(
     test,
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32"),
+    cranpose_web_runtime,
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios")
 ))]
 pub(crate) fn opened_dialog(
@@ -54,10 +54,7 @@ pub(crate) fn opened_dialog(
 
 /// Whether a person edits the text of this field through the mirror: a text
 /// field with a caret, or one that holds a secret.
-#[cfg(any(
-    test,
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
-))]
+#[cfg(any(test, cranpose_web_runtime))]
 pub(crate) fn edits_text(element: &AccessibilityElement) -> bool {
     element.role.is_text_field()
         && (element.details().text_selection.is_some() || element.details().password)
@@ -179,10 +176,7 @@ const WIDGET_ROLES: [(SemanticsWidgetRole, AccessibilityRole); 22] = [
 const _: () = assert!(WIDGET_ROLES.len() == SemanticsWidgetRole::RadioGroup as usize + 1);
 
 /// The ARIA role of each role, for the web mirror.
-#[cfg(any(
-    test,
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
-))]
+#[cfg(any(test, cranpose_web_runtime))]
 const ARIA_ROLES: [(AccessibilityRole, &str); 24] = [
     (AccessibilityRole::Button, "button"),
     (AccessibilityRole::StaticText, "generic"),
@@ -248,7 +242,7 @@ const ANDROID_ROLE_CODES: [(AccessibilityRole, i32); 24] = [
     test,
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn role_entry<T: Copy>(
     table: &[(AccessibilityRole, T)],
@@ -261,10 +255,7 @@ pub(crate) fn role_entry<T: Copy>(
         .map_or(fallback, |(_, value)| *value)
 }
 
-#[cfg(any(
-    test,
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
-))]
+#[cfg(any(test, cranpose_web_runtime))]
 pub(crate) fn web_role(element: &AccessibilityElement) -> &'static str {
     let details = element.details();
     if details.progress.is_some()
@@ -317,10 +308,7 @@ impl AccessibilityRole {
     }
 
     /// The ARIA role a browser reads the control as.
-    #[cfg(any(
-        test,
-        all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
-    ))]
+    #[cfg(any(test, cranpose_web_runtime))]
     pub(crate) fn aria_name(self) -> &'static str {
         role_entry(&ARIA_ROLES, self, "generic")
     }
@@ -340,7 +328,7 @@ impl AccessibilityRole {
         test,
         all(feature = "desktop-shell", feature = "renderer-wgpu"),
         all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-        all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+        cranpose_web_runtime
     ))]
     pub(crate) fn is_text_field(self) -> bool {
         matches!(self, Self::TextField | Self::SearchField)
@@ -390,10 +378,7 @@ impl AccessibilityElement {
 
     /// Whether two elements describe the same control in the same state,
     /// wherever each of them sits.
-    #[cfg(any(
-        test,
-        all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
-    ))]
+    #[cfg(any(test, cranpose_web_runtime))]
     pub(crate) fn same_but_bounds(&self, other: &Self) -> bool {
         let Self {
             node_id,
@@ -1022,7 +1007,7 @@ fn fill_node_element(
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn scroll_by(root: &SemanticsNode, node_id: NodeId, dx: f32, dy: f32) -> bool {
     let Some(node) = find_semantics_node(root, node_id) else {
@@ -1042,7 +1027,7 @@ pub(crate) fn scroll_by(root: &SemanticsNode, node_id: NodeId, dx: f32, dy: f32)
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn scroll_to_index(root: &SemanticsNode, node_id: NodeId, index: usize) -> bool {
     let Some(node) = find_semantics_node(root, node_id) else {
@@ -1061,7 +1046,7 @@ pub(crate) fn scroll_to_index(root: &SemanticsNode, node_id: NodeId, index: usiz
     test,
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn row_count(element: &AccessibilityElement) -> usize {
     if !element.details().scroll_to_index {
@@ -1080,7 +1065,7 @@ pub(crate) fn row_count(element: &AccessibilityElement) -> usize {
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn page_delta(element: &AccessibilityElement, forward: bool) -> (f32, f32) {
     let sign = if forward { 1.0 } else { -1.0 };
@@ -1099,7 +1084,7 @@ pub(crate) fn page_delta(element: &AccessibilityElement, forward: bool) -> (f32,
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn run_reader_action<R>(
     shell: &mut AppShell<R>,
@@ -1146,7 +1131,7 @@ pub(crate) fn request_back() -> bool {
 #[cfg(any(
     test,
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn scroll_container_for<'a>(
     elements: &'a [AccessibilityElement],
@@ -1231,7 +1216,7 @@ fn project_canvas_children(
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn perform_custom_action(
     root: &SemanticsNode,
@@ -1296,7 +1281,7 @@ pub(crate) fn magic_tap(root: &SemanticsNode, node_id: NodeId) -> bool {
     test,
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn reader_actions(element: &AccessibilityElement) -> Vec<String> {
     let details = element.details();
@@ -1321,7 +1306,7 @@ pub(crate) fn reader_actions(element: &AccessibilityElement) -> Vec<String> {
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn set_progress(root: &SemanticsNode, node_id: NodeId, value: f32) -> bool {
     let Some(node) = find_semantics_node(root, node_id) else {
@@ -1339,7 +1324,7 @@ pub(crate) fn set_progress(root: &SemanticsNode, node_id: NodeId, value: f32) ->
     test,
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn set_text(root: &SemanticsNode, node_id: NodeId, text: &str) -> bool {
     let Some(node) = find_semantics_node(root, node_id) else {
@@ -1358,7 +1343,7 @@ pub(crate) fn set_text(root: &SemanticsNode, node_id: NodeId, text: &str) -> boo
     test,
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn set_text_selection(
     root: &SemanticsNode,
@@ -1433,7 +1418,7 @@ fn set_text_selection_counted(
 #[cfg(any(
     test,
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn utf16_offset(text: &str, byte: usize) -> usize {
     text[..text.floor_char_boundary(byte)]
@@ -1447,7 +1432,7 @@ pub(crate) fn utf16_offset(text: &str, byte: usize) -> usize {
 #[cfg(any(
     test,
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn byte_offset_for_utf16(text: &str, units: usize) -> usize {
     let mut seen = 0;
@@ -1504,7 +1489,7 @@ pub(crate) fn set_expanded(root: &SemanticsNode, node_id: NodeId, open: bool) ->
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn dismiss(root: &SemanticsNode, node_id: NodeId) -> bool {
     let Some(node) = find_semantics_node(root, node_id) else {
@@ -1521,7 +1506,7 @@ pub(crate) fn dismiss(root: &SemanticsNode, node_id: NodeId) -> bool {
 #[cfg(any(
     test,
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) const DISMISS_LABEL: &str = "Dismiss";
 
@@ -1532,7 +1517,7 @@ pub(crate) const DISMISS_LABEL: &str = "Dismiss";
 #[cfg(any(
     test,
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn listed_actions(element: &AccessibilityElement) -> Vec<String> {
     reader_actions(element)
@@ -1546,7 +1531,7 @@ pub(crate) fn listed_actions(element: &AccessibilityElement) -> Vec<String> {
 #[cfg(any(
     test,
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn perform_listed_action(
     root: &SemanticsNode,
@@ -1612,7 +1597,7 @@ pub(crate) fn stepped_value(progress: &cranpose_ui::ProgressBarRangeInfo, up: bo
 #[cfg(any(
     test,
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn focus_node(root: &SemanticsNode, node_id: NodeId) -> bool {
     find_semantics_node(root, node_id)
@@ -1661,7 +1646,7 @@ pub(crate) fn drain_app_announcements() -> Vec<Announcement> {
     test,
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn live_region_announcements(
     previous: &[AccessibilityElement],
@@ -1698,7 +1683,7 @@ pub(crate) fn live_region_announcements(
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn pane_title_announcements(
     previous: &[AccessibilityElement],
@@ -1732,7 +1717,7 @@ pub(crate) fn pane_title_announcements(
     feature = "robot",
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 fn spoken_text(element: &AccessibilityElement) -> String {
     let mut parts = vec![element.label.clone()];
@@ -1756,7 +1741,7 @@ fn spoken_text(element: &AccessibilityElement) -> String {
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn error_text(element: &AccessibilityElement) -> Option<String> {
     element
@@ -1773,7 +1758,7 @@ pub(crate) fn error_text(element: &AccessibilityElement) -> Option<String> {
     test,
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn state_with_error(element: &AccessibilityElement) -> Option<String> {
     let parts: Vec<String> = element
@@ -1792,7 +1777,7 @@ pub(crate) fn state_with_error(element: &AccessibilityElement) -> Option<String>
 #[cfg(any(
     test,
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn description_text(element: &AccessibilityElement) -> Option<String> {
     let hint = element
@@ -1855,7 +1840,7 @@ pub(crate) fn spoken_changes(
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 pub(crate) fn find_semantics_node(node: &SemanticsNode, node_id: NodeId) -> Option<&SemanticsNode> {
     if node.hidden {

@@ -12,7 +12,7 @@ use std::{
     target_os = "linux",
     target_os = "windows",
     all(
-        feature = "web",
+        feature = "web-shell",
         feature = "renderer-wgpu",
         target_arch = "wasm32",
         target_os = "unknown"
@@ -318,7 +318,7 @@ pub(crate) fn select_track_index<'a>(
     target_os = "linux",
     target_os = "windows",
     all(
-        feature = "web",
+        feature = "web-shell",
         feature = "renderer-wgpu",
         target_arch = "wasm32",
         target_os = "unknown"

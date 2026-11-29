@@ -420,7 +420,7 @@ impl<Fonts: LauncherFonts> AppLauncher<Fonts> {
     }
 
     /// The settings and fonts of the launcher, for `GuestView::new` in a host with no application.
-    #[cfg(any(test, feature = "renderer-wgpu"))]
+    #[cfg(any(test, feature = "renderer-wgpu", cranpose_web_runtime))]
     pub fn into_settings(self) -> AppSettings {
         AppSettings {
             default_face: Fonts::default_face,
@@ -1346,7 +1346,7 @@ impl<Fonts: LauncherFonts> AppLauncher<Fonts> {
     /// # Returns
     ///
     /// A `Promise` that resolves when the app is initialized (or fails).
-    #[cfg(all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32"))]
+    #[cfg(cranpose_web_runtime)]
     pub async fn run_web(
         self,
         canvas_id: &str,

@@ -322,6 +322,15 @@
             return url;
         }
 
+        function verifiedBundlePair(modulePath, wasmPath) {
+            const moduleUrl = verifiedAssetUrl(modulePath);
+            const wasmUrl = verifiedAssetUrl(wasmPath);
+            if (new URL('.', moduleUrl).href !== new URL('.', wasmUrl).href) {
+                throw new Error('The JavaScript and WASM release assets do not match.');
+            }
+            return { moduleUrl, wasmUrl };
+        }
+
         async function loadBundleManifest() {
             const manifestUrl = new URL('asset-manifest.json', document.baseURI);
             manifestUrl.searchParams.set('request', Date.now().toString());
@@ -333,12 +342,43 @@
             if (manifest.version !== 1) {
                 throw new Error('The web release manifest version is unsupported.');
             }
-            const moduleUrl = verifiedAssetUrl(manifest.module);
-            const wasmUrl = verifiedAssetUrl(manifest.wasm);
-            if (new URL('.', moduleUrl).href !== new URL('.', wasmUrl).href) {
-                throw new Error('The JavaScript and WASM release assets do not match.');
+            const gpu = verifiedBundlePair(manifest.module, manifest.wasm);
+            const cpu = manifest.cpu_module && manifest.cpu_wasm
+                ? verifiedBundlePair(manifest.cpu_module, manifest.cpu_wasm)
+                : null;
+            return { moduleUrl: gpu.moduleUrl, wasmUrl: gpu.wasmUrl, cpu };
+        }
+
+        async function browserHasGpu() {
+            try {
+                if (navigator.gpu) {
+                    const adapter = await navigator.gpu.requestAdapter();
+                    if (adapter) {
+                        return true;
+                    }
+                }
+            } catch (_) {}
+            try {
+                const probe = document.createElement('canvas');
+                const gl = probe.getContext('webgl2');
+                if (gl) {
+                    try { gl.getExtension('WEBGL_lose_context')?.loseContext?.(); } catch (_) {}
+                    return true;
+                }
+            } catch (_) {}
+            return false;
+        }
+
+        function resetCanvasElement(id) {
+            const existing = document.getElementById(id);
+            if (!existing || !existing.parentNode) {
+                return existing;
             }
-            return { moduleUrl, wasmUrl };
+            const fresh = existing.cloneNode(false);
+            fresh.removeAttribute('aria-hidden');
+            fresh.removeAttribute('data-cranpose-backend');
+            existing.parentNode.replaceChild(fresh, existing);
+            return fresh;
         }
 
         function showFailure(error) {
@@ -626,14 +666,37 @@
                 console.log(`Graphics startup preference: backend=${backend}`);
                 updateBootStatus('Loading the interface…');
                 updateAppState('loading_wasm');
-                const { moduleUrl, wasmUrl } = await loadBundleManifest();
-                const wasm = await import(moduleUrl.href);
+                const gpuProbe = backend === 'auto' ? browserHasGpu() : Promise.resolve(backend !== 'cpu');
+                const [bundle, gpuAvailable] = await Promise.all([loadBundleManifest(), gpuProbe]);
+                const preferCpu = bundle.cpu && (backend === 'cpu' || (backend === 'auto' && !gpuAvailable));
+                let moduleUrl = preferCpu ? bundle.cpu.moduleUrl : bundle.moduleUrl;
+                let wasmUrl = preferCpu ? bundle.cpu.wasmUrl : bundle.wasmUrl;
+                let wasm = await import(moduleUrl.href);
                 await wasm.default({ module_or_path: wasmUrl });
 
                 updateBootStatus('Starting Cranpose…');
                 updateAppState('starting_app', { bundle: moduleUrl.pathname });
-                await wasm.run_app(initialTab, initialShaderSection);
-                installXr(wasm, document.getElementById('cranpose-canvas'), params.get('xr') === 'mock');
+                try {
+                    await wasm.run_app(initialTab, initialShaderSection);
+                } catch (error) {
+                    if (!preferCpu && backend === 'auto' && bundle.cpu && error && error.cranposeNoGpu) {
+                        window.__cranposeGpuFailure = error instanceof Error ? error.message : String(error);
+                        document.querySelector('[data-cranpose-startup-error]')?.remove();
+                        resetCanvasElement('cranpose-canvas');
+                        moduleUrl = bundle.cpu.moduleUrl;
+                        wasmUrl = bundle.cpu.wasmUrl;
+                        wasm = await import(moduleUrl.href);
+                        await wasm.default({ module_or_path: wasmUrl });
+                        updateAppState('starting_app', { bundle: moduleUrl.pathname });
+                        await wasm.run_app(initialTab, initialShaderSection);
+                    } else {
+                        throw error;
+                    }
+                }
+                const canvas = document.getElementById('cranpose-canvas');
+                if (canvas && canvas.getAttribute('data-cranpose-backend') !== 'cpu') {
+                    installXr(wasm, canvas, params.get('xr') === 'mock');
+                }
                 updateAppState('running');
             } catch (error) {
                 console.error('Failed to initialize app:', error);

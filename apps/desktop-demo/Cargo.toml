@@ -51,10 +51,14 @@ android = [
     "cranpose-audio/aaudio",
     "cranpose-services/http-native",
 ]
-web = [
-    "cranpose/web",
+web-shell = [
+    "cranpose/web-shell",
     "cranpose-audio/web-audio",
     "cranpose-services/web-http",
+]
+web = [
+    "web-shell",
+    "cranpose/web",
 ]
 # Enable real app robot testing
 robot-app = ["logging", "cranpose-ui/test-helpers", "cranpose/desktop-menus"]
@@ -97,10 +101,12 @@ cranpose-app-shell = { path = "../../crates/cranpose-app-shell", features = ["te
 cranpose-core = { path = "../../crates/cranpose-core", features = ["diagnostics"] }
 cranpose-macros = { path = "../../crates/cranpose-macros" }
 cranpose-render-common = { path = "../../crates/cranpose-render/common" }
+cranpose-render-pixels = { path = "../../crates/cranpose-render/pixels" }
 cranpose-render-wgpu = { path = "../../crates/cranpose-render/wgpu" }
 cranpose-navigation = { path = "../../crates/cranpose-navigation" }
 cranpose-testing = { path = "../../crates/cranpose-testing", features = ["desktop-robot"] }
 pollster = "1.0.1"
+sha2 = "0.11.1"
 
 wgpu = { workspace = true }
 

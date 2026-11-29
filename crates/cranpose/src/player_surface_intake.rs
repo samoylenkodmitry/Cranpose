@@ -164,7 +164,7 @@ mod platform {
     pub(super) use crate::apple::nv12_converter::Nv12Converter as Converter;
     #[cfg(target_os = "linux")]
     pub(super) use crate::linux::video_converter::LinuxVideoConverter as Converter;
-    #[cfg(all(feature = "web", target_arch = "wasm32", target_os = "unknown"))]
+    #[cfg(all(feature = "web-shell", target_arch = "wasm32", target_os = "unknown"))]
     pub(super) use crate::web::video_converter::WebVideoConverter as Converter;
     #[cfg(target_os = "windows")]
     pub(super) use crate::windows::d3d12_converter::D3d12Converter as Converter;

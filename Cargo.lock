@@ -2152,6 +2152,7 @@ dependencies = [
  "cranpose-macros",
  "cranpose-navigation",
  "cranpose-render-common",
+ "cranpose-render-pixels",
  "cranpose-render-wgpu",
  "cranpose-services",
  "cranpose-testing",
@@ -2170,6 +2171,7 @@ dependencies = [
  "pulldown-cmark",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "web-time",
  "zip",
 ]

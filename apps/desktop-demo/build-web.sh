@@ -77,10 +77,15 @@ if [ "$BUILD_MODE" = "fast" ]; then
     if [ -n "${CARGO_BUILD_JOBS:-}" ]; then
         echo "Using local cargo build jobs: $CARGO_BUILD_JOBS"
     fi
-    echo "Building WASM module (fast dev build, no wasm-opt)..."
+    echo "Building GPU WASM module (fast dev build, no wasm-opt)..."
     (
         cd "$PLATFORM_DIR"
-        "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --dev --target web --out-dir "$SCRIPT_DIR/pkg" --features web,renderer-wgpu --no-default-features
+        "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --dev --target web --out-dir "$SCRIPT_DIR/pkg" --features web-shell,renderer-wgpu --no-default-features
+    )
+    echo "Building CPU fallback WASM module (fast dev build, no wasm-opt)..."
+    (
+        cd "$PLATFORM_DIR"
+        "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --dev --target web --out-dir "$SCRIPT_DIR/pkg/cpu" --features web-shell,renderer-pixels --no-default-features
     )
 else
     # Check if wasm-opt is available (from binaryen) for size optimization
@@ -106,11 +111,17 @@ else
     if [ -n "${CARGO_BUILD_JOBS:-}" ]; then
         echo "Using local cargo build jobs: $CARGO_BUILD_JOBS"
     fi
-    echo "Building WASM module (optimized for size)..."
+    echo "Building GPU WASM module (optimized for size)..."
     build_release() {
         (
             cd "$PLATFORM_DIR"
-            "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --release --target web --out-dir "$SCRIPT_DIR/pkg" --features web,renderer-wgpu --no-default-features
+            "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --release --target web --out-dir "$SCRIPT_DIR/pkg" --features web-shell,renderer-wgpu --no-default-features
+        )
+    }
+    build_release_cpu() {
+        (
+            cd "$PLATFORM_DIR"
+            "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --release --target web --out-dir "$SCRIPT_DIR/pkg/cpu" --features web-shell,renderer-pixels --no-default-features
         )
     }
 
@@ -132,13 +143,17 @@ else
             echo "ALLOW_UNOPTIMIZED_WASM=1 set - retrying with --dev (unoptimized)."
             (
                 cd "$PLATFORM_DIR"
-                "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --dev --target web --out-dir "$SCRIPT_DIR/pkg" --features web,renderer-wgpu --no-default-features
+                "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --dev --target web --out-dir "$SCRIPT_DIR/pkg" --features web-shell,renderer-wgpu --no-default-features
             )
             BUILD_RESULT=$?
             if [ $BUILD_RESULT -ne 0 ]; then
                 echo "Build failed even with --dev"
                 exit 1
             fi
+            (
+                cd "$PLATFORM_DIR"
+                "$WASM_PACK" --log-level "$WASM_PACK_LOG_LEVEL" build --dev --target web --out-dir "$SCRIPT_DIR/pkg/cpu" --features web-shell,renderer-pixels --no-default-features
+            )
         else
             exit 1
         fi
@@ -164,7 +179,7 @@ if [ "${RELEASE_BUILT:-0}" = "1" ] && [ "${CRANPOSE_WEB_RECORD_FIRST_SCREEN:-1}"
     echo "Recording the first screen's pipelines..."
     if "$SCRIPT_DIR/package-web.sh" "$RECORD_DIR/site" >/dev/null \
         && node "$SCRIPT_DIR/../../scripts/web/record_first_screen.mjs" "$RECORD_DIR/site" index.html "$RECORDED"; then
-        echo "Building WASM module with them..."
+        echo "Building GPU WASM module with them..."
         CRANPOSE_FIRST_SCREEN_PIPELINES="$RECORDED/first_screen_pipelines.bin" build_release
         cargo run -q --manifest-path "$SCRIPT_DIR/../../Cargo.toml" -p cranpose-gl-templates \
             --bin cranpose-first-screen-glsl -- \
@@ -174,11 +189,22 @@ if [ "${RELEASE_BUILT:-0}" = "1" ] && [ "${CRANPOSE_WEB_RECORD_FIRST_SCREEN:-1}"
     fi
 fi
 
-# Show resulting binary size
+# Build the lazy-loaded CPU fallback module after any GPU rebuild so wasm-pack
+# does not clean pkg/cpu when rewriting pkg/.
+if [ "${RELEASE_BUILT:-0}" = "1" ]; then
+    echo "Building CPU fallback WASM module (optimized for size)..."
+    build_release_cpu
+fi
+
+# Show resulting binary sizes
 if [ -f "pkg/desktop_app_bg.wasm" ]; then
     SIZE=$(du -h pkg/desktop_app_bg.wasm | cut -f1)
     echo ""
-    echo "WASM binary size: $SIZE"
+    echo "GPU WASM binary size: $SIZE"
+fi
+if [ -f "pkg/cpu/desktop_app_bg.wasm" ]; then
+    CPU_SIZE=$(du -h pkg/cpu/desktop_app_bg.wasm | cut -f1)
+    echo "CPU WASM binary size: $CPU_SIZE"
 fi
 
 echo ""
@@ -199,5 +225,5 @@ echo "   npx serve ."
 echo ""
 echo "2. Open http://localhost:8080 in your browser"
 echo ""
-echo "Note: The browser demo uses WebGPU where the browser offers it, WebGL2 otherwise."
-echo "      Add ?backend=gl or ?backend=webgpu to the URL to force one."
+echo "Note: The browser demo uses WebGPU where available, WebGL2 next, and CPU 2D canvas otherwise."
+echo "      Add ?backend=webgpu, ?backend=gl, or ?backend=cpu to the URL to force one."

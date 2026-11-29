@@ -29,6 +29,7 @@ mod modifier_showcase_rendering_tests;
 mod modifier_showcase_tests;
 mod music;
 mod performance_dashboard;
+mod pixels_web_parity;
 mod recursive_layout_tab_switch_regression;
 mod reference_content;
 mod robot_rich_text_bounds_test;

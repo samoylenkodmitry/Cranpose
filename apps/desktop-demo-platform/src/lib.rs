@@ -1,6 +1,10 @@
 #[cfg(any(
     all(feature = "android", target_os = "android", feature = "renderer-wgpu"),
-    all(feature = "web", target_arch = "wasm32", feature = "renderer-wgpu")
+    all(
+        feature = "web-shell",
+        target_arch = "wasm32",
+        any(feature = "renderer-wgpu", feature = "renderer-pixels")
+    )
 ))]
 use cranpose::{AppFonts, AppLauncher};
 
@@ -8,7 +12,11 @@ cranpose::app_capabilities!();
 
 #[cfg(any(
     all(feature = "android", target_os = "android", feature = "renderer-wgpu"),
-    all(feature = "web", target_arch = "wasm32", feature = "renderer-wgpu")
+    all(
+        feature = "web-shell",
+        target_arch = "wasm32",
+        any(feature = "renderer-wgpu", feature = "renderer-pixels")
+    )
 ))]
 fn create_app() -> AppLauncher<AppFonts> {
     let dev_controls = cranpose::launch_args().string("test_screen").is_none();
@@ -40,14 +48,14 @@ fn android_content() {
     }
 }
 
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
+#[cfg(all(feature = "web-shell", target_arch = "wasm32"))]
 use wasm_bindgen::prelude::*;
 
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
+#[cfg(all(feature = "web-shell", target_arch = "wasm32"))]
 #[global_allocator]
 static HEAP: cranpose::web::Heap = cranpose::web::Heap::new();
 
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
+#[cfg(all(feature = "web-shell", target_arch = "wasm32"))]
 #[wasm_bindgen(start)]
 pub fn web_init() {
     wasm_logger::init(wasm_logger::Config::new(log::Level::Info));
@@ -55,7 +63,7 @@ pub fn web_init() {
     log::info!("Cranpose demo starting in browser");
 }
 
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
+#[cfg(all(feature = "web-shell", target_arch = "wasm32"))]
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_namespace = cranposeXr, js_name = enter)]
@@ -63,14 +71,14 @@ extern "C" {
 }
 
 // Called by the page's script: whether this browser can start an immersive WebXR session.
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
+#[cfg(all(feature = "web-shell", target_arch = "wasm32"))]
 #[wasm_bindgen]
 pub fn xr_supported(supported: bool) {
     desktop_demo::app::xr::set_immersive_entry(supported.then_some(page_enter_xr as fn()));
 }
 
 // Called by the page's script when an immersive session starts or ends.
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
+#[cfg(all(feature = "web-shell", target_arch = "wasm32"))]
 #[wasm_bindgen]
 pub fn xr_presenting(on: bool) {
     desktop_demo::app::xr::set_presenting(on);
@@ -78,20 +86,20 @@ pub fn xr_presenting(on: bool) {
 
 // Called by the page's script before each XR frame with both eyes' poses and fields of view;
 // see `desktop_demo::app::xr::set_views`.
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
+#[cfg(all(feature = "web-shell", target_arch = "wasm32"))]
 #[wasm_bindgen]
 pub fn xr_views(data: &[f32]) {
     desktop_demo::app::xr::set_views(data);
 }
 
 /// Every page the demo can start on, as URL queries, for the browser robots.
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
+#[cfg(all(feature = "web-shell", target_arch = "wasm32"))]
 #[wasm_bindgen]
 pub fn demo_startup_pages() -> Vec<String> {
     desktop_demo::app::startup_pages().collect()
 }
 
-#[cfg(all(feature = "web", target_arch = "wasm32"))]
+#[cfg(all(feature = "web-shell", target_arch = "wasm32"))]
 #[wasm_bindgen]
 pub async fn run_app(
     initial_tab: Option<String>,
@@ -101,6 +109,8 @@ pub async fn run_app(
 
     if initial_tab.as_deref() == Some("accessibility_robot") {
         return create_app()
+            .with_fps_counter(false)
+            .with_frame_pacing_controls(false)
             .run_web(
                 "cranpose-canvas",
                 desktop_demo::test_screens::accessibility_robot::AccessibilityRobotScreen,

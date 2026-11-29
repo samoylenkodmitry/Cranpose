@@ -42,7 +42,7 @@ pub(crate) struct CranposeThreadState {
             all(feature = "desktop-shell", feature = "renderer-wgpu"),
             all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
             all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-            all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+            cranpose_web_runtime
         )),
         expect(
             dead_code,
@@ -91,7 +91,7 @@ pub(crate) struct CranposeThreadState {
     pub(crate) ios: IosThreadState,
     #[cfg(all(feature = "watchos", feature = "heart-rate", target_os = "watchos"))]
     pub(crate) heart_rate: crate::watchos_heart_rate::HeartRateThreadState,
-    #[cfg(all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32"))]
+    #[cfg(cranpose_web_runtime)]
     pub(crate) web: WebThreadState,
 }
 
@@ -153,7 +153,7 @@ impl CranposeThreadState {
             ios: IosThreadState::new(),
             #[cfg(all(feature = "watchos", feature = "heart-rate", target_os = "watchos"))]
             heart_rate: crate::watchos_heart_rate::HeartRateThreadState::new(),
-            #[cfg(all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32"))]
+            #[cfg(cranpose_web_runtime)]
             web: WebThreadState::new(),
         }
     }
@@ -194,7 +194,7 @@ impl IosThreadState {
     }
 }
 
-#[cfg(all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32"))]
+#[cfg(cranpose_web_runtime)]
 pub(crate) struct WebThreadState {
     pub(crate) wheel_epoch: OnceCell<web_time::Instant>,
     pub(crate) frame_canvas: RefCell<Option<web_sys::HtmlCanvasElement>>,
@@ -205,14 +205,14 @@ pub(crate) struct WebThreadState {
         cranpose_core::collections::map::HashMap<String, crate::web::services::ActiveNotification>,
     >,
     pub(crate) device_motion: RefCell<Option<crate::web::device_motion::Listener>>,
-    #[cfg(all(feature = "video", target_os = "unknown"))]
+    #[cfg(all(feature = "video", feature = "renderer-wgpu", target_os = "unknown"))]
     pub(crate) video_players:
         RefCell<cranpose_core::collections::map::HashMap<u64, crate::web::player::Session>>,
-    #[cfg(all(feature = "video", target_os = "unknown"))]
+    #[cfg(all(feature = "video", feature = "renderer-wgpu", target_os = "unknown"))]
     pub(crate) next_video_player_id: std::cell::Cell<u64>,
 }
 
-#[cfg(all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32"))]
+#[cfg(cranpose_web_runtime)]
 impl WebThreadState {
     fn new() -> Self {
         Self {
@@ -223,9 +223,9 @@ impl WebThreadState {
             media_browser: RefCell::new(None),
             active_notifications: RefCell::new(cranpose_core::collections::map::HashMap::default()),
             device_motion: RefCell::new(None),
-            #[cfg(all(feature = "video", target_os = "unknown"))]
+            #[cfg(all(feature = "video", feature = "renderer-wgpu", target_os = "unknown"))]
             video_players: RefCell::new(cranpose_core::collections::map::HashMap::default()),
-            #[cfg(all(feature = "video", target_os = "unknown"))]
+            #[cfg(all(feature = "video", feature = "renderer-wgpu", target_os = "unknown"))]
             next_video_player_id: std::cell::Cell::new(1),
         }
     }

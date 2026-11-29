@@ -5,6 +5,7 @@ pub(super) enum WebBackendPreference {
     Auto,
     WebGpu,
     Gl,
+    Cpu,
 }
 
 impl WebBackendPreference {
@@ -13,21 +14,34 @@ impl WebBackendPreference {
             Self::Auto => "auto",
             Self::WebGpu => "webgpu",
             Self::Gl => "gl",
+            Self::Cpu => "cpu",
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ResolvedWebBackend {
-    WebGpu,
-    Gl,
+#[cfg(feature = "renderer-pixels")]
+pub(super) enum CpuFallbackReason {
+    Requested,
+    NoGpu { webgpu: JsValue, webgl2: JsValue },
 }
 
+pub(super) enum ResolvedWebBackend {
+    #[cfg(feature = "renderer-wgpu")]
+    WebGpu,
+    #[cfg(feature = "renderer-wgpu")]
+    Gl,
+    #[cfg(feature = "renderer-pixels")]
+    Cpu(CpuFallbackReason),
+}
+
+#[cfg(feature = "renderer-wgpu")]
 impl ResolvedWebBackend {
-    pub(super) fn wgpu_backends(self) -> wgpu::Backends {
+    pub(super) fn wgpu_backends(&self) -> Option<wgpu::Backends> {
         match self {
-            Self::WebGpu => wgpu::Backends::BROWSER_WEBGPU,
-            Self::Gl => wgpu::Backends::GL,
+            Self::WebGpu => Some(wgpu::Backends::BROWSER_WEBGPU),
+            Self::Gl => Some(wgpu::Backends::GL),
+            #[cfg(feature = "renderer-pixels")]
+            Self::Cpu(_) => None,
         }
     }
 }
@@ -44,6 +58,7 @@ pub(super) fn requested_web_backend(window: &web_sys::Window) -> WebBackendPrefe
         return match value {
             "webgpu" => WebBackendPreference::WebGpu,
             "gl" => WebBackendPreference::Gl,
+            "cpu" => WebBackendPreference::Cpu,
             _ => WebBackendPreference::Auto,
         };
     }
@@ -78,7 +93,7 @@ extern "C" {
     fn raw_probe_webgl2() -> JsValue;
 }
 
-#[cfg(not(cranpose_first_screen_glsl))]
+#[cfg(not(all(feature = "renderer-wgpu", cranpose_first_screen_glsl)))]
 #[wasm_bindgen(inline_js = r#"
 export function probeWebGpuAdapter() {
     return Promise.resolve()
@@ -93,34 +108,60 @@ extern "C" {
     fn raw_probe_webgpu_adapter() -> js_sys::Promise;
 }
 
-// Decides the rendering backend from facts: a real WebGPU adapter, or a WebGL2
-// context on a fresh canvas. Stops before `create_surface` when neither exists.
+// Decides the rendering backend from facts: a real WebGPU adapter, a WebGL2
+// context on a fresh canvas, or the CPU pixels renderer when neither GPU
+// backend is available. Explicit `?backend=webgpu` / `?backend=gl` requests
+// report their failure rather than silently switching away from the requested
+// GPU backend.
 pub(super) async fn resolve_web_backend(
     canvas: &web_sys::HtmlCanvasElement,
     preference: WebBackendPreference,
 ) -> Result<ResolvedWebBackend, JsValue> {
+    #[cfg(feature = "renderer-pixels")]
+    if preference == WebBackendPreference::Cpu {
+        return Ok(ResolvedWebBackend::Cpu(CpuFallbackReason::Requested));
+    }
+
     let mut webgl2: Option<JsValue> = None;
     if preference == WebBackendPreference::Gl {
         let gl = raw_probe_webgl2();
+        #[cfg(feature = "renderer-wgpu")]
         if gl == "ok" {
             return Ok(ResolvedWebBackend::Gl);
         }
         webgl2 = Some(gl);
     }
-    #[cfg(cranpose_first_screen_glsl)]
+
+    #[cfg(all(feature = "renderer-wgpu", cranpose_first_screen_glsl))]
     let promise = super::first_screen_glsl::webgpu_adapter_promise();
-    #[cfg(not(cranpose_first_screen_glsl))]
+    #[cfg(not(all(feature = "renderer-wgpu", cranpose_first_screen_glsl)))]
     let promise = raw_probe_webgpu_adapter();
     let webgpu = wasm_bindgen_futures::JsFuture::from(promise)
         .await
         .unwrap_or_else(|error| error);
-    if preference != WebBackendPreference::Gl && webgpu == "ok" {
+
+    #[cfg(feature = "renderer-wgpu")]
+    if preference != WebBackendPreference::Gl
+        && preference != WebBackendPreference::Cpu
+        && webgpu == "ok"
+    {
         return Ok(ResolvedWebBackend::WebGpu);
     }
+
     let webgl2 = webgl2.unwrap_or_else(raw_probe_webgl2);
+    #[cfg(feature = "renderer-wgpu")]
     if preference == WebBackendPreference::Auto && webgl2 == "ok" {
         return Ok(ResolvedWebBackend::Gl);
     }
+
+    #[cfg(feature = "renderer-pixels")]
+    if preference == WebBackendPreference::Auto {
+        return Ok(ResolvedWebBackend::Cpu(CpuFallbackReason::NoGpu {
+            webgpu,
+            webgl2,
+        }));
+    }
+
     Err(super::no_gpu::show_startup_error(
         canvas,
         preference.query_name(),
@@ -133,12 +174,14 @@ pub(super) async fn resolve_web_backend(
 // uses, and each one a page enables can wait for the browser's GPU process
 // (forks/README.md). Code that renders with Cranpose's device, such as a game
 // engine, says what it needs, and then gets every one.
+#[cfg(feature = "renderer-wgpu")]
 pub(super) fn limit_webgl_extensions(requirements: crate::GpuRequirements) {
     if requirements == crate::GpuRequirements::default() {
         wgpu::hal::gles::ask_only_for_used_extensions();
     }
 }
 
+#[cfg(feature = "renderer-wgpu")]
 pub(super) fn required_limits_for_web_backend(
     backend: wgpu::Backend,
     adapter_limits: wgpu::Limits,

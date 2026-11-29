@@ -6,7 +6,6 @@ use std::{
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::collections::map::HashMap;
-use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_ui::LiveRegionMode;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{Document, Element, HtmlCanvasElement, HtmlElement, MouseEvent};
@@ -17,6 +16,7 @@ use super::{
         MirrorAttributes, PageTarget, mirror_tag, mirror_text, page_targets,
     },
     accessibility_order::ChildMoves,
+    renderer::WebRenderer,
     text_input::{
         WebTextInput, apply_editor_text, attach_field_key_listener, attach_field_listeners,
         attach_selection_listener, focus_field,
@@ -53,7 +53,7 @@ pub(crate) struct MirrorLinks {
 /// action, so the two ends are what the mirror can offer.
 fn attach_page_listener(
     root: &HtmlElement,
-    app: Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: Rc<RefCell<AppShell<WebRenderer>>>,
     links: Rc<MirrorLinks>,
 ) -> Result<(), JsValue> {
     let key_down = Closure::wrap(Box::new(move |event: web_sys::KeyboardEvent| {
@@ -80,7 +80,7 @@ fn attach_page_listener(
 fn page_mirror(
     event: &web_sys::KeyboardEvent,
     target: &Element,
-    app: &Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: &Rc<RefCell<AppShell<WebRenderer>>>,
     links: &MirrorLinks,
     node_id: cranpose_core::NodeId,
     sign: f32,
@@ -102,7 +102,7 @@ fn page_mirror(
 fn jump_mirror(
     event: &web_sys::KeyboardEvent,
     target: &Element,
-    app: &Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: &Rc<RefCell<AppShell<WebRenderer>>>,
     links: &MirrorLinks,
     node_id: cranpose_core::NodeId,
     last: bool,
@@ -145,7 +145,7 @@ pub(crate) fn node_id_attribute(
 /// Runs one reader action against the live semantics tree, unless the app is
 /// busy with its own frame.
 pub(crate) fn on_live_tree(
-    app: &Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: &Rc<RefCell<AppShell<WebRenderer>>>,
     links: &MirrorLinks,
     act: impl FnOnce(&cranpose_ui::SemanticsNode) -> bool,
 ) {
@@ -251,7 +251,7 @@ impl Placement {
 /// Hands a Tab landing or a screen reader focus on the mirror back to the app.
 fn attach_focus_listener(
     root: &HtmlElement,
-    app: Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: Rc<RefCell<AppShell<WebRenderer>>>,
     links: Rc<MirrorLinks>,
 ) -> Result<(), JsValue> {
     let focus_in = Closure::wrap(Box::new(move |event: web_sys::Event| {
@@ -307,7 +307,7 @@ fn on_mirror_click(
 
 fn attach_click_listener(
     root: &HtmlElement,
-    app: Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: Rc<RefCell<AppShell<WebRenderer>>>,
     links: Rc<MirrorLinks>,
 ) -> Result<(), JsValue> {
     on_mirror_click(root, move |target| {
@@ -329,7 +329,7 @@ fn attach_click_listener(
 
 fn attach_action_listener(
     root: &HtmlElement,
-    app: Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: Rc<RefCell<AppShell<WebRenderer>>>,
     links: Rc<MirrorLinks>,
 ) -> Result<(), JsValue> {
     on_mirror_click(root, move |target| {
@@ -361,7 +361,7 @@ fn attach_action_listener(
 /// screen reader and a keyboard user both expect of a slider.
 fn attach_key_listener(
     root: &HtmlElement,
-    app: Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: Rc<RefCell<AppShell<WebRenderer>>>,
     links: Rc<MirrorLinks>,
 ) -> Result<(), JsValue> {
     let key_down = Closure::wrap(Box::new(move |event: web_sys::KeyboardEvent| {
@@ -725,7 +725,7 @@ impl MirrorOrders {
 /// both keys stay away from the app's key listener.
 fn enable_button(
     document: &Document,
-    app: Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: Rc<RefCell<AppShell<WebRenderer>>>,
     request_frame: Rc<dyn Fn()>,
 ) -> Result<HtmlElement, JsValue> {
     let button = document
@@ -759,7 +759,7 @@ fn enable_button(
 /// offers its semantics: no semantics tree is built and no mirror node is
 /// made while no one reads them.
 pub(crate) struct WebAccessibilityBridge {
-    app: Rc<RefCell<AppShell<WgpuRenderer>>>,
+    app: Rc<RefCell<AppShell<WebRenderer>>>,
     canvas: HtmlCanvasElement,
     links: Rc<MirrorLinks>,
     text_input: Rc<WebTextInput>,
@@ -775,7 +775,7 @@ impl WebAccessibilityBridge {
     pub(crate) fn install(
         document: &Document,
         canvas: HtmlCanvasElement,
-        app: Rc<RefCell<AppShell<WgpuRenderer>>>,
+        app: Rc<RefCell<AppShell<WebRenderer>>>,
         request_frame: Rc<dyn Fn()>,
     ) -> Result<Self, JsValue> {
         let links = Rc::new(MirrorLinks::default());
@@ -822,7 +822,7 @@ impl WebAccessibilityBridge {
     pub(crate) fn sync(
         &mut self,
         document: &Document,
-        shell: &mut AppShell<WgpuRenderer>,
+        shell: &mut AppShell<WebRenderer>,
     ) -> Result<(), JsValue> {
         if !shell.semantics_active() {
             accessibility::drain_app_announcements();
@@ -894,7 +894,7 @@ impl Mirror {
     fn open(
         document: &Document,
         canvas: HtmlCanvasElement,
-        app: Rc<RefCell<AppShell<WgpuRenderer>>>,
+        app: Rc<RefCell<AppShell<WebRenderer>>>,
         links: Rc<MirrorLinks>,
         text_input: Rc<WebTextInput>,
         reader_waits: bool,
@@ -1009,7 +1009,7 @@ impl Mirror {
     fn sync(
         &mut self,
         document: &Document,
-        shell: &mut AppShell<WgpuRenderer>,
+        shell: &mut AppShell<WebRenderer>,
     ) -> Result<(), JsValue> {
         let now = Instant::now();
         if self.policy.update_enabled(shell.semantics_active()) {
@@ -1069,7 +1069,7 @@ impl Mirror {
     fn show(
         &mut self,
         document: &Document,
-        shell: &mut AppShell<WgpuRenderer>,
+        shell: &mut AppShell<WebRenderer>,
         elements: Vec<AccessibilityElement>,
     ) -> Result<(), JsValue> {
         let opened_dialog = accessibility::opened_dialog(&self.previous.elements, &elements);
@@ -1118,7 +1118,7 @@ impl Mirror {
     /// which the elements leave out, from the semantics tree a look built.
     fn sync_password(
         &self,
-        shell: &mut AppShell<WgpuRenderer>,
+        shell: &mut AppShell<WebRenderer>,
         elements: &[AccessibilityElement],
     ) -> Result<(), JsValue> {
         let mut passwords = elements

@@ -4,12 +4,13 @@ use std::{
 };
 
 use cranpose_app_shell::AppShell;
-use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_ui::clipboard_session::PlatformClipboard;
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
-pub(crate) fn install(app: &Rc<RefCell<AppShell<WgpuRenderer>>>, request_frame: Rc<dyn Fn()>) {
+use super::renderer::WebRenderer;
+
+pub(crate) fn install(app: &Rc<RefCell<AppShell<WebRenderer>>>, request_frame: Rc<dyn Fn()>) {
     let clipboard = Rc::new(WebClipboard {
         app: Rc::downgrade(app),
         request_frame,
@@ -20,7 +21,7 @@ pub(crate) fn install(app: &Rc<RefCell<AppShell<WgpuRenderer>>>, request_frame: 
 }
 
 struct WebClipboard {
-    app: Weak<RefCell<AppShell<WgpuRenderer>>>,
+    app: Weak<RefCell<AppShell<WebRenderer>>>,
     request_frame: Rc<dyn Fn()>,
 }
 

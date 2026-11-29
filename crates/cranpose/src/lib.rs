@@ -25,7 +25,7 @@ mod player_audio;
         target_os = "linux",
         target_os = "windows",
         all(
-            feature = "web",
+            feature = "web-shell",
             feature = "renderer-wgpu",
             target_arch = "wasm32",
             target_os = "unknown"
@@ -107,7 +107,7 @@ pub use gpu_context::{GpuContext, GpuRequirements, gpu_context};
         feature = "desktop-shell",
         all(feature = "android", target_os = "android"),
         all(feature = "ios", target_os = "ios"),
-        all(feature = "web", target_arch = "wasm32")
+        all(feature = "web-shell", target_arch = "wasm32")
     )
 ))]
 mod gpu_loss;
@@ -164,7 +164,7 @@ pub use android::permission_prompt::{
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 mod accessibility;
 #[cfg(any(
@@ -172,7 +172,7 @@ mod accessibility;
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 mod accessibility_publish_policy;
 mod android_entry;
@@ -307,7 +307,7 @@ macro_rules! renderer_wgpu_platform_modules {
                     feature = "desktop-shell",
                     all(feature = "android", target_os = "android"),
                     all(feature = "ios", target_os = "ios"),
-                    all(feature = "web", target_arch = "wasm32")
+                    all(feature = "web-shell", target_arch = "wasm32")
                 )
             ))]
             mod $name;
@@ -375,7 +375,7 @@ pub fn install_player() {
     #[cfg(target_os = "windows")]
     windows::player::register();
     #[cfg(all(
-        feature = "web",
+        feature = "web-shell",
         feature = "renderer-wgpu",
         target_arch = "wasm32",
         target_os = "unknown"
@@ -554,7 +554,7 @@ pub mod prelude {
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32"),
+    cranpose_web_runtime,
     feature = "embed",
     feature = "framebuffer"
 ))]
@@ -641,7 +641,7 @@ pub use desktop::menus::{
 pub use raw_window_handle;
 #[cfg(any(
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
+    cranpose_web_runtime
 ))]
 mod host_surface_resize;
 
@@ -698,10 +698,7 @@ mod linux_network;
 )]
 pub mod recorder;
 
-#[cfg(any(
-    test,
-    all(feature = "web", feature = "renderer-wgpu", target_arch = "wasm32")
-))]
+#[cfg(any(test, cranpose_web_runtime))]
 pub mod web;
 
 /// Development frame pacing and FPS statistics types.
@@ -730,18 +727,20 @@ pub(crate) fn test_scratch_dir(tag: &str) -> std::path::PathBuf {
 mod webview;
 pub use webview::{WebView, WebViewEvent};
 
-#[cfg(all(
-    feature = "webview",
-    feature = "renderer-wgpu",
-    any(
-        all(feature = "android", target_os = "android"),
-        all(feature = "ios", target_os = "ios"),
-        all(feature = "web", target_arch = "wasm32"),
-        all(
-            feature = "desktop-shell",
-            any(target_os = "macos", target_os = "windows", target_os = "linux")
+#[cfg(any(
+    all(
+        feature = "webview",
+        feature = "renderer-wgpu",
+        any(
+            all(feature = "android", target_os = "android"),
+            all(feature = "ios", target_os = "ios"),
+            all(
+                feature = "desktop-shell",
+                any(target_os = "macos", target_os = "windows", target_os = "linux")
+            )
         )
-    )
+    ),
+    all(feature = "webview", cranpose_web_runtime)
 ))]
 mod webview_host;
 #[cfg(all(
