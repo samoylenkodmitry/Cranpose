@@ -36,6 +36,7 @@ readonly DEFAULT_TURNSTILE_FILE="/tmp/cranpose-host-capacity.turnstile.lock"
 export CRANPOSE_USE_SCCACHE=0
 export CRANPOSE_HOST_LOCK_MAX_WAIT_SECS=30
 unset RUSTC_WRAPPER
+unset CRANPOSE_HOST_WORK_BUDGET_SECS CRANPOSE_HOST_WORK_BUDGET_FILE
 
 # mktemp here rather than dev_build_common.sh's create_local_temp_dir: that
 # file is what this suite tests, and sourcing it would fix its two lock

@@ -103,8 +103,6 @@ struct PerfFramesFailure {
     #[serde(default)]
     start: String,
     #[serde(default)]
-    round: Option<u32>,
-    #[serde(default)]
     attempt: Option<u32>,
 }
 
@@ -218,7 +216,7 @@ impl PerfRunFrames {
             .iter()
             .find(|case| case.scenario == scenario)?;
         let mut has_clean = false;
-        let mut by_round: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut max_attempt = 0u32;
         for leg in entry
             .legs
             .iter()
@@ -228,8 +226,7 @@ impl PerfRunFrames {
                 has_clean = true;
             }
             if let Some(attempt) = leg.attempt {
-                let slot = by_round.entry(leg.round.unwrap_or(0)).or_insert(0);
-                *slot = (*slot).max(attempt);
+                max_attempt = max_attempt.max(attempt);
             }
         }
         if !has_clean {
@@ -241,11 +238,10 @@ impl PerfRunFrames {
             .filter(|failure| failure.subject == subject && failure.start == start)
         {
             if let Some(attempt) = failure.attempt {
-                let slot = by_round.entry(failure.round.unwrap_or(0)).or_insert(0);
-                *slot = (*slot).max(attempt);
+                max_attempt = max_attempt.max(attempt);
             }
         }
-        by_round.into_values().max().filter(|&needed| needed > 1)
+        (max_attempt > 1).then_some(max_attempt)
     }
 
     pub(super) fn disturbers(&self, scenario: &str, start: &str, subject: &str) -> Vec<Disturber> {
@@ -260,23 +256,19 @@ impl PerfRunFrames {
         if legs.is_empty() || !legs.iter().all(|leg| leg.disturbed) {
             return Vec::new();
         }
-        let mut peaks: BTreeMap<(&str, &str), f64> = BTreeMap::new();
+        let mut ranked: Vec<Disturber> = Vec::new();
         for leg in legs {
             for proc in &leg.disturbers {
-                let entry = peaks
-                    .entry((proc.command.as_str(), proc.user.as_str()))
-                    .or_insert(0.0);
-                *entry = entry.max(proc.cores);
+                if let Some(existing) = ranked
+                    .iter_mut()
+                    .find(|item| item.command == proc.command && item.user == proc.user)
+                {
+                    existing.cores = existing.cores.max(proc.cores);
+                } else {
+                    ranked.push(proc.clone());
+                }
             }
         }
-        let mut ranked: Vec<Disturber> = peaks
-            .into_iter()
-            .map(|((command, user), cores)| Disturber {
-                command: command.to_string(),
-                user: user.to_string(),
-                cores,
-            })
-            .collect();
         ranked.sort_by(|a, b| {
             b.cores
                 .total_cmp(&a.cores)

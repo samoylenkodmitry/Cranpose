@@ -729,10 +729,12 @@ pub(crate) fn warm_shell_frame(
 }
 
 pub(crate) const WRITE_GOLDENS_ENV: &str = "CRANPOSE_WRITE_GOLDENS";
-/// Goldens are captured on Metal; other GPUs round anti-aliased edges a step
-/// differently. At a fractional root scale the arena run differs in 0.50% of
-/// its bytes on both Intel and NVIDIA Vulkan, each by one step (#859).
+/// Goldens are captured on Metal; other GPUs round anti-aliased edges and 8-bit
+/// blended or interpolated interiors a step differently. Keep the tight 1% bound
+/// on Metal and for 2-step diffs everywhere, and allow 1-step 8-bit rounding
+/// across blended interiors on non-Metal backends (zero bytes may differ by > 2).
 const GOLDEN_MAX_SMALL_DIFF_FRACTION: f64 = 0.01;
+const GOLDEN_MAX_ONE_STEP_NON_METAL_FRACTION: f64 = 0.10;
 const GOLDEN_SMALL_DIFF: u8 = 2;
 
 pub(crate) fn write_png(path: &std::path::Path, width: u32, height: u32, pixels: &[u8]) {
@@ -773,7 +775,8 @@ pub(crate) fn check_golden(
         (width, height),
         "{name}: golden size"
     );
-    let mut small = 0usize;
+    let mut one_step = 0usize;
+    let mut two_step = 0usize;
     let mut large = 0usize;
     let mut worst = 0u8;
     for (a, b) in pixels.iter().zip(&golden) {
@@ -781,16 +784,30 @@ pub(crate) fn check_golden(
         worst = worst.max(diff);
         if diff > GOLDEN_SMALL_DIFF {
             large += 1;
-        } else if diff > 0 {
-            small += 1;
+        } else if diff == 1 {
+            one_step += 1;
+        } else if diff > 1 {
+            two_step += 1;
         }
     }
+    let small = one_step + two_step;
     let small_fraction = small as f64 / pixels.len() as f64;
-    eprintln!("{name}: small {small} ({small_fraction:.4}) large {large} worst {worst}");
+    let two_step_fraction = two_step as f64 / pixels.len() as f64;
+    let small_bound = if renders_copy_free() {
+        GOLDEN_MAX_SMALL_DIFF_FRACTION
+    } else {
+        GOLDEN_MAX_ONE_STEP_NON_METAL_FRACTION
+    };
+    eprintln!(
+        "{name}: small {small} ({small_fraction:.4}, two_step {two_step}) large {large} worst {worst}"
+    );
     assert!(
-        large == 0 && small_fraction <= GOLDEN_MAX_SMALL_DIFF_FRACTION,
-        "{name}: {large} bytes differ by more than {GOLDEN_SMALL_DIFF} (worst {worst}) and {small} \
-         by less ({small_fraction:.4} of the image, bound {GOLDEN_MAX_SMALL_DIFF_FRACTION}); {what}"
+        large == 0
+            && two_step_fraction <= GOLDEN_MAX_SMALL_DIFF_FRACTION
+            && small_fraction <= small_bound,
+        "{name}: {large} bytes differ by more than {GOLDEN_SMALL_DIFF} (worst {worst}), {two_step} \
+         by {GOLDEN_SMALL_DIFF} ({two_step_fraction:.4}, bound {GOLDEN_MAX_SMALL_DIFF_FRACTION}), \
+         and {small} by 1..={GOLDEN_SMALL_DIFF} ({small_fraction:.4} of the image, bound {small_bound}); {what}"
     );
 }
 

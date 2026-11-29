@@ -31,6 +31,9 @@ class HostLockProcesses(unittest.TestCase):
             (self.bin / name).symlink_to(shutil.which(name))
         self.env = dict(os.environ)
         self.env.pop("CRANPOSE_HOST_LOCK_HELD", None)
+        self.env.pop("CRANPOSE_HOST_LOCK_HELD_FILE", None)
+        self.env.pop("CRANPOSE_HOST_WORK_BUDGET_SECS", None)
+        self.env.pop("CRANPOSE_HOST_WORK_BUDGET_FILE", None)
         self.env.update(
             PATH=str(self.bin),
             CRANPOSE_USE_SCCACHE="0",
@@ -159,6 +162,28 @@ class HostLockProcesses(unittest.TestCase):
                 )
                 output, _ = child.communicate(timeout=5)
                 self.assertEqual(child.returncode, 37, output)
+
+    def test_nested_override_lock_file_still_acquires_the_override(self):
+        other_lock = self.root / "other-capacity.lock"
+        other_turnstile = self.root / "other-turnstile.lock"
+        child = self.start(
+            "--shared",
+            "import fcntl, os, subprocess, sys; "
+            "env = dict(os.environ, CRANPOSE_HOST_LOCK_FILE=sys.argv[2], "
+            "CRANPOSE_HOST_LOCK_TURNSTILE_FILE=sys.argv[3]); "
+            "probe = 'import fcntl, os\\n"
+            "lock = open(os.environ[\"CRANPOSE_HOST_LOCK_FILE\"], \"a\")\\n"
+            "try:\\n fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\\n"
+            "except BlockingIOError:\\n raise SystemExit(0)\\n"
+            "raise SystemExit(1)'; "
+            "raise SystemExit(subprocess.call("
+            "[sys.argv[1], '--shared', sys.executable, '-c', probe], env=env))",
+            WRAPPER,
+            other_lock,
+            other_turnstile,
+        )
+        output, _ = child.communicate(timeout=5)
+        self.assertEqual(child.returncode, 0, output)
 
     def test_missing_backends_refuse_to_run_command(self):
         (self.bin / "python3").unlink()

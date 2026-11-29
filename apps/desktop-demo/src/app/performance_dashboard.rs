@@ -36,7 +36,7 @@ use focus::Focus;
 use launch_chart::{launch_lines, LaunchChart};
 use methodology::{LayoutLinks, MethodologyCard};
 use metric::{Curve, Metric};
-use plot::{Axis, Plot};
+use plot::{render_plot, Axis};
 pub use runs::{
     LegSamples, PerfFramesLeg, PerfFramesScenario, PerfIndex, PerfProtocol, PerfRun, PerfRunFrames,
     PerfScenario, PerfStart, PerfSubject, STARTS,
@@ -202,13 +202,12 @@ pub fn PerformanceTab() {
     let frames = FrameSource::Http(local_http_client().current());
     match state.get() {
         LoadState::Loaded(index) => PerformanceDashboard(index, Some(refresh), frames),
-        LoadState::Loading => Message(palette, "Loading the nightly runs…".to_string()),
-        LoadState::Failed(error) => Message(palette, error),
+        LoadState::Loading => render_message(palette, "Loading the nightly runs…".to_string()),
+        LoadState::Failed(error) => render_message(palette, error),
     }
 }
 
-#[composable]
-fn Message(palette: Palette, text: String) {
+fn render_message(palette: Palette, text: String) {
     Column(
         Modifier::empty()
             .fill_max_size()
@@ -246,7 +245,7 @@ pub fn PerformanceDashboard(
             .padding(12.0),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
         move || {
-            Header(palette, refresh);
+            render_header(palette, refresh);
             LayoutLinks(palette);
             MethodologyCard(palette);
             let nightly: Vec<PerfRun> = index.nightly().into_iter().cloned().collect();
@@ -270,9 +269,8 @@ pub fn PerformanceDashboard(
     );
 }
 
-/// The tab's title, how every chart and bar reads, and Refresh.
-#[composable]
-fn Header(palette: Palette, refresh: Option<MutableState<u64>>) {
+// The tab's title, how every chart and bar reads, and Refresh.
+fn render_header(palette: Palette, refresh: Option<MutableState<u64>>) {
     Row(
         Modifier::empty()
             .fill_max_width()
@@ -330,8 +328,7 @@ fn Header(palette: Palette, refresh: Option<MutableState<u64>>) {
     );
 }
 
-#[composable]
-fn Card(palette: Palette, title: String, content: impl Fn() + 'static) {
+fn render_card(palette: Palette, title: String, content: Rc<dyn Fn()>) {
     Column(
         Modifier::empty()
             .fill_max_width()
@@ -379,26 +376,30 @@ fn LatestNightly(
     );
     let subjects: Rc<Vec<(usize, PerfSubject)>> =
         Rc::new(run.subjects.iter().cloned().enumerate().collect());
-    Card(palette, title, move || {
-        StartChips(palette, start);
-        NightlyTable(palette, Rc::clone(&run), start.get());
-        Text(
-            "Main's median over the release's. Green: main is better; red: worse; amber: not \
+    render_card(
+        palette,
+        title,
+        Rc::new(move || {
+            render_start_chips(palette, start);
+            NightlyTable(palette, Rc::clone(&run), start.get());
+            Text(
+                "Main's median over the release's. Green: main is better; red: worse; amber: not \
              settled within four pairs of legs; ⚠: a second run confirmed it.",
-            Modifier::empty(),
-            text_style(12.0, palette.muted, None),
-        );
-        RunView(
-            palette,
-            Rc::clone(&run),
-            Rc::clone(&subjects),
-            source.clone(),
-            scenario,
-            start.get(),
-            Metric::Fps,
-        );
-        render_note_box(palette, 1, Some(nightly_how_note(palette, &run)));
-    });
+                Modifier::empty(),
+                text_style(12.0, palette.muted, None),
+            );
+            RunView(
+                palette,
+                Rc::clone(&run),
+                Rc::clone(&subjects),
+                source.clone(),
+                scenario,
+                start.get(),
+                Metric::Fps,
+            );
+            render_note_box(palette, 1, Some(nightly_how_note(palette, &run)));
+        }),
+    );
 }
 
 /// Every night's medians of the chosen scenario, start and metric, the
@@ -412,64 +413,67 @@ fn Trend(palette: Palette, nightly: Rc<Vec<PerfRun>>, scenario: MutableState<Str
         scenario.get(),
         metric.get().name()
     );
-    Card(palette, title, move || {
-        let names: Vec<String> = nightly
-            .last()
-            .map(|run| run.scenarios.keys().cloned().collect())
-            .unwrap_or_default();
-        ScenarioChips(palette, names, scenario);
-        StartChips(palette, start);
-        MetricChips(palette, metric, &Metric::ALL);
-        let (shown, measured, start) = (scenario.get(), metric.get(), start.get());
-        let series = |subject: usize| -> Vec<f32> {
-            nightly
+    render_card(
+        palette,
+        title,
+        Rc::new(move || {
+            let names: Vec<String> = nightly
+                .last()
+                .map(|run| run.scenarios.keys().cloned().collect())
+                .unwrap_or_default();
+            render_scenario_chips(palette, names, scenario);
+            render_start_chips(palette, start);
+            render_metric_chips(palette, metric, &Metric::ALL);
+            let (shown, measured, start) = (scenario.get(), metric.get(), start.get());
+            let series = |subject: usize| -> Vec<f32> {
+                nightly
+                    .iter()
+                    .map(|run| {
+                        run.undisturbed_median(&shown, start, subject, measured.key())
+                            .unwrap_or(f64::NAN) as f32
+                    })
+                    .collect()
+            };
+            let regressed: Vec<bool> = nightly
                 .iter()
                 .map(|run| {
-                    run.undisturbed_median(&shown, start, subject, measured.key())
-                        .unwrap_or(f64::NAN) as f32
+                    run.start(&shown, start)
+                        .is_some_and(|entry| !entry.confirmed.is_empty())
                 })
-                .collect()
-        };
-        let regressed: Vec<bool> = nightly
-            .iter()
-            .map(|run| {
-                run.start(&shown, start)
-                    .is_some_and(|entry| !entry.confirmed.is_empty())
-            })
-            .collect();
-        let dates = nightly.iter().map(|run| run.date().to_string()).collect();
-        LineChart(palette, dates, series(0), series(1), regressed);
-        Row(
-            Modifier::empty().fill_max_width(),
-            RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(14.0)),
-            move || {
-                for (label, color) in [
-                    ("release", palette.baseline),
-                    ("main", palette.accent),
-                    ("confirmed regression", palette.worse),
-                ] {
-                    Swatch(palette, label, color);
-                }
-            },
-        );
-        Text(
-            measured.about(),
-            Modifier::empty(),
-            text_style(12.0, palette.muted, None),
-        );
-    });
+                .collect();
+            let dates = nightly.iter().map(|run| run.date().to_string()).collect();
+            render_line_chart(palette, dates, series(0), series(1), regressed);
+            Row(
+                Modifier::empty().fill_max_width(),
+                RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(14.0)),
+                move || {
+                    for (label, color) in [
+                        ("release", palette.baseline),
+                        ("main", palette.accent),
+                        ("confirmed regression", palette.worse),
+                    ] {
+                        render_swatch(palette, label, color);
+                    }
+                },
+            );
+            Text(
+                measured.about(),
+                Modifier::empty(),
+                text_style(12.0, palette.muted, None),
+            );
+        }),
+    );
 }
 
-/// A coloured dot and its name.
-#[composable]
-fn Swatch(palette: Palette, label: &'static str, color: Color) {
+// A coloured dot and its name.
+fn render_swatch(palette: Palette, label: &'static str, color: Color) {
     Row(
         Modifier::empty(),
         RowSpec::new()
             .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
-            Dot(color);
+            render_dot(color);
             Text(
                 label,
                 Modifier::empty(),
@@ -479,9 +483,8 @@ fn Swatch(palette: Palette, label: &'static str, color: Color) {
     );
 }
 
-/// The colour a subject's line has on the charts.
-#[composable]
-fn Dot(color: Color) {
+// The colour a subject's line has on the charts.
+fn render_dot(color: Color) {
     Box(
         Modifier::empty()
             .size_points(10.0, 10.0)
@@ -492,56 +495,56 @@ fn Dot(color: Color) {
     );
 }
 
-/// The starts, the one shown highlighted.
-#[composable]
-fn StartChips(palette: Palette, start: MutableState<&'static str>) {
+// The starts, the one shown highlighted.
+fn render_start_chips(palette: Palette, start: MutableState<&'static str>) {
     let shown = start.get();
-    Chips(
+    render_chips(
         palette,
         STARTS.map(|(_, title)| title.to_string()).to_vec(),
         STARTS.iter().position(|(name, _)| *name == shown),
-        move |index| start.set(STARTS[index].0),
+        Rc::new(move |index| start.set(STARTS[index].0)),
     );
 }
 
-/// A run's scenarios, the one shown highlighted; none for a run of one.
-#[composable]
-fn ScenarioChips(palette: Palette, names: Vec<String>, scenario: MutableState<String>) {
+// A run's scenarios, the one shown highlighted; none for a run of one.
+fn render_scenario_chips(palette: Palette, names: Vec<String>, scenario: MutableState<String>) {
     if names.len() < 2 {
         return;
     }
     let chosen = names.iter().position(|name| *name == scenario.get());
     let choices = names.clone();
-    Chips(palette, names, chosen, move |index| {
-        scenario.set(choices[index].clone());
-    });
+    render_chips(
+        palette,
+        names,
+        chosen,
+        Rc::new(move |index| {
+            scenario.set(choices[index].clone());
+        }),
+    );
 }
 
-/// The metrics, the one shown highlighted.
-#[composable]
-fn MetricChips(palette: Palette, metric: MutableState<Metric>, choices: &'static [Metric]) {
+// The metrics, the one shown highlighted.
+fn render_metric_chips(palette: Palette, metric: MutableState<Metric>, choices: &'static [Metric]) {
     let shown = metric.get();
-    Chips(
+    render_chips(
         palette,
         choices
             .iter()
             .map(|metric| metric.name().to_string())
             .collect(),
         choices.iter().position(|candidate| *candidate == shown),
-        move |index| metric.set(choices[index]),
+        Rc::new(move |index| metric.set(choices[index])),
     );
 }
 
-/// A row of choices that wraps where the card is narrow, the `chosen` one
-/// highlighted.
-#[composable]
-fn Chips(
+// A row of choices that wraps where the card is narrow, the `chosen` one
+// highlighted.
+fn render_chips(
     palette: Palette,
     names: Vec<String>,
     chosen: Option<usize>,
-    choose: impl Fn(usize) + 'static,
+    choose: Rc<dyn Fn(usize)>,
 ) {
-    let choose: Rc<dyn Fn(usize)> = Rc::new(choose);
     FlowRow(
         Modifier::empty().fill_max_width(),
         FlowSpec::default()
@@ -586,10 +589,9 @@ fn Chips(
     );
 }
 
-/// The release's and main's value night by night, `dates` under the first
-/// and the last, a confirmed regression marked on main's.
-#[composable]
-fn LineChart(
+// The release's and main's value night by night, `dates` under the first
+// and the last, a confirmed regression marked on main's.
+fn render_line_chart(
     palette: Palette,
     dates: Vec<String>,
     release: Vec<f32>,
@@ -603,45 +605,50 @@ fn LineChart(
         .filter(|value| value.is_finite())
         .fold(0.0f32, f32::max);
     let axis = Axis::from_zero(f64::from(peak));
-    Plot(palette, axis, move |scope| {
-        let size = scope.size();
-        let count = main.len();
-        let at = |index: usize, value: f32| Point {
-            x: if count > 1 {
-                TREND_INSET + index as f32 * (size.width - 2.0 * TREND_INSET) / (count - 1) as f32
-            } else {
-                size.width / 2.0
-            },
-            y: axis.y(size.height, f64::from(value)),
-        };
-        for series in [(&release, palette.baseline), (&main, palette.accent)] {
-            let mut line = Path::new();
-            let mut started = false;
-            for (index, value) in series.0.iter().enumerate() {
-                if !value.is_finite() {
-                    started = false;
-                    continue;
-                }
-                if started {
-                    line.line_to(at(index, *value));
+    render_plot(
+        palette,
+        axis,
+        Rc::new(move |scope| {
+            let size = scope.size();
+            let count = main.len();
+            let at = |index: usize, value: f32| Point {
+                x: if count > 1 {
+                    TREND_INSET
+                        + index as f32 * (size.width - 2.0 * TREND_INSET) / (count - 1) as f32
                 } else {
-                    line.move_to(at(index, *value));
-                    started = true;
+                    size.width / 2.0
+                },
+                y: axis.y(size.height, f64::from(value)),
+            };
+            for series in [(&release, palette.baseline), (&main, palette.accent)] {
+                let mut line = Path::new();
+                let mut started = false;
+                for (index, value) in series.0.iter().enumerate() {
+                    if !value.is_finite() {
+                        started = false;
+                        continue;
+                    }
+                    if started {
+                        line.line_to(at(index, *value));
+                    } else {
+                        line.move_to(at(index, *value));
+                        started = true;
+                    }
+                    scope.draw_circle(Brush::solid(series.1), at(index, *value), 3.5);
                 }
-                scope.draw_circle(Brush::solid(series.1), at(index, *value), 3.5);
+                scope.draw_path(
+                    &line,
+                    Brush::solid(series.1),
+                    DrawStyle::Stroke(Stroke::new(2.0)),
+                );
             }
-            scope.draw_path(
-                &line,
-                Brush::solid(series.1),
-                DrawStyle::Stroke(Stroke::new(2.0)),
-            );
-        }
-        for (index, value) in main.iter().enumerate() {
-            if regressed.get(index) == Some(&true) && value.is_finite() {
-                scope.draw_circle(Brush::solid(palette.worse), at(index, *value), 5.0);
+            for (index, value) in main.iter().enumerate() {
+                if regressed.get(index) == Some(&true) && value.is_finite() {
+                    scope.draw_circle(Brush::solid(palette.worse), at(index, *value), 5.0);
+                }
             }
-        }
-    });
+        }),
+    );
     Row(
         Modifier::empty().fill_max_width(),
         RowSpec::new().horizontal_arrangement(if dates.len() > 1 {
@@ -732,7 +739,7 @@ fn RunView(
     metric: Metric,
 ) {
     let focus = Focus::remember();
-    ScenarioChips(palette, run.scenarios.keys().cloned().collect(), scenario);
+    render_scenario_chips(palette, run.scenarios.keys().cloned().collect(), scenario);
     let frames = run_frames(source, run.file.clone()).get();
     let selection = Selection {
         scenario: shown_scenario(&run, &scenario.get()),
@@ -803,30 +810,34 @@ fn Frameworks(palette: Palette, run: Rc<PerfRun>, source: FrameSource) {
         "Frameworks"
     };
     let title = format!("{place} · {} · {}", run.device, run.date());
-    Card(palette, title, move || {
-        render_note_box(palette, 1, provisional_note(palette, &run));
-        StartChips(palette, start);
-        MetricChips(palette, metric, Metric::of(&run));
-        RunView(
-            palette,
-            Rc::clone(&run),
-            Rc::clone(&subjects),
-            source.clone(),
-            scenario,
-            start.get(),
-            metric.get(),
-        );
-        Text(
-            metric.get().about_in(&run),
-            Modifier::empty(),
-            text_style(12.0, palette.muted, None),
-        );
-        let active_scenario = shown_scenario(&run, &scenario.get());
-        render_note_box(palette, 2, gauntlet_profile_note(&run, &active_scenario));
-        render_mangohud_note(palette, &run);
-        render_panel_note(palette, &run);
-        render_note_box(palette, 3, Some(card_how_note(palette, &run)));
-    });
+    render_card(
+        palette,
+        title,
+        Rc::new(move || {
+            render_note_box(palette, 1, provisional_note(palette, &run));
+            render_start_chips(palette, start);
+            render_metric_chips(palette, metric, Metric::of(&run));
+            RunView(
+                palette,
+                Rc::clone(&run),
+                Rc::clone(&subjects),
+                source.clone(),
+                scenario,
+                start.get(),
+                metric.get(),
+            );
+            Text(
+                metric.get().about_in(&run),
+                Modifier::empty(),
+                text_style(12.0, palette.muted, None),
+            );
+            let active_scenario = shown_scenario(&run, &scenario.get());
+            render_note_box(palette, 2, gauntlet_profile_note(&run, &active_scenario));
+            render_mangohud_note(palette, &run);
+            render_panel_note(palette, &run);
+            render_note_box(palette, 3, Some(card_how_note(palette, &run)));
+        }),
+    );
 }
 
 // The refresh rate of a board's panel, which caps the frames a second that

@@ -465,13 +465,21 @@ fn capture_frame_reuses_cached_child_layers_during_rigid_scroll() {
         }
     };
 
-    renderer
-        .scene_mut()
-        .describe(&scroll_like_graph(&[8.0, 44.0, 80.0, 116.0]));
-    renderer
-        .capture_frame(160, 180)
-        .expect("first capture should succeed");
-    let first_stats = renderer.last_frame_stats().expect("first frame stats");
+    // Copy-free backends (Metal) keep a flat child surface on its first frame;
+    // backends that copy kept surfaces out of a shared atlas wait out
+    // `AdmissionGate::copied_out_of_atlas`'s patience before admitting it.
+    let admit_frames = if support::renders_copy_free() { 1 } else { 3 };
+    let mut first_stats = None;
+    for _ in 0..admit_frames {
+        renderer
+            .scene_mut()
+            .describe(&scroll_like_graph(&[8.0, 44.0, 80.0, 116.0]));
+        renderer
+            .capture_frame(160, 180)
+            .expect("warmup capture should succeed");
+        first_stats = renderer.last_frame_stats();
+    }
+    let first_stats = first_stats.expect("first frame stats");
 
     renderer
         .scene_mut()
