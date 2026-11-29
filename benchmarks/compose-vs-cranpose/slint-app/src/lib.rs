@@ -134,6 +134,21 @@ fn spark_path(card: i32, frame: i32, width: f32, height: f32, area: bool) -> Sha
     path.into()
 }
 
+/// The window or page title for `launch`.
+fn window_title(launch: Launch) -> SharedString {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let query = web_sys::window()
+            .and_then(|window| window.location().search().ok())
+            .unwrap_or_default();
+        launch.page_title("Slint", &query).into()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        launch.window_title("Slint").into()
+    }
+}
+
 /// Shows the gauntlet, in a window of `size` where the platform has
 /// windows, and advances its frame after every frame drawn.
 pub fn run(launch: Launch, size: Option<slint::LogicalSize>) -> Result<(), PlatformError> {
@@ -146,6 +161,7 @@ pub fn run(launch: Launch, size: Option<slint::LogicalSize>) -> Result<(), Platf
     }
     let tier = gauntlet_tier(launch.tier);
     let window = GauntletWindow::new()?;
+    window.set_window_title(window_title(launch));
     if let Some(size) = size {
         window.window().set_size(size);
     }
@@ -223,6 +239,7 @@ pub fn run(launch: Launch, size: Option<slint::LogicalSize>) -> Result<(), Platf
 fn run_wall(launch: Launch, size: Option<slint::LogicalSize>) -> Result<(), PlatformError> {
     let tier = wall_tier(launch.tier);
     let window = WallWindow::new()?;
+    window.set_window_title(window_title(launch));
     let size = size.unwrap_or_else(|| {
         window
             .window()

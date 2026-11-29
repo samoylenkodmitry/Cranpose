@@ -58,7 +58,8 @@ fn face(bytes: &[u8]) -> skia::Typeface {
 fn main() -> Result<(), ApplicationError> {
     perf_data::log_to_stdout();
     let load = Launch::from_env();
-    let title = load.scenario.title();
+    let heading = load.scenario.title();
+    let title = load.window_title("Vizia");
     let (width, height) = DESKTOP_WINDOW;
     Application::new(move |cx| {
         let normal = font_bytes("Roboto-Regular.ttf").unwrap();
@@ -84,7 +85,7 @@ fn main() -> Result<(), ApplicationError> {
         };
         VStack::new(cx, |cx| {
             let [r, g, b] = grid::BAR;
-            Label::new(cx, title)
+            Label::new(cx, heading)
                 .class("header")
                 .height(Pixels(grid::HEADER))
                 .background_color(Color::rgb(r, g, b));

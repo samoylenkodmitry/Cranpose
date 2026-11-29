@@ -22,6 +22,11 @@ enum Launch {
     static let fonts = environment["PERF_FONTS"] ?? "fonts"
     static let wall = environment["PERF_SCENARIO"] == "wall"
     static let patchwork = environment["PERF_SCENARIO"] == "patchwork"
+    static let windowTitle: String = {
+        if let title = environment["PERF_TITLE"], !title.isEmpty { return title }
+        let layout = wall ? "Still wall" : patchwork ? "Patchwork" : "Gauntlet"
+        return "SwiftUI · \(layout) · tier \(tier)"
+    }()
     /// The folder with the chat's `spin.gif` and `progress.svg`.
     static let chat = environment["PERF_CHAT"] ?? "chat-assets"
     /// The window every desktop app opens for the gauntlet, in points.
@@ -662,7 +667,7 @@ struct GauntletApp: App {
     }
 
     var body: some Scene {
-        Window(Launch.wall ? "Still wall" : Launch.patchwork ? "Patchwork" : "Gauntlet", id: "gauntlet") {
+        Window(Launch.windowTitle, id: "gauntlet") {
             Group {
                 if let model {
                     GauntletView(model: model, clock: clock)

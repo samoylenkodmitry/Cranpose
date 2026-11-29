@@ -29,6 +29,11 @@ enum Launch {
     static let fonts = environment["PERF_FONTS"] ?? "fonts"
     static let wall = environment["PERF_SCENARIO"] == "wall"
     static let patchwork = environment["PERF_SCENARIO"] == "patchwork"
+    static let windowTitle: String = {
+        if let title = environment["PERF_TITLE"], !title.isEmpty { return title }
+        let layout = wall ? "Still wall" : patchwork ? "Patchwork" : "Gauntlet"
+        return "AppKit · \(layout) · tier \(tier)"
+    }()
     /// The folder with the chat's `spin.gif` and `progress.svg`.
     static let chat = environment["PERF_CHAT"] ?? "chat-assets"
     /// The window every desktop app opens for the gauntlet, in points.
@@ -944,7 +949,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let root: RootView = Launch.wall ? WallView() : Launch.patchwork ? PatchworkView() : GauntletView()
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: Launch.window),
                               styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        window.title = Launch.wall ? "Still wall" : Launch.patchwork ? "Patchwork" : "Gauntlet"
+        window.title = Launch.windowTitle
         window.contentView = root
         window.center()
         window.makeKeyAndOrderFront(nil)

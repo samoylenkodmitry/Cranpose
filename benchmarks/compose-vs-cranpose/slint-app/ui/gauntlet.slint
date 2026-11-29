@@ -501,10 +501,11 @@ component StackedLayer inherits Rectangle {
 export component GauntletWindow inherits Window {
     in property <[TickerData]> tickers;
     in property <[RowData]> rows;
+    in property <string> window-title: "Gauntlet";
     /// The list's scroll offset, which the frame clock sets.
     in-out property <length> scroll <=> list.content-y;
     property <float> s: Gauntlet.s;
-    title: "Gauntlet";
+    title: window-title;
     background: #EEF0F5;
     default-font-family: "Roboto";
     VerticalLayout {

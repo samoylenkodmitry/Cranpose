@@ -306,9 +306,11 @@ impl LiveRegister for App {
 impl AppMain for App {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event) {
         if matches!(event, Event::Startup) {
+            let title = perf_data::launch().window_title("Makepad");
+            cx.windows[CxWindowPool::id_zero()].create_title = title.clone();
             self.ui
                 .label(id!(main_window.caption_bar.caption_label.label))
-                .set_text(cx, perf_data::launch().scenario.title());
+                .set_text(cx, &title);
         }
         self.ui.handle_event(cx, event, &mut Scope::empty());
     }

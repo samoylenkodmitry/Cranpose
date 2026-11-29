@@ -14,6 +14,7 @@ struct Launch {
     tier: usize,
     freeze: u32,
     scenario: &'static str,
+    title: String,
 }
 
 /// What `desktop.py` asked of the page. `shown` is the height the page has,
@@ -35,6 +36,7 @@ fn launch(window: tauri::WebviewWindow, shown: f64) -> Launch {
         tier: launch.tier,
         freeze: launch.freeze,
         scenario: launch.scenario.name(),
+        title: launch.window_title("Tauri"),
     }
 }
 
@@ -51,13 +53,13 @@ fn main() {
         std::process::exit(2);
     };
     let (width, height) = perf_data::DESKTOP_WINDOW;
-    let title = perf_data::Launch::from_env().scenario.title();
+    let title = perf_data::Launch::from_env().window_title("Tauri");
     let result = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![launch, log])
         .setup(move |app| {
             let url = WebviewUrl::External(page.parse()?);
             tauri::WebviewWindowBuilder::new(app, "gauntlet", url)
-                .title(title)
+                .title(&title)
                 .inner_size(f64::from(width), f64::from(height))
                 .resizable(false)
                 .build()?;

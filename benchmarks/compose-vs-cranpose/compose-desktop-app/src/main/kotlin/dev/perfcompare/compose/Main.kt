@@ -82,9 +82,10 @@ fun main() = application {
     val wall = scenario == "wall"
     val patchwork = scenario == "patchwork"
     val title = if (wall) "Still wall" else if (patchwork) "Patchwork" else "Gauntlet"
+    val windowTitle = environment["PERF_TITLE"]?.takeIf { it.isNotEmpty() } ?: "Compose · $title · tier $tier"
     var firstFrameLogged = false
     val state = rememberWindowState(size = DpSize(1280.dp, 820.dp))
-    Window(onCloseRequest = ::exitApplication, state = state, title = title, resizable = false) {
+    Window(onCloseRequest = ::exitApplication, state = state, title = windowTitle, resizable = false) {
         LaunchedEffect(Unit) {
             // The window's size counts its title bar, so the window grows by
             // what its content lacks of 1280 x 820. The content has its size

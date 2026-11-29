@@ -15,12 +15,19 @@ import re
 import socketserver
 import threading
 import time
+import urllib.parse
 from pathlib import Path
+
+import versions
 
 # Every app reports through the console, whatever its framework calls it:
 # `log::info!`, `print`, `println`. The wrapped methods still print there.
 PERF_SCRIPT = """\
 (function () {
+  try {
+    var title = new URLSearchParams(location.search).get('title');
+    if (title) document.title = title;
+  } catch (error) { }
   var report = function (text) {
     try { navigator.sendBeacon('/__perf', text); } catch (error) { }
   };
@@ -206,8 +213,9 @@ class BrowserServer:
     def base(self):
         return f'http://127.0.0.1:{self.port}'
 
-    def url(self, app, tier, freeze=0):
-        return f'{self.base}/{app}/index.html?tier={tier}&freeze={freeze}'
+    def url(self, app, tier, freeze=0, scenario='gauntlet'):
+        title = urllib.parse.quote(versions.window_title(app, scenario, tier))
+        return f'{self.base}/{app}/index.html?tier={tier}&freeze={freeze}&scenario={scenario}&title={title}'
 
     def hear(self, text):
         with self.condition:

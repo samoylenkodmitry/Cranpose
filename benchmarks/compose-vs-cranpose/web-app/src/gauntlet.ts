@@ -44,6 +44,8 @@ interface Launch {
   freeze: number;
   /** The screen: the gauntlet unless it is `wall` or `patchwork`. */
   scenario?: string;
+  /** The window or page title supplied by the harness. */
+  title?: string;
 }
 
 /** The Android app's plugin: what `am start` asked, and `PERF` lines under the other apps' log tag. */
@@ -90,6 +92,7 @@ function host(): { launch: Promise<Launch>; log(message: string): void } {
       tier: Number(query.get('tier') ?? 5),
       freeze: Number(query.get('freeze') ?? 0),
       scenario: query.get('scenario') ?? undefined,
+      title: query.get('title') ?? undefined,
     }),
     log: (message) => console.log(message),
   };
@@ -330,9 +333,20 @@ interface Row {
   cluster?: Cluster;
 }
 
+function scenarioTitle(scenario?: string): string {
+  if (scenario === 'wall') {
+    return 'Still wall';
+  }
+  if (scenario === 'patchwork') {
+    return 'Patchwork';
+  }
+  return 'Gauntlet';
+}
+
 async function main() {
   const { launch: launched, log } = host();
   const launch = await launched;
+  document.title = launch.title || `Web · ${scenarioTitle(launch.scenario)} · tier ${launch.tier}`;
   // The still wall in the gauntlet's place, when the launch asks for it.
   if (launch.scenario === 'wall') {
     wall(launch.tier, launch.freeze, log);

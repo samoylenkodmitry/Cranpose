@@ -36,12 +36,13 @@ pub async fn run_gauntlet(canvas_id: &str) -> Result<(), JsValue> {
         .ok_or_else(|| JsValue::from_str("no window"))?
         .location()
         .search()?;
+    let title = perf_data::Launch::from_query(&query).page_title("Cranpose", &query);
     set_platform_launch_args(Arc::new(launch_args_from_command_line(
         launch_tokens(&query),
         false,
     )));
     AppLauncher::new()
-        .with_title("Gauntlet")
+        .with_title(title)
         .with_log_tag("PerfCompare")
         .with_fonts(crate::roboto_faces())
         .run_web(canvas_id, PerfCompareApp)

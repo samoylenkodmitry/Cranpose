@@ -106,10 +106,11 @@ mod patchwork;
 fn main() {
     perf_data::log_to_stdout();
     let load = perf_data::Launch::from_env();
+    let title: &'static str = Box::leak(load.window_title("Freya").into_boxed_str());
     let window = match load.scenario {
-        perf_data::Scenario::Gauntlet => WindowConfig::new(gauntlet::app).with_title("Gauntlet"),
-        perf_data::Scenario::Wall => WindowConfig::new(wall).with_title("Still wall"),
-        perf_data::Scenario::Patchwork => WindowConfig::new(patchwork::app).with_title("Patchwork"),
+        perf_data::Scenario::Gauntlet => WindowConfig::new(gauntlet::app).with_title(title),
+        perf_data::Scenario::Wall => WindowConfig::new(wall).with_title(title),
+        perf_data::Scenario::Patchwork => WindowConfig::new(patchwork::app).with_title(title),
     };
     let (width, height) = perf_data::DESKTOP_WINDOW;
     let mut config = LaunchConfig::new();

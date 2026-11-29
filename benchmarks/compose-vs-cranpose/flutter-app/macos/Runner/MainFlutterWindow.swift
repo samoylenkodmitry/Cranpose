@@ -7,10 +7,18 @@ class MainFlutterWindow: NSWindow {
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     self.contentViewController = flutterViewController
-    switch ProcessInfo.processInfo.environment["PERF_SCENARIO"] {
-    case "wall": self.title = "Still wall"
-    case "patchwork": self.title = "Patchwork"
-    default: self.title = "Gauntlet"
+    let environment = ProcessInfo.processInfo.environment
+    if let title = environment["PERF_TITLE"], !title.isEmpty {
+      self.title = title
+    } else {
+      let layout: String
+      switch environment["PERF_SCENARIO"] {
+      case "wall": layout = "Still wall"
+      case "patchwork": layout = "Patchwork"
+      default: layout = "Gauntlet"
+      }
+      let tier = Int(environment["PERF_TIER"] ?? "") ?? 5
+      self.title = "Flutter · \(layout) · tier \(tier)"
     }
     self.setContentSize(NSSize(width: 1280, height: 820))
     self.styleMask.remove(.resizable)

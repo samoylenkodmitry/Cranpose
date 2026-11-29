@@ -58,7 +58,7 @@ func wallOrigin(index, columns int, t wallTier) (float32, float32) {
 
 // runWall shows the still wall in a window of its own and runs the app.
 func runWall(a fyne.App, l launch) {
-	w := newWindow(a, "Still wall")
+	w := newWindow(a, l.windowTitle())
 	tier := tierOfWall(l.tier)
 	top := float32(56 + wallClockHeight)
 	columns, rows := wallGrid(tier, windowWidth, windowHeight-top)

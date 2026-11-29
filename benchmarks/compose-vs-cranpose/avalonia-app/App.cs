@@ -20,6 +20,9 @@ public static class Launch
     /// <summary>Whether the screen is the still wall in place of the gauntlet.</summary>
     public static bool Wall { get; set; }
 
+    /// <summary>The window title supplied by the harness, when set.</summary>
+    public static string? Title { get; set; }
+
     /// <summary>The patchwork's screen, which only the desktop head has.</summary>
     public static Func<Control>? Patchwork { get; set; }
 
@@ -62,9 +65,11 @@ public sealed class App : Avalonia.Application
         }
         else if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            var layout = Launch.Patchwork is not null ? "Patchwork" : Launch.Wall ? "Still wall" : "Gauntlet";
+            var title = !string.IsNullOrEmpty(Launch.Title) ? Launch.Title : $"Avalonia · {layout} · tier {Launch.Tier}";
             desktop.MainWindow = new Window
             {
-                Title = Launch.Patchwork is not null ? "Patchwork" : Launch.Wall ? "Still wall" : "Gauntlet",
+                Title = title,
                 Width = DesktopWidth,
                 Height = DesktopHeight,
                 CanResize = false,

@@ -913,20 +913,7 @@ fn main() {
                 patchwork::open(load, cx);
                 return;
             }
-            let (width, height) = perf_data::DESKTOP_WINDOW;
-            let bounds = Bounds::centered(None, size(px(width as f32), px(height as f32)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Gauntlet".into()),
-                    ..Default::default()
-                }),
-                is_resizable: false,
-                // The window draws every frame even when another window is in
-                // front, as the other frameworks' windows do.
-                inactive_frame_interval: None,
-                ..Default::default()
-            };
+            let options = window_options(load, cx);
             if let Err(error) = cx.open_window(options, |_, cx| {
                 cx.new(|_| Gauntlet::new(load, tier, glyphs))
             }) {
@@ -934,4 +921,21 @@ fn main() {
             }
             cx.activate(true);
         });
+}
+
+pub(crate) fn window_options(load: Launch, cx: &App) -> WindowOptions {
+    let (width, height) = perf_data::DESKTOP_WINDOW;
+    let bounds = Bounds::centered(None, size(px(width as f32), px(height as f32)), cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(load.window_title("GPUI").into()),
+            ..Default::default()
+        }),
+        is_resizable: false,
+        // The window draws every frame even when another window is in
+        // front, as the other frameworks' windows do.
+        inactive_frame_interval: None,
+        ..Default::default()
+    }
 }

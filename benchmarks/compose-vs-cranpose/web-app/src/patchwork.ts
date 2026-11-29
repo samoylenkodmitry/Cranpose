@@ -317,7 +317,6 @@ function pile(area: HTMLElement, columns: number, rows: number, width: number, h
  * advances its frame each animation frame until frame `freeze`. */
 export function patchwork(tier: number, freeze: number, log: (message: string) => void) {
   const [width, height] = TIERS[Math.min(Math.max(tier, 1), TIERS.length) - 1];
-  document.title = 'Patchwork';
   document.body.replaceChildren();
   document.body.classList.add('still-wall');
   element('header', 'top-bar', document.body).textContent = 'Patchwork';

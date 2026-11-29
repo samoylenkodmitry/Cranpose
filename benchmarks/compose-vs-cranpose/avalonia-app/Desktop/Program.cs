@@ -10,6 +10,7 @@ static class Program
     {
         Launch.Tier = Variable("PERF_TIER", 5);
         Launch.Freeze = Variable("PERF_FREEZE", 0);
+        Launch.Title = Environment.GetEnvironmentVariable("PERF_TITLE");
         var scenario = Environment.GetEnvironmentVariable("PERF_SCENARIO");
         Launch.Wall = scenario == "wall";
         if (scenario == "patchwork") Launch.Patchwork = () => new PatchworkView(Launch.Tier, Launch.Freeze);

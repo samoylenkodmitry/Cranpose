@@ -528,9 +528,9 @@ mod platform {
         built.unwrap_or_else(|_| Response::new(Cow::Borrowed(&[][..])))
     }
 
-    /// The page's head: its CSS, Roboto from the files every desktop app loads,
-    /// and the tier's scale.
-    fn head() -> String {
+    /// The page's head: its title, its CSS, Roboto from the files every desktop
+    /// app loads, and the tier's scale.
+    fn head(title: &str) -> String {
         let face = |family: &str, weight: u32, file: &str| {
             format!(
                 "@font-face {{ font-family: {family}; font-weight: {weight}; \
@@ -538,8 +538,12 @@ mod platform {
             )
         };
         let font = |weight: u32, file: &str| face("PerfRoboto", weight, file);
+        let escaped = title
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
         format!(
-            "<style>{STYLE}\n{}\n{}\n{}\n#main {{ display: contents; }}\n:root {{ --s: {}; }}</style>",
+            "<title>{escaped}</title><style>{STYLE}\n{}\n{}\n{}\n#main {{ display: contents; }}\n:root {{ --s: {}; }}</style>",
             font(400, "Roboto-Regular.ttf"),
             font(700, "Roboto-Bold.ttf"),
             face("PerfMono", 400, "DejaVuSansMono.ttf"),
@@ -550,15 +554,16 @@ mod platform {
     /// Runs the gauntlet in a desktop window, as `desktop.py` asks for it.
     pub fn run() {
         let (width, height) = DESKTOP_WINDOW;
+        let title = perf_data::launch().window_title("Dioxus");
         let window = WindowBuilder::new()
-            .with_title(perf_data::launch().scenario.title())
+            .with_title(&title)
             .with_inner_size(LogicalSize::new(f64::from(width), f64::from(height)))
             .with_resizable(false);
         let config = Config::new()
             .with_window(window)
             .with_menu(None)
             .with_disable_context_menu(true)
-            .with_custom_head(head())
+            .with_custom_head(head(&title))
             .with_custom_protocol(ASSETS, |_, request| serve(&request));
         dioxus::LaunchBuilder::desktop()
             .with_cfg(config)
@@ -633,15 +638,15 @@ mod platform {
             .as_ref()
             .and_then(|window| window.location().search().ok())
             .unwrap_or_default();
-        perf_data::set_launch(Launch::from_query(&query));
-        if let Some(root) = page
-            .and_then(|window| window.document())
-            .and_then(|document| document.document_element())
-            .and_then(|element| {
+        let launch = Launch::from_query(&query);
+        perf_data::set_launch(launch);
+        if let Some(document) = page.and_then(|window| window.document()) {
+            document.set_title(&launch.page_title("Dioxus", &query));
+            if let Some(root) = document.document_element().and_then(|element| {
                 wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(element).ok()
-            })
-        {
-            let _ = root.style().set_property("--s", &scale().to_string());
+            }) {
+                let _ = root.style().set_property("--s", &scale().to_string());
+            }
         }
         dioxus::launch(App);
     }

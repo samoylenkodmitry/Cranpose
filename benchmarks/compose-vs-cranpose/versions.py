@@ -90,6 +90,26 @@ NAMES = {
     'fyne': 'Fyne', 'nativescript': 'NativeScript', 'lynx': 'Lynx',
 }
 
+SCENARIO_TITLES = {
+    'gauntlet': 'Gauntlet',
+    'wall': 'Still wall',
+    'patchwork': 'Patchwork',
+}
+
+
+def subject_title(app):
+    """The subject name shown in a benchmark window or page title."""
+    if app == 'cranpose-release':
+        return 'Cranpose release'
+    return NAMES.get(app, app)
+
+
+def window_title(app, scenario, tier):
+    """The window or page title a benchmark launch shows:
+    `Framework · Layout · tier N`."""
+    layout = SCENARIO_TITLES.get(scenario, scenario)
+    return f'{subject_title(app)} · {layout} · tier {tier}'
+
 
 def read(path):
     return (HERE / path).read_text()

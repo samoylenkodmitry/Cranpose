@@ -731,7 +731,7 @@ fn main() {
                 Scenario::Patchwork => patchwork::patchwork(state.frame),
             };
             window()
-                .title(load.scenario.title())
+                .title(load.window_title("FerroUI"))
                 .width(f64::from(width))
                 .height(f64::from(height))
                 .can_resize(false)
