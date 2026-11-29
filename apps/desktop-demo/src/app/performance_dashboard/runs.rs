@@ -563,14 +563,30 @@ impl PerfRun {
             .collect()
     }
 
-    // The graphics present mode recorded for `subject` in this start (e.g.
-    // `Vulkan FIFO` or `GL swap interval 1`).
+    // The graphics present mode observed for `subject` in this start (e.g.
+    // `Vulkan FIFO`, `vsync`, `no vsync`, or `unverified`).
     pub(super) fn present_mode(&self, scenario: &str, start: &str, subject: usize) -> Option<&str> {
         let subject = self.subjects.get(subject)?;
         self.start(scenario, start)?
             .present_mode
             .get(&subject.name)
             .map(String::as_str)
+    }
+
+    pub(super) fn has_no_presents(&self, scenario: &str, start: &str, subject: usize) -> bool {
+        let Some(subject) = self.subjects.get(subject) else {
+            return false;
+        };
+        self.start(scenario, start)
+            .is_some_and(|entry| entry.no_presents.contains_key(&subject.name))
+    }
+
+    pub(super) fn is_cpu_drawn(&self, scenario: &str, start: &str, subject: usize) -> bool {
+        let Some(subject) = self.subjects.get(subject) else {
+            return false;
+        };
+        self.start(scenario, start)
+            .is_some_and(|entry| entry.cpu_drawn.contains_key(&subject.name))
     }
 
     // The folder on the perf-data branch that holds MangoHud's raw log of

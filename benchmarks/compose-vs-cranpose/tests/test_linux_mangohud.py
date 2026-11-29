@@ -225,48 +225,150 @@ HDMI-1 connected 1920x1080+1920+0 (normal)
         self.assertEqual(linux.screen_key('wall', 'vsync'), 'wall')
         self.assertEqual(linux.screen_key('wall', 'uncapped'), 'wall-uncapped')
         sentence = linux.present_sentence(['vsync', 'uncapped'], ['gauntlet', 'wall', 'patchwork'])
-        self.assertTrue(sentence.startswith("every subject presents at the display's refresh"))
+        self.assertTrue(sentence.startswith("every subject requests the display's refresh"))
         self.assertIn('on gauntlet, wall and patchwork; ', sentence)
         self.assertTrue(sentence.endswith('on gauntlet-uncapped, wall-uncapped and patchwork-uncapped'))
 
-    def test_present_mode_records_vulkan_fifo_gl_swap_interval_cpu_and_unverified(self):
-        self.assertEqual(
-            linux.present_mode_for('vsync', ['vulkan'], {'gpu': 'Intel(R) UHD Graphics 730 (ADL-S GT1)'}, 200, False),
-            'Vulkan FIFO',
-        )
-        self.assertEqual(
-            linux.present_mode_for('vsync', ['gl', 'vulkan'], {'gpu': 'Intel(R) UHD Graphics 730 (ADL-S GT1)'}, 200, False),
-            'Vulkan FIFO',
-        )
-        self.assertEqual(
-            linux.present_mode_for('vsync', ['gl'], {'gpu': 'Mesa Intel UHD Graphics 730 '}, 200, False),
-            'GL swap interval 1',
-        )
-        self.assertEqual(
-            linux.present_mode_for('vsync', ['gl', 'vulkan'], {'gpu': 'Mesa Intel UHD Graphics 730 '}, 200, False),
-            'GL swap interval 1',
-        )
-        self.assertEqual(
-            linux.present_mode_for('uncapped', ['vulkan'], {'gpu': 'Intel(R) UHD Graphics 730 (ADL-S GT1)'}, 200, False),
-            'Vulkan IMMEDIATE',
-        )
-        self.assertEqual(
-            linux.present_mode_for('uncapped', ['gl'], {'gpu': 'Mesa Intel UHD Graphics 730 '}, 200, False),
-            'GL swap interval 0',
-        )
-        self.assertEqual(linux.present_mode_for('vsync', [], {}, 0, True), 'CPU')
-        self.assertEqual(linux.present_mode_for('vsync', ['gl'], {}, 0, False), 'unverified')
+    def test_present_mode_comes_only_from_log_or_present_evidence_through_publication(self):
+        publish_spec = importlib.util.spec_from_file_location(
+            'publish', BENCHMARK.parents[1] / 'scripts/perf/publish.py')
+        publish = importlib.util.module_from_spec(publish_spec)
+        publish_spec.loader.exec_module(publish)
 
-        legs = [
-            {'subject': 'cranpose', 'start': 'first', 'disturbed': False, 'present_mode': 'Vulkan FIFO'},
-            {'subject': 'vizia', 'start': 'first', 'disturbed': False, 'present_mode': 'GL swap interval 1'},
-            {'subject': 'bui', 'start': 'first', 'disturbed': False, 'present_mode': 'CPU'},
-            {'subject': 'tauri', 'start': 'first', 'disturbed': False, 'present_mode': 'unverified'},
-        ]
-        self.assertEqual(
-            linux.present_modes(legs, ['cranpose', 'vizia', 'bui', 'tauri'], 'first'),
-            {'cranpose': 'Vulkan FIFO', 'vizia': 'GL swap interval 1', 'bui': 'CPU', 'tauri': 'unverified'},
-        )
+        def csv_at_rate(hz, run_s, gpu_name):
+            period_ms = 1000.0 / hz
+            count = int(hz * run_s)
+            header = (
+                'os,cpu,gpu,ram,kernel,driver,cpuscheduler\n'
+                f'Arch,i5,{gpu_name},32GB,7.3.5,Mesa 26.3.1,none\n'
+                'fps,frametime,cpu_load,gpu_load,cpu_temp,cpu_power,gpu_temp,gpu_core_clock,gpu_mem_clock,'
+                'gpu_vram_used,gpu_power,ram_used,swap_used,process_rss,cpu_mhz,elapsed\n'
+            )
+            body = ''.join(
+                f'{hz:.1f},{period_ms:.3f},0,0,0,0,0,1200,0,0,0,0,0,0,3800,{int(i * period_ms * 1_000_000)}\n'
+                for i in range(count)
+            )
+            return header + body
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir, stage, work = root / 'bin', root / 'stage', root / 'work'
+            bin_dir.mkdir()
+            stage.mkdir()
+            work.mkdir()
+            shim = bin_dir / 'mangohud'
+            shim.write_text('#!/bin/sh\nexec "$@"\n')
+            shim.chmod(0o755)
+
+            def make_app(name, extra_line=''):
+                exe = root / f'{name}-app'
+                extra = f'print({extra_line!r}, flush=True)\n' if extra_line else ''
+                exe.write_text(
+                    f'#!{sys.executable}\n'
+                    'import sys, time\n'
+                    f'{extra}'
+                    'print("PERF first_frame 10 ms", flush=True)\n'
+                    'for frame in range(1, 2000):\n'
+                    '    print(f"PERF update {frame}", flush=True)\n'
+                    '    time.sleep(0.01)\n'
+                )
+                exe.chmod(0o755)
+                return exe
+
+            apps = {
+                'freya': [make_app('freya')],
+                'egui': [make_app('egui')],
+                'vizia': [make_app('vizia')],
+                'cranpose': [make_app(
+                    'cranpose',
+                    'desktop present mode: pacing=Vsync chose Fifo; surface offers [Fifo, Immediate]',
+                )],
+                'cranpose_overridden': [make_app(
+                    'cranpose_overridden',
+                    'desktop present mode: pacing=Vsync chose Fifo; surface offers [Fifo, Immediate]',
+                )],
+            }
+            run_s = 1.2
+            csvs = {
+                'freya': csv_at_rate(260, run_s, 'Intel(R) UHD Graphics 730 (ADL-S GT1)'),
+                'egui': csv_at_rate(25, run_s, 'Intel(R) UHD Graphics 730 (ADL-S GT1)'),
+                'vizia': csv_at_rate(200, run_s, 'Mesa Intel UHD Graphics 730 '),
+                'cranpose': csv_at_rate(25, run_s, 'Intel(R) UHD Graphics 730 (ADL-S GT1)'),
+                'cranpose_overridden': csv_at_rate(260, run_s, 'Intel(R) UHD Graphics 730 (ADL-S GT1)'),
+            }
+
+            class StubControl:
+                def __init__(self, _app):
+                    self.stopped = threading.Event()
+
+                def finish(self):
+                    pass
+
+            def run_leg(name, present_request):
+                class WritingCreated:
+                    def __init__(self, folder):
+                        self.at = linux.time.monotonic() + 0.02
+                        (folder / 'app_2026-11-29_00-00-00.csv').write_text(csvs[name])
+
+                    def close(self):
+                        pass
+
+                args = argparse.Namespace(
+                    output=work, scenario='wall', key=linux.screen_key('wall', present_request), tier=20,
+                    present=present_request, run=run_s, display=':0', xauthority='', scale={},
+                    xrandr=DisplayTest.XRANDR, refresh_hz=200.0,
+                )
+                with ExitStack() as stack:
+                    stack.enter_context(patch.dict(os.environ, {'PATH': f'{bin_dir}:{os.environ.get("PATH", "")}'}))
+                    stack.enter_context(patch.dict(linux.APPS, apps))
+                    stack.enter_context(patch.object(linux, 'wake_display', lambda *_: None))
+                    stack.enter_context(patch.object(linux, 'Created', WritingCreated))
+                    stack.enter_context(patch.object(linux, 'Control', StubControl))
+                    stack.enter_context(patch.object(linux, 'display_server', lambda *_: None))
+                    stack.enter_context(patch.object(linux, 'machine_ticks', lambda: (0, 1)))
+                    stack.enter_context(patch.object(linux, 'snapshot_processes', lambda: {}))
+                    stack.enter_context(patch.object(linux, 'tree', lambda pid: {pid}))
+                    stack.enter_context(patch.object(linux, 'tree_ticks', lambda *_: 0))
+                    stack.enter_context(patch.object(linux, 'resident_mb', lambda *_: 50.0))
+                    stack.enter_context(patch.object(linux, 'attachments', lambda *_: (['vulkan'], ['vulkan'])))
+                    stack.enter_context(patch.object(linux, 'gpu_work', lambda *_: (5.0, ['i915'], 32.0)))
+                    stack.enter_context(patch.object(linux, 'window_info', lambda *_: ('1280 x 820', (0, 0, 1280, 820))))
+                    stack.enter_context(patch.object(linux, 'outputs', lambda: {'card0-DP-1': {'status': 'connected', 'enabled': 'enabled', 'dpms': 'On'}}))
+                    home = stage / f'home-{name}-{present_request}'
+                    home.mkdir()
+                    return args, linux.measure(name, args, None, stage, f'{name}-{present_request}', home)
+
+            names = list(apps)
+            legs = []
+            vsync_args = None
+            for name in names:
+                vsync_args, leg = run_leg(name, 'vsync')
+                legs.append({'subject': name, 'start': 'first', 'disturbed': False, **leg})
+            # Requesting uncapped on a slow leg with no log mode still yields unverified, never the request.
+            _, uncapped_slow = run_leg('egui', 'uncapped')
+            self.assertEqual(uncapped_slow['present_mode'], 'unverified')
+
+            screen = linux.screen_report(vsync_args, names, {'legs': legs, 'failures': []})
+            report = {
+                'kind': 'frameworks', 'started_at': '2026-11-30T05:00:00+00:00',
+                'device': {'ro.product.model': '12th Gen Intel Core i5-12400 · UHD 730 · Linux'},
+                'protocol': {
+                    'run_s': run_s, 'starts': ['first', 'second'], 'mangohud': 'v0.8.4',
+                    'display_hz': 200.0, 'requested_presents': ['vsync'],
+                },
+                'subjects': [{'name': name, 'label': name} for name in names],
+                'scenarios': [screen],
+            }
+            entry = publish.index_entry(report, 'runs/linux-evidence.json')
+            self.assertEqual(entry['protocol']['requested_presents'], ['vsync'])
+            published_modes = entry['scenarios']['wall']['starts']['first']['present_mode']
+            self.assertEqual(published_modes, {
+                'freya': 'no vsync',
+                'egui': 'unverified',
+                'vizia': 'vsync',
+                'cranpose': 'Vulkan FIFO',
+                'cranpose_overridden': 'no vsync',
+            })
 
 
 class CpuDrawingTest(unittest.TestCase):
@@ -1241,12 +1343,14 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
                 linux.main()
 
             report = json.loads((work / 'report.json').read_text())
+            self.assertEqual(report['protocol']['requested_presents'], ['vsync'])
             entry = publish.index_entry(report, 'runs/partial.json')
             scenario = entry['scenarios']['gauntlet']
             self.assertIn('egui', scenario['app_bytes'])
             self.assertNotIn('avalonia', scenario['app_bytes'])
             for start in ('first', 'second'):
                 self.assertIn('fps', scenario['starts'][start]['summary']['egui'])
+                self.assertEqual(scenario['starts'][start]['present_mode']['egui'], 'unverified')
                 self.assertIn('avalonia', scenario['starts'][start]['failures'])
 
 

@@ -15,8 +15,10 @@ written in the run's protocol. Each screen runs with each of `--presents`,
 `vsync` by default (at the display's refresh: `vsync=3`, Vulkan FIFO, and
 `gl_vsync=1`, GL swap interval 1), with optional no-wait legs (`uncapped`:
 `vsync=1`, Vulkan IMMEDIATE, and `gl_vsync=0`, swap interval 0), a screen of
-the run named `NAME-uncapped`. Each leg records its effective `present_mode`,
-and the protocol names the display's mode by xrandr.
+the run named `NAME-uncapped`. The requested setting stays in the protocol;
+each leg's `present_mode` is derived only from observed evidence (the app's
+logged swapchain mode or MangoHud's present cadence, else `unverified`), and
+the protocol names the display's mode by xrandr.
 
 MangoHud 0.8.4 starts no log by itself while its HUD is hidden: its
 `autostart_log` waits for a HUD update that `no_display` skips. The harness
@@ -193,13 +195,14 @@ def measured_sizes(apps):
 UNBUILT = HERE / 'linux-unbuilt.txt'
 BUILT_VERSIONS = HERE / 'linux-versions.json'
 
-# The present setting every app gets, by MangoHud's options.
+# The requested present setting every app gets, by MangoHud's options. Recorded
+# in the run's protocol only; each leg's `present_mode` comes from evidence.
 PRESENT = {
     'vsync': {'options': ('vsync=3', 'gl_vsync=1'),
-              'label': "presents at the display's refresh: Vulkan FIFO, GL swap interval 1 (MangoHud vsync=3, "
+              'label': "requests the display's refresh: Vulkan FIFO, GL swap interval 1 (MangoHud vsync=3, "
                        'gl_vsync=1)'},
     'uncapped': {'options': ('vsync=1', 'gl_vsync=0'),
-                 'label': 'presents with no wait for the display: Vulkan IMMEDIATE, GL swap interval 0 (MangoHud '
+                 'label': 'requests no wait for the display: Vulkan IMMEDIATE, GL swap interval 0 (MangoHud '
                           "vsync=1, gl_vsync=0), each framework on its own frame clock"},
 }
 
@@ -372,30 +375,86 @@ def screen_key(name, present):
     return name if present == 'vsync' else f'{name}-{present}'
 
 
-def present_mode_for(present, hooks, system, presents, is_cpu_drawn):
-    """The effective graphics present mode of one Linux leg, derived from
-    MangoHud's configured present setting, its attached hooks, and its logged
-    GPU renderer string."""
-    if is_cpu_drawn:
-        return 'CPU'
-    if not presents:
-        return 'unverified'
+# Swapchain present mode reported in an app's own log (e.g. Cranpose's
+# `desktop present mode: pacing=Vsync chose Fifo; surface offers [...]`).
+LOGGED_PRESENT_MODE = re.compile(r'desktop present mode:.*?\bchose\s+([A-Za-z0-9_]+)')
+LOGGED_VULKAN_MODES = {
+    'Fifo': 'Vulkan FIFO',
+    'FifoRelaxed': 'Vulkan FIFO_RELAXED',
+    'Immediate': 'Vulkan IMMEDIATE',
+    'Mailbox': 'Vulkan MAILBOX',
+}
+LOGGED_GL_MODES = {
+    'Fifo': 'GL swap interval 1',
+    'FifoRelaxed': 'GL swap interval 1',
+    'Immediate': 'GL swap interval 0',
+    'Mailbox': 'GL swap interval 0',
+}
+# Fraction of `display_hz` a leg's peak present second must reach, and maximum
+# relative deviation of median present interval from `1000 / display_hz`, to
+# verify vsync from MangoHud presents alone.
+VSYNC_PEAK_SHARE = 0.95
+VSYNC_PERIOD_TOLERANCE = 0.05
+
+
+def graphics_api(hooks, system):
+    """`'vulkan'` or `'gl'` from MangoHud's attached hooks and logged GPU
+    renderer string, or None when unidentified."""
     if 'vulkan' in hooks and 'gl' not in hooks:
-        api = 'vulkan'
-    elif 'gl' in hooks and 'vulkan' not in hooks:
-        api = 'gl'
-    elif 'vulkan' in hooks and 'gl' in hooks:
+        return 'vulkan'
+    if 'gl' in hooks and 'vulkan' not in hooks:
+        return 'gl'
+    if 'vulkan' in hooks and 'gl' in hooks:
         # wgpu apps probe EGL/GLX before picking Vulkan; Mesa's GL renderer
         # string begins with `Mesa `, whereas Vulkan logs the VkPhysicalDevice
         # name (`Intel(R) UHD Graphics 730 (ADL-S GT1)`).
-        api = 'gl' if (system.get('gpu') or '').startswith('Mesa ') else 'vulkan'
-    else:
-        api = None
-    if api == 'vulkan':
-        return 'Vulkan FIFO' if present == 'vsync' else 'Vulkan IMMEDIATE'
-    if api == 'gl':
-        return 'GL swap interval 1' if present == 'vsync' else 'GL swap interval 0'
-    return present
+        return 'gl' if (system.get('gpu') or '').startswith('Mesa ') else 'vulkan'
+    return None
+
+
+def logged_present_mode(lines, hooks, system):
+    """The swapchain present mode reported in the app's own log, or None."""
+    chosen = None
+    for line in lines or ():
+        if match := LOGGED_PRESENT_MODE.search(line):
+            chosen = match.group(1)
+    if not chosen:
+        return None
+    if graphics_api(hooks, system) == 'gl':
+        return LOGGED_GL_MODES.get(chosen)
+    return LOGGED_VULKAN_MODES.get(chosen)
+
+
+def present_mode_for(lines, hooks, system, presents_by_second, interval_p50_ms, display_hz, is_cpu_drawn):
+    """The observed present mode of one Linux leg, derived solely from
+    evidence (never from the requested MangoHud setting):
+    1. CPU-drawn legs report `'CPU'`.
+    2. Any second of MangoHud presents above `display_hz` proves `'no vsync'`.
+    3. Otherwise, the swapchain mode printed by the app's own log.
+    4. Otherwise, presents held at `display_hz` with median present interval at
+       `1000 / display_hz` prove `'vsync'`.
+    5. Anything else is `'unverified'`."""
+    if is_cpu_drawn:
+        return 'CPU'
+    if display_hz and display_hz > 0 and presents_by_second:
+        peak = max(presents_by_second)
+        period_ms = 1000.0 / display_hz
+        ceil_hz = math.ceil(display_hz)
+        if peak > ceil_hz + 1 or (
+            peak > ceil_hz and (interval_p50_ms is None or interval_p50_ms < period_ms * 0.99)
+        ):
+            return 'no vsync'
+    if reported := logged_present_mode(lines, hooks, system):
+        return reported
+    if display_hz and display_hz > 0 and presents_by_second and interval_p50_ms is not None:
+        peak = max(presents_by_second)
+        period_ms = 1000.0 / display_hz
+        if (
+            peak >= display_hz * VSYNC_PEAK_SHARE
+            and abs(interval_p50_ms - period_ms) <= period_ms * VSYNC_PERIOD_TOLERANCE
+        ):
+            return 'vsync'
+    return 'unverified'
 
 
 def present_sentence(presents, names):
@@ -1178,7 +1237,6 @@ def measure(name, args, server, stage, label, home):
         'mangohud_attach': hooks, 'graphics_api': apis, 'window': window,
         'gpu_render_ms': render_ms, 'gpu_drivers': gpu_drivers,
         'drawn_on_cpu': is_cpu_drawn,
-        'present_mode': present_mode_for(args.present, hooks, system, len(presents), is_cpu_drawn),
         # The window manager left the window at another size than every
         # app asks for: a screen smaller than the window clamps it.
         'window_mismatch': window is not None and window != '{} x {}'.format(*desktop.DESKTOP_WINDOW),
@@ -1198,6 +1256,9 @@ def measure(name, args, server, stage, label, home):
     xrandr = getattr(args, 'xrandr', None)
     leg_refresh_hz = current_refresh_hz(xrandr, geom) if xrandr is not None else getattr(args, 'refresh_hz', None)
     leg['display_hz'] = leg_refresh_hz
+    leg['present_mode'] = present_mode_for(
+        app.lines, hooks, system, leg['mangohud_fps_by_second'], leg['interval_p50_ms'], leg_refresh_hz, is_cpu_drawn,
+    )
     leg['shown_fps'] = shown_fps_for(updates, launched, first, run_s, leg_refresh_hz)
     rate = leg['fps'] or leg['mangohud_fps']
     leg['cpu_ms_per_frame'] = round(cores * 1000 / rate, 2) if rate else None
@@ -1560,6 +1621,7 @@ def main():
         'protocol': {'run_s': args.run, 'starts': list(STARTS), 'rounds': args.rounds,
                      'max_other_cores': args.max_others, 'max_idle_other_cores': args.max_idle,
                      'present': present_sentence(args.presents, [name for name, _ in screens]),
+                     'requested_presents': list(args.presents),
                      'display': mode, 'display_hz': report_refresh_hz(legs, xrandr), 'driver': driver_name(legs),
                      'update_reader': UPDATE_READER_VERSION,
                      'scale': args.scale, 'mangohud': mangohud_version(),

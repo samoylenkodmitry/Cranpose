@@ -2994,19 +2994,7 @@ fn apply_frame_pacing_mode(
     surface_config.present_mode = present_mode;
     surface_config.desired_maximum_frame_latency = frame_latency;
     surface.configure(device, surface_config);
-    log_desktop_present_mode(mode, present_mode, caps);
-}
-
-fn log_desktop_present_mode(
-    mode: FramePacingMode,
-    present_mode: wgpu::PresentMode,
-    caps: &wgpu::SurfaceCapabilities,
-) {
-    log::info!(
-        "desktop present mode: pacing={} chose {present_mode:?}; surface offers {:?}",
-        mode.label(),
-        caps.present_modes,
-    );
+    crate::present_mode::log_desktop_present_mode(mode, present_mode, caps);
 }
 
 fn desired_frame_latency(mode: FramePacingMode, vsync_interval: Duration) -> u32 {
@@ -3507,7 +3495,7 @@ fn window_surface_config(
     let surface_caps = surface.get_capabilities(adapter);
     let surface_format = select_surface_format(&surface_caps)?;
     let present_mode = desktop_present_mode(&surface_caps, mode);
-    log_desktop_present_mode(mode, present_mode, &surface_caps);
+    crate::present_mode::log_desktop_present_mode(mode, present_mode, &surface_caps);
     let config = crate::wgpu_surface::root_surface_config(
         &surface_caps,
         surface_format,

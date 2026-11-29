@@ -187,9 +187,15 @@ fn append_present_mode(
     subject: usize,
     text: String,
 ) -> String {
-    match run.present_mode(scenario, start, subject) {
-        Some(mode) if !matches!(mode, "CPU" | "unverified") => format!("{text} · {mode}"),
-        _ => text,
+    let Some(mode) = run.present_mode(scenario, start, subject) else {
+        return text;
+    };
+    let redundant = (mode == "CPU" && run.is_cpu_drawn(scenario, start, subject))
+        || (mode == "unverified" && run.has_no_presents(scenario, start, subject));
+    if redundant {
+        text
+    } else {
+        format!("{text} · {mode}")
     }
 }
 

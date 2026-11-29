@@ -323,7 +323,7 @@ fn linux_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
         cat(&[
             "Present modes and clocks: ",
             present,
-            ". Each subject's recorded present mode appears beside its bar, and each framework keeps its own frame clock.",
+            ". Each bar labels the mode observed from the app's log or its presents (unverified when neither proves it), and each framework keeps its own frame clock.",
         ]),
         cat(&[
             "Counters: the harness counts frames whose picture is new, reported by each app; MangoHud ",

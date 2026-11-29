@@ -2394,29 +2394,36 @@ const LINUX_VSYNC_PRESENT_MODE_INDEX: &str = r#"{"runs": [{
         "run_s": 10, "rounds": 1, "starts": ["first", "second"],
         "max_other_cores": 1.5, "mangohud": "v0.8.4",
         "mangohud_config": {"vsync": "no_display,vsync=3,gl_vsync=1"},
-        "present": "every subject presents at the display's refresh: Vulkan FIFO, GL swap interval 1 (MangoHud vsync=3, gl_vsync=1), on gauntlet, wall and patchwork",
+        "requested_presents": ["vsync"],
+        "present": "every subject requests the display's refresh: Vulkan FIFO, GL swap interval 1 (MangoHud vsync=3, gl_vsync=1), on gauntlet, wall and patchwork",
         "display": "DP-1 1920 x 1080 at 200 Hz", "display_hz": 200.0,
         "update_reader": 2, "driver": "Mesa 26.3.1 (i915)"
     },
     "subjects": [
         {"name": "cranpose", "label": "Cranpose"},
         {"name": "vizia", "label": "Vizia 0.4.0"},
+        {"name": "freya", "label": "Freya 0.5.4"},
+        {"name": "egui", "label": "egui 0.36.2"},
         {"name": "bui", "label": "BUI 0.1.0"},
         {"name": "tauri", "label": "Tauri 2.0"}
     ],
     "scenarios": {"wall": {
-        "legs": 8,
+        "legs": 12,
         "starts": {
             "first": {
                 "summary": {
                     "cranpose": {"fps": 182.0, "shown_fps": 182.0, "mangohud_fps": 181.5, "cpu_ms_per_frame": 1.4, "gpu_ms_per_frame": 0.4},
                     "vizia": {"fps": 187.6, "shown_fps": 187.6, "mangohud_fps": 187.2, "cpu_ms_per_frame": 0.9, "gpu_ms_per_frame": 0.3},
+                    "freya": {"fps": 260.0, "shown_fps": 195.0, "mangohud_fps": 259.4, "cpu_ms_per_frame": 0.7, "gpu_ms_per_frame": 0.2},
+                    "egui": {"fps": 25.0, "shown_fps": 25.0, "mangohud_fps": 24.8, "cpu_ms_per_frame": 38.0, "gpu_ms_per_frame": 6.1},
                     "bui": {"fps": 1.6, "shown_fps": 1.6, "cpu_ms_per_frame": 620.0},
                     "tauri": {"fps": 24.4, "shown_fps": 24.4, "cpu_ms_per_frame": 41.0, "gpu_ms_per_frame": 1.2}
                 },
                 "present_mode": {
                     "cranpose": "Vulkan FIFO",
-                    "vizia": "GL swap interval 1",
+                    "vizia": "vsync",
+                    "freya": "no vsync",
+                    "egui": "unverified",
                     "bui": "CPU",
                     "tauri": "unverified"
                 },
@@ -2427,12 +2434,16 @@ const LINUX_VSYNC_PRESENT_MODE_INDEX: &str = r#"{"runs": [{
                 "summary": {
                     "cranpose": {"fps": 183.0, "shown_fps": 183.0, "mangohud_fps": 182.5, "cpu_ms_per_frame": 1.3, "gpu_ms_per_frame": 0.4},
                     "vizia": {"fps": 187.6, "shown_fps": 187.6, "mangohud_fps": 187.2, "cpu_ms_per_frame": 0.9, "gpu_ms_per_frame": 0.3},
+                    "freya": {"fps": 260.0, "shown_fps": 195.0, "mangohud_fps": 259.4, "cpu_ms_per_frame": 0.7, "gpu_ms_per_frame": 0.2},
+                    "egui": {"fps": 25.0, "shown_fps": 25.0, "mangohud_fps": 24.8, "cpu_ms_per_frame": 38.0, "gpu_ms_per_frame": 6.1},
                     "bui": {"fps": 1.6, "shown_fps": 1.6, "cpu_ms_per_frame": 620.0},
                     "tauri": {"fps": 24.4, "shown_fps": 24.4, "cpu_ms_per_frame": 41.0, "gpu_ms_per_frame": 1.2}
                 },
                 "present_mode": {
                     "cranpose": "Vulkan FIFO",
-                    "vizia": "GL swap interval 1",
+                    "vizia": "vsync",
+                    "freya": "no vsync",
+                    "egui": "unverified",
                     "bui": "CPU",
                     "tauri": "unverified"
                 },
@@ -2456,7 +2467,9 @@ fn a_linux_card_shows_each_subjects_present_mode_and_10s_vsync_recipe_without_pr
     );
     for expected in [
         "182.0 shown · 182.0 drawn · 1.4 CPU, 0.4 GPU ms · MangoHud 181.5 · Vulkan FIFO",
-        "187.6 shown · 187.6 drawn · 0.9 CPU, 0.3 GPU ms · MangoHud 187.2 · GL swap interval 1",
+        "187.6 shown · 187.6 drawn · 0.9 CPU, 0.3 GPU ms · MangoHud 187.2 · vsync",
+        "195.0 shown · 260.0 drawn · 0.7 CPU, 0.2 GPU ms · MangoHud 259.4 · no vsync",
+        "25.0 shown · 25.0 drawn · 38.0 CPU, 6.1 GPU ms · MangoHud 24.8 · unverified",
         "1.6 shown · 1.6 drawn · 620.0 CPU ms · drawn on the CPU: the GPU's render engine did no work for its processes",
         "24.4 shown · 24.4 drawn · 41.0 CPU, 1.2 GPU ms · MangoHud's gl hook loaded and logged no present",
         "Repeat: just perf-linux benchmarks/compose-vs-cranpose/results/linux --run 10 --rounds 1 --presents vsync",
@@ -2471,8 +2484,15 @@ fn a_linux_card_shows_each_subjects_present_mode_and_10s_vsync_recipe_without_pr
     );
     choose(&mut robot, "MangoHud fps", 0);
     let mh_texts = robot.get_all_text();
-    assert!(
-        shows(&mh_texts, "181.5 · Vulkan FIFO") && shows(&mh_texts, "187.2 · GL swap interval 1"),
-        "MangoHud fps bars must show each subject's present mode: {mh_texts:?}"
-    );
+    for expected in [
+        "181.5 · Vulkan FIFO",
+        "187.2 · vsync",
+        "259.4 · no vsync",
+        "24.8 · unverified",
+    ] {
+        assert!(
+            shows(&mh_texts, expected),
+            "MangoHud fps bar missing `{expected}` in {mh_texts:?}"
+        );
+    }
 }
