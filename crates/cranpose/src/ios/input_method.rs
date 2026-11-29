@@ -340,9 +340,18 @@ define_class!(
                 // The board left its surface when it hid; the layout makes one again.
                 session.view.setNeedsLayout();
             });
-            self.read_field();
             self.start_frames();
             with_keyboard(|keyboard| keyboard.set_visible(true));
+        }
+
+        // The text proxy can read freed state in viewWillAppear when UIKit
+        // shows the board again soon after it hid: an iPhone 17 Pro Max
+        // crashed within ten shows two seconds apart. By viewDidAppear the
+        // proxy holds the field's state; thirty shows ran clean.
+        #[unsafe(method(viewDidAppear:))]
+        fn view_did_appear(&self, animated: bool) {
+            let _: () = unsafe { msg_send![super(self), viewDidAppear: animated] };
+            self.read_field();
         }
 
         #[unsafe(method(viewDidDisappear:))]
