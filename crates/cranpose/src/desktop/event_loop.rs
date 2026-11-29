@@ -589,6 +589,12 @@ impl App {
         }
     }
 
+    fn begin_exit(&mut self, event_loop: &dyn ActiveEventLoop) {
+        drop(self.recorder.take());
+        self.exiting = true;
+        event_loop.exit();
+    }
+
     fn abort_launch(&self, event_loop: &dyn ActiveEventLoop, error: LaunchError) {
         let mut slot = self.launch_error.borrow_mut();
         if slot.is_none() {
@@ -5080,12 +5086,7 @@ impl ApplicationHandler for App {
 
         let mut sync_native_windows_after_event = false;
         match event {
-            WindowEvent::CloseRequested => {
-                // Dropping the recorder writes its test once and reports a failure.
-                drop(self.recorder.take());
-                self.exiting = true;
-                event_loop.exit();
-            }
+            WindowEvent::CloseRequested => self.begin_exit(event_loop),
             ref drag @ (WindowEvent::DragEntered { .. }
             | WindowEvent::DragDropped { .. }
             | WindowEvent::DataTransferReceived { .. }) => {
@@ -5365,8 +5366,7 @@ impl ApplicationHandler for App {
         self.webviews.dispatch(&self.platform_env.native_views);
         self.publish_settled_presence();
         if cranpose_services::take_exit_request() {
-            self.exiting = true;
-            event_loop.exit();
+            self.begin_exit(event_loop);
             return;
         }
         self.serve_platform_before_waiting(event_loop);
@@ -5666,11 +5666,11 @@ pub fn try_run(
 
     let gpu_start = GpuStart::open(settings.gpu_requirements);
     let event_loop = build_event_loop().map_err(LaunchError::EventLoopCreate)?;
+    let event_proxy = event_loop.create_proxy();
     // Held while the event loop runs: the application keeps its delegate
     // weakly.
     #[cfg(target_os = "macos")]
-    let _delegate = super::macos_open::install();
-    let event_proxy = event_loop.create_proxy();
+    let _delegate = super::macos_open::install(event_proxy.clone());
     let launch_error = Rc::new(RefCell::new(None));
 
     #[cfg(feature = "robot")]

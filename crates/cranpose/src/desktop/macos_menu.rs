@@ -11,13 +11,14 @@ use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, sel};
 use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
 use objc2_foundation::{NSBundle, NSProcessInfo, NSString, ns_string};
 
-/// Installs the application menu, unless the application has one already.
+// Installs the application menu, unless the application already has a menu bar
+// with items.
 pub(crate) fn install_application_menu() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
     let app = NSApplication::sharedApplication(mtm);
-    if app.mainMenu().is_some() {
+    if app.mainMenu().as_deref().is_some_and(menu_bar_has_items) {
         return;
     }
     let process_name = NSBundle::mainBundle()
@@ -73,6 +74,17 @@ pub(crate) fn install_application_menu() {
     menubar.addItem(&app_item);
     app.setServicesMenu(Some(&services));
     app.setMainMenu(Some(&menubar));
+}
+
+// AppKit creates a placeholder main menu for bundled `.app` executables with
+// one top-level item whose submenu has zero items. Only a menu bar whose
+// submenus hold items counts as an application-supplied menu.
+fn menu_bar_has_items(menu: &NSMenu) -> bool {
+    menu.itemArray().iter().any(|entry| {
+        entry
+            .submenu()
+            .is_some_and(|submenu| submenu.numberOfItems() > 0)
+    })
 }
 
 fn item(

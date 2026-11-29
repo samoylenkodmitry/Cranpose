@@ -132,6 +132,7 @@ ignores:
   - crates/cranpose/src/desktop/accessibility.rs
   - crates/cranpose/src/desktop/media_controls/macos.rs
   - crates/cranpose/src/desktop/media_controls/windows.rs
+  - crates/cranpose/src/desktop/tests/macos_open_tests.rs
   - crates/cranpose/src/desktop/tests/now_playing_tests.rs
   - crates/cranpose/src/ios/accessibility.rs
   - crates/cranpose/src/ios/accessibility_properties.rs
