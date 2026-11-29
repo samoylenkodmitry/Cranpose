@@ -2608,6 +2608,16 @@ impl Device {
         false
     }
 
+    /// The GL `MAX_VIEWPORT_DIMS` `[width, height]` on the GL backend,
+    /// `None` on backends whose viewport limit is at least their 2D texture limit.
+    pub fn max_viewport_dims(&self) -> Option<[u32; 2]> {
+        #[cfg(gles)]
+        if let Some(device) = self.raw().as_any().downcast_ref::<hal::gles::Device>() {
+            return Some(device.max_viewport_dims());
+        }
+        None
+    }
+
     /// A module of GLSL templates, one per entry point, for the GL backend.
     ///
     /// # Safety

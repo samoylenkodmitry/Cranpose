@@ -3,7 +3,7 @@ use cranpose_ui::text::TextMotion;
 use cranpose_ui_graphics::{Color, Point};
 
 use super::*;
-use crate::{render::glyph_draws::glyph_clip_edges, scene::DrawnText};
+use crate::{geometry::SegmentTransform, render::glyph_draws::glyph_clip_edges, scene::DrawnText};
 
 #[test]
 fn text_bounds_preserve_logical_snapping_clipping_and_invalid_scale_rejection() {
@@ -143,6 +143,7 @@ fn cut_viewport(transform: SegmentTransform) -> ViewportUniformParams {
         transform,
         origin: [0.0, 0.0],
         depth_base: 0.0,
+        viewport: None,
     }
 }
 

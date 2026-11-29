@@ -477,6 +477,11 @@ impl CoreDevice {
         self.context.0.device_read_program_links(self.id)
     }
 
+    /// GL `MAX_VIEWPORT_DIMS` on the GL backend; `None` on other backends.
+    pub fn max_viewport_dims(&self) -> Option<[u32; 2]> {
+        self.context.0.device_max_viewport_dims(self.id)
+    }
+
     /// A module of GLSL templates on a WebGL device, which the browser checks.
     #[cfg(webgl)]
     pub fn create_shader_module_glsl_templates(

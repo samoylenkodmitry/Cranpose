@@ -23,7 +23,7 @@ while it gains enough to justify the fork; each one is offered upstream.
 
 Upstream: <https://github.com/gfx-rs/wgpu>, commit
 `40f4a34ebaf56f9a046231f54125ad046239d3f3` (`wgpu-hal` 30.0.1).
-`cranpose-wgpu-hal` is at 30.0.25 for the catch-up barrier, the Metal
+`cranpose-wgpu-hal` is at 30.0.26 for the catch-up barrier, the Metal
 pipeline switch, the dedicated Vulkan allocations, the GL point size, the
 GL state tracker, the web surface usages, the boxed GL copy commands, the
 Vulkan command pools that give a burst's memory back, the GL shaders
@@ -31,15 +31,15 @@ without the branches their constants decide, the GL program status read
 only on failure, the GLSL templates, the GL link reads, the WebGL
 extensions, the GL varying minimum, the presentable image identities, the
 WebGL frames drawn into the canvas, the GL bindings a link already
-sets, the NUL after each GL debug string and WebGL `VideoFrame` uploads
-without `web_sys_unstable_apis` below. `cranpose-wgpu-core` is at
-30.0.29 to require those, to make
+sets, the NUL after each GL debug string, WebGL `VideoFrame` uploads
+without `web_sys_unstable_apis` and the GL viewport limit below. `cranpose-wgpu-core` is at
+30.0.30 to require those, to make
 template modules, to configure a surface while another thread submits, to
 let Vulkan and Metal pipelines drop their shader modules, to hand presented
-images back as they presented and to encode a buffer copy without a heap
-list. `cranpose-wgpu` is at 30.0.33 for
-the background compiles, the pipeline readiness and the kept swapchain
-images below and to require them.
+images back as they presented, to encode a buffer copy without a heap
+list and to expose the GL viewport limit. `cranpose-wgpu` is at 30.0.34 for
+the background compiles, the pipeline readiness, the kept swapchain
+images and the GL viewport limit below and to require them.
 
 | fork | upstream |
 | --- | --- |
@@ -566,6 +566,16 @@ driver reads it. The label takes one allocation, as before.
 `web_sys_unstable_apis`, panicking with `unimplemented!` on standard web
 builds. Removing the stale cfg guards lets `Queue::copy_external_image_to_texture`
 import WebCodecs `VideoFrame` objects directly on both WebGPU and WebGL2.
+
+### GL devices report `MAX_VIEWPORT_DIMS`
+
+GLES 3.0 clamps a viewport's width and height to `GL_MAX_VIEWPORT_DIMS`, which
+can be smaller than `GL_MAX_TEXTURE_SIZE`. Upstream `wgpu` reports only the 2D
+texture limit in `Limits`, so a caller that fixes an atlas viewport above the
+attachment size cannot tell whether GL will clamp it. The GL adapter now reads
+`MAX_VIEWPORT_DIMS` once when exposed, and `wgpu::Device::max_viewport_dims`
+returns `Some([width, height])` on GL/GLES/WebGL and `None` on backends whose
+viewport limit is at least their 2D texture limit.
 
 ### Update the fork
 

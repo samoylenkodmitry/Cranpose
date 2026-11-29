@@ -9,6 +9,7 @@ use cranpose_ui_graphics::{Color, Point};
 
 use super::*;
 use crate::{
+    geometry::SegmentTransform,
     glyph_run::{RunGlyphScratch, RunGlyphs},
     render::{
         text_glyph_cache::{
@@ -24,14 +25,17 @@ fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
     let backend = device.adapter_info().backend;
     let device = Arc::new(device);
     let device_errors = DeviceErrorSentry::watching(&device, None);
-    let renderer = GpuRenderer::new(GpuRendererInit {
-        device,
-        queue: Arc::new(queue),
-        surface_format: wgpu::TextureFormat::Rgba8Unorm,
-        adapter_backend: backend,
-        adapter_downlevel: wgpu::DownlevelFlags::empty(),
+    let renderer = GpuRenderer::new(crate::gpu_target::GpuRendererInit {
+        target: crate::GpuTarget {
+            device,
+            queue: Arc::new(queue),
+            surface_format: wgpu::TextureFormat::Rgba8Unorm,
+            adapter_backend: backend,
+            adapter_downlevel: wgpu::DownlevelFlags::empty(),
+        },
+        max_viewport_dims: None,
         renderer_epoch: 0,
-        pipeline_compilation: PipelineCompilation::Inline,
+        pipeline_compilation: crate::PipelineCompilation::Inline,
         device_errors,
     });
     (lock, renderer)
@@ -129,6 +133,7 @@ fn queue_run(
                 transform: SegmentTransform::IDENTITY,
                 origin: [0.0; 2],
                 depth_base: 0.0,
+                viewport: None,
             },
             Rect {
                 x,
@@ -163,7 +168,7 @@ fn draw_queued(renderer: &mut GpuRenderer, commands: &[GlyphDrawCmd]) -> wgpu::T
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         );
         renderer.draw_glyph_cmds(
-            &mut TrackedPass::new(&mut pass),
+            &mut TrackedPass::new(&mut pass, (8, 8)),
             (None, TurnedGlyphs::Own(None)),
             0,
             commands,
@@ -318,6 +323,7 @@ fn viewport(transform: SegmentTransform) -> ViewportUniformParams {
         transform,
         origin: [0.0; 2],
         depth_base: 0.0,
+        viewport: None,
     }
 }
 

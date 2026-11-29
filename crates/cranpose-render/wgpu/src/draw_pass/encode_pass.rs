@@ -85,12 +85,12 @@ impl GpuRenderer {
         let (depth, depth_keys) = self.pass_depth(segments);
         let mut prep = PassPrep::new(
             recorder,
-            (target, load_op),
+            (target, layout, load_op),
             (depth, depth_keys),
             turns_mixed(segments),
             &mut scratch,
         );
-        let prepared = prep.segments(self, (segments, layout), &mut scratch);
+        let prepared = prep.segments(self, segments, &mut scratch);
         prep.finish(self, &mut scratch);
         let mut parts = self.draw_parts();
         parts.text.flush_glyph_uploads(&mut parts.upload);
@@ -141,7 +141,7 @@ impl GpuRenderer {
                     };
                     let mut pass = self.begin_scene_pass(recorder, label, target, load_op, depth);
                     self.draw_batches(
-                        &mut TrackedPass::new(&mut pass),
+                        &mut TrackedPass::new(&mut pass, frame.size),
                         frame,
                         &batches,
                         PassCmds {

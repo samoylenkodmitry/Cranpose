@@ -16,6 +16,16 @@ pub struct GpuTarget {
     pub adapter_downlevel: wgpu::DownlevelFlags,
 }
 
+// What a `GpuRenderer` is built from. It crosses to the present thread
+// whole, so it holds only owned, `Send` parts.
+pub(crate) struct GpuRendererInit {
+    pub(crate) target: GpuTarget,
+    pub(crate) max_viewport_dims: Option<[u32; 2]>,
+    pub(crate) renderer_epoch: u64,
+    pub(crate) pipeline_compilation: crate::pipeline_compiler::PipelineCompilation,
+    pub(crate) device_errors: Arc<crate::device_error_sentry::DeviceErrorSentry>,
+}
+
 impl GpuTarget {
     /// A target on a device of `adapter`, presenting to a surface of
     /// `surface_format`.
@@ -40,22 +50,20 @@ impl GpuTarget {
         renderer_epoch: u64,
         pipeline_compilation: crate::pipeline_compiler::PipelineCompilation,
         on_device_lost: Option<crate::DeviceLostHandler>,
-    ) -> crate::render::GpuRendererInit {
+        max_viewport_dims: Option<[u32; 2]>,
+    ) -> GpuRendererInit {
         let pipeline_compilation = if crate::host_gl::on_host_gl_context(&self.device) {
             crate::pipeline_compiler::PipelineCompilation::Inline
         } else {
             pipeline_compilation
         };
-        crate::render::GpuRendererInit {
+        GpuRendererInit {
             device_errors: crate::device_error_sentry::DeviceErrorSentry::watching(
                 &self.device,
                 on_device_lost,
             ),
-            device: self.device,
-            queue: self.queue,
-            surface_format: self.surface_format,
-            adapter_backend: self.adapter_backend,
-            adapter_downlevel: self.adapter_downlevel,
+            target: self,
+            max_viewport_dims,
             renderer_epoch,
             pipeline_compilation,
         }

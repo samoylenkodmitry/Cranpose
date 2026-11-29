@@ -33,6 +33,7 @@ fn viewport(width: u32, height: u32, transform: SegmentTransform) -> ViewportUni
         transform,
         origin: [0.0; 2],
         depth_base: 0.0,
+        viewport: None,
     }
 }
 

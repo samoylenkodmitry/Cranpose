@@ -7,6 +7,28 @@ use crate::{gpu_stats::FrameStats, offscreen::OffscreenTarget};
 
 const ATLAS_SIZE_STEP: u32 = 16;
 
+// Power-of-two upper bound for layer surface atlases and their shared clip
+// viewport: a device chooses one legal power-of-two limit once from its 2D
+// texture limit and GL viewport limit (when lower) and bounds both atlas
+// packing and atlas projection to it, so clip-space division never changes
+// while the device lives.
+const MAX_SURFACE_ATLAS_DIM: u32 = 4096;
+
+pub(crate) fn atlas_limit(max_texture_dim: u32, max_viewport_dims: Option<[u32; 2]>) -> u32 {
+    let bound = match max_viewport_dims {
+        Some([width, height]) => max_texture_dim.min(width).min(height),
+        None => max_texture_dim,
+    };
+    prev_power_of_two(bound).min(MAX_SURFACE_ATLAS_DIM)
+}
+
+fn prev_power_of_two(value: u32) -> u32 {
+    if value == 0 {
+        return 1;
+    }
+    1u32 << (u32::BITS - 1 - value.leading_zeros())
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct AtlasPlacement {
     pub(super) atlas: usize,
@@ -61,6 +83,7 @@ const SHRINK_FRAMES: u32 = 480;
 // differ in height.
 pub(crate) struct SurfaceAtlases {
     format: wgpu::TextureFormat,
+    limit: u32,
     shelf_width: u32,
     slots: SmallVec<[AtlasSlot; 2]>,
     next_slot: usize,
@@ -111,14 +134,28 @@ impl AtlasSlot {
 }
 
 impl SurfaceAtlases {
-    pub(crate) fn new(format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(
+        init: &crate::gpu_target::GpuRendererInit,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let device = &init.target.device;
+        let viewport_dims = match (device.max_viewport_dims(), init.max_viewport_dims) {
+            (Some([dw, dh]), Some([cw, ch])) => Some([dw.min(cw), dh.min(ch)]),
+            (device_dims, cap_dims) => device_dims.or(cap_dims),
+        };
+        let limit = atlas_limit(device.limits().max_texture_dimension_2d, viewport_dims);
         Self {
             format,
+            limit,
             shelf_width: 0,
             slots: SmallVec::new(),
             next_slot: 0,
             frame: 0,
         }
+    }
+
+    pub(super) fn limit(&self) -> u32 {
+        self.limit
     }
 
     // The width the members of `group` pack into: the width earlier frames
@@ -128,6 +165,7 @@ impl SurfaceAtlases {
         let square = square_width(group, limit);
         let widest = group
             .iter()
+            .filter(|member| member.plan.width <= limit && member.plan.height <= limit)
             .map(|member| member.plan.width)
             .max()
             .unwrap_or(0);
@@ -213,6 +251,7 @@ impl SurfaceAtlases {
 pub(super) fn square_width(group: &[BatchMember], limit: u32) -> u32 {
     let area: u64 = group
         .iter()
+        .filter(|member| member.plan.width <= limit && member.plan.height <= limit)
         .map(|member| u64::from(member.plan.width) * u64::from(member.plan.height))
         .sum();
     u32::try_from(area.isqrt()).unwrap_or(limit)

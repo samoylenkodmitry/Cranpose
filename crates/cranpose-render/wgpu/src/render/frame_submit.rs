@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use super::GpuRendererInit;
 #[cfg(target_arch = "wasm32")]
 use crate::frame_graph::WgpuFrameEncoder;
-use crate::frame_graph::{
-    FrameGraphError, FrameGraphExecution, WgpuFrameGraph, WgpuFrameGraphExecutor,
+use crate::{
+    frame_graph::{FrameGraphError, FrameGraphExecution, WgpuFrameGraph, WgpuFrameGraphExecutor},
+    gpu_target::GpuRendererInit,
 };
 
 // The executor that records and submits a renderer's frame graphs, with the
@@ -19,12 +19,12 @@ pub(crate) struct FrameSubmit {
 impl FrameSubmit {
     pub(crate) fn new(init: &GpuRendererInit) -> Self {
         let mut executor = WgpuFrameGraphExecutor::new();
-        executor.init_pass_timing(&init.device, &init.queue);
+        executor.init_pass_timing(&init.target.device, &init.target.queue);
         #[cfg(target_arch = "wasm32")]
-        executor.batch_queue_writes(init.adapter_backend == wgpu::Backend::BrowserWebGpu);
+        executor.batch_queue_writes(init.target.adapter_backend == wgpu::Backend::BrowserWebGpu);
         Self {
-            device: Arc::clone(&init.device),
-            queue: Arc::clone(&init.queue),
+            device: Arc::clone(&init.target.device),
+            queue: Arc::clone(&init.target.queue),
             executor,
         }
     }

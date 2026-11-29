@@ -173,7 +173,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         keeps: bool,
         surfaces: &mut Vec<(usize, SurfaceRender)>,
     ) -> Result<(), String> {
-        let limit = self.renderer.max_texture_dim();
+        let limit = self.renderer.surface_atlases.limit();
         let shelf_width = if keeps {
             square_width(group, limit)
         } else {
@@ -277,10 +277,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 width: atlas.width,
                 height: atlas.height,
             };
+            let limit = self.renderer.surface_atlases.limit();
+            let layout = SegmentLayout::SideBySide {
+                viewport: (limit, limit),
+            };
             self.renderer.encode_pass(
                 self.recorder,
                 target,
-                (&segments, SegmentLayout::SideBySide),
+                (&segments, layout),
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 "Layer Surface Atlas Pass",
             )?;
