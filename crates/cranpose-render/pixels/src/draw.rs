@@ -74,6 +74,7 @@ pub(crate) struct Target<'a, P = [u8; 4]> {
     pub top: i32,
     pub width: u32,
     pub height: u32,
+    pub stride: u32,
 }
 
 impl<P> Target<'_, P> {
@@ -92,10 +93,27 @@ impl<P> Target<'_, P> {
         if end <= start {
             return &mut [];
         }
-        let row = (y - self.top) as usize * self.width as usize;
+        let row = (y - self.top) as usize * self.stride as usize;
         let from = row + (start - self.left) as usize;
         let to = row + (end - self.left) as usize;
         &mut self.pixels[from..to]
+    }
+}
+
+impl<P: Pixel> Target<'_, P> {
+    fn clear(&mut self) {
+        if self.stride == self.width {
+            let len = self.width as usize * self.height as usize;
+            if let Some(pixels) = self.pixels.get_mut(..len) {
+                clear_frame(pixels);
+            }
+            return;
+        }
+        let left = self.left;
+        let right = self.left + self.width as i32;
+        for y in self.top..self.top + self.height as i32 {
+            clear_frame(self.row(y, left, right));
+        }
     }
 }
 
@@ -260,6 +278,7 @@ fn draw_raster_scene(
         top: 0,
         width,
         height,
+        stride: width,
     };
     let mut reach = Vec::new();
     scene.reach_into(target.window(), &mut reach);
@@ -283,7 +302,7 @@ pub(crate) fn draw_raster_window<P: Pixel>(
         bounds.is_some_and(|bounds| bounds.holds(window)) && scene.covers_window(item, window)
     });
     if first.is_none() {
-        clear_frame(target.pixels);
+        target.clear();
     }
     let first = first.unwrap_or(0);
     for (&item, bounds) in scene.order[first..].iter().zip(&reach[first..]) {

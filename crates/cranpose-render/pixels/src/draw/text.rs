@@ -76,9 +76,9 @@ fn paint_text_over_target<P: Pixel>(
     let Some(bounds) = clip_rect_to_bounds(reach, draw.clip, target) else {
         return true;
     };
-    let first = (bounds.min_y - target.top) as usize * target.width as usize
+    let first = (bounds.min_y - target.top) as usize * target.stride as usize
         + (bounds.min_x - target.left) as usize;
-    let stride = target.width as usize;
+    let stride = target.stride as usize;
     let Some(pixels) = target.pixels.get_mut(first..) else {
         return true;
     };

@@ -1026,6 +1026,23 @@ web-music-check site output:
 web-boot-check site output:
     python3 scripts/a11y/web_robot.py --check boot --site {{quote(site)}} --output {{quote(output)}}
 
+# Build the combined-bundle Coroflow web demo (WebGPU + CPU in one module) and
+# check that a post-probe GPU failure swaps the canvas and keeps drawing when
+# floated into another window while the original page is hidden.
+web-combined-check output: _disk-guard
+    #!/usr/bin/env bash
+    set -euo pipefail
+    stage="$(mktemp -d "${TMPDIR:-/tmp}/web-combined.XXXXXX")"
+    trap 'rm -rf "$stage"' EXIT
+    cp apps/coroflow-demo/web/index.html "$stage/index.html"
+    CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-z}" \
+    CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-thin}" \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}" \
+    WASM_PACK_SKIP_UPDATE_CHECK=1 WASM_PACK_DISABLE_UPDATE_CHECK=1 \
+        wasm-pack --log-level error build --release --target web \
+            --out-dir "$stage/pkg" apps/coroflow-demo/web
+    python3 scripts/a11y/web_robot.py --check combined-floating --site "$stage" --output {{quote(output)}}
+
 # Kill a script that started headless Chrome with SIGKILL, as a CI cancel does.
 # Check that its Chrome exits as well.
 web-chrome-lifeline:
@@ -1042,6 +1059,7 @@ web-backends: web
     just web-webgl-smoke "$run/site" "$run/webgl"
     just web-music-check "$run/site" "$run/music"
     just web-boot-check "$run/site" "$run/boot"
+    just web-combined-check "$run/combined"
     just web-chrome-lifeline
 
 test-web-ime-webdriver endpoint browser url output *args:

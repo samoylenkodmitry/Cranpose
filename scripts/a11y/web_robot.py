@@ -17,6 +17,7 @@ CHECKS = {
     'webgl': ('scripts/a11y/tests/gpu-smoke.mjs', ['gl'], 300),
     'music': ('scripts/a11y/tests/music-sound.mjs', [], 120),
     'boot': ('scripts/a11y/tests/boot-messages.mjs', [], 120),
+    'combined-floating': ('scripts/a11y/tests/combined-floating-fallback.mjs', [], 120),
 }
 
 

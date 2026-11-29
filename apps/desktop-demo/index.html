@@ -349,24 +349,54 @@
             return { moduleUrl: gpu.moduleUrl, wasmUrl: gpu.wasmUrl, cpu };
         }
 
-        async function browserHasGpu() {
+        function formatProbeError(error) {
+            return 'error:' + (
+                error?.name && error?.message
+                    ? `${error.name}: ${error.message}`
+                    : error?.message || String(error)
+            );
+        }
+
+        function probeWebGl2Once() {
+            try {
+                const probe = document.createElement('canvas');
+                let message = '';
+                const onErr = (event) => {
+                    const status = typeof event?.statusMessage === 'string'
+                        ? event.statusMessage.trim()
+                        : '';
+                    if (status) message = status;
+                };
+                probe.addEventListener('webglcontextcreationerror', onErr);
+                let gl;
+                try { gl = probe.getContext('webgl2'); }
+                finally { probe.removeEventListener('webglcontextcreationerror', onErr); }
+                if (gl) {
+                    try { gl.getExtension('WEBGL_lose_context')?.loseContext?.(); } catch (_) {}
+                    return 'ok';
+                }
+                return message ? 'unavail:' + message : 'null';
+            } catch (error) {
+                return formatProbeError(error);
+            }
+        }
+
+        async function probeGpuOnce() {
+            let webgpu;
             try {
                 if (navigator.gpu) {
                     const adapter = await navigator.gpu.requestAdapter();
-                    if (adapter) {
-                        return true;
-                    }
+                    webgpu = adapter ? 'ok' : 'null';
+                } else {
+                    webgpu = 'no-api';
                 }
-            } catch (_) {}
-            try {
-                const probe = document.createElement('canvas');
-                const gl = probe.getContext('webgl2');
-                if (gl) {
-                    try { gl.getExtension('WEBGL_lose_context')?.loseContext?.(); } catch (_) {}
-                    return true;
-                }
-            } catch (_) {}
-            return false;
+            } catch (error) {
+                webgpu = formatProbeError(error);
+            }
+            const webgl2 = webgpu === 'ok' ? null : probeWebGl2Once();
+            const result = { webgpu, webgl2 };
+            window.__cranposeGpuProbe = result;
+            return result;
         }
 
         function resetCanvasElement(id) {
@@ -666,9 +696,16 @@
                 console.log(`Graphics startup preference: backend=${backend}`);
                 updateBootStatus('Loading the interface…');
                 updateAppState('loading_wasm');
-                const gpuProbe = backend === 'auto' ? browserHasGpu() : Promise.resolve(backend !== 'cpu');
-                const [bundle, gpuAvailable] = await Promise.all([loadBundleManifest(), gpuProbe]);
-                const preferCpu = bundle.cpu && (backend === 'cpu' || (backend === 'auto' && !gpuAvailable));
+                const gpuProbe = backend === 'auto' ? probeGpuOnce() : null;
+                const bundle = await loadBundleManifest();
+                const probe = (backend === 'auto' && bundle.cpu) ? await gpuProbe : null;
+                if (gpuProbe && !probe) {
+                    window.__cranposeGpuProbePromise = gpuProbe;
+                }
+                const gpuAvailable = probe
+                    ? (probe.webgpu === 'ok' || probe.webgl2 === 'ok')
+                    : backend !== 'cpu';
+                const preferCpu = Boolean(bundle.cpu && (backend === 'cpu' || (backend === 'auto' && !gpuAvailable)));
                 let moduleUrl = preferCpu ? bundle.cpu.moduleUrl : bundle.moduleUrl;
                 let wasmUrl = preferCpu ? bundle.cpu.wasmUrl : bundle.wasmUrl;
                 let wasm = await import(moduleUrl.href);

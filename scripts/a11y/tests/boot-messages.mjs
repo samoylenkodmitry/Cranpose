@@ -22,7 +22,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ENABLE_MIRROR } from "../cdp.mjs";
-import { launchChrome } from "../chrome.mjs";
+import { GPU_FLAGS, launchChrome } from "../chrome.mjs";
 
 const url = process.argv[2];
 const output = process.argv[3];
@@ -178,16 +178,25 @@ try {
         assert.equal(await cdp.evaluate(`!!document.querySelector("[data-cranpose-cpu-notice]")`), false, `${label}: dismiss removes notice`);
     });
 
-    await runCase("a browser with requestAdapter() === null and no WebGL2 falls back to CPU and handles clicks", ["--window-size=1280,900"], async (cdp, label) => {
+    await runCase("a browser with requestAdapter() === null and no WebGL2 falls back to CPU with a single probe and handles clicks", ["--window-size=1280,900"], async (cdp, label) => {
         await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
             source: `
+                window.__probeCounts = { webgpu: 0, webgl2: 0 };
                 Object.defineProperty(navigator, "gpu", {
                     configurable: true,
-                    value: { requestAdapter: () => Promise.resolve(null) },
+                    value: {
+                        requestAdapter: () => {
+                            window.__probeCounts.webgpu += 1;
+                            return Promise.resolve(null);
+                        },
+                    },
                 });
                 const origGetContext = HTMLCanvasElement.prototype.getContext;
                 HTMLCanvasElement.prototype.getContext = function(type, ...args) {
-                    if (type === "webgl2" || type === "webgl") return null;
+                    if (type === "webgl2" || type === "webgl") {
+                        window.__probeCounts.webgl2 += 1;
+                        return null;
+                    }
                     return origGetContext.call(this, type, ...args);
                 };
             `,
@@ -199,6 +208,9 @@ try {
         const view = await readCpuNotice(cdp);
         assert.equal(view.label, "Drawing without a GPU", `${label}: shows fallback notice`);
         assert.match(view.expandedDetails, /requestAdapter\(\) returned null/, `${label}: records null adapter`);
+        const probeCounts = await cdp.evaluate("window.__probeCounts");
+        assert.equal(probeCounts.webgpu, 1, `${label}: loader and runtime probe WebGPU once total`);
+        assert.equal(probeCounts.webgl2, 1, `${label}: loader and runtime probe WebGL2 once total`);
 
         await cdp.until(ENABLE_MIRROR, 10_000);
         const increment = `document.querySelector('[data-cranpose-node][aria-label="Increment"]')`;
@@ -362,6 +374,175 @@ try {
             EXPECTED_CPU_SHA256,
             `${label}: browser 2D canvas SHA-256 must match native PixelsRenderer (apps/desktop-demo/tests/accessibility_robot_pixels_sha256.txt)`,
         );
+    });
+
+    await runCase("automatic WebGPU start probes once and never repeats the probe in runtime", ["--window-size=1280,900", ...GPU_FLAGS], async (cdp, label) => {
+        await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+            source: `
+                window.__gpuAutoCounts = { webgpu: 0, webgl2: 0 };
+                if (navigator.gpu && typeof navigator.gpu.requestAdapter === "function") {
+                    const origRequest = navigator.gpu.requestAdapter.bind(navigator.gpu);
+                    navigator.gpu.requestAdapter = (...args) => {
+                        window.__gpuAutoCounts.webgpu += 1;
+                        return origRequest(...args);
+                    };
+                }
+                const origGetContext = HTMLCanvasElement.prototype.getContext;
+                HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+                    if (type === "webgl2" || type === "webgl") {
+                        window.__gpuAutoCounts.webgl2 += 1;
+                    }
+                    return origGetContext.call(this, type, ...args);
+                };
+            `,
+        });
+        const counterUrl = new URL(url);
+        counterUrl.searchParams.set("tab", "counter");
+        await cdp.send("Page.navigate", { url: counterUrl.href });
+        await cdp.until("window.__cranposeAppState?.phase === 'running'", 30_000);
+        const info = await cdp.evaluate(`({
+            backend: document.getElementById("cranpose-canvas")?.getAttribute("data-cranpose-backend") ?? "",
+            probe: window.__cranposeGpuProbe ?? null,
+            counts: window.__gpuAutoCounts,
+        })`);
+        if (info.backend === "webgpu") {
+            assert.equal(info.probe?.webgpu, "ok", `${label}: loader cached ok WebGPU probe`);
+            assert.equal(info.counts.webgl2, 0, `${label}: WebGL2 is never probed on a WebGPU start`);
+            assert.equal(
+                info.counts.webgpu,
+                2,
+                `${label}: exactly one probe plus wgpu's device adapter request (never a second runtime probe)`,
+            );
+        } else if (info.backend === "gl") {
+            assert.equal(info.counts.webgpu <= 1, true, `${label}: WebGPU probed at most once`);
+            assert.equal(info.counts.webgl2 <= 2, true, `${label}: WebGL2 probed once before wgpu canvas context`);
+        }
+    });
+
+    await runCase("CPU presenter reuses one ImageData and recovers damage after failed putImageData uploads", ["--window-size=900,700", ...NO_GPU_FLAGS], async (cdp, label) => {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+            width: 900,
+            height: 700,
+            deviceScaleFactor: 1,
+            mobile: false,
+        });
+        await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+            source: `
+                window.__putStats = {
+                    failRemaining: 0,
+                    failed: 0,
+                    succeeded: 0,
+                    calls: [],
+                    images: new Set(),
+                };
+                const origPut = CanvasRenderingContext2D.prototype.putImageData;
+                CanvasRenderingContext2D.prototype.putImageData = function(imageData, dx, dy, ...dirty) {
+                    window.__putStats.images.add(imageData);
+                    window.__putStats.calls.push({
+                        dx, dy,
+                        dirty,
+                        imgW: imageData.width,
+                        imgH: imageData.height,
+                        canvasW: this.canvas.width,
+                        canvasH: this.canvas.height,
+                    });
+                    if (window.__putStats.failRemaining > 0) {
+                        window.__putStats.failRemaining -= 1;
+                        window.__putStats.failed += 1;
+                        throw new Error("simulated putImageData failure");
+                    }
+                    const out = origPut.call(this, imageData, dx, dy, ...dirty);
+                    window.__putStats.succeeded += 1;
+                    return out;
+                };
+            `,
+        });
+        const counterUrl = new URL(url);
+        counterUrl.searchParams.set("backend", "cpu");
+        counterUrl.searchParams.set("tab", "counter");
+        await cdp.send("Page.navigate", { url: counterUrl.href });
+        await waitForCpuRunning(cdp);
+        await cdp.until(ENABLE_MIRROR, 10_000);
+        const increment = `document.querySelector('[data-cranpose-node][aria-label="Increment"]')`;
+        const decrement = `document.querySelector('[data-cranpose-node][aria-label="Decrement"]')`;
+        const count = `Number(document.querySelector('[data-cranpose-accessibility]').textContent.match(/Counter: (-?\\d+)/)[1])`;
+        await cdp.until(`!!${increment} && !!${decrement}`, 10_000);
+        await pause(250);
+
+        const hashCanvas = async () => {
+            const b64 = await cdp.evaluate(`(() => {
+                const canvas = document.getElementById("cranpose-canvas");
+                const data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+                let binary = "";
+                const chunk = 0x8000;
+                for (let i = 0; i < data.length; i += chunk) {
+                    binary += String.fromCharCode.apply(null, data.subarray(i, i + chunk));
+                }
+                return btoa(binary);
+            })()`);
+            return createHash("sha256").update(Buffer.from(b64, "base64")).digest("hex");
+        };
+        const clickControl = async (selector) => {
+            const [x, y] = await cdp.evaluate(`(() => {
+                const rect = ${selector}.getBoundingClientRect();
+                return [rect.left + rect.width / 2, rect.top + rect.height / 2];
+            })()`);
+            for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+                await cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+            }
+        };
+
+        const hash0 = await hashCanvas();
+        const baselineSucceeded = await cdp.evaluate("window.__putStats.succeeded");
+
+        // Force two consecutive putImageData failures on the next visual update,
+        // then let the presenter retry automatically without another click.
+        await cdp.evaluate("window.__putStats.failRemaining = 2;");
+        await clickControl(increment);
+        await cdp.until(`${count} === 1`, 10_000);
+        await cdp.until(`window.__putStats.failed === 2 && window.__putStats.succeeded > ${baselineSucceeded}`, 10_000);
+        await pause(250);
+        const hash1Recovered = await hashCanvas();
+        assert.notEqual(
+            hash1Recovered,
+            hash0,
+            `${label}: canvas must recover and draw Counter: 1 after failed putImageData attempts`,
+        );
+
+        // Decrement back to 0 and cleanly Increment to 1 without failure, then verify
+        // the recovered pixels match the clean render byte-for-byte.
+        await clickControl(decrement);
+        await cdp.until(`${count} === 0`, 10_000);
+        await pause(250);
+        await clickControl(increment);
+        await cdp.until(`${count} === 1`, 10_000);
+        await pause(250);
+        const hash1Clean = await hashCanvas();
+        assert.equal(
+            hash1Recovered,
+            hash1Clean,
+            `${label}: recovered canvas after failed uploads must match a clean render byte-for-byte`,
+        );
+
+        const stats = await cdp.evaluate(`(() => ({
+            imageCount: window.__putStats.images.size,
+            failed: window.__putStats.failed,
+            calls: window.__putStats.calls,
+        }))()`);
+        assert.equal(stats.failed, 2, `${label}: injected two failed uploads`);
+        assert.equal(stats.imageCount, 1, `${label}: reuses one ImageData across all frames without resize`);
+        assert.ok(stats.calls.length >= 4, `${label}: recorded multiple putImageData calls`);
+        for (const call of stats.calls) {
+            assert.equal(call.dx, 0, `${label}: putImageData draws at origin dx=0`);
+            assert.equal(call.dy, 0, `${label}: putImageData draws at origin dy=0`);
+            assert.equal(call.dirty.length, 4, `${label}: putImageData uses 7-arg dirty rect form`);
+            assert.equal(call.imgW, call.canvasW, `${label}: ImageData spans full canvas width`);
+            assert.equal(call.imgH, call.canvasH, `${label}: ImageData spans full canvas height`);
+        }
+        const hasPartialDirty = stats.calls.some(
+            c => c.dirty[2] < c.canvasW || c.dirty[3] < c.canvasH,
+        );
+        assert.equal(hasPartialDirty, true, `${label}: incremental updates upload partial dirty rects`);
     });
 } catch (error) {
     failure = error;

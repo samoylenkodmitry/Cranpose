@@ -67,6 +67,10 @@ pub(super) fn requested_web_backend(window: &web_sys::Window) -> WebBackendPrefe
 
 #[wasm_bindgen(inline_js = r#"
 export function probeWebGl2() {
+    const pre = globalThis.__cranposeGpuProbe;
+    if (pre && typeof pre.webgl2 === "string") {
+        return pre.webgl2;
+    }
     try {
         const c = document.createElement("canvas");
         let msg = "";
@@ -96,6 +100,14 @@ extern "C" {
 #[cfg(not(all(feature = "renderer-wgpu", cranpose_first_screen_glsl)))]
 #[wasm_bindgen(inline_js = r#"
 export function probeWebGpuAdapter() {
+    const pre = globalThis.__cranposeGpuProbe;
+    if (pre && typeof pre.webgpu === "string") {
+        return Promise.resolve(pre.webgpu);
+    }
+    const pending = globalThis.__cranposeGpuProbePromise;
+    if (pending && typeof pending.then === "function") {
+        return pending.then((result) => (typeof result?.webgpu === "string" ? result.webgpu : "null"));
+    }
     return Promise.resolve()
         .then(() => navigator.gpu
             ? Promise.resolve(navigator.gpu.requestAdapter()).then((a) => (a ? "ok" : "null"))

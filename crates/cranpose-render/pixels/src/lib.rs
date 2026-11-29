@@ -328,7 +328,39 @@ impl PixelsRenderer {
     /// `area.width` pixels, `area.height` of them. Draws nothing before the
     /// first [`Self::update_picture`] or when `pixels` is shorter than the area.
     pub fn draw_picture_area(&self, picture: &Picture, area: PixelRect, pixels: &mut [u8]) {
-        self.draw_picture_area_as(picture, area, pixels.as_chunks_mut::<4>().0);
+        self.draw_picture_area_as(picture, area, pixels.as_chunks_mut::<4>().0, area.width);
+    }
+
+    /// Draws `area` of `picture` into its place inside `frame`, a straight-alpha
+    /// RGBA8 buffer whose rows are `stride` pixels wide. Draws nothing before
+    /// the first [`Self::update_picture`], when `area` extends past `stride`, or
+    /// when `frame` is shorter than the rows `area` touches.
+    pub fn draw_picture_area_in_frame(
+        &self,
+        picture: &Picture,
+        area: PixelRect,
+        frame: &mut [u8],
+        stride: u32,
+    ) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        let Some(right) = area.x.checked_add(area.width) else {
+            return;
+        };
+        if right > stride {
+            return;
+        }
+        let Some(first_pixel) = (area.y as usize)
+            .checked_mul(stride as usize)
+            .and_then(|row| row.checked_add(area.x as usize))
+        else {
+            return;
+        };
+        let Some(pixels) = frame.as_chunks_mut::<4>().0.get_mut(first_pixel..) else {
+            return;
+        };
+        self.draw_picture_area_as(picture, area, pixels, stride);
     }
 
     /// Draws `area` of `picture` into `pixels` as rows of 16-bit pixels, 5
@@ -349,11 +381,13 @@ impl PixelsRenderer {
                 picture,
                 area,
                 bytemuck::cast_slice_mut(pixels),
+                area.width,
             ),
             Rgb565Order::BigEndian => self.draw_picture_area_as::<Rgb565Be>(
                 picture,
                 area,
                 bytemuck::cast_slice_mut(pixels),
+                area.width,
             ),
         }
     }
@@ -361,11 +395,25 @@ impl PixelsRenderer {
     // Out of line, one function a format: a display takes one byte order, and
     // a build that keeps its drawing in fast memory keeps only that one.
     #[inline(never)]
-    fn draw_picture_area_as<P: Pixel>(&self, picture: &Picture, area: PixelRect, pixels: &mut [P]) {
+    fn draw_picture_area_as<P: Pixel>(
+        &self,
+        picture: &Picture,
+        area: PixelRect,
+        pixels: &mut [P],
+        stride: u32,
+    ) {
         let Some(raster) = picture.raster.as_ref() else {
             return;
         };
-        let len = area.width as usize * area.height as usize;
+        if area.width == 0 || area.height == 0 || stride < area.width {
+            return;
+        }
+        let Some(len) = (area.height as usize - 1)
+            .checked_mul(stride as usize)
+            .and_then(|rows| rows.checked_add(area.width as usize))
+        else {
+            return;
+        };
         let Some(pixels) = pixels.get_mut(..len) else {
             return;
         };
@@ -375,6 +423,7 @@ impl PixelsRenderer {
             top: i32::try_from(area.y).unwrap_or(i32::MAX),
             width: area.width,
             height: area.height,
+            stride,
         };
         draw::draw_raster_window(
             &mut target,
