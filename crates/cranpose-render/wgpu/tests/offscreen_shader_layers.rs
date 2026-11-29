@@ -482,7 +482,11 @@ fn downscaled_offscreen_shader_layers_inside_offscreen_container_keep_3x_memory_
     let c10_ref = settle_3x(&mut hi_dpi, &c10);
     support::capture_graph_with_scale(&mut hi_dpi, &c10, W * 3, H * 3, 3.0);
     let stats_10 = hi_dpi.last_frame_stats().expect("3x 10-col stats");
-    for (label, page, cols) in [("11-col", &c11, 11_u32), ("12-col", &c12, 12_u32)] {
+    let container_bytes = u64::from(W * 3) * u64::from(H * 3) * 4;
+    for (idx, (label, page, cols)) in [("11-col", &c11, 11_u32), ("12-col", &c12, 12_u32)]
+        .into_iter()
+        .enumerate()
+    {
         support::capture_graph_with_scale(&mut hi_dpi, page, W * 3, H * 3, 3.0);
         let sw = hi_dpi.last_frame_stats().expect("3x switch stats");
         assert_eq!(
@@ -494,12 +498,89 @@ fn downscaled_offscreen_shader_layers_inside_offscreen_container_keep_3x_memory_
         support::capture_graph_with_scale(&mut hi_dpi, page, W * 3, H * 3, 3.0);
         support::capture_graph_with_scale(&mut hi_dpi, page, W * 3, H * 3, 3.0);
         let settled = hi_dpi.last_frame_stats().expect("3x settled stats");
+        assert_eq!(settled.layer_cache_misses_by_kind[4], 0);
+        assert_eq!(settled.effect_applies, 0);
+        let delta = settled
+            .layer_cache_bytes
+            .saturating_sub(stats_10.layer_cache_bytes);
         assert_eq!(
-            settled.retained_texture_bytes,
-            stats_10.retained_texture_bytes
+            delta % container_bytes,
+            0,
+            "3x {label} cached non-container textures: delta={delta}, container={container_bytes}"
+        );
+        assert!(
+            delta <= container_bytes * (idx as u64 + 1),
+            "3x {label} exceeded outer container budget: delta={delta}"
         );
     }
     support::capture_graph_with_scale(&mut hi_dpi, &c10, W * 3, H * 3, 3.0);
     let c10_back = support::capture_graph_with_scale(&mut hi_dpi, &c10, W * 3, H * 3, 3.0);
     support::assert_same_bytes("3x 10-col return", W * 3, &c10_ref.pixels, &c10_back.pixels);
+}
+
+// An animated downscale (such as a press scaling a shader layer to 0.95 over 8
+// frames) renders the shader once, composites the kept texture on every frame
+// with 0 refills and flat retained memory, and stays pixel-identical at 1.0.
+#[test]
+fn animated_downscale_press_composites_kept_shader_without_refills() {
+    let _lock = support::gpu_test_lock();
+    const W: u32 = 160;
+    const H: u32 = 120;
+    let mut cell = shader();
+    cell.set_float4(0, 0.55, 0.0, 0.0, 0.0);
+    let frame_at = |s: f32| -> LayerNode {
+        let layer = GraphicsLayer {
+            scale_x: s,
+            scale_y: s,
+            render_effect: Some(RenderEffect::runtime_shader(cell.clone())),
+            compositing_strategy: CompositingStrategy::Offscreen,
+            ..GraphicsLayer::default()
+        };
+        let tx = 40.0 + 40.0 * (1.0 - s);
+        let ty = 30.0 + 30.0 * (1.0 - s);
+        let transform =
+            ProjectiveTransform::from_homogeneous([[s, 0.0, tx], [0.0, s, ty], [0.0, 0.0, 1.0]]);
+        let mut child = shared_test_support::layer_node(
+            Rect::from_size(cranpose_ui_graphics::Size::new(80.0, 60.0)),
+            transform,
+            layer,
+            Vec::new(),
+        );
+        child.isolation.explicit_offscreen = true;
+        child.cache_policy = CachePolicy::Offscreen;
+        support::page_graph(W, H, vec![RenderNode::Layer(Box::new(child))])
+    };
+
+    let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    let rest_page = frame_at(1.0);
+    let rest_ref = settle_page(&mut renderer, &rest_page, W, H);
+    let rest_steady = support::capture_graph(&mut renderer, &rest_page, W, H);
+    let base_stats = renderer.last_frame_stats().expect("steady 1.0 stats");
+    assert_eq!(base_stats.layer_cache_misses, 0);
+    assert_eq!(base_stats.layer_cache_hits_by_kind[4], 1);
+    support::assert_same_bytes("steady 1.0", W, &rest_ref.pixels, &rest_steady.pixels);
+
+    let mut saw_scaled_diff = false;
+    for s in [0.99_f32, 0.97, 0.95, 0.95, 0.96, 0.97, 0.98, 0.99] {
+        let page = frame_at(s);
+        let frame = support::capture_graph(&mut renderer, &page, W, H);
+        let stats = renderer.last_frame_stats().expect("animated scale stats");
+        assert_eq!(stats.layer_cache_misses, 0, "scale {s} refilled: {stats:?}");
+        assert_eq!(stats.layer_cache_hits_by_kind[4], 1);
+        assert_eq!(stats.effect_applies, 0);
+        assert_eq!(
+            stats.retained_texture_bytes,
+            base_stats.retained_texture_bytes
+        );
+        if (s - 0.95).abs() < 1e-4 && frame.pixels != rest_ref.pixels {
+            saw_scaled_diff = true;
+        }
+    }
+    assert!(saw_scaled_diff, "0.95 press frame must visibly scale");
+
+    let back = support::capture_graph(&mut renderer, &frame_at(1.0), W, H);
+    let back_stats = renderer.last_frame_stats().expect("scale 1.0 return stats");
+    assert_eq!(back_stats.layer_cache_misses, 0);
+    assert_eq!(back_stats.effect_applies, 0);
+    support::assert_same_bytes("scale 1.0 parity", W, &rest_ref.pixels, &back.pixels);
 }
