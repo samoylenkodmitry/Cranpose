@@ -52,6 +52,41 @@ pub(crate) fn create(
     Ok((swapchain, native_surface(java_surface)?))
 }
 
+// Updates an Android surface swapchain's declared dimensions in place via
+// `XR_FB_swapchain_update_state_android_surface`, updating both the default buffer size and the
+// `imageRect` coordinate space. Returns `Ok(true)` when updated, `Ok(false)` when the runtime does
+// not offer the extension, or `Err` on a runtime failure.
+pub(crate) fn update_dimensions(
+    session: &xr::Session<Api>,
+    swapchain: &xr::Swapchain<Api>,
+    size: (u32, u32),
+) -> Result<bool, String> {
+    let exts = session.instance().exts();
+    if exts.fb_swapchain_update_state_android_surface.is_none() {
+        return Ok(false);
+    }
+    let Some(update) = exts.fb_swapchain_update_state.as_ref() else {
+        return Ok(false);
+    };
+    let state = xr::sys::SwapchainStateAndroidSurfaceDimensionsFB {
+        ty: xr::sys::SwapchainStateAndroidSurfaceDimensionsFB::TYPE,
+        next: ptr::null_mut(),
+        width: size.0,
+        height: size.1,
+    };
+    let header: *const xr::sys::SwapchainStateBaseHeaderFB = ptr::from_ref(&state).cast();
+    // SAFETY: both `XR_FB_swapchain_update_state` and
+    // `XR_FB_swapchain_update_state_android_surface` are enabled on this instance, `swapchain` is
+    // a live Android surface swapchain of `session`, and
+    // `SwapchainStateAndroidSurfaceDimensionsFB` is a `#[repr(C)]` subtype of
+    // `SwapchainStateBaseHeaderFB`.
+    let result = unsafe { (update.update_swapchain)(swapchain.as_raw(), header) };
+    if result != xr::sys::Result::SUCCESS {
+        return Err(format!("OpenXR surface swapchain update: {result:?}"));
+    }
+    Ok(true)
+}
+
 // The surface of the Java `Surface` that the runtime returned. The runtime owns that object. The
 // native window that this takes holds its own reference.
 fn native_surface(java_surface: xr::sys::platform::jobject) -> Result<ExternalSurface, String> {

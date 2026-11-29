@@ -295,6 +295,9 @@ pub(crate) struct XrSession {
     logged_layers: Counts,
     // The most layers that the runtime takes in a frame
     limit: LayerLimit,
+    // The largest swapchain dimensions the runtime accepts, for Android surface swapchains
+    #[cfg(target_os = "android")]
+    max_swapchain_size: (u32, u32),
 }
 
 impl XrSession {
@@ -339,10 +342,17 @@ impl XrSession {
             .enumerate_environment_blend_modes(system, VIEW_CONFIGURATION)
             .unwrap_or_default();
         let passthrough = Passthrough::new(&session, &modes);
-        let limit =
-            LayerLimit::reported(instance.system_properties(system).map_or(0, |properties| {
-                properties.graphics_properties.max_layer_count
-            }));
+        let properties = instance.system_properties(system).ok();
+        let limit = LayerLimit::reported(properties.as_ref().map_or(0, |properties| {
+            properties.graphics_properties.max_layer_count
+        }));
+        #[cfg(target_os = "android")]
+        let max_swapchain_size = properties.map_or((0, 0), |properties| {
+            (
+                properties.graphics_properties.max_swapchain_image_width,
+                properties.graphics_properties.max_swapchain_image_height,
+            )
+        });
         Ok(Self {
             passthrough,
             recenters: RecenterEvents::default(),
@@ -363,11 +373,18 @@ impl XrSession {
             layers: FrameLayers::new(local_handle),
             logged_layers: Counts::default(),
             limit,
+            #[cfg(target_os = "android")]
+            max_swapchain_size,
         })
     }
 
     pub(crate) fn instance(&self) -> &xr::Instance {
         &self.instance
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn max_swapchain_size(&self) -> (u32, u32) {
+        self.max_swapchain_size
     }
 
     // Whether the runtime shows curved panels on cylinder layers. If not, they show flat.
