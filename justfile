@@ -109,6 +109,14 @@ clippy: _disk-guard
     python3 scripts/ci/clippy_budget.py
     cargo clippy -p cranpose --all-targets -- -D warnings
 
+# Lint the whole workspace and `cranpose` alone on Linux without the
+# macOS-calibrated clippy_budget.toml counts. Platform-specific modules differ
+# in budgeted site counts between macOS and Linux, so the macOS job on main and
+# nightly enforces the exact budget while pull requests run fast Linux clippy.
+clippy-linux: _disk-guard
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy -p cranpose --all-targets -- -D warnings
+
 # Write the lint counts that fell below their budget, for the commit that
 # removed the sites.
 clippy-budget-lower:
@@ -1480,7 +1488,7 @@ _disk-guard:
 # all seven on every pull request.
 
 # What a pull request is gated on. Run this before pushing.
-ci: fmt-check typos versions twin-matrix-check check-forks test-forks test clippy clippy-release clippy-optional-backends clippy-svg clippy-hyphenation clippy-robot clippy-no-atomic64 clippy-wasm doc budgets complexity-gate duplication-gate source-budgets deny shear public-api-diff test-robot-discovery test-shell-helpers test-host-lock test-ci-filters test-features test-property bench-smoke test-ci-gate-reachability test-layout platform-contracts test-robot-suite-partition test-android-accessibility-contract test-ide
+ci: fmt-check typos versions twin-matrix-check check-forks test-forks test clippy clippy-linux clippy-release clippy-optional-backends clippy-svg clippy-hyphenation clippy-robot clippy-no-atomic64 clippy-wasm doc budgets complexity-gate duplication-gate source-budgets deny shear public-api-diff test-robot-discovery test-shell-helpers test-host-lock test-ci-filters test-features test-property bench-smoke test-ci-gate-reachability test-layout platform-contracts test-robot-suite-partition test-android-accessibility-contract test-ide
 
 # Needs a Linux box with the X11 stack, an Android SDK and (on macOS) Xcode.
 

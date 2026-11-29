@@ -3,16 +3,16 @@ use std::{collections::BTreeSet, fs, path::Path};
 use yaml_rust2::{Yaml, YamlLoader};
 
 const WORKFLOWS: &str = ".github/workflows";
-const MAIN_FINISHES: &str = "${{ github.ref != 'refs/heads/main' }}";
 const PUBLISH_TAG: &str =
     "${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}";
 const DEFAULT_BRANCH: &str = "${{ github.event.repository.default_branch }}";
 const RESOLVED_TAG: &str = "${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}";
 const FINALIZED_TAG: &str = "${{ needs.create-release.outputs.tag }}";
 const NIGHTLY_GATE: &str = "needs.decide.outputs.run == 'true'";
-// scripts/ci/pr_budget_test.sh reads this exact condition as "no pull request
-// waits for this job".
+// scripts/ci/pr_budget_test.sh reads these exact conditions as "no normal pull
+// request waits for this job".
 const NOT_ON_PULL_REQUESTS: &str = "github.event_name != 'pull_request'";
+const OPT_IN_PULL_REQUEST: &str = "github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))";
 const RELEASE_ASSETS: [&str; 3] = [
     "${{ matrix.artifact_name }}.tar.gz",
     "cranpose-demo-windows-x86_64.zip",
@@ -23,10 +23,20 @@ const PULL_REQUEST_RECIPES: [&str; 8] = [
     "typos",
     "versions",
     "test",
-    "clippy",
+    "clippy-linux",
     "doc",
     "clippy-wasm",
     "web",
+];
+const HEAVY_AND_NIGHTLY_RECIPES: [&str; 8] = [
+    "test",
+    "test-forks",
+    "test-features",
+    "clippy",
+    "clippy-ios",
+    "watchos",
+    "clippy-android",
+    "robot-linux-fast",
 ];
 
 type Check = fn(&Workflows, &Path, &mut Vec<String>) -> Result<(), String>;
@@ -193,23 +203,14 @@ fn strings(yaml: &Yaml) -> Vec<&str> {
     }
 }
 
-// A pull request's newer push supersedes its older run. On main a run
-// finishes: merges come faster than a run takes, and cancelling main's run at
-// every merge left main with no answer for a day (#712).
+// Newer pushes supersede older runs on pull requests and on main so batches of
+// merges do not queue behind stale main runs; nightly runs uncancelled.
 fn overlapping_runs(
     workflows: &Workflows,
     _root: &Path,
     problems: &mut Vec<String>,
 ) -> Result<(), String> {
-    let superseded = [
-        ("rust.yml", Yaml::String(MAIN_FINISHES.to_owned())),
-        (
-            "heavy-selfhosted.yml",
-            Yaml::String(MAIN_FINISHES.to_owned()),
-        ),
-        ("build-one.yml", Yaml::Boolean(true)),
-    ];
-    for (file, cancel) in superseded {
+    for file in ["rust.yml", "heavy-selfhosted.yml", "build-one.yml"] {
         let concurrency = &workflows.named(file)?.yaml["concurrency"];
         if !concurrency["group"]
             .as_str()
@@ -219,10 +220,10 @@ fn overlapping_runs(
                 "{file}: the concurrency group must be per ref, so a newer push supersedes the older run"
             ));
         }
-        if concurrency["cancel-in-progress"] != cancel {
+        if concurrency["cancel-in-progress"] != Yaml::Boolean(true) {
             problems.push(format!(
-                "{file}: cancel-in-progress must be {cancel:?}: an older pull-request run is dead \
-                 weight on the runners, and main needs a finished run"
+                "{file}: cancel-in-progress must be true: an older run on a pull request or main \
+                 must yield to the newer push"
             ));
         }
     }
@@ -522,8 +523,8 @@ fn pinned_actions(
     Ok(())
 }
 
-// Short checks of the tree that just landed run on the board a merge
-// triggers; the pull-request board and the nightly do not repeat them.
+// Pull requests run fast Linux checks only; Mac, mobile, robot and budget jobs
+// live on main (or opt-in `ci-full` PR label / workflow_dispatch) and nightly.
 fn merge_board(
     workflows: &Workflows,
     _root: &Path,
@@ -532,18 +533,52 @@ fn merge_board(
     let pull_request = workflows.named("rust.yml")?;
     let heavy = workflows.named("heavy-selfhosted.yml")?;
     let nightly = workflows.named("nightly.yml")?;
-    for job in ["architecture-budget", "android-apk"] {
-        if heavy.job(job)?["if"].as_str() != Some(NOT_ON_PULL_REQUESTS) {
+    check_pr_lane_linux_only(pull_request, problems);
+    check_heavy_opt_in(heavy, nightly, problems)?;
+    check_lane_recipes(pull_request, heavy, nightly, problems);
+    Ok(())
+}
+
+fn check_pr_lane_linux_only(pull_request: &Workflow, problems: &mut Vec<String>) {
+    for (name, job) in pull_request.jobs() {
+        if mentions(&job["runs-on"], "macOS") || mentions(&job["runs-on"], "cranpose-mac") {
             problems.push(format!(
-                "heavy-selfhosted.yml: {job} must not run on a pull request (`if: {NOT_ON_PULL_REQUESTS}`)"
+                "rust.yml: {name} runs on macOS; pull requests must stay on Linux runners"
             ));
         }
+    }
+}
+
+fn check_heavy_opt_in(
+    heavy: &Workflow,
+    nightly: &Workflow,
+    problems: &mut Vec<String>,
+) -> Result<(), String> {
+    for (name, job) in heavy.jobs() {
+        let guard = job["if"].as_str().unwrap_or_default();
+        if guard != NOT_ON_PULL_REQUESTS && guard != OPT_IN_PULL_REQUEST {
+            problems.push(format!(
+                "heavy-selfhosted.yml: {name} must not run on a normal pull request"
+            ));
+        }
+    }
+    for job in ["architecture-budget", "android-apk"] {
+        heavy.job(job)?;
         if nightly.job(job).is_ok() {
             problems.push(format!(
                 "nightly.yml runs {job}, which the merge board already runs"
             ));
         }
     }
+    Ok(())
+}
+
+fn check_lane_recipes(
+    pull_request: &Workflow,
+    heavy: &Workflow,
+    nightly: &Workflow,
+    problems: &mut Vec<String>,
+) {
     for recipe in PULL_REQUEST_RECIPES {
         if !pull_request.runs_recipe(&[recipe]) {
             problems.push(format!("rust.yml no longer runs `just {recipe}`"));
@@ -552,6 +587,16 @@ fn merge_board(
     if pull_request.runs_recipe(&["budgets"]) {
         problems.push("rust.yml runs `just budgets`; no pull request waits for it".to_owned());
     }
+    for recipe in HEAVY_AND_NIGHTLY_RECIPES {
+        if !heavy.runs_recipe(&[recipe]) {
+            problems.push(format!(
+                "heavy-selfhosted.yml no longer runs `just {recipe}`"
+            ));
+        }
+        if !nightly.runs_recipe(&[recipe]) {
+            problems.push(format!("nightly.yml no longer runs `just {recipe}`"));
+        }
+    }
     for recipe in ["budgets", "android"] {
         if !heavy.runs_recipe(&[recipe]) {
             problems.push(format!(
@@ -559,7 +604,6 @@ fn merge_board(
             ));
         }
     }
-    Ok(())
 }
 
 // Every push to main runs the parallel robot class; the nightly runs the

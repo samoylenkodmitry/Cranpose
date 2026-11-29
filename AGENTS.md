@@ -107,7 +107,11 @@ Each section holds the rules for one kind of operation. They are project require
 - Keep related fixes in one PR; finish requested code changes before optional measurements or PR prose.
 - Before opening a PR, run `/simplify` on the diff, or review it the same way where that command is missing: the gates check shape, and review catches renamed copies and code in the wrong module.
 - Cut budgets in cleanup PRs of their own, with no feature work. A PR that lowers a budgeted count lowers its budget in the same commit.
-- CI time: pull request checks stay the fastest lane; main's run after a merge stays under 20 minutes and the nightly under an hour. Time a new check locally before choosing its lane.
+- CI lanes:
+  - Pull request lane (`rust.yml`, Linux only): runs `lint + gates`, `clippy + docs (linux)`, `tests (linux)` and `wasm build`. Each push cancels older runs of the same branch (`cancel-in-progress: true`). Host-lock waiting on `samarch-1` does not count against the 20-minute work budget (`CRANPOSE_HOST_WORK_BUDGET_SECS=1200`, 65-minute wall cap).
+  - Main lane (`heavy-selfhosted.yml`, after merge): runs `tests (mac)`, `feature tests (mac)`, `clippy + docs (mac)`, `robot suite (self-hosted Linux)`, `iOS build`, `watchOS`, `Android release build`, `architecture budgets (linux)` and `Android release APK (macOS)` with `cancel-in-progress: true` so a newer merge replaces an older run. Add the `ci-full` label to a pull request or run `workflow_dispatch` on a branch to request these jobs before merge.
+  - Nightly lane (`nightly.yml`): runs the full Mac, iOS, watchOS, Android release and Linux robot checks alongside the measuring robot half, ESP32 QEMU, MSRV, dylint, layout parity, steady-frame ledger, mutants and the runtime matrix with `cancel-in-progress: false`.
+  - Time a new check locally before choosing its lane. Keep pull request work under 20 minutes and the nightly under an hour.
 - Worktrees share stashes: inspect contents, resolve the immutable stash hash, and apply only the intended work.
 - Install hooks once per clone with `just hooks`; stage new files before `just precommit` so diff checks include them.
 - On GitHub 404 or unexpected permission errors, check `gh auth status`. This Mac's `gh` holds two accounts and other sessions switch the active one. Never run `gh auth switch`, which changes every session. Scope the account to one command: `GH_TOKEN=$(gh auth token --user samoylenkodmitry) gh ...`. For git pushes, scope a credential helper that prints that token.

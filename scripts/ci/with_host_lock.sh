@@ -127,4 +127,15 @@ fi
 # 8) closed in that CHILD ONLY -- so nothing it spawns, sccache's daemon
 # included, can inherit a copy either -- while this process keeps fd 9 open
 # until the child actually exits, then exits with its status.
-CRANPOSE_HOST_LOCK_HELD="$mode" "$@" 7>&- 8>&- 9>&-
+# When CRANPOSE_HOST_WORK_BUDGET_SECS is set, time the command AFTER acquiring
+# the host lock so waiting for the lock never consumes the job's work cap.
+# In GitHub Actions, RUNNER_TEMP is unique per job, so steps accumulate work
+# time there automatically without needing runner.temp in workflow YAML.
+if [[ -n "${CRANPOSE_HOST_WORK_BUDGET_SECS:-}" ]]; then
+  work_budget_file="${CRANPOSE_HOST_WORK_BUDGET_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP%/}/cranpose-host-work-secs}}"
+  CRANPOSE_HOST_LOCK_HELD="$mode" python3 "$SCRIPT_DIR/work_timeout.py" \
+    "$CRANPOSE_HOST_WORK_BUDGET_SECS" "$work_budget_file" \
+    -- "$@" 7>&- 8>&- 9>&-
+else
+  CRANPOSE_HOST_LOCK_HELD="$mode" "$@" 7>&- 8>&- 9>&-
+fi

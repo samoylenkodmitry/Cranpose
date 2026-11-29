@@ -1,45 +1,26 @@
 name: Rust
 
-# Fleet-only CI: every job runs on the repo's self-hosted runners (two
-# ARM64 MacBooks + the Linux GPU server). Every job explicitly rejects fork
-# heads before allocating a runner; same-repository pull requests remain safe.
-# The robot suite lives in heavy-selfhosted.yml where it runs on the real GPU.
+# Fleet-only CI: every job runs on the repo's self-hosted Linux runners.
+# Every pull_request job rejects fork heads before allocating a runner.
 #
-# Five jobs, cheapest first. `lint` answers in about a minute and is what a
-# typo, a stale version or an unformatted file comes back as; `tests`,
-# `feature-tests` and `clippy` are the long ones. `tests` runs the default
-# build's tests and `feature-tests` the feature permutations: in one job they
-# took 14 to 21 minutes and hit the 20-minute timeout on three of four main
-# runs on 2026-11-01. Splitting the gates into jobs makes a single failure
-# re-runnable on its own -- GitHub re-runs jobs, not steps, so one job
-# carrying every gate meant a one-line fix at the end re-ran everything
-# before it.
+# Pull request lane (Linux only, four jobs):
+#   - `lint + gates`: format, versions, typos, quality/budget/contract gates
+#   - `clippy + docs (linux)`: Linux workspace clippy and docs
+#   - `tests (linux)`: workspace nextest, doctests, release cranpose-core
+#   - `wasm build`: wasm clippy, Emscripten, release web demo, browser checks
 #
-# Only the test jobs and `clippy` need macOS: they are what compiles the macOS
-# code paths. `lint` and `wasm build` answer the same question on any host,
-# so they run on the Linux pool. Both macOS runners are one M3, and every
-# pull request asked it for six jobs against Linux's one; on 2026-09-24 a
-# macOS job waited 26 minutes at p90 for a runner while a Linux slot sat
-# idle. Shell steps on both platforms hold the host lock's shared side, so
-# they never run beside a measurement that has emptied that machine.
+# Every Mac, iOS, watchOS, Android release and robot job lives in
+# heavy-selfhosted.yml (main after a merge, opt-in `ci-full` PR label, or
+# workflow_dispatch) and in nightly.yml.
 #
-# macOS build and test jobs take `cranpose-mac`, which the M3's two runners
-# and the Mac the Mate 20 X hangs off carry; that Mac's runner listens only
-# while it sits idle on power. On 2026-11-01 the M3 alone, shared with other
-# repositories' runners at a load of 48 to 69, kept macOS jobs waiting up to
-# 98 minutes. Publishing and the nightly's M3 desktop comparison keep
-# `recent-repo`, which only the M3 carries.
+# Every job uses `tree_memo.sh` so a merge to main that keeps the pull
+# request's exact tree skips repeating work this host already passed.
 #
-# Every job starts by asking tree_memo.sh whether this exact source tree
-# already passed it on this host -- most often the pull request's own run,
-# when the merge that lands it changes nothing -- and skips its work if so.
-#
-# `architecture budgets` and `wasm build` both draw on the heavy pool, so they
-# short-circuit on a prose-only diff the same way the heavy workflow's jobs do.
-# `checks` never does, and must not: `just typos` spell-checks docs/ and every
-# .md, `just doc` fails on a broken intra-doc link, and `just test` compiles the
-# doctests that crates/cranpose-core/src/lib.rs pulls in from its README. Prose
-# is exactly what that job gates, so a prose diff is signal there, not waste.
+# Shell steps take the host capacity lock in shared mode and enforce a
+# 20-minute work budget (`CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"`) after the
+# lock is held. Waiting for an exclusive measurement on samarch-1 does not
+# consume that work budget, and the 65-minute job cap covers up to 45 minutes
+# of lock wait plus 20 minutes of work.
 on:
   push:
     branches: ["main"]
@@ -50,26 +31,21 @@ on:
 permissions:
   contents: read
 
-# A pull request's newer push replaces its older run. A run on main finishes:
-# main merges come faster than a run takes, and a main run cancelled by the
-# next merge left main with no finished run from 2026-10-15 06:30 to 10-16
-# 07:30. GitHub keeps one pending main run, the newest, behind the running one.
+# A newer push replaces the older run on both pull requests and main.
 concurrency:
   group: rust-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 env:
-  # The self-hosted Macs' runner user has core.fsmonitor on in ~/.gitconfig,
-  # which actions/checkout copies: every checkout left a watcher daemon
-  # behind (over 130 on macm3), and a checkout behind a busy one hung for its
-  # job's whole hour (nightly 38862621908, 2026-10-16). CI's git runs without.
+  # The self-hosted runners' git config may enable core.fsmonitor; CI runs
+  # without it so checkouts do not leave watcher daemons behind.
   GIT_CONFIG_COUNT: "1"
   GIT_CONFIG_KEY_0: core.fsmonitor
   GIT_CONFIG_VALUE_0: "false"
   CARGO_TERM_COLOR: always
   SCCACHE_CACHE_SIZE: 40G
   CARGO_INCREMENTAL: "0"
-  MACOSX_DEPLOYMENT_TARGET: "12.0"
+  CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
 
 jobs:
   lint:
@@ -78,7 +54,7 @@ jobs:
     # Needs no GPU and no Emscripten, so it also takes samarch's overflow
     # runner beside samarch-1's two.
     runs-on: [self-hosted, Linux, cranpose-linux]
-    timeout-minutes: 20
+    timeout-minutes: 65
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -89,8 +65,6 @@ jobs:
 
       - name: Skip work this exact tree already passed
         id: memo
-        # A re-run is someone asking for the work again, so only a first
-        # attempt may skip it.
         if: github.run_attempt == 1
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
@@ -138,7 +112,6 @@ jobs:
 
       - name: Report the public API changes
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && github.event_name == 'pull_request' }}
-        # A report for review in the job summary; it never fails the job.
         continue-on-error: true
         run: just public-api-diff
 
@@ -148,19 +121,14 @@ jobs:
 
       - name: Check the docs-only trigger filter
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        # The predicate the heavy jobs skip on. It runs in this job because
-        # this job is the one that never skips.
         run: just test-ci-filters
 
       - name: Check robot test discovery
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        # The predicate the robot suite discovers its examples by, pinned
-        # before the heavy job ever spends a build on it.
         run: just test-robot-discovery
 
       - name: Check every test file and robot runner is linked into its binary
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        # A file left out would compile and run nothing, and no test fails.
         run: just test-layout
 
       - name: Check the robot suite's two halves still partition it
@@ -188,11 +156,57 @@ jobs:
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
 
-  tests:
-    name: tests (mac)
+  clippy-linux:
+    name: clippy + docs (linux)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
-    timeout-minutes: 20
+    # Needs no GPU and no Emscripten, so samarch's overflow runner can take it.
+    runs-on: [self-hosted, Linux, cranpose-linux]
+    timeout-minutes: 65
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Skip work this exact tree already passed
+        id: memo
+        if: github.run_attempt == 1
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
+
+      - name: Detect a docs-only change
+        id: changes
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/docs_only_change.sh
+
+      - name: Provision toolchain
+        id: provision
+        if: steps.memo.outputs.passed != 'true'
+        run: scripts/ci/provision_toolchain.sh
+
+      - name: Run workspace clippy (Linux)
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
+        run: just clippy-linux
+
+      - name: Build documentation
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        # A broken intra-doc link fails here even on a docs-only pull request.
+        run: just doc
+
+      - name: Remember that this tree passed
+        if: ${{ success() && steps.memo.outputs.passed != 'true' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
+
+  tests-linux:
+    name: tests (linux)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Runs headless wgpu and EGL integration tests, which need samarch-1's GPU.
+    runs-on: [self-hosted, Linux, cranpose-heavy]
+    timeout-minutes: 65
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -203,8 +217,6 @@ jobs:
 
       - name: Skip work this exact tree already passed
         id: memo
-        # A re-run is someone asking for the work again, so only a first
-        # attempt may skip it.
         if: github.run_attempt == 1
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
@@ -218,123 +230,6 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just test
 
-      - name: Test the wgpu fork's Metal backend when forks/ changed
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just test-forks
-
-      - name: Remember that this tree passed
-        if: ${{ success() && steps.memo.outputs.passed != 'true' }}
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
-
-  feature-tests:
-    name: feature tests (mac)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Skip work this exact tree already passed
-        id: memo
-        # A re-run is someone asking for the work again, so only a first
-        # attempt may skip it.
-        if: github.run_attempt == 1
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
-
-      - name: Provision toolchain
-        id: provision
-        if: steps.memo.outputs.passed != 'true'
-        run: |
-          scripts/ci/provision_toolchain.sh
-          scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
-
-      - name: Run feature permutations the default build skips
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just test-features
-
-      - name: Test the inspection and preview features the IDE uses
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just test-ide
-
-      - name: Run the deterministic slot-table model check
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just test-property
-
-      - name: Run the slot-table Criterion smoke
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just bench-smoke
-
-      - name: Remember that this tree passed
-        if: ${{ success() && steps.memo.outputs.passed != 'true' }}
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
-
-  clippy:
-    name: clippy + docs (mac)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Skip work this exact tree already passed
-        id: memo
-        # A re-run is someone asking for the work again, so only a first
-        # attempt may skip it.
-        if: github.run_attempt == 1
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
-
-      - name: Provision toolchain
-        id: provision
-        if: steps.memo.outputs.passed != 'true'
-        run: scripts/ci/provision_toolchain.sh
-
-      - name: Run workspace clippy
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just clippy
-
-      - name: Run clippy in the release profile
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just clippy-release
-
-      - name: Run clippy on the optional desktop backends
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just clippy-optional-backends
-
-      - name: Run clippy on the SVG image painter
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just clippy-svg
-
-      - name: Run clippy on the embedded hyphenation dictionary
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just clippy-hyphenation
-
-      - name: Run clippy on the robot runners
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just clippy-robot
-
-      - name: Run clippy for a CPU without 64-bit atomics
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just clippy-no-atomic64
-
-      - name: Build documentation
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        # A broken intra-doc link is a broken published page.
-        run: just doc
-
       - name: Remember that this tree passed
         if: ${{ success() && steps.memo.outputs.passed != 'true' }}
         shell: bash --noprofile --norc -eo pipefail {0}
@@ -343,35 +238,26 @@ jobs:
   wasm-build:
     name: wasm build
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # A wasm32 build and lint do not depend on the host. It once ran on Linux
-    # and moved to macOS when the robot suite took 10-13 minutes of one of
-    # two Linux slots and macOS had three runners. Both changed: the robot
-    # suite builds one binary and finishes in about five minutes, and the
-    # third macOS runner is the signing Mac, which stays offline. See the
-    # header for the queue this moves off macOS.
     runs-on: [self-hosted, Linux, cranpose-heavy]
+    timeout-minutes: 65
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
-    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Both parents of the merge commit, for the diff below.
           fetch-depth: 2
           persist-credentials: false
 
       - name: Skip work this exact tree already passed
         id: memo
-        # A re-run is someone asking for the work again, so only a first
-        # attempt may skip it.
         if: github.run_attempt == 1
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
 
       - name: Detect a docs-only change
         id: changes
-        # Why a short-circuit and not paths-ignore: see the header.
+        shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/docs_only_change.sh
 
       - name: Provision toolchain
@@ -381,42 +267,36 @@ jobs:
           scripts/ci/provision_toolchain.sh
           scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
           cargo install wasm-pack --version 0.15.0 --locked
-          # wasm-pack fetches its own binaryen when the host has none, so a
-          # missing system wasm-opt is reported rather than treated as fatal.
           wasm-opt --version || echo "no system binaryen; wasm-pack supplies its own"
 
       - name: Run wasm clippy
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        # A build alone (below) does not lint: `Arc<dyn Trait>` values that are
-        # not `Send + Sync` on the single-threaded wasm target compile fine but
-        # pay for synchronisation the target cannot use. Only clippy catches
-        # that, and only for the exact package/feature set the web demo ships.
         run: just clippy-wasm
 
       - name: Check and test the Emscripten build
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        # Engines' web exports, such as Godot's, load Cranpose as an
-        # Emscripten module, where no wasm-bindgen import may appear.
         run: just test-emscripten
 
       - name: Build web demo
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         run: just web
+
       - name: Check the web demo's wasm size
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         run: just web-size-budget
+
       - name: Check the web demo's wasm features
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         run: just wasm-feature-floor
+
       - name: Package the web demo for a check in a browser
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         run: apps/desktop-demo/package-web.sh "$RUNNER_TEMP/web-demo"
+
       - name: Check the web demo ships its first screen
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        # A release records its first screen in headless Chrome and ships the
-        # exact GLSL of its WebGL stages beside its wasm (build-web.sh), so the
-        # WebGL2 check below draws with it.
         run: ls "$RUNNER_TEMP"/web-demo/assets/*/first_screen_glsl.txt
+
       - name: Keep the web demo three days
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -424,13 +304,12 @@ jobs:
           name: web-demo
           path: ${{ runner.temp }}/web-demo
           retention-days: 3
+
       - name: Open every page of the web demo on WebGPU
         id: webgpu
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        # naga accepts WGSL that Chrome's compiler rejects, so a shader can
-        # pass every native check and still blank the demo site on WebGPU
-        # (#1311). Headless Chrome here reaches the GPU through Vulkan.
         run: just web-webgpu-smoke "$RUNNER_TEMP/web-demo" "$RUNNER_TEMP/webgpu-smoke"
+
       - name: Keep the WebGPU check's screenshots and console
         if: ${{ failure() && steps.webgpu.conclusion == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -438,13 +317,12 @@ jobs:
           name: webgpu-smoke
           path: ${{ runner.temp }}/webgpu-smoke
           retention-days: 3
+
       - name: Open every page of the web demo on WebGL2
         id: webgl
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        # Phones without WebGPU draw on WebGL2. Its backend reads a program's
-        # link at the program's first draw, so a program that does not link
-        # shows only when a page draws with it.
         run: just web-webgl-smoke "$RUNNER_TEMP/web-demo" "$RUNNER_TEMP/webgl-smoke"
+
       - name: Keep the WebGL2 check's screenshots and console
         if: ${{ failure() && steps.webgl.conclusion == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -452,12 +330,12 @@ jobs:
           name: webgl-smoke
           path: ${{ runner.temp }}/webgl-smoke
           retention-days: 3
+
       - name: Play the Music tab of the web demo
         id: music
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        # A page renders its sound on the thread that draws it and schedules
-        # it through Web Audio, which no native check runs.
         run: just web-music-check "$RUNNER_TEMP/web-demo" "$RUNNER_TEMP/music-check"
+
       - name: Keep the Music check's screenshot and console
         if: ${{ failure() && steps.music.conclusion == 'failure' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -465,16 +343,13 @@ jobs:
           name: music-check
           path: ${{ runner.temp }}/music-check
           retention-days: 3
+
       - name: Open the web demo without WebAssembly and without scripts
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        # Safari's Lockdown Mode removes WebAssembly, and a reader can turn
-        # scripts off: the page must say why the demo cannot start.
         run: just web-boot-check "$RUNNER_TEMP/web-demo" "$RUNNER_TEMP/boot-check"
+
       - name: Check headless Chrome exits with the script that started it
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        # A Chrome that outlives its script keeps rendering until someone
-        # kills it. On a measuring host its compositing moves the display
-        # under every later measurement.
         run: just web-chrome-lifeline
 
       - name: Remember that this tree passed
