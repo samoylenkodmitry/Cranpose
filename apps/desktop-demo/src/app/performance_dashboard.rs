@@ -30,7 +30,7 @@ mod runs;
 mod subject_bars;
 mod table;
 use card_how::{
-    CardHowItMeasures, LinuxGauntletProfileNote, LinuxProvisionalNotice, NightlyHowItMeasures,
+    card_how_note, gauntlet_profile_note, nightly_how_note, provisional_note, render_note_box,
 };
 use focus::Focus;
 use launch_chart::{launch_lines, LaunchChart};
@@ -397,7 +397,7 @@ fn LatestNightly(
             start.get(),
             Metric::Fps,
         );
-        NightlyHowItMeasures(palette, Rc::clone(&run));
+        render_note_box(palette, 1, Some(nightly_how_note(palette, &run)));
     });
 }
 
@@ -804,7 +804,7 @@ fn Frameworks(palette: Palette, run: Rc<PerfRun>, source: FrameSource) {
     };
     let title = format!("{place} · {} · {}", run.device, run.date());
     Card(palette, title, move || {
-        LinuxProvisionalNotice(palette, Rc::clone(&run));
+        render_note_box(palette, 1, provisional_note(palette, &run));
         StartChips(palette, start);
         MetricChips(palette, metric, Metric::of(&run));
         RunView(
@@ -822,17 +822,16 @@ fn Frameworks(palette: Palette, run: Rc<PerfRun>, source: FrameSource) {
             text_style(12.0, palette.muted, None),
         );
         let active_scenario = shown_scenario(&run, &scenario.get());
-        LinuxGauntletProfileNote(palette, Rc::clone(&run), &active_scenario);
-        MangoHudNote(palette, Rc::clone(&run));
-        PanelNote(palette, Rc::clone(&run));
-        CardHowItMeasures(palette, Rc::clone(&run));
+        render_note_box(palette, 2, gauntlet_profile_note(&run, &active_scenario));
+        render_mangohud_note(palette, &run);
+        render_panel_note(palette, &run);
+        render_note_box(palette, 3, Some(card_how_note(palette, &run)));
     });
 }
 
 // The refresh rate of a board's panel, which caps the frames a second that
 // it shows.
-#[composable]
-fn PanelNote(palette: Palette, run: Rc<PerfRun>) {
+fn render_panel_note(palette: Palette, run: &PerfRun) {
     let Some(hz) = run.protocol.panel_hz else {
         return;
     };
@@ -850,19 +849,18 @@ fn PanelNote(palette: Palette, run: Rc<PerfRun>) {
 
 // What counted a Linux run's presents, the present setting every subject
 // had on each screen, and the display's mode.
-#[composable]
-fn MangoHudNote(palette: Palette, run: Rc<PerfRun>) {
-    let Some(version) = run.protocol.mangohud.clone() else {
+fn render_mangohud_note(palette: Palette, run: &PerfRun) {
+    let Some(version) = run.protocol.mangohud.as_deref() else {
         return;
     };
     if run.mangohud_logs().is_none() {
         return;
     }
-    let present = run.protocol.present.clone().unwrap_or_default();
+    let present = run.protocol.present.as_deref().unwrap_or("");
     let display = run
         .protocol
         .display
-        .as_ref()
+        .as_deref()
         .map_or_else(String::new, |display| format!(" on {display}"));
     let span = run.duration_ms() / 1000.0;
     Text(
