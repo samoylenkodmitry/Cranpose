@@ -1,13 +1,58 @@
 //! Live placement of an external surface updated outside composition.
 
-use crate::{Pose, space::Space};
+use crate::{
+    Pose,
+    space::{PanelKind, PanelSlot, Space},
+};
 
-// Fields updated on an existing surface slot in a single space borrow.
-#[derive(Default)]
+// Fields updated on an existing surface slot in a single space borrow, and remembered on the entry
+// so later recompositions keep the frame-loop values.
+#[derive(Clone, Copy, Default)]
 pub(crate) struct SurfaceUpdate {
     pub(crate) pose: Option<Pose>,
     pub(crate) size: Option<[f32; 2]>,
     pub(crate) source_rect: Option<Option<[f32; 4]>>,
+}
+
+impl SurfaceUpdate {
+    pub(crate) fn merge(&mut self, other: Self) {
+        if other.pose.is_some() {
+            self.pose = other.pose;
+        }
+        if other.size.is_some() {
+            self.size = other.size;
+        }
+        if other.source_rect.is_some() {
+            self.source_rect = other.source_rect;
+        }
+    }
+
+    pub(crate) fn apply_source_rect(&self, kind: &mut PanelKind) {
+        if let (PanelKind::Surface(picture), Some(rect)) = (kind, self.source_rect) {
+            picture.source_rect = rect;
+        }
+    }
+
+    pub(crate) fn apply(
+        &self,
+        slot: &mut PanelSlot,
+        origin: Pose,
+        carried: &mut Option<Pose>,
+        follow_local: Option<&mut Pose>,
+    ) {
+        self.apply_source_rect(&mut slot.kind);
+        if let Some(size) = self.size {
+            slot.atlas = [slot.atlas[0], slot.atlas[1], size[0], size[1]];
+            slot.room = size;
+        }
+        if let Some(pose) = self.pose {
+            if let Some(local) = follow_local {
+                *local = pose;
+            }
+            *carried = None;
+            slot.pose = origin.then(&pose);
+        }
+    }
 }
 
 /// Handle that moves, resizes and crops a [`SpatialExternalSurface`](crate::SpatialExternalSurface)
@@ -16,8 +61,8 @@ pub(crate) struct SurfaceUpdate {
 ///
 /// Obtain one from [`SpatialExternalSurfaceScope::placement`](crate::SpatialExternalSurfaceScope::placement)
 /// or [`SpatialExternalSurfaceViewScope::placement`](crate::SpatialExternalSurfaceViewScope::placement).
-/// Changes apply on the current headset frame and become no-ops once the composable leaves the
-/// composition. Jetpack XR has no counterpart.
+/// Changes apply on the current headset frame, hold across later recompositions, and become no-ops
+/// once the composable leaves the composition. Jetpack XR has no counterpart.
 #[derive(Clone)]
 pub struct SurfacePlacement {
     space: Space,
@@ -37,6 +82,10 @@ impl SurfacePlacement {
 
     /// Sets the surface's pose in its subspace, its width and height in dp, and its normalized
     /// crop rectangle `[u0, v0, u1, v1]` in `[0.0, 1.0]` in one update without recomposing.
+    ///
+    /// Setting the pose ends any saved or active user carry. Changing the size updates the layer's
+    /// display size and pointer hit area without resizing the swapchain declared on first
+    /// composition, so `source_rect` still maps to that declared swapchain size.
     pub fn set(&self, pose: Pose, size_dp: [f32; 2], source_rect: Option<[f32; 4]>) {
         self.space.update_surface(
             self.id,
@@ -48,7 +97,8 @@ impl SurfacePlacement {
         );
     }
 
-    /// Sets the surface's pose in its subspace without recomposing.
+    /// Sets the surface's pose in its subspace without recomposing, ending any saved or active
+    /// user carry. The set pose holds across later recompositions.
     pub fn set_pose(&self, pose: Pose) {
         self.space.update_surface(
             self.id,
@@ -60,6 +110,10 @@ impl SurfacePlacement {
     }
 
     /// Sets the surface's width and height in dp without recomposing.
+    ///
+    /// This updates the layer's display size and pointer hit area and holds across later
+    /// recompositions, but does not resize the swapchain declared on first composition, so
+    /// `source_rect` still maps to that declared swapchain size.
     pub fn set_size(&self, width_dp: f32, height_dp: f32) {
         self.space.update_surface(
             self.id,
@@ -71,7 +125,7 @@ impl SurfacePlacement {
     }
 
     /// Sets the surface's normalized crop rectangle `[u0, v0, u1, v1]` in `[0.0, 1.0]`, or `None`
-    /// for the whole picture, without recomposing.
+    /// for the whole picture, without recomposing. The set crop holds across later recompositions.
     pub fn set_source_rect(&self, source_rect: Option<[f32; 4]>) {
         self.space.update_surface(
             self.id,

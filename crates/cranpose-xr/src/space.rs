@@ -41,6 +41,7 @@ use crate::{
     sound_sources::SoundSources,
     stream_source::StreamSource,
     surface_input::{InputSink, PointerSink, SurfaceInput},
+    surface_placement::SurfaceUpdate,
     volumes::{VolumeContent, Volumes},
 };
 
@@ -226,6 +227,8 @@ struct Entry {
     // Whether the panel stands below the panel of the focused text field, as the keyboard does,
     // wherever that panel stands
     dock: Dock,
+    // Surface fields set through `SurfacePlacement`, kept across later recompositions.
+    placed: SurfaceUpdate,
 }
 
 // The place of a panel in a following subspace.
@@ -471,26 +474,15 @@ impl Space {
     }
 
     // Moves, resizes or crops a surface panel directly in the frame loop without recomposing.
-    pub(crate) fn update_surface(&self, id: u64, update: crate::surface_placement::SurfaceUpdate) {
+    pub(crate) fn update_surface(&self, id: u64, update: SurfaceUpdate) {
         let mut entries = self.inner.entries.borrow_mut();
-        let Some(entry) = entries.iter_mut().find(|entry| entry.slot.id == id) else {
-            return;
-        };
-        if let PanelKind::Surface(picture) = &mut entry.slot.kind {
-            if let Some(rect) = update.source_rect {
-                picture.source_rect = rect;
-            }
-            if let Some(size) = update.size {
-                entry.slot.atlas = [entry.slot.atlas[0], entry.slot.atlas[1], size[0], size[1]];
-                entry.slot.room = size;
-            }
-            if let Some(pose) = update.pose {
-                if let Some(follow) = &mut entry.follow {
-                    follow.local = pose;
-                }
-                entry.carried = None;
-                entry.slot.pose = entry.origin.then(&pose);
-            }
+        if let Some(entry) = entries
+            .iter_mut()
+            .find(|e| e.slot.id == id && matches!(e.slot.kind, PanelKind::Surface(..)))
+        {
+            entry.placed.merge(update);
+            let local = entry.follow.as_mut().map(|follow| &mut follow.local);
+            update.apply(&mut entry.slot, entry.origin, &mut entry.carried, local);
         }
     }
 
@@ -533,7 +525,7 @@ impl Space {
     fn place_kind(
         &self,
         panel: Panel,
-        kind: PanelKind,
+        mut kind: PanelKind,
         size: [f32; 2],
         subspace: Origin,
         pose: Pose,
@@ -548,10 +540,17 @@ impl Space {
                 if entry.follow.map(|follow| follow.id) != subspace.follower {
                     entry.carried = None;
                     entry.moving = None;
+                    entry.placed.pose = None;
                 }
                 entry.origin = origin;
-                entry.slot.pose = entry.carried.map_or(pose, |carried| origin.then(&carried));
+                entry.slot.pose = entry
+                    .placed
+                    .pose
+                    .or(entry.carried)
+                    .map_or(pose, |local| origin.then(&local));
+                entry.placed.apply_source_rect(&mut kind);
                 entry.slot.kind = kind;
+                let size = entry.placed.size.unwrap_or(size);
                 let slot = &mut entry.slot;
                 slot.atlas = [slot.atlas[0], slot.atlas[1], size[0], size[1]];
                 let room = if entry.resizing && kind == PanelKind::Content {
@@ -593,6 +592,7 @@ impl Space {
                     input_sink: None,
                     input: [SurfaceInput::default(); 2],
                     dock: Dock::Free,
+                    placed: Default::default(),
                 });
                 (entries.len() - 1, true)
             }
@@ -603,7 +603,10 @@ impl Space {
         let entry = &mut entries[index];
         // The panel stands where its subspace's live origin puts it. A composition that draws
         // later in a frame must not move it back to the pose that the composition gave
-        entry.follow = subspace.follower.map(|id| Following { id, local: pose });
+        entry.follow = subspace.follower.map(|id| Following {
+            id,
+            local: entry.placed.pose.unwrap_or(pose),
+        });
         match subspace
             .follower
             .and_then(|id| self.inner.follow_origins.borrow().standing(id))
@@ -756,6 +759,7 @@ impl Space {
             {
                 entry.slot.pose = room;
                 entry.carried = Some(pose);
+                entry.placed.pose = None;
                 entry.publish_pose();
             }
             let moved = entry.slot.id;
