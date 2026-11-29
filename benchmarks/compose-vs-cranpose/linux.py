@@ -87,6 +87,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -114,13 +115,14 @@ APPS = {
     'compose': [HERE / 'compose-desktop-app/build/compose/binaries/main/app/PerfCompose/bin/PerfCompose'],
     'electron': [HERE / 'electron-app/build/PerfElectron-linux-x64/PerfElectron', '--user-data-dir={profile}',
                  '--force-device-scale-factor=1', '--enable-logging=stderr',
-                 '--page={page}?tier={tier}&freeze={freeze}&scenario={scenario}'],
+                 '--page={page}?tier={tier}&freeze={freeze}&scenario={scenario}&title={title}'],
     'fyne': [HERE / 'fyne-app/build/perf-compare-fyne'],
     # Without the basic password store Chrome waits for a desktop keyring and
     # never loads the page.
     'web': [CHROME, '--user-data-dir={profile}', '--no-first-run', '--no-default-browser-check',
             '--password-store=basic', '--force-device-scale-factor=1', '--enable-logging=stderr',
-            '--window-size=1280,820', '--app={page}?tier={tier}&freeze={freeze}&scenario={scenario}'],
+            '--window-size=1280,820',
+            '--app={page}?tier={tier}&freeze={freeze}&scenario={scenario}&title={title}'],
 }
 # Each toolkit's own switch for a scale of 1, so every window is 1280 x 820
 # pixels whatever DPI the X server's resources name (`Xft.dpi`): winit's,
@@ -573,14 +575,11 @@ def drawn_on_cpu(render_ms, mangohud_gpu):
     return not render_ms or any(name in (mangohud_gpu or '').lower() for name in CPU_RENDERERS)
 
 
-def window_info(pid, display=None, xauthority=None):
-    """`(size_str, geometry)` of the visible window of `pid` on the X screen,
-    by its `_NET_WM_PID`, where `xdotool` and `xwininfo` are installed.
-    `geometry` is `(x, y, width, height)` only when `xwininfo` reports both
-    absolute coordinates; otherwise `geometry` is None so a multi-monitor setup
-    never guesses `(0, 0)`."""
+def _visible_window(pid, display=None, xauthority=None):
+    """`(window_id, xwininfo_text, env)` for the first visible window of `pid`
+    wider than 100 px on the X screen, or `(None, None, None)`."""
     if not shutil.which('xdotool') or not shutil.which('xwininfo'):
-        return None, None
+        return None, None, None
     env = dict(os.environ)
     if display is not None:
         env['DISPLAY'] = display
@@ -592,13 +591,42 @@ def window_info(pid, display=None, xauthority=None):
         info = subprocess.run(['xwininfo', '-id', window], capture_output=True, text=True, env=env).stdout
         width, height = re.search(r'Width: (\d+)', info), re.search(r'Height: (\d+)', info)
         if width and height and int(width.group(1)) > 100:
-            w, h = int(width.group(1)), int(height.group(1))
-            size = f'{w} x {h}'
-            x = re.search(r'Absolute upper-left X:\s*(-?\d+)', info)
-            y = re.search(r'Absolute upper-left Y:\s*(-?\d+)', info)
-            geom = (int(x.group(1)), int(y.group(1)), w, h) if (x and y) else None
-            return size, geom
-    return None, None
+            return window, info, env
+    return None, None, None
+
+
+def window_info(pid, display=None, xauthority=None):
+    """`(size_str, geometry)` of the visible window of `pid` on the X screen,
+    by its `_NET_WM_PID`, where `xdotool` and `xwininfo` are installed.
+    `geometry` is `(x, y, width, height)` only when `xwininfo` reports both
+    absolute coordinates; otherwise `geometry` is None so a multi-monitor setup
+    never guesses `(0, 0)`."""
+    _, info, _ = _visible_window(pid, display, xauthority)
+    if info is None:
+        return None, None
+    width, height = re.search(r'Width: (\d+)', info), re.search(r'Height: (\d+)', info)
+    w, h = int(width.group(1)), int(height.group(1))
+    size = f'{w} x {h}'
+    x = re.search(r'Absolute upper-left X:\s*(-?\d+)', info)
+    y = re.search(r'Absolute upper-left Y:\s*(-?\d+)', info)
+    geom = (int(x.group(1)), int(y.group(1)), w, h) if (x and y) else None
+    return size, geom
+
+
+def window_title(pid, display=None, xauthority=None):
+    """The title of the visible window of `pid` on the X screen, by its
+    `_NET_WM_PID`, where `xdotool` and `xwininfo` are installed; None
+    elsewhere."""
+    window, info, env = _visible_window(pid, display, xauthority)
+    if window is None:
+        return None
+    name = subprocess.run(['xdotool', 'getwindowname', window], capture_output=True,
+                          text=True, env=env).stdout.strip()
+    if name:
+        return name
+    if match := re.search(r'Window id: \S+ "([^"]+)"', info):
+        return match.group(1)
+    return None
 
 
 def window_geometry(pid, display=None, xauthority=None):
@@ -647,11 +675,14 @@ class App:
         self.log = stage / f'{label}.log'
         profile = home / 'profile'
         page = f'{server.base}/index.html' if server else ''
-        values = {'scenario': args.scenario, 'tier': args.tier, 'freeze': 0, 'page': page, 'profile': profile}
+        title = versions.window_title(name, args.scenario, args.tier)
+        values = {'scenario': args.scenario, 'tier': args.tier, 'freeze': 0, 'page': page,
+                  'profile': profile, 'title': urllib.parse.quote(title)}
         command = ['mangohud', *(str(part).format(**values) for part in APPS[name])]
         environment = {**os.environ, **args.scale, 'MESA_SHADER_CACHE_DIR': str(home / 'mesa-shader-cache'),
                        'XAUTHORITY': args.xauthority, 'DISPLAY': args.display,
                        'PERF_SCENARIO': args.scenario, 'PERF_TIER': str(args.tier), 'PERF_FREEZE': '0',
+                       'PERF_TITLE': title,
                        'PERF_FONTS': str(stage / 'fonts'), 'PERF_CHAT': str(stage / 'chat-assets'),
                        'PERF_UPDATES': '1', 'MANGOHUD_CONFIG': mangohud_config(folder, args.present)}
         self.updates = []

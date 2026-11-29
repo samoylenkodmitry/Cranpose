@@ -758,6 +758,21 @@ impl canvas::Program<Message> for Layers<'_> {
     }
 }
 
+/// The window or page title for `load`, leaked once at startup so iced's
+/// `TitleFn` borrows a static string.
+pub(crate) fn window_title(load: Launch) -> &'static str {
+    #[cfg(target_arch = "wasm32")]
+    let title = {
+        let query = web_sys::window()
+            .and_then(|window| window.location().search().ok())
+            .unwrap_or_default();
+        load.page_title("iced", &query)
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let title = load.window_title("iced");
+    Box::leak(title.into_boxed_str())
+}
+
 /// Runs the gauntlet in a window of `size` that the page or the desktop
 /// gives it.
 pub fn run(load: Launch, size: Size) -> iced::Result {
@@ -771,7 +786,7 @@ pub fn run(load: Launch, size: Size) -> iced::Result {
         Gauntlet::update,
         Gauntlet::view,
     )
-    .title("Gauntlet")
+    .title(window_title(load))
     .subscription(Gauntlet::subscription)
     .window_size(size)
     .resizable(false)

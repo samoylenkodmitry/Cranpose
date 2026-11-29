@@ -20,9 +20,8 @@ use std::sync::Arc;
 use gpui::{
     AnyView, App, AppContext, Bounds, ContentMask, Context, Div, Entity, Font, FontWeight,
     IntoElement, ParentElement, PathBuilder, Render, ScrollStrategy, ShapedLine, SharedString,
-    StyleRefinement, Styled, TextAlign, TextRun, TitlebarOptions, UniformListScrollHandle, Window,
-    WindowBounds, WindowOptions, canvas, div, fill, point, prelude::FluentBuilder, px, relative,
-    size, uniform_list,
+    StyleRefinement, Styled, TextAlign, TextRun, UniformListScrollHandle, Window, canvas, div,
+    fill, point, prelude::FluentBuilder, px, relative, size, uniform_list,
 };
 use perf_data::*;
 
@@ -948,23 +947,7 @@ pub fn open(load: Launch, cx: &mut App) {
         tiles: PatchTiles::new(tier, patch_width, patch_height),
         height: patch_height,
     };
-    let bounds = Bounds::centered(
-        None,
-        size(px(window_width as f32), px(window_height as f32)),
-        cx,
-    );
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Patchwork".into()),
-            ..Default::default()
-        }),
-        is_resizable: false,
-        // The window draws every frame even when another window is in
-        // front, as the other frameworks' windows do.
-        inactive_frame_interval: None,
-        ..Default::default()
-    };
+    let options = crate::window_options(load, cx);
     // The data thread starts before the window is built, so that the first
     // frame takes its tokens as every frame does.
     let chat = Chat::start();

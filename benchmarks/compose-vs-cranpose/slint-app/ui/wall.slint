@@ -77,9 +77,10 @@ export component WallWindow inherits Window {
     in property <length> value-size;
     in property <length> dot;
     in property <length> pad;
+    in property <string> window-title: "Still wall";
     // The tile the cursor rests on: 37 tiles further each frame.
     property <int> cursor: Math.mod(WallClock.frame * 37, max(tiles.length, 1));
-    title: "Still wall";
+    title: window-title;
     background: #0F1220;
     default-font-family: "Roboto";
     VerticalLayout {

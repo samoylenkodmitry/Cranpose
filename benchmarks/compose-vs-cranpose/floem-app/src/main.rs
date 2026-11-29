@@ -89,7 +89,7 @@ fn main() {
         .size(Size::new(f64::from(width), f64::from(height)))
         .resizable(false)
         .apply_default_theme(false)
-        .title(launch.scenario.title());
+        .title(launch.window_title("Floem"));
     Application::new()
         .window(move |_| screen(launch), Some(config))
         .run();

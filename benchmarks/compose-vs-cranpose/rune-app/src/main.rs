@@ -64,7 +64,7 @@ fn main() {
     perf_data::log_to_stdout();
     let (width, height) = DESKTOP_WINDOW;
     let size = (width as f32, height as f32);
-    let title = perf_data::launch().scenario.title();
+    let title: &'static str = Box::leak(perf_data::launch().window_title("Rune").into_boxed_str());
     match perf_data::launch().scenario {
         Scenario::Wall => rune::run(AppSpec {
             fonts: fonts(),

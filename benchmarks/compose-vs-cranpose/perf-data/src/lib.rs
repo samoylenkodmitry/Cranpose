@@ -625,6 +625,78 @@ impl Launch {
                 .unwrap_or_default(),
         }
     }
+
+    /// The window title for `framework`: `PERF_TITLE` when the harness set
+    /// one, else `Framework · Layout · tier N`.
+    pub fn window_title(&self, framework: &str) -> String {
+        window_title(framework, self.scenario.title(), self.tier)
+    }
+
+    /// The page title for `framework` from a browser `query` string: `?title=`
+    /// when present, else `Framework · Layout · tier N`.
+    pub fn page_title(&self, framework: &str, query: &str) -> String {
+        query_title(query).unwrap_or_else(|| {
+            format!(
+                "{framework} · {} · tier {}",
+                self.scenario.title(),
+                self.tier
+            )
+        })
+    }
+}
+
+/// The non-empty `PERF_TITLE` environment override, when the harness set one.
+pub fn title_override() -> Option<String> {
+    std::env::var("PERF_TITLE")
+        .ok()
+        .filter(|title| !title.is_empty())
+}
+
+/// The window title for a benchmark launch: `PERF_TITLE` when the harness set
+/// one, else `Framework · Layout · tier N`.
+pub fn window_title(framework: &str, layout: &str, tier: usize) -> String {
+    title_override().unwrap_or_else(|| format!("{framework} · {layout} · tier {tier}"))
+}
+
+/// The decoded `title` query parameter, when present and non-empty.
+pub fn query_title(query: &str) -> Option<String> {
+    let raw = query
+        .trim_start_matches('?')
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("title="))?;
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                decoded.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                let hex = |byte: u8| match byte {
+                    b'0'..=b'9' => Some(byte - b'0'),
+                    b'a'..=b'f' => Some(byte - b'a' + 10),
+                    b'A'..=b'F' => Some(byte - b'A' + 10),
+                    _ => None,
+                };
+                if let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                    decoded.push((high << 4) | low);
+                    index += 3;
+                } else {
+                    decoded.push(b'%');
+                    index += 1;
+                }
+            }
+            byte => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(decoded)
+        .ok()
+        .filter(|title| !title.is_empty())
 }
 
 /// A Roboto file's bytes: the file `font_path` names, or on the web, where an

@@ -73,6 +73,21 @@ type launch struct {
 	tier, freeze int
 	fonts, chat  string
 	scenario     string
+	title        string
+}
+
+func (l launch) windowTitle() string {
+	if l.title != "" {
+		return l.title
+	}
+	layout := "Gauntlet"
+	switch l.scenario {
+	case "wall":
+		layout = "Still wall"
+	case "patchwork":
+		layout = "Patchwork"
+	}
+	return fmt.Sprintf("Fyne · %s · tier %d", layout, l.tier)
 }
 
 func readLaunch() launch {
@@ -90,7 +105,8 @@ func readLaunch() launch {
 	}
 	return launch{
 		number("PERF_TIER", 5), number("PERF_FREEZE", 0),
-		folder("PERF_FONTS", "fonts"), folder("PERF_CHAT", "chat-assets"), os.Getenv("PERF_SCENARIO"),
+		folder("PERF_FONTS", "fonts"), folder("PERF_CHAT", "chat-assets"),
+		os.Getenv("PERF_SCENARIO"), os.Getenv("PERF_TITLE"),
 	}
 }
 
@@ -833,7 +849,7 @@ func main() {
 		runPatchwork(a, l)
 		return
 	}
-	w := newWindow(a, "Gauntlet")
+	w := newWindow(a, l.windowTitle())
 	sc := newScreen()
 	topBar, heading := newTopBar("Gauntlet")
 	// The panels stack over the list and show only over it, as every app

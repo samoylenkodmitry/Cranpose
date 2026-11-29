@@ -24,6 +24,7 @@ import statistics
 import subprocess
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -32,6 +33,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent.parent / 'scripts')]
 from android_robot_device import device_lock  # noqa: E402  (the shared per-device lock)
 from timelines import SLOW_FPS, SLOW_SECONDS, STARTS  # noqa: E402,F401  (STARTS: the harnesses' starts)
+import versions  # noqa: E402
 APPS = {
     'cranpose': {
         'package': 'dev.perfcompare.cranpose',
@@ -827,7 +829,10 @@ class PageTarget:
 
     def start_args(self, scenario, extras):
         # The page downloads, compiles and draws inside the run.
-        url = f'http://localhost:{self.server.port}/{self.name}/index.html?tier={self.tier}&freeze=0'
+        base = scenario.split('-tier-', 1)[0]
+        title = urllib.parse.quote(versions.window_title(self.name, base, self.tier))
+        url = (f'http://localhost:{self.server.port}/{self.name}/index.html'
+               f'?tier={self.tier}&freeze=0&scenario={base}&title={title}')
         return ['-a', 'android.intent.action.VIEW', '-d', url, '-n', f'{CHROME}/com.google.android.apps.chrome.Main']
 
     def check_page(self):

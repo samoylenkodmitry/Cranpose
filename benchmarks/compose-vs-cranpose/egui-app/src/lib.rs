@@ -913,8 +913,9 @@ fn screen(ctx: &egui::Context, load: Launch) -> Box<dyn eframe::App> {
 /// Runs the screen `load` asks for in eframe's window with `options`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run(options: eframe::NativeOptions, load: Launch) {
+    let title = load.window_title("egui");
     let result = eframe::run_native(
-        "Gauntlet",
+        &title,
         options,
         Box::new(move |creation| Ok(screen(&creation.egui_ctx, load))),
     );
@@ -954,9 +955,12 @@ mod web {
     pub async fn run_gauntlet(canvas_id: &str, query: &str) -> Result<(), JsValue> {
         eframe::WebLogger::init(log::LevelFilter::Info).ok();
         let load = Launch::from_query(query);
-        let canvas = web_sys::window()
+        let document = web_sys::window()
             .and_then(|window| window.document())
-            .and_then(|document| document.get_element_by_id(canvas_id))
+            .ok_or_else(|| JsValue::from_str("no document"))?;
+        document.set_title(&load.page_title("egui", query));
+        let canvas = document
+            .get_element_by_id(canvas_id)
             .and_then(|element| element.dyn_into::<web_sys::HtmlCanvasElement>().ok())
             .ok_or_else(|| JsValue::from_str("no canvas"))?;
         eframe::WebRunner::new()

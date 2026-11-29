@@ -49,7 +49,7 @@ var patchBuilders = [patchColumns * patchRows]func(patchGrid) patchView{
 }
 
 func runPatchwork(a fyne.App, l launch) {
-	w := newWindow(a, "Patchwork")
+	w := newWindow(a, l.windowTitle())
 	tier := tierOfWall(l.tier)
 	top := float32(56 + wallClockHeight)
 	width := float32(math.Floor(float64(windowWidth-chatWidth) / patchColumns))

@@ -3,9 +3,10 @@
 
 fn main() {
     perf_data::log_to_stdout();
+    let load = perf_data::Launch::from_env();
     let (width, height) = perf_data::DESKTOP_WINDOW;
     let viewport = eframe::egui::ViewportBuilder::default()
-        .with_title("Gauntlet")
+        .with_title(load.window_title("egui"))
         .with_inner_size([width as f32, height as f32])
         .with_resizable(false);
     perf_egui::run(
@@ -13,6 +14,6 @@ fn main() {
             viewport,
             ..Default::default()
         },
-        perf_data::Launch::from_env(),
+        load,
     );
 }

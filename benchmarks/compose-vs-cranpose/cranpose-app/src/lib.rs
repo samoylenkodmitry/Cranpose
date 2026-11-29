@@ -127,6 +127,27 @@ pub fn run_desktop() -> Result<(), cranpose::LaunchError> {
     }
 }
 
+/// The desktop window's title: `PERF_TITLE` when a harness set it, else
+/// `Cranpose · Layout · tier N` for the tiered screens or the scenario's own
+/// title for the rest.
+#[cfg(any(target_os = "android", feature = "desktop"))]
+fn window_title() -> String {
+    let args = launch_args();
+    let scenario = Scenario::from_name(args.string("scenario").unwrap_or("feed"));
+    if matches!(
+        scenario,
+        Scenario::Gauntlet | Scenario::Wall | Scenario::Patchwork
+    ) {
+        let tier = args
+            .int("tier")
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(5);
+        perf_data::window_title("Cranpose", scenario.title(), tier)
+    } else {
+        perf_data::title_override().unwrap_or_else(|| scenario.title().to_owned())
+    }
+}
+
 /// A phone-sized window, or for the trading workspace the 1280 × 820
 /// window gpui-fast's showcase opens, the size every desktop app gives the
 /// gauntlet too.
@@ -137,7 +158,7 @@ fn launcher() -> AppLauncher {
         _ => (360, 748),
     };
     AppLauncher::new()
-        .with_title("Perf Compare")
+        .with_title(window_title())
         .with_size(width, height)
         .with_log_tag("PerfCompare")
 }

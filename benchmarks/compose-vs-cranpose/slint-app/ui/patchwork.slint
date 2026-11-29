@@ -299,7 +299,8 @@ export component PatchworkWindow inherits Window {
     in property <[string]> chat-status;
     in property <image> chat-spinner;
     in property <image> chat-gif;
-    title: "Patchwork";
+    in property <string> window-title: "Patchwork";
+    title: window-title;
     background: #0F1220;
     default-font-family: "Roboto";
     VerticalLayout {

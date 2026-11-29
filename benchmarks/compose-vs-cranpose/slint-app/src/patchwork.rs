@@ -477,6 +477,7 @@ fn drive(window: &PatchworkWindow, mut patches: Patches, freeze: u32) -> Result<
 /// Shows the patchwork in a window of `size`.
 pub fn run(launch: Launch, size: slint::LogicalSize) -> Result<(), PlatformError> {
     let window = PatchworkWindow::new()?;
+    window.set_window_title(launch.window_title("Slint").into());
     window.window().set_size(size);
     let layout = Layout::new(wall_tier(launch.tier), size);
     layout.show(&window);

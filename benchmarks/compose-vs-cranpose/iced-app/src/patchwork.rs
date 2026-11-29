@@ -677,7 +677,7 @@ pub fn run(load: Launch, size: Size) -> iced::Result {
         Patchwork::update,
         Patchwork::view,
     )
-    .title("Patchwork")
+    .title(super::window_title(load))
     .subscription(Patchwork::subscription)
     .window_size(size)
     .resizable(false)

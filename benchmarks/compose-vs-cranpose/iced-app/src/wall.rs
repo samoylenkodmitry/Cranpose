@@ -180,7 +180,7 @@ pub(super) fn tile_on(
 pub fn run(load: Launch, size: Size) -> iced::Result {
     let mut application =
         iced::application(move || Wall::new(load, size), Wall::update, Wall::view)
-            .title("Still wall")
+            .title(super::window_title(load))
             .subscription(Wall::subscription)
             .window_size(size)
             .resizable(false)

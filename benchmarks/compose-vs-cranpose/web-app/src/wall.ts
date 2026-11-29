@@ -78,7 +78,6 @@ export function element<K extends keyof HTMLElementTagNameMap>(tag: K, className
  * advances its frame each animation frame until frame `freeze`. */
 export function wall(tier: number, freeze: number, log: (message: string) => void) {
   const [width, height] = TIERS[Math.min(Math.max(tier, 1), TIERS.length) - 1];
-  document.title = 'Still wall';
   document.body.replaceChildren();
   document.body.classList.add('still-wall');
   element('header', 'top-bar', document.body).textContent = 'Still wall';

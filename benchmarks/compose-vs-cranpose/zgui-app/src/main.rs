@@ -85,7 +85,7 @@ fn main() -> Result<(), zgui::Error> {
         Scenario::Patchwork => (sheet::patchwork(), patchwork::screen),
     };
     app()
-        .with_title(launch.scenario.title())
+        .with_title(launch.window_title("zgui"))
         .with_size(width as f32, height as f32)
         .with_resizable(false)
         .with_fonts(fonts(launch.scenario))

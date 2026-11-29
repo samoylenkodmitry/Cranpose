@@ -91,6 +91,9 @@ fun main() {
         val tier = query("tier", 5)
         val freeze = query("freeze", 0)
         val wall = query("scenario") == "wall"
+        if (query("title").isNullOrEmpty()) {
+            document.title = "Compose · ${if (wall) "Still wall" else "Gauntlet"} · tier $tier"
+        }
         var firstFrameLogged = false
         ComposeViewport(document.body!!) {
             Column(

@@ -611,7 +611,7 @@ fn main() {
 /// face.
 fn run<State: 'static, View: WidgetView<State>>(state: State, logic: fn(&mut State) -> View) {
     let (width, height) = DESKTOP_WINDOW;
-    let window = WindowOptions::new(perf_data::launch().scenario.title())
+    let window = WindowOptions::new(perf_data::launch().window_title("Xilem"))
         .with_initial_inner_size(LogicalSize::new(f64::from(width), f64::from(height)))
         .with_resizable(false);
     let mut xilem = Xilem::new_simple(state, logic, window);

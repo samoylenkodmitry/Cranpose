@@ -76,6 +76,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -156,7 +157,7 @@ SUMMARY = ('fps', 'first_frame_s', 'cpu_ms_per_frame', 'cpu_cores', 'server_core
 # Its title bar is part of the window size it is given.
 CHROME_APP = [CHROME, '--user-data-dir={profile}', '--no-first-run', '--no-default-browser-check',
               '--enable-logging=stderr', '--window-size=1280,852',
-              '--app={page}?tier={tier}&freeze={freeze}&scenario={scenario}']
+              '--app={page}?tier={tier}&freeze={freeze}&scenario={scenario}&title={title}']
 
 # Each app's command: `{scenario}`, `{tier}`, `{freeze}`, `{page}` and
 # `{profile}` are filled in for the run.
@@ -192,7 +193,8 @@ APPS = {
     'makepad': [HERE / 'makepad-app/build/perf-compare-makepad.app/Contents/MacOS/perf-compare-makepad'],
     'floem': [HERE / 'floem-app/target/release/perf-compare-floem'],
     'electron': [HERE / 'electron-app/build/PerfElectron-darwin-arm64/PerfElectron.app/Contents/MacOS/PerfElectron',
-                 '--user-data-dir={profile}', '--enable-logging=stderr', '--page={page}?tier={tier}&freeze={freeze}&scenario={scenario}'],
+                 '--user-data-dir={profile}', '--enable-logging=stderr',
+                 '--page={page}?tier={tier}&freeze={freeze}&scenario={scenario}&title={title}'],
     'fyne': [HERE / 'fyne-app/build/perf-compare-fyne'],
 }
 
@@ -736,12 +738,14 @@ class App:
         # In the browser every app is the same Chrome, opened on its own page.
         template, page = (CHROME_APP, f'{server.base}/{name}/index.html') if args.browser else \
             (APPS[name], f'{server.base}/index.html')
-        values = {'scenario': args.scenario, 'tier': tier, 'freeze': freeze, 'page': page, 'profile': profile}
+        title = versions.window_title(name, args.scenario, tier)
+        values = {'scenario': args.scenario, 'tier': tier, 'freeze': freeze, 'page': page,
+                  'profile': profile, 'title': urllib.parse.quote(title)}
         command = [str(part).format(**values) for part in template]
         if program:
             command[0] = program
         variables = {'PERF_SCENARIO': args.scenario, 'PERF_TIER': str(tier), 'PERF_FREEZE': str(freeze),
-                     'PERF_FONTS': str(stage / 'fonts'), 'PERF_CHAT': str(stage / 'chat-assets')}
+                     'PERF_TITLE': title, 'PERF_FONTS': str(stage / 'fonts'), 'PERF_CHAT': str(stage / 'chat-assets')}
         executable, arguments = command[0], command[1:]
         self.log.write_text('')
         self.started = time.monotonic()

@@ -9,9 +9,8 @@
 //! again each frame.
 
 use gpui::{
-    App, AppContext, Bounds, Context, Div, Entity, FontWeight, Hsla, IntoElement, ParentElement,
-    Render, StyleRefinement, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
-    prelude::FluentBuilder, px, relative, size,
+    App, AppContext, Context, Div, Entity, FontWeight, Hsla, IntoElement, ParentElement, Render,
+    StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px, relative,
 };
 use perf_data::*;
 
@@ -231,20 +230,7 @@ fn wall_grid_of_window(tier: WallTier) -> (usize, usize) {
 /// Opens the still wall's window.
 pub fn open(load: Launch, cx: &mut App) {
     let tier = wall_tier(load.tier);
-    let (width, height) = DESKTOP_WINDOW;
-    let bounds = Bounds::centered(None, size(px(width as f32), px(height as f32)), cx);
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Still wall".into()),
-            ..Default::default()
-        }),
-        is_resizable: false,
-        // The window draws every frame even when another window is in
-        // front, as the other frameworks' windows do.
-        inactive_frame_interval: None,
-        ..Default::default()
-    };
+    let options = crate::window_options(load, cx);
     if let Err(error) = cx.open_window(options, |_, cx| {
         let (columns, rows) = wall_grid_of_window(tier);
         let tiles = cx.new(|_| Tiles {
