@@ -158,6 +158,10 @@ def install_source(name):
 def app_bytes(name):
     """Logical bytes in `name`'s Linux build and the loose resources supplied
     to it, measured before any leg runs."""
+    if name != 'web':
+        executable = Path(APPS[name][0])
+        if not executable.exists() and not shutil.which(str(executable)):
+            raise FileNotFoundError(executable)
     if name == 'makepad':
         executable = Path(APPS[name][0])
         size = artifact_bytes(executable)
@@ -172,6 +176,18 @@ def app_bytes(name):
     if name != 'web':
         size += artifact_bytes(install_source(name))
     return size
+
+
+def measured_sizes(apps):
+    """Logical bytes of each app in `apps` whose artifact exists on disk;
+    omits unbuilt apps so they reach the per-app failure path."""
+    sizes = {}
+    for name in apps:
+        try:
+            sizes[name] = app_bytes(name)
+        except FileNotFoundError:
+            continue
+    return sizes
 # Why an app that `build_apps.sh linux` did not build is missing, one
 # `NAME: REASON` a line.
 UNBUILT = HERE / 'linux-unbuilt.txt'
@@ -431,38 +447,57 @@ def present_times(rows, created):
     return [start + row[1] / 1e9 for row in rows]
 
 
+def _add_weighted_clock(total, buckets, lo, hi, value):
+    """Accumulates `value` weighted by duration across integer second buckets
+    for the clipped interval `[lo, hi)`."""
+    sec = int(lo)
+    while lo < hi and sec < len(buckets):
+        seg_end = min(hi, float(sec + 1))
+        weight = seg_end - lo
+        total[0] += value * weight
+        total[1] += weight
+        buckets[sec][0] += value * weight
+        buckets[sec][1] += weight
+        lo = seg_end
+        sec += 1
+
+
 def clock_readings(rows, created, launched, run_s, cpu_drawn=False):
-    """Leg mean and per-second `cpu_mhz` and active `gpu_mhz` parsed from
-    MangoHud's per-frame CSV without adding any sampler during the run.
-    Returns `None` for any metric without positive readings (never 0)."""
+    """Time-weighted leg mean and per-second `cpu_mhz` and active `gpu_mhz`
+    parsed from MangoHud's per-frame CSV without adding any sampler during the
+    run. Each row is weighted by the interval it covers (splitting rows that
+    cross a second boundary across both seconds). Returns `None` for any metric
+    without positive readings (never 0)."""
     if not rows or created is None or run_s <= 0:
         return {'cpu_mhz': None, 'gpu_mhz': None}
     stamps = present_times(rows, created)
     buckets = math.ceil(run_s)
-    cpu_all, gpu_all = [], []
-    cpu_sec = [[] for _ in range(buckets)]
-    gpu_sec = [[] for _ in range(buckets)]
-    for stamp, row in zip(stamps, rows):
-        offset = stamp - launched
-        if not (0.0 <= offset < run_s):
+    cpu_total, gpu_total = [0.0, 0.0], [0.0, 0.0]
+    cpu_sec = [[0.0, 0.0] for _ in range(buckets)]
+    gpu_sec = [[0.0, 0.0] for _ in range(buckets)]
+    for index, (stamp, row) in enumerate(zip(stamps, rows)):
+        end = stamp - launched
+        prev = stamps[index - 1] - launched if index > 0 else end - (row.frametime / 1000.0 if row.frametime > 0 else 0.0)
+        if prev >= end and row.frametime > 0:
+            prev = end - row.frametime / 1000.0
+        lo = max(0.0, prev)
+        hi = min(run_s, end)
+        if hi <= lo:
             continue
-        sec = min(int(offset), buckets - 1)
         if row.cpu_mhz is not None and row.cpu_mhz > 0:
-            cpu_all.append(row.cpu_mhz)
-            cpu_sec[sec].append(row.cpu_mhz)
+            _add_weighted_clock(cpu_total, cpu_sec, lo, hi, row.cpu_mhz)
         if not cpu_drawn and row.gpu_mhz is not None and row.gpu_mhz > 0:
-            gpu_all.append(row.gpu_mhz)
-            gpu_sec[sec].append(row.gpu_mhz)
+            _add_weighted_clock(gpu_total, gpu_sec, lo, hi, row.gpu_mhz)
     out = {
-        'cpu_mhz': round(statistics.mean(cpu_all)) if cpu_all else None,
-        'gpu_mhz': round(statistics.mean(gpu_all)) if gpu_all else None,
+        'cpu_mhz': round(cpu_total[0] / cpu_total[1]) if cpu_total[1] > 0 else None,
+        'gpu_mhz': round(gpu_total[0] / gpu_total[1]) if gpu_total[1] > 0 else None,
     }
-    if cpu_all or gpu_all:
+    if cpu_total[1] > 0 or gpu_total[1] > 0:
         samples = {'t_ms': [round(min((second + 1) * 1000.0, run_s * 1000.0), 1) for second in range(buckets)]}
-        if cpu_all:
-            samples['cpu_mhz'] = [round(statistics.mean(vals)) if vals else None for vals in cpu_sec]
-        if gpu_all:
-            samples['gpu_mhz'] = [round(statistics.mean(vals)) if vals else None for vals in gpu_sec]
+        if cpu_total[1] > 0:
+            samples['cpu_mhz'] = [round(s[0] / s[1]) if s[1] > 0 else None for s in cpu_sec]
+        if gpu_total[1] > 0:
+            samples['gpu_mhz'] = [round(s[0] / s[1]) if s[1] > 0 else None for s in gpu_sec]
         out['samples'] = samples
     return out
 
@@ -1457,7 +1492,7 @@ def main():
     if not scans_out(found):
         print('no output of the GPU is connected: every leg is marked no_scanout and the run is not published',
               flush=True)
-    sizes = {name: app_bytes(name) for name in apps}
+    sizes = measured_sizes(apps)
     server = desktop.serve_page() if any(name in PAGE_APPS for name in apps) else None
     with tempfile.TemporaryDirectory(prefix='gauntlet-linux-') as folder:
         stage = Path(folder)

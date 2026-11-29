@@ -4,6 +4,7 @@ leg of a display whose GPU scans nothing out."""
 import argparse
 import contextlib
 import importlib.util
+import json
 import os
 import shutil
 import stat
@@ -872,14 +873,14 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
             'os,cpu,gpu,ram,kernel,driver,cpuscheduler\n'
             'Arch Linux,i5-12400,UHD 730,15.4,7.3.5,Mesa 26.3.1,\n'
             'fps,frametime,gpu_core_clock,cpu_mhz,elapsed\n'
-            '60,16.6,0,3800,200000000\n'
-            '60,16.6,900,4000,700000000\n'
-            '60,16.6,1300,4200,1200000000\n'
-            '60,16.6,1400,4400,1700000000\n'
+            '2,500.0,0,3800,500000000\n'
+            '2,500.0,900,4000,1000000000\n'
+            '2,500.0,1300,4200,1500000000\n'
+            '2,500.0,1400,4400,2000000000\n'
         )
         _, rows = linux.read_log(csv_text)
-        # First row appeared at launched + 0.2 s (`elapsed` = 0.2 s -> log start == launched).
-        readings = linux.clock_readings(rows, created=10.2, launched=10.0, run_s=2.0)
+        # First row appeared at launched + 0.5 s (`elapsed` = 0.5 s -> log start == launched).
+        readings = linux.clock_readings(rows, created=10.5, launched=10.0, run_s=2.0)
         self.assertEqual(readings['cpu_mhz'], 4100)
         self.assertEqual(readings['gpu_mhz'], 1200)
         self.assertEqual(readings['samples'], {
@@ -888,7 +889,7 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
             'gpu_mhz': [900, 1350],
         })
         # CPU-drawn legs omit `gpu_mhz` while keeping `cpu_mhz`.
-        cpu_only = linux.clock_readings(rows, created=10.2, launched=10.0, run_s=2.0, cpu_drawn=True)
+        cpu_only = linux.clock_readings(rows, created=10.5, launched=10.0, run_s=2.0, cpu_drawn=True)
         self.assertEqual(cpu_only['cpu_mhz'], 4100)
         self.assertIsNone(cpu_only['gpu_mhz'])
         self.assertNotIn('gpu_mhz', cpu_only['samples'])
@@ -896,7 +897,7 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
         # All-zero RC6 GPU clocks must be omitted as None, never 0.
         rc6_csv = csv_text.replace(',900,', ',0,').replace(',1300,', ',0,').replace(',1400,', ',0,')
         _, rc6_rows = linux.read_log(rc6_csv)
-        rc6 = linux.clock_readings(rc6_rows, created=10.2, launched=10.0, run_s=2.0)
+        rc6 = linux.clock_readings(rc6_rows, created=10.5, launched=10.0, run_s=2.0)
         self.assertEqual(rc6['cpu_mhz'], 4100)
         self.assertIsNone(rc6['gpu_mhz'])
         self.assertNotIn('gpu_mhz', rc6['samples'])
@@ -945,14 +946,14 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
             'os,cpu,gpu,ram,kernel,driver,cpuscheduler\n'
             'Arch Linux,12th Gen Intel Core i5-12400,Intel(R) UHD Graphics 730 (ADL-S GT1),15.4,7.3.5,Mesa 26.3.1,\n'
             'fps,frametime,gpu_core_clock,gpu_vram_used,cpu_mhz,elapsed\n'
-            '60,16.6,1200,0,4100,100000000\n'
-            '60,16.6,1400,0,4300,300000000\n'
+            '5,200.0,1200,0,4100,200000000\n'
+            '5,200.0,1400,0,4300,400000000\n'
         )
         csv_absent = (
             'os,cpu,gpu,ram,kernel,driver,cpuscheduler\n'
             'Arch Linux,12th Gen Intel Core i5-12400,Intel(R) UHD Graphics 730 (ADL-S GT1),15.4,7.3.5,Mesa 26.3.1,\n'
             'fps,frametime,gpu_core_clock,gpu_vram_used,cpu_mhz,elapsed\n'
-            '60,16.6,0,0,0,100000000\n'
+            '5,200.0,0,0,0,200000000\n'
         )
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -966,10 +967,10 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
             writer = root / 'writer.py'
             writer.write_text(writer_code)
 
-            def run_case(csv_text, gpu_tuple, label):
+            def run_case(csv_text, gpu_tuple, label, run_s=0.45, first_row_s=0.2):
                 class WritingCreated:
                     def __init__(self, folder):
-                        self.at = linux.time.monotonic() + 0.1
+                        self.at = linux.time.monotonic() + first_row_s
                         (folder / 'app.csv').write_text(csv_text)
 
                     def close(self):
@@ -984,7 +985,7 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
 
                 args = argparse.Namespace(
                     output=work, display=':0', xauthority='', scenario='gauntlet', key='gauntlet',
-                    tier=11, scale={}, present='vsync', run=0.45, refresh_hz=200.0, xrandr=None,
+                    tier=11, scale={}, present='vsync', run=run_s, refresh_hz=200.0, xrandr=None,
                 )
                 with ExitStack() as stack:
                     stack.enter_context(patch.dict(os.environ, {'PATH': f'{bin_dir}:{os.environ.get("PATH", "")}'}))
@@ -994,6 +995,7 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
                     stack.enter_context(patch.object(linux, 'Control', StubControl))
                     stack.enter_context(patch.object(linux, 'display_server', lambda *_: None))
                     stack.enter_context(patch.object(linux, 'machine_ticks', lambda: (0, 1)))
+                    stack.enter_context(patch.object(linux, 'snapshot_processes', lambda: {}))
                     stack.enter_context(patch.object(linux, 'tree', lambda pid: {pid}))
                     stack.enter_context(patch.object(linux, 'tree_ticks', lambda *_: 0))
                     stack.enter_context(patch.object(linux, 'resident_mb', lambda *_: 120.0))
@@ -1043,6 +1045,169 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
             self.assertEqual(first_summary['present']['gpu_mhz'], 1300)
             for key in ('gpu_ram_mb', 'cpu_mhz', 'gpu_mhz'):
                 self.assertNotIn(key, first_summary['absent'])
+
+            # Unequal frame intervals across seconds: 10 slow frames (100 ms each)
+            # at 1000 MHz CPU / 600 MHz GPU in second 0, then 90 fast frames
+            # (1/90 s each) at 3000 MHz CPU / 1200 MHz GPU in second 1.
+            # Time-weighted means are 2000 MHz and 900 MHz (not frame means 2800 / 1140).
+            unequal_rows = [
+                'os,cpu,gpu,ram,kernel,driver,cpuscheduler',
+                'Arch Linux,i5-12400,UHD 730,15.4,7.3.5,Mesa 26.3.1,',
+                'fps,frametime,gpu_core_clock,gpu_vram_used,cpu_mhz,elapsed',
+            ]
+            for i in range(1, 11):
+                unequal_rows.append(f'10,100.0,600,0,1000,{i * 100_000_000}')
+            for i in range(1, 91):
+                elapsed_ns = 1_000_000_000 + round(i * 1_000_000_000 / 90)
+                unequal_rows.append(f'90,{1000.0 / 90:.3f},1200,0,3000,{elapsed_ns}')
+            unequal_csv = '\n'.join(unequal_rows) + '\n'
+            _, unequal_parsed = linux.read_log(unequal_csv)
+            exact_unequal = linux.clock_readings(unequal_parsed, created=10.1, launched=10.0, run_s=2.0)
+            self.assertEqual(exact_unequal['cpu_mhz'], 2000)
+            self.assertEqual(exact_unequal['gpu_mhz'], 900)
+            self.assertEqual(exact_unequal['samples']['cpu_mhz'], [1000, 3000])
+            self.assertEqual(exact_unequal['samples']['gpu_mhz'], [600, 1200])
+
+            unequal_leg = run_case(
+                unequal_csv, (18.0, ['i915'], 40.0), 'unequal',
+                run_s=2.0, first_row_s=0.1,
+            )
+            self.assertAlmostEqual(unequal_leg['cpu_mhz'], 2000, delta=5)
+            self.assertAlmostEqual(unequal_leg['gpu_mhz'], 900, delta=5)
+            self.assertAlmostEqual(unequal_leg['samples']['cpu_mhz'][0], 1000, delta=5)
+            self.assertAlmostEqual(unequal_leg['samples']['cpu_mhz'][1], 3000, delta=5)
+            self.assertAlmostEqual(unequal_leg['samples']['gpu_mhz'][0], 600, delta=5)
+            self.assertAlmostEqual(unequal_leg['samples']['gpu_mhz'][1], 1200, delta=5)
+
+            # A row crossing a second boundary splits its time weight between both seconds.
+            split_csv = (
+                'os,cpu,gpu,ram,kernel,driver,cpuscheduler\n'
+                'Arch Linux,i5-12400,UHD 730,15.4,7.3.5,Mesa 26.3.1,\n'
+                'fps,frametime,gpu_core_clock,gpu_vram_used,cpu_mhz,elapsed\n'
+                '2,500.0,800,0,1000,500000000\n'
+                '1,1000.0,1000,0,2000,1500000000\n'
+                '2,500.0,1400,0,4000,2000000000\n'
+            )
+            _, split_parsed = linux.read_log(split_csv)
+            exact_split = linux.clock_readings(split_parsed, created=10.5, launched=10.0, run_s=2.0)
+            self.assertEqual(exact_split['cpu_mhz'], 2250)
+            self.assertEqual(exact_split['gpu_mhz'], 1050)
+            self.assertEqual(exact_split['samples']['cpu_mhz'], [1500, 3000])
+            self.assertEqual(exact_split['samples']['gpu_mhz'], [900, 1200])
+
+            split_leg = run_case(split_csv, (18.0, ['i915'], 40.0), 'split', run_s=2.0, first_row_s=0.5)
+            self.assertAlmostEqual(split_leg['cpu_mhz'], 2250, delta=5)
+            self.assertAlmostEqual(split_leg['gpu_mhz'], 1050, delta=5)
+            self.assertAlmostEqual(split_leg['samples']['cpu_mhz'][0], 1500, delta=5)
+            self.assertAlmostEqual(split_leg['samples']['cpu_mhz'][1], 3000, delta=5)
+            self.assertAlmostEqual(split_leg['samples']['gpu_mhz'][0], 900, delta=5)
+            self.assertAlmostEqual(split_leg['samples']['gpu_mhz'][1], 1200, delta=5)
+
+            unequal_screen = linux.screen_report(
+                args, ['unequal', 'split'],
+                {'legs': [
+                    {'subject': 'unequal', 'start': 'first', 'disturbed': False, **unequal_leg},
+                    {'subject': 'split', 'start': 'first', 'disturbed': False, **split_leg},
+                ], 'failures': []},
+                sizes={'unequal': 1024, 'split': 2048},
+            )
+            unequal_run = {
+                'kind': 'frameworks', 'started_at': '2026-11-30T04:00:00+00:00',
+                'device': {'ro.product.model': '12th Gen Intel Core i5-12400 · UHD 730 · Linux'},
+                'protocol': {'run_s': 2.0, 'starts': ['first', 'second'], 'mangohud': 'v0.8.4'},
+                'subjects': [{'name': 'unequal', 'label': 'Unequal'}, {'name': 'split', 'label': 'Split'}],
+                'scenarios': [unequal_screen],
+            }
+            unequal_entry = publish.index_entry(unequal_run, 'runs/unequal.json')
+            unequal_first = unequal_entry['scenarios']['gauntlet']['starts']['first']['summary']
+            self.assertAlmostEqual(unequal_first['unequal']['cpu_mhz'], 2000, delta=5)
+            self.assertAlmostEqual(unequal_first['unequal']['gpu_mhz'], 900, delta=5)
+            self.assertAlmostEqual(unequal_first['split']['cpu_mhz'], 2250, delta=5)
+            self.assertAlmostEqual(unequal_first['split']['gpu_mhz'], 1050, delta=5)
+
+    def test_main_report_keeps_running_subject_when_another_selected_app_is_unbuilt(self):
+        publish_spec = importlib.util.spec_from_file_location(
+            'publish', BENCHMARK.parents[1] / 'scripts/perf/publish.py')
+        publish = importlib.util.module_from_spec(publish_spec)
+        publish_spec.loader.exec_module(publish)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir, work = root / 'bin', root / 'work'
+            bin_dir.mkdir()
+            shim = bin_dir / 'mangohud'
+            shim.write_text('#!/bin/sh\nexec "$@"\n')
+            shim.chmod(0o755)
+
+            present_exe = root / 'present-app'
+            present_exe.write_text(
+                f'#!{sys.executable}\n'
+                'import sys, time\n'
+                'print("PERF first_frame 10 ms", flush=True)\n'
+                'for frame in range(1, 200):\n'
+                '    print(f"PERF update {frame}", flush=True)\n'
+                '    time.sleep(0.02)\n'
+            )
+            present_exe.chmod(0o755)
+            # An unbuilt bundle-dir app whose parent folder exists without its executable
+            # must also be omitted from app_bytes and reach the per-app failure path.
+            missing_dir = root / 'avalonia-publish'
+            missing_dir.mkdir()
+            missing_exe = missing_dir / 'PerfAvalonia'
+
+            class StubCreated:
+                def __init__(self, _folder):
+                    self.at = None
+
+                def close(self):
+                    pass
+
+            class StubControl:
+                def __init__(self, _app):
+                    self.stopped = threading.Event()
+
+                def finish(self):
+                    pass
+
+            argv = [
+                'linux.py', '--output', str(work), '--apps', 'egui,avalonia',
+                '--scenario', 'gauntlet:11', '--presents', 'vsync',
+                '--run', '0.25', '--rounds', '1', '--no-host-lock',
+            ]
+            with ExitStack() as stack:
+                stack.enter_context(patch.dict(os.environ, {'PATH': f'{bin_dir}:{os.environ.get("PATH", "")}'}))
+                stack.enter_context(patch.object(sys, 'argv', argv))
+                stack.enter_context(patch.dict(linux.APPS, {'egui': [present_exe], 'avalonia': [missing_exe]}))
+                stack.enter_context(patch.object(linux, 'clear_app_state', lambda: None))
+                stack.enter_context(patch.object(linux, 'wake_display', lambda *_: None))
+                stack.enter_context(patch.object(linux, 'xrandr_query', lambda *_: DisplayTest.XRANDR))
+                stack.enter_context(patch.object(linux, 'x_resources', lambda *_: ''))
+                stack.enter_context(patch.object(linux, 'mangohud_version', lambda: 'v0.8.4'))
+                stack.enter_context(patch.object(linux, 'quiet_idle', lambda *_: 0.1))
+                stack.enter_context(patch.object(linux, 'Created', StubCreated))
+                stack.enter_context(patch.object(linux, 'Control', StubControl))
+                stack.enter_context(patch.object(linux, 'display_server', lambda *_: None))
+                stack.enter_context(patch.object(linux, 'machine_ticks', lambda: (0, 1)))
+                stack.enter_context(patch.object(linux, 'snapshot_processes', lambda: {}))
+                stack.enter_context(patch.object(linux, 'tree', lambda pid: {pid}))
+                stack.enter_context(patch.object(linux, 'tree_ticks', lambda *_: 0))
+                stack.enter_context(patch.object(linux, 'resident_mb', lambda *_: 50.0))
+                stack.enter_context(patch.object(linux, 'attachments', lambda *_: (['vulkan'], ['vulkan'])))
+                stack.enter_context(patch.object(linux, 'gpu_work', lambda *_: (5.0, ['i915'], 32.0)))
+                stack.enter_context(patch.object(linux, 'window_info', lambda *_: ('1280 x 820', (0, 0, 1280, 820))))
+                stack.enter_context(patch.object(linux, 'outputs', lambda: {'card0-DP-1': {'status': 'connected', 'enabled': 'enabled', 'dpms': 'On'}}))
+                stack.enter_context(patch.object(linux, 'device_name', lambda *_: 'Test CPU · Linux'))
+                stack.enter_context(patch.object(linux.versions, 'subject', lambda name, *_: {'name': name, 'label': name}))
+                linux.main()
+
+            report = json.loads((work / 'report.json').read_text())
+            entry = publish.index_entry(report, 'runs/partial.json')
+            scenario = entry['scenarios']['gauntlet-vsync']
+            self.assertIn('egui', scenario['app_bytes'])
+            self.assertNotIn('avalonia', scenario['app_bytes'])
+            for start in ('first', 'second'):
+                self.assertIn('fps', scenario['starts'][start]['summary']['egui'])
+                self.assertIn('avalonia', scenario['starts'][start]['failures'])
 
 
 if __name__ == '__main__':
