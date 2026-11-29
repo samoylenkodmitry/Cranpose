@@ -88,7 +88,7 @@ fn is_auto_present_mode(mode: wgpu::PresentMode) -> bool {
     )
 }
 
-#[cfg(any(test, feature = "robot"))]
+#[cfg(any(test, feature = "desktop-shell", feature = "robot"))]
 pub(crate) fn resolved_present_mode(
     mode: wgpu::PresentMode,
     caps: &wgpu::SurfaceCapabilities,
@@ -106,6 +106,20 @@ pub(crate) fn resolved_present_mode(
         _ => return mode,
     };
     fallbacks.iter().copied().find(|mode| caps.present_modes.contains(mode)).unwrap_or(mode)
+}
+
+#[cfg(feature = "desktop-shell")]
+pub(crate) fn log_desktop_present_mode(
+    mode: FramePacingMode,
+    present_mode: wgpu::PresentMode,
+    caps: &wgpu::SurfaceCapabilities,
+) {
+    let resolved = resolved_present_mode(present_mode, caps);
+    log::info!(
+        "desktop present mode: pacing={} chose {resolved:?}; surface offers {:?}",
+        mode.label(),
+        caps.present_modes,
+    );
 }
 
 fn parse_present_mode(value: &str) -> Option<wgpu::PresentMode> {

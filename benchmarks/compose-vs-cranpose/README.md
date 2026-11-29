@@ -1005,12 +1005,14 @@ Each app starts as `mangohud APP`, as MangoHud's README starts any app:
 MangoHud's Vulkan layer attaches to a Vulkan app and its OpenGL hooks to a GL
 one, and each leg records which one attached (`mangohud_attach`), which
 graphics APIs the app's processes loaded (`graphics_api`), and the subject's
-effective present mode (`present_mode`, such as `Vulkan FIFO` or `GL swap
-interval 1`, shown beside each bar on the dashboard). MangoHud takes its
-settings from `MANGOHUD_CONFIG` alone: its HUD hidden (`no_display`), a log row
-for each frame (`log_interval=0`), and one present setting for every app on a
-screen. By default (`--presents vsync`), every screen runs at the display's
-refresh (`vsync=3`, Vulkan FIFO, and `gl_vsync=1`, GL swap interval 1) as the
+observed present mode (`present_mode`, derived only from the app's own log or
+MangoHud's present cadence — `Vulkan FIFO`, `vsync`, `no vsync`, `CPU`, or
+`unverified` — shown beside each bar on the dashboard). MangoHud takes its
+requested settings from `MANGOHUD_CONFIG` alone: its HUD hidden (`no_display`),
+a log row for each frame (`log_interval=0`), and one requested present setting
+recorded in the run's protocol (never copied as a leg's observed mode). By
+default (`--presents vsync`), every screen requests the display's refresh
+(`vsync=3`, Vulkan FIFO, and `gl_vsync=1`, GL swap interval 1) as the
 headline screens `gauntlet`, `wall` and `patchwork`. No-wait legs remain
 available on demand via `--presents uncapped` (`vsync=1`, Vulkan IMMEDIATE, and
 `gl_vsync=0`, named `gauntlet-uncapped`, `wall-uncapped`, `patchwork-uncapped`).
