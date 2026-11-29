@@ -12,6 +12,8 @@
 - Keep device evidence outside build caches; garbage collection must not erase the only speech transcript or regression result.
 - Put robot and image-check details in [render verification](docs/render_verification.md).
 - Put Android measurement details in [device measurement](docs/device_measurement.md).
+- Android plays `HapticFeedbackConstants.TEXT_HANDLE_MOVE` only where the device configuration enables text handle haptics; the Mate 20 X plays nothing for it.
+- Read `dumpsys package <app> | grep lastUpdateTime` before you trust a result on a shared phone; another session may have installed its own build over yours.
 - Reuse [mobile performance evidence](docs/mobile_watch_performance.md) before repeating experiments; keep one conclusion and evidence link per row.
 - Keep unresolved, measurable work in GitHub issues; remove fixed incidents and duplicate advice from this file.
 - Extract XCTest video by presentation timestamp; sparse idle frames require the previous recorded frame, not a seek to the next frame ([tab reference](apps/liquid-reference/README.md)).
