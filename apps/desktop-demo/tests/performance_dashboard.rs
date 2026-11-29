@@ -2050,3 +2050,127 @@ fn a_linux_card_reads_round_and_attempt_for_failed_middle_attempt_and_two_rounds
         "two clean single-attempt rounds must not show a retry count: {shown:?}"
     );
 }
+
+#[test]
+fn macos_card_shows_retry_labels_from_published_index() {
+    let index = serde_json::json!({"runs": [{
+        "file": "runs/macos-retry.json",
+        "kind": "frameworks",
+        "started_at": "2026-11-30T03:00:00+00:00",
+        "device": "Apple M3 Pro",
+        "protocol": {"run_s": 10, "rounds": 2, "starts": ["first", "second"], "max_other_cores": 1.5},
+        "subjects": [
+            {"name": "cranpose", "label": "Cranpose"},
+            {"name": "egui", "label": "egui 0.36.2"},
+            {"name": "fyne", "label": "Fyne 2.5"}
+        ],
+        "scenarios": {"gauntlet": {
+            "legs": 6,
+            "starts": {
+                "first": {
+                    "summary": {
+                        "cranpose": {"fps": 60.0},
+                        "egui": {"fps": 52.0},
+                        "fyne": {"fps": 44.0}
+                    },
+                    "attempts": {"egui": 3, "fyne": 2}
+                },
+                "second": {
+                    "summary": {
+                        "cranpose": {"fps": 60.0},
+                        "egui": {"fps": 53.0},
+                        "fyne": {"fps": 45.0}
+                    }
+                }
+            }
+        }}
+    }]});
+    let shown = labels_of(&index.to_string(), FrameSource::Files(Rc::default()));
+    assert!(
+        shown.iter().any(|text| text == "52.0 · 3 attempts"),
+        "macOS card must show 3 attempts from published index: {shown:?}"
+    );
+    assert!(
+        shown.iter().any(|text| text == "44.0 · 2 attempts"),
+        "macOS card must show 2 attempts from published index: {shown:?}"
+    );
+    assert!(
+        shown.iter().any(|text| text == "60.0")
+            && !shown
+                .iter()
+                .any(|text| text.starts_with("60.0") && text.contains("attempts")),
+        "clean macOS subject must not show retry label: {shown:?}"
+    );
+}
+
+#[test]
+fn browser_card_shows_retry_labels_from_frames_fallback() {
+    let browser_file = "runs/browser-retry.json";
+    let index = serde_json::json!({"runs": [{
+        "file": browser_file,
+        "kind": "browser",
+        "started_at": "2026-11-30T03:10:00+00:00",
+        "device": "Apple M3 Pro · Chrome 156",
+        "protocol": {"run_s": 10, "rounds": 2, "starts": ["first", "second"], "max_other_cores": 1.5},
+        "subjects": [
+            {"name": "cranpose", "label": "Cranpose"},
+            {"name": "web", "label": "Web Chrome 156"},
+            {"name": "flutter", "label": "Flutter 3.50"}
+        ],
+        "scenarios": {"gauntlet": {
+            "legs": 7,
+            "starts": {
+                "first": {
+                    "summary": {
+                        "cranpose": {"fps": 58.0},
+                        "web": {"fps": 47.0},
+                        "flutter": {"fps": 39.0}
+                    }
+                },
+                "second": {
+                    "summary": {
+                        "cranpose": {"fps": 59.0},
+                        "web": {"fps": 48.0},
+                        "flutter": {"fps": 40.0}
+                    }
+                }
+            }
+        }}
+    }]});
+    let browser_frames = serde_json::json!({
+        "scenarios": [{
+            "scenario": "gauntlet",
+            "extras": "tier 16, 1280 x 820 browser window",
+            "legs": [
+                {"subject": "cranpose", "round": 0, "start": "first", "attempt": 1, "disturbed": false, "frame_ms": [100.0, 200.0]},
+                {"subject": "cranpose", "round": 1, "start": "first", "attempt": 1, "disturbed": false, "frame_ms": [100.0, 200.0]},
+                {"subject": "web", "round": 0, "start": "first", "attempt": 1, "disturbed": true, "frame_ms": [100.0, 200.0]},
+                {"subject": "web", "round": 0, "start": "first", "attempt": 3, "disturbed": false, "frame_ms": [100.0, 200.0]},
+                {"subject": "flutter", "round": 0, "start": "first", "attempt": 1, "disturbed": false, "frame_ms": [100.0, 200.0]},
+                {"subject": "flutter", "round": 1, "start": "first", "attempt": 1, "disturbed": true, "frame_ms": [100.0, 200.0]},
+                {"subject": "flutter", "round": 1, "start": "first", "attempt": 2, "disturbed": false, "frame_ms": [100.0, 200.0]}
+            ],
+            "failures": [
+                {"subject": "web", "round": 0, "start": "first", "attempt": 2, "error": "page closed"}
+            ]
+        }]
+    });
+    let mut files = BTreeMap::new();
+    files.insert(browser_file.to_string(), browser_frames.to_string());
+    let shown = labels_of(&index.to_string(), FrameSource::Files(Rc::new(files)));
+    assert!(
+        shown.iter().any(|text| text == "47.0 · 3 attempts"),
+        "browser card must show 3 attempts across failed middle attempt: {shown:?}"
+    );
+    assert!(
+        shown.iter().any(|text| text == "39.0 · 2 attempts"),
+        "browser card must show 2 attempts across two rounds with one retry: {shown:?}"
+    );
+    assert!(
+        shown.iter().any(|text| text == "58.0")
+            && !shown
+                .iter()
+                .any(|text| text.starts_with("58.0") && text.contains("attempts")),
+        "clean browser subject must not show retry label: {shown:?}"
+    );
+}

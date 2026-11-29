@@ -80,7 +80,7 @@ def disturbed_subjects(scenario, start):
 def retried_attempts(scenario, start, judged):
     """Per subject with an undisturbed leg of `start`, the highest recorded
     launch attempt number needed in any round."""
-    if judged.get('attempts'):
+    if 'attempts' in judged:
         return judged['attempts']
     legs_by_subject = {}
     for leg in scenario.get('legs', []):
@@ -94,13 +94,11 @@ def retried_attempts(scenario, start, judged):
     for name, legs in sorted(legs_by_subject.items()):
         if not any(not leg.get('disturbed') for leg in legs):
             continue
-        by_round = {}
-        for entry in (*legs, *failures_by_subject.get(name, ())):
-            attempt = entry.get('attempt')
-            if isinstance(attempt, int) and not isinstance(attempt, bool):
-                round_id = entry.get('round', 0)
-                by_round[round_id] = max(by_round.get(round_id, 0), attempt)
-        if (needed := max(by_round.values(), default=0)) > 1:
+        needed = max(
+            (entry['attempt'] for entry in (*legs, *failures_by_subject.get(name, ())) if 'attempt' in entry),
+            default=0,
+        )
+        if needed > 1:
             out[name] = needed
     return out
 

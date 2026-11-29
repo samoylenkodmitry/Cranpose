@@ -327,6 +327,98 @@ class DesktopRoundsTest(unittest.TestCase):
         self.assertEqual(scenario['starts']['first']['summary']['fyne']['fps'], 54.1)
         self.assertEqual(scenario['starts']['second']['summary']['fyne'], {})
 
+    def test_macos_and_browser_reports_record_round_and_attempt_through_publisher(self):
+        pub_spec = importlib.util.spec_from_file_location(
+            'publish', BENCHMARK.parents[1] / 'scripts/perf/publish.py',
+        )
+        publish = importlib.util.module_from_spec(pub_spec)
+        pub_spec.loader.exec_module(publish)
+
+        # Round 0:
+        #   first app: first start launch 1 disturbed, launch 2 failed, launch 3 clean (3 attempts); second start clean.
+        #   second app: first start clean (attempt 1); second start clean.
+        # Round 1:
+        #   first app: first start clean; second start clean.
+        #   second app: first start launch 1 disturbed, launch 2 clean (2 attempts); second start clean.
+        rates = [
+            (10.0, 3.0), RuntimeError('window closed'), 55.0, 56.0,
+            62.0, 63.0,
+            55.2, 56.2,
+            (11.0, 3.0), 48.0, 49.0,
+        ]
+
+        # macOS desktop report (`kind == 'frameworks'`, two screens returns full report)
+        _, mac_report = self.rounds(
+            rates,
+            rounds=2,
+            apps=['egui', 'fyne'],
+            screens=[('gauntlet', 16)],
+        )
+        # Note: `self.rounds` unwraps single-screen desktop reports; build the full report explicitly via desktop.run
+        full_mac = {
+            'kind': 'frameworks',
+            'started_at': '2026-11-30T03:00:00+00:00',
+            'device': {'ro.product.model': 'Apple M3 Pro'},
+            'subjects': [{'name': 'egui', 'label': 'egui 0.36.2'}, {'name': 'fyne', 'label': 'Fyne 2.5'}],
+            'protocol': {'run_s': 3.0, 'starts': ['first', 'second'], 'rounds': 2},
+            'scenarios': [mac_report],
+        }
+        self.assertEqual(
+            [(leg['subject'], leg['round'], leg['start'], leg['attempt'], leg['disturbed'])
+             for leg in mac_report['legs'] if leg['start'] == 'first'],
+            [
+                ('egui', 0, 'first', 1, True),
+                ('egui', 0, 'first', 3, False),
+                ('fyne', 0, 'first', 1, False),
+                ('egui', 1, 'first', 1, False),
+                ('fyne', 1, 'first', 1, True),
+                ('fyne', 1, 'first', 2, False),
+            ],
+        )
+        self.assertEqual(
+            [(f['subject'], f['round'], f['start'], f['attempt']) for f in mac_report['failures']],
+            [('egui', 0, 'first', 2)],
+        )
+        self.assertEqual(mac_report['starts']['first']['attempts'], {'egui': 3, 'fyne': 2})
+        self.assertEqual(mac_report['starts']['second']['attempts'], {})
+        mac_index = publish.index_entry(full_mac, 'runs/macos.json')
+        self.assertEqual(mac_index['scenarios']['gauntlet']['starts']['first']['attempts'], {'egui': 3, 'fyne': 2})
+        self.assertNotIn('attempts', mac_index['scenarios']['gauntlet']['starts']['second'])
+        # Also verify publisher derives the exact same counts from legs/failures when starts.attempts is stripped.
+        mac_without_precomputed = {
+            **full_mac,
+            'scenarios': [{
+                **mac_report,
+                'starts': {s: {k: v for k, v in data.items() if k != 'attempts'}
+                           for s, data in mac_report['starts'].items()},
+            }],
+        }
+        mac_derived = publish.index_entry(mac_without_precomputed, 'runs/macos-legs.json')
+        self.assertEqual(mac_derived['scenarios']['gauntlet']['starts']['first']['attempts'], {'egui': 3, 'fyne': 2})
+
+        # Browser report (`kind == 'browser'`)
+        with patch.object(desktop.versions, 'chrome_version', return_value='156.0.8037.98'):
+            _, browser_report = self.rounds(
+                rates,
+                rounds=2,
+                browser=Path('dist'),
+                apps=['web', 'cranpose'],
+                screens=[('gauntlet', 16)],
+            )
+        browser_scenario = browser_report['scenarios'][0]
+        self.assertEqual(browser_report['kind'], 'browser')
+        self.assertEqual(
+            [(f['subject'], f['round'], f['start'], f['attempt']) for f in browser_scenario['failures']],
+            [('web', 0, 'first', 2)],
+        )
+        self.assertEqual(browser_scenario['starts']['first']['attempts'], {'web': 3, 'cranpose': 2})
+        browser_index = publish.index_entry(browser_report, 'runs/browser.json')
+        self.assertEqual(
+            browser_index['scenarios']['gauntlet']['starts']['first']['attempts'],
+            {'web': 3, 'cranpose': 2},
+        )
+        self.assertNotIn('attempts', browser_index['scenarios']['gauntlet']['starts']['second'])
+
     def test_the_exclusive_host_lock_blocks_ci_during_a_subject_and_releases_between_subjects(self):
         with tempfile.TemporaryDirectory(prefix='cranpose-desktop-lock-') as folder:
             root = Path(folder)
