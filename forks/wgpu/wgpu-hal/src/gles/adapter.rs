@@ -939,6 +939,16 @@ impl super::Adapter {
 
         let downlevel_defaults = wgt::DownlevelLimits {};
         let max_samples = unsafe { gl.get_parameter_i32(glow::MAX_SAMPLES) };
+        let mut raw_viewport_dims = [0i32; 2];
+        unsafe {
+            gl.get_parameter_i32_slice(glow::MAX_VIEWPORT_DIMS, &mut raw_viewport_dims);
+        }
+        let max_viewport_dims = raw_viewport_dims.map(|dim| {
+            u32::try_from(dim)
+                .ok()
+                .filter(|&dim| dim > 0)
+                .unwrap_or(max_texture_size)
+        });
 
         // Drop the GL guard so we can move the context into AdapterShared
         // ( on Wasm the gl handle is just a ref so we tell clippy to allow
@@ -961,6 +971,7 @@ impl super::Adapter {
                     program_cache: Default::default(),
                     es: es_ver.is_some(),
                     max_msaa_samples: max_samples,
+                    max_viewport_dims,
                 }),
             },
             info: Self::make_info(vendor, renderer, version),

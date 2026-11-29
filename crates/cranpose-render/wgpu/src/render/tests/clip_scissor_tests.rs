@@ -22,6 +22,7 @@ fn viewport(offset: [f32; 2], transform: SegmentTransform) -> ViewportUniformPar
         transform,
         origin: [0.0, 0.0],
         depth_base: 0.0,
+        viewport: None,
     }
 }
 

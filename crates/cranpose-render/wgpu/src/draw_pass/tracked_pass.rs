@@ -66,6 +66,8 @@ impl BreakCount {
 /// draws often share a pipeline.
 pub(crate) struct TrackedPass<'a, 'p> {
     pass: &'a mut wgpu::RenderPass<'p>,
+    target_size: (u32, u32),
+    viewport: (u32, u32),
     scissor: Option<TargetRect>,
     /// The bound index buffer's address, offset, size and index format.
     index: Option<(
@@ -111,15 +113,25 @@ impl BoundGroup {
 }
 
 impl<'a, 'p> TrackedPass<'a, 'p> {
-    pub(crate) fn new(pass: &'a mut wgpu::RenderPass<'p>) -> Self {
+    pub(crate) fn new(pass: &'a mut wgpu::RenderPass<'p>, target_size: (u32, u32)) -> Self {
         Self {
             pass,
+            target_size,
+            viewport: target_size,
             scissor: None,
             index: None,
             pipeline: None,
             groups: [const { None }; TRACKED_GROUPS],
             vertices: [const { None }; TRACKED_SLOTS],
             breaks: crate::gpu_stats::gpu_stats_enabled().then(BreakCount::default),
+        }
+    }
+
+    pub(crate) fn set_viewport(&mut self, viewport: (u32, u32)) {
+        if self.viewport != viewport {
+            self.pass
+                .set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, 0.0, 1.0);
+            self.viewport = viewport;
         }
     }
 
@@ -254,12 +266,14 @@ impl<'a, 'p> TrackedPass<'a, 'p> {
         }
     }
 
-    /// The pass, for a draw that sets what it needs itself: what it binds
-    /// is then no longer known.
+    // The pass, for a draw that sets what it needs itself: what it binds is
+    // then no longer known, while its viewport stays at `target_size` (every
+    // caller leaves the viewport at `target_size` when it returns).
     pub(crate) fn untracked(&mut self) -> &mut wgpu::RenderPass<'p> {
         if let Some(breaks) = &mut self.breaks {
             breaks.untracked_draw();
         }
+        self.set_viewport(self.target_size);
         self.scissor = None;
         self.index = None;
         self.pipeline = None;

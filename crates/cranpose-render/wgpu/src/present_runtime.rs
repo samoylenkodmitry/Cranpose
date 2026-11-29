@@ -15,7 +15,8 @@ use crate::{
     frame_packet::{
         CancelReason, FramePacket, FrameSceneStorage, PresentOutcome, PresentTimings, RenderReturns,
     },
-    render::{FrameOutput, FrameSubmit, GpuRenderer, GpuRendererInit},
+    gpu_target::GpuRendererInit,
+    render::{FrameOutput, FrameSubmit, GpuRenderer},
 };
 
 // The image a present thread's frame draws into: the surface's next image,
@@ -180,7 +181,7 @@ impl PresentState {
             clock,
             observer,
         } = init;
-        let device = Arc::clone(&gpu.device);
+        let device = Arc::clone(&gpu.target.device);
         let renderer_epoch = gpu.renderer_epoch;
         let submit = FrameSubmit::new(&gpu);
         let gpu_renderer = GpuRenderer::new(gpu);

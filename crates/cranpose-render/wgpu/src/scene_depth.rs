@@ -43,7 +43,13 @@ impl WgpuRenderer {
             .host_scene(Some(((width, height), depth.clone())));
         let drawn = self.render(texture, view, width, height);
         if let Ok(sync) = self.backend.sync_mut() {
-            sync.renderer.depth_targets.host_scene(None);
+            let renderer = &mut sync.renderer;
+            if drawn.is_ok() {
+                renderer
+                    .depth_targets
+                    .clear_unwritten_host(&renderer.device, &renderer.queue);
+            }
+            renderer.depth_targets.host_scene(None);
         }
         drawn
     }
