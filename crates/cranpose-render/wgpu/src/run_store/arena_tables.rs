@@ -2,11 +2,10 @@
 // into, in generations a copied arena keeps and a mapped arena cycles.
 
 use super::{
-    ArcTrigFill, ArenaChunk, ArenaGeneration, ArenaStaging, BODY_BUFFER, BRUSH_CHUNK, BUFFER_COUNT,
-    CURVE_BUFFER, ELEMENT_SIZES, FrameCommandRecorder, FrameCommandStats, INITIAL_ARENA_RECORDS,
-    INITIAL_BRUSHES, INITIAL_PLACEMENTS, INITIAL_STOPS, MapRequests, MappedPool, PLACEMENT_CHUNK,
-    RECORD_CHUNK, RunBufferMode, STOP_CHUNK, UploadMode, UploadPlacement, align_u64_to,
-    place_upload,
+    ArcTrigFill, ArenaChunk, ArenaGeneration, BODY_BUFFER, BRUSH_CHUNK, BUFFER_COUNT, CURVE_BUFFER,
+    ELEMENT_SIZES, FrameCommandRecorder, FrameCommandStats, INITIAL_ARENA_RECORDS, INITIAL_BRUSHES,
+    INITIAL_PLACEMENTS, INITIAL_STOPS, MapRequests, MappedPool, PLACEMENT_CHUNK, RECORD_CHUNK,
+    RunBufferMode, STOP_CHUNK, UploadMode, UploadPlacement, align_u64_to, place_upload,
 };
 use crate::idle_pool::RecentPeak;
 
@@ -22,7 +21,6 @@ pub(super) struct ArenaTables {
     pub(super) bindings: [u64; BUFFER_COUNT],
     pub(super) generations: Vec<ArenaGeneration>,
     pub(super) chunks: Vec<ArenaChunk>,
-    pub(super) staging: ArenaStaging,
     pool: MappedPool<ArenaGeneration>,
     pub(super) requests: MapRequests,
     // The bytes of each table the last mapped frame placed: a frame opens
@@ -78,7 +76,6 @@ impl ArenaTables {
             bindings: first_bindings(mode),
             generations: Vec::new(),
             chunks: Vec::new(),
-            staging: ArenaStaging::default(),
             pool: MappedPool::default(),
             requests: MapRequests::default(),
             last_totals: [0; BUFFER_COUNT],
