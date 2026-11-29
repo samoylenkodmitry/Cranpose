@@ -331,6 +331,7 @@ mod subspace;
 mod subspace_modifier;
 mod super_sampling_pattern;
 mod surface_input;
+mod surface_placement;
 #[cfg(any(feature = "gltf", test, headset))]
 mod surface_ring;
 #[cfg(any(test, all(headset, target_os = "android")))]
@@ -505,6 +506,7 @@ pub use subspace_modifier::{
     DEFAULT_PANEL_SIZE, DEFAULT_VOLUME_SIZE, METERS_PER_DP, SubspaceModifier,
 };
 pub use super_sampling_pattern::SuperSamplingPattern;
+pub use surface_placement::SurfacePlacement;
 pub use tracking_availability::TrackingAvailability;
 pub use tracking_capabilities::{TrackingCapabilities, local_tracking_capabilities};
 pub use tracking_feature::TrackingFeature;
