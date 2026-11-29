@@ -31,7 +31,9 @@ let adapter;
 export function firstScreenWebGpu() {
     if (!adapter) {
         adapter = navigator.gpu
-            ? navigator.gpu.requestAdapter().then((found) => !!found, () => false)
+            ? Promise.resolve()
+                .then(() => navigator.gpu.requestAdapter())
+                .then((found) => !!found, () => false)
             : Promise.resolve(false);
         adapter.then((found) => { if (!found) fetchFile(); });
     }
@@ -80,15 +82,10 @@ pub(super) async fn take() {
     }
 }
 
-// The instance of a page left to pick its backend, as
-// `wgpu::util::new_instance_with_webgpu_detection` makes it, from the
-// snippet's one adapter request.
-pub(super) async fn auto_instance(mut descriptor: wgpu::InstanceDescriptor) -> wgpu::Instance {
-    let found = wasm_bindgen_futures::JsFuture::from(webgpu_adapter())
+// Whether the browser gave the page a WebGPU adapter, from the snippet's one
+// adapter request.
+pub(super) async fn has_webgpu_adapter() -> bool {
+    wasm_bindgen_futures::JsFuture::from(webgpu_adapter())
         .await
-        .is_ok_and(|found| found.is_truthy());
-    if !found {
-        descriptor.backends.remove(wgpu::Backends::BROWSER_WEBGPU);
-    }
-    wgpu::Instance::new(descriptor)
+        .is_ok_and(|found| found.is_truthy())
 }

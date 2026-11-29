@@ -47,6 +47,8 @@ pub(crate) mod lifecycle;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod media;
 #[cfg(target_arch = "wasm32")]
+mod no_gpu;
+#[cfg(target_arch = "wasm32")]
 pub(crate) mod pipeline_landing;
 #[cfg(all(
     feature = "video",
