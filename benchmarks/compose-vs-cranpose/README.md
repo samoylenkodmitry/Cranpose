@@ -1003,34 +1003,40 @@ reason the failure of each of its starts, and the dashboard shows the reason
 in its row.
 Each app starts as `mangohud APP`, as MangoHud's README starts any app:
 MangoHud's Vulkan layer attaches to a Vulkan app and its OpenGL hooks to a GL
-one, and each leg records which one attached (`mangohud_attach`) and which
-graphics APIs the app's processes loaded (`graphics_api`). MangoHud takes its
+one, and each leg records which one attached (`mangohud_attach`), which
+graphics APIs the app's processes loaded (`graphics_api`), and the subject's
+effective present mode (`present_mode`, such as `Vulkan FIFO` or `GL swap
+interval 1`, shown beside each bar on the dashboard). MangoHud takes its
 settings from `MANGOHUD_CONFIG` alone: its HUD hidden (`no_display`), a log row
 for each frame (`log_interval=0`), and one present setting for every app on a
-screen. Each screen runs with each setting of `--presents`, both by default:
-with no wait for the display (`uncapped`: `vsync=1`, Vulkan's IMMEDIATE, and
-`gl_vsync=0`), and at the display's refresh (`vsync`: `vsync=3`, FIFO, and
-`gl_vsync=1`), a screen of the run named `gauntlet-vsync`, `wall-vsync` and
-`patchwork-vsync`. The protocol names each setting's screens and the
-display's mode by xrandr, and the dashboard shows both. The recipe measures
-each launch for 5 s from its start, the same span for every app, and the
-dashboard names it. `.github/workflows/perf-linux.yml` measures the screens
-with no wait for the display each night, and on Sundays the screens at the
-display's refresh in the same run, `--presents` naming them. The harness takes
-samarch-1's host lock for one app at a time, on all its screens, so CI jobs
-on the host take it between apps. Every
+screen. By default (`--presents vsync`), every screen runs at the display's
+refresh (`vsync=3`, Vulkan FIFO, and `gl_vsync=1`, GL swap interval 1) as the
+headline screens `gauntlet`, `wall` and `patchwork`. No-wait legs remain
+available on demand via `--presents uncapped` (`vsync=1`, Vulkan IMMEDIATE, and
+`gl_vsync=0`, named `gauntlet-uncapped`, `wall-uncapped`, `patchwork-uncapped`).
+Present-mode audit of the frameworks that previously drew past 200 fps under
+uncapped legs: `freya` (`freya-winit` 0.5.4) requests `PresentModeKHR::FIFO` on
+X11 Vulkan and `SwapInterval::Wait(1)` on GL; `floem` (`floem_vello_renderer`
+0.2.0) requests `wgpu::PresentMode::Fifo`; `vizia` (`vizia_winit` 0.4.0)
+defaults `vsync = true` in `WindowDescription` while commenting out
+`set_swap_interval`, so GL swap interval 1 is held by Mesa's default and
+MangoHud's `gl_vsync=1`. Under `--presents vsync`, every Linux subject stays at
+or below the 200 Hz display refresh rate. The protocol names each setting's
+screens and the display's mode by xrandr, and the dashboard shows both. The
+recipe and `.github/workflows/perf-linux.yml` measure each launch for 10 s from
+its start with vsync every night, the same span for every app, and the dashboard
+names it. The harness takes samarch-1's host lock for one app at a time, on all
+its screens, so CI jobs on the host take it between apps. Every
 toolkit draws at a scale of 1, so each window
 is 1280 x 820 pixels whatever DPI the X server's resources name: the harness
 gives each toolkit its own switch (`SCALE_ONE`), and before each leg it turns
 the monitor on and starts the X server's idle time again, as a key press
-would, so power management does not darken it in a run. With no wait each
-framework still runs its own frame clock: frameworks such as Cranpose and Slint
-pace to the display's refresh (200 Hz on `samarch-1`), while frameworks such as
-Freya and Vizia run an uncapped loop that draws past the refresh rate. Because
+would, so power management does not darken it in a run. Because
 frames above the display's refresh never reach the screen, each leg also
 computes **`shown_fps`** (each second's frames capped at the display's refresh
 rate from `xrandr`, from the first frame on) as the dashboard's headline, with
-drawn `fps` and MangoHud's present rate beside it, plus **`cpu_ms_per_frame`**
+drawn `fps`, MangoHud's present rate, and the subject's present mode beside it,
+plus **`cpu_ms_per_frame`**
 (all threads of the app and the X server) and **`gpu_ms_per_frame`** (from
 Linux DRM fdinfo `drm-engine-render`) as the per-frame cost across every
 subject. MangoHud

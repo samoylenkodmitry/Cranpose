@@ -348,11 +348,13 @@ pub struct PerfStart {
     #[serde(default)]
     pub confirmed: Vec<String>,
     // Subjects MangoHud logged no present of, with what it did in their
-    // processes, and subjects that drew on the CPU, with what showed it.
+    // processes, subjects that drew on the CPU, and each subject's present mode.
     #[serde(default)]
     pub no_presents: BTreeMap<String, String>,
     #[serde(default)]
     pub cpu_drawn: BTreeMap<String, String>,
+    #[serde(default)]
+    pub present_mode: BTreeMap<String, String>,
 }
 
 /// The starts a run measures of every subject in each round, each with its
@@ -559,6 +561,16 @@ impl PerfRun {
             .into_iter()
             .filter_map(|notes| notes.get(&subject.name).map(String::as_str))
             .collect()
+    }
+
+    // The graphics present mode recorded for `subject` in this start (e.g.
+    // `Vulkan FIFO` or `GL swap interval 1`).
+    pub(super) fn present_mode(&self, scenario: &str, start: &str, subject: usize) -> Option<&str> {
+        let subject = self.subjects.get(subject)?;
+        self.start(scenario, start)?
+            .present_mode
+            .get(&subject.name)
+            .map(String::as_str)
     }
 
     // The folder on the perf-data branch that holds MangoHud's raw log of

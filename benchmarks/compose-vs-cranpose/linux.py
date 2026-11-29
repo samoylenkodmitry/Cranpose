@@ -11,12 +11,12 @@ its OpenGL hooks to a GL one, and every leg records which one attached
 MangoHud's own settings, in `MANGOHUD_CONFIG` and no file: its HUD hidden
 (`no_display`), a log row for each frame (`log_interval=0`) in the leg's
 folder (`output_folder`), and one present setting for every app on a screen,
-written in the run's protocol. Each screen runs with each of `--presents`:
-with no wait for the display (`uncapped`: `vsync=1`, Vulkan's IMMEDIATE, and
-`gl_vsync=0`, swap interval 0), each framework still on its own frame clock,
-and at the display's refresh (`vsync`: `vsync=3`, FIFO, and `gl_vsync=1`), a
-screen of the run named `NAME-vsync`. The protocol names the display's mode
-by xrandr.
+written in the run's protocol. Each screen runs with each of `--presents`,
+`vsync` by default (at the display's refresh: `vsync=3`, Vulkan FIFO, and
+`gl_vsync=1`, GL swap interval 1), with optional no-wait legs (`uncapped`:
+`vsync=1`, Vulkan IMMEDIATE, and `gl_vsync=0`, swap interval 0), a screen of
+the run named `NAME-uncapped`. Each leg records its effective `present_mode`,
+and the protocol names the display's mode by xrandr.
 
 MangoHud 0.8.4 starts no log by itself while its HUD is hidden: its
 `autostart_log` waits for a HUD update that `no_display` skips. The harness
@@ -195,12 +195,12 @@ BUILT_VERSIONS = HERE / 'linux-versions.json'
 
 # The present setting every app gets, by MangoHud's options.
 PRESENT = {
-    'uncapped': {'options': ('vsync=1', 'gl_vsync=0'),
-                 'label': 'presents with no wait for the display: Vulkan IMMEDIATE, GL swap interval 0 (MangoHud '
-                          "vsync=1, gl_vsync=0), each framework on its own frame clock"},
     'vsync': {'options': ('vsync=3', 'gl_vsync=1'),
               'label': "presents at the display's refresh: Vulkan FIFO, GL swap interval 1 (MangoHud vsync=3, "
                        'gl_vsync=1)'},
+    'uncapped': {'options': ('vsync=1', 'gl_vsync=0'),
+                 'label': 'presents with no wait for the display: Vulkan IMMEDIATE, GL swap interval 0 (MangoHud '
+                          "vsync=1, gl_vsync=0), each framework on its own frame clock"},
 }
 
 # How often the harness looks for MangoHud's control socket of a new app, and
@@ -367,9 +367,35 @@ def report_refresh_hz(legs, xrandr_text):
 
 
 def screen_key(name, present):
-    """A screen's name in the run: a screen at the display's refresh is
-    `NAME-vsync`, so one run holds both present settings."""
-    return name if present == 'uncapped' else f'{name}-{present}'
+    """A screen's name in the run: vsync is the headline screen (`NAME`); an
+    explicit uncapped screen is `NAME-uncapped`, so one run can hold both."""
+    return name if present == 'vsync' else f'{name}-{present}'
+
+
+def present_mode_for(present, hooks, system, presents, is_cpu_drawn):
+    """The effective graphics present mode of one Linux leg, derived from
+    MangoHud's configured present setting, its attached hooks, and its logged
+    GPU renderer string."""
+    if is_cpu_drawn:
+        return 'CPU'
+    if not presents:
+        return 'unverified'
+    if 'vulkan' in hooks and 'gl' not in hooks:
+        api = 'vulkan'
+    elif 'gl' in hooks and 'vulkan' not in hooks:
+        api = 'gl'
+    elif 'vulkan' in hooks and 'gl' in hooks:
+        # wgpu apps probe EGL/GLX before picking Vulkan; Mesa's GL renderer
+        # string begins with `Mesa `, whereas Vulkan logs the VkPhysicalDevice
+        # name (`Intel(R) UHD Graphics 730 (ADL-S GT1)`).
+        api = 'gl' if (system.get('gpu') or '').startswith('Mesa ') else 'vulkan'
+    else:
+        api = None
+    if api == 'vulkan':
+        return 'Vulkan FIFO' if present == 'vsync' else 'Vulkan IMMEDIATE'
+    if api == 'gl':
+        return 'GL swap interval 1' if present == 'vsync' else 'GL swap interval 0'
+    return present
 
 
 def present_sentence(presents, names):
@@ -1152,6 +1178,7 @@ def measure(name, args, server, stage, label, home):
         'mangohud_attach': hooks, 'graphics_api': apis, 'window': window,
         'gpu_render_ms': render_ms, 'gpu_drivers': gpu_drivers,
         'drawn_on_cpu': is_cpu_drawn,
+        'present_mode': present_mode_for(args.present, hooks, system, len(presents), is_cpu_drawn),
         # The window manager left the window at another size than every
         # app asks for: a screen smaller than the window clamps it.
         'window_mismatch': window is not None and window != '{} x {}'.format(*desktop.DESKTOP_WINDOW),
@@ -1344,6 +1371,17 @@ def cpu_drawn(legs, apps, start):
     return reasons
 
 
+def present_modes(legs, apps, start):
+    """Per app with undisturbed legs of `start`, its recorded present mode."""
+    found = {}
+    for name in apps:
+        kept = kept_legs(legs, name, start)
+        modes = sorted({leg['present_mode'] for leg in kept if leg.get('present_mode')})
+        if modes:
+            found[name] = ' / '.join(modes)
+    return found
+
+
 def measure_starts(name, args, server, stage, round_index, idle, home, screen):
     """Both starts of `name` on the screen `args` names, into `screen`'s legs
     and failures; a start after one that failed fails for its reason."""
@@ -1417,7 +1455,8 @@ def screen_report(args, apps, screen, sizes=None):
                                'attempts': retried_attempts(legs, apps, start, screen['failures']),
                                'disturbers': disturbed_processes(legs, apps, start),
                                'no_presents': no_presents(legs, apps, start),
-                               'cpu_drawn': cpu_drawn(legs, apps, start)} for start in STARTS}}
+                               'cpu_drawn': cpu_drawn(legs, apps, start),
+                               'present_mode': present_modes(legs, apps, start)} for start in STARTS}}
 
 
 def unbuilt():
@@ -1459,9 +1498,9 @@ def main():
     parser.add_argument('--tier', type=int, default=16)
     parser.add_argument('--rounds', type=int, default=1)
     parser.add_argument('--run', type=float, default=10.0, help='seconds each launch is measured for, from its start')
-    parser.add_argument('--presents', type=lambda text: text.split(','), default=list(PRESENT),
+    parser.add_argument('--presents', type=lambda text: text.split(','), default=['vsync'],
                         help='the present settings each screen runs with, of ' + ', '.join(PRESENT) +
-                             "; a screen at the display's refresh is named NAME-vsync")
+                             '; vsync is the headline screen, uncapped is named NAME-uncapped')
     parser.add_argument('--display', default=os.environ.get('DISPLAY', ':0'))
     parser.add_argument('--xauthority', default=os.environ.get('XAUTHORITY', str(Path.home() / '.Xauthority')))
     parser.add_argument('--main', help='the commit the Cranpose app was built at, recorded with the run')
