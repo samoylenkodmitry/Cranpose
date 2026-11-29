@@ -244,6 +244,60 @@ fn a_shader_blind_to_its_input_size_draws_over_one_transparent_texel() {
     }
 }
 
+// More layer sizes than the renderer keeps transparent inputs for.
+const SIZES: u32 = 20;
+
+// A row of `SIZES` layers that `shader` alone draws, each one texel wider
+// than the one before it.
+fn row_of_sizes(shader: &RuntimeShader) -> (LayerNode, (u32, u32)) {
+    let mut x = 0.0;
+    let cells = (0..SIZES).map(|index| {
+        let width = 6.0 + index as f32;
+        let mut cell = shader.clone();
+        cell.set_float4(0, index as f32 / SIZES as f32, 0.0, 0.0, 0.0);
+        let layer = GraphicsLayer {
+            render_effect: Some(RenderEffect::runtime_shader(cell)),
+            ..GraphicsLayer::default()
+        };
+        let node = shared_test_support::layer_node(
+            Rect::from_size(cranpose_ui_graphics::Size::new(width, 12.0)),
+            ProjectiveTransform::translation(x, 0.0),
+            layer,
+            Vec::new(),
+        );
+        x += width;
+        RenderNode::Layer(Box::new(node))
+    });
+    let cells: Vec<RenderNode> = cells.collect();
+    let size = (x as u32, 12);
+    (support::page_graph(size.0, size.1, cells), size)
+}
+
+// Layers drawn by a shader blind to its input size read one transparent
+// texel whatever their sizes, so a page with more sizes than the renderer
+// keeps inputs for draws its steady frames with no new texture.
+#[test]
+fn layers_of_many_sizes_share_one_transparent_texel() {
+    let _lock = support::gpu_test_lock();
+    let (page, (width, height)) = row_of_sizes(&checker("many sizes", "input_size()"));
+    let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    for _ in 0..64 {
+        support::capture_graph(&mut renderer, &page, width, height);
+        if !renderer.needs_frame_warmup() {
+            break;
+        }
+    }
+    for frame in 0..3 {
+        support::capture_graph(&mut renderer, &page, width, height);
+        let stats = renderer.last_frame_stats().expect("frame statistics");
+        assert_eq!(
+            (stats.offscreen_acquires, stats.offscreen_news),
+            (0, 0),
+            "steady frame {frame} acquired textures for transparent inputs"
+        );
+    }
+}
+
 // The settled page of `page` in a fresh renderer with `limit`, and the
 // frames that filled cells: when each ended and how many it filled. A frame
 // that a held fill waits for comes at the time the renderer names.

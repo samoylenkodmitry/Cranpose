@@ -119,10 +119,17 @@ impl OffscreenTarget {
         (width as f32, height as f32)
     }
 
-    // `self` standing in for a transparent input of `texels`, or for none.
-    pub(crate) fn standing_for(mut self, texels: Option<(u32, u32)>) -> Self {
-        self.stands_for = texels;
-        self
+    // A target that reads the pixels of `self` and stands in for a
+    // transparent input of `texels`.
+    pub(crate) fn standing_in_for(&self, texels: (u32, u32)) -> Self {
+        Self {
+            view: self.view.clone(),
+            width: self.width,
+            height: self.height,
+            bytes_per_pixel: self.bytes_per_pixel,
+            cached_bind_group: OnceCell::new(),
+            stands_for: Some(texels),
+        }
     }
 
     pub(crate) fn format(&self) -> wgpu::TextureFormat {

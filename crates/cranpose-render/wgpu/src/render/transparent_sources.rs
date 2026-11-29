@@ -19,8 +19,14 @@ pub(crate) enum TransparentInput {
     Texel,
 }
 
-// The transparent inputs the renderer keeps, by layer size and kind.
-pub(super) type TransparentSources = HashMap<(u32, u32, TransparentInput), Rc<OffscreenTarget>>;
+// The transparent inputs the renderer keeps.
+#[derive(Default)]
+pub(super) struct TransparentSources {
+    // the one cleared texel that every texel input reads
+    texel: Option<OffscreenTarget>,
+    // the inputs by layer size and kind; a texel input shares `texel`
+    by_size: HashMap<(u32, u32, TransparentInput), Rc<OffscreenTarget>>,
+}
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -37,30 +43,50 @@ impl GpuRenderer {
         (width, height): (u32, u32),
         input: TransparentInput,
     ) -> Rc<OffscreenTarget> {
-        if let Some(source) = self.transparent_sources.get(&(width, height, input)) {
+        let key = (width, height, input);
+        if let Some(source) = self.transparent_sources.by_size.get(&key) {
             return Rc::clone(source);
         }
-        if self.transparent_sources.len() >= MAX_TRANSPARENT_SOURCES {
-            for (_, source) in self.transparent_sources.drain() {
-                if let Ok(target) = Rc::try_unwrap(source) {
-                    self.deferred_offscreen_releases
-                        .push(target.standing_for(None));
+        if self.transparent_sources.by_size.len() >= MAX_TRANSPARENT_SOURCES {
+            for ((_, _, input), source) in self.transparent_sources.by_size.drain() {
+                // a texel input owns no texture of its own
+                if input == TransparentInput::Sized
+                    && let Ok(target) = Rc::try_unwrap(source)
+                {
+                    self.deferred_offscreen_releases.push(target);
                 }
             }
         }
         let source = Rc::new(match input {
-            TransparentInput::Sized => self.acquire_retained_surface(width, height),
-            TransparentInput::Texel => self
-                .acquire_retained_surface(1, 1)
-                .standing_for(Some((width, height))),
+            TransparentInput::Sized => self.cleared_target(recorder, width, height),
+            TransparentInput::Texel => {
+                let texel = match self.transparent_sources.texel.take() {
+                    Some(texel) => texel,
+                    None => self.cleared_target(recorder, 1, 1),
+                };
+                let source = texel.standing_in_for((width, height));
+                self.transparent_sources.texel = Some(texel);
+                source
+            }
         });
+        self.transparent_sources
+            .by_size
+            .insert(key, Rc::clone(&source));
+        source
+    }
+
+    fn cleared_target<C: FrameCommandRecorder>(
+        &mut self,
+        recorder: &mut C,
+        width: u32,
+        height: u32,
+    ) -> OffscreenTarget {
+        let target = self.acquire_retained_surface(width, height);
         self.clear_target(
             recorder,
-            &source.view,
+            &target.view,
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         );
-        self.transparent_sources
-            .insert((width, height, input), Rc::clone(&source));
-        source
+        target
     }
 }

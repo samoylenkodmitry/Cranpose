@@ -7,7 +7,6 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use cranpose_core::collections::map::HashMap;
 use cranpose_render_common::{graph::quad_bounds, scene_store::SceneVersion};
 use cranpose_ui_graphics::{BlendMode, ImageSampling, Rect};
 use web_time::Instant;
@@ -858,7 +857,7 @@ impl GpuRenderer {
             damage: PresentDamage::default(),
             window_fill: None,
             gates: admission_gate::AdmissionGates::default(),
-            transparent_sources: HashMap::default(),
+            transparent_sources: transparent_sources::TransparentSources::default(),
             shadow_surfaces: shadow_cache::ShadowSurfaces::new(),
             frame_stats: gpu_stats::FrameStats::default(),
             history: FrameHistory::default(),
