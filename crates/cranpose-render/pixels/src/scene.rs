@@ -731,6 +731,14 @@ impl RasterScene {
             self.rewrite = Some(rewrite);
             return;
         }
+        self.append_item(item);
+    }
+
+    // Appends `item` when the scene builds anew or spills during a rewrite.
+    // Kept out of line of `push_item`, whose code the ESP32 holds in IRAM
+    // and runs mostly in the in-place rewrite path.
+    #[inline(never)]
+    pub(crate) fn append_item<T: SceneItem>(&mut self, item: T) {
         let (list, order) = T::lists(self);
         order.push(T::item(list.len()));
         list.push(item);

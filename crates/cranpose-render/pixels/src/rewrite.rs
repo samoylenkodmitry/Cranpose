@@ -236,9 +236,13 @@ impl Rewrite {
         self.spilled_at = Some(self.next);
     }
 
-    // Pushes `item` into the spill, where `place` sent it.
+    // Pushes `item` into the spill, where `place` sent it. A spill seldom
+    // runs, so it stays out of line of each item's push, whose code the ESP32
+    // holds in IRAM.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn spill<T: SceneItem>(&mut self, item: T) {
-        self.spill.push_item(item);
+        self.spill.append_item(item);
     }
 
     // Puts `record` in place of the old record where the subtree opens its
