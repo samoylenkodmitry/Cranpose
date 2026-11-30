@@ -23,13 +23,13 @@ impl LayoutNode {
 
     /// Replaces the node's modifier and updates its modifier chain, invalidating the work that the
     /// change affects.
+    #[inline(never)]
     pub fn set_modifier(&mut self, modifier: Modifier) {
         self.record_source_trace();
         // Unpack a packed modifier once for both the match check and any sync.
         modifier.with_elements(|elements| self.set_modifier_elements(&modifier, elements));
     }
 
-    #[inline(never)]
     fn set_modifier_elements(
         &mut self,
         modifier: &Modifier,
@@ -91,6 +91,7 @@ impl LayoutNode {
 
     // Reconciles the chain with `modifier` and an optional stack-held text tail.
     // Returns whether anything other than a draw-only update changed.
+    #[inline(never)]
     pub(super) fn sync_modifier_chain(
         &mut self,
         modifier: &Modifier,

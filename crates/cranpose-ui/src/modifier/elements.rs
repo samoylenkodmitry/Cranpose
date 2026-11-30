@@ -253,11 +253,11 @@ impl Modifier {
 
     // Calls `visit` with a contiguous slice of this modifier's elements without heap allocation.
     pub(crate) fn with_elements<R>(&self, visit: impl FnOnce(&[DynModifierElement]) -> R) -> R {
-        let mut scratch = ModifierElements::new();
+        let mut scratch = None;
         let slice: &[DynModifierElement] = match &self.kind {
             ModifierKind::Empty => &[],
             ModifierKind::Many(chain) => &chain.elements,
-            _ => self.elements_into(&mut scratch),
+            _ => self.elements_into(scratch.insert(ModifierElements::new())),
         };
         visit(slice)
     }

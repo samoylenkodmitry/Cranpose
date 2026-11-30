@@ -33,6 +33,7 @@ pub(crate) fn elements_match<'a>(
 
 // Whether `held` are `modifier`'s elements, one for one, as `rule` compares them,
 // and one element more after them.
+#[inline(never)]
 pub(crate) fn elements_match_but_last<'a>(
     held: impl ExactSizeIterator<Item = HeldElement<'a>>,
     modifier: &Modifier,

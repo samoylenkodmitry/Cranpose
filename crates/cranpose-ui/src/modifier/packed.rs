@@ -166,7 +166,7 @@ pub(super) enum Plain {
 }
 
 impl Plain {
-    #[inline(never)]
+    #[inline]
     pub(super) const fn encode(&self, out: &mut [u32; 5]) -> (u32, usize) {
         match self {
             Self::Background(Color(r, g, b, a)) => {
@@ -204,39 +204,32 @@ impl Plain {
     }
 }
 
-fn word(words: &[u32], index: usize) -> u32 {
-    words.get(index).copied().unwrap_or(0)
-}
-
-fn decode_element(tag: Tag, sub: u8, words: &[u32]) -> DynModifierElement {
+fn decode_element(tag: Tag, sub: u8, words: &[u32; 5]) -> DynModifierElement {
     match tag {
         Tag::Background => plain_element(&BackgroundElement::new(Color(
-            f32::from_bits(word(words, 0)),
-            f32::from_bits(word(words, 1)),
-            f32::from_bits(word(words, 2)),
-            f32::from_bits(word(words, 3)),
+            f32::from_bits(words[0]),
+            f32::from_bits(words[1]),
+            f32::from_bits(words[2]),
+            f32::from_bits(words[3]),
         ))),
         Tag::Corner => plain_element(&decode_corner_element(sub, words)),
         Tag::Size => plain_element(&decode_size_element(sub, words)),
-        Tag::Weight => plain_element(&WeightElement::new(
-            f32::from_bits(word(words, 0)),
-            sub != 0,
-        )),
+        Tag::Weight => plain_element(&WeightElement::new(f32::from_bits(words[0]), sub != 0)),
         Tag::Offset => plain_element(&OffsetElement::new(
-            f32::from_bits(word(words, 0)),
-            f32::from_bits(word(words, 1)),
+            f32::from_bits(words[0]),
+            f32::from_bits(words[1]),
             sub != 0,
         )),
         Tag::FractionalOffset => plain_element(&FractionalOffsetElement::new(
-            f32::from_bits(word(words, 0)),
-            f32::from_bits(word(words, 1)),
+            f32::from_bits(words[0]),
+            f32::from_bits(words[1]),
         )),
         Tag::Alignment => plain_element(&AlignmentElement::from_words(words)),
         Tag::FillFull | Tag::FillFraction => {
             let fraction = if matches!(tag, Tag::FillFull) {
                 1.0
             } else {
-                f32::from_bits(word(words, 0))
+                f32::from_bits(words[0])
             };
             plain_element(&decode_fill_element(sub, fraction))
         }
@@ -246,28 +239,28 @@ fn decode_element(tag: Tag, sub: u8, words: &[u32]) -> DynModifierElement {
     }
 }
 
-fn decode_corner_element(sub: u8, words: &[u32]) -> CornerShapeElement {
-    let w0 = f32::from_bits(word(words, 0));
+fn decode_corner_element(sub: u8, words: &[u32; 5]) -> CornerShapeElement {
+    let w0 = f32::from_bits(words[0]);
     let shape = if sub == 0 {
         RoundedCornerShape::new(w0, w0, w0, w0)
     } else {
         RoundedCornerShape::new(
             w0,
-            f32::from_bits(word(words, 1)),
-            f32::from_bits(word(words, 2)),
-            f32::from_bits(word(words, 3)),
+            f32::from_bits(words[1]),
+            f32::from_bits(words[2]),
+            f32::from_bits(words[3]),
         )
     };
     CornerShapeElement::new(shape)
 }
 
-fn decode_size_element(sub: u8, words: &[u32]) -> SizeElement {
+fn decode_size_element(sub: u8, words: &[u32; 5]) -> SizeElement {
     if sub >= 3 {
         return SizeElement::from_words(words);
     }
-    let w0 = f32::from_bits(word(words, 0));
+    let w0 = f32::from_bits(words[0]);
     let (width, height) = match sub {
-        0 => (Some(w0), Some(f32::from_bits(word(words, 1)))),
+        0 => (Some(w0), Some(f32::from_bits(words[1]))),
         1 => (Some(w0), None),
         _ => (None, Some(w0)),
     };
@@ -291,19 +284,19 @@ fn decode_intrinsic_element(sub: u8) -> IntrinsicSizeElement {
     }
 }
 
-fn decode_padding_element(sub: u8, words: &[u32]) -> PaddingElement {
-    let w0 = f32::from_bits(word(words, 0));
+fn decode_padding_element(sub: u8, words: &[u32; 5]) -> PaddingElement {
+    let w0 = f32::from_bits(words[0]);
     let (left, top, right, bottom) = match sub {
         0 => (w0, w0, w0, w0),
         1 => {
-            let v = f32::from_bits(word(words, 1));
+            let v = f32::from_bits(words[1]);
             (w0, v, w0, v)
         }
         _ => (
             w0,
-            f32::from_bits(word(words, 1)),
-            f32::from_bits(word(words, 2)),
-            f32::from_bits(word(words, 3)),
+            f32::from_bits(words[1]),
+            f32::from_bits(words[2]),
+            f32::from_bits(words[3]),
         ),
     };
     PaddingElement::new(EdgeInsets::from_components(left, top, right, bottom))
@@ -407,7 +400,7 @@ const _: () = assert!(size_of::<Packed>() == 32);
 
 // Runtime word copy with fixed arms for common plain element sizes (1, 2, 4, 5)
 // so LLVM keeps writes in registers instead of emitting a variable-length `memcpy`.
-#[inline(never)]
+#[inline]
 fn write_words(dst: &mut [u32; PACKED_WORDS], at: usize, src: &[u32], count: usize) {
     let Some(dst) = dst.get_mut(at..at + count) else {
         return;
@@ -574,8 +567,7 @@ impl Packed {
     pub(super) fn unpack_into(&self, dst: &mut ModifierElements) {
         let mut ops_bits = self.meta();
         let mut word_offset = 0;
-        let remaining = self.len();
-        for _ in 0..remaining {
+        while ops_bits != 0 {
             let code = (ops_bits & OP_MASK) as usize;
             ops_bits >>= OP_BITS;
             let Some(tag) = TAG_TABLE[code >> SUB_BITS] else {
@@ -587,7 +579,11 @@ impl Packed {
                 break;
             };
             word_offset += count;
-            dst.push(decode_element(tag, sub, words));
+            let mut buf = [0u32; 5];
+            for (slot, &word) in buf.iter_mut().zip(words) {
+                *slot = word;
+            }
+            dst.push(decode_element(tag, sub, &buf));
         }
     }
 }
