@@ -76,6 +76,10 @@ make_repo() {
         git config user.name "Test"
         git config user.email "test@example.com"
         git config commit.gpgsign false
+        git config tag.gpgSign false
+        git config tag.forceSignAnnotated false
+        git config push.followTags false
+        git config core.hooksPath /dev/null
         cat > Cargo.toml <<'TOML'
 [workspace.package]
 version = "0.29.0"
@@ -373,5 +377,48 @@ make_repo "$T8"
     grep -qx "should_publish=true" "$out" || fail "manual dispatch on bumped tag did not set should_publish"
 )
 pass "manual dispatch refuses unbumped metadata and accepts already-bumped tags"
+
+# 11. Runner global gitconfig with commit/tag GPG signing and dumb terminal does
+#     not block release_sync.sh from committing or moving the lightweight tag.
+T9="$TMP/t9"
+make_repo "$T9"
+cat > "$T9/global.gitconfig" <<'CFG'
+[commit]
+	gpgsign = true
+[tag]
+	gpgSign = true
+	forceSignAnnotated = true
+[push]
+	followTags = true
+CFG
+(
+    cd "$T9/work"
+    git tag v0.29.1 HEAD
+    git push origin refs/tags/v0.29.1 >/dev/null 2>&1
+    git config --unset commit.gpgsign
+    git config --unset tag.gpgSign
+    git config --unset tag.forceSignAnnotated
+    git config --unset push.followTags
+    git config --unset core.hooksPath
+
+    out="$T9/out"
+    env -u EDITOR -u VISUAL \
+        TERM=dumb \
+        GIT_CONFIG_GLOBAL="$T9/global.gitconfig" \
+        GIT_CONFIG_NOSYSTEM=1 \
+        SEMVER_LOG="$T9/semver.log" \
+        CI_CHECK_LOG="$T9/ci.log" \
+        TAG_NAME=v0.29.1 \
+        DEFAULT_BRANCH=main \
+        IS_TAG_PUSH=true \
+        GITHUB_OUTPUT="$out" \
+        RELEASE_SYNC_CHECK_CI_CMD="$CI_GREEN" \
+        RELEASE_SYNC_BUMP_CMD="$BUMP" \
+        RELEASE_SYNC_SEMVER_CMD="$SEMVER_OK" \
+        GIT_RETRY_DELAY_SECS=0 \
+        bash "$SYNC" >"$T9/sync.log" 2>&1 || { cat "$T9/sync.log" >&2; fail "global gpgsign: sync failed"; }
+    grep -qx "should_publish=true" "$out" || fail "global gpgsign: should_publish not set"
+)
+pass "release_sync ignores global commit/tag GPG signing on headless runners"
 
 echo "release_sync: all checks passed"

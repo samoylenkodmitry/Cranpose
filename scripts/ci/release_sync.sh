@@ -139,9 +139,14 @@ run_semver_gate() {
 configure_bot_git() {
     git config user.name "github-actions[bot]"
     git config user.email "github-actions[bot]@users.noreply.github.com"
-    # A runner whose git carries commit.gpgsign=true makes this bot commit reach
-    # for a human's key; the bot has no key and wants none.
+    # A self-hosted runner's ~/.gitconfig may enable commit/tag GPG signing,
+    # repo hooksPath, or followTags; the release bot has no signing key and
+    # pushes only the explicit refspecs below.
     git config commit.gpgsign false
+    git config tag.gpgSign false
+    git config tag.forceSignAnnotated false
+    git config push.followTags false
+    git config core.hooksPath /dev/null
 }
 
 "$GIT_RETRY" fetch origin "$default_branch"
