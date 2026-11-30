@@ -79,9 +79,37 @@ fn record_stroke_outline(
 ) {
     let mut outline = crate::thread_state::with(|state| state.stroke_outline.take());
     outline.clear();
-    for_each_line(path, stroke, dash, |line| outline.add_line(line));
+    for contour in path.contours() {
+        if let Some(dash) = dash {
+            for_each_contour_dash(contour, dash, |piece| outline.add_polyline(piece, stroke));
+        } else if !contour.closed {
+            outline.add_polyline(&contour.points, stroke);
+        } else {
+            crate::for_each_stroke_line(&contour.points, true, stroke, |line| {
+                outline.add_line(line);
+            });
+        }
+    }
     record_path_fill(recording, size, outline.contours(), brush, blend_mode);
     crate::thread_state::with(|state| state.stroke_outline.replace(outline));
+}
+
+fn for_each_contour_dash(
+    contour: &PathContour,
+    dash: DashPathEffect,
+    mut piece: impl FnMut(&[Point]),
+) {
+    let closing = contour
+        .closed
+        .then(|| contour.points.first().copied())
+        .flatten();
+    let points: std::borrow::Cow<'_, [Point]> = match closing {
+        Some(first) => {
+            std::borrow::Cow::Owned(contour.points.iter().copied().chain([first]).collect())
+        }
+        None => std::borrow::Cow::Borrowed(&contour.points),
+    };
+    dash.for_each_dash(&points, &mut piece);
 }
 
 // Calls `line` with each line a stroke of `path` draws, dashed by `dash`.
@@ -96,17 +124,7 @@ fn for_each_line(
             crate::for_each_stroke_line(&contour.points, contour.closed, stroke, &mut line);
             continue;
         };
-        let closing = contour
-            .closed
-            .then(|| contour.points.first().copied())
-            .flatten();
-        let points: std::borrow::Cow<'_, [Point]> = match closing {
-            Some(first) => {
-                std::borrow::Cow::Owned(contour.points.iter().copied().chain([first]).collect())
-            }
-            None => std::borrow::Cow::Borrowed(&contour.points),
-        };
-        dash.for_each_dash(&points, |piece| {
+        for_each_contour_dash(contour, dash, |piece| {
             crate::for_each_stroke_line(piece, false, stroke, &mut line);
         });
     }
@@ -164,6 +182,18 @@ pub(crate) fn record_vector_path(
         return;
     }
 
+    // Keep solid opacity on DrawPrimitive::Image rather than baking it into
+    // the cached Alpha8 coverage mask so opacity animations reuse the same
+    // rasterized mask and GPU texture.
+    let opaque_brush;
+    let (mask_brush, image_alpha) = match brush {
+        Brush::Solid(color) => {
+            opaque_brush = Brush::Solid(color.with_alpha(1.0));
+            (&opaque_brush, color.3.clamp(0.0, 1.0))
+        }
+        other => (other, 1.0),
+    };
+
     let rect = vector_mask_rect(bounds);
     for_each_mask_tile(rect, |tile| {
         let origin = Point::new(tile.x, tile.y);
@@ -171,12 +201,12 @@ pub(crate) fn record_vector_path(
             (tile.width * VECTOR_PATH_SUPERSAMPLE).ceil().max(1.0) as usize,
             (tile.height * VECTOR_PATH_SUPERSAMPLE).ceil().max(1.0) as usize,
         );
-        let key = vector_path_mask_key(path, origin, mask_size, brush, brush_rect, side);
+        let key = vector_path_mask_key(path, origin, mask_size, mask_brush, brush_rect, side);
         let image = match vector_path_mask_cache_get(key) {
             Some(image) => image,
             None => {
                 let Some(image) =
-                    rasterize_vector_path(path, brush, brush_rect, origin, mask_size, side)
+                    rasterize_vector_path(path, mask_brush, brush_rect, origin, mask_size, side)
                 else {
                     return;
                 };
@@ -188,7 +218,7 @@ pub(crate) fn record_vector_path(
         let image = DrawPrimitive::Image {
             rect: tile,
             image,
-            alpha: 1.0,
+            alpha: image_alpha,
             color_filter: None,
             sampling: ImageSampling::Linear,
             src_rect: None,

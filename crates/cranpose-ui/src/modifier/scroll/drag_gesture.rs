@@ -131,6 +131,7 @@ where
             reverse_input,
             motion_context.overscroll(),
             motion_context.clone(),
+            scope.node_id(),
         );
         let guard = guard.clone();
         let lifetime = ScrollGestureLifetime {
@@ -206,4 +207,28 @@ where
                 .await;
         }
     })
+}
+
+fn claim_scroll_pointer(node_id: Option<cranpose_core::NodeId>, pointer: PointerId) {
+    if let (Some(context), Some(node_id)) = (crate::render_state::current_app_context(), node_id) {
+        context.claim_pointer_keeping_owner(node_id, pointer);
+    }
+}
+
+impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
+    pub(super) fn claim_pointer(&self, pointer: PointerId) {
+        claim_scroll_pointer(self.node_id.get(), pointer);
+    }
+
+    pub(super) fn apply_overscroll_candidate(&self, delta: f32, pointer: PointerId) -> bool {
+        if self.gesture_state.borrow().disposed {
+            return false;
+        }
+        let consumed = self.apply_overscroll_delta(delta);
+        if consumed {
+            self.gesture_state.borrow_mut().is_overscrolling = true;
+            self.claim_pointer(pointer);
+        }
+        consumed
+    }
 }

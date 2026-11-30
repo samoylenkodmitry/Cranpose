@@ -80,6 +80,12 @@ impl IndependentPointers {
         let index = self.0.iter().position(|pointer| pointer.id == id)?;
         Some(self.0.swap_remove(index))
     }
+
+    pub(super) fn retain_hovered(&mut self, id: PointerId, keep: impl Fn(NodeId) -> bool) {
+        if let Some(state) = self.find_mut(id) {
+            state.hovered.retain(|&node| keep(node));
+        }
+    }
 }
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per shell concern")]

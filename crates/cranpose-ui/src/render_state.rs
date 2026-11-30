@@ -16,6 +16,7 @@ mod draw_observation;
 mod geometry_scene_nodes;
 pub(crate) mod measure_reads;
 mod noted_scene_nodes;
+mod pointer_claim;
 mod trim;
 
 use dirty_node_set::DirtyNodeSet;
@@ -32,6 +33,7 @@ pub(crate) use draw_observation::{
 pub use draw_observation::{request_current_draw_redraw, retire_draw_observations};
 pub use geometry_scene_nodes::{GeometrySceneNodes, MovedSceneNode};
 use noted_scene_nodes::NotedSceneNodes;
+pub use pointer_claim::{PointerClaim, PointerClaimKind};
 
 struct RenderState {
     layout_repasses: RefCell<DirtyNodeSet>,
@@ -77,7 +79,7 @@ pub struct AppContext {
     layout_node_registry: crate::widgets::nodes::LayoutNodeRegistryState,
     pointer_dispatch: crate::dirty_node_queue::DirtyNodeQueue,
     mouse_input: crate::mouse_input::MouseInputQueue,
-    pointer_claim: Cell<Option<(NodeId, cranpose_foundation::PointerId)>>,
+    pointer_claim: Cell<Option<PointerClaim>>,
     focus_dispatch: crate::focus_dispatch::FocusInvalidationState,
     modal: crate::modal::ModalState,
     modal_nodes: crate::modal_nodes::ModalNodes,
@@ -224,17 +226,6 @@ impl AppContext {
     #[doc(hidden)]
     pub fn take_mouse_move(&self) -> Option<crate::mouse_input::MouseMoveRequest> {
         self.mouse_input.take()
-    }
-
-    // Gives the rest of the press that `pointer` holds to `node` alone.
-    pub(crate) fn claim_pointer(&self, node: NodeId, pointer: cranpose_foundation::PointerId) {
-        self.pointer_claim.set(Some((node, pointer)));
-    }
-
-    /// Takes the node and the pointer of a claim made since the last call.
-    #[doc(hidden)]
-    pub fn take_pointer_claim(&self) -> Option<(NodeId, cranpose_foundation::PointerId)> {
-        self.pointer_claim.take()
     }
 
     /// The window roots attached in this context.

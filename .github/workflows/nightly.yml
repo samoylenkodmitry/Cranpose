@@ -566,6 +566,8 @@ jobs:
         run: just steady-ledger
       - name: Arena occlusion-cut scan benchmark
         run: just bench-occlusion-cut-scan --warmup=4 --frames=20
+      - name: Scrolled charts wheel and hover-fade benchmark
+        run: just bench-scrolled-charts --wheel-frames=60 --hover-frames=30
       - name: Video player steady-frame allocations and 100-swipe feed memory gate
         run: just test-player-memory
 

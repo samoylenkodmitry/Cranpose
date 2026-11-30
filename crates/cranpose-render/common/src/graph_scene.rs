@@ -473,12 +473,14 @@ impl HitRegion {
     }
 }
 
-fn is_terminal_pointer_event(kind: PointerEventKind) -> bool {
-    matches!(kind, PointerEventKind::Up | PointerEventKind::Cancel)
+fn delivers_after_consumption(event: &PointerEvent) -> bool {
+    matches!(event.kind, PointerEventKind::Up | PointerEventKind::Cancel)
+        || (event.kind == PointerEventKind::Move
+            && event.buttons != cranpose_foundation::PointerButtons::NONE)
 }
 
 fn should_skip_consumed_event(event: &PointerEvent) -> bool {
-    event.is_consumed() && !is_terminal_pointer_event(event.kind)
+    event.is_consumed() && !delivers_after_consumption(event)
 }
 
 impl HitTestTarget for HitRegion {

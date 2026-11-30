@@ -4552,20 +4552,17 @@ fn dispatch_mouse_wheel(
     cursor_position: Option<(f32, f32)>,
     delta: winit::event::MouseScrollDelta,
 ) -> bool {
-    let cursor_dirty = if let Some((x, y)) = cursor_position {
-        surface.set_cursor(x, y)
-    } else {
-        false
-    };
-
-    let scroll_dirty = platform.scroll_delta(delta).is_some_and(|logical_delta| {
-        surface.wheel_scrolled(crate::winit_wheel::wheel_scroll_from_winit(
+    platform.scroll_delta(delta).is_some_and(|logical_delta| {
+        let wheel = crate::winit_wheel::wheel_scroll_from_winit(
             logical_delta,
             current_modifiers,
             wheel_uptime_millis(),
-        ))
-    });
-    cursor_dirty || scroll_dirty
+        );
+        match cursor_position {
+            Some((x, y)) => surface.wheel_scrolled_at(x, y, wheel),
+            None => surface.wheel_scrolled(wheel),
+        }
+    })
 }
 
 fn wheel_uptime_millis() -> u64 {

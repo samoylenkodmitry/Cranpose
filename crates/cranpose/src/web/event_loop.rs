@@ -216,8 +216,7 @@ fn attach_dom_listeners(
                 wheel_uptime_millis(),
             );
             if let Ok(mut app_mut) = app.try_borrow_mut() {
-                app_mut.set_cursor(logical.x, logical.y);
-                if app_mut.wheel_scrolled(wheel) {
+                if app_mut.wheel_scrolled_at(logical.x, logical.y, wheel) {
                     event.prevent_default();
                 }
                 request_frame();

@@ -63,3 +63,7 @@ harness = false
 [[bench]]
 name = "subcompose_chain"
 harness = false
+
+[[bench]]
+name = "scrolled_charts"
+harness = false

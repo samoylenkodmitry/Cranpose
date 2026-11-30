@@ -55,6 +55,7 @@ mod render_invalidation_test;
 mod robot_input;
 mod scene_facing;
 mod scope_reads_test;
+mod scroll_gesture_order_test;
 mod scroll_in_progress_test;
 mod secure_text_field_test;
 mod seekable_crossfade_test;

@@ -364,9 +364,12 @@ impl ModifierNodeSlices {
     /// Consumed events stop propagation except for release and cancellation,
     /// which reach every handler so each can finish its active interaction.
     pub fn dispatch_pointer_event(&self, event: PointerEvent) {
-        let terminal = matches!(event.kind, PointerEventKind::Up | PointerEventKind::Cancel);
+        let deliver_consumed =
+            matches!(event.kind, PointerEventKind::Up | PointerEventKind::Cancel)
+                || (event.kind == PointerEventKind::Move
+                    && event.buttons != cranpose_foundation::PointerButtons::NONE);
         for handler in self.pointer_inputs() {
-            if event.is_consumed() && !terminal {
+            if event.is_consumed() && !deliver_consumed {
                 break;
             }
             handler(event.clone());

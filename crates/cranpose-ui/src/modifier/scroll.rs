@@ -76,16 +76,12 @@ impl WheelSettleWatcher {
 
 struct ScrollGestureDetector<S: ScrollTarget> {
     gesture_state: Rc<RefCell<ScrollGestureState>>,
-
     scroll_target: S,
-
     axis: Axis,
-
     reverse_scrolling: bool,
-
     overscroll: crate::scroll::OverscrollEffect,
-
     motion_context: ScrollMotionContext,
+    node_id: Rc<Cell<Option<NodeId>>>,
 }
 
 impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
@@ -96,6 +92,7 @@ impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
         reverse_scrolling: bool,
         overscroll: crate::scroll::OverscrollEffect,
         motion_context: ScrollMotionContext,
+        node_id: Rc<Cell<Option<NodeId>>>,
     ) -> Self {
         Self {
             gesture_state,
@@ -104,6 +101,7 @@ impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
             reverse_scrolling,
             overscroll,
             motion_context,
+            node_id,
         }
     }
 
@@ -192,6 +190,7 @@ impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
                     gs.is_dragging = true;
                     self.scroll_target.set_dragging(true);
                     self.motion_context.set_active(true);
+                    self.claim_pointer(event.id);
                 } else if self.scroll_target.can_scroll() {
                     edge_candidate = true;
                 }
@@ -221,7 +220,10 @@ impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
             drop(gs);
             let delta = self.toward_target(incremental_delta);
             let detector = self.clone_for_watcher();
-            event.defer_post_dispatch_action(move || detector.apply_overscroll_candidate(delta));
+            let pointer = event.id;
+            event.defer_post_dispatch_action(move || {
+                detector.apply_overscroll_candidate(delta, pointer)
+            });
             false
         } else {
             false
@@ -243,17 +245,6 @@ impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
             || (overscroll.offset() - before_overscroll).abs() > 0.001;
         if !consumed {
             self.motion_context.set_active(false);
-        }
-        consumed
-    }
-
-    fn apply_overscroll_candidate(&self, delta: f32) -> bool {
-        if self.gesture_state.borrow().disposed {
-            return false;
-        }
-        let consumed = self.apply_overscroll_delta(delta);
-        if consumed {
-            self.gesture_state.borrow_mut().is_overscrolling = true;
         }
         consumed
     }
@@ -438,6 +429,7 @@ impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
             reverse_scrolling: self.reverse_scrolling,
             overscroll: self.overscroll.clone(),
             motion_context: self.motion_context.clone(),
+            node_id: Rc::clone(&self.node_id),
         }
     }
 }
