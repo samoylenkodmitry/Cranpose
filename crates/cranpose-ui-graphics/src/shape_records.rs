@@ -212,20 +212,16 @@ impl ShapeRecords {
         }
     }
 
-    // Appends rows for a plain run after reserving once, avoiding per-row
-    // iterator/capacity checks on hot trapezoid runs.
+    // Appends rows for a plain run via `ExactSizeIterator`, so each column
+    // reserves once and writes with no per-row capacity checks.
     #[inline]
-    pub(crate) fn push_rows_from<T>(
+    pub(crate) fn extend_rows(
         &mut self,
-        items: &[T],
-        mut make: impl FnMut(&T) -> (ShapeRecordBody, ShapeRecordCurve),
+        bodies: impl ExactSizeIterator<Item = ShapeRecordBody>,
+        curves: impl ExactSizeIterator<Item = ShapeRecordCurve>,
     ) {
-        self.reserve(items.len());
-        for item in items {
-            let (body, curve) = make(item);
-            self.bodies.push(body);
-            self.curves.push(curve);
-        }
+        self.bodies.extend(bodies);
+        self.curves.extend(curves);
     }
 
     // A row with no line or arc arguments to keep, as every row of a run is.

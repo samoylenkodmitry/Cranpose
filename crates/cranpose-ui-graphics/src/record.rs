@@ -1100,7 +1100,6 @@ impl ShapeRecorder {
             },
         );
         let brush = (handle, color);
-        self.tables.shapes.reserve(trapezoids.len());
         RowRun::new(blend, shading).push_trapezoids(self, trapezoids, brush, flags, radii);
     }
 

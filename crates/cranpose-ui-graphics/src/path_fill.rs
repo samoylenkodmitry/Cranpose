@@ -173,6 +173,18 @@ impl Edge {
             self.y0 + (x - self.x0) * (self.y1 - self.y0) / (self.x1 - self.x0)
         }
     }
+
+    // Its y at `x` when `self.x0 <= x <= self.x1` already holds.
+    #[inline]
+    fn y_within(&self, x: f32) -> f32 {
+        if self.x1 <= x {
+            self.y1
+        } else if self.y0.to_bits() == self.y1.to_bits() {
+            self.y0
+        } else {
+            self.y0 + (x - self.x0) * (self.y1 - self.y0) / (self.x1 - self.x0)
+        }
+    }
 }
 
 /// An edge across one slice: its y at the slice's left and right sides.
@@ -283,7 +295,8 @@ impl PathSlicer {
         let last_neg = neg[neg.len() - 1];
         let end_edges = usize::from(first_pos.x < first_neg.x || first_neg.x < first_pos.x)
             + usize::from(last_pos.x < last_neg.x || last_neg.x < last_pos.x);
-        if pos_edges + neg_edges + end_edges > MAX_EDGES {
+        let total_edges = pos_edges + neg_edges + end_edges;
+        if total_edges > MAX_EDGES {
             return None;
         }
         let pos_chain = SideChain {
@@ -300,7 +313,7 @@ impl PathSlicer {
             tail: (last_neg.x < last_pos.x).then_some((last_neg, last_pos)),
             winding: -1,
         };
-        self.slice_edge_pair(pos_chain, neg_chain)
+        self.slice_edge_pair(pos_chain, neg_chain, total_edges)
             .then_some(&self.slices)
     }
 
@@ -320,12 +333,13 @@ impl PathSlicer {
         {
             return ChainSlicing::NotMonotone;
         }
-        if self.edges.len() + self.active.len() > MAX_EDGES {
+        let total_edges = self.edges.len() + self.active.len();
+        if total_edges > MAX_EDGES {
             return ChainSlicing::Unsliceable;
         }
         let edges = std::mem::take(&mut self.edges);
         let active = std::mem::take(&mut self.active);
-        let ok = self.slice_edge_pair(edges.iter().copied(), active.iter().copied());
+        let ok = self.slice_edge_pair(edges.iter().copied(), active.iter().copied(), total_edges);
         self.edges = edges;
         self.active = active;
         if ok {
@@ -339,8 +353,10 @@ impl PathSlicer {
         &mut self,
         mut first_edges: impl Iterator<Item = Edge>,
         mut second_edges: impl Iterator<Item = Edge>,
+        expected_slices: usize,
     ) -> bool {
         self.slices.clear();
+        self.slices.reserve(expected_slices);
         let (Some(mut a), Some(mut b)) = (first_edges.next(), second_edges.next()) else {
             return true;
         };
@@ -349,25 +365,35 @@ impl PathSlicer {
         let mut b_start = b.y_at(left);
         let mut previous_sliced = false;
         loop {
-            let next = a.x1.min(b.x1);
-            let a_end = if a.x1 <= next { a.y1 } else { a.y_at(next) };
-            let b_end = if b.x1 <= next { b.y1 } else { b.y_at(next) };
-            let (top, bottom, cut) = ordered_pair(
-                Crossing {
-                    edge: a,
-                    start: a_start,
-                    end: a_end,
-                },
-                Crossing {
-                    edge: b,
-                    start: b_start,
-                    end: b_end,
-                },
-                left,
-                next,
-            );
+            let next = if a.x1 < b.x1 { a.x1 } else { b.x1 };
+            let a_end = a.y_within(next);
+            let b_end = b.y_within(next);
+            // Inline the common non-crossing case to avoid constructing and
+            // copying `Crossing` structs on every slice of chart fills/strokes.
+            let (top_start, top_end, bottom_start, bottom_end, cut) =
+                if b_start + TOLERANCE < a_start && b_end <= a_end + TOLERANCE {
+                    (b_start, b_end, a_start, a_end, None)
+                } else if a_start + TOLERANCE < b_start && a_end <= b_end + TOLERANCE {
+                    (a_start, a_end, b_start, b_end, None)
+                } else {
+                    let (top, bottom, cut) = ordered_pair(
+                        Crossing {
+                            edge: a,
+                            start: a_start,
+                            end: a_end,
+                        },
+                        Crossing {
+                            edge: b,
+                            start: b_start,
+                            end: b_end,
+                        },
+                        left,
+                        next,
+                    );
+                    (top.start, top.end, bottom.start, bottom.end, cut)
+                };
             let right = cut.unwrap_or(next);
-            let sliced = top.start != bottom.start || top.end != bottom.end;
+            let sliced = top_start != bottom_start || top_end != bottom_end;
             if sliced {
                 if previous_sliced && let Some(previous) = self.slices.last_mut() {
                     previous.open_right = false;
@@ -375,8 +401,8 @@ impl PathSlicer {
                 self.slices.push(Trapezoid {
                     left,
                     right,
-                    top: [top.start, top.end],
-                    bottom: [bottom.start, bottom.end],
+                    top: [top_start, top_end],
+                    bottom: [bottom_start, bottom_end],
                     open_left: !previous_sliced,
                     open_right: true,
                 });

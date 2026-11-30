@@ -146,6 +146,8 @@ impl StrokeOutline {
         let mut prev_pt = first;
         self.pos_side.clear();
         self.neg_side.clear();
+        self.pos_side.reserve(points.len());
+        self.neg_side.reserve(points.len());
 
         let mut push_segment = |seg: Segment| {
             match prev_seg {
@@ -337,6 +339,17 @@ fn push_join(
             (prev.across.y + next.across.y) * inv,
         )
     });
+    let inner_fits =
+        inv_denom.is_some_and(|inv| half * cross.abs() * inv <= prev.length.min(next.length));
+    if join == StrokeJoin::Miter
+        && denom >= MIN_MITER_DENOM
+        && inner_fits
+        && let Some(m) = miter
+    {
+        pos_side.push(offset(pivot, m));
+        neg_side.push(pivot - m);
+        return;
+    }
 
     // `cross < 0`: pos_side (+across) is outer, neg_side (-across) is inner.
     // `cross > 0`: neg_side (-across) is outer, pos_side (+across) is inner.
@@ -375,8 +388,6 @@ fn push_join(
 
     // On the inner side, use the exact miter intersection when it stays
     // within both adjacent segments; otherwise bevel across the corner.
-    let inner_fits =
-        inv_denom.is_some_and(|inv| half * cross.abs() * inv <= prev.length.min(next.length));
     if inner_fits && let Some(m) = outer_m {
         inner.push(pivot - m);
     } else {
