@@ -92,13 +92,16 @@ impl ArenaStaging {
             self.draws.push(RunDrawCall::new(segment));
         }
         let placement_data = &self.placements[placement as usize];
-        if self.cut.may_lay(&self.bodies, placement_data, segment) {
+        if let Some(first) = self
+            .cut
+            .first_eligible(&self.bodies, placement_data, segment)
+        {
             let draw_index = self.draws.len() - 1;
             let fill = (fill_tracking == FillTracking::On).then_some(&mut self.fill);
             self.cut.lay(
                 (&mut self.bodies, &self.curves, placement_data),
                 (&mut self.draws, draw_index),
-                segment,
+                (segment, first),
                 fill,
             );
         }

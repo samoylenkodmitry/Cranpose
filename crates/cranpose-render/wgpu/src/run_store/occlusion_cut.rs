@@ -140,44 +140,43 @@ impl OcclusionCut {
     }
 
     // Fast filter run inline at `push_draw`: rejects segments with no fills,
-    // turned placements, and segments whose records are all smaller than
-    // `OCCLUDER_MIN_AREA` before entering the outlined `lay` path.
+    // turned placements, and segments with no eligible fill of at least
+    // `OCCLUDER_MIN_AREA`, returning the index of the first eligible fill so
+    // `lay` starts there and reads each body at most once.
     #[inline]
-    pub(super) fn may_lay(
+    pub(super) fn first_eligible(
         &self,
         bodies: &[ShapeRecordBody],
         placement: &PlacementData,
         segment: &DrawnSegment,
-    ) -> bool {
+    ) -> Option<usize> {
         if self.left_out
             || segment.kinds & FILL_KIND_BIT == 0
             || placement.flags & PLACEMENT_TURNED != 0
         {
-            return false;
+            return None;
         }
-        if segment.occluders {
-            return true;
+        let start = segment.records.start as usize;
+        let end = segment.records.end as usize;
+        for (offset, body) in bodies[start..end].iter().enumerate() {
+            if is_eligible_fill(body, segment.kinds) {
+                return Some(start + offset);
+            }
         }
-        bodies[segment.records.start as usize..segment.records.end as usize]
-            .iter()
-            .any(|body| {
-                let [_, _, width, height] = body.rect;
-                width > 0.0 && height > 0.0 && width * height >= OCCLUDER_MIN_AREA
-            })
+        None
     }
 
-    // Cuts what each of `segment`'s records, just laid under `placement`,
-    // hides of the fills laid before it, then keeps it for the records after
-    // it. `draw_index` is the chunk's draw that holds them.
+    // Cuts what each of `segment`'s records from `first_index` on, just laid
+    // under `placement`, hides of the fills laid before it, then keeps it for
+    // the records after it. `draw_index` is the chunk's draw that holds them.
     #[inline(never)]
     pub(super) fn lay(
         &mut self,
         (bodies, curves, placement): (&mut [ShapeRecordBody], &[ShapeRecordCurve], &PlacementData),
         (draws, draw_index): (&mut [RunDrawCall], usize),
-        segment: &DrawnSegment,
+        (segment, first_index): (&DrawnSegment, usize),
         mut fill: Option<&mut ShapeFill>,
     ) {
-        let all_fills = segment.kinds == FILL_KIND_BIT;
         let can_hide = segment.key.blend_mode == BlendMode::SrcOver
             && segment.occluders
             && placement_can_occlude(placement);
@@ -189,15 +188,12 @@ impl OcclusionCut {
             let [x, y, width, height] = placement.clip;
             DeviceRect([x, y, x + width, y + height])
         });
-        for index in segment.records.start as usize..segment.records.end as usize {
+        for index in first_index..segment.records.end as usize {
             let body = &bodies[index];
+            if index != first_index && !is_eligible_fill(body, segment.kinds) {
+                continue;
+            }
             let [x, y, width, height] = body.rect;
-            if width <= 0.0 || height <= 0.0 || width * height < OCCLUDER_MIN_AREA {
-                continue;
-            }
-            if !all_fills && record_fragment_kind(body.flags) != FRAGMENT_KIND_FILL {
-                continue;
-            }
             let rect = DeviceRect([
                 (x + dx) * scale,
                 (y + dy) * scale,
@@ -323,6 +319,15 @@ impl OcclusionCut {
         self.head = 0;
         self.len = write;
     }
+}
+
+#[inline]
+fn is_eligible_fill(body: &ShapeRecordBody, kinds: u8) -> bool {
+    let [_, _, width, height] = body.rect;
+    width > 0.0
+        && height > 0.0
+        && width * height >= OCCLUDER_MIN_AREA
+        && (kinds == FILL_KIND_BIT || record_fragment_kind(body.flags) == FRAGMENT_KIND_FILL)
 }
 
 fn placement_can_occlude(placement: &PlacementData) -> bool {
