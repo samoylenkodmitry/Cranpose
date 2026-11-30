@@ -47,6 +47,10 @@ pub struct EditorInfo {
     /// Whether the field wants a capital letter next, as at the start of a
     /// sentence.
     pub capitalize_next: bool,
+    /// Whether the board shows its own key for the next keyboard. It is
+    /// false where the system draws that key itself, as below the board on
+    /// an iPhone without a home button.
+    pub next_keyboard_key: bool,
 }
 
 /// A field's turn with the keyboard. It takes a new value each time a field

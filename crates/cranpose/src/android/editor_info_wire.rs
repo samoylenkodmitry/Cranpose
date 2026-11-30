@@ -34,6 +34,7 @@ pub(crate) fn editor_info(input_type: i32, ime_options: i32) -> EditorInfo {
             KeyboardCapitalization::None
         },
         capitalize_next: false,
+        next_keyboard_key: false,
     }
 }
 

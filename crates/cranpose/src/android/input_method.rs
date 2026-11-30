@@ -360,10 +360,12 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodServi
     input_type: jint,
     ime_options: jint,
     capitalize_next: jboolean,
+    next_keyboard_key: jboolean,
     start: jboolean,
 ) {
     let editor = EditorInfo {
         capitalize_next,
+        next_keyboard_key,
         ..super::editor_info_wire::editor_info(input_type, ime_options)
     };
     with_keyboard(|keyboard| {

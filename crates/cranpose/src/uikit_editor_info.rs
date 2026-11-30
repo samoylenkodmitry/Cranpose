@@ -12,6 +12,8 @@ pub(crate) struct TextTraits {
     pub(crate) return_key_type: isize,
     pub(crate) autocapitalization: isize,
     pub(crate) secure: bool,
+    // `UIInputViewController.needsInputModeSwitchKey`.
+    pub(crate) needs_switch_key: bool,
 }
 
 pub(crate) fn editor_info(traits: TextTraits, before_cursor: &str) -> EditorInfo {
@@ -31,6 +33,7 @@ pub(crate) fn editor_info(traits: TextTraits, before_cursor: &str) -> EditorInfo
         single_line: false,
         capitalization,
         capitalize_next: capitalize_next(capitalization, before_cursor),
+        next_keyboard_key: traits.needs_switch_key,
     }
 }
 
