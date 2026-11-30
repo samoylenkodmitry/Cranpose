@@ -827,6 +827,12 @@ first lets go. The other hand presses, drags and scrolls on any panel meanwhile,
 that the first hand carries. A hand that the runtime stops tracking lets its presses go, and the
 other hand goes on.
 
+`XrFrame::handle(hand)` reports what each hand's pointer is doing with a move or resize handle in
+this frame as `Option<HandleState>`: `Hovered` while its ray points at a handle, `Pressed` from
+the trigger or pinch press before the hand moves past the drag slop, and `Carrying` or `Resizing`
+once the panel moves or resizes until release (`HandleState::is_held` is true for the three held
+states). The other hand's state stays independent.
+
 The ids are `PointerId(1)` for the left hand and `PointerId(2)` for the right hand. `PointerId(0)`
 stays with the window's own mouse or finger. A surface or a volume gives its callback the events of
 each hand with that hand's id, and a volume's `InputEvent` names the hand in `pointer_type`.

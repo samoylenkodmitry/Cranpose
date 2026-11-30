@@ -11,7 +11,7 @@ use extras::Extras;
 use held::Held;
 
 use crate::{
-    ControllerInput, Hand as Side, PointerMapping,
+    ControllerInput, Hand as Side, HandleState, PointerMapping,
     aim::{Aim, Buttons},
     aim_filter::angle_between,
     content_ray::ContentRay,
@@ -219,6 +219,17 @@ impl Pointer {
                 pressed: false,
             })
         })
+    }
+
+    // What this hand's pointer is doing with a move or resize handle in this frame.
+    pub(crate) fn handle_state(&self) -> Option<HandleState> {
+        if let Some(held) = self.held {
+            return Some(held.state());
+        }
+        if self.press.is_some() || self.contact.is_some() {
+            return None;
+        }
+        self.reach.grab().map(|_| HandleState::Hovered)
     }
 
     // The ray to show, or `None` while it shows nothing. The fingertip hides the beam while it is

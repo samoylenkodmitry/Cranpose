@@ -522,14 +522,14 @@ fn a_pull_just_above_the_bottom_edge_of_a_movable_panel_presses() {
 
 // A resizable `PANEL` with no limits: its corner handle stands 0.44 meters to the right of its
 // center and 0.29 meters below it.
-const RESIZABLE: PanelSlot = PanelSlot {
+pub(super) const RESIZABLE: PanelSlot = PanelSlot {
     resize: Some(ResizeLimits::new()),
     ..PANEL
 };
 
 // A controller at the origin that points `shift` meters to the right and up of the middle of the
 // corner handle of `slot`'s panel, with its trigger pulled by `trigger`.
-fn corner_aim(slot: &PanelSlot, shift: [f32; 2], trigger: f32) -> Option<Aim> {
+pub(super) fn corner_aim(slot: &PanelSlot, shift: [f32; 2], trigger: f32) -> Option<Aim> {
     let [x, y, z] = crate::resize::corner_center(slot);
     aim_at([0.0; 3], [x + shift[0], y + shift[1], z], trigger)
 }

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use crate::{
-    Hand as Side,
+    Hand as Side, HandleState,
     aim::Aim,
     gestures::Gestures,
     handle::HandleFocus,
@@ -116,6 +116,17 @@ impl Pointers {
         [0, 1].map(|hand| self.sides[hand].handle())
     }
 
+    // What each hand's pointer is doing with a move or resize handle, left then right.
+    pub(crate) fn handle_states(&self) -> [Option<HandleState>; 2] {
+        [0, 1].map(|hand| self.sides[hand].handle_state())
+    }
+
+    // Updates whether the app lets the pointer beams show in this frame.
+    #[cfg(headset)]
+    pub(crate) fn set_beams_visible(&mut self, visible: bool) {
+        self.beams_visible = visible;
+    }
+
     // The hands whose press took or ended in this frame, left then right. Each gets a light
     // vibration.
     pub(crate) fn ticks(&self) -> [bool; 2] {
@@ -148,3 +159,7 @@ mod press_slop_tests;
 #[cfg(test)]
 #[path = "tests/direct_touch_tests.rs"]
 pub(crate) mod direct_touch_tests;
+
+#[cfg(test)]
+#[path = "tests/handle_state_tests.rs"]
+mod handle_state_tests;
