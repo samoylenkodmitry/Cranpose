@@ -166,24 +166,6 @@ pub(super) enum Plain {
 }
 
 impl Plain {
-    pub(super) fn to_dyn_element(&self) -> DynModifierElement {
-        match self {
-            Self::Background(color) => plain_element(&BackgroundElement::new(*color)),
-            Self::Corner(spec) => plain_element(&corner_element(*spec)),
-            Self::Size(spec) => size_to_dyn(spec),
-            Self::Weight { weight, fill } => plain_element(&WeightElement::new(*weight, *fill)),
-            Self::Offset { x, y, rtl_aware } => {
-                plain_element(&OffsetElement::new(*x, *y, *rtl_aware))
-            }
-            Self::FractionalOffset(x, y) => plain_element(&FractionalOffsetElement::new(*x, *y)),
-            Self::Alignment(alignment) => plain_element(alignment),
-            Self::Fill(axis, fraction) => plain_element(&fill_element(*axis, *fraction)),
-            Self::Intrinsic(spec) => plain_element(&intrinsic_element(*spec)),
-            Self::Padding(spec) => plain_element(&padding_element(*spec)),
-            Self::ClipToBounds => plain_element(&ClipToBoundsElement),
-        }
-    }
-
     #[inline(never)]
     const fn encode(&self, out: &mut [u32; 5]) -> (u32, usize) {
         match self {
@@ -220,36 +202,37 @@ impl Plain {
             Self::ClipToBounds => (Tag::ClipToBounds.code(0), 0),
         }
     }
+}
 
-    fn decode(tag: Tag, sub: u8, words: &[u32]) -> Self {
-        match tag {
-            Tag::Background => Self::Background(Color(
-                f32::from_bits(words[0]),
-                f32::from_bits(words[1]),
-                f32::from_bits(words[2]),
-                f32::from_bits(words[3]),
-            )),
-            Tag::Corner => Self::Corner(decode_corner(sub, words)),
-            Tag::Size => Self::Size(decode_size(sub, words)),
-            Tag::Weight => Self::Weight {
-                weight: f32::from_bits(words[0]),
-                fill: sub != 0,
-            },
-            Tag::Offset => Self::Offset {
-                x: f32::from_bits(words[0]),
-                y: f32::from_bits(words[1]),
-                rtl_aware: sub != 0,
-            },
-            Tag::FractionalOffset => {
-                Self::FractionalOffset(f32::from_bits(words[0]), f32::from_bits(words[1]))
-            }
-            Tag::Alignment => Self::Alignment(AlignmentElement::from_words(words)),
-            Tag::FillFull => Self::Fill(decode_fill_axis(sub), 1.0),
-            Tag::FillFraction => Self::Fill(decode_fill_axis(sub), f32::from_bits(words[0])),
-            Tag::Intrinsic => Self::Intrinsic(decode_intrinsic(sub)),
-            Tag::Padding => Self::Padding(decode_padding(sub, words)),
-            Tag::ClipToBounds => Self::ClipToBounds,
-        }
+fn decode_element(tag: Tag, sub: u8, words: &[u32]) -> DynModifierElement {
+    match tag {
+        Tag::Background => plain_element(&BackgroundElement::new(Color(
+            f32::from_bits(words[0]),
+            f32::from_bits(words[1]),
+            f32::from_bits(words[2]),
+            f32::from_bits(words[3]),
+        ))),
+        Tag::Corner => plain_element(&corner_element(decode_corner(sub, words))),
+        Tag::Size => size_to_dyn(decode_size(sub, words)),
+        Tag::Weight => plain_element(&WeightElement::new(f32::from_bits(words[0]), sub != 0)),
+        Tag::Offset => plain_element(&OffsetElement::new(
+            f32::from_bits(words[0]),
+            f32::from_bits(words[1]),
+            sub != 0,
+        )),
+        Tag::FractionalOffset => plain_element(&FractionalOffsetElement::new(
+            f32::from_bits(words[0]),
+            f32::from_bits(words[1]),
+        )),
+        Tag::Alignment => plain_element(&AlignmentElement::from_words(words)),
+        Tag::FillFull => plain_element(&fill_element(decode_fill_axis(sub), 1.0)),
+        Tag::FillFraction => plain_element(&fill_element(
+            decode_fill_axis(sub),
+            f32::from_bits(words[0]),
+        )),
+        Tag::Intrinsic => plain_element(&intrinsic_element(decode_intrinsic(sub))),
+        Tag::Padding => plain_element(&padding_element(decode_padding(sub, words))),
+        Tag::ClipToBounds => plain_element(&ClipToBoundsElement),
     }
 }
 
@@ -261,13 +244,14 @@ fn corner_element(spec: CornerSpec) -> CornerShapeElement {
     CornerShapeElement::new(shape)
 }
 
-fn size_to_dyn(spec: &SizeSpec) -> DynModifierElement {
-    match spec {
-        SizeSpec::Exact(w, h) => plain_element(&SizeElement::new(Some(*w), Some(*h))),
-        SizeSpec::Width(w) => plain_element(&SizeElement::new(Some(*w), None)),
-        SizeSpec::Height(h) => plain_element(&SizeElement::new(None, Some(*h))),
-        SizeSpec::Full(size) => plain_element(size),
-    }
+fn size_to_dyn(spec: SizeSpec) -> DynModifierElement {
+    let element = match spec {
+        SizeSpec::Exact(w, h) => SizeElement::new(Some(w), Some(h)),
+        SizeSpec::Width(w) => SizeElement::new(Some(w), None),
+        SizeSpec::Height(h) => SizeElement::new(None, Some(h)),
+        SizeSpec::Full(size) => size,
+    };
+    plain_element(&element)
 }
 
 fn fill_element(axis: FillAxis, fraction: f32) -> FillElement {
@@ -484,9 +468,7 @@ impl Packed {
     }
 
     #[inline]
-    pub(super) const fn single(plain: &Plain) -> Self {
-        let mut buf = [0u32; 5];
-        let (code, count) = plain.encode(&mut buf);
+    const fn from_raw(code: u32, buf: &[u32; 5], count: usize) -> Self {
         let mut words = [0u32; PACKED_WORDS];
         let mut i = 0;
         while i < count {
@@ -502,7 +484,7 @@ impl Packed {
     }
 
     #[inline]
-    pub(super) const fn try_push(&mut self, plain: &Plain) -> bool {
+    const fn try_push_raw(&mut self, code: u32, buf: &[u32; 5], count: usize) -> bool {
         let meta = self.meta();
         let slot = if (meta >> OP_BITS) & OP_MASK == 0 {
             1
@@ -514,8 +496,6 @@ impl Packed {
             return false;
         };
         let used = self.word_len();
-        let mut buf = [0u32; 5];
-        let (code, count) = plain.encode(&mut buf);
         let next_used = used + count;
         if next_used > PACKED_WORDS {
             return false;
@@ -527,6 +507,35 @@ impl Packed {
         }
         self.set_meta(meta | (code << (slot * OP_BITS)));
         true
+    }
+
+    #[inline]
+    pub(super) const fn single(plain: &Plain) -> Self {
+        let mut buf = [0u32; 5];
+        let (code, count) = plain.encode(&mut buf);
+        Self::from_raw(code, &buf, count)
+    }
+
+    #[inline(never)]
+    pub(super) fn from_plain(plain: &Plain) -> Self {
+        Self::single(plain)
+    }
+
+    #[inline]
+    pub(super) const fn try_push(&mut self, plain: &Plain) -> bool {
+        let mut buf = [0u32; 5];
+        let (code, count) = plain.encode(&mut buf);
+        self.try_push_raw(code, &buf, count)
+    }
+
+    pub(super) fn push_or_split(mut self, plain: &Plain) -> Result<Self, (Self, Self)> {
+        let mut buf = [0u32; 5];
+        let (code, count) = plain.encode(&mut buf);
+        if self.try_push_raw(code, &buf, count) {
+            Ok(self)
+        } else {
+            Err((self, Self::from_raw(code, &buf, count)))
+        }
     }
 
     #[inline]
@@ -568,9 +577,9 @@ impl Packed {
             };
             let sub = (code & SUB_MASK as usize) as u8;
             let count = WORD_LEN[code] as usize;
-            let plain = Plain::decode(tag, sub, &self.words[word_offset..word_offset + count]);
+            let element = decode_element(tag, sub, &self.words[word_offset..word_offset + count]);
             word_offset += count;
-            dst.push(plain.to_dyn_element());
+            dst.push(element);
         }
     }
 }

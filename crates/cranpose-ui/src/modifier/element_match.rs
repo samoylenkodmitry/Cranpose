@@ -47,6 +47,11 @@ pub(crate) fn modifiers_match(a: &Modifier, b: &Modifier, rule: ElementMatch) ->
     if a.kind.shares_storage(&b.kind) {
         return true;
     }
+    modifiers_match_slow(a, b, rule)
+}
+
+#[inline(never)]
+fn modifiers_match_slow(a: &Modifier, b: &Modifier, rule: ElementMatch) -> bool {
     a.with_elements(|left| elements_match(left.iter().map(HeldElement::from), b, rule))
 }
 

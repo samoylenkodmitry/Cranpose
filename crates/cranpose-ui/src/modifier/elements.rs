@@ -156,24 +156,25 @@ impl Modifier {
     // Appends one built-in plain element without allocating while the chain fits in `Packed`.
     #[inline(never)]
     pub(super) fn push_plain(self, plain: Plain) -> Self {
-        let kind = match self.kind {
-            ModifierKind::Empty => ModifierKind::Packed(Packed::single(&plain)),
-            ModifierKind::Packed(mut packed) => {
-                if packed.try_push(&plain) {
-                    ModifierKind::Packed(packed)
-                } else {
-                    ModifierKind::Many(ManyElements::joined(
-                        ModifierKind::Packed(packed),
-                        ModifierKind::Packed(Packed::single(&plain)),
-                    ))
-                }
+        let (first, one) = match self.kind {
+            ModifierKind::Empty => {
+                return Self {
+                    kind: ModifierKind::Packed(Packed::from_plain(&plain)),
+                };
             }
-            first => ModifierKind::Many(ManyElements::joined(
-                first,
-                ModifierKind::Packed(Packed::single(&plain)),
-            )),
+            ModifierKind::Packed(packed) => match packed.push_or_split(&plain) {
+                Ok(joined) => {
+                    return Self {
+                        kind: ModifierKind::Packed(joined),
+                    };
+                }
+                Err((prev, one)) => (ModifierKind::Packed(prev), one),
+            },
+            first => (first, Packed::from_plain(&plain)),
         };
-        Self { kind }
+        Self {
+            kind: ModifierKind::Many(ManyElements::joined(first, ModifierKind::Packed(one))),
+        }
     }
 
     #[inline]
@@ -193,7 +194,7 @@ impl Modifier {
     #[inline(never)]
     fn push_plain_with_metadata(self, plain: Plain, metadata: InspectorMetadata) -> Self {
         let one = Self {
-            kind: ModifierKind::Packed(Packed::single(&plain)),
+            kind: ModifierKind::Packed(Packed::from_plain(&plain)),
         }
         .with_inspector_metadata(metadata);
         self.then(one)
@@ -282,11 +283,13 @@ impl Modifier {
         match &self.kind {
             ModifierKind::Empty | ModifierKind::Packed(_) => Vec::new(),
             ModifierKind::Shared(shared) => shared.provided_composition_locals(),
-            ModifierKind::Many(chain) => chain
-                .elements
-                .iter()
-                .flat_map(|element| element.provided_composition_locals())
-                .collect(),
+            ModifierKind::Many(chain) => {
+                let mut provided = Vec::new();
+                for element in &chain.elements {
+                    provided.extend(element.provided_composition_locals());
+                }
+                provided
+            }
         }
     }
 
