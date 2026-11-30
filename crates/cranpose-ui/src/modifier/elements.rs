@@ -297,7 +297,6 @@ impl Modifier {
         inspector_slice_of(self.inspector()).to_vec()
     }
 
-    #[inline(never)]
     pub(crate) fn from_dyn_element(element: DynModifierElement) -> Self {
         let kind = match element.into_shared() {
             Ok(shared) => ModifierKind::Shared(shared),
@@ -318,10 +317,17 @@ impl Modifier {
         }))
     }
 
+    #[inline]
     pub(crate) fn with_inspector_metadata(self, metadata: InspectorMetadata) -> Self {
-        if metadata.is_empty() {
+        if !super::inspector_metadata_enabled() || metadata.is_empty() {
             return self;
         }
+        self.attach_inspector_metadata(metadata)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn attach_inspector_metadata(self, metadata: InspectorMetadata) -> Self {
         let mut chain = match self.kind {
             ModifierKind::Empty => return self,
             kind @ (ModifierKind::Packed(_) | ModifierKind::Shared(_)) => {
