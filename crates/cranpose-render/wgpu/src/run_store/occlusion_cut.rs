@@ -142,7 +142,8 @@ impl OcclusionCut {
     // Fast filter run inline at `push_draw`: rejects segments with no fills,
     // turned placements, and segments with no eligible fill of at least
     // `OCCLUDER_MIN_AREA`, returning the index of the first eligible fill so
-    // `lay` starts there and reads each body at most once.
+    // `lay` starts there and reads each body at most once. Only the first
+    // body is tested inline so the scan loop never bloats `PassPrep::append`.
     #[inline]
     pub(super) fn first_eligible(
         &self,
@@ -158,12 +159,16 @@ impl OcclusionCut {
         }
         let start = segment.records.start as usize;
         let end = segment.records.end as usize;
-        for (offset, body) in bodies[start..end].iter().enumerate() {
-            if is_eligible_fill(body, segment.kinds) {
-                return Some(start + offset);
-            }
+        if start >= end {
+            return None;
         }
-        None
+        if is_eligible_fill(&bodies[start], segment.kinds) {
+            return Some(start);
+        }
+        if start + 1 == end {
+            return None;
+        }
+        scan_first_eligible(bodies, start + 1, end, segment.kinds)
     }
 
     // Cuts what each of `segment`'s records from `first_index` on, just laid
@@ -328,6 +333,35 @@ fn is_eligible_fill(body: &ShapeRecordBody, kinds: u8) -> bool {
         && height > 0.0
         && width * height >= OCCLUDER_MIN_AREA
         && (kinds == FILL_KIND_BIT || record_fragment_kind(body.flags) == FRAGMENT_KIND_FILL)
+}
+
+#[inline(never)]
+fn scan_first_eligible(
+    bodies: &[ShapeRecordBody],
+    start: usize,
+    end: usize,
+    kinds: u8,
+) -> Option<usize> {
+    if kinds == FILL_KIND_BIT {
+        for (offset, body) in bodies[start..end].iter().enumerate() {
+            let [_, _, width, height] = body.rect;
+            if width > 0.0 && height > 0.0 && width * height >= OCCLUDER_MIN_AREA {
+                return Some(start + offset);
+            }
+        }
+    } else {
+        for (offset, body) in bodies[start..end].iter().enumerate() {
+            let [_, _, width, height] = body.rect;
+            if width > 0.0
+                && height > 0.0
+                && width * height >= OCCLUDER_MIN_AREA
+                && record_fragment_kind(body.flags) == FRAGMENT_KIND_FILL
+            {
+                return Some(start + offset);
+            }
+        }
+    }
+    None
 }
 
 fn placement_can_occlude(placement: &PlacementData) -> bool {
