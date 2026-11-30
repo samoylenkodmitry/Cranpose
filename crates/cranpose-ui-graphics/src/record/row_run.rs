@@ -53,6 +53,64 @@ impl RowRun {
         self.plain = recorder.extends_plainly();
     }
 
+    pub(super) fn push_trapezoids(
+        mut self,
+        recorder: &mut ShapeRecorder,
+        trapezoids: &[Trapezoid],
+        brush: (u32, [f32; 4]),
+        flags: u32,
+        radii: [f32; 4],
+    ) {
+        let Some((first, rest)) = trapezoids.split_first() else {
+            return;
+        };
+        let bounds = first.bounds();
+        let mut min_x = bounds.x;
+        let mut min_y = bounds.y;
+        let mut max_x = bounds.x + bounds.width;
+        let mut max_y = bounds.y + bounds.height;
+        self.push(
+            recorder,
+            || slice_body(first, bounds, brush, flags),
+            || slice_curve(first, radii),
+        );
+        if self.plain {
+            let shaded_flags = flags | self.shading.flag();
+            recorder.tables.shapes.push_rows_from(rest, |trapezoid| {
+                let bounds = trapezoid.bounds();
+                min_x = min_x.min(bounds.x);
+                min_y = min_y.min(bounds.y);
+                max_x = max_x.max(bounds.x + bounds.width);
+                max_y = max_y.max(bounds.y + bounds.height);
+                self.appended += 1;
+                (
+                    slice_body(trapezoid, bounds, brush, shaded_flags),
+                    slice_curve(trapezoid, radii),
+                )
+            });
+        } else {
+            for trapezoid in rest {
+                let bounds = trapezoid.bounds();
+                min_x = min_x.min(bounds.x);
+                min_y = min_y.min(bounds.y);
+                max_x = max_x.max(bounds.x + bounds.width);
+                max_y = max_y.max(bounds.y + bounds.height);
+                self.push(
+                    recorder,
+                    || slice_body(trapezoid, bounds, brush, flags),
+                    || slice_curve(trapezoid, radii),
+                );
+            }
+        }
+        recorder.include_bounds(Rect {
+            x: min_x,
+            y: min_y,
+            width: max_x - min_x,
+            height: max_y - min_y,
+        });
+        self.close(recorder);
+    }
+
     pub(super) fn close(self, recorder: &mut ShapeRecorder) {
         if self.appended == 0 {
             return;

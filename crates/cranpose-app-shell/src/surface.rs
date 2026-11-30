@@ -945,8 +945,8 @@ where
             primary.focus_check_due = false;
             self.primary().keep_focus();
         }
-        if result.content_moved && self.has_armed_wheel_hover() {
-            self.defer_wheel_hovers_on_motion(frame_time);
+        if self.has_armed_wheel_hover() {
+            self.finish_wheel_hover_frame(result, frame_time);
         }
         self.trim_at_rest(result, frame_time);
     }

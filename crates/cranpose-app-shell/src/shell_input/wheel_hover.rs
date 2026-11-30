@@ -17,7 +17,10 @@ use crate::{AppShell, Instant, PointerEventTime, PointerIcon, SurfaceMut};
 const WHEEL_HOVER_SETTLE_NANOS: u64 = 120_000_000;
 
 struct PendingWheelHover<R: Renderer> {
-    due_nanos: u64,
+    due_nanos: Option<u64>,
+    // Set when a wheel scroll arrives so the frame that applies that scroll
+    // defers the settle window instead of firing before the scene moves.
+    scrolled_since_update: bool,
     // Stored only when wheel scrolling arms the settle timer, so targets
     // without wheel input (such as ESP32) never link hover refresh into their
     // frame loop.
@@ -25,9 +28,11 @@ struct PendingWheelHover<R: Renderer> {
 }
 
 // Deadline (in nanoseconds since `ShellApp::start_time`) for refreshing hover
-// after a wheel scroll settles.
+// after a wheel scroll settles. Boxed so surfaces without wheel input pay a
+// single nullable pointer (zero heap allocation, fits in alignment padding on
+// 32-bit targets); allocated once on the first wheel scroll and reused.
 pub(crate) struct WheelHoverSettle<R: Renderer> {
-    pending: Option<PendingWheelHover<R>>,
+    pending: Option<Box<PendingWheelHover<R>>>,
 }
 
 impl<R: Renderer> Default for WheelHoverSettle<R> {
@@ -38,30 +43,49 @@ impl<R: Renderer> Default for WheelHoverSettle<R> {
 
 impl<R: Renderer> WheelHoverSettle<R> {
     pub(crate) fn is_armed(&self) -> bool {
-        self.pending.is_some()
+        self.pending
+            .as_deref()
+            .is_some_and(|pending| pending.due_nanos.is_some())
     }
 
     pub(crate) fn arm(&mut self, now_nanos: u64, refresh: fn(&mut AppShell<R>, usize, u64)) {
-        self.pending = Some(PendingWheelHover {
-            due_nanos: now_nanos.saturating_add(WHEEL_HOVER_SETTLE_NANOS),
-            refresh,
-        });
+        let due = Some(now_nanos.saturating_add(WHEEL_HOVER_SETTLE_NANOS));
+        if let Some(pending) = self.pending.as_deref_mut() {
+            pending.due_nanos = due;
+            pending.scrolled_since_update = true;
+            pending.refresh = refresh;
+        } else {
+            self.pending = Some(Box::new(PendingWheelHover {
+                due_nanos: due,
+                scrolled_since_update: true,
+                refresh,
+            }));
+        }
     }
 
-    pub(crate) fn defer_if_armed(&mut self, now_nanos: u64) {
-        if let Some(pending) = &mut self.pending {
-            pending.due_nanos = now_nanos.saturating_add(WHEEL_HOVER_SETTLE_NANOS);
+    pub(crate) fn finish_frame(&mut self, now_nanos: u64, result: crate::FrameUpdateResult) {
+        if let Some(pending) = self.pending.as_deref_mut()
+            && pending.due_nanos.is_some()
+        {
+            let scrolled = std::mem::take(&mut pending.scrolled_since_update);
+            if scrolled || result.content_moved {
+                pending.due_nanos = Some(now_nanos.saturating_add(WHEEL_HOVER_SETTLE_NANOS));
+            }
         }
     }
 
     pub(crate) fn clear(&mut self) {
-        self.pending = None;
+        if let Some(pending) = self.pending.as_deref_mut() {
+            pending.due_nanos = None;
+            pending.scrolled_since_update = false;
+        }
     }
 
     pub(crate) fn deadline(&self, start_time: Instant) -> Option<Instant> {
         self.pending
-            .as_ref()
-            .map(|pending| start_time + Duration::from_nanos(pending.due_nanos))
+            .as_deref()
+            .and_then(|pending| pending.due_nanos)
+            .map(|nanos| start_time + Duration::from_nanos(nanos))
     }
 
     // Out of line: keeps `compute_frame_schedule` and ESP32's `.iram0` frame
@@ -85,12 +109,10 @@ impl<R: Renderer> WheelHoverSettle<R> {
     }
 
     fn take_if_due(&mut self, now_nanos: u64) -> Option<fn(&mut AppShell<R>, usize, u64)> {
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| now_nanos >= pending.due_nanos)
-        {
-            self.pending.take().map(|pending| pending.refresh)
+        let pending = self.pending.as_deref_mut()?;
+        if !pending.scrolled_since_update && pending.due_nanos.is_some_and(|due| now_nanos >= due) {
+            pending.due_nanos = None;
+            Some(pending.refresh)
         } else {
             None
         }
@@ -250,12 +272,16 @@ where
     }
 
     #[inline(never)]
-    pub(crate) fn defer_wheel_hovers_on_motion(&mut self, frame_time: Option<u64>) {
+    pub(crate) fn finish_wheel_hover_frame(
+        &mut self,
+        result: crate::FrameUpdateResult,
+        frame_time: Option<u64>,
+    ) {
         let now_nanos = frame_time
             .unwrap_or_else(|| self.app.frame_time_nanos_at(Instant::now()))
             .max(self.app.last_frame_time_nanos);
         for surface in &mut self.surfaces {
-            surface.wheel_hover.defer_if_armed(now_nanos);
+            surface.wheel_hover.finish_frame(now_nanos, result);
         }
     }
 }

@@ -89,6 +89,29 @@ fn record_stroke_outline(
 ) {
     let mut outline = crate::thread_state::with(|state| state.stroke_outline.take());
     outline.clear();
+    if dash.is_none()
+        && stroke.cap != StrokeCap::Round
+        && let [contour] = path.contours()
+        && !contour.closed
+        && let Some((pos, neg)) = outline.build_open_sides(&contour.points, stroke)
+    {
+        let brush_rect = Rect::from_size(size);
+        let sliced = crate::thread_state::with(|state| {
+            let mut slicer = state.path_slicer.borrow_mut();
+            slicer
+                .slice_monotone_sides(pos, neg)
+                .map(|slices| recording.push_trapezoids(brush_rect, slices, brush, blend_mode))
+                .is_some()
+        });
+        if sliced {
+            crate::thread_state::with(|state| state.stroke_outline.replace(outline));
+            return;
+        }
+        outline.materialize_open_sides();
+        record_path_fill(recording, size, outline.contours(), brush, blend_mode);
+        crate::thread_state::with(|state| state.stroke_outline.replace(outline));
+        return;
+    }
     for contour in path.contours() {
         if let Some(dash) = dash {
             for_each_contour_dash(contour, dash, |piece| {

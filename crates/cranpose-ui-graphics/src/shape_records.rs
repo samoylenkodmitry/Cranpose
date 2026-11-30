@@ -212,6 +212,22 @@ impl ShapeRecords {
         }
     }
 
+    // Appends rows for a plain run after reserving once, avoiding per-row
+    // iterator/capacity checks on hot trapezoid runs.
+    #[inline]
+    pub(crate) fn push_rows_from<T>(
+        &mut self,
+        items: &[T],
+        mut make: impl FnMut(&T) -> (ShapeRecordBody, ShapeRecordCurve),
+    ) {
+        self.reserve(items.len());
+        for item in items {
+            let (body, curve) = make(item);
+            self.bodies.push(body);
+            self.curves.push(curve);
+        }
+    }
+
     // A row with no line or arc arguments to keep, as every row of a run is.
     // Each column makes its part of the row in place: `extend` takes the
     // room first, so no row waits on the stack while its column grows.

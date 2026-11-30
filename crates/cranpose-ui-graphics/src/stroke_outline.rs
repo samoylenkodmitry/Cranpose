@@ -53,6 +53,38 @@ impl StrokeOutline {
         &self.contours[..self.used]
     }
 
+    // Builds only the two offset sides for a single open non-round-capped
+    // contour, returning `Some((pos, neg))` when the polyline has segments so
+    // `PathSlicer::slice_monotone_sides` can slice them without copying into a
+    // closed contour. Falls back to `None` for degenerate dot contours.
+    pub(crate) fn build_open_sides(
+        &mut self,
+        points: &[Point],
+        stroke: Stroke,
+    ) -> Option<(&[Point], &[Point])> {
+        let half = stroke.half_width();
+        if half <= 0.0 || !half.is_finite() {
+            return None;
+        }
+        let (_, last_seg) = self.trace_sides(points, ContourClosure::Open, stroke, half)?;
+        let end = cap_offset(last_seg.end, last_seg.tangent, 1.0, stroke.cap, half);
+        self.pos_side.push(offset(end, last_seg.across));
+        self.neg_side.push(end - last_seg.across);
+        Some((&self.pos_side, &self.neg_side))
+    }
+
+    // Materializes the sides built by `build_open_sides` into a closed contour
+    // when monotone side slicing rejects them (e.g. a sharp spike that turns
+    // back in x).
+    pub(crate) fn materialize_open_sides(&mut self) {
+        let pos_len = self.pos_side.len();
+        let neg_len = self.neg_side.len();
+        let contour = next_contour_in(&mut self.contours, &mut self.used);
+        contour.reserve(pos_len + neg_len);
+        contour.extend_from_slice(&self.pos_side);
+        contour.extend(self.neg_side.iter().copied().rev());
+    }
+
     // Builds joined closed fill contours for an open or closed polyline using
     // exact stroke joins and caps so every opacity shares one stroke geometry
     // and `PathSlicer` slices polylines directly into GPU trapezoids.
@@ -66,15 +98,49 @@ impl StrokeOutline {
         if half <= 0.0 || !half.is_finite() {
             return;
         }
-        let mut iter = points.iter().copied();
-        let Some(first) = iter.next() else {
+        let is_closed = closure == ContourClosure::Closed;
+        let Some((first_seg, last_seg)) = self.trace_sides(points, closure, stroke, half) else {
+            if let Some(&first) = points.first()
+                && first.x.is_finite()
+                && first.y.is_finite()
+                && points.iter().all(|pt| pt.x.is_finite() && pt.y.is_finite())
+            {
+                self.add_dot(first, stroke.cap, half);
+            }
             return;
         };
+        if is_closed {
+            push_join(
+                &mut self.pos_side,
+                &mut self.neg_side,
+                last_seg,
+                first_seg,
+                stroke.join,
+                half,
+            );
+            let outer = next_contour_in(&mut self.contours, &mut self.used);
+            outer.extend_from_slice(&self.pos_side);
+            let inner = next_contour_in(&mut self.contours, &mut self.used);
+            inner.extend(self.neg_side.iter().copied().rev());
+        } else {
+            self.finish_open_polyline(first_seg, last_seg, stroke.cap, half);
+        }
+    }
+
+    fn trace_sides(
+        &mut self,
+        points: &[Point],
+        closure: ContourClosure,
+        stroke: Stroke,
+        half: f32,
+    ) -> Option<(Segment, Segment)> {
+        let is_closed = closure == ContourClosure::Closed;
+        let mut iter = points.iter().copied();
+        let first = iter.next()?;
         if !(first.x.is_finite() && first.y.is_finite()) {
-            return;
+            return None;
         }
 
-        let is_closed = closure == ContourClosure::Closed;
         let mut prev_seg: Option<Segment> = None;
         let mut first_seg: Option<Segment> = None;
         let mut prev_pt = first;
@@ -107,7 +173,7 @@ impl StrokeOutline {
 
         for pt in iter {
             if !(pt.x.is_finite() && pt.y.is_finite()) {
-                return;
+                return None;
             }
             if pt == prev_pt {
                 continue;
@@ -123,27 +189,7 @@ impl StrokeOutline {
         {
             push_segment(seg);
         }
-
-        let (Some(first_seg), Some(last_seg)) = (first_seg, prev_seg) else {
-            self.add_dot(first, stroke.cap, half);
-            return;
-        };
-        if is_closed {
-            push_join(
-                &mut self.pos_side,
-                &mut self.neg_side,
-                last_seg,
-                first_seg,
-                stroke.join,
-                half,
-            );
-            let outer = next_contour_in(&mut self.contours, &mut self.used);
-            outer.extend_from_slice(&self.pos_side);
-            let inner = next_contour_in(&mut self.contours, &mut self.used);
-            inner.extend(self.neg_side.iter().copied().rev());
-        } else {
-            self.finish_open_polyline(first_seg, last_seg, stroke.cap, half);
-        }
+        first_seg.zip(prev_seg)
     }
 
     fn finish_open_polyline(
@@ -227,13 +273,15 @@ struct Segment {
 }
 
 impl Segment {
+    #[inline]
     fn new(start: Point, end: Point, half: f32) -> Option<Self> {
         let delta = end - start;
         let length = delta.distance();
         if length <= 0.0 || !length.is_finite() {
             return None;
         }
-        let tangent = Point::new(delta.x / length, delta.y / length);
+        let inv_length = 1.0 / length;
+        let tangent = Point::new(delta.x * inv_length, delta.y * inv_length);
         let across = Point::new(-tangent.y * half, tangent.x * half);
         Some(Self {
             start,
@@ -282,10 +330,11 @@ fn push_join(
     }
 
     let denom = 1.0 + dot;
-    let miter = (denom > 1.0e-5).then(|| {
+    let inv_denom = (denom > 1.0e-5).then(|| 1.0 / denom);
+    let miter = inv_denom.map(|inv| {
         Point::new(
-            (prev.across.x + next.across.x) / denom,
-            (prev.across.y + next.across.y) / denom,
+            (prev.across.x + next.across.x) * inv,
+            (prev.across.y + next.across.y) * inv,
         )
     });
 
@@ -326,7 +375,8 @@ fn push_join(
 
     // On the inner side, use the exact miter intersection when it stays
     // within both adjacent segments; otherwise bevel across the corner.
-    let inner_fits = denom > 1.0e-5 && half * cross.abs() / denom <= prev.length.min(next.length);
+    let inner_fits =
+        inv_denom.is_some_and(|inv| half * cross.abs() * inv <= prev.length.min(next.length));
     if inner_fits && let Some(m) = outer_m {
         inner.push(pivot - m);
     } else {
