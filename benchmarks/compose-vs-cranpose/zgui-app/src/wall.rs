@@ -10,7 +10,11 @@ use zgui::{
     view::AnyView,
 };
 
-use crate::{run_frames, sheet::hex};
+use crate::run_frames;
+
+pub(crate) const WALL_FILL_CLASSES: [&str; 8] =
+    ["wf0", "wf1", "wf2", "wf3", "wf4", "wf5", "wf6", "wf7"];
+const WALL_DOT_CLASSES: [&str; 8] = ["wd0", "wd1", "wd2", "wd3", "wd4", "wd5", "wd6", "wd7"];
 
 pub(crate) fn screen() -> AnyView {
     let tier = wall_tier(perf_data::launch().tier);
@@ -76,39 +80,18 @@ pub(crate) fn tiles(columns: usize, rows: usize, tier: WallTier) -> Element<Colu
 /// One tile on its own fill.
 pub(crate) fn tile(index: usize, tier: WallTier) -> Element<Box_> {
     tile_content(
-        e::r#box().style_property("background-color", Some(hex(wall_fill_rgb(index)))),
+        e::r#box().class(WALL_FILL_CLASSES[index % PALETTE_RGB.len()]),
         index,
         tier,
     )
 }
 
 /// The parts of tile `index` in `base`: its label over a dot and its value,
-/// each at its own offset.
-pub(crate) fn tile_content(base: Element<Box_>, index: usize, tier: WallTier) -> Element<Box_> {
-    let (label_size, value_size) = wall_text_size(tier.tile_height);
-    let dot = wall_dot_size(tier.tile_height);
-    let padding = wall_padding(tier.tile_height);
-    let (label_line, value_line) = (label_size * 1.4, value_size * 1.4);
+/// positioned and colored by the wall's style sheet.
+pub(crate) fn tile_content(base: Element<Box_>, index: usize, _tier: WallTier) -> Element<Box_> {
+    let dot_class = WALL_DOT_CLASSES[(index / PALETTE_RGB.len()) % CHIP_BACKGROUND_RGB.len()];
     base.class("tile")
-        .child(
-            e::text()
-                .class("tile-label")
-                .style_text(Some(format!("left: {padding}px; top: {padding}px")))
-                .child(wall_label(index)),
-        )
-        .child(e::r#box().class("tile-dot").style_text(Some(format!(
-            "background-color: {}; left: {padding}px; top: {}px",
-            hex(wall_dot_rgb(index)),
-            padding + label_line + (value_line - dot) / 2.0,
-        ))))
-        .child(
-            e::text()
-                .class("tile-value")
-                .style_text(Some(format!(
-                    "left: {}px; top: {}px",
-                    padding + dot * 1.5,
-                    padding + label_line,
-                )))
-                .child(wall_value(index)),
-        )
+        .child(e::text().class("tile-label").child(wall_label(index)))
+        .child(e::r#box().class("tile-dot").class(dot_class))
+        .child(e::text().class("tile-value").child(wall_value(index)))
 }

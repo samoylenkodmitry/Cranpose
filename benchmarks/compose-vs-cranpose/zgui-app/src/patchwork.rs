@@ -31,8 +31,13 @@ use crate::{
     chat::Chat,
     run_frames,
     sheet::hex,
-    wall::{page, tile, tile_content, tiles},
+    wall::{WALL_FILL_CLASSES, page, tile, tile_content, tiles},
 };
+
+const REORDER_WIDTH_CLASSES: [&str; 3] = ["rw1", "rw2", "rw3"];
+const CARD_BG_CLASSES: [&str; 8] = [
+    "card-bg0", "card-bg1", "card-bg2", "card-bg3", "card-bg4", "card-bg5", "card-bg6", "card-bg7",
+];
 
 /// The size of one patch: three patches share the width the chat leaves and
 /// the height under the clock line.
@@ -242,11 +247,10 @@ impl Patches {
                     .copied()
                     .enumerate()
                     .map(move |(item, place)| {
-                        let width =
-                            patchwork_reorder_width(patchwork_reorder_units(item), tier.tile_width);
+                        let width_class = REORDER_WIDTH_CLASSES[patchwork_reorder_units(item) - 1];
                         AnyView::new(
                             tile(item, tier)
-                                .style_property("width", Some(format!("{width}px")))
+                                .class(width_class)
                                 .style_property("order", move || Some(place.get().to_string())),
                         )
                     }),
@@ -386,19 +390,12 @@ fn chart(index: usize) -> impl IntoView {
 /// Card `id`: its header over its rows of tiles, moved by a transform that
 /// reads the frame.
 fn card(id: usize, cards: Cards, tier: WallTier, frame: RwSignal<u32>) -> impl IntoView + use<> {
-    let (label, _) = wall_text_size(tier.tile_height);
     let head = e::r#box()
         .class("card-head")
-        .style_text(Some(format!(
-            "width: {}px; background-color: {}; padding: {}px",
-            patchwork_reorder_width(cards.columns, tier.tile_width),
-            hex(patchwork_card_rgb(id)),
-            wall_padding(tier.tile_height),
-        )))
+        .class(CARD_BG_CLASSES[id % GRADIENT_END_RGB.len()])
         .child(
             e::text()
                 .class("card-title")
-                .style_text(Some(format!("font-size: {label}px")))
                 .child(patchwork_card_title(id)),
         );
     let rows = (0..cards.rows).map(move |row| {
@@ -424,22 +421,16 @@ fn card(id: usize, cards: Cards, tier: WallTier, frame: RwSignal<u32>) -> impl I
 
 /// Nest `index`: boxes inside one another around digits that follow the row's
 /// signal.
-fn nest(index: usize, last: RwSignal<u32>, turn: InTurn, tier: WallTier) -> impl IntoView {
-    let (label, _) = wall_text_size(tier.tile_height);
+fn nest(index: usize, last: RwSignal<u32>, turn: InTurn, _tier: WallTier) -> impl IntoView {
     let digits = e::text()
         .class("nest-text")
-        .style_text(Some(format!("font-size: {label}px")))
         .child(move || patchwork_deep_value(index, last.get(), turn));
-    let padding = format!("padding: {}px", wall_padding(tier.tile_height));
     let mut inner = AnyView::new(digits);
     for level in (0..PATCHWORK_DEPTH).rev() {
         inner = AnyView::new(
             e::column()
                 .class("nest-level")
-                .style_text(Some(format!(
-                    "background-color: {}; {padding}",
-                    hex(patchwork_deep_rgb(index, level)),
-                )))
+                .class(WALL_FILL_CLASSES[(index + level) % PALETTE_RGB.len()])
                 .child(inner),
         );
     }
