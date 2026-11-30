@@ -291,17 +291,24 @@ impl ModifierChainHandle {
         self.chain.invalidate_last(context);
     }
 
-    /// Reconciles the chain with `modifier`, its nodes asking `context` for
-    /// what they invalidate. Returns the invalidations of its modifier locals.
-    pub(crate) fn update_with_resolver(
+    // Reconciles the chain with `modifier` and an optional stack-held text
+    // tail element, its nodes asking `context` for what they invalidate.
+    // Returns the invalidations of its modifier locals.
+    pub(crate) fn update_with_resolver_and_tail(
         &mut self,
         modifier: &Modifier,
+        text_tail: Option<&mut Option<TextModifierElement>>,
         resolver: &mut ModifierLocalAncestorResolver<'_>,
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
         self.revision = PackedU64::new(next_revision());
-        self.chain
-            .update_from_ref_iter(modifier.iter_elements(), context);
+        let elements = modifier.as_elements();
+        if let Some(text) = text_tail.and_then(Option::take) {
+            self.chain
+                .update_from_slice_with_tail(elements, text, context);
+        } else {
+            self.chain.update_from_slice(elements, context);
+        }
         #[cfg(feature = "inspection")]
         {
             self.inspector = inspector_of(modifier);
@@ -322,6 +329,17 @@ impl ModifierChainHandle {
             crate::debug::emit_modifier_chain_trace(&snapshot);
         }
         modifier_local_invalidations
+    }
+
+    /// Reconciles the chain with `modifier`, its nodes asking `context` for
+    /// what they invalidate. Returns the invalidations of its modifier locals.
+    pub(crate) fn update_with_resolver(
+        &mut self,
+        modifier: &Modifier,
+        resolver: &mut ModifierLocalAncestorResolver<'_>,
+        context: &mut BasicModifierNodeContext,
+    ) -> ModifierInvalidations {
+        self.update_with_resolver_and_tail(modifier, None, resolver, context)
     }
 
     /// Enables or disables per-handle modifier debug logging.
@@ -388,6 +406,11 @@ impl ModifierChainHandle {
     // The node after `modifier`'s elements, when the chain holds them, as
     // they compare equal, and that one node more.
     pub(crate) fn node_after(&self, modifier: &Modifier) -> Option<&Rc<RefCell<dyn ModifierNode>>> {
+        if modifier.is_empty() {
+            return (self.chain.len() == 1)
+                .then(|| self.chain.get_node_rc(0))
+                .flatten();
+        }
         let elements = modifier.as_elements();
         element_match::elements_match_but_last(
             self.chain.held_elements(),

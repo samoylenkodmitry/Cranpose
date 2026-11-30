@@ -125,6 +125,14 @@ impl fmt::Debug for NodeHeld {
 }
 
 impl NodeHeld {
+    pub(crate) const fn of<E: ModifierNodeElement>() -> Option<Self> {
+        if E::FROM_NODE.is_some() {
+            Some(Self(&HeldBy::<E>::FNS))
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn element_type(self) -> TypeId {
         (self.0.element_type)()
     }
@@ -183,7 +191,7 @@ impl<E: ModifierNodeElement> HeldBy<E> {
     }
 }
 
-struct TypedModifierElement<E: ModifierNodeElement> {
+pub(crate) struct TypedModifierElement<E: ModifierNodeElement> {
     element: E,
     // The element's hash, worked out the first time a chain rebuilding
     // asks for it: most elements are built for a recomposition and only
@@ -193,13 +201,17 @@ struct TypedModifierElement<E: ModifierNodeElement> {
 }
 
 impl<E: ModifierNodeElement> TypedModifierElement<E> {
-    fn new(element: E) -> Self {
+    pub(crate) fn new(element: E) -> Self {
         let provides_locals = !element.provided_composition_locals().is_empty();
         Self {
             element,
             hash: Cell::new(None),
             provides_locals,
         }
+    }
+
+    pub(crate) fn into_inner(self) -> E {
+        self.element
     }
 }
 

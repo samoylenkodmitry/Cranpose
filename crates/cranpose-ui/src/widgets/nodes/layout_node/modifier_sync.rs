@@ -1,0 +1,174 @@
+use std::{cell::RefCell, rc::Rc};
+
+use cranpose_foundation::{
+    InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
+};
+
+use super::{LayoutNode, ModifierApply, resolve_modifier_local_from_parent_chain};
+use crate::{
+    modifier::{InPlaceUpdate, Modifier, ModifierLocalToken},
+    text_modifier_node::TextModifierElement,
+};
+
+impl LayoutNode {
+    fn record_source_trace(&mut self) {
+        #[cfg(feature = "inspection")]
+        {
+            let trace = cranpose_core::source_trace::current_source_trace();
+            if !trace.is_empty() {
+                self.source_trace = trace;
+            }
+        }
+    }
+
+    /// Replaces the node's modifier and updates its modifier chain, invalidating the work that the
+    /// change affects.
+    pub fn set_modifier(&mut self, modifier: Modifier) {
+        self.record_source_trace();
+        // An equal modifier leaves every element's node as it was. Only a
+        // chain reading modifier locals resyncs, since its parent may now
+        // provide others.
+        let matched = self.modifier_chain.match_for_set(&modifier);
+        if matched.equal
+            && !self
+                .modifier_capabilities()
+                .contains(NodeCapabilities::MODIFIER_LOCALS)
+        {
+            return;
+        }
+        // A change only in elements nothing else reads, as a ticker's text
+        // or an animated size, keeps the slices the chain gave.
+        let update = matched.in_place;
+        let modifier_changed = update.is_some() || !matched.structural;
+        self.sync_modifier_chain(&modifier, update, None);
+        if modifier_changed {
+            self.parts.cache().clear();
+            self.request_semantics_update();
+        }
+    }
+
+    pub(crate) fn apply_modifier(
+        &mut self,
+        modifier: &Modifier,
+        text: Option<&mut Option<TextModifierElement>>,
+        mode: ModifierApply,
+    ) {
+        if matches!(mode, ModifierApply::Set) {
+            self.record_source_trace();
+        }
+        let non_draw_change = self.sync_modifier_chain(modifier, None, text);
+        if matches!(mode, ModifierApply::Set) && non_draw_change {
+            self.parts.cache().clear();
+            self.request_semantics_update();
+        }
+    }
+
+    // The node after `modifier`'s elements in the node's chain, when the
+    // chain holds them and that one node more, and a set of an equal
+    // modifier would leave the chain as it is: `None` too for a chain that
+    // reads modifier locals, which a set syncs again.
+    pub(crate) fn node_after(
+        &self,
+        modifier: &Modifier,
+    ) -> Option<&Rc<RefCell<dyn cranpose_foundation::ModifierNode>>> {
+        if self
+            .modifier_capabilities()
+            .contains(NodeCapabilities::MODIFIER_LOCALS)
+        {
+            return None;
+        }
+        self.modifier_chain.node_after(modifier)
+    }
+
+    // Reconciles the chain with `modifier` and an optional stack-held text tail.
+    // Returns whether anything other than a draw-only update changed.
+    #[inline(never)]
+    pub(super) fn sync_modifier_chain(
+        &mut self,
+        modifier: &Modifier,
+        in_place: Option<InPlaceUpdate>,
+        text_tail: Option<&mut Option<TextModifierElement>>,
+    ) -> bool {
+        let prev_caps = self.modifier_capabilities();
+        let prev_len = self.modifier_chain.chain().len();
+        let start_parent = self.parent();
+        let mut resolver = move |token: &ModifierLocalToken| {
+            resolve_modifier_local_from_parent_chain(start_parent, token)
+        };
+        self.modifier_chain
+            .set_debug_logging(self.debug_modifiers.get());
+        let mut context = self.modifier_chain.context(self.id.get());
+        let in_place = in_place.is_some_and(|update| {
+            self.modifier_chain
+                .update_elements_in_place(modifier, update, &mut context)
+        });
+        let modifier_local_invalidations = if in_place {
+            ModifierInvalidations::new()
+        } else {
+            self.modifier_chain.update_with_resolver_and_tail(
+                modifier,
+                text_tail,
+                &mut resolver,
+                &mut context,
+            )
+        };
+        let curr_caps = self.modifier_capabilities();
+        if prev_caps.contains(NodeCapabilities::WINDOW_ROOT)
+            != curr_caps.contains(NodeCapabilities::WINDOW_ROOT)
+        {
+            self.note_semantics_layout_change();
+        }
+        // An element updated in place reaches nothing, so the update leaves
+        // the chain's reach as it was, and the modal count does not read it
+        // again.
+        if !in_place {
+            self.forget_semantics_reach();
+        }
+        let mut invalidations = context.take_invalidations();
+        // Most chains read no modifier locals: an extend by an empty list
+        // still moves the list.
+        if !modifier_local_invalidations.is_empty() {
+            invalidations.extend(modifier_local_invalidations);
+        }
+        let non_draw_change = prev_len != self.modifier_chain.chain().len()
+            || prev_caps != curr_caps
+            || invalidations
+                .iter()
+                .any(|inv| inv.kind() != InvalidationKind::Draw);
+        self.dispatch_chain_update(&invalidations, prev_caps, in_place);
+        // An update in place leaves the node's parent, capabilities and
+        // modifier locals as the registry holds them.
+        if !in_place {
+            self.refresh_registry_state();
+        }
+        non_draw_change
+    }
+
+    // Dispatches `invalidations`, what an update of the chain asked for. An
+    // update in place keeps the slices the chain gave, unless they are stale
+    // already.
+    fn dispatch_chain_update(
+        &self,
+        invalidations: &[ModifierInvalidation],
+        prev_caps: NodeCapabilities,
+        in_place: bool,
+    ) {
+        let keep_slices = in_place && !self.modifier_slices_dirty.get();
+        if !keep_slices {
+            self.modifier_slices_dirty.set(true);
+        }
+        self.dispatch_modifier_invalidations_with_prev(invalidations, prev_caps, keep_slices);
+    }
+
+    // Takes an update its caller made in place to the values of the chain's
+    // last node, whose capabilities stay: what the node's capabilities
+    // invalidate, a new measurement and new semantics.
+    pub(crate) fn note_last_node_updated(&mut self) {
+        let prev_caps = self.modifier_capabilities();
+        let mut context = self.modifier_chain.context(self.id.get());
+        self.modifier_chain.invalidate_last(&mut context);
+        self.dispatch_chain_update(&context.take_invalidations(), prev_caps, true);
+        self.parts.cache().clear();
+        self.request_semantics_update();
+    }
+}

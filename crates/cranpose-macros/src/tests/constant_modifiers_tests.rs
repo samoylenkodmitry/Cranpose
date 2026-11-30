@@ -173,3 +173,114 @@ fn each_kept_chain_takes_its_own_key() {
         "two kept chains at one source position get two keys: {tokens}"
     );
 }
+
+#[test]
+fn plain_constant_prefix_of_dynamic_chain_is_not_kept() {
+    for block in [
+        syn::parse_quote!({
+            Column(
+                Modifier::empty()
+                    .weight(1.0)
+                    .background(Color::WHITE)
+                    .rounded_corners(16.0 * s)
+                    .padding(16.0 * s),
+                ColumnSpec::default(),
+                || {},
+            );
+        }),
+        syn::parse_quote!({
+            Row(
+                Modifier::empty()
+                    .fill_max_width()
+                    .padding_horizontal(12.0 * s),
+                RowSpec::default(),
+                || {},
+            );
+        }),
+        syn::parse_quote!({
+            Box(
+                Modifier::empty()
+                    .fill_max_width()
+                    .height(40.0)
+                    .draw_behind(|_| {}),
+                BoxSpec::default(),
+                || {},
+            );
+        }),
+    ] {
+        let tokens = kept(block);
+        assert!(
+            !tokens.contains("__kept_modifier"),
+            "plain prefix of a dynamic chain must not lift into a shared kept list: {tokens}"
+        );
+    }
+}
+
+#[test]
+fn constant_chain_inside_dynamic_chain_argument_and_boxed_prefix_stay_kept() {
+    let nested = kept(syn::parse_quote!({
+        Box(
+            Modifier::empty()
+                .fill_max_width()
+                .height(40.0)
+                .draw_behind(|_| {
+                    let _ = Modifier::empty().padding(4.0);
+                }),
+            BoxSpec::default(),
+            || {},
+        );
+    }));
+    assert_eq!(
+        nested.matches("__kept_modifier").count(),
+        1,
+        "constant chain inside closure arg stays kept while plain outer prefix is not: {nested}"
+    );
+
+    let boxed_prefix = kept(syn::parse_quote!({
+        Box(
+            Modifier::empty()
+                .wrap_content_size(Alignment::CENTER, false)
+                .padding(p),
+            BoxSpec::default(),
+            || {},
+        );
+    }));
+    assert_eq!(
+        boxed_prefix.matches("__kept_modifier").count(),
+        1,
+        "boxed constant prefix stays kept to avoid re-allocating its Rc element: {boxed_prefix}"
+    );
+
+    let maybe_empty_then = kept(syn::parse_quote!({
+        Box(
+            Modifier::empty()
+                .fill_max_width()
+                .height(40.0)
+                .then(maybe_extra),
+            BoxSpec::default(),
+            || {},
+        );
+    }));
+    assert_eq!(
+        maybe_empty_then.matches("__kept_modifier").count(),
+        1,
+        "multi-element prefix before `.then` stays kept when the suffix may be empty: {maybe_empty_then}"
+    );
+
+    let non_empty_after_then = kept(syn::parse_quote!({
+        Box(
+            Modifier::empty()
+                .fill_max_width()
+                .height(40.0)
+                .then(maybe_extra)
+                .padding(4.0),
+            BoxSpec::default(),
+            || {},
+        );
+    }));
+    assert_eq!(
+        non_empty_after_then.matches("__kept_modifier").count(),
+        0,
+        "plain prefix before `.then` followed by a builder is not kept: {non_empty_after_then}"
+    );
+}

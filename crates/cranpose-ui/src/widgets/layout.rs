@@ -160,11 +160,17 @@ impl<P: MeasurePolicy + Clone + PartialEq> PolicyUpdate for P {
 
 // What a layout node's modifier is set from: a modifier, or what makes one
 // only when the node does not hold it already.
+#[derive(Clone, Copy)]
+pub(crate) enum ModifierApply {
+    Fill,
+    Set,
+}
+
 pub(crate) trait NodeModifier {
     // The composition locals the modifier provides.
     fn provided_locals(&self) -> Vec<cranpose_core::ProvidedValue>;
-    // The modifier, for a node made new.
-    fn to_modifier(&self) -> Modifier;
+    // Syncs this modifier onto a newly filled layout node.
+    fn fill_modifier(&mut self, node: &mut LayoutNode);
     // Sets the modifier on `node`; a modifier may give its value to the node
     // and stay empty.
     fn set_on(&mut self, node: &mut LayoutNode);
@@ -175,8 +181,10 @@ impl NodeModifier for Modifier {
         self.provided_composition_locals()
     }
 
-    fn to_modifier(&self) -> Modifier {
-        self.clone()
+    fn fill_modifier(&mut self, node: &mut LayoutNode) {
+        if !self.is_empty() {
+            node.apply_modifier(self, None, ModifierApply::Fill);
+        }
     }
 
     fn set_on(&mut self, node: &mut LayoutNode) {
@@ -211,7 +219,8 @@ fn emit_layout_node(
     let provided = modifier.provided_locals();
     let emitted = Cell::new(Emitted::Kept);
     let fill = |node: &mut LayoutNode, shell| {
-        node.fill(&modifier.to_modifier(), policy.held(), environment, shell);
+        node.fill(policy.held(), environment, shell);
+        modifier.fill_modifier(node);
         let reads_locals = node
             .modifier_capabilities()
             .contains(NodeCapabilities::MODIFIER_LOCALS);

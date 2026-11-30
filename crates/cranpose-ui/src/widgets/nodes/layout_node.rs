@@ -12,16 +12,17 @@ use cranpose_ui_layout::MeasurePolicy;
 
 use super::layout_invalidation_diag::log_layout_invalidation_dispatch;
 
+mod modifier_sync;
 mod tree_node;
 use crate::{
     layout::LayoutRuntimeState,
     modifier::{
-        InPlaceUpdate, Modifier, ModifierChainHandle, ModifierLocalToken, ModifierLocalsHandle,
-        ModifierNodeSlices, Point, ResolvedModifiers, Size,
+        Modifier, ModifierChainHandle, ModifierLocalsHandle, ModifierNodeSlices, Point,
+        ResolvedModifiers, Size,
     },
     render_state::AppContext,
     widgets::{
-        layout::LayoutEnvironment,
+        layout::{LayoutEnvironment, ModifierApply},
         nodes::{
             ChildPlacement, LayoutDirt, LayoutParts, LayoutState, NodeCache,
             layout_node_registry::{
@@ -87,6 +88,10 @@ pub(crate) fn empty_measure_policy() -> Rc<dyn MeasurePolicy> {
     })
 }
 
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "modifier sync in its own module"
+)]
 impl LayoutNode {
     /// Creates a node with `modifier` whose children `measure_policy` measures and places.
     pub fn new(modifier: Modifier, measure_policy: Rc<dyn MeasurePolicy>) -> Self {
@@ -138,7 +143,6 @@ impl LayoutNode {
     // when nothing else holds them; a fresh shell shares the thread's.
     pub(crate) fn fill(
         &mut self,
-        modifier: &Modifier,
         measure_policy: Rc<dyn MeasurePolicy>,
         environment: LayoutEnvironment,
         shell: RecyclableShell,
@@ -195,7 +199,6 @@ impl LayoutNode {
         {
             *source_trace = cranpose_core::source_trace::current_source_trace();
         }
-        self.sync_modifier_chain(modifier, None);
     }
 
     fn new_with_virtual(
@@ -206,7 +209,7 @@ impl LayoutNode {
     ) -> Self {
         let parts = Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)));
         let mut node = Self::without_modifier(parts, is_virtual, environment);
-        node.sync_modifier_chain(&modifier, None);
+        node.sync_modifier_chain(&modifier, None, None);
         node
     }
 
@@ -248,132 +251,6 @@ impl LayoutNode {
     /// Returns the modifier that was last set on this node.
     pub fn modifier(&self) -> Modifier {
         self.modifier_chain.modifier()
-    }
-
-    /// Replaces the node's modifier and updates its modifier chain, invalidating the work that the
-    /// change affects.
-    pub fn set_modifier(&mut self, modifier: Modifier) {
-        #[cfg(feature = "inspection")]
-        {
-            let trace = cranpose_core::source_trace::current_source_trace();
-            if !trace.is_empty() {
-                self.source_trace = trace;
-            }
-        }
-        // An equal modifier leaves every element's node as it was. Only a
-        // chain reading modifier locals resyncs, since its parent may now
-        // provide others.
-        let matched = self.modifier_chain.match_for_set(&modifier);
-        if matched.equal
-            && !self
-                .modifier_capabilities()
-                .contains(NodeCapabilities::MODIFIER_LOCALS)
-        {
-            return;
-        }
-        // A change only in elements nothing else reads, as a ticker's text
-        // or an animated size, keeps the slices the chain gave.
-        let update = matched.in_place;
-        let modifier_changed = update.is_some() || !matched.structural;
-        self.sync_modifier_chain(&modifier, update);
-        if modifier_changed {
-            self.parts.cache().clear();
-            self.request_semantics_update();
-        }
-    }
-
-    // The node after `modifier`'s elements in the node's chain, when the
-    // chain holds them and that one node more, and a set of an equal
-    // modifier would leave the chain as it is: `None` too for a chain that
-    // reads modifier locals, which a set syncs again.
-    pub(crate) fn node_after(
-        &self,
-        modifier: &Modifier,
-    ) -> Option<&Rc<RefCell<dyn cranpose_foundation::ModifierNode>>> {
-        if self
-            .modifier_capabilities()
-            .contains(NodeCapabilities::MODIFIER_LOCALS)
-        {
-            return None;
-        }
-        self.modifier_chain.node_after(modifier)
-    }
-
-    // Reconciles the chain with `modifier`. `in_place` says how far the
-    // change reaches when the modifier changed only in elements the chain can
-    // update in place: when it does, the current slices are kept.
-    fn sync_modifier_chain(&mut self, modifier: &Modifier, in_place: Option<InPlaceUpdate>) {
-        let prev_caps = self.modifier_capabilities();
-        let start_parent = self.parent();
-        let mut resolver = move |token: &ModifierLocalToken| {
-            resolve_modifier_local_from_parent_chain(start_parent, token)
-        };
-        self.modifier_chain
-            .set_debug_logging(self.debug_modifiers.get());
-        let mut context = self.modifier_chain.context(self.id.get());
-        let in_place = in_place.is_some_and(|update| {
-            self.modifier_chain
-                .update_elements_in_place(modifier, update, &mut context)
-        });
-        let modifier_local_invalidations = if in_place {
-            ModifierInvalidations::new()
-        } else {
-            self.modifier_chain
-                .update_with_resolver(modifier, &mut resolver, &mut context)
-        };
-        if prev_caps.contains(NodeCapabilities::WINDOW_ROOT)
-            != self
-                .modifier_capabilities()
-                .contains(NodeCapabilities::WINDOW_ROOT)
-        {
-            self.note_semantics_layout_change();
-        }
-        // An element updated in place reaches nothing, so the update leaves
-        // the chain's reach as it was, and the modal count does not read it
-        // again.
-        if !in_place {
-            self.forget_semantics_reach();
-        }
-        let mut invalidations = context.take_invalidations();
-        // Most chains read no modifier locals: an extend by an empty list
-        // still moves the list.
-        if !modifier_local_invalidations.is_empty() {
-            invalidations.extend(modifier_local_invalidations);
-        }
-        self.dispatch_chain_update(&invalidations, prev_caps, in_place);
-        // An update in place leaves the node's parent, capabilities and
-        // modifier locals as the registry holds them.
-        if !in_place {
-            self.refresh_registry_state();
-        }
-    }
-
-    // Dispatches `invalidations`, what an update of the chain asked for. An
-    // update in place keeps the slices the chain gave, unless they are stale
-    // already.
-    fn dispatch_chain_update(
-        &self,
-        invalidations: &[ModifierInvalidation],
-        prev_caps: NodeCapabilities,
-        in_place: bool,
-    ) {
-        let keep_slices = in_place && !self.modifier_slices_dirty.get();
-        if !keep_slices {
-            self.modifier_slices_dirty.set(true);
-        }
-        self.dispatch_modifier_invalidations_with_prev(invalidations, prev_caps, keep_slices);
-    }
-
-    // Takes an update its caller made in place to the values of the chain's
-    // last node, whose capabilities stay: what the node's capabilities
-    // invalidate, a new measurement and new semantics.
-    pub(crate) fn note_last_node_updated(&mut self) {
-        let prev_caps = self.modifier_capabilities();
-        let mut context = self.modifier_chain.context(self.id.get());
-        self.modifier_chain.invalidate_last(&mut context);
-        self.dispatch_chain_update(&context.take_invalidations(), prev_caps, true);
-        self.parts.cache().clear();
-        self.request_semantics_update();
     }
 
     fn update_modifier_slices_cache(&self) {
@@ -971,7 +848,7 @@ impl Clone for LayoutNode {
             modifier_slices_dirty: Cell::new(true),
             parts: Rc::clone(&self.parts),
         };
-        node.sync_modifier_chain(&self.modifier(), None);
+        node.sync_modifier_chain(&self.modifier(), None, None);
         node
     }
 }
