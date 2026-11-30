@@ -115,8 +115,8 @@ pub(crate) fn take_options_probe(
     waker: &EventLoopProxy,
     source: super::accessibility_options::OptionsSource,
 ) -> super::accessibility_options::OptionsProbe {
-    slot.take()
-        .unwrap_or_else(|| start_options_probe(waker, source))
+    let waker = waker.clone();
+    super::accessibility_options::OptionsProbe::take_or_start(slot, source, move || waker.wake_up())
 }
 
 impl DesktopAccessibilityBridge {
