@@ -610,17 +610,39 @@ fn Changing(scene: Scene, step: MutableState<u32>) {
     }
 }
 
+// Step stride used by `SlowShaderAndSpot` to encode a shader batch index in the
+// upper part of `step` and the frame counter in the lower part.
+const SLOW_SHADER_BATCH_STRIDE: u32 = 1000;
+
 // Keep both boxes in the tree from step 0 and attach the slow shaders once
 // the 3-image swapchain is in partial-repaint mode so every image holds
-// `Damage::Part` stand-ins across partial frames.
+// `Damage::Part` stand-ins across partial frames. Bumping the encoded batch
+// attaches a fresh salted shader pair if an earlier batch finishes compiling
+// under parallel CI load on a fast driver.
 #[composable]
 fn SlowShaderAndSpot(step: MutableState<u32>) {
-    let shader_a = remember(|| slow_shader_salted(1)).with(Clone::clone);
-    let shader_b = remember(|| slow_shader_salted(2)).with(Clone::clone);
-    let active = step.get() >= 5;
+    let batches = remember(|| RefCell::new(Vec::<(RenderEffect, RenderEffect)>::new()));
+    let value = step.get();
+    let batch = (value / SLOW_SHADER_BATCH_STRIDE) as usize;
+    let frame = value % SLOW_SHADER_BATCH_STRIDE;
+    let active = batch > 0 || frame >= 5;
+    let pair = active.then(|| {
+        batches.with(|cell| {
+            let mut list = cell.borrow_mut();
+            while list.len() <= batch {
+                let id = u32::try_from(list.len()).expect("batch index fits u32");
+                list.push((
+                    slow_shader_salted(id * 2 + 1),
+                    slow_shader_salted(id * 2 + 2),
+                ));
+            }
+            list[batch].clone()
+        })
+    });
+    let (shader_a, shader_b) = pair.map_or((None, None), |(a, b)| (Some(a), Some(b)));
     Box(
         spot().graphics_layer(move || GraphicsLayer {
-            render_effect: active.then(|| shader_a.clone()),
+            render_effect: shader_a.clone(),
             ..Default::default()
         }),
         BoxSpec::default(),
@@ -628,14 +650,14 @@ fn SlowShaderAndSpot(step: MutableState<u32>) {
     );
     Box(
         rect_modifier([60.0, 20.0, 24.0, 24.0]).graphics_layer(move || GraphicsLayer {
-            render_effect: active.then(|| shader_b.clone()),
+            render_effect: shader_b.clone(),
             ..Default::default()
         }),
         BoxSpec::default(),
         || {},
     );
     Box(
-        rect_modifier(SPINNER).background(shade(step.get())),
+        rect_modifier(SPINNER).background(shade(frame)),
         BoxSpec::default(),
         || {},
     );
@@ -2787,11 +2809,39 @@ fn an_early_shows_scene_check_recycles_producer_buffers_across_steady_frames() {
     );
 }
 
+fn draw_swapchain_step(harness: &mut Harness, step: u32) -> RenderStatsSnapshot {
+    harness.update(step);
+    let index = harness.presented % SWAPCHAIN_IMAGES;
+    let kept = harness.handed_out[index];
+    harness.handed_out[index] = true;
+    harness.presented += 1;
+    let image = &harness.swapchain[index];
+    let image_index = u32::try_from(index).expect("swapchain index fits u32");
+    let image_count = u32::try_from(SWAPCHAIN_IMAGES).expect("swapchain count fits u32");
+    harness
+        .shell
+        .renderer()
+        .render_swapchain_image_for_tests(
+            &image.texture,
+            &image.view,
+            image_index,
+            image_count,
+            kept,
+        )
+        .expect("swapchain frame renders");
+    harness
+        .shell
+        .renderer()
+        .last_frame_stats()
+        .expect("frame statistics")
+}
+
 // Partial frames presented over a 3-image swapchain while a runtime shader
 // stays pending keep stand-in summaries in bounded render-owned slots instead
 // of leaking a new buffer on every frame.
 #[test]
 fn a_pending_shader_across_partial_frames_allocates_no_damage_buffers() {
+    const MAX_SHADER_BATCHES: u32 = 6;
     let Some((_lock, renderer)) = support::headless_renderer_parts_compiling_in_background_for(
         wgpu::TextureFormat::Rgba8Unorm,
     )
@@ -2806,61 +2856,65 @@ fn a_pending_shader_across_partial_frames_allocates_no_damage_buffers() {
         Keeper::Swapchain(DIRECT),
     );
     let whole = u64::from(WIDTH * HEIGHT);
-    let draw_swapchain = |harness: &mut Harness, step: u32| -> RenderStatsSnapshot {
-        harness.update(step);
-        let index = harness.presented % SWAPCHAIN_IMAGES;
-        let kept = harness.handed_out[index];
-        harness.handed_out[index] = true;
-        harness.presented += 1;
-        let image = &harness.swapchain[index];
-        let image_index = u32::try_from(index).expect("swapchain index fits u32");
-        let image_count = u32::try_from(SWAPCHAIN_IMAGES).expect("swapchain count fits u32");
-        harness
-            .shell
-            .renderer()
-            .render_swapchain_image_for_tests(
-                &image.texture,
-                &image.view,
-                image_index,
-                image_count,
-                kept,
-            )
-            .expect("swapchain frame renders");
-        harness
-            .shell
-            .renderer()
-            .last_frame_stats()
-            .expect("frame statistics")
-    };
+    let encode_step = |batch: u32, frame: u32| batch * SLOW_SHADER_BATCH_STRIDE + frame;
 
     // Warm up the 3-image swapchain and fill `FrameDamages` (8 entries) plus
     // one full swapchain rotation with the pending shaders active so every
     // image carries `Damage::Part` stand-ins.
-    for step in 0..5 {
-        draw_swapchain(&mut harness, step);
+    for frame in 0..5 {
+        draw_swapchain_step(&mut harness, frame);
     }
+    let mut batch = 0u32;
     let mut pending_warmup = 0usize;
-    for step in 5..18 {
-        let stats = draw_swapchain(&mut harness, step);
-        if stats.kept_stand_in_pixels > 0 {
-            pending_warmup += 1;
+    let mut last_stats = draw_swapchain_step(&mut harness, encode_step(batch, 5));
+    pending_warmup += usize::from(last_stats.kept_stand_in_pixels > 0);
+    for frame in 6..18 {
+        if last_stats.kept_stand_in_pixels == 0
+            && last_stats.placeholder_draws == 0
+            && batch < MAX_SHADER_BATCHES
+        {
+            batch += 1;
         }
+        last_stats = draw_swapchain_step(&mut harness, encode_step(batch, frame));
+        pending_warmup += usize::from(last_stats.kept_stand_in_pixels > 0);
     }
     assert!(
         pending_warmup > 0,
         "expected shaders to remain pending across initial swapchain partial frames"
     );
+    let mut frame = 18u32;
+    if last_stats.kept_stand_in_pixels == 0 && batch < MAX_SHADER_BATCHES {
+        if last_stats.placeholder_draws == 0 {
+            batch += 1;
+        }
+        for _ in 0..SWAPCHAIN_IMAGES {
+            draw_swapchain_step(&mut harness, encode_step(batch, frame));
+            frame += 1;
+        }
+    }
 
     let before = harness.shell.renderer().debug_cpu_allocation_stats();
     let mut pending_steady = 0usize;
-    for step in 18..50 {
-        let stats = draw_swapchain(&mut harness, step);
+    while pending_steady < 12 && frame < 90 {
+        let stats = draw_swapchain_step(&mut harness, encode_step(batch, frame));
+        frame += 1;
         if stats.kept_stand_in_pixels == 0 {
+            if stats.placeholder_draws == 0 && batch < MAX_SHADER_BATCHES {
+                batch += 1;
+                continue;
+            }
+            if stats.placeholder_draws > 0 {
+                assert!(
+                    stats.repainted_pixels < whole,
+                    "frame {frame}: expected partial repaint when queueing fresh slow shaders: {stats:?}"
+                );
+                continue;
+            }
             break;
         }
         assert!(
             stats.repainted_pixels < whole,
-            "step {step}: expected partial repaint while shader stays pending: {stats:?}"
+            "frame {frame}: expected partial repaint while shader stays pending: {stats:?}"
         );
         pending_steady += 1;
     }
