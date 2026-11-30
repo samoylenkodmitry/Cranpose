@@ -29,6 +29,7 @@ mod local;
 mod long_press;
 mod minimum_interactive;
 mod offset;
+mod packed;
 mod padding;
 mod pointer_icon;
 pub(crate) mod pointer_input;
@@ -54,7 +55,6 @@ pub(crate) use chain::{
 pub(crate) use coordinator_rect::CoordinatorRect;
 use cranpose_foundation::{
     ModifierNodeElement, ProgressBarRangeInfo, SemanticsConfiguration, modifier_element,
-    plain_element,
 };
 pub use cranpose_foundation::{
     PointerButton, PointerButtons, PointerEvent, PointerEventKind, PointerSource, RotaryScrollEvent,
@@ -108,7 +108,6 @@ pub use window_root::{
 pub use z_index::{z_index_in_use, z_index_modifier_in_use};
 
 pub(crate) use crate::draw::{DrawCacheBuilder, DrawCommand};
-use crate::modifier_nodes::ClipToBoundsElement;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InspectorInfo {
@@ -280,17 +279,11 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().clip_to_bounds()`
     pub fn clip_to_bounds(self) -> Self {
-        let modifier = crate::thread_state::with(|state| {
-            state
-                .clip_to_bounds
-                .get_or_init(|| Self::from_dyn_element(plain_element(&ClipToBoundsElement)))
-                .clone()
-        });
-        let modifier =
-            modifier.with_inspector_metadata(inspector_metadata("clipToBounds", |info| {
+        self.push_plain_inspected(packed::Plain::ClipToBounds, || {
+            inspector_metadata("clipToBounds", |info| {
                 info.add_property("clipToBounds", "true");
-            }));
-        self.then(modifier)
+            })
+        })
     }
 
     /// Provides the value that `value` returns for `key` to later modifiers in this chain and to
@@ -836,27 +829,28 @@ impl Eq for Modifier {}
 
 impl fmt::Display for Modifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let elements = self.as_elements();
-        if elements.is_empty() {
-            return write!(f, "Modifier.empty");
-        }
-        write!(f, "Modifier[")?;
-        for (index, element) in elements.iter().enumerate() {
-            if index > 0 {
-                write!(f, ", ")?;
+        self.with_elements(|elements| {
+            if elements.is_empty() {
+                return write!(f, "Modifier.empty");
             }
-            let name = element.inspector_name();
-            let mut properties = Vec::new();
-            element.record_inspector_properties(&mut |prop, value| {
-                properties.push(format!("{prop}={value}"));
-            });
-            if properties.is_empty() {
-                write!(f, "{name}")?;
-            } else {
-                write!(f, "{name}({})", properties.join(", "))?;
+            write!(f, "Modifier[")?;
+            for (index, element) in elements.iter().enumerate() {
+                if index > 0 {
+                    write!(f, ", ")?;
+                }
+                let name = element.inspector_name();
+                let mut properties = Vec::new();
+                element.record_inspector_properties(&mut |prop, value| {
+                    properties.push(format!("{prop}={value}"));
+                });
+                if properties.is_empty() {
+                    write!(f, "{name}")?;
+                } else {
+                    write!(f, "{name}({})", properties.join(", "))?;
+                }
             }
-        }
-        write!(f, "]")
+            write!(f, "]")
+        })
     }
 }
 

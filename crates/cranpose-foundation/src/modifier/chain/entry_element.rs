@@ -6,7 +6,7 @@ use std::{any::TypeId, cell::RefCell, rc::Rc};
 
 use super::super::{
     AnyModifierElement, DynModifierElement, ElementMaker, ModifierNode, NodeCapabilities, NodeHeld,
-    NodeMaker, PlainElement, PlainFns, PlainValue, Repr,
+    NodeMaker, PlainElement, PlainFns, PlainValue, Repr, SharedModifierElement,
 };
 
 #[derive(Debug)]
@@ -83,7 +83,7 @@ impl<'a> From<&'a DynModifierElement> for HeldElement<'a> {
                 fns: value.fns(),
                 words: value.words(),
             },
-            Repr::Shared { element, .. } => Held::Element(element),
+            Repr::Shared(shared) => Held::Element(shared.element()),
         })
     }
 }
@@ -147,6 +147,30 @@ impl HeldElement<'_> {
         }
     }
 
+    /// Whether `shared` is this element itself, not only an equal one.
+    #[inline]
+    pub fn is_shared(&self, shared: &SharedModifierElement) -> bool {
+        match self.0 {
+            Held::Element(held) => Rc::ptr_eq(held, shared.element()),
+            Held::Node { .. } | Held::Plain { .. } => false,
+        }
+    }
+
+    /// Whether `shared` is this element itself, or one equal to it that asks
+    /// for no update.
+    #[inline]
+    pub fn matches_shared(&self, shared: &SharedModifierElement) -> bool {
+        match self.0 {
+            Held::Element(held) => {
+                Rc::ptr_eq(held, shared.element())
+                    || (!held.requires_update()
+                        && !shared.requires_update()
+                        && held.equals_element(&**shared))
+            }
+            _ => !self.requires_update() && !shared.requires_update() && self.equals(&**shared),
+        }
+    }
+
     /// Whether `element` is this element itself, or one equal to it that
     /// asks for no update.
     #[inline]
@@ -156,13 +180,8 @@ impl HeldElement<'_> {
         // a third more on the gauntlet.
         match (self.0, element.repr()) {
             (Held::Plain { fns, words }, Repr::Plain(value)) => value.equals_plain(fns, words),
-            (
-                Held::Element(held),
-                Repr::Shared {
-                    element: shared, ..
-                },
-            ) => {
-                Rc::ptr_eq(held, shared)
+            (Held::Element(held), Repr::Shared(shared)) => {
+                Rc::ptr_eq(held, shared.element())
                     || (!held.requires_update()
                         && !shared.requires_update()
                         && held.equals_element(&**shared))

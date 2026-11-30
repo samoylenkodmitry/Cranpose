@@ -4,10 +4,13 @@
 use std::rc::Rc;
 
 use cranpose_core::ProvidedValue;
-use cranpose_foundation::DynModifierElement;
+use cranpose_foundation::{DynModifierElement, SharedModifierElement};
 use smallvec::SmallVec;
 
-use super::{InspectorMetadata, Modifier};
+use super::{
+    InspectorMetadata, Modifier,
+    packed::{Packed, Plain},
+};
 
 fn inspector_slice(inspector: &Option<Rc<Vec<InspectorMetadata>>>) -> &[InspectorMetadata] {
     inspector_slice_of(inspector.as_ref())
@@ -17,8 +20,6 @@ fn inspector_slice_of(inspector: Option<&Rc<Vec<InspectorMetadata>>>) -> &[Inspe
     inspector.map_or(&[], |list| list.as_slice())
 }
 
-/// The inspector metadata of two modifiers joined, first `first`'s, or
-/// `None` when neither has any.
 // Cold: only a build that records inspector metadata reaches it.
 #[cold]
 #[inline(never)]
@@ -41,7 +42,7 @@ pub(super) type ModifierElements = SmallVec<[DynModifierElement; 4]>;
 // in place while it is the only owner.
 #[derive(Default)]
 pub(super) struct ManyElements {
-    elements: ModifierElements,
+    pub(super) elements: ModifierElements,
     // `None` when no element records inspector metadata, which is always
     // outside tests and modifier debugging: no allocation.
     inspector: Option<Rc<Vec<InspectorMetadata>>>,
@@ -51,9 +52,8 @@ pub(super) struct ManyElements {
 impl ManyElements {
     // `first` followed by `more`. Elements move into the joined chain;
     // only those another modifier also holds are copied.
+    #[inline(never)]
     fn joined(first: ModifierKind, more: ModifierKind) -> Rc<Self> {
-        // A new chain starts empty in its allocation, so its elements land
-        // there and the list never moves.
         let (mut chain, first) = match first {
             ModifierKind::Many(chain) => (chain, ModifierKind::Empty),
             first => (Rc::default(), first),
@@ -63,33 +63,25 @@ impl ManyElements {
             owned.push(more);
             return chain;
         }
-        // Only a list another modifier holds too comes here, and `first` is
-        // empty then.
         let mut copy = Self::default();
         copy.append(&chain);
         copy.push(more);
         Rc::new(copy)
     }
 
-    // Takes in the elements of `more` after its own. Always inline, with the
-    // list case out of line: a join pushes two lone elements mostly, and the
-    // call of each cost more than the push (39 of 50 instructions a push on
-    // the feed when it stayed out of line).
     #[inline(always)]
     fn push(&mut self, more: ModifierKind) {
         match more {
             ModifierKind::Empty => {}
-            ModifierKind::One(element) => {
-                self.provides_composition_locals |= element.provides_composition_locals();
-                self.elements.push(element);
+            ModifierKind::Packed(packed) => packed.unpack_into(&mut self.elements),
+            ModifierKind::Shared(shared) => {
+                self.provides_composition_locals |= shared.provides_composition_locals();
+                self.elements.push(DynModifierElement::from_shared(shared));
             }
             ModifierKind::Many(shared) => self.append(&shared),
         }
     }
 
-    // Takes in the elements of the list `shared` after its own, as copies:
-    // a plain element's copy is its value, and one way to take them in keeps
-    // the code of the join small.
     #[inline(never)]
     fn append(&mut self, shared: &Self) {
         self.provides_composition_locals |= shared.provides_composition_locals;
@@ -109,25 +101,28 @@ impl ManyElements {
 #[derive(Clone)]
 pub(super) enum ModifierKind {
     Empty,
-    // A lone element without inspector metadata, as each link of a builder
-    // chain starts out: a plain element takes no allocation.
-    One(DynModifierElement),
+    // Up to four built-in plain elements packed inline with no allocation.
+    Packed(Packed),
+    // A lone node-making element without inspector metadata.
+    Shared(SharedModifierElement),
     Many(Rc<ManyElements>),
 }
 
+const _: () = assert!(size_of::<ModifierKind>() == 32);
+const _: () = assert!(size_of::<Modifier>() == 32);
+
 impl ModifierKind {
-    /// Whether both are the same storage, so equal without comparing.
     pub(super) fn shares_storage(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::One(a), Self::One(b)) => a.is(b),
+            (Self::Empty, Self::Empty) => true,
+            (Self::Packed(a), Self::Packed(b)) => a.same_encoding(b),
+            (Self::Shared(a), Self::Shared(b)) => a.ptr_eq(b),
             (Self::Many(a), Self::Many(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
 }
 
-// A modifier's elements and its inspector metadata, in order.
-pub(crate) type ModifierElementIterator<'a> = std::slice::Iter<'a, DynModifierElement>;
 pub(crate) type ModifierInspectorIterator<'a> = std::slice::Iter<'a, InspectorMetadata>;
 
 impl Modifier {
@@ -141,9 +136,62 @@ impl Modifier {
     pub fn then(self, next: Self) -> Self {
         let kind = match (self.kind, next.kind) {
             (ModifierKind::Empty, kind) | (kind, ModifierKind::Empty) => kind,
+            (ModifierKind::Packed(a), ModifierKind::Packed(b)) => match a.try_join(b) {
+                Some(joined) => ModifierKind::Packed(joined),
+                None => ModifierKind::Many(ManyElements::joined(
+                    ModifierKind::Packed(a),
+                    ModifierKind::Packed(b),
+                )),
+            },
             (first, more) => ModifierKind::Many(ManyElements::joined(first, more)),
         };
         Self { kind }
+    }
+
+    // Appends one built-in plain element without allocating while the chain fits in `Packed`.
+    #[inline(never)]
+    pub(super) fn push_plain(self, plain: Plain) -> Self {
+        let kind = match self.kind {
+            ModifierKind::Empty => ModifierKind::Packed(Packed::single(&plain)),
+            ModifierKind::Packed(mut packed) => {
+                if packed.try_push(&plain) {
+                    ModifierKind::Packed(packed)
+                } else {
+                    ModifierKind::Many(ManyElements::joined(
+                        ModifierKind::Packed(packed),
+                        ModifierKind::Packed(Packed::single(&plain)),
+                    ))
+                }
+            }
+            first => ModifierKind::Many(ManyElements::joined(
+                first,
+                ModifierKind::Packed(Packed::single(&plain)),
+            )),
+        };
+        Self { kind }
+    }
+
+    #[inline]
+    pub(super) fn push_plain_inspected(
+        self,
+        plain: Plain,
+        metadata: impl FnOnce() -> InspectorMetadata,
+    ) -> Self {
+        if super::inspector_metadata_enabled() {
+            self.push_plain_with_metadata(plain, metadata())
+        } else {
+            self.push_plain(plain)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_plain_with_metadata(self, plain: Plain, metadata: InspectorMetadata) -> Self {
+        let one = Self {
+            kind: ModifierKind::Packed(Packed::single(&plain)),
+        }
+        .with_inspector_metadata(metadata);
+        self.then(one)
     }
 
     // A modifier of `elements`, with the inspector metadata `inspector`.
@@ -154,7 +202,7 @@ impl Modifier {
         let kind = match (elements.len(), inspector) {
             (0, _) => ModifierKind::Empty,
             (1, None) => match elements.pop() {
-                Some(element) => ModifierKind::One(element),
+                Some(element) => return Self::from_dyn_element(element),
                 None => ModifierKind::Empty,
             },
             (_, inspector) => ModifierKind::Many(Rc::new(ManyElements {
@@ -168,26 +216,42 @@ impl Modifier {
         Self { kind }
     }
 
-    // Whether the modifier carries no elements.
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         matches!(self.kind, ModifierKind::Empty)
     }
 
-    /// How many elements the modifier holds.
+    #[inline]
     pub(crate) fn element_count(&self) -> usize {
-        self.as_elements().len()
+        match &self.kind {
+            ModifierKind::Empty => 0,
+            ModifierKind::Packed(packed) => packed.len(),
+            ModifierKind::Shared { .. } => 1,
+            ModifierKind::Many(chain) => chain.elements.len(),
+        }
     }
 
-    pub(crate) fn iter_elements(&self) -> ModifierElementIterator<'_> {
-        self.as_elements().iter()
+    // Calls `visit` with a contiguous slice of this modifier's elements without heap allocation.
+    pub(super) fn with_elements<R>(&self, visit: impl FnOnce(&[DynModifierElement]) -> R) -> R {
+        match &self.kind {
+            ModifierKind::Empty => visit(&[]),
+            ModifierKind::Packed(packed) => {
+                let elements = packed.unpack();
+                visit(&elements)
+            }
+            ModifierKind::Shared(shared) => {
+                let one = [DynModifierElement::from_shared(shared.clone())];
+                visit(&one)
+            }
+            ModifierKind::Many(chain) => visit(&chain.elements),
+        }
     }
 
     #[inline]
     pub(crate) fn provided_composition_locals(&self) -> Vec<ProvidedValue> {
         let provides = match &self.kind {
-            ModifierKind::Empty => false,
-            ModifierKind::One(element) => element.provides_composition_locals(),
+            ModifierKind::Empty | ModifierKind::Packed(_) => false,
+            ModifierKind::Shared(shared) => shared.provides_composition_locals(),
             ModifierKind::Many(chain) => chain.provides_composition_locals,
         };
         if !provides {
@@ -199,17 +263,20 @@ impl Modifier {
     #[cold]
     #[inline(never)]
     fn collect_provided_composition_locals(&self) -> Vec<ProvidedValue> {
-        let mut provided = Vec::new();
-        for element in self.iter_elements() {
-            provided.extend(element.provided_composition_locals());
+        match &self.kind {
+            ModifierKind::Empty | ModifierKind::Packed(_) => Vec::new(),
+            ModifierKind::Shared(shared) => shared.provided_composition_locals(),
+            ModifierKind::Many(chain) => chain
+                .elements
+                .iter()
+                .flat_map(|element| element.provided_composition_locals())
+                .collect(),
         }
-        provided
     }
 
-    // The modifier's inspector metadata, `None` when it carries none.
     pub(super) fn inspector(&self) -> Option<&Rc<Vec<InspectorMetadata>>> {
         match &self.kind {
-            ModifierKind::Empty | ModifierKind::One(_) => None,
+            ModifierKind::Empty | ModifierKind::Packed(_) | ModifierKind::Shared(_) => None,
             ModifierKind::Many(chain) => chain.inspector.as_ref(),
         }
     }
@@ -220,18 +287,27 @@ impl Modifier {
 
     #[cfg(test)]
     pub(crate) fn elements(&self) -> Vec<DynModifierElement> {
-        self.as_elements().to_vec()
+        self.with_elements(|elements| elements.to_vec())
     }
 
     pub(crate) fn inspector_metadata(&self) -> Vec<InspectorMetadata> {
         inspector_slice_of(self.inspector()).to_vec()
     }
 
-    /// A modifier of the one `element`.
     pub(crate) fn from_dyn_element(element: DynModifierElement) -> Self {
-        Self {
-            kind: ModifierKind::One(element),
-        }
+        let kind = match element.into_shared() {
+            Ok(shared) => ModifierKind::Shared(shared),
+            Err(plain) => {
+                let mut elements = ModifierElements::new();
+                elements.push(plain);
+                ModifierKind::Many(Rc::new(ManyElements {
+                    elements,
+                    inspector: None,
+                    provides_composition_locals: false,
+                }))
+            }
+        };
+        Self { kind }
     }
 
     pub(crate) fn with_inspector_metadata(self, metadata: InspectorMetadata) -> Self {
@@ -240,9 +316,9 @@ impl Modifier {
         }
         let mut chain = match self.kind {
             ModifierKind::Empty => return self,
-            ModifierKind::One(element) => {
+            kind @ (ModifierKind::Packed(_) | ModifierKind::Shared(_)) => {
                 let mut chain = ManyElements::default();
-                chain.push(ModifierKind::One(element));
+                chain.push(kind);
                 chain
             }
             ModifierKind::Many(shared) => {
@@ -256,14 +332,6 @@ impl Modifier {
         chain.inspector = Some(Rc::new(list));
         Self {
             kind: ModifierKind::Many(Rc::new(chain)),
-        }
-    }
-
-    pub(super) fn as_elements(&self) -> &[DynModifierElement] {
-        match &self.kind {
-            ModifierKind::Empty => &[],
-            ModifierKind::One(element) => std::slice::from_ref(element),
-            ModifierKind::Many(chain) => &chain.elements,
         }
     }
 }

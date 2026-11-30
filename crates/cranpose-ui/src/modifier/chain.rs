@@ -265,12 +265,14 @@ impl ModifierChainHandle {
         {
             return false;
         }
-        let updated = self.chain.update_entries_in_place(
-            modifier.iter_elements(),
-            modifier.element_count(),
-            update.elements,
-            context,
-        );
+        let updated = modifier.with_elements(|elements| {
+            self.chain.update_entries_in_place(
+                elements.iter(),
+                elements.len(),
+                update.elements,
+                context,
+            )
+        });
         #[cfg(feature = "inspection")]
         if updated {
             self.inspector = inspector_of(modifier);
@@ -302,13 +304,14 @@ impl ModifierChainHandle {
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
         self.revision = PackedU64::new(next_revision());
-        let elements = modifier.as_elements();
-        if let Some(text) = text_tail.and_then(Option::take) {
-            self.chain
-                .update_from_slice_with_tail(elements, text, context);
-        } else {
-            self.chain.update_from_slice(elements, context);
-        }
+        modifier.with_elements(|elements| {
+            if let Some(text) = text_tail.and_then(Option::take) {
+                self.chain
+                    .update_from_slice_with_tail(elements, text, context);
+            } else {
+                self.chain.update_from_slice(elements, context);
+            }
+        });
         #[cfg(feature = "inspection")]
         {
             self.inspector = inspector_of(modifier);
@@ -400,7 +403,7 @@ impl ModifierChainHandle {
 
     // Whether the chain holds `modifier`'s elements, as `rule` compares them.
     pub(crate) fn holds(&self, modifier: &Modifier, rule: ElementMatch) -> bool {
-        element_match::elements_match(self.chain.held_elements(), modifier.as_elements(), rule)
+        element_match::elements_match(self.chain.held_elements(), modifier, rule)
     }
 
     // The node after `modifier`'s elements, when the chain holds them, as
@@ -411,13 +414,12 @@ impl ModifierChainHandle {
                 .then(|| self.chain.get_node_rc(0))
                 .flatten();
         }
-        let elements = modifier.as_elements();
         element_match::elements_match_but_last(
             self.chain.held_elements(),
-            elements,
+            modifier,
             ElementMatch::Equal,
         )
-        .then(|| self.chain.get_node_rc(elements.len()))
+        .then(|| self.chain.get_node_rc(modifier.element_count()))
         .flatten()
     }
 

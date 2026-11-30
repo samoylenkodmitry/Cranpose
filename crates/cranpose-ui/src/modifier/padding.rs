@@ -1,47 +1,55 @@
-use cranpose_foundation::plain_element;
-
-use super::{EdgeInsets, InspectorMetadata, Modifier, inspector_metadata};
-use crate::modifier_nodes::PaddingElement;
+use super::{
+    EdgeInsets, InspectorMetadata, Modifier, inspector_metadata,
+    packed::{PaddingSpec, Plain},
+};
 
 impl Modifier {
     /// Add uniform padding to all sides.
     ///
     /// Example: `Modifier::empty().padding(16.0)`
     pub fn padding(self, p: f32) -> Self {
-        let padding = EdgeInsets::uniform(p);
-        let modifier = Self::from_dyn_element(plain_element(&PaddingElement::new(padding)))
-            .with_inspector_metadata(padding_metadata(padding));
-        self.then(modifier)
+        self.push_plain_inspected(Plain::Padding(PaddingSpec::Uniform(p)), move || {
+            padding_metadata(EdgeInsets::uniform(p))
+        })
     }
 
     /// Add horizontal padding (left and right).
     ///
     /// Example: `Modifier::empty().padding_horizontal(16.0)`
     pub fn padding_horizontal(self, horizontal: f32) -> Self {
-        let padding = EdgeInsets::horizontal(horizontal);
-        let modifier = Self::from_dyn_element(plain_element(&PaddingElement::new(padding)))
-            .with_inspector_metadata(padding_metadata(padding));
-        self.then(modifier)
+        self.push_plain_inspected(
+            Plain::Padding(PaddingSpec::Symmetric {
+                horizontal,
+                vertical: 0.0,
+            }),
+            move || padding_metadata(EdgeInsets::horizontal(horizontal)),
+        )
     }
 
     /// Add vertical padding (top and bottom).
     ///
     /// Example: `Modifier::empty().padding_vertical(8.0)`
     pub fn padding_vertical(self, vertical: f32) -> Self {
-        let padding = EdgeInsets::vertical(vertical);
-        let modifier = Self::from_dyn_element(plain_element(&PaddingElement::new(padding)))
-            .with_inspector_metadata(padding_metadata(padding));
-        self.then(modifier)
+        self.push_plain_inspected(
+            Plain::Padding(PaddingSpec::Symmetric {
+                horizontal: 0.0,
+                vertical,
+            }),
+            move || padding_metadata(EdgeInsets::vertical(vertical)),
+        )
     }
 
     /// Add symmetric padding (horizontal and vertical).
     ///
     /// Example: `Modifier::empty().padding_symmetric(16.0, 8.0)`
     pub fn padding_symmetric(self, horizontal: f32, vertical: f32) -> Self {
-        let padding = EdgeInsets::symmetric(horizontal, vertical);
-        let modifier = Self::from_dyn_element(plain_element(&PaddingElement::new(padding)))
-            .with_inspector_metadata(padding_metadata(padding));
-        self.then(modifier)
+        self.push_plain_inspected(
+            Plain::Padding(PaddingSpec::Symmetric {
+                horizontal,
+                vertical,
+            }),
+            move || padding_metadata(EdgeInsets::symmetric(horizontal, vertical)),
+        )
     }
 
     /// Add padding to each side individually.
@@ -49,9 +57,9 @@ impl Modifier {
     /// Example: `Modifier::empty().padding_each(8.0, 4.0, 8.0, 4.0)`
     pub fn padding_each(self, left: f32, top: f32, right: f32, bottom: f32) -> Self {
         let padding = EdgeInsets::from_components(left, top, right, bottom);
-        let modifier = Self::from_dyn_element(plain_element(&PaddingElement::new(padding)))
-            .with_inspector_metadata(padding_metadata(padding));
-        self.then(modifier)
+        self.push_plain_inspected(Plain::Padding(PaddingSpec::Each(padding)), move || {
+            padding_metadata(padding)
+        })
     }
 
     /// Add padding in reading order: `start` is the left edge in a

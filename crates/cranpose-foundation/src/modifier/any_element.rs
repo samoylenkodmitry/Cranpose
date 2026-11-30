@@ -335,10 +335,45 @@ where
 pub fn modifier_element<E: ModifierNodeElement>(element: E) -> DynModifierElement {
     let element = TypedModifierElement::new(element);
     let provides_locals = element.provides_locals;
-    DynModifierElement(Repr::Shared {
+    DynModifierElement(Repr::Shared(SharedModifierElement {
         element: Rc::new(element),
         provides_locals,
-    })
+    }))
+}
+
+/// A shared, reference-counted modifier element that caches whether it
+/// provides composition locals.
+#[derive(Clone)]
+pub struct SharedModifierElement {
+    element: Rc<dyn AnyModifierElement>,
+    provides_locals: bool,
+}
+
+impl SharedModifierElement {
+    /// Whether this element has composition locals for its content.
+    #[inline]
+    pub fn provides_composition_locals(&self) -> bool {
+        self.provides_locals
+    }
+
+    /// Whether `other` refers to the same shared element allocation.
+    #[inline]
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.element, &other.element)
+    }
+
+    pub(crate) fn element(&self) -> &Rc<dyn AnyModifierElement> {
+        &self.element
+    }
+}
+
+impl std::ops::Deref for SharedModifierElement {
+    type Target = dyn AnyModifierElement;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &*self.element
+    }
 }
 
 /// A type-erased modifier element, as a modifier holds it: a plain
@@ -353,10 +388,7 @@ pub struct DynModifierElement(Repr);
 #[derive(Clone)]
 pub(crate) enum Repr {
     Plain(PlainWords),
-    Shared {
-        element: Rc<dyn AnyModifierElement>,
-        provides_locals: bool,
-    },
+    Shared(SharedModifierElement),
 }
 
 impl DynModifierElement {
@@ -366,10 +398,25 @@ impl DynModifierElement {
 
     pub(crate) fn of_shared(element: Rc<dyn AnyModifierElement>) -> Self {
         let provides_locals = element.provides_composition_locals();
-        Self(Repr::Shared {
+        Self(Repr::Shared(SharedModifierElement {
             element,
             provides_locals,
-        })
+        }))
+    }
+
+    /// Reconstructs a type-erased element from a [`SharedModifierElement`].
+    #[inline]
+    pub fn from_shared(shared: SharedModifierElement) -> Self {
+        Self(Repr::Shared(shared))
+    }
+
+    /// Unwraps a shared element, or returns `Err(self)` for a plain element.
+    #[inline]
+    pub fn into_shared(self) -> Result<SharedModifierElement, Self> {
+        match self.0 {
+            Repr::Shared(shared) => Ok(shared),
+            Repr::Plain(_) => Err(self),
+        }
     }
 
     pub(crate) fn repr(&self) -> &Repr {
@@ -380,7 +427,7 @@ impl DynModifierElement {
     pub(crate) fn shared(&self) -> Option<&Rc<dyn AnyModifierElement>> {
         match &self.0 {
             Repr::Plain(_) => None,
-            Repr::Shared { element, .. } => Some(element),
+            Repr::Shared(shared) => Some(shared.element()),
         }
     }
 
@@ -389,7 +436,7 @@ impl DynModifierElement {
     pub(crate) fn to_shared(&self) -> Rc<dyn AnyModifierElement> {
         match &self.0 {
             Repr::Plain(words) => Rc::new(*words),
-            Repr::Shared { element, .. } => Rc::clone(element),
+            Repr::Shared(shared) => Rc::clone(shared.element()),
         }
     }
 
@@ -399,9 +446,7 @@ impl DynModifierElement {
     pub fn provides_composition_locals(&self) -> bool {
         match &self.0 {
             Repr::Plain(_) => false,
-            Repr::Shared {
-                provides_locals, ..
-            } => *provides_locals,
+            Repr::Shared(shared) => shared.provides_composition_locals(),
         }
     }
 
@@ -409,7 +454,7 @@ impl DynModifierElement {
     /// plain elements are values, which are never one element.
     pub fn is(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
-            (Repr::Shared { element: a, .. }, Repr::Shared { element: b, .. }) => Rc::ptr_eq(a, b),
+            (Repr::Shared(a), Repr::Shared(b)) => a.ptr_eq(b),
             _ => false,
         }
     }
@@ -422,7 +467,7 @@ impl std::ops::Deref for DynModifierElement {
     fn deref(&self) -> &Self::Target {
         match &self.0 {
             Repr::Plain(words) => words,
-            Repr::Shared { element, .. } => &**element,
+            Repr::Shared(shared) => &**shared,
         }
     }
 }

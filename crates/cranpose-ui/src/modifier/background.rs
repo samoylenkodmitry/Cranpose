@@ -1,33 +1,28 @@
-use cranpose_foundation::plain_element;
-
-use super::{Color, Modifier, RoundedCornerShape, inspector_metadata};
-use crate::modifier_nodes::{BackgroundElement, CornerShapeElement};
+use super::{
+    Color, Modifier, RoundedCornerShape, inspector_metadata,
+    packed::{CornerSpec, Plain},
+};
 
 impl Modifier {
     /// Set the background color.
     ///
     /// Example: `Modifier::empty().background(Color::rgb(1.0, 0.0, 0.0))`
     pub fn background(self, color: Color) -> Self {
-        let modifier = Self::from_dyn_element(plain_element(&BackgroundElement::new(color)))
-            .with_inspector_metadata(background_metadata(color));
-        self.then(modifier)
+        self.push_plain_inspected(Plain::Background(color), move || background_metadata(color))
     }
 
     /// Add rounded corners with uniform radius.
     ///
     /// Example: `Modifier::empty().rounded_corners(8.0)`
     pub fn rounded_corners(self, radius: f32) -> Self {
-        let shape = RoundedCornerShape::uniform(radius);
-        let modifier = Self::from_dyn_element(plain_element(&CornerShapeElement::new(shape)));
-        self.then(modifier)
+        self.push_plain(Plain::Corner(CornerSpec::Uniform(radius)))
     }
 
     /// Add rounded corners with a custom shape.
     ///
     /// Example: `Modifier::empty().rounded_corner_shape(shape)`
     pub fn rounded_corner_shape(self, shape: RoundedCornerShape) -> Self {
-        let modifier = Self::from_dyn_element(plain_element(&CornerShapeElement::new(shape)));
-        self.then(modifier)
+        self.push_plain(Plain::Corner(CornerSpec::Shape(shape)))
     }
 }
 

@@ -1,9 +1,11 @@
 // How a modifier's elements compare with the elements held before them, in
 // order: those of an earlier modifier, or those a node's chain holds.
 
-use cranpose_foundation::{DynModifierElement, HeldElement, NodeCapabilities};
+use cranpose_foundation::{
+    AnyModifierElement, DynModifierElement, HeldElement, NodeCapabilities, SharedModifierElement,
+};
 
-use super::{InPlaceReach, InPlaceUpdate, Modifier};
+use super::{InPlaceReach, InPlaceUpdate, Modifier, elements::ModifierKind};
 
 // Which differences between two elements a comparison passes over.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -17,43 +19,94 @@ pub(crate) enum ElementMatch {
     Structural,
 }
 
-// Whether `held` are `elements`, one for one, as `rule` compares them. The
-// callers take a modifier's elements once: each take decodes its kind.
+// Whether `held` are `modifier`'s elements, one for one, as `rule` compares them.
 pub(crate) fn elements_match<'a>(
-    held: impl ExactSizeIterator<Item = HeldElement<'a>>,
-    elements: &[DynModifierElement],
+    mut held: impl ExactSizeIterator<Item = HeldElement<'a>>,
+    modifier: &Modifier,
     rule: ElementMatch,
 ) -> bool {
-    held.len() == elements.len() && held.zip(elements).all(|(a, b)| element_matches(a, b, rule))
+    match &modifier.kind {
+        ModifierKind::Empty => held.len() == 0,
+        ModifierKind::Packed(packed) => {
+            held.len() == packed.len()
+                && held
+                    .zip(packed.iter())
+                    .all(|(a, b)| element_matches(a, &b.to_dyn_element(), rule))
+        }
+        ModifierKind::Shared(shared) => {
+            held.len() == 1
+                && held
+                    .next()
+                    .is_some_and(|a| shared_element_matches(a, shared, rule))
+        }
+        ModifierKind::Many(chain) => {
+            let elements = &chain.elements;
+            held.len() == elements.len()
+                && held.zip(elements).all(|(a, b)| element_matches(a, b, rule))
+        }
+    }
 }
 
-// Whether `held` are `elements`, one for one, as `rule` compares them, and
-// one element more after them.
+// Whether `held` are `modifier`'s elements, one for one, as `rule` compares them,
+// and one element more after them.
 pub(crate) fn elements_match_but_last<'a>(
-    held: impl ExactSizeIterator<Item = HeldElement<'a>>,
-    elements: &[DynModifierElement],
+    mut held: impl ExactSizeIterator<Item = HeldElement<'a>>,
+    modifier: &Modifier,
     rule: ElementMatch,
 ) -> bool {
-    held.len() == elements.len() + 1 && held.zip(elements).all(|(a, b)| element_matches(a, b, rule))
+    match &modifier.kind {
+        ModifierKind::Empty => held.len() == 1,
+        ModifierKind::Packed(packed) => {
+            held.len() == packed.len() + 1
+                && held
+                    .zip(packed.iter())
+                    .all(|(a, b)| element_matches(a, &b.to_dyn_element(), rule))
+        }
+        ModifierKind::Shared(shared) => {
+            held.len() == 2
+                && held
+                    .next()
+                    .is_some_and(|a| shared_element_matches(a, shared, rule))
+        }
+        ModifierKind::Many(chain) => {
+            let elements = &chain.elements;
+            held.len() == elements.len() + 1
+                && held.zip(elements).all(|(a, b)| element_matches(a, b, rule))
+        }
+    }
 }
 
 // Whether `a` and `b` hold equal elements as `rule` compares them: those of
-// one shared list without comparing them.
+// one shared list or equal packed encoding without comparing them element by element.
 pub(crate) fn modifiers_match(a: &Modifier, b: &Modifier, rule: ElementMatch) -> bool {
-    a.kind.shares_storage(&b.kind)
-        || elements_match(
-            a.as_elements().iter().map(HeldElement::from),
-            b.as_elements(),
-            rule,
-        )
+    if a.kind.shares_storage(&b.kind) {
+        return true;
+    }
+    a.with_elements(|left| elements_match(left.iter().map(HeldElement::from), b, rule))
 }
 
 fn element_matches(a: HeldElement<'_>, b: &DynModifierElement, rule: ElementMatch) -> bool {
     match rule {
         ElementMatch::Equal => a.matches(b),
-        // One element in both, as a kept chain shares them, matches too.
         ElementMatch::Structural => {
             a.is(b)
+                || (a.element_type() == b.element_type()
+                    && a.capabilities() == NodeCapabilities::DRAW
+                    && b.capabilities() == NodeCapabilities::DRAW)
+                || a.equals(&**b)
+        }
+    }
+}
+
+fn shared_element_matches(
+    a: HeldElement<'_>,
+    b: &SharedModifierElement,
+    rule: ElementMatch,
+) -> bool {
+    match rule {
+        ElementMatch::Equal => a.matches_shared(b),
+        ElementMatch::Structural => {
+            a.is_shared(b)
                 || (a.element_type() == b.element_type()
                     && a.capabilities() == NodeCapabilities::DRAW
                     && b.capabilities() == NodeCapabilities::DRAW)
@@ -65,76 +118,112 @@ fn element_matches(a: HeldElement<'_>, b: &DynModifierElement, rule: ElementMatc
 // How a modifier's elements compare with the elements a chain holds, from
 // one walk of both: what a set of the modifier needs to know.
 pub(crate) struct SetMatch {
-    // Whether the chain holds the modifier's elements as `ElementMatch::Equal`
-    // compares them.
     pub(crate) equal: bool,
-    // Whether it holds them as `ElementMatch::Structural` compares them.
     pub(crate) structural: bool,
-    // The update in place from the chain's elements to the modifier's, when
-    // they line up one for one and are equal except elements that
-    // `InPlaceReach::of` accepts: how far it reaches, and the elements it
-    // updates. `None` when another element differs, or the chain is too
-    // long to name its elements; an element that asks for an update on
-    // every set counts as different.
     pub(crate) in_place: Option<InPlaceUpdate>,
 }
 
 // Compares `held` with `modifier`'s elements, each pair once.
 pub(crate) fn match_for_set<'a>(
-    held: impl ExactSizeIterator<Item = HeldElement<'a>>,
+    mut held: impl ExactSizeIterator<Item = HeldElement<'a>>,
     modifier: &Modifier,
 ) -> SetMatch {
-    let elements = modifier.as_elements();
     let count = held.len();
+    let target_len = modifier.element_count();
     let mut matched = SetMatch {
-        equal: count == elements.len(),
-        structural: count == elements.len(),
-        in_place: (count == elements.len() && count <= u64::BITS as usize).then_some(
-            InPlaceUpdate {
-                reach: InPlaceReach::Node,
-                elements: 0,
-            },
-        ),
+        equal: count == target_len,
+        structural: count == target_len,
+        in_place: (count == target_len && count <= u64::BITS as usize).then_some(InPlaceUpdate {
+            reach: InPlaceReach::Node,
+            elements: 0,
+        }),
     };
-    if !matched.structural {
+    if !matched.structural || count == 0 {
         return matched;
     }
-    for (index, (a, b)) in held.zip(elements).enumerate() {
-        // Most pairs are equal values the chain keeps: one compare tells,
-        // and an equal element asks for no update either.
-        if a.is_kept_by_value() && a.matches(b) {
-            continue;
-        }
-        // One element in both, as a kept chain shares them.
-        let shared = a.is(b);
-        let asks_update = a.requires_update() || b.requires_update();
-        // Most pairs are equal: they leave everything as it is. An update
-        // in place skips them, as it would find them equal again.
-        if shared || (!asks_update && !a.is_kept_by_value() && a.equals(&**b)) {
-            if asks_update {
-                matched.in_place = None;
-            }
-            continue;
-        }
-        matched.differ_at(index, (a, b), asks_update);
-        if !matched.structural && matched.in_place.is_none() {
-            break;
-        }
+    match &modifier.kind {
+        ModifierKind::Empty => matched,
+        ModifierKind::Packed(packed) => matched.finish_packed(held, packed),
+        ModifierKind::Shared(shared) => matched.finish_shared(held, shared),
+        ModifierKind::Many(chain) => matched.finish_many(held, &chain.elements),
     }
-    matched
 }
 
 impl SetMatch {
-    // Takes in the pair `a` and `b` at `index`, which differ or ask for an
-    // update on every set, as `asks_update` tells.
-    fn differ_at(
+    fn finish_packed<'a>(
+        mut self,
+        held: impl ExactSizeIterator<Item = HeldElement<'a>>,
+        packed: &super::packed::Packed,
+    ) -> Self {
+        for (index, (a, plain)) in held.zip(packed.iter()).enumerate() {
+            let b = plain.to_dyn_element();
+            if a.is_kept_by_value() && a.matches(&b) {
+                continue;
+            }
+            let asks_update = a.requires_update();
+            if !asks_update && !a.is_kept_by_value() && a.equals(&*b) {
+                continue;
+            }
+            self.differ_at_any(index, a, &*b, asks_update);
+            if !self.structural && self.in_place.is_none() {
+                break;
+            }
+        }
+        self
+    }
+
+    fn finish_shared<'a>(
+        mut self,
+        mut held: impl ExactSizeIterator<Item = HeldElement<'a>>,
+        shared: &SharedModifierElement,
+    ) -> Self {
+        if let Some(a) = held.next() {
+            let same_shared = a.is_shared(shared);
+            let asks_update = a.requires_update() || shared.requires_update();
+            if same_shared || (!asks_update && a.equals(&**shared)) {
+                if asks_update {
+                    self.in_place = None;
+                }
+                return self;
+            }
+            self.differ_at_any(0, a, &**shared, asks_update);
+        }
+        self
+    }
+
+    fn finish_many<'a>(
+        mut self,
+        held: impl ExactSizeIterator<Item = HeldElement<'a>>,
+        elements: &[DynModifierElement],
+    ) -> Self {
+        for (index, (a, b)) in held.zip(elements).enumerate() {
+            if a.is_kept_by_value() && a.matches(b) {
+                continue;
+            }
+            let shared = a.is(b);
+            let asks_update = a.requires_update() || b.requires_update();
+            if shared || (!asks_update && !a.is_kept_by_value() && a.equals(&**b)) {
+                if asks_update {
+                    self.in_place = None;
+                }
+                continue;
+            }
+            self.differ_at_any(index, a, &**b, asks_update);
+            if !self.structural && self.in_place.is_none() {
+                break;
+            }
+        }
+        self
+    }
+    fn differ_at_any(
         &mut self,
         index: usize,
-        (a, b): (HeldElement<'_>, &DynModifierElement),
+        a: HeldElement<'_>,
+        b: &dyn AnyModifierElement,
         asks_update: bool,
     ) {
         self.equal = false;
-        let same = asks_update && a.equals(&**b);
+        let same = asks_update && a.equals(b);
         let element_type = a.element_type();
         let same_type = b.element_type() == element_type;
         self.structural &= same
@@ -145,7 +234,6 @@ impl SetMatch {
             match InPlaceReach::of(element_type).filter(|_| same_type && !asks_update) {
                 Some(InPlaceReach::Node) => update.elements |= 1 << index,
                 Some(InPlaceReach::Measure) => {
-                    // A parent data change of another element reaches further.
                     if update.reach == InPlaceReach::Node {
                         update.reach = InPlaceReach::Measure;
                     }
