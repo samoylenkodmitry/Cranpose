@@ -890,9 +890,18 @@ fn reader_field(elements: &[AccessibilityElement]) -> Option<(usize, &Accessibil
     })
 }
 
-/// What the person set under Settings, Accessibility and Display: the
-/// Dynamic Type size as a multiplier of the default body size, and the five
-/// switches the framework acts on.
+// What the person set under Settings, Accessibility and Display: the
+// Dynamic Type size as a multiplier of the default body size, and the five
+// switches the framework acts on.
+pub(super) fn initial_display_scale(density: f32) -> cranpose_app_shell::DisplayScale {
+    let options = MainThreadMarker::new().map_or_else(
+        cranpose_services::AccessibilityOptions::default,
+        system_options,
+    );
+    cranpose_services::set_platform_accessibility_options(options);
+    cranpose_app_shell::DisplayScale::linear(density, options.font_scale)
+}
+
 fn system_options(mtm: MainThreadMarker) -> cranpose_services::AccessibilityOptions {
     let category = UIApplication::sharedApplication(mtm).preferredContentSizeCategory();
     cranpose_services::AccessibilityOptions {

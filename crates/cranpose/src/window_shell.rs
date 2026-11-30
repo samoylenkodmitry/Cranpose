@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use cranpose_app_shell::{AppShell, default_root_key};
+use cranpose_app_shell::{AppShell, DisplayScale, default_root_key};
 use cranpose_render_wgpu::WgpuRenderer;
 
 use crate::native_window::{NativeWindowRegistry, with_native_window_registry};
@@ -15,10 +15,10 @@ pub(crate) fn window_shell(
     content: impl FnMut() + 'static,
     buffer_size: (u32, u32),
     viewport: (f32, f32),
-    scale: f32,
+    scale: DisplayScale,
 ) -> AppShell<WgpuRenderer> {
     let mut shell = with_native_window_registry(registry, || {
-        AppShell::new_with_size_and_density(
+        AppShell::new_with_display_scale(
             renderer,
             default_root_key(),
             content,

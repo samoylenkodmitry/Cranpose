@@ -495,6 +495,7 @@ struct App {
     primary_staged: bool,
     /// The primary window's GPU, opening while the platform starts.
     gpu_start: GpuStart,
+    options_probe: Option<super::accessibility_options::OptionsProbe>,
     vsync_interval: Duration,
     exiting: bool,
     file_drops: super::incoming::FileDrops,
@@ -514,6 +515,10 @@ impl App {
             .take()
             .map(crate::recorder::InputRecorder::new);
         let robot = RobotSeat::new(&mut settings);
+        let options_probe = Some(super::accessibility::start_options_probe(
+            &event_proxy,
+            Self::options_source(&robot),
+        ));
         let integration = super::integration::Integration::new(settings.desktop_integration.take());
         let applied_frame_pacing_mode = settings.frame_pacing_mode;
         let custom_cursor_size = settings.custom_cursor_size;
@@ -583,10 +588,24 @@ impl App {
             #[cfg(target_os = "macos")]
             primary_staged: false,
             gpu_start,
+            options_probe,
             vsync_interval: default_vsync_interval(),
             exiting: false,
             file_drops: super::incoming::FileDrops::default(),
         }
+    }
+
+    fn options_source(robot: &RobotSeat) -> super::accessibility_options::OptionsSource {
+        if robot.drives() {
+            super::accessibility_options::OptionsSource::EnvironmentOnly
+        } else {
+            super::accessibility_options::OptionsSource::System
+        }
+    }
+
+    fn take_options_probe(&mut self) -> super::accessibility_options::OptionsProbe {
+        let source = Self::options_source(&self.robot);
+        super::accessibility::take_options_probe(&mut self.options_probe, &self.event_proxy, source)
     }
 
     fn begin_exit(&mut self, event_loop: &dyn ActiveEventLoop) {
@@ -4719,71 +4738,7 @@ fn monitor_refresh_interval(window: &Arc<dyn Window>) -> Duration {
         })
 }
 
-fn dispatch_ime_event(surface: &mut SurfaceMut<'_, WgpuRenderer>, ime_event: winit::event::Ime) {
-    use winit::event::Ime;
-
-    match ime_event {
-        Ime::Preedit(text, cursor) => {
-            surface.on_ime_preedit(&text, cursor);
-        }
-        Ime::Commit(text) => {
-            let _ = surface.on_ime_preedit("", None);
-            surface.on_paste(&text);
-        }
-        Ime::Enabled => {}
-        Ime::Disabled => {
-            surface.on_ime_preedit("", None);
-        }
-        Ime::DeleteSurrounding {
-            before_bytes,
-            after_bytes,
-        } => {
-            let _ = surface.on_ime_delete_surrounding(before_bytes, after_bytes);
-        }
-    }
-}
-
-struct DesktopTextInput {
-    window: std::sync::Weak<dyn Window>,
-}
-
-impl DesktopTextInput {
-    fn install(surface: &mut SurfaceMut<'_, WgpuRenderer>, window: &Arc<dyn Window>) {
-        surface.set_platform_text_input(Rc::new(Self {
-            window: Arc::downgrade(window),
-        }));
-    }
-}
-
-impl cranpose_app_shell::PlatformTextInputHandler for DesktopTextInput {
-    fn show_keyboard(&self) {
-        use winit::window::{ImeCapabilities, ImeEnableRequest, ImeRequest, ImeRequestData};
-
-        let Some(window) = self.window.upgrade() else {
-            return;
-        };
-        let Some(enable) = ImeEnableRequest::new(ImeCapabilities::new(), ImeRequestData::default())
-        else {
-            return;
-        };
-        match window.request_ime_update(ImeRequest::Enable(enable)) {
-            Ok(()) | Err(winit::window::ImeRequestError::AlreadyEnabled) => {}
-            Err(error) => log::debug!("winit IME enable failed: {error}"),
-        }
-    }
-
-    fn hide_keyboard(&self) {
-        use winit::window::{ImeRequest, ImeRequestError};
-
-        let Some(window) = self.window.upgrade() else {
-            return;
-        };
-        match window.request_ime_update(ImeRequest::Disable) {
-            Ok(()) | Err(ImeRequestError::NotEnabled) => {}
-            Err(error) => log::debug!("winit IME disable failed: {error}"),
-        }
-    }
-}
+use super::text_input::{DesktopTextInput, dispatch_ime_event};
 
 impl Drop for App {
     fn drop(&mut self) {
@@ -4930,21 +4885,20 @@ impl ApplicationHandler for App {
             self.device_loss.share(gpu.clone()),
             content,
         );
-        let registry = Rc::clone(&self.native_window_registry);
+        let mut probe = self.take_options_probe();
         let mut app = crate::window_shell::window_shell(
             renderer,
-            &registry,
+            &self.native_window_registry,
             content,
             (size.width, size.height),
             viewport,
-            initial_scale as f32,
+            probe.initial_display_scale(initial_scale as f32),
         );
         crate::accessibility::install_inspector(&mut app, self.settings.developer_inspector);
-
         let mut accessibility = super::accessibility::DesktopAccessibilityBridge::new(
             window.as_ref(),
             self.event_proxy.clone(),
-            self.robot.drives(),
+            probe,
         );
         accessibility.sync(&mut app);
         self.primary_wrap_size = wrap_primary_window_to_content(

@@ -1176,6 +1176,43 @@ fn app_shell_initial_composition_uses_constructor_density() {
 }
 
 #[test]
+fn app_shell_initial_composition_uses_constructor_font_scale_without_extra_redraw() {
+    let _guard = test_guard();
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let observed_in_compose = Rc::clone(&observed);
+
+    let mut shell = AppShell::new_with_display_scale(
+        TestRenderer::default(),
+        location_key(file!(), line!(), column!()),
+        move || {
+            observed_in_compose.borrow_mut().push((
+                cranpose_ui::current_density(),
+                cranpose_ui::current_font_scale(),
+            ));
+        },
+        (1600, 900),
+        (800.0, 450.0),
+        DisplayScale::linear(2.0, 1.5),
+    );
+
+    assert_eq!(shell.debug_current_density(), 2.0);
+    assert_eq!(shell.debug_current_font_scale(), 1.5);
+    assert_eq!(
+        observed.borrow().as_slice(),
+        &[(2.0, 1.5)],
+        "initial composition should see constructor density and font scale on frame 0"
+    );
+
+    shell.update();
+    assert!(!shell.needs_redraw());
+    shell.set_font_scale(1.5);
+    assert!(
+        !shell.needs_redraw(),
+        "re-reporting the initial font scale must not invalidate layout or trigger a redraw"
+    );
+}
+
+#[test]
 fn app_shell_scene_rebuilds_after_backdrop_effect_state_change() {
     let _guard = test_guard();
     APP_SHELL_BACKDROP_RADIUS_STATE.with(|slot| {

@@ -33,6 +33,7 @@ pub(crate) mod macos_window;
 ))]
 pub(crate) mod menus;
 pub(crate) mod power;
+mod text_input;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_cursor;
 #[cfg(all(feature = "desktop-menus", target_os = "windows"))]
