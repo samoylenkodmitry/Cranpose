@@ -297,20 +297,25 @@ impl Modifier {
         inspector_slice_of(self.inspector()).to_vec()
     }
 
+    #[inline(never)]
     pub(crate) fn from_dyn_element(element: DynModifierElement) -> Self {
         let kind = match element.into_shared() {
             Ok(shared) => ModifierKind::Shared(shared),
-            Err(plain) => {
-                let mut elements = ModifierElements::new();
-                elements.push(plain);
-                ModifierKind::Many(Rc::new(ManyElements {
-                    elements,
-                    inspector: None,
-                    provides_composition_locals: false,
-                }))
-            }
+            Err(plain) => Self::many_from_one(plain),
         };
         Self { kind }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn many_from_one(element: DynModifierElement) -> ModifierKind {
+        let mut elements = ModifierElements::new();
+        elements.push(element);
+        ModifierKind::Many(Rc::new(ManyElements {
+            elements,
+            inspector: None,
+            provides_composition_locals: false,
+        }))
     }
 
     pub(crate) fn with_inspector_metadata(self, metadata: InspectorMetadata) -> Self {

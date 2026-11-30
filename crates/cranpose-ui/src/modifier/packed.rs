@@ -240,11 +240,12 @@ fn decode_element(tag: Tag, sub: u8, words: &[u32; 5]) -> DynModifierElement {
 }
 
 fn decode_corner_element(sub: u8, words: &[u32; 5]) -> CornerShapeElement {
+    let w0 = f32::from_bits(words[0]);
     let shape = if sub == 0 {
-        RoundedCornerShape::uniform(f32::from_bits(words[0]))
+        RoundedCornerShape::new(w0, w0, w0, w0)
     } else {
         RoundedCornerShape::new(
-            f32::from_bits(words[0]),
+            w0,
             f32::from_bits(words[1]),
             f32::from_bits(words[2]),
             f32::from_bits(words[3]),
@@ -254,15 +255,16 @@ fn decode_corner_element(sub: u8, words: &[u32; 5]) -> CornerShapeElement {
 }
 
 fn decode_size_element(sub: u8, words: &[u32; 5]) -> SizeElement {
-    match sub {
-        0 => SizeElement::new(
-            Some(f32::from_bits(words[0])),
-            Some(f32::from_bits(words[1])),
-        ),
-        1 => SizeElement::new(Some(f32::from_bits(words[0])), None),
-        2 => SizeElement::new(None, Some(f32::from_bits(words[0]))),
-        _ => SizeElement::from_words(words),
+    if sub >= 3 {
+        return SizeElement::from_words(words);
     }
+    let w0 = f32::from_bits(words[0]);
+    let (width, height) = match sub {
+        0 => (Some(w0), Some(f32::from_bits(words[1]))),
+        1 => (Some(w0), None),
+        _ => (None, Some(w0)),
+    };
+    SizeElement::new(width, height)
 }
 
 fn decode_fill_element(sub: u8, fraction: f32) -> FillElement {
@@ -283,17 +285,21 @@ fn decode_intrinsic_element(sub: u8) -> IntrinsicSizeElement {
 }
 
 fn decode_padding_element(sub: u8, words: &[u32; 5]) -> PaddingElement {
-    let insets = match sub {
-        0 => EdgeInsets::uniform(f32::from_bits(words[0])),
-        1 => EdgeInsets::symmetric(f32::from_bits(words[0]), f32::from_bits(words[1])),
-        _ => EdgeInsets::from_components(
-            f32::from_bits(words[0]),
+    let w0 = f32::from_bits(words[0]);
+    let (left, top, right, bottom) = match sub {
+        0 => (w0, w0, w0, w0),
+        1 => {
+            let v = f32::from_bits(words[1]);
+            (w0, v, w0, v)
+        }
+        _ => (
+            w0,
             f32::from_bits(words[1]),
             f32::from_bits(words[2]),
             f32::from_bits(words[3]),
         ),
     };
-    PaddingElement::new(insets)
+    PaddingElement::new(EdgeInsets::from_components(left, top, right, bottom))
 }
 
 const fn encode_corner(spec: CornerSpec, out: &mut [u32; 5]) -> (u32, usize) {
