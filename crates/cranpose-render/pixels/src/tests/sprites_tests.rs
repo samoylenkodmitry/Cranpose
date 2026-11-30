@@ -94,8 +94,19 @@ fn a_text_sprite_key_changes_with_each_setting_of_its_draw() {
             ..text_draw()
         }),
         text_key(TextDraw {
-            font_size: 15.0,
-            ..text_draw()
+            scale: 2.0,
+            ..crate::text_draws::text_draw(
+                Rect {
+                    x: 0.25,
+                    y: 0.5,
+                    width: 80.0,
+                    height: 20.0,
+                },
+                "72 bpm",
+                TextStyle::default(),
+                15.0,
+                Color(1.0, 1.0, 1.0, 1.0),
+            )
         }),
         text_key(TextDraw {
             scale: 3.0,

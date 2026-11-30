@@ -139,8 +139,8 @@ charts           realloc_bytes                  76          0
 dashboard        malloc                      27.67       0.05
 dashboard        realloc                      0.50       0.20
 dashboard        live                         0.00       0.00
-dashboard        copied                      22493          0
-dashboard        realloc_bytes                 371          1
+dashboard        copied                      19395          0
+dashboard        realloc_bytes                 334          1
 movable-lazy     malloc                      67.93       0.00
 movable-lazy     realloc                      2.13       0.00
 movable-lazy     live                         1.00       0.00
