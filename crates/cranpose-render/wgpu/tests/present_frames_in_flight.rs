@@ -337,6 +337,79 @@ fn the_frames_after_a_whole_frame_with_a_stand_in_go_while_another_is_in_flight(
     );
 }
 
+// A pipeline landing while culled frames are already in flight must not make
+// the present side refuse them: the in-flight frames still draw over the held
+// stand-ins, and the following frame picks up the landing and replaces them.
+#[test]
+fn a_landing_while_a_culled_frame_is_in_flight_refuses_no_frame() {
+    let Some((_lock, mut renderer, mut runtime)) =
+        attached("in-flight landing", TestImages::Kept(1))
+    else {
+        return;
+    };
+    let colors = [Color(0.2, 0.7, 0.3, 1.0), Color(0.7, 0.2, 0.3, 1.0)];
+    let pages = colors.map(|color| shader_page(color, Some("in_flight_landing")));
+    renderer.scene_mut().describe(&pages[0]);
+    publish(&mut renderer);
+    runtime.pump();
+    let stats = renderer.last_frame_stats().expect("frame statistics");
+    assert!(
+        stats.placeholder_draws > 0 && stats.repainted_pixels == u64::from(WIDTH * HEIGHT),
+        "first frame must draw whole with the pane's placeholder: {stats:?}"
+    );
+    assert_eq!(drain_outcomes(&mut renderer).len(), 1);
+
+    renderer.scene_mut().describe(&pages[1]);
+    publish(&mut renderer);
+    assert!(
+        renderer.has_frame_credit(),
+        "second frame must overlap with the first in flight"
+    );
+    renderer.scene_mut().describe(&pages[0]);
+    publish(&mut renderer);
+    // Let the queued pipelines finish compiling while both packets are in flight.
+    support::wait_for_background_compiler_idle();
+    runtime.pump();
+    runtime.pump();
+    let outcomes = drain_outcomes(&mut renderer);
+    assert_eq!(outcomes.len(), 2);
+    assert!(
+        outcomes
+            .iter()
+            .all(|(_, outcome)| *outcome == PresentOutcome::Presented),
+        "a landing while culled packets are in flight must not refuse them: {outcomes:?}"
+    );
+    // The landing stays pending until a frame collected after it settles the
+    // page with the real shader.
+    let mut settled = renderer
+        .last_frame_stats()
+        .is_some_and(|stats| stats.pipelines_settled());
+    for step in 0..8 {
+        if settled {
+            break;
+        }
+        renderer.scene_mut().describe(&pages[(step + 1) % 2]);
+        publish(&mut renderer);
+        runtime.pump();
+        let outcomes = drain_outcomes(&mut renderer);
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(
+            outcomes[0].1,
+            PresentOutcome::Presented,
+            "step {step} must present"
+        );
+        if renderer
+            .last_frame_stats()
+            .is_some_and(|stats| stats.pipelines_settled())
+        {
+            settled = true;
+            break;
+        }
+        support::wait_for_background_compiler_idle();
+    }
+    assert!(settled, "the landed shader must replace the stand-in");
+}
+
 // Window frames of a still page under a fresh fill limit: the producer
 // draws a frame only when the renderer asks for one, at once or at the time
 // it names through the present thread. Every kept cell gets filled, a few
