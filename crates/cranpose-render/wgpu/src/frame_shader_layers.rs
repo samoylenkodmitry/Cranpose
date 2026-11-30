@@ -103,13 +103,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
         let place = shader_only_place(child, effect, shader, z, scale, frame, visible)?;
         let (layer_pixel_rect, rounded_mask) = (place.layer_pixel_rect, place.rounded_mask);
-        if !self.effect_draws_now(effect, layer_pixel_rect, place.size) {
-            return Some(self.shader_placeholder(child, shader, &place));
-        }
         if child.cache_policy == CachePolicy::Offscreen
             && let Some(kept) = self.kept_shader_output(child, effect, shader, &place)
         {
             return Some(kept);
+        }
+        if !self.effect_draws_now(effect, layer_pixel_rect, place.size) {
+            return Some(self.shader_placeholder(child, shader, &place));
         }
         let ShaderPlacement::Grid(dest) = place.placement else {
             return None;
@@ -212,7 +212,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if !self.renderer.layer_cache.fits(width, height) {
             return None;
         }
-        // an earlier launch's pixels upload in place of a fill
+        // an earlier launch's pixels upload in place of a fill, without
+        // compiling the shader that drew them
         let stored_key = disk_key(&key);
         let pixels = u64::from(width) * u64::from(height);
         let format = self.renderer.pipelines.composition_format;
@@ -221,22 +222,38 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .layer_cache
             .disk
             .holds(stored_key, place.size, format);
-        if !stored && let Some(deferral) = self.renderer.layer_cache.fills.deferral(pixels) {
+        if stored {
+            let kept = Rc::new(self.renderer.acquire_retained_surface(width, height));
+            let cache = &mut self.renderer.layer_cache;
+            if let Some(stats) = cache.disk.upload(&self.renderer.queue, stored_key, &kept) {
+                self.renderer
+                    .frame_stats
+                    .record_layer_cache_miss(&key, width, height);
+                self.renderer.frame_stats.record_command_stats(stats);
+                let retained = Retained::surface(Rc::clone(&kept), StandInPixels::Final);
+                cache.insert(key, retained, None);
+                return Some(composite_kept_shader(child, place, key, kept));
+            }
+        }
+        if let Some(deferral) = self.renderer.layer_cache.fills.deferral(pixels) {
             let stats = &self.renderer.frame_stats;
             self.renderer.pipelines.note_deferred_fill(stats, deferral);
+            return Some(self.shader_placeholder(child, shader, place));
+        }
+        if self.renderer.layer_cache.fills.compile_budget_full() {
+            self.renderer
+                .pipelines
+                .note_placeholder(&self.renderer.frame_stats);
+            return Some(self.shader_placeholder(child, shader, place));
+        }
+        if !self.effect_draws_now(effect, place.layer_pixel_rect, place.size) {
+            self.renderer.layer_cache.fills.note_compiling();
             return Some(self.shader_placeholder(child, shader, place));
         }
         self.renderer
             .frame_stats
             .record_layer_cache_miss(&key, width, height);
         let kept = Rc::new(self.renderer.acquire_retained_surface(width, height));
-        let cache = &mut self.renderer.layer_cache;
-        if stored && let Some(stats) = cache.disk.upload(&self.renderer.queue, stored_key, &kept) {
-            self.renderer.frame_stats.record_command_stats(stats);
-            let retained = Retained::surface(Rc::clone(&kept), StandInPixels::Final);
-            cache.insert(key, retained, None);
-            return Some(composite_kept_shader(child, place, key, kept));
-        }
         let input = self.transparent_input(shader);
         let source = (self.renderer).transparent_source(self.recorder, (width, height), input);
         let mark = self.renderer.stand_in_mark();

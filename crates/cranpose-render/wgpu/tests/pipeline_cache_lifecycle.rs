@@ -1149,3 +1149,49 @@ fn assert_drawn_from_disk(
     );
     support::assert_same_bytes("kept outputs", 96, &frame.pixels, &expected.pixels);
 }
+
+// A relaunch over kept offscreen outputs uploads them from disk without
+// compiling the runtime shaders that drew them on the first launch.
+#[test]
+fn a_relaunch_uploads_kept_shader_outputs_without_compiling_their_shaders() {
+    let _lock = support::gpu_test_lock();
+    let files = CacheFiles::new();
+    let cache = files.select("kept-no-compile.bin");
+    let page = support::page_graph(
+        96,
+        16,
+        crate::offscreen_shader_layers::distinct_offscreen_shader_cells(6, 16),
+    );
+    let mut launch = support::LockedRenderer::beside_locked().expect("GPU required");
+    settle_kept(&mut launch, &page, (96, 16));
+    let expected = support::capture_graph(&mut launch, &page, 96, 16);
+    drop(launch);
+    assert!(
+        fs::metadata(cache.with_extension("pixels")).is_ok_and(|f| f.len() > 0),
+        "first launch saved kept pixels"
+    );
+
+    let mut relaunch =
+        support::LockedRenderer::beside_locked_compiling_in_background().expect("GPU required");
+    support::wait_for_background_compiler_idle();
+    let before_on = pipelines_created();
+    let before_off = pipelines_created_off_frame();
+    let frame = support::capture_graph(&mut relaunch, &page, 96, 16);
+    support::wait_for_background_compiler_idle();
+    let stats = relaunch.last_frame_stats().expect("frame stats");
+    let compiled_on = pipelines_created() - before_on;
+    let compiled_off = pipelines_created_off_frame() - before_off;
+    drop(relaunch);
+
+    assert_eq!(
+        (stats.effect_applies, stats.placeholder_draws),
+        (0, 0),
+        "all 6 kept outputs upload directly from disk without drawing shaders: {stats:?}"
+    );
+    // At most the fixed composite blit pipeline may build; none of the 6 runtime shaders compile.
+    assert!(
+        compiled_on + compiled_off <= 2,
+        "relaunch compiled kept-output runtime shaders: on={compiled_on}, off={compiled_off}"
+    );
+    support::assert_same_bytes("kept pixels match", 96, &frame.pixels, &expected.pixels);
+}

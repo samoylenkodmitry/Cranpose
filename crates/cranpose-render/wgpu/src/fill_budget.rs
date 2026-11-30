@@ -61,6 +61,9 @@ pub(crate) struct FillBudget {
     held: Option<Instant>,
     // `held` of the last frame
     due: Option<Instant>,
+    // unready offscreen shaders already queued for compilation this frame
+    // while `limit` is set, capped so cold starts never compile past `fills`
+    compiling: u32,
 }
 
 impl FillBudget {
@@ -68,6 +71,17 @@ impl FillBudget {
         if self.limit != limit {
             self.limit = limit;
             self.fresh.clear();
+            self.compiling = 0;
+        }
+    }
+
+    fn prune_fresh(&mut self, limit: FreshFillLimit, now: Instant) {
+        while self
+            .fresh
+            .front()
+            .is_some_and(|&drawn| now.duration_since(drawn) >= limit.span)
+        {
+            self.fresh.pop_front();
         }
     }
 
@@ -76,13 +90,7 @@ impl FillBudget {
     pub(crate) fn deferral(&mut self, pixels: u64) -> Option<Deferral> {
         if let Some(limit) = self.limit {
             let now = Instant::now();
-            while self
-                .fresh
-                .front()
-                .is_some_and(|&drawn| now.duration_since(drawn) >= limit.span)
-            {
-                self.fresh.pop_front();
-            }
+            self.prune_fresh(limit, now);
             if let Some(&oldest) = self.fresh.front()
                 && u32::try_from(self.fresh.len()).unwrap_or(u32::MAX) >= limit.fills.get()
             {
@@ -92,6 +100,28 @@ impl FillBudget {
             }
         }
         (self.spent > 0 && self.spent + pixels > self.pixels).then_some(Deferral::NextFrame)
+    }
+
+    // Whether the fresh fill limit's remaining slots for this span are already
+    // claimed by fresh fills and unready offscreen shaders queued this frame.
+    pub(crate) fn compile_budget_full(&mut self) -> bool {
+        let Some(limit) = self.limit else {
+            return false;
+        };
+        let now = Instant::now();
+        self.prune_fresh(limit, now);
+        let used = u32::try_from(self.fresh.len())
+            .unwrap_or(u32::MAX)
+            .saturating_add(self.compiling);
+        used >= limit.fills.get()
+    }
+
+    // Counts an unready offscreen shader queued for compilation this frame so
+    // cold starts pace compiles alongside fills.
+    pub(crate) fn note_compiling(&mut self) {
+        if self.limit.is_some() {
+            self.compiling = self.compiling.saturating_add(1);
+        }
     }
 
     pub(crate) fn spend(&mut self, pixels: u64) {
@@ -121,6 +151,7 @@ impl FillBudget {
         }
         self.last = Some((now, self.spent));
         self.spent = 0;
+        self.compiling = 0;
         self.due = self.held.take();
     }
 }

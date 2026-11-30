@@ -76,3 +76,38 @@ fn a_launch_with_no_record_finds_its_rect_and_text_pipelines_built() {
         "the frame drew its rect and its text with pipelines built before it"
     );
 }
+
+// Even when a fresh renderer's first frame demands many uncompiled runtime
+// shaders ahead of the text pass, horizontal text glyphs still compile in the
+// instant tier and show immediately rather than waiting behind all shaders.
+#[test]
+fn cold_glyphs_show_before_all_runtime_shaders_compile() {
+    let Ok(mut renderer) = support::headless_renderer_compiling_in_background() else {
+        return;
+    };
+    let mut children = crate::offscreen_shader_layers::distinct_offscreen_shader_cells(6, 24);
+    children.push(support::text_node(
+        19,
+        "QWERTY",
+        Rect {
+            x: 12.0,
+            y: 12.0,
+            width: 120.0,
+            height: 24.0,
+        },
+        16.0,
+    ));
+    let scene = page(children);
+    // Let the instant tier (including aligned/plain glyphs) build before Frame 0.
+    support::wait_for_background_compiler_idle();
+    let frame = support::capture_graph(&mut renderer, &scene, WIDTH, HEIGHT);
+    let bright_glyph_pixels = frame
+        .pixels
+        .chunks_exact(4)
+        .filter(|px| px[0] > 180 && px[1] > 180 && px[2] > 180)
+        .count();
+    assert!(
+        bright_glyph_pixels > 20,
+        "text glyphs must appear immediately on frame 0 while runtime shaders compile (bright pixels={bright_glyph_pixels})"
+    );
+}
