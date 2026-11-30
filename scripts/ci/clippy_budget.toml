@@ -6,7 +6,7 @@
 "clippy::cast_possible_truncation" = 948
 "clippy::cast_sign_loss" = 506
 "clippy::disallowed_methods" = 160
-"clippy::float_cmp" = 147
+"clippy::float_cmp" = 146
 "clippy::fn_params_excessive_bools" = 5
 "clippy::inline_always" = 64
 "clippy::iter_over_hash_type" = 30
