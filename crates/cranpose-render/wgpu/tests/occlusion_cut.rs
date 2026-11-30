@@ -462,7 +462,7 @@ fn assert_pixels_match_without_stats(graph: &LayerNode) -> Option<[Vec<u8>; 2]> 
             return None;
         }
     };
-    set_debug_toggle(GPU_STATS, None);
+    set_debug_toggle(GPU_STATS, Some("0"));
     let mut run = |no_interiors: Option<&str>| {
         set_debug_toggle(NO_INTERIORS_FIRST, no_interiors);
         let cut = capture_pixels_only(&mut renderer, graph);
@@ -480,6 +480,7 @@ fn assert_pixels_match_without_stats(graph: &LayerNode) -> Option<[Vec<u8>; 2]> 
     let with_depth = run(None);
     let without_depth = run(Some("1"));
     set_debug_toggle(NO_INTERIORS_FIRST, None);
+    set_debug_toggle(GPU_STATS, None);
     drop(renderer);
     Some([with_depth, without_depth])
 }

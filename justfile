@@ -672,6 +672,11 @@ layout-parity out="target/layout-parity": _benchmark-python layout-parity-check
 steady-ledger *args:
     scripts/perf/steady_ledger.sh {{args}}
 
+# Arena occlusion-cut scan benchmark (#2616): mixed segments with many small
+# shapes, large strokes and late large fills. Nightly runs it.
+bench-occlusion-cut-scan *args:
+    cargo bench -p cranpose-render-wgpu --bench occlusion_cut_scan -- {{args}}
+
 # Video playback steady-frame 0-allocation and 100-swipe vertical feed memory gate.
 test-player-memory:
     cargo test --locked --profile ci -p cranpose --features desktop,renderer-wgpu,video --test player_memory -- --nocapture
