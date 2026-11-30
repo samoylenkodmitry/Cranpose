@@ -11,8 +11,10 @@ impl VisitMut for Wrapper<'_> {
         let Expr::Lit(ExprLit { lit, .. }) = expr else {
             return syn::visit_mut::visit_expr_mut(self, expr);
         };
-        if !matches!(lit, Lit::Str(_) | Lit::Bool(_) | Lit::Char(_) | Lit::Int(_) | Lit::Float(_))
-        {
+        if !matches!(
+            lit,
+            Lit::Str(_) | Lit::Bool(_) | Lit::Char(_) | Lit::Int(_) | Lit::Float(_)
+        ) {
             return;
         }
         let path = self.path;

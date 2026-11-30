@@ -1,7 +1,4 @@
-use std::{
-    sync::Mutex,
-    time::Instant,
-};
+use std::{sync::Mutex, time::Instant};
 
 use cranpose::{
     hot_patch::{apply_patch, clear_patch, registered},

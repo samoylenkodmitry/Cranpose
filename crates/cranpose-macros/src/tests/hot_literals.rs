@@ -1,5 +1,5 @@
-use quote::quote;
 use super::wrap;
+use quote::quote;
 use syn::{Block, ItemFn};
 
 fn wrap_body(source: &str) -> String {
@@ -37,6 +37,9 @@ fn release_expansion_has_no_hot_patch_call() {
         assert!(output.contains("hot_patch"), "got: {output}");
     } else {
         assert!(!output.contains("hot_patch"), "got: {output}");
-        assert!(output.contains("\"Count\""), "release literal changed: {output}");
+        assert!(
+            output.contains("\"Count\""),
+            "release literal changed: {output}"
+        );
     }
 }

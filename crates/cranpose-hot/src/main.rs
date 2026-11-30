@@ -1,6 +1,5 @@
 use std::{
-    env,
-    fs,
+    env, fs,
     io::Write,
     net::TcpListener,
     path::PathBuf,
@@ -54,9 +53,8 @@ fn span_position(span: Span) -> LineColumn {
 
 fn literals(file: &str) -> std::io::Result<Vec<(String, String)>> {
     let source = fs::read_to_string(file)?;
-    let parsed: File = syn::parse_file(&source).map_err(|error| {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
-    })?;
+    let parsed: File = syn::parse_file(&source)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?;
     let mut found = Vec::new();
     Literals {
         file,
@@ -98,8 +96,12 @@ fn main() -> std::io::Result<()> {
             }
         }
     }
-    let app = app.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "--app is required"))?;
-    let file = file.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "--file is required"))?;
+    let app = app.ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "--app is required")
+    })?;
+    let file = file.ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "--file is required")
+    })?;
 
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
@@ -113,8 +115,8 @@ fn main() -> std::io::Result<()> {
     let target = path.clone();
     let connected = Arc::clone(&stream);
     let source_name = file.clone();
-    let mut watcher: RecommendedWatcher = notify::recommended_watcher(
-        move |event: notify::Result<Event>| {
+    let mut watcher: RecommendedWatcher =
+        notify::recommended_watcher(move |event: notify::Result<Event>| {
             let Ok(event) = event else {
                 return;
             };
@@ -127,9 +129,8 @@ fn main() -> std::io::Result<()> {
             if let Ok(entries) = literals(&source_name) {
                 send(&connected, &entries);
             }
-        },
-    )
-    .map_err(std::io::Error::other)?;
+        })
+        .map_err(std::io::Error::other)?;
     watcher
         .watch(&path, RecursiveMode::NonRecursive)
         .map_err(std::io::Error::other)?;

@@ -17,9 +17,7 @@ use std::{
 };
 
 use cranpose_core::{
-    Key, MutableState,
-    collections::map::HashMap,
-    composer_context, try_mutableStateOf,
+    Key, MutableState, collections::map::HashMap, composer_context, try_mutableStateOf,
 };
 
 /// The environment variable naming the patch host's loopback `address:port`.
