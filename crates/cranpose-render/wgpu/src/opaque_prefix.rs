@@ -290,7 +290,7 @@ pub(crate) fn page_fill_color(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Op
     let [r, g, b, a] = snapped.map(f64::from);
     covers.then_some(PageFill {
         clear: wgpu::Color { r, g, b, a },
-        snapped_if_changed: (snapped != raw).then_some(snapped),
+        snapped_if_changed: (snapped.map(f32::to_bits) != raw.map(f32::to_bits)).then_some(snapped),
         z_index: op.z_index,
     })
 }

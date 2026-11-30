@@ -62,9 +62,9 @@ fn many_shapes_graph(shape_count: usize, width: f32, height: f32) -> LayerNode {
                     height: 2.5,
                 },
                 Color::from_rgb_u8(
-                    52 + (index % 5) as u8 * 38,
+                    52 + u8::try_from(index % 5).expect("mod 5 fits in u8") * 38,
                     77,
-                    230 - (index % 7) as u8 * 26,
+                    230 - u8::try_from(index % 7).expect("mod 7 fits in u8") * 26,
                 ),
             )
         })

@@ -28,15 +28,22 @@ const PULL_REQUEST_RECIPES: [&str; 8] = [
     "clippy-wasm",
     "web",
 ];
-const HEAVY_AND_NIGHTLY_RECIPES: [&str; 8] = [
+const HEAVY_AND_NIGHTLY_RECIPES: [&str; 7] = [
     "test",
     "test-forks",
-    "test-features",
     "clippy",
     "clippy-ios",
     "watchos",
     "clippy-android",
     "robot-linux-fast",
+];
+const HEAVY_ONLY_RECIPES: [&str; 6] = [
+    "test-watchos",
+    "test-localization",
+    "test-features-ui",
+    "test-features-platform",
+    "budgets",
+    "android",
 ];
 
 type Check = fn(&Workflows, &Path, &mut Vec<String>) -> Result<(), String>;
@@ -597,12 +604,15 @@ fn check_lane_recipes(
             problems.push(format!("nightly.yml no longer runs `just {recipe}`"));
         }
     }
-    for recipe in ["budgets", "android"] {
+    for recipe in HEAVY_ONLY_RECIPES {
         if !heavy.runs_recipe(&[recipe]) {
             problems.push(format!(
                 "heavy-selfhosted.yml no longer runs `just {recipe}`"
             ));
         }
+    }
+    if !nightly.runs_recipe(&["test-features"]) {
+        problems.push("nightly.yml no longer runs `just test-features`".to_owned());
     }
 }
 

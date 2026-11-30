@@ -13,7 +13,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(digest.len() * 2);
     for byte in digest {
         use std::fmt::Write;
-        let _ = write!(&mut out, "{byte:02x}");
+        write!(&mut out, "{byte:02x}").expect("writing to a String cannot fail");
     }
     out
 }

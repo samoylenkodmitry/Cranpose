@@ -146,6 +146,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         retained: Retained,
         transient: Option<FrameTextureDescriptor>,
     ) -> bool {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "retained atlas regions hold non-negative pixel extents"
+        )]
         let (width, height) = match retained.region {
             Some(region) => (region.width as u32, region.height as u32),
             None => (retained.texture.width, retained.texture.height),

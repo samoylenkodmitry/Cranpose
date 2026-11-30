@@ -24,8 +24,10 @@ fn MovingScene(captured: Step) {
                     .width(42.0)
                     .height(24.0)
                     .background(Color::from_rgb_u8(
-                        (40 + n * 50) as u8,
-                        (200 - n * 30) as u8,
+                        u8::try_from(40_u32.wrapping_add(n.wrapping_mul(50)) & 0xff)
+                            .expect("masked to u8"),
+                        u8::try_from(200_u32.wrapping_sub(n.wrapping_mul(30)) & 0xff)
+                            .expect("masked to u8"),
                         180,
                     )),
                 BoxSpec::default(),

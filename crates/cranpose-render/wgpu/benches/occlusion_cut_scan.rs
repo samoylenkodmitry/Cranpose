@@ -194,8 +194,10 @@ impl HeadlessSurface {
         let kept = self.presented >= count;
         self.presented += 1;
         let (texture, view) = &self.images[index];
+        let image = u32::try_from(index).expect("swapchain image index fits in u32");
+        let total = u32::try_from(count).expect("swapchain image count fits in u32");
         self.renderer
-            .render_swapchain_image_for_tests(texture, view, index as u32, count as u32, kept)
+            .render_swapchain_image_for_tests(texture, view, image, total, kept)
             .expect("swapchain frame renders");
     }
 }

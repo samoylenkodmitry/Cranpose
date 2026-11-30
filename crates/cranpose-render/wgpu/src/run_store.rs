@@ -1161,7 +1161,7 @@ impl RunStore {
 
     /// The records the open chunk holds, the instance index of its next.
     pub(crate) fn open_arena_records(&self) -> u32 {
-        self.staging.bodies.len() as u32
+        self.staging.record_count()
     }
 
     /// Whether `run`'s next part fits the open chunk; a uniform chunk that
@@ -1293,7 +1293,7 @@ impl RunStore {
                 let drawn = DrawnSegment::of(
                     key,
                     band_class,
-                    records_start..staging.bodies.len() as u32,
+                    records_start..staging.record_count(),
                     segment,
                 );
                 staging.push_draw(&drawn, placement_index, fill_tracking);
