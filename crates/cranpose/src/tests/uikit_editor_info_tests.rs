@@ -68,3 +68,15 @@ fn the_traits_name_the_board_and_its_action_key() {
     assert_eq!(email.keyboard_type, KeyboardType::Email);
     assert_eq!(email.ime_action, ImeAction::Send);
 }
+
+// An iPhone without a home button draws its own key for the next keyboard
+// below the board, so the board shows none there.
+#[test]
+fn the_board_shows_a_next_keyboard_key_only_where_uikit_asks_for_one() {
+    assert!(!editor_info(TextTraits::default(), "").next_keyboard_key);
+    let needs = TextTraits {
+        needs_switch_key: true,
+        ..TextTraits::default()
+    };
+    assert!(editor_info(needs, "").next_keyboard_key);
+}

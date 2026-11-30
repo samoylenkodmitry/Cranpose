@@ -458,6 +458,7 @@ impl KeyboardController {
             return_key_type: proxy.returnKeyType().0,
             autocapitalization: proxy.autocapitalizationType().0,
             secure: proxy.isSecureTextEntry(),
+            needs_switch_key: self.needsInputModeSwitchKey(),
         };
         let before = proxy
             .documentContextBeforeInput()

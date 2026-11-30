@@ -47,7 +47,7 @@ public class CranposeInputMethodService extends InputMethodService
     private static native long nativeFrame(long frameTimeNanos);
     private static native void nativeTouch(int pointer, int phase, float x, float y);
     private static native void nativeEditor(
-            int inputType, int imeOptions, boolean capitalizeNext, boolean start);
+            int inputType, int imeOptions, boolean capitalizeNext, boolean nextKeyboardKey, boolean start);
     private static native void nativeInsets(int left, int top, int right, int bottom, float density);
     private static native void nativeVisible(boolean visible);
     private static native float nativePreferredHeight(float screenWidth, float screenHeight);
@@ -170,6 +170,18 @@ public class CranposeInputMethodService extends InputMethodService
         super.onWindowHidden();
     }
 
+    // Whether the board should show a key for the next keyboard: Android
+    // asks for one while another keyboard is on to switch to.
+    private boolean offersNextKeyboard() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return shouldOfferSwitchingToNextInputMethod();
+        }
+        InputMethodManager manager = getSystemService(InputMethodManager.class);
+        return manager != null
+                && getWindow().getWindow() != null
+                && manager.shouldOfferSwitchingToNextInputMethod(getWindow().getWindow().getAttributes().token);
+    }
+
     // Tells the board about the focused field. `start` says that the field
     // just took the keyboard.
     private void sendEditor(boolean start) {
@@ -181,7 +193,7 @@ public class CranposeInputMethodService extends InputMethodService
         boolean capitalize = connection != null
                 && (info.inputType & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT
                 && connection.getCursorCapsMode(info.inputType) != 0;
-        nativeEditor(info.inputType, info.imeOptions, capitalize, start);
+        nativeEditor(info.inputType, info.imeOptions, capitalize, offersNextKeyboard(), start);
         requestFrame();
     }
 
