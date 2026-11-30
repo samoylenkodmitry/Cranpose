@@ -88,6 +88,10 @@ pub(crate) fn empty_measure_policy() -> Rc<dyn MeasurePolicy> {
     })
 }
 
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "modifier sync in its own module"
+)]
 impl LayoutNode {
     /// Creates a node with `modifier` whose children `measure_policy` measures and places.
     pub fn new(modifier: Modifier, measure_policy: Rc<dyn MeasurePolicy>) -> Self {
