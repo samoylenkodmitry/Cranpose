@@ -6,7 +6,7 @@ use std::{any::TypeId, cell::RefCell, rc::Rc};
 
 use super::super::{
     AnyModifierElement, DynModifierElement, ElementMaker, ModifierNode, NodeCapabilities, NodeHeld,
-    NodeMaker, PlainElement, PlainFns, PlainValue, Repr, SharedModifierElement,
+    NodeMaker, PlainElement, PlainFns, PlainValue, Repr,
 };
 
 #[derive(Debug)]
@@ -144,30 +144,6 @@ impl HeldElement<'_> {
                 .shared()
                 .is_some_and(|shared| Rc::ptr_eq(held, shared)),
             Held::Node { .. } | Held::Plain { .. } => false,
-        }
-    }
-
-    /// Whether `shared` is this element itself, not only an equal one.
-    #[inline]
-    pub fn is_shared(&self, shared: &SharedModifierElement) -> bool {
-        match self.0 {
-            Held::Element(held) => Rc::ptr_eq(held, shared.element()),
-            Held::Node { .. } | Held::Plain { .. } => false,
-        }
-    }
-
-    /// Whether `shared` is this element itself, or one equal to it that asks
-    /// for no update.
-    #[inline]
-    pub fn matches_shared(&self, shared: &SharedModifierElement) -> bool {
-        match self.0 {
-            Held::Element(held) => {
-                Rc::ptr_eq(held, shared.element())
-                    || (!held.requires_update()
-                        && !shared.requires_update()
-                        && held.equals_element(&**shared))
-            }
-            _ => !self.requires_update() && !shared.requires_update() && self.equals(&**shared),
         }
     }
 

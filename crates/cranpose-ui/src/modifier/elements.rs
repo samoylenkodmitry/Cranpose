@@ -69,7 +69,6 @@ impl ManyElements {
         Rc::new(copy)
     }
 
-    #[inline(always)]
     fn push(&mut self, more: ModifierKind) {
         match more {
             ModifierKind::Empty => {}
@@ -231,20 +230,31 @@ impl Modifier {
         }
     }
 
-    // Calls `visit` with a contiguous slice of this modifier's elements without heap allocation.
-    pub(super) fn with_elements<R>(&self, visit: impl FnOnce(&[DynModifierElement]) -> R) -> R {
+    #[inline(never)]
+    fn elements_into<'a>(&'a self, scratch: &'a mut ModifierElements) -> &'a [DynModifierElement] {
         match &self.kind {
-            ModifierKind::Empty => visit(&[]),
+            ModifierKind::Empty => &[],
             ModifierKind::Packed(packed) => {
-                let elements = packed.unpack();
-                visit(&elements)
+                packed.unpack_into(scratch);
+                scratch.as_slice()
             }
             ModifierKind::Shared(shared) => {
-                let one = [DynModifierElement::from_shared(shared.clone())];
-                visit(&one)
+                scratch.push(DynModifierElement::from_shared(shared.clone()));
+                scratch.as_slice()
             }
-            ModifierKind::Many(chain) => visit(&chain.elements),
+            ModifierKind::Many(chain) => &chain.elements,
         }
+    }
+
+    // Calls `visit` with a contiguous slice of this modifier's elements without heap allocation.
+    pub(super) fn with_elements<R>(&self, visit: impl FnOnce(&[DynModifierElement]) -> R) -> R {
+        let mut scratch = ModifierElements::new();
+        let slice: &[DynModifierElement] = match &self.kind {
+            ModifierKind::Empty => &[],
+            ModifierKind::Many(chain) => &chain.elements,
+            _ => self.elements_into(&mut scratch),
+        };
+        visit(slice)
     }
 
     #[inline]

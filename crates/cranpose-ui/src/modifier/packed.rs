@@ -166,7 +166,6 @@ pub(super) enum Plain {
 }
 
 impl Plain {
-    #[inline]
     pub(super) fn to_dyn_element(&self) -> DynModifierElement {
         match self {
             Self::Background(color) => plain_element(&BackgroundElement::new(*color)),
@@ -185,6 +184,7 @@ impl Plain {
         }
     }
 
+    #[inline(never)]
     fn encode(&self, out: &mut [u32; 5]) -> (u32, usize) {
         match self {
             Self::Background(Color(r, g, b, a)) => {
@@ -218,7 +218,6 @@ impl Plain {
         }
     }
 
-    #[inline]
     fn decode(tag: Tag, sub: u8, words: &[u32]) -> Self {
         match tag {
             Tag::Background => Self::Background(Color(
@@ -549,60 +548,22 @@ impl Packed {
         }
     }
 
-    #[inline]
-    pub(super) fn iter(&self) -> PackedIter<'_> {
-        PackedIter {
-            words: &self.words,
-            ops_bits: self.meta(),
-            word_offset: 0,
-            remaining: self.len(),
-        }
-    }
-
-    #[inline]
+    #[inline(never)]
     pub(super) fn unpack_into(&self, dst: &mut ModifierElements) {
-        for plain in self.iter() {
+        let mut ops_bits = self.meta();
+        let mut word_offset = 0;
+        let remaining = self.len();
+        for _ in 0..remaining {
+            let code = (ops_bits & OP_MASK) as usize;
+            ops_bits >>= OP_BITS;
+            let Some(tag) = TAG_TABLE[code >> SUB_BITS] else {
+                break;
+            };
+            let sub = (code & SUB_MASK as usize) as u8;
+            let count = WORD_LEN[code] as usize;
+            let plain = Plain::decode(tag, sub, &self.words[word_offset..word_offset + count]);
+            word_offset += count;
             dst.push(plain.to_dyn_element());
         }
     }
-
-    pub(super) fn unpack(&self) -> ModifierElements {
-        let mut elements = ModifierElements::new();
-        self.unpack_into(&mut elements);
-        elements
-    }
 }
-
-pub(super) struct PackedIter<'a> {
-    words: &'a [u32; PACKED_WORDS],
-    ops_bits: u32,
-    word_offset: usize,
-    remaining: usize,
-}
-
-impl Iterator for PackedIter<'_> {
-    type Item = Plain;
-
-    #[inline]
-    fn next(&mut self) -> Option<Plain> {
-        if self.remaining == 0 {
-            return None;
-        }
-        let code = (self.ops_bits & OP_MASK) as usize;
-        self.ops_bits >>= OP_BITS;
-        self.remaining -= 1;
-        let tag = TAG_TABLE[code >> SUB_BITS]?;
-        let sub = (code & SUB_MASK as usize) as u8;
-        let count = WORD_LEN[code] as usize;
-        let start = self.word_offset;
-        self.word_offset = start + count;
-        Some(Plain::decode(tag, sub, &self.words[start..start + count]))
-    }
-
-    #[inline]
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.remaining, Some(self.remaining))
-    }
-}
-
-impl ExactSizeIterator for PackedIter<'_> {}
