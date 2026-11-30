@@ -253,24 +253,41 @@ impl RendererPipelines {
     // the web a landing counted since the last frame does while the kept
     // drawing may hold stand-ins: WebGL's paced builds, the pipelines the
     // browser compiled in the background, the shapes among them.
-    pub(crate) fn take_landing_at_frame_start(&mut self) -> bool {
+    pub(crate) fn take_landing_at_frame_start(&mut self, culled_landings: Option<u64>) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let deferred = self.stand_ins.take_deferred();
             let Some(landing) = &self.landing else {
                 return deferred;
             };
+            let current = landing.built();
+            if let Some(cap) = culled_landings
+                && cap < current
+            {
+                let next = cap.max(self.built_at_frame_start);
+                let built_landed = std::mem::replace(&mut self.built_at_frame_start, next) != next
+                    && self.stand_ins.kept();
+                return deferred | built_landed;
+            }
             // Read `take_landed` before `built`: `after_build` increments `built`
             // before setting `landed`, so observing `landed == true` guarantees
             // `built` already includes that build.
             let landed = landing.take_landed();
             let built = landing.built();
-            let built_landed = std::mem::replace(&mut self.built_at_frame_start, built) != built
+            let next = match culled_landings {
+                Some(cap) => built.min(cap).max(self.built_at_frame_start),
+                None => built,
+            };
+            if next < built {
+                landing.await_since(next);
+            }
+            let built_landed = std::mem::replace(&mut self.built_at_frame_start, next) != next
                 && self.stand_ins.kept();
-            landed | deferred | built_landed
+            (next == built && landed) | deferred | built_landed
         }
         #[cfg(target_arch = "wasm32")]
         {
+            let _ = culled_landings;
             self.stand_ins.take_deferred();
             let landings = self.landings();
             let started = std::mem::replace(&mut self.built_at_frame_start, landings);

@@ -90,6 +90,11 @@ pub(crate) struct FramePacket {
     // The window rects the packet holds every draw within; `None` when it
     // holds every draw of the scene.
     pub(crate) culled: Option<SharedRects>,
+    // The pipeline landing count the producer culled `culled` by: the present
+    // side caps its frame-start landing count here so a pipeline landing while
+    // a culled packet is in flight leaves the landing for the next frame
+    // instead of refusing the packet.
+    pub(crate) culled_landings: Option<u64>,
 }
 
 impl FramePacket {

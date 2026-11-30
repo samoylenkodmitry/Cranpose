@@ -1293,7 +1293,7 @@ impl GpuRenderer {
         self.warm_requested_shaders();
         self.pipelines.shape_pipelines.begin_frame();
         self.pipelines.recorder.begin_frame((width, height));
-        let stand_ins_at_start = self.begin_kept_frame(packet.fresh_fill_limit);
+        let stand_ins_at_start = self.begin_kept_frame(&packet);
         self.viewport_uniforms.begin_frame();
         self.run_store.begin_frame(gpu_stats_enabled());
         self.text.begin_text_glyph_run_frame();

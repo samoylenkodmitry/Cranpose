@@ -3,22 +3,26 @@
 use web_time::{Duration, Instant};
 
 use super::GpuRenderer;
-use crate::{fill_budget::FreshFillLimit, frame::StandInMark};
+use crate::{frame::StandInMark, frame_packet::FramePacket};
 
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "pipeline landings in their file"
 )]
 impl GpuRenderer {
-    // Starts a frame whose fresh fills follow `limit`: once a pipeline a
-    // placeholder waited for has landed, the retained layers, which may
-    // hold that placeholder, are dropped.
-    pub(super) fn begin_kept_frame(&mut self, limit: Option<FreshFillLimit>) -> StandInMark {
+    // Starts a frame whose fresh fills follow `packet`'s limit: once a
+    // pipeline a placeholder waited for has landed, the retained layers,
+    // which may hold that placeholder, are dropped.
+    pub(super) fn begin_kept_frame(&mut self, packet: &FramePacket) -> StandInMark {
+        let limit = packet.fresh_fill_limit;
         self.layer_cache.fills.set_limit(limit);
         self.layer_cache
             .set_idle_floor(limit.map_or(0, |limit| limit.idle_bytes));
         self.pipelines.drew_placeholder.set(false);
-        if self.pipelines.take_landing_at_frame_start() {
+        if self
+            .pipelines
+            .take_landing_at_frame_start(packet.culled_landings)
+        {
             self.drop_kept_drawing();
         }
         self.stand_in_mark()
