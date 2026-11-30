@@ -1207,6 +1207,8 @@ impl<Fonts: LauncherFonts> AppLauncher<Fonts> {
         not(target_os = "android")
     ))]
     pub fn try_run(self, content: impl FnMut() + 'static) -> Result<(), LaunchError> {
+        #[cfg(feature = "hot-reload")]
+        crate::hot_patch::connect_from_env();
         #[cfg(feature = "embed")]
         if let Some(endpoint) = crate::embed::EmbedEndpoint::from_env() {
             return self.try_run_embedded(endpoint, content).map_err(Into::into);
@@ -1239,6 +1241,8 @@ impl<Fonts: LauncherFonts> AppLauncher<Fonts> {
         endpoint: crate::embed::EmbedEndpoint,
         content: impl FnMut() + 'static,
     ) -> Result<(), crate::embed::EmbedError> {
+        #[cfg(feature = "hot-reload")]
+        crate::hot_patch::connect_from_env();
         crate::embed::try_run(self.into_settings(), endpoint, content)
     }
 

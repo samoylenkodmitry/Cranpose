@@ -194,6 +194,8 @@ mod android_symbols;
 mod app_launcher;
 #[cfg(feature = "framebuffer")]
 pub mod framebuffer;
+#[cfg(feature = "hot-reload")]
+pub mod hot_patch;
 #[cfg(feature = "preview")]
 pub mod preview;
 #[cfg(all(test, feature = "renderer-wgpu"))]
