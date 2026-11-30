@@ -11,7 +11,7 @@ use cranpose_core::{MutableState, NodeId, State};
 
 use crate::{
     density::Density,
-    modifier::{ElementMatch, Modifier},
+    modifier::Modifier,
     text::{TextLayoutOptions, TextOptions, TextOverflow, TextStyle},
     text_modifier_node::{TextModifierElement, TextModifierNode, shared_text_style},
     widgets::{
@@ -326,7 +326,7 @@ impl TextNodeModifier {
     // through the modifier. The node takes the text: the modifier compares
     // it no more.
     fn show_in(&mut self, node: &LayoutNode) -> Option<bool> {
-        let last = node.node_after(&self.modifier, ElementMatch::Equal)?;
+        let last = node.node_after(&self.modifier)?;
         let mut last = last.borrow_mut();
         let text_node = last.as_any_mut().downcast_mut::<TextModifierNode>()?;
         if text_node.shows(&self.text, &self.style, self.options, self.density) {
@@ -338,18 +338,6 @@ impl TextNodeModifier {
         let shown = std::mem::take(&mut self.text).into_annotated();
         text_node.show(shown, &self.style, self.options, self.density);
         Some(true)
-    }
-
-    fn shows_in_node(
-        &self,
-        last: &std::cell::RefCell<dyn cranpose_foundation::ModifierNode>,
-    ) -> bool {
-        last.borrow()
-            .as_any()
-            .downcast_ref::<TextModifierNode>()
-            .is_some_and(|text_node| {
-                text_node.shows(&self.text, &self.style, self.options, self.density)
-            })
     }
 }
 
@@ -370,16 +358,8 @@ impl NodeModifier for TextNodeModifier {
             Some(true) => node.note_last_node_updated(),
             Some(false) => {}
             None => {
-                let mode = if node
-                    .node_after(&self.modifier, ElementMatch::Structural)
-                    .is_some_and(|last| self.shows_in_node(last))
-                {
-                    ModifierApply::SetKeepCache
-                } else {
-                    ModifierApply::SetClearCache
-                };
                 let mut element = Some(self.take_element());
-                node.apply_modifier(&self.modifier, Some(&mut element), mode);
+                node.apply_modifier(&self.modifier, Some(&mut element), ModifierApply::Set);
             }
         }
     }

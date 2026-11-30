@@ -163,8 +163,7 @@ impl<P: MeasurePolicy + Clone + PartialEq> PolicyUpdate for P {
 #[derive(Clone, Copy)]
 pub(crate) enum ModifierApply {
     Fill,
-    SetKeepCache,
-    SetClearCache,
+    Set,
 }
 
 pub(crate) trait NodeModifier {

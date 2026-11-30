@@ -1,10 +1,12 @@
 use std::{cell::RefCell, rc::Rc};
 
-use cranpose_foundation::{ModifierInvalidation, ModifierInvalidations, NodeCapabilities};
+use cranpose_foundation::{
+    InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
+};
 
 use super::{LayoutNode, ModifierApply, resolve_modifier_local_from_parent_chain};
 use crate::{
-    modifier::{ElementMatch, InPlaceUpdate, Modifier, ModifierLocalToken},
+    modifier::{InPlaceUpdate, Modifier, ModifierLocalToken},
     text_modifier_node::TextModifierElement,
 };
 
@@ -51,42 +53,44 @@ impl LayoutNode {
         text: Option<&mut Option<TextModifierElement>>,
         mode: ModifierApply,
     ) {
-        if !matches!(mode, ModifierApply::Fill) {
+        if matches!(mode, ModifierApply::Set) {
             self.record_source_trace();
         }
-        self.sync_modifier_chain(modifier, None, text);
-        if matches!(mode, ModifierApply::SetClearCache) {
+        let non_draw_change = self.sync_modifier_chain(modifier, None, text);
+        if matches!(mode, ModifierApply::Set) && non_draw_change {
             self.parts.cache().clear();
             self.request_semantics_update();
         }
     }
 
-    // The node after `modifier`'s elements, when the chain holds them and that
-    // one node more (`Equal` returns `None` if the chain reads modifier locals).
+    // The node after `modifier`'s elements in the node's chain, when the
+    // chain holds them and that one node more, and a set of an equal
+    // modifier would leave the chain as it is: `None` too for a chain that
+    // reads modifier locals, which a set syncs again.
     pub(crate) fn node_after(
         &self,
         modifier: &Modifier,
-        rule: ElementMatch,
     ) -> Option<&Rc<RefCell<dyn cranpose_foundation::ModifierNode>>> {
-        if rule == ElementMatch::Equal
-            && self
-                .modifier_capabilities()
-                .contains(NodeCapabilities::MODIFIER_LOCALS)
+        if self
+            .modifier_capabilities()
+            .contains(NodeCapabilities::MODIFIER_LOCALS)
         {
             return None;
         }
-        self.modifier_chain.node_after_matching(modifier, rule)
+        self.modifier_chain.node_after(modifier)
     }
 
     // Reconciles the chain with `modifier` and an optional stack-held text tail.
+    // Returns whether anything other than a draw-only update changed.
     #[inline(never)]
     pub(super) fn sync_modifier_chain(
         &mut self,
         modifier: &Modifier,
         in_place: Option<InPlaceUpdate>,
         text_tail: Option<&mut Option<TextModifierElement>>,
-    ) {
+    ) -> bool {
         let prev_caps = self.modifier_capabilities();
+        let prev_len = self.modifier_chain.chain().len();
         let start_parent = self.parent();
         let mut resolver = move |token: &ModifierLocalToken| {
             resolve_modifier_local_from_parent_chain(start_parent, token)
@@ -108,7 +112,10 @@ impl LayoutNode {
                 &mut context,
             )
         };
-        if prev_caps.contains(NodeCapabilities::WINDOW_ROOT) != self.is_window_root() {
+        let curr_caps = self.modifier_capabilities();
+        if prev_caps.contains(NodeCapabilities::WINDOW_ROOT)
+            != curr_caps.contains(NodeCapabilities::WINDOW_ROOT)
+        {
             self.note_semantics_layout_change();
         }
         // An element updated in place reaches nothing, so the update leaves
@@ -123,12 +130,18 @@ impl LayoutNode {
         if !modifier_local_invalidations.is_empty() {
             invalidations.extend(modifier_local_invalidations);
         }
+        let non_draw_change = prev_len != self.modifier_chain.chain().len()
+            || prev_caps != curr_caps
+            || invalidations
+                .iter()
+                .any(|inv| inv.kind() != InvalidationKind::Draw);
         self.dispatch_chain_update(&invalidations, prev_caps, in_place);
         // An update in place leaves the node's parent, capabilities and
         // modifier locals as the registry holds them.
         if !in_place {
             self.refresh_registry_state();
         }
+        non_draw_change
     }
 
     // Dispatches `invalidations`, what an update of the chain asked for. An

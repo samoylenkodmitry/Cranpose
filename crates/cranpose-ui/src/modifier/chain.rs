@@ -405,21 +405,21 @@ impl ModifierChainHandle {
     }
 
     // The node after `modifier`'s elements, when the chain holds them, as
-    // `rule` compares them, and that one node more.
-    pub(crate) fn node_after_matching(
-        &self,
-        modifier: &Modifier,
-        rule: ElementMatch,
-    ) -> Option<&Rc<RefCell<dyn ModifierNode>>> {
+    // they compare equal, and that one node more.
+    pub(crate) fn node_after(&self, modifier: &Modifier) -> Option<&Rc<RefCell<dyn ModifierNode>>> {
         if modifier.is_empty() {
             return (self.chain.len() == 1)
                 .then(|| self.chain.get_node_rc(0))
                 .flatten();
         }
         let elements = modifier.as_elements();
-        element_match::elements_match_but_last(self.chain.held_elements(), elements, rule)
-            .then(|| self.chain.get_node_rc(elements.len()))
-            .flatten()
+        element_match::elements_match_but_last(
+            self.chain.held_elements(),
+            elements,
+            ElementMatch::Equal,
+        )
+        .then(|| self.chain.get_node_rc(elements.len()))
+        .flatten()
     }
 
     // How `modifier`'s elements compare with the chain's, for a set of it.

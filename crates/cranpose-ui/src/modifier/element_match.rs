@@ -48,7 +48,6 @@ pub(crate) fn modifiers_match(a: &Modifier, b: &Modifier, rule: ElementMatch) ->
         )
 }
 
-#[inline(never)]
 fn element_matches(a: HeldElement<'_>, b: &DynModifierElement, rule: ElementMatch) -> bool {
     match rule {
         ElementMatch::Equal => a.matches(b),
