@@ -33,6 +33,7 @@ mod lazy_width_change;
 #[cfg(feature = "localization")]
 mod localization;
 mod modifier_local_inheritance;
+mod packed_modifiers;
 mod parent_data_order;
 mod recycled_nodes;
 mod round_scaling_list_integration;
