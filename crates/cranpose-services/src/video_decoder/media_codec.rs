@@ -14,8 +14,9 @@
 
 use std::{
     collections::VecDeque,
+    ffi::{c_char, c_void},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -45,6 +46,7 @@ use super::{
     pending_units::{PendingUnit, PendingUnits},
     sps::StreamMetadata,
 };
+use crate::external_surface::store_buffer_size;
 
 // Idle wait when no frames are in flight.
 const IDLE_WAIT: Duration = Duration::from_millis(20);
@@ -155,7 +157,7 @@ impl Backend {
             color,
         } = config;
         let input_limit = (width as usize) * (height as usize);
-        let (reader, depth, codec) =
+        let (reader, depth, codec, surface_size) =
             open_codec_and_reader(kind, width, height, input_limit, order, &output)?;
         let codec = Arc::new(Codec(Mutex::new(codec)));
         let shared = Arc::new(Shared {
@@ -181,6 +183,7 @@ impl Backend {
             codec: Arc::clone(&codec),
             shared: Arc::clone(&shared),
             reader,
+            surface_size,
         };
         thread::Builder::new()
             .name("video-decoder-output".into())
@@ -395,6 +398,13 @@ impl Drop for Backend {
 // Some mobile OMX drivers (for example HiSilicon Kirin `OMX.hisi.video.decoder.avc`) cap output
 // port buffer counts below `requested_depth + codec_min_buffers`; stepping `depth` down preserves
 // zero-copy hardware decode instead of failing configuration.
+type OpenedCodec = (
+    Option<Arc<Reader>>,
+    usize,
+    MediaCodec,
+    Option<Arc<AtomicU64>>,
+);
+
 fn open_codec_and_reader(
     kind: VideoCodec,
     width: u32,
@@ -402,11 +412,12 @@ fn open_codec_and_reader(
     input_limit: usize,
     order: DecodeOrder,
     output: &DecoderOutput,
-) -> Result<(Option<Arc<Reader>>, usize, MediaCodec), DecoderError> {
+) -> Result<OpenedCodec, DecoderError> {
     match output {
         DecoderOutput::Surface(surface) => {
             let codec = configure(kind, width, height, input_limit, order, surface.window())?;
-            Ok((None, 0, codec))
+            surface.set_buffer_size(width, height);
+            Ok((None, 0, codec, Some(surface.buffer_size_slot())))
         }
         DecoderOutput::Frames { depth } => {
             let requested = (*depth).max(2);
@@ -420,7 +431,7 @@ fn open_codec_and_reader(
                 prev = try_depth;
                 let reader = Arc::new(Reader::new(width, height, try_depth)?);
                 match configure(kind, width, height, input_limit, order, reader.window()) {
-                    Ok(codec) => return Ok((Some(reader), try_depth, codec)),
+                    Ok(codec) => return Ok((Some(reader), try_depth, codec, None)),
                     Err(err) => {
                         log::warn!(
                             "video decoder: configure failed at image-reader depth {try_depth}: {err}"
@@ -491,6 +502,7 @@ struct Output {
     codec: Arc<Codec>,
     shared: Arc<Shared>,
     reader: Option<Arc<Reader>>,
+    surface_size: Option<Arc<AtomicU64>>,
 }
 
 impl Output {
@@ -596,6 +608,11 @@ impl Output {
             range,
             transfer,
         };
+        if let Some(slot) = &self.surface_size
+            && let Some((width, height)) = output_dimensions(&format)
+        {
+            store_buffer_size(slot, width, height);
+        }
     }
 
     // Renders the picture of `buffer` and records it. Returns `true` when EOS was reached.
@@ -744,4 +761,76 @@ fn orphan(pts_us: u64) -> FrameInfo {
         metadata: 0,
         decode_time: Duration::ZERO,
     }
+}
+
+type GetRect = unsafe extern "C" fn(
+    format: *mut ndk_sys::AMediaFormat,
+    name: *const c_char,
+    left: *mut i32,
+    top: *mut i32,
+    right: *mut i32,
+    bottom: *mut i32,
+) -> bool;
+
+// Resolves Android 9's `AMediaFormat_getRect` once, because an app links against Android 7.
+fn format_get_rect() -> Option<GetRect> {
+    static GET_RECT: OnceLock<Option<GetRect>> = OnceLock::new();
+    *GET_RECT.get_or_init(|| {
+        // SAFETY: `libmediandk.so` is a system library, and the transmute matches NDK's
+        // `AMediaFormat_getRect` signature.
+        let library = unsafe { libc::dlopen(c"libmediandk.so".as_ptr(), libc::RTLD_LAZY) };
+        if library.is_null() {
+            return None;
+        }
+        let symbol = unsafe { libc::dlsym(library, c"AMediaFormat_getRect".as_ptr()) };
+        if symbol.is_null() {
+            return None;
+        }
+        // SAFETY: as above.
+        Some(unsafe { std::mem::transmute::<*mut c_void, GetRect>(symbol) })
+    })
+}
+
+fn crop_dimensions(left: i32, top: i32, right: i32, bottom: i32) -> Option<(u32, u32)> {
+    if right < left || bottom < top {
+        return None;
+    }
+    let width = u32::try_from(i64::from(right) - i64::from(left) + 1).ok()?;
+    let height = u32::try_from(i64::from(bottom) - i64::from(top) + 1).ok()?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+// Reads the visible decoded picture dimensions from `MediaCodec`'s output format. Uses the
+// inclusive crop rectangle when present so macroblock padding does not inflate the size.
+fn output_dimensions(format: &MediaFormat) -> Option<(u32, u32)> {
+    if let Some(get_rect) = format_get_rect() {
+        let (mut left, mut top, mut right, mut bottom) = (0_i32, 0_i32, 0_i32, 0_i32);
+        // SAFETY: `format.as_ptr()` is a live `AMediaFormat`, the key is NUL-terminated, and
+        // the four out pointers refer to live locals.
+        let has_crop = unsafe {
+            get_rect(
+                format.as_ptr(),
+                c"crop".as_ptr(),
+                &mut left,
+                &mut top,
+                &mut right,
+                &mut bottom,
+            )
+        };
+        if has_crop && let Some(size) = crop_dimensions(left, top, right, bottom) {
+            return Some(size);
+        }
+    }
+    if let (Some(left), Some(top), Some(right), Some(bottom)) = (
+        format.i32("crop-left"),
+        format.i32("crop-top"),
+        format.i32("crop-right"),
+        format.i32("crop-bottom"),
+    ) && let Some(size) = crop_dimensions(left, top, right, bottom)
+    {
+        return Some(size);
+    }
+    let width = u32::try_from(format.i32("width")?).ok()?;
+    let height = u32::try_from(format.i32("height")?).ok()?;
+    (width > 0 && height > 0).then_some((width, height))
 }

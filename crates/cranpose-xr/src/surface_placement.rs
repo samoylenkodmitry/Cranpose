@@ -91,8 +91,8 @@ impl SurfacePlacement {
     /// crop rectangle `[u0, v0, u1, v1]` in `[0.0, 1.0]` in one update without recomposing.
     ///
     /// Setting the pose ends any saved or active user carry. Changing the size updates the layer's
-    /// display size and pointer hit area without resizing the swapchain declared on first
-    /// composition, so `source_rect` still maps to that declared swapchain size.
+    /// display size and pointer hit area without recreating the swapchain, so `source_rect` maps
+    /// to the swapchain's declared pixel dimensions.
     pub fn set(&self, pose: Pose, size_dp: [f32; 2], source_rect: Option<[f32; 4]>) {
         self.space.update_surface(
             self.id,
@@ -119,8 +119,8 @@ impl SurfacePlacement {
     /// Sets the surface's width and height in dp without recomposing.
     ///
     /// This updates the layer's display size and pointer hit area and holds across later
-    /// recompositions, but does not resize the swapchain declared on first composition, so
-    /// `source_rect` still maps to that declared swapchain size.
+    /// recompositions without recreating the swapchain, so `source_rect` maps to the swapchain's
+    /// declared pixel dimensions.
     pub fn set_size(&self, width_dp: f32, height_dp: f32) {
         self.space.update_surface(
             self.id,

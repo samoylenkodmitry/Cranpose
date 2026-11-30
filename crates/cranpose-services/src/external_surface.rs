@@ -14,7 +14,12 @@
     )
 )]
 
+#[cfg(target_os = "android")]
+use std::sync::Arc;
 use std::{ffi::c_void, fmt};
+
+#[cfg(target_os = "android")]
+use portable_atomic::{AtomicU64, Ordering};
 
 #[cfg(target_os = "android")]
 type Window = ndk::native_window::NativeWindow;
@@ -35,6 +40,25 @@ type Window = std::convert::Infallible;
 #[derive(Clone)]
 pub struct ExternalSurface {
     window: Window,
+    #[cfg(target_os = "android")]
+    buffer_size: Arc<AtomicU64>,
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn store_buffer_size(slot: &AtomicU64, width: u32, height: u32) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let packed = (u64::from(width) << 32) | u64::from(height);
+    slot.store(packed, Ordering::Release);
+}
+
+#[cfg(target_os = "android")]
+fn load_buffer_size(slot: &AtomicU64) -> Option<[u32; 2]> {
+    let packed = slot.load(Ordering::Acquire);
+    let width = u32::try_from(packed >> 32).unwrap_or(0);
+    let height = u32::try_from(packed & u64::from(u32::MAX)).unwrap_or(0);
+    (width > 0 && height > 0).then_some([width, height])
 }
 
 impl ExternalSurface {
@@ -50,10 +74,44 @@ impl ExternalSurface {
         match self.window {}
     }
 
+    /// Reports the pixel dimensions of the pictures that the producer writes into this surface.
+    ///
+    /// A headset compositor that supports dynamic surface dimensions adopts these dimensions as
+    /// the swapchain's declared size in place without recreating the surface. Crop rectangles then
+    /// step in producer pixels and automatic layer filters see the true resolution. Safe to call
+    /// from any producer thread; zero dimensions are ignored. Jetpack XR has no counterpart.
+    pub fn set_buffer_size(&self, width: u32, height: u32) {
+        #[cfg(target_os = "android")]
+        store_buffer_size(&self.buffer_size, width, height);
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (width, height);
+            match self.window {}
+        }
+    }
+
+    /// Returns the last non-zero pixel dimensions reported via [`ExternalSurface::set_buffer_size`],
+    /// or `None` before a producer reports its size. Jetpack XR has no counterpart.
+    pub fn buffer_size(&self) -> Option<[u32; 2]> {
+        #[cfg(target_os = "android")]
+        {
+            load_buffer_size(&self.buffer_size)
+        }
+        #[cfg(not(target_os = "android"))]
+        match self.window {}
+    }
+
     // The surface's native window, for a decoder in this crate that configures its codec with it.
     #[cfg(target_os = "android")]
     pub(crate) fn window(&self) -> &ndk::native_window::NativeWindow {
         &self.window
+    }
+
+    // The shared atomic size slot, so a background decoder updates buffer dimensions without
+    // holding an extra reference to the native window.
+    #[cfg(target_os = "android")]
+    pub(crate) fn buffer_size_slot(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.buffer_size)
     }
 
     /// Takes the native window of the Java `android.view.Surface` named by `surface`, or
@@ -68,7 +126,10 @@ impl ExternalSurface {
         // SAFETY: the caller guarantees the environment and the surface.
         let window =
             unsafe { ndk::native_window::NativeWindow::from_surface(env.cast(), surface.cast()) }?;
-        Some(Self { window })
+        Some(Self {
+            window,
+            buffer_size: Arc::new(AtomicU64::new(0)),
+        })
     }
 }
 

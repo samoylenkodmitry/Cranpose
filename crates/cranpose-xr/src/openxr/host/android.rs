@@ -74,11 +74,22 @@ impl Host {
         unsafe { xr::AndroidPlatformInfo::new(self.app.vm_as_ptr(), self.app.activity_as_ptr()) }
     }
 
-    // Adds the extension that creates an instance for an activity, and the one that gives a
-    // decoder or a camera a surface that the compositor shows with no copy.
+    // Adds the extension that creates an instance for an activity, the one that gives a decoder or
+    // a camera a surface that the compositor shows with no copy, and the extensions that update
+    // that surface's declared dimensions in place when the producer reports its real buffer size.
     pub(crate) fn require(&self, available: &xr::ExtensionSet, extensions: &mut xr::ExtensionSet) {
         extensions.khr_android_create_instance = true;
         extensions.khr_android_surface_swapchain = available.khr_android_surface_swapchain;
+        let can_update_surface = available.khr_android_surface_swapchain
+            && available.fb_swapchain_update_state
+            && available.fb_swapchain_update_state_android_surface;
+        extensions.fb_swapchain_update_state = can_update_surface;
+        extensions.fb_swapchain_update_state_android_surface = can_update_surface;
+        log::info!(
+            "cranpose xr: android surface swapchain {}, dynamic surface dimensions {}",
+            extensions.khr_android_surface_swapchain,
+            can_update_surface,
+        );
     }
 
     // What the user answered for a group of alternative permissions.

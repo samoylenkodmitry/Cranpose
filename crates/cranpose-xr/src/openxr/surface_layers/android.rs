@@ -4,6 +4,7 @@
 //! A decoder or a camera writes into the surface from its own thread. The compositor reads the
 //! pictures with no copy, so a surface and its views cost the frame loop nothing but their layers.
 
+use cranpose::ExternalSurface;
 use openxr as xr;
 
 use crate::{
@@ -15,11 +16,17 @@ use crate::{
         surface_swapchain,
     },
     space::{PanelSlot, Space, SurfaceKey},
-    surface_table::SurfaceTable,
+    surface_table::{SurfaceSpec, SurfaceTable},
 };
 
+struct SurfaceSwapchain {
+    // Declared before `swapchain` so the native window handle releases before `xrDestroySwapchain`.
+    surface: ExternalSurface,
+    swapchain: xr::Swapchain<Api>,
+}
+
 pub(crate) struct SurfaceLayers {
-    table: SurfaceTable<xr::Swapchain<Api>>,
+    table: SurfaceTable<SurfaceSwapchain>,
 }
 
 impl SurfaceLayers {
@@ -29,23 +36,57 @@ impl SurfaceLayers {
         }
     }
 
-    // Makes the swapchain of each new owning surface panel and gives the panel its surface. Drops
-    // the swapchain of an owning panel that left. Borrowed views never create or own swapchains.
+    // Makes the swapchain of each new owning surface panel and gives the panel its surface. Updates
+    // declared swapchain dimensions in place when a producer reports its buffer size. Drops the
+    // swapchain of an owning panel that left. Borrowed views never create or own swapchains.
     pub(crate) fn sync(&mut self, xr_session: &XrSession, space: &Space, panels: &[PanelSlot]) {
+        let spec = SurfaceSpec {
+            density: DENSITY,
+            max_size: xr_session.max_swapchain_size(),
+        };
         self.table.sync(
             panels,
-            DENSITY,
+            spec,
             |panel_id, size| match surface_swapchain::create(&xr_session.session, size) {
                 Ok((swapchain, surface)) => {
+                    log::info!(
+                        "cranpose xr: surface swapchain for panel {panel_id} declared at {}x{}",
+                        size.0,
+                        size.1,
+                    );
                     let key = SurfaceKey::of(&surface);
-                    space.publish_surface(panel_id, surface);
-                    Some((swapchain, key))
+                    space.publish_surface(panel_id, surface.clone());
+                    Some((SurfaceSwapchain { surface, swapchain }, key))
                 }
                 Err(error) => {
                     log::error!("cranpose xr: no surface for panel {panel_id}: {error}");
                     None
                 }
             },
+            |entry, size| match surface_swapchain::update_dimensions(
+                &xr_session.session,
+                &entry.swapchain,
+                size,
+            ) {
+                Ok(true) => {
+                    log::info!(
+                        "cranpose xr: surface swapchain declared size updated to {}x{}",
+                        size.0,
+                        size.1,
+                    );
+                    true
+                }
+                Ok(false) => false,
+                Err(error) => {
+                    log::warn!(
+                        "cranpose xr: surface swapchain update to {}x{} failed: {error}",
+                        size.0,
+                        size.1,
+                    );
+                    false
+                }
+            },
+            |entry| entry.surface.buffer_size(),
         );
     }
 
@@ -58,12 +99,12 @@ impl SurfaceLayers {
         self.table
             .resolve(slot)
             .into_iter()
-            .flat_map(move |(swapchain, size, picture)| {
+            .flat_map(move |(entry, size, picture)| {
                 picture
                     .stereo_mode
                     .views(size, picture.source_rect)
                     .map(move |view| QuadLayer {
-                        swapchain,
+                        swapchain: &entry.swapchain,
                         source: LayerSource::Surface(view, picture),
                         pose: slot.pose,
                         size: slot.size().map(|dp| dp * METERS_PER_DP),

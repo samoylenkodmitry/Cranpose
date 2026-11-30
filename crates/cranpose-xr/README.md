@@ -542,8 +542,12 @@ the owning `SpatialExternalSurface`'s compositor swapchain with no copy. The vie
 surface: it draws nothing once the owner leaves the composition, and its layer leaves with the
 view composable.
 
-The callbacks receive an `ExternalSurface` from `cranpose-services`. Outside a headset the
-composable shows an empty box, and the callbacks never run.
+The callbacks receive an `ExternalSurface` from `cranpose-services`. Initial swapchain dimensions
+clamp to the runtime's `maxSwapchainImageWidth` and `maxSwapchainImageHeight` while keeping the
+panel's aspect ratio. Calling `ExternalSurface::set_buffer_size` updates the declared swapchain
+dimensions in place via `XR_FB_swapchain_update_state_android_surface` when the runtime offers it,
+keeping `source_rect` crops at producer-pixel granularity; `VideoDecoder` reports its output size
+automatically. Outside a headset the composable shows an empty box, and the callbacks never run.
 
 A controller's ray stops on a surface. `scope.on_pointer_event` gives the app Compose's
 `PointerEvent`s for the ray: `Enter`, `Move`, `Down`, `Up` and `Exit`. The `position` is in dp from

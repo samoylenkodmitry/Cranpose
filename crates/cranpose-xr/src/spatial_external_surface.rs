@@ -113,8 +113,11 @@ impl SpatialExternalSurfaceViewScope {
 ///
 /// The modifier's [`resizable`](SubspaceModifier::resizable) lets the user resize the surface. The
 /// picture fills the whole surface, so a resize that does not
-/// [maintain the aspect ratio](crate::ResizeLimits::maintain_aspect_ratio) stretches it. The
-/// surface's buffers keep the size that they had when the surface appeared.
+/// [maintain the aspect ratio](crate::ResizeLimits::maintain_aspect_ratio) stretches it. On a
+/// runtime with `XR_FB_swapchain_update_state_android_surface`, reporting the producer's pixel
+/// dimensions through [`ExternalSurface::set_buffer_size`] updates the swapchain's declared size
+/// in place without recreating the surface; `VideoDecoder` reports its output dimensions
+/// automatically.
 ///
 /// Outside a headset the surface draws as an empty box of its size, and the callbacks never run.
 ///
