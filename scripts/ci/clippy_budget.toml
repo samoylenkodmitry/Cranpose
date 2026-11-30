@@ -4,7 +4,7 @@
 
 [lints]
 "clippy::cast_possible_truncation" = 949
-"clippy::cast_sign_loss" = 507
+"clippy::cast_sign_loss" = 506
 "clippy::disallowed_methods" = 160
 "clippy::float_cmp" = 147
 "clippy::fn_params_excessive_bools" = 5
