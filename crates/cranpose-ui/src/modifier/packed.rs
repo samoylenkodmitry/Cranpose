@@ -204,7 +204,7 @@ impl Plain {
     }
 }
 
-fn decode_element(tag: Tag, sub: u8, words: &[u32]) -> DynModifierElement {
+fn decode_element(tag: Tag, sub: u8, words: &[u32; 5]) -> DynModifierElement {
     match tag {
         Tag::Background => plain_element(&BackgroundElement::new(Color(
             f32::from_bits(words[0]),
@@ -298,7 +298,7 @@ const fn encode_corner(spec: CornerSpec, out: &mut [u32; 5]) -> (u32, usize) {
     }
 }
 
-fn decode_corner(sub: u8, words: &[u32]) -> CornerSpec {
+fn decode_corner(sub: u8, words: &[u32; 5]) -> CornerSpec {
     if sub == 0 {
         CornerSpec::Uniform(f32::from_bits(words[0]))
     } else {
@@ -333,7 +333,7 @@ const fn encode_size(spec: &SizeSpec, out: &mut [u32; 5]) -> (u32, usize) {
     }
 }
 
-fn decode_size(sub: u8, words: &[u32]) -> SizeSpec {
+fn decode_size(sub: u8, words: &[u32; 5]) -> SizeSpec {
     match sub {
         0 => SizeSpec::Exact(f32::from_bits(words[0]), f32::from_bits(words[1])),
         1 => SizeSpec::Width(f32::from_bits(words[0])),
@@ -406,7 +406,7 @@ const fn encode_padding(spec: PaddingSpec, out: &mut [u32; 5]) -> (u32, usize) {
     }
 }
 
-fn decode_padding(sub: u8, words: &[u32]) -> PaddingSpec {
+fn decode_padding(sub: u8, words: &[u32; 5]) -> PaddingSpec {
     match sub {
         0 => PaddingSpec::Uniform(f32::from_bits(words[0])),
         1 => PaddingSpec::Symmetric {
@@ -468,16 +468,10 @@ impl Packed {
     }
 
     #[inline]
-    const fn from_raw(code: u32, buf: &[u32; 5], count: usize) -> Self {
-        let mut words = [0u32; PACKED_WORDS];
-        let mut i = 0;
-        while i < count {
-            words[i] = buf[i];
-            i += 1;
-        }
+    const fn from_raw(code: u32, buf: &[u32; 5]) -> Self {
         let bytes = code.to_le_bytes();
         Self {
-            words,
+            words: [buf[0], buf[1], buf[2], buf[3], buf[4], 0, 0],
             ops: [bytes[0], bytes[1], bytes[2]],
             room: Room::Zero,
         }
@@ -501,7 +495,7 @@ impl Packed {
             return false;
         }
         let mut i = 0;
-        while i < count {
+        while i < count && i < 5 && used + i < PACKED_WORDS {
             self.words[used + i] = buf[i];
             i += 1;
         }
@@ -512,8 +506,8 @@ impl Packed {
     #[inline]
     pub(super) const fn single(plain: &Plain) -> Self {
         let mut buf = [0u32; 5];
-        let (code, count) = plain.encode(&mut buf);
-        Self::from_raw(code, &buf, count)
+        let (code, _) = plain.encode(&mut buf);
+        Self::from_raw(code, &buf)
     }
 
     #[inline(never)]
@@ -534,7 +528,7 @@ impl Packed {
         if self.try_push_raw(code, &buf, count) {
             Ok(self)
         } else {
-            Err((self, Self::from_raw(code, &buf, count)))
+            Err((self, Self::from_raw(code, &buf)))
         }
     }
 
@@ -551,17 +545,21 @@ impl Packed {
         if total_words > PACKED_WORDS {
             return None;
         }
-        self.words[a_words..total_words].copy_from_slice(&other.words[..b_words]);
+        if let (Some(dst), Some(src)) = (
+            self.words.get_mut(a_words..total_words),
+            other.words.get(..b_words),
+        ) {
+            for (slot, &word) in dst.iter_mut().zip(src) {
+                *slot = word;
+            }
+        }
         self.set_meta(self.meta() | (other.meta() << (a_len as u32 * OP_BITS)));
         Some(self)
     }
 
     #[inline]
     pub(super) fn same_encoding(&self, other: &Self) -> bool {
-        self.ops == other.ops && {
-            let n = self.word_len();
-            self.words[..n] == other.words[..n]
-        }
+        self.ops == other.ops && self.words == other.words
     }
 
     #[inline(never)]
@@ -577,9 +575,14 @@ impl Packed {
             };
             let sub = (code & SUB_MASK as usize) as u8;
             let count = WORD_LEN[code] as usize;
-            let element = decode_element(tag, sub, &self.words[word_offset..word_offset + count]);
+            let mut words = [0u32; 5];
+            if let Some(tail) = self.words.get(word_offset..) {
+                for (slot, &word) in words.iter_mut().zip(tail) {
+                    *slot = word;
+                }
+            }
             word_offset += count;
-            dst.push(element);
+            dst.push(decode_element(tag, sub, &words));
         }
     }
 }
