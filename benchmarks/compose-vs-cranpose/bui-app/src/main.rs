@@ -1,7 +1,8 @@
 //! The gauntlet in BUI: the screen `compose-app/.../Gauntlet.kt` draws, in
 //! BUI's own idiom: a view that builds the tree of HTML-like elements from
-//! the frame, which BUI lays out with taffy and rasterizes on the CPU. The
-//! benchmark's README describes it; `desktop.py` runs it:
+//! the frame, which BUI lays out with taffy and draws with OpenGL on Linux
+//! (or rasterizes on the CPU on macOS). The benchmark's README describes it;
+//! `desktop.py` runs it:
 //! `PERF_TIER=16 PERF_FONTS=../fonts cargo run --release`.
 //!
 //! Every frame advances a frame index and everything follows from it, never
@@ -598,7 +599,7 @@ fn main() {
     }
     let launch = perf_data::launch();
     let (width, height) = DESKTOP_WINDOW;
-    Application::new().run(move |cx: &mut App| {
+    Application::new().gpu(true).run(move |cx: &mut App| {
         let bounds = Bounds {
             origin: point(px(0.0), px(0.0)),
             size: size(px(width as f32), px(height as f32)),
