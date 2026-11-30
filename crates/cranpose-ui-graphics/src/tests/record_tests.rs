@@ -1328,8 +1328,8 @@ fn record_scope(draw: impl FnOnce(&mut DrawScopeDefault<'_>)) -> CommandRecordin
 fn a_stroked_path_records_what_its_segments_drawn_one_by_one_record() {
     let stroke = Stroke {
         width: 3.0,
-        cap: StrokeCap::Butt,
-        join: StrokeJoin::Miter,
+        cap: StrokeCap::Round,
+        join: StrokeJoin::Round,
     };
     let path = zigzag(40);
     let arc = |scope: &mut DrawScopeDefault<'_>| {
@@ -1386,7 +1386,11 @@ fn a_gradient_stroke_interns_its_brush_once() {
         scope.draw_path(
             &zigzag(12),
             radial(),
-            crate::DrawStyle::Stroke(Stroke::new(2.0)),
+            crate::DrawStyle::Stroke(
+                Stroke::new(2.0)
+                    .with_cap(StrokeCap::Round)
+                    .with_join(StrokeJoin::Round),
+            ),
         );
     });
     assert_eq!(recording.tables().shapes.len(), 11);

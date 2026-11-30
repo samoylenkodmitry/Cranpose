@@ -186,7 +186,7 @@ where
                     if targets.is_empty() {
                         return false;
                     }
-                    self.dispatch_targets(targets, event, Stop::Never);
+                    self.dispatch_targets(&targets, event, Stop::Never);
                     return true;
                 }
                 if !self.surface().hit_path_tracker.has_path(PointerId::PRIMARY) {
@@ -196,7 +196,7 @@ where
                 if targets.is_empty() {
                     return false;
                 }
-                self.dispatch_targets(targets, event, Stop::Never);
+                self.dispatch_targets(&targets, event, Stop::Never);
                 true
             })
             .unwrap_or(false)
@@ -279,7 +279,7 @@ where
                 if targets.is_empty() {
                     return false;
                 }
-                self.dispatch_targets(targets, event, Stop::Never);
+                self.dispatch_targets(&targets, event, Stop::Never);
                 true
             })
             .unwrap_or(false)
@@ -424,7 +424,7 @@ where
             if targets.is_empty() {
                 return false;
             }
-            self.dispatch_targets(targets, event, Stop::Never);
+            self.dispatch_targets(&targets, event, Stop::Never);
             return true;
         }
         let hits = self.surface().renderer.scene().hit_test(at.x, at.y);
@@ -456,7 +456,7 @@ where
         if hits.is_empty() {
             return false;
         }
-        self.dispatch_targets(hits, event, Stop::AtConsumer);
+        self.dispatch_targets(&hits, event, Stop::AtConsumer);
         true
     }
 
@@ -487,7 +487,7 @@ where
         if targets.is_empty() {
             return false;
         }
-        self.dispatch_targets(targets, event, Stop::Never);
+        self.dispatch_targets(&targets, event, Stop::Never);
         true
     }
 
@@ -520,7 +520,7 @@ where
         if targets.is_empty() {
             return false;
         }
-        self.dispatch_targets(targets, event, Stop::Never);
+        self.dispatch_targets(&targets, event, Stop::Never);
         true
     }
 
@@ -565,7 +565,7 @@ where
                 .pointer_event(PointerEventKind::Cancel, gone.at, gone.at, event_time)
                 .with_source(self.surface().pointer_source)
                 .with_id(pointer);
-            self.dispatch_targets(targets, event, Stop::Never);
+            self.dispatch_targets(&targets, event, Stop::Never);
         }
         for node in gone.hovered {
             if let Some(target) = self.surface().renderer.scene().find_target(node) {
@@ -573,7 +573,7 @@ where
                     .pointer_event(PointerEventKind::Exit, gone.at, gone.at, event_time)
                     .with_source(self.surface().pointer_source)
                     .with_id(pointer);
-                self.dispatch_targets(std::iter::once(target), event, Stop::Never);
+                self.dispatch_targets(std::slice::from_ref(&target), event, Stop::Never);
                 changed = true;
             }
         }
@@ -607,13 +607,13 @@ where
                 && let Some(target) = self.surface().renderer.scene().find_target(old_id)
             {
                 let exit_event = event(self, PointerEventKind::Exit);
-                self.dispatch_targets(std::iter::once(target), exit_event, Stop::Never);
+                self.dispatch_targets(std::slice::from_ref(&target), exit_event, Stop::Never);
             }
         }
         for hit in hits {
             if !hovered.contains(&hit.node_id()) {
                 let enter_event = event(self, PointerEventKind::Enter);
-                self.dispatch_targets(std::iter::once(hit.clone()), enter_event, Stop::Never);
+                self.dispatch_targets(std::slice::from_ref(hit), enter_event, Stop::Never);
             }
         }
     }

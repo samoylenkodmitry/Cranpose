@@ -6,8 +6,8 @@
 use std::f32::consts::{PI, TAU};
 
 use crate::{
-    PathContour, Point, Stroke, StrokeCap, StrokeJoin, stroke::LineGeometry,
-    vector_path::FLATTEN_TOLERANCE, whole::to_i32,
+    PathContour, Point, Stroke, StrokeCap, StrokeJoin, vector_path::FLATTEN_TOLERANCE,
+    whole::to_i32,
 };
 
 // The most points a disc at a round end takes. Discs take an even count, so
@@ -18,16 +18,19 @@ const MAX_DISC_POINTS: usize = 64;
 // 1 + dot >= 2 / 4^2 = 0.125.
 const MIN_MITER_DENOM: f32 = 2.0 / 16.0;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ContourClosure {
+    Open,
+    Closed,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct StrokeOutline {
     // The contours, the first `used` of them this outline's: the rest keep
     // their room for the next.
     contours: Vec<PathContour>,
     used: usize,
-    // The center of the last disc: the lines on both sides of a round join
-    // each end at its disc.
-    last_disc: Option<Point>,
-    // Reused scratch buffers for building one joined open-polyline ribbon.
+    // Reused scratch buffers for building one joined stroked contour.
     pos_side: Vec<Point>,
     neg_side: Vec<Point>,
 }
@@ -37,7 +40,6 @@ impl StrokeOutline {
         Self {
             contours: Vec::new(),
             used: 0,
-            last_disc: None,
             pos_side: Vec::new(),
             neg_side: Vec::new(),
         }
@@ -45,20 +47,23 @@ impl StrokeOutline {
 
     pub(crate) fn clear(&mut self) {
         self.used = 0;
-        self.last_disc = None;
     }
 
     pub(crate) fn contours(&self) -> &[PathContour] {
         &self.contours[..self.used]
     }
 
-    // Builds one joined closed ribbon contour for an open polyline, using the
-    // same winding direction as `add_line` and `add_disc`. Joining segments
-    // into one ribbon avoids overlapping quads and interior upright edges, so
-    // `PathSlicer` slices translucent polylines directly into GPU trapezoids.
-    pub(crate) fn add_polyline(&mut self, points: &[Point], stroke: Stroke) {
+    // Builds joined closed fill contours for an open or closed polyline using
+    // exact stroke joins and caps so every opacity shares one stroke geometry
+    // and `PathSlicer` slices polylines directly into GPU trapezoids.
+    pub(crate) fn add_contour(
+        &mut self,
+        points: &[Point],
+        closure: ContourClosure,
+        stroke: Stroke,
+    ) {
         let half = stroke.half_width();
-        if half <= 0.0 || !half.is_finite() || points.is_empty() {
+        if half <= 0.0 || !half.is_finite() {
             return;
         }
         let mut iter = points.iter().copied();
@@ -69,31 +74,22 @@ impl StrokeOutline {
             return;
         }
 
-        // Track the current and previous non-degenerate segments in one pass
-        // without allocating an intermediate point list.
+        let is_closed = closure == ContourClosure::Closed;
         let mut prev_seg: Option<Segment> = None;
         let mut first_seg: Option<Segment> = None;
         let mut prev_pt = first;
         self.pos_side.clear();
         self.neg_side.clear();
 
-        for pt in iter {
-            if !(pt.x.is_finite() && pt.y.is_finite()) {
-                return;
-            }
-            if pt == prev_pt {
-                continue;
-            }
-            let Some(seg) = Segment::new(prev_pt, pt, half) else {
-                continue;
-            };
-            prev_pt = pt;
+        let mut push_segment = |seg: Segment| {
             match prev_seg {
                 None => {
                     first_seg = Some(seg);
-                    let start = cap_offset(seg.start, seg.tangent, -1.0, stroke.cap, half);
-                    self.pos_side.push(offset(start, seg.across));
-                    self.neg_side.push(start - seg.across);
+                    if !is_closed {
+                        let start = cap_offset(seg.start, seg.tangent, -1.0, stroke.cap, half);
+                        self.pos_side.push(offset(start, seg.across));
+                        self.neg_side.push(start - seg.across);
+                    }
                 }
                 Some(prev) => {
                     push_join(
@@ -107,17 +103,56 @@ impl StrokeOutline {
                 }
             }
             prev_seg = Some(seg);
+        };
+
+        for pt in iter {
+            if !(pt.x.is_finite() && pt.y.is_finite()) {
+                return;
+            }
+            if pt == prev_pt {
+                continue;
+            }
+            if let Some(seg) = Segment::new(prev_pt, pt, half) {
+                prev_pt = pt;
+                push_segment(seg);
+            }
+        }
+        if is_closed
+            && prev_pt != first
+            && let Some(seg) = Segment::new(prev_pt, first, half)
+        {
+            push_segment(seg);
         }
 
-        let Some(last) = prev_seg else {
-            // Degenerate zero-length contour: round or square caps still paint.
-            self.add_line(LineGeometry::new(first, first, stroke));
+        let (Some(first_seg), Some(last_seg)) = (first_seg, prev_seg) else {
+            self.add_dot(first, stroke.cap, half);
             return;
         };
-        self.finish_polyline(first_seg.unwrap_or(last), last, stroke.cap, half);
+        if is_closed {
+            push_join(
+                &mut self.pos_side,
+                &mut self.neg_side,
+                last_seg,
+                first_seg,
+                stroke.join,
+                half,
+            );
+            let outer = next_contour_in(&mut self.contours, &mut self.used);
+            outer.extend_from_slice(&self.pos_side);
+            let inner = next_contour_in(&mut self.contours, &mut self.used);
+            inner.extend(self.neg_side.iter().copied().rev());
+        } else {
+            self.finish_open_polyline(first_seg, last_seg, stroke.cap, half);
+        }
     }
 
-    fn finish_polyline(&mut self, first_seg: Segment, last: Segment, cap: StrokeCap, half: f32) {
+    fn finish_open_polyline(
+        &mut self,
+        first_seg: Segment,
+        last: Segment,
+        cap: StrokeCap,
+        half: f32,
+    ) {
         let end = cap_offset(last.end, last.tangent, 1.0, cap, half);
         self.pos_side.push(offset(end, last.across));
         self.neg_side.push(end - last.across);
@@ -143,60 +178,29 @@ impl StrokeOutline {
         }
     }
 
-    // Adds what `line` covers as `LineRun::push` draws it: its body, pushed
-    // out half the width past each square end, and a disc at each round end.
-    pub(crate) fn add_line(&mut self, line: LineGeometry) {
-        if line.is_degenerate() {
-            return;
+    // Paints a degenerate zero-length contour when the stroke cap has area.
+    fn add_dot(&mut self, center: Point, cap: StrokeCap, half: f32) {
+        match cap {
+            StrokeCap::Butt => {}
+            StrokeCap::Square => {
+                next_contour_in(&mut self.contours, &mut self.used).extend([
+                    Point::new(center.x - half, center.y + half),
+                    Point::new(center.x + half, center.y + half),
+                    Point::new(center.x + half, center.y - half),
+                    Point::new(center.x - half, center.y - half),
+                ]);
+            }
+            StrokeCap::Round => {
+                let count = disc_points(half);
+                let (sin, cos) = (TAU / count as f32).sin_cos();
+                let (mut x, mut y) = (half, 0.0_f32);
+                let points = next_contour_in(&mut self.contours, &mut self.used);
+                for _ in 0..count {
+                    points.push(Point::new(center.x + x, center.y + y));
+                    (x, y) = (x * cos + y * sin, y * cos - x * sin);
+                }
+            }
         }
-        let half = line.half_width;
-        if line.start != line.end || line.cap == StrokeCap::Square {
-            let along = line.frame().direction;
-            let reach = if line.cap == StrokeCap::Square {
-                half
-            } else {
-                0.0
-            };
-            let (across_x, across_y) = (-along.y * half, along.x * half);
-            let start = Point::new(
-                line.start.x - along.x * reach,
-                line.start.y - along.y * reach,
-            );
-            let end = Point::new(line.end.x + along.x * reach, line.end.y + along.y * reach);
-            self.next_contour().extend([
-                Point::new(start.x + across_x, start.y + across_y),
-                Point::new(end.x + across_x, end.y + across_y),
-                Point::new(end.x - across_x, end.y - across_y),
-                Point::new(start.x - across_x, start.y - across_y),
-            ]);
-        }
-        if line.cap == StrokeCap::Round {
-            self.add_disc(line.start, half);
-            self.add_disc(line.end, half);
-        }
-    }
-
-    // A disc's polygon, within the tolerance curves flatten to, turning the
-    // way a line's body does.
-    fn add_disc(&mut self, center: Point, radius: f32) {
-        if self.last_disc == Some(center) {
-            return;
-        }
-        self.last_disc = Some(center);
-        let count = disc_points(radius);
-        let (sin, cos) = (TAU / count as f32).sin_cos();
-        let (mut x, mut y) = (radius, 0.0_f32);
-        let points = self.next_contour();
-        for _ in 0..count {
-            points.push(Point::new(center.x + x, center.y + y));
-            (x, y) = (x * cos + y * sin, y * cos - x * sin);
-        }
-    }
-
-    // The points of a new closed contour, empty, in the room an earlier
-    // outline left.
-    fn next_contour(&mut self) -> &mut Vec<Point> {
-        next_contour_in(&mut self.contours, &mut self.used)
     }
 }
 

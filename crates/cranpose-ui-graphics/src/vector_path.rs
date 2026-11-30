@@ -309,12 +309,16 @@ impl<'a> EdgeScanner<'a> {
             *x = edge.top.x + t * edge.delta.x;
         }
         // Crossings keep nearly the same order from one sub-scanline to the
-        // next, so insertion sort finishes in a single linear pass on almost
-        // every scanline without recursive partitioning.
-        insertion_sort_by_position(&mut self.active);
+        // next, so insertion sort finishes in one linear pass on normal
+        // scanlines while dense scanlines fall back to O(n log n) sorting.
+        sort_crossings_by_position(&mut self.active);
         &self.active
     }
 }
+
+// Above this crossing count a scanline with many newly entered reverse-ordered
+// edges falls back to `sort_by_position` so sorting stays O(n log n).
+const INSERTION_SORT_MAX_EDGES: usize = 32;
 
 // Sorts edges by the position paired with each for the initial top-y order.
 fn sort_by_position(edges: &mut [(f32, &Edge)]) {
@@ -322,7 +326,11 @@ fn sort_by_position(edges: &mut [(f32, &Edge)]) {
 }
 
 // Nearly-sorted crossing order for adjacent scanlines.
-fn insertion_sort_by_position(edges: &mut [(f32, &Edge)]) {
+fn sort_crossings_by_position(edges: &mut [(f32, &Edge)]) {
+    if edges.len() > INSERTION_SORT_MAX_EDGES {
+        sort_by_position(edges);
+        return;
+    }
     for index in 1..edges.len() {
         let item = edges[index];
         let mut at = index;

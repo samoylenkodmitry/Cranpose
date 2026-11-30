@@ -2925,8 +2925,24 @@ fn pointer_scrolled_dispatches_to_hovered_targets_and_respects_consumption() {
 
     let consumed = shell.pointer_scrolled(12.0, -18.0);
     assert!(consumed, "wheel dispatch should report consumption");
-    assert_eq!(consumed_events.borrow().len(), 1);
-    assert_eq!(skipped_events.borrow().len(), 0);
+    assert_eq!(
+        consumed_events
+            .borrow()
+            .iter()
+            .map(|event| event.kind)
+            .collect::<Vec<_>>(),
+        vec![PointerEventKind::Scroll, PointerEventKind::Exit],
+        "consumed scroll should clear stale hover on the hovered target"
+    );
+    assert_eq!(
+        skipped_events
+            .borrow()
+            .iter()
+            .map(|event| event.kind)
+            .collect::<Vec<_>>(),
+        vec![PointerEventKind::Exit],
+        "second target should not receive consumed scroll, only hover exit"
+    );
 
     let events = consumed_events.borrow();
     let event = events.first().expect("expected scroll event");
@@ -2969,10 +2985,22 @@ fn pointer_scrolled_dispatches_capture_path_ancestors() {
         consumed,
         "wheel dispatch should report ancestor scroll consumption"
     );
-    assert_eq!(child_events.borrow().len(), 1);
     assert_eq!(
-        ancestor_events.borrow().len(),
-        1,
+        child_events
+            .borrow()
+            .iter()
+            .map(|event| event.kind)
+            .collect::<Vec<_>>(),
+        vec![PointerEventKind::Scroll, PointerEventKind::Exit],
+        "hovered child should receive scroll then hover exit once scrolling starts"
+    );
+    assert_eq!(
+        ancestor_events
+            .borrow()
+            .iter()
+            .map(|event| event.kind)
+            .collect::<Vec<_>>(),
+        vec![PointerEventKind::Scroll],
         "scroll must bubble through capture-path ancestors"
     );
 }

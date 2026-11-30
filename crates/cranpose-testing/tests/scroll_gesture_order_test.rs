@@ -384,6 +384,99 @@ fn wheel_scrolled_at_scrolls_without_synthesizing_hover_events() {
 }
 
 #[test]
+fn wheel_scroll_clears_stale_hover_on_start_and_refreshes_once_on_settle() {
+    let (mut shell, state) = build_scrolled_shell();
+    let (x, y) = (120.0, 160.0);
+
+    // Hover Row 1 (y = 140..180) before scrolling.
+    shell.set_cursor_at_time(x, y, Some(16));
+    shell.update_at_frame_time_nanos(32_000_000);
+    assert_eq!(
+        state.hovered_row.get(),
+        Some(1),
+        "initial cursor placement must hover Row 1"
+    );
+    state.hover_events.borrow_mut().clear();
+
+    // Scroll down 160 dp across 4 wheel steps spaced 16 ms apart so Row 5
+    // (y = 300..340) moves under the stationary cursor at y = 160.
+    for step in 0..4u64 {
+        let consumed = shell.wheel_scrolled_at(
+            x,
+            y,
+            WheelScroll::new(Point::new(0.0, -40.0), 48 + step * 16),
+        );
+        assert!(consumed, "wheel scroll step {step} must scroll");
+        shell.update_at_frame_time_nanos((step + 3) * 16_000_000);
+    }
+
+    assert!(
+        (state.scroll.value_non_reactive() - 160.0).abs() < 1.0,
+        "expected scroll offset ~160 dp, got {}",
+        state.scroll.value_non_reactive()
+    );
+    assert_eq!(
+        state.hovered_row.get(),
+        None,
+        "stale hover on Row 1 must end as soon as wheel scroll starts"
+    );
+    let hover_kinds = || -> Vec<PointerEventKind> {
+        state
+            .hover_events
+            .borrow()
+            .iter()
+            .copied()
+            .filter(|kind| {
+                matches!(
+                    kind,
+                    PointerEventKind::Enter | PointerEventKind::Move | PointerEventKind::Exit
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        hover_kinds(),
+        vec![PointerEventKind::Exit],
+        "wheel scroll must send Exit once on start and zero hover events per wheel step"
+    );
+    assert!(
+        shell.frame_schedule().next_deadline.is_some(),
+        "shell must schedule a settle wake to refresh hover after scrolling stops"
+    );
+
+    // Still inside the quiet settle window: hover stays clear.
+    shell.update_at_frame_time_nanos(140_000_000);
+    assert_eq!(
+        state.hovered_row.get(),
+        None,
+        "hover must wait until wheel scroll settles"
+    );
+
+    // Once the settle window elapses, one hit-test refreshes hover onto Row 5.
+    state.hover_events.borrow_mut().clear();
+    shell.update_at_frame_time_nanos(300_000_000);
+    assert_eq!(
+        state.hovered_row.get(),
+        Some(5),
+        "after wheel scroll settles, stationary pointer must hover the newly scrolled-in Row 5"
+    );
+    assert_eq!(
+        hover_kinds(),
+        vec![PointerEventKind::Enter],
+        "settle must deliver Enter once with no synthetic Move"
+    );
+
+    // Further idle updates send no extra hover events.
+    state.hover_events.borrow_mut().clear();
+    shell.update_at_frame_time_nanos(500_000_000);
+    assert!(
+        state.hover_events.borrow().is_empty(),
+        "settled hover must stay quiet on subsequent frames: {:?}",
+        state.hover_events.borrow()
+    );
+}
+
+#[test]
 fn clickable_does_not_fire_on_release_after_child_consumes_move() {
     let clicks = Rc::new(Cell::new(0u32));
     let clicks_in = Rc::clone(&clicks);
