@@ -638,6 +638,7 @@ ci-contract-gates:
     scripts/ci/tree_memo_test.sh
     scripts/ci/so_crate_sizes_test.sh
     scripts/ci/msrv_toolchain_test.sh
+    scripts/ci/release_sync_test.sh
     scripts/ci/workflow_lint_test.sh
 
 # Check the workspace with the oldest toolchain the crates declare
