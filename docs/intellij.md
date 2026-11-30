@@ -71,6 +71,26 @@ binding, changing a condition or reordering same-named siblings starts those
 groups fresh. The feature is never part of the default set and must not be
 enabled in release builds; release keys are unchanged.
 
+## Patch literals without an IDE
+
+Enable `cranpose/hot-reload` in a debug build. Composable literals then read
+through `cranpose::hot_patch`. The `cranpose-hot` host tool watches one source
+file and sends every parsed literal to the running application after each save:
+
+```text
+cargo run -p cranpose-hot --features host -- \
+    --app target/debug/my_app.exe --file src/main.rs
+```
+
+The application must have been built with `hot-reload`. The tool starts it with
+`CRANPOSE_HOT_PATCH_ADDRESS` set. Supported literals are strings, booleans,
+characters, integers and floats. A patch changes the value in the next
+recomposition; `remember` state survives. This path is independent of any IDE.
+
+Byte strings, C strings, byte literals and literals inside macros are left
+untouched. Adding functions, types or signatures still needs a rebuild. The
+IntelliJ runner keeps its own function-body patcher for those edits.
+
 ## Run the same application inside and outside the IDE
 
 When both `CRANPOSE_EMBED_ADDRESS` and `CRANPOSE_EMBED_TOKEN` are present,

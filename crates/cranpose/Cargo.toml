@@ -1006,6 +1006,9 @@ cranpose-animation.workspace = true
 # workspace's shared test scratch directory for this crate's own tests.
 cranpose-core = { path = "../cranpose-core", features = ["test-helpers", "diagnostics"] }
 cranpose-runtime-std = { path = "../cranpose-runtime-std" }
+# Dev-only cycle: cranpose-testing depends on cranpose. Cargo allows this edge
+# because it exists only while testing this crate.
+cranpose-testing = { path = "../cranpose-testing" }
 stats_alloc = "0.1.10"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
@@ -1015,6 +1018,11 @@ x11rb = { version = "0.14.0", features = ["xfixes"] }
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # Pumps the main NSRunLoop in the harness-less AVPlayer integration test.
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSRunLoop"] }
+
+[[test]]
+name = "hot_patch"
+path = "tests/hot_patch.rs"
+required-features = ["hot-reload"]
 
 [[test]]
 name = "integration"

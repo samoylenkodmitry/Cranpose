@@ -49,6 +49,8 @@ The [Cranpose plugin for IntelliJ IDEA and RustRover](https://plugins.jetbrains.
 includes the project template. Choose **File → New Project → Cranpose**. The
 plugin provides live previews, reload after source edits, a layout inspector and
 recomposition hints. See the [IDE guide](docs/intellij.md) for controls and shortcuts.
+An editor-independent loop for literal edits is documented in
+[Patch literals without an IDE](docs/intellij.md#patch-literals-without-an-ide).
 
 For a terminal workflow, clone the same template:
 
