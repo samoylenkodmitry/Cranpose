@@ -12,6 +12,7 @@ members = [
     "crates/cranpose-capabilities",
     "crates/cranpose-core",
     "crates/cranpose-macros",
+    "crates/cranpose-hot",
     "crates/cranpose-runtime-std",
     "crates/cranpose-ui-graphics",
     "crates/cranpose-text",
