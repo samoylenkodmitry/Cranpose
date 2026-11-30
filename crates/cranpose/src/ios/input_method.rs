@@ -615,6 +615,35 @@ pub(crate) fn move_cursor_lines(lines: i32) {
     });
 }
 
+pub(crate) fn send_special_key(
+    key: crate::input_method::SpecialKey,
+    modifiers: crate::input_method::KeyModifiers,
+) {
+    use crate::input_method::SpecialKey;
+    match key {
+        SpecialKey::Escape => commit_text("\x1b"),
+        SpecialKey::Tab => commit_text(if modifiers.shift { "\x1b[Z" } else { "\t" }),
+        SpecialKey::ForwardDelete => delete_surrounding_text(0, 1),
+        SpecialKey::ArrowLeft => move_cursor(-1),
+        SpecialKey::ArrowRight => move_cursor(1),
+        SpecialKey::ArrowUp => move_cursor_lines(-1),
+        SpecialKey::ArrowDown => move_cursor_lines(1),
+        SpecialKey::Home => {
+            adjust_cursor(|before, _, _| crate::cursor_move::line_home_offset_utf16(before))
+        }
+        SpecialKey::End => {
+            adjust_cursor(|_, after, _| crate::cursor_move::line_end_offset_utf16(after))
+        }
+        SpecialKey::PageUp => move_cursor_lines(-8),
+        SpecialKey::PageDown => move_cursor_lines(8),
+    }
+}
+
+pub(crate) fn send_modified_char(ch: char, modifiers: crate::input_method::KeyModifiers) {
+    let seq = crate::cursor_move::modified_char_sequence(ch, modifiers);
+    commit_text(&seq);
+}
+
 pub(crate) fn hide() {
     if let Some(controller) = current_controller() {
         controller.dismissKeyboard();

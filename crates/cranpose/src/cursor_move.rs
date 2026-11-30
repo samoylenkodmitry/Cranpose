@@ -139,3 +139,43 @@ fn step_line_down(chars: &[char], pos: usize, desired_col: usize) -> usize {
 #[cfg(test)]
 #[path = "tests/cursor_move_tests.rs"]
 mod tests;
+
+// Signed UTF-16 delta to jump to the start of the current line in `before`.
+pub(crate) fn line_home_offset_utf16(before: &str) -> isize {
+    let tail = before.rsplit_once('\n').map_or(before, |(_, line)| line);
+    let units: usize = tail.chars().map(char::len_utf16).sum();
+    -isize::try_from(units).unwrap_or(isize::MAX)
+}
+
+// Signed UTF-16 delta to jump to the end of the current line in `after`.
+pub(crate) fn line_end_offset_utf16(after: &str) -> isize {
+    let head = after.split_once('\n').map_or(after, |(line, _)| line);
+    let units: usize = head.chars().map(char::len_utf16).sum();
+    isize::try_from(units).unwrap_or(isize::MAX)
+}
+
+// Encodes `ch` combined with `modifiers` as a terminal control/escape string
+// for platforms without direct hardware `KeyEvent` injection (such as iOS).
+pub(crate) fn modified_char_sequence(
+    ch: char,
+    modifiers: crate::input_method::KeyModifiers,
+) -> String {
+    let base = if modifiers.ctrl {
+        let upper = ch.to_ascii_uppercase();
+        if ('@'..='_').contains(&upper) {
+            ((upper as u8) & 0x1f) as char
+        } else {
+            ch
+        }
+    } else if modifiers.shift {
+        ch.to_ascii_uppercase()
+    } else {
+        ch
+    };
+    let mut out = String::with_capacity(2);
+    if modifiers.alt {
+        out.push('\x1b');
+    }
+    out.push(base);
+    out
+}

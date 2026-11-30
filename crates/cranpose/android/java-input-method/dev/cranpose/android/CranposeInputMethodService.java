@@ -7,9 +7,11 @@ import android.inputmethodservice.InputMethodService;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.util.DisplayMetrics;
 import android.view.Choreographer;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -627,6 +629,114 @@ public class CranposeInputMethodService extends InputMethodService
     private static int lineEnd(String text, int pos) {
         int nl = text.indexOf('\n', pos);
         return nl < 0 ? text.length() : nl;
+    }
+
+    /** Dispatches a hardware or terminal special key with modifier bits (1=Ctrl, 2=Alt, 4=Shift). */
+    static void sendSpecialKey(int keyKind, int modBits) {
+        InputConnection connection = connection();
+        if (connection == null) {
+            return;
+        }
+        int keyCode = specialKeyCode(keyKind);
+        if (keyCode == KeyEvent.KEYCODE_UNKNOWN) {
+            return;
+        }
+        dispatchKeyEvent(connection, keyCode, metaStateFromBits(modBits));
+    }
+
+    /** Dispatches a character with modifier bits (1=Ctrl, 2=Alt, 4=Shift) for terminal/desktop apps. */
+    static void sendModifiedChar(int codePoint, int modBits) {
+        InputConnection connection = connection();
+        if (connection == null) {
+            return;
+        }
+        int meta = metaStateFromBits(modBits);
+        int keyCode = asciiKeyCode(codePoint);
+        if (keyCode != KeyEvent.KEYCODE_UNKNOWN && meta != 0) {
+            dispatchKeyEvent(connection, keyCode, meta);
+            return;
+        }
+        int ch = codePoint;
+        if ((modBits & 1) != 0) {
+            int upper = Character.toUpperCase(codePoint);
+            if (upper >= '@' && upper <= '_') {
+                ch = upper & 0x1f;
+            }
+        } else if ((modBits & 4) != 0) {
+            ch = Character.toUpperCase(codePoint);
+        }
+        String text = new String(Character.toChars(ch));
+        if ((modBits & 2) != 0) {
+            text = "\u001b" + text;
+        }
+        connection.commitText(text, 1);
+    }
+
+    private static void dispatchKeyEvent(InputConnection connection, int keyCode, int metaState) {
+        long now = SystemClock.uptimeMillis();
+        int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE;
+        connection.sendKeyEvent(new KeyEvent(
+                now, now, KeyEvent.ACTION_DOWN, keyCode, 0, metaState,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags));
+        connection.sendKeyEvent(new KeyEvent(
+                now, now, KeyEvent.ACTION_UP, keyCode, 0, metaState,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags));
+    }
+
+    private static int metaStateFromBits(int modBits) {
+        int meta = 0;
+        if ((modBits & 1) != 0) {
+            meta |= KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON;
+        }
+        if ((modBits & 2) != 0) {
+            meta |= KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON;
+        }
+        if ((modBits & 4) != 0) {
+            meta |= KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
+        }
+        return meta;
+    }
+
+    private static int specialKeyCode(int keyKind) {
+        switch (keyKind) {
+            case 0: return KeyEvent.KEYCODE_ESCAPE;
+            case 1: return KeyEvent.KEYCODE_TAB;
+            case 2: return KeyEvent.KEYCODE_FORWARD_DEL;
+            case 3: return KeyEvent.KEYCODE_DPAD_UP;
+            case 4: return KeyEvent.KEYCODE_DPAD_DOWN;
+            case 5: return KeyEvent.KEYCODE_DPAD_LEFT;
+            case 6: return KeyEvent.KEYCODE_DPAD_RIGHT;
+            case 7: return KeyEvent.KEYCODE_MOVE_HOME;
+            case 8: return KeyEvent.KEYCODE_MOVE_END;
+            case 9: return KeyEvent.KEYCODE_PAGE_UP;
+            case 10: return KeyEvent.KEYCODE_PAGE_DOWN;
+            default: return KeyEvent.KEYCODE_UNKNOWN;
+        }
+    }
+
+    private static int asciiKeyCode(int codePoint) {
+        int lower = Character.toLowerCase(codePoint);
+        if (lower >= 'a' && lower <= 'z') {
+            return KeyEvent.KEYCODE_A + (lower - 'a');
+        }
+        if (lower >= '0' && lower <= '9') {
+            return KeyEvent.KEYCODE_0 + (lower - '0');
+        }
+        switch (lower) {
+            case ' ': return KeyEvent.KEYCODE_SPACE;
+            case '-': return KeyEvent.KEYCODE_MINUS;
+            case '=': return KeyEvent.KEYCODE_EQUALS;
+            case '[': return KeyEvent.KEYCODE_LEFT_BRACKET;
+            case ']': return KeyEvent.KEYCODE_RIGHT_BRACKET;
+            case '\\': return KeyEvent.KEYCODE_BACKSLASH;
+            case ';': return KeyEvent.KEYCODE_SEMICOLON;
+            case '\'': return KeyEvent.KEYCODE_APOSTROPHE;
+            case ',': return KeyEvent.KEYCODE_COMMA;
+            case '.': return KeyEvent.KEYCODE_PERIOD;
+            case '/': return KeyEvent.KEYCODE_SLASH;
+            case '`': return KeyEvent.KEYCODE_GRAVE;
+            default: return KeyEvent.KEYCODE_UNKNOWN;
+        }
     }
 
     /** The text of the clipboard's first item, or null when it holds none. */

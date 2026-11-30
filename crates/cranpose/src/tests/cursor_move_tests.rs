@@ -1,4 +1,8 @@
-use super::{CursorSelection, clamp_cursor_offset_utf16, vertical_cursor_offset_utf16};
+use super::{
+    CursorSelection, clamp_cursor_offset_utf16, line_end_offset_utf16, line_home_offset_utf16,
+    modified_char_sequence, vertical_cursor_offset_utf16,
+};
+use crate::input_method::KeyModifiers;
 
 #[test]
 fn horizontal_clamp_never_overshoots_start_or_end() {
@@ -68,4 +72,35 @@ fn vertical_stays_put_on_single_short_line_and_wraps_long_paragraphs() {
     assert_eq!(vertical_cursor_offset_utf16(&long_before, "", -1), -36);
     let long_after = "b".repeat(42);
     assert_eq!(vertical_cursor_offset_utf16("abc", &long_after, 1), 36);
+}
+
+#[test]
+fn home_end_and_modified_sequences_encode_terminal_controls() {
+    assert_eq!(line_home_offset_utf16("first\nhello"), -5);
+    assert_eq!(line_home_offset_utf16("a😀b"), -4);
+    assert_eq!(line_home_offset_utf16("first\n"), 0);
+    assert_eq!(line_end_offset_utf16("world\nnext"), 5);
+    assert_eq!(line_end_offset_utf16("a😀b\n"), 4);
+    assert_eq!(line_end_offset_utf16("\nnext"), 0);
+
+    let ctrl = KeyModifiers {
+        ctrl: true,
+        alt: false,
+        shift: false,
+    };
+    let alt = KeyModifiers {
+        ctrl: false,
+        alt: true,
+        shift: false,
+    };
+    let ctrl_alt = KeyModifiers {
+        ctrl: true,
+        alt: true,
+        shift: false,
+    };
+    assert_eq!(modified_char_sequence('c', ctrl), "\x03");
+    assert_eq!(modified_char_sequence('d', ctrl), "\x04");
+    assert_eq!(modified_char_sequence('z', ctrl), "\x1a");
+    assert_eq!(modified_char_sequence('f', alt), "\x1bf");
+    assert_eq!(modified_char_sequence('l', ctrl_alt), "\x1b\x0c");
 }

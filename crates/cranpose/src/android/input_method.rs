@@ -22,7 +22,7 @@ use ndk::native_window::NativeWindow;
 use super::surface::{AndroidSurfaceError, create_android_wgpu_surface};
 use crate::{
     AppSettings, GpuContext,
-    input_method::EditorInfo,
+    input_method::{EditorInfo, KeyModifiers, SpecialKey},
     keyboard_host::{FrameRequest, KeyboardState, KeyboardWindow, TouchPhase},
 };
 
@@ -257,6 +257,26 @@ pub(crate) fn move_cursor(offset: i32) {
 
 pub(crate) fn move_cursor_lines(lines: i32) {
     call_cursor_move(jni_str!("moveCursorLines"), lines);
+}
+
+fn call_key_dispatch(method: &jni::strings::JNIStr, code: jint, modifiers: KeyModifiers) {
+    call_service(|env, class| {
+        env.call_static_method(
+            class,
+            method,
+            jni_sig!("(II)V"),
+            &[JValue::Int(code), JValue::Int(modifiers.bits())],
+        )
+        .map(|_| ())
+    });
+}
+
+pub(crate) fn send_special_key(key: SpecialKey, modifiers: KeyModifiers) {
+    call_key_dispatch(jni_str!("sendSpecialKey"), key as jint, modifiers);
+}
+
+pub(crate) fn send_modified_char(ch: char, modifiers: KeyModifiers) {
+    call_key_dispatch(jni_str!("sendModifiedChar"), ch as jint, modifiers);
 }
 
 pub(crate) fn hide() {

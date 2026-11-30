@@ -72,6 +72,58 @@ impl InputSession {
     }
 }
 
+/// Hardware or terminal navigation key an input method can dispatch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(i32)]
+pub enum SpecialKey {
+    /// Escape key (`Esc` / `0x1b`).
+    Escape = 0,
+    /// Horizontal tab (`Tab` / `\t`).
+    Tab = 1,
+    /// Forward delete (`Del`).
+    ForwardDelete = 2,
+    /// Up arrow.
+    ArrowUp = 3,
+    /// Down arrow.
+    ArrowDown = 4,
+    /// Left arrow.
+    ArrowLeft = 5,
+    /// Right arrow.
+    ArrowRight = 6,
+    /// Jump to start of line (`Home`).
+    Home = 7,
+    /// Jump to end of line (`End`).
+    End = 8,
+    /// Scroll or jump one page up (`PgUp`).
+    PageUp = 9,
+    /// Scroll or jump one page down (`PgDn`).
+    PageDown = 10,
+}
+
+/// Modifier keys combined with [`InputConnection::send_special_key`] or
+/// [`InputConnection::send_modified_char`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct KeyModifiers {
+    /// Control modifier (`Ctrl`).
+    pub ctrl: bool,
+    /// Alternate / Meta modifier (`Alt`).
+    pub alt: bool,
+    /// Shift modifier (`Shift`).
+    pub shift: bool,
+}
+
+impl KeyModifiers {
+    /// Returns true when no modifier is held.
+    pub fn is_empty(self) -> bool {
+        !self.ctrl && !self.alt && !self.shift
+    }
+
+    #[cfg(all(feature = "android", feature = "renderer-wgpu", target_os = "android"))]
+    pub(crate) fn bits(self) -> i32 {
+        i32::from(self.ctrl) | (i32::from(self.alt) << 1) | (i32::from(self.shift) << 2)
+    }
+}
+
 /// The keyboard's connection to the focused text field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputConnection {
@@ -150,6 +202,18 @@ impl InputConnection {
         platform::move_cursor_lines(lines);
     }
 
+    /// Dispatches a hardware or terminal special key (such as Escape, Tab,
+    /// arrows, Home, End, PageUp, PageDown, or ForwardDelete) with `modifiers`.
+    pub fn send_special_key(self, key: SpecialKey, modifiers: KeyModifiers) {
+        platform::send_special_key(key, modifiers);
+    }
+
+    /// Dispatches a character key combined with `modifiers` (such as Ctrl+C or
+    /// Alt+F) to terminal apps and text fields.
+    pub fn send_modified_char(self, ch: char, modifiers: KeyModifiers) {
+        platform::send_modified_char(ch, modifiers);
+    }
+
     /// Hides the keyboard, as Compose's `SoftwareKeyboardController.hide`.
     pub fn hide(self) {
         platform::hide();
@@ -186,8 +250,8 @@ pub(crate) fn provide(connection: InputConnection, content: impl FnOnce()) {
 mod platform {
     pub(super) use crate::android::input_method::{
         commit_text, delete_backward, delete_surrounding_text, hide, move_cursor,
-        move_cursor_lines, perform_ime_action, switch_to_next_keyboard, text_after_cursor,
-        text_before_cursor,
+        move_cursor_lines, perform_ime_action, send_modified_char, send_special_key,
+        switch_to_next_keyboard, text_after_cursor, text_before_cursor,
     };
 }
 
@@ -195,8 +259,8 @@ mod platform {
 mod platform {
     pub(super) use crate::ios::input_method::{
         commit_text, delete_backward, delete_surrounding_text, hide, move_cursor,
-        move_cursor_lines, perform_ime_action, switch_to_next_keyboard, text_after_cursor,
-        text_before_cursor,
+        move_cursor_lines, perform_ime_action, send_modified_char, send_special_key,
+        switch_to_next_keyboard, text_after_cursor, text_before_cursor,
     };
 }
 
@@ -208,6 +272,8 @@ mod platform {
     )
 )))]
 mod platform {
+    use super::{KeyModifiers, SpecialKey};
+
     // A composition that is not a system keyboard has no connection to
     // reach these, so they have nothing to do.
     pub(super) fn commit_text(_text: &str) {}
@@ -223,5 +289,7 @@ mod platform {
     pub(super) fn delete_surrounding_text(_before: usize, _after: usize) {}
     pub(super) fn move_cursor(_offset: i32) {}
     pub(super) fn move_cursor_lines(_lines: i32) {}
+    pub(super) fn send_special_key(_key: SpecialKey, _modifiers: KeyModifiers) {}
+    pub(super) fn send_modified_char(_ch: char, _modifiers: KeyModifiers) {}
     pub(super) fn hide() {}
 }
