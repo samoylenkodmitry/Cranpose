@@ -196,3 +196,8 @@ path = "tests/renderer_startup.rs"
 name = "installed_fonts"
 path = "tests/installed_fonts.rs"
 required-features = ["installed-fonts", "cranpose-app-shell/installed-fonts"]
+
+[[bench]]
+name = "occlusion_cut_scan"
+path = "benches/occlusion_cut_scan.rs"
+harness = false

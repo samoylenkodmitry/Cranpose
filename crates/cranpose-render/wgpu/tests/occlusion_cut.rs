@@ -7,11 +7,11 @@
 use cranpose_core::debug_toggles::set_debug_toggle;
 use cranpose_render_common::{
     Renderer,
-    graph::{LayerNode, ProjectiveTransform, RenderNode},
+    graph::{DrawRunNode, LayerNode, PrimitivePhase, ProjectiveTransform, RenderNode},
 };
 use cranpose_ui_graphics::{
     Brush, Color, CornerRadii, DrawPrimitive, GraphicsLayer, LayerShape, Rect, RenderEffect,
-    RoundedCornerShape,
+    RoundedCornerShape, Stroke,
 };
 
 use crate::{shared_test_support, support, support::round_rect_fill as fill};
@@ -443,5 +443,154 @@ fn a_fill_under_a_later_opaque_one_whole_draws_nothing() {
         pixel(&pairs[0].cut.pixels, 100, 100),
         [40, 200, 90],
         "the opaque fill covers the veil under it"
+    );
+}
+
+fn capture_pixels_only(renderer: &mut support::LockedRenderer, graph: &LayerNode) -> Vec<u8> {
+    renderer.scene_mut().describe(graph);
+    renderer
+        .capture_frame(FRAME, FRAME)
+        .expect("capture should succeed")
+        .pixels
+}
+
+fn assert_pixels_match_without_stats(graph: &LayerNode) -> Option<[Vec<u8>; 2]> {
+    let mut renderer = match support::headless_renderer() {
+        Ok(renderer) => renderer,
+        Err(err) => {
+            eprintln!("skipping occlusion cut: {err}");
+            return None;
+        }
+    };
+    set_debug_toggle(GPU_STATS, None);
+    let mut run = |no_interiors: Option<&str>| {
+        set_debug_toggle(NO_INTERIORS_FIRST, no_interiors);
+        let cut = capture_pixels_only(&mut renderer, graph);
+        set_debug_toggle(ABLATE, Some("occlusion_cut"));
+        let whole = capture_pixels_only(&mut renderer, graph);
+        set_debug_toggle(ABLATE, None);
+        let differing = support::differing_pixels(FRAME, &cut, &whole);
+        assert!(
+            differing.is_empty(),
+            "the cut changed pixels with stats off: {}",
+            support::describe_differing(&differing)
+        );
+        cut
+    };
+    let with_depth = run(None);
+    let without_depth = run(Some("1"));
+    set_debug_toggle(NO_INTERIORS_FIRST, None);
+    drop(renderer);
+    Some([with_depth, without_depth])
+}
+
+fn small_fills_prefix() -> Vec<DrawPrimitive> {
+    (0..50usize)
+        .map(|index| {
+            let x = 2.0 + (index % 10) as f32 * 8.0;
+            let y = 2.0 + (index / 10) as f32 * 8.0;
+            DrawPrimitive::RoundRect {
+                rect: rect(x, y, 5.0, 5.0),
+                brush: Brush::solid(BLUE),
+                radii: CornerRadii::uniform(1.0),
+                stroke: None,
+            }
+        })
+        .collect()
+}
+
+fn late_large_fill_segment(fill_rect: Rect, fill_color: Color) -> RenderNode {
+    // 50 tiny fills (< OCCLUDER_MIN_AREA) plus a large stroke before one
+    // late large opaque fill, all within one arena-sized run (< 64 records).
+    let mut primitives = small_fills_prefix();
+    primitives.push(DrawPrimitive::RoundRect {
+        rect: rect(8.0, 8.0, 184.0, 184.0),
+        brush: Brush::solid(BLUE),
+        radii: CornerRadii::uniform(4.0),
+        stroke: Some(Stroke::new(2.0)),
+    });
+    primitives.push(DrawPrimitive::RoundRect {
+        rect: fill_rect,
+        brush: Brush::solid(fill_color),
+        radii: CornerRadii::uniform(4.0),
+        stroke: None,
+    });
+    RenderNode::DrawRun(DrawRunNode::new(PrimitivePhase::BeforeChildren, primitives))
+}
+
+fn late_large_fills_scene() -> LayerNode {
+    page(vec![
+        late_large_fill_segment(rect(10.0, 10.0, 180.0, 180.0), RED),
+        late_large_fill_segment(rect(40.0, 40.0, 120.0, 120.0), GREEN),
+    ])
+}
+
+#[test]
+fn occlusion_cut_matches_pixels_with_gpu_stats_off() {
+    let nested = nested_levels();
+    if assert_pixels_match_without_stats(&nested).is_none() {
+        return;
+    }
+    let full_hide = page(vec![
+        fill(
+            rect(60.0, 60.0, 80.0, 80.0),
+            Color(0.9, 0.9, 0.2, 0.5),
+            4.0,
+            None,
+        ),
+        fill(rect(20.0, 20.0, 160.0, 160.0), GREEN, 4.0, None),
+    ]);
+    let Some([pixels, _]) = assert_pixels_match_without_stats(&full_hide) else {
+        return;
+    };
+    assert_eq!(
+        pixel(&pixels, 100, 100),
+        [40, 200, 90],
+        "the opaque fill covers the fill under it with stats off"
+    );
+}
+
+#[test]
+fn late_large_fill_after_small_shapes_and_large_stroke_cuts_with_and_without_stats() {
+    let scene = late_large_fills_scene();
+    let Some([pixels, _]) = assert_pixels_match_without_stats(&scene) else {
+        return;
+    };
+    assert_eq!(
+        pixel(&pixels, 25, 100),
+        [220, 40, 40],
+        "the red border stays visible around the green fill"
+    );
+    assert_eq!(
+        pixel(&pixels, 100, 100),
+        [40, 200, 90],
+        "the late green fill covers the middle of the red fill"
+    );
+    let Some(pairs) = pairs(late_large_fills_scene) else {
+        return;
+    };
+    assert_cut(&pairs);
+}
+
+#[test]
+fn large_stroke_after_small_fills_matches_pixels_with_gpu_stats_off() {
+    let mut primitives = small_fills_prefix();
+    primitives.push(DrawPrimitive::RoundRect {
+        rect: rect(12.0, 12.0, 176.0, 176.0),
+        brush: Brush::solid(RED),
+        radii: CornerRadii::uniform(4.0),
+        stroke: Some(Stroke::new(3.0)),
+    });
+    let scene = page(vec![RenderNode::DrawRun(DrawRunNode::new(
+        PrimitivePhase::BeforeChildren,
+        primitives,
+    ))]);
+    let Some([pixels, _]) = assert_pixels_match_without_stats(&scene) else {
+        return;
+    };
+    assert_eq!(
+        pixel(&pixels, 12, 100),
+        [220, 40, 40],
+        "the large stroke draws unchanged with stats off"
     );
 }
