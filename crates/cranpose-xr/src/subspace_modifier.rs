@@ -2,6 +2,7 @@
 
 use crate::{
     MovePolicy, PointSource, Pose, ResizeLimits, ResizePolicy, dock::Dock, pose::turn_degrees,
+    space::Shape,
 };
 
 /// Meters in one dp. In a subspace one dp is a millimeter, so a panel of 800 by 500 dp is 80 by
@@ -35,6 +36,7 @@ pub struct SubspaceModifier {
     point_source: Option<PointSource>,
     dock: Dock,
     layer_priority: i32,
+    curve_radius: Option<f32>,
 }
 
 impl Default for SubspaceModifier {
@@ -56,6 +58,7 @@ impl SubspaceModifier {
             point_source: None,
             dock: Dock::Free,
             layer_priority: 0,
+            curve_radius: None,
         }
     }
 
@@ -132,8 +135,7 @@ impl SubspaceModifier {
     /// [`size`](Self::size). Jetpack XR's `resizable` with its default limits.
     ///
     /// Jetpack XR's `enabled` has no counterpart: an app that does not want the handle leaves the
-    /// modifier out. A panel inside a [`SpatialCurvedRow`](crate::SpatialCurvedRow) has no
-    /// handle. Only a headset shows it.
+    /// modifier out. Only a headset shows it.
     pub fn resizable(self, policy: ResizePolicy) -> Self {
         self.resizable_with(ResizeLimits::new(), policy)
     }
@@ -181,6 +183,26 @@ impl SubspaceModifier {
     pub const fn layer_priority(mut self, priority: i32) -> Self {
         self.layer_priority = priority;
         self
+    }
+
+    /// Bends a panel or a surface onto a cylinder of `radius` dp around the viewer.
+    ///
+    /// A dp is a millimeter, so a radius of 1500 centers the cylinder 1.5 m in front of the
+    /// panel's center along its front normal, and the panel's width is arc length along the
+    /// cylinder. A radius that is not positive or not finite leaves the panel flat. A runtime
+    /// without cylinder layers shows the panel flat. Outside a headset the modifier has no effect.
+    ///
+    /// Inside a [`SpatialCurvedRow`](crate::SpatialCurvedRow), this modifier sets the panel's own
+    /// cylinder radius while keeping its placement along the row. Jetpack XR has no per-panel
+    /// curve modifier.
+    pub const fn curved(mut self, radius: f32) -> Self {
+        self.curve_radius = Some(radius);
+        self
+    }
+
+    // The shape this modifier asks for, or `None` when it leaves the shape to its parent.
+    pub(crate) fn curve_shape(&self) -> Option<Shape> {
+        self.curve_radius.map(Shape::from_radius_dp)
     }
 
     // How strongly the content holds a layer of its own.

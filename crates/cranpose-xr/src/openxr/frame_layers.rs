@@ -203,9 +203,11 @@ impl FrameLayers {
                     self.layers.extend(panels.take().into_iter().flatten().map(
                         |panel| match panel {
                             Layer::Quad(layer) => quad(&layer),
-                            Layer::Cylinder(cylinder) => {
-                                raw(RawLayer::Cylinder(cylinder.to_raw(space)))
-                            }
+                            Layer::Cylinder(cylinder) => Raw::new(
+                                RawLayer::Cylinder(cylinder.to_raw(space)),
+                                depth,
+                                cylinder.settings(),
+                            ),
                         },
                     ));
                 }

@@ -54,6 +54,57 @@ pub(crate) enum LayerSource {
     Surface(EyeView, SurfacePicture),
 }
 
+impl LayerSource {
+    // The filters that the layer asks of the compositor (`XR_FB_composition_layer_settings`).
+    pub(crate) fn settings(self) -> xr::sys::CompositionLayerSettingsFlagsFB {
+        type Flags = xr::sys::CompositionLayerSettingsFlagsFB;
+        match self {
+            Self::Drawn(_) => Flags::EMPTY,
+            #[cfg(target_os = "android")]
+            Self::Surface(_, picture) => {
+                let sampled = match picture.sampling {
+                    SuperSamplingPattern::Pentagon => Flags::QUALITY_SUPER_SAMPLING,
+                    SuperSamplingPattern::None => Flags::EMPTY,
+                };
+                let sharpened = match picture.sharpening {
+                    Sharpening::None => Flags::EMPTY,
+                    Sharpening::Normal => Flags::NORMAL_SHARPENING,
+                    Sharpening::Quality => Flags::QUALITY_SHARPENING,
+                };
+                sampled | sharpened
+            }
+        }
+    }
+
+    // The eye visibility, layer flags and sub-image rectangle that the compositor takes for this
+    // source.
+    pub(crate) fn raw_parts(self) -> (xr::EyeVisibility, xr::CompositionLayerFlags, xr::Rect2Di) {
+        let (eye_visibility, offset, extent, blends) = match self {
+            Self::Drawn((width, height)) => {
+                (xr::EyeVisibility::BOTH, [0_u32, 0], [width, height], true)
+            }
+            #[cfg(target_os = "android")]
+            Self::Surface(view, ..) => (eye_visibility(view.eye), view.offset, view.extent, false),
+        };
+        let layer_flags = if blends {
+            xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA
+        } else {
+            xr::CompositionLayerFlags::EMPTY
+        };
+        let image_rect = xr::Rect2Di {
+            offset: xr::Offset2Di {
+                x: offset[0] as i32,
+                y: offset[1] as i32,
+            },
+            extent: xr::Extent2Di {
+                width: extent[0] as i32,
+                height: extent[1] as i32,
+            },
+        };
+        (eye_visibility, layer_flags, image_rect)
+    }
+}
+
 // The far plane that a layer's depth names, in meters. The scene's depth is that of a far plane at
 // infinity, which the extension allows. A finite plane this far away differs from it by a part in
 // a million, and a runtime has no infinity to mishandle.
@@ -194,60 +245,23 @@ pub(crate) struct QuadLayer<'a> {
 impl QuadLayer<'_> {
     // The filters that the layer asks of the compositor (`XR_FB_composition_layer_settings`).
     pub(crate) fn settings(&self) -> xr::sys::CompositionLayerSettingsFlagsFB {
-        type Flags = xr::sys::CompositionLayerSettingsFlagsFB;
-        match self.source {
-            LayerSource::Drawn(_) => Flags::EMPTY,
-            #[cfg(target_os = "android")]
-            LayerSource::Surface(_, picture) => {
-                let sampled = match picture.sampling {
-                    SuperSamplingPattern::Pentagon => Flags::QUALITY_SUPER_SAMPLING,
-                    SuperSamplingPattern::None => Flags::EMPTY,
-                };
-                let sharpened = match picture.sharpening {
-                    Sharpening::None => Flags::EMPTY,
-                    Sharpening::Normal => Flags::NORMAL_SHARPENING,
-                    Sharpening::Quality => Flags::QUALITY_SHARPENING,
-                };
-                sampled | sharpened
-            }
-        }
+        self.source.settings()
     }
 
     // The compositor's struct for the layer in its own space, or in `space` for a layer in the
     // room. It names the swapchain by its handle, so the struct is valid for as long as the
     // swapchain lives.
     pub(crate) fn to_raw(&self, space: xr::sys::Space) -> xr::sys::CompositionLayerQuad {
-        let (eye_visibility, offset, extent, blends) = match self.source {
-            LayerSource::Drawn((width, height)) => {
-                (xr::EyeVisibility::BOTH, [0_u32, 0], [width, height], true)
-            }
-            #[cfg(target_os = "android")]
-            LayerSource::Surface(view, ..) => {
-                (eye_visibility(view.eye), view.offset, view.extent, false)
-            }
-        };
+        let (eye_visibility, layer_flags, image_rect) = self.source.raw_parts();
         xr::sys::CompositionLayerQuad {
             ty: xr::sys::CompositionLayerQuad::TYPE,
             next: ptr::null(),
-            layer_flags: if blends {
-                xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA
-            } else {
-                xr::CompositionLayerFlags::EMPTY
-            },
+            layer_flags,
             space: self.space.unwrap_or(space),
             eye_visibility,
             sub_image: xr::sys::SwapchainSubImage {
                 swapchain: self.swapchain.as_raw(),
-                image_rect: xr::Rect2Di {
-                    offset: xr::Offset2Di {
-                        x: offset[0] as i32,
-                        y: offset[1] as i32,
-                    },
-                    extent: xr::Extent2Di {
-                        width: extent[0] as i32,
-                        height: extent[1] as i32,
-                    },
-                },
+                image_rect,
                 image_array_index: 0,
             },
             pose: posef(&self.pose),

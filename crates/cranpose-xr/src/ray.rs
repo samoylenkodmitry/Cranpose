@@ -100,14 +100,12 @@ impl Ray {
         ))
     }
 
-    /// Where the ray meets a panel of `size` meters bent around a cylinder of `radius` meters.
-    /// `panel` is the pose of the panel's center, which faces its +z, and the cylinder's upright
-    /// axis stands `radius` meters from the center along the panel's +z. The first size is the
-    /// panel's arc length, and `u` runs along the arc. Either side of the panel stops the ray.
-    /// A radius that is not positive or not finite makes the panel flat.
-    pub fn hit_cylinder(&self, panel: &Pose, size: [f32; 2], radius: f32) -> Option<PanelHit> {
+    // Positive ray intersections with the upright cylinder of `radius` meters whose axis stands
+    // `radius` meters along `panel`'s +z, returning `(distance, [arc_meters, y_meters])` ordered
+    // nearest first.
+    pub(crate) fn cylinder_hits(&self, panel: &Pose, radius: f32) -> [Option<(f32, [f32; 2])>; 2] {
         if !(radius.is_finite() && radius > 0.0) {
-            return self.hit_panel(panel, size);
+            return [None, None];
         }
         let start = panel.unrotate([
             self.origin[0] - panel.position[0],
@@ -122,17 +120,35 @@ impl Ray {
         let c = from_axis[0] * from_axis[0] + from_axis[1] * from_axis[1] - radius * radius;
         let discriminant = b * b - 4.0 * a * c;
         if a < 1e-12 || discriminant < 0.0 {
-            return None;
+            return [None, None];
         }
         let root = discriminant.sqrt();
-        [(-b - root) / (2.0 * a), (-b + root) / (2.0 * a)]
+        let hit = |distance: f32| {
+            if distance <= 0.0 {
+                return None;
+            }
+            let x = start[0] + distance * direction[0];
+            let y = start[1] + distance * direction[1];
+            let z = start[2] + distance * direction[2];
+            let arc = x.atan2(radius - z) * radius;
+            Some((distance, [arc, y]))
+        };
+        [hit((-b - root) / (2.0 * a)), hit((-b + root) / (2.0 * a))]
+    }
+
+    /// Where the ray meets a panel of `size` meters bent around a cylinder of `radius` meters.
+    /// `panel` is the pose of the panel's center, which faces its +z, and the cylinder's upright
+    /// axis stands `radius` meters from the center along the panel's +z. The first size is the
+    /// panel's arc length, and `u` runs along the arc. Either side of the panel stops the ray.
+    /// A radius that is not positive or not finite makes the panel flat.
+    pub fn hit_cylinder(&self, panel: &Pose, size: [f32; 2], radius: f32) -> Option<PanelHit> {
+        if !(radius.is_finite() && radius > 0.0) {
+            return self.hit_panel(panel, size);
+        }
+        self.cylinder_hits(panel, radius)
             .into_iter()
-            .filter(|distance| *distance > 0.0)
-            .find_map(|distance| {
-                let x = start[0] + distance * direction[0];
-                let y = start[1] + distance * direction[1];
-                let z = start[2] + distance * direction[2];
-                let arc = x.atan2(radius - z) * radius;
+            .flatten()
+            .find_map(|(distance, [arc, y])| {
                 let (u, v) = (arc / size[0] + 0.5, 0.5 - y / size[1]);
                 ((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v)).then_some(PanelHit {
                     distance,
