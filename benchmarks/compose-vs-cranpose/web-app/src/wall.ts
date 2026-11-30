@@ -82,10 +82,10 @@ export function wall(tier: number, freeze: number, log: (message: string) => voi
   document.body.classList.add('still-wall');
   element('header', 'top-bar', document.body).textContent = 'Still wall';
   const line = element('div', 'wall-clock', document.body);
-  const area = element('div', 'wall', document.body);
-  tileSizes(area, width, height);
-  const outline = document.createElement('div');
-  outline.className = 'wall-cursor';
+  const stage = element('div', 'wall-stage', document.body);
+  const area = element('div', 'wall', stage);
+  tileSizes(stage, width, height);
+  const outline = element('div', 'wall-cursor', stage);
   outline.style.borderWidth = `${CURSOR_WIDTH}px`;
   let columns = 0;
   let tiles = 0;
@@ -112,7 +112,7 @@ export function wall(tier: number, freeze: number, log: (message: string) => voi
     for (let index = 0; index < tiles; index++) {
       tile(index, grid);
     }
-    area.replaceChildren(grid, outline);
+    area.replaceChildren(grid);
     show();
   };
   lay();
