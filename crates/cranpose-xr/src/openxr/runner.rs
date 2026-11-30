@@ -303,8 +303,6 @@ impl Immersive {
             self.headset.display_time(),
             self.headset.recenter(),
         );
-        self.headset.run_effects(&mut self.xr_session);
-        self.show_controllers();
         let shown = status.shows() && frame.should_render;
         let time = Duration::from_nanos(
             frame
@@ -331,13 +329,6 @@ impl Immersive {
             .volumes()
             .controllers()
             .start_rays(aims, Hand::BOTH.map(|hand| self.headset.controller(hand)));
-        #[cfg(all(feature = "scripted-hand", feature = "gltf"))]
-        super::ray_start_log::log(
-            self.headset.now(),
-            aims,
-            self.space.volumes().controllers(),
-            Hand::BOTH.map(|hand| self.headset.controller(hand).aim),
-        );
         self.pointers.update(
             aims,
             time,
@@ -366,6 +357,18 @@ impl Immersive {
         for step in self.pointers.resizes() {
             self.space.resize(step);
         }
+        self.headset.set_handles(self.pointers.handle_states());
+        self.headset.run_effects(&mut self.xr_session);
+        self.pointers
+            .set_beams_visible(self.headset.pointer_choice().beams_visible);
+        self.show_controllers();
+        #[cfg(all(feature = "scripted-hand", feature = "gltf"))]
+        super::ray_start_log::log(
+            self.headset.now(),
+            aims,
+            self.space.volumes().controllers(),
+            Hand::BOTH.map(|hand| self.headset.controller(hand).aim),
+        );
         self.follow_environment();
         if let Some(sounds) = &mut self.sounds {
             sounds.update(self.headset.device_pose(), &self.space);

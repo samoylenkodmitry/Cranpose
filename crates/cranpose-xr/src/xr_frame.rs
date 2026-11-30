@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use crate::{
-    BodyState, Controller, Eyes, FaceState, Hand, HandState, InputSource, MetaFaceState, Pose,
-    Recenter, RenderViewpoint, TrackingCapabilities,
+    BodyState, Controller, Eyes, FaceState, Hand, HandState, HandleState, InputSource,
+    MetaFaceState, Pose, Recenter, RenderViewpoint, TrackingCapabilities,
 };
 
 /// The headset's state for one frame: where the head and the eyes are, what the controllers
@@ -71,6 +71,12 @@ pub struct XrFrame {
     pub left_pointer: Option<InputSource>,
     /// The input that drives the pointer of the right hand, or `None` while nothing points for it.
     pub right_pointer: Option<InputSource>,
+    /// What the left hand's pointer is doing with a panel's move or resize handle, or `None` while
+    /// it neither hovers nor holds one. See [`handle`](Self::handle).
+    pub left_handle: Option<HandleState>,
+    /// What the right hand's pointer is doing with a panel's move or resize handle, or `None`
+    /// while it neither hovers nor holds one. See [`handle`](Self::handle).
+    pub right_handle: Option<HandleState>,
     /// The runtime's change of the room's origin that it announced since the last frame.
     pub recenter: Option<Recenter>,
     /// The joints of the left hand, which cameras track.
@@ -145,6 +151,20 @@ impl XrFrame {
         match hand {
             Hand::Left => self.left_pointer,
             Hand::Right => self.right_pointer,
+        }
+    }
+
+    /// What the pointer of `hand` is doing with a panel's move or resize handle in this frame, or
+    /// `None` while it neither hovers nor holds one.
+    ///
+    /// A press on a handle reports [`HandleState::Pressed`] from the frame the trigger or pinch
+    /// goes down, before the hand moves past the drag slop and emits a move or resize event. Once
+    /// past the slop it reports [`HandleState::Carrying`] or [`HandleState::Resizing`] until
+    /// release. A hand pressing panel content or touching a panel directly reports `None`.
+    pub const fn handle(&self, hand: Hand) -> Option<HandleState> {
+        match hand {
+            Hand::Left => self.left_handle,
+            Hand::Right => self.right_handle,
         }
     }
 }

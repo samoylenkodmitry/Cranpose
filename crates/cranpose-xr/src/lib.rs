@@ -172,6 +172,7 @@ mod hand_model;
 mod hand_state;
 #[cfg(any(test, headset))]
 mod handle;
+mod handle_state;
 mod haptics;
 mod headset_properties;
 #[cfg(any(test, headset))]
@@ -420,6 +421,7 @@ pub use hand_joint::HandJoint;
 pub use hand_joint_type::HandJointType;
 pub use hand_model::HandModel;
 pub use hand_state::HandState;
+pub use handle_state::HandleState;
 pub use haptics::{Haptics, Vibration, local_haptics};
 pub use headset_properties::{EyeImageSize, HeadsetProperties, local_headset_properties};
 pub use hit_info::HitInfo;
