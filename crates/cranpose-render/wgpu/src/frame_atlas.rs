@@ -140,7 +140,7 @@ fn default_atlas_viewport_bounds(adapter_backend: wgpu::Backend) -> AtlasViewpor
         return AtlasViewportBounds::WithinTarget;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = adapter_backend;
+    let _: wgpu::Backend = adapter_backend;
     AtlasViewportBounds::FixedLimit
 }
 

@@ -85,7 +85,7 @@ impl ExternalSurface {
         store_buffer_size(&self.buffer_size, width, height);
         #[cfg(not(target_os = "android"))]
         {
-            let _ = (width, height);
+            let _: (u32, u32) = (width, height);
             match self.window {}
         }
     }
