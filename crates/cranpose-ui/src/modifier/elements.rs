@@ -156,25 +156,9 @@ impl Modifier {
     // Appends one built-in plain element without allocating while the chain fits in `Packed`.
     #[inline(never)]
     pub(super) fn push_plain(self, plain: Plain) -> Self {
-        let (first, one) = match self.kind {
-            ModifierKind::Empty => {
-                return Self {
-                    kind: ModifierKind::Packed(Packed::from_plain(&plain)),
-                };
-            }
-            ModifierKind::Packed(packed) => match packed.push_or_split(&plain) {
-                Ok(joined) => {
-                    return Self {
-                        kind: ModifierKind::Packed(joined),
-                    };
-                }
-                Err((prev, one)) => (ModifierKind::Packed(prev), one),
-            },
-            first => (first, Packed::from_plain(&plain)),
-        };
-        Self {
-            kind: ModifierKind::Many(ManyElements::joined(first, ModifierKind::Packed(one))),
-        }
+        self.then(Self {
+            kind: ModifierKind::Packed(Packed::single(&plain)),
+        })
     }
 
     #[inline]
@@ -194,7 +178,7 @@ impl Modifier {
     #[inline(never)]
     fn push_plain_with_metadata(self, plain: Plain, metadata: InspectorMetadata) -> Self {
         let one = Self {
-            kind: ModifierKind::Packed(Packed::from_plain(&plain)),
+            kind: ModifierKind::Packed(Packed::single(&plain)),
         }
         .with_inspector_metadata(metadata);
         self.then(one)

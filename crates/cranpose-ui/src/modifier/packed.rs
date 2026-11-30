@@ -212,8 +212,8 @@ fn decode_element(tag: Tag, sub: u8, words: &[u32; 5]) -> DynModifierElement {
             f32::from_bits(words[2]),
             f32::from_bits(words[3]),
         ))),
-        Tag::Corner => plain_element(&corner_element(decode_corner(sub, words))),
-        Tag::Size => size_to_dyn(decode_size(sub, words)),
+        Tag::Corner => plain_element(&decode_corner_element(sub, words)),
+        Tag::Size => plain_element(&decode_size_element(sub, words)),
         Tag::Weight => plain_element(&WeightElement::new(f32::from_bits(words[0]), sub != 0)),
         Tag::Offset => plain_element(&OffsetElement::new(
             f32::from_bits(words[0]),
@@ -225,58 +225,73 @@ fn decode_element(tag: Tag, sub: u8, words: &[u32; 5]) -> DynModifierElement {
             f32::from_bits(words[1]),
         )),
         Tag::Alignment => plain_element(&AlignmentElement::from_words(words)),
-        Tag::FillFull => plain_element(&fill_element(decode_fill_axis(sub), 1.0)),
-        Tag::FillFraction => plain_element(&fill_element(
-            decode_fill_axis(sub),
-            f32::from_bits(words[0]),
-        )),
-        Tag::Intrinsic => plain_element(&intrinsic_element(decode_intrinsic(sub))),
-        Tag::Padding => plain_element(&padding_element(decode_padding(sub, words))),
+        Tag::FillFull | Tag::FillFraction => {
+            let fraction = if matches!(tag, Tag::FillFull) {
+                1.0
+            } else {
+                f32::from_bits(words[0])
+            };
+            plain_element(&decode_fill_element(sub, fraction))
+        }
+        Tag::Intrinsic => plain_element(&decode_intrinsic_element(sub)),
+        Tag::Padding => plain_element(&decode_padding_element(sub, words)),
         Tag::ClipToBounds => plain_element(&ClipToBoundsElement),
     }
 }
 
-fn corner_element(spec: CornerSpec) -> CornerShapeElement {
-    let shape = match spec {
-        CornerSpec::Uniform(radius) => RoundedCornerShape::uniform(radius),
-        CornerSpec::Shape(shape) => shape,
+fn decode_corner_element(sub: u8, words: &[u32; 5]) -> CornerShapeElement {
+    let shape = if sub == 0 {
+        RoundedCornerShape::uniform(f32::from_bits(words[0]))
+    } else {
+        RoundedCornerShape::new(
+            f32::from_bits(words[0]),
+            f32::from_bits(words[1]),
+            f32::from_bits(words[2]),
+            f32::from_bits(words[3]),
+        )
     };
     CornerShapeElement::new(shape)
 }
 
-fn size_to_dyn(spec: SizeSpec) -> DynModifierElement {
-    let element = match spec {
-        SizeSpec::Exact(w, h) => SizeElement::new(Some(w), Some(h)),
-        SizeSpec::Width(w) => SizeElement::new(Some(w), None),
-        SizeSpec::Height(h) => SizeElement::new(None, Some(h)),
-        SizeSpec::Full(size) => size,
-    };
-    plain_element(&element)
-}
-
-fn fill_element(axis: FillAxis, fraction: f32) -> FillElement {
-    match axis {
-        FillAxis::Width => FillElement::width(fraction),
-        FillAxis::Height => FillElement::height(fraction),
-        FillAxis::Size => FillElement::size(fraction),
+fn decode_size_element(sub: u8, words: &[u32; 5]) -> SizeElement {
+    match sub {
+        0 => SizeElement::new(
+            Some(f32::from_bits(words[0])),
+            Some(f32::from_bits(words[1])),
+        ),
+        1 => SizeElement::new(Some(f32::from_bits(words[0])), None),
+        2 => SizeElement::new(None, Some(f32::from_bits(words[0]))),
+        _ => SizeElement::from_words(words),
     }
 }
 
-fn intrinsic_element(spec: IntrinsicSpec) -> IntrinsicSizeElement {
-    match spec {
-        IntrinsicSpec::Width(size) => IntrinsicSizeElement::width(size),
-        IntrinsicSpec::Height(size) => IntrinsicSizeElement::height(size),
+fn decode_fill_element(sub: u8, fraction: f32) -> FillElement {
+    match sub {
+        0 => FillElement::width(fraction),
+        1 => FillElement::height(fraction),
+        _ => FillElement::size(fraction),
     }
 }
 
-fn padding_element(spec: PaddingSpec) -> PaddingElement {
-    let insets = match spec {
-        PaddingSpec::Uniform(all) => EdgeInsets::uniform(all),
-        PaddingSpec::Symmetric {
-            horizontal,
-            vertical,
-        } => EdgeInsets::symmetric(horizontal, vertical),
-        PaddingSpec::Each(insets) => insets,
+fn decode_intrinsic_element(sub: u8) -> IntrinsicSizeElement {
+    match sub {
+        0 => IntrinsicSizeElement::width(IntrinsicSize::Min),
+        1 => IntrinsicSizeElement::width(IntrinsicSize::Max),
+        2 => IntrinsicSizeElement::height(IntrinsicSize::Min),
+        _ => IntrinsicSizeElement::height(IntrinsicSize::Max),
+    }
+}
+
+fn decode_padding_element(sub: u8, words: &[u32; 5]) -> PaddingElement {
+    let insets = match sub {
+        0 => EdgeInsets::uniform(f32::from_bits(words[0])),
+        1 => EdgeInsets::symmetric(f32::from_bits(words[0]), f32::from_bits(words[1])),
+        _ => EdgeInsets::from_components(
+            f32::from_bits(words[0]),
+            f32::from_bits(words[1]),
+            f32::from_bits(words[2]),
+            f32::from_bits(words[3]),
+        ),
     };
     PaddingElement::new(insets)
 }
@@ -295,19 +310,6 @@ const fn encode_corner(spec: CornerSpec, out: &mut [u32; 5]) -> (u32, usize) {
             out[3] = r.bottom_left.to_bits();
             (Tag::Corner.code(1), 4)
         }
-    }
-}
-
-fn decode_corner(sub: u8, words: &[u32; 5]) -> CornerSpec {
-    if sub == 0 {
-        CornerSpec::Uniform(f32::from_bits(words[0]))
-    } else {
-        CornerSpec::Shape(RoundedCornerShape::new(
-            f32::from_bits(words[0]),
-            f32::from_bits(words[1]),
-            f32::from_bits(words[2]),
-            f32::from_bits(words[3]),
-        ))
     }
 }
 
@@ -333,15 +335,6 @@ const fn encode_size(spec: &SizeSpec, out: &mut [u32; 5]) -> (u32, usize) {
     }
 }
 
-fn decode_size(sub: u8, words: &[u32; 5]) -> SizeSpec {
-    match sub {
-        0 => SizeSpec::Exact(f32::from_bits(words[0]), f32::from_bits(words[1])),
-        1 => SizeSpec::Width(f32::from_bits(words[0])),
-        2 => SizeSpec::Height(f32::from_bits(words[0])),
-        _ => SizeSpec::Full(SizeElement::from_words(words)),
-    }
-}
-
 const fn encode_fill(axis: FillAxis, fraction: f32, out: &mut [u32; 5]) -> (u32, usize) {
     let sub = match axis {
         FillAxis::Width => 0,
@@ -356,29 +349,12 @@ const fn encode_fill(axis: FillAxis, fraction: f32, out: &mut [u32; 5]) -> (u32,
     }
 }
 
-fn decode_fill_axis(sub: u8) -> FillAxis {
-    match sub {
-        0 => FillAxis::Width,
-        1 => FillAxis::Height,
-        _ => FillAxis::Size,
-    }
-}
-
 const fn encode_intrinsic(spec: IntrinsicSpec) -> u8 {
     match spec {
         IntrinsicSpec::Width(IntrinsicSize::Min) => 0,
         IntrinsicSpec::Width(IntrinsicSize::Max) => 1,
         IntrinsicSpec::Height(IntrinsicSize::Min) => 2,
         IntrinsicSpec::Height(IntrinsicSize::Max) => 3,
-    }
-}
-
-fn decode_intrinsic(sub: u8) -> IntrinsicSpec {
-    match sub {
-        0 => IntrinsicSpec::Width(IntrinsicSize::Min),
-        1 => IntrinsicSpec::Width(IntrinsicSize::Max),
-        2 => IntrinsicSpec::Height(IntrinsicSize::Min),
-        _ => IntrinsicSpec::Height(IntrinsicSize::Max),
     }
 }
 
@@ -403,22 +379,6 @@ const fn encode_padding(spec: PaddingSpec, out: &mut [u32; 5]) -> (u32, usize) {
             out[3] = insets.bottom.to_bits();
             (Tag::Padding.code(2), 4)
         }
-    }
-}
-
-fn decode_padding(sub: u8, words: &[u32; 5]) -> PaddingSpec {
-    match sub {
-        0 => PaddingSpec::Uniform(f32::from_bits(words[0])),
-        1 => PaddingSpec::Symmetric {
-            horizontal: f32::from_bits(words[0]),
-            vertical: f32::from_bits(words[1]),
-        },
-        _ => PaddingSpec::Each(EdgeInsets::from_components(
-            f32::from_bits(words[0]),
-            f32::from_bits(words[1]),
-            f32::from_bits(words[2]),
-            f32::from_bits(words[3]),
-        )),
     }
 }
 
@@ -510,26 +470,11 @@ impl Packed {
         Self::from_raw(code, &buf)
     }
 
-    #[inline(never)]
-    pub(super) fn from_plain(plain: &Plain) -> Self {
-        Self::single(plain)
-    }
-
     #[inline]
     pub(super) const fn try_push(&mut self, plain: &Plain) -> bool {
         let mut buf = [0u32; 5];
         let (code, count) = plain.encode(&mut buf);
         self.try_push_raw(code, &buf, count)
-    }
-
-    pub(super) fn push_or_split(mut self, plain: &Plain) -> Result<Self, (Self, Self)> {
-        let mut buf = [0u32; 5];
-        let (code, count) = plain.encode(&mut buf);
-        if self.try_push_raw(code, &buf, count) {
-            Ok(self)
-        } else {
-            Err((self, Self::from_raw(code, &buf)))
-        }
     }
 
     #[inline]
@@ -545,13 +490,10 @@ impl Packed {
         if total_words > PACKED_WORDS {
             return None;
         }
-        if let (Some(dst), Some(src)) = (
-            self.words.get_mut(a_words..total_words),
-            other.words.get(..b_words),
-        ) {
-            for (slot, &word) in dst.iter_mut().zip(src) {
-                *slot = word;
-            }
+        let mut i = 0;
+        while i < b_words && i < PACKED_WORDS && a_words + i < PACKED_WORDS {
+            self.words[a_words + i] = other.words[i];
+            i += 1;
         }
         self.set_meta(self.meta() | (other.meta() << (a_len as u32 * OP_BITS)));
         Some(self)
