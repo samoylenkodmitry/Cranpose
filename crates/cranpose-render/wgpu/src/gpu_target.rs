@@ -16,11 +16,38 @@ pub struct GpuTarget {
     pub adapter_downlevel: wgpu::DownlevelFlags,
 }
 
+/// Whether a layer-surface atlas render pass may set a viewport larger than its
+/// attachment.
+///
+/// Native backends, WebGL2, and Chrome 135+ WebGPU accept viewports up to the
+/// device's texture and viewport limits even on smaller attachments, letting
+/// every atlas share one fixed power-of-two clip viewport so subpixel rounding
+/// stays identical across atlas resizes. WebKit's WebGPU (Safari on macOS and
+/// every browser on iOS) rejects any viewport extending past the attachment and
+/// drops the frame's command buffer, so callers on those devices select
+/// [`Self::WithinTarget`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AtlasViewportBounds {
+    /// Use the device's fixed power-of-two atlas limit as the pass viewport
+    /// even when the atlas texture is smaller.
+    #[default]
+    FixedLimit,
+    /// Keep the pass viewport within the atlas attachment's own dimensions.
+    WithinTarget,
+}
+
+// Viewport limits configured on `WgpuRenderer` before `init_gpu`.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct AtlasViewportConfig {
+    pub(crate) max_viewport_dims: Option<[u32; 2]>,
+    pub(crate) bounds: Option<AtlasViewportBounds>,
+}
+
 // What a `GpuRenderer` is built from. It crosses to the present thread
 // whole, so it holds only owned, `Send` parts.
 pub(crate) struct GpuRendererInit {
     pub(crate) target: GpuTarget,
-    pub(crate) max_viewport_dims: Option<[u32; 2]>,
+    pub(crate) atlas_viewport: AtlasViewportConfig,
     pub(crate) renderer_epoch: u64,
     pub(crate) pipeline_compilation: crate::pipeline_compiler::PipelineCompilation,
     pub(crate) device_errors: Arc<crate::device_error_sentry::DeviceErrorSentry>,
@@ -50,7 +77,7 @@ impl GpuTarget {
         renderer_epoch: u64,
         pipeline_compilation: crate::pipeline_compiler::PipelineCompilation,
         on_device_lost: Option<crate::DeviceLostHandler>,
-        max_viewport_dims: Option<[u32; 2]>,
+        atlas_viewport: AtlasViewportConfig,
     ) -> GpuRendererInit {
         let pipeline_compilation = if crate::host_gl::on_host_gl_context(&self.device) {
             crate::pipeline_compiler::PipelineCompilation::Inline
@@ -63,7 +90,7 @@ impl GpuTarget {
                 on_device_lost,
             ),
             target: self,
-            max_viewport_dims,
+            atlas_viewport,
             renderer_epoch,
             pipeline_compilation,
         }

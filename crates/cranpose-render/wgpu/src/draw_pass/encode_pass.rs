@@ -139,9 +139,10 @@ impl GpuRenderer {
                         size: (target.width, target.height),
                         depth,
                     };
+                    let viewport_bounds = self.surface_atlases.viewport_bounds();
                     let mut pass = self.begin_scene_pass(recorder, label, target, load_op, depth);
                     self.draw_batches(
-                        &mut TrackedPass::new(&mut pass, frame.size),
+                        &mut TrackedPass::new(&mut pass, frame.size, viewport_bounds),
                         frame,
                         &batches,
                         PassCmds {

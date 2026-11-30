@@ -110,7 +110,7 @@ pub(crate) use geometry::rect_to_quad;
 pub use gpu_stats::{
     BatchBreaks, FrameDamage, FrameStatsSnapshot as RenderStatsSnapshot, WindowRects,
 };
-pub use gpu_target::{GpuTarget, optional_device_features};
+pub use gpu_target::{AtlasViewportBounds, GpuTarget, optional_device_features};
 pub use initial_present::{clear_to_background, clear_to_default_background};
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use inline_present_runtime::InlinePresentRuntime;
@@ -194,7 +194,7 @@ pub struct WgpuRenderer {
     renderer_epoch: u64,
     surface_epoch: u64,
     on_device_lost: Option<DeviceLostHandler>,
-    max_viewport_dims: Option<[u32; 2]>,
+    atlas_viewport: gpu_target::AtlasViewportConfig,
 }
 
 /// What a host runs when the device it handed a [`WgpuRenderer`] is lost,
@@ -225,7 +225,7 @@ impl WgpuRenderer {
             renderer_epoch: 0,
             surface_epoch: 0,
             on_device_lost: None,
-            max_viewport_dims: None,
+            atlas_viewport: gpu_target::AtlasViewportConfig::default(),
         }
     }
 
@@ -238,7 +238,13 @@ impl WgpuRenderer {
     /// Bounds layer-surface atlas viewports on later `init_gpu` calls to at
     /// most `max_viewport_dims`, intersected with the device's own limits.
     pub fn set_max_viewport_dims(&mut self, max_viewport_dims: Option<[u32; 2]>) {
-        self.max_viewport_dims = max_viewport_dims;
+        self.atlas_viewport.max_viewport_dims = max_viewport_dims;
+    }
+
+    /// Chooses whether layer-surface atlas passes on later `init_gpu` calls
+    /// may set a viewport larger than the atlas attachment.
+    pub fn set_atlas_viewport_bounds(&mut self, bounds: Option<AtlasViewportBounds>) {
+        self.atlas_viewport.bounds = bounds;
     }
 
     fn sync_gpu_renderer(&self) -> Option<&GpuRenderer> {
@@ -306,7 +312,7 @@ impl WgpuRenderer {
             self.renderer_epoch,
             pipeline_compilation,
             self.on_device_lost.clone(),
-            self.max_viewport_dims,
+            self.atlas_viewport,
         )
     }
 

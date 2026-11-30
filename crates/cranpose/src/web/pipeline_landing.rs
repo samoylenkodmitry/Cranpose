@@ -64,6 +64,7 @@ pub(crate) struct GpuTarget {
     pub(crate) downlevel: wgpu::DownlevelFlags,
     // The size of the canvas's drawing buffer, in pixels.
     pub(crate) surface_size: (u32, u32),
+    pub(crate) atlas_viewport_bounds: cranpose_render_wgpu::AtlasViewportBounds,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -161,6 +162,7 @@ impl PipelineLanding {
     // Installs a new GPU renderer on the target.
     pub(crate) fn install(&self, renderer: &mut WgpuRenderer) {
         let target = self.target.borrow();
+        renderer.set_atlas_viewport_bounds(Some(target.atlas_viewport_bounds));
         renderer.init_gpu(cranpose_render_wgpu::GpuTarget {
             device: Arc::clone(&target.device),
             queue: Arc::clone(&target.queue),

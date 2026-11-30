@@ -3,7 +3,7 @@ use std::rc::Rc;
 use smallvec::SmallVec;
 
 use super::BatchMember;
-use crate::{gpu_stats::FrameStats, offscreen::OffscreenTarget};
+use crate::{gpu_stats::FrameStats, gpu_target::AtlasViewportBounds, offscreen::OffscreenTarget};
 
 const ATLAS_SIZE_STEP: u32 = 16;
 
@@ -84,6 +84,7 @@ const SHRINK_FRAMES: u32 = 480;
 pub(crate) struct SurfaceAtlases {
     format: wgpu::TextureFormat,
     limit: u32,
+    viewport_bounds: AtlasViewportBounds,
     shelf_width: u32,
     slots: SmallVec<[AtlasSlot; 2]>,
     next_slot: usize,
@@ -133,20 +134,38 @@ impl AtlasSlot {
     }
 }
 
+fn default_atlas_viewport_bounds(adapter_backend: wgpu::Backend) -> AtlasViewportBounds {
+    #[cfg(target_arch = "wasm32")]
+    if adapter_backend == wgpu::Backend::BrowserWebGpu {
+        return AtlasViewportBounds::WithinTarget;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = adapter_backend;
+    AtlasViewportBounds::FixedLimit
+}
+
 impl SurfaceAtlases {
     pub(crate) fn new(
         init: &crate::gpu_target::GpuRendererInit,
         format: wgpu::TextureFormat,
     ) -> Self {
         let device = &init.target.device;
-        let viewport_dims = match (device.max_viewport_dims(), init.max_viewport_dims) {
+        let viewport_dims = match (
+            device.max_viewport_dims(),
+            init.atlas_viewport.max_viewport_dims,
+        ) {
             (Some([dw, dh]), Some([cw, ch])) => Some([dw.min(cw), dh.min(ch)]),
             (device_dims, cap_dims) => device_dims.or(cap_dims),
         };
         let limit = atlas_limit(device.limits().max_texture_dimension_2d, viewport_dims);
+        let viewport_bounds = init
+            .atlas_viewport
+            .bounds
+            .unwrap_or_else(|| default_atlas_viewport_bounds(init.target.adapter_backend));
         Self {
             format,
             limit,
+            viewport_bounds,
             shelf_width: 0,
             slots: SmallVec::new(),
             next_slot: 0,
@@ -156,6 +175,17 @@ impl SurfaceAtlases {
 
     pub(super) fn limit(&self) -> u32 {
         self.limit
+    }
+
+    pub(super) fn pass_viewport(&self, target: (u32, u32)) -> (u32, u32) {
+        match self.viewport_bounds {
+            AtlasViewportBounds::FixedLimit => (self.limit, self.limit),
+            AtlasViewportBounds::WithinTarget => target,
+        }
+    }
+
+    pub(crate) fn viewport_bounds(&self) -> AtlasViewportBounds {
+        self.viewport_bounds
     }
 
     // The width the members of `group` pack into: the width earlier frames
