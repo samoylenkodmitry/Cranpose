@@ -677,6 +677,12 @@ steady-ledger *args:
 bench-occlusion-cut-scan *args:
     cargo bench -p cranpose-render-wgpu --bench occlusion_cut_scan -- {{args}}
 
+# Scrolled column of charts and hoverable text rows (#2576): wheel scroll
+# without synthetic hover or Canvas redraws, and animated translucent curves
+# without CPU coverage-mask fallback. Nightly runs it.
+bench-scrolled-charts *args:
+    cargo bench -p cranpose-app-shell --bench scrolled_charts -- {{args}}
+
 # Video playback steady-frame 0-allocation and 100-swipe vertical feed memory gate.
 test-player-memory:
     cargo test --locked --profile ci -p cranpose --features desktop,renderer-wgpu,video --test player_memory -- --nocapture

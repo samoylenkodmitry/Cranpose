@@ -6,6 +6,7 @@ mod dispatch_stop;
 pub(crate) mod extra_pointers;
 pub(crate) mod key_activation;
 mod key_navigation;
+mod pointer_claim;
 mod pointer_press;
 mod rotary_scroll;
 
@@ -83,7 +84,14 @@ where
                 break;
             }
         }
+        drop(applier);
         event.finish_post_dispatch();
+        if !matches!(
+            event.kind,
+            PointerEventKind::Cancel | PointerEventKind::Exit
+        ) {
+            self.apply_pending_pointer_claim();
+        }
     }
 
     fn dispatch_to_hits(
@@ -602,6 +610,19 @@ where
         self.pointer_scrolled(delta.x, delta.y)
     }
 
+    /// Places the cursor at `(x, y)` without sending hover enter, exit or
+    /// move events, then dispatches `wheel` through
+    /// [`wheel_scrolled`](Self::wheel_scrolled).
+    ///
+    /// Platforms whose wheel events carry coordinates must use this instead
+    /// of `set_cursor + wheel_scrolled`: calling `set_cursor` on every wheel
+    /// sample while the pointer sits still synthesizes hover enter, move and
+    /// exit events for every item scrolling past under the stationary cursor.
+    pub fn wheel_scrolled_at(&mut self, x: f32, y: f32, wheel: WheelScroll) -> bool {
+        self.surface_mut().cursor = (x, y);
+        self.wheel_scrolled(wheel)
+    }
+
     /// Dispatches a mouse wheel / trackpad scroll event to hovered pointer handlers.
     ///
     /// Returns `true` if a handler consumed the event.
@@ -687,34 +708,6 @@ where
             })
         };
         self.route_drag_and_drop();
-    }
-
-    /// Gives the press that `pointer` holds to `node` alone, as a long press does once it
-    /// fires: every handler under the press sees it cancelled, the other
-    /// handlers on `node` too, so a button does not click when the press
-    /// ends, and the rest of the press reaches `node` alone. Does nothing on
-    /// a surface whose press does not reach `node`.
-    pub(crate) fn give_press_to(&mut self, node: NodeId, pointer: PointerId) {
-        let holds = self
-            .surface()
-            .hit_path_tracker
-            .get_path(pointer)
-            .is_some_and(|paths| paths.iter().any(|path| path.contains(&node)));
-        if !holds {
-            return;
-        }
-        let event_time = self.shell.app.realtime_pointer_event_time(None);
-        let targets = self.resolve_gesture_targets(pointer);
-        self.surface_mut()
-            .hit_path_tracker
-            .add_hit_path(pointer, vec![vec![node]]);
-        let cursor = self.pointer_position(pointer);
-        let event = self
-            .pointer_event(PointerEventKind::Cancel, cursor, cursor, event_time)
-            .with_source(self.surface().pointer_source)
-            .with_id(pointer);
-        let _event_handler = enter_event_handler_scope();
-        let _ = run_in_mutable_snapshot(|| self.dispatch_targets(targets, event, Stop::Never));
     }
 
     fn route_drag_and_drop(&mut self) {
@@ -1479,6 +1472,11 @@ where
     /// Primary-surface form of [`SurfaceMut::wheel_scrolled`].
     pub fn wheel_scrolled(&mut self, wheel: WheelScroll) -> bool {
         self.primary().wheel_scrolled(wheel)
+    }
+
+    /// Primary-surface form of [`SurfaceMut::wheel_scrolled_at`].
+    pub fn wheel_scrolled_at(&mut self, x: f32, y: f32, wheel: WheelScroll) -> bool {
+        self.primary().wheel_scrolled_at(x, y, wheel)
     }
 
     /// Primary-surface form of [`SurfaceMut::pointer_scrolled`].

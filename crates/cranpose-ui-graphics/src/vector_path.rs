@@ -189,6 +189,9 @@ impl VectorPath {
         let mut row_coverage = vec![0.0f32; width];
         let subsample_weight = 1.0 / SUBSAMPLES as f32;
         for (row, mask_row) in mask.chunks_exact_mut(width).enumerate() {
+            if !scanner.row_may_cross(row as f32) {
+                continue;
+            }
             // The pixels some span reached; the others keep their zeros.
             let mut touched = width..0;
             for sub in 0..SUBSAMPLES {
@@ -277,6 +280,15 @@ impl<'a> EdgeScanner<'a> {
         }
     }
 
+    // Whether any edge could intersect the horizontal band `[row_y, row_y + 1)`.
+    fn row_may_cross(&self, row_y: f32) -> bool {
+        !self.active.is_empty()
+            || self
+                .edges
+                .get(self.next)
+                .is_some_and(|(top, _)| *top < row_y + 1.0)
+    }
+
     /// Where the edges cross the line at `sample_y`, left to right, each
     /// with its edge.
     fn crossings_at(&mut self, sample_y: f32) -> &[(f32, &'a Edge)] {
@@ -289,23 +301,37 @@ impl<'a> EdgeScanner<'a> {
             self.next += 1;
         }
         self.active.retain(|(_, edge)| sample_y < edge.bottom.y);
+        if self.active.is_empty() {
+            return &[];
+        }
         for (x, edge) in &mut self.active {
             let t = (sample_y - edge.top.y) / edge.delta.y;
             *x = edge.top.x + t * edge.delta.x;
         }
-        // Each crossing is computed once, then sorted: the order barely
-        // changes from one sample line to the next, which the sort finds in
-        // one pass. Crossings at the same x bound an empty span either way.
-        sort_by_position(&mut self.active);
+        // Crossings keep nearly the same order from one sub-scanline to the
+        // next, so insertion sort finishes in a single linear pass on almost
+        // every scanline without recursive partitioning.
+        insertion_sort_by_position(&mut self.active);
         &self.active
     }
 }
 
-// Sorts edges by the position paired with each. Tops and crossings share this
-// one sort, so the program carries one sort's code. Edges at one position bound
-// only empty spans, so their order never changes a mask.
+// Sorts edges by the position paired with each for the initial top-y order.
 fn sort_by_position(edges: &mut [(f32, &Edge)]) {
     edges.sort_unstable_by(|(a, _), (b, _)| a.total_cmp(b));
+}
+
+// Nearly-sorted crossing order for adjacent scanlines.
+fn insertion_sort_by_position(edges: &mut [(f32, &Edge)]) {
+    for index in 1..edges.len() {
+        let item = edges[index];
+        let mut at = index;
+        while at > 0 && edges[at - 1].0 > item.0 {
+            edges[at] = edges[at - 1];
+            at -= 1;
+        }
+        edges[at] = item;
+    }
 }
 
 impl PathFillRule {

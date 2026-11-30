@@ -199,7 +199,15 @@ fn handle_press(
     }
 
     if event.is_consumed() {
-        press.set(ClickPress::Idle);
+        match event.kind {
+            PointerEventKind::Down | PointerEventKind::Move | PointerEventKind::Cancel => {
+                press.set(ClickPress::Cancelled);
+            }
+            PointerEventKind::Up => {
+                press.set(ClickPress::Idle);
+            }
+            _ => {}
+        }
         return;
     }
 

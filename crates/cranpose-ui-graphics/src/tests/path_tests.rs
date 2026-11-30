@@ -505,3 +505,100 @@ fn a_path_built_in_a_dropped_paths_room_holds_only_its_own_points() {
         .as_slice()
     );
 }
+
+#[test]
+fn translucent_open_polylines_slice_into_trapezoids_without_mask_fallback() {
+    // Representative chart curve: flat horizontal stretches, slopes, and sharp
+    // spikes — 200 segments (10 s @ 50 ms step) must slice directly to GPU
+    // trapezoids with zero CPU coverage-mask images.
+    let mut curve = Path::new();
+    for step in 0..=200usize {
+        let x = step as f32 * 5.0;
+        let y = match step % 20 {
+            0..=6 => 40.0,
+            7 => 8.0,
+            8 => 58.0,
+            _ => 30.0 + ((step as f32 * 0.4).sin() * 14.0),
+        };
+        if step == 0 {
+            curve.move_to(Point::new(x, y));
+        } else {
+            curve.line_to(Point::new(x, y));
+        }
+    }
+
+    for join in [StrokeJoin::Miter, StrokeJoin::Bevel, StrokeJoin::Round] {
+        let recorded = primitives(|scope| {
+            scope.draw_path(
+                &curve,
+                Brush::solid(Color(0.2, 0.5, 0.9, 0.3)),
+                DrawStyle::Stroke(Stroke::new(1.5).with_join(join)),
+            );
+        });
+        assert!(
+            !recorded.is_empty(),
+            "translucent polyline ({join:?}) should emit primitives"
+        );
+        assert!(
+            recorded
+                .iter()
+                .all(|primitive| matches!(primitive, DrawPrimitive::Trapezoid { .. })),
+            "translucent polyline ({join:?}) must slice into trapezoids instead of falling back to CPU masks"
+        );
+    }
+}
+
+#[test]
+fn solid_vector_path_mask_reuses_bitmap_across_opacity_changes() {
+    // A step polygon with an interior upright edge always falls back to a
+    // cached Alpha8 coverage mask; changing only opacity must reuse the same
+    // ImageBitmap id and carry opacity on DrawPrimitive::Image.
+    let step = polygon(&[
+        (0.0, 0.0),
+        (20.0, 0.0),
+        (20.0, 10.0),
+        (40.0, 10.0),
+        (40.0, 30.0),
+        (0.0, 30.0),
+    ]);
+    let first = primitives(|scope| {
+        scope.draw_path(
+            &step,
+            Brush::solid(Color(0.2, 0.6, 0.9, 0.8)),
+            DrawStyle::Fill,
+        );
+    });
+    let second = primitives(|scope| {
+        scope.draw_path(
+            &step,
+            Brush::solid(Color(0.2, 0.6, 0.9, 0.3)),
+            DrawStyle::Fill,
+        );
+    });
+    let (
+        [
+            DrawPrimitive::Image {
+                image: img_a,
+                alpha: alpha_a,
+                ..
+            },
+        ],
+        [
+            DrawPrimitive::Image {
+                image: img_b,
+                alpha: alpha_b,
+                ..
+            },
+        ],
+    ) = (first.as_slice(), second.as_slice())
+    else {
+        panic!("expected cached mask images, got {first:?} and {second:?}");
+    };
+    assert_eq!(
+        img_a.id(),
+        img_b.id(),
+        "opacity animation must reuse the cached coverage mask without re-rasterizing or re-uploading"
+    );
+    assert!((*alpha_a - 0.8).abs() < 1.0e-5);
+    assert!((*alpha_b - 0.3).abs() < 1.0e-5);
+}

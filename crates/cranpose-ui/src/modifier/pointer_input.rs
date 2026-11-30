@@ -11,7 +11,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use cranpose_core::{collections::map::HashMap, hash::default};
+use cranpose_core::{NodeId, collections::map::HashMap, hash::default};
 use cranpose_foundation::{
     DelegatableNode, ModifierNode, ModifierNodeContext, ModifierNodeElement, NodeCapabilities,
     NodeState, PointerInputNode, impl_pointer_input_node,
@@ -198,6 +198,10 @@ impl PointerInputScope {
         self.state.size.get()
     }
 
+    pub(crate) fn node_id(&self) -> Rc<Cell<Option<NodeId>>> {
+        Rc::clone(&self.state.node_id)
+    }
+
     /// Runs `block` with an `AwaitPointerEventScope` and returns its result. The future that
     /// `block` returns awaits pointer events one at a time.
     pub async fn await_pointer_event_scope<R, F, Fut>(&self, block: F) -> R
@@ -248,14 +252,16 @@ struct PointerInputScopeState {
     events: RefCell<VecDeque<PointerEvent>>,
     waiting: RefCell<Option<Waker>>,
     size: Rc<Cell<Size>>,
+    node_id: Rc<Cell<Option<NodeId>>>,
 }
 
 impl PointerInputScopeState {
-    fn new(size: Rc<Cell<Size>>) -> Self {
+    fn new(size: Rc<Cell<Size>>, node_id: Rc<Cell<Option<NodeId>>>) -> Self {
         Self {
             events: RefCell::new(VecDeque::new()),
             waiting: RefCell::new(None),
             size,
+            node_id,
         }
     }
 
@@ -406,6 +412,7 @@ pub(crate) struct SuspendingPointerInputNode {
     dispatcher: PointerEventDispatcher,
     task: Option<PointerInputTask>,
     layout_size: Rc<Cell<Size>>,
+    node_id: Rc<Cell<Option<NodeId>>>,
     state: NodeState,
 }
 
@@ -421,6 +428,7 @@ impl SuspendingPointerInputNode {
                 width: 0.0,
                 height: 0.0,
             })),
+            node_id: Rc::new(Cell::new(None)),
             state: NodeState::new(),
         }
     }
@@ -441,7 +449,10 @@ impl SuspendingPointerInputNode {
     }
 
     fn start(&mut self) {
-        let state = Rc::new(PointerInputScopeState::new(Rc::clone(&self.layout_size)));
+        let state = Rc::new(PointerInputScopeState::new(
+            Rc::clone(&self.layout_size),
+            Rc::clone(&self.node_id),
+        ));
         self.dispatcher.set_state(Some(Rc::clone(&state)));
         let scope = PointerInputScope::new(state);
         let future = (self.handler)(scope);
@@ -465,12 +476,14 @@ impl Drop for SuspendingPointerInputNode {
 }
 
 impl ModifierNode for SuspendingPointerInputNode {
-    fn on_attach(&mut self, _context: &mut dyn ModifierNodeContext) {
+    fn on_attach(&mut self, context: &mut dyn ModifierNodeContext) {
+        self.node_id.set(context.node_id());
         self.start();
     }
 
     fn on_detach(&mut self) {
         self.cancel();
+        self.node_id.set(None);
     }
 
     fn on_reset(&mut self) {}

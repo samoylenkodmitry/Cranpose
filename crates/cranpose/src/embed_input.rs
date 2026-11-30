@@ -49,7 +49,6 @@ impl EmbedInput {
                 modifiers,
             } => {
                 surface.shell().set_modifiers(modifiers);
-                let moved = surface.set_cursor(x, y);
                 let scroll = WheelScroll::new(
                     Point {
                         x: delta_x,
@@ -58,7 +57,7 @@ impl EmbedInput {
                     self.uptime_millis(),
                 )
                 .with_modifiers(modifiers);
-                surface.wheel_scrolled(scroll) || moved
+                surface.wheel_scrolled_at(x, y, scroll)
             }
             SurfaceEvent::Key {
                 down,
