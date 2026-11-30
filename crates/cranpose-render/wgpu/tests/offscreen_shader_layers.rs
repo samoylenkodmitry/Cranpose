@@ -250,9 +250,9 @@ const SIZES: u32 = 20;
 // A row of `SIZES` layers that `shader` alone draws, each one texel wider
 // than the one before it.
 fn row_of_sizes(shader: &RuntimeShader) -> (LayerNode, (u32, u32)) {
-    let mut x = 0.0;
+    let mut x = 0_u32;
     let cells = (0..SIZES).map(|index| {
-        let width = 6.0 + index as f32;
+        let width = 6 + index;
         let mut cell = shader.clone();
         cell.set_float4(0, index as f32 / SIZES as f32, 0.0, 0.0, 0.0);
         let layer = GraphicsLayer {
@@ -260,8 +260,8 @@ fn row_of_sizes(shader: &RuntimeShader) -> (LayerNode, (u32, u32)) {
             ..GraphicsLayer::default()
         };
         let node = shared_test_support::layer_node(
-            Rect::from_size(cranpose_ui_graphics::Size::new(width, 12.0)),
-            ProjectiveTransform::translation(x, 0.0),
+            Rect::from_size(cranpose_ui_graphics::Size::new(width as f32, 12.0)),
+            ProjectiveTransform::translation(x as f32, 0.0),
             layer,
             Vec::new(),
         );
@@ -269,7 +269,7 @@ fn row_of_sizes(shader: &RuntimeShader) -> (LayerNode, (u32, u32)) {
         RenderNode::Layer(Box::new(node))
     });
     let cells: Vec<RenderNode> = cells.collect();
-    let size = (x as u32, 12);
+    let size = (x, 12);
     (support::page_graph(size.0, size.1, cells), size)
 }
 
@@ -287,9 +287,14 @@ fn layers_of_many_sizes_share_one_transparent_texel() {
             break;
         }
     }
-    for frame in 0..3 {
-        support::capture_graph(&mut renderer, &page, width, height);
-        let stats = renderer.last_frame_stats().expect("frame statistics");
+    let steady: Vec<_> = (0..3)
+        .map(|_| {
+            support::capture_graph(&mut renderer, &page, width, height);
+            renderer.last_frame_stats().expect("frame statistics")
+        })
+        .collect();
+    drop(renderer);
+    for (frame, stats) in steady.into_iter().enumerate() {
         assert_eq!(
             (stats.offscreen_acquires, stats.offscreen_news),
             (0, 0),
@@ -417,6 +422,10 @@ fn assert_twelve_col_shades(frame: &cranpose_render_wgpu::CapturedFrame, width: 
     for col in 0..12_u32 {
         let idx = ((12 * width + col * 20 + 10) * 4) as usize;
         let px = &frame.pixels[idx..idx + 4];
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "expected channel value is in 0..=255"
+        )]
         let expected_g = (((col % 10) as f32 + 0.5) / 10.0 * 255.0).round() as i32;
         assert_eq!(px[0], 0, "col {col} red channel");
         assert!(
@@ -487,6 +496,7 @@ fn downscaled_offscreen_shader_layers_reuse_kept_outputs_without_refills() {
     let sym_base = sym.last_frame_stats().expect("sym 12-col stats");
     let sym_ten = support::capture_graph(&mut sym, &ten_col, W, H);
     let sym_stats = sym.last_frame_stats().expect("sym 10-col stats");
+    drop(sym);
     assert_eq!(
         (sym_stats.layer_cache_misses, sym_stats.layer_cache_hits),
         (0, 10)
@@ -570,6 +580,7 @@ fn downscaled_offscreen_shader_layers_inside_offscreen_container_keep_3x_memory_
     }
     support::capture_graph_with_scale(&mut hi_dpi, &c10, W * 3, H * 3, 3.0);
     let c10_back = support::capture_graph_with_scale(&mut hi_dpi, &c10, W * 3, H * 3, 3.0);
+    drop(hi_dpi);
     support::assert_same_bytes("3x 10-col return", W * 3, &c10_ref.pixels, &c10_back.pixels);
 }
 
@@ -635,6 +646,7 @@ fn animated_downscale_press_composites_kept_shader_without_refills() {
 
     let back = support::capture_graph(&mut renderer, &frame_at(1.0), W, H);
     let back_stats = renderer.last_frame_stats().expect("scale 1.0 return stats");
+    drop(renderer);
     assert_eq!(back_stats.layer_cache_misses, 0);
     assert_eq!(back_stats.effect_applies, 0);
     support::assert_same_bytes("scale 1.0 parity", W, &rest_ref.pixels, &back.pixels);

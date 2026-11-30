@@ -98,12 +98,16 @@ pub(crate) fn cached_shader_source(
 
     if let Some(entry) = cache.iter_mut().find(|entry| entry.callsite == callsite) {
         if entry.source.as_ref() == source {
-            return (Arc::clone(&entry.source), entry.source_hash);
+            let hit = (Arc::clone(&entry.source), entry.source_hash);
+            drop(cache);
+            return hit;
         }
         let source_hash = runtime_shader_source_hash(source);
         entry.source_hash = source_hash;
         entry.source = Arc::<str>::from(source);
-        return (Arc::clone(&entry.source), entry.source_hash);
+        let hit = (Arc::clone(&entry.source), entry.source_hash);
+        drop(cache);
+        return hit;
     }
 
     let source_hash = runtime_shader_source_hash(source);
@@ -113,5 +117,6 @@ pub(crate) fn cached_shader_source(
         source_hash,
         source: Arc::clone(&shared),
     });
+    drop(cache);
     (shared, source_hash)
 }

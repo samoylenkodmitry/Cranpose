@@ -261,6 +261,7 @@ fn fractional_coverage_edge_preserves_unquantized_color_precision() {
             .capture_frame_with_scale(side, side, 1.0)
             .expect("settled capture")
     });
+    drop(renderer);
     let stroke_at = ((22 * side + 20) * 4) as usize;
     assert_eq!(
         fallback.pixels[stroke_at],
@@ -321,6 +322,7 @@ fn scaled_one_unit_rectangle_preserves_unquantized_color_precision() {
             .capture_frame_with_scale(side, side, scale)
             .expect("scaled capture")
     });
+    drop(renderer);
     let at = ((20 * side + 10) * 4) as usize;
     assert_eq!(
         settled.pixels[at],
@@ -392,6 +394,7 @@ fn rounded_clip_over_opaque_rect_preserves_unquantized_color_precision() {
             .capture_frame_with_scale(side, side, 1.0)
             .expect("rounded clip capture")
     });
+    drop(renderer);
     // Pixel (11, 16) sits on the top-left radius-12 clip arc centered at
     // (22, 22): distance sqrt(10.5^2 + 5.5^2) = 11.853, coverage 0.7141, so
     // 0.1 * 0.7141 * 255 = 18.21 -> 18 (pre-snapping 0.1 to 26/255 yields 19).

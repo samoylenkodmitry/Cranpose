@@ -17,7 +17,12 @@ fn fixture_path(name: &str) -> PathBuf {
     let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/record_path");
     if support::is_vulkan() {
         let vulkan = base.join("vulkan").join(format!("{name}.png"));
-        if vulkan.exists() || std::env::var_os(support::WRITE_GOLDENS_ENV).is_some() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "reads the test-only golden update switch"
+        )]
+        let write_goldens = std::env::var_os(support::WRITE_GOLDENS_ENV).is_some();
+        if vulkan.exists() || write_goldens {
             return vulkan;
         }
     }

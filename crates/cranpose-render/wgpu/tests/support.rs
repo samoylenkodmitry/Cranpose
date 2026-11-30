@@ -1087,6 +1087,10 @@ pub(crate) fn region_pixels(frame: &CapturedFrame, region: Rect) -> Vec<u8> {
 
 // Waits `wait` without drawing, as an app's loop waits for the time its
 // renderer names.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test helper that waits for the renderer's own frame pacing interval"
+)]
 pub(crate) fn pause(wait: Duration) {
     std::thread::sleep(wait);
 }

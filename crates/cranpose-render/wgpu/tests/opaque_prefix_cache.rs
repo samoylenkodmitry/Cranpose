@@ -567,6 +567,7 @@ fn a_point_three_page_fill_matches_between_full_and_partial_frames() {
         .render_swapchain_image_for_tests(&swapchain_tex, &swapchain_view, 0, 2, true)
         .expect("partial frame 1 renders");
     let partial_stats = renderer.last_frame_stats().expect("partial frame 1 stats");
+    drop(renderer);
     assert!(
         matches!(partial_stats.damage, FrameDamage::Part(rects) if !rects.rects().is_empty())
             && partial_stats.repainted_pixels > 0

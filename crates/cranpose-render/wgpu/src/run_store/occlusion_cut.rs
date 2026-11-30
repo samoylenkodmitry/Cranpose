@@ -217,16 +217,18 @@ impl OcclusionCut {
                     self.hide(interior, (bodies, draws), fill.as_deref_mut());
                 }
             }
-            self.keep(
-                rect,
-                KeptMeta {
-                    record: index as u32,
-                    draw: draw_index as u32,
-                    hidden: 0.0,
-                    least_hidden,
-                    shades_flat: shades_flat && brush == 0,
-                },
-            );
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "chunk record and draw indices fit in u32"
+            )]
+            let meta = KeptMeta {
+                record: index as u32,
+                draw: draw_index as u32,
+                hidden: 0.0,
+                least_hidden,
+                shades_flat: shades_flat && brush == 0,
+            };
+            self.keep(rect, meta);
         }
     }
 

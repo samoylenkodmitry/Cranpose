@@ -624,7 +624,7 @@ fn with_tab_shell<T>(
     shell.set_viewport(402.0, 120.0);
     shell.set_buffer_size(1206, 360);
     for _ in 0..3 {
-        shell.update();
+        shell.update_after_exact_interval(std::time::Duration::from_millis(16));
     }
     run(&mut shell)
 }
@@ -645,8 +645,8 @@ fn held_tab_capture_with_input(
     backdrop: TabBackdrop,
     native_input: bool,
 ) -> Vec<u8> {
-    assert!(shell.set_cursor(330.0, 61.0));
-    assert!(shell.pointer_pressed());
+    assert!(shell.set_cursor_at_event_time(330.0, 61.0, shell.exact_pointer_event_time(None)));
+    assert!(shell.pointer_pressed_at_event_time(shell.exact_pointer_event_time(None)));
     for _ in 0..240 {
         shell.update_after_exact_interval(std::time::Duration::from_millis(16));
     }
@@ -1042,8 +1042,8 @@ fn replay_tab_drag(trace: &str, mut inspect: impl FnMut(usize, f64, Rect, Rect, 
                 .expect("the first trace position parses");
             shell.set_cursor(72.333 + initial, 61.0);
             if initial != 0.0 {
-                assert!(shell.pointer_pressed());
-                assert!(shell.pointer_released());
+                assert!(shell.pointer_pressed_at_event_time(shell.exact_pointer_event_time(None)));
+                assert!(shell.pointer_released_at_event_time(shell.exact_pointer_event_time(None)));
                 for _ in 0..180 {
                     shell.update_after_exact_interval(std::time::Duration::from_nanos(16_666_667));
                 }
@@ -1223,7 +1223,7 @@ fn audit_tab_geometry(trace: &str, expected_counts: [usize; 4]) {
 fn settled_tab_pixels(backdrop: TabBackdrop) -> Vec<u8> {
     with_tab_shell(backdrop, |shell| {
         held_tab_capture(shell, backdrop);
-        assert!(shell.pointer_released());
+        assert!(shell.pointer_released_at_event_time(shell.exact_pointer_event_time(None)));
         for _ in 0..240 {
             shell.update_after_exact_interval(std::time::Duration::from_millis(16));
         }
@@ -1243,7 +1243,7 @@ fn settled_backdrop_replays_the_masked_foreground_pixels() {
     };
     with_tab_shell(backdrop, |shell| {
         held_tab_capture(shell, backdrop);
-        assert!(shell.pointer_released());
+        assert!(shell.pointer_released_at_event_time(shell.exact_pointer_event_time(None)));
         for _ in 0..240 {
             shell.update_after_exact_interval(std::time::Duration::from_millis(16));
         }
