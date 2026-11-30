@@ -251,6 +251,8 @@ bitflags::bitflags! {
         /// `GL_ARB_shader_image_load_store`; GLES needs `GL_NV_image_formats`
         /// (which itself depends on `GL_EXT_texture_norm16`).
         const TEXTURE_FORMAT_NORM16_STORAGE = 1 << 20;
+        /// Supports non-blocking link completion checks via `COMPLETION_STATUS_KHR`.
+        const PARALLEL_SHADER_COMPILE = 1 << 21;
     }
 }
 

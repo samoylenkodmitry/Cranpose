@@ -1043,6 +1043,9 @@ fn future_request_device(
             // `Surface::get_capabilities` can report `Rgba16Float` truthfully.
             rgba16float_probe::probe_rgba16float_canvas_support(&device);
 
+            let is_webkit = browser_is_webkit();
+            let supports_transient_attachment = browser_supports_transient_attachment(is_webkit);
+
             (
                 WebDevice {
                     inner: device,
@@ -1050,6 +1053,8 @@ fn future_request_device(
                     error_scope_count: Rc::new(Cell::new(0)),
                     background_pipelines: Rc::default(),
                     background_compiles: Rc::default(),
+                    supports_transient_attachment,
+                    serializes_background_compiles: is_webkit,
                     #[cfg(feature = "portable-wgsl")]
                     handle_lets: portable_wgsl::browser_has_handle_lets(),
                 }
@@ -1264,6 +1269,52 @@ pub fn get_browser_gpu_property(
     Ok(DefinedNonNullJsValue::new(maybe_undefined_gpu))
 }
 
+fn browser_user_agent() -> Option<String> {
+    let global: Global = js_sys::global().unchecked_into();
+    if !global.window().is_undefined() {
+        global
+            .unchecked_into::<web_sys::Window>()
+            .navigator()
+            .user_agent()
+            .ok()
+    } else if !global.worker().is_undefined() {
+        global
+            .unchecked_into::<web_sys::WorkerGlobalScope>()
+            .navigator()
+            .user_agent()
+            .ok()
+    } else {
+        None
+    }
+}
+
+fn browser_is_webkit() -> bool {
+    let Some(agent) = browser_user_agent() else {
+        return false;
+    };
+    agent.contains("AppleWebKit")
+        && !agent.contains("Chrome")
+        && !agent.contains("Chromium")
+        && !agent.contains("Android")
+}
+
+fn browser_supports_transient_attachment(is_webkit: bool) -> bool {
+    if is_webkit {
+        // WebKit WebGPU crashes its GPU process (`kIOGPUCommandBufferCallbackErrorInvalidResource`)
+        // when a `TRANSIENT_ATTACHMENT` texture is referenced across a multi-command-buffer
+        // `queue.submit` batch.
+        return false;
+    }
+    let Ok(usage) = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("GPUTextureUsage"))
+    else {
+        return false;
+    };
+    js_sys::Reflect::get(&usage, &JsValue::from_str("TRANSIENT_ATTACHMENT"))
+        .ok()
+        .and_then(|value| value.as_f64())
+        .is_some_and(|value| value as u32 == wgt::TextureUsages::TRANSIENT_ATTACHMENT.bits())
+}
+
 #[derive(Debug, Clone)]
 pub struct WebAdapter {
     pub(crate) inner: webgpu_sys::GpuAdapter,
@@ -1284,6 +1335,12 @@ pub struct WebDevice {
     /// The pipelines compiling in the background that have neither compiled
     /// nor failed yet, taken or not.
     background_compiles: Rc<Cell<u32>>,
+    /// Whether `GPUTextureUsage.TRANSIENT_ATTACHMENT` is safe to pass on this
+    /// browser.
+    supports_transient_attachment: bool,
+    /// Whether this browser serializes `createRenderPipelineAsync` on its GPU
+    /// process queue (WebKit / Safari).
+    serializes_background_compiles: bool,
     /// The browser's WGSL compiler accepts a `let` that names a texture or a
     /// sampler (the `texture_and_sampler_let` language feature).
     #[cfg(feature = "portable-wgsl")]
@@ -1447,11 +1504,27 @@ pub struct WebPipelineLayout {
 pub struct WebRenderPipeline {
     /// Empty for a pipeline compiling in the background until it compiled.
     pub(crate) inner: Rc<OnceCell<webgpu_sys::GpuRenderPipeline>>,
+    /// Whether background compilation has settled (either compiled or failed).
+    settled: Rc<Cell<bool>>,
     /// Whether a pass left out a draw while the pipeline compiled in the
     /// background.
     left_out: Rc<Cell<bool>>,
     /// Unique identifier for this RenderPipeline.
     ident: crate::cmp::Identifier,
+}
+
+impl WebRenderPipeline {
+    pub(crate) fn is_ready(&self) -> bool {
+        self.inner.get().is_some()
+    }
+
+    pub(crate) fn await_ready(&self) -> bool {
+        if self.settled.get() || self.inner.get().is_some() {
+            return true;
+        }
+        self.left_out.set(true);
+        false
+    }
 }
 
 /// A pipeline compiling in the background: the promise that settles once it
@@ -1915,6 +1988,32 @@ impl WebDevice {
     /// See `Device::compiles_in_background`.
     pub(crate) fn compiles_in_background(&self) -> bool {
         self.background_compiles.get() > 0
+    }
+
+    /// See `Device::serializes_background_compiles`.
+    pub(crate) fn serializes_background_compiles(&self) -> bool {
+        self.serializes_background_compiles
+    }
+
+    /// See `Device::when_background_compiles_idle`.
+    pub(crate) fn when_background_compiles_idle(
+        &self,
+    ) -> Option<impl Future<Output = ()> + 'static> {
+        let background = self.background_pipelines.borrow();
+        let pending = background.as_ref()?;
+        let active = js_sys::Array::new();
+        for pipeline in pending {
+            if !pipeline.settled.get() {
+                active.push(&pipeline.compiling);
+            }
+        }
+        if active.length() == 0 {
+            return None;
+        }
+        let settled = wasm_bindgen_futures::JsFuture::from(Promise::all_settled(&active));
+        Some(async move {
+            let _ = settled.await;
+        })
     }
 
     /// Turns background compiles on: see `Device::compile_pipelines_in_background`.
@@ -2512,11 +2611,11 @@ impl dispatch::DeviceInterface for WebDevice {
         // In the background the browser compiles the pipeline beside the
         // others. The pipeline draws once it compiled.
         let render_pipeline = Rc::new(OnceCell::new());
+        let settled = Rc::new(Cell::new(false));
         let left_out = Rc::new(Cell::new(false));
         if let Some(pending) = self.background_pipelines.borrow_mut().as_mut() {
             let compiling = self.inner.create_render_pipeline_async(&mapped_desc);
             let compiled = Rc::clone(&render_pipeline);
-            let settled = Rc::new(Cell::new(false));
             let settling = Rc::clone(&settled);
             let compiles = Rc::clone(&self.background_compiles);
             compiles.set(compiles.get() + 1);
@@ -2528,15 +2627,17 @@ impl dispatch::DeviceInterface for WebDevice {
                     let _ = compiled.set(pipeline?.unchecked_into());
                     Ok(JsValue::UNDEFINED)
                 }),
-                settled,
+                settled: Rc::clone(&settled),
                 left_out: Rc::clone(&left_out),
             });
         } else {
             let _ = render_pipeline.set(self.inner.create_render_pipeline(&mapped_desc).unwrap());
+            settled.set(true);
         }
 
         WebRenderPipeline {
             inner: render_pipeline,
+            settled,
             left_out,
             ident: crate::cmp::Identifier::create(),
         }
@@ -2605,10 +2706,16 @@ impl dispatch::DeviceInterface for WebDevice {
     }
 
     fn create_texture(&self, desc: &crate::TextureDescriptor<'_>) -> dispatch::DispatchTexture {
+        let usage = if self.supports_transient_attachment {
+            desc.usage
+        } else {
+            desc.usage
+                .difference(wgt::TextureUsages::TRANSIENT_ATTACHMENT)
+        };
         let mapped_desc = webgpu_sys::GpuTextureDescriptor::new_with_gpu_extent_3d_dict(
             map_texture_format(desc.format),
             &map_extent_3d(desc.size),
-            desc.usage.bits(),
+            usage.bits(),
         );
         if let Some(label) = desc.label {
             mapped_desc.set_label(label);

@@ -1768,9 +1768,8 @@ impl GpuRenderer {
             }
         }
         self.stage_frame_uploads(recorder);
-        self.pipelines.shape_pipelines.build_wanted();
         self.depth_gate.end_frame();
-        self.pipelines.compiler.end_frame(scene_motion);
+        self.pipelines.end_frame(scene_motion);
         self.viewport_uniforms.uploads.finish_frame();
         self.run_store.finish_frame();
         Ok(())

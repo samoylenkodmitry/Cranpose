@@ -655,7 +655,7 @@ pub async fn run(
     let mut webviews = super::webview::BrowserViews::default();
     #[cfg(feature = "webview")]
     let webview_canvas = canvas.clone();
-    let idle_work = super::idle_work::IdleWork::new(&app, &frame_pending);
+    let idle_work = super::idle_work::IdleWork::new(&app, &frame_pending, &request_frame);
 
     *render_loop.borrow_mut() = Some(Closure::wrap(Box::new(move || {
         let frame_started_at = web_time::Instant::now();

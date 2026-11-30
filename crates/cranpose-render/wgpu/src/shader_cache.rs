@@ -417,9 +417,10 @@ impl ShaderPipelineCache {
     }
 
     fn ready(&self, key: PipelineKey) -> bool {
-        self.pipelines
-            .get(&key)
-            .is_some_and(|slot| slot.get().is_some())
+        self.pipelines.get(&key).is_some_and(|slot| {
+            slot.get()
+                .is_some_and(|built| built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
+        })
     }
 
     fn request(
@@ -500,10 +501,27 @@ impl ShaderPipelineCache {
         specialization: DrawSpecialization<'_>,
     ) -> bool {
         if !self.compiler.is_active() {
+            #[cfg(target_arch = "wasm32")]
+            if self.factory.backend == wgpu::Backend::BrowserWebGpu {
+                let key = self.key(shader, specialization);
+                if !self
+                    .pipelines
+                    .get(&key)
+                    .is_some_and(|slot| slot.get().is_some())
+                {
+                    self.build_now(shader, specialization, key, None);
+                }
+                return self.ready(key);
+            }
             return true;
         }
         let key = self.key(shader, specialization);
-        if self.ready(key) || self.cached(key) {
+        if let Some(slot) = self.pipelines.get(&key)
+            && let Some(built) = slot.get()
+        {
+            return built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready);
+        }
+        if self.cached(key) {
             return true;
         }
         // A first screen's shared stand-in draws its materials until their

@@ -471,10 +471,18 @@ pub struct CoreDevice {
 }
 
 impl CoreDevice {
-    /// Reads the links of the GL programs no submission read yet, and
-    /// returns whether there was one.
-    pub fn read_program_links(&self) -> bool {
-        self.context.0.device_read_program_links(self.id)
+    /// Reads the links of the GL programs no submission read yet.
+    pub fn read_program_links(&self) -> crate::ProgramLinks {
+        let links = self.context.0.device_read_program_links(self.id);
+        crate::ProgramLinks {
+            read: links.read,
+            linking: links.linking,
+        }
+    }
+
+    /// Whether the GL context supports non-blocking link completion checks.
+    pub fn has_parallel_shader_compile(&self) -> bool {
+        self.context.0.device_has_parallel_shader_compile(self.id)
     }
 
     /// GL `MAX_VIEWPORT_DIMS` on the GL backend; `None` on other backends.
@@ -2455,6 +2463,13 @@ impl dispatch::PipelineLayoutInterface for CorePipelineLayout {}
 impl Drop for CorePipelineLayout {
     fn drop(&mut self) {
         self.context.0.pipeline_layout_drop(self.id)
+    }
+}
+
+impl CoreRenderPipeline {
+    /// Whether this pipeline can draw without stalling on a background link.
+    pub fn is_ready(&self) -> bool {
+        self.context.0.render_pipeline_is_ready(self.id)
     }
 }
 

@@ -2597,13 +2597,22 @@ impl Device {
         Ok(Arc::new(module))
     }
 
-    /// Reads the links of the GL programs no submission read yet, and
-    /// returns whether there was one; nothing on another backend. See
-    /// `hal::gles::Device::read_program_links`.
-    pub fn read_program_links(&self) -> bool {
+    /// Reads the links of the GL programs no submission read yet.
+    /// See `hal::gles::Device::read_program_links`.
+    pub fn read_program_links(&self) -> hal::ProgramLinks {
         #[cfg(gles)]
         if let Some(device) = self.raw().as_any().downcast_ref::<hal::gles::Device>() {
             return device.read_program_links();
+        }
+        hal::ProgramLinks::default()
+    }
+
+    /// Whether the GL context supports non-blocking link completion checks
+    /// (`KHR_parallel_shader_compile`).
+    pub fn has_parallel_shader_compile(&self) -> bool {
+        #[cfg(gles)]
+        if let Some(device) = self.raw().as_any().downcast_ref::<hal::gles::Device>() {
+            return device.has_parallel_shader_compile();
         }
         false
     }

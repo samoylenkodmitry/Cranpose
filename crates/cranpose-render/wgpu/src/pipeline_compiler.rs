@@ -5,11 +5,6 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::{self, Receiver, Sender},
 };
-#[cfg(target_arch = "wasm32")]
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
 
 use crate::frame_packet::SceneMotion;
 
@@ -190,6 +185,9 @@ pub(crate) struct PipelineCompiler {
     paced: std::rc::Rc<std::cell::RefCell<Queues>>,
     #[cfg(target_arch = "wasm32")]
     paced_landing: std::rc::Rc<PacedLanding>,
+    // Whether a paced WebGPU compile launched by this compiler is in flight.
+    #[cfg(target_arch = "wasm32")]
+    paced_async_in_flight: std::rc::Rc<std::cell::Cell<bool>>,
     // The landings of the pipelines a draw may stand in for: paced builds
     // and pipelines the browser compiled in the background.
     #[cfg(target_arch = "wasm32")]
@@ -200,117 +198,14 @@ pub(crate) struct PipelineCompiler {
     builds: WebBuilds,
 }
 
-// How a web handle builds the pipelines queued on it.
-#[cfg(target_arch = "wasm32")]
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum WebBuilds {
-    // At their first use, or at the end of a frame that has not shown whole
-    // yet.
-    #[default]
-    AtFirstUse,
-    // On WebGL, one at a time between frames (see `PipelineCompiler::paced`).
-    Paced,
-    // On WebGPU, as at first use, and its warm-ups in the page's idle
-    // periods once the browser compiles pipelines in the background.
-    WarmsInBackground,
-}
-
-// On WebGPU, the warm-ups waiting for the page's idle periods, the shader
-// modules made ahead of them, and whether the browser compiles the pipelines
-// created from now on in the background: until it does, creating one holds
-// the page until it compiled.
-#[cfg(target_arch = "wasm32")]
-#[derive(Default)]
-struct BackgroundWarmUps {
-    compiling_in_background: std::cell::Cell<bool>,
-    modules: std::cell::RefCell<VecDeque<Job>>,
-    jobs: std::cell::RefCell<VecDeque<Job>>,
-}
-
-// On WebGL, whether the browser's GPU process is still on the frame that
-// ran the last paced build, that build's link among the frame's work,
-// whether the next submit is to watch for it, and the moving frames a
-// demanded build has waited since the last build.
 #[cfg(any(target_arch = "wasm32", test))]
-#[derive(Default)]
-pub(crate) struct PacedLanding {
-    in_flight: Arc<AtomicBool>,
-    watch: std::cell::Cell<bool>,
-    moving_frames: std::cell::Cell<u32>,
-}
-
-// The moving frames a demanded paced build waits for a still one at most: a
-// scene that never stands still, as an endless animation keeps it, gets its
-// pipelines one per this many frames.
+mod web_pacing;
+#[cfg(test)]
+pub(crate) use web_pacing::MOVING_FRAMES_PER_BUILD;
 #[cfg(any(target_arch = "wasm32", test))]
-const MOVING_FRAMES_PER_BUILD: u32 = 60;
-
-#[cfg(any(target_arch = "wasm32", test))]
-impl PacedLanding {
-    pub(crate) fn may_build(&self) -> bool {
-        !self.in_flight.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn built(&self) {
-        self.in_flight.store(true, Ordering::Release);
-        self.watch.set(true);
-        self.moving_frames.set(0);
-    }
-
-    // Notes the end of a frame whose scene moved: whether `demanded` builds
-    // have waited `MOVING_FRAMES_PER_BUILD` such frames, so the next runs.
-    pub(crate) fn waited_out(&self, demanded: bool) -> bool {
-        let frames = if demanded {
-            self.moving_frames.get() + 1
-        } else {
-            0
-        };
-        self.moving_frames.set(frames);
-        frames >= MOVING_FRAMES_PER_BUILD
-    }
-
-    // A build run while the page draws no frames: an empty submit places the
-    // fence that tells when the GPU process has linked it, which no frame's
-    // submit does now.
-    pub(crate) fn built_between_frames(&self, queue: &wgpu::Queue) {
-        self.built();
-        crate::frame_graph::submit_nothing::submit_nothing(queue);
-        self.watch(queue);
-    }
-
-    // Called after a frame that submitted nothing, as one that keeps the
-    // stand-ins of the frame before: for a build it ran, an empty submit
-    // places the fence, and while a build is in flight a poll does the
-    // maintenance that no submit does then.
-    pub(crate) fn watch_unsubmitted(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        if self.watch.get() {
-            crate::frame_graph::submit_nothing::submit_nothing(queue);
-        } else if !self.may_build() && device.poll(wgpu::PollType::Poll).is_err() {
-            log::debug!("[pipeline-compiler] the poll for the last paced build failed");
-        }
-        self.watch(queue);
-    }
-
-    // Called after a submit: once the GPU has done the work submitted so far,
-    // a later submit's maintenance lets the next build run.
-    pub(crate) fn watch(&self, queue: &wgpu::Queue) {
-        if self.watch.replace(false) {
-            let in_flight = Arc::clone(&self.in_flight);
-            queue.on_submitted_work_done(move || {
-                in_flight.store(false, Ordering::Release);
-            });
-        }
-    }
-}
-
-/// On the web, the frame drawn while none has shown whole yet, and the builds
-/// it holds back to its end.
+pub(crate) use web_pacing::PacedLanding;
 #[cfg(target_arch = "wasm32")]
-#[derive(Default)]
-struct FirstFrame {
-    drawing: std::cell::Cell<bool>,
-    held: std::cell::RefCell<Vec<Job>>,
-}
+use web_pacing::{BackgroundWarmUps, FirstFrame, WebBuilds};
 
 /// The jobs waiting for a compiler thread, or on WebGL for a frame's end, per lane.
 #[derive(Default)]
@@ -346,6 +241,11 @@ impl Queues {
             self.demanded.pop_front()
         };
         demanded.or_else(|| warm_ups.then(|| self.warm_up.pop_front()).flatten())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn is_empty(&self) -> bool {
+        self.demanded.is_empty() && self.warm_up.is_empty()
     }
 }
 
@@ -635,11 +535,14 @@ impl PipelineCompiler {
         not(target_arch = "wasm32"),
         expect(unused_variables, reason = "native builds compile on threads")
     )]
-    pub(crate) fn paced(&self, backend: wgpu::Backend) -> Self {
+    pub(crate) fn paced(&self, backend: wgpu::Backend, device: &wgpu::Device) -> Self {
         #[cfg(target_arch = "wasm32")]
         {
             let builds = match backend {
                 wgpu::Backend::Gl => WebBuilds::Paced,
+                wgpu::Backend::BrowserWebGpu if device.serializes_background_compiles() => {
+                    WebBuilds::Paced
+                }
                 wgpu::Backend::BrowserWebGpu => WebBuilds::WarmsInBackground,
                 _ => WebBuilds::AtFirstUse,
             };
@@ -695,13 +598,13 @@ impl PipelineCompiler {
     }
 
     /// Ends the drawing frame: queues the jobs it held on [`CompileLane::Later`] behind the
-    /// warm-ups, or on the web runs the jobs a first frame held, and on WebGL the next one
-    /// waiting as the frame's `scene_motion` allows (see [`Self::paced`]).
+    /// warm-ups, or on the web runs the jobs a first frame held, and on paced web backends the
+    /// next one waiting as the frame's `scene_motion` allows (see [`Self::paced`]).
     #[cfg_attr(
         not(target_arch = "wasm32"),
         expect(unused_variables, reason = "threads build ahead whatever the frame")
     )]
-    pub(crate) fn end_frame(&self, scene_motion: SceneMotion) {
+    pub(crate) fn end_frame(&self, scene_motion: SceneMotion, device: &wgpu::Device) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(workers) = self.workers.as_ref() {
             let mut later = workers.later.lock().unwrap_or_else(PoisonError::into_inner);
@@ -717,91 +620,7 @@ impl PipelineCompiler {
             workers.pool.queued.notify_all();
         }
         #[cfg(target_arch = "wasm32")]
-        {
-            if self.first_frame.drawing.replace(false) {
-                let held = std::mem::take(&mut *self.first_frame.held.borrow_mut());
-                for job in held {
-                    job();
-                }
-            }
-            // A link is read at the first submit that draws with it, so the
-            // page goes on and runs the next paced build a frame later while
-            // the GPU process still links the last: in Chrome on a Mate 20 X
-            // six glass and blur links piled up there, and the first frame
-            // drawing with one waited 790 ms for all six. The next build waits
-            // until the GPU process has done the frame that ran the last.
-            let warm_ups = match scene_motion {
-                SceneMotion::Still => Some(true),
-                SceneMotion::Moving => {
-                    let demanded = !self.paced.borrow().demanded.is_empty();
-                    self.paced_landing.waited_out(demanded).then_some(false)
-                }
-                SceneMotion::Held => None,
-            };
-            let paced = warm_ups
-                .filter(|_| self.paced_landing.may_build())
-                .and_then(|warm_ups| self.paced.borrow_mut().next(warm_ups, true));
-            if let Some(job) = paced {
-                job();
-                self.paced_landing.built();
-                self.note_landing();
-            }
-        }
-    }
-
-    // While the page draws no frames: once the GPU process has linked the
-    // last paced build, reads its link, and in the next idle period runs the
-    // next build, as a still frame runs one at its end. In Chrome on a Mate
-    // 20 X the 24 warm-ups a tab bar asked for, its first tap's nine glass
-    // programs among them, waited 5 s for a frame, and the tap then linked
-    // those nine, a stall each. On WebGPU, once the browser compiles in the
-    // background, runs the next warm-up when no pipeline compiles there.
-    // Whether a build, a link read or a warm-up still waits.
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn build_while_idle(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
-        // No frame's submit notices the last build's landing now.
-        let _ = device.poll(wgpu::PollType::Poll);
-        if !self.paced_landing.may_build() {
-            return true;
-        }
-        // Read now, the links cost their replies; read by the first frame
-        // drawing with them, they cost a tap's frame 113 ms on the Mate. With
-        // the next build in the same idle period, the Mate's page once missed
-        // a frame by 67 ms.
-        if device.read_program_links() {
-            return true;
-        }
-        let job = self.paced.borrow_mut().next(true, true);
-        if let Some(job) = job {
-            job();
-            self.paced_landing.built_between_frames(queue);
-            self.note_landing();
-            return true;
-        }
-        let warm_ups = &self.background_warm_ups;
-        if !warm_ups.compiling_in_background.get() {
-            return false;
-        }
-        let module = warm_ups.modules.borrow_mut().pop_front();
-        if let Some(module) = module {
-            module();
-            return true;
-        }
-        if warm_ups.jobs.borrow().is_empty() {
-            return false;
-        }
-        // One at a time, after the frames' own pipelines: on a Galaxy Tab
-        // S7+ twenty warm-ups made within 0.4 s compiled over the next 4.5 s,
-        // the tab's own pipelines landed 200-300 ms later, and the frame they
-        // redrew missed its vsync.
-        if device.compiles_in_background() {
-            return true;
-        }
-        let job = warm_ups.jobs.borrow_mut().pop_front();
-        if let Some(job) = job {
-            job();
-        }
-        true
+        self.end_frame_web(scene_motion, device);
     }
 
     // After a frame's submit: when a frame ran a paced build, the next one

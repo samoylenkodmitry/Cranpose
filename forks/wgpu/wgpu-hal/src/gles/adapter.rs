@@ -729,6 +729,30 @@ impl super::Adapter {
             super::PrivateCapabilities::TEXTURE_FORMAT_NORM16_STORAGE,
             supports_16bit_norm_storage,
         );
+        let parallel_shader_compile = {
+            #[cfg(Emscripten)]
+            {
+                extensions.contains("KHR_parallel_shader_compile")
+                    && unsafe {
+                        super::emscripten::enable_extension(
+                            c"KHR_parallel_shader_compile".to_str().unwrap(),
+                        )
+                    }
+            }
+            #[cfg(webgl)]
+            {
+                extensions.contains("KHR_parallel_shader_compile")
+            }
+            #[cfg(native)]
+            {
+                extensions.contains("GL_KHR_parallel_shader_compile")
+                    || extensions.contains("GL_ARB_parallel_shader_compile")
+            }
+        };
+        private_caps.set(
+            super::PrivateCapabilities::PARALLEL_SHADER_COMPILE,
+            parallel_shader_compile,
+        );
 
         // GLSL ES 3.10+ / GLSL 4.30+ natively support coherent/volatile qualifiers
         // on storage buffers. These were introduced alongside storage buffer support.

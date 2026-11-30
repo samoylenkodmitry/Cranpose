@@ -216,6 +216,11 @@ impl RendererPipelines {
         self.compiler.compile_in_background();
     }
 
+    pub(crate) fn end_frame(&mut self, scene_motion: crate::frame_packet::SceneMotion) {
+        self.shape_pipelines.build_wanted();
+        self.compiler.end_frame(scene_motion, &self.device);
+    }
+
     // How many times pipelines landed that a draw may stand in for: a
     // stand-in drawn at the same count draws the same pixels. The
     // compiler's threads count their builds; on the web the compiler
@@ -847,12 +852,19 @@ impl RendererPipelines {
     /// this frame drew one.
     pub(super) fn placeholder_awaits_frame(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(landing) = &self.landing {
-            return landing.landed()
-                || self.stand_ins.deferred.get() == Some(Deferral::NextFrame)
-                || (self.drew_placeholder.get() && !landing.has_wake());
+        {
+            if let Some(landing) = &self.landing {
+                return landing.landed()
+                    || self.stand_ins.deferred.get() == Some(Deferral::NextFrame)
+                    || (self.drew_placeholder.get() && !landing.has_wake());
+            }
+            self.drew_placeholder.get()
         }
-        self.drew_placeholder.get()
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.stand_ins.deferred.get() == Some(Deferral::NextFrame)
+                || (self.drew_placeholder.get() && self.landings() != self.built_at_frame_start)
+        }
     }
 
     /// Whether the last frame drew a placeholder and pipelines are still

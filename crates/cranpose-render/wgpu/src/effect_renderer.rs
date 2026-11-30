@@ -911,7 +911,7 @@ impl EffectRenderer {
             offscreen_pool: OffscreenPool::new(device, surface_format),
             shader_cache: ShaderPipelineCache::new(
                 device,
-                compiler.paced(adapter_backend),
+                compiler.paced(adapter_backend, device),
                 pipeline_cache.clone(),
                 adapter_backend,
                 surface_format,
@@ -920,7 +920,7 @@ impl EffectRenderer {
             ),
             blurs: BlurPipelines::new(
                 blur_shader,
-                &compiler,
+                compiler.paced(adapter_backend, device),
                 pipeline_cache.clone(),
                 recorder.clone(),
                 surface_format,
