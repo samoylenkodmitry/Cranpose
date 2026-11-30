@@ -14,7 +14,11 @@ use cranpose_app_shell::{TouchRouter, TouchSample};
 use cranpose_core::{MutableState, rememberMutableStateOf};
 use cranpose_render_wgpu::FreshFillLimit;
 use cranpose_services::{HapticsRef, local_haptics};
-use cranpose_ui::{EdgeInsets, PointerSource, Size, local_safe_area_insets};
+use cranpose_ui::{
+    EdgeInsets, PointerSource, Size,
+    clipboard_session::{PlatformClipboard, set_platform_clipboard},
+    local_safe_area_insets,
+};
 
 use crate::{
     AppSettings, GpuContext, GuestView, GuestViewError,
@@ -51,6 +55,10 @@ pub(crate) trait KeyboardWindow: Sized + 'static {
 
     // The haptics the board reads through `local_haptics`.
     fn haptics() -> HapticsRef;
+
+    // The system clipboard the board reads and writes through
+    // `local_clipboard`.
+    fn clipboard() -> Rc<dyn PlatformClipboard>;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -252,6 +260,9 @@ impl<W: KeyboardWindow> KeyboardState<W> {
                     self.root(keyboard.content),
                 )?;
                 view.shell().set_frame_waker(W::request_frame);
+                view.shell()
+                    .app_context()
+                    .enter(|| set_platform_clipboard(W::clipboard()));
                 (view.shell().renderer()).set_fresh_fill_limit(W::FRESH_FILL_LIMIT);
                 *slot = Some(Host {
                     gpu,

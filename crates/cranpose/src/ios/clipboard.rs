@@ -7,7 +7,12 @@ use objc2_foundation::NSString;
 use objc2_ui_kit::UIPasteboard;
 
 pub(crate) fn register() {
-    set_platform_clipboard(Rc::new(IosClipboard));
+    set_platform_clipboard(platform());
+}
+
+// The general pasteboard. A keyboard reads it only with full access.
+pub(crate) fn platform() -> Rc<dyn PlatformClipboard> {
+    Rc::new(IosClipboard)
 }
 
 struct IosClipboard;

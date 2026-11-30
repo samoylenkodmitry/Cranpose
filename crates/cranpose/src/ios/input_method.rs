@@ -13,12 +13,13 @@
 use std::{
     ffi::{CString, c_char, c_int, c_void},
     num::NonZeroU32,
+    rc::Rc,
     time::Duration,
 };
 
 use cranpose_render_wgpu::FreshFillLimit;
 use cranpose_services::{HapticsRef, default_haptics};
-use cranpose_ui::Size;
+use cranpose_ui::{Size, clipboard_session::PlatformClipboard};
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::{
     ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send,
@@ -121,6 +122,10 @@ impl KeyboardWindow for KeyboardLayer {
     // grants it in Settings. Without it the generators play nothing.
     fn haptics() -> HapticsRef {
         default_haptics()
+    }
+
+    fn clipboard() -> Rc<dyn PlatformClipboard> {
+        super::clipboard::platform()
     }
 }
 

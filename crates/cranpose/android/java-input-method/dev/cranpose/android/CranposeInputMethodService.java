@@ -1,5 +1,7 @@
 package dev.cranpose.android;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.res.Configuration;
 import android.inputmethodservice.InputMethodService;
 import android.os.Build;
@@ -354,6 +356,30 @@ public class CranposeInputMethodService extends InputMethodService
         int key = offset < 0 ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT;
         for (int step = 0; step < Math.abs(offset); step++) {
             service.sendDownUpKeyEvents(key);
+        }
+    }
+
+    /** The text of the clipboard's first item, or null when it holds none. */
+    static String clipboardText() {
+        CranposeInputMethodService service = current;
+        ClipboardManager manager = service == null ? null : service.getSystemService(ClipboardManager.class);
+        if (manager == null || !manager.hasPrimaryClip()) {
+            return null;
+        }
+        ClipData clip = manager.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) {
+            return null;
+        }
+        CharSequence text = clip.getItemAt(0).coerceToText(service);
+        return text == null ? null : text.toString();
+    }
+
+    /** Puts {@code text} on the clipboard. */
+    static void setClipboardText(String text) {
+        CranposeInputMethodService service = current;
+        ClipboardManager manager = service == null ? null : service.getSystemService(ClipboardManager.class);
+        if (manager != null) {
+            manager.setPrimaryClip(ClipData.newPlainText("text", text));
         }
     }
 
