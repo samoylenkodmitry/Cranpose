@@ -199,9 +199,11 @@ impl Modifier {
     #[cold]
     #[inline(never)]
     fn collect_provided_composition_locals(&self) -> Vec<ProvidedValue> {
-        self.iter_elements()
-            .flat_map(|element| element.provided_composition_locals())
-            .collect()
+        let mut provided = Vec::new();
+        for element in self.iter_elements() {
+            provided.extend(element.provided_composition_locals());
+        }
+        provided
     }
 
     // The modifier's inspector metadata, `None` when it carries none.
