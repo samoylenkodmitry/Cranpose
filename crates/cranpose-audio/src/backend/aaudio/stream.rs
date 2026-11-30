@@ -14,8 +14,15 @@ use cranpose_services::AudioError;
 use super::library::{DataCallback, Failure, Library, RawStream, StreamFunction};
 use crate::backend::hardware_position::HardwarePosition;
 
-const FORMAT_PCM_FLOAT: i32 = 2;
-const SHARING_MODE_SHARED: i32 = 1;
+pub(super) const FORMAT_UNSPECIFIED: i32 = 0;
+pub(super) const FORMAT_PCM_I16: i32 = 1;
+pub(super) const FORMAT_PCM_FLOAT: i32 = 2;
+pub(super) const FORMAT_PCM_I24_PACKED: i32 = 3;
+pub(super) const FORMAT_PCM_I32: i32 = 4;
+pub(super) const SHARING_MODE_EXCLUSIVE: i32 = 0;
+pub(super) const SHARING_MODE_SHARED: i32 = 1;
+const PERFORMANCE_MODE_NONE: i32 = 10;
+const PERFORMANCE_MODE_POWER_SAVING: i32 = 11;
 const PERFORMANCE_MODE_LOW_LATENCY: i32 = 12;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,8 +40,13 @@ impl StreamState {
 #[derive(Clone, Copy)]
 pub(super) enum Direction {
     Output,
-    // With AAudio's input preset
-    Input { preset: i32 },
+    // With AAudio's input preset, sample format, sharing mode and optional requested sample rate
+    Input {
+        preset: i32,
+        format: i32,
+        sharing: i32,
+        sample_rate: Option<i32>,
+    },
 }
 
 impl Direction {
@@ -142,6 +154,94 @@ pub(super) unsafe extern "C" fn data_callback<T: Callback>(
     }
 }
 
+// Interleaved samples handed to an input callback in the format AAudio negotiated.
+pub(super) enum RawSamples<'a> {
+    I16(&'a [i16]),
+    I24Packed(&'a [u8]),
+    I32(&'a [i32]),
+    F32(&'a [f32]),
+}
+
+// What the data callback of an input stream runs.
+pub(super) trait InputCallback {
+    fn library(&self) -> &'static Library;
+
+    fn run_input(
+        &mut self,
+        stream: &Running,
+        audio: RawSamples<'_>,
+        sample_rate: i32,
+        channels: usize,
+    ) -> bool;
+}
+
+// The data callback of an input stream whose context is a `T`.
+pub(super) unsafe extern "C" fn input_data_callback<T: InputCallback>(
+    stream: *mut RawStream,
+    user_data: *mut c_void,
+    audio_data: *mut c_void,
+    frames: i32,
+) -> i32 {
+    // SAFETY: `user_data` is the stream's context, a `T` that outlives the stream. AAudio runs the
+    // data callback on one thread at a time, and no other code reaches the context while the
+    // stream is open.
+    let context = unsafe { &mut *user_data.cast::<T>() };
+    let library = context.library();
+    // SAFETY: AAudio passes the open stream the callback runs for.
+    let (sample_rate, channels, format) = unsafe {
+        (
+            (library.stream.sample_rate)(stream),
+            (library.stream.channel_count)(stream),
+            (library.stream.format)(stream),
+        )
+    };
+    let channels = channels.max(1) as usize;
+    let samples = frames.max(0) as usize * channels;
+    if samples == 0 || audio_data.is_null() {
+        return CALLBACK_CONTINUE;
+    }
+    let raw = match format {
+        FORMAT_PCM_I16 => {
+            // SAFETY: AAudio guarantees `audio_data` points at `frames * channelCount` i16 samples
+            // for this call only, and `Stream::open` verified the stream format.
+            RawSamples::I16(unsafe {
+                std::slice::from_raw_parts(audio_data.cast::<i16>(), samples)
+            })
+        }
+        FORMAT_PCM_I24_PACKED => {
+            // SAFETY: AAudio guarantees `audio_data` points at `frames * channelCount * 3` bytes
+            // for this call only, and `Stream::open` verified the stream format.
+            RawSamples::I24Packed(unsafe {
+                std::slice::from_raw_parts(audio_data.cast::<u8>(), samples * 3)
+            })
+        }
+        FORMAT_PCM_I32 => {
+            // SAFETY: AAudio guarantees `audio_data` points at `frames * channelCount` i32 samples
+            // for this call only, and `Stream::open` verified the stream format.
+            RawSamples::I32(unsafe {
+                std::slice::from_raw_parts(audio_data.cast::<i32>(), samples)
+            })
+        }
+        FORMAT_PCM_FLOAT => {
+            // SAFETY: AAudio guarantees `audio_data` points at `frames * channelCount` f32 samples
+            // for this call only, and `Stream::open` verified the stream format.
+            RawSamples::F32(unsafe {
+                std::slice::from_raw_parts(audio_data.cast::<f32>(), samples)
+            })
+        }
+        _ => return CALLBACK_STOP,
+    };
+    let running = Running {
+        library,
+        raw: stream,
+    };
+    if context.run_input(&running, raw, sample_rate, channels) {
+        CALLBACK_CONTINUE
+    } else {
+        CALLBACK_STOP
+    }
+}
+
 struct ErrorContext {
     library: &'static Library,
     connected: Arc<AtomicBool>,
@@ -185,18 +285,28 @@ impl Stream {
         // caller vouches for `data`, and `Stream` declares the error context after the stream
         // that it closes. A stream that failed to open never calls them.
         let opened = unsafe {
-            let code = match direction {
-                Direction::Output => 0,
-                Direction::Input { .. } => 1,
+            let (code, format, sharing, sample_rate, preset) = match direction {
+                Direction::Output => (0, FORMAT_PCM_FLOAT, SHARING_MODE_SHARED, None, None),
+                Direction::Input {
+                    preset,
+                    format,
+                    sharing,
+                    sample_rate,
+                } => (1, format, sharing, sample_rate, Some(preset)),
             };
             (library.builder.set_direction)(builder, code);
-            (library.builder.set_format)(builder, FORMAT_PCM_FLOAT);
+            if format != FORMAT_UNSPECIFIED {
+                (library.builder.set_format)(builder, format);
+            }
             (library.builder.set_channel_count)(builder, channels);
+            if let Some(rate) = sample_rate {
+                (library.builder.set_sample_rate)(builder, rate);
+            }
             (library.builder.set_performance_mode)(builder, PERFORMANCE_MODE_LOW_LATENCY);
-            (library.builder.set_sharing_mode)(builder, SHARING_MODE_SHARED);
+            (library.builder.set_sharing_mode)(builder, sharing);
             // An Android older than 9 records with its default preset
-            if let (Direction::Input { preset }, Some(set_input_preset)) =
-                (direction, library.builder.set_input_preset)
+            if let (Some(preset), Some(set_input_preset)) =
+                (preset, library.builder.set_input_preset)
             {
                 set_input_preset(builder, preset);
             }
@@ -217,10 +327,17 @@ impl Stream {
             raw,
             _error: error,
         };
-        let format = stream.query(library.stream.format);
-        if format != FORMAT_PCM_FLOAT {
+        let format = stream.format();
+        let format_ok = match direction {
+            Direction::Output => format == FORMAT_PCM_FLOAT,
+            Direction::Input { .. } => matches!(
+                format,
+                FORMAT_PCM_I16 | FORMAT_PCM_I24_PACKED | FORMAT_PCM_I32 | FORMAT_PCM_FLOAT
+            ),
+        };
+        if !format_ok {
             return Err(AudioError::Backend(format!(
-                "AAudio opened the {name} stream as format {format} rather than 32-bit float"
+                "AAudio opened the {name} stream with unsupported format {format}"
             )));
         }
         Ok(stream)
@@ -253,8 +370,64 @@ impl Stream {
         self.query(self.library.stream.channel_count)
     }
 
+    pub(super) fn format(&self) -> i32 {
+        self.query(self.library.stream.format)
+    }
+
+    pub(super) fn performance_mode(&self) -> i32 {
+        self.query(self.library.stream.performance_mode)
+    }
+
+    pub(super) fn sharing_mode(&self) -> i32 {
+        self.query(self.library.stream.sharing_mode)
+    }
+
     pub(super) fn frames_per_burst(&self) -> i32 {
         self.query(self.library.stream.frames_per_burst)
+    }
+
+    pub(super) fn buffer_size_in_frames(&self) -> i32 {
+        self.query(self.library.stream.buffer_size_in_frames)
+    }
+
+    pub(super) fn buffer_capacity_in_frames(&self) -> i32 {
+        self.query(self.library.stream.buffer_capacity_in_frames)
+    }
+
+    pub(super) fn set_buffer_size_in_frames(&self, frames: i32) -> i32 {
+        // SAFETY: `raw` is this open stream.
+        unsafe { (self.library.stream.set_buffer_size_in_frames)(self.raw.as_ptr(), frames) }
+    }
+
+    pub(super) fn is_low_latency(&self) -> bool {
+        self.performance_mode() == PERFORMANCE_MODE_LOW_LATENCY
+    }
+
+    pub(super) fn format_name(&self) -> &'static str {
+        match self.format() {
+            FORMAT_PCM_I16 => "pcm_i16",
+            FORMAT_PCM_I24_PACKED => "pcm_i24_packed",
+            FORMAT_PCM_I32 => "pcm_i32",
+            FORMAT_PCM_FLOAT => "pcm_float",
+            _ => "other",
+        }
+    }
+
+    pub(super) fn performance_mode_name(&self) -> &'static str {
+        match self.performance_mode() {
+            PERFORMANCE_MODE_NONE => "none",
+            PERFORMANCE_MODE_POWER_SAVING => "power_saving",
+            PERFORMANCE_MODE_LOW_LATENCY => "low_latency",
+            _ => "other",
+        }
+    }
+
+    pub(super) fn sharing_mode_name(&self) -> &'static str {
+        match self.sharing_mode() {
+            SHARING_MODE_EXCLUSIVE => "exclusive",
+            SHARING_MODE_SHARED => "shared",
+            _ => "other",
+        }
     }
 
     // Underruns of an output stream, overruns of an input stream

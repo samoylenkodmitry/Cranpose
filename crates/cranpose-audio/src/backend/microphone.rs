@@ -28,6 +28,15 @@ pub enum InputPreset {
     /// cancellation in a browser. Core Audio, WASAPI and ALSA record the same as for
     /// [`InputPreset::VoiceRecognition`].
     VoiceCommunication,
+    /// For low-latency live voice: the platform skips echo cancellation and noise suppression
+    /// and prefers its shortest capture path. AAudio's `AAUDIO_INPUT_PRESET_VOICE_PERFORMANCE`
+    /// (falling back to [`InputPreset::VoiceRecognition`] on Android versions before 10).
+    /// Other platforms record the same as [`InputPreset::VoiceRecognition`].
+    VoicePerformance,
+    /// Default microphone input with no voice-processing preset hints. AAudio's
+    /// `AAUDIO_INPUT_PRESET_GENERIC`. Other platforms record the same as
+    /// [`InputPreset::VoiceRecognition`].
+    Generic,
 }
 
 /// What a microphone stream hands its samples to.

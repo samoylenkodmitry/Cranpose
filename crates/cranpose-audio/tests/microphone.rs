@@ -68,11 +68,20 @@ fn a_microphone_that_the_person_did_not_allow_opens_nothing() {
     // Without a device backend, a microphone that the platform allows is not supported. A build
     // with a backend would open the real microphone here.
     if !cranpose_audio::has_device_backend() {
-        let opened = backend::open_microphone(
-            Box::new(Counting { calls }),
+        for preset in [
+            InputPreset::VoiceRecognition,
             InputPreset::VoiceCommunication,
-        );
-        assert_eq!(opened.err(), Some(AudioError::Unsupported));
+            InputPreset::VoicePerformance,
+            InputPreset::Generic,
+        ] {
+            let opened = backend::open_microphone(
+                Box::new(Counting {
+                    calls: Arc::clone(&calls),
+                }),
+                preset,
+            );
+            assert_eq!(opened.err(), Some(AudioError::Unsupported));
+        }
     }
 }
 
