@@ -125,6 +125,12 @@ impl ModifierKind {
 pub(crate) type ModifierInspectorIterator<'a> = std::slice::Iter<'a, InspectorMetadata>;
 
 impl Modifier {
+    pub(super) const fn from_const_packed(packed: Packed) -> Self {
+        Self {
+            kind: ModifierKind::Packed(packed),
+        }
+    }
+
     /// This modifier followed by `next`.
     ///
     /// It takes `self`: a modifier built link by link owns its elements

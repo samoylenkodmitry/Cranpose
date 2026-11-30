@@ -13,6 +13,7 @@ mod blur;
 mod border;
 mod chain;
 mod clickable;
+mod const_modifier;
 mod coordinator_rect;
 mod drag_and_drop;
 mod draw_cache;
@@ -52,6 +53,7 @@ pub(crate) use chain::{
     InPlaceReach, InPlaceUpdate, ModifierChainHandle, ModifierChainInspectorNode,
     ModifierLocalsHandle, SharedParentData,
 };
+pub use const_modifier::__ConstModifier;
 pub(crate) use coordinator_rect::CoordinatorRect;
 use cranpose_foundation::{
     ModifierNodeElement, ProgressBarRangeInfo, SemanticsConfiguration, modifier_element,
@@ -226,6 +228,13 @@ pub(crate) fn modifier_debug_enabled() -> bool {
     }
 }
 
+/// Returns whether modifier inspector metadata recording is active.
+#[doc(hidden)]
+#[inline]
+pub fn __modifier_inspector_enabled() -> bool {
+    inspector_metadata_enabled()
+}
+
 fn inspector_metadata_enabled() -> bool {
     cfg!(any(test, feature = "inspection")) || modifier_debug_enabled()
 }
@@ -263,8 +272,10 @@ impl Default for Modifier {
 
 impl Modifier {
     /// Returns a modifier that changes nothing.
-    pub fn empty() -> Self {
-        Self::default()
+    pub const fn empty() -> Self {
+        Self {
+            kind: ModifierKind::Empty,
+        }
     }
 
     /// Creates a modifier from a custom modifier node element.

@@ -185,22 +185,25 @@ impl Plain {
     }
 
     #[inline(never)]
-    fn encode(&self, out: &mut [u32; 5]) -> (u32, usize) {
+    const fn encode(&self, out: &mut [u32; 5]) -> (u32, usize) {
         match self {
             Self::Background(Color(r, g, b, a)) => {
-                out[..4].copy_from_slice(&[r.to_bits(), g.to_bits(), b.to_bits(), a.to_bits()]);
+                out[0] = r.to_bits();
+                out[1] = g.to_bits();
+                out[2] = b.to_bits();
+                out[3] = a.to_bits();
                 (Tag::Background.code(0), 4)
             }
             Self::Corner(spec) => encode_corner(*spec, out),
             Self::Size(spec) => encode_size(spec, out),
             Self::Weight { weight, fill } => {
                 out[0] = weight.to_bits();
-                (Tag::Weight.code(u8::from(*fill)), 1)
+                (Tag::Weight.code(if *fill { 1 } else { 0 }), 1)
             }
             Self::Offset { x, y, rtl_aware } => {
                 out[0] = x.to_bits();
                 out[1] = y.to_bits();
-                (Tag::Offset.code(u8::from(*rtl_aware)), 2)
+                (Tag::Offset.code(if *rtl_aware { 1 } else { 0 }), 2)
             }
             Self::FractionalOffset(x, y) => {
                 out[0] = x.to_bits();
@@ -208,7 +211,7 @@ impl Plain {
                 (Tag::FractionalOffset.code(0), 2)
             }
             Self::Alignment(alignment) => {
-                alignment.to_words(&mut out[..1]);
+                out[0] = alignment.const_word();
                 (Tag::Alignment.code(0), 1)
             }
             Self::Fill(axis, fraction) => encode_fill(*axis, *fraction, out),
@@ -294,7 +297,7 @@ fn padding_element(spec: PaddingSpec) -> PaddingElement {
     PaddingElement::new(insets)
 }
 
-fn encode_corner(spec: CornerSpec, out: &mut [u32; 5]) -> (u32, usize) {
+const fn encode_corner(spec: CornerSpec, out: &mut [u32; 5]) -> (u32, usize) {
     match spec {
         CornerSpec::Uniform(radius) => {
             out[0] = radius.to_bits();
@@ -302,12 +305,10 @@ fn encode_corner(spec: CornerSpec, out: &mut [u32; 5]) -> (u32, usize) {
         }
         CornerSpec::Shape(shape) => {
             let r = shape.radii();
-            out[..4].copy_from_slice(&[
-                r.top_left.to_bits(),
-                r.top_right.to_bits(),
-                r.bottom_right.to_bits(),
-                r.bottom_left.to_bits(),
-            ]);
+            out[0] = r.top_left.to_bits();
+            out[1] = r.top_right.to_bits();
+            out[2] = r.bottom_right.to_bits();
+            out[3] = r.bottom_left.to_bits();
             (Tag::Corner.code(1), 4)
         }
     }
@@ -326,7 +327,7 @@ fn decode_corner(sub: u8, words: &[u32]) -> CornerSpec {
     }
 }
 
-fn encode_size(spec: &SizeSpec, out: &mut [u32; 5]) -> (u32, usize) {
+const fn encode_size(spec: &SizeSpec, out: &mut [u32; 5]) -> (u32, usize) {
     match spec {
         SizeSpec::Exact(width, height) => {
             out[0] = width.to_bits();
@@ -342,7 +343,7 @@ fn encode_size(spec: &SizeSpec, out: &mut [u32; 5]) -> (u32, usize) {
             (Tag::Size.code(2), 1)
         }
         SizeSpec::Full(size) => {
-            size.to_words(out);
+            *out = size.const_words();
             (Tag::Size.code(3), 5)
         }
     }
@@ -357,7 +358,7 @@ fn decode_size(sub: u8, words: &[u32]) -> SizeSpec {
     }
 }
 
-fn encode_fill(axis: FillAxis, fraction: f32, out: &mut [u32; 5]) -> (u32, usize) {
+const fn encode_fill(axis: FillAxis, fraction: f32, out: &mut [u32; 5]) -> (u32, usize) {
     let sub = match axis {
         FillAxis::Width => 0,
         FillAxis::Height => 1,
@@ -379,7 +380,7 @@ fn decode_fill_axis(sub: u8) -> FillAxis {
     }
 }
 
-fn encode_intrinsic(spec: IntrinsicSpec) -> u8 {
+const fn encode_intrinsic(spec: IntrinsicSpec) -> u8 {
     match spec {
         IntrinsicSpec::Width(IntrinsicSize::Min) => 0,
         IntrinsicSpec::Width(IntrinsicSize::Max) => 1,
@@ -397,7 +398,7 @@ fn decode_intrinsic(sub: u8) -> IntrinsicSpec {
     }
 }
 
-fn encode_padding(spec: PaddingSpec, out: &mut [u32; 5]) -> (u32, usize) {
+const fn encode_padding(spec: PaddingSpec, out: &mut [u32; 5]) -> (u32, usize) {
     match spec {
         PaddingSpec::Uniform(all) => {
             out[0] = all.to_bits();
@@ -412,12 +413,10 @@ fn encode_padding(spec: PaddingSpec, out: &mut [u32; 5]) -> (u32, usize) {
             (Tag::Padding.code(1), 2)
         }
         PaddingSpec::Each(insets) => {
-            out[..4].copy_from_slice(&[
-                insets.left.to_bits(),
-                insets.top.to_bits(),
-                insets.right.to_bits(),
-                insets.bottom.to_bits(),
-            ]);
+            out[0] = insets.left.to_bits();
+            out[1] = insets.top.to_bits();
+            out[2] = insets.right.to_bits();
+            out[3] = insets.bottom.to_bits();
             (Tag::Padding.code(2), 4)
         }
     }
@@ -451,18 +450,18 @@ const _: () = assert!(size_of::<Packed>() == 32);
 
 impl Packed {
     #[inline]
-    fn meta(self) -> u32 {
+    const fn meta(self) -> u32 {
         u32::from_le_bytes([self.ops[0], self.ops[1], self.ops[2], 0])
     }
 
     #[inline]
-    fn set_meta(&mut self, meta: u32) {
+    const fn set_meta(&mut self, meta: u32) {
         let bytes = meta.to_le_bytes();
         self.ops = [bytes[0], bytes[1], bytes[2]];
     }
 
     #[inline]
-    fn word_len(self) -> usize {
+    const fn word_len(self) -> usize {
         let m = self.meta();
         WORD_LEN[(m & OP_MASK) as usize] as usize
             + WORD_LEN[((m >> OP_BITS) & OP_MASK) as usize] as usize
@@ -471,7 +470,7 @@ impl Packed {
     }
 
     #[inline]
-    pub(super) fn len(self) -> usize {
+    pub(super) const fn len(self) -> usize {
         let meta = self.meta();
         if (meta >> (3 * OP_BITS)) & OP_MASK != 0 {
             4
@@ -485,11 +484,15 @@ impl Packed {
     }
 
     #[inline]
-    pub(super) fn single(plain: &Plain) -> Self {
+    pub(super) const fn single(plain: &Plain) -> Self {
         let mut buf = [0u32; 5];
         let (code, count) = plain.encode(&mut buf);
         let mut words = [0u32; PACKED_WORDS];
-        words[..count].copy_from_slice(&buf[..count]);
+        let mut i = 0;
+        while i < count {
+            words[i] = buf[i];
+            i += 1;
+        }
         let bytes = code.to_le_bytes();
         Self {
             words,
@@ -499,7 +502,7 @@ impl Packed {
     }
 
     #[inline]
-    pub(super) fn try_push(&mut self, plain: &Plain) -> bool {
+    pub(super) const fn try_push(&mut self, plain: &Plain) -> bool {
         let meta = self.meta();
         let slot = if (meta >> OP_BITS) & OP_MASK == 0 {
             1
@@ -517,7 +520,11 @@ impl Packed {
         if next_used > PACKED_WORDS {
             return false;
         }
-        self.words[used..next_used].copy_from_slice(&buf[..count]);
+        let mut i = 0;
+        while i < count {
+            self.words[used + i] = buf[i];
+            i += 1;
+        }
         self.set_meta(meta | (code << (slot * OP_BITS)));
         true
     }
