@@ -11,12 +11,12 @@ use cranpose_core::{MutableState, NodeId, State};
 
 use crate::{
     density::Density,
-    modifier::{ElementMatch, Modifier, ModifierSync},
+    modifier::{ElementMatch, Modifier},
     text::{TextLayoutOptions, TextOptions, TextOverflow, TextStyle},
     text_modifier_node::{TextModifierElement, TextModifierNode, shared_text_style},
     widgets::{
-        layout::NodeModifier,
-        nodes::{LayoutNode, layout_node::LayoutCacheInvalidation},
+        layout::{ModifierApply, NodeModifier},
+        nodes::LayoutNode,
     },
 };
 
@@ -358,9 +358,9 @@ impl NodeModifier for TextNodeModifier {
         self.modifier.provided_composition_locals()
     }
 
-    fn take_sync(&mut self) -> ModifierSync<'_> {
-        let element = self.take_element();
-        ModifierSync::WithText(&self.modifier, element)
+    fn fill_modifier(&mut self, node: &mut LayoutNode) {
+        let mut element = Some(self.take_element());
+        node.apply_modifier(&self.modifier, Some(&mut element), ModifierApply::Fill);
     }
 
     fn set_on(&mut self, node: &mut LayoutNode) {
@@ -370,16 +370,16 @@ impl NodeModifier for TextNodeModifier {
             Some(true) => node.note_last_node_updated(),
             Some(false) => {}
             None => {
-                let cache = if node
+                let mode = if node
                     .node_after(&self.modifier, ElementMatch::Structural)
                     .is_some_and(|last| self.shows_in_node(last))
                 {
-                    LayoutCacheInvalidation::Keep
+                    ModifierApply::SetKeepCache
                 } else {
-                    LayoutCacheInvalidation::Clear
+                    ModifierApply::SetClearCache
                 };
-                let element = self.take_element();
-                node.set_modifier_with_text(&self.modifier, element, cache);
+                let mut element = Some(self.take_element());
+                node.apply_modifier(&self.modifier, Some(&mut element), mode);
             }
         }
     }

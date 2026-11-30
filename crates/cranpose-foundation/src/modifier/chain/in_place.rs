@@ -23,7 +23,6 @@ thread_local! {
 }
 
 impl ReconcileScratch {
-    #[inline(never)]
     pub(super) fn take() -> Self {
         RECONCILE_SCRATCH
             .try_with(|scratch| std::mem::take(&mut *scratch.borrow_mut()))
@@ -273,6 +272,7 @@ fn build_entries<'a, I>(
 // Reconciles `chain` against `elements` followed by `tail` without boxing
 // `tail` into an `Rc` when `tail` is held by its node (`FROM_NODE`) and the
 // chain either builds fresh or updates every slot in place.
+#[inline(never)]
 pub(super) fn update_from_slice_with_tail<E: ModifierNodeElement>(
     chain: &mut ModifierNodeChain,
     elements: &[DynModifierElement],

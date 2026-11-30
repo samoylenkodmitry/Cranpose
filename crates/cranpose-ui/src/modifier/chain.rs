@@ -99,14 +99,6 @@ pub(crate) enum InPlaceReach {
     Resolved,
 }
 
-// How a layout node updates its modifier chain: from a whole modifier (with an
-// optional in-place update mask), or from a caller modifier followed by a
-// stack-held text element.
-pub(crate) enum ModifierSync<'a> {
-    Whole(&'a Modifier, Option<InPlaceUpdate>),
-    WithText(&'a Modifier, TextModifierElement),
-}
-
 /// An update in place of a modifier's chain: how far it reaches, and the
 /// elements whose nodes take it, one bit an element index.
 #[derive(Clone, Copy)]
@@ -299,34 +291,25 @@ impl ModifierChainHandle {
         self.chain.invalidate_last(context);
     }
 
-    // Applies `sync` to the chain; returns whether an in-place update ran and
-    // any modifier-local invalidations.
+    // Reconciles the chain with `modifier` and an optional stack-held text
+    // tail element, its nodes asking `context` for what they invalidate.
+    // Returns the invalidations of its modifier locals.
     #[inline(never)]
-    pub(crate) fn apply_sync(
+    pub(crate) fn update_with_resolver_and_tail(
         &mut self,
-        sync: ModifierSync<'_>,
+        modifier: &Modifier,
+        text_tail: Option<&mut Option<TextModifierElement>>,
         resolver: &mut ModifierLocalAncestorResolver<'_>,
         context: &mut BasicModifierNodeContext,
-    ) -> (bool, ModifierInvalidations) {
-        let modifier = match sync {
-            ModifierSync::Whole(modifier, in_place) => {
-                let updated = in_place
-                    .is_some_and(|update| self.update_elements_in_place(modifier, update, context));
-                if updated {
-                    return (true, ModifierInvalidations::new());
-                }
-                self.revision = PackedU64::new(next_revision());
-                self.chain
-                    .update_from_slice(modifier.as_elements(), context);
-                modifier
-            }
-            ModifierSync::WithText(modifier, text) => {
-                self.revision = PackedU64::new(next_revision());
-                self.chain
-                    .update_from_slice_with_tail(modifier.as_elements(), text, context);
-                modifier
-            }
-        };
+    ) -> ModifierInvalidations {
+        self.revision = PackedU64::new(next_revision());
+        if let Some(text) = text_tail.and_then(Option::take) {
+            self.chain
+                .update_from_slice_with_tail(modifier.as_elements(), text, context);
+        } else {
+            self.chain
+                .update_from_slice(modifier.as_elements(), context);
+        }
         #[cfg(feature = "inspection")]
         {
             self.inspector = inspector_of(modifier);
@@ -346,7 +329,7 @@ impl ModifierChainHandle {
             crate::debug::log_modifier_chain(self.chain(), &snapshot);
             crate::debug::emit_modifier_chain_trace(&snapshot);
         }
-        (false, modifier_local_invalidations)
+        modifier_local_invalidations
     }
 
     /// Reconciles the chain with `modifier`, its nodes asking `context` for
@@ -357,8 +340,7 @@ impl ModifierChainHandle {
         resolver: &mut ModifierLocalAncestorResolver<'_>,
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
-        self.apply_sync(ModifierSync::Whole(modifier, None), resolver, context)
-            .1
+        self.update_with_resolver_and_tail(modifier, None, resolver, context)
     }
 
     /// Enables or disables per-handle modifier debug logging.
