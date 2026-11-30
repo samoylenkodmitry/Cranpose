@@ -218,9 +218,16 @@ fn vector_mask_pixels_preserve_quantized_color_and_coverage() {
         let mut scope = DrawScopeDefault::new(Size::new(32.0, 32.0), &mut recording);
         scope.draw_vector_path(&path, Brush::solid(color));
         let primitives = scope.into_primitives();
-        let DrawPrimitive::Image { image, rect, .. } = &primitives[0] else {
+        let DrawPrimitive::Image {
+            image,
+            rect,
+            alpha: primitive_alpha,
+            ..
+        } = &primitives[0]
+        else {
             panic!("vector image");
         };
+        assert!((*primitive_alpha - alpha).abs() < 1e-6);
         let mask = path.coverage_mask(
             image.width() as usize,
             image.height() as usize,
@@ -231,10 +238,7 @@ fn vector_mask_pixels_preserve_quantized_color_and_coverage() {
         assert_eq!(image.pixels().len(), mask.len());
         assert!(mask.iter().any(|coverage| *coverage > 0 && *coverage < 255));
         for (index, coverage) in mask.into_iter().enumerate() {
-            assert_eq!(
-                image.rgba8_pixel(index),
-                [31, 116, 201, (alpha * coverage as f32 + 0.5) as u8]
-            );
+            assert_eq!(image.rgba8_pixel(index), [31, 116, 201, coverage]);
         }
     }
 }
@@ -288,17 +292,22 @@ fn draw_vector_path_applies_brush_alpha() {
     scope.draw_vector_path(&path, Brush::solid(Color::rgba(0.0, 0.0, 1.0, 0.5)));
 
     let primitives = scope.into_primitives();
-    let DrawPrimitive::Image { image, .. } = &primitives[0] else {
+    let DrawPrimitive::Image {
+        image,
+        alpha: primitive_alpha,
+        ..
+    } = &primitives[0]
+    else {
         panic!("expected image primitive");
     };
     let pixels = image.rgba8_pixels();
     let width = image.width() as usize;
     let index = ((image.height() as usize / 2) * width + width / 2) * 4;
     assert_eq!(&pixels[index..index + 3], &[0, 0, 255]);
-    let alpha = pixels[index + 3];
+    let effective_alpha = (pixels[index + 3] as f32 * *primitive_alpha + 0.5) as i32;
     assert!(
-        (alpha as i32 - 128).abs() <= 2,
-        "interior alpha must honor the brush alpha, got {alpha}"
+        (effective_alpha - 128).abs() <= 2,
+        "interior alpha must honor the brush alpha, got {effective_alpha}"
     );
 }
 
