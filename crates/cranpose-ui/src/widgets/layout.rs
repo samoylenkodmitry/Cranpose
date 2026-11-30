@@ -182,7 +182,9 @@ impl NodeModifier for Modifier {
     }
 
     fn fill_modifier(&mut self, node: &mut LayoutNode) {
-        node.apply_modifier(self, None, ModifierApply::Fill);
+        if !self.is_empty() {
+            node.apply_modifier(self, None, ModifierApply::Fill);
+        }
     }
 
     fn set_on(&mut self, node: &mut LayoutNode) {

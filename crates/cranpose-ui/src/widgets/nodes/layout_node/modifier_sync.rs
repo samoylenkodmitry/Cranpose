@@ -47,7 +47,6 @@ impl LayoutNode {
         }
     }
 
-    #[inline(never)]
     pub(crate) fn apply_modifier(
         &mut self,
         modifier: &Modifier,

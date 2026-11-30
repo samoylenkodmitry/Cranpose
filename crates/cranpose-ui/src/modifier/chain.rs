@@ -294,7 +294,6 @@ impl ModifierChainHandle {
     // Reconciles the chain with `modifier` and an optional stack-held text
     // tail element, its nodes asking `context` for what they invalidate.
     // Returns the invalidations of its modifier locals.
-    #[inline(never)]
     pub(crate) fn update_with_resolver_and_tail(
         &mut self,
         modifier: &Modifier,
