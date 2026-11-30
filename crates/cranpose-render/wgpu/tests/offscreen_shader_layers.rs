@@ -683,20 +683,11 @@ pub(crate) fn distinct_offscreen_shader_cells(count: u32, cell: u32) -> Vec<Rend
         .collect()
 }
 
-// Under a fresh fill limit, a cold start with many distinct offscreen shaders
-// queues at most `limit.fills` offscreen shader compiles per span instead of
-// blasting every shader at once (preventing memory spikes on iOS keyboards).
-#[test]
-fn a_fresh_fill_limit_paces_cold_offscreen_shader_compiles() {
-    let _lock = support::gpu_test_lock();
-    const COUNT: u32 = 8;
-    const CELL: u32 = 12;
-    const W: u32 = COUNT * CELL;
-    const H: u32 = CELL;
-    let page = support::page_graph(W, H, distinct_offscreen_shader_cells(COUNT, CELL));
-
+// Verifies a fresh fill limit paces the first frame's cold shader compiles to
+// `limit.fills` and settles pixel-identically to an unpaced reference renderer.
+fn assert_cold_compiles_paced(page: &LayerNode, width: u32, height: u32, label: &str) {
     let mut reference = support::LockedRenderer::beside_locked().expect("GPU required");
-    let expected = settle_page(&mut reference, &page, W, H);
+    let expected = settle_page(&mut reference, page, width, height);
     drop(reference);
 
     let mut renderer =
@@ -708,21 +699,21 @@ fn a_fresh_fill_limit_paces_cold_offscreen_shader_compiles() {
     }));
     support::wait_for_background_compiler_idle();
     let before = cranpose_render_wgpu::pipelines_created_off_frame();
-    support::capture_graph(&mut renderer, &page, W, H);
+    support::capture_graph(&mut renderer, page, width, height);
     support::wait_for_background_compiler_idle();
     let first_batch_compiles = cranpose_render_wgpu::pipelines_created_off_frame() - before;
     assert!(
         first_batch_compiles <= 3,
-        "first frame must pace cold offscreen shader compiles to limit.fills (2), got {first_batch_compiles}"
+        "{label}: first frame must pace cold compiles to limit.fills (2), got {first_batch_compiles}"
     );
 
     let started = Instant::now();
     let settled = loop {
         assert!(
             started.elapsed() < Duration::from_secs(10),
-            "paced page never settled"
+            "{label}: paced page never settled"
         );
-        let frame = support::capture_graph(&mut renderer, &page, W, H);
+        let frame = support::capture_graph(&mut renderer, page, width, height);
         match renderer.frame_warmup_due_in() {
             Some(wait) => support::pause(wait),
             None if renderer.needs_frame_warmup() => support::pause(Duration::from_millis(10)),
@@ -730,10 +721,58 @@ fn a_fresh_fill_limit_paces_cold_offscreen_shader_compiles() {
         }
     };
     drop(renderer);
-    support::assert_same_bytes(
-        "paced cold compiles settle identically",
-        W,
-        &expected.pixels,
-        &settled.pixels,
-    );
+    support::assert_same_bytes(label, width, &expected.pixels, &settled.pixels);
+}
+
+// Under a fresh fill limit, a cold start with many distinct offscreen shaders
+// queues at most `limit.fills` offscreen shader compiles per span instead of
+// blasting every shader at once (preventing memory spikes on iOS keyboards).
+#[test]
+fn a_fresh_fill_limit_paces_cold_offscreen_shader_compiles() {
+    let _lock = support::gpu_test_lock();
+    const COUNT: u32 = 8;
+    const CELL: u32 = 12;
+    const W: u32 = COUNT * CELL;
+    const H: u32 = CELL;
+    let page = support::page_graph(W, H, distinct_offscreen_shader_cells(COUNT, CELL));
+    assert_cold_compiles_paced(&page, W, H, "paced cold compiles settle identically");
+}
+
+// Under a fresh fill limit, non-kept (CompositingStrategy::Auto) distinct
+// shaders also respect the compile budget on cold starts so live overlays do
+// not pile onto offscreen fills and spike extension memory.
+#[test]
+fn a_fresh_fill_limit_paces_cold_live_shader_compiles() {
+    let _lock = support::gpu_test_lock();
+    const COUNT: u32 = 6;
+    const CELL: u32 = 12;
+    const W: u32 = COUNT * CELL;
+    const H: u32 = CELL;
+    let denom = f32::from((COUNT + 1) as u16);
+    let cells: Vec<RenderNode> = (0..COUNT)
+        .map(|i| {
+            let mut s = RuntimeShader::new(&format!(
+                "{RUNTIME_SHADER_PRELUDE_WGSL}\n\
+                 // live-paced-{i}\n\
+                 @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{\n\
+                     let c = f32({i}u + 1u) / {denom:.1};\n\
+                     return vec4<f32>(0.2, c, 1.0 - c, 1.0);\n\
+                 }}"
+            ));
+            s.set_position_independent(true);
+            let node = shared_test_support::layer_node(
+                Rect::from_size(cranpose_ui_graphics::Size::new(CELL as f32, CELL as f32)),
+                ProjectiveTransform::translation((i * CELL) as f32, 0.0),
+                GraphicsLayer {
+                    render_effect: Some(RenderEffect::runtime_shader(s)),
+                    compositing_strategy: CompositingStrategy::Auto,
+                    ..GraphicsLayer::default()
+                },
+                Vec::new(),
+            );
+            RenderNode::Layer(Box::new(node))
+        })
+        .collect();
+    let page = support::page_graph(W, H, cells);
+    assert_cold_compiles_paced(&page, W, H, "paced live compiles settle identically");
 }

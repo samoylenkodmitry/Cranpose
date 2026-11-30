@@ -12,6 +12,27 @@ use web_time::{Duration, Instant};
 const PACE: Duration = Duration::from_millis(24);
 // The most pixels a frame fills past its first output.
 const MOST_PIXELS: u64 = 1 << 23;
+// Each 256k-pixel slice (~1 MB RGBA) of a fresh offscreen fill counts as one
+// fill slot under a fresh fill limit, capped at `limit.fills`, so a full-board
+// background or large wheel is paced according to its GPU/readback footprint.
+const PIXELS_PER_FILL_SLOT: u64 = 256 * 1024;
+
+// How many fill slots an offscreen layer of `pixels` pixels occupies under `limit`.
+fn fill_slots(limit: FreshFillLimit, pixels: u64) -> u32 {
+    let slices = pixels.div_ceil(PIXELS_PER_FILL_SLOT).max(1);
+    u32::try_from(slices)
+        .unwrap_or(u32::MAX)
+        .min(limit.fills.get())
+}
+
+// Why an unready shader compile is held back under a fresh fill limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CompileDeferral {
+    // Earlier fresh fills occupy this span; the frame waits for the span timer.
+    Held,
+    // Compiles already in flight occupy the remaining slots; their landing wakes us.
+    InFlight,
+}
 
 /// The most outputs of shader layers that a renderer draws afresh into its
 /// layer cache within any `span` of time; the rest show their placeholder
@@ -38,7 +59,7 @@ pub struct FreshFillLimit {
 }
 
 // The later frame that fills a kept output a frame shows without it.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Deferral {
     // the next frame, which the renderer asks for at once
     NextFrame,
@@ -61,9 +82,14 @@ pub(crate) struct FillBudget {
     held: Option<Instant>,
     // `held` of the last frame
     due: Option<Instant>,
-    // unready offscreen shaders already queued for compilation this frame
-    // while `limit` is set, capped so cold starts never compile past `fills`
+    // unready shader compile slots already claimed this frame while `limit`
+    // is set, capped so cold starts never compile past `fills`
     compiling: u32,
+    // distinct shader source hashes already counted in `compiling` this frame
+    compiling_shaders: Vec<u64>,
+    // an earlier layer in this frame waited for the current span to free
+    // slots, so smaller layers later in the frame do not starve it
+    waiting_for_span: bool,
 }
 
 impl FillBudget {
@@ -72,6 +98,8 @@ impl FillBudget {
             self.limit = limit;
             self.fresh.clear();
             self.compiling = 0;
+            self.compiling_shaders.clear();
+            self.waiting_for_span = false;
         }
     }
 
@@ -85,49 +113,84 @@ impl FillBudget {
         }
     }
 
+    fn hold_until_oldest(&mut self, limit: FreshFillLimit) {
+        if let Some(&oldest) = self.fresh.front() {
+            let at = oldest + limit.span;
+            self.held = Some(self.held.map_or(at, |held| held.min(at)));
+        }
+    }
+
     // The later frame that fills an output of `pixels` pixels, `None`
     // when this frame does.
     pub(crate) fn deferral(&mut self, pixels: u64) -> Option<Deferral> {
         if let Some(limit) = self.limit {
             let now = Instant::now();
             self.prune_fresh(limit, now);
-            if let Some(&oldest) = self.fresh.front()
-                && u32::try_from(self.fresh.len()).unwrap_or(u32::MAX) >= limit.fills.get()
-            {
-                let at = oldest + limit.span;
-                self.held = Some(self.held.map_or(at, |held| held.min(at)));
+            let used = u32::try_from(self.fresh.len()).unwrap_or(u32::MAX);
+            let slots = fill_slots(limit, pixels);
+            let needs_span = self.waiting_for_span
+                || used >= limit.fills.get()
+                || (used > 0 && used.saturating_add(slots) > limit.fills.get());
+            if needs_span && !self.fresh.is_empty() {
+                self.waiting_for_span = true;
+                self.hold_until_oldest(limit);
                 return Some(Deferral::Held);
             }
         }
         (self.spent > 0 && self.spent + pixels > self.pixels).then_some(Deferral::NextFrame)
     }
 
-    // Whether the fresh fill limit's remaining slots for this span are already
-    // claimed by fresh fills and unready offscreen shaders queued this frame.
-    pub(crate) fn compile_budget_full(&mut self) -> bool {
-        let Some(limit) = self.limit else {
-            return false;
-        };
+    // Whether queueing an unready shader of `source_hash` and `pixels` pixels
+    // must wait for this span's fresh fills or for compiles already in flight.
+    pub(crate) fn compile_deferral(
+        &mut self,
+        source_hash: u64,
+        pixels: u64,
+    ) -> Option<CompileDeferral> {
+        let limit = self.limit?;
+        if self.compiling_shaders.contains(&source_hash) {
+            return Some(CompileDeferral::InFlight);
+        }
         let now = Instant::now();
         self.prune_fresh(limit, now);
-        let used = u32::try_from(self.fresh.len())
-            .unwrap_or(u32::MAX)
-            .saturating_add(self.compiling);
-        used >= limit.fills.get()
+        let fresh_used = u32::try_from(self.fresh.len()).unwrap_or(u32::MAX);
+        let used = fresh_used.saturating_add(self.compiling);
+        let slots = fill_slots(limit, pixels);
+        let full = self.waiting_for_span
+            || used >= limit.fills.get()
+            || (used > 0 && used.saturating_add(slots) > limit.fills.get());
+        if !full {
+            return None;
+        }
+        if !self.fresh.is_empty() && (self.compiling == 0 || fresh_used >= limit.fills.get()) {
+            self.waiting_for_span = true;
+            self.hold_until_oldest(limit);
+            Some(CompileDeferral::Held)
+        } else {
+            Some(CompileDeferral::InFlight)
+        }
     }
 
-    // Counts an unready offscreen shader queued for compilation this frame so
-    // cold starts pace compiles alongside fills.
-    pub(crate) fn note_compiling(&mut self) {
-        if self.limit.is_some() {
-            self.compiling = self.compiling.saturating_add(1);
+    // Counts an unready shader queued for compilation this frame so cold
+    // starts pace compiles alongside fills without double-counting shared
+    // shader sources.
+    pub(crate) fn note_compiling(&mut self, source_hash: u64, pixels: u64) {
+        if let Some(limit) = self.limit
+            && !self.compiling_shaders.contains(&source_hash)
+        {
+            self.compiling_shaders.push(source_hash);
+            let slots = fill_slots(limit, pixels);
+            self.compiling = self.compiling.saturating_add(slots);
         }
     }
 
     pub(crate) fn spend(&mut self, pixels: u64) {
         self.spent += pixels;
-        if self.limit.is_some() {
-            self.fresh.push_back(Instant::now());
+        if let Some(limit) = self.limit {
+            let now = Instant::now();
+            for _ in 0..fill_slots(limit, pixels) {
+                self.fresh.push_back(now);
+            }
         }
     }
 
@@ -152,6 +215,68 @@ impl FillBudget {
         self.last = Some((now, self.spent));
         self.spent = 0;
         self.compiling = 0;
+        self.compiling_shaders.clear();
+        self.waiting_for_span = false;
         self.due = self.held.take();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limit(fills: u32) -> FreshFillLimit {
+        FreshFillLimit {
+            fills: NonZeroU32::new(fills).unwrap(),
+            span: Duration::from_secs(2),
+            idle_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn large_surface_fill_weights_slots_and_blocks_starvation() {
+        let mut budget = FillBudget::default();
+        budget.set_limit(Some(limit(3)));
+
+        // A small key takes 1 slot, leaving 2 slots free.
+        assert_eq!(budget.deferral(24_000), None);
+        budget.spend(24_000);
+        // A full-board surface (1.2M px -> 3 slots) waits for the next span,
+        // and sets waiting_for_span so smaller layers behind it do not steal slots.
+        assert_eq!(budget.deferral(1_200_000), Some(Deferral::Held));
+        assert_eq!(budget.deferral(24_000), Some(Deferral::Held));
+        budget.end_frame();
+        assert!(budget.due().is_some());
+    }
+
+    #[test]
+    fn shared_shader_source_counts_once_per_frame_and_paces_distinct_compiles() {
+        let mut budget = FillBudget::default();
+        budget.set_limit(Some(limit(2)));
+
+        assert_eq!(budget.compile_deferral(101, 20_000), None);
+        budget.note_compiling(101, 20_000);
+        // Repeating the same shader source reports InFlight without taking slot 2.
+        assert_eq!(
+            budget.compile_deferral(101, 20_000),
+            Some(CompileDeferral::InFlight)
+        );
+        // A second distinct shader fits slot 2; a third waits InFlight.
+        assert_eq!(budget.compile_deferral(202, 20_000), None);
+        budget.note_compiling(202, 20_000);
+        assert_eq!(
+            budget.compile_deferral(303, 20_000),
+            Some(CompileDeferral::InFlight)
+        );
+        budget.end_frame();
+
+        // After fills saturate the span, unready compiles wait Held with a due time.
+        budget.spend(1_200_000);
+        assert_eq!(
+            budget.compile_deferral(404, 20_000),
+            Some(CompileDeferral::Held)
+        );
+        budget.end_frame();
+        assert!(budget.due().is_some());
     }
 }

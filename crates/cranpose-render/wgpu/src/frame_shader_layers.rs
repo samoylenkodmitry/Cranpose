@@ -17,6 +17,7 @@ use super::{
 };
 use crate::{
     effect_renderer::{EffectReads, RoundedCompositeMask},
+    fill_budget::{CompileDeferral, Deferral},
     frame_graph::FrameCommandRecorder,
     kept_pixels::disk_key,
     layer_cache::Retained,
@@ -108,7 +109,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         {
             return Some(kept);
         }
-        if !self.effect_draws_now(effect, layer_pixel_rect, place.size) {
+        if !self.shader_draws_or_paces(effect, shader, layer_pixel_rect, place.size, 1) {
             return Some(self.shader_placeholder(child, shader, &place));
         }
         let ShaderPlacement::Grid(dest) = place.placement else {
@@ -131,6 +132,56 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             layer_pixel_rect,
             rounded_mask,
         )))
+    }
+
+    // Whether `shader` draws now, or must wait while its pipeline compiles.
+    // Under a fresh fill limit, unready shaders count against the span budget
+    // so cold starts never queue a burst of background compiles simultaneously.
+    fn shader_draws_or_paces(
+        &mut self,
+        effect: &RenderEffect,
+        shader: &RuntimeShader,
+        layer_pixel_rect: [f32; 4],
+        source_size: (u32, u32),
+        budget_pixels: u64,
+    ) -> bool {
+        let layer_pixels = crate::effect_renderer::layer_pixels(layer_pixel_rect);
+        let specialization = shader.draw_specialization(layer_pixels);
+        if self
+            .renderer
+            .effect_renderer
+            .shader_cache
+            .is_ready_without_queueing(shader, specialization)
+        {
+            return true;
+        }
+        if let Some(deferral) = self
+            .renderer
+            .layer_cache
+            .fills
+            .compile_deferral(shader.source_hash(), budget_pixels)
+        {
+            let stats = &self.renderer.frame_stats;
+            match deferral {
+                CompileDeferral::Held => {
+                    self.renderer
+                        .pipelines
+                        .note_deferred_fill(stats, Deferral::Held);
+                }
+                CompileDeferral::InFlight => {
+                    self.renderer.pipelines.note_placeholder(stats);
+                }
+            }
+            return false;
+        }
+        if !self.effect_draws_now(effect, layer_pixel_rect, source_size) {
+            self.renderer
+                .layer_cache
+                .fills
+                .note_compiling(shader.source_hash(), budget_pixels);
+            return false;
+        }
+        true
     }
 
     // The transparent input of a layer that `shader` alone draws.
@@ -240,14 +291,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             self.renderer.pipelines.note_deferred_fill(stats, deferral);
             return Some(self.shader_placeholder(child, shader, place));
         }
-        if self.renderer.layer_cache.fills.compile_budget_full() {
-            self.renderer
-                .pipelines
-                .note_placeholder(&self.renderer.frame_stats);
-            return Some(self.shader_placeholder(child, shader, place));
-        }
-        if !self.effect_draws_now(effect, place.layer_pixel_rect, place.size) {
-            self.renderer.layer_cache.fills.note_compiling();
+        if !self.shader_draws_or_paces(effect, shader, place.layer_pixel_rect, place.size, pixels) {
             return Some(self.shader_placeholder(child, shader, place));
         }
         self.renderer

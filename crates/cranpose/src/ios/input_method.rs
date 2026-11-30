@@ -66,15 +66,14 @@ impl KeyboardWindow for KeyboardLayer {
     type Error = KeyboardSurfaceError;
 
     // iOS ends a keyboard extension past about 177 MB. On an iPhone 17 Pro
-    // Max each fresh fill of a key holds about 4.5 MB of driver memory for
-    // about 1.25 s. Twelve fills a span added 50 to 66 MB, and a switch to
-    // night that filled every key afresh ended a keyboard at 171 MB; six
-    // keep the fills under about 27 MB. The idle bytes keep a keyboard's
-    // pages in the cache between switches.
+    // Max each fresh fill holds driver memory for ~1.5-2 s, and full-board
+    // background / wheel targets weigh 2-3 slots each. Three slots per 2 s
+    // span keep cold multi-shader updates (background, wheel, and themed keys)
+    // well below the ceiling while idle bytes keep letters + digits warm.
     const FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFillLimit {
-        fills: NonZeroU32::new(6).unwrap(),
+        fills: NonZeroU32::new(3).unwrap(),
         span: Duration::from_secs(2),
-        idle_bytes: 32 * 1024 * 1024,
+        idle_bytes: 20 * 1024 * 1024,
     });
 
     fn same(&self, other: &Self) -> bool {

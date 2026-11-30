@@ -34,6 +34,13 @@ pub(crate) enum ShaderPipelineFit {
     Fallback,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PipelineReadiness {
+    Ready,
+    StandInPending,
+    Missing,
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 struct PipelineKey {
     source: u64,
@@ -491,20 +498,13 @@ impl ShaderPipelineCache {
             .map(|pipeline| (pipeline, fit))
     }
 
-    /// Whether drawing `shader` now finds a pipeline built: its
-    /// own or a first screen's stand-in. When neither is, its own is asked
-    /// for, unless a stand-in covers it.
-    pub(crate) fn ready_to_draw(
-        &mut self,
-        shader: &RuntimeShader,
+    fn readiness(
+        &self,
+        key: PipelineKey,
         specialization: DrawSpecialization<'_>,
-    ) -> bool {
-        if !self.compiler.is_active() {
-            return true;
-        }
-        let key = self.key(shader, specialization);
-        if self.ready(key) || self.cached(key) {
-            return true;
+    ) -> PipelineReadiness {
+        if !self.compiler.is_active() || self.ready(key) || self.cached(key) {
+            return PipelineReadiness::Ready;
         }
         // A first screen's shared stand-in draws its materials until their
         // own pipelines, queued after the first frame, land. No general
@@ -515,10 +515,43 @@ impl ShaderPipelineCache {
             && key != key.general()
             && let Some(index) = self.stand_in_for(key, specialization)
         {
-            return self.ready(self.stand_ins[index].key);
+            return if self.ready(self.stand_ins[index].key) {
+                PipelineReadiness::Ready
+            } else {
+                PipelineReadiness::StandInPending
+            };
         }
-        self.demand(shader, specialization, key);
-        false
+        PipelineReadiness::Missing
+    }
+
+    // Whether drawing `shader` now finds a built or driver-cached pipeline
+    // without queueing a new background compile.
+    pub(crate) fn is_ready_without_queueing(
+        &self,
+        shader: &RuntimeShader,
+        specialization: DrawSpecialization<'_>,
+    ) -> bool {
+        let key = self.key(shader, specialization);
+        self.readiness(key, specialization) == PipelineReadiness::Ready
+    }
+
+    /// Whether drawing `shader` now finds a pipeline built: its
+    /// own or a first screen's stand-in. When neither is, its own is asked
+    /// for, unless a stand-in covers it.
+    pub(crate) fn ready_to_draw(
+        &mut self,
+        shader: &RuntimeShader,
+        specialization: DrawSpecialization<'_>,
+    ) -> bool {
+        let key = self.key(shader, specialization);
+        match self.readiness(key, specialization) {
+            PipelineReadiness::Ready => true,
+            PipelineReadiness::StandInPending => false,
+            PipelineReadiness::Missing => {
+                self.demand(shader, specialization, key);
+                false
+            }
+        }
     }
 
     /// Whether the loaded driver cache holds `key`, so its draw builds it as

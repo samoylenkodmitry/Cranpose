@@ -100,10 +100,11 @@ const LANE_FINISH_WAIT: web_time::Duration = web_time::Duration::from_secs(5);
 fn warm_up_threads(backend: wgpu::Backend) -> usize {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     match backend {
-        // A keyboard extension runs in about 177 MB on iOS. Each pipeline the
-        // compiler service builds holds its output in the process until it
-        // lands: a keyboard's first start after an update peaked 13 to 19 MB
-        // lower with one warm-up thread than with four (iPhone 17 Pro Max).
+        // A keyboard extension runs in about 177 MB on iOS. Each concurrent
+        // Metal pipeline compile holds its Naga IR, MSL, and compiler-service
+        // output in the process until it lands; running one compiler thread
+        // total prevents two large shaders from overlapping in memory during
+        // cold starts after an update (iPhone 17 Pro Max).
         wgpu::Backend::Metal
             if cfg!(any(
                 target_os = "ios",
@@ -111,7 +112,7 @@ fn warm_up_threads(backend: wgpu::Backend) -> usize {
                 target_os = "watchos"
             )) =>
         {
-            1
+            0
         }
         wgpu::Backend::Metal => cores.saturating_sub(2).clamp(3, 10),
         _ => (cores / 2).clamp(1, 3),
@@ -327,6 +328,17 @@ struct Queues {
     closed: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkerRole {
+    // Only demanded pipelines (never warm-ups).
+    DemandedOnly,
+    // Warm-ups, plus demanded pipelines when `spread` is enabled.
+    WarmUp,
+    // Sole background compiler thread: demanded first (regardless of `spread`),
+    // then warm-ups.
+    Single,
+}
+
 impl Queues {
     fn push(&mut self, lane: CompileLane, job: Job) {
         match lane {
@@ -337,15 +349,20 @@ impl Queues {
         }
     }
 
-    /// The next job a thread taking `warm_ups` or only demanded jobs
-    /// starts; a warm-up thread takes demanded jobs only when `spread`.
-    fn next(&mut self, warm_ups: bool, spread: bool) -> Option<Job> {
-        let demanded = if warm_ups && !spread {
-            None
-        } else {
-            self.demanded.pop_front()
-        };
-        demanded.or_else(|| warm_ups.then(|| self.warm_up.pop_front()).flatten())
+    // The next job a worker with `role` starts; a warm-up thread takes demanded
+    // jobs only when `spread`.
+    fn next(&mut self, role: WorkerRole, spread: bool) -> Option<Job> {
+        match role {
+            WorkerRole::DemandedOnly => self.demanded.pop_front(),
+            WorkerRole::WarmUp => {
+                let demanded = spread.then(|| self.demanded.pop_front()).flatten();
+                demanded.or_else(|| self.warm_up.pop_front())
+            }
+            WorkerRole::Single => self
+                .demanded
+                .pop_front()
+                .or_else(|| self.warm_up.pop_front()),
+        }
     }
 }
 
@@ -374,9 +391,9 @@ impl Pool {
         }
     }
 
-    /// Waits for the next job a thread taking `warm_ups` or only demanded
-    /// jobs starts; `None` once the pool is closed.
-    fn take(&self, warm_ups: bool) -> Option<Job> {
+    // Waits for the next job a worker with `role` starts; `None` once the pool
+    // is closed.
+    fn take(&self, role: WorkerRole) -> Option<Job> {
         let mut queues = self.queues();
         loop {
             if queues.closed {
@@ -386,7 +403,7 @@ impl Pool {
                 return Some(job);
             }
             if queues.stand_ins_pending == 0
-                && let Some(job) = queues.next(warm_ups, self.spread.load(Ordering::Acquire))
+                && let Some(job) = queues.next(role, self.spread.load(Ordering::Acquire))
             {
                 return Some(job);
             }
@@ -455,12 +472,11 @@ impl Drop for Workers {
     }
 }
 
-/// A compiler thread named `name` taking jobs from `pool`: demanded ones
-/// only, or demanded ones first and then `warm_ups`.
+// A compiler thread named `name` taking jobs from `pool` according to `role`.
 #[cfg(not(target_arch = "wasm32"))]
 fn spawn_thread(
     name: &str,
-    warm_ups: bool,
+    role: WorkerRole,
     pool: &Arc<Pool>,
     finished: &Sender<()>,
     landing: &Arc<Landing>,
@@ -472,7 +488,7 @@ fn spawn_thread(
         .name(name.into())
         .spawn(move || {
             crate::render::mark_thread_off_frame();
-            while let Some(job) = pool.take(warm_ups) {
+            while let Some(job) = pool.take(role) {
                 job();
                 landing.after_build();
             }
@@ -529,19 +545,19 @@ impl PipelineCompiler {
                 threads: 0,
                 landing: Arc::default(),
             };
-            let spawned = std::iter::once(("cranpose-pipelines", false))
+            let warm_ups = warm_up_threads(backend);
+            let primary_role = if warm_ups == 0 {
+                WorkerRole::Single
+            } else {
+                WorkerRole::DemandedOnly
+            };
+            let spawned = std::iter::once(("cranpose-pipelines", primary_role))
                 .chain(std::iter::repeat_n(
-                    ("cranpose-warm-up", true),
-                    warm_up_threads(backend),
+                    ("cranpose-warm-up", WorkerRole::WarmUp),
+                    warm_ups,
                 ))
-                .try_for_each(|(name, warm_ups)| -> std::io::Result<()> {
-                    spawn_thread(
-                        name,
-                        warm_ups,
-                        &workers.pool,
-                        &finished_tx,
-                        &workers.landing,
-                    )?;
+                .try_for_each(|(name, role)| -> std::io::Result<()> {
+                    spawn_thread(name, role, &workers.pool, &finished_tx, &workers.landing)?;
                     workers.threads += 1;
                     Ok(())
                 });
@@ -730,17 +746,19 @@ impl PipelineCompiler {
             // six glass and blur links piled up there, and the first frame
             // drawing with one waited 790 ms for all six. The next build waits
             // until the GPU process has done the frame that ran the last.
-            let warm_ups = match scene_motion {
-                SceneMotion::Still => Some(true),
+            let role = match scene_motion {
+                SceneMotion::Still => Some(WorkerRole::Single),
                 SceneMotion::Moving => {
                     let demanded = !self.paced.borrow().demanded.is_empty();
-                    self.paced_landing.waited_out(demanded).then_some(false)
+                    self.paced_landing
+                        .waited_out(demanded)
+                        .then_some(WorkerRole::DemandedOnly)
                 }
                 SceneMotion::Held => None,
             };
-            let paced = warm_ups
+            let paced = role
                 .filter(|_| self.paced_landing.may_build())
-                .and_then(|warm_ups| self.paced.borrow_mut().next(warm_ups, true));
+                .and_then(|role| self.paced.borrow_mut().next(role, true));
             if let Some(job) = paced {
                 job();
                 self.paced_landing.built();
@@ -771,7 +789,7 @@ impl PipelineCompiler {
         if device.read_program_links() {
             return true;
         }
-        let job = self.paced.borrow_mut().next(true, true);
+        let job = self.paced.borrow_mut().next(WorkerRole::Single, true);
         if let Some(job) = job {
             job();
             self.paced_landing.built_between_frames(queue);
