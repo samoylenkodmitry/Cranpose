@@ -4,14 +4,14 @@
 
 [counts]
 too_many_arguments = 10
-private_docs = 11830
+private_docs = 11827
 for_test_fns = 38
 cranpose_env_names = 76
 source_text_checks = 324
 half_state_words = 0
 
 [ast_grep]
-"bool-parameter" = 119
+"bool-parameter" = 117
 "cfg-on-robot-app-feature" = 0
 "drain-collect" = 8
 "get-prefix" = 69
@@ -42,7 +42,7 @@ limit = 1000
 "apps/desktop-demo/src/app/wsz/mod.rs" = 1966
 "apps/desktop-demo/src/test_screens/compose_twin_matrix.rs" = 5083
 "crates/cranpose-animation/src/animation.rs" = 1188
-"crates/cranpose-app-shell/src/lib.rs" = 1168
+"crates/cranpose-app-shell/src/lib.rs" = 1147
 "crates/cranpose-app-shell/src/shell_input.rs" = 1632
 "crates/cranpose-core/src/composer.rs" = 1656
 "crates/cranpose-core/src/runtime.rs" = 1626
@@ -69,7 +69,7 @@ limit = 1000
 "crates/cranpose-ui/src/layout/mod.rs" = 2150
 "crates/cranpose-ui/src/modifier/scroll.rs" = 1112
 "crates/cranpose-ui/src/modifier_nodes.rs" = 1161
-"crates/cranpose-ui/src/render_state.rs" = 1288
+"crates/cranpose-ui/src/render_state.rs" = 1284
 "crates/cranpose-ui/src/subcompose_layout.rs" = 1472
 "crates/cranpose-ui/src/text_field_modifier_node.rs" = 1655
 "crates/cranpose-ui/src/widgets/image.rs" = 1042
@@ -78,7 +78,7 @@ limit = 1000
 "crates/cranpose/src/accessibility.rs" = 2067
 "crates/cranpose/src/android/event_loop.rs" = 2158
 "crates/cranpose/src/app_launcher.rs" = 1367
-"crates/cranpose/src/desktop/event_loop.rs" = 5742
+"crates/cranpose/src/desktop/event_loop.rs" = 5696
 "crates/cranpose/src/embed.rs" = 1012
 "crates/cranpose/src/native_window.rs" = 1052
 "crates/cranpose/src/robot.rs" = 1875

@@ -280,7 +280,7 @@ impl EmbeddedHost {
             move || env_for_content.compose_root(&mut content),
             (size.width, size.height),
             size.viewport(),
-            size.scale,
+            cranpose_app_shell::DisplayScale::linear(size.scale, 1.0),
         );
         publish_surface_size(size);
         let primary = SurfaceSlot::new(

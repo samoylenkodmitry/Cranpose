@@ -1,0 +1,140 @@
+use std::{fmt::Debug, rc::Rc};
+
+use cranpose_render_common::Renderer;
+use cranpose_runtime_std::StdRuntime;
+use cranpose_ui::AppContext;
+
+use crate::AppShell;
+
+pub(crate) struct ShellInitContext {
+    pub(crate) runtime: StdRuntime,
+    pub(crate) app_context: Rc<AppContext>,
+    pub(crate) density: f32,
+}
+
+impl ShellInitContext {
+    pub(crate) fn with_density(density: f32) -> Self {
+        let runtime = StdRuntime::new();
+        let app_context = AppContext::new_with_density(density, Some(runtime.runtime_handle()));
+        Self {
+            runtime,
+            app_context,
+            density,
+        }
+    }
+
+    pub(crate) fn with_display_scale(scale: DisplayScale) -> Self {
+        let runtime = StdRuntime::new();
+        let app_context = AppContext::new_with_display_scale(
+            scale.density,
+            scale.font_scale,
+            Some(runtime.runtime_handle()),
+        );
+        Self {
+            runtime,
+            app_context,
+            density: scale.density,
+        }
+    }
+}
+
+/// Initial display density and font scale installed on a shell before its
+/// first composition.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DisplayScale {
+    /// Logical pixels per density-independent pixel.
+    pub density: f32,
+    /// Conversion from scale-independent pixels (`Sp`) to density-independent
+    /// pixels (`Dp`).
+    pub font_scale: cranpose_ui::FontScaleCurve,
+}
+
+impl DisplayScale {
+    /// Creates a display scale from `density` and a linear `font_scale`
+    /// multiplier.
+    pub fn linear(density: f32, font_scale: f32) -> Self {
+        Self {
+            density,
+            font_scale: cranpose_ui::FontScaleCurve::linear(font_scale),
+        }
+    }
+
+    /// Creates a display scale from `density` and a platform font-scale curve.
+    pub const fn with_curve(density: f32, font_scale: cranpose_ui::FontScaleCurve) -> Self {
+        Self {
+            density,
+            font_scale,
+        }
+    }
+}
+
+#[expect(clippy::multiple_inherent_impl, reason = "one file per shell concern")]
+impl<R> AppShell<R>
+where
+    R: Renderer,
+    R::Error: Debug,
+{
+    /// A shell that lays out `viewport` with both `scale.density` and
+    /// `scale.font_scale` active during the initial composition and layout.
+    pub fn new_with_display_scale(
+        renderer: R,
+        root_key: cranpose_core::Key,
+        content: impl FnMut() + 'static,
+        buffer_size: (u32, u32),
+        viewport: (f32, f32),
+        scale: DisplayScale,
+    ) -> Self {
+        Self::new_with_context(
+            renderer,
+            root_key,
+            content,
+            buffer_size,
+            viewport,
+            ShellInitContext::with_display_scale(scale),
+        )
+    }
+    /// Lays the composition out at `density` from now on, and has the primary
+    /// renderer draw at that root scale.
+    pub fn set_density(&mut self, density: f32) {
+        self.surfaces[0].renderer.set_root_scale(density);
+        let changed = self.app.app_context.enter(|| {
+            let previous = cranpose_ui::current_density().to_bits();
+            cranpose_ui::set_density(density);
+            previous != cranpose_ui::current_density().to_bits()
+        });
+        if changed {
+            self.request_root_render();
+        }
+    }
+
+    /// Reports the system font scale the platform is showing text at.
+    ///
+    /// Hosts call this at startup and on every configuration change. Sizes in
+    /// `Sp` follow it, sizes in `Dp` do not, which is what lets an app grow its
+    /// text with the user's setting while its layout stays where it was.
+    ///
+    /// This takes the setting as a plain multiplier. A host whose platform
+    /// converts `Sp` through a table of its own — Android 14 and up does — calls
+    /// [`AppShell::set_font_scale_curve`] with what the platform answered
+    /// instead, because the multiplication is not what that platform does.
+    pub fn set_font_scale(&mut self, font_scale: f32) {
+        self.set_font_scale_curve(cranpose_ui::FontScaleCurve::linear(font_scale));
+    }
+
+    /// Reports the system font scale together with the conversion behind it.
+    ///
+    /// See [`cranpose_ui::font_scale`]: above a threshold setting Android
+    /// resolves a size in `Sp` through a piecewise-linear table rather than by
+    /// multiplying, so a host that can read that table hands it over here and
+    /// every `Sp` in the app resolves the way the platform's own text does.
+    pub fn set_font_scale_curve(&mut self, curve: cranpose_ui::FontScaleCurve) {
+        let changed = self.app.app_context.enter(|| {
+            let previous = cranpose_ui::current_font_scale_curve();
+            cranpose_ui::set_font_scale_curve(curve);
+            previous != cranpose_ui::current_font_scale_curve()
+        });
+        if changed {
+            self.request_root_render();
+        }
+    }
+}

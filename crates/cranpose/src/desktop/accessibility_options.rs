@@ -28,6 +28,14 @@ const SWITCH_VARS: [(&str, SwitchField); 4] = [
     ("CRANPOSE_BOLD_TEXT", |options| &mut options.bold_text),
 ];
 
+// Whether the probe reads the host desktop's settings or only environment
+// overrides (used by robot-driven screenshot tests).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OptionsSource {
+    System,
+    EnvironmentOnly,
+}
+
 /// Reads the system's options on a thread and hands them to the shell once,
 /// calling `ready` so the event loop wakes to apply them.
 /// A run a robot drives reads only the environment, so a screenshot test
@@ -38,17 +46,20 @@ pub(crate) struct OptionsProbe {
 }
 
 impl OptionsProbe {
-    pub(crate) fn start(read_system: bool, ready: impl FnOnce() + Send + 'static) -> Self {
+    pub(crate) fn start(source: OptionsSource, ready: impl FnOnce() + Send + 'static) -> Self {
+        if source == OptionsSource::EnvironmentOnly {
+            let options = with_environment(AccessibilityOptions::default());
+            return Self {
+                slot: Arc::new(Mutex::new(Some(options))),
+                applied: false,
+            };
+        }
         let slot = Arc::new(Mutex::new(None));
         let filled = Arc::clone(&slot);
         std::thread::Builder::new()
             .name("cranpose-accessibility-options".to_string())
             .spawn(move || {
-                let options = with_environment(if read_system {
-                    system_options()
-                } else {
-                    AccessibilityOptions::default()
-                });
+                let options = with_environment(system_options());
                 if let Ok(mut slot) = filled.lock() {
                     *slot = Some(options);
                 }
@@ -61,6 +72,34 @@ impl OptionsProbe {
         }
     }
 
+    // Takes the options without blocking when the probe finished before the
+    // first composition, installs them on the platform, and returns the
+    // initial display scale for the shell.
+    pub(crate) fn initial_display_scale(
+        &mut self,
+        density: f32,
+    ) -> cranpose_app_shell::DisplayScale {
+        let font_scale = match self.take_ready() {
+            Some(options) => {
+                cranpose_services::set_platform_accessibility_options(options);
+                options.font_scale
+            }
+            None => 1.0,
+        };
+        cranpose_app_shell::DisplayScale::linear(density, font_scale)
+    }
+
+    // Takes the options without blocking when the probe finished before the
+    // first composition, so the initial layout uses the host's font scale.
+    pub(crate) fn take_ready(&mut self) -> Option<AccessibilityOptions> {
+        if self.applied {
+            return None;
+        }
+        let options = self.slot.lock().ok().and_then(|mut slot| slot.take())?;
+        self.applied = true;
+        Some(options)
+    }
+
     /// Installs the options once they are in, with the font scale and a root
     /// render when they differ from the defaults. Returns whether they did.
     pub(crate) fn apply<R>(&mut self, shell: &mut AppShell<R>) -> bool
@@ -68,13 +107,9 @@ impl OptionsProbe {
         R: Renderer,
         R::Error: std::fmt::Debug,
     {
-        if self.applied {
-            return false;
-        }
-        let Some(options) = self.slot.lock().ok().and_then(|mut slot| slot.take()) else {
+        let Some(options) = self.take_ready() else {
             return false;
         };
-        self.applied = true;
         let changed = crate::accessibility::apply_accessibility_options(shell, options);
         if changed {
             shell.set_font_scale(options.font_scale);
@@ -155,18 +190,49 @@ fn system_options() -> AccessibilityOptions {
     }
 }
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "only Linux reads GNOME interface settings from gsettings"
+    )
+)]
+pub(crate) fn gnome_interface_options(text: &str) -> AccessibilityOptions {
+    let mut options = AccessibilityOptions::default();
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("org.gnome.desktop.interface ") else {
+            continue;
+        };
+        let Some((key, value)) = rest.split_once(' ') else {
+            continue;
+        };
+        match key {
+            "text-scaling-factor" => {
+                if let Some(scale) = number_in(value) {
+                    options.font_scale = scale;
+                }
+            }
+            "enable-animations" => {
+                options.reduce_motion = !flag_is_on(value);
+            }
+            "gtk-theme" => {
+                options.increase_contrast = value.to_ascii_lowercase().contains("highcontrast");
+            }
+            _ => {}
+        }
+    }
+    options
+}
+
 #[cfg(target_os = "linux")]
 fn system_options() -> AccessibilityOptions {
-    let setting = |key: &str| output_of("gsettings", &["get", "org.gnome.desktop.interface", key]);
-    AccessibilityOptions {
-        font_scale: setting("text-scaling-factor")
-            .and_then(|value| number_in(&value))
-            .unwrap_or(1.0),
-        reduce_motion: setting("enable-animations").is_some_and(|value| !flag_is_on(&value)),
-        increase_contrast: setting("gtk-theme")
-            .is_some_and(|theme| theme.to_ascii_lowercase().contains("highcontrast")),
-        ..AccessibilityOptions::default()
-    }
+    output_of(
+        "gsettings",
+        &["list-recursively", "org.gnome.desktop.interface"],
+    )
+    .map_or_else(AccessibilityOptions::default, |text| {
+        gnome_interface_options(&text)
+    })
 }
 
 #[cfg(target_os = "windows")]

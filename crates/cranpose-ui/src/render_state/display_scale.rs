@@ -1,4 +1,39 @@
-use super::{current_app_context, require_current_app_context, with_render_state};
+use std::rc::Rc;
+
+use cranpose_core::RuntimeHandle;
+
+use super::{AppContext, current_app_context, require_current_app_context, with_render_state};
+
+#[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
+impl AppContext {
+    /// Creates an application context at default density 1.0 and font scale 1.0.
+    pub fn new() -> Rc<Self> {
+        Self::new_with_density(1.0, None)
+    }
+
+    /// Creates an application context at `density` and default font scale 1.0.
+    pub fn new_with_density(density: f32, runtime: Option<RuntimeHandle>) -> Rc<Self> {
+        Self::new_inner(density, runtime)
+    }
+
+    /// Creates an application context with both the host's display density and
+    /// its initial font scale curve installed before the first composition.
+    pub fn new_with_display_scale(
+        density: f32,
+        font_scale: crate::font_scale::FontScaleCurve,
+        runtime: Option<RuntimeHandle>,
+    ) -> Rc<Self> {
+        let context = Self::new_inner(density, runtime);
+        let curve = normalize_font_scale_curve(font_scale);
+        context.state.font_scale.set(curve);
+        context.state.font_scale_identity.set(curve.is_identity());
+        context
+            .state
+            .font_scale_fingerprint
+            .set(curve.fingerprint());
+        context
+    }
+}
 
 pub(super) fn normalize_density(density: f32) -> f32 {
     if density.is_finite() && density > 0.0 {
@@ -105,6 +140,17 @@ pub fn set_font_scale(scale: f32) {
     set_font_scale_curve(crate::font_scale::FontScaleCurve::linear(scale));
 }
 
+pub(super) fn normalize_font_scale_curve(
+    curve: crate::font_scale::FontScaleCurve,
+) -> crate::font_scale::FontScaleCurve {
+    let normalized = normalize_font_scale(curve.scale());
+    if (normalized - curve.scale()).abs() <= f32::EPSILON {
+        curve
+    } else {
+        crate::font_scale::FontScaleCurve::linear(normalized)
+    }
+}
+
 /// Updates the system font scale and the conversion behind it.
 ///
 /// Hosts that can read the platform's real `Sp` conversion call this instead of
@@ -113,12 +159,7 @@ pub fn set_font_scale(scale: f32) {
 /// bare scalar is, and refusing it drops the table with it: knots sampled at a
 /// scale that was rejected describe a conversion the app is not going to use.
 pub fn set_font_scale_curve(curve: crate::font_scale::FontScaleCurve) {
-    let normalized = normalize_font_scale(curve.scale());
-    let curve = if (normalized - curve.scale()).abs() <= f32::EPSILON {
-        curve
-    } else {
-        crate::font_scale::FontScaleCurve::linear(normalized)
-    };
+    let curve = normalize_font_scale_curve(curve);
     with_render_state(|state| {
         if state.font_scale.get() != curve {
             state.font_scale.set(curve);
