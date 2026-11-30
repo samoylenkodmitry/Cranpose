@@ -2969,12 +2969,26 @@ fn a_pending_shader_across_partial_frames_allocates_no_damage_buffers() {
     let whole = u64::from(WIDTH * HEIGHT);
     let encode_step = |batch: u32, frame: u32| batch * SLOW_SHADER_BATCH_STRIDE + frame;
 
-    // Warm up the 3-image swapchain and fill `FrameDamages` (8 entries) plus
-    // one full swapchain rotation with the pending shaders active so every
-    // image carries `Damage::Part` stand-ins.
+    // Settle the base scene's own pipelines and enter partial-repaint mode
+    // across all 3 swapchain images before attaching the slow shaders, so
+    // unrelated base-scene landings cannot clear `kept_stand_in_pixels` or
+    // turn the test's `Damage::Part` stand-ins into whole-window stand-ins.
     for frame in 0..5 {
         draw_swapchain_step(&mut harness, frame);
     }
+    support::wait_for_background_compiler_idle();
+    let mut base_stats = draw_swapchain_step(&mut harness, 0);
+    for frame in 1..5 {
+        base_stats = draw_swapchain_step(&mut harness, frame);
+    }
+    assert!(
+        base_stats.pipelines_settled() && base_stats.repainted_pixels < whole,
+        "base scene must settle into partial repaints before slow shaders attach: {base_stats:?}"
+    );
+
+    // Fill `FrameDamages` (8 entries) plus one full swapchain rotation with
+    // the pending slow shaders active so every image carries `Damage::Part`
+    // stand-ins.
     let mut batch = 0u32;
     let mut pending_warmup = 0usize;
     let mut last_stats = draw_swapchain_step(&mut harness, encode_step(batch, 5));
@@ -2998,7 +3012,7 @@ fn a_pending_shader_across_partial_frames_allocates_no_damage_buffers() {
         if last_stats.placeholder_draws == 0 {
             batch += 1;
         }
-        for _ in 0..SWAPCHAIN_IMAGES {
+        for _ in 0..=SWAPCHAIN_IMAGES {
             draw_swapchain_step(&mut harness, encode_step(batch, frame));
             frame += 1;
         }
@@ -3024,8 +3038,8 @@ fn a_pending_shader_across_partial_frames_allocates_no_damage_buffers() {
             break;
         }
         assert!(
-            stats.repainted_pixels < whole,
-            "frame {frame}: expected partial repaint while shader stays pending: {stats:?}"
+            stats.kept_stand_in_pixels < whole && stats.repainted_pixels < whole,
+            "frame {frame}: expected partial stand-ins and partial repaint while shader stays pending: {stats:?}"
         );
         pending_steady += 1;
     }

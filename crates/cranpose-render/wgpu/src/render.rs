@@ -888,14 +888,9 @@ impl GpuRenderer {
         first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
     ) {
         self.pipelines.warm_instant_tier(first_screen);
-        self.warm_fixed_pipelines(&|label| {
-            records
-                .fixed
-                .iter()
-                .any(|fixed| fixed.first_screen && fixed.entry == label)
-        });
+        self.warm_fixed_pipelines(records, FixedWarmUp::for_first_screen(first_screen));
         if first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cached {
-            self.effect_renderer.trust_cached(records);
+            self.effect_renderer.trust_cached_shaders(records);
         }
         self.effect_renderer.warm_first_screen_shaders(
             records
@@ -975,7 +970,7 @@ impl GpuRenderer {
     /// otherwise compile inside the first frame that draws with it.
     #[cfg(not(target_arch = "wasm32"))]
     fn warm_recent(&mut self, records: &crate::pipeline_records::PipelineRecords) {
-        self.warm_fixed_pipelines(&|label| records.fixed.iter().any(|fixed| fixed.entry == label));
+        self.warm_fixed_pipelines(records, FixedWarmUp::AllRecorded);
         let shapes = records
             .shapes
             .iter()
@@ -989,18 +984,22 @@ impl GpuRenderer {
             .warm_recorded_shaders(records.shaders.iter().map(|shader| &shader.entry));
     }
 
-    /// Queues the fixed pipelines whose labels `wanted` accepts.
     #[cfg(not(target_arch = "wasm32"))]
-    fn warm_fixed_pipelines(&self, wanted: &dyn Fn(&str) -> bool) {
+    fn warm_fixed_pipelines(
+        &self,
+        records: &crate::pipeline_records::PipelineRecords,
+        mode: FixedWarmUp,
+    ) {
         let compiler = self.effect_renderer.compiler();
+        let backend = self.pipelines.adapter_backend;
         self.for_each_fixed_pipeline(&mut |pipeline, job| {
-            if wanted(pipeline.label()) {
-                pipeline.queue(
-                    compiler,
-                    CompileLane::WarmUp,
-                    self.pipelines.adapter_backend,
-                    job(),
-                );
+            if let Some(fixed) = records.fixed.iter().find(|f| f.entry == pipeline.label()) {
+                if mode == FixedWarmUp::FirstScreenCached {
+                    pipeline.trust_cached();
+                }
+                if mode == FixedWarmUp::AllRecorded || fixed.first_screen {
+                    pipeline.queue(compiler, CompileLane::WarmUp, backend, job());
+                }
             }
         });
     }
@@ -2469,12 +2468,12 @@ mod glyph_atlas;
 mod landings;
 mod renderer_pipelines;
 pub(crate) mod transparent_sources;
-#[cfg(not(target_arch = "wasm32"))]
-use renderer_pipelines::MESH_FALLBACK_PIPELINES;
 use renderer_pipelines::{
     FixedDraw, GLYPH_ATLAS_PIPELINES, IMAGE_DST_OUT_PIPELINES, IMAGE_SRC_OVER_PIPELINES,
     RRECT_SHADOW_PIPELINES, RendererPipelines, StandIns,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use renderer_pipelines::{FixedWarmUp, MESH_FALLBACK_PIPELINES};
 mod draw_space;
 mod interior_run_draws;
 pub(crate) use interior_run_draws::interior_run_draws;

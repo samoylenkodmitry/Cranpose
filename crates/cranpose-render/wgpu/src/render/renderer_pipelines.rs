@@ -899,3 +899,24 @@ impl RendererPipelines {
         })
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FixedWarmUp {
+    FirstScreen,
+    FirstScreenCached,
+    AllRecorded,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FixedWarmUp {
+    pub(super) fn for_first_screen(
+        first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
+    ) -> Self {
+        if first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cached {
+            Self::FirstScreenCached
+        } else {
+            Self::FirstScreen
+        }
+    }
+}
