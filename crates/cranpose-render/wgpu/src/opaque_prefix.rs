@@ -288,9 +288,14 @@ pub(crate) fn page_fill_color(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Op
     let raw = candidate.record.color;
     let snapped = raw.map(crate::geometry::snap_unorm8);
     let [r, g, b, a] = snapped.map(f64::from);
+    #[expect(
+        clippy::float_cmp,
+        reason = "exact value equality checks whether snap_unorm8 changed a channel, treating -0.0 and 0.0 as equal"
+    )]
+    let changed = snapped != raw;
     covers.then_some(PageFill {
         clear: wgpu::Color { r, g, b, a },
-        snapped_if_changed: (snapped.map(f32::to_bits) != raw.map(f32::to_bits)).then_some(snapped),
+        snapped_if_changed: changed.then_some(snapped),
         z_index: op.z_index,
     })
 }
