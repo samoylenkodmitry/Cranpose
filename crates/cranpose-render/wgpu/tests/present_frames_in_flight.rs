@@ -288,10 +288,6 @@ fn the_frames_after_a_stand_in_go_while_another_is_in_flight() {
         "the pane's first frame draws its placeholder over a part of the window: {stats:?}"
     );
     assert_eq!(drain_outcomes(&mut renderer).len(), 1);
-    // Let the pane shader land before publishing the overlapping pair: a
-    // landing arriving between `publish` and `pump` intentionally cancels a
-    // culled packet with `CancelReason::NeedsWhole`.
-    support::wait_for_background_compiler_idle();
     let pages = colors.map(|color| shader_page(color, Some("part")));
     let mut settled = 0;
     for pair in 0.. {
@@ -335,10 +331,6 @@ fn the_frames_after_a_whole_frame_with_a_stand_in_go_while_another_is_in_flight(
         "the window's first frame draws whole with the pane's placeholder: {stats:?}"
     );
     assert_eq!(drain_outcomes(&mut renderer).len(), 1);
-    // Let the first frame's queued pipelines land before publishing the
-    // overlapping pair so the producer and present thread see the same landing
-    // count instead of racing into a `CancelReason::NeedsWhole` retry.
-    support::wait_for_background_compiler_idle();
     assert!(
         overlapping_pair(&mut renderer, &mut runtime, [&pages[1], &pages[0]]),
         "after the whole frame with a stand-in, a frame waited, or one was refused"

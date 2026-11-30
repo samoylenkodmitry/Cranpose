@@ -432,11 +432,13 @@ try {
                     failRemaining: 0,
                     failed: 0,
                     succeeded: 0,
+                    lastPutAt: 0,
                     calls: [],
                     images: new Set(),
                 };
                 const origPut = CanvasRenderingContext2D.prototype.putImageData;
                 CanvasRenderingContext2D.prototype.putImageData = function(imageData, dx, dy, ...dirty) {
+                    window.__putStats.lastPutAt = performance.now();
                     window.__putStats.images.add(imageData);
                     window.__putStats.calls.push({
                         dx, dy,
@@ -453,6 +455,7 @@ try {
                     }
                     const out = origPut.call(this, imageData, dx, dy, ...dirty);
                     window.__putStats.succeeded += 1;
+                    window.__putStats.lastPutAt = performance.now();
                     return out;
                 };
             `,
@@ -466,8 +469,16 @@ try {
         const increment = `document.querySelector('[data-cranpose-node][aria-label="Increment"]')`;
         const decrement = `document.querySelector('[data-cranpose-node][aria-label="Decrement"]')`;
         const count = `Number(document.querySelector('[data-cranpose-accessibility]').textContent.match(/Counter: (-?\\d+)/)[1])`;
+        const waitForSettled = async (sinceSucceeded) => {
+            // Counter App animates its wave gradient with a 300ms tween on every
+            // pointer move/press, so wait until uploads go quiet instead of a fixed sleep.
+            await cdp.until(
+                `window.__putStats.failRemaining === 0 && window.__putStats.succeeded > ${sinceSucceeded} && (performance.now() - window.__putStats.lastPutAt) >= 300`,
+                10_000,
+            );
+        };
         await cdp.until(`!!${increment} && !!${decrement}`, 10_000);
-        await pause(250);
+        await waitForSettled(0);
 
         const hashCanvas = async () => {
             const b64 = await cdp.evaluate(`(() => {
@@ -501,7 +512,7 @@ try {
         await clickControl(increment);
         await cdp.until(`${count} === 1`, 10_000);
         await cdp.until(`window.__putStats.failed === 2 && window.__putStats.succeeded > ${baselineSucceeded}`, 10_000);
-        await pause(250);
+        await waitForSettled(baselineSucceeded);
         const hash1Recovered = await hashCanvas();
         assert.notEqual(
             hash1Recovered,
@@ -511,12 +522,14 @@ try {
 
         // Decrement back to 0 and cleanly Increment to 1 without failure, then verify
         // the recovered pixels match the clean render byte-for-byte.
+        const afterFirst = await cdp.evaluate("window.__putStats.succeeded");
         await clickControl(decrement);
         await cdp.until(`${count} === 0`, 10_000);
-        await pause(250);
+        await waitForSettled(afterFirst);
+        const afterDecrement = await cdp.evaluate("window.__putStats.succeeded");
         await clickControl(increment);
         await cdp.until(`${count} === 1`, 10_000);
-        await pause(250);
+        await waitForSettled(afterDecrement);
         const hash1Clean = await hashCanvas();
         assert.equal(
             hash1Recovered,
