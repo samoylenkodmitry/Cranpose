@@ -78,6 +78,9 @@ pub(crate) struct FrameStats {
     pub text_glyph_atlas_misses: Cell<u32>,
     pub text_glyph_atlas_miss_pixels: Cell<u64>,
     pub text_glyph_runs_collected: Cell<u32>,
+    pub text_item_exact_hits: Cell<u32>,
+    pub text_item_shifted_hits: Cell<u32>,
+    pub text_item_paint_slots: Cell<u32>,
     pub offscreen_pool_size: Cell<u32>,
     pub offscreen_pool_bytes: Cell<u64>,
     pub text_pool_size: Cell<u32>,
@@ -402,6 +405,16 @@ impl FrameStats {
             .set(self.text_glyph_runs_collected.get().saturating_add(1));
     }
 
+    pub(crate) fn record_text_item_exact_hit(&self) {
+        self.text_item_exact_hits
+            .set(self.text_item_exact_hits.get().saturating_add(1));
+    }
+
+    pub(crate) fn record_text_item_shifted_hit(&self) {
+        self.text_item_shifted_hits
+            .set(self.text_item_shifted_hits.get().saturating_add(1));
+    }
+
     pub(crate) fn record_text_glyph_atlas_miss(&self, width: u32, height: u32) {
         self.text_glyph_atlas_misses
             .set(self.text_glyph_atlas_misses.get().saturating_add(1));
@@ -492,6 +505,9 @@ impl FrameStats {
             text_glyph_atlas_misses: self.text_glyph_atlas_misses.get(),
             text_glyph_atlas_miss_pixels: self.text_glyph_atlas_miss_pixels.get(),
             text_glyph_runs_collected: self.text_glyph_runs_collected.get(),
+            text_item_exact_hits: self.text_item_exact_hits.get(),
+            text_item_shifted_hits: self.text_item_shifted_hits.get(),
+            text_item_paint_slots: self.text_item_paint_slots.get(),
             offscreen_pool_size: self.offscreen_pool_size.get(),
             offscreen_pool_bytes: self.offscreen_pool_bytes.get(),
             text_pool_size: self.text_pool_size.get(),
@@ -573,6 +589,9 @@ impl FrameStats {
         self.text_glyph_atlas_misses.set(0);
         self.text_glyph_atlas_miss_pixels.set(0);
         self.text_glyph_runs_collected.set(0);
+        self.text_item_exact_hits.set(0);
+        self.text_item_shifted_hits.set(0);
+        self.text_item_paint_slots.set(0);
         *self.top_isolated_layers.borrow_mut() = [None; TOP_ISOLATED_LAYER_LIMIT];
         self.top_isolated_layer_count.set(0);
         self.shadow_shape_cache_miss_log_count.set(0);

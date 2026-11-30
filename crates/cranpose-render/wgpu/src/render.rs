@@ -1383,9 +1383,7 @@ impl GpuRenderer {
                         .saturating_mul(COMPOSITION_BYTES_PER_PIXEL)
                 })),
         );
-        self.frame_stats
-            .text_pool_size
-            .set(self.text.image_cache.len() as u32);
+        self.text.record_cache_sizes(&self.frame_stats);
         self.frame_stats
             .image_cache_size
             .set(self.images.len() as u32);
@@ -2485,6 +2483,7 @@ pub(crate) use draw_space::{ArenaPlacement, DrawSpace};
 mod image_textures;
 use image_textures::ImageTextures;
 mod text_glyph_cache;
+mod text_item_cache;
 mod text_resources;
 pub(crate) use image_draws::{
     ImageBatch, ImageDrawCmd, ImageSlot, Vertex, place_image_draws, resolve_image_geometry,
@@ -2541,12 +2540,11 @@ use text_glyph_cache::{
 };
 
 #[cfg(test)]
-#[path = "tests/render_text_bounds_tests.rs"]
-mod text_bounds_tests;
-
-#[cfg(test)]
 #[path = "tests/render_retained_glyph_tests.rs"]
 mod retained_glyph_tests;
+#[cfg(test)]
+#[path = "tests/render_text_bounds_tests.rs"]
+mod text_bounds_tests;
 
 #[cfg(test)]
 #[path = "tests/frame_clear_tests.rs"]

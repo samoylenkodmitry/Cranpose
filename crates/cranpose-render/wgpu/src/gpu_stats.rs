@@ -341,6 +341,15 @@ pub struct FrameStatsSnapshot {
     /// Texts whose glyph runs the frame laid out again: a text drawn as it
     /// was before takes its run from the cache.
     pub text_glyph_runs_collected: u32,
+    /// Texts whose prepared glyph quads and draw command were reused directly
+    /// from the text item cache.
+    pub text_item_exact_hits: u32,
+    /// Texts whose cached glyph quads were shifted or re-clipped without
+    /// looking up their glyph run.
+    pub text_item_shifted_hits: u32,
+    /// Non-default layer paints retained in the text item cache at the end of
+    /// the frame.
+    pub text_item_paint_slots: u32,
     /// Textures held for reuse at the end of the frame, with the composition target.
     pub offscreen_pool_size: u32,
     /// Bytes of the textures counted by `offscreen_pool_size`.
