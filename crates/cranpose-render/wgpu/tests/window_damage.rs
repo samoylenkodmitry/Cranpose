@@ -88,6 +88,9 @@ enum Scene {
     // Thirty-four small spots changing colour, two more than the renderer
     // keeps rects for.
     ManySpots,
+    // Two 3x3 boxes 148 points apart on one row: their union adds 987 pixels
+    // (< RECT_COST 1024), yet their 141 px gap must keep them separate.
+    ThinRowPair,
     // The page moving for `MOVES` steps, then a shape changing colour over
     // the page held still.
     MovedThenStill,
@@ -464,6 +467,7 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::ShrunkParent
         | Scene::LazyLabel
         | Scene::WallCursor
+        | Scene::ThinRowPair
         | Scene::SlowShaderAndSpot => return None,
     })
 }
@@ -559,7 +563,7 @@ fn Changing(scene: Scene, step: MutableState<u32>) {
                 || {},
             );
         }
-        Scene::TenSpots | Scene::ManySpots => Spots(scene, step),
+        Scene::TenSpots | Scene::ManySpots | Scene::ThinRowPair => Spots(scene, step),
         Scene::WallCursor => WallCursor(step),
         Scene::SlowShaderAndSpot => SlowShaderAndSpot(step),
         Scene::MovedCaster => {
@@ -685,14 +689,14 @@ fn WallCursor(step: MutableState<u32>) {
     );
 }
 
-// The spots of `Scene::TenSpots` or `Scene::ManySpots`, changing colour a
-// step.
+// The spots of `Scene::TenSpots`, `Scene::ManySpots`, or `Scene::ThinRowPair`,
+// changing colour a step.
 #[composable]
 fn Spots(scene: Scene, step: MutableState<u32>) {
-    let spots: Vec<[f32; 4]> = if scene == Scene::ManySpots {
-        many_spots().collect()
-    } else {
-        SPOTS.to_vec()
+    let spots: Vec<[f32; 4]> = match scene {
+        Scene::ManySpots => many_spots().collect(),
+        Scene::ThinRowPair => vec![[20.0, 120.0, 3.0, 3.0], [168.0, 120.0, 3.0, 3.0]],
+        _ => SPOTS.to_vec(),
     };
     for spot in spots {
         Box(
@@ -1962,6 +1966,44 @@ fn changes_past_the_rect_bound_merge_the_pairs_that_add_the_fewest_pixels() {
             assert_eq!(
                 stats.repainted_pixels, changing,
                 "{label}: the spots and the pixels of the four cheapest merges"
+            );
+        }
+    }
+}
+
+// Two 3x3 boxes 148 px apart on one row expand to 7x7 rects with a 141 px gap:
+// their bounding box adds 987 pixels (< RECT_COST 1024), yet merging them
+// would repaint a 155x7 strip of untouched content. Keep them as two rects.
+#[test]
+fn two_thin_changes_far_apart_on_one_row_stay_separate() {
+    const PARTIAL_FRAMES: u32 = 4;
+    const BOX_PIXELS: u64 = 7 * 7;
+    for keeper in KEEPERS {
+        let Some((_lock, renderer)) = renderer() else {
+            return;
+        };
+        let mut harness = Harness::new(renderer, Scene::ThinRowPair, 1.0, keeper);
+        let start = keeper.start_frames();
+        for step in 0..start + PARTIAL_FRAMES {
+            let frame = harness.frame(step);
+            let stats = frame.stats;
+            let label = format!("{keeper:?} frame {step}: {stats:?}");
+            support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
+            if step < start {
+                continue;
+            }
+            let FrameDamage::Part(rects) = stats.damage else {
+                panic!("{label}: two thin changes must draw a part of the window");
+            };
+            assert_eq!(
+                rects.rects().len(),
+                2,
+                "{label}: thin rects 141 px apart must not merge across the row"
+            );
+            assert_eq!(
+                stats.repainted_pixels,
+                2 * BOX_PIXELS,
+                "{label}: only the two 7x7 areas should repaint"
             );
         }
     }
