@@ -5,6 +5,12 @@
 # fetch.
 set -euo pipefail
 
+# Clear git hook env vars (GIT_DIR, GIT_INDEX_FILE, ...) so temporary test
+# repositories work cleanly when this test runs inside a git pre-commit hook.
+while IFS= read -r var; do
+    unset "$var"
+done < <(git rev-parse --local-env-vars)
+
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SYNC="$ROOT/scripts/ci/release_sync.sh"
 RETRY="$ROOT/scripts/ci/git_retry.sh"
