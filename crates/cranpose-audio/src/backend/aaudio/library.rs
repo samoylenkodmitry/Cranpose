@@ -35,6 +35,8 @@ pub(super) type ErrorCallback =
 
 pub(super) type StreamFunction = unsafe extern "C" fn(stream: *mut RawStream) -> i32;
 
+pub(super) type StreamSetter = unsafe extern "C" fn(stream: *mut RawStream, value: i32) -> i32;
+
 pub(super) type FramesFunction = unsafe extern "C" fn(stream: *mut RawStream) -> i64;
 
 pub(super) type TimestampFunction = unsafe extern "C" fn(
@@ -58,6 +60,7 @@ pub(super) struct BuilderFunctions {
     pub(super) create: unsafe extern "C" fn(builder: *mut *mut RawBuilder) -> i32,
     pub(super) set_direction: BuilderSetter,
     pub(super) set_format: BuilderSetter,
+    pub(super) set_sample_rate: BuilderSetter,
     // Android 9 (API 28) and newer
     pub(super) set_input_preset: Option<BuilderSetter>,
     pub(super) set_channel_count: BuilderSetter,
@@ -89,7 +92,12 @@ pub(super) struct StreamFunctions {
     pub(super) sample_rate: StreamFunction,
     pub(super) channel_count: StreamFunction,
     pub(super) format: StreamFunction,
+    pub(super) performance_mode: StreamFunction,
+    pub(super) sharing_mode: StreamFunction,
     pub(super) frames_per_burst: StreamFunction,
+    pub(super) buffer_size_in_frames: StreamFunction,
+    pub(super) buffer_capacity_in_frames: StreamFunction,
+    pub(super) set_buffer_size_in_frames: StreamSetter,
     pub(super) xrun_count: StreamFunction,
     pub(super) frames_written: FramesFunction,
     pub(super) frames_read: FramesFunction,
@@ -151,6 +159,7 @@ impl BuilderFunctions {
                 create: function(handle, c"AAudio_createStreamBuilder")?,
                 set_direction: function(handle, c"AAudioStreamBuilder_setDirection")?,
                 set_format: function(handle, c"AAudioStreamBuilder_setFormat")?,
+                set_sample_rate: function(handle, c"AAudioStreamBuilder_setSampleRate")?,
                 set_input_preset: function(handle, c"AAudioStreamBuilder_setInputPreset"),
                 set_channel_count: function(handle, c"AAudioStreamBuilder_setChannelCount")?,
                 set_performance_mode: function(handle, c"AAudioStreamBuilder_setPerformanceMode")?,
@@ -179,7 +188,15 @@ impl StreamFunctions {
                 sample_rate: function(handle, c"AAudioStream_getSampleRate")?,
                 channel_count: function(handle, c"AAudioStream_getChannelCount")?,
                 format: function(handle, c"AAudioStream_getFormat")?,
+                performance_mode: function(handle, c"AAudioStream_getPerformanceMode")?,
+                sharing_mode: function(handle, c"AAudioStream_getSharingMode")?,
                 frames_per_burst: function(handle, c"AAudioStream_getFramesPerBurst")?,
+                buffer_size_in_frames: function(handle, c"AAudioStream_getBufferSizeInFrames")?,
+                buffer_capacity_in_frames: function(
+                    handle,
+                    c"AAudioStream_getBufferCapacityInFrames",
+                )?,
+                set_buffer_size_in_frames: function(handle, c"AAudioStream_setBufferSizeInFrames")?,
                 xrun_count: function(handle, c"AAudioStream_getXRunCount")?,
                 frames_written: function(handle, c"AAudioStream_getFramesWritten")?,
                 frames_read: function(handle, c"AAudioStream_getFramesRead")?,

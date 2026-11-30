@@ -107,11 +107,17 @@ fn start(
     stream
         .request_start()
         .map_err(|failure| failure.in_context("failed to start the AAudio input stream"))?;
-    log::debug!(
-        "cranpose audio: AAudio input at {} Hz, {} channels, {} frames per burst",
+    log::info!(
+        "cranpose audio: AAudio input at {} Hz, {} channels, format {}, perf {}, sharing {}, burst {}, buffer {}/{} frames (preset {:?})",
         stream.sample_rate(),
         stream.channel_count(),
-        stream.frames_per_burst()
+        stream.format_name(),
+        stream.performance_mode_name(),
+        stream.sharing_mode_name(),
+        stream.frames_per_burst(),
+        stream.buffer_size_in_frames(),
+        stream.buffer_capacity_in_frames(),
+        preset,
     );
     Ok(stream)
 }
