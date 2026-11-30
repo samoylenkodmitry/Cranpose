@@ -21,7 +21,9 @@ import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.SurroundingText;
 import android.widget.FrameLayout;
+import java.text.BreakIterator;
 
 /**
  * The system keyboard of an application that names its board with
@@ -392,6 +394,16 @@ public class CranposeInputMethodService extends InputMethodService
         return text == null ? null : text.toString();
     }
 
+    /** The text after the cursor, at most {@code max} UTF-16 units of it, or null. */
+    static String textAfterCursor(int max) {
+        InputConnection connection = connection();
+        if (connection == null) {
+            return null;
+        }
+        CharSequence text = connection.getTextAfterCursor(max, 0);
+        return text == null ? null : text.toString();
+    }
+
     /** Deletes {@code before} code points before the cursor and {@code after} after it. */
     static void deleteSurroundingText(int before, int after) {
         InputConnection connection = connection();
@@ -400,16 +412,221 @@ public class CranposeInputMethodService extends InputMethodService
         }
     }
 
-    /** Moves the cursor {@code offset} characters, back when negative. */
+    /**
+     * Moves the cursor {@code offset} characters, back when negative, clamped
+     * strictly inside the field so DPAD focus search can never jump focus away
+     * and hide the cursor at the end or start of the text.
+     */
     static void moveCursor(int offset) {
         CranposeInputMethodService service = current;
-        if (service == null) {
+        InputConnection connection = connection();
+        if (service == null || connection == null || offset == 0) {
             return;
         }
+        int want = Math.abs(offset);
+        if (Build.VERSION.SDK_INT >= 31) {
+            int span = Math.max(want * 8, 64);
+            SurroundingText surrounding = connection.getSurroundingText(span, span, 0);
+            if (surrounding != null && surrounding.getOffset() >= 0) {
+                String text = surrounding.getText().toString();
+                int selStart = Math.max(0, Math.min(surrounding.getSelectionStart(), text.length()));
+                int selEnd = Math.max(0, Math.min(surrounding.getSelectionEnd(), text.length()));
+                boolean hasSelection = selStart != selEnd;
+                int anchor = offset > 0 ? Math.max(selStart, selEnd) : Math.min(selStart, selEnd);
+                int steps = hasSelection ? want - 1 : want;
+                int target = stepGraphemes(text, anchor, offset > 0 ? steps : -steps);
+                if (!hasSelection && target == anchor) {
+                    return;
+                }
+                int absolute = surrounding.getOffset() + target;
+                if (connection.setSelection(absolute, absolute)) {
+                    return;
+                }
+            }
+        }
+        CharSequence selected = connection.getSelectedText(0);
+        boolean hasSelection = selected != null && selected.length() > 0;
+        CharSequence side = offset > 0
+                ? connection.getTextAfterCursor(want * 8, 0)
+                : connection.getTextBeforeCursor(want * 8, 0);
+        if (side != null) {
+            int avail = countGraphemes(side.toString()) + (hasSelection ? 1 : 0);
+            want = Math.min(want, avail);
+        }
         int key = offset < 0 ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT;
-        for (int step = 0; step < Math.abs(offset); step++) {
+        for (int step = 0; step < want; step++) {
             service.sendDownUpKeyEvents(key);
         }
+    }
+
+    /**
+     * Moves the cursor vertically by {@code lines} lines (negative = up,
+     * positive = down), skipping single-line fields and clamping strictly
+     * inside the field so focus can never leave the editor.
+     */
+    static void moveCursorLines(int lines) {
+        CranposeInputMethodService service = current;
+        InputConnection connection = connection();
+        if (service == null || connection == null || lines == 0) {
+            return;
+        }
+        EditorInfo info = service.getCurrentInputEditorInfo();
+        if (info != null) {
+            int multiMask = InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE;
+            if ((info.inputType & InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT
+                    || (info.inputType & multiMask) == 0) {
+                return;
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            SurroundingText surrounding = connection.getSurroundingText(512, 512, 0);
+            if (surrounding != null && surrounding.getOffset() >= 0) {
+                String text = surrounding.getText().toString();
+                int selStart = Math.max(0, Math.min(surrounding.getSelectionStart(), text.length()));
+                int selEnd = Math.max(0, Math.min(surrounding.getSelectionEnd(), text.length()));
+                int cur = lines < 0 ? Math.min(selStart, selEnd) : Math.max(selStart, selEnd);
+                int target = verticalTargetIndex(text, cur, lines);
+                if (target == cur && selStart == selEnd) {
+                    return;
+                }
+                int absolute = surrounding.getOffset() + target;
+                if (connection.setSelection(absolute, absolute)) {
+                    return;
+                }
+            }
+        }
+        CharSequence side = lines < 0
+                ? connection.getTextBeforeCursor(512, 0)
+                : connection.getTextAfterCursor(512, 0);
+        if (side == null) {
+            return;
+        }
+        int steps = Math.min(Math.abs(lines), countNewlines(side));
+        int key = lines < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN;
+        for (int step = 0; step < steps; step++) {
+            service.sendDownUpKeyEvents(key);
+        }
+    }
+
+    private static int stepGraphemes(String text, int start, int steps) {
+        if (steps == 0 || text.isEmpty()) {
+            return start;
+        }
+        BreakIterator boundary = BreakIterator.getCharacterInstance();
+        boundary.setText(text);
+        int pos = start;
+        if (steps > 0) {
+            for (int i = 0; i < steps && pos < text.length(); i++) {
+                int next = boundary.following(pos);
+                if (next == BreakIterator.DONE) {
+                    return text.length();
+                }
+                pos = next;
+            }
+        } else {
+            for (int i = 0; i < -steps && pos > 0; i++) {
+                int prev = boundary.preceding(pos);
+                if (prev == BreakIterator.DONE) {
+                    return 0;
+                }
+                pos = prev;
+            }
+        }
+        return pos;
+    }
+
+    private static int countGraphemes(String text) {
+        if (text.isEmpty()) {
+            return 0;
+        }
+        BreakIterator boundary = BreakIterator.getCharacterInstance();
+        boundary.setText(text);
+        int count = 0;
+        while (boundary.next() != BreakIterator.DONE) {
+            count++;
+        }
+        return count;
+    }
+
+    private static int countNewlines(CharSequence text) {
+        int count = 0;
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) == '\n') {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static int verticalTargetIndex(String text, int startPos, int lines) {
+        final int softWrap = 36;
+        int curLineStart = lineStart(text, startPos);
+        int desiredCol = (startPos - curLineStart) % softWrap;
+        int pos = startPos;
+        int steps = Math.abs(lines);
+        for (int i = 0; i < steps; i++) {
+            int next;
+            if (lines < 0) {
+                int ls = lineStart(text, pos);
+                int col = pos - ls;
+                if (col >= softWrap) {
+                    int prevRow = (col / softWrap) - 1;
+                    next = ls + prevRow * softWrap + desiredCol;
+                } else if (ls == 0) {
+                    next = pos;
+                } else {
+                    int prevNl = ls - 1;
+                    int prevStart = lineStart(text, prevNl);
+                    int prevLen = prevNl - prevStart;
+                    if (prevLen <= softWrap) {
+                        next = prevStart + Math.min(desiredCol, prevLen);
+                    } else {
+                        int lastRow = (prevLen - 1) / softWrap;
+                        next = Math.min(prevStart + lastRow * softWrap + desiredCol, prevNl);
+                    }
+                }
+            } else {
+                int ls = lineStart(text, pos);
+                int le = lineEnd(text, pos);
+                int col = pos - ls;
+                int nextRowStart = ls + (col / softWrap + 1) * softWrap;
+                if (nextRowStart < le) {
+                    next = Math.min(nextRowStart + desiredCol, le);
+                } else if (le == text.length()) {
+                    next = pos;
+                } else {
+                    int nextStart = le + 1;
+                    int nextEnd = lineEnd(text, nextStart);
+                    next = nextStart + Math.min(desiredCol, nextEnd - nextStart);
+                }
+            }
+            if (next == pos) {
+                break;
+            }
+            pos = next;
+        }
+        if (pos == startPos) {
+            return startPos;
+        }
+        BreakIterator boundary = BreakIterator.getCharacterInstance();
+        boundary.setText(text);
+        if (!boundary.isBoundary(pos)) {
+            int snapped = boundary.preceding(pos);
+            if (snapped != BreakIterator.DONE) {
+                pos = snapped;
+            }
+        }
+        return pos;
+    }
+
+    private static int lineStart(String text, int pos) {
+        int nl = text.lastIndexOf('\n', pos - 1);
+        return nl < 0 ? 0 : nl + 1;
+    }
+
+    private static int lineEnd(String text, int pos) {
+        int nl = text.indexOf('\n', pos);
+        return nl < 0 ? text.length() : nl;
     }
 
     /** The text of the clipboard's first item, or null when it holds none. */

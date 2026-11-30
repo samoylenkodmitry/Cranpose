@@ -540,12 +540,33 @@ pub(crate) fn text_before_cursor(max: usize) -> Option<String> {
     Some(text.chars().skip(skip).collect())
 }
 
+pub(crate) fn text_after_cursor(max: usize) -> Option<String> {
+    let controller = current_controller()?;
+    let text = controller
+        .textDocumentProxy()
+        .documentContextAfterInput()?
+        .to_string();
+    Some(text.chars().take(max).collect())
+}
+
 // The proxy deletes one character before the cursor at a time; the
 // characters after it are deleted from past their end.
 pub(crate) fn delete_surrounding_text(before: usize, after: usize) {
     with_proxy(|proxy| {
         if after > 0 {
-            proxy.adjustTextPositionByCharacterOffset(isize::try_from(after).unwrap_or(isize::MAX));
+            let after_text = proxy
+                .documentContextAfterInput()
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let delta = crate::cursor_move::clamp_cursor_offset_utf16(
+                "",
+                &after_text,
+                crate::cursor_move::CursorSelection::Caret,
+                i32::try_from(after).unwrap_or(i32::MAX),
+            );
+            if delta > 0 {
+                proxy.adjustTextPositionByCharacterOffset(delta);
+            }
         }
         for _ in 0..before + after {
             proxy.deleteBackward();
@@ -553,8 +574,46 @@ pub(crate) fn delete_surrounding_text(before: usize, after: usize) {
     });
 }
 
+fn adjust_cursor(compute: impl FnOnce(&str, &str, crate::cursor_move::CursorSelection) -> isize) {
+    with_proxy(|proxy| {
+        let before = proxy
+            .documentContextBeforeInput()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let after = proxy
+            .documentContextAfterInput()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let selection = if proxy.selectedText().is_some_and(|s| !s.is_empty()) {
+            crate::cursor_move::CursorSelection::Range
+        } else {
+            crate::cursor_move::CursorSelection::Caret
+        };
+        let delta = compute(&before, &after, selection);
+        if delta != 0 {
+            proxy.adjustTextPositionByCharacterOffset(delta);
+        }
+    });
+}
+
+// Clamps horizontal moves strictly within the visible document context so UIKit
+// never drops the blinking caret when swiping past the end or start of the text.
 pub(crate) fn move_cursor(offset: i32) {
-    with_proxy(|proxy| proxy.adjustTextPositionByCharacterOffset(offset as isize));
+    if offset == 0 {
+        return;
+    }
+    adjust_cursor(|before, after, selection| {
+        crate::cursor_move::clamp_cursor_offset_utf16(before, after, selection, offset)
+    });
+}
+
+pub(crate) fn move_cursor_lines(lines: i32) {
+    if lines == 0 {
+        return;
+    }
+    adjust_cursor(|before, after, _| {
+        crate::cursor_move::vertical_cursor_offset_utf16(before, after, lines)
+    });
 }
 
 pub(crate) fn hide() {

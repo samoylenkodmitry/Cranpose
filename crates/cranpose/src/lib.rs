@@ -119,6 +119,11 @@ pub use cranpose_render_common::space::MeshVisit;
 pub use cranpose_render_wgpu::SCENE_DEPTH_FORMAT;
 #[cfg(feature = "renderer-wgpu")]
 pub use guest_view::{GuestView, GuestViewError};
+#[cfg(any(
+    test,
+    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios")
+))]
+mod cursor_move;
 #[cfg(all(feature = "renderer-wgpu", not(target_arch = "wasm32")))]
 mod frame_readback;
 pub mod input_method;

@@ -193,13 +193,13 @@ pub(crate) fn switch_to_next_keyboard() {
     });
 }
 
-pub(crate) fn text_before_cursor(max: usize) -> Option<String> {
+fn text_around_cursor(method: &jni::strings::JNIStr, max: usize) -> Option<String> {
     let max = jint::try_from(max).unwrap_or(jint::MAX);
     call_service(|env, class| {
         let value = env
             .call_static_method(
                 class,
-                jni_str!("textBeforeCursor"),
+                method,
                 jni_sig!("(I)Ljava/lang/String;"),
                 &[JValue::Int(max)],
             )
@@ -207,6 +207,14 @@ pub(crate) fn text_before_cursor(max: usize) -> Option<String> {
         nullable_string(env, value)
     })
     .flatten()
+}
+
+pub(crate) fn text_before_cursor(max: usize) -> Option<String> {
+    text_around_cursor(jni_str!("textBeforeCursor"), max)
+}
+
+pub(crate) fn text_after_cursor(max: usize) -> Option<String> {
+    text_around_cursor(jni_str!("textAfterCursor"), max)
 }
 
 // The text of `value`, a `String` the service returned, or none for null.
@@ -236,16 +244,19 @@ pub(crate) fn delete_surrounding_text(before: usize, after: usize) {
     });
 }
 
-pub(crate) fn move_cursor(offset: i32) {
+fn call_cursor_move(method: &jni::strings::JNIStr, delta: i32) {
     call_service(|env, class| {
-        env.call_static_method(
-            class,
-            jni_str!("moveCursor"),
-            jni_sig!("(I)V"),
-            &[JValue::Int(offset)],
-        )
-        .map(|_| ())
+        env.call_static_method(class, method, jni_sig!("(I)V"), &[JValue::Int(delta)])
+            .map(|_| ())
     });
+}
+
+pub(crate) fn move_cursor(offset: i32) {
+    call_cursor_move(jni_str!("moveCursor"), offset);
+}
+
+pub(crate) fn move_cursor_lines(lines: i32) {
+    call_cursor_move(jni_str!("moveCursorLines"), lines);
 }
 
 pub(crate) fn hide() {

@@ -128,6 +128,12 @@ impl InputConnection {
         platform::text_before_cursor(max)
     }
 
+    /// The text after the cursor, its first `max` characters at most, or
+    /// `None` when the field shows the keyboard none.
+    pub fn text_after_cursor(self, max: usize) -> Option<String> {
+        platform::text_after_cursor(max)
+    }
+
     /// Deletes `before` characters before the cursor and `after` characters
     /// after it.
     pub fn delete_surrounding_text(self, before: usize, after: usize) {
@@ -137,6 +143,11 @@ impl InputConnection {
     /// Moves the cursor by `offset` characters: back when negative.
     pub fn move_cursor(self, offset: i32) {
         platform::move_cursor(offset);
+    }
+
+    /// Moves the cursor by `lines` lines: up when negative, down when positive.
+    pub fn move_cursor_lines(self, lines: i32) {
+        platform::move_cursor_lines(lines);
     }
 
     /// Hides the keyboard, as Compose's `SoftwareKeyboardController.hide`.
@@ -175,7 +186,8 @@ pub(crate) fn provide(connection: InputConnection, content: impl FnOnce()) {
 mod platform {
     pub(super) use crate::android::input_method::{
         commit_text, delete_backward, delete_surrounding_text, hide, move_cursor,
-        perform_ime_action, switch_to_next_keyboard, text_before_cursor,
+        move_cursor_lines, perform_ime_action, switch_to_next_keyboard, text_after_cursor,
+        text_before_cursor,
     };
 }
 
@@ -183,7 +195,8 @@ mod platform {
 mod platform {
     pub(super) use crate::ios::input_method::{
         commit_text, delete_backward, delete_surrounding_text, hide, move_cursor,
-        perform_ime_action, switch_to_next_keyboard, text_before_cursor,
+        move_cursor_lines, perform_ime_action, switch_to_next_keyboard, text_after_cursor,
+        text_before_cursor,
     };
 }
 
@@ -204,7 +217,11 @@ mod platform {
     pub(super) fn text_before_cursor(_max: usize) -> Option<String> {
         None
     }
+    pub(super) fn text_after_cursor(_max: usize) -> Option<String> {
+        None
+    }
     pub(super) fn delete_surrounding_text(_before: usize, _after: usize) {}
     pub(super) fn move_cursor(_offset: i32) {}
+    pub(super) fn move_cursor_lines(_lines: i32) {}
     pub(super) fn hide() {}
 }
