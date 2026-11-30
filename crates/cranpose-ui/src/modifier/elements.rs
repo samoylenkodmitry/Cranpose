@@ -155,9 +155,21 @@ impl Modifier {
 
     // Appends one built-in plain element without allocating while the chain fits in `Packed`.
     #[inline(never)]
-    pub(super) fn push_plain(self, plain: Plain) -> Self {
+    pub(super) fn push_plain(mut self, plain: &Plain) -> Self {
+        match &mut self.kind {
+            ModifierKind::Empty => {
+                self.kind = ModifierKind::Packed(Packed::single(plain));
+                return self;
+            }
+            ModifierKind::Packed(packed) => {
+                if packed.try_push(plain) {
+                    return self;
+                }
+            }
+            ModifierKind::Shared(_) | ModifierKind::Many(_) => {}
+        }
         self.then(Self {
-            kind: ModifierKind::Packed(Packed::single(&plain)),
+            kind: ModifierKind::Packed(Packed::single(plain)),
         })
     }
 
@@ -170,7 +182,7 @@ impl Modifier {
         if super::inspector_metadata_enabled() {
             self.push_plain_with_metadata(plain, metadata())
         } else {
-            self.push_plain(plain)
+            self.push_plain(&plain)
         }
     }
 
@@ -238,7 +250,7 @@ impl Modifier {
     }
 
     // Calls `visit` with a contiguous slice of this modifier's elements without heap allocation.
-    pub(super) fn with_elements<R>(&self, visit: impl FnOnce(&[DynModifierElement]) -> R) -> R {
+    pub(crate) fn with_elements<R>(&self, visit: impl FnOnce(&[DynModifierElement]) -> R) -> R {
         let mut scratch = ModifierElements::new();
         let slice: &[DynModifierElement] = match &self.kind {
             ModifierKind::Empty => &[],
@@ -290,7 +302,7 @@ impl Modifier {
 
     #[cfg(test)]
     pub(crate) fn elements(&self) -> Vec<DynModifierElement> {
-        self.with_elements(|elements| elements.to_vec())
+        self.with_elements(<[DynModifierElement]>::to_vec)
     }
 
     pub(crate) fn inspector_metadata(&self) -> Vec<InspectorMetadata> {

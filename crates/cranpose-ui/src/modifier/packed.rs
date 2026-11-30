@@ -204,32 +204,39 @@ impl Plain {
     }
 }
 
-fn decode_element(tag: Tag, sub: u8, words: &[u32; 5]) -> DynModifierElement {
+fn word(words: &[u32], index: usize) -> u32 {
+    words.get(index).copied().unwrap_or(0)
+}
+
+fn decode_element(tag: Tag, sub: u8, words: &[u32]) -> DynModifierElement {
     match tag {
         Tag::Background => plain_element(&BackgroundElement::new(Color(
-            f32::from_bits(words[0]),
-            f32::from_bits(words[1]),
-            f32::from_bits(words[2]),
-            f32::from_bits(words[3]),
+            f32::from_bits(word(words, 0)),
+            f32::from_bits(word(words, 1)),
+            f32::from_bits(word(words, 2)),
+            f32::from_bits(word(words, 3)),
         ))),
         Tag::Corner => plain_element(&decode_corner_element(sub, words)),
         Tag::Size => plain_element(&decode_size_element(sub, words)),
-        Tag::Weight => plain_element(&WeightElement::new(f32::from_bits(words[0]), sub != 0)),
+        Tag::Weight => plain_element(&WeightElement::new(
+            f32::from_bits(word(words, 0)),
+            sub != 0,
+        )),
         Tag::Offset => plain_element(&OffsetElement::new(
-            f32::from_bits(words[0]),
-            f32::from_bits(words[1]),
+            f32::from_bits(word(words, 0)),
+            f32::from_bits(word(words, 1)),
             sub != 0,
         )),
         Tag::FractionalOffset => plain_element(&FractionalOffsetElement::new(
-            f32::from_bits(words[0]),
-            f32::from_bits(words[1]),
+            f32::from_bits(word(words, 0)),
+            f32::from_bits(word(words, 1)),
         )),
         Tag::Alignment => plain_element(&AlignmentElement::from_words(words)),
         Tag::FillFull | Tag::FillFraction => {
             let fraction = if matches!(tag, Tag::FillFull) {
                 1.0
             } else {
-                f32::from_bits(words[0])
+                f32::from_bits(word(words, 0))
             };
             plain_element(&decode_fill_element(sub, fraction))
         }
@@ -239,28 +246,28 @@ fn decode_element(tag: Tag, sub: u8, words: &[u32; 5]) -> DynModifierElement {
     }
 }
 
-fn decode_corner_element(sub: u8, words: &[u32; 5]) -> CornerShapeElement {
-    let w0 = f32::from_bits(words[0]);
+fn decode_corner_element(sub: u8, words: &[u32]) -> CornerShapeElement {
+    let w0 = f32::from_bits(word(words, 0));
     let shape = if sub == 0 {
         RoundedCornerShape::new(w0, w0, w0, w0)
     } else {
         RoundedCornerShape::new(
             w0,
-            f32::from_bits(words[1]),
-            f32::from_bits(words[2]),
-            f32::from_bits(words[3]),
+            f32::from_bits(word(words, 1)),
+            f32::from_bits(word(words, 2)),
+            f32::from_bits(word(words, 3)),
         )
     };
     CornerShapeElement::new(shape)
 }
 
-fn decode_size_element(sub: u8, words: &[u32; 5]) -> SizeElement {
+fn decode_size_element(sub: u8, words: &[u32]) -> SizeElement {
     if sub >= 3 {
         return SizeElement::from_words(words);
     }
-    let w0 = f32::from_bits(words[0]);
+    let w0 = f32::from_bits(word(words, 0));
     let (width, height) = match sub {
-        0 => (Some(w0), Some(f32::from_bits(words[1]))),
+        0 => (Some(w0), Some(f32::from_bits(word(words, 1)))),
         1 => (Some(w0), None),
         _ => (None, Some(w0)),
     };
@@ -284,19 +291,19 @@ fn decode_intrinsic_element(sub: u8) -> IntrinsicSizeElement {
     }
 }
 
-fn decode_padding_element(sub: u8, words: &[u32; 5]) -> PaddingElement {
-    let w0 = f32::from_bits(words[0]);
+fn decode_padding_element(sub: u8, words: &[u32]) -> PaddingElement {
+    let w0 = f32::from_bits(word(words, 0));
     let (left, top, right, bottom) = match sub {
         0 => (w0, w0, w0, w0),
         1 => {
-            let v = f32::from_bits(words[1]);
+            let v = f32::from_bits(word(words, 1));
             (w0, v, w0, v)
         }
         _ => (
             w0,
-            f32::from_bits(words[1]),
-            f32::from_bits(words[2]),
-            f32::from_bits(words[3]),
+            f32::from_bits(word(words, 1)),
+            f32::from_bits(word(words, 2)),
+            f32::from_bits(word(words, 3)),
         ),
     };
     PaddingElement::new(EdgeInsets::from_components(left, top, right, bottom))
@@ -398,6 +405,35 @@ pub(super) struct Packed {
 
 const _: () = assert!(size_of::<Packed>() == 32);
 
+// Copies `count` words into `dst[at..]` with fixed branches so LLVM keeps the
+// writes in registers instead of emitting a variable-length `memcpy` call.
+const fn copy_words(dst: &mut [u32; PACKED_WORDS], at: usize, src: &[u32], count: usize) {
+    let cap = PACKED_WORDS.saturating_sub(at);
+    let len = if src.len() < cap { src.len() } else { cap };
+    let n = if count < len { count } else { len };
+    if n > 0 {
+        dst[at] = src[0];
+    }
+    if n > 1 {
+        dst[at + 1] = src[1];
+    }
+    if n > 2 {
+        dst[at + 2] = src[2];
+    }
+    if n > 3 {
+        dst[at + 3] = src[3];
+    }
+    if n > 4 {
+        dst[at + 4] = src[4];
+    }
+    if n > 5 {
+        dst[at + 5] = src[5];
+    }
+    if n > 6 {
+        dst[at + 6] = src[6];
+    }
+}
+
 impl Packed {
     #[inline]
     const fn meta(self) -> u32 {
@@ -460,11 +496,7 @@ impl Packed {
         if next_used > PACKED_WORDS {
             return false;
         }
-        let mut i = 0;
-        while i < count && i < 5 && used + i < PACKED_WORDS {
-            self.words[used + i] = buf[i];
-            i += 1;
-        }
+        copy_words(&mut self.words, used, buf, count);
         self.set_meta(meta | (code << (slot * OP_BITS)));
         true
     }
@@ -496,11 +528,7 @@ impl Packed {
         if total_words > PACKED_WORDS {
             return None;
         }
-        let mut i = 0;
-        while i < b_words && i < PACKED_WORDS && a_words + i < PACKED_WORDS {
-            self.words[a_words + i] = other.words[i];
-            i += 1;
-        }
+        copy_words(&mut self.words, a_words, &other.words, b_words);
         self.set_meta(self.meta() | (other.meta() << (a_len as u32 * OP_BITS)));
         Some(self)
     }
@@ -523,14 +551,11 @@ impl Packed {
             };
             let sub = (code & SUB_MASK as usize) as u8;
             let count = WORD_LEN[code] as usize;
-            let mut words = [0u32; 5];
-            if let Some(tail) = self.words.get(word_offset..) {
-                for (slot, &word) in words.iter_mut().zip(tail) {
-                    *slot = word;
-                }
-            }
+            let Some(words) = self.words.get(word_offset..word_offset + count) else {
+                break;
+            };
             word_offset += count;
-            dst.push(decode_element(tag, sub, &words));
+            dst.push(decode_element(tag, sub, words));
         }
     }
 }

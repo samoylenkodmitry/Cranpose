@@ -15,14 +15,14 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().rounded_corners(8.0)`
     pub fn rounded_corners(self, radius: f32) -> Self {
-        self.push_plain(Plain::Corner(CornerSpec::Uniform(radius)))
+        self.push_plain(&Plain::Corner(CornerSpec::Uniform(radius)))
     }
 
     /// Add rounded corners with a custom shape.
     ///
     /// Example: `Modifier::empty().rounded_corner_shape(shape)`
     pub fn rounded_corner_shape(self, shape: RoundedCornerShape) -> Self {
-        self.push_plain(Plain::Corner(CornerSpec::Shape(shape)))
+        self.push_plain(&Plain::Corner(CornerSpec::Shape(shape)))
     }
 }
 

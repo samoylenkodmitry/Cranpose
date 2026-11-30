@@ -23,6 +23,9 @@ pub(crate) fn elements_match<'a>(
     modifier: &Modifier,
     rule: ElementMatch,
 ) -> bool {
+    if held.len() != modifier.element_count() {
+        return false;
+    }
     modifier.with_elements(|elements| {
         held.len() == elements.len() && held.zip(elements).all(|(a, b)| element_matches(a, b, rule))
     })
@@ -35,6 +38,9 @@ pub(crate) fn elements_match_but_last<'a>(
     modifier: &Modifier,
     rule: ElementMatch,
 ) -> bool {
+    if held.len() != modifier.element_count() + 1 {
+        return false;
+    }
     modifier.with_elements(|elements| {
         held.len() == elements.len() + 1
             && held.zip(elements).all(|(a, b)| element_matches(a, b, rule))
@@ -76,45 +82,43 @@ pub(crate) struct SetMatch {
     pub(crate) in_place: Option<InPlaceUpdate>,
 }
 
-// Compares `held` with `modifier`'s elements, each pair once.
-pub(crate) fn match_for_set<'a>(
+// Compares `held` with `elements`, each pair once.
+pub(crate) fn match_elements_for_set<'a>(
     held: impl ExactSizeIterator<Item = HeldElement<'a>>,
-    modifier: &Modifier,
+    elements: &[DynModifierElement],
 ) -> SetMatch {
-    modifier.with_elements(|elements| {
-        let count = held.len();
-        let mut matched = SetMatch {
-            equal: count == elements.len(),
-            structural: count == elements.len(),
-            in_place: (count == elements.len() && count <= u64::BITS as usize).then_some(
-                InPlaceUpdate {
-                    reach: InPlaceReach::Node,
-                    elements: 0,
-                },
-            ),
-        };
-        if !matched.structural {
-            return matched;
+    let count = held.len();
+    let mut matched = SetMatch {
+        equal: count == elements.len(),
+        structural: count == elements.len(),
+        in_place: (count == elements.len() && count <= u64::BITS as usize).then_some(
+            InPlaceUpdate {
+                reach: InPlaceReach::Node,
+                elements: 0,
+            },
+        ),
+    };
+    if !matched.structural {
+        return matched;
+    }
+    for (index, (a, b)) in held.zip(elements).enumerate() {
+        if a.is_kept_by_value() && a.matches(b) {
+            continue;
         }
-        for (index, (a, b)) in held.zip(elements).enumerate() {
-            if a.is_kept_by_value() && a.matches(b) {
-                continue;
+        let shared = a.is(b);
+        let asks_update = a.requires_update() || b.requires_update();
+        if shared || (!asks_update && !a.is_kept_by_value() && a.equals(&**b)) {
+            if asks_update {
+                matched.in_place = None;
             }
-            let shared = a.is(b);
-            let asks_update = a.requires_update() || b.requires_update();
-            if shared || (!asks_update && !a.is_kept_by_value() && a.equals(&**b)) {
-                if asks_update {
-                    matched.in_place = None;
-                }
-                continue;
-            }
-            matched.differ_at(index, a, b, asks_update);
-            if !matched.structural && matched.in_place.is_none() {
-                break;
-            }
+            continue;
         }
-        matched
-    })
+        matched.differ_at(index, a, b, asks_update);
+        if !matched.structural && matched.in_place.is_none() {
+            break;
+        }
+    }
+    matched
 }
 
 impl SetMatch {

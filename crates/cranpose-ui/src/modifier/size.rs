@@ -103,7 +103,7 @@ impl Modifier {
     ///
     /// Matches Kotlin: `Modifier.requiredSize(size: Dp)`
     pub fn required_size(self, size: Size) -> Self {
-        self.push_plain(Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
+        self.push_plain(&Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
             Some(size.width),
             Some(size.width),
             Some(size.height),
@@ -117,7 +117,7 @@ impl Modifier {
     ///
     /// Matches Kotlin: `Modifier.requiredWidth(width: Dp)`
     pub fn required_width(self, width: f32) -> Self {
-        self.push_plain(Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
+        self.push_plain(&Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
             Some(width),
             Some(width),
             None,
@@ -131,7 +131,7 @@ impl Modifier {
     ///
     /// Matches Kotlin: `Modifier.requiredHeight(height: Dp)`
     pub fn required_height(self, height: f32) -> Self {
-        self.push_plain(Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
+        self.push_plain(&Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
             None,
             None,
             Some(height),
