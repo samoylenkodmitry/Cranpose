@@ -428,9 +428,11 @@ impl TextItemCache {
             return TextItemHit::Miss;
         }
         let entry = &mut self.entries[slot.0 as usize];
-        if !entry
-            .content
-            .matches(text_draw, root_scale, entry.paint_slot, &self.paints)
+        if self.frame.saturating_sub(entry.last_frame)
+            > super::text_glyph_cache::TEXT_GLYPH_RUN_IDLE_FRAMES
+            || !entry
+                .content
+                .matches(text_draw, root_scale, entry.paint_slot, &self.paints)
         {
             return TextItemHit::Miss;
         }
