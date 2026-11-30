@@ -58,12 +58,8 @@ impl ArenaStaging {
     }
 
     #[inline]
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "arena chunks hold at most RECORD_CHUNK records"
-    )]
     pub(super) fn record_count(&self) -> u32 {
-        self.bodies.len() as u32
+        u32::try_from(self.bodies.len()).expect("arena chunk records fit in u32")
     }
 
     pub(super) fn fits(
