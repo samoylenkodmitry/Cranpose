@@ -398,7 +398,8 @@ impl ModifierNodeChain {
         elements: &[DynModifierElement],
         context: &mut dyn ModifierNodeContext,
     ) {
-        self.update_slice_with_boxed_tail(elements, None, context);
+        let mut iter = elements.iter();
+        in_place::update_from_dyn_iter(self, &mut iter, None, context);
     }
 
     /// Reconciles the chain against `elements` followed by `tail`, keeping
@@ -477,27 +478,16 @@ impl ModifierNodeChain {
         I: Iterator<Item = &'a DynModifierElement>,
     {
         let mut iter = elements;
-        in_place::update_from_dyn_iter(self, &mut iter, context);
-    }
-
-    // Reconciles `elements` followed by an optional boxed `tail` through the
-    // single non-generic reconciliation path.
-    fn update_slice_with_boxed_tail(
-        &mut self,
-        elements: &[DynModifierElement],
-        tail: Option<&DynModifierElement>,
-        context: &mut dyn ModifierNodeContext,
-    ) {
-        let mut iter = elements.iter().chain(tail);
-        in_place::update_from_dyn_iter(self, &mut iter, context);
+        in_place::update_from_dyn_iter(self, &mut iter, None, context);
     }
 
     fn reconcile<'a>(
         &mut self,
         elements: &mut dyn Iterator<Item = &'a DynModifierElement>,
+        tail: Option<in_place::StackTail<'_>>,
         context: &mut dyn ModifierNodeContext,
         scratch: &mut ReconcileScratch,
-    ) {
+    ) -> Option<usize> {
         let old_len = self.entries.len();
         let mut fast_path_failed_at: Option<usize> = None;
         let mut elements_count = 0;
@@ -521,7 +511,23 @@ impl ModifierNodeChain {
             scratch.elements.push(element.clone());
         }
 
-        if fast_path_failed_at.is_none() && scratch.elements.is_empty() {
+        let mut tail_needs_rebuild = false;
+        if let Some(tail) = tail {
+            let idx = elements_count;
+            elements_count += 1;
+            if fast_path_failed_at.is_none() && idx < old_len {
+                if let Some(outcome) = tail.update_in_place(&mut self.entries[idx], context) {
+                    relink |= outcome == InPlace::Relink;
+                } else {
+                    fast_path_failed_at = Some(idx);
+                    tail_needs_rebuild = true;
+                }
+            } else {
+                tail_needs_rebuild = true;
+            }
+        }
+
+        if fast_path_failed_at.is_none() && scratch.elements.is_empty() && !tail_needs_rebuild {
             if elements_count < self.entries.len() {
                 for entry in self.entries.drain(elements_count..) {
                     request_auto_invalidations(context, entry.capabilities());
@@ -532,10 +538,10 @@ impl ModifierNodeChain {
             if relink {
                 self.sync_chain_links();
             }
-            return;
+            return None;
         }
 
-        self.rebuild_tail(fast_path_failed_at.unwrap_or(old_len), context, scratch);
+        Some(fast_path_failed_at.unwrap_or(old_len))
     }
 
     /// Rebuilds the chain from `fail_idx` for the elements in `scratch`:

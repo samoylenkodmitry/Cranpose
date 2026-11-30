@@ -91,19 +91,56 @@ pub(super) fn update_entry_in_place(
     }
 }
 
+pub(super) struct StackTail<'a> {
+    pub(super) held: EntryElement,
+    pub(super) element: &'a dyn AnyModifierElement,
+    pub(super) maker: &'a dyn NodeMaker,
+    pub(super) capabilities: NodeCapabilities,
+}
+
+impl StackTail<'_> {
+    pub(super) fn update_in_place(
+        self,
+        entry: &mut ModifierNodeEntry,
+        context: &mut dyn ModifierNodeContext,
+    ) -> Option<InPlace> {
+        update_node_entry_in_place(entry, self.element, self.maker, || self.held, context)
+    }
+
+    fn build_entry(
+        self,
+        attached: bool,
+        context: &mut dyn ModifierNodeContext,
+    ) -> (ModifierNodeEntry, bool) {
+        let entry = ModifierNodeEntry::of_stack_node(self.held, self.maker, self.capabilities);
+        let delegating = entry.node().is_some_and(|node| {
+            let mut node = node.borrow_mut();
+            if attached {
+                attach_node_tree(&mut *node, context);
+            }
+            self.maker.update_node(&mut *node);
+            delegates(&*node)
+        });
+        (entry, delegating)
+    }
+}
+
 pub(super) fn update_from_dyn_iter<'a>(
     chain: &mut ModifierNodeChain,
     elements: &mut dyn Iterator<Item = &'a DynModifierElement>,
+    tail: Option<StackTail<'_>>,
     context: &mut dyn ModifierNodeContext,
 ) {
     if chain.entries.is_empty() {
-        build_entries(chain, elements, None, context);
+        build_entries(chain, elements, tail, context);
         return;
     }
     let mut scratch = RECONCILE_SCRATCH
         .try_with(|scratch| std::mem::take(&mut *scratch.borrow_mut()))
         .unwrap_or_default();
-    chain.reconcile(elements, context, &mut scratch);
+    if let Some(fail_idx) = chain.reconcile(elements, tail, context, &mut scratch) {
+        chain.rebuild_tail(fail_idx, context, &mut scratch);
+    }
     scratch.elements.clear();
     scratch.final_slots.clear();
     let _ = RECONCILE_SCRATCH.try_with(|slot| *slot.borrow_mut() = scratch);
@@ -112,7 +149,7 @@ pub(super) fn update_from_dyn_iter<'a>(
 fn build_entries<'a>(
     chain: &mut ModifierNodeChain,
     elements: &mut dyn Iterator<Item = &'a DynModifierElement>,
-    tail: Option<(ModifierNodeEntry, bool)>,
+    tail: Option<StackTail<'_>>,
     context: &mut dyn ModifierNodeContext,
 ) {
     chain
@@ -126,7 +163,8 @@ fn build_entries<'a>(
         delegating |= delegated;
         chain.entries.push(entry);
     }
-    if let Some((tail_entry, tail_delegating)) = tail {
+    if let Some(tail) = tail {
+        let (tail_entry, tail_delegating) = tail.build_entry(chain.attached, context);
         capabilities |= tail_entry.capabilities();
         delegating |= tail_delegating;
         chain.entries.push(tail_entry);
@@ -140,79 +178,6 @@ fn build_entries<'a>(
     chain.link_aggregates();
 }
 
-fn try_update_with_stack_tail(
-    chain: &mut ModifierNodeChain,
-    elements: &[DynModifierElement],
-    held_tail: EntryElement,
-    tail_element: &dyn AnyModifierElement,
-    tail_maker: &dyn NodeMaker,
-    tail_caps: NodeCapabilities,
-    context: &mut dyn ModifierNodeContext,
-) -> Result<(), Option<usize>> {
-    if chain.entries.is_empty() {
-        let tail_entry = ModifierNodeEntry::of_stack_node(held_tail, tail_maker, tail_caps);
-        let tail_delegating = tail_entry.node().is_some_and(|node| {
-            let mut node = node.borrow_mut();
-            if chain.attached {
-                attach_node_tree(&mut *node, context);
-            }
-            tail_maker.update_node(&mut *node);
-            delegates(&*node)
-        });
-        let mut iter = elements.iter();
-        build_entries(
-            chain,
-            &mut iter,
-            Some((tail_entry, tail_delegating)),
-            context,
-        );
-        return Ok(());
-    }
-    if chain.entries.len() != elements.len() + 1 {
-        return Err(None);
-    }
-    let mut relink = false;
-    for (idx, element) in elements.iter().enumerate() {
-        match update_entry_in_place(&mut chain.entries[idx], element, context) {
-            Some(outcome) => relink |= outcome == InPlace::Relink,
-            None => return Err(Some(idx)),
-        }
-    }
-    let Some(outcome) = update_node_entry_in_place(
-        &mut chain.entries[elements.len()],
-        tail_element,
-        tail_maker,
-        || held_tail,
-        context,
-    ) else {
-        return Err(Some(elements.len()));
-    };
-    if relink || outcome == InPlace::Relink {
-        chain.sync_chain_links();
-    }
-    Ok(())
-}
-
-#[cold]
-fn rebuild_slice_from(
-    chain: &mut ModifierNodeChain,
-    fail_idx: usize,
-    rest: &[DynModifierElement],
-    tail: DynModifierElement,
-    context: &mut dyn ModifierNodeContext,
-) {
-    let mut scratch = RECONCILE_SCRATCH
-        .try_with(|scratch| std::mem::take(&mut *scratch.borrow_mut()))
-        .unwrap_or_default();
-    scratch.elements.clear();
-    scratch.elements.extend(rest.iter().cloned());
-    scratch.elements.push(tail);
-    chain.rebuild_tail(fail_idx, context, &mut scratch);
-    scratch.elements.clear();
-    scratch.final_slots.clear();
-    let _ = RECONCILE_SCRATCH.try_with(|slot| *slot.borrow_mut() = scratch);
-}
-
 // Reconciles `chain` against `elements` followed by `tail` without boxing
 // `tail` into an `Rc` when `tail` is held by its node (`FROM_NODE`) and the
 // chain either builds fresh or updates every slot in place.
@@ -223,33 +188,41 @@ pub(super) fn update_from_slice_with_tail<E: ModifierNodeElement>(
     context: &mut dyn ModifierNodeContext,
 ) {
     if E::FROM_NODE.is_none() || tail.key().is_some() {
-        let tail = modifier_element(tail);
-        chain.update_slice_with_boxed_tail(elements, Some(&tail), context);
+        let boxed = modifier_element(tail);
+        let mut iter = elements.iter().chain(std::iter::once(&boxed));
+        update_from_dyn_iter(chain, &mut iter, None, context);
         return;
     }
     let typed = TypedModifierElement::new(tail);
-    let Some(held_tail) = EntryElement::new_stack(&typed) else {
-        let tail = modifier_element(typed.into_inner());
-        chain.update_slice_with_boxed_tail(elements, Some(&tail), context);
+    let Some(held) = EntryElement::new_stack(&typed) else {
+        let boxed = modifier_element(typed.into_inner());
+        let mut iter = elements.iter().chain(std::iter::once(&boxed));
+        update_from_dyn_iter(chain, &mut iter, None, context);
         return;
     };
-    match try_update_with_stack_tail(
-        chain,
-        elements,
-        held_tail,
-        &typed,
-        &typed,
-        typed.capabilities(),
-        context,
-    ) {
-        Ok(()) => {}
-        Err(Some(fail_at)) => {
-            let tail = modifier_element(typed.into_inner());
-            rebuild_slice_from(chain, fail_at, &elements[fail_at..], tail, context);
-        }
-        Err(None) => {
-            let tail = modifier_element(typed.into_inner());
-            chain.update_slice_with_boxed_tail(elements, Some(&tail), context);
-        }
+    let stack_tail = StackTail {
+        held,
+        element: &typed,
+        maker: &typed,
+        capabilities: typed.capabilities(),
+    };
+    if chain.entries.is_empty() {
+        let mut iter = elements.iter();
+        build_entries(chain, &mut iter, Some(stack_tail), context);
+        return;
     }
+    let mut scratch = RECONCILE_SCRATCH
+        .try_with(|scratch| std::mem::take(&mut *scratch.borrow_mut()))
+        .unwrap_or_default();
+    let failed = {
+        let mut iter = elements.iter();
+        chain.reconcile(&mut iter, Some(stack_tail), context, &mut scratch)
+    };
+    if let Some(fail_idx) = failed {
+        scratch.elements.push(modifier_element(typed.into_inner()));
+        chain.rebuild_tail(fail_idx, context, &mut scratch);
+    }
+    scratch.elements.clear();
+    scratch.final_slots.clear();
+    let _ = RECONCILE_SCRATCH.try_with(|slot| *slot.borrow_mut() = scratch);
 }

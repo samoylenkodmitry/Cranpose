@@ -301,67 +301,32 @@ impl ModifierChainHandle {
 
     // Applies `sync` to the chain; returns whether an in-place update ran and
     // any modifier-local invalidations.
+    #[inline(never)]
     pub(crate) fn apply_sync(
         &mut self,
         sync: ModifierSync<'_>,
         resolver: &mut ModifierLocalAncestorResolver<'_>,
         context: &mut BasicModifierNodeContext,
     ) -> (bool, ModifierInvalidations) {
-        match sync {
+        let modifier = match sync {
             ModifierSync::Whole(modifier, in_place) => {
                 let updated = in_place
                     .is_some_and(|update| self.update_elements_in_place(modifier, update, context));
                 if updated {
-                    (true, ModifierInvalidations::new())
-                } else {
-                    (
-                        false,
-                        self.update_with_resolver(modifier, resolver, context),
-                    )
+                    return (true, ModifierInvalidations::new());
                 }
+                self.revision = PackedU64::new(next_revision());
+                self.chain
+                    .update_from_slice(modifier.as_elements(), context);
+                modifier
             }
-            ModifierSync::WithText(modifier, text) => (
-                false,
-                self.update_with_tail_resolver(modifier, text, resolver, context),
-            ),
-        }
-    }
-
-    /// Reconciles the chain with `modifier`, its nodes asking `context` for
-    /// what they invalidate. Returns the invalidations of its modifier locals.
-    pub(crate) fn update_with_resolver(
-        &mut self,
-        modifier: &Modifier,
-        resolver: &mut ModifierLocalAncestorResolver<'_>,
-        context: &mut BasicModifierNodeContext,
-    ) -> ModifierInvalidations {
-        self.revision = PackedU64::new(next_revision());
-        self.chain
-            .update_from_slice(modifier.as_elements(), context);
-        self.finish_update(modifier, resolver, context)
-    }
-
-    // Reconciles the chain with `modifier` followed by `tail`, keeping `tail`
-    // on the stack without allocating an `Rc` when its node holds its values.
-    pub(crate) fn update_with_tail_resolver(
-        &mut self,
-        modifier: &Modifier,
-        tail: TextModifierElement,
-        resolver: &mut ModifierLocalAncestorResolver<'_>,
-        context: &mut BasicModifierNodeContext,
-    ) -> ModifierInvalidations {
-        self.revision = PackedU64::new(next_revision());
-        self.chain
-            .update_from_slice_with_tail(modifier.as_elements(), tail, context);
-        self.finish_update(modifier, resolver, context)
-    }
-
-    fn finish_update(
-        &mut self,
-        modifier: &Modifier,
-        resolver: &mut ModifierLocalAncestorResolver<'_>,
-        context: &mut BasicModifierNodeContext,
-    ) -> ModifierInvalidations {
+            ModifierSync::WithText(modifier, text) => {
+                self.revision = PackedU64::new(next_revision());
+                self.chain
+                    .update_from_slice_with_tail(modifier.as_elements(), text, context);
+                modifier
+            }
+        };
         #[cfg(feature = "inspection")]
         {
             self.inspector = inspector_of(modifier);
@@ -381,7 +346,19 @@ impl ModifierChainHandle {
             crate::debug::log_modifier_chain(self.chain(), &snapshot);
             crate::debug::emit_modifier_chain_trace(&snapshot);
         }
-        modifier_local_invalidations
+        (false, modifier_local_invalidations)
+    }
+
+    /// Reconciles the chain with `modifier`, its nodes asking `context` for
+    /// what they invalidate. Returns the invalidations of its modifier locals.
+    pub(crate) fn update_with_resolver(
+        &mut self,
+        modifier: &Modifier,
+        resolver: &mut ModifierLocalAncestorResolver<'_>,
+        context: &mut BasicModifierNodeContext,
+    ) -> ModifierInvalidations {
+        self.apply_sync(ModifierSync::Whole(modifier, None), resolver, context)
+            .1
     }
 
     /// Enables or disables per-handle modifier debug logging.
@@ -465,10 +442,10 @@ impl ModifierChainHandle {
 
     // Whether the chain matches `modifier` followed by `tail` structurally
     // (layout-affecting elements and `tail` are unchanged).
-    pub(crate) fn matches_structural_with_tail<E: cranpose_foundation::ModifierNodeElement>(
+    pub(crate) fn matches_structural_with_text(
         &self,
         modifier: &Modifier,
-        tail: &E,
+        tail: &TextModifierElement,
     ) -> bool {
         let elements = modifier.as_elements();
         if self.chain.len() != elements.len() + 1 {
@@ -477,8 +454,10 @@ impl ModifierChainHandle {
         let last_equal = self.chain.get_node_rc(elements.len()).is_some_and(|node| {
             node.borrow()
                 .as_any()
-                .downcast_ref::<E::Node>()
-                .is_some_and(|typed| tail.equals_node(typed))
+                .downcast_ref::<crate::text_modifier_node::TextModifierNode>()
+                .is_some_and(|typed| {
+                    cranpose_foundation::ModifierNodeElement::equals_node(tail, typed)
+                })
         });
         last_equal
             && element_match::elements_match_but_last(

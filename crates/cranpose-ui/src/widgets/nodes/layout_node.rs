@@ -288,6 +288,7 @@ impl LayoutNode {
         }
     }
 
+    #[inline(never)]
     pub(crate) fn set_modifier_with_text(
         &mut self,
         modifier: &Modifier,
@@ -296,7 +297,7 @@ impl LayoutNode {
         self.record_source_trace();
         let structural = self
             .modifier_chain
-            .matches_structural_with_tail(modifier, &text);
+            .matches_structural_with_text(modifier, &text);
         self.sync_modifier_chain(ModifierSync::WithText(modifier, text));
         if !structural {
             self.parts.cache().clear();
@@ -319,6 +320,7 @@ impl LayoutNode {
     }
 
     // Reconciles the chain with `sync`; an in-place update keeps the current slices.
+    #[inline(never)]
     fn sync_modifier_chain(&mut self, sync: ModifierSync<'_>) {
         let prev_caps = self.modifier_capabilities();
         let start_parent = self.parent();
