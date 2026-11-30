@@ -135,13 +135,11 @@ impl AtlasSlot {
 }
 
 fn default_atlas_viewport_bounds(adapter_backend: wgpu::Backend) -> AtlasViewportBounds {
-    #[cfg(target_arch = "wasm32")]
-    if adapter_backend == wgpu::Backend::BrowserWebGpu {
-        return AtlasViewportBounds::WithinTarget;
+    if cfg!(target_arch = "wasm32") && adapter_backend == wgpu::Backend::BrowserWebGpu {
+        AtlasViewportBounds::WithinTarget
+    } else {
+        AtlasViewportBounds::FixedLimit
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = adapter_backend;
-    AtlasViewportBounds::FixedLimit
 }
 
 impl SurfaceAtlases {

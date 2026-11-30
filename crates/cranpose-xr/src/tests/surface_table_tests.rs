@@ -166,7 +166,7 @@ fn borrowed_view_draws_nothing_once_owner_leaves_and_never_keeps_swapchain_alive
 
 #[test]
 fn panels_above_runtime_max_clamp_preserving_aspect_ratio() {
-    let mut table: SurfaceTable<u32> = SurfaceTable::new();
+    let mut table: SurfaceTable<u64> = SurfaceTable::new();
     let created_sizes = RefCell::new(Vec::new());
 
     // 6.0 m and 8.0 m panels both exceed Quest 3's 8192 pixel ceiling at 1.5 px/dp (9000 and 12000).
@@ -181,7 +181,7 @@ fn panels_above_runtime_max_clamp_preserving_aspect_ratio() {
         QUEST_SPEC,
         |id, size| {
             created_sizes.borrow_mut().push((id, size));
-            Some((id as u32, SurfaceKey(id as usize)))
+            Some((id, SurfaceKey(usize::try_from(id).expect("small test id"))))
         },
         |_, _| false,
         |_| None,
@@ -202,7 +202,7 @@ fn panels_above_runtime_max_clamp_preserving_aspect_ratio() {
     );
 
     // On a 4096-capped runtime, a 3.0 m panel (4500 x 2532) and extreme aspect ratios stay valid.
-    let mut capped: SurfaceTable<u32> = SurfaceTable::new();
+    let mut capped: SurfaceTable<u64> = SurfaceTable::new();
     let capped_sizes = RefCell::new(Vec::new());
     let three_meter = slot(10, [3000.0, 1688.0], None, SurfaceOrigin::Own);
     let strip = slot(11, [20000.0, 1.0], None, SurfaceOrigin::Own);
@@ -214,7 +214,7 @@ fn panels_above_runtime_max_clamp_preserving_aspect_ratio() {
         },
         |id, size| {
             capped_sizes.borrow_mut().push((id, size));
-            Some((id as u32, SurfaceKey(id as usize)))
+            Some((id, SurfaceKey(usize::try_from(id).expect("small test id"))))
         },
         |_, _| false,
         |_| None,
@@ -225,7 +225,7 @@ fn panels_above_runtime_max_clamp_preserving_aspect_ratio() {
     );
 
     // An unreported (0, 0) runtime ceiling leaves valid sizes unchanged.
-    let mut unreported: SurfaceTable<u32> = SurfaceTable::new();
+    let mut unreported: SurfaceTable<u64> = SurfaceTable::new();
     let normal = slot(20, [1600.0, 900.0], None, SurfaceOrigin::Own);
     unreported.sync(
         &[normal],
@@ -233,7 +233,7 @@ fn panels_above_runtime_max_clamp_preserving_aspect_ratio() {
             density: 1.5,
             max_size: (0, 0),
         },
-        |id, _| Some((id as u32, SurfaceKey(id as usize))),
+        |id, _| Some((id, SurfaceKey(usize::try_from(id).expect("small test id")))),
         |_, _| false,
         |_| None,
     );
