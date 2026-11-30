@@ -22,7 +22,7 @@ impl Modifier {
     /// Example: `Modifier::empty().offset(10.0, 20.0)`
     pub fn offset(self, x: f32, y: f32) -> Self {
         self.push_plain_inspected(
-            Plain::Offset {
+            &Plain::Offset {
                 x,
                 y,
                 rtl_aware: true,
@@ -44,7 +44,7 @@ impl Modifier {
     /// Example: `Modifier::empty().absolute_offset(10.0, 20.0)`
     pub fn absolute_offset(self, x: f32, y: f32) -> Self {
         self.push_plain_inspected(
-            Plain::Offset {
+            &Plain::Offset {
                 x,
                 y,
                 rtl_aware: false,
@@ -75,12 +75,15 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().offset_fraction(0.0, -0.5)`
     pub fn offset_fraction(self, x_fraction: f32, y_fraction: f32) -> Self {
-        self.push_plain_inspected(Plain::FractionalOffset(x_fraction, y_fraction), move || {
-            inspector_metadata("offsetFraction", move |info| {
-                info.add_property("offsetFractionX", x_fraction.to_string());
-                info.add_property("offsetFractionY", y_fraction.to_string());
-            })
-        })
+        self.push_plain_inspected(
+            &Plain::FractionalOffset(x_fraction, y_fraction),
+            move || {
+                inspector_metadata("offsetFraction", move |info| {
+                    info.add_property("offsetFractionX", x_fraction.to_string());
+                    info.add_property("offsetFractionY", y_fraction.to_string());
+                })
+            },
+        )
     }
 
     /// Offsets the content by what `offset` returns, in logical pixels:

@@ -290,7 +290,7 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().clip_to_bounds()`
     pub fn clip_to_bounds(self) -> Self {
-        self.push_plain_inspected(packed::Plain::ClipToBounds, || {
+        self.push_plain_inspected(&packed::Plain::ClipToBounds, || {
             inspector_metadata("clipToBounds", |info| {
                 info.add_property("clipToBounds", "true");
             })

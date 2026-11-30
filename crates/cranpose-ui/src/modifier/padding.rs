@@ -8,7 +8,7 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().padding(16.0)`
     pub fn padding(self, p: f32) -> Self {
-        self.push_plain_inspected(Plain::Padding(PaddingSpec::Uniform(p)), move || {
+        self.push_plain_inspected(&Plain::Padding(PaddingSpec::Uniform(p)), move || {
             padding_metadata(EdgeInsets::uniform(p))
         })
     }
@@ -18,7 +18,7 @@ impl Modifier {
     /// Example: `Modifier::empty().padding_horizontal(16.0)`
     pub fn padding_horizontal(self, horizontal: f32) -> Self {
         self.push_plain_inspected(
-            Plain::Padding(PaddingSpec::Symmetric {
+            &Plain::Padding(PaddingSpec::Symmetric {
                 horizontal,
                 vertical: 0.0,
             }),
@@ -31,7 +31,7 @@ impl Modifier {
     /// Example: `Modifier::empty().padding_vertical(8.0)`
     pub fn padding_vertical(self, vertical: f32) -> Self {
         self.push_plain_inspected(
-            Plain::Padding(PaddingSpec::Symmetric {
+            &Plain::Padding(PaddingSpec::Symmetric {
                 horizontal: 0.0,
                 vertical,
             }),
@@ -44,7 +44,7 @@ impl Modifier {
     /// Example: `Modifier::empty().padding_symmetric(16.0, 8.0)`
     pub fn padding_symmetric(self, horizontal: f32, vertical: f32) -> Self {
         self.push_plain_inspected(
-            Plain::Padding(PaddingSpec::Symmetric {
+            &Plain::Padding(PaddingSpec::Symmetric {
                 horizontal,
                 vertical,
             }),
@@ -57,7 +57,7 @@ impl Modifier {
     /// Example: `Modifier::empty().padding_each(8.0, 4.0, 8.0, 4.0)`
     pub fn padding_each(self, left: f32, top: f32, right: f32, bottom: f32) -> Self {
         let padding = EdgeInsets::from_components(left, top, right, bottom);
-        self.push_plain_inspected(Plain::Padding(PaddingSpec::Each(padding)), move || {
+        self.push_plain_inspected(&Plain::Padding(PaddingSpec::Each(padding)), move || {
             padding_metadata(padding)
         })
     }

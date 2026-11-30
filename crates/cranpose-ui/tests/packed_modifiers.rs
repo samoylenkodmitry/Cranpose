@@ -276,7 +276,7 @@ fn equal_packed_chain_across_runs_causes_no_invalidation() {
             Modifier::empty().content_description("wrapper"),
             BoxSpec::default(),
             move || {
-                let _ = pass.get();
+                let _: usize = pass.get();
                 // Built fresh on every run with 4 ops / 7 words.
                 let fresh = Modifier::empty()
                     .padding(4.0)

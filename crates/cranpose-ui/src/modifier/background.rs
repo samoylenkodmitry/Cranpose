@@ -8,7 +8,9 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().background(Color::rgb(1.0, 0.0, 0.0))`
     pub fn background(self, color: Color) -> Self {
-        self.push_plain_inspected(Plain::Background(color), move || background_metadata(color))
+        self.push_plain_inspected(&Plain::Background(color), move || {
+            background_metadata(color)
+        })
     }
 
     /// Add rounded corners with uniform radius.

@@ -30,11 +30,11 @@ impl __ConstModifier {
         Self(ConstState::Empty)
     }
 
-    const fn push(self, plain: Plain) -> Self {
+    const fn push(self, plain: &Plain) -> Self {
         match self.0 {
-            ConstState::Empty => Self(ConstState::Packed(Packed::single(&plain))),
+            ConstState::Empty => Self(ConstState::Packed(Packed::single(plain))),
             ConstState::Packed(mut packed) => {
-                if packed.try_push(&plain) {
+                if packed.try_push(plain) {
                     Self(ConstState::Packed(packed))
                 } else {
                     Self(ConstState::Overflow)
@@ -55,17 +55,19 @@ impl __ConstModifier {
 
     /// Packs `Modifier::align`.
     pub const fn align(self, alignment: Alignment) -> Self {
-        self.push(Plain::Alignment(AlignmentElement::box_alignment(alignment)))
+        self.push(&Plain::Alignment(AlignmentElement::box_alignment(
+            alignment,
+        )))
     }
 
     /// Packs `Modifier::background`.
     pub const fn background(self, color: Color) -> Self {
-        self.push(Plain::Background(color))
+        self.push(&Plain::Background(color))
     }
 
     /// Packs `Modifier::clip_to_bounds`.
     pub const fn clip_to_bounds(self) -> Self {
-        self.push(Plain::ClipToBounds)
+        self.push(&Plain::ClipToBounds)
     }
 
     /// Packs `Modifier::fill_max_height`.
@@ -75,7 +77,7 @@ impl __ConstModifier {
 
     /// Packs `Modifier::fill_max_height_fraction`.
     pub const fn fill_max_height_fraction(self, fraction: f32) -> Self {
-        self.push(Plain::Fill(FillAxis::Height, clamp_fraction(fraction)))
+        self.push(&Plain::Fill(FillAxis::Height, clamp_fraction(fraction)))
     }
 
     /// Packs `Modifier::fill_max_size`.
@@ -85,7 +87,7 @@ impl __ConstModifier {
 
     /// Packs `Modifier::fill_max_size_fraction`.
     pub const fn fill_max_size_fraction(self, fraction: f32) -> Self {
-        self.push(Plain::Fill(FillAxis::Size, clamp_fraction(fraction)))
+        self.push(&Plain::Fill(FillAxis::Size, clamp_fraction(fraction)))
     }
 
     /// Packs `Modifier::fill_max_width`.
@@ -95,17 +97,17 @@ impl __ConstModifier {
 
     /// Packs `Modifier::fill_max_width_fraction`.
     pub const fn fill_max_width_fraction(self, fraction: f32) -> Self {
-        self.push(Plain::Fill(FillAxis::Width, clamp_fraction(fraction)))
+        self.push(&Plain::Fill(FillAxis::Width, clamp_fraction(fraction)))
     }
 
     /// Packs `Modifier::height`.
     pub const fn height(self, height: f32) -> Self {
-        self.push(Plain::Size(SizeSpec::Height(height)))
+        self.push(&Plain::Size(SizeSpec::Height(height)))
     }
 
     /// Packs `Modifier::height_in`.
     pub const fn height_in(self, min: f32, max: f32) -> Self {
-        self.push(Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
+        self.push(&Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
             None,
             None,
             const_bound(min),
@@ -116,7 +118,7 @@ impl __ConstModifier {
 
     /// Packs `Modifier::offset`.
     pub const fn offset(self, x: f32, y: f32) -> Self {
-        self.push(Plain::Offset {
+        self.push(&Plain::Offset {
             x,
             y,
             rtl_aware: true,
@@ -125,19 +127,19 @@ impl __ConstModifier {
 
     /// Packs `Modifier::padding`.
     pub const fn padding(self, p: f32) -> Self {
-        self.push(Plain::Padding(PaddingSpec::Uniform(p)))
+        self.push(&Plain::Padding(PaddingSpec::Uniform(p)))
     }
 
     /// Packs `Modifier::padding_each`.
     pub const fn padding_each(self, left: f32, top: f32, right: f32, bottom: f32) -> Self {
-        self.push(Plain::Padding(PaddingSpec::Each(
+        self.push(&Plain::Padding(PaddingSpec::Each(
             EdgeInsets::from_components(left, top, right, bottom),
         )))
     }
 
     /// Packs `Modifier::padding_horizontal`.
     pub const fn padding_horizontal(self, horizontal: f32) -> Self {
-        self.push(Plain::Padding(PaddingSpec::Symmetric {
+        self.push(&Plain::Padding(PaddingSpec::Symmetric {
             horizontal,
             vertical: 0.0,
         }))
@@ -145,7 +147,7 @@ impl __ConstModifier {
 
     /// Packs `Modifier::padding_symmetric`.
     pub const fn padding_symmetric(self, horizontal: f32, vertical: f32) -> Self {
-        self.push(Plain::Padding(PaddingSpec::Symmetric {
+        self.push(&Plain::Padding(PaddingSpec::Symmetric {
             horizontal,
             vertical,
         }))
@@ -153,7 +155,7 @@ impl __ConstModifier {
 
     /// Packs `Modifier::padding_vertical`.
     pub const fn padding_vertical(self, vertical: f32) -> Self {
-        self.push(Plain::Padding(PaddingSpec::Symmetric {
+        self.push(&Plain::Padding(PaddingSpec::Symmetric {
             horizontal: 0.0,
             vertical,
         }))
@@ -161,7 +163,7 @@ impl __ConstModifier {
 
     /// Packs `Modifier::required_height`.
     pub const fn required_height(self, height: f32) -> Self {
-        self.push(Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
+        self.push(&Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
             None,
             None,
             Some(height),
@@ -172,7 +174,7 @@ impl __ConstModifier {
 
     /// Packs `Modifier::required_size`.
     pub const fn required_size(self, size: Size) -> Self {
-        self.push(Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
+        self.push(&Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
             Some(size.width),
             Some(size.width),
             Some(size.height),
@@ -183,7 +185,7 @@ impl __ConstModifier {
 
     /// Packs `Modifier::required_width`.
     pub const fn required_width(self, width: f32) -> Self {
-        self.push(Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
+        self.push(&Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
             Some(width),
             Some(width),
             None,
@@ -194,22 +196,22 @@ impl __ConstModifier {
 
     /// Packs `Modifier::rounded_corner_shape`.
     pub const fn rounded_corner_shape(self, shape: RoundedCornerShape) -> Self {
-        self.push(Plain::Corner(CornerSpec::Shape(shape)))
+        self.push(&Plain::Corner(CornerSpec::Shape(shape)))
     }
 
     /// Packs `Modifier::rounded_corners`.
     pub const fn rounded_corners(self, radius: f32) -> Self {
-        self.push(Plain::Corner(CornerSpec::Uniform(radius)))
+        self.push(&Plain::Corner(CornerSpec::Uniform(radius)))
     }
 
     /// Packs `Modifier::size`.
     pub const fn size(self, size: Size) -> Self {
-        self.push(Plain::Size(SizeSpec::Exact(size.width, size.height)))
+        self.push(&Plain::Size(SizeSpec::Exact(size.width, size.height)))
     }
 
     /// Packs `Modifier::size_in`.
     pub const fn size_in(self, min: Size, max: Size) -> Self {
-        self.push(Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
+        self.push(&Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
             const_bound(min.width),
             const_bound(max.width),
             const_bound(min.height),
@@ -220,22 +222,22 @@ impl __ConstModifier {
 
     /// Packs `Modifier::size_points`.
     pub const fn size_points(self, width: f32, height: f32) -> Self {
-        self.push(Plain::Size(SizeSpec::Exact(width, height)))
+        self.push(&Plain::Size(SizeSpec::Exact(width, height)))
     }
 
     /// Packs `Modifier::weight`.
     pub const fn weight(self, weight: f32) -> Self {
-        self.push(Plain::Weight { weight, fill: true })
+        self.push(&Plain::Weight { weight, fill: true })
     }
 
     /// Packs `Modifier::width`.
     pub const fn width(self, width: f32) -> Self {
-        self.push(Plain::Size(SizeSpec::Width(width)))
+        self.push(&Plain::Size(SizeSpec::Width(width)))
     }
 
     /// Packs `Modifier::width_in`.
     pub const fn width_in(self, min: f32, max: f32) -> Self {
-        self.push(Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
+        self.push(&Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
             const_bound(min),
             const_bound(max),
             None,

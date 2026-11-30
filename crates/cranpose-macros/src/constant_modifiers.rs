@@ -132,7 +132,7 @@ enum DynamicSuffix {
 impl Keeper<'_> {
     // `chain`, a modifier chain of constants, kept under a key of its own,
     // or evaluated as a `const` packed value when every builder is const-packable.
-    fn kept(&mut self, chain: Expr) -> Expr {
+    fn kept(&mut self, chain: &Expr) -> Expr {
         let index = self.next_index;
         self.next_index += 1;
         let core_path = self.core_path;
@@ -148,7 +148,7 @@ impl Keeper<'_> {
                 || #chain,
             )
         };
-        if let Some(const_chain) = rewrite_const_chain(&chain, ui_path) {
+        if let Some(const_chain) = rewrite_const_chain(chain, ui_path) {
             let value = syn::Ident::new("__CRANPOSE_CONST_MODIFIER", Span::mixed_site());
             return syn::parse_quote! {
                 {
@@ -181,8 +181,7 @@ impl Keeper<'_> {
                 let keep = chain_has_boxed_builder(current)
                     || (matches!(suffix, DynamicSuffix::MaybeEmpty) && builders >= 2);
                 if keep {
-                    let chain = std::mem::replace(current, Expr::Verbatim(TokenStream2::new()));
-                    *current = self.kept(chain);
+                    *current = self.kept(current);
                 }
                 return;
             }
@@ -207,13 +206,11 @@ impl VisitMut for Keeper<'_> {
             // A const block takes no calls, and a macro shows no expressions.
             Expr::Const(_) | Expr::Macro(_) => {}
             _ if is_constant_chain(expr) => {
-                let chain = std::mem::replace(expr, Expr::Verbatim(TokenStream2::new()));
-                *expr = self.kept(chain);
+                *expr = self.kept(expr);
             }
             _ => match take_constant_tail(expr) {
                 Some(mut head) => {
-                    let tail = std::mem::replace(expr, Expr::Verbatim(TokenStream2::new()));
-                    let tail = self.kept(tail);
+                    let tail = self.kept(expr);
                     // The head's arguments read variables, and may hold
                     // chains or closures of their own.
                     self.visit_dynamic_chain(&mut head, DynamicSuffix::AlwaysNonEmpty);

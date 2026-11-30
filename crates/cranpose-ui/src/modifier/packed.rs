@@ -18,9 +18,12 @@ const MAX_OPS: usize = 4;
 const OP_BITS: u32 = 6;
 const OP_MASK: u32 = (1 << OP_BITS) - 1;
 const SUB_BITS: u32 = 2;
-const SUB_MASK: u32 = (1 << SUB_BITS) - 1;
+const SUB_MASK: u8 = (1 << SUB_BITS) - 1;
 
-const _: () = assert!(MAX_OPS as u32 * OP_BITS <= 24);
+const _: () = assert!(
+    MAX_OPS * OP_BITS as usize <= 24,
+    "four packed opcodes must fit in 24 bits"
+);
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -66,10 +69,10 @@ const TAG_TABLE: [Option<Tag>; 16] = [
 
 impl Tag {
     const fn code(self, sub: u8) -> u32 {
-        ((self as u32) << SUB_BITS) | (sub as u32 & SUB_MASK)
+        ((self as u32) << SUB_BITS) | ((sub & SUB_MASK) as u32)
     }
 
-    const fn words(self, sub: u8) -> usize {
+    const fn words(self, sub: u8) -> u8 {
         match self {
             Self::Background => 4,
             Self::Corner => {
@@ -98,12 +101,15 @@ impl Tag {
 
 const WORD_LEN: [u8; 64] = {
     let mut table = [0u8; 64];
-    let mut code = 0usize;
+    let mut code = 0u8;
     while code < 64 {
-        if let Some(tag) = TAG_TABLE[code >> SUB_BITS] {
-            let w = tag.words((code & SUB_MASK as usize) as u8);
-            assert!(w <= PACKED_WORDS);
-            table[code] = w as u8;
+        if let Some(tag) = TAG_TABLE[(code >> SUB_BITS) as usize] {
+            let w = tag.words(code & SUB_MASK);
+            assert!(
+                w as usize <= PACKED_WORDS,
+                "packed element word count must fit in 7 words"
+            );
+            table[code as usize] = w;
         }
         code += 1;
     }
@@ -111,8 +117,11 @@ const WORD_LEN: [u8; 64] = {
 };
 
 const _: () = {
-    assert!(SizeElement::WORDS == 5);
-    assert!(AlignmentElement::WORDS == 1);
+    assert!(SizeElement::WORDS == 5, "SizeElement must fit in 5 words");
+    assert!(
+        AlignmentElement::WORDS == 1,
+        "AlignmentElement must fit in 1 word"
+    );
 };
 
 #[derive(Clone, Copy)]
@@ -396,7 +405,7 @@ pub(super) struct Packed {
     room: Room,
 }
 
-const _: () = assert!(size_of::<Packed>() == 32);
+const _: () = assert!(size_of::<Packed>() == 32, "Packed must stay 32 bytes");
 
 // Runtime word copy with fixed arms for common plain element sizes (1, 2, 4, 5)
 // so LLVM keeps writes in registers instead of emitting a variable-length `memcpy`.
@@ -458,7 +467,7 @@ impl Packed {
     }
 
     #[inline]
-    pub(super) const fn len(self) -> usize {
+    const fn len_u32(self) -> u32 {
         let meta = self.meta();
         if (meta >> (3 * OP_BITS)) & OP_MASK != 0 {
             4
@@ -469,6 +478,11 @@ impl Packed {
         } else {
             1
         }
+    }
+
+    #[inline]
+    pub(super) const fn len(self) -> usize {
+        self.len_u32() as usize
     }
 
     #[inline]
@@ -543,9 +557,9 @@ impl Packed {
 
     #[inline]
     pub(super) fn try_join(mut self, other: Self) -> Option<Self> {
-        let a_len = self.len();
-        let b_len = other.len();
-        if a_len + b_len > MAX_OPS {
+        let a_len = self.len_u32();
+        let b_len = other.len_u32();
+        if (a_len + b_len) as usize > MAX_OPS {
             return None;
         }
         let a_words = self.word_len();
@@ -554,7 +568,7 @@ impl Packed {
             return None;
         }
         write_words(&mut self.words, a_words, &other.words, b_words);
-        self.set_meta(self.meta() | (other.meta() << (a_len as u32 * OP_BITS)));
+        self.set_meta(self.meta() | (other.meta() << (a_len * OP_BITS)));
         Some(self)
     }
 
@@ -573,16 +587,21 @@ impl Packed {
             let Some(tag) = TAG_TABLE[code >> SUB_BITS] else {
                 break;
             };
-            let sub = (code & SUB_MASK as usize) as u8;
+            let sub = u8::try_from(code & usize::from(SUB_MASK)).unwrap_or(0);
             let count = WORD_LEN[code] as usize;
             let Some(words) = self.words.get(word_offset..word_offset + count) else {
                 break;
             };
             word_offset += count;
-            let mut buf = [0u32; 5];
-            for (slot, &word) in buf.iter_mut().zip(words) {
-                *slot = word;
-            }
+            // Fixed arms keep the 0..5 word loads in registers instead of emitting `memcpy`.
+            let buf = match words {
+                [] => [0; 5],
+                [w0] => [*w0, 0, 0, 0, 0],
+                [w0, w1] => [*w0, *w1, 0, 0, 0],
+                [w0, w1, w2, w3] => [*w0, *w1, *w2, *w3, 0],
+                [w0, w1, w2, w3, w4, ..] => [*w0, *w1, *w2, *w3, *w4],
+                _ => [0; 5],
+            };
             dst.push(decode_element(tag, sub, &buf));
         }
     }

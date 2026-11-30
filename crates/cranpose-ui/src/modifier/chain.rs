@@ -259,7 +259,7 @@ impl ModifierChainHandle {
         context: &mut BasicModifierNodeContext,
     ) -> bool {
         #[cfg(not(feature = "inspection"))]
-        let _ = modifier;
+        let _: &Modifier = modifier;
         // A chain that reads modifier locals syncs them on every update.
         if self
             .chain

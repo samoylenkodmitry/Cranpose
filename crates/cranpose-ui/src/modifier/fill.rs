@@ -20,7 +20,7 @@ impl Modifier {
     /// Example: `Modifier::empty().fill_max_width_fraction(0.5)`
     pub fn fill_max_width_fraction(self, fraction: f32) -> Self {
         let clamped = fraction.clamp(0.0, 1.0);
-        self.push_plain_inspected(Plain::Fill(FillAxis::Width, clamped), move || {
+        self.push_plain_inspected(&Plain::Fill(FillAxis::Width, clamped), move || {
             inspector_metadata("fillMaxWidth", move |info| {
                 info.add_dimension("width", DimensionConstraint::Fraction(clamped));
             })
@@ -43,7 +43,7 @@ impl Modifier {
     /// Example: `Modifier::empty().fill_max_height_fraction(0.5)`
     pub fn fill_max_height_fraction(self, fraction: f32) -> Self {
         let clamped = fraction.clamp(0.0, 1.0);
-        self.push_plain_inspected(Plain::Fill(FillAxis::Height, clamped), move || {
+        self.push_plain_inspected(&Plain::Fill(FillAxis::Height, clamped), move || {
             inspector_metadata("fillMaxHeight", move |info| {
                 info.add_dimension("height", DimensionConstraint::Fraction(clamped));
             })
@@ -66,7 +66,7 @@ impl Modifier {
     /// Example: `Modifier::empty().fill_max_size_fraction(0.8)`
     pub fn fill_max_size_fraction(self, fraction: f32) -> Self {
         let clamped = fraction.clamp(0.0, 1.0);
-        self.push_plain_inspected(Plain::Fill(FillAxis::Size, clamped), move || {
+        self.push_plain_inspected(&Plain::Fill(FillAxis::Size, clamped), move || {
             inspector_metadata("fillMaxSize", move |info| {
                 info.add_dimension("width", DimensionConstraint::Fraction(clamped));
                 info.add_dimension("height", DimensionConstraint::Fraction(clamped));

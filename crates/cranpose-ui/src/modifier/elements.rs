@@ -107,8 +107,11 @@ pub(super) enum ModifierKind {
     Many(Rc<ManyElements>),
 }
 
-const _: () = assert!(size_of::<ModifierKind>() == 32);
-const _: () = assert!(size_of::<Modifier>() == 32);
+const _: () = assert!(
+    size_of::<ModifierKind>() == 32,
+    "ModifierKind must stay 32 bytes"
+);
+const _: () = assert!(size_of::<Modifier>() == 32, "Modifier must stay 32 bytes");
 
 impl ModifierKind {
     pub(super) fn shares_storage(&self, other: &Self) -> bool {
@@ -178,21 +181,21 @@ impl Modifier {
     #[inline]
     pub(super) fn push_plain_inspected(
         self,
-        plain: Plain,
+        plain: &Plain,
         metadata: impl FnOnce() -> InspectorMetadata,
     ) -> Self {
         if super::inspector_metadata_enabled() {
             self.push_plain_with_metadata(plain, metadata())
         } else {
-            self.push_plain(&plain)
+            self.push_plain(plain)
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn push_plain_with_metadata(self, plain: Plain, metadata: InspectorMetadata) -> Self {
+    fn push_plain_with_metadata(self, plain: &Plain, metadata: InspectorMetadata) -> Self {
         let one = Self {
-            kind: ModifierKind::Packed(Packed::single(&plain)),
+            kind: ModifierKind::Packed(Packed::single(plain)),
         }
         .with_inspector_metadata(metadata);
         self.then(one)

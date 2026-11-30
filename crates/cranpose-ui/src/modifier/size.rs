@@ -18,7 +18,7 @@ impl Modifier {
     pub fn size(self, size: Size) -> Self {
         let width = size.width;
         let height = size.height;
-        self.push_plain_inspected(Plain::Size(SizeSpec::Exact(width, height)), move || {
+        self.push_plain_inspected(&Plain::Size(SizeSpec::Exact(width, height)), move || {
             inspector_metadata("size", move |info| {
                 info.add_dimension("width", DimensionConstraint::Points(width));
                 info.add_dimension("height", DimensionConstraint::Points(height));
@@ -44,7 +44,7 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().width(100.0).height(200.0)`
     pub fn width(self, width: f32) -> Self {
-        self.push_plain_inspected(Plain::Size(SizeSpec::Width(width)), move || {
+        self.push_plain_inspected(&Plain::Size(SizeSpec::Width(width)), move || {
             inspector_metadata("width", move |info| {
                 info.add_dimension("width", DimensionConstraint::Points(width));
             })
@@ -60,7 +60,7 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().width(100.0).height(200.0)`
     pub fn height(self, height: f32) -> Self {
-        self.push_plain_inspected(Plain::Size(SizeSpec::Height(height)), move || {
+        self.push_plain_inspected(&Plain::Size(SizeSpec::Height(height)), move || {
             inspector_metadata("height", move |info| {
                 info.add_dimension("height", DimensionConstraint::Points(height));
             })
@@ -72,7 +72,7 @@ impl Modifier {
     /// Matches Kotlin: `Modifier.width(IntrinsicSize)`
     pub fn width_intrinsic(self, intrinsic: IntrinsicSize) -> Self {
         self.push_plain_inspected(
-            Plain::Intrinsic(IntrinsicSpec::Width(intrinsic)),
+            &Plain::Intrinsic(IntrinsicSpec::Width(intrinsic)),
             move || {
                 inspector_metadata("widthIntrinsic", move |info| {
                     info.add_dimension("width", DimensionConstraint::Intrinsic(intrinsic));
@@ -86,7 +86,7 @@ impl Modifier {
     /// Matches Kotlin: `Modifier.height(IntrinsicSize)`
     pub fn height_intrinsic(self, intrinsic: IntrinsicSize) -> Self {
         self.push_plain_inspected(
-            Plain::Intrinsic(IntrinsicSpec::Height(intrinsic)),
+            &Plain::Intrinsic(IntrinsicSpec::Height(intrinsic)),
             move || {
                 inspector_metadata("heightIntrinsic", move |info| {
                     info.add_dimension("height", DimensionConstraint::Intrinsic(intrinsic));
@@ -148,7 +148,7 @@ impl Modifier {
     /// Example: `Modifier::empty().width_in(48.0, f32::INFINITY)`
     pub fn width_in(self, min: f32, max: f32) -> Self {
         self.push_plain_inspected(
-            Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
+            &Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
                 bound(min),
                 bound(max),
                 None,
@@ -174,7 +174,7 @@ impl Modifier {
     /// Example: `Modifier::empty().height_in(24.0, f32::INFINITY)`
     pub fn height_in(self, min: f32, max: f32) -> Self {
         self.push_plain_inspected(
-            Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
+            &Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
                 None,
                 None,
                 bound(min),
@@ -198,7 +198,7 @@ impl Modifier {
     /// Example: `Modifier::empty().size_in(Size::new(24.0, 24.0), Size::new(f32::INFINITY, 40.0))`
     pub fn size_in(self, min: Size, max: Size) -> Self {
         self.push_plain_inspected(
-            Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
+            &Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
                 bound(min.width),
                 bound(max.width),
                 bound(min.height),
