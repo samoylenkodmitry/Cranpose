@@ -156,20 +156,22 @@ impl Modifier {
     // Appends one built-in plain element without allocating while the chain fits in `Packed`.
     #[inline(never)]
     pub(super) fn push_plain(mut self, plain: &Plain) -> Self {
+        let mut buf = [0u32; 5];
+        let (code, count) = plain.encode(&mut buf);
         match &mut self.kind {
             ModifierKind::Empty => {
-                self.kind = ModifierKind::Packed(Packed::single(plain));
+                self.kind = ModifierKind::Packed(Packed::from_raw(code, &buf));
                 return self;
             }
             ModifierKind::Packed(packed) => {
-                if packed.try_push(plain) {
+                if packed.try_push_encoded(code, &buf, count) {
                     return self;
                 }
             }
             ModifierKind::Shared(_) | ModifierKind::Many(_) => {}
         }
         self.then(Self {
-            kind: ModifierKind::Packed(Packed::single(plain)),
+            kind: ModifierKind::Packed(Packed::from_raw(code, &buf)),
         })
     }
 

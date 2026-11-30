@@ -25,34 +25,35 @@ impl LayoutNode {
     /// change affects.
     pub fn set_modifier(&mut self, modifier: Modifier) {
         self.record_source_trace();
+        // Unpack a packed modifier once for both the match check and any sync.
+        modifier.with_elements(|elements| self.set_modifier_elements(&modifier, elements));
+    }
+
+    #[inline(never)]
+    fn set_modifier_elements(
+        &mut self,
+        modifier: &Modifier,
+        elements: &[cranpose_foundation::DynModifierElement],
+    ) {
         let reads_locals = self
             .modifier_capabilities()
             .contains(NodeCapabilities::MODIFIER_LOCALS);
-        if self.modifier_chain.chain().len() != modifier.element_count() {
-            self.sync_modifier_chain(&modifier, None, None);
-            self.parts.cache().clear();
-            self.request_semantics_update();
+        // An equal modifier leaves every element's node as it was. Only a
+        // chain reading modifier locals resyncs, since its parent may now
+        // provide others.
+        let matched = self.modifier_chain.match_elements_for_set(elements);
+        if matched.equal && !reads_locals {
             return;
         }
-        // Unpack a packed modifier once for both the match check and any sync.
-        modifier.with_elements(|elements| {
-            // An equal modifier leaves every element's node as it was. Only a
-            // chain reading modifier locals resyncs, since its parent may now
-            // provide others.
-            let matched = self.modifier_chain.match_elements_for_set(elements);
-            if matched.equal && !reads_locals {
-                return;
-            }
-            // A change only in elements nothing else reads, as a ticker's text
-            // or an animated size, keeps the slices the chain gave.
-            let update = matched.in_place;
-            let modifier_changed = update.is_some() || !matched.structural;
-            self.sync_modifier_chain_elements(&modifier, elements, update, None);
-            if modifier_changed {
-                self.parts.cache().clear();
-                self.request_semantics_update();
-            }
-        });
+        // A change only in elements nothing else reads, as a ticker's text
+        // or an animated size, keeps the slices the chain gave.
+        let update = matched.in_place;
+        let modifier_changed = update.is_some() || !matched.structural;
+        self.sync_modifier_chain_elements(modifier, elements, update, None);
+        if modifier_changed {
+            self.parts.cache().clear();
+            self.request_semantics_update();
+        }
     }
 
     pub(crate) fn apply_modifier(

@@ -167,7 +167,7 @@ pub(super) enum Plain {
 
 impl Plain {
     #[inline(never)]
-    const fn encode(&self, out: &mut [u32; 5]) -> (u32, usize) {
+    pub(super) const fn encode(&self, out: &mut [u32; 5]) -> (u32, usize) {
         match self {
             Self::Background(Color(r, g, b, a)) => {
                 out[0] = r.to_bits();
@@ -405,32 +405,41 @@ pub(super) struct Packed {
 
 const _: () = assert!(size_of::<Packed>() == 32);
 
-// Copies `count` words into `dst[at..]` with fixed branches so LLVM keeps the
-// writes in registers instead of emitting a variable-length `memcpy` call.
-const fn copy_words(dst: &mut [u32; PACKED_WORDS], at: usize, src: &[u32], count: usize) {
-    let cap = PACKED_WORDS.saturating_sub(at);
-    let len = if src.len() < cap { src.len() } else { cap };
-    let n = if count < len { count } else { len };
-    if n > 0 {
-        dst[at] = src[0];
-    }
-    if n > 1 {
-        dst[at + 1] = src[1];
-    }
-    if n > 2 {
-        dst[at + 2] = src[2];
-    }
-    if n > 3 {
-        dst[at + 3] = src[3];
-    }
-    if n > 4 {
-        dst[at + 4] = src[4];
-    }
-    if n > 5 {
-        dst[at + 5] = src[5];
-    }
-    if n > 6 {
-        dst[at + 6] = src[6];
+// Runtime word copy with fixed arms for common plain element sizes (1, 2, 4, 5)
+// so LLVM keeps writes in registers instead of emitting a variable-length `memcpy`.
+#[inline(never)]
+fn write_words(dst: &mut [u32; PACKED_WORDS], at: usize, src: &[u32], count: usize) {
+    let Some(dst) = dst.get_mut(at..at + count) else {
+        return;
+    };
+    let Some(src) = src.get(..count) else {
+        return;
+    };
+    match (dst, src) {
+        ([], []) => {}
+        ([d0], [s0]) => *d0 = *s0,
+        ([d0, d1], [s0, s1]) => {
+            *d0 = *s0;
+            *d1 = *s1;
+        }
+        ([d0, d1, d2, d3], [s0, s1, s2, s3]) => {
+            *d0 = *s0;
+            *d1 = *s1;
+            *d2 = *s2;
+            *d3 = *s3;
+        }
+        ([d0, d1, d2, d3, d4], [s0, s1, s2, s3, s4]) => {
+            *d0 = *s0;
+            *d1 = *s1;
+            *d2 = *s2;
+            *d3 = *s3;
+            *d4 = *s4;
+        }
+        (dst, src) => {
+            for (d, s) in dst.iter_mut().zip(src) {
+                *d = *s;
+            }
+        }
     }
 }
 
@@ -470,7 +479,7 @@ impl Packed {
     }
 
     #[inline]
-    const fn from_raw(code: u32, buf: &[u32; 5]) -> Self {
+    pub(super) const fn from_raw(code: u32, buf: &[u32; 5]) -> Self {
         let bytes = code.to_le_bytes();
         Self {
             words: [buf[0], buf[1], buf[2], buf[3], buf[4], 0, 0],
@@ -480,23 +489,47 @@ impl Packed {
     }
 
     #[inline]
+    const fn next_slot(meta: u32) -> Option<u32> {
+        if (meta >> OP_BITS) & OP_MASK == 0 {
+            Some(1)
+        } else if (meta >> (2 * OP_BITS)) & OP_MASK == 0 {
+            Some(2)
+        } else if (meta >> (3 * OP_BITS)) & OP_MASK == 0 {
+            Some(3)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
     const fn try_push_raw(&mut self, code: u32, buf: &[u32; 5], count: usize) -> bool {
         let meta = self.meta();
-        let slot = if (meta >> OP_BITS) & OP_MASK == 0 {
-            1
-        } else if (meta >> (2 * OP_BITS)) & OP_MASK == 0 {
-            2
-        } else if (meta >> (3 * OP_BITS)) & OP_MASK == 0 {
-            3
-        } else {
+        let Some(slot) = Self::next_slot(meta) else {
             return false;
         };
         let used = self.word_len();
-        let next_used = used + count;
-        if next_used > PACKED_WORDS {
+        if used + count > PACKED_WORDS {
             return false;
         }
-        copy_words(&mut self.words, used, buf, count);
+        let mut i = 0;
+        while i < count && i < 5 && used + i < PACKED_WORDS {
+            self.words[used + i] = buf[i];
+            i += 1;
+        }
+        self.set_meta(meta | (code << (slot * OP_BITS)));
+        true
+    }
+
+    pub(super) fn try_push_encoded(&mut self, code: u32, buf: &[u32; 5], count: usize) -> bool {
+        let meta = self.meta();
+        let Some(slot) = Self::next_slot(meta) else {
+            return false;
+        };
+        let used = self.word_len();
+        if used + count > PACKED_WORDS {
+            return false;
+        }
+        write_words(&mut self.words, used, buf, count);
         self.set_meta(meta | (code << (slot * OP_BITS)));
         true
     }
@@ -524,11 +557,10 @@ impl Packed {
         }
         let a_words = self.word_len();
         let b_words = other.word_len();
-        let total_words = a_words + b_words;
-        if total_words > PACKED_WORDS {
+        if a_words + b_words > PACKED_WORDS {
             return None;
         }
-        copy_words(&mut self.words, a_words, &other.words, b_words);
+        write_words(&mut self.words, a_words, &other.words, b_words);
         self.set_meta(self.meta() | (other.meta() << (a_len as u32 * OP_BITS)));
         Some(self)
     }
