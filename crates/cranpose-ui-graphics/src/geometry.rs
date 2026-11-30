@@ -349,7 +349,7 @@ pub enum LayerShape {
 
 /// The transform, opacity, clip, shadow and effect properties of a layer. Compose's
 /// `GraphicsLayerScope`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct GraphicsLayer {
     /// Opacity of the layer, from 0.0 (transparent) to 1.0 (opaque).
     pub alpha: f32,

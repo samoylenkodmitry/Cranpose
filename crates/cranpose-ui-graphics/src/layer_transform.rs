@@ -10,6 +10,105 @@ pub fn layer_scale_x(layer: &GraphicsLayer) -> f32 {
     layer.scale * layer.scale_x
 }
 
+#[inline]
+fn same_f32(a: f32, b: f32) -> bool {
+    a.to_bits() == b.to_bits()
+}
+
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphicsLayerDiff {
+    Unchanged,
+    AnimatingOnly,
+    Full,
+}
+
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "geometry.rs is at its line budget"
+)]
+impl GraphicsLayer {
+    #[inline]
+    fn same_animating_fields(&self, other: &Self) -> bool {
+        same_f32(self.alpha, other.alpha)
+            && same_f32(self.scale, other.scale)
+            && same_f32(self.scale_x, other.scale_x)
+            && same_f32(self.scale_y, other.scale_y)
+            && same_f32(self.rotation_x, other.rotation_x)
+            && same_f32(self.rotation_y, other.rotation_y)
+            && same_f32(self.rotation_z, other.rotation_z)
+            && same_f32(self.camera_distance, other.camera_distance)
+            && same_f32(
+                self.transform_origin.pivot_fraction_x,
+                other.transform_origin.pivot_fraction_x,
+            )
+            && same_f32(
+                self.transform_origin.pivot_fraction_y,
+                other.transform_origin.pivot_fraction_y,
+            )
+            && same_f32(self.translation_x, other.translation_x)
+            && same_f32(self.translation_y, other.translation_y)
+    }
+
+    #[inline]
+    fn same_static_fields(&self, other: &Self) -> bool {
+        let Self {
+            alpha: _,
+            scale: _,
+            scale_x: _,
+            scale_y: _,
+            rotation_x: _,
+            rotation_y: _,
+            rotation_z: _,
+            camera_distance: _,
+            transform_origin: _,
+            translation_x: _,
+            translation_y: _,
+            space,
+            shadow_elevation,
+            ambient_shadow_color,
+            spot_shadow_color,
+            shape,
+            clip,
+            compositing_strategy,
+            blend_mode,
+            color_filter,
+            render_effect,
+            backdrop_effect,
+        } = self;
+        *space == other.space
+            && same_f32(*shadow_elevation, other.shadow_elevation)
+            && *ambient_shadow_color == other.ambient_shadow_color
+            && *spot_shadow_color == other.spot_shadow_color
+            && *shape == other.shape
+            && *clip == other.clip
+            && *compositing_strategy == other.compositing_strategy
+            && *blend_mode == other.blend_mode
+            && *color_filter == other.color_filter
+            && *render_effect == other.render_effect
+            && *backdrop_effect == other.backdrop_effect
+    }
+
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn diff_kind(&self, other: &Self) -> GraphicsLayerDiff {
+        if !self.same_static_fields(other) {
+            return GraphicsLayerDiff::Full;
+        }
+        if self.same_animating_fields(other) {
+            GraphicsLayerDiff::Unchanged
+        } else {
+            GraphicsLayerDiff::AnimatingOnly
+        }
+    }
+}
+
+impl PartialEq for GraphicsLayer {
+    fn eq(&self, other: &Self) -> bool {
+        self.diff_kind(other) == GraphicsLayerDiff::Unchanged
+    }
+}
+
 #[doc(hidden)]
 #[inline]
 pub fn layer_scale_y(layer: &GraphicsLayer) -> f32 {

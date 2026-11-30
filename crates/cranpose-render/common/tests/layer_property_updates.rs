@@ -483,3 +483,240 @@ fn parent_content_and_child_layer_dirt_match_a_fresh_rebuild() {
         "the parent draw refreshes its changed color"
     );
 }
+
+fn rich_graphics_layer() -> GraphicsLayer {
+    use cranpose_ui_graphics::{
+        BlendMode, ColorFilter, CompositingStrategy, LayerShape, RenderEffect, RoundedCornerShape,
+        TransformOrigin,
+    };
+    GraphicsLayer {
+        alpha: 0.75,
+        scale: 1.0,
+        scale_x: 1.25,
+        scale_y: 0.9,
+        rotation_x: 5.0,
+        rotation_y: -3.0,
+        rotation_z: 15.0,
+        camera_distance: 12.0,
+        transform_origin: TransformOrigin::new(0.25, 0.75),
+        translation_x: 10.0,
+        translation_y: -4.0,
+        space: None,
+        shadow_elevation: 0.0,
+        ambient_shadow_color: Color::RED,
+        spot_shadow_color: Color::BLUE,
+        shape: LayerShape::Rounded(RoundedCornerShape::uniform(8.0)),
+        clip: true,
+        compositing_strategy: CompositingStrategy::ModulateAlpha,
+        blend_mode: BlendMode::DstOut,
+        color_filter: Some(ColorFilter::tint(Color::GREEN)),
+        render_effect: Some(RenderEffect::blur(4.0)),
+        backdrop_effect: Some(RenderEffect::blur(2.0)),
+    }
+}
+
+fn child_layer_of(scene: &Scene, node: NodeId) -> LayerRef<'_> {
+    layer_for(scene.root_layer().expect("a scene"), node).expect("child layer")
+}
+
+fn mutable_layer_scene(
+    initial: GraphicsLayer,
+) -> (TestComposition, Rc<RefCell<GraphicsLayer>>, NodeId) {
+    let layer_state = Rc::new(RefCell::new(initial));
+    let child_id = Rc::new(Cell::new(None));
+    let draw_layer = Rc::clone(&layer_state);
+    let draw_child_id = Rc::clone(&child_id);
+    let composition = run_test_composition(move || {
+        let draw_layer = Rc::clone(&draw_layer);
+        let draw_child_id = Rc::clone(&draw_child_id);
+        Box(
+            Modifier::empty().size(Size::new(120.0, 80.0)),
+            BoxSpec::default(),
+            move || {
+                let draw_layer = Rc::clone(&draw_layer);
+                let child = Box(
+                    Modifier::empty()
+                        .size(Size::new(40.0, 24.0))
+                        .graphics_layer(move || draw_layer.borrow().clone()),
+                    BoxSpec::default(),
+                    || {},
+                );
+                draw_child_id.set(Some(child));
+            },
+        );
+    });
+    let child = child_id.get().expect("child Box");
+    (composition, layer_state, child)
+}
+
+#[test]
+fn hot_and_cold_graphics_layer_updates_keep_fields_facts_and_reach_exact() {
+    use std::sync::Arc;
+
+    use cranpose_render_common::scene_store::Reach;
+    use cranpose_ui_graphics::{
+        BlendMode, ColorFilter, CompositingStrategy, LayerShape, RenderEffect, TransformOrigin,
+        space::{LayerSpace, Mat4},
+    };
+
+    let initial = rich_graphics_layer();
+    let (mut composition, layer_state, child) = mutable_layer_scene(initial.clone());
+    let (root, mut graph) = initial_root_graph(&mut composition);
+    graph.refresh_reach();
+    assert_eq!(child_layer_of(&graph, child).graphics_layer(), &initial);
+    assert!(!graph.root_layer().expect("a scene").has_space());
+    assert_ne!(graph.root_layer().expect("a scene").reach(), Reach::Unknown);
+
+    let faded = GraphicsLayer {
+        alpha: 0.55,
+        ..initial.clone()
+    };
+    *layer_state.borrow_mut() = faded.clone();
+    apply_updates(
+        &mut composition,
+        &mut graph,
+        &[(child, cranpose_render_common::NodeUpdate::Layer)],
+    );
+    assert_eq!(child_layer_of(&graph, child).graphics_layer(), &faded);
+    assert_ne!(graph.root_layer().expect("a scene").reach(), Reach::Unknown);
+
+    let hot_updated = GraphicsLayer {
+        alpha: 0.4,
+        scale: 1.5,
+        scale_x: 0.8,
+        scale_y: 1.1,
+        rotation_x: -10.0,
+        rotation_y: 20.0,
+        rotation_z: 45.0,
+        camera_distance: 16.0,
+        transform_origin: TransformOrigin::new(0.0, 1.0),
+        translation_x: -18.0,
+        translation_y: 22.0,
+        ..initial
+    };
+    *layer_state.borrow_mut() = hot_updated.clone();
+    apply_updates(
+        &mut composition,
+        &mut graph,
+        &[(child, cranpose_render_common::NodeUpdate::Layer)],
+    );
+    assert_eq!(child_layer_of(&graph, child).graphics_layer(), &hot_updated);
+    let fresh = crate::scene_probe::fresh_graph(&mut composition, root);
+    assert_eq!(
+        child_layer_of(&graph, child).graphics_layer(),
+        child_layer_of(&fresh, child).graphics_layer()
+    );
+    graph.refresh_reach();
+    assert_ne!(graph.root_layer().expect("a scene").reach(), Reach::Unknown);
+
+    let cold_updated = GraphicsLayer {
+        alpha: 0.9,
+        space: Some(Arc::new(LayerSpace::Transform(Mat4::IDENTITY))),
+        shadow_elevation: 6.0,
+        ambient_shadow_color: Color::WHITE,
+        spot_shadow_color: Color::GREEN,
+        shape: LayerShape::Rectangle,
+        clip: false,
+        compositing_strategy: CompositingStrategy::Offscreen,
+        blend_mode: BlendMode::SrcOver,
+        color_filter: Some(ColorFilter::modulate(Color::BLUE)),
+        render_effect: Some(RenderEffect::blur(9.0)),
+        backdrop_effect: None,
+        ..hot_updated
+    };
+    *layer_state.borrow_mut() = cold_updated.clone();
+    apply_updates(
+        &mut composition,
+        &mut graph,
+        &[(child, cranpose_render_common::NodeUpdate::Layer)],
+    );
+    assert_eq!(
+        child_layer_of(&graph, child).graphics_layer(),
+        &cold_updated
+    );
+    assert!(graph.root_layer().expect("a scene").has_space());
+    assert_eq!(graph.root_layer().expect("a scene").reach(), Reach::Unknown);
+}
+
+#[test]
+fn set_graphics_layer_ignores_equal_writes_and_clears_space_on_removal() {
+    use std::sync::Arc;
+
+    use cranpose_render_common::scene_store::{RecordKind, RecordSeed, SceneStore};
+    use cranpose_ui_graphics::space::{LayerSpace, Mat4};
+
+    let with_space = GraphicsLayer {
+        space: Some(Arc::new(LayerSpace::Transform(Mat4::IDENTITY))),
+        ..rich_graphics_layer()
+    };
+    let mut store = SceneStore::new();
+    store.begin_update();
+    let record = store.insert(RecordSeed {
+        kind: RecordKind::Layer,
+        node: None,
+        parent: None,
+    });
+    store.set_graphics_layer(record, Some(&with_space));
+    store.finish_update();
+    assert!(store.layer(record).has_space());
+
+    let before_noop = store.layer(record).changes();
+    store.begin_update();
+    store.set_graphics_layer(record, Some(&with_space));
+    store.finish_update();
+    assert!(store.layer(record).changes().same_own(before_noop));
+
+    store.begin_update();
+    store.set_graphics_layer(record, None);
+    store.finish_update();
+    assert_eq!(store.graphics_layer(record), None);
+    assert_eq!(
+        store.layer(record).graphics_layer(),
+        &GraphicsLayer::DEFAULT
+    );
+    assert!(!store.layer(record).has_space());
+}
+
+#[test]
+fn set_graphics_layer_compares_float_fields_by_bits() {
+    use cranpose_render_common::scene_store::{RecordKind, RecordSeed, SceneStore};
+    use cranpose_ui_graphics::TransformOrigin;
+
+    let with_nan = GraphicsLayer {
+        alpha: f32::NAN,
+        translation_x: 0.0,
+        transform_origin: TransformOrigin::new(f32::NAN, 0.5),
+        shadow_elevation: f32::NAN,
+        ..GraphicsLayer::default()
+    };
+    let mut store = SceneStore::new();
+    store.begin_update();
+    let record = store.insert(RecordSeed {
+        kind: RecordKind::Layer,
+        node: None,
+        parent: None,
+    });
+    store.set_graphics_layer(record, Some(&with_nan));
+    store.finish_update();
+
+    let after_first = store.layer(record).changes();
+    store.begin_update();
+    store.set_graphics_layer(record, Some(&with_nan));
+    store.finish_update();
+    assert!(
+        store.layer(record).changes().same_own(after_first),
+        "a repeated NaN field stays unchanged across updates"
+    );
+
+    let with_neg_zero = GraphicsLayer {
+        translation_x: -0.0,
+        ..with_nan
+    };
+    store.begin_update();
+    store.set_graphics_layer(record, Some(&with_neg_zero));
+    store.finish_update();
+    assert!(
+        !store.layer(record).changes().same_own(after_first),
+        "a -0.0 field differs from 0.0 by bits"
+    );
+}
