@@ -159,9 +159,6 @@ impl OcclusionCut {
         }
         let start = segment.records.start as usize;
         let end = segment.records.end as usize;
-        if start >= end {
-            return None;
-        }
         if is_eligible_fill(&bodies[start], segment.kinds) {
             return Some(start);
         }
