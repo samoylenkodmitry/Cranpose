@@ -131,6 +131,9 @@ enum Scene {
     // A line at the top new each step, as the wall's clock is, and a cursor
     // that rests on another place of a row each step, as the wall's does.
     WallCursor,
+    // Many small non-overlapping tiles covering well under two windows of
+    // pixels, plus a small spot that changes colour each step.
+    SparseGrid,
 }
 
 // The lazy list of `Scene::LazyLabel`, its padding, its rows' height and the
@@ -426,7 +429,8 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::UnderBlurUnderBlur
         | Scene::UnderLiquidGlass
         | Scene::GlassOnce
-        | Scene::MovedThenStill => spot().background(shade(step.get())),
+        | Scene::MovedThenStill
+        | Scene::SparseGrid => spot().background(shade(step.get())),
         Scene::Arc => arc_drawn_again(SPOT, step, 30.0),
         Scene::Gradient => spot().draw_behind(move |scope| gradient(scope, step.get())),
         Scene::ShrunkClip => spot().draw_behind(move |scope| shrunk_clip(scope, step.get())),
@@ -835,6 +839,30 @@ fn TurningSurface(step: MutableState<u32>) {
 }
 
 #[composable]
+fn SparseTiles() {
+    // 16 by 16 tiles of 4 by 4 points spaced 10 points apart: 256 draw items
+    // whose total pixel area with the background stays around 1.03 windows,
+    // well below the two-window coverage threshold.
+    for row in 0..16u32 {
+        for col in 0..16u32 {
+            let x = 8.0 + col as f32 * 10.0;
+            let y = 8.0 + row as f32 * 10.0;
+            let tint = Color(
+                0.2 + (col as f32) * 0.04,
+                0.2 + (row as f32) * 0.04,
+                0.55,
+                1.0,
+            );
+            Box(
+                rect_modifier([x, y, 4.0, 4.0]).background(tint),
+                BoxSpec::default(),
+                || {},
+            );
+        }
+    }
+}
+
+#[composable]
 fn Page(scene: Scene, step: MutableState<u32>) {
     Box(
         Modifier::empty()
@@ -842,7 +870,9 @@ fn Page(scene: Scene, step: MutableState<u32>) {
             .background(Color(0.06, 0.06, 0.1, 1.0)),
         BoxSpec::default(),
         move || {
-            if scene != Scene::BareSpinner {
+            if scene == Scene::SparseGrid {
+                SparseTiles();
+            } else if scene != Scene::BareSpinner {
                 Cards(scene, step);
             }
             Changing(scene, step);
@@ -2136,6 +2166,45 @@ fn a_start_draws_a_heavy_page_whole_once_into_a_swapchain() {
     if let Some(start) = start(Scene::Shape, Keeper::Swapchain(DIRECT), &[], frames) {
         assert_eq!(start.drawn_whole, START_FRAMES);
         assert!(!start.last_copies, "the copy goes");
+    }
+}
+
+// A page with many small non-overlapping items covering less than two windows
+// of pixels still costs more drawn whole than copied, so it draws whole once
+// into its composition target and copies into the swapchain images that arrive
+// holding no frame.
+#[test]
+fn a_start_draws_a_sparse_many_item_page_whole_once_into_a_swapchain() {
+    let frames = 4 * SWAPCHAIN_START_FRAMES;
+    if let Some(start) = start(Scene::SparseGrid, Keeper::Swapchain(DIRECT), &[], frames) {
+        assert_eq!(start.drawn_whole, START_FRAMES);
+        assert!(!start.last_copies, "the copy goes");
+    }
+}
+
+// Into images that come cleared, a page with many small non-overlapping items
+// keeps a composition copy and repaints only the spot that changes.
+#[test]
+fn a_sparse_many_item_page_keeps_a_copy_into_cleared_images() {
+    let Some((_lock, renderer)) = renderer() else {
+        return;
+    };
+    let mut harness = Harness::new(renderer, Scene::SparseGrid, 1.0, Keeper::Cleared);
+    let whole = u64::from(WIDTH * HEIGHT);
+    for step in 0..6u32 {
+        let frame = harness.frame(step);
+        let label = format!("step {step}: {:?}", frame.stats);
+        support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
+        if step >= START_FRAMES {
+            assert!(
+                frame.stats.repainted_pixels < whole,
+                "{label}: expected partial repaint into kept copy"
+            );
+            assert!(
+                copies_a_window(&frame.stats),
+                "{label}: expected composition copy into cleared image"
+            );
+        }
     }
 }
 

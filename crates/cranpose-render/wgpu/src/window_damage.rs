@@ -39,6 +39,11 @@ pub(crate) const FULL_SHARE: f32 = 0.5;
 /// image that comes cleared takes the frame from a kept copy: the copy reads
 /// one window and writes one, so a lighter frame costs less drawn whole.
 const COPY_COVERAGE: f32 = 2.0;
+// The draw items (shape records, texts, images, shadows and composited
+// children) past which drawing a frame whole into unseen or cleared images
+// costs more than keeping a composition copy and copying it, even when the
+// items cover fewer than `COPY_COVERAGE` windows of pixels.
+const COPY_ITEMS: usize = 128;
 /// The packets back whose damages the renderer keeps.
 const HISTORY: usize = 8;
 

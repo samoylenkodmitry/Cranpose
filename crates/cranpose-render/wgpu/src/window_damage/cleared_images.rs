@@ -1,7 +1,8 @@
 use super::{
-    COPY_COVERAGE, Damage, DamageRectsPool, DeviceRect, FrameDamages, FrameWindow, Held, Since,
+    COPY_COVERAGE, COPY_ITEMS, Damage, DamageRectsPool, DeviceRect, FrameDamages, FrameWindow,
+    Held, Since,
 };
-use crate::{collect::LayerScene, draw_pass::op_draw_bounds};
+use crate::{collect::LayerScene, draw_pass::op_draw_bounds, scene::DrawOpKind};
 
 // The frames drawn into presentable images whose pixels the renderer does
 // not know: images that come cleared, and the images a swapchain hands out
@@ -96,8 +97,9 @@ pub(crate) fn keeps_copy(since: &Since, frame: &FrameWindow<'_>) -> bool {
     }
 }
 
-/// Whether the draws of `frame` cover fewer than [`COPY_COVERAGE`] windows
-/// of pixels, a pixel counted once for each draw over it.
+// Whether drawing `frame` whole costs less than keeping a composition copy:
+// fewer than `COPY_ITEMS` draw items and fewer than `COPY_COVERAGE` windows
+// of covered pixels.
 fn covers_less(frame: &FrameWindow<'_>) -> bool {
     let (width, height) = frame.viewport;
     let window = DeviceRect {
@@ -106,32 +108,91 @@ fn covers_less(frame: &FrameWindow<'_>) -> bool {
         width: width as f32,
         height: height as f32,
     };
-    let scale = frame.packet.root_scale;
-    let mut covered = coverage(&frame.packet.root, scale, window);
-    if let Some(overlay) = frame.packet.overlay.as_deref() {
-        covered += coverage(overlay, scale, window);
+    let mut budget = WholeBudget {
+        window,
+        scale: frame.packet.root_scale,
+        area_limit: COPY_COVERAGE * window.width * window.height,
+        covered: 0.0,
+        items: 0,
+    };
+    if !budget.layer_fits(&frame.packet.root) {
+        return false;
     }
-    covered < COPY_COVERAGE * window.width * window.height
+    if let Some(overlay) = frame.packet.overlay.as_deref()
+        && !budget.layer_fits(overlay)
+    {
+        return false;
+    }
+    true
 }
 
-// The window pixels the root-level draws and composites of `layer` cover.
-fn coverage(layer: &LayerScene, scale: f32, window: DeviceRect) -> f32 {
-    let area = |rect: cranpose_ui_graphics::Rect| {
-        DeviceRect::from_logical(rect, scale)
-            .intersect(window)
+struct WholeBudget {
+    window: DeviceRect,
+    scale: f32,
+    area_limit: f32,
+    covered: f32,
+    items: usize,
+}
+
+impl WholeBudget {
+    fn area(&self, rect: cranpose_ui_graphics::Rect) -> f32 {
+        DeviceRect::from_logical(rect, self.scale)
+            .intersect(self.window)
             .map_or(0.0, |rect| rect.width * rect.height)
-    };
-    let ops: f32 = layer
-        .scene
-        .draw_ops
-        .iter()
-        .filter_map(|op| op_draw_bounds(&layer.scene, op, scale))
-        .map(area)
-        .sum();
-    let children: f32 = layer
-        .children
-        .iter()
-        .map(|child| area(child.transform.bounds_for_rect(child.local_bounds)))
-        .sum();
-    ops + children
+    }
+
+    fn layer_fits(&mut self, layer: &LayerScene) -> bool {
+        self.items = self
+            .items
+            .saturating_add(layer.scene.draw_ops.len())
+            .saturating_add(layer.children.len());
+        if self.items >= COPY_ITEMS {
+            return false;
+        }
+        for op in &layer.scene.draw_ops {
+            if let DrawOpKind::Run(index) = op.kind {
+                let extra = (layer.scene.runs[index].record_count() as usize).saturating_sub(1);
+                self.items = self.items.saturating_add(extra);
+                if self.items >= COPY_ITEMS {
+                    return false;
+                }
+            }
+            if let Some(rect) = op_draw_bounds(&layer.scene, op, self.scale) {
+                self.covered += self.area(rect);
+                if self.covered >= self.area_limit {
+                    return false;
+                }
+            }
+        }
+        for child in &layer.children {
+            self.covered += self.area(child.transform.bounds_for_rect(child.local_bounds));
+            if self.covered >= self.area_limit || !self.count_items(&child.content) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn count_items(&mut self, layer: &LayerScene) -> bool {
+        self.items = self
+            .items
+            .saturating_add(layer.scene.draw_ops.len())
+            .saturating_add(layer.children.len());
+        if self.items >= COPY_ITEMS {
+            return false;
+        }
+        for run in &layer.scene.runs {
+            let extra = (run.record_count() as usize).saturating_sub(1);
+            self.items = self.items.saturating_add(extra);
+            if self.items >= COPY_ITEMS {
+                return false;
+            }
+        }
+        for child in &layer.children {
+            if !self.count_items(&child.content) {
+                return false;
+            }
+        }
+        true
+    }
 }
