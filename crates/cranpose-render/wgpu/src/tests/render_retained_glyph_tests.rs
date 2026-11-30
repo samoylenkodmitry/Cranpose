@@ -34,7 +34,7 @@ fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
             adapter_backend: backend,
             adapter_downlevel: wgpu::DownlevelFlags::empty(),
         },
-        max_viewport_dims: None,
+        atlas_viewport: crate::gpu_target::AtlasViewportConfig::default(),
         renderer_epoch: 0,
         pipeline_compilation: crate::PipelineCompilation::Inline,
         device_errors,
@@ -169,7 +169,7 @@ fn draw_queued(renderer: &mut GpuRenderer, commands: &[GlyphDrawCmd]) -> wgpu::T
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         );
         renderer.draw_glyph_cmds(
-            &mut TrackedPass::new(&mut pass, (8, 8)),
+            &mut TrackedPass::new(&mut pass, (8, 8), crate::AtlasViewportBounds::FixedLimit),
             (None, TurnedGlyphs::Own(None)),
             0,
             commands,

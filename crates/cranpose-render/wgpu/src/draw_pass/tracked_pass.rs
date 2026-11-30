@@ -1,4 +1,4 @@
-use crate::{gpu_stats::BatchBreaks, render::TargetRect};
+use crate::{gpu_stats::BatchBreaks, gpu_target::AtlasViewportBounds, render::TargetRect};
 
 // What a pass's batch draws: a draw of another kind than the draw before it
 // breaks the batch because the z order interleaves the kinds.
@@ -68,6 +68,7 @@ pub(crate) struct TrackedPass<'a, 'p> {
     pass: &'a mut wgpu::RenderPass<'p>,
     target_size: (u32, u32),
     viewport: (u32, u32),
+    viewport_bounds: AtlasViewportBounds,
     scissor: Option<TargetRect>,
     /// The bound index buffer's address, offset, size and index format.
     index: Option<(
@@ -113,11 +114,16 @@ impl BoundGroup {
 }
 
 impl<'a, 'p> TrackedPass<'a, 'p> {
-    pub(crate) fn new(pass: &'a mut wgpu::RenderPass<'p>, target_size: (u32, u32)) -> Self {
+    pub(crate) fn new(
+        pass: &'a mut wgpu::RenderPass<'p>,
+        target_size: (u32, u32),
+        viewport_bounds: AtlasViewportBounds,
+    ) -> Self {
         Self {
             pass,
             target_size,
             viewport: target_size,
+            viewport_bounds,
             scissor: None,
             index: None,
             pipeline: None,
@@ -128,6 +134,11 @@ impl<'a, 'p> TrackedPass<'a, 'p> {
     }
 
     pub(crate) fn set_viewport(&mut self, viewport: (u32, u32)) {
+        debug_assert!(
+            self.viewport_bounds != AtlasViewportBounds::WithinTarget
+                || (viewport.0 <= self.target_size.0 && viewport.1 <= self.target_size.1),
+            "a viewport must lie inside its target: Safari's WebGPU drops the frame otherwise"
+        );
         if self.viewport != viewport {
             self.pass
                 .set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, 0.0, 1.0);

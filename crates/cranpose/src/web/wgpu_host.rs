@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use cranpose_render_wgpu::WgpuRenderer;
+use cranpose_render_wgpu::{AtlasViewportBounds, WgpuRenderer};
 use wasm_bindgen::JsValue;
 use web_sys::HtmlCanvasElement;
 
@@ -70,14 +70,19 @@ pub(super) async fn start(
     // none, and its frames draw whole.
     surface.keep_presented_images(true);
 
-    let (adapter, device, queue) =
-        open_device(&instance, &surface, settings.gpu_requirements).await?;
+    let OpenedDevice {
+        adapter,
+        device,
+        queue,
+        atlas_viewport_bounds,
+    } = open_device(&instance, &surface, settings.gpu_requirements).await?;
     let adapter_info = adapter.get_info();
     log::info!(
-        "Web backend preference={:?}, selected backend={:?}, max_texture_dimension_2d={}",
+        "Web backend preference={:?}, selected backend={:?}, max_texture_dimension_2d={}, atlas_viewport={:?}",
         preference,
         adapter_info.backend,
-        adapter.limits().max_texture_dimension_2d
+        adapter.limits().max_texture_dimension_2d,
+        atlas_viewport_bounds
     );
     let backend_attr = if adapter_info.backend == wgpu::Backend::BrowserWebGpu {
         "webgpu"
@@ -117,6 +122,7 @@ pub(super) async fn start(
         backend: adapter_info.backend,
         downlevel: adapter.get_downlevel_capabilities().flags,
         surface_size: (buffer_width, buffer_height),
+        atlas_viewport_bounds,
     }));
     landing.start(&mut renderer).await;
 
@@ -224,13 +230,20 @@ fn present_initial_frame(
     Ok((actual_width, actual_height, effective_scale))
 }
 
+pub(crate) struct OpenedDevice {
+    pub(crate) adapter: wgpu::Adapter,
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
+    pub(crate) atlas_viewport_bounds: AtlasViewportBounds,
+}
+
 // Opens a device on an adapter that draws to `surface`, with the features and
 // limits the app asks for: at startup and after a device is lost.
 pub(crate) async fn open_device(
     instance: &wgpu::Instance,
     surface: &wgpu::Surface<'static>,
     requirements: crate::GpuRequirements,
-) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), String> {
+) -> Result<OpenedDevice, String> {
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -257,7 +270,72 @@ pub(crate) async fn open_device(
         })
         .await
         .map_err(|e| format!("failed to create device: {e:?}"))?;
-    Ok((adapter, device, queue))
+    let atlas_viewport_bounds = probe_atlas_viewport_bounds(&device, backend).await;
+    Ok(OpenedDevice {
+        adapter,
+        device,
+        queue,
+        atlas_viewport_bounds,
+    })
+}
+
+// Probes once whether a BrowserWebGpu device accepts a render-pass viewport
+// extending past its attachment bounds: Chrome 135+ allows it so all layer
+// surface atlases share one fixed power-of-two clip viewport, while WebKit
+// (Safari on macOS and every iOS browser) rejects it and drops the frame.
+async fn probe_atlas_viewport_bounds(
+    device: &wgpu::Device,
+    backend: wgpu::Backend,
+) -> AtlasViewportBounds {
+    if backend != wgpu::Backend::BrowserWebGpu {
+        return AtlasViewportBounds::FixedLimit;
+    }
+    let probe = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Cranpose Viewport Probe"),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = probe.create_view(&wgpu::TextureViewDescriptor::default());
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("Cranpose Viewport Probe Encoder"),
+    });
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Cranpose Viewport Probe Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_viewport(0.0, 0.0, 2.0, 2.0, 0.0, 1.0);
+    }
+    let _ = encoder.finish();
+    let error = scope.pop().await;
+    probe.destroy();
+    if error.is_none() {
+        AtlasViewportBounds::FixedLimit
+    } else {
+        AtlasViewportBounds::WithinTarget
+    }
 }
 
 // Turns the liquid glass material folds on when the page runs on a phone or

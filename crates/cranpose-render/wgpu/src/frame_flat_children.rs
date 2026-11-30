@@ -277,10 +277,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 width: atlas.width,
                 height: atlas.height,
             };
-            let limit = self.renderer.surface_atlases.limit();
-            let layout = SegmentLayout::SideBySide {
-                viewport: (limit, limit),
-            };
+            let viewport = self
+                .renderer
+                .surface_atlases
+                .pass_viewport((atlas.width, atlas.height));
+            let layout = SegmentLayout::SideBySide { viewport };
             self.renderer.encode_pass(
                 self.recorder,
                 target,
