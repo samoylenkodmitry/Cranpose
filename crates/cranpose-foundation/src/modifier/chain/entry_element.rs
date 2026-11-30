@@ -27,10 +27,6 @@ impl EntryElement {
         }
     }
 
-    pub(super) fn new_stack(maker: &dyn NodeMaker) -> Option<Self> {
-        maker.held_by_node().map(Self::InNode)
-    }
-
     // The key of the element: an element its node holds has none.
     pub(super) fn key(&self) -> Option<u64> {
         match self {

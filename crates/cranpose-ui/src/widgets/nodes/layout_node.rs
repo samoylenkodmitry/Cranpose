@@ -78,6 +78,11 @@ pub struct LayoutNode {
     pub source_trace: Rc<[cranpose_core::source_trace::SourceLocation]>,
 }
 
+pub(crate) enum LayoutCacheInvalidation {
+    Keep,
+    Clear,
+}
+
 pub(crate) fn empty_measure_policy() -> Rc<dyn MeasurePolicy> {
     crate::thread_state::with(|state| {
         Rc::clone(
@@ -293,30 +298,27 @@ impl LayoutNode {
         &mut self,
         modifier: &Modifier,
         text: TextModifierElement,
+        cache: LayoutCacheInvalidation,
     ) {
         self.record_source_trace();
-        let structural = self
-            .modifier_chain
-            .matches_structural_with_text(modifier, &text);
         self.sync_modifier_chain(ModifierSync::WithText(modifier, text));
-        if !structural {
+        if matches!(cache, LayoutCacheInvalidation::Clear) {
             self.parts.cache().clear();
             self.request_semantics_update();
         }
     }
 
-    // The node after `modifier`'s elements in the node's chain, when the
-    // chain holds them and that one node more, and a set of an equal
-    // modifier would leave the chain as it is: `None` too for a chain that
-    // reads modifier locals, which a set syncs again.
+    // The node after `modifier`'s elements, when the chain holds them and that
+    // one node more (`Equal` returns `None` if the chain reads modifier locals).
     pub(crate) fn node_after(
         &self,
         modifier: &Modifier,
+        rule: crate::modifier::ElementMatch,
     ) -> Option<&Rc<RefCell<dyn cranpose_foundation::ModifierNode>>> {
-        if self.reads_modifier_locals() {
+        if rule == crate::modifier::ElementMatch::Equal && self.reads_modifier_locals() {
             return None;
         }
-        self.modifier_chain.node_after(modifier)
+        self.modifier_chain.node_after_matching(modifier, rule)
     }
 
     // Reconciles the chain with `sync`; an in-place update keeps the current slices.

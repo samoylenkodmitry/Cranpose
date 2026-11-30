@@ -6,8 +6,8 @@ use std::{any::TypeId, cell::RefCell, rc::Rc};
 use super::{
     AnyModifierElement, DynModifierElement, ElementMaker, InvalidationKind, MAX_DELEGATE_DEPTH,
     ModifierChainIter, ModifierChainNodeRef, ModifierNode, ModifierNodeContext,
-    ModifierNodeElement, NodeCapabilities, NodeMaker, NodePath, any_element::TypedModifierElement,
-    chain_node_ref::ChainPosition, modifier_element,
+    ModifierNodeElement, NodeCapabilities, NodeHeld, NodeMaker, NodePath,
+    any_element::TypedModifierElement, chain_node_ref::ChainPosition, modifier_element,
 };
 mod entry;
 mod entry_element;
@@ -16,7 +16,7 @@ mod plain;
 use entry::ModifierNodeEntry;
 use entry_element::EntryElement;
 pub use entry_element::HeldElement;
-use in_place::{InPlace, update_entry_in_place};
+use in_place::{InPlace, ReconcileScratch, update_entry_in_place};
 pub(crate) use plain::PlainWords;
 pub use plain::{
     PLAIN_WORDS_MAX, PlainElement, PlainFns, PlainIntrinsic, PlainLayout, PlainLayoutFns,
@@ -160,22 +160,6 @@ pub struct ModifierNodeChain {
     attached: bool,
 }
 
-/// Buffers the reconciliation of a chain reuses, held per thread rather than
-/// per chain: a chain kept its own after its first reconciliation, a few
-/// hundred bytes on every node of a tree.
-#[derive(Default)]
-struct ReconcileScratch {
-    old_used: Vec<bool>,
-    match_order: Vec<Option<usize>>,
-    final_slots: Vec<Option<ModifierNodeEntry>>,
-    elements: Vec<DynModifierElement>,
-}
-
-thread_local! {
-    static RECONCILE_SCRATCH: RefCell<ReconcileScratch> =
-        RefCell::default();
-}
-
 impl Default for ModifierNodeChain {
     fn default() -> Self {
         Self::new()
@@ -230,6 +214,25 @@ fn find_match(
     }
 }
 
+fn new_node_entry(
+    element: EntryElement,
+    maker: &dyn NodeMaker,
+    capabilities: NodeCapabilities,
+    context: &mut dyn ModifierNodeContext,
+    attach: bool,
+) -> (ModifierNodeEntry, bool) {
+    let entry = ModifierNodeEntry::of_node(element, maker, capabilities);
+    let delegating = entry.node().is_some_and(|node| {
+        let mut node = node.borrow_mut();
+        if attach {
+            attach_node_tree(&mut *node, context);
+        }
+        maker.update_node(&mut *node);
+        delegates(&*node)
+    });
+    (entry, delegating)
+}
+
 // A new entry for `element`: its node, updated, and attached when `attach`,
 // as it joins an attached chain, or its words. The flag tells whether the
 // node delegates, asked while the node is borrowed for its update.
@@ -240,18 +243,13 @@ fn new_entry(
 ) -> (ModifierNodeEntry, bool) {
     match element.maker() {
         ElementMaker::Plain(value) => (ModifierNodeEntry::of_plain(value), false),
-        ElementMaker::Node(maker) => {
-            let entry = ModifierNodeEntry::of_node(element, maker, element.capabilities());
-            let delegating = entry.node().is_some_and(|node| {
-                let mut node = node.borrow_mut();
-                if attach {
-                    attach_node_tree(&mut *node, context);
-                }
-                maker.update_node(&mut *node);
-                delegates(&*node)
-            });
-            (entry, delegating)
-        }
+        ElementMaker::Node(maker) => new_node_entry(
+            EntryElement::new(element, maker),
+            maker,
+            element.capabilities(),
+            context,
+            attach,
+        ),
     }
 }
 
@@ -398,8 +396,7 @@ impl ModifierNodeChain {
         elements: &[DynModifierElement],
         context: &mut dyn ModifierNodeContext,
     ) {
-        let mut iter = elements.iter();
-        in_place::update_from_dyn_iter(self, &mut iter, None, context);
+        in_place::update_from_slice_inner(self, elements, None, context);
     }
 
     /// Reconciles the chain against `elements` followed by `tail`, keeping
@@ -477,17 +474,19 @@ impl ModifierNodeChain {
     ) where
         I: Iterator<Item = &'a DynModifierElement>,
     {
-        let mut iter = elements;
-        in_place::update_from_dyn_iter(self, &mut iter, None, context);
+        in_place::update_from_iter(self, elements, None, context);
     }
 
-    fn reconcile<'a>(
+    fn reconcile<'a, I>(
         &mut self,
-        elements: &mut dyn Iterator<Item = &'a DynModifierElement>,
+        elements: I,
         tail: Option<in_place::StackTail<'_>>,
         context: &mut dyn ModifierNodeContext,
         scratch: &mut ReconcileScratch,
-    ) -> Option<usize> {
+    ) -> Option<usize>
+    where
+        I: Iterator<Item = &'a DynModifierElement>,
+    {
         let old_len = self.entries.len();
         let mut fast_path_failed_at: Option<usize> = None;
         let mut elements_count = 0;

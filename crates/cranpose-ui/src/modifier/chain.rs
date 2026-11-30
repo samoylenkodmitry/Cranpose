@@ -423,48 +423,21 @@ impl ModifierChainHandle {
     }
 
     // The node after `modifier`'s elements, when the chain holds them, as
-    // they compare equal, and that one node more.
-    pub(crate) fn node_after(&self, modifier: &Modifier) -> Option<&Rc<RefCell<dyn ModifierNode>>> {
+    // `rule` compares them, and that one node more.
+    pub(crate) fn node_after_matching(
+        &self,
+        modifier: &Modifier,
+        rule: ElementMatch,
+    ) -> Option<&Rc<RefCell<dyn ModifierNode>>> {
         if modifier.is_empty() {
             return (self.chain.len() == 1)
                 .then(|| self.chain.get_node_rc(0))
                 .flatten();
         }
         let elements = modifier.as_elements();
-        element_match::elements_match_but_last(
-            self.chain.held_elements(),
-            elements,
-            ElementMatch::Equal,
-        )
-        .then(|| self.chain.get_node_rc(elements.len()))
-        .flatten()
-    }
-
-    // Whether the chain matches `modifier` followed by `tail` structurally
-    // (layout-affecting elements and `tail` are unchanged).
-    pub(crate) fn matches_structural_with_text(
-        &self,
-        modifier: &Modifier,
-        tail: &TextModifierElement,
-    ) -> bool {
-        let elements = modifier.as_elements();
-        if self.chain.len() != elements.len() + 1 {
-            return false;
-        }
-        let last_equal = self.chain.get_node_rc(elements.len()).is_some_and(|node| {
-            node.borrow()
-                .as_any()
-                .downcast_ref::<crate::text_modifier_node::TextModifierNode>()
-                .is_some_and(|typed| {
-                    cranpose_foundation::ModifierNodeElement::equals_node(tail, typed)
-                })
-        });
-        last_equal
-            && element_match::elements_match_but_last(
-                self.chain.held_elements(),
-                elements,
-                ElementMatch::Structural,
-            )
+        element_match::elements_match_but_last(self.chain.held_elements(), elements, rule)
+            .then(|| self.chain.get_node_rc(elements.len()))
+            .flatten()
     }
 
     // How `modifier`'s elements compare with the chain's, for a set of it.

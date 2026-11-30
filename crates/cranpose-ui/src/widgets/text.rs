@@ -7,17 +7,16 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use cranpose_core::{MutableState, NodeId, RecyclableShell, State};
-use cranpose_ui_layout::MeasurePolicy;
+use cranpose_core::{MutableState, NodeId, State};
 
 use crate::{
     density::Density,
-    modifier::{Modifier, ModifierSync},
+    modifier::{ElementMatch, Modifier, ModifierSync},
     text::{TextLayoutOptions, TextOptions, TextOverflow, TextStyle},
     text_modifier_node::{TextModifierElement, TextModifierNode, shared_text_style},
     widgets::{
-        layout::{LayoutEnvironment, NodeModifier},
-        nodes::LayoutNode,
+        layout::NodeModifier,
+        nodes::{LayoutNode, layout_node::LayoutCacheInvalidation},
     },
 };
 
@@ -327,7 +326,7 @@ impl TextNodeModifier {
     // through the modifier. The node takes the text: the modifier compares
     // it no more.
     fn show_in(&mut self, node: &LayoutNode) -> Option<bool> {
-        let last = node.node_after(&self.modifier)?;
+        let last = node.node_after(&self.modifier, ElementMatch::Equal)?;
         let mut last = last.borrow_mut();
         let text_node = last.as_any_mut().downcast_mut::<TextModifierNode>()?;
         if text_node.shows(&self.text, &self.style, self.options, self.density) {
@@ -340,6 +339,18 @@ impl TextNodeModifier {
         text_node.show(shown, &self.style, self.options, self.density);
         Some(true)
     }
+
+    fn shows_in_node(
+        &self,
+        last: &std::cell::RefCell<dyn cranpose_foundation::ModifierNode>,
+    ) -> bool {
+        last.borrow()
+            .as_any()
+            .downcast_ref::<TextModifierNode>()
+            .is_some_and(|text_node| {
+                text_node.shows(&self.text, &self.style, self.options, self.density)
+            })
+    }
 }
 
 impl NodeModifier for TextNodeModifier {
@@ -347,20 +358,9 @@ impl NodeModifier for TextNodeModifier {
         self.modifier.provided_composition_locals()
     }
 
-    fn fill_node(
-        &mut self,
-        node: &mut LayoutNode,
-        policy: Rc<dyn MeasurePolicy>,
-        environment: LayoutEnvironment,
-        shell: RecyclableShell,
-    ) {
+    fn take_sync(&mut self) -> ModifierSync<'_> {
         let element = self.take_element();
-        node.fill(
-            ModifierSync::WithText(&self.modifier, element),
-            policy,
-            environment,
-            shell,
-        );
+        ModifierSync::WithText(&self.modifier, element)
     }
 
     fn set_on(&mut self, node: &mut LayoutNode) {
@@ -370,8 +370,16 @@ impl NodeModifier for TextNodeModifier {
             Some(true) => node.note_last_node_updated(),
             Some(false) => {}
             None => {
+                let cache = if node
+                    .node_after(&self.modifier, ElementMatch::Structural)
+                    .is_some_and(|last| self.shows_in_node(last))
+                {
+                    LayoutCacheInvalidation::Keep
+                } else {
+                    LayoutCacheInvalidation::Clear
+                };
                 let element = self.take_element();
-                node.set_modifier_with_text(&self.modifier, element);
+                node.set_modifier_with_text(&self.modifier, element, cache);
             }
         }
     }

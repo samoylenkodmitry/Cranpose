@@ -125,6 +125,14 @@ impl fmt::Debug for NodeHeld {
 }
 
 impl NodeHeld {
+    pub(crate) const fn of<E: ModifierNodeElement>() -> Option<Self> {
+        if E::FROM_NODE.is_some() {
+            Some(Self(&HeldBy::<E>::FNS))
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn element_type(self) -> TypeId {
         (self.0.element_type)()
     }

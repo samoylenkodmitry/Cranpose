@@ -5,7 +5,7 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::{NodeId, RecyclableShell, SlotId};
+use cranpose_core::{NodeId, SlotId};
 use cranpose_foundation::NodeCapabilities;
 use cranpose_ui_graphics::Size;
 use cranpose_ui_layout::{MeasurePolicy, Placement};
@@ -163,14 +163,8 @@ impl<P: MeasurePolicy + Clone + PartialEq> PolicyUpdate for P {
 pub(crate) trait NodeModifier {
     // The composition locals the modifier provides.
     fn provided_locals(&self) -> Vec<cranpose_core::ProvidedValue>;
-    // Fills a new layout node shell with this modifier.
-    fn fill_node(
-        &mut self,
-        node: &mut LayoutNode,
-        policy: Rc<dyn MeasurePolicy>,
-        environment: LayoutEnvironment,
-        shell: RecyclableShell,
-    );
+    // Takes the modifier sync for filling a newly emitted layout node.
+    fn take_sync(&mut self) -> ModifierSync<'_>;
     // Sets the modifier on `node`; a modifier may give its value to the node
     // and stay empty.
     fn set_on(&mut self, node: &mut LayoutNode);
@@ -181,14 +175,8 @@ impl NodeModifier for Modifier {
         self.provided_composition_locals()
     }
 
-    fn fill_node(
-        &mut self,
-        node: &mut LayoutNode,
-        policy: Rc<dyn MeasurePolicy>,
-        environment: LayoutEnvironment,
-        shell: RecyclableShell,
-    ) {
-        node.fill(ModifierSync::Whole(self, None), policy, environment, shell);
+    fn take_sync(&mut self) -> ModifierSync<'_> {
+        ModifierSync::Whole(self, None)
     }
 
     fn set_on(&mut self, node: &mut LayoutNode) {
@@ -223,7 +211,7 @@ fn emit_layout_node(
     let provided = modifier.provided_locals();
     let emitted = Cell::new(Emitted::Kept);
     let fill = |node: &mut LayoutNode, shell| {
-        modifier.fill_node(node, policy.held(), environment, shell);
+        node.fill(modifier.take_sync(), policy.held(), environment, shell);
         let reads_locals = node
             .modifier_capabilities()
             .contains(NodeCapabilities::MODIFIER_LOCALS);
