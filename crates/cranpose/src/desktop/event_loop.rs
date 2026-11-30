@@ -191,7 +191,8 @@ mod robot_seat;
 use native_window_wakes::native_window_wakes;
 use primary_surface::{
     PrimarySurface, apply_primary_surface_resize, headless_requested_viewport,
-    primary_viewport_for_surface_size, surface_logical_viewport_size,
+    primary_viewport_for_surface_size, primary_wrap_request, surface_logical_viewport_size,
+    wrap_primary_window_to_content,
 };
 #[cfg(feature = "robot")]
 use robot_driver::{RobotController, RobotTurn};
@@ -495,6 +496,7 @@ struct App {
     primary_staged: bool,
     /// The primary window's GPU, opening while the platform starts.
     gpu_start: GpuStart,
+    options_probe: Option<super::accessibility_options::OptionsProbe>,
     vsync_interval: Duration,
     exiting: bool,
     file_drops: super::incoming::FileDrops,
@@ -508,6 +510,7 @@ impl App {
         launch_error: Rc<RefCell<Option<LaunchError>>>,
         event_proxy: EventLoopProxy,
         gpu_start: GpuStart,
+        options_probe: super::accessibility_options::OptionsProbe,
     ) -> Self {
         let recorder = settings
             .record_to
@@ -583,6 +586,7 @@ impl App {
             #[cfg(target_os = "macos")]
             primary_staged: false,
             gpu_start,
+            options_probe: Some(options_probe),
             vsync_interval: default_vsync_interval(),
             exiting: false,
             file_drops: super::incoming::FileDrops::default(),
@@ -3146,32 +3150,6 @@ fn frame_cap_interval(
         .or_else(|| last_redraw_empty.then_some(vsync_interval))
 }
 
-fn primary_wrap_request(
-    content: Option<cranpose_ui::Size>,
-    last: Option<(u32, u32)>,
-) -> Option<(u32, u32)> {
-    let content = content.filter(|size| size.width > 0.0 && size.height > 0.0)?;
-    let wanted = (content.width.ceil() as u32, content.height.ceil() as u32);
-    (last != Some(wanted)).then_some(wanted)
-}
-
-fn wrap_primary_window_to_content(
-    window: &dyn Window,
-    app: &mut AppShell<WgpuRenderer>,
-    wraps_content: bool,
-    last: Option<(u32, u32)>,
-) -> Option<(u32, u32)> {
-    let content = wraps_content.then(|| app.primary_content_size()).flatten();
-    let (width, height) = primary_wrap_request(content, last)?;
-    trace_native_window!("primary window wraps {width}x{height}");
-    let origin = window.outer_position().ok();
-    let _ = window.request_surface_size(LogicalSize::new(width as f64, height as f64).into());
-    if let Some(origin) = origin {
-        window.set_outer_position(Position::Physical(origin));
-    }
-    Some((width, height))
-}
-
 fn wrap_primary_window_for_frame(
     app: &mut AppShell<WgpuRenderer>,
     primary: &mut PrimarySurface<'_>,
@@ -4884,16 +4862,10 @@ impl ApplicationHandler for App {
             "primary window initial present",
         );
 
-        // The first composition reads the window's theme. Without it the
-        // theme is detected by running a system command (`defaults` on
-        // macOS), and the theme set after it recomposes what read it.
-        if let Some(theme) = window.theme() {
-            self.platform_env
-                .set_system_theme(system_theme_from_winit(theme));
-        }
-
         let text_system = WgpuTextSystem::from_text_fonts(self.settings.resolve_fonts());
         let initial_scale = window.scale_factor();
+        let (options_probe, initial_display_scale) =
+            self.take_initial_options(window.as_ref(), initial_scale as f32);
         let renderer = wgpu_renderer(
             text_system.clone(),
             initial_scale,
@@ -4940,14 +4912,14 @@ impl ApplicationHandler for App {
             content,
             (size.width, size.height),
             viewport,
-            initial_scale as f32,
+            initial_display_scale,
         );
         crate::accessibility::install_inspector(&mut app, self.settings.developer_inspector);
 
         let mut accessibility = super::accessibility::DesktopAccessibilityBridge::new(
             window.as_ref(),
             self.event_proxy.clone(),
-            self.robot.drives(),
+            options_probe,
         );
         accessibility.sync(&mut app);
         self.primary_wrap_size = wrap_primary_window_to_content(
@@ -5655,6 +5627,8 @@ pub fn try_run(
     let gpu_start = GpuStart::open(settings.gpu_requirements);
     let event_loop = build_event_loop().map_err(LaunchError::EventLoopCreate)?;
     let event_proxy = event_loop.create_proxy();
+    let options_probe =
+        super::accessibility_options::OptionsProbe::for_launch(&settings, &event_proxy);
     // Held while the event loop runs: the application keeps its delegate
     // weakly.
     #[cfg(target_os = "macos")]
@@ -5715,6 +5689,7 @@ pub fn try_run(
         Rc::clone(&launch_error),
         event_proxy,
         gpu_start,
+        options_probe,
     );
 
     #[cfg(feature = "robot")]

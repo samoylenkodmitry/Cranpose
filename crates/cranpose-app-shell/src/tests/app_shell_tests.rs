@@ -1176,6 +1176,54 @@ fn app_shell_initial_composition_uses_constructor_density() {
 }
 
 #[test]
+fn app_shell_initial_composition_uses_constructor_display_scale() {
+    let _guard = test_guard();
+    let observed = Rc::new(RefCell::new(Vec::<(f32, f32)>::new()));
+    let observed_in_compose = Rc::clone(&observed);
+    let curve =
+        cranpose_ui::FontScaleCurve::from_samples(1.5, &[(10.0, 15.0), (16.0, 22.0), (24.0, 30.0)]);
+
+    let mut shell = AppShell::new_with_display_scale(
+        TestRenderer::default(),
+        location_key(file!(), line!(), column!()),
+        move || {
+            observed_in_compose
+                .borrow_mut()
+                .push((cranpose_ui::current_density(), cranpose_ui::scale_sp(16.0)));
+        },
+        (1600, 900),
+        (800.0, 450.0),
+        DisplayScale::new(2.0, curve),
+    );
+
+    assert_eq!(shell.debug_current_density(), 2.0);
+    assert_eq!(shell.debug_current_font_scale_curve(), curve);
+    let seen = observed.borrow();
+    assert!(
+        !seen.is_empty(),
+        "initial composition should run during shell construction"
+    );
+    assert!(
+        seen.iter()
+            .all(|(density, sp16)| (*density - 2.0).abs() < 1e-5 && (*sp16 - 22.0).abs() < 1e-3),
+        "initial composition should observe constructor density and font scale curve, got {seen:?}"
+    );
+    drop(seen);
+
+    shell.update();
+    assert!(
+        !shell.needs_redraw(),
+        "shell should settle after initial update"
+    );
+
+    shell.set_font_scale_curve(curve);
+    assert!(
+        !shell.needs_redraw(),
+        "re-reporting the constructor font scale curve must not invalidate layout or redraw"
+    );
+}
+
+#[test]
 fn app_shell_scene_rebuilds_after_backdrop_effect_state_change() {
     let _guard = test_guard();
     APP_SHELL_BACKDROP_RADIUS_STATE.with(|slot| {

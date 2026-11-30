@@ -467,6 +467,37 @@ fn make_reshape(ctx: ReshapeContext) -> ReshapeFn {
     })
 }
 
+fn create_web_shell(
+    window: &web_sys::Window,
+    renderer: WebRenderer,
+    content: impl FnMut() + 'static,
+    geometry: ((u32, u32), (f32, f32), f32),
+    settings: &AppSettings,
+) -> (
+    super::accessibility_options::MediaOptions,
+    Rc<RefCell<AppShell<WebRenderer>>>,
+) {
+    let (buffer_size, viewport, effective_scale) = geometry;
+    let (media_options, font_scale) =
+        super::accessibility_options::MediaOptions::read_and_install(window);
+    // The page runs idle prefetch passes between frames (`IdleWork`): a lazy
+    // list leaves them the items beyond its viewport that its scroll does
+    // not soon reach.
+    cranpose_ui::set_idle_prefetch_passes(true);
+    let mut shell = AppShell::new_with_display_scale(
+        renderer,
+        default_root_key(),
+        content,
+        buffer_size,
+        viewport,
+        cranpose_app_shell::DisplayScale::linear(effective_scale, font_scale),
+    );
+    shell.set_semantics_enabled(settings.web_accessibility_on_start);
+    shell.set_dev_options(settings.dev_options.clone());
+    crate::accessibility::install_inspector(&mut shell, settings.developer_inspector);
+    (media_options, Rc::new(RefCell::new(shell)))
+}
+
 /// Runs a web Compose application with WebGPU, WebGL2, or CPU 2D canvas rendering.
 ///
 /// Called by `AppLauncher::run_web()`. This is the framework-level
@@ -550,22 +581,17 @@ pub async fn run(
 
     let unpacked = unpack_started(started);
 
-    // The page runs idle prefetch passes between frames (`IdleWork`): a lazy
-    // list leaves them the items beyond its viewport that its scroll does
-    // not soon reach.
-    cranpose_ui::set_idle_prefetch_passes(true);
-    let app = Rc::new(RefCell::new(AppShell::new_with_size_and_density(
+    let (media_options, app) = create_web_shell(
+        &window,
         unpacked.renderer,
-        default_root_key(),
         content,
-        (unpacked.actual_width, unpacked.actual_height),
-        (css_width as f32, css_height as f32),
-        unpacked.effective_scale as f32,
-    )));
-    app.borrow_mut()
-        .set_semantics_enabled(settings.web_accessibility_on_start);
-    app.borrow_mut().set_dev_options(settings.dev_options);
-    crate::accessibility::install_inspector(&mut app.borrow_mut(), settings.developer_inspector);
+        (
+            (unpacked.actual_width, unpacked.actual_height),
+            (css_width as f32, css_height as f32),
+            unpacked.effective_scale as f32,
+        ),
+        &settings,
+    );
     let platform = Rc::new(RefCell::new(WebPlatform::default()));
     platform.borrow_mut().set_scale_factor(scale_factor);
 
@@ -599,7 +625,7 @@ pub async fn run(
     app.borrow_mut()
         .set_platform_text_input(accessibility.borrow().text_input_handler());
     watch_system_theme(&window, &platform_env, &app, &request_frame)?;
-    super::accessibility_options::watch(&window, Rc::clone(&app), Rc::clone(&request_frame));
+    media_options.watch(Rc::clone(&app), Rc::clone(&request_frame));
     super::lifecycle::watch(&window, Rc::clone(&request_frame));
     attach_dom_listeners(&document, &canvas, &app, &platform, &request_frame)?;
 

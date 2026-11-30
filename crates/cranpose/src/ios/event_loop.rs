@@ -562,7 +562,7 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
         };
         let content_for_shell = Rc::clone(&content);
         let env_for_shell = Rc::clone(&self.platform_env);
-        let mut shell = AppShell::new_with_size_and_density(
+        let mut shell = AppShell::new_with_display_scale(
             renderer,
             default_root_key(),
             move || {
@@ -570,7 +570,7 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
             },
             (width, height),
             (width as f32 / density, height as f32 / density),
-            density,
+            super::accessibility::initial_display_scale(density),
         );
 
         shell.app_context().enter(super::clipboard::register);

@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use cranpose_app_shell::{AppShell, default_root_key};
+use cranpose_app_shell::{AppShell, DisplayScale, default_root_key};
 use cranpose_render_wgpu::WgpuRenderer;
 
 use super::event_loop::{GpuResources, ShellInputs, android_platform_env};
@@ -27,7 +27,7 @@ pub(super) fn create<F: FnMut() + 'static>(
     let mut shell = crate::android_host_window::with_android_host_window_registry(
         inputs.host_window_registry,
         || {
-            AppShell::new_with_size_and_density(
+            AppShell::new_with_display_scale(
                 renderer,
                 default_root_key(),
                 move || {
@@ -35,7 +35,7 @@ pub(super) fn create<F: FnMut() + 'static>(
                 },
                 (width, height),
                 (width as f32 / density, height as f32 / density),
-                density,
+                DisplayScale::new(density, super::font_scale::font_scale_curve()),
             )
         },
     );

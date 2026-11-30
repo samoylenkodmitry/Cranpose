@@ -48,6 +48,14 @@ impl RobotSeat {
         false
     }
 
+    pub(super) fn options_source(&self) -> crate::desktop::accessibility_options::ProbeSource {
+        if self.drives() {
+            crate::desktop::accessibility_options::ProbeSource::EnvironmentOnly
+        } else {
+            crate::desktop::accessibility_options::ProbeSource::System
+        }
+    }
+
     // Whether the robot holds the primary button down in a gesture it plays.
     pub(super) fn synthetic_primary_down(&self) -> bool {
         #[cfg(feature = "robot")]

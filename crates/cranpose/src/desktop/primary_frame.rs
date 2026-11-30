@@ -20,6 +20,26 @@ use super::{
     reason = "the primary frame in its module"
 )]
 impl App {
+    pub(super) fn take_initial_options(
+        &mut self,
+        window: &dyn winit::window::Window,
+        density: f32,
+    ) -> (
+        super::super::accessibility_options::OptionsProbe,
+        cranpose_app_shell::DisplayScale,
+    ) {
+        if let Some(theme) = window.theme() {
+            self.platform_env
+                .set_system_theme(super::system_theme_from_winit(theme));
+        }
+        super::super::accessibility_options::OptionsProbe::take_for_window(
+            &mut self.options_probe,
+            self.robot.options_source(),
+            &self.event_proxy,
+            density,
+        )
+    }
+
     // Takes the primary window's next image, draws the frame into it and
     // presents it. The frame started at `frame_started_at` and its update
     // ended at `after_update`. `Break` when the redraw ends without the
