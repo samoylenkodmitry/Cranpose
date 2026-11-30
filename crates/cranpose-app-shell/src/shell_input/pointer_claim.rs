@@ -7,7 +7,32 @@ use cranpose_ui::{PointerClaim, PointerClaimKind};
 use cranpose_ui_graphics::Point;
 
 use super::Stop;
-use crate::{PointerEventTime, SurfaceMut};
+use crate::{AppShell, PointerEventTime, SurfaceMut};
+
+#[expect(clippy::multiple_inherent_impl, reason = "one file per shell concern")]
+impl<R> AppShell<R>
+where
+    R: Renderer,
+    R::Error: Debug,
+{
+    // Gives a held press that a node claimed during the frame, as a long
+    // press does, to that node alone.
+    pub(crate) fn apply_pointer_claim(&mut self) {
+        let Some(claim) = self.app.app_context.take_pointer_claim() else {
+            return;
+        };
+        self.give_press_to(claim);
+    }
+
+    // Out of line: a frame seldom has a claim, so the frame's own code
+    // stays small.
+    #[inline(never)]
+    fn give_press_to(&mut self, claim: PointerClaim) {
+        for index in 0..self.surfaces.len() {
+            SurfaceMut::new(self, index).give_press_to(claim);
+        }
+    }
+}
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per shell concern")]
 impl<R> SurfaceMut<'_, R>
@@ -22,7 +47,11 @@ where
     // scroller or draggable needs once motion crosses touch slop).
     pub(crate) fn give_press_to(&mut self, claim: PointerClaim) {
         let _event_handler = enter_event_handler_scope();
-        let _ = run_in_mutable_snapshot(|| self.give_press_to_in_snapshot(claim));
+        if let Err(err) = run_in_mutable_snapshot(|| {
+            self.give_press_to_in_snapshot(claim);
+        }) {
+            log::warn!(target: "cranpose::input", "pointer claim snapshot failed: {err}");
+        }
     }
 
     pub(super) fn apply_pending_pointer_claim(&mut self) {
@@ -32,6 +61,10 @@ where
         self.give_press_to_in_snapshot(claim);
     }
 
+    // Out of line: pointer claims happen only on long press or touch-slop
+    // handoff, and inlining into both `give_press_to` and
+    // `apply_pending_pointer_claim` duplicates ~2 KB of code.
+    #[inline(never)]
     fn give_press_to_in_snapshot(&mut self, claim: PointerClaim) {
         let holds = self
             .surface()
@@ -57,11 +90,9 @@ where
             .pointer_event(PointerEventKind::Cancel, cursor, cursor, event_time)
             .with_source(self.surface().pointer_source)
             .with_id(claim.pointer);
+        self.dispatch_targets(&targets, cancel, Stop::Never);
         if claim.kind == PointerClaimKind::KeepClaimant {
-            self.dispatch_targets(targets.iter().cloned(), cancel, Stop::Never);
             self.exit_claimed_targets(&targets, claim.pointer, cursor, event_time);
-        } else {
-            self.dispatch_targets(targets, cancel, Stop::Never);
         }
     }
 
@@ -87,6 +118,6 @@ where
             .pointer_event(PointerEventKind::Exit, cursor, cursor, event_time)
             .with_source(self.surface().pointer_source)
             .with_id(pointer);
-        self.dispatch_targets(targets.iter().cloned(), exit, Stop::Never);
+        self.dispatch_targets(targets, exit, Stop::Never);
     }
 }

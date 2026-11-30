@@ -304,9 +304,9 @@ fn draw_vector_path_applies_brush_alpha() {
     let width = image.width() as usize;
     let index = ((image.height() as usize / 2) * width + width / 2) * 4;
     assert_eq!(&pixels[index..index + 3], &[0, 0, 255]);
-    let effective_alpha = (pixels[index + 3] as f32 * *primitive_alpha + 0.5) as i32;
+    let effective_alpha = (f32::from(pixels[index + 3]) * *primitive_alpha).round();
     assert!(
-        (effective_alpha - 128).abs() <= 2,
+        (effective_alpha - 128.0).abs() <= 2.0,
         "interior alpha must honor the brush alpha, got {effective_alpha}"
     );
 }

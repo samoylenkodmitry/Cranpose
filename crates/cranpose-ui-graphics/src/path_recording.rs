@@ -5,9 +5,10 @@
 
 use crate::{
     BlendMode, Brush, CommandRecorder, DashPathEffect, DrawPrimitive, ImageSampling, PathContour,
-    PathFillRule, Point, Rect, Size, Stroke, TileMode, VectorPath,
+    PathFillRule, Point, Rect, Size, Stroke, StrokeCap, StrokeJoin, TileMode, VectorPath,
     path::{DrawStyle, Path},
     stroke::LineGeometry,
+    stroke_outline::ContourClosure,
     vector_path_mask::{
         PathSide, VECTOR_PATH_SUPERSAMPLE, rasterize_vector_path, vector_path_mask_cache_get,
         vector_path_mask_cache_put, vector_path_mask_key,
@@ -33,7 +34,16 @@ pub(crate) fn record_path(
     if !stroke.is_visible() {
         return;
     }
-    if overlaps_show(brush, blend_mode) && !is_one_segment(path) {
+    // Keep one stroke geometry for every opacity: a single open segment has no
+    // joins, and an opaque round-capped round-joined stroke draws the same
+    // capsule union as `StrokeOutline` without duplicate corner dots. Every
+    // other multi-segment stroke builds the joined outline so opacity changes
+    // only colour, never corner shape.
+    let uses_line_run = is_one_segment(path)
+        || (!overlaps_show(brush, blend_mode)
+            && stroke.join == StrokeJoin::Round
+            && stroke.cap == StrokeCap::Round);
+    if !uses_line_run {
         record_stroke_outline(recording, size, path, (stroke, dash), brush, blend_mode);
         return;
     }
@@ -79,15 +89,41 @@ fn record_stroke_outline(
 ) {
     let mut outline = crate::thread_state::with(|state| state.stroke_outline.take());
     outline.clear();
+    if dash.is_none()
+        && stroke.cap != StrokeCap::Round
+        && let [contour] = path.contours()
+        && !contour.closed
+        && let Some((pos, neg)) = outline.build_open_sides(&contour.points, stroke)
+    {
+        let brush_rect = Rect::from_size(size);
+        let sliced = crate::thread_state::with(|state| {
+            let mut slicer = state.path_slicer.borrow_mut();
+            slicer
+                .slice_monotone_sides(pos, neg)
+                .map(|slices| recording.push_trapezoids(brush_rect, slices, brush, blend_mode))
+                .is_some()
+        });
+        if sliced {
+            crate::thread_state::with(|state| state.stroke_outline.replace(outline));
+            return;
+        }
+        outline.materialize_open_sides();
+        record_path_fill(recording, size, outline.contours(), brush, blend_mode);
+        crate::thread_state::with(|state| state.stroke_outline.replace(outline));
+        return;
+    }
     for contour in path.contours() {
         if let Some(dash) = dash {
-            for_each_contour_dash(contour, dash, |piece| outline.add_polyline(piece, stroke));
-        } else if !contour.closed {
-            outline.add_polyline(&contour.points, stroke);
-        } else {
-            crate::for_each_stroke_line(&contour.points, true, stroke, |line| {
-                outline.add_line(line);
+            for_each_contour_dash(contour, dash, |piece| {
+                outline.add_contour(piece, ContourClosure::Open, stroke);
             });
+        } else {
+            let closure = if contour.closed {
+                ContourClosure::Closed
+            } else {
+                ContourClosure::Open
+            };
+            outline.add_contour(&contour.points, closure, stroke);
         }
     }
     record_path_fill(recording, size, outline.contours(), brush, blend_mode);

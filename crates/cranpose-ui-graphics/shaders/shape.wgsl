@@ -287,16 +287,9 @@ struct SliceOutput {
     @location(3) @interpolate(flat) clip_rect: vec4<f32>,
 }
 
-fn slice_output(full: VertexOutput) -> SliceOutput {
-    let open = (u32(max(full.stroke_params.y, 0.0)) >> 4u) & 3u;
-    let signs = select(vec2<f32>(1.0), vec2<f32>(-1.0), vec2<bool>((open & 1u) != 0u, (open & 2u) != 0u));
-    return SliceOutput(
-        full.clip_position,
-        full.color,
-        full.arc_params,
-        vec4<f32>(full.radii.xy, full.radii.zw * signs),
-        full.clip_rect,
-    );
+struct FlatSlice {
+    slice: SliceOutput,
+    position: vec2<f32>,
 }
 
 // `SliceOutput` for a linear gradient between two stops: the stops, and the
@@ -837,11 +830,7 @@ fn shape_output(
     if (trapezoid) {
         let frame = trapezoid_frame(record);
         let open = (record.flags >> RECORD_JOIN_SHIFT) & 3u;
-        let width = max(frame.sides.y - frame.sides.x, TRAPEZOID_MIN_WIDTH);
-        let lengths = vec2<f32>(
-            length(vec2<f32>(width, frame.top.y - frame.top.x)),
-            length(vec2<f32>(width, frame.bottom.y - frame.bottom.x)),
-        );
+        let lengths = trapezoid_lengths(frame);
         output.arc_params = vec4<f32>(frame.sides, frame.top);
         output.radii = vec4<f32>(frame.bottom, lengths);
         output.stroke_params = vec4<f32>(
@@ -850,17 +839,12 @@ fn shape_output(
             0.0,
             0.0,
         );
-        // The bands test discards outside `rect`: give it every corner the
-        // vertex stage may place, each edge's slope and reach over the
-        // margin past either side.
-        let reach = BAND_MARGIN * (1.0 + (abs(vec2<f32>(
-            frame.top.y - frame.top.x,
-            frame.bottom.y - frame.bottom.x,
-        )) + lengths) / width);
-        let low = vec2<f32>(frame.sides.x - BAND_MARGIN, min(frame.top.x, frame.top.y) - reach.x);
+        // The bands test discards outside `rect`: every pixel with nonzero
+        // coverage lies within `BAND_MARGIN` of the slice's corners.
+        let low = vec2<f32>(frame.sides.x - BAND_MARGIN, min(frame.top.x, frame.top.y) - BAND_MARGIN);
         let high = vec2<f32>(
             frame.sides.y + BAND_MARGIN,
-            max(frame.bottom.x, frame.bottom.y) + reach.y,
+            max(frame.bottom.x, frame.bottom.y) + BAND_MARGIN,
         );
         output.rect = vec4<f32>(low, high - low);
     } else if (DRAWS_SEGMENTS & (kind == RECORD_KIND_LINE)) {
@@ -1002,8 +986,10 @@ fn record_vertex(record: ShapeRecord, local: u32) -> VertexOutput {
     var past: bool;
     let line_cap = (record.flags >> RECORD_CAP_SHIFT) & 3u;
     if ((DRAWS_LINES & ((record.flags & 3u) == RECORD_KIND_LINE)) & is_trapezoid(line_cap)) {
+        let frame = trapezoid_frame(record);
         position = trapezoid_corner(
-            trapezoid_frame(record),
+            frame,
+            trapezoid_lengths(frame),
             (record.flags >> RECORD_JOIN_SHIFT) & 3u,
             placement_turned(),
             min(local, 3u),
@@ -1174,14 +1160,48 @@ fn vs_record_dithered_fill(
     return dithered_fill_output(placed_record_vertex(record, vertex_idx, instance));
 }
 
+fn flat_slice_vertex(record: ShapeRecord, local: u32, instance: u32) -> FlatSlice {
+    placement = record_placement(record);
+    var out: FlatSlice;
+    if ((record.flags & RECORD_ARC_DEGENERATE) != 0u) {
+        out.slice.clip_position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return out;
+    }
+    let frame = trapezoid_frame(record);
+    let open = (record.flags >> RECORD_JOIN_SHIFT) & 3u;
+    let lengths = trapezoid_lengths(frame);
+    let position = trapezoid_corner(frame, lengths, open, placement_turned(), min(local, 3u));
+    var clip_pos = clip_position(position);
+    clip_pos.z = record_depth(instance);
+    out.slice.clip_position = clip_pos;
+    out.position = position;
+    if (local >= 4u) {
+        return out;
+    }
+    let signs = select(
+        vec2<f32>(1.0),
+        vec2<f32>(-1.0),
+        vec2<bool>((open & 1u) != 0u, (open & 2u) != 0u),
+    );
+    let clip_rect = select(
+        vec4<f32>(0.0),
+        placement.clip,
+        SHAPE_CLIPPED & ((placement.flags & PLACEMENT_CLIPPED) != 0u),
+    );
+    out.slice.color = paint(record.color);
+    out.slice.edges = vec4<f32>(frame.sides, frame.top);
+    out.slice.bottom = vec4<f32>(frame.bottom, lengths * signs);
+    out.slice.clip_rect = clip_rect;
+    return out;
+}
+
 @vertex
 fn vs_record_slice(
     @builtin(vertex_index) vertex_idx: u32,
     @builtin(instance_index) instance: u32,
     input: ShapeRecordInput,
 ) -> SliceOutput {
-    let record = shape_record(input);
-    return slice_output(placed_record_vertex(record, vertex_idx, instance));
+    return flat_slice_vertex(shape_record(input), vertex_idx, instance).slice;
 }
 
 @vertex
@@ -1191,14 +1211,14 @@ fn vs_record_gradient_slice(
     input: ShapeRecordInput,
 ) -> GradientSliceOutput {
     let record = shape_record(input);
-    let full = placed_record_vertex(record, vertex_idx, instance);
-    let slice = slice_output(full);
+    let flat = flat_slice_vertex(record, vertex_idx, instance);
+    let slice = flat.slice;
     let ramp = vertex_gradient_ramp(
         record,
         slice_brush_rect(record),
         false,
         placement.root_scale,
-        full.world_pos.xy,
+        flat.position,
     );
     return GradientSliceOutput(
         slice.clip_position,
@@ -1207,7 +1227,7 @@ fn vs_record_gradient_slice(
         slice.bottom,
         slice.clip_rect,
         ramp.last,
-        vec3<f32>(full.world_pos.zw, ramp.t),
+        vec3<f32>(flat.position - placement.dither_origin, ramp.t),
     );
 }
 
@@ -1387,26 +1407,47 @@ fn trapezoid_frame(record: ShapeRecord) -> TrapezoidFrame {
     );
 }
 
+fn trapezoid_lengths(frame: TrapezoidFrame) -> vec2<f32> {
+    let width = max(frame.sides.y - frame.sides.x, TRAPEZOID_MIN_WIDTH);
+    return vec2<f32>(
+        length(vec2<f32>(width, frame.top.y - frame.top.x)),
+        length(vec2<f32>(width, frame.bottom.y - frame.bottom.x)),
+    );
+}
+
 // Corner `local` of a slice's quad, which walks it as a rect's quad does:
 // the right side in its high bit and the bottom in its low one. Each edge
 // is pushed out across itself by the antialiasing margin, and an open side
 // out past itself, as every side of a turned slice is: a turned slice tests
 // which pixels its shared sides own, while a flat one leaves that to the
 // rasterizer, which gives a pixel on a shared side to one slice alone.
-fn trapezoid_corner(frame: TrapezoidFrame, open: u32, turned: bool, local: u32) -> vec2<f32> {
+// Very narrow steep slices (such as slanted butt-cap slivers) pick the tighter
+// axis-aligned bounding edge so `1 / width` cannot inflate the quad vertically.
+fn trapezoid_corner(
+    frame: TrapezoidFrame,
+    lengths: vec2<f32>,
+    open: u32,
+    turned: bool,
+    local: u32,
+) -> vec2<f32> {
     let right = (local >> 1u) == 1u;
-    let padded = turned | ((open & select(1u, 2u, right)) != 0u);
-    let pad = select(0.0, BAND_MARGIN, padded);
-    let x = select(frame.sides.x - pad, frame.sides.y + pad, right);
+    let pad_l = select(0.0, BAND_MARGIN, turned | ((open & 1u) != 0u));
+    let pad_r = select(0.0, BAND_MARGIN, turned | ((open & 2u) != 0u));
+    let x = select(frame.sides.x - pad_l, frame.sides.y + pad_r, right);
     let width = max(frame.sides.y - frame.sides.x, TRAPEZOID_MIN_WIDTH);
-    let along = (x - frame.sides.x) / width;
+    let inv_width = 1.0 / width;
     let rise = vec2<f32>(frame.top.y - frame.top.x, frame.bottom.y - frame.bottom.x);
-    let reach = BAND_MARGIN * vec2<f32>(
-        length(vec2<f32>(width, rise.x)),
-        length(vec2<f32>(width, rise.y)),
-    ) / width;
-    let top = frame.top.x + rise.x * along - reach.x;
-    let bottom = frame.bottom.x + rise.y * along + reach.y;
+    let reach = BAND_MARGIN * lengths * inv_width;
+    let along_l = -pad_l * inv_width;
+    let along_r = 1.0 + pad_r * inv_width;
+    let top_l = frame.top.x + rise.x * along_l - reach.x;
+    let top_r = frame.top.x + rise.x * along_r - reach.x;
+    let top_box = min(frame.top.x, frame.top.y) - BAND_MARGIN;
+    let top = select(select(top_l, top_r, right), top_box, (top_l + top_r) * 0.5 < top_box);
+    let bot_l = frame.bottom.x + rise.y * along_l + reach.y;
+    let bot_r = frame.bottom.x + rise.y * along_r + reach.y;
+    let bot_box = max(frame.bottom.x, frame.bottom.y) + BAND_MARGIN;
+    let bottom = select(select(bot_l, bot_r, right), bot_box, (bot_l + bot_r) * 0.5 > bot_box);
     return vec2<f32>(x, select(min(top, bottom), max(top, bottom), (local & 1u) == 1u));
 }
 
@@ -1416,12 +1457,15 @@ fn trapezoid_corner(frame: TrapezoidFrame, open: u32, turned: bool, local: u32) 
 // does not shade the column past its end. `Trapezoid::coverage` on the CPU
 // takes the same distances.
 fn trapezoid_edge_distance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, extent: f32, side: f32) -> f32 {
-    let along = (b - a) / extent;
+    let along = (b - a) * (1.0 / extent);
     let offset = p - a;
     let across = (offset.y * along.x - offset.x * along.y) * side;
     let t = dot(offset, along);
-    let past = select(p - b, offset, t < 0.0);
-    return select(across, sign(across) * length(past), (t < 0.0) | (t > extent));
+    if ((t < 0.0) | (t > extent)) {
+        let past = select(p - b, offset, t < 0.0);
+        return sign(across) * length(past);
+    }
+    return across;
 }
 
 // The share of the pixel at `p` a slice covers: half a pixel each way
@@ -2069,6 +2113,9 @@ fn slice_coverage(fragment_position: vec2<f32>, edges: vec4<f32>, bottom: vec4<f
         return 1.0;
     }
     let open = select(0u, 1u, bottom.z < 0.0) | select(0u, 2u, bottom.w < 0.0);
+    if ((open == 0u) & (p.y >= max(edges.z, edges.w) + 0.5) & (p.y <= min(bottom.x, bottom.y) - 0.5)) {
+        return 1.0;
+    }
     let coverage = trapezoid_coverage(p, edges, vec4<f32>(bottom.xy, abs(bottom.zw)), open, false);
     if (coverage < 0.001) {
         discard;

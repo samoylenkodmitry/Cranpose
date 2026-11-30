@@ -98,6 +98,7 @@ pub struct RootSurface<R: Renderer> {
     pub(crate) pointer_source: PointerSource,
     pub(crate) hit_path_tracker: HitPathTracker,
     pub(crate) hovered_nodes: Vec<NodeId>,
+    pub(crate) wheel_hover: crate::shell_input::wheel_hover::WheelHoverSettle<R>,
     pub(crate) independent_pointers: IndependentPointers,
     pub(crate) on_rotary_scroll: Option<Rc<dyn Fn(RotaryScrollEvent) -> bool>>,
     pub(crate) dev_overlay: DevOverlay,
@@ -147,6 +148,7 @@ impl<R: Renderer> RootSurface<R> {
             pointer_source: PointerSource::Unknown,
             hit_path_tracker: HitPathTracker::new(),
             hovered_nodes: Vec::new(),
+            wheel_hover: crate::shell_input::wheel_hover::WheelHoverSettle::default(),
             independent_pointers: IndependentPointers::default(),
             on_rotary_scroll: None,
             dev_overlay: DevOverlay::default(),
@@ -202,6 +204,7 @@ impl<R: Renderer> RootSurface<R> {
         self.invalidate_scene_root(root);
         self.hit_path_tracker.clear();
         self.hovered_nodes.clear();
+        self.wheel_hover.clear();
         self.independent_pointers.clear();
         self.buttons_pressed = PointerButtons::NONE;
         self.is_dirty = true;
@@ -284,7 +287,7 @@ impl<R: Renderer> RootSurface<R> {
         app: &ShellApp,
         surfaces_dirty: bool,
     ) -> FrameSchedule {
-        let (needs_update, needs_frame) = app.app_context.enter(|| {
+        let (mut needs_update, needs_frame) = app.app_context.enter(|| {
             let needs_frame = self.is_dirty
                 || self.scene_dirty
                 || app.wants_frame_in_context()
@@ -293,10 +296,18 @@ impl<R: Renderer> RootSurface<R> {
             (app.needs_ui_update_in_context(surfaces_dirty), needs_frame)
         });
         let warmup = (self.renderer.frame_warmup_due_in()).map(|wait| Instant::now() + wait);
+        let mut next_deadline = match (app.next_event_time(), warmup) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if self.wheel_hover.is_armed() {
+            self.wheel_hover
+                .merge_schedule(app.start_time, &mut needs_update, &mut next_deadline);
+        }
         FrameSchedule {
             needs_update,
             needs_frame,
-            next_deadline: app.next_event_time().into_iter().chain(warmup).min(),
+            next_deadline,
         }
     }
 
@@ -933,6 +944,9 @@ where
         if primary.dpad_navigation && (result.structure_changed || primary.focus_check_due) {
             primary.focus_check_due = false;
             self.primary().keep_focus();
+        }
+        if self.has_armed_wheel_hover() {
+            self.finish_wheel_hover_frame(result, frame_time);
         }
         self.trim_at_rest(result, frame_time);
     }

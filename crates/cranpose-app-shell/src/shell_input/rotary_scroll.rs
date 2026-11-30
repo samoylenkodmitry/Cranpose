@@ -112,7 +112,7 @@ where
             let mut capture_event =
                 PointerEvent::rotary(PointerEventKind::RotaryScrollPre, rotary, position);
             capture_event.modifiers = self.shell.app.modifiers;
-            self.dispatch_targets(capture_targets, capture_event.clone(), Stop::AtConsumer);
+            self.dispatch_targets(&capture_targets, capture_event.clone(), Stop::AtConsumer);
             if capture_event.is_consumed() {
                 return true;
             }
@@ -124,7 +124,7 @@ where
             let mut bubble_event =
                 PointerEvent::rotary(PointerEventKind::RotaryScroll, rotary, position);
             bubble_event.modifiers = self.shell.app.modifiers;
-            self.dispatch_targets(bubble_targets, bubble_event.clone(), Stop::AtConsumer);
+            self.dispatch_targets(&bubble_targets, bubble_event.clone(), Stop::AtConsumer);
             if bubble_event.is_consumed() {
                 return true;
             }

@@ -992,7 +992,7 @@ where
     /// `delay` that waits for the host to drain the UI work, as on ESP-IDF.
     /// Use this for `ControlFlow::WaitUntil` scheduling.
     pub fn next_event_time(&self) -> Option<Instant> {
-        self.app.next_event_time()
+        self.merge_wheel_hover_deadline(self.app.next_event_time())
     }
 
     fn compute_frame_schedule(&self) -> FrameSchedule {
@@ -1104,6 +1104,7 @@ where
             stages.reached();
             runtime_handle.drain_ui();
             self.dispatch_requested_mouse_moves(self.app.last_frame_time_nanos);
+            self.settle_wheel_hovers(frame_time);
             stages.reached();
             let should_render = self.app.composition.should_recompose();
             let composed = if should_render {
@@ -1130,24 +1131,6 @@ where
             self.end_update(result, frame_time);
             result
         })
-    }
-
-    /// Gives a held press that a node claimed during the frame, as a long
-    /// press does, to that node alone.
-    fn apply_pointer_claim(&mut self) {
-        let Some(claim) = self.app.app_context.take_pointer_claim() else {
-            return;
-        };
-        self.give_press_to(claim);
-    }
-
-    /// Out of line: a frame seldom has a claim, so the frame's own code
-    /// stays small.
-    #[inline(never)]
-    fn give_press_to(&mut self, claim: cranpose_ui::PointerClaim) {
-        for index in 0..self.surfaces.len() {
-            SurfaceMut::new(self, index).give_press_to(claim);
-        }
     }
 
     /// Runs one update at the current time: state, input, layout, drawing and semantics. Returns
