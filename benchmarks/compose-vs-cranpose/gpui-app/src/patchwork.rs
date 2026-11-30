@@ -873,16 +873,21 @@ impl Render for Patchwork {
             window.on_next_frame(move |_, cx| window_view.update(cx, |view, cx| view.step(cx)));
         }
         let (width, height) = self.patch_size;
-        let patches: [AnyView; PATCH_COLUMNS * PATCH_ROWS] = [
-            self.still.clone().into(),
-            self.charts.clone().into(),
-            self.recolor.clone().into(),
-            self.cards.clone().into(),
-            self.reorder.clone().into(),
-            self.deep.clone().into(),
-            self.scroll.clone().into(),
-            self.paragraph.clone().into(),
-            self.pile.clone().into(),
+        // Leaf patches cache their own output; container patches (`recolor`,
+        // `cards`, `reorder`, `deep`, `pile`) embed cached child views and must
+        // stay uncached themselves because GPUI sets `window.refreshing = true`
+        // while painting a dirty cached view, which invalidates every nested
+        // cached child inside it.
+        let patches: [(AnyView, bool); PATCH_COLUMNS * PATCH_ROWS] = [
+            (self.still.clone().into(), true),
+            (self.charts.clone().into(), true),
+            (self.recolor.clone().into(), false),
+            (self.cards.clone().into(), false),
+            (self.reorder.clone().into(), false),
+            (self.deep.clone().into(), false),
+            (self.scroll.clone().into(), true),
+            (self.paragraph.clone().into(), true),
+            (self.pile.clone().into(), false),
         ];
         let status = CHAT_STATUS_HEIGHT;
         div()
@@ -905,14 +910,19 @@ impl Render for Patchwork {
                         div().flex().children(
                             patches[row * PATCH_COLUMNS..(row + 1) * PATCH_COLUMNS]
                                 .iter()
-                                .map(|patch| {
+                                .map(|(patch, cached)| {
                                     // A patch clips what lies past its box.
+                                    let child = if *cached {
+                                        patch.clone().cached(whole()).into_any_element()
+                                    } else {
+                                        patch.clone().into_any_element()
+                                    };
                                     div()
                                         .flex_none()
                                         .w(px(width))
                                         .h(px(height))
                                         .overflow_hidden()
-                                        .child(patch.clone().cached(whole()))
+                                        .child(child)
                                 }),
                         )
                     })))
