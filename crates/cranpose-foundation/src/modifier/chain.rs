@@ -393,15 +393,12 @@ impl ModifierNodeChain {
 
     /// Reconcile the chain against the provided elements, attaching newly
     /// created nodes and detaching nodes that are no longer required.
-    ///
-    /// This method delegates to `update_from_ref_iter` which handles the
-    /// actual reconciliation logic.
     pub fn update_from_slice(
         &mut self,
         elements: &[DynModifierElement],
         context: &mut dyn ModifierNodeContext,
     ) {
-        self.update_from_ref_iter(elements.iter(), context);
+        self.update_slice_with_boxed_tail(elements, None, context);
     }
 
     /// Reconciles the chain against `elements` followed by `tail`, keeping
@@ -479,57 +476,28 @@ impl ModifierNodeChain {
     ) where
         I: Iterator<Item = &'a DynModifierElement>,
     {
-        // No element of a chain without entries, as a new node's, can take
-        // over an entry: the reconciliation's buffers stay unused.
-        if self.entries.is_empty() {
-            self.build(elements, context);
-            return;
-        }
-        // Taken out for the reconciliation, so one that reconciles another
-        // chain inside it works on buffers of its own.
-        let mut scratch = RECONCILE_SCRATCH
-            .try_with(|scratch| std::mem::take(&mut *scratch.borrow_mut()))
-            .unwrap_or_default();
-        self.reconcile(elements, context, &mut scratch);
-        scratch.elements.clear();
-        scratch.final_slots.clear();
-        let _ = RECONCILE_SCRATCH.try_with(|slot| *slot.borrow_mut() = scratch);
+        let mut iter = elements;
+        in_place::update_from_dyn_iter(self, &mut iter, context);
     }
 
-    // Makes an entry of each of `elements` for a chain that holds none, in
-    // one pass, which also finds the union of their capabilities and whether
-    // a node delegates. The union is invalidated once for the whole chain:
-    // a node's invalidations reach every stage its chain takes part in.
-    fn build<'a, I>(&mut self, elements: I, context: &mut dyn ModifierNodeContext)
-    where
-        I: Iterator<Item = &'a DynModifierElement>,
-    {
-        self.entries.reserve_exact(elements.size_hint().0);
-        let mut capabilities = NodeCapabilities::empty();
-        let mut delegating = false;
-        for element in elements {
-            let (entry, delegated) = new_entry(element, context, self.attached);
-            capabilities |= entry.capabilities();
-            delegating |= delegated;
-            self.entries.push(entry);
-        }
-        request_auto_invalidations(context, capabilities);
-        if delegating {
-            self.order_with_delegates();
-        } else {
-            self.delegated_order = None;
-        }
-        self.link_aggregates();
-    }
-
-    fn reconcile<'a, I>(
+    // Reconciles `elements` followed by an optional boxed `tail` through the
+    // single non-generic reconciliation path.
+    fn update_slice_with_boxed_tail(
         &mut self,
-        elements: I,
+        elements: &[DynModifierElement],
+        tail: Option<&DynModifierElement>,
+        context: &mut dyn ModifierNodeContext,
+    ) {
+        let mut iter = elements.iter().chain(tail);
+        in_place::update_from_dyn_iter(self, &mut iter, context);
+    }
+
+    fn reconcile<'a>(
+        &mut self,
+        elements: &mut dyn Iterator<Item = &'a DynModifierElement>,
         context: &mut dyn ModifierNodeContext,
         scratch: &mut ReconcileScratch,
-    ) where
-        I: Iterator<Item = &'a DynModifierElement>,
-    {
+    ) {
         let old_len = self.entries.len();
         let mut fast_path_failed_at: Option<usize> = None;
         let mut elements_count = 0;

@@ -91,15 +91,33 @@ pub(super) fn update_entry_in_place(
     }
 }
 
-fn build_with_stack_tail(
+pub(super) fn update_from_dyn_iter<'a>(
     chain: &mut ModifierNodeChain,
-    elements: &[DynModifierElement],
-    held_tail: EntryElement,
-    tail_caps: NodeCapabilities,
-    tail_maker: &dyn NodeMaker,
+    elements: &mut dyn Iterator<Item = &'a DynModifierElement>,
     context: &mut dyn ModifierNodeContext,
 ) {
-    chain.entries.reserve_exact(elements.len() + 1);
+    if chain.entries.is_empty() {
+        build_entries(chain, elements, None, context);
+        return;
+    }
+    let mut scratch = RECONCILE_SCRATCH
+        .try_with(|scratch| std::mem::take(&mut *scratch.borrow_mut()))
+        .unwrap_or_default();
+    chain.reconcile(elements, context, &mut scratch);
+    scratch.elements.clear();
+    scratch.final_slots.clear();
+    let _ = RECONCILE_SCRATCH.try_with(|slot| *slot.borrow_mut() = scratch);
+}
+
+fn build_entries<'a>(
+    chain: &mut ModifierNodeChain,
+    elements: &mut dyn Iterator<Item = &'a DynModifierElement>,
+    tail: Option<(ModifierNodeEntry, bool)>,
+    context: &mut dyn ModifierNodeContext,
+) {
+    chain
+        .entries
+        .reserve_exact(elements.size_hint().0 + usize::from(tail.is_some()));
     let mut capabilities = NodeCapabilities::empty();
     let mut delegating = false;
     for element in elements {
@@ -108,18 +126,11 @@ fn build_with_stack_tail(
         delegating |= delegated;
         chain.entries.push(entry);
     }
-    let tail_entry = ModifierNodeEntry::of_stack_node(held_tail, tail_maker, tail_caps);
-    let tail_delegating = tail_entry.node().is_some_and(|node| {
-        let mut node = node.borrow_mut();
-        if chain.attached {
-            attach_node_tree(&mut *node, context);
-        }
-        tail_maker.update_node(&mut *node);
-        delegates(&*node)
-    });
-    capabilities |= tail_entry.capabilities();
-    delegating |= tail_delegating;
-    chain.entries.push(tail_entry);
+    if let Some((tail_entry, tail_delegating)) = tail {
+        capabilities |= tail_entry.capabilities();
+        delegating |= tail_delegating;
+        chain.entries.push(tail_entry);
+    }
     request_auto_invalidations(context, capabilities);
     if delegating {
         chain.order_with_delegates();
@@ -129,23 +140,77 @@ fn build_with_stack_tail(
     chain.link_aggregates();
 }
 
-fn rebuild_from<'a, I>(
+fn try_update_with_stack_tail(
+    chain: &mut ModifierNodeChain,
+    elements: &[DynModifierElement],
+    held_tail: EntryElement,
+    tail_element: &dyn AnyModifierElement,
+    tail_maker: &dyn NodeMaker,
+    tail_caps: NodeCapabilities,
+    context: &mut dyn ModifierNodeContext,
+) -> Result<(), Option<usize>> {
+    if chain.entries.is_empty() {
+        let tail_entry = ModifierNodeEntry::of_stack_node(held_tail, tail_maker, tail_caps);
+        let tail_delegating = tail_entry.node().is_some_and(|node| {
+            let mut node = node.borrow_mut();
+            if chain.attached {
+                attach_node_tree(&mut *node, context);
+            }
+            tail_maker.update_node(&mut *node);
+            delegates(&*node)
+        });
+        let mut iter = elements.iter();
+        build_entries(
+            chain,
+            &mut iter,
+            Some((tail_entry, tail_delegating)),
+            context,
+        );
+        return Ok(());
+    }
+    if chain.entries.len() != elements.len() + 1 {
+        return Err(None);
+    }
+    let mut relink = false;
+    for (idx, element) in elements.iter().enumerate() {
+        match update_entry_in_place(&mut chain.entries[idx], element, context) {
+            Some(outcome) => relink |= outcome == InPlace::Relink,
+            None => return Err(Some(idx)),
+        }
+    }
+    let Some(outcome) = update_node_entry_in_place(
+        &mut chain.entries[elements.len()],
+        tail_element,
+        tail_maker,
+        || held_tail,
+        context,
+    ) else {
+        return Err(Some(elements.len()));
+    };
+    if relink || outcome == InPlace::Relink {
+        chain.sync_chain_links();
+    }
+    Ok(())
+}
+
+#[cold]
+fn rebuild_slice_from(
     chain: &mut ModifierNodeChain,
     fail_idx: usize,
-    tail: I,
+    rest: &[DynModifierElement],
+    tail: DynModifierElement,
     context: &mut dyn ModifierNodeContext,
-) where
-    I: Iterator<Item = &'a DynModifierElement>,
-{
+) {
     let mut scratch = RECONCILE_SCRATCH
         .try_with(|scratch| std::mem::take(&mut *scratch.borrow_mut()))
         .unwrap_or_default();
     scratch.elements.clear();
-    scratch.elements.extend(tail.cloned());
+    scratch.elements.extend(rest.iter().cloned());
+    scratch.elements.push(tail);
     chain.rebuild_tail(fail_idx, context, &mut scratch);
     scratch.elements.clear();
     scratch.final_slots.clear();
-    if let Ok(()) = RECONCILE_SCRATCH.try_with(|slot| *slot.borrow_mut() = scratch) {}
+    let _ = RECONCILE_SCRATCH.try_with(|slot| *slot.borrow_mut() = scratch);
 }
 
 // Reconciles `chain` against `elements` followed by `tail` without boxing
@@ -159,63 +224,32 @@ pub(super) fn update_from_slice_with_tail<E: ModifierNodeElement>(
 ) {
     if E::FROM_NODE.is_none() || tail.key().is_some() {
         let tail = modifier_element(tail);
-        chain.update_from_ref_iter(elements.iter().chain(std::iter::once(&tail)), context);
+        chain.update_slice_with_boxed_tail(elements, Some(&tail), context);
         return;
     }
     let typed = TypedModifierElement::new(tail);
     let Some(held_tail) = EntryElement::new_stack(&typed) else {
         let tail = modifier_element(typed.into_inner());
-        chain.update_from_ref_iter(elements.iter().chain(std::iter::once(&tail)), context);
+        chain.update_slice_with_boxed_tail(elements, Some(&tail), context);
         return;
     };
-    if chain.entries.is_empty() {
-        build_with_stack_tail(
-            chain,
-            elements,
-            held_tail,
-            typed.capabilities(),
-            &typed,
-            context,
-        );
-        return;
-    }
-    if chain.entries.len() == elements.len() + 1 {
-        let mut relink = false;
-        let mut fail_idx = None;
-        for (idx, element) in elements.iter().enumerate() {
-            match update_entry_in_place(&mut chain.entries[idx], element, context) {
-                Some(outcome) => relink |= outcome == InPlace::Relink,
-                None => {
-                    fail_idx = Some(idx);
-                    break;
-                }
-            }
+    match try_update_with_stack_tail(
+        chain,
+        elements,
+        held_tail,
+        &typed,
+        &typed,
+        typed.capabilities(),
+        context,
+    ) {
+        Ok(()) => {}
+        Err(Some(fail_at)) => {
+            let tail = modifier_element(typed.into_inner());
+            rebuild_slice_from(chain, fail_at, &elements[fail_at..], tail, context);
         }
-        if fail_idx.is_none()
-            && let Some(outcome) = update_node_entry_in_place(
-                &mut chain.entries[elements.len()],
-                &typed,
-                &typed,
-                || held_tail,
-                context,
-            )
-        {
-            relink |= outcome == InPlace::Relink;
-            if relink {
-                chain.sync_chain_links();
-            }
-            return;
+        Err(None) => {
+            let tail = modifier_element(typed.into_inner());
+            chain.update_slice_with_boxed_tail(elements, Some(&tail), context);
         }
-        let fail_at = fail_idx.unwrap_or(elements.len());
-        let tail = modifier_element(typed.into_inner());
-        rebuild_from(
-            chain,
-            fail_at,
-            elements.iter().skip(fail_at).chain(std::iter::once(&tail)),
-            context,
-        );
-        return;
     }
-    let tail = modifier_element(typed.into_inner());
-    chain.update_from_ref_iter(elements.iter().chain(std::iter::once(&tail)), context);
 }

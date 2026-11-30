@@ -337,16 +337,16 @@ impl ModifierChainHandle {
     ) -> ModifierInvalidations {
         self.revision = PackedU64::new(next_revision());
         self.chain
-            .update_from_ref_iter(modifier.iter_elements(), context);
+            .update_from_slice(modifier.as_elements(), context);
         self.finish_update(modifier, resolver, context)
     }
 
     // Reconciles the chain with `modifier` followed by `tail`, keeping `tail`
     // on the stack without allocating an `Rc` when its node holds its values.
-    pub(crate) fn update_with_tail_resolver<E: cranpose_foundation::ModifierNodeElement>(
+    pub(crate) fn update_with_tail_resolver(
         &mut self,
         modifier: &Modifier,
-        tail: E,
+        tail: TextModifierElement,
         resolver: &mut ModifierLocalAncestorResolver<'_>,
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
