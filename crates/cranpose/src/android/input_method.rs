@@ -7,11 +7,11 @@
 //! thread through the service.
 #![expect(unsafe_code, reason = "JNI and NDK calls into the Android system")]
 
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use cranpose_render_wgpu::FreshFillLimit;
 use cranpose_services::{HapticFeedback, Haptics, HapticsRef, set_platform_haptics};
-use cranpose_ui::{EdgeInsets, Size};
+use cranpose_ui::{EdgeInsets, Size, clipboard_session::PlatformClipboard};
 use jni::{
     EnvUnowned, Outcome, jni_sig, jni_str,
     objects::{JClass, JObject, JString, JValue},
@@ -78,6 +78,10 @@ impl KeyboardWindow for AndroidWindow {
     fn haptics() -> HapticsRef {
         Arc::new(InputViewHaptics)
     }
+
+    fn clipboard() -> Rc<dyn PlatformClipboard> {
+        Rc::new(ServiceClipboard)
+    }
 }
 
 // Haptic feedback on the service's input view. A view needs no VIBRATE
@@ -96,6 +100,40 @@ impl Haptics for InputViewHaptics {
             )
             .map(|_| ())
         });
+    }
+}
+
+// The system clipboard, through the service. Android lets the default
+// keyboard read it.
+struct ServiceClipboard;
+
+impl PlatformClipboard for ServiceClipboard {
+    fn write_text(&self, text: &str) {
+        call_service(|env, class| {
+            let text = env.new_string(text)?;
+            env.call_static_method(
+                class,
+                jni_str!("setClipboardText"),
+                jni_sig!("(Ljava/lang/String;)V"),
+                &[JValue::Object(text.as_ref())],
+            )
+            .map(|_| ())
+        });
+    }
+
+    fn read_text(&self) -> Option<String> {
+        call_service(|env, class| {
+            let value = env
+                .call_static_method(
+                    class,
+                    jni_str!("clipboardText"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )
+                .and_then(jni::JValueOwned::l)?;
+            nullable_string(env, value)
+        })
+        .flatten()
     }
 }
 
@@ -166,14 +204,22 @@ pub(crate) fn text_before_cursor(max: usize) -> Option<String> {
                 &[JValue::Int(max)],
             )
             .and_then(jni::JValueOwned::l)?;
-        if value.is_null() {
-            return Ok(None);
-        }
-        JString::cast_local(env, value)?
-            .try_to_string(env)
-            .map(Some)
+        nullable_string(env, value)
     })
     .flatten()
+}
+
+// The text of `value`, a `String` the service returned, or none for null.
+fn nullable_string<'local>(
+    env: &mut jni::Env<'local>,
+    value: JObject<'local>,
+) -> jni::errors::Result<Option<String>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    JString::cast_local(env, value)?
+        .try_to_string(env)
+        .map(Some)
 }
 
 pub(crate) fn delete_surrounding_text(before: usize, after: usize) {
