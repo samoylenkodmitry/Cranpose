@@ -21,6 +21,11 @@ const _: () = assert!(MAX_DAMAGE_RECTS < 256, "a u8 counts the rects");
 // pixels some patchwork frames drew whole and the steady frame rate fell
 // from 60 to 58.7. At 16384 every frame drew whole and it fell to 50.
 const RECT_COST: f32 = 1024.0;
+// The widest gap on either axis across which two rects may merge below
+// `MAX_DAMAGE_RECTS`: `sqrt(RECT_COST)`, so a thin rect cannot bridge a wide
+// strip of untouched content just because `gap * height` stays below
+// `RECT_COST`.
+const MAX_MERGE_GAP: f32 = 32.0;
 
 /// Window pixels as up to [`MAX_DAMAGE_RECTS`] rects of whole pixels that
 /// share no pixel. Two are equal when they hold the same rects.
@@ -561,6 +566,7 @@ impl Merge<'_> {
         let mut added = [0.0; MAX_DAMAGE_RECTS];
         loop {
             let mut nearest: Option<(u8, f32)> = None;
+            let mut close: Option<(u8, f32)> = None;
             let mut shared = None;
             for (at, part) in (0u8..).zip(self.held.as_slice()) {
                 if shares_pixels(*part, rect) {
@@ -572,19 +578,25 @@ impl Merge<'_> {
                 if nearest.is_none_or(|(_, least)| more < least) {
                     nearest = Some((at, more));
                 }
+                if more < RECT_COST
+                    && axis_gap(*part, rect) <= MAX_MERGE_GAP
+                    && close.is_none_or(|(_, least)| more < least)
+                {
+                    close = Some((at, more));
+                }
             }
             if let Some(at) = shared {
                 rect = rect.union(self.take(at, &mut added));
+                continue;
+            }
+            if let Some((near, _)) = close {
+                rect = rect.union(self.take(near, &mut added));
                 continue;
             }
             let Some((near, near_added)) = nearest else {
                 self.push(rect, &added);
                 return;
             };
-            if near_added < RECT_COST {
-                rect = rect.union(self.take(near, &mut added));
-                continue;
-            }
             if usize::from(self.held.len) < MAX_DAMAGE_RECTS {
                 self.push(rect, &added);
                 return;
@@ -678,6 +690,26 @@ fn added_pixels(a: DeviceRect, b: DeviceRect) -> f32 {
     let width = higher(a.x + a.width, b.x + b.width) - lower(a.x, b.x);
     let height = higher(a.y + a.height, b.y + b.height) - lower(a.y, b.y);
     width * height - a.width * a.height - b.width * b.height
+}
+
+// The larger of the horizontal and vertical pixel gaps between non-overlapping
+// finite rects `a` and `b`.
+fn axis_gap(a: DeviceRect, b: DeviceRect) -> f32 {
+    let gap_x = if a.x + a.width < b.x {
+        b.x - (a.x + a.width)
+    } else if b.x + b.width < a.x {
+        a.x - (b.x + b.width)
+    } else {
+        0.0
+    };
+    let gap_y = if a.y + a.height < b.y {
+        b.y - (a.y + a.height)
+    } else if b.y + b.height < a.y {
+        a.y - (b.y + b.height)
+    } else {
+        0.0
+    };
+    if gap_x > gap_y { gap_x } else { gap_y }
 }
 
 // Whether `a` and `b` share a pixel: both hold one at least, as whole
