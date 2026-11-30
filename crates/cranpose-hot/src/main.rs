@@ -81,6 +81,7 @@ fn send(stream: &Arc<Mutex<Option<std::net::TcpStream>>>, entries: &[(String, St
     let _ = stream.flush();
 }
 
+#[expect(clippy::print_stderr, reason = "a CLI reports its watch target")]
 fn main() -> std::io::Result<()> {
     let mut app = None;
     let mut file = None;
@@ -92,7 +93,7 @@ fn main() -> std::io::Result<()> {
             _ => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
-                    format!("usage: cranpose-hot --app <binary> --file <source.rs>"),
+                    "usage: cranpose-hot --app <binary> --file <source.rs>".to_owned(),
                 ));
             }
         }

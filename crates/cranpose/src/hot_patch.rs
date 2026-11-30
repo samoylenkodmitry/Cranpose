@@ -10,14 +10,17 @@
 //! its own function-body patcher for that.
 
 use std::{
-    collections::HashMap,
     hash::{Hash, Hasher},
     io::{BufRead, BufReader},
     net::TcpStream,
-    sync::{LazyLock, Mutex, MutexGuard},
+    sync::{LazyLock, Mutex, MutexGuard, PoisonError},
 };
 
-use cranpose_core::{Key, MutableState, composer_context, try_mutableStateOf};
+use cranpose_core::{
+    Key, MutableState,
+    collections::map::HashMap,
+    composer_context, try_mutableStateOf,
+};
 
 /// The environment variable naming the patch host's loopback `address:port`.
 pub const ADDRESS_VARIABLE: &str = "CRANPOSE_HOT_PATCH_ADDRESS";
@@ -94,13 +97,15 @@ struct Entry {
     source: &'static str,
 }
 
-static ENTRIES: LazyLock<Mutex<HashMap<&'static str, Entry>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-static SUBSCRIBERS: LazyLock<Mutex<HashMap<&'static str, Vec<MutableState<String>>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+type EntryMap = HashMap<&'static str, Entry>;
+type SubscriberMap = HashMap<&'static str, Vec<MutableState<String>>>;
 
-fn entries() -> MutexGuard<'static, HashMap<&'static str, Entry>> {
-    ENTRIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+static ENTRIES: LazyLock<Mutex<EntryMap>> = LazyLock::new(|| Mutex::new(HashMap::default()));
+static SUBSCRIBERS: LazyLock<Mutex<SubscriberMap>> =
+    LazyLock::new(|| Mutex::new(HashMap::default()));
+
+fn entries() -> MutexGuard<'static, EntryMap> {
+    ENTRIES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A registered literal and the text it currently carries.
@@ -158,9 +163,9 @@ pub fn literal<T: HotLiteral>(key: &'static str, default: T, source: &'static st
         held.with(|state| *state)
     });
     if let Some(state) = state {
-        let mut subscribers = SUBSCRIBERS.lock().unwrap_or_else(|p| p.into_inner());
+        let mut subscribers = SUBSCRIBERS.lock().unwrap_or_else(PoisonError::into_inner);
         let list = subscribers.entry(key).or_default();
-        if !list.iter().any(|held| *held == state) {
+        if !list.contains(&state) {
             list.push(state);
         }
         let current = state.get();
@@ -188,14 +193,14 @@ pub fn apply_patch(key: &str, text: &str) -> Result<(), PatchError> {
         let entry = entries
             .get_mut(key)
             .ok_or_else(|| PatchError::UnknownKey(key.to_owned()))?;
-        entry.text = text.to_owned();
+        text.clone_into(&mut entry.text);
     }
     let states = {
-        let mut subscribers = SUBSCRIBERS.lock().unwrap_or_else(|p| p.into_inner());
+        let mut subscribers = SUBSCRIBERS.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(list) = subscribers.get_mut(key) else {
             return Ok(());
         };
-        list.retain(|state| state.is_alive());
+        list.retain(MutableState::is_alive);
         list.clone()
     };
     for state in states {
