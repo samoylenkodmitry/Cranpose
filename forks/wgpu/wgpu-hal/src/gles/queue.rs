@@ -1656,8 +1656,16 @@ impl crate::Queue for super::Queue {
             // Chrome on a Mate 20 X, for the one program its first frame
             // did not draw with.
             if shared.unread_links.load(Ordering::Relaxed) < unread {
+                let mode = if shared
+                    .private_caps
+                    .contains(PrivateCapabilities::PARALLEL_SHADER_COMPILE)
+                {
+                    super::device::LinkReadMode::NonBlocking
+                } else {
+                    super::device::LinkReadMode::Blocking
+                };
                 for program in shared.program_cache.lock().values().flatten() {
-                    drop(unsafe { program.read_link(gl, &shared.unread_links) });
+                    let _ = unsafe { program.try_read_link(gl, &shared.unread_links, mode) };
                 }
             }
         }

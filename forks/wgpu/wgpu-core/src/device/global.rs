@@ -1085,11 +1085,18 @@ impl Global {
         (id, Some(error))
     }
 
-    /// Reads the links of the GL programs no submission read yet, and
-    /// returns whether there was one; see
+    /// Reads the links of the GL programs no submission read yet; see
     /// [`crate::device::resource::Device::read_program_links`].
-    pub fn device_read_program_links(&self, device_id: DeviceId) -> bool {
+    pub fn device_read_program_links(&self, device_id: DeviceId) -> hal::ProgramLinks {
         self.hub.devices.get(device_id).read_program_links()
+    }
+
+    /// [`crate::device::resource::Device::has_parallel_shader_compile`].
+    pub fn device_has_parallel_shader_compile(&self, device_id: DeviceId) -> bool {
+        self.hub
+            .devices
+            .get(device_id)
+            .has_parallel_shader_compile()
     }
 
     /// [`crate::device::resource::Device::max_viewport_dims`].
@@ -1630,6 +1637,10 @@ impl Global {
         let id = fid.assign(bgl);
 
         (id, error)
+    }
+
+    pub fn render_pipeline_is_ready(&self, pipeline_id: id::RenderPipelineId) -> bool {
+        self.hub.render_pipelines.get(pipeline_id).is_ready()
     }
 
     pub fn render_pipeline_drop(&self, render_pipeline_id: id::RenderPipelineId) {

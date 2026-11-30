@@ -1012,6 +1012,18 @@ impl RenderPipeline {
         })
     }
 
+    pub fn is_ready(&self) -> bool {
+        #[cfg(gles)]
+        if let Some(device) = self.device.raw().as_any().downcast_ref::<hal::gles::Device>() {
+            if let Ok(raw) = self.raw() {
+                if let Some(pipeline) = raw.as_any().downcast_ref::<hal::gles::RenderPipeline>() {
+                    return device.render_pipeline_is_ready(pipeline);
+                }
+            }
+        }
+        true
+    }
+
     pub fn get_bind_group_layout_inner(
         self: &Arc<Self>,
         index: u32,

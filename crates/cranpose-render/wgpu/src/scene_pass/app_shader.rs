@@ -88,10 +88,17 @@ impl ShaderPipeline {
         J: FnOnce() -> Option<wgpu::RenderPipeline> + CompilerSend + 'static,
     {
         if let Some(built) = self.resource.get() {
-            return Some(built);
+            return built
+                .as_ref()
+                .is_none_or(wgpu::RenderPipeline::await_ready)
+                .then_some(built);
         }
         if !compiler.is_active() {
-            return Some(self.resource.for_draw(recorder, backend, job()));
+            let built = self.resource.for_draw(recorder, backend, job());
+            return built
+                .as_ref()
+                .is_none_or(wgpu::RenderPipeline::await_ready)
+                .then_some(built);
         }
         if !self.queued.replace(true) {
             self.resource
