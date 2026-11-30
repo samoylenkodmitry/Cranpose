@@ -9,7 +9,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 failures=0
 work_dir="$(mktemp -d)"
-trap 'rm -r -- "$work_dir"' EXIT
+trap 'chmod -R u+w "$work_dir" 2>/dev/null || true; rm -r -- "$work_dir"' EXIT
 
 cat > "$work_dir/budget.txt" <<'BUDGET'
 wall-t20 malloc 2.00 0.00
@@ -120,6 +120,42 @@ output=$(cd "$repo/a/b" && STEADY_LEDGER_SHARED="$work_dir/shared" bash c/steady
     --dir "$work_dir/run" --base HEAD 2>&1) || actual=$?
 check "an A/B archives the repository's top from a subdirectory" 2 "holds no steady_frames example" \
     "$output" "$actual"
+
+# Lock hierarchy: fatlto must acquire the host shared lock BEFORE fatlto.lock
+# (never inside STEADY_LEDGER_FATLTO=held), so standalone A/Bs match CI's
+# host-lock -> fatlto.lock order and cannot deadlock beside a queued
+# --exclusive turnstile waiter.
+lock_repo="$work_dir/lock-repo"
+mkdir -p "$lock_repo/scripts/ci" "$lock_repo/scripts/perf"
+touch "$lock_repo/Cargo.toml" "$lock_repo/scripts/dev_build_common.sh"
+cp "$HERE"/steady_ledger.sh "$HERE"/steady_ledger.py "$lock_repo/scripts/perf/"
+cat > "$lock_repo/scripts/ci/with_host_lock.sh" <<'LOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "LOCK_ORDER mode=$1 fatlto=${STEADY_LEDGER_FATLTO:-unset}"
+shift
+exec "$@"
+LOCK
+chmod +x "$lock_repo/scripts/ci/with_host_lock.sh"
+git -C "$lock_repo" init -q
+git -C "$lock_repo" add .
+git -C "$lock_repo" -c commit.gpgsign=false -c tag.gpgsign=false -c user.name=test \
+    -c user.email=test@example.invalid -c core.hooksPath=/dev/null commit -q -m tree
+actual=0
+output=$(cd "$lock_repo" && STEADY_LEDGER_SHARED="$work_dir/lock-shared" \
+    bash scripts/perf/steady_ledger.sh --dir "$work_dir/lock-run" --base HEAD 2>&1) || actual=$?
+check "base build acquires host shared lock before fatlto.lock" 2 \
+    "LOCK_ORDER mode=--shared fatlto=unset" "$output" "$actual"
+
+# Remote --base-tar starts with $lock unset and extracts with_host_lock.sh from
+# the archive before taking fatlto.lock.
+git -C "$lock_repo" archive HEAD > "$work_dir/lock-base.tar"
+actual=0
+output=$(STEADY_LEDGER_SHARED="$work_dir/lock-remote-shared" \
+    bash "$HERE/steady_ledger.sh" --dir "$work_dir/lock-remote-run" \
+    --base-tar "$work_dir/lock-base.tar" deadbeef 2>&1) || actual=$?
+check "remote base-tar extracts and acquires host shared lock before fatlto.lock" 2 \
+    "LOCK_ORDER mode=--shared fatlto=unset" "$output" "$actual"
 
 if [ "$failures" -gt 0 ]; then
     echo "$failures steady ledger check(s) failed" >&2
