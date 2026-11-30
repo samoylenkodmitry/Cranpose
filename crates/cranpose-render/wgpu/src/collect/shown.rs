@@ -95,10 +95,10 @@ pub(crate) struct ShownRecord {
 // The cull `layer`'s subtree walks under, from `cull`, its parent's;
 // `None` when the walk leaves `layer` out.
 #[inline]
-pub(super) fn culled<'s>(
+pub(super) fn culled<'s, 'c>(
     layer: LayerRef<'_>,
-    cull: Option<&'s Cull<'s>>,
-) -> Option<Option<&'s Cull<'s>>> {
+    cull: Option<&'s mut Cull<'c>>,
+) -> Option<Option<&'s mut Cull<'c>>> {
     match cull {
         Some(cull) => visit(layer, cull),
         None => Some(None),
@@ -106,7 +106,7 @@ pub(super) fn culled<'s>(
 }
 
 #[inline(never)]
-fn visit<'s>(layer: LayerRef<'_>, cull: &'s Cull<'s>) -> Option<Option<&'s Cull<'s>>> {
+fn visit<'s, 'c>(layer: LayerRef<'_>, cull: &'s mut Cull<'c>) -> Option<Option<&'s mut Cull<'c>>> {
     match cull.visit(layer.store().record_ref(layer.id())) {
         Visit::Skip => None,
         Visit::Walk => Some(Some(cull)),

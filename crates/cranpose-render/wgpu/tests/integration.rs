@@ -129,5 +129,6 @@ mod viewport_crop;
 mod viewport_uniform_growth;
 mod wear_layer_alpha_pixels;
 mod wear_scaling_list_pixels;
+mod wide_container_cull;
 mod window_damage;
 mod with_content_recording;

@@ -279,7 +279,6 @@ fn isolated_layers_snap_their_own_text_and_translating_text_descendants() {
                     snap_anchor: None,
                     translated,
                     settings: &walk_settings(),
-                    cull: None,
                 },
                 (MeshChildren::new(), None),
                 &mut parent,
@@ -483,7 +482,6 @@ fn a_rounded_layer_its_parent_clip_holds_draws_in_place_whatever_the_float_sums(
         snap_anchor: None,
         translated: false,
         settings: &walk_settings(),
-        cull: None,
     };
     assert!(matches!(
         placement_of(&bar, panel.settings.raster_scale),

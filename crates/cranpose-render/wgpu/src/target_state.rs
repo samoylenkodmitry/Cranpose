@@ -9,12 +9,15 @@ use std::sync::Arc;
 use cranpose_core::{RecordId, RecordRef, collections::growth_slack::GrowthSlack};
 use cranpose_render_common::{
     scene_store::{
-        BLUR_PIXEL_SLACK, JournalEntry, JournalRead, Reach, RecordEvent, RecordEvents, SceneStore,
-        SceneVersion,
+        JournalEntry, JournalRead, Reach, RecordEvent, RecordEvents, SceneStore, SceneVersion,
     },
     space::scene_of,
 };
-use cranpose_ui_graphics::{Point, Rect};
+use cranpose_ui_graphics::Point;
+
+mod cull;
+pub(crate) use cull::{CHUNK_ITEMS, Cull, Visit};
+use cull::{ChunkCache, CullRegion, PixelBox, PixelGrid, area_at};
 
 use crate::{
     collect::{LayerScene, ShownArea},
@@ -24,95 +27,8 @@ use crate::{
     },
 };
 
-// The pixels a record's area takes in a target, whole pixels from the
-// first to past the last.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PixelBox {
-    x0: u16,
-    y0: u16,
-    x1: u16,
-    y1: u16,
-}
-
-// The pixels of a target that logical rects take: `scale` pixels a unit, a
-// `margin` of pixels past a rect all around, in a window `width` by `height`
-// pixels, clamped to 65,535.
-#[derive(Clone, Copy)]
-struct PixelGrid {
-    scale: f32,
-    margin: f32,
-    width: f32,
-    height: f32,
-}
-
-impl PixelGrid {
-    // The grid of `setting`: a pixel past a rect for filtering and
-    // snapping, and under a scale of one the blur pixels a reach leaves out.
-    fn of(setting: TargetSetting) -> Self {
-        let scale = setting.root_scale;
-        let (width, height) = setting.viewport;
-        let most = |pixels: u32| pixels.min(u32::from(u16::MAX)) as f32;
-        Self {
-            scale,
-            margin: 2.0 + BLUR_PIXEL_SLACK * (1.0 - scale).max(0.0),
-            width: most(width),
-            height: most(height),
-        }
-    }
-}
-
-impl PixelBox {
-    // The pixels of `grid` that `rect`, in logical units, may touch; `None`
-    // when it touches none.
-    fn of(rect: Rect, grid: PixelGrid) -> Option<Self> {
-        let PixelGrid {
-            scale,
-            margin,
-            width,
-            height,
-        } = grid;
-        let x0 = pixel((rect.x * scale - margin).floor(), width);
-        let y0 = pixel((rect.y * scale - margin).floor(), height);
-        let x1 = pixel(((rect.x + rect.width) * scale + margin).ceil(), width);
-        let y1 = pixel(((rect.y + rect.height) * scale + margin).ceil(), height);
-        (x0 < x1 && y0 < y1).then_some(Self { x0, y0, x1, y1 })
-    }
-
-    fn intersect(self, other: Self) -> Option<Self> {
-        let x0 = self.x0.max(other.x0);
-        let y0 = self.y0.max(other.y0);
-        let x1 = self.x1.min(other.x1);
-        let y1 = self.y1.min(other.y1);
-        (x0 < x1 && y0 < y1).then_some(Self { x0, y0, x1, y1 })
-    }
-
-    fn rect(self) -> DeviceRect {
-        DeviceRect {
-            x: f32::from(self.x0),
-            y: f32::from(self.y0),
-            width: f32::from(self.x1 - self.x0),
-            height: f32::from(self.y1 - self.y0),
-        }
-    }
-}
-
-// The area `rect` takes in the pixels of `grid`, placed at `origin`.
-fn area_at(rect: Rect, origin: Point, grid: PixelGrid) -> Area {
-    PixelBox::of(rect.translate(origin.x, origin.y), grid).map_or(Area::Hidden, Area::Drawn)
-}
-
-// The pixel `value` lies at in a window `most` pixels long, clamped to it.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the value is clamped to 0..=most, and most is at most 65,535"
-)]
-fn pixel(value: f32, most: f32) -> u16 {
-    value.clamp(0.0, most) as u16
-}
-
 // How the target drew a record's subtree.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Area {
     // In place, within bounds the walk did not know.
     #[default]
@@ -222,52 +138,6 @@ pub(crate) enum Prediction {
     Scratch,
 }
 
-// How a culled walk takes a record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Visit {
-    // It leaves the record out: it lies outside the region, as it did.
-    Skip,
-    // It walks the record, culling beneath it.
-    Walk,
-    // It walks all the record's subtree: the subtree moved or is new.
-    WalkAll,
-}
-
-// What a window's walk leaves out: the records that did not change and lie
-// outside a region, as the target last drew them.
-pub(crate) struct Cull<'a> {
-    region: &'a DamageRects,
-    shown: &'a [Shown],
-    marks: &'a [(u32, Visit)],
-    stamp: u32,
-}
-
-impl Cull<'_> {
-    // How the walk takes `record`.
-    pub(crate) fn visit(&self, record: RecordRef) -> Visit {
-        let row = record.id.index();
-        if let Some(&(stamp, visit)) = self.marks.get(row)
-            && stamp == self.stamp
-        {
-            return visit;
-        }
-        let Some(shown) = self
-            .shown
-            .get(row)
-            .filter(|shown| shown.generation == record.generation)
-        else {
-            return Visit::Walk;
-        };
-        match shown.area {
-            Area::Drawn(pixels) | Area::Composite(pixels) if !self.region.meets(pixels.rect()) => {
-                Visit::Skip
-            }
-            Area::Hidden => Visit::Skip,
-            Area::Drawn(_) | Area::Composite(_) | Area::Unknown => Visit::Walk,
-        }
-    }
-}
-
 // What of a record a change reaches.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Scope {
@@ -366,6 +236,8 @@ pub(crate) struct TargetState {
     // that frame takes it.
     marks: Vec<(u32, Visit)>,
     stamp: u32,
+    cull_region: CullRegion,
+    chunks: ChunkCache,
     path: Vec<RecordId>,
     captures: Vec<Capture>,
     // While frames keep changing most of the window, the frames left to
@@ -437,11 +309,15 @@ impl TargetState {
         self.whole = false;
         self.lost_root = None;
         self.unknown_before = std::mem::take(&mut self.stale) || self.setting != Some(setting);
+        if self.unknown_before {
+            self.chunks.clear();
+        }
         self.setting = Some(setting);
         match store.changes_since(read) {
             // The records went or were replaced: all the root drew before
             // and draws now changes.
             JournalRead::Lost => {
+                self.chunks.clear();
                 self.lost_root = Some(
                     self.last_root
                         .and_then(|root| self.shown(root))
@@ -545,7 +421,9 @@ impl TargetState {
     // What a walk of the frame leaves out of `region` of the records of
     // `store`: it walks every changed record and its ancestors, and all of
     // a moved or new record's subtree.
-    pub(crate) fn cull<'a>(&'a mut self, store: &SceneStore, region: &'a DamageRects) -> Cull<'a> {
+    pub(crate) fn cull(&mut self, store: &SceneStore, region: &DamageRects) -> Cull<'_> {
+        self.chunks.compact_if_needed();
+        self.cull_region.fill(region);
         self.stamp = self.stamp.wrapping_add(1).max(1);
         for at in 0..self.changed.len() {
             let (record, scope) = self.changed[at];
@@ -561,12 +439,13 @@ impl TargetState {
                 next = self.mark(parent.index(), Visit::Walk).then_some(parent);
             }
         }
-        Cull {
-            region,
-            shown: &self.shown,
-            marks: &self.marks,
-            stamp: self.stamp,
-        }
+        Cull::new(
+            &self.cull_region,
+            &self.shown,
+            &self.marks,
+            &mut self.chunks,
+            self.stamp,
+        )
     }
 
     // Marks the record at `row` for the frame's walk to take as `visit` at
@@ -584,6 +463,10 @@ impl TargetState {
     // Puts the area the frame before drew the record of `entry` in into the
     // damage, and keeps the record to add its area after the collect.
     fn note(&mut self, store: &SceneStore, entry: &JournalEntry, run: &mut DamageRun<'_>) {
+        self.chunks.invalidate(entry.record.id.index());
+        if let Some(parent) = entry.parent {
+            self.chunks.invalidate(parent.id.index());
+        }
         let scope = Scope::of(entry.event);
         // A record that moves and changes in one update logs the two one
         // after the other, as a layer that a translation moves does. Each
@@ -684,6 +567,7 @@ impl TargetState {
             self.changed = Vec::new();
             self.path = Vec::new();
             self.captures = Vec::new();
+            self.chunks.release();
         }
     }
 
@@ -705,6 +589,7 @@ impl TargetState {
             if row >= self.shown.len() {
                 self.shown.resize(row + 1, Shown::default());
             }
+            let prev = self.shown[row];
             let area = Area::of(shown.area, grid);
             // Most records draw all they draw themselves: a leaf, and a
             // record drawn through its own surface.
@@ -713,17 +598,27 @@ impl TargetState {
             } else {
                 Area::of(shown.own, grid)
             };
-            self.shown[row] = Shown {
+            let next = Shown {
                 generation: shown.record.generation,
                 area,
                 own,
                 origin: shown.origin,
             };
+            self.shown[row] = next;
+            if prev.generation != next.generation || prev.area != next.area {
+                if prev.generation != next.generation {
+                    self.chunks.invalidate(row);
+                }
+                if let Some(parent) = store.parent(shown.record.id) {
+                    self.chunks.invalidate(parent.index());
+                }
+            }
         }
         // By row arrays doubled to take a record; the room past a quarter
         // of their rows goes back.
         self.shown.trim_growth_slack();
         self.marks.trim_growth_slack();
+        self.chunks.trim_growth_slack();
         if self.unknown_before {
             pool.give_damage(std::mem::replace(damage, Damage::Full));
             return;

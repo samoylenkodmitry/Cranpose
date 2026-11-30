@@ -70,7 +70,6 @@ pub(super) fn collect_space_children(
     };
     let context = WalkContext {
         settings: &settings,
-        cull: None,
         ..*context
     };
     let content_offset = layer.content_offset();
@@ -83,9 +82,9 @@ pub(super) fn collect_space_children(
                     collect_seen_surfaces(&draw, view, motion, &context, out, recycler);
                 }
                 !(in_space && child_layer.graphics_layer().space.is_some())
-                    && collect_child(child_layer, motion, &context, out, recycler)
+                    && collect_child(child_layer, motion, &context, None, out, recycler)
             }
-            ItemRef::Leaf(inline) => collect_inline(inline, content_offset, &context, out),
+            ItemRef::Leaf(inline) => collect_inline(inline, content_offset, &context, None, out),
             ItemRef::Draw(_) | ItemRef::Text(_) | ItemRef::Run(_) | ItemRef::Shape(_) => {
                 push_content(out, child, content);
                 false

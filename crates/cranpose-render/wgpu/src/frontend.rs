@@ -392,14 +392,14 @@ impl RendererFrontend {
         let mut again = false;
         let mut repaint = DamageRects::default();
         let root = loop {
-            let culled = cull
+            let mut culled = cull
                 .as_deref()
                 .map(|region| self.target.cull(store, region));
             let shown = records.then_some(&mut self.root_shown);
             let mut root = collect_root(
                 root_layer,
                 (store.update(), shown),
-                culled.as_ref(),
+                culled.as_mut(),
                 &mut self.layer_motion,
                 self.root_scene_capacity,
                 root_scale,

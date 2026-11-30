@@ -19,13 +19,14 @@ use smallvec::SmallVec;
 use crate::{
     pipeline::{layer_casts_shadow, push_layer_shadow},
     scene::{
-        BackdropLayer, ClipRounding, CompositorScene, ContentContext, LayerRoundedClip, RunDraw,
+        BackdropLayer, ClipRounding, CompositorScene, ContentContext, LayerRoundedClip,
         SceneCapacityHint, SnapAnchor, clip_holds,
     },
-    target_state::Cull,
+    target_state::{CHUNK_ITEMS, Cull},
 };
 
 mod backdrop_space;
+mod in_place;
 mod layer_motion;
 mod layer_scene_recycler;
 mod push_content;
@@ -35,6 +36,10 @@ mod rounded_clip_corners;
 mod shown;
 mod space_children;
 use backdrop_space::{detach_flat_backdrop, wrap_backdrop_in_own_space};
+use in_place::{AFFINE_TOLERANCE, can_draw_in_place};
+pub(crate) use in_place::{
+    direct_translation, in_place_content_scale, similarity_scale, uniform_scale_translation,
+};
 pub(crate) use layer_motion::LayerMotion;
 pub(crate) use layer_scene_recycler::LayerSceneRecycler;
 use push_content::{assign_shadow_anchor, push_content};
@@ -47,8 +52,6 @@ use rounded_clip_corners::{
 use shown::{Drawn, ShownSpace, culled, record_drawn, record_hidden, surface_space};
 pub(crate) use shown::{ShownArea, ShownRecord};
 use space_children::collect_space_children;
-
-const AFFINE_TOLERANCE: f32 = 1e-4;
 
 /// One isolated layer's content in that layer's own coordinate space: the flat
 /// z-ordered ops, the isolated children composited at their z, and the
@@ -177,9 +180,6 @@ struct WalkContext<'s> {
     snap_anchor: Option<SnapAnchor>,
     translated: bool,
     settings: &'s WalkSettings,
-    // What a window's walk leaves out of the subtree; `None` when it walks
-    // all of it.
-    cull: Option<&'s Cull<'s>>,
 }
 
 /// What one walk keeps for every layer it collects in place. An isolated
@@ -204,114 +204,6 @@ struct WalkSettings {
     // each record in place: a window's walk of its root does, and so does
     // the walk of a surface's content the surface composites in place.
     shown: Option<ShownSpace>,
-}
-
-pub(crate) fn direct_translation(transform: ProjectiveTransform) -> Option<Point> {
-    uniform_scale_translation(transform)
-        .filter(|(scale, _)| (scale - 1.0).abs() <= AFFINE_TOLERANCE)
-        .map(|(_, translation)| translation)
-}
-
-pub(crate) fn uniform_scale_translation(transform: ProjectiveTransform) -> Option<(f32, Point)> {
-    let matrix = transform.matrix();
-    let scale = matrix[0][0];
-    if scale <= 0.0
-        || (matrix[1][1] - scale).abs() > AFFINE_TOLERANCE
-        || matrix[0][1].abs() > AFFINE_TOLERANCE
-        || matrix[1][0].abs() > AFFINE_TOLERANCE
-        || matrix[2][0].abs() > AFFINE_TOLERANCE
-        || matrix[2][1].abs() > AFFINE_TOLERANCE
-        || (matrix[2][2] - 1.0).abs() > AFFINE_TOLERANCE
-    {
-        return None;
-    }
-    Some((scale, Point::new(matrix[0][2], matrix[1][2])))
-}
-
-/// The scale of a `transform` that only scales evenly, turns and moves:
-/// affine, with a linear part that is an orthonormal one times the scale.
-/// Content drawn at that scale under the rest of the transform resamples
-/// nothing.
-pub(crate) fn similarity_scale(transform: ProjectiveTransform) -> Option<f32> {
-    let [[a, b, _], [c, d, _], perspective] = transform.matrix();
-    let near = |value: f32, target: f32| (value - target).abs() <= AFFINE_TOLERANCE;
-    let squared = a * a + c * c;
-    (near(perspective[0], 0.0)
-        && near(perspective[1], 0.0)
-        && near(perspective[2], 1.0)
-        && squared.is_normal()
-        && near((b * b + d * d) / squared, 1.0)
-        && near((a * b + c * d) / squared, 0.0))
-    .then(|| squared.sqrt())
-}
-
-/// The scale a layer whose transform scales by `scale` draws its content at
-/// in place, against its parent's, for a layer rasterized at `raster_scale`:
-/// one that keeps content's size draws it at the parent's scale, and one
-/// that scales at the scale its surface would raster. `None` while its scale
-/// moves within a raster it holds, which it keeps compositing.
-pub(crate) fn in_place_content_scale(scale: f32, raster_scale: f32) -> Option<f32> {
-    if (scale - 1.0).abs() <= AFFINE_TOLERANCE {
-        Some(1.0)
-    } else {
-        ((scale - raster_scale).abs() <= AFFINE_TOLERANCE).then_some(raster_scale)
-    }
-}
-
-/// Whether an isolated layer can draw its content straight into its parent's
-/// pass: its transform only scales evenly at its raster scale, turns and
-/// moves it, nothing else about it needs a surface, and its content draws
-/// the same under a transform.
-fn can_draw_in_place(
-    layer: LayerRef<'_>,
-    transform: ProjectiveTransform,
-    raster_scale: f32,
-    content: &LayerScene,
-) -> bool {
-    similarity_scale(transform)
-        .and_then(|scale| in_place_content_scale(scale, raster_scale))
-        .is_some()
-        && !layer.needs_surface()
-        && layer.backdrop().is_none()
-        && rounded_clip_for_layer(layer).is_none()
-        && content_draws_in_place(content)
-}
-
-/// Whether every part of a layer's content draws the same straight into a
-/// transformed pass as into a surface of its own: no backdrop, effect range
-/// or shadow that resolves into a texture, nothing that blends other than
-/// source-over (it would reach the pixels beneath the layer), no image (its
-/// quad's edges are not anti-aliased, where a turned surface filters them),
-/// shadow texts and elevation shadows their clips leave whole (a clip turned
-/// off the pixel grid is no scissor; a text's own glyphs are cut to its clip
-/// before the turn), no rounding a clip cuts into (only a scissor cuts it),
-/// and children that draw in place unclipped.
-fn content_draws_in_place(content: &LayerScene) -> bool {
-    let scene = &content.scene;
-    let whole =
-        |rect: Rect, clip: Option<Rect>| clip.is_none_or(|clip| clip.intersect(rect) == Some(rect));
-    let run_draws_alike = |run: &RunDraw| {
-        !run.placement.rounding_cut()
-            && run
-                .segment_records()
-                .all(|segment| segment.blend == BlendMode::SrcOver)
-    };
-    scene.backdrop_layers.is_empty()
-        && scene.effect_layers.is_empty()
-        && scene.runs.iter().all(run_draws_alike)
-        && scene.shadow_draws.iter().all(|shadow| {
-            !shadow.requires_surface()
-                && shadow.texts.iter().all(|text| whole(text.rect, text.clip))
-        })
-        && scene
-            .rrect_shadows
-            .iter()
-            .all(|shadow| whole(shadow.shadow.bounds, shadow.clip))
-        && scene.images.is_empty()
-        && content
-            .children
-            .iter()
-            .all(|child| child.in_place && child.clip.is_none())
 }
 
 // A record the walk visits, with what the walk reads of it more than once.
@@ -393,7 +285,7 @@ fn rounding_within(layer_clip: Option<Rect>, context: &WalkContext<'_>) -> Optio
 pub(crate) fn collect_root(
     root: LayerRef<'_>,
     (update, shown): (SceneUpdate, Option<&mut Vec<ShownRecord>>),
-    cull: Option<&Cull<'_>>,
+    cull: Option<&mut Cull<'_>>,
     motion: &mut LayerMotion,
     capacity: SceneCapacityHint,
     root_scale: f32,
@@ -425,14 +317,15 @@ pub(crate) fn collect_root(
         snap_anchor: None,
         translated: false,
         settings: &settings,
-        cull,
     };
-    collect_child(root, motion, &context, &mut out, recycler);
+    let culled_walk = cull.is_some();
+    collect_child(root, motion, &context, cull, &mut out, recycler);
     out.scene.flush_loose();
     out.refresh_backdrop_summary();
-    match cull {
-        Some(_) => motion.end_culled_frame(root.store()),
-        None => motion.end_frame(),
+    if culled_walk {
+        motion.end_culled_frame(root.store());
+    } else {
+        motion.end_frame();
     }
     out
 }
@@ -539,11 +432,11 @@ fn surface_content(
         snap_anchor: None,
         translated,
         settings,
-        cull: None,
     };
     let mut content = recycler.take(SceneCapacityHint::default());
     std::mem::swap(&mut content.shown, shown);
-    let has_pixel_sensitive_subtree = collect_into(visit, motion, &context, &mut content, recycler);
+    let has_pixel_sensitive_subtree =
+        collect_into(visit, motion, &context, None, &mut content, recycler);
     std::mem::swap(&mut content.shown, shown);
     content.scene.flush_loose();
     content.refresh_backdrop_summary();
@@ -648,10 +541,63 @@ fn push_isolated_child(
     has_pixel_sensitive_subtree
 }
 
+fn collect_item(
+    child: ItemRef<'_>,
+    (content_offset, child_context, content): (Point, &WalkContext<'_>, &ContentContext<'_>),
+    cull: Option<&mut Cull<'_>>,
+    motion: &mut LayerMotion,
+    out: &mut LayerScene,
+    recycler: &mut LayerSceneRecycler,
+) -> bool {
+    match child {
+        ItemRef::Layer(child_layer) => {
+            collect_child(child_layer, motion, child_context, cull, out, recycler)
+        }
+        ItemRef::Leaf(inline) => collect_inline(inline, content_offset, child_context, cull, out),
+        ItemRef::Draw(_) | ItemRef::Text(_) | ItemRef::Run(_) | ItemRef::Shape(_) => {
+            push_content(out, child, content);
+            false
+        }
+    }
+}
+
+fn collect_chunked(
+    layer: LayerRef<'_>,
+    chunks: std::ops::Range<usize>,
+    (content_offset, child_context, content): (Point, &WalkContext<'_>, &ContentContext<'_>),
+    cull: &mut Cull<'_>,
+    motion: &mut LayerMotion,
+    (out, recycler): (&mut LayerScene, &mut LayerSceneRecycler),
+) -> bool {
+    let item_count = layer.item_count();
+    let mut has_pixel_sensitive_subtree = false;
+    for (chunk_offset, chunk_index) in chunks.enumerate() {
+        if !cull.chunk_hits(chunk_index) {
+            continue;
+        }
+        let from = chunk_offset * CHUNK_ITEMS;
+        let to = (from + CHUNK_ITEMS).min(item_count);
+        for index in from..to {
+            if let Some(child) = layer.item(index) {
+                has_pixel_sensitive_subtree |= collect_item(
+                    child,
+                    (content_offset, child_context, content),
+                    Some(cull),
+                    motion,
+                    out,
+                    recycler,
+                );
+            }
+        }
+    }
+    has_pixel_sensitive_subtree
+}
+
 fn collect_into(
     visit: &Visit<'_>,
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
+    mut cull: Option<&mut Cull<'_>>,
     out: &mut LayerScene,
     recycler: &mut LayerSceneRecycler,
 ) -> bool {
@@ -695,7 +641,6 @@ fn collect_into(
         snap_anchor: translated_anchor,
         translated,
         settings: context.settings,
-        cull: context.cull,
     };
     if context.settings.in_space || visit.graphics.space.is_some() {
         return collect_space_children(layer, motion, (&child_context, &content), out, recycler);
@@ -703,17 +648,28 @@ fn collect_into(
     let content_offset = layer.content_offset();
     let mut has_pixel_sensitive_subtree =
         context.settings.wants_pixel_sensitive && layer.own_draw_facts().pixel_sensitive;
+    if let Some(cull) = cull.as_deref_mut()
+        && let Some(chunks) = cull.prepare_chunks(layer)
+    {
+        return has_pixel_sensitive_subtree
+            | collect_chunked(
+                layer,
+                chunks,
+                (content_offset, &child_context, &content),
+                cull,
+                motion,
+                (out, recycler),
+            );
+    }
     for child in layer.items() {
-        has_pixel_sensitive_subtree |= match child {
-            ItemRef::Layer(child_layer) => {
-                collect_child(child_layer, motion, &child_context, out, recycler)
-            }
-            ItemRef::Leaf(inline) => collect_inline(inline, content_offset, &child_context, out),
-            ItemRef::Draw(_) | ItemRef::Text(_) | ItemRef::Run(_) | ItemRef::Shape(_) => {
-                push_content(out, child, &content);
-                false
-            }
-        };
+        has_pixel_sensitive_subtree |= collect_item(
+            child,
+            (content_offset, &child_context, &content),
+            cull.as_deref_mut(),
+            motion,
+            out,
+            recycler,
+        );
     }
     has_pixel_sensitive_subtree
 }
@@ -742,10 +698,11 @@ fn collect_child(
     child: LayerRef<'_>,
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
+    cull: Option<&mut Cull<'_>>,
     out: &mut LayerScene,
     recycler: &mut LayerSceneRecycler,
 ) -> bool {
-    let Some(cull) = culled(child, context.cull) else {
+    let Some(cull) = culled(child, cull) else {
         return false;
     };
     let visit = Visit::of(child);
@@ -814,13 +771,12 @@ fn collect_child(
         visual_clip,
         rounding,
         snap_anchor: child_anchor,
-        cull,
         ..*context
     };
     if visit.graphics.backdrop_effect.is_some() {
         push_backdrop_layer(child, child_offset, &child_context, &mut out.scene);
     }
-    collect_into(&visit, motion, &child_context, out, recycler)
+    collect_into(&visit, motion, &child_context, cull, out, recycler)
 }
 
 // Collects `inline`, a node drawn in its parent's layer, under `context`,
@@ -832,10 +788,11 @@ fn collect_inline(
     inline: LayerRef<'_>,
     parent_content_offset: Point,
     context: &WalkContext<'_>,
+    cull: Option<&mut Cull<'_>>,
     out: &mut LayerScene,
 ) -> bool {
     // A leaf holds no records, so the cull beneath it goes unused.
-    if culled(inline, context.cull).is_none() {
+    if culled(inline, cull).is_none() {
         return false;
     }
     // A translation alone places a leaf, past its parent's content offset.
