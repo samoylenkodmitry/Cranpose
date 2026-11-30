@@ -303,12 +303,12 @@ impl ModifierChainHandle {
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
         self.revision = PackedU64::new(next_revision());
+        let elements = modifier.as_elements();
         if let Some(text) = text_tail.and_then(Option::take) {
             self.chain
-                .update_from_slice_with_tail(modifier.as_elements(), text, context);
+                .update_from_slice_with_tail(elements, text, context);
         } else {
-            self.chain
-                .update_from_slice(modifier.as_elements(), context);
+            self.chain.update_from_slice(elements, context);
         }
         #[cfg(feature = "inspection")]
         {

@@ -306,6 +306,7 @@ struct TextNodeModifier {
 }
 
 impl TextNodeModifier {
+    #[inline(never)]
     fn take_element(&mut self) -> TextModifierElement {
         let text = match std::mem::take(&mut self.text) {
             StaticText::Annotated(shown) => shown,
