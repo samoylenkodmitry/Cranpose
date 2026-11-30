@@ -992,10 +992,7 @@ where
     /// `delay` that waits for the host to drain the UI work, as on ESP-IDF.
     /// Use this for `ControlFlow::WaitUntil` scheduling.
     pub fn next_event_time(&self) -> Option<Instant> {
-        [self.app.next_event_time(), self.next_wheel_hover_deadline()]
-            .into_iter()
-            .flatten()
-            .min()
+        self.merge_wheel_hover_deadline(self.app.next_event_time())
     }
 
     fn compute_frame_schedule(&self) -> FrameSchedule {

@@ -98,7 +98,7 @@ pub struct RootSurface<R: Renderer> {
     pub(crate) pointer_source: PointerSource,
     pub(crate) hit_path_tracker: HitPathTracker,
     pub(crate) hovered_nodes: Vec<NodeId>,
-    pub(crate) wheel_hover: crate::shell_input::wheel_hover::WheelHoverSettle,
+    pub(crate) wheel_hover: crate::shell_input::wheel_hover::WheelHoverSettle<R>,
     pub(crate) independent_pointers: IndependentPointers,
     pub(crate) on_rotary_scroll: Option<Rc<dyn Fn(RotaryScrollEvent) -> bool>>,
     pub(crate) dev_overlay: DevOverlay,
@@ -287,7 +287,7 @@ impl<R: Renderer> RootSurface<R> {
         app: &ShellApp,
         surfaces_dirty: bool,
     ) -> FrameSchedule {
-        let (needs_update, needs_frame) = app.app_context.enter(|| {
+        let (mut needs_update, needs_frame) = app.app_context.enter(|| {
             let needs_frame = self.is_dirty
                 || self.scene_dirty
                 || app.wants_frame_in_context()
@@ -295,20 +295,19 @@ impl<R: Renderer> RootSurface<R> {
                 || self.renderer_warmup_due(app);
             (app.needs_ui_update_in_context(surfaces_dirty), needs_frame)
         });
-        let now = Instant::now();
-        let warmup = (self.renderer.frame_warmup_due_in()).map(|wait| now + wait);
-        let wheel_hover_due = self.wheel_hover.deadline(app.start_time);
-        let wheel_hover_ready = wheel_hover_due.is_some_and(|due| due <= now);
-        let wheel_hover_wait = wheel_hover_due.filter(|&due| due > now);
+        let warmup = (self.renderer.frame_warmup_due_in()).map(|wait| Instant::now() + wait);
+        let mut next_deadline = match (app.next_event_time(), warmup) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if self.wheel_hover.is_armed() {
+            self.wheel_hover
+                .merge_schedule(app.start_time, &mut needs_update, &mut next_deadline);
+        }
         FrameSchedule {
-            needs_update: needs_update || wheel_hover_ready,
+            needs_update,
             needs_frame,
-            next_deadline: app
-                .next_event_time()
-                .into_iter()
-                .chain(warmup)
-                .chain(wheel_hover_wait)
-                .min(),
+            next_deadline,
         }
     }
 
@@ -946,7 +945,9 @@ where
             primary.focus_check_due = false;
             self.primary().keep_focus();
         }
-        self.defer_wheel_hovers_on_motion(result, frame_time);
+        if result.content_moved && self.has_armed_wheel_hover() {
+            self.defer_wheel_hovers_on_motion(frame_time);
+        }
         self.trim_at_rest(result, frame_time);
     }
 }

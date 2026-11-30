@@ -10,46 +10,103 @@ use cranpose_render_common::{HitTestTarget, RenderScene, Renderer};
 use cranpose_ui_graphics::Point;
 
 use super::{Hover, Stop};
-use crate::{AppShell, FrameUpdateResult, Instant, PointerEventTime, PointerIcon, SurfaceMut};
+use crate::{AppShell, Instant, PointerEventTime, PointerIcon, SurfaceMut};
 
 // Quiet span after the last wheel sample or scroll motion before hit-testing
 // the stationary pointer once.
 const WHEEL_HOVER_SETTLE_NANOS: u64 = 120_000_000;
 
-// Deadline (in nanoseconds since `ShellApp::start_time`) for refreshing hover
-// after a wheel scroll settles.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct WheelHoverSettle {
-    due_nanos: Option<u64>,
+struct PendingWheelHover<R: Renderer> {
+    due_nanos: u64,
+    // Stored only when wheel scrolling arms the settle timer, so targets
+    // without wheel input (such as ESP32) never link hover refresh into their
+    // frame loop.
+    refresh: fn(&mut AppShell<R>, usize, u64),
 }
 
-impl WheelHoverSettle {
-    pub(crate) fn arm(&mut self, now_nanos: u64) {
-        self.due_nanos = Some(now_nanos.saturating_add(WHEEL_HOVER_SETTLE_NANOS));
+// Deadline (in nanoseconds since `ShellApp::start_time`) for refreshing hover
+// after a wheel scroll settles.
+pub(crate) struct WheelHoverSettle<R: Renderer> {
+    pending: Option<PendingWheelHover<R>>,
+}
+
+impl<R: Renderer> Default for WheelHoverSettle<R> {
+    fn default() -> Self {
+        Self { pending: None }
+    }
+}
+
+impl<R: Renderer> WheelHoverSettle<R> {
+    pub(crate) fn is_armed(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(crate) fn arm(&mut self, now_nanos: u64, refresh: fn(&mut AppShell<R>, usize, u64)) {
+        self.pending = Some(PendingWheelHover {
+            due_nanos: now_nanos.saturating_add(WHEEL_HOVER_SETTLE_NANOS),
+            refresh,
+        });
     }
 
     pub(crate) fn defer_if_armed(&mut self, now_nanos: u64) {
-        if self.due_nanos.is_some() {
-            self.arm(now_nanos);
+        if let Some(pending) = &mut self.pending {
+            pending.due_nanos = now_nanos.saturating_add(WHEEL_HOVER_SETTLE_NANOS);
         }
     }
 
     pub(crate) fn clear(&mut self) {
-        self.due_nanos = None;
+        self.pending = None;
     }
 
     pub(crate) fn deadline(&self, start_time: Instant) -> Option<Instant> {
-        self.due_nanos
-            .map(|nanos| start_time + Duration::from_nanos(nanos))
+        self.pending
+            .as_ref()
+            .map(|pending| start_time + Duration::from_nanos(pending.due_nanos))
     }
 
-    pub(crate) fn take_if_due(&mut self, now_nanos: u64) -> bool {
-        if self.due_nanos.is_some_and(|due| now_nanos >= due) {
-            self.due_nanos = None;
-            true
+    // Out of line: keeps `compute_frame_schedule` and ESP32's `.iram0` frame
+    // loop free of `Instant::now()` and deadline arithmetic when no wheel
+    // scroll is settling.
+    #[inline(never)]
+    pub(crate) fn merge_schedule(
+        &self,
+        start_time: Instant,
+        needs_update: &mut bool,
+        next_deadline: &mut Option<Instant>,
+    ) {
+        let Some(due) = self.deadline(start_time) else {
+            return;
+        };
+        if due <= Instant::now() {
+            *needs_update = true;
         } else {
-            false
+            *next_deadline = Some(next_deadline.map_or(due, |current| current.min(due)));
         }
+    }
+
+    fn take_if_due(&mut self, now_nanos: u64) -> Option<fn(&mut AppShell<R>, usize, u64)> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| now_nanos >= pending.due_nanos)
+        {
+            self.pending.take().map(|pending| pending.refresh)
+        } else {
+            None
+        }
+    }
+}
+
+fn refresh_surface_hover_after_wheel<R>(shell: &mut AppShell<R>, index: usize, now_nanos: u64)
+where
+    R: Renderer,
+    R::Error: Debug,
+{
+    let _event_handler = enter_event_handler_scope();
+    if let Err(err) = run_in_mutable_snapshot(|| {
+        SurfaceMut::new(shell, index).refresh_hover_after_wheel(now_nanos);
+    }) {
+        log::warn!(target: "cranpose::input", "wheel hover refresh failed: {err}");
     }
 }
 
@@ -89,7 +146,9 @@ where
                 .app
                 .last_frame_time_nanos
                 .max(event_time.animation_time_nanos);
-            self.surface_mut().wheel_hover.arm(now_nanos);
+            self.surface_mut()
+                .wheel_hover
+                .arm(now_nanos, refresh_surface_hover_after_wheel::<R>);
         }
     }
 
@@ -135,14 +194,43 @@ where
     R: Renderer,
     R::Error: Debug,
 {
-    pub(crate) fn next_wheel_hover_deadline(&self) -> Option<Instant> {
+    pub(crate) fn has_armed_wheel_hover(&self) -> bool {
         self.surfaces
             .iter()
+            .any(|surface| surface.wheel_hover.is_armed())
+    }
+
+    pub(crate) fn merge_wheel_hover_deadline(&self, next: Option<Instant>) -> Option<Instant> {
+        if self.has_armed_wheel_hover() {
+            self.merge_wheel_hover_deadline_cold(next)
+        } else {
+            next
+        }
+    }
+
+    #[inline(never)]
+    fn merge_wheel_hover_deadline_cold(&self, next: Option<Instant>) -> Option<Instant> {
+        let wheel = self
+            .surfaces
+            .iter()
             .filter_map(|surface| surface.wheel_hover.deadline(self.app.start_time))
-            .min()
+            .min();
+        match (next, wheel) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub(crate) fn settle_wheel_hovers(&mut self, frame_time: Option<u64>) {
+        if self.has_armed_wheel_hover() {
+            self.settle_wheel_hovers_cold(frame_time);
+        }
+    }
+
+    // Out of line: keeps `update_with_frame_time` small in hot IRAM when no
+    // wheel scroll is settling.
+    #[inline(never)]
+    fn settle_wheel_hovers_cold(&mut self, frame_time: Option<u64>) {
         if self.app.layout_requested {
             return;
         }
@@ -154,26 +242,15 @@ where
             if surface.scene_dirty {
                 continue;
             }
-            if !surface.wheel_hover.take_if_due(now_nanos) {
+            let Some(refresh) = surface.wheel_hover.take_if_due(now_nanos) else {
                 continue;
-            }
-            let _event_handler = enter_event_handler_scope();
-            if let Err(err) = run_in_mutable_snapshot(|| {
-                SurfaceMut::new(self, index).refresh_hover_after_wheel(now_nanos);
-            }) {
-                log::warn!(target: "cranpose::input", "wheel hover refresh failed: {err}");
-            }
+            };
+            refresh(self, index, now_nanos);
         }
     }
 
-    pub(crate) fn defer_wheel_hovers_on_motion(
-        &mut self,
-        result: FrameUpdateResult,
-        frame_time: Option<u64>,
-    ) {
-        if !result.content_moved {
-            return;
-        }
+    #[inline(never)]
+    pub(crate) fn defer_wheel_hovers_on_motion(&mut self, frame_time: Option<u64>) {
         let now_nanos = frame_time
             .unwrap_or_else(|| self.app.frame_time_nanos_at(Instant::now()))
             .max(self.app.last_frame_time_nanos);
