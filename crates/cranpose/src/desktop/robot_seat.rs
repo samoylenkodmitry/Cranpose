@@ -1,10 +1,12 @@
 use std::time::Instant;
 
 use cranpose_app_shell::FrameUpdateResult;
-use winit::event_loop::ControlFlow;
+use winit::event_loop::{ControlFlow, EventLoopProxy};
 
 #[cfg(feature = "robot")]
 use super::robot_driver::{RobotController, bound_robot_park};
+#[cfg(feature = "robot")]
+use crate::robot::{RobotCommand, panic_payload_message};
 use crate::{app_launcher::AppSettings, wgpu_surface::PresentStep};
 
 // What the event loop keeps for a robot test driver: its controller and app
@@ -29,14 +31,35 @@ pub(super) struct RobotSeat {
 impl RobotSeat {
     #[cfg_attr(
         not(feature = "robot"),
-        expect(unused_variables, reason = "only a robot build keeps the app hook")
+        expect(
+            unused_variables,
+            reason = "only a robot build starts a driver and keeps the app hook"
+        )
     )]
-    pub(super) fn new(settings: &mut AppSettings) -> Self {
+    pub(super) fn new(settings: &mut AppSettings, event_proxy: &EventLoopProxy) -> Self {
         #[cfg(feature = "robot")]
-        return Self {
-            app_hook: settings.robot_app_hook.take(),
-            ..Self::default()
-        };
+        {
+            let controller = settings.test_driver.take().map(|driver| {
+                let wake_proxy = event_proxy.clone();
+                let (controller, robot) = RobotController::new(move || wake_proxy.wake_up());
+                let panic_tx = robot.command_sender();
+                std::thread::spawn(move || {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        driver(robot);
+                    }));
+                    if let Err(payload) = result {
+                        let _ = panic_tx
+                            .send(RobotCommand::DriverPanicked(panic_payload_message(payload)));
+                    }
+                });
+                controller
+            });
+            Self {
+                controller,
+                app_hook: settings.robot_app_hook.take(),
+                ..Self::default()
+            }
+        }
         #[cfg(not(feature = "robot"))]
         Self::default()
     }

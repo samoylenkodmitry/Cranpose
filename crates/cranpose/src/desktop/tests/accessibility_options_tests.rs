@@ -67,3 +67,12 @@ fn probe_without_system_read_is_immediately_ready_once() {
     assert!(probe.take_ready().is_some());
     assert!(probe.take_ready().is_none());
 }
+
+#[test]
+fn take_or_start_discards_probe_from_different_source() {
+    let mut slot = Some(OptionsProbe::start(OptionsSource::System, || {}));
+    let mut probe = OptionsProbe::take_or_start(&mut slot, OptionsSource::EnvironmentOnly, || {});
+    assert_eq!(probe.source(), OptionsSource::EnvironmentOnly);
+    assert!(slot.is_none());
+    assert!(probe.take_ready().is_some());
+}

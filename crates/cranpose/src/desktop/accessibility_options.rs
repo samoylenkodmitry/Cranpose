@@ -41,6 +41,7 @@ pub(crate) enum OptionsSource {
 /// A run a robot drives reads only the environment, so a screenshot test
 /// does not follow the host's text scale or animation switch.
 pub(crate) struct OptionsProbe {
+    source: OptionsSource,
     slot: Arc<Mutex<Option<AccessibilityOptions>>>,
     applied: bool,
 }
@@ -50,6 +51,7 @@ impl OptionsProbe {
         if source == OptionsSource::EnvironmentOnly {
             let options = with_environment(AccessibilityOptions::default());
             return Self {
+                source,
                 slot: Arc::new(Mutex::new(Some(options))),
                 applied: false,
             };
@@ -67,9 +69,24 @@ impl OptionsProbe {
             })
             .ok();
         Self {
+            source,
             slot,
             applied: false,
         }
+    }
+
+    pub(crate) fn source(&self) -> OptionsSource {
+        self.source
+    }
+
+    pub(crate) fn take_or_start(
+        slot: &mut Option<Self>,
+        source: OptionsSource,
+        ready: impl FnOnce() + Send + 'static,
+    ) -> Self {
+        slot.take()
+            .filter(|probe| probe.source() == source)
+            .unwrap_or_else(|| Self::start(source, ready))
     }
 
     // Takes the options without blocking when the probe finished before the

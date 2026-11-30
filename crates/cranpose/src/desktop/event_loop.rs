@@ -24,8 +24,6 @@ use super::{
     frame_wake::{FrameWakes, window_frame_waker},
     input::{app_modifiers, dispatch_keyboard_input},
 };
-#[cfg(feature = "robot")]
-use crate::robot::{RobotCommand, panic_payload_message};
 use crate::{
     app_launcher::{AppSettings, LaunchError},
     native_window::{
@@ -194,7 +192,7 @@ use primary_surface::{
     primary_viewport_for_surface_size, surface_logical_viewport_size,
 };
 #[cfg(feature = "robot")]
-use robot_driver::{RobotController, RobotTurn};
+use robot_driver::RobotTurn;
 use robot_seat::RobotSeat;
 
 struct DesktopGpuContext {
@@ -514,7 +512,7 @@ impl App {
             .record_to
             .take()
             .map(crate::recorder::InputRecorder::new);
-        let robot = RobotSeat::new(&mut settings);
+        let robot = RobotSeat::new(&mut settings, &event_proxy);
         let options_probe = Some(super::accessibility::start_options_probe(
             &event_proxy,
             Self::options_source(&robot),
@@ -2955,11 +2953,6 @@ impl App {
         if sync_after_event {
             self.refresh_and_sync_native_windows(event_loop);
         }
-    }
-
-    #[cfg(feature = "robot")]
-    fn set_robot_controller(&mut self, controller: RobotController) {
-        self.robot.controller = Some(controller);
     }
 
     fn observe_presence(&mut self, window_id: WinitWindowId, event: &WindowEvent) {
@@ -5612,24 +5605,6 @@ pub fn try_run(
     let _delegate = super::macos_open::install(event_proxy.clone());
     let launch_error = Rc::new(RefCell::new(None));
 
-    #[cfg(feature = "robot")]
-    let robot_controller = if let Some(driver) = settings.test_driver.take() {
-        let wake_proxy = event_proxy.clone();
-        let (controller, robot) = RobotController::new(move || wake_proxy.wake_up());
-        let panic_tx = robot.command_sender();
-        std::thread::spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                driver(robot);
-            }));
-            if let Err(payload) = result {
-                let _ = panic_tx.send(RobotCommand::DriverPanicked(panic_payload_message(payload)));
-            }
-        });
-        Some(controller)
-    } else {
-        None
-    };
-
     let surface_wake = event_proxy.clone();
     super::host_surface::install(move || surface_wake.wake_up());
 
@@ -5660,18 +5635,13 @@ pub fn try_run(
     crate::process_info::install();
 
     settings.start_process();
-    let mut app = App::new(
+    let app = App::new(
         settings,
         content,
         Rc::clone(&launch_error),
         event_proxy,
         gpu_start,
     );
-
-    #[cfg(feature = "robot")]
-    if let Some(controller) = robot_controller {
-        app.set_robot_controller(controller);
-    }
 
     let run_result = event_loop.run_app(app);
     if let Some(error) = launch_error.borrow_mut().take() {
