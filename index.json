@@ -229698,6 +229698,1738 @@
    }
   },
   {
+   "file": "runs/2026-11-30-frameworks-cfe6f2159-Apple-M3-Pro.json",
+   "kind": "frameworks",
+   "started_at": "2026-11-30T02:57:54+00:00",
+   "device": "Apple M3 Pro",
+   "main": "cfe6f2159b33c851ee999c06eff17d985d4226d6",
+   "release": null,
+   "subjects": [
+    {
+     "name": "cranpose",
+     "label": "Cranpose 0.29.0 main cfe6f2159",
+     "source": "benchmarks/compose-vs-cranpose/cranpose-app/src/screens/gauntlet.rs"
+    },
+    {
+     "name": "cranpose-release",
+     "label": "Cranpose v0.29.1",
+     "source": "benchmarks/compose-vs-cranpose/cranpose-app/src/screens/gauntlet.rs"
+    },
+    {
+     "name": "egui",
+     "label": "egui 0.37.0",
+     "source": "benchmarks/compose-vs-cranpose/egui-app/src/lib.rs"
+    },
+    {
+     "name": "slint",
+     "label": "Slint 1.19.1",
+     "source": "benchmarks/compose-vs-cranpose/slint-app/ui/gauntlet.slint"
+    },
+    {
+     "name": "iced",
+     "label": "iced 0.14.0",
+     "source": "benchmarks/compose-vs-cranpose/iced-app/src/lib.rs"
+    },
+    {
+     "name": "gpui",
+     "label": "GPUI 0.3.14",
+     "source": "benchmarks/compose-vs-cranpose/gpui-app/src/main.rs"
+    },
+    {
+     "name": "avalonia",
+     "label": "Avalonia 12.2.0",
+     "source": "benchmarks/compose-vs-cranpose/avalonia-app/Gauntlet.cs"
+    },
+    {
+     "name": "swiftui",
+     "label": "SwiftUI macOS 27.2.1",
+     "source": "benchmarks/compose-vs-cranpose/swiftui-app/Gauntlet.swift"
+    },
+    {
+     "name": "appkit",
+     "label": "AppKit macOS 27.2.1",
+     "source": "benchmarks/compose-vs-cranpose/appkit-app/Gauntlet.swift"
+    },
+    {
+     "name": "flutter",
+     "label": "Flutter 3.51.0-1.0.pre-40",
+     "source": "benchmarks/compose-vs-cranpose/flutter-app/lib/main.dart"
+    },
+    {
+     "name": "compose",
+     "label": "Compose Multiplatform 1.12.2",
+     "source": "benchmarks/compose-vs-cranpose/shared-compose/dev/perfcompare/compose/Gauntlet.kt"
+    },
+    {
+     "name": "web",
+     "label": "Web Chrome 158.0.8127.37",
+     "source": "benchmarks/compose-vs-cranpose/web-app/src/gauntlet.ts"
+    },
+    {
+     "name": "tauri",
+     "label": "Tauri 2.12.7, WKWebView 27.2",
+     "source": "benchmarks/compose-vs-cranpose/web-app/src/gauntlet.ts"
+    },
+    {
+     "name": "dioxus",
+     "label": "Dioxus 0.7.10, WKWebView 27.2",
+     "source": "benchmarks/compose-vs-cranpose/dioxus-app/src/main.rs"
+    },
+    {
+     "name": "xilem",
+     "label": "Xilem 0.4.0",
+     "source": "benchmarks/compose-vs-cranpose/xilem-app/src/main.rs"
+    },
+    {
+     "name": "rune",
+     "label": "Rune 3ff3cc615",
+     "source": "benchmarks/compose-vs-cranpose/rune-app/src/gauntlet.rs"
+    },
+    {
+     "name": "bui",
+     "label": "BUI 0.6.0",
+     "source": "benchmarks/compose-vs-cranpose/bui-app/src/main.rs"
+    },
+    {
+     "name": "ferro",
+     "label": "FerroUI 0.5.0",
+     "source": "benchmarks/compose-vs-cranpose/ferro-app/src/main.rs"
+    },
+    {
+     "name": "zgui",
+     "label": "zgui 80baa3c7c",
+     "source": "benchmarks/compose-vs-cranpose/zgui-app/src/gauntlet.rs"
+    },
+    {
+     "name": "freya",
+     "label": "Freya 0.5.4",
+     "source": "benchmarks/compose-vs-cranpose/freya-app/src/gauntlet.rs"
+    },
+    {
+     "name": "vizia",
+     "label": "Vizia 0.4.0",
+     "source": "benchmarks/compose-vs-cranpose/vizia-app/src/main.rs"
+    },
+    {
+     "name": "makepad",
+     "label": "Makepad 1.0.0",
+     "source": "benchmarks/compose-vs-cranpose/makepad-app/src/main.rs"
+    },
+    {
+     "name": "floem",
+     "label": "Floem 0.2.0",
+     "source": "benchmarks/compose-vs-cranpose/floem-app/src/gauntlet.rs"
+    },
+    {
+     "name": "electron",
+     "label": "Electron 45.5.0",
+     "source": "benchmarks/compose-vs-cranpose/web-app/src/gauntlet.ts"
+    },
+    {
+     "name": "fyne",
+     "label": "Fyne 2.8.3",
+     "source": "benchmarks/compose-vs-cranpose/fyne-app/main.go"
+    }
+   ],
+   "duration_s": 1957,
+   "protocol": {
+    "run_s": 10.0,
+    "starts": [
+     "first",
+     "second"
+    ],
+    "rounds": 1,
+    "max_other_cores": 1.5,
+    "max_idle_other_cores": 0.9,
+    "max_idle_wait_s": 60.0,
+    "stop_below_fps": 10,
+    "stop_seconds_in_a_row": 5
+   },
+   "scenarios": {
+    "gauntlet": {
+     "legs": 50,
+     "app_bytes": {
+      "cranpose": 14020277,
+      "cranpose-release": 13887861,
+      "egui": 9181685,
+      "slint": 16305573,
+      "iced": 10649141,
+      "gpui": 8583253,
+      "avalonia": 104511943,
+      "swiftui": 2132885,
+      "appkit": 1716675,
+      "flutter": 38579672,
+      "compose": 125904233,
+      "web": 1411262,
+      "tauri": 6526686,
+      "dioxus": 5092389,
+      "xilem": 9529397,
+      "rune": 18713624,
+      "bui": 7881733,
+      "ferro": 31176917,
+      "zgui": 17672373,
+      "freya": 21283925,
+      "vizia": 20860597,
+      "makepad": 55911753,
+      "floem": 10250805,
+      "electron": 264514745,
+      "fyne": 33704855
+     },
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "cranpose": {
+         "fps": 55.7,
+         "first_frame_s": 0.7,
+         "cpu_ms_per_frame": 16.7,
+         "cpu_cores": 0.93,
+         "ram_mb": 398.1,
+         "gpu_ram_mb": 201.4,
+         "cpu_mhz": 3858,
+         "gpu_mhz": 340
+        },
+        "cranpose-release": {
+         "fps": 55.7,
+         "first_frame_s": 0.66,
+         "cpu_ms_per_frame": 18.82,
+         "cpu_cores": 1.05,
+         "ram_mb": 400.6,
+         "gpu_ram_mb": 201.6,
+         "cpu_mhz": 3799,
+         "gpu_mhz": 335
+        },
+        "egui": {
+         "fps": 53.6,
+         "first_frame_s": 0.81,
+         "cpu_ms_per_frame": 18.99,
+         "cpu_cores": 1.02,
+         "ram_mb": 452.4,
+         "gpu_ram_mb": 285.4,
+         "cpu_mhz": 3938,
+         "gpu_mhz": 345
+        },
+        "slint": {
+         "fps": 13.1,
+         "first_frame_s": 2.48,
+         "cpu_ms_per_frame": 73.84,
+         "cpu_cores": 0.97,
+         "ram_mb": 368.5,
+         "gpu_ram_mb": 262.1,
+         "cpu_mhz": 3844,
+         "gpu_mhz": 389
+        },
+        "iced": {
+         "fps": 14.2,
+         "first_frame_s": 1.53,
+         "cpu_ms_per_frame": 93.27,
+         "cpu_cores": 1.32,
+         "ram_mb": 1085.0,
+         "gpu_ram_mb": 879.3,
+         "cpu_mhz": 3918,
+         "gpu_mhz": 1105
+        },
+        "gpui": {
+         "fps": 11.9,
+         "first_frame_s": 0.93,
+         "cpu_ms_per_frame": 94.49,
+         "cpu_cores": 1.12,
+         "ram_mb": 624.6,
+         "gpu_ram_mb": 196.8,
+         "cpu_mhz": 3670,
+         "gpu_mhz": 470
+        },
+        "avalonia": {
+         "fps": 8.1,
+         "first_frame_s": 2.39,
+         "cpu_ms_per_frame": 169.22,
+         "cpu_cores": 1.37,
+         "ram_mb": 657.0,
+         "gpu_ram_mb": 321.0,
+         "cpu_mhz": 3627,
+         "gpu_mhz": 437
+        },
+        "swiftui": {
+         "fps": 3.5,
+         "first_frame_s": 1.66,
+         "cpu_ms_per_frame": 449.32,
+         "cpu_cores": 1.56,
+         "ram_mb": 661.1,
+         "gpu_ram_mb": 212.5,
+         "cpu_mhz": 3944,
+         "gpu_mhz": 404
+        },
+        "appkit": {
+         "fps": 8.6,
+         "first_frame_s": 1.08,
+         "cpu_ms_per_frame": 222.62,
+         "cpu_cores": 1.91,
+         "ram_mb": 164.0,
+         "gpu_ram_mb": 0.1,
+         "cpu_mhz": 3964,
+         "gpu_mhz": 511
+        },
+        "flutter": {
+         "fps": 17.9,
+         "first_frame_s": 1.1,
+         "cpu_ms_per_frame": 97.73,
+         "cpu_cores": 1.75,
+         "ram_mb": 791.3,
+         "gpu_ram_mb": 323.7,
+         "cpu_mhz": 3981,
+         "gpu_mhz": 540
+        },
+        "compose": {
+         "fps": 6.6,
+         "first_frame_s": 2.68,
+         "cpu_ms_per_frame": 313.89,
+         "cpu_cores": 2.07,
+         "ram_mb": 2478.3,
+         "gpu_ram_mb": 414.5,
+         "cpu_mhz": 4003,
+         "gpu_mhz": 341
+        },
+        "web": {
+         "fps": 25.2,
+         "first_frame_s": 1.92,
+         "cpu_ms_per_frame": 73.6,
+         "cpu_cores": 1.85,
+         "ram_mb": 768.2,
+         "gpu_ram_mb": 257.7,
+         "cpu_mhz": 4055,
+         "gpu_mhz": 495
+        },
+        "tauri": {
+         "fps": 13.3,
+         "first_frame_s": 1.09,
+         "cpu_ms_per_frame": 170.09,
+         "cpu_cores": 2.26,
+         "ram_mb": 734.4,
+         "gpu_ram_mb": 453.7,
+         "cpu_mhz": 3996,
+         "gpu_mhz": 1165
+        },
+        "dioxus": {
+         "fps": 11.0,
+         "first_frame_s": 1.11,
+         "cpu_ms_per_frame": 191.01,
+         "cpu_cores": 2.1,
+         "ram_mb": 869.4,
+         "gpu_ram_mb": 483.6,
+         "cpu_mhz": 3984,
+         "gpu_mhz": 1183
+        },
+        "xilem": {
+         "fps": 13.7,
+         "first_frame_s": 2.69,
+         "cpu_ms_per_frame": 61.99,
+         "cpu_cores": 0.85,
+         "ram_mb": 817.5,
+         "gpu_ram_mb": 520.6,
+         "cpu_mhz": 3826,
+         "gpu_mhz": 386
+        },
+        "rune": {
+         "fps": 13.1,
+         "first_frame_s": 1.28,
+         "cpu_ms_per_frame": 70.26,
+         "cpu_cores": 0.92,
+         "ram_mb": 642.1,
+         "gpu_ram_mb": 304.7,
+         "cpu_mhz": 3518,
+         "gpu_mhz": 800
+        },
+        "bui": {
+         "fps": 14.7,
+         "first_frame_s": 1.01,
+         "cpu_ms_per_frame": 106.66,
+         "cpu_cores": 1.57,
+         "ram_mb": 864.0,
+         "gpu_ram_mb": 157.7,
+         "cpu_mhz": 3898,
+         "gpu_mhz": 359
+        },
+        "ferro": {
+         "fps": 31.3,
+         "first_frame_s": 2.15,
+         "cpu_ms_per_frame": 60.57,
+         "cpu_cores": 1.9,
+         "ram_mb": 653.7,
+         "gpu_ram_mb": 350.8,
+         "cpu_mhz": 3938,
+         "gpu_mhz": 394
+        },
+        "zgui": {
+         "fps": 4.3,
+         "first_frame_s": 4.32,
+         "cpu_ms_per_frame": 279.65,
+         "cpu_cores": 1.19,
+         "ram_mb": 1341.1,
+         "gpu_ram_mb": 572.1,
+         "cpu_mhz": 3703,
+         "gpu_mhz": 204
+        },
+        "freya": {
+         "fps": 8.6,
+         "first_frame_s": 1.76,
+         "cpu_ms_per_frame": 117.72,
+         "cpu_cores": 1.01,
+         "ram_mb": 665.2,
+         "gpu_ram_mb": 306.0,
+         "cpu_mhz": 3878,
+         "gpu_mhz": 386
+        },
+        "vizia": {
+         "fps": 22.3,
+         "first_frame_s": 1.18,
+         "cpu_ms_per_frame": 51.26,
+         "cpu_cores": 1.14,
+         "ram_mb": 425.1,
+         "gpu_ram_mb": 326.6,
+         "cpu_mhz": 3897,
+         "gpu_mhz": 324
+        },
+        "makepad": {
+         "fps": 4.6,
+         "first_frame_s": 1.86,
+         "cpu_ms_per_frame": 212.99,
+         "cpu_cores": 0.99,
+         "ram_mb": 563.3,
+         "gpu_ram_mb": 222.7,
+         "cpu_mhz": 3562,
+         "gpu_mhz": 460
+        },
+        "floem": {
+         "fps": 0.7,
+         "first_frame_s": 8.39,
+         "cpu_ms_per_frame": 1304.32,
+         "cpu_cores": 0.91,
+         "ram_mb": 1522.0,
+         "gpu_ram_mb": 644.2,
+         "cpu_mhz": 3954,
+         "gpu_mhz": 312
+        },
+        "electron": {
+         "fps": 22.0,
+         "first_frame_s": 2.66,
+         "cpu_ms_per_frame": 75.01,
+         "cpu_cores": 1.65,
+         "ram_mb": 671.0,
+         "gpu_ram_mb": 256.6,
+         "cpu_mhz": 3918,
+         "gpu_mhz": 461
+        },
+        "fyne": {
+         "fps": 10.9,
+         "first_frame_s": 1.4,
+         "cpu_ms_per_frame": 102.28,
+         "cpu_cores": 1.11,
+         "ram_mb": 619.7,
+         "gpu_ram_mb": 242.3,
+         "cpu_mhz": 3947,
+         "gpu_mhz": 319
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      },
+      "second": {
+       "summary": {
+        "cranpose": {
+         "fps": 58.3,
+         "first_frame_s": 0.31,
+         "cpu_ms_per_frame": 18.49,
+         "cpu_cores": 1.08,
+         "ram_mb": 376.8,
+         "gpu_ram_mb": 203.6,
+         "cpu_mhz": 3843,
+         "gpu_mhz": 361
+        },
+        "cranpose-release": {
+         "fps": 58.1,
+         "first_frame_s": 0.33,
+         "cpu_ms_per_frame": 19.61,
+         "cpu_cores": 1.14,
+         "ram_mb": 381.6,
+         "gpu_ram_mb": 203.9,
+         "cpu_mhz": 3879,
+         "gpu_mhz": 339
+        },
+        "egui": {
+         "fps": 56.0,
+         "first_frame_s": 0.37,
+         "cpu_ms_per_frame": 23.58,
+         "cpu_cores": 1.32,
+         "ram_mb": 443.4,
+         "gpu_ram_mb": 276.1,
+         "cpu_mhz": 3830,
+         "gpu_mhz": 378
+        },
+        "slint": {
+         "fps": 16.9,
+         "first_frame_s": 0.53,
+         "cpu_ms_per_frame": 70.78,
+         "cpu_cores": 1.2,
+         "ram_mb": 366.2,
+         "gpu_ram_mb": 261.7,
+         "cpu_mhz": 3941,
+         "gpu_mhz": 586
+        },
+        "iced": {
+         "fps": 15.6,
+         "first_frame_s": 0.6,
+         "cpu_ms_per_frame": 91.78,
+         "cpu_cores": 1.43,
+         "ram_mb": 1086.9,
+         "gpu_ram_mb": 882.1,
+         "cpu_mhz": 4054,
+         "gpu_mhz": 1293
+        },
+        "gpui": {
+         "fps": 12.4,
+         "first_frame_s": 0.54,
+         "cpu_ms_per_frame": 90.77,
+         "cpu_cores": 1.13,
+         "ram_mb": 642.5,
+         "gpu_ram_mb": 197.2,
+         "cpu_mhz": 4054,
+         "gpu_mhz": 481
+        },
+        "avalonia": {
+         "fps": 9.6,
+         "first_frame_s": 1.02,
+         "cpu_ms_per_frame": 170.13,
+         "cpu_cores": 1.63,
+         "ram_mb": 661.5,
+         "gpu_ram_mb": 323.0,
+         "cpu_mhz": 4036,
+         "gpu_mhz": 604
+        },
+        "swiftui": {
+         "fps": 3.6,
+         "first_frame_s": 1.41,
+         "cpu_ms_per_frame": 434.45,
+         "cpu_cores": 1.57,
+         "ram_mb": 622.9,
+         "gpu_ram_mb": 211.7,
+         "cpu_mhz": 4055,
+         "gpu_mhz": 393
+        },
+        "appkit": {
+         "fps": 9.0,
+         "first_frame_s": 0.99,
+         "cpu_ms_per_frame": 215.4,
+         "cpu_cores": 1.94,
+         "ram_mb": 164.1,
+         "gpu_ram_mb": 0.1,
+         "cpu_mhz": 4055,
+         "gpu_mhz": 555
+        },
+        "flutter": {
+         "fps": 18.7,
+         "first_frame_s": 0.64,
+         "cpu_ms_per_frame": 97.28,
+         "cpu_cores": 1.82,
+         "ram_mb": 783.1,
+         "gpu_ram_mb": 320.4,
+         "cpu_mhz": 4056,
+         "gpu_mhz": 554
+        },
+        "compose": {
+         "fps": 7.8,
+         "first_frame_s": 1.6,
+         "cpu_ms_per_frame": 286.21,
+         "cpu_cores": 2.23,
+         "ram_mb": 2739.8,
+         "gpu_ram_mb": 412.9,
+         "cpu_mhz": 4055,
+         "gpu_mhz": 442
+        },
+        "web": {
+         "fps": 29.0,
+         "first_frame_s": 0.68,
+         "cpu_ms_per_frame": 71.42,
+         "cpu_cores": 2.07,
+         "ram_mb": 688.7,
+         "gpu_ram_mb": 242.9,
+         "cpu_mhz": 4056,
+         "gpu_mhz": 580
+        },
+        "tauri": {
+         "fps": 13.9,
+         "first_frame_s": 0.71,
+         "cpu_ms_per_frame": 168.08,
+         "cpu_cores": 2.34,
+         "ram_mb": 746.0,
+         "gpu_ram_mb": 476.8,
+         "cpu_mhz": 4055,
+         "gpu_mhz": 1320
+        },
+        "dioxus": {
+         "fps": 11.4,
+         "first_frame_s": 0.8,
+         "cpu_ms_per_frame": 188.57,
+         "cpu_cores": 2.15,
+         "ram_mb": 831.5,
+         "gpu_ram_mb": 458.0,
+         "cpu_mhz": 4055,
+         "gpu_mhz": 1259
+        },
+        "xilem": {
+         "fps": 15.5,
+         "first_frame_s": 1.75,
+         "cpu_ms_per_frame": 64.52,
+         "cpu_cores": 1.0,
+         "ram_mb": 843.0,
+         "gpu_ram_mb": 520.6,
+         "cpu_mhz": 3740,
+         "gpu_mhz": 586
+        },
+        "rune": {
+         "fps": 13.9,
+         "first_frame_s": 0.68,
+         "cpu_ms_per_frame": 68.9,
+         "cpu_cores": 0.96,
+         "ram_mb": 640.2,
+         "gpu_ram_mb": 304.5,
+         "cpu_mhz": 3479,
+         "gpu_mhz": 891
+        },
+        "bui": {
+         "fps": 15.2,
+         "first_frame_s": 0.73,
+         "cpu_ms_per_frame": 109.01,
+         "cpu_cores": 1.66,
+         "ram_mb": 857.3,
+         "gpu_ram_mb": 141.4,
+         "cpu_mhz": 4056,
+         "gpu_mhz": 381
+        },
+        "ferro": {
+         "fps": 35.9,
+         "first_frame_s": 1.0,
+         "cpu_ms_per_frame": 62.85,
+         "cpu_cores": 2.26,
+         "ram_mb": 639.0,
+         "gpu_ram_mb": 349.5,
+         "cpu_mhz": 4011,
+         "gpu_mhz": 538
+        },
+        "zgui": {
+         "fps": 6.1,
+         "first_frame_s": 1.33,
+         "cpu_ms_per_frame": 289.39,
+         "cpu_cores": 1.78,
+         "ram_mb": 1337.4,
+         "gpu_ram_mb": 570.0,
+         "cpu_mhz": 4055,
+         "gpu_mhz": 554
+        },
+        "freya": {
+         "fps": 10.0,
+         "first_frame_s": 0.89,
+         "cpu_ms_per_frame": 117.53,
+         "cpu_cores": 1.18,
+         "ram_mb": 669.1,
+         "gpu_ram_mb": 307.2,
+         "cpu_mhz": 3864,
+         "gpu_mhz": 480
+        },
+        "vizia": {
+         "fps": 23.5,
+         "first_frame_s": 0.56,
+         "cpu_ms_per_frame": 52.81,
+         "cpu_cores": 1.24,
+         "ram_mb": 424.8,
+         "gpu_ram_mb": 326.7,
+         "cpu_mhz": 3824,
+         "gpu_mhz": 354
+        },
+        "makepad": {
+         "fps": 5.4,
+         "first_frame_s": 0.86,
+         "cpu_ms_per_frame": 208.43,
+         "cpu_cores": 1.13,
+         "ram_mb": 562.6,
+         "gpu_ram_mb": 222.7,
+         "cpu_mhz": 3580,
+         "gpu_mhz": 537
+        },
+        "floem": {
+         "fps": 0.5,
+         "first_frame_s": 6.44,
+         "cpu_ms_per_frame": 2377.98,
+         "cpu_cores": 1.19,
+         "ram_mb": 1507.0,
+         "gpu_ram_mb": 649.0,
+         "cpu_mhz": 3904,
+         "gpu_mhz": 502
+        },
+        "electron": {
+         "fps": 28.7,
+         "first_frame_s": 0.47,
+         "cpu_ms_per_frame": 70.58,
+         "cpu_cores": 2.03,
+         "ram_mb": 648.3,
+         "gpu_ram_mb": 243.0,
+         "cpu_mhz": 4056,
+         "gpu_mhz": 555
+        },
+        "fyne": {
+         "fps": 11.6,
+         "first_frame_s": 1.1,
+         "cpu_ms_per_frame": 104.79,
+         "cpu_cores": 1.22,
+         "ram_mb": 630.2,
+         "gpu_ram_mb": 243.8,
+         "cpu_mhz": 4044,
+         "gpu_mhz": 338
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      }
+     }
+    },
+    "wall": {
+     "legs": 44,
+     "app_bytes": {
+      "cranpose": 14020277,
+      "cranpose-release": 13887861,
+      "egui": 9181685,
+      "slint": 16305573,
+      "iced": 10649141,
+      "gpui": 8583253,
+      "avalonia": 104511943,
+      "swiftui": 2132885,
+      "appkit": 1716675,
+      "flutter": 38579672,
+      "compose": 125904233,
+      "web": 1411262,
+      "tauri": 6526686,
+      "dioxus": 5092389,
+      "xilem": 9529397,
+      "rune": 18713624,
+      "bui": 7881733,
+      "ferro": 31176917,
+      "zgui": 17672373,
+      "freya": 21283925,
+      "vizia": 20860597,
+      "makepad": 55911753,
+      "floem": 10250805,
+      "electron": 264514745,
+      "fyne": 33704855
+     },
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "cranpose": {
+         "fps": 53.7,
+         "first_frame_s": 0.92,
+         "cpu_ms_per_frame": 11.2,
+         "cpu_cores": 0.6,
+         "ram_mb": 1078.5,
+         "gpu_ram_mb": 163.0,
+         "cpu_mhz": 2430,
+         "gpu_mhz": 319
+        },
+        "cranpose-release": {
+         "fps": 53.6,
+         "first_frame_s": 0.9,
+         "cpu_ms_per_frame": 11.17,
+         "cpu_cores": 0.6,
+         "ram_mb": 1007.8,
+         "gpu_ram_mb": 163.0,
+         "cpu_mhz": 2566,
+         "gpu_mhz": 349
+        },
+        "egui": {
+         "fps": 27.0,
+         "first_frame_s": 0.97,
+         "cpu_ms_per_frame": 52.33,
+         "cpu_cores": 1.41,
+         "ram_mb": 3513.6,
+         "gpu_ram_mb": 459.5,
+         "cpu_mhz": 3853,
+         "gpu_mhz": 319
+        },
+        "slint": {
+         "fps": 45.9,
+         "first_frame_s": 2.17,
+         "cpu_ms_per_frame": 19.0,
+         "cpu_cores": 0.87,
+         "ram_mb": 783.6,
+         "gpu_ram_mb": 244.3,
+         "cpu_mhz": 2941,
+         "gpu_mhz": 362
+        },
+        "iced": {
+         "fps": 17.6,
+         "first_frame_s": 1.45,
+         "cpu_ms_per_frame": 63.82,
+         "cpu_cores": 1.12,
+         "ram_mb": 869.5,
+         "gpu_ram_mb": 310.2,
+         "cpu_mhz": 3887,
+         "gpu_mhz": 378
+        },
+        "gpui": {
+         "fps": 0.6,
+         "first_frame_s": 4.32,
+         "cpu_ms_per_frame": 1673.87,
+         "cpu_cores": 1.05,
+         "ram_mb": 2056.0,
+         "gpu_ram_mb": 288.2,
+         "cpu_mhz": 3561,
+         "gpu_mhz": 143
+        },
+        "avalonia": {
+         "fps": 2.5,
+         "first_frame_s": 9.38,
+         "cpu_ms_per_frame": 379.35,
+         "cpu_cores": 0.95,
+         "ram_mb": 3334.6,
+         "gpu_ram_mb": 523.9,
+         "cpu_mhz": 3242,
+         "gpu_mhz": 38
+        },
+        "swiftui": {},
+        "appkit": {
+         "fps": 0.5,
+         "first_frame_s": 6.29,
+         "cpu_ms_per_frame": 2428.68,
+         "cpu_cores": 1.21,
+         "ram_mb": 2227.9,
+         "gpu_ram_mb": 0.1,
+         "cpu_mhz": 2964,
+         "gpu_mhz": 131
+        },
+        "flutter": {
+         "fps": 2.9,
+         "first_frame_s": 4.48,
+         "cpu_ms_per_frame": 490.02,
+         "cpu_cores": 1.44,
+         "ram_mb": 4899.5,
+         "gpu_ram_mb": 1234.2,
+         "cpu_mhz": 3939,
+         "gpu_mhz": 354
+        },
+        "compose": {},
+        "web": {
+         "fps": 9.6,
+         "first_frame_s": 2.31,
+         "cpu_ms_per_frame": 126.56,
+         "cpu_cores": 1.22,
+         "ram_mb": 1498.9,
+         "gpu_ram_mb": 217.8,
+         "cpu_mhz": 4056,
+         "gpu_mhz": 370
+        },
+        "tauri": {
+         "fps": 28.6,
+         "first_frame_s": 2.35,
+         "cpu_ms_per_frame": 47.38,
+         "cpu_cores": 1.35,
+         "ram_mb": 996.4,
+         "gpu_ram_mb": 142.6,
+         "cpu_mhz": 3997,
+         "gpu_mhz": 321
+        },
+        "dioxus": {
+         "fps": 20.0,
+         "first_frame_s": 2.19,
+         "cpu_ms_per_frame": 71.31,
+         "cpu_cores": 1.43,
+         "ram_mb": 1058.4,
+         "gpu_ram_mb": 142.6,
+         "cpu_mhz": 4019,
+         "gpu_mhz": 301
+        },
+        "xilem": {},
+        "rune": {
+         "fps": 8.0,
+         "first_frame_s": 1.66,
+         "cpu_ms_per_frame": 121.13,
+         "cpu_cores": 0.97,
+         "ram_mb": 1755.3,
+         "gpu_ram_mb": 420.8,
+         "cpu_mhz": 3904,
+         "gpu_mhz": 410
+        },
+        "bui": {
+         "fps": 2.6,
+         "first_frame_s": 1.28,
+         "cpu_ms_per_frame": 421.34,
+         "cpu_cores": 1.1,
+         "ram_mb": 740.3,
+         "gpu_ram_mb": 157.4,
+         "cpu_mhz": 4033,
+         "gpu_mhz": 300
+        },
+        "ferro": {
+         "fps": 40.9,
+         "first_frame_s": 2.85,
+         "cpu_ms_per_frame": 27.46,
+         "cpu_cores": 1.12,
+         "ram_mb": 3019.6,
+         "gpu_ram_mb": 315.4,
+         "cpu_mhz": 3931,
+         "gpu_mhz": 225
+        },
+        "zgui": {
+         "fps": 11.4,
+         "first_frame_s": 7.99,
+         "cpu_ms_per_frame": 91.79,
+         "cpu_cores": 1.05,
+         "ram_mb": 4409.5,
+         "gpu_ram_mb": 462.0,
+         "cpu_mhz": 3964,
+         "gpu_mhz": 94
+        },
+        "freya": {
+         "fps": 53.8,
+         "first_frame_s": 1.02,
+         "cpu_ms_per_frame": 8.81,
+         "cpu_cores": 0.47,
+         "ram_mb": 307.7,
+         "gpu_ram_mb": 264.1,
+         "cpu_mhz": 2420,
+         "gpu_mhz": 319
+        },
+        "vizia": {
+         "fps": 51.6,
+         "first_frame_s": 0.98,
+         "cpu_ms_per_frame": 11.2,
+         "cpu_cores": 0.58,
+         "ram_mb": 378.0,
+         "gpu_ram_mb": 324.1,
+         "cpu_mhz": 2529,
+         "gpu_mhz": 338
+        },
+        "makepad": {
+         "fps": 50.5,
+         "first_frame_s": 1.51,
+         "cpu_ms_per_frame": 9.49,
+         "cpu_cores": 0.48,
+         "ram_mb": 504.5,
+         "gpu_ram_mb": 251.6,
+         "cpu_mhz": 2603,
+         "gpu_mhz": 424
+        },
+        "floem": {
+         "fps": 42.6,
+         "first_frame_s": 2.94,
+         "cpu_ms_per_frame": 17.17,
+         "cpu_cores": 0.73,
+         "ram_mb": 917.8,
+         "gpu_ram_mb": 526.8,
+         "cpu_mhz": 3677,
+         "gpu_mhz": 225
+        },
+        "electron": {
+         "fps": 8.4,
+         "first_frame_s": 3.25,
+         "cpu_ms_per_frame": 128.41,
+         "cpu_cores": 1.08,
+         "ram_mb": 1327.1,
+         "gpu_ram_mb": 217.8,
+         "cpu_mhz": 3945,
+         "gpu_mhz": 373
+        },
+        "fyne": {
+         "fps": 1.0,
+         "first_frame_s": 3.58,
+         "cpu_ms_per_frame": 1022.37,
+         "cpu_cores": 1.07,
+         "ram_mb": 830.4,
+         "gpu_ram_mb": 232.4,
+         "cpu_mhz": 3883,
+         "gpu_mhz": 300
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "xilem": "FrameCount: process 68510 shows no window; the app was still running, drew no frame yet, panic: wgpu error: Validation Error Caused by: In Device::create_bind_group Buffer binding 1 range 201326592 exceeds `max_*_buffer_binding_size` limit 134217728",
+        "compose": "FrameCount: process 66586 shows no window; the app was still running, drew no frame yet, logged nothing",
+        "swiftui": "FrameCount: process 65697 shows no window; the app was still running, drew no frame yet, logged nothing"
+       },
+       "disturbed": [],
+       "confirmed": []
+      },
+      "second": {
+       "summary": {
+        "cranpose": {
+         "fps": 55.5,
+         "first_frame_s": 0.6,
+         "cpu_ms_per_frame": 11.34,
+         "cpu_cores": 0.63,
+         "ram_mb": 1004.0,
+         "gpu_ram_mb": 160.1,
+         "cpu_mhz": 2543,
+         "gpu_mhz": 359
+        },
+        "cranpose-release": {
+         "fps": 56.3,
+         "first_frame_s": 0.64,
+         "cpu_ms_per_frame": 12.34,
+         "cpu_cores": 0.69,
+         "ram_mb": 961.4,
+         "gpu_ram_mb": 160.2,
+         "cpu_mhz": 2341,
+         "gpu_mhz": 338
+        },
+        "egui": {
+         "fps": 27.6,
+         "first_frame_s": 0.55,
+         "cpu_ms_per_frame": 46.1,
+         "cpu_cores": 1.27,
+         "ram_mb": 3445.5,
+         "gpu_ram_mb": 395.1,
+         "cpu_mhz": 4033,
+         "gpu_mhz": 349
+        },
+        "slint": {
+         "fps": 48.7,
+         "first_frame_s": 1.66,
+         "cpu_ms_per_frame": 18.3,
+         "cpu_cores": 0.89,
+         "ram_mb": 784.9,
+         "gpu_ram_mb": 244.2,
+         "cpu_mhz": 2863,
+         "gpu_mhz": 388
+        },
+        "iced": {
+         "fps": 19.3,
+         "first_frame_s": 0.75,
+         "cpu_ms_per_frame": 61.53,
+         "cpu_cores": 1.19,
+         "ram_mb": 893.0,
+         "gpu_ram_mb": 310.1,
+         "cpu_mhz": 4055,
+         "gpu_mhz": 369
+        },
+        "gpui": {
+         "fps": 0.7,
+         "first_frame_s": 3.87,
+         "cpu_ms_per_frame": 1667.07,
+         "cpu_cores": 1.11,
+         "ram_mb": 2056.0,
+         "gpu_ram_mb": 288.2,
+         "cpu_mhz": 3864,
+         "gpu_mhz": 246
+        },
+        "avalonia": {
+         "fps": 6.6,
+         "first_frame_s": 8.16,
+         "cpu_ms_per_frame": 169.02,
+         "cpu_cores": 1.12,
+         "ram_mb": 3108.4,
+         "gpu_ram_mb": 294.6,
+         "cpu_mhz": 3671,
+         "gpu_mhz": 150
+        },
+        "swiftui": {},
+        "appkit": {
+         "fps": 0.5,
+         "first_frame_s": 6.42,
+         "cpu_ms_per_frame": 2677.75,
+         "cpu_cores": 1.34,
+         "ram_mb": 2227.7,
+         "gpu_ram_mb": 0.1,
+         "cpu_mhz": 3829,
+         "gpu_mhz": 56
+        },
+        "flutter": {
+         "fps": 3.1,
+         "first_frame_s": 4.21,
+         "cpu_ms_per_frame": 463.17,
+         "cpu_cores": 1.44,
+         "ram_mb": 4909.3,
+         "gpu_ram_mb": 1239.6,
+         "cpu_mhz": 3980,
+         "gpu_mhz": 356
+        },
+        "compose": {},
+        "web": {
+         "fps": 10.2,
+         "first_frame_s": 1.94,
+         "cpu_ms_per_frame": 119.89,
+         "cpu_cores": 1.22,
+         "ram_mb": 1465.6,
+         "gpu_ram_mb": 217.8,
+         "cpu_mhz": 4056,
+         "gpu_mhz": 401
+        },
+        "tauri": {
+         "fps": 30.4,
+         "first_frame_s": 2.04,
+         "cpu_ms_per_frame": 44.35,
+         "cpu_cores": 1.35,
+         "ram_mb": 1009.7,
+         "gpu_ram_mb": 142.6,
+         "cpu_mhz": 4054,
+         "gpu_mhz": 316
+        },
+        "dioxus": {
+         "fps": 21.6,
+         "first_frame_s": 1.9,
+         "cpu_ms_per_frame": 66.67,
+         "cpu_cores": 1.44,
+         "ram_mb": 1062.2,
+         "gpu_ram_mb": 142.6,
+         "cpu_mhz": 4056,
+         "gpu_mhz": 301
+        },
+        "xilem": {},
+        "rune": {
+         "fps": 8.5,
+         "first_frame_s": 1.18,
+         "cpu_ms_per_frame": 124.88,
+         "cpu_cores": 1.06,
+         "ram_mb": 1753.6,
+         "gpu_ram_mb": 420.8,
+         "cpu_mhz": 3676,
+         "gpu_mhz": 474
+        },
+        "bui": {
+         "fps": 2.7,
+         "first_frame_s": 1.16,
+         "cpu_ms_per_frame": 412.16,
+         "cpu_cores": 1.1,
+         "ram_mb": 739.6,
+         "gpu_ram_mb": 157.4,
+         "cpu_mhz": 4018,
+         "gpu_mhz": 315
+        },
+        "ferro": {
+         "fps": 45.1,
+         "first_frame_s": 2.4,
+         "cpu_ms_per_frame": 27.74,
+         "cpu_cores": 1.25,
+         "ram_mb": 2903.5,
+         "gpu_ram_mb": 243.5,
+         "cpu_mhz": 4015,
+         "gpu_mhz": 274
+        },
+        "zgui": {
+         "fps": 27.0,
+         "first_frame_s": 5.41,
+         "cpu_ms_per_frame": 53.54,
+         "cpu_cores": 1.45,
+         "ram_mb": 4404.3,
+         "gpu_ram_mb": 462.1,
+         "cpu_mhz": 4013,
+         "gpu_mhz": 310
+        },
+        "freya": {
+         "fps": 55.5,
+         "first_frame_s": 0.6,
+         "cpu_ms_per_frame": 8.5,
+         "cpu_cores": 0.47,
+         "ram_mb": 235.9,
+         "gpu_ram_mb": 192.3,
+         "cpu_mhz": 2343,
+         "gpu_mhz": 338
+        },
+        "vizia": {
+         "fps": 52.7,
+         "first_frame_s": 0.68,
+         "cpu_ms_per_frame": 11.83,
+         "cpu_cores": 0.62,
+         "ram_mb": 378.3,
+         "gpu_ram_mb": 324.0,
+         "cpu_mhz": 2373,
+         "gpu_mhz": 338
+        },
+        "makepad": {
+         "fps": 54.5,
+         "first_frame_s": 0.73,
+         "cpu_ms_per_frame": 12.18,
+         "cpu_cores": 0.66,
+         "ram_mb": 503.5,
+         "gpu_ram_mb": 251.6,
+         "cpu_mhz": 2162,
+         "gpu_mhz": 365
+        },
+        "floem": {
+         "fps": 53.0,
+         "first_frame_s": 1.18,
+         "cpu_ms_per_frame": 16.64,
+         "cpu_cores": 0.88,
+         "ram_mb": 904.8,
+         "gpu_ram_mb": 513.5,
+         "cpu_mhz": 3338,
+         "gpu_mhz": 350
+        },
+        "electron": {
+         "fps": 10.0,
+         "first_frame_s": 1.77,
+         "cpu_ms_per_frame": 120.15,
+         "cpu_cores": 1.2,
+         "ram_mb": 1347.7,
+         "gpu_ram_mb": 217.8,
+         "cpu_mhz": 4056,
+         "gpu_mhz": 366
+        },
+        "fyne": {
+         "fps": 1.1,
+         "first_frame_s": 2.72,
+         "cpu_ms_per_frame": 1036.25,
+         "cpu_cores": 1.18,
+         "ram_mb": 819.6,
+         "gpu_ram_mb": 232.6,
+         "cpu_mhz": 4052,
+         "gpu_mhz": 368
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      }
+     }
+    },
+    "patchwork": {
+     "legs": 48,
+     "app_bytes": {
+      "cranpose": 14020277,
+      "cranpose-release": 13887861,
+      "egui": 9181685,
+      "slint": 16305573,
+      "iced": 10649141,
+      "gpui": 8583253,
+      "avalonia": 104511943,
+      "swiftui": 2132885,
+      "appkit": 1716675,
+      "flutter": 38579672,
+      "compose": 125904233,
+      "web": 1411262,
+      "tauri": 6526686,
+      "dioxus": 5092389,
+      "xilem": 9529397,
+      "rune": 18713624,
+      "bui": 7881733,
+      "ferro": 31176917,
+      "zgui": 17672373,
+      "freya": 21283925,
+      "vizia": 20860597,
+      "makepad": 55911753,
+      "floem": 10250805,
+      "electron": 264514745,
+      "fyne": 33704855
+     },
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "cranpose": {
+         "fps": 55.5,
+         "first_frame_s": 0.7,
+         "cpu_ms_per_frame": 23.49,
+         "cpu_cores": 1.3,
+         "ram_mb": 812.4,
+         "gpu_ram_mb": 283.2,
+         "cpu_mhz": 3932,
+         "gpu_mhz": 334
+        },
+        "cranpose-release": {
+         "fps": 55.5,
+         "first_frame_s": 0.69,
+         "cpu_ms_per_frame": 22.32,
+         "cpu_cores": 1.24,
+         "ram_mb": 821.4,
+         "gpu_ram_mb": 283.2,
+         "cpu_mhz": 3941,
+         "gpu_mhz": 337
+        },
+        "egui": {
+         "fps": 30.6,
+         "first_frame_s": 0.94,
+         "cpu_ms_per_frame": 40.11,
+         "cpu_cores": 1.23,
+         "ram_mb": 1723.4,
+         "gpu_ram_mb": 516.8,
+         "cpu_mhz": 3990,
+         "gpu_mhz": 370
+        },
+        "slint": {
+         "fps": 13.1,
+         "first_frame_s": 1.28,
+         "cpu_ms_per_frame": 85.37,
+         "cpu_cores": 1.12,
+         "ram_mb": 587.2,
+         "gpu_ram_mb": 327.7,
+         "cpu_mhz": 3996,
+         "gpu_mhz": 415
+        },
+        "iced": {
+         "fps": 18.7,
+         "first_frame_s": 1.69,
+         "cpu_ms_per_frame": 60.63,
+         "cpu_cores": 1.13,
+         "ram_mb": 1467.4,
+         "gpu_ram_mb": 1131.9,
+         "cpu_mhz": 3830,
+         "gpu_mhz": 327
+        },
+        "gpui": {
+         "fps": 2.2,
+         "first_frame_s": 1.66,
+         "cpu_ms_per_frame": 468.32,
+         "cpu_cores": 1.02,
+         "ram_mb": 1584.3,
+         "gpu_ram_mb": 288.2,
+         "cpu_mhz": 4004,
+         "gpu_mhz": 478
+        },
+        "avalonia": {
+         "fps": 4.0,
+         "first_frame_s": 3.59,
+         "cpu_ms_per_frame": 266.21,
+         "cpu_cores": 1.06,
+         "ram_mb": 1205.0,
+         "gpu_ram_mb": 316.8,
+         "cpu_mhz": 3609,
+         "gpu_mhz": 201
+        },
+        "swiftui": {
+         "fps": 0.4,
+         "first_frame_s": 5.74,
+         "cpu_ms_per_frame": 3575.78,
+         "cpu_cores": 1.43,
+         "ram_mb": 1654.7,
+         "gpu_ram_mb": 120.5,
+         "cpu_mhz": 3675,
+         "gpu_mhz": 137
+        },
+        "appkit": {
+         "fps": 1.7,
+         "first_frame_s": 2.51,
+         "cpu_ms_per_frame": 762.91,
+         "cpu_cores": 1.28,
+         "ram_mb": 714.3,
+         "gpu_ram_mb": 114.0,
+         "cpu_mhz": 3911,
+         "gpu_mhz": 450
+        },
+        "flutter": {
+         "fps": 13.3,
+         "first_frame_s": 1.84,
+         "cpu_ms_per_frame": 152.38,
+         "cpu_cores": 2.03,
+         "ram_mb": 1990.6,
+         "gpu_ram_mb": 625.1,
+         "cpu_mhz": 4006,
+         "gpu_mhz": 554
+        },
+        "compose": {
+         "fps": 4.2,
+         "first_frame_s": 3.08,
+         "cpu_ms_per_frame": 526.93,
+         "cpu_cores": 2.23,
+         "ram_mb": 2928.6,
+         "gpu_ram_mb": 472.1,
+         "cpu_mhz": 3962,
+         "gpu_mhz": 302
+        },
+        "web": {
+         "fps": 24.6,
+         "first_frame_s": 1.45,
+         "cpu_ms_per_frame": 68.64,
+         "cpu_cores": 1.69,
+         "ram_mb": 1352.0,
+         "gpu_ram_mb": 336.5,
+         "cpu_mhz": 4054,
+         "gpu_mhz": 368
+        },
+        "tauri": {
+         "fps": 25.3,
+         "first_frame_s": 1.52,
+         "cpu_ms_per_frame": 98.09,
+         "cpu_cores": 2.48,
+         "ram_mb": 838.9,
+         "gpu_ram_mb": 368.1,
+         "cpu_mhz": 3990,
+         "gpu_mhz": 345
+        },
+        "dioxus": {
+         "fps": 18.7,
+         "first_frame_s": 1.2,
+         "cpu_ms_per_frame": 122.59,
+         "cpu_cores": 2.29,
+         "ram_mb": 953.8,
+         "gpu_ram_mb": 352.7,
+         "cpu_mhz": 4012,
+         "gpu_mhz": 388
+        },
+        "xilem": {},
+        "rune": {
+         "fps": 5.6,
+         "first_frame_s": 1.2,
+         "cpu_ms_per_frame": 175.52,
+         "cpu_cores": 0.98,
+         "ram_mb": 1110.7,
+         "gpu_ram_mb": 345.3,
+         "cpu_mhz": 3925,
+         "gpu_mhz": 486
+        },
+        "bui": {
+         "fps": 6.5,
+         "first_frame_s": 0.9,
+         "cpu_ms_per_frame": 188.07,
+         "cpu_cores": 1.21,
+         "ram_mb": 705.7,
+         "gpu_ram_mb": 159.0,
+         "cpu_mhz": 4034,
+         "gpu_mhz": 401
+        },
+        "ferro": {
+         "fps": 40.1,
+         "first_frame_s": 1.82,
+         "cpu_ms_per_frame": 54.72,
+         "cpu_cores": 2.19,
+         "ram_mb": 1214.7,
+         "gpu_ram_mb": 357.2,
+         "cpu_mhz": 3987,
+         "gpu_mhz": 329
+        },
+        "zgui": {
+         "fps": 2.5,
+         "first_frame_s": 4.84,
+         "cpu_ms_per_frame": 348.08,
+         "cpu_cores": 0.87,
+         "ram_mb": 1699.4,
+         "gpu_ram_mb": 521.6,
+         "cpu_mhz": 3950,
+         "gpu_mhz": 182
+        },
+        "freya": {
+         "fps": 4.4,
+         "first_frame_s": 1.27,
+         "cpu_ms_per_frame": 230.13,
+         "cpu_cores": 1.01,
+         "ram_mb": 755.9,
+         "gpu_ram_mb": 342.8,
+         "cpu_mhz": 3900,
+         "gpu_mhz": 442
+        },
+        "vizia": {
+         "fps": 7.6,
+         "first_frame_s": 1.05,
+         "cpu_ms_per_frame": 134.37,
+         "cpu_cores": 1.02,
+         "ram_mb": 879.5,
+         "gpu_ram_mb": 367.2,
+         "cpu_mhz": 4006,
+         "gpu_mhz": 462
+        },
+        "makepad": {
+         "fps": 5.9,
+         "first_frame_s": 1.39,
+         "cpu_ms_per_frame": 172.35,
+         "cpu_cores": 1.02,
+         "ram_mb": 844.5,
+         "gpu_ram_mb": 252.6,
+         "cpu_mhz": 3895,
+         "gpu_mhz": 548
+        },
+        "floem": {
+         "fps": 45.2,
+         "first_frame_s": 2.44,
+         "cpu_ms_per_frame": 24.69,
+         "cpu_cores": 1.12,
+         "ram_mb": 1440.8,
+         "gpu_ram_mb": 518.9,
+         "cpu_mhz": 3998,
+         "gpu_mhz": 422
+        },
+        "electron": {
+         "fps": 21.0,
+         "first_frame_s": 2.4,
+         "cpu_ms_per_frame": 71.01,
+         "cpu_cores": 1.49,
+         "ram_mb": 1217.7,
+         "gpu_ram_mb": 337.2,
+         "cpu_mhz": 3958,
+         "gpu_mhz": 375
+        },
+        "fyne": {
+         "fps": 3.9,
+         "first_frame_s": 1.9,
+         "cpu_ms_per_frame": 299.6,
+         "cpu_cores": 1.17,
+         "ram_mb": 474.9,
+         "gpu_ram_mb": 217.8,
+         "cpu_mhz": 3924,
+         "gpu_mhz": 353
+        }
+       },
+       "verdicts": {},
+       "failures": {
+        "xilem": "xilem presented fewer than two frames from its first in its run (window seen at 3.11 s, no content shown, no first frame heard, 2 pictures)"
+       },
+       "disturbed": [],
+       "confirmed": []
+      },
+      "second": {
+       "summary": {
+        "cranpose": {
+         "fps": 57.6,
+         "first_frame_s": 0.41,
+         "cpu_ms_per_frame": 22.96,
+         "cpu_cores": 1.32,
+         "ram_mb": 613.3,
+         "gpu_ram_mb": 281.4,
+         "cpu_mhz": 4008,
+         "gpu_mhz": 348
+        },
+        "cranpose-release": {
+         "fps": 57.8,
+         "first_frame_s": 0.38,
+         "cpu_ms_per_frame": 23.01,
+         "cpu_cores": 1.33,
+         "ram_mb": 620.4,
+         "gpu_ram_mb": 277.8,
+         "cpu_mhz": 3996,
+         "gpu_mhz": 354
+        },
+        "egui": {
+         "fps": 32.0,
+         "first_frame_s": 0.39,
+         "cpu_ms_per_frame": 39.75,
+         "cpu_cores": 1.27,
+         "ram_mb": 1660.3,
+         "gpu_ram_mb": 452.1,
+         "cpu_mhz": 4054,
+         "gpu_mhz": 350
+        },
+        "slint": {
+         "fps": 13.9,
+         "first_frame_s": 0.75,
+         "cpu_ms_per_frame": 79.08,
+         "cpu_cores": 1.1,
+         "ram_mb": 539.0,
+         "gpu_ram_mb": 328.0,
+         "cpu_mhz": 4054,
+         "gpu_mhz": 470
+        },
+        "iced": {
+         "fps": 21.0,
+         "first_frame_s": 0.71,
+         "cpu_ms_per_frame": 59.95,
+         "cpu_cores": 1.26,
+         "ram_mb": 1454.9,
+         "gpu_ram_mb": 1129.6,
+         "cpu_mhz": 4055,
+         "gpu_mhz": 360
+        },
+        "gpui": {
+         "fps": 2.4,
+         "first_frame_s": 1.14,
+         "cpu_ms_per_frame": 473.93,
+         "cpu_cores": 1.12,
+         "ram_mb": 1537.3,
+         "gpu_ram_mb": 288.2,
+         "cpu_mhz": 4014,
+         "gpu_mhz": 587
+        },
+        "avalonia": {
+         "fps": 4.6,
+         "first_frame_s": 2.62,
+         "cpu_ms_per_frame": 277.18,
+         "cpu_cores": 1.26,
+         "ram_mb": 1206.1,
+         "gpu_ram_mb": 316.7,
+         "cpu_mhz": 4051,
+         "gpu_mhz": 263
+        },
+        "swiftui": {
+         "fps": 0.5,
+         "first_frame_s": 5.65,
+         "cpu_ms_per_frame": 2748.62,
+         "cpu_cores": 1.37,
+         "ram_mb": 1655.0,
+         "gpu_ram_mb": 120.5,
+         "cpu_mhz": 3455,
+         "gpu_mhz": 75
+        },
+        "appkit": {
+         "fps": 1.6,
+         "first_frame_s": 2.2,
+         "cpu_ms_per_frame": 778.11,
+         "cpu_cores": 1.26,
+         "ram_mb": 701.8,
+         "gpu_ram_mb": 110.3,
+         "cpu_mhz": 3879,
+         "gpu_mhz": 411
+        },
+        "flutter": {
+         "fps": 14.1,
+         "first_frame_s": 1.39,
+         "cpu_ms_per_frame": 147.06,
+         "cpu_cores": 2.07,
+         "ram_mb": 1905.0,
+         "gpu_ram_mb": 537.5,
+         "cpu_mhz": 4056,
+         "gpu_mhz": 657
+        },
+        "compose": {
+         "fps": 4.5,
+         "first_frame_s": 2.63,
+         "cpu_ms_per_frame": 521.27,
+         "cpu_cores": 2.36,
+         "ram_mb": 3232.4,
+         "gpu_ram_mb": 470.6,
+         "cpu_mhz": 4054,
+         "gpu_mhz": 327
+        },
+        "web": {
+         "fps": 26.3,
+         "first_frame_s": 1.0,
+         "cpu_ms_per_frame": 66.43,
+         "cpu_cores": 1.75,
+         "ram_mb": 1354.7,
+         "gpu_ram_mb": 340.4,
+         "cpu_mhz": 4056,
+         "gpu_mhz": 354
+        },
+        "tauri": {
+         "fps": 26.3,
+         "first_frame_s": 1.18,
+         "cpu_ms_per_frame": 97.08,
+         "cpu_cores": 2.55,
+         "ram_mb": 838.7,
+         "gpu_ram_mb": 375.4,
+         "cpu_mhz": 4056,
+         "gpu_mhz": 351
+        },
+        "dioxus": {
+         "fps": 21.9,
+         "first_frame_s": 0.9,
+         "cpu_ms_per_frame": 110.56,
+         "cpu_cores": 2.42,
+         "ram_mb": 945.4,
+         "gpu_ram_mb": 381.5,
+         "cpu_mhz": 4056,
+         "gpu_mhz": 385
+        },
+        "xilem": {},
+        "rune": {
+         "fps": 6.1,
+         "first_frame_s": 0.73,
+         "cpu_ms_per_frame": 172.11,
+         "cpu_cores": 1.05,
+         "ram_mb": 1111.7,
+         "gpu_ram_mb": 345.3,
+         "cpu_mhz": 3960,
+         "gpu_mhz": 547
+        },
+        "bui": {
+         "fps": 6.6,
+         "first_frame_s": 0.74,
+         "cpu_ms_per_frame": 185.47,
+         "cpu_cores": 1.23,
+         "ram_mb": 689.1,
+         "gpu_ram_mb": 159.0,
+         "cpu_mhz": 4018,
+         "gpu_mhz": 355
+        },
+        "ferro": {
+         "fps": 46.0,
+         "first_frame_s": 1.05,
+         "cpu_ms_per_frame": 54.03,
+         "cpu_cores": 2.49,
+         "ram_mb": 1224.2,
+         "gpu_ram_mb": 357.4,
+         "cpu_mhz": 4052,
+         "gpu_mhz": 364
+        },
+        "zgui": {
+         "fps": 3.6,
+         "first_frame_s": 1.95,
+         "cpu_ms_per_frame": 336.56,
+         "cpu_cores": 1.22,
+         "ram_mb": 1680.3,
+         "gpu_ram_mb": 521.7,
+         "cpu_mhz": 4056,
+         "gpu_mhz": 433
+        },
+        "freya": {
+         "fps": 5.0,
+         "first_frame_s": 0.76,
+         "cpu_ms_per_frame": 216.89,
+         "cpu_cores": 1.09,
+         "ram_mb": 756.5,
+         "gpu_ram_mb": 342.8,
+         "cpu_mhz": 4048,
+         "gpu_mhz": 427
+        },
+        "vizia": {
+         "fps": 8.1,
+         "first_frame_s": 0.69,
+         "cpu_ms_per_frame": 139.04,
+         "cpu_cores": 1.12,
+         "ram_mb": 885.0,
+         "gpu_ram_mb": 365.0,
+         "cpu_mhz": 4052,
+         "gpu_mhz": 492
+        },
+        "makepad": {
+         "fps": 6.5,
+         "first_frame_s": 0.83,
+         "cpu_ms_per_frame": 176.62,
+         "cpu_cores": 1.14,
+         "ram_mb": 842.2,
+         "gpu_ram_mb": 252.6,
+         "cpu_mhz": 3837,
+         "gpu_mhz": 575
+        },
+        "floem": {
+         "fps": 55.2,
+         "first_frame_s": 0.72,
+         "cpu_ms_per_frame": 24.39,
+         "cpu_cores": 1.35,
+         "ram_mb": 1448.2,
+         "gpu_ram_mb": 502.0,
+         "cpu_mhz": 4050,
+         "gpu_mhz": 622
+        },
+        "electron": {
+         "fps": 26.3,
+         "first_frame_s": 0.66,
+         "cpu_ms_per_frame": 66.11,
+         "cpu_cores": 1.74,
+         "ram_mb": 1276.3,
+         "gpu_ram_mb": 338.6,
+         "cpu_mhz": 4056,
+         "gpu_mhz": 356
+        },
+        "fyne": {
+         "fps": 4.3,
+         "first_frame_s": 1.14,
+         "cpu_ms_per_frame": 297.83,
+         "cpu_cores": 1.28,
+         "ram_mb": 472.1,
+         "gpu_ram_mb": 217.4,
+         "cpu_mhz": 4053,
+         "gpu_mhz": 338
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      }
+     }
+    }
+   }
+  },
+  {
    "file": "runs/2026-11-30-frameworks-cfe6f2159-MiTV-AYFR0.json",
    "kind": "frameworks",
    "started_at": "2026-11-30T02:59:21+00:00",
