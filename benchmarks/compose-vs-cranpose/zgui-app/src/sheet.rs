@@ -220,7 +220,9 @@ fn wall_rules() -> String {
     let tier = wall_tier(perf_data::launch().tier);
     let (label, value) = wall_text_size(tier.tile_height);
     let dot = wall_dot_size(tier.tile_height);
-    format!(
+    let padding = wall_padding(tier.tile_height);
+    let (label_line, value_line) = (label * 1.4, value * 1.4);
+    let mut css = format!(
         "{BASE}
 .page {{ background-color: {background}; }}
 .clock {{ height: {WALL_CLOCK_HEIGHT}px; flex-shrink: 0; padding: 0 8px; justify-content: center; }}
@@ -232,9 +234,9 @@ fn wall_rules() -> String {
     height: {tile_height}px;
     border-radius: {WALL_CORNER}px;
 }}
-.tile-label {{ position: absolute; font-size: {label}px; font-weight: 700; color: {ink}; }}
-.tile-dot {{ position: absolute; width: {dot}px; height: {dot}px; border-radius: {half}px; }}
-.tile-value {{ position: absolute; font-size: {value}px; color: {ink}; }}
+.tile-label {{ position: absolute; left: {padding}px; top: {padding}px; font-size: {label}px; font-weight: 700; color: {ink}; }}
+.tile-dot {{ position: absolute; left: {padding}px; top: {dot_top}px; width: {dot}px; height: {dot}px; border-radius: {half}px; }}
+.tile-value {{ position: absolute; left: {value_left}px; top: {value_top}px; font-size: {value}px; color: {ink}; }}
 .tiles {{ padding: {WALL_GAP}px; gap: {WALL_GAP}px; }}
 .line {{ flex-direction: row; gap: {WALL_GAP}px; }}
 ",
@@ -242,8 +244,24 @@ fn wall_rules() -> String {
         background = hex(WALL_BACKGROUND_RGB),
         tile_width = tier.tile_width,
         tile_height = tier.tile_height,
+        dot_top = padding + label_line + (value_line - dot) / 2.0,
+        value_left = padding + dot * 1.5,
+        value_top = padding + label_line,
         half = dot / 2.0,
-    )
+    );
+    for (index, rgb) in PALETTE_RGB.iter().enumerate() {
+        css.push_str(&format!(
+            ".wf{index} {{ background-color: {}; }}\n",
+            hex(*rgb)
+        ));
+    }
+    for (index, rgb) in CHIP_BACKGROUND_RGB.iter().enumerate() {
+        css.push_str(&format!(
+            ".wd{index} {{ background-color: {}; }}\n",
+            hex(*rgb)
+        ));
+    }
+    css
 }
 
 /// The sheet of the still wall.
@@ -274,7 +292,10 @@ pub(crate) fn wall() -> String {
 pub(crate) fn patchwork() -> String {
     let tier = wall_tier(perf_data::launch().tier);
     let (patch_width, patch_height) = crate::patchwork::patch_size();
+    let patch_tiles = PatchTiles::new(tier, patch_width, patch_height);
     let (label, _) = wall_text_size(tier.tile_height);
+    let padding = wall_padding(tier.tile_height);
+    let card_width = patchwork_reorder_width(patch_tiles.columns, tier.tile_width);
     let (double_width, double_height) = (
         patchwork_double(tier.tile_width),
         patchwork_double(tier.tile_height),
@@ -299,8 +320,14 @@ pub(crate) fn patchwork() -> String {
     padding: 0 {WALL_GAP}px;
     gap: {WALL_GAP}px;
 }}
-.card-head {{ border-radius: {WALL_CORNER}px; height: {tile_height}px; box-sizing: border-box; }}
-.card-title {{ font-weight: 700; color: {ink}; }}
+.card-head {{
+    border-radius: {WALL_CORNER}px;
+    width: {card_width}px;
+    height: {tile_height}px;
+    padding: {padding}px;
+    box-sizing: border-box;
+}}
+.card-title {{ font-size: {label}px; font-weight: 700; color: {ink}; }}
 .reorder {{
     flex-wrap: wrap;
     align-content: flex-start;
@@ -309,8 +336,8 @@ pub(crate) fn patchwork() -> String {
     box-sizing: border-box;
 }}
 .nest {{ width: {double_width}px; height: {double_height}px; flex-shrink: 0; }}
-.nest-level {{ flex: 1 1 0; min-height: 0; }}
-.nest-text {{ font-weight: 700; color: {ink}; }}
+.nest-level {{ flex: 1 1 0; min-height: 0; padding: {padding}px; }}
+.nest-text {{ font-size: {label}px; font-weight: 700; color: {ink}; }}
 .scroller {{ width: {patch_width}px; height: {patch_height}px; --zgui-scrollbar-thumb: transparent; --zgui-scrollbar-track: transparent; }}
 .scroll-row {{
     flex-direction: row;
@@ -331,6 +358,18 @@ pub(crate) fn patchwork() -> String {
         row = tier.tile_height + WALL_GAP,
         line = label * 1.4,
     );
+    for units in 1..=3 {
+        css.push_str(&format!(
+            ".rw{units} {{ width: {}px; }}\n",
+            patchwork_reorder_width(units, tier.tile_width)
+        ));
+    }
+    for (index, rgb) in GRADIENT_END_RGB.iter().enumerate() {
+        css.push_str(&format!(
+            ".card-bg{index} {{ background-color: {}; }}\n",
+            hex(*rgb)
+        ));
+    }
     for (index, rgb) in PALETTE_RGB.iter().enumerate() {
         css.push_str(&format!(
             ".pile{index} {{ background-color: {}; }}\n",
