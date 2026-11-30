@@ -12,6 +12,7 @@ import android.util.DisplayMetrics;
 import android.view.Choreographer;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
@@ -33,17 +34,19 @@ import android.widget.FrameLayout;
  * which Rust calls on the main thread.
  */
 public class CranposeInputMethodService extends InputMethodService
-        implements SurfaceHolder.Callback, Choreographer.FrameCallback {
+        implements SurfaceHolder.Callback2, Choreographer.FrameCallback {
     private static CranposeInputMethodService current;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable post = this::postFrame;
     private boolean framePosted;
     private boolean started;
+    private boolean surfaceValid;
     private SurfaceView surfaceView;
     private int bottomInset;
 
     private static native void nativeSurfaceChanged(Object surface, int width, int height, float density);
     private static native void nativeSurfaceDestroyed();
+    private static native boolean nativeSurfaceRedrawNeeded();
     private static native long nativeFrame(long frameTimeNanos);
     private static native void nativeTouch(int pointer, int phase, float x, float y);
     private static native void nativeEditor(
@@ -61,6 +64,7 @@ public class CranposeInputMethodService extends InputMethodService
 
     @Override
     public void onDestroy() {
+        surfaceValid = false;
         if (started) {
             nativeSurfaceDestroyed();
         }
@@ -79,6 +83,7 @@ public class CranposeInputMethodService extends InputMethodService
 
     @Override
     public View onCreateInputView() {
+        surfaceValid = false;
         FrameLayout frame = new FrameLayout(this);
         surfaceView = new SurfaceView(this) {
             @Override
@@ -114,6 +119,9 @@ public class CranposeInputMethodService extends InputMethodService
     public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
         resizeBoard();
+        if (started) {
+            requestFrame();
+        }
     }
 
     private void resizeBoard() {
@@ -142,6 +150,10 @@ public class CranposeInputMethodService extends InputMethodService
     @Override
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
+        if (started && isInputViewShown()) {
+            ensureSurfaceAttached();
+            nativeVisible(true);
+        }
         sendEditor(true);
     }
 
@@ -157,6 +169,7 @@ public class CranposeInputMethodService extends InputMethodService
     public void onWindowShown() {
         super.onWindowShown();
         if (started) {
+            ensureSurfaceAttached();
             nativeVisible(true);
             requestFrame();
         }
@@ -168,6 +181,20 @@ public class CranposeInputMethodService extends InputMethodService
             nativeVisible(false);
         }
         super.onWindowHidden();
+    }
+
+    private void ensureSurfaceAttached() {
+        if (surfaceValid || surfaceView == null) {
+            return;
+        }
+        SurfaceHolder holder = surfaceView.getHolder();
+        Surface surface = holder.getSurface();
+        int width = surfaceView.getWidth();
+        int height = surfaceView.getHeight();
+        if (surface != null && surface.isValid() && width > 0 && height > 0) {
+            surfaceValid = true;
+            nativeSurfaceChanged(surface, width, height, getResources().getDisplayMetrics().density);
+        }
     }
 
     // Whether the board should show a key for the next keyboard: Android
@@ -202,15 +229,29 @@ public class CranposeInputMethodService extends InputMethodService
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-        if (started) {
-            nativeSurfaceChanged(holder.getSurface(), width, height,
+        Surface surface = holder.getSurface();
+        if (started && surface != null && surface.isValid() && width > 0 && height > 0) {
+            surfaceValid = true;
+            nativeSurfaceChanged(surface, width, height,
                     getResources().getDisplayMetrics().density);
             requestFrame();
         }
     }
 
     @Override
+    public void surfaceRedrawNeeded(SurfaceHolder holder) {
+        if (!started) {
+            return;
+        }
+        ensureSurfaceAttached();
+        if (surfaceValid && nativeSurfaceRedrawNeeded()) {
+            requestFrame();
+        }
+    }
+
+    @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
+        surfaceValid = false;
         if (started) {
             nativeSurfaceDestroyed();
         }

@@ -132,6 +132,14 @@ impl GuestView {
         }
     }
 
+    /// Marks the target surface dirty so the next visible frame paints even
+    /// when the composition itself did not change (for example after swapchain
+    /// recreation, surface reconfiguration or a platform redraw request).
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.shell.mark_dirty();
+    }
+
     /// What the view asks its host for: the shell's schedule while visible,
     /// and nothing while hidden, as a hidden view neither updates nor draws.
     pub fn frame_schedule(&self) -> FrameSchedule {

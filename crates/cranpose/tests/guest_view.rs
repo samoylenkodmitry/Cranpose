@@ -211,3 +211,86 @@ fn linear(byte: u8, srgb: bool) -> f32 {
         ((value + 0.055) / 1.055).powf(2.4)
     }
 }
+
+#[test]
+fn mark_dirty_repaints_fresh_surface_without_size_or_visibility_change() {
+    let held: Rc<OnceCell<GpuContext>> = Rc::new(OnceCell::new());
+    let keep = Rc::clone(&held);
+    let _host = AppLauncher::new()
+        .create_embedded_view(16, 16, 1.0, move || {
+            if let Some(gpu) = gpu_context() {
+                keep.get_or_init(|| gpu);
+            }
+        })
+        .expect("GPU embedded component");
+    let gpu = held.get().expect("a GPU context").clone();
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let side = 32;
+    let mut guest = GuestView::new(
+        &AppSettings::default(),
+        &gpu,
+        format,
+        side,
+        side,
+        1.0,
+        || {
+            Box(
+                Modifier::empty()
+                    .fill_max_size()
+                    .background(Color(0.2, 0.7, 0.9, 1.0)),
+                BoxSpec::default(),
+                || {},
+            );
+        },
+    )
+    .expect("guest view");
+    let make_target = |label| {
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        (texture, view)
+    };
+    let (first_tex, first_view) = make_target("first");
+    draw_until_settled(&mut guest, |guest| {
+        guest.draw(&first_tex, &first_view).expect("first frame");
+        guest.shell().needs_redraw()
+    });
+    assert!(
+        !guest.draw(&first_tex, &first_view).expect("idle frame"),
+        "settled view draws nothing while nothing changed"
+    );
+
+    // Same size, same density and already visible (as when Android replaces a
+    // keyboard SurfaceView across an app switch while the IME stays open):
+    // mark_dirty must force a full paint into the fresh blank target.
+    let (fresh_tex, fresh_view) = make_target("fresh");
+    assert!(!guest.resize(side, side, 1.0).expect("same-size resize"));
+    guest.set_visible(true);
+    guest.shell().renderer().note_surface_reconfigured();
+    guest.shell().renderer().release_kept_copy();
+    guest.mark_dirty();
+    assert!(
+        guest
+            .draw(&fresh_tex, &fresh_view)
+            .expect("repainted frame"),
+        "mark_dirty must redraw into a freshly allocated target"
+    );
+    let pixels = read_texture(&gpu, &fresh_tex);
+    let middle = pixel(&pixels, side, 16, 16);
+    assert!(
+        middle[1] > 140 && middle[2] > 200 && middle[3] == 255,
+        "fresh target stayed blank instead of painting scene: {middle:?}"
+    );
+}

@@ -317,6 +317,15 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodServi
 
 #[doc(hidden)]
 #[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodService_nativeSurfaceRedrawNeeded(
+    _env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+) -> jboolean {
+    with_keyboard(KeyboardState::redraw_needed)
+}
+
+#[doc(hidden)]
+#[unsafe(no_mangle)]
 pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodService_nativeFrame(
     _env: EnvUnowned<'_>,
     _class: JClass<'_>,
