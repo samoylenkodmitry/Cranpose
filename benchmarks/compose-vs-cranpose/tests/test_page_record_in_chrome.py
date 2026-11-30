@@ -6,6 +6,7 @@ or one on the path); skipped without one."""
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,7 @@ def tied_chrome(arguments):
     from_chrome, replies = os.pipe()
 
     def wire():
+        os.setsid()
         os.dup2(commands, 3)
         os.dup2(replies, 4)
 
@@ -70,10 +72,23 @@ def tied_chrome(arguments):
     return browser, (to_chrome, from_chrome)
 
 
+def stop_chrome(browser, pipe):
+    """Stops Chrome and its helper subprocesses before its profile directory is removed."""
+    try:
+        os.killpg(browser.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        browser.kill()
+    browser.wait(timeout=10)
+    for end in pipe:
+        os.close(end)
+
+
 @unittest.skipUnless(chrome(), 'no Chrome or Chromium')
 class PageRecordInChromeTest(unittest.TestCase):
     def test_a_page_that_stops_asking_for_frames_and_loses_its_context_says_so(self):
-        folder = tempfile.TemporaryDirectory()
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
         (Path(folder.name) / 'app').mkdir()
         (Path(folder.name) / 'app' / 'index.html').write_text(PAGE)
@@ -82,10 +97,7 @@ class PageRecordInChromeTest(unittest.TestCase):
         self.addCleanup(server.server.shutdown)
         since, started = server.mark(), time.monotonic()
         browser, pipe = tied_chrome([f'--user-data-dir={folder.name}/profile', f'{server.base}/app/index.html'])
-        for end in pipe:
-            self.addCleanup(os.close, end)
-        self.addCleanup(browser.wait, 10)
-        self.addCleanup(browser.kill)
+        self.addCleanup(stop_chrome, browser, pipe)
         server.wait_for('PERF first_frame', 60, since)
         # Two beats after the context's loss.
         deadline = time.monotonic() + 30

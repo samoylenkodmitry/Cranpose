@@ -29,7 +29,7 @@ sys.path.insert(0, str(BENCHMARK / 'tests'))
 import browser  # noqa: E402
 import measure  # noqa: E402
 import versions  # noqa: E402
-from test_page_record_in_chrome import chrome, tied_chrome  # noqa: E402
+from test_page_record_in_chrome import chrome, stop_chrome, tied_chrome  # noqa: E402
 
 
 def _load(name):
@@ -235,7 +235,7 @@ class HarnessLaunchTitleTest(unittest.TestCase):
 @unittest.skipUnless(chrome(), 'no Chrome or Chromium')
 class WebViewTitleInChromeTest(unittest.TestCase):
     def test_perf_script_sets_document_title_before_first_frame(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             root = Path(tmp)
             (root / 'web').mkdir()
             (root / 'web' / 'index.html').write_text(TITLE_PROBE_PAGE)
@@ -257,10 +257,7 @@ class WebViewTitleInChromeTest(unittest.TestCase):
                         line = server.wait_for('PERF title ', 30, since)
                         self.assertEqual(line, f'PERF title {expected}')
                     finally:
-                        proc.kill()
-                        proc.wait(timeout=10)
-                        for fd in pipe:
-                            os.close(fd)
+                        stop_chrome(proc, pipe)
 
 
 class LiveAppWindowTitleTest(unittest.TestCase):
