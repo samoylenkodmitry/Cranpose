@@ -30,15 +30,22 @@ const VERTICAL: [VerticalAlignment; 3] = [
     VerticalAlignment::Bottom,
 ];
 
-// The two bits of `place` among `places`, 0 for `None`.
-fn bits<T: PartialEq>(places: &[T; 3], place: Option<T>) -> u32 {
-    place.map_or(0, |place| {
-        places
-            .iter()
-            .zip(1..)
-            .find_map(|(known, bits)| (*known == place).then_some(bits))
-            .unwrap_or(0)
-    })
+const fn horizontal_bits(place: Option<HorizontalAlignment>) -> u32 {
+    match place {
+        None => 0,
+        Some(HorizontalAlignment::Start) => 1,
+        Some(HorizontalAlignment::CenterHorizontally) => 2,
+        Some(HorizontalAlignment::End) => 3,
+    }
+}
+
+const fn vertical_bits(place: Option<VerticalAlignment>) -> u32 {
+    match place {
+        None => 0,
+        Some(VerticalAlignment::Top) => 1,
+        Some(VerticalAlignment::CenterVertically) => 2,
+        Some(VerticalAlignment::Bottom) => 3,
+    }
 }
 
 // The place the bits at `field` of `word` name among `places`.
@@ -49,7 +56,7 @@ fn place<T: Copy>(places: &[T; 3], word: u32, field: u32) -> Option<T> {
 }
 
 impl AlignmentElement {
-    pub(crate) fn box_alignment(alignment: Alignment) -> Self {
+    pub(crate) const fn box_alignment(alignment: Alignment) -> Self {
         Self {
             box_alignment: Some(alignment),
             column_alignment: None,
@@ -58,7 +65,7 @@ impl AlignmentElement {
         }
     }
 
-    pub(crate) fn column_alignment(alignment: HorizontalAlignment) -> Self {
+    pub(crate) const fn column_alignment(alignment: HorizontalAlignment) -> Self {
         Self {
             box_alignment: None,
             column_alignment: Some(alignment),
@@ -67,7 +74,7 @@ impl AlignmentElement {
         }
     }
 
-    pub(crate) fn row_alignment(alignment: VerticalAlignment) -> Self {
+    pub(crate) const fn row_alignment(alignment: VerticalAlignment) -> Self {
         Self {
             box_alignment: None,
             column_alignment: None,
@@ -76,13 +83,26 @@ impl AlignmentElement {
         }
     }
 
-    pub(crate) fn row_baseline() -> Self {
+    pub(crate) const fn row_baseline() -> Self {
         Self {
             box_alignment: None,
             column_alignment: None,
             row_alignment: None,
             row_baseline: true,
         }
+    }
+
+    pub(crate) const fn const_word(&self) -> u32 {
+        let (box_h, box_v) = match self.box_alignment {
+            Some(alignment) => (Some(alignment.horizontal), Some(alignment.vertical)),
+            None => (None, None),
+        };
+        let places = horizontal_bits(box_h)
+            | (vertical_bits(box_v) << PLACE_BITS)
+            | (horizontal_bits(self.column_alignment) << (2 * PLACE_BITS))
+            | (vertical_bits(self.row_alignment) << (3 * PLACE_BITS));
+        let baseline = if self.row_baseline { BASELINE } else { 0 };
+        places | baseline
     }
 
     pub(crate) fn in_box(&self) -> Option<Alignment> {
@@ -108,19 +128,7 @@ impl PlainElement for AlignmentElement {
         NodeCapabilities::LAYOUT.union(NodeCapabilities::PARENT_DATA);
 
     fn to_words(&self, words: &mut [u32]) {
-        let in_box = self.box_alignment;
-        let fields = [
-            bits(&HORIZONTAL, in_box.map(|alignment| alignment.horizontal)),
-            bits(&VERTICAL, in_box.map(|alignment| alignment.vertical)),
-            bits(&HORIZONTAL, self.column_alignment),
-            bits(&VERTICAL, self.row_alignment),
-        ];
-        let places = fields
-            .iter()
-            .zip(0..)
-            .fold(0, |word, (bits, field)| word | bits << (field * PLACE_BITS));
-        let baseline = if self.row_baseline { BASELINE } else { 0 };
-        words.copy_from_slice(&[places | baseline]);
+        words.copy_from_slice(&[self.const_word()]);
     }
 
     #[inline]

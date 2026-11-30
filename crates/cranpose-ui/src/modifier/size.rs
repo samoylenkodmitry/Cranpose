@@ -1,8 +1,10 @@
-use cranpose_foundation::plain_element;
 use cranpose_ui_layout::IntrinsicSize;
 
-use super::{DimensionConstraint, Modifier, Size, inspector_metadata};
-use crate::modifier_nodes::{IntrinsicSizeElement, SizeElement};
+use super::{
+    DimensionConstraint, Modifier, Size, inspector_metadata,
+    packed::{IntrinsicSpec, Plain, SizeSpec},
+};
+use crate::modifier_nodes::SizeElement;
 
 impl Modifier {
     /// Declare the preferred size of the content to be exactly `size`.
@@ -16,13 +18,12 @@ impl Modifier {
     pub fn size(self, size: Size) -> Self {
         let width = size.width;
         let height = size.height;
-        let modifier =
-            Self::from_dyn_element(plain_element(&SizeElement::new(Some(width), Some(height))))
-                .with_inspector_metadata(inspector_metadata("size", move |info| {
-                    info.add_dimension("width", DimensionConstraint::Points(width));
-                    info.add_dimension("height", DimensionConstraint::Points(height));
-                }));
-        self.then(modifier)
+        self.push_plain_inspected(&Plain::Size(SizeSpec::Exact(width, height)), move || {
+            inspector_metadata("size", move |info| {
+                info.add_dimension("width", DimensionConstraint::Points(width));
+                info.add_dimension("height", DimensionConstraint::Points(height));
+            })
+        })
     }
 
     /// Declare the preferred size of the content to be exactly `width`dp by `height`dp.
@@ -43,11 +44,11 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().width(100.0).height(200.0)`
     pub fn width(self, width: f32) -> Self {
-        let modifier = Self::from_dyn_element(plain_element(&SizeElement::new(Some(width), None)))
-            .with_inspector_metadata(inspector_metadata("width", move |info| {
+        self.push_plain_inspected(&Plain::Size(SizeSpec::Width(width)), move || {
+            inspector_metadata("width", move |info| {
                 info.add_dimension("width", DimensionConstraint::Points(width));
-            }));
-        self.then(modifier)
+            })
+        })
     }
 
     /// Declare the preferred height of the content to be exactly `height`dp.
@@ -59,35 +60,39 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().width(100.0).height(200.0)`
     pub fn height(self, height: f32) -> Self {
-        let modifier = Self::from_dyn_element(plain_element(&SizeElement::new(None, Some(height))))
-            .with_inspector_metadata(inspector_metadata("height", move |info| {
+        self.push_plain_inspected(&Plain::Size(SizeSpec::Height(height)), move || {
+            inspector_metadata("height", move |info| {
                 info.add_dimension("height", DimensionConstraint::Points(height));
-            }));
-        self.then(modifier)
+            })
+        })
     }
 
     /// Declare the width of the content based on its intrinsic size.
     ///
     /// Matches Kotlin: `Modifier.width(IntrinsicSize)`
     pub fn width_intrinsic(self, intrinsic: IntrinsicSize) -> Self {
-        let modifier =
-            Self::from_dyn_element(plain_element(&IntrinsicSizeElement::width(intrinsic)))
-                .with_inspector_metadata(inspector_metadata("widthIntrinsic", move |info| {
+        self.push_plain_inspected(
+            &Plain::Intrinsic(IntrinsicSpec::Width(intrinsic)),
+            move || {
+                inspector_metadata("widthIntrinsic", move |info| {
                     info.add_dimension("width", DimensionConstraint::Intrinsic(intrinsic));
-                }));
-        self.then(modifier)
+                })
+            },
+        )
     }
 
     /// Declare the height of the content based on its intrinsic size.
     ///
     /// Matches Kotlin: `Modifier.height(IntrinsicSize)`
     pub fn height_intrinsic(self, intrinsic: IntrinsicSize) -> Self {
-        let modifier =
-            Self::from_dyn_element(plain_element(&IntrinsicSizeElement::height(intrinsic)))
-                .with_inspector_metadata(inspector_metadata("heightIntrinsic", move |info| {
+        self.push_plain_inspected(
+            &Plain::Intrinsic(IntrinsicSpec::Height(intrinsic)),
+            move || {
+                inspector_metadata("heightIntrinsic", move |info| {
                     info.add_dimension("height", DimensionConstraint::Intrinsic(intrinsic));
-                }));
-        self.then(modifier)
+                })
+            },
+        )
     }
 
     /// Declare the size of the content to be exactly `size`, ignoring incoming constraints.
@@ -98,14 +103,13 @@ impl Modifier {
     ///
     /// Matches Kotlin: `Modifier.requiredSize(size: Dp)`
     pub fn required_size(self, size: Size) -> Self {
-        let modifier = Self::from_dyn_element(plain_element(&SizeElement::with_constraints(
+        self.push_plain(&Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
             Some(size.width),
             Some(size.width),
             Some(size.height),
             Some(size.height),
             false,
-        )));
-        self.then(modifier)
+        ))))
     }
 
     /// Declare the width of the content to be exactly `width`, ignoring
@@ -113,14 +117,13 @@ impl Modifier {
     ///
     /// Matches Kotlin: `Modifier.requiredWidth(width: Dp)`
     pub fn required_width(self, width: f32) -> Self {
-        let modifier = Self::from_dyn_element(plain_element(&SizeElement::with_constraints(
+        self.push_plain(&Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
             Some(width),
             Some(width),
             None,
             None,
             false,
-        )));
-        self.then(modifier)
+        ))))
     }
 
     /// Declare the height of the content to be exactly `height`, ignoring
@@ -128,14 +131,13 @@ impl Modifier {
     ///
     /// Matches Kotlin: `Modifier.requiredHeight(height: Dp)`
     pub fn required_height(self, height: f32) -> Self {
-        let modifier = Self::from_dyn_element(plain_element(&SizeElement::with_constraints(
+        self.push_plain(&Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
             None,
             None,
             Some(height),
             Some(height),
             false,
-        )));
-        self.then(modifier)
+        ))))
     }
 
     /// Keep the width of the content between `min` and `max`, as far as the
@@ -145,17 +147,20 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().width_in(48.0, f32::INFINITY)`
     pub fn width_in(self, min: f32, max: f32) -> Self {
-        let modifier = Self::from_dyn_element(plain_element(&SizeElement::with_constraints(
-            bound(min),
-            bound(max),
-            None,
-            None,
-            true,
-        )))
-        .with_inspector_metadata(inspector_metadata("widthIn", move |info| {
-            info.add_dimension("minWidth", DimensionConstraint::Points(min));
-        }));
-        self.then(modifier)
+        self.push_plain_inspected(
+            &Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
+                bound(min),
+                bound(max),
+                None,
+                None,
+                true,
+            ))),
+            move || {
+                inspector_metadata("widthIn", move |info| {
+                    info.add_dimension("minWidth", DimensionConstraint::Points(min));
+                })
+            },
+        )
     }
 
     /// Keep the height of the content between `min` and `max`, as far as the
@@ -168,17 +173,20 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().height_in(24.0, f32::INFINITY)`
     pub fn height_in(self, min: f32, max: f32) -> Self {
-        let modifier = Self::from_dyn_element(plain_element(&SizeElement::with_constraints(
-            None,
-            None,
-            bound(min),
-            bound(max),
-            true,
-        )))
-        .with_inspector_metadata(inspector_metadata("heightIn", move |info| {
-            info.add_dimension("minHeight", DimensionConstraint::Points(min));
-        }));
-        self.then(modifier)
+        self.push_plain_inspected(
+            &Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
+                None,
+                None,
+                bound(min),
+                bound(max),
+                true,
+            ))),
+            move || {
+                inspector_metadata("heightIn", move |info| {
+                    info.add_dimension("minHeight", DimensionConstraint::Points(min));
+                })
+            },
+        )
     }
 
     /// Keep the size of the content between `min` and `max` on each side, as
@@ -189,18 +197,21 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().size_in(Size::new(24.0, 24.0), Size::new(f32::INFINITY, 40.0))`
     pub fn size_in(self, min: Size, max: Size) -> Self {
-        let modifier = Self::from_dyn_element(plain_element(&SizeElement::with_constraints(
-            bound(min.width),
-            bound(max.width),
-            bound(min.height),
-            bound(max.height),
-            true,
-        )))
-        .with_inspector_metadata(inspector_metadata("sizeIn", move |info| {
-            info.add_dimension("minWidth", DimensionConstraint::Points(min.width));
-            info.add_dimension("minHeight", DimensionConstraint::Points(min.height));
-        }));
-        self.then(modifier)
+        self.push_plain_inspected(
+            &Plain::Size(SizeSpec::Full(SizeElement::with_constraints(
+                bound(min.width),
+                bound(max.width),
+                bound(min.height),
+                bound(max.height),
+                true,
+            ))),
+            move || {
+                inspector_metadata("sizeIn", move |info| {
+                    info.add_dimension("minWidth", DimensionConstraint::Points(min.width));
+                    info.add_dimension("minHeight", DimensionConstraint::Points(min.height));
+                })
+            },
+        )
     }
 }
 

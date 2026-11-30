@@ -254,9 +254,12 @@ impl ModifierChainHandle {
     pub(crate) fn update_elements_in_place(
         &mut self,
         modifier: &Modifier,
+        elements: &[cranpose_foundation::DynModifierElement],
         update: InPlaceUpdate,
         context: &mut BasicModifierNodeContext,
     ) -> bool {
+        #[cfg(not(feature = "inspection"))]
+        let _: &Modifier = modifier;
         // A chain that reads modifier locals syncs them on every update.
         if self
             .chain
@@ -266,8 +269,8 @@ impl ModifierChainHandle {
             return false;
         }
         let updated = self.chain.update_entries_in_place(
-            modifier.iter_elements(),
-            modifier.element_count(),
+            elements.iter(),
+            elements.len(),
             update.elements,
             context,
         );
@@ -291,18 +294,18 @@ impl ModifierChainHandle {
         self.chain.invalidate_last(context);
     }
 
-    // Reconciles the chain with `modifier` and an optional stack-held text
+    // Reconciles the chain with `elements` and an optional stack-held text
     // tail element, its nodes asking `context` for what they invalidate.
     // Returns the invalidations of its modifier locals.
     pub(crate) fn update_with_resolver_and_tail(
         &mut self,
         modifier: &Modifier,
+        elements: &[cranpose_foundation::DynModifierElement],
         text_tail: Option<&mut Option<TextModifierElement>>,
         resolver: &mut ModifierLocalAncestorResolver<'_>,
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
         self.revision = PackedU64::new(next_revision());
-        let elements = modifier.as_elements();
         if let Some(text) = text_tail.and_then(Option::take) {
             self.chain
                 .update_from_slice_with_tail(elements, text, context);
@@ -339,7 +342,9 @@ impl ModifierChainHandle {
         resolver: &mut ModifierLocalAncestorResolver<'_>,
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
-        self.update_with_resolver_and_tail(modifier, None, resolver, context)
+        modifier.with_elements(|elements| {
+            self.update_with_resolver_and_tail(modifier, elements, None, resolver, context)
+        })
     }
 
     /// Enables or disables per-handle modifier debug logging.
@@ -400,7 +405,7 @@ impl ModifierChainHandle {
 
     // Whether the chain holds `modifier`'s elements, as `rule` compares them.
     pub(crate) fn holds(&self, modifier: &Modifier, rule: ElementMatch) -> bool {
-        element_match::elements_match(self.chain.held_elements(), modifier.as_elements(), rule)
+        element_match::elements_match(self.chain.held_elements(), modifier, rule)
     }
 
     // The node after `modifier`'s elements, when the chain holds them, as
@@ -411,19 +416,21 @@ impl ModifierChainHandle {
                 .then(|| self.chain.get_node_rc(0))
                 .flatten();
         }
-        let elements = modifier.as_elements();
         element_match::elements_match_but_last(
             self.chain.held_elements(),
-            elements,
+            modifier,
             ElementMatch::Equal,
         )
-        .then(|| self.chain.get_node_rc(elements.len()))
+        .then(|| self.chain.get_node_rc(modifier.element_count()))
         .flatten()
     }
 
-    // How `modifier`'s elements compare with the chain's, for a set of it.
-    pub(crate) fn match_for_set(&self, modifier: &Modifier) -> element_match::SetMatch {
-        element_match::match_for_set(self.chain.held_elements(), modifier)
+    // How `elements` compare with the chain's, for a set of them.
+    pub(crate) fn match_elements_for_set(
+        &self,
+        elements: &[cranpose_foundation::DynModifierElement],
+    ) -> element_match::SetMatch {
+        element_match::match_elements_for_set(self.chain.held_elements(), elements)
     }
 
     // A modifier of the chain's elements, equal to the one the chain was last

@@ -631,6 +631,7 @@ dependencies = [
  "cranpose-platform-desktop-winit",
  "cranpose-platform-web",
  "cranpose-render-common",
+ "cranpose-render-pixels",
  "cranpose-render-wgpu",
  "cranpose-services",
  "cranpose-text",

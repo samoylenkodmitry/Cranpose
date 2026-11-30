@@ -42,7 +42,7 @@ impl SizeElement {
     /// Creates an element with the given widths and heights, in logical pixels. A `None` bound is
     /// left open. When `enforce_incoming` is true, the incoming constraints take precedence over
     /// these bounds.
-    pub fn with_constraints(
+    pub const fn with_constraints(
         min_width: Option<f32>,
         max_width: Option<f32>,
         min_height: Option<f32>,
@@ -55,14 +55,33 @@ impl SizeElement {
         } else {
             0
         };
-        let bounds = [min_width, max_width, min_height, max_height];
-        for (slot, bound) in bounds.into_iter().enumerate() {
-            if let Some(value) = bound {
-                values[slot] = value;
-                flags |= 1 << slot;
-            }
+        if let Some(value) = min_width {
+            values[0] = value;
+            flags |= 1 << 0;
+        }
+        if let Some(value) = max_width {
+            values[1] = value;
+            flags |= 1 << 1;
+        }
+        if let Some(value) = min_height {
+            values[2] = value;
+            flags |= 1 << 2;
+        }
+        if let Some(value) = max_height {
+            values[3] = value;
+            flags |= 1 << 3;
         }
         Self { values, flags }
+    }
+
+    pub(crate) const fn const_words(&self) -> [u32; 5] {
+        [
+            self.values[0].to_bits(),
+            self.values[1].to_bits(),
+            self.values[2].to_bits(),
+            self.values[3].to_bits(),
+            self.flags,
+        ]
     }
 
     fn bound(&self, slot: usize) -> Option<f32> {

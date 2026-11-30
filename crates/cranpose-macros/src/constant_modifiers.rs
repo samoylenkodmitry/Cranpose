@@ -60,6 +60,18 @@ pub(crate) const PURE_BUILDERS: &[&str] = &[
     "wrap_content_width",
 ];
 
+// Pure builders that cannot be evaluated through `__ConstModifier`: boxed
+// elements and `weight_with_fill`.
+const NON_CONST_PURE_BUILDERS: &[&str] = &[
+    "border",
+    "weight_with_fill",
+    "wrap_content_height",
+    "wrap_content_size",
+    "wrap_content_width",
+];
+
+const MAX_CONST_PACKED_BUILDERS: usize = 4;
+
 // Pure builders whose element is boxed in an `Rc` rather than carried by
 // value: keeping a constant prefix that holds one avoids rebuilding that `Rc`
 // even when later builders in the chain are dynamic.
@@ -118,14 +130,15 @@ enum DynamicSuffix {
 }
 
 impl Keeper<'_> {
-    /// `chain`, a modifier chain of constants, kept under a key of its own.
-    fn kept(&mut self, chain: Expr) -> Expr {
+    // `chain`, a modifier chain of constants, kept under a key of its own,
+    // or evaluated as a `const` packed value when every builder is const-packable.
+    fn kept(&mut self, chain: &Expr) -> Expr {
         let index = self.next_index;
         self.next_index += 1;
         let core_path = self.core_path;
         let ui_path = self.ui_path;
         let key = syn::Ident::new("__CRANPOSE_CONSTANT_KEY", Span::mixed_site());
-        syn::parse_quote! {
+        let kept_call: Expr = syn::parse_quote! {
             #ui_path::__kept_modifier(
                 {
                     const #key: #core_path::Key =
@@ -134,7 +147,25 @@ impl Keeper<'_> {
                 },
                 || #chain,
             )
+        };
+        if let Some(const_chain) = rewrite_const_chain(chain, ui_path) {
+            let value = syn::Ident::new("__CRANPOSE_CONST_MODIFIER", Span::mixed_site());
+            return syn::parse_quote! {
+                {
+                    const #value: ::core::option::Option<#ui_path::Modifier> =
+                        #const_chain.into_modifier();
+                    match #value {
+                        ::core::option::Option::Some(modifier)
+                            if !#ui_path::__modifier_inspector_enabled() =>
+                        {
+                            modifier
+                        }
+                        _ => #kept_call,
+                    }
+                }
+            };
         }
+        kept_call
     }
     // Walks a dynamic `Modifier::empty()...` chain without lifting a constant
     // prefix made solely of plain builders when a non-empty suffix follows
@@ -150,8 +181,7 @@ impl Keeper<'_> {
                 let keep = chain_has_boxed_builder(current)
                     || (matches!(suffix, DynamicSuffix::MaybeEmpty) && builders >= 2);
                 if keep {
-                    let chain = std::mem::replace(current, Expr::Verbatim(TokenStream2::new()));
-                    *current = self.kept(chain);
+                    *current = self.kept(current);
                 }
                 return;
             }
@@ -176,13 +206,11 @@ impl VisitMut for Keeper<'_> {
             // A const block takes no calls, and a macro shows no expressions.
             Expr::Const(_) | Expr::Macro(_) => {}
             _ if is_constant_chain(expr) => {
-                let chain = std::mem::replace(expr, Expr::Verbatim(TokenStream2::new()));
-                *expr = self.kept(chain);
+                *expr = self.kept(expr);
             }
             _ => match take_constant_tail(expr) {
                 Some(mut head) => {
-                    let tail = std::mem::replace(expr, Expr::Verbatim(TokenStream2::new()));
-                    let tail = self.kept(tail);
+                    let tail = self.kept(expr);
                     // The head's arguments read variables, and may hold
                     // chains or closures of their own.
                     self.visit_dynamic_chain(&mut head, DynamicSuffix::AlwaysNonEmpty);
@@ -219,6 +247,31 @@ fn chain_has_boxed_builder(expr: &Expr) -> bool {
         current = &call.receiver;
     }
     false
+}
+
+fn rewrite_const_chain(expr: &Expr, ui_path: &TokenStream2) -> Option<Expr> {
+    let mut count = 0;
+    let mut current = expr;
+    while let Expr::MethodCall(call) = current {
+        if NON_CONST_PURE_BUILDERS.contains(&call.method.to_string().as_str()) {
+            return None;
+        }
+        count += 1;
+        if count > MAX_CONST_PACKED_BUILDERS {
+            return None;
+        }
+        current = &call.receiver;
+    }
+    if count == 0 {
+        return None;
+    }
+    let mut rewritten = expr.clone();
+    let mut cursor = &mut rewritten;
+    while let Expr::MethodCall(call) = cursor {
+        cursor = &mut call.receiver;
+    }
+    *cursor = syn::parse_quote! { #ui_path::__ConstModifier::empty() };
+    Some(rewritten)
 }
 
 /// Whether `expr` is `Modifier::empty()` followed by builders of

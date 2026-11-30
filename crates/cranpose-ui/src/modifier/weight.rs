@@ -1,7 +1,4 @@
-use cranpose_foundation::plain_element;
-
-use super::{Modifier, inspector_metadata};
-use crate::modifier_nodes::WeightElement;
+use super::{Modifier, inspector_metadata, packed::Plain};
 
 impl Modifier {
     /// Gives this child a share of the space that the unweighted children leave on the main axis of
@@ -13,12 +10,12 @@ impl Modifier {
 
     /// Like [`Self::weight`]. With `fill` set to false the child may be smaller than its share.
     pub fn weight_with_fill(self, weight: f32, fill: bool) -> Self {
-        let modifier = Self::from_dyn_element(plain_element(&WeightElement::new(weight, fill)))
-            .with_inspector_metadata(inspector_metadata("weight", move |info| {
+        self.push_plain_inspected(&Plain::Weight { weight, fill }, move || {
+            inspector_metadata("weight", move |info| {
                 info.add_property("weight", weight.to_string());
                 info.add_property("fill", fill.to_string());
-            }));
-        self.then(modifier)
+            })
+        })
     }
 
     /// Same as [`Self::weight_with_fill`], for a child of a `Column`.

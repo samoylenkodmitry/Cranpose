@@ -227,7 +227,7 @@ pub use modal::{
     ModalRegistration, clear_modals, dispatch_modal_back, local_modal_depth, modal_depth,
 };
 #[doc(hidden)]
-pub use modifier::__kept_modifier;
+pub use modifier::{__ConstModifier, __kept_modifier, __modifier_inspector_enabled};
 pub use modifier::{
     BlendMode, Brush, Color, CompositingStrategy, CornerRadii, DpOffset, DragAndDropEvent,
     DragAndDropOutcome, DragAndDropPayload, DragAndDropPoint, DragAndDropSource,

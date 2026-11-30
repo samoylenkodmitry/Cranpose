@@ -23,24 +23,33 @@ impl LayoutNode {
 
     /// Replaces the node's modifier and updates its modifier chain, invalidating the work that the
     /// change affects.
+    #[inline(never)]
     pub fn set_modifier(&mut self, modifier: Modifier) {
         self.record_source_trace();
+        // Unpack a packed modifier once for both the match check and any sync.
+        modifier.with_elements(|elements| self.set_modifier_elements(&modifier, elements));
+    }
+
+    fn set_modifier_elements(
+        &mut self,
+        modifier: &Modifier,
+        elements: &[cranpose_foundation::DynModifierElement],
+    ) {
+        let reads_locals = self
+            .modifier_capabilities()
+            .contains(NodeCapabilities::MODIFIER_LOCALS);
         // An equal modifier leaves every element's node as it was. Only a
         // chain reading modifier locals resyncs, since its parent may now
         // provide others.
-        let matched = self.modifier_chain.match_for_set(&modifier);
-        if matched.equal
-            && !self
-                .modifier_capabilities()
-                .contains(NodeCapabilities::MODIFIER_LOCALS)
-        {
+        let matched = self.modifier_chain.match_elements_for_set(elements);
+        if matched.equal && !reads_locals {
             return;
         }
         // A change only in elements nothing else reads, as a ticker's text
         // or an animated size, keeps the slices the chain gave.
         let update = matched.in_place;
         let modifier_changed = update.is_some() || !matched.structural;
-        self.sync_modifier_chain(&modifier, update, None);
+        self.sync_modifier_chain_elements(modifier, elements, update, None);
         if modifier_changed {
             self.parts.cache().clear();
             self.request_semantics_update();
@@ -89,6 +98,21 @@ impl LayoutNode {
         in_place: Option<InPlaceUpdate>,
         text_tail: Option<&mut Option<TextModifierElement>>,
     ) -> bool {
+        modifier.with_elements(|elements| {
+            self.sync_modifier_chain_elements(modifier, elements, in_place, text_tail)
+        })
+    }
+
+    // Reconciles the chain with already-unpacked `elements` and an optional
+    // stack-held text tail.
+    #[inline(never)]
+    fn sync_modifier_chain_elements(
+        &mut self,
+        modifier: &Modifier,
+        elements: &[cranpose_foundation::DynModifierElement],
+        in_place: Option<InPlaceUpdate>,
+        text_tail: Option<&mut Option<TextModifierElement>>,
+    ) -> bool {
         let prev_caps = self.modifier_capabilities();
         let prev_len = self.modifier_chain.chain().len();
         let start_parent = self.parent();
@@ -100,13 +124,14 @@ impl LayoutNode {
         let mut context = self.modifier_chain.context(self.id.get());
         let in_place = in_place.is_some_and(|update| {
             self.modifier_chain
-                .update_elements_in_place(modifier, update, &mut context)
+                .update_elements_in_place(modifier, elements, update, &mut context)
         });
         let modifier_local_invalidations = if in_place {
             ModifierInvalidations::new()
         } else {
             self.modifier_chain.update_with_resolver_and_tail(
                 modifier,
+                elements,
                 text_tail,
                 &mut resolver,
                 &mut context,

@@ -58,13 +58,18 @@
 # the copied budgets of feed, movable-lazy and movable-context-menu, were
 # lowered after TextNodeModifier owned take and dynamic-chain prefix-lift removal
 # on main 6e8099b16.
+# The malloc budgets of wall-t20-start (and group:modifiers), patchwork-t17,
+# gauntlet-t16, gauntlet-t12, feed, ticker, ticker-present, grid, grid-layer,
+# deep, deep-layer, dashboard, movable-lazy and movable-heavy, and the copied
+# budgets of gauntlet-t12, dashboard and movable-context-menu, were lowered
+# after the 32 B packed Modifier and const packed chains on main bc0f0a98a.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
 wall-t20         copied                        484          0
 wall-t20         realloc_bytes                  68          0
-wall-t20-start   malloc                       9.32       0.01
+wall-t20-start   malloc                       9.13       0.01
 wall-t20-start   realloc                      0.03       0.00
 wall-t20-start   live                         8.93       0.01
 wall-t20-start   copied                         77          0
@@ -72,36 +77,36 @@ wall-t20-start   realloc_bytes                 835          0
 wall-t20-start   group:node                   2.00       0.00
 wall-t20-start   group:parent-lists           1.60       0.00
 wall-t20-start   group:policies               0.00       0.00
-wall-t20-start   group:modifiers              4.00       0.00
+wall-t20-start   group:modifiers              3.80       0.00
 wall-t20-start   group:text                   1.05       0.01
 wall-t20-start   group:app                    0.40       0.00
 wall-t20-start   group:other                  0.31       0.00
-patchwork-t17    malloc                    8725.08       3.58
+patchwork-t17    malloc                    8527.18       3.58
 patchwork-t17    realloc                     19.88       0.29
 patchwork-t17    live                       206.17       6.27
 patchwork-t17    copied                     676837      28084
 patchwork-t17    realloc_bytes               10248       6256
-gauntlet-t16     malloc                    1420.05       0.55
+gauntlet-t16     malloc                    1415.30       0.55
 gauntlet-t16     realloc                     23.53       0.02
 gauntlet-t16     live                         2.77       0.67
 gauntlet-t16     copied                     497117        374
 gauntlet-t16     realloc_bytes               53282          3
-gauntlet-t12     malloc                     591.67       1.65
+gauntlet-t12     malloc                     586.28       1.65
 gauntlet-t12     realloc                     10.17       0.05
 gauntlet-t12     live                        78.05       3.95
-gauntlet-t12     copied                     223244        253
+gauntlet-t12     copied                     222428        253
 gauntlet-t12     realloc_bytes               22343          5
-feed             malloc                     315.23       0.00
+feed             malloc                     244.17       0.00
 feed             realloc                      2.17       0.00
 feed             live                         8.95       0.00
 feed             copied                      26087          0
 feed             realloc_bytes                1300          0
-ticker           malloc                     303.28       0.42
+ticker           malloc                     231.28       0.42
 ticker           realloc                      0.05       0.00
 ticker           live                        16.18       0.53
 ticker           copied                      26001       2920
 ticker           realloc_bytes                1783          0
-ticker-present   malloc                     387.03       0.07
+ticker-present   malloc                     315.07       0.07
 ticker-present   realloc                     29.00       0.00
 ticker-present   live                        16.92       0.47
 ticker-present   copied                     258437          0
@@ -116,22 +121,22 @@ layers           realloc                      0.27       0.00
 layers           live                         0.00       0.00
 layers           copied                      70309        216
 layers           realloc_bytes                1223          0
-grid             malloc                       5.05       0.00
+grid             malloc                       4.05       0.00
 grid             realloc                      0.30       0.00
 grid             live                         0.00       0.00
 grid             copied                      15907          0
 grid             realloc_bytes                1598          0
-grid-layer       malloc                       5.05       0.00
+grid-layer       malloc                       4.05       0.00
 grid-layer       realloc                      0.30       0.00
 grid-layer       live                         0.00       0.00
 grid-layer       copied                      95035          0
 grid-layer       realloc_bytes                1597          0
-deep             malloc                       3.05       0.00
+deep             malloc                       2.05       0.00
 deep             realloc                      0.33       0.00
 deep             live                         0.00       0.00
 deep             copied                       8440          0
 deep             realloc_bytes                1009          0
-deep-layer       malloc                       3.05       0.00
+deep-layer       malloc                       2.05       0.00
 deep-layer       realloc                      0.22       0.00
 deep-layer       live                         0.00       0.00
 deep-layer       copied                      18974          0
@@ -141,17 +146,17 @@ charts           realloc                      0.13       0.00
 charts           live                         0.00       0.00
 charts           copied                        876          0
 charts           realloc_bytes                  76          0
-dashboard        malloc                      27.67       0.05
+dashboard        malloc                      27.17       0.05
 dashboard        realloc                      0.50       0.20
 dashboard        live                         0.00       0.00
-dashboard        copied                      19395          0
+dashboard        copied                      19361          0
 dashboard        realloc_bytes                 334          1
-movable-lazy     malloc                      66.92       0.00
+movable-lazy     malloc                      65.90       0.00
 movable-lazy     realloc                      2.13       0.00
 movable-lazy     live                         1.00       0.00
 movable-lazy     copied                      23647          0
 movable-lazy     realloc_bytes                 290          0
-movable-heavy    malloc                    3943.35       0.33
+movable-heavy    malloc                    3655.05       0.33
 movable-heavy    realloc                    138.00       0.00
 movable-heavy    live                         0.00       0.00
 movable-heavy    copied                    1009695       1387
@@ -159,7 +164,7 @@ movable-heavy    realloc_bytes               23520          0
 movable-context-menu malloc                 142.18       0.00
 movable-context-menu realloc                  2.18       0.00
 movable-context-menu live                     2.23       0.00
-movable-context-menu copied                  23841          0
+movable-context-menu copied                  23516          0
 movable-context-menu realloc_bytes             474          0
 movable-flip     malloc                       5.00       0.00
 movable-flip     realloc                      0.00       0.00

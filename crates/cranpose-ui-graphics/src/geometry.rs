@@ -150,7 +150,7 @@ pub struct EdgeInsets {
 
 impl EdgeInsets {
     /// Creates insets with `all` on every edge.
-    pub fn uniform(all: f32) -> Self {
+    pub const fn uniform(all: f32) -> Self {
         Self {
             left: all,
             top: all,
@@ -160,25 +160,17 @@ impl EdgeInsets {
     }
 
     /// Creates insets with `horizontal` on the left and right and 0.0 on the top and bottom.
-    pub fn horizontal(horizontal: f32) -> Self {
-        Self {
-            left: horizontal,
-            right: horizontal,
-            ..Self::default()
-        }
+    pub const fn horizontal(horizontal: f32) -> Self {
+        Self::symmetric(horizontal, 0.0)
     }
 
     /// Creates insets with `vertical` on the top and bottom and 0.0 on the left and right.
-    pub fn vertical(vertical: f32) -> Self {
-        Self {
-            top: vertical,
-            bottom: vertical,
-            ..Self::default()
-        }
+    pub const fn vertical(vertical: f32) -> Self {
+        Self::symmetric(0.0, vertical)
     }
 
     /// Creates insets with `horizontal` on the left and right and `vertical` on the top and bottom.
-    pub fn symmetric(horizontal: f32, vertical: f32) -> Self {
+    pub const fn symmetric(horizontal: f32, vertical: f32) -> Self {
         Self {
             left: horizontal,
             right: horizontal,
@@ -188,7 +180,7 @@ impl EdgeInsets {
     }
 
     /// Creates insets from separate left, top, right and bottom values.
-    pub fn from_components(left: f32, top: f32, right: f32, bottom: f32) -> Self {
+    pub const fn from_components(left: f32, top: f32, right: f32, bottom: f32) -> Self {
         Self {
             left,
             top,
@@ -248,7 +240,7 @@ pub struct CornerRadii {
 
 impl CornerRadii {
     /// Creates radii with the same value on all four corners.
-    pub fn uniform(radius: f32) -> Self {
+    pub const fn uniform(radius: f32) -> Self {
         Self {
             top_left: radius,
             top_right: radius,
@@ -266,7 +258,7 @@ pub struct RoundedCornerShape {
 
 impl RoundedCornerShape {
     /// Creates a shape with a separate radius for each corner, in logical pixels.
-    pub fn new(top_left: f32, top_right: f32, bottom_right: f32, bottom_left: f32) -> Self {
+    pub const fn new(top_left: f32, top_right: f32, bottom_right: f32, bottom_left: f32) -> Self {
         Self {
             radii: CornerRadii {
                 top_left,
@@ -278,14 +270,14 @@ impl RoundedCornerShape {
     }
 
     /// Creates a shape with the same radius on all four corners.
-    pub fn uniform(radius: f32) -> Self {
+    pub const fn uniform(radius: f32) -> Self {
         Self {
             radii: CornerRadii::uniform(radius),
         }
     }
 
     /// Creates a shape from a `CornerRadii` value.
-    pub fn with_radii(radii: CornerRadii) -> Self {
+    pub const fn with_radii(radii: CornerRadii) -> Self {
         Self { radii }
     }
 
@@ -303,7 +295,7 @@ impl RoundedCornerShape {
     }
 
     /// The radii as given, before any clamping to a size.
-    pub fn radii(&self) -> CornerRadii {
+    pub const fn radii(&self) -> CornerRadii {
         self.radii
     }
 }
