@@ -16,6 +16,7 @@ mod callback_param;
 mod composable_marker;
 mod constant_modifiers;
 mod held_callback;
+mod hot_literals;
 mod include_wgsl;
 #[cfg(feature = "localization")]
 mod localization;
@@ -320,6 +321,24 @@ fn ui_crate_path() -> Option<TokenStream2> {
 /// The key of a slot the expansion takes: a constant of the call site, or
 /// under hot reload, where a patch moves call sites, the caller's location
 /// as a call computes it.
+fn hot_patch_path() -> Option<TokenStream2> {
+    match crate_name("cranpose").ok()? {
+        FoundCrate::Itself => Some(quote!(crate)),
+        FoundCrate::Name(name) => {
+            let ident = Ident::new(&name, Span::call_site());
+            Some(quote!(#ident))
+        }
+    }
+}
+
+fn wrap_hot_literals(func: &mut ItemFn, path: Option<TokenStream2>) {
+    if cfg!(feature = "hot-reload")
+        && let Some(path) = path
+    {
+        hot_literals::wrap(&path, &mut func.block);
+    }
+}
+
 fn slot_key(core_path: &TokenStream2) -> TokenStream2 {
     if cfg!(feature = "hot-reload") {
         return quote! { #core_path::caller_location_key() };
@@ -443,6 +462,7 @@ pub fn composable(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }
 
+    wrap_hot_literals(&mut func, hot_patch_path());
     inject_groups(&core_path, &mut func);
     let has_rust_abi = match &func.sig.abi {
         None => true,
