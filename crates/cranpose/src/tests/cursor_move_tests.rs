@@ -1,6 +1,6 @@
 use super::{
     CursorSelection, clamp_cursor_offset_utf16, line_end_offset_utf16, line_home_offset_utf16,
-    modified_char_sequence, vertical_cursor_offset_utf16,
+    modified_char_sequence, special_key_sequence, vertical_cursor_offset_utf16,
 };
 use crate::input_method::KeyModifiers;
 
@@ -87,20 +87,52 @@ fn home_end_and_modified_sequences_encode_terminal_controls() {
         ctrl: true,
         alt: false,
         shift: false,
+        meta: false,
     };
     let alt = KeyModifiers {
         ctrl: false,
         alt: true,
         shift: false,
+        meta: false,
     };
     let ctrl_alt = KeyModifiers {
         ctrl: true,
         alt: true,
         shift: false,
+        meta: false,
+    };
+    let meta = KeyModifiers {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: true,
     };
     assert_eq!(modified_char_sequence('c', ctrl), "\x03");
     assert_eq!(modified_char_sequence('d', ctrl), "\x04");
     assert_eq!(modified_char_sequence('z', ctrl), "\x1a");
     assert_eq!(modified_char_sequence('f', alt), "\x1bf");
     assert_eq!(modified_char_sequence('l', ctrl_alt), "\x1b\x0c");
+    assert_eq!(modified_char_sequence('x', meta), "\x1bx");
+
+    use crate::input_method::SpecialKey;
+    assert_eq!(
+        special_key_sequence(SpecialKey::F1, KeyModifiers::default()).as_deref(),
+        Some("\x1bOP")
+    );
+    assert_eq!(
+        special_key_sequence(SpecialKey::F4, alt).as_deref(),
+        Some("\x1b[1;3S")
+    );
+    assert_eq!(
+        special_key_sequence(SpecialKey::F5, KeyModifiers::default()).as_deref(),
+        Some("\x1b[15~")
+    );
+    assert_eq!(
+        special_key_sequence(SpecialKey::F12, ctrl).as_deref(),
+        Some("\x1b[24;5~")
+    );
+    assert_eq!(
+        special_key_sequence(SpecialKey::Insert, KeyModifiers::default()).as_deref(),
+        Some("\x1b[2~")
+    );
 }

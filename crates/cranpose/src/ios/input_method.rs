@@ -636,6 +636,11 @@ pub(crate) fn send_special_key(
         }
         SpecialKey::PageUp => move_cursor_lines(-8),
         SpecialKey::PageDown => move_cursor_lines(8),
+        other => {
+            if let Some(seq) = crate::cursor_move::special_key_sequence(other, modifiers) {
+                commit_text(&seq);
+            }
+        }
     }
 }
 

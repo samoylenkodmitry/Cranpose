@@ -98,6 +98,32 @@ pub enum SpecialKey {
     PageUp = 9,
     /// Scroll or jump one page down (`PgDn`).
     PageDown = 10,
+    /// Function key `F1`.
+    F1 = 11,
+    /// Function key `F2`.
+    F2 = 12,
+    /// Function key `F3`.
+    F3 = 13,
+    /// Function key `F4`.
+    F4 = 14,
+    /// Function key `F5`.
+    F5 = 15,
+    /// Function key `F6`.
+    F6 = 16,
+    /// Function key `F7`.
+    F7 = 17,
+    /// Function key `F8`.
+    F8 = 18,
+    /// Function key `F9`.
+    F9 = 19,
+    /// Function key `F10`.
+    F10 = 20,
+    /// Function key `F11`.
+    F11 = 21,
+    /// Function key `F12`.
+    F12 = 22,
+    /// Insert key (`Ins`).
+    Insert = 23,
 }
 
 /// Modifier keys combined with [`InputConnection::send_special_key`] or
@@ -106,21 +132,26 @@ pub enum SpecialKey {
 pub struct KeyModifiers {
     /// Control modifier (`Ctrl`).
     pub ctrl: bool,
-    /// Alternate / Meta modifier (`Alt`).
+    /// Alternate modifier (`Alt`).
     pub alt: bool,
     /// Shift modifier (`Shift`).
     pub shift: bool,
+    /// Meta / Super / Windows / Command modifier (`Win`).
+    pub meta: bool,
 }
 
 impl KeyModifiers {
     /// Returns true when no modifier is held.
     pub fn is_empty(self) -> bool {
-        !self.ctrl && !self.alt && !self.shift
+        !self.ctrl && !self.alt && !self.shift && !self.meta
     }
 
     #[cfg(all(feature = "android", feature = "renderer-wgpu", target_os = "android"))]
     pub(crate) fn bits(self) -> i32 {
-        i32::from(self.ctrl) | (i32::from(self.alt) << 1) | (i32::from(self.shift) << 2)
+        i32::from(self.ctrl)
+            | (i32::from(self.alt) << 1)
+            | (i32::from(self.shift) << 2)
+            | (i32::from(self.meta) << 3)
     }
 }
 

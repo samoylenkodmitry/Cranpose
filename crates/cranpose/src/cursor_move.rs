@@ -173,9 +173,60 @@ pub(crate) fn modified_char_sequence(
         ch
     };
     let mut out = String::with_capacity(2);
-    if modifiers.alt {
+    if modifiers.alt || modifiers.meta {
         out.push('\x1b');
     }
     out.push(base);
     out
+}
+
+// Encodes xterm/VT220 escape sequences for F1-F12 and Insert (with optional
+// CSI modifier code `1 + shift + 2*alt + 4*ctrl + 8*meta`) for iOS terminals.
+#[cfg_attr(
+    not(any(test, all(feature = "ios", target_os = "ios"))),
+    allow(dead_code)
+)]
+pub(crate) fn special_key_sequence(
+    key: crate::input_method::SpecialKey,
+    modifiers: crate::input_method::KeyModifiers,
+) -> Option<String> {
+    use crate::input_method::SpecialKey;
+    let mod_param = 1
+        + u8::from(modifiers.shift)
+        + 2 * u8::from(modifiers.alt)
+        + 4 * u8::from(modifiers.ctrl)
+        + 8 * u8::from(modifiers.meta);
+    let ss3 = match key {
+        SpecialKey::F1 => Some('P'),
+        SpecialKey::F2 => Some('Q'),
+        SpecialKey::F3 => Some('R'),
+        SpecialKey::F4 => Some('S'),
+        _ => None,
+    };
+    if let Some(code) = ss3 {
+        return Some(if mod_param == 1 {
+            format!("\x1bO{code}")
+        } else {
+            format!("\x1b[1;{mod_param}{code}")
+        });
+    }
+    let tilde = match key {
+        SpecialKey::Insert => Some(2u8),
+        SpecialKey::F5 => Some(15),
+        SpecialKey::F6 => Some(17),
+        SpecialKey::F7 => Some(18),
+        SpecialKey::F8 => Some(19),
+        SpecialKey::F9 => Some(20),
+        SpecialKey::F10 => Some(21),
+        SpecialKey::F11 => Some(23),
+        SpecialKey::F12 => Some(24),
+        _ => None,
+    };
+    tilde.map(|n| {
+        if mod_param == 1 {
+            format!("\x1b[{n}~")
+        } else {
+            format!("\x1b[{n};{mod_param}~")
+        }
+    })
 }

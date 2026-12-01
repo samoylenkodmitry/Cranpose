@@ -631,7 +631,7 @@ public class CranposeInputMethodService extends InputMethodService
         return nl < 0 ? text.length() : nl;
     }
 
-    /** Dispatches a hardware or terminal special key with modifier bits (1=Ctrl, 2=Alt, 4=Shift). */
+    /** Dispatches a hardware or terminal special key with modifier bits (1=Ctrl, 2=Alt, 4=Shift, 8=Meta). */
     static void sendSpecialKey(int keyKind, int modBits) {
         InputConnection connection = connection();
         if (connection == null) {
@@ -644,7 +644,7 @@ public class CranposeInputMethodService extends InputMethodService
         dispatchKeyEvent(connection, keyCode, metaStateFromBits(modBits));
     }
 
-    /** Dispatches a character with modifier bits (1=Ctrl, 2=Alt, 4=Shift) for terminal/desktop apps. */
+    /** Dispatches a character with modifier bits (1=Ctrl, 2=Alt, 4=Shift, 8=Meta) for terminal/desktop apps. */
     static void sendModifiedChar(int codePoint, int modBits) {
         InputConnection connection = connection();
         if (connection == null) {
@@ -694,6 +694,9 @@ public class CranposeInputMethodService extends InputMethodService
         if ((modBits & 4) != 0) {
             meta |= KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
         }
+        if ((modBits & 8) != 0) {
+            meta |= KeyEvent.META_META_ON | KeyEvent.META_META_LEFT_ON;
+        }
         return meta;
     }
 
@@ -710,6 +713,19 @@ public class CranposeInputMethodService extends InputMethodService
             case 8: return KeyEvent.KEYCODE_MOVE_END;
             case 9: return KeyEvent.KEYCODE_PAGE_UP;
             case 10: return KeyEvent.KEYCODE_PAGE_DOWN;
+            case 11: return KeyEvent.KEYCODE_F1;
+            case 12: return KeyEvent.KEYCODE_F2;
+            case 13: return KeyEvent.KEYCODE_F3;
+            case 14: return KeyEvent.KEYCODE_F4;
+            case 15: return KeyEvent.KEYCODE_F5;
+            case 16: return KeyEvent.KEYCODE_F6;
+            case 17: return KeyEvent.KEYCODE_F7;
+            case 18: return KeyEvent.KEYCODE_F8;
+            case 19: return KeyEvent.KEYCODE_F9;
+            case 20: return KeyEvent.KEYCODE_F10;
+            case 21: return KeyEvent.KEYCODE_F11;
+            case 22: return KeyEvent.KEYCODE_F12;
+            case 23: return KeyEvent.KEYCODE_INSERT;
             default: return KeyEvent.KEYCODE_UNKNOWN;
         }
     }
