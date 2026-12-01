@@ -23,9 +23,10 @@ workspace = true
 [features]
 default = []
 # The robot harness of the desktop shell. Cranpose's robot needs the desktop
-# shell and the wgpu renderer, so the feature turns them on: without them the
-# crate does not build on its own, as a published crate must.
-desktop-robot = ["cranpose/robot", "cranpose/desktop-shell", "cranpose/renderer-wgpu"]
+# backends (`cranpose/desktop`, including Linux X11/Wayland for winit) and the
+# wgpu renderer, so the feature turns them on: without them the crate does not
+# build on its own, as a published crate must.
+desktop-robot = ["cranpose/robot", "cranpose/desktop", "cranpose/renderer-wgpu"]
 # The tests of `AsyncImage`, which loads through cranpose-services.
 image-loading = ["cranpose/image-loading"]
 
