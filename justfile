@@ -855,6 +855,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_git_pins.py
     {{benchmark_python}} benchmarks/compose-vs-cranpose/tests/test_parity_compare.py
     python3 scripts/perf/publish_test.py
+    python3 scripts/perf/release_tag_test.py
     python3 scripts/perf/nightly_test.py
     python3 scripts/perf/propose_versions_test.py
 
@@ -1598,7 +1599,7 @@ perf-measure-frameworks output apks serial:
     just perf-measure-frameworks-at {{quote(output)}} {{quote(apks)}} 12 {{quote(serial)}}
 
 perf-measure-frameworks-at output apks tier serial:
-    python3 benchmarks/compose-vs-cranpose/frameworks.py --tier {{quote(tier)}} --serial {{quote(serial)}} --output {{quote(output)}} --install {{quote(apks)}} --full-run --main "$(git rev-parse HEAD)" --release "$(git describe --tags --abbrev=0 --match 'v*')"
+    release="$(python3 scripts/perf/release_tag.py --baseline)" && python3 benchmarks/compose-vs-cranpose/frameworks.py --tier {{quote(tier)}} --serial {{quote(serial)}} --output {{quote(output)}} --install {{quote(apks)}} --full-run --main "$(git rev-parse HEAD)" ${release:+--release "$release"}
 
 # The apps that target the browser, open in Chrome on the phone: the pages in
 # `pages` (from `build_apps.sh browser`), at the browser's tiers on the phone.
@@ -1614,11 +1615,12 @@ perf-browser serial output pages:
 # connected output is kept, marked no_scanout, and `perf-publish` refuses it.
 perf-linux output *args:
     benchmarks/compose-vs-cranpose/build_apps.sh linux
+    benchmarks/compose-vs-cranpose/build_apps.sh release
     just perf-linux-measure {{quote(output)}} {{args}}
 
 # Measures the apps `build_apps.sh linux` built, as `perf-linux` does.
 perf-linux-measure output *args:
-    python3 benchmarks/compose-vs-cranpose/linux.py --output {{quote(output)}} --scenario gauntlet:11 --scenario wall:20 --scenario patchwork:9 --run 10 --main "$(git rev-parse HEAD)" {{args}}
+    release="$(python3 scripts/perf/release_tag.py --baseline)" && python3 benchmarks/compose-vs-cranpose/linux.py --output {{quote(output)}} --scenario gauntlet:11 --scenario wall:20 --scenario patchwork:9 --run 10 --main "$(git rev-parse HEAD)" ${release:+--release "$release"} {{args}}
 
 # Adds a comparison run to the perf-data branch the performance dashboard reads.
 perf-publish run:

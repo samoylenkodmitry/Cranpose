@@ -1016,6 +1016,7 @@ def main():
     parser.add_argument('--tile', type=int, default=48)
     parser.add_argument('--tile-delta', type=float, default=12.0)
     args = parser.parse_args()
+    args.release = args.release or None
     args.screens = [(name, tier or args.tier) for name, tier in args.scenario or [('gauntlet', None)]]
     if args.browser and any(name in DESKTOP_SCREENS for name, _ in args.screens):
         parser.error(f'only the desktop apps draw {", ".join(DESKTOP_SCREENS)}')
@@ -1029,7 +1030,9 @@ def main():
     elif args.apps:
         apps = args.apps.split(',')
     else:
-        apps = [name for name in APPS if name == 'web' or Path(APPS[name][0]).exists()]
+        apps = [name for name in APPS
+                if (name != 'cranpose-release' or args.release)
+                and (name == 'web' or Path(APPS[name][0]).exists())]
         print('not built:', ', '.join(name for name in APPS if name not in apps) or 'none', flush=True)
     args.output.mkdir(parents=True, exist_ok=True)
     # A FrameCount build would load the host while another measurement runs.
@@ -1259,6 +1262,7 @@ def run(args, apps, server, stage):
         'kind': platform if args.browser else 'frameworks',
         'started_at': started_at,
         'main': args.main,
+        'release': args.release,
         'device': {'ro.product.model': chip},
         'subjects': [versions.subject(name, platform, built, args.release) for name in apps],
         'protocol': {'run_s': args.run, 'starts': list(STARTS), 'rounds': args.rounds,

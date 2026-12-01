@@ -35,11 +35,13 @@ sys.path.insert(0, str(REPO / 'scripts'))
 sys.path.insert(0, str(REPO / BENCH))
 from android_robot_device import device_lock  # noqa: E402
 from measure import Device  # noqa: E402
+import publish  # noqa: E402
 from publish import published_runs, worktree  # noqa: E402
+from release_tag import latest_release, same_as_release  # noqa: E402
 
 
-def git(*args, cwd=REPO):
-    return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True,
+def git(*args, cwd=None):
+    return subprocess.run(['git', *args], cwd=REPO if cwd is None else cwd, check=True, capture_output=True,
                           text=True).stdout.strip()
 
 
@@ -54,6 +56,9 @@ def release_has(tag, path, needle):
 
 def release_tree_at(tree, tag):
     worktree(tree, tag)
+    # The worktree may belong to another checkout or hold an older tag ref that
+    # `release_sync.sh` force-moved; sync the tag from this checkout first.
+    git('fetch', '-q', str(publish.REPO), f'+refs/tags/{tag}:refs/tags/{tag}', cwd=tree)
     # Forced: the last night's build rewrote files of the tree, and a new
     # release that differs in one of them would refuse the checkout.
     git('checkout', '-q', '-f', '--detach', tag, cwd=tree)
@@ -116,7 +121,11 @@ def confirmed(first, second):
 
 def nightly(args):
     main = git('rev-parse', 'HEAD')
-    release = git('describe', '--tags', '--abbrev=0', '--match', 'v*')
+    release = latest_release(main, cwd=REPO)
+    if release is None:
+        return {'skipped': f'main {main[:9]} has no reachable release tag'}
+    if same_as_release(main, release, cwd=REPO):
+        return {'skipped': f'main {main[:9]} matches {release}'}
     if (main, release) in measured_pairs():
         return {'skipped': f'main {main[:9]} was already measured against {release}'}
     if not release_has(release, ANDROID / 'app/build.gradle.kts', 'perfCompareSuffix'):

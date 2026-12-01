@@ -26,7 +26,10 @@ class ReleaseTreeTest(unittest.TestCase):
         self.origin = self.root / 'origin'
         self.git(self.root, 'init', '-q', 'origin')
         (self.origin / APP / 'cranpose-app/src').mkdir(parents=True)
+        (self.origin / 'scripts/perf').mkdir(parents=True)
         shutil.copy(BENCHMARK / 'build_apps.sh', self.origin / APP / 'build_apps.sh')
+        shutil.copy(BENCHMARK.parents[1] / 'scripts/perf/release_tag.py',
+                    self.origin / 'scripts/perf/release_tag.py')
         self.release('v1')
 
     def git(self, folder, *arguments):
@@ -55,6 +58,17 @@ class ReleaseTreeTest(unittest.TestCase):
         newer = self.release('v2')
         self.git(second, 'fetch', '-q', '--tags')
         self.assertEqual(self.build(second, 'v2'), newer)
+
+    def test_baseline_release_skips_when_head_matches_tag_and_clears_stale_link(self):
+        runner = self.root / 'runner-skip'
+        self.release('v0.30.0')
+        self.git(self.root, 'clone', '-q', 'origin', 'runner-skip')
+        stale = runner / APP / 'cranpose-app/target-release'
+        stale.symlink_to(self.root / 'cache')
+        env = dict(self.env)
+        env.pop('ANDROID_HOME', None)
+        subprocess.run([str(runner / APP / 'build_apps.sh'), 'release'], check=True, capture_output=True, env=env)
+        self.assertFalse(stale.exists() or stale.is_symlink())
 
 
 if __name__ == '__main__':

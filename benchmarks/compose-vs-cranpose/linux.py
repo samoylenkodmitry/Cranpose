@@ -1475,7 +1475,8 @@ def measure_screens(screens, apps, server, stage, sizes=None):
                 print(f'round {round_index + 1} {name}: the machine idles at {idle:.2f} cores', flush=True)
                 home = stage / f'home-{name}-{round_index + 1}'
                 for args in screens:
-                    measure_starts(name, args, server, stage, round_index, idle, home, found[args.key])
+                    if desktop.shows(name, args.scenario):
+                        measure_starts(name, args, server, stage, round_index, idle, home, found[args.key])
                 held[name] = max(held.get(name, 0.0), round(time.monotonic() - taken, 1))
     return [screen_report(args, apps, found[args.key], sizes=sizes) for args in screens], held
 
@@ -1508,16 +1509,19 @@ def screen_report(args, apps, screen, sizes=None):
     """One screen's legs, failures and each start's summary."""
     legs = screen['legs']
     width, height = desktop.DESKTOP_WINDOW
+    scenario_name = getattr(args, 'scenario', None) or args.key
+    shown = [name for name in apps if desktop.shows(name, scenario_name)]
+    skipped = [name for name in apps if not desktop.shows(name, scenario_name)]
     return {'scenario': args.key, 'extras': f'tier {args.tier}, {width} x {height} window, '
                                             f'{PRESENT[args.present]["label"]}',
-            'app_bytes': dict(sizes or {}),
-            'legs': legs, 'failures': screen['failures'], 'unimplemented': [],
-            'starts': {start: {'summary': summarize(legs, apps, start), 'verdicts': {},
-                               'attempts': retried_attempts(legs, apps, start, screen['failures']),
-                               'disturbers': disturbed_processes(legs, apps, start),
-                               'no_presents': no_presents(legs, apps, start),
-                               'cpu_drawn': cpu_drawn(legs, apps, start),
-                               'present_mode': present_modes(legs, apps, start)} for start in STARTS}}
+            'app_bytes': {name: size for name, size in (sizes or {}).items() if name in shown},
+            'legs': legs, 'failures': screen['failures'], 'unimplemented': skipped,
+            'starts': {start: {'summary': summarize(legs, shown, start), 'verdicts': {},
+                               'attempts': retried_attempts(legs, shown, start, screen['failures']),
+                               'disturbers': disturbed_processes(legs, shown, start),
+                               'no_presents': no_presents(legs, shown, start),
+                               'cpu_drawn': cpu_drawn(legs, shown, start),
+                               'present_mode': present_modes(legs, shown, start)} for start in STARTS}}
 
 
 def unbuilt():
@@ -1570,12 +1574,15 @@ def main():
     parser.add_argument('--max-idle-wait', dest='max_idle_wait', type=float, default=desktop.MAX_IDLE_WAIT_S)
     parser.add_argument('--host-lock', action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args()
+    args.release = args.release or None
     if not shutil.which('mangohud'):
         sys.exit('MangoHud is not installed: the distribution package `mangohud` provides it')
     if unknown := [present for present in args.presents if present not in PRESENT]:
         parser.error(f'unknown present setting {", ".join(unknown)}: one of {", ".join(PRESENT)}')
     screens = [(name, tier or args.tier) for name, tier in args.scenario or [('gauntlet', None)]]
-    built = [name for name in APPS if Path(APPS[name][0]).exists() or shutil.which(str(APPS[name][0]))]
+    built = [name for name in APPS
+             if (name != 'cranpose-release' or args.release)
+             and (Path(APPS[name][0]).exists() or shutil.which(str(APPS[name][0])))]
     apps = args.apps.split(',') if args.apps else built
     missing = {**{name: 'not built' for name in versions.PLATFORM_APPS['linux'] if name not in built}, **unbuilt()}
     print('not built:', ', '.join(missing) or 'none', flush=True)
