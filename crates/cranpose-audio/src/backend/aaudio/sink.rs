@@ -27,12 +27,13 @@ struct Readings {
 }
 
 impl Readings {
-    fn read(&self, stream: &OutputStream) {
+    fn read(&self, stream: &OutputStream) -> u32 {
         if let Some(latency) = stream.output_latency() {
             self.output_latency.store(latency);
         }
         let underruns = u32::try_from(stream.underrun_count()).unwrap_or(0);
         self.underruns.store(underruns, Ordering::Relaxed);
+        underruns
     }
 }
 
@@ -113,16 +114,31 @@ fn run_worker(
         return;
     }
 
+    let mut last_underruns = readings.read(&stream);
     loop {
         match wait_for_request(&requests, &stream) {
             Wake::Request(request) => {
-                let available = apply_operation(&stream, request.operation, &connected);
+                let operation = request.operation;
+                let available = apply_operation(&stream, operation, &connected);
                 let _ = request.completed.send(available);
+                let underruns = readings.read(&stream);
+                if matches!(operation, StreamOperation::Resume) {
+                    last_underruns = underruns;
+                }
             }
-            Wake::Interval => {}
+            Wake::Interval => {
+                let underruns = readings.read(&stream);
+                if underruns > last_underruns {
+                    last_underruns = underruns;
+                    if let Some((size, capacity)) = stream.grow_buffer_one_burst() {
+                        log::info!(
+                            "cranpose audio: AAudio output underrun ({underruns}), raised buffer to {size}/{capacity} frames"
+                        );
+                    }
+                }
+            }
             Wake::Closed => break,
         }
-        readings.read(&stream);
     }
 
     connected.store(false, Ordering::Release);
@@ -158,11 +174,16 @@ fn open_stream(
         .request_start()
         .map_err(|failure| failure.in_context("failed to start the AAudio output stream"))?;
 
-    log::debug!(
-        "cranpose audio: AAudio stream at {} Hz, {} channels, {} frames per burst",
+    log::info!(
+        "cranpose audio: AAudio output at {} Hz, {} channels, format {}, perf {}, sharing {}, burst {}, buffer {}/{} frames",
         stream.sample_rate(),
         stream.channel_count(),
-        stream.frames_per_burst()
+        stream.format_name(),
+        stream.performance_mode_name(),
+        stream.sharing_mode_name(),
+        stream.frames_per_burst(),
+        stream.buffer_size_in_frames(),
+        stream.buffer_capacity_in_frames(),
     );
 
     Ok(stream)

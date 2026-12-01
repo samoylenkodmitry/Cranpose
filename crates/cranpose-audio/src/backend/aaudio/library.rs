@@ -63,6 +63,7 @@ pub(super) struct BuilderFunctions {
     pub(super) set_sample_rate: BuilderSetter,
     // Android 9 (API 28) and newer
     pub(super) set_input_preset: Option<BuilderSetter>,
+    pub(super) set_usage: Option<BuilderSetter>,
     pub(super) set_channel_count: BuilderSetter,
     pub(super) set_performance_mode: BuilderSetter,
     pub(super) set_sharing_mode: BuilderSetter,
@@ -161,6 +162,7 @@ impl BuilderFunctions {
                 set_format: function(handle, c"AAudioStreamBuilder_setFormat")?,
                 set_sample_rate: function(handle, c"AAudioStreamBuilder_setSampleRate")?,
                 set_input_preset: function(handle, c"AAudioStreamBuilder_setInputPreset"),
+                set_usage: function(handle, c"AAudioStreamBuilder_setUsage"),
                 set_channel_count: function(handle, c"AAudioStreamBuilder_setChannelCount")?,
                 set_performance_mode: function(handle, c"AAudioStreamBuilder_setPerformanceMode")?,
                 set_sharing_mode: function(handle, c"AAudioStreamBuilder_setSharingMode")?,
