@@ -815,7 +815,7 @@ checks the redraw rate with the pointer resting over the probe on the benchmark 
 | `dioxus` | `dioxus-app`: Dioxus components over the web page's CSS, on Dioxus's desktop renderer (WKWebView) |
 | `xilem` | `xilem-app`: Xilem's views over Masonry's widgets, drawn by Vello on wgpu |
 | `rune` | `rune-app`: Rune's views over its own wgpu renderer, pinned to a commit since the repository publishes no crate |
-| `bui` | `bui-app`: BUI's HTML-like elements, laid out by taffy and rasterized on the CPU on macOS (crate `blenderui`) |
+| `bui` | `bui-app`: BUI's HTML-like elements, laid out by taffy; OpenGL 3.3 on Linux via `.gpu(true)` and CPU rasterized on macOS (crate `blenderui`) |
 | `ferro` | `ferro-app`: FerroUI's declarative builders and signals over its Avalonia-derived controls, drawn by Skia |
 | `zgui` | `zgui-app`: zgui's elements under a CSS style sheet, with signals, on wgpu and Vello, pinned to a commit |
 | `floem` | `floem-app`: Floem's views over its signals, drawn by Vello on wgpu |
@@ -1081,6 +1081,100 @@ drives no connected output scans nothing out: every leg is then marked
 `no_scanout` and `perf-publish` refuses the run. On such a screen the X server
 paces FIFO presents at one a second, while IMMEDIATE presents run at the
 app's own pace.
+
+### Why each audited subject reads what it does
+
+Each slow or unusual Linux/macOS subject was audited against its framework's
+own API and profiled on Apple M3 Pro (`sample`) and `samarch-1` (Intel UHD 730,
+Linux MangoHud / Chrome trace / DRM `fdinfo`):
+
+- **GPUI** (`gpui-pre`, Blade Vulkan / Metal): M3 Pro `sample` top frames are
+  `gpui::bounds_tree::BoundsTree::<ScaledPixels>::insert` (`3,387` samples on
+  `wall:20`, `3,190` on `patchwork:17`, `1,083` on `gauntlet:16`),
+  `taffy::compute::flexbox`, and `gpui::elements::div::Interactivity::paint`.
+  Caching unchanged patchwork subtrees raised `patchwork:9` on Linux by
+  `+20.7%` (`24.1 -> 29.1 fps`) and `patchwork:17` on M3 Pro (`2.4 -> 2.9 fps`).
+  On `wall:20`, GPUI still inserts every visible tile into `BoundsTree` and
+  runs `taffy` + paint each frame (>1 s/f on Intel UHD 730, so MangoHud logs no
+  present inside a 10 s leg after `:logging=1;`; the harness update count
+  stays).
+- **zgui** (`zgui`, Vello / wgpu): M3 Pro `sample` top frames are
+  `zgui_dom::arena::store::DocumentStore::try_core` (`1,092 -> 663` samples),
+  `core::slice::sort::unstable::quicksort<(Key, Fragment)>` (`987 -> 574`),
+  `PaintChunksBudget::evict` (`626 -> 375`),
+  `zgui_scene::order::tree::BoundsTree::{max_intersecting, insert_leaf}`, and
+  `cephal::compute::{compute_child_layout, compute_flexbox_layout}`. Moving
+  inline tile styles to stylesheet classes cut `wall:20` memory by `545–584 MB`
+  and improved `patchwork` (`+6.4%` Linux, `+15.4%` M3 Pro first start). On
+  Linux `wall:20`, each frame still takes ~4.3 s on Intel UHD 730, so MangoHud
+  logs 0 presents in a 10 s leg and the harness update count stays.
+- **Web and Electron (Chrome / Chromium)**: CSS containment (`contain: strict`)
+  and a sibling cursor element sped up `wall:20` by `2.82x–2.94x` on Linux
+  (`5.3 -> 15.6 fps`, CPU `-69.9%`, GPU `-74.6%`) and `2.84x–2.88x` on M3 Pro
+  (`11.2 -> 32.3 fps`). On heavy `gauntlet` (tier 16 on Linux), Chrome logs
+  roughly two MangoHud presents per page update (`25` vs `12`): a startup
+  trace on `samarch-1` recorded `104` `Display::DrawAndSwap`
+  (`VizCompositorThread`) and `103` `NativeViewGLSurfaceEGL:RealSwapBuffers`
+  (`CrGpuMain`) for `53` `FireAnimationFrame` (`CrRendererMain`). Each ~30 ms
+  main-thread `FireAnimationFrame` triggers one swap on commit and a second
+  swap as async GPU tile rasterization finishes
+  (`LayerTreeHostImpl::NotifyTileStateChanged`, `430`
+  `GpuRasterBuffer::Playback` tasks) without advancing frame index `k`. The
+  Linux dashboard therefore ranks bars by update-based `shown_fps`, never raw
+  MangoHud presents.
+- **Dioxus and Tauri (WebKitGTK 4.1 on Linux)**: `libMangoHud_opengl.so` and
+  `libMangoHud_shim.so` load in both the host GTK process and
+  `WebKitWebProcess` (Intel GPU renders actively via `dri_gbm.so`, e.g.,
+  `drm-engine-render = 11,480 ms`), yet 0 MangoHud presents are logged because
+  `WebKitWebProcess` draws into offscreen GBM/DMA-BUF buffers handed off to
+  GTK3 without calling a hooked `eglSwapBuffers` or `glXSwapBuffers`. Neither
+  `WEBKIT_DISABLE_DMABUF_RENDERER=1` (falls back to CPU, `drm_ms = 0.0`) nor
+  `WEBKIT_DISABLE_COMPOSITING_MODE=1` (stays on `dri_gbm.so`) produces a hooked
+  swap; the harness update count stands as the rate.
+- **BUI** (`blenderui 0.6.0`): `bui-app` passes `.gpu(true)`, enabling BUI's
+  OpenGL 3.3 core backend (`csrc/gpu/intern/gpu_gl.c`) on Linux/X11 with full
+  MangoHud presents (`23.8` / `1.8` / `57.0 fps` on `gauntlet:11` / `wall:20` /
+  `patchwork:9`). On macOS Cocoa (`kit_window_cocoa.m`), `blenderui-sys`
+  ignores `.gpu(true)` and rasterizes on the CPU.
+- **Makepad** (`makepad-widgets 1.0.0`): `makepad-platform-1.0.0` loads
+  `libEGL.so` via `dlopen(RTLD_LOCAL)` without a `DT_NEEDED` entry, so
+  MangoHud's `inject_egl.cpp` fails `RTLD_NEXT` lookup of `eglGetProcAddress`
+  and returns `NULL` for `eglGetPlatformDisplayEXT`. `makepad-app/build.rs`
+  links `-Wl,--no-as-needed -lEGL -Wl,--as-needed` on Linux so EGL resolves in
+  global scope after `LD_PRELOAD` MangoHud (`98.6` / `155.3` / `194.1 fps` on
+  Linux).
+- **iced and rune**: M3 Pro `sample` shows `iced` spending top time in
+  `iced_wgpu::text::prepare` (`484` samples), `iced_core::overlay::from_children`
+  (`311`), and `cosmic_text`/`cryoglyph` LRU glyph cache lookups (`252 + 240`),
+  rebuilding text/overlay work per frame on `wall:20`. `rune` spends top time
+  in `rune::runtime::build::Runtime::<Wall>::build` (`2,072` samples),
+  `step_motion` (`391`), and `rune_motion::scene::Scene::present_dirty` (`112`),
+  re-running the view build pass each frame (`6–8 fps` on `wall:20`).
+- **Compose Desktop (Skiko)**: plain `mangohud` hooks Skiko's OpenGL/GLX swaps
+  directly (`17.4` / `40.5 fps` on `gauntlet:11` / `patchwork:9`). On
+  `wall:20`, a 35 s Linux probe proved it neither hangs nor panics: its first
+  frame takes ~9.3 s (near the 10 s leg cap) before drawing at ~0.8–1.9 fps
+  with active GPU render time and logged CSV presents. Multi-core CPU
+  (`2.7–2.9` cores) reflects JVM JIT/GC plus Skiko traversal over dense trees.
+- **Fyne** (`v2.8.3`, OpenGL): draws cleanly on `gauntlet:11` (`17.8 fps`) and
+  `patchwork:9` (`38.0 fps`). On `wall:20`, a 35 s Linux probe confirmed active
+  Intel GPU render work (`5,441.7 ms`) with no hang or panic — building and
+  drawing 234,784 Go `canvas.Object` instances exceeds 35 s for the first frame.
+- **Xilem** (`0.4` / `masonry_winit 0.4.0` / Vello / wgpu `26.0.1`): draws
+  cleanly on `gauntlet:11` (`15.7 fps`) and `patchwork:9` (`15.9 fps`). On
+  `wall:20`, `masonry_winit-0.4.0/src/vello_util.rs:210`
+  (`RenderContext::new_device`) hardcodes `wgpu::Limits::default()` (`128 MiB`
+  `max_storage_buffer_binding_size`) with no app-facing limit override, so
+  Vello's `201,326,592 B` (`192 MiB`) scene buffer panics in
+  `wgpu-26.0.1/src/backend/wgpu_core.rs:1195` (upstream:
+  [linebender/xilem](https://github.com/linebender/xilem)).
+- **Avalonia, Flutter, and Freya**: `avalonia` (Skia / OpenGL) and `flutter`
+  (Impeller OpenGL ES on Linux) log full MangoHud presents on `gauntlet:11` and
+  `patchwork:9`; on `wall:20` their slow frame times (`0.1–0.2 fps`) yield 0
+  presents within a 10 s leg after `:logging=1;`, so harness update counts
+  stay. `freya` caches static wall tiles in an offscreen Skia layer
+  (`193.9 fps` on `wall:20`) and repaints live components per frame on
+  `gauntlet:11` (`27.7 fps`) and `patchwork:9` (`44.3 fps`).
 
 ### A start without a window
 
