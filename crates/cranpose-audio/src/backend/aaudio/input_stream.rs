@@ -112,7 +112,7 @@ impl InputStream {
         });
         let (primary_preset, fallback_preset) = preset_codes(preset);
         let stream = open_best_stream(library, primary_preset, fallback_preset, &data, &connected)?;
-        shrink_input_buffer(&stream);
+        stream.shrink_buffer_to_double_burst();
         Ok(Self {
             stream,
             _data: data,
@@ -202,15 +202,6 @@ fn record_fallback(fallback: &mut Option<(i32, Direction)>, burst: i32, directio
     let key = burst_key(burst);
     if fallback.is_none_or(|(best, _)| key < best) {
         *fallback = Some((key, direction));
-    }
-}
-
-fn shrink_input_buffer(stream: &Stream) {
-    let burst = stream.frames_per_burst();
-    let capacity = stream.buffer_capacity_in_frames();
-    if burst > 0 && capacity > 0 {
-        let target = burst.saturating_mul(2).min(capacity);
-        let _ = stream.set_buffer_size_in_frames(target);
     }
 }
 

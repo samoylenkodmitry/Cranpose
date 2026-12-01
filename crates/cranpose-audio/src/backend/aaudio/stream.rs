@@ -39,7 +39,13 @@ impl StreamState {
 
 #[derive(Clone, Copy)]
 pub(super) enum Direction {
-    Output,
+    // With AAudio's usage, sample format, sharing mode and optional requested sample rate
+    Output {
+        usage: i32,
+        format: i32,
+        sharing: i32,
+        sample_rate: Option<i32>,
+    },
     // With AAudio's input preset, sample format, sharing mode and optional requested sample rate
     Input {
         preset: i32,
@@ -52,7 +58,7 @@ pub(super) enum Direction {
 impl Direction {
     fn name(self) -> &'static str {
         match self {
-            Self::Output => "output",
+            Self::Output { .. } => "output",
             Self::Input { .. } => "input",
         }
     }
@@ -84,19 +90,49 @@ impl<T> Drop for Leaked<T> {
 const CALLBACK_CONTINUE: i32 = 0;
 pub(super) const CALLBACK_STOP: i32 = 1;
 
-// What the data callback of a stream runs. The context of the stream is a value of this type.
-pub(super) trait Callback {
+// Mutable interleaved output samples handed to an output callback in the format AAudio negotiated.
+pub(super) enum RawOutSamples<'a> {
+    I16(&'a mut [i16]),
+    I24Packed(&'a mut [u8]),
+    I32(&'a mut [i32]),
+    F32(&'a mut [f32]),
+}
+
+// What the data callback of an output stream runs. The context of the stream is a value of this
+// type.
+pub(super) trait OutputCallback {
     fn library(&self) -> &'static Library;
 
     // Runs for one buffer of interleaved samples, `channels` to a frame, at `sample_rate`. Returns
-    // whether the stream goes on: [`CALLBACK_STOP`] ends it.
-    fn run(
+    // whether the stream goes on: `false` stops it.
+    fn run_output(
         &mut self,
         stream: &Running,
-        audio: &mut [f32],
+        audio: RawOutSamples<'_>,
         sample_rate: i32,
         channels: usize,
     ) -> bool;
+}
+
+// Reads the format metadata for a live AAudio data callback. Returns `None` when the buffer has
+// no samples or a null pointer.
+unsafe fn callback_buffer(
+    library: &Library,
+    stream: *mut RawStream,
+    audio_data: *mut c_void,
+    frames: i32,
+) -> Option<(i32, usize, i32, usize)> {
+    // SAFETY: AAudio passes the open stream the callback runs for.
+    let (sample_rate, channels, format) = unsafe {
+        (
+            (library.stream.sample_rate)(stream),
+            (library.stream.channel_count)(stream),
+            (library.stream.format)(stream),
+        )
+    };
+    let channels = channels.max(1) as usize;
+    let samples = frames.max(0) as usize * channels;
+    (samples > 0 && !audio_data.is_null()).then_some((sample_rate, channels, format, samples))
 }
 
 // The stream that a data callback runs for, during the call.
@@ -116,8 +152,8 @@ impl Running {
     }
 }
 
-// The data callback of a stream whose context is a `T`.
-pub(super) unsafe extern "C" fn data_callback<T: Callback>(
+// The data callback of an output stream whose context is a `T`.
+pub(super) unsafe extern "C" fn output_data_callback<T: OutputCallback>(
     stream: *mut RawStream,
     user_data: *mut c_void,
     audio_data: *mut c_void,
@@ -128,26 +164,44 @@ pub(super) unsafe extern "C" fn data_callback<T: Callback>(
     // stream is open.
     let context = unsafe { &mut *user_data.cast::<T>() };
     let library = context.library();
-    // SAFETY: AAudio passes the open stream the callback runs for.
-    let (sample_rate, channels) = unsafe {
-        (
-            (library.stream.sample_rate)(stream),
-            (library.stream.channel_count)(stream),
-        )
-    };
-    let channels = channels.max(1) as usize;
-    let samples = frames.max(0) as usize * channels;
-    if samples == 0 || audio_data.is_null() {
+    // SAFETY: AAudio passes the open stream and buffer for this call.
+    let Some((sample_rate, channels, format, samples)) =
+        (unsafe { callback_buffer(library, stream, audio_data, frames) })
+    else {
         return CALLBACK_CONTINUE;
-    }
-    // SAFETY: AAudio guarantees `audio_data` points at `frames * channelCount` samples for this
-    // call only, and `Stream::open` refuses a stream whose samples are not 32-bit float.
-    let audio = unsafe { std::slice::from_raw_parts_mut(audio_data.cast::<f32>(), samples) };
+    };
+    let raw = match format {
+        FORMAT_PCM_I16 => {
+            // SAFETY: AAudio guarantees `audio_data` points at `samples` writable i16 elements.
+            RawOutSamples::I16(unsafe {
+                std::slice::from_raw_parts_mut(audio_data.cast::<i16>(), samples)
+            })
+        }
+        FORMAT_PCM_I24_PACKED => {
+            // SAFETY: AAudio guarantees `audio_data` points at `samples * 3` writable bytes.
+            RawOutSamples::I24Packed(unsafe {
+                std::slice::from_raw_parts_mut(audio_data.cast::<u8>(), samples * 3)
+            })
+        }
+        FORMAT_PCM_I32 => {
+            // SAFETY: AAudio guarantees `audio_data` points at `samples` writable i32 elements.
+            RawOutSamples::I32(unsafe {
+                std::slice::from_raw_parts_mut(audio_data.cast::<i32>(), samples)
+            })
+        }
+        FORMAT_PCM_FLOAT => {
+            // SAFETY: AAudio guarantees `audio_data` points at `samples` writable f32 elements.
+            RawOutSamples::F32(unsafe {
+                std::slice::from_raw_parts_mut(audio_data.cast::<f32>(), samples)
+            })
+        }
+        _ => return CALLBACK_STOP,
+    };
     let running = Running {
         library,
         raw: stream,
     };
-    if context.run(&running, audio, sample_rate, channels) {
+    if context.run_output(&running, raw, sample_rate, channels) {
         CALLBACK_CONTINUE
     } else {
         CALLBACK_STOP
@@ -187,19 +241,12 @@ pub(super) unsafe extern "C" fn input_data_callback<T: InputCallback>(
     // stream is open.
     let context = unsafe { &mut *user_data.cast::<T>() };
     let library = context.library();
-    // SAFETY: AAudio passes the open stream the callback runs for.
-    let (sample_rate, channels, format) = unsafe {
-        (
-            (library.stream.sample_rate)(stream),
-            (library.stream.channel_count)(stream),
-            (library.stream.format)(stream),
-        )
-    };
-    let channels = channels.max(1) as usize;
-    let samples = frames.max(0) as usize * channels;
-    if samples == 0 || audio_data.is_null() {
+    // SAFETY: AAudio passes the open stream and buffer for this call.
+    let Some((sample_rate, channels, format, samples)) =
+        (unsafe { callback_buffer(library, stream, audio_data, frames) })
+    else {
         return CALLBACK_CONTINUE;
-    }
+    };
     let raw = match format {
         FORMAT_PCM_I16 => {
             // SAFETY: AAudio guarantees `audio_data` points at `frames * channelCount` i16 samples
@@ -285,14 +332,19 @@ impl Stream {
         // caller vouches for `data`, and `Stream` declares the error context after the stream
         // that it closes. A stream that failed to open never calls them.
         let opened = unsafe {
-            let (code, format, sharing, sample_rate, preset) = match direction {
-                Direction::Output => (0, FORMAT_PCM_FLOAT, SHARING_MODE_SHARED, None, None),
+            let (code, format, sharing, sample_rate, preset, usage) = match direction {
+                Direction::Output {
+                    usage,
+                    format,
+                    sharing,
+                    sample_rate,
+                } => (0, format, sharing, sample_rate, None, Some(usage)),
                 Direction::Input {
                     preset,
                     format,
                     sharing,
                     sample_rate,
-                } => (1, format, sharing, sample_rate, Some(preset)),
+                } => (1, format, sharing, sample_rate, Some(preset), None),
             };
             (library.builder.set_direction)(builder, code);
             if format != FORMAT_UNSPECIFIED {
@@ -304,11 +356,14 @@ impl Stream {
             }
             (library.builder.set_performance_mode)(builder, PERFORMANCE_MODE_LOW_LATENCY);
             (library.builder.set_sharing_mode)(builder, sharing);
-            // An Android older than 9 records with its default preset
+            // Android 9 (API 28) and newer support input presets and output usages.
             if let (Some(preset), Some(set_input_preset)) =
                 (preset, library.builder.set_input_preset)
             {
                 set_input_preset(builder, preset);
+            }
+            if let (Some(usage), Some(set_usage)) = (usage, library.builder.set_usage) {
+                set_usage(builder, usage);
             }
             (library.builder.set_data_callback)(builder, Some(callback), data);
             (library.builder.set_error_callback)(builder, Some(report_error), error.as_ptr());
@@ -328,14 +383,10 @@ impl Stream {
             _error: error,
         };
         let format = stream.format();
-        let format_ok = match direction {
-            Direction::Output => format == FORMAT_PCM_FLOAT,
-            Direction::Input { .. } => matches!(
-                format,
-                FORMAT_PCM_I16 | FORMAT_PCM_I24_PACKED | FORMAT_PCM_I32 | FORMAT_PCM_FLOAT
-            ),
-        };
-        if !format_ok {
+        if !matches!(
+            format,
+            FORMAT_PCM_I16 | FORMAT_PCM_I24_PACKED | FORMAT_PCM_I32 | FORMAT_PCM_FLOAT
+        ) {
             return Err(AudioError::Backend(format!(
                 "AAudio opened the {name} stream with unsupported format {format}"
             )));
@@ -397,6 +448,17 @@ impl Stream {
     pub(super) fn set_buffer_size_in_frames(&self, frames: i32) -> i32 {
         // SAFETY: `raw` is this open stream.
         unsafe { (self.library.stream.set_buffer_size_in_frames)(self.raw.as_ptr(), frames) }
+    }
+
+    // Double-buffering (two bursts) minimizes FIFO latency while giving the callback one full
+    // burst of headroom.
+    pub(super) fn shrink_buffer_to_double_burst(&self) {
+        let burst = self.frames_per_burst();
+        let capacity = self.buffer_capacity_in_frames();
+        if burst > 0 && capacity > 0 {
+            let target = burst.saturating_mul(2).min(capacity);
+            let _ = self.set_buffer_size_in_frames(target);
+        }
     }
 
     pub(super) fn is_low_latency(&self) -> bool {
