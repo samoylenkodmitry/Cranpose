@@ -256,19 +256,19 @@ fn linux_headline(run: &PerfRun, summary: super::runs::MeasuredSummary) -> Strin
     );
     if summary.has_shown_fps && !summary.missing_shown_fps {
         cat(&[
-            "shown fps caps each second's frames at ",
+            "bars rank by shown fps, which caps each second's new-frame content updates (not raw MangoHud presents) at ",
             &rate,
-            " from the first frame on so pacing models stay comparable; drawn fps appears beside it.",
+            " from the first frame on so pacing models stay comparable; drawn fps and MangoHud presents appear beside it.",
         ])
     } else if summary.has_shown_fps {
         cat(&[
-            "bars rank by shown fps (each second capped at ",
+            "bars rank by shown fps (each second's new-frame content updates, not raw MangoHud presents, capped at ",
             &rate,
             " from the first frame on); subjects without shown fps stay unranked and show \"no shown fps\" beside their drawn or MangoHud rate.",
         ])
     } else {
         cat(&[
-            "bars rank only by shown fps (capped at ",
+            "bars rank only by shown fps (new-frame content updates, not raw MangoHud presents, capped at ",
             &rate,
             "); no subject in this run recorded shown_fps, so measured subjects stay unranked with \"no shown fps\".",
         ])
