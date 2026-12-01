@@ -935,6 +935,7 @@ featureless:
     cargo check -p cranpose --no-default-features
     cargo check -p cranpose-app-shell --no-default-features
     cargo check -p cranpose-testing --no-default-features
+    cargo check -p cranpose-testing --all-features
     cargo check --workspace --all-features
 
 # Duplicate-dependency budget, resolved for every shipped target so the
