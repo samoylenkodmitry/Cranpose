@@ -217,6 +217,22 @@ pub(crate) fn text_after_cursor(max: usize) -> Option<String> {
     text_around_cursor(jni_str!("textAfterCursor"), max)
 }
 
+pub(crate) fn selected_text() -> Option<String> {
+    call_service(|env, class| {
+        let value = env
+            .call_static_method(
+                class,
+                jni_str!("selectedText"),
+                jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )
+            .and_then(jni::JValueOwned::l)?;
+        nullable_string(env, value)
+    })
+    .flatten()
+    .filter(|s| !s.is_empty())
+}
+
 // The text of `value`, a `String` the service returned, or none for null.
 fn nullable_string<'local>(
     env: &mut jni::Env<'local>,
@@ -257,6 +273,21 @@ pub(crate) fn move_cursor(offset: i32) {
 
 pub(crate) fn move_cursor_lines(lines: i32) {
     call_cursor_move(jni_str!("moveCursorLines"), lines);
+}
+
+pub(crate) fn extend_selection(offset: i32) {
+    call_cursor_move(jni_str!("extendSelection"), offset);
+}
+
+pub(crate) fn extend_selection_lines(lines: i32) {
+    call_cursor_move(jni_str!("extendSelectionLines"), lines);
+}
+
+pub(crate) fn select_all() {
+    call_service(|env, class| {
+        env.call_static_method(class, jni_str!("selectAll"), jni_sig!("()V"), &[])
+            .map(|_| ())
+    });
 }
 
 fn call_key_dispatch(method: &jni::strings::JNIStr, code: jint, modifiers: KeyModifiers) {

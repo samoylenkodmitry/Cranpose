@@ -217,6 +217,12 @@ impl InputConnection {
         platform::text_after_cursor(max)
     }
 
+    /// The currently selected text in the focused field, or `None` when the
+    /// selection is empty or unavailable.
+    pub fn selected_text(self) -> Option<String> {
+        platform::selected_text()
+    }
+
     /// Deletes `before` characters before the cursor and `after` characters
     /// after it.
     pub fn delete_surrounding_text(self, before: usize, after: usize) {
@@ -231,6 +237,23 @@ impl InputConnection {
     /// Moves the cursor by `lines` lines: up when negative, down when positive.
     pub fn move_cursor_lines(self, lines: i32) {
         platform::move_cursor_lines(lines);
+    }
+
+    /// Extends or shrinks the active text selection horizontally by `offset`
+    /// characters while keeping the selection anchor fixed.
+    pub fn extend_selection(self, offset: i32) {
+        platform::extend_selection(offset);
+    }
+
+    /// Extends or shrinks the active text selection vertically by `lines`
+    /// lines while keeping the selection anchor fixed.
+    pub fn extend_selection_lines(self, lines: i32) {
+        platform::extend_selection_lines(lines);
+    }
+
+    /// Selects all text in the focused field when supported by the host.
+    pub fn select_all(self) {
+        platform::select_all();
     }
 
     /// Dispatches a hardware or terminal special key (such as Escape, Tab,
@@ -280,18 +303,20 @@ pub(crate) fn provide(connection: InputConnection, content: impl FnOnce()) {
 #[cfg(all(feature = "android", feature = "renderer-wgpu", target_os = "android"))]
 mod platform {
     pub(super) use crate::android::input_method::{
-        commit_text, delete_backward, delete_surrounding_text, hide, move_cursor,
-        move_cursor_lines, perform_ime_action, send_modified_char, send_special_key,
-        switch_to_next_keyboard, text_after_cursor, text_before_cursor,
+        commit_text, delete_backward, delete_surrounding_text, extend_selection,
+        extend_selection_lines, hide, move_cursor, move_cursor_lines, perform_ime_action,
+        select_all, selected_text, send_modified_char, send_special_key, switch_to_next_keyboard,
+        text_after_cursor, text_before_cursor,
     };
 }
 
 #[cfg(all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"))]
 mod platform {
     pub(super) use crate::ios::input_method::{
-        commit_text, delete_backward, delete_surrounding_text, hide, move_cursor,
-        move_cursor_lines, perform_ime_action, send_modified_char, send_special_key,
-        switch_to_next_keyboard, text_after_cursor, text_before_cursor,
+        commit_text, delete_backward, delete_surrounding_text, extend_selection,
+        extend_selection_lines, hide, move_cursor, move_cursor_lines, perform_ime_action,
+        select_all, selected_text, send_modified_char, send_special_key, switch_to_next_keyboard,
+        text_after_cursor, text_before_cursor,
     };
 }
 
@@ -317,9 +342,15 @@ mod platform {
     pub(super) fn text_after_cursor(_max: usize) -> Option<String> {
         None
     }
+    pub(super) fn selected_text() -> Option<String> {
+        None
+    }
     pub(super) fn delete_surrounding_text(_before: usize, _after: usize) {}
     pub(super) fn move_cursor(_offset: i32) {}
     pub(super) fn move_cursor_lines(_lines: i32) {}
+    pub(super) fn extend_selection(_offset: i32) {}
+    pub(super) fn extend_selection_lines(_lines: i32) {}
+    pub(super) fn select_all() {}
     pub(super) fn send_special_key(_key: SpecialKey, _modifiers: KeyModifiers) {}
     pub(super) fn send_modified_char(_ch: char, _modifiers: KeyModifiers) {}
     pub(super) fn hide() {}

@@ -40,6 +40,7 @@ import java.text.BreakIterator;
 public class CranposeInputMethodService extends InputMethodService
         implements SurfaceHolder.Callback2, Choreographer.FrameCallback {
     private static CranposeInputMethodService current;
+    private static int selAnchorHint = -1;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable post = this::postFrame;
     private boolean framePosted;
@@ -154,6 +155,7 @@ public class CranposeInputMethodService extends InputMethodService
     @Override
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
+        selAnchorHint = -1;
         if (started && isInputViewShown()) {
             ensureSurfaceAttached();
             nativeVisible(true);
@@ -166,6 +168,9 @@ public class CranposeInputMethodService extends InputMethodService
             int candidatesStart, int candidatesEnd) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd,
                 candidatesStart, candidatesEnd);
+        if (newSelStart == newSelEnd) {
+            selAnchorHint = -1;
+        }
         sendEditor(false);
     }
 
@@ -326,6 +331,7 @@ public class CranposeInputMethodService extends InputMethodService
 
     /** Inserts {@code text} at the cursor, replacing the selection. */
     static void commitText(String text) {
+        selAnchorHint = -1;
         InputConnection connection = connection();
         if (connection != null) {
             connection.commitText(text, 1);
@@ -337,6 +343,7 @@ public class CranposeInputMethodService extends InputMethodService
      * shows no text to the keyboard gets the delete key itself.
      */
     static void deleteBackward() {
+        selAnchorHint = -1;
         CranposeInputMethodService service = current;
         InputConnection connection = connection();
         if (service == null || connection == null) {
@@ -406,8 +413,19 @@ public class CranposeInputMethodService extends InputMethodService
         return text == null ? null : text.toString();
     }
 
+    /** The currently selected text in the field, or null when nothing is selected. */
+    static String selectedText() {
+        InputConnection connection = connection();
+        if (connection == null) {
+            return null;
+        }
+        CharSequence text = connection.getSelectedText(0);
+        return (text == null || text.length() == 0) ? null : text.toString();
+    }
+
     /** Deletes {@code before} code points before the cursor and {@code after} after it. */
     static void deleteSurroundingText(int before, int after) {
+        selAnchorHint = -1;
         InputConnection connection = connection();
         if (connection != null) {
             connection.deleteSurroundingTextInCodePoints(before, after);
@@ -420,6 +438,7 @@ public class CranposeInputMethodService extends InputMethodService
      * and hide the cursor at the end or start of the text.
      */
     static void moveCursor(int offset) {
+        selAnchorHint = -1;
         CranposeInputMethodService service = current;
         InputConnection connection = connection();
         if (service == null || connection == null || offset == 0) {
@@ -467,6 +486,7 @@ public class CranposeInputMethodService extends InputMethodService
      * inside the field so focus can never leave the editor.
      */
     static void moveCursorLines(int lines) {
+        selAnchorHint = -1;
         CranposeInputMethodService service = current;
         InputConnection connection = connection();
         if (service == null || connection == null || lines == 0) {
@@ -507,6 +527,108 @@ public class CranposeInputMethodService extends InputMethodService
         int key = lines < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN;
         for (int step = 0; step < steps; step++) {
             service.sendDownUpKeyEvents(key);
+        }
+    }
+
+    /** Extends or shrinks the active text selection horizontally by {@code offset} graphemes. */
+    static void extendSelection(int offset) {
+        InputConnection connection = connection();
+        if (connection == null || offset == 0) {
+            return;
+        }
+        int want = Math.abs(offset);
+        if (Build.VERSION.SDK_INT >= 31) {
+            int span = Math.max(want * 8, 128);
+            SurroundingText surrounding = connection.getSurroundingText(span, span, 0);
+            if (surrounding != null && surrounding.getOffset() >= 0) {
+                String text = surrounding.getText().toString();
+                int base = surrounding.getOffset();
+                int selStart = Math.max(0, Math.min(surrounding.getSelectionStart(), text.length()));
+                int selEnd = Math.max(0, Math.min(surrounding.getSelectionEnd(), text.length()));
+                int absStart = base + selStart;
+                int absEnd = base + selEnd;
+                int anchorAbs;
+                int focusLocal;
+                if (selStart == selEnd) {
+                    anchorAbs = absStart;
+                    focusLocal = selEnd;
+                } else if (selAnchorHint == absStart) {
+                    anchorAbs = absStart;
+                    focusLocal = selEnd;
+                } else if (selAnchorHint == absEnd) {
+                    anchorAbs = absEnd;
+                    focusLocal = selStart;
+                } else {
+                    anchorAbs = absStart;
+                    focusLocal = selEnd;
+                }
+                int nextLocal = stepGraphemes(text, focusLocal, offset > 0 ? want : -want);
+                int nextAbs = base + nextLocal;
+                selAnchorHint = anchorAbs == nextAbs ? -1 : anchorAbs;
+                if (connection.setSelection(anchorAbs, nextAbs)) {
+                    return;
+                }
+            }
+        }
+        int key = offset < 0 ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT;
+        int meta = KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
+        for (int step = 0; step < want; step++) {
+            dispatchKeyEvent(connection, key, meta);
+        }
+    }
+
+    /** Extends or shrinks the active text selection vertically by {@code lines} lines. */
+    static void extendSelectionLines(int lines) {
+        CranposeInputMethodService service = current;
+        InputConnection connection = connection();
+        if (service == null || connection == null || lines == 0) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            SurroundingText surrounding = connection.getSurroundingText(512, 512, 0);
+            if (surrounding != null && surrounding.getOffset() >= 0) {
+                String text = surrounding.getText().toString();
+                int base = surrounding.getOffset();
+                int selStart = Math.max(0, Math.min(surrounding.getSelectionStart(), text.length()));
+                int selEnd = Math.max(0, Math.min(surrounding.getSelectionEnd(), text.length()));
+                int absStart = base + selStart;
+                int absEnd = base + selEnd;
+                int anchorAbs;
+                int focusLocal;
+                if (selStart == selEnd) {
+                    anchorAbs = absStart;
+                    focusLocal = selEnd;
+                } else if (selAnchorHint == absStart) {
+                    anchorAbs = absStart;
+                    focusLocal = selEnd;
+                } else if (selAnchorHint == absEnd) {
+                    anchorAbs = absEnd;
+                    focusLocal = selStart;
+                } else {
+                    anchorAbs = absStart;
+                    focusLocal = selEnd;
+                }
+                int nextLocal = verticalTargetIndex(text, focusLocal, lines);
+                int nextAbs = base + nextLocal;
+                selAnchorHint = anchorAbs == nextAbs ? -1 : anchorAbs;
+                if (connection.setSelection(anchorAbs, nextAbs)) {
+                    return;
+                }
+            }
+        }
+        int key = lines < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN;
+        int meta = KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
+        for (int step = 0; step < Math.abs(lines); step++) {
+            dispatchKeyEvent(connection, key, meta);
+        }
+    }
+
+    /** Selects all text in the focused field. */
+    static void selectAll() {
+        selAnchorHint = -1;
+        InputConnection connection = connection();
+        if (connection != null) {
+            connection.performContextMenuAction(android.R.id.selectAll);
         }
     }
 

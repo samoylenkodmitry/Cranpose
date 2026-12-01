@@ -548,6 +548,12 @@ pub(crate) fn text_after_cursor(max: usize) -> Option<String> {
     Some(text.chars().take(max).collect())
 }
 
+pub(crate) fn selected_text() -> Option<String> {
+    let controller = current_controller()?;
+    let text = controller.textDocumentProxy().selectedText()?.to_string();
+    (!text.is_empty()).then_some(text)
+}
+
 // The proxy deletes one character before the cursor at a time; the
 // characters after it are deleted from past their end.
 pub(crate) fn delete_surrounding_text(before: usize, after: usize) {
@@ -613,6 +619,20 @@ pub(crate) fn move_cursor_lines(lines: i32) {
     adjust_cursor(|before, after, _| {
         crate::cursor_move::vertical_cursor_offset_utf16(before, after, lines)
     });
+}
+
+pub(crate) fn extend_selection(offset: i32) {
+    // UIKit's UITextDocumentProxy does not expose programmatic range selection;
+    // keep caret navigation graceful while `selected_text()` exposes native selections.
+    move_cursor(offset);
+}
+
+pub(crate) fn extend_selection_lines(lines: i32) {
+    move_cursor_lines(lines);
+}
+
+pub(crate) fn select_all() {
+    // UIKit's UITextDocumentProxy has no select-all selector.
 }
 
 pub(crate) fn send_special_key(
