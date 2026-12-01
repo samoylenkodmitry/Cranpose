@@ -195,13 +195,15 @@ def main():
     parser.add_argument('--release', help='the release tag `cranpose-release` was built at')
     parser.add_argument('--tier', type=int, choices=range(1, 17), help='native Gauntlet tier')
     args = parser.parse_args()
+    args.release = args.release or None
     if args.tier is not None and (args.browser or args.scenario != 'gauntlet'):
         parser.error('--tier selects the native Gauntlet workload')
     if not args.apps:
         if args.browser:
             args.apps = ','.join(name for name in versions.BROWSER_APPS if (args.browser / name / 'index.html').exists())
         elif args.install:
-            apps = sorted(apk.stem for apk in args.install.glob('*.apk'))
+            apps = sorted(apk.stem for apk in args.install.glob('*.apk')
+                          if apk.stem != 'cranpose-release' or args.release)
             if not apps:
                 parser.error(f'no benchmark APKs in {args.install}')
             args.apps = ','.join(apps)

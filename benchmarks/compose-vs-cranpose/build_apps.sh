@@ -5,8 +5,10 @@
 #                                with desktop-versions.json naming their versions
 #   build_apps.sh android DIR    every Android app but Cranpose's, as DIR/APP.apk,
 #                                with DIR/versions.json naming their versions
-#   build_apps.sh release TAG    Cranpose's desktop app at the release TAG, where
-#                                desktop.py runs it as `cranpose-release`
+#   build_apps.sh release [TAG]  Cranpose's desktop app at the release TAG (or the
+#                                latest baseline release when omitted, skipping
+#                                when HEAD matches it), where desktop.py and
+#                                linux.py run it as `cranpose-release`
 #   build_apps.sh browser DIR    every app that targets the browser, as DIR/APP/index.html
 #                                with DIR/versions.json naming their versions
 #   build_apps.sh linux          on Linux, every desktop app that builds there, where
@@ -40,12 +42,12 @@ export DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
 export NUGET_PACKAGES=$cache/nuget
 export npm_config_cache=$cache/npm
 export GOMODCACHE=$cache/go/mod GOCACHE=$cache/go/build
-# The Android SDK the apps' platforms are installed in; the Linux apps need
-# none.
+# The Android SDK the apps' platforms are installed in; the Linux and release
+# desktop builds need none.
 if [[ -d $HOME/Library/Android/sdk/platforms ]]; then
     export ANDROID_HOME=$HOME/Library/Android/sdk
 fi
-if [[ $mode != linux ]]; then
+if [[ $mode != linux && $mode != release ]]; then
     export ANDROID_SDK_ROOT=${ANDROID_HOME:?}
 fi
 
@@ -431,7 +433,16 @@ browser)
     python3 "$here/versions.py" write "$out/versions.json" --platform browser
     ;;
 release)
-    tag=${2:?usage: build_apps.sh release TAG}
+    repo_root=$(git -C "$here" rev-parse --show-toplevel)
+    tag=${2:-}
+    if [[ -z $tag ]]; then
+        tag=$(python3 "$repo_root/scripts/perf/release_tag.py" --repo "$repo_root" --baseline)
+        if [[ -z $tag ]]; then
+            echo "HEAD matches latest release (or no release tag): no cranpose-release"
+            rm -f "$here/cranpose-app/target-release"
+            exit 0
+        fi
+    fi
     tree=$cache/release-tree
     # A tree whose repository record is gone (`actions/checkout` made the
     # checkout's .git again) is made again.
@@ -443,7 +454,7 @@ release)
     # The tree belongs to the checkout of the runner that made it. Another
     # runner's checkout may not have fetched the tag yet, so the tree takes
     # the tag from this checkout.
-    git -C "$tree" fetch -q "$(git -C "$here" rev-parse --show-toplevel)" "+refs/tags/$tag:refs/tags/$tag"
+    git -C "$tree" fetch -q "$repo_root" "+refs/tags/$tag:refs/tags/$tag"
     # Forced: the last build rewrote cranpose-app/Cargo.lock in this tree, and a
     # new release that differs in it would refuse the checkout.
     git -C "$tree" checkout -q -f --detach "$tag"

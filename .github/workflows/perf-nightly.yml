@@ -180,7 +180,7 @@ jobs:
           export PERF_BUILD_CACHE="$(dirname "$SCCACHE_DIR")/gauntlet"
           command -v macmon >/dev/null || brew install macmon
           benchmarks/compose-vs-cranpose/build_apps.sh desktop
-          benchmarks/compose-vs-cranpose/build_apps.sh release "$(git describe --tags --abbrev=0 --match 'v*')"
+          benchmarks/compose-vs-cranpose/build_apps.sh release
 
       - name: Measure the desktop apps
         # Outside the job's shared lock: desktop.py takes the exclusive host
@@ -193,9 +193,10 @@ jobs:
         # before it measures, or after it ran, and nothing is published.
         shell: bash --noprofile --norc -eo pipefail {0}
         run: |
+          release="$(python3 scripts/perf/release_tag.py --baseline)"
           python3 benchmarks/compose-vs-cranpose/desktop.py --host-lock \
             --output "$RUNNER_TEMP/desktop" --scenario gauntlet:16 --scenario wall:20 --scenario patchwork:17 --main "$(git rev-parse HEAD)" \
-            --release "$(git describe --tags --abbrev=0 --match 'v*')"
+            ${release:+--release "$release"}
 
       - name: Publish the desktop run
         env:

@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 
 SPEC = importlib.util.spec_from_file_location('nightly', Path(__file__).resolve().parent / 'nightly.py')
@@ -94,6 +94,25 @@ class ReleaseTreeTest(unittest.TestCase):
                 (tree / 'Cargo.lock').write_text('rewritten by a build')
                 nightly.release_tree_at(tree, 'v2')
             self.assertEqual((tree / 'Cargo.lock').read_text(), 'v2')
+
+    def test_nightly_skips_when_head_matches_latest_release(self):
+        machine = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+        machine.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='test',
+                       GIT_AUTHOR_EMAIL='test@example.com', GIT_COMMITTER_NAME='test',
+                       GIT_COMMITTER_EMAIL='test@example.com')
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, machine, clear=True):
+            root = Path(folder)
+            repo = root / 'repo'
+            scratch_git('init', '-q', '-b', 'main', str(repo), cwd=root)
+            (repo / 'Cargo.toml').write_text('0.30.0\n')
+            scratch_git('add', 'Cargo.toml', cwd=repo)
+            scratch_git('commit', '-q', '-m', 'release: v0.30.0 [skip ci]', cwd=repo)
+            scratch_git('tag', 'v0.30.0', cwd=repo)
+            args = MagicMock(apks=None, release_tree=root / 'release-tree', output=root / 'out')
+            with patch.object(nightly, 'REPO', repo):
+                result = nightly.nightly(args)
+            self.assertIn('skipped', result)
+            self.assertIn('v0.30.0', result['skipped'])
 
 
 if __name__ == '__main__':
