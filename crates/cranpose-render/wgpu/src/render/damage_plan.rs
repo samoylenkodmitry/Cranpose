@@ -578,6 +578,8 @@ impl GpuRenderer {
         let (shown, displaced) = self.damage.shows(packet, viewport, setting, landings);
         if shown {
             self.history.skip_frame();
+            // Reclaim completed submissions while the surface stays idle.
+            crate::apple_pool::drain_after(|| drop(self.device.poll(wgpu::PollType::Poll)));
             ShowsResult::Shown(displaced)
         } else {
             ShowsResult::Changed(displaced)

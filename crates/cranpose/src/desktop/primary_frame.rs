@@ -14,6 +14,7 @@ use super::{
     should_chain_no_vsync_redraw, surface_reconfigure_requires_redraw,
     update_declaration_host_frame,
 };
+use crate::desktop::apple_pool;
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -26,6 +27,16 @@ impl App {
     // work that follows a frame: the surface needs a new configuration,
     // gives no image or the draw failed.
     pub(super) fn present_primary_frame(
+        &mut self,
+        (frame_started_at, after_update): (Instant, Instant),
+        frame_interval: Option<Duration>,
+    ) -> ControlFlow<()> {
+        apple_pool::drain_after(|| {
+            self.present_primary_frame_inner((frame_started_at, after_update), frame_interval)
+        })
+    }
+
+    fn present_primary_frame_inner(
         &mut self,
         (frame_started_at, after_update): (Instant, Instant),
         frame_interval: Option<Duration>,
