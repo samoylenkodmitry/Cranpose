@@ -10,7 +10,7 @@ use crate::{
     frame_graph::FrameTextureDescriptor,
     geometry::offscreen_byte_size,
     idle_pool::IDLE_FRAMES,
-    kept_pixels::KeptPixels,
+    kept_pixels::{KeptPixels, KeptSurface},
     offscreen::OffscreenTarget,
     pending_pipelines::{DeferredFills, RetainedPixels},
 };
@@ -78,6 +78,26 @@ impl Retained {
         match self.region {
             Some(region) => (region.width * region.height) as u64,
             None => u64::from(self.texture.width) * u64::from(self.texture.height),
+        }
+    }
+
+    pub(crate) fn kept_surface(&self) -> KeptSurface {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "retained atlas regions hold non-negative pixel origins and extents"
+        )]
+        let (origin, size) = match self.region {
+            Some(region) => (
+                [region.x as u32, region.y as u32],
+                [region.width as u32, region.height as u32],
+            ),
+            None => ([0, 0], [self.texture.width, self.texture.height]),
+        };
+        KeptSurface {
+            target: Rc::clone(&self.texture),
+            origin,
+            size,
         }
     }
 }
@@ -200,10 +220,10 @@ impl LayerCache {
         }
         let retained = entry.retained.clone();
         let entries = &self.entries;
-        self.disk.shown(key, &retained.texture, |inside| {
+        self.disk.shown(key, retained.kept_surface(), |inside| {
             entries
                 .peek(inside)
-                .map(|entry| Rc::clone(&entry.retained.texture))
+                .map(|entry| entry.retained.kept_surface())
         });
         Some(retained)
     }

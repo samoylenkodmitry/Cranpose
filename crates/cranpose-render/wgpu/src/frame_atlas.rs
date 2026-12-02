@@ -2,7 +2,6 @@ use std::rc::Rc;
 
 use smallvec::SmallVec;
 
-use super::BatchMember;
 use crate::{gpu_stats::FrameStats, gpu_target::AtlasViewportBounds, offscreen::OffscreenTarget};
 
 const ATLAS_SIZE_STEP: u32 = 16;
@@ -188,15 +187,19 @@ impl SurfaceAtlases {
         self.viewport_bounds
     }
 
-    // The width the members of `group` pack into: the width earlier frames
+    // The width members of `sizes` pack into: the width earlier frames
     // packed into, chosen again once a member is wider or the side of the
     // members' square passes `SHELF_WIDTH_REACH` times it.
-    pub(super) fn shelf_width(&mut self, group: &[BatchMember], limit: u32) -> u32 {
-        let square = square_width(group, limit);
-        let widest = group
-            .iter()
-            .filter(|member| member.plan.width <= limit && member.plan.height <= limit)
-            .map(|member| member.plan.width)
+    pub(super) fn shelf_width(
+        &mut self,
+        sizes: impl IntoIterator<Item = (u32, u32)> + Clone,
+        limit: u32,
+    ) -> u32 {
+        let square = square_width(sizes.clone(), limit);
+        let widest = sizes
+            .into_iter()
+            .filter(|&(width, height)| width <= limit && height <= limit)
+            .map(|(width, _)| width)
             .max()
             .unwrap_or(0);
         if self.shelf_width < widest || square > SHELF_WIDTH_REACH * self.shelf_width {
@@ -277,12 +280,12 @@ impl SurfaceAtlases {
     }
 }
 
-// The side of the square the members of `group` would fill.
-pub(super) fn square_width(group: &[BatchMember], limit: u32) -> u32 {
-    let area: u64 = group
-        .iter()
-        .filter(|member| member.plan.width <= limit && member.plan.height <= limit)
-        .map(|member| u64::from(member.plan.width) * u64::from(member.plan.height))
+// The side of the square members of `sizes` would fill.
+pub(super) fn square_width(sizes: impl IntoIterator<Item = (u32, u32)>, limit: u32) -> u32 {
+    let area: u64 = sizes
+        .into_iter()
+        .filter(|&(width, height)| width <= limit && height <= limit)
+        .map(|(width, height)| u64::from(width) * u64::from(height))
         .sum();
     u32::try_from(area.isqrt()).unwrap_or(limit)
 }

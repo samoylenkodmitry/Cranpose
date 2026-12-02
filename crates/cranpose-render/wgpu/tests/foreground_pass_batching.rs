@@ -1,0 +1,508 @@
+// Isolated foreground layers and their cache fills batch into shared render
+// passes per dependency level instead of encoding one render pass per layer,
+// preserving identical rendered pixels across every path.
+
+use cranpose_core::NodeId;
+use cranpose_render_common::{
+    Renderer,
+    graph::{CachePolicy, LayerNode, ProjectiveTransform, RenderNode},
+    layer_transform::layer_transform_to_parent,
+};
+use cranpose_ui_graphics::{
+    Color, CompositingStrategy, GraphicsLayer, Point, RUNTIME_SHADER_PRELUDE_WGSL, Rect,
+    RenderEffect, RuntimeShader, ShaderPlaceholder,
+};
+
+use crate::{shared_test_support, support};
+
+const WIDTH: u32 = 288;
+const HEIGHT: u32 = 180;
+
+fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+fn key_shader(index: u32) -> RuntimeShader {
+    let mut shader = RuntimeShader::new(&format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}
+         // foreground batch key shader pid={}
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+             let edge = min(min(input.uv.x, 1.0 - input.uv.x), min(input.uv.y, 1.0 - input.uv.y));
+             let rim = select(0.15, 0.9, edge > 0.12);
+             return vec4<f32>(u[0u].x * rim, u[0u].y * rim, 0.75 * rim, 1.0);
+         }}",
+        std::process::id()
+    ));
+    shader.set_float4(
+        0,
+        ((index % 9) as f32 + 1.0) / 10.0,
+        ((index / 9) as f32 + 1.0) / 6.0,
+        0.0,
+        0.0,
+    );
+    shader.set_placeholder(Some(ShaderPlaceholder {
+        color: Color(0.2, 0.2, 0.2, 1.0),
+        shape: None,
+    }));
+    shader.set_position_independent(true);
+    shader
+}
+
+#[derive(Clone, Copy)]
+enum BatchedMode {
+    Batched,
+    Standalone,
+}
+
+fn tint_shader(index: u32, mode: BatchedMode) -> RuntimeShader {
+    let mut shader = RuntimeShader::new(&format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}
+         // foreground batch tint shader pid={}
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+             let dims = vec2<f32>(textureDimensions(input_texture));
+             let region = u[59u];
+             var uv = input.uv;
+             if (region.z > 0.0 && region.w > 0.0) {{
+                 let half_px = vec2<f32>(0.5) / region.zw;
+                 let clamped = clamp(input.uv, half_px, vec2<f32>(1.0) - half_px);
+                 uv = (region.xy + clamped * region.zw) / dims;
+             }}
+             let src = textureSampleLevel(input_texture, input_sampler, uv, 0.0);
+             let tinted = vec4<f32>(src.g * u[0u].x, src.r * u[0u].y, src.b, src.a);
+             return tinted * u[63u].z;
+         }}",
+        std::process::id()
+    ));
+    shader.set_float4(
+        0,
+        0.4 + ((index % 6) as f32) * 0.1,
+        0.4 + ((index / 6) as f32) * 0.1,
+        0.0,
+        0.0,
+    );
+    shader.set_position_independent(true);
+    shader.set_batched_source(matches!(mode, BatchedMode::Batched));
+    shader
+}
+
+fn offscreen_keys_graph(count: u32, strategy: CompositingStrategy) -> LayerNode {
+    let mut children = Vec::with_capacity(count as usize + 1);
+    children.push(support::solid_rect(
+        rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+        Color(0.05, 0.05, 0.08, 1.0),
+    ));
+    let cols = 9_u32;
+    for i in 0..count {
+        let x = 6.0 + (i % cols) as f32 * 31.0;
+        let y = 6.0 + (i / cols) as f32 * 34.0;
+        let mut node = shared_test_support::layer_node(
+            rect(0.0, 0.0, 26.0, 28.0),
+            ProjectiveTransform::translation(x, y),
+            GraphicsLayer {
+                render_effect: Some(RenderEffect::runtime_shader(key_shader(i))),
+                compositing_strategy: strategy,
+                ..GraphicsLayer::default()
+            },
+            Vec::new(),
+        );
+        node.isolation.explicit_offscreen = strategy == CompositingStrategy::Offscreen;
+        node.cache_policy = if node.isolation.explicit_offscreen {
+            CachePolicy::Offscreen
+        } else {
+            CachePolicy::Auto
+        };
+        children.push(RenderNode::Layer(Box::new(node)));
+    }
+    support::page_graph(WIDTH, HEIGHT, children)
+}
+
+fn foreground_shader_cards_graph(
+    count: u32,
+    rotation_z: f32,
+    alpha: f32,
+    mode: BatchedMode,
+) -> LayerNode {
+    let mut children = Vec::with_capacity(count as usize + 1);
+    children.push(support::solid_rect(
+        rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+        Color(0.06, 0.07, 0.09, 1.0),
+    ));
+    let cols = 9_u32;
+    for i in 0..count {
+        let x = 8.0 + (i % cols) as f32 * 30.0;
+        let y = 8.0 + (i / cols) as f32 * 40.0;
+        let base_color = Color(
+            0.25 + ((i % 5) as f32) * 0.15,
+            0.20 + (((i + 2) % 5) as f32) * 0.15,
+            0.30 + ((i / 9) as f32) * 0.15,
+            1.0,
+        );
+        let badge_color = Color(0.95, 0.85, 0.25, 1.0);
+        let layer = GraphicsLayer {
+            alpha,
+            rotation_z,
+            render_effect: Some(RenderEffect::runtime_shader(tint_shader(i, mode))),
+            ..GraphicsLayer::default()
+        };
+        let bounds = rect(0.0, 0.0, 24.0, 32.0);
+        let transform = ProjectiveTransform::translation(x, y).then(layer_transform_to_parent(
+            bounds,
+            Point::new(12.0, 16.0),
+            &layer,
+        ));
+        let mut card = shared_test_support::layer_node(
+            bounds,
+            transform,
+            layer,
+            vec![
+                support::solid_rect(rect(0.0, 0.0, 24.0, 32.0), base_color),
+                support::solid_rect(rect(4.0, 5.0, 14.0, 10.0), badge_color),
+            ],
+        );
+        card.node_id = Some(NodeId(1000 + i as usize));
+        card.cache_policy = CachePolicy::Offscreen;
+        children.push(RenderNode::Layer(Box::new(card)));
+    }
+    support::page_graph(WIDTH, HEIGHT, children)
+}
+
+fn blur_card(index: u32, radius: f32) -> RenderNode {
+    let cols = 8_u32;
+    let x = 10.0 + (index % cols) as f32 * 34.0;
+    let y = 10.0 + (index / cols) as f32 * 40.0;
+    let fill = Color(
+        0.2 + ((index % 4) as f32) * 0.2,
+        0.3 + (((index / 4) % 4) as f32) * 0.15,
+        0.85 - ((index % 3) as f32) * 0.2,
+        1.0,
+    );
+    let mut card = shared_test_support::layer_node(
+        rect(x, y, 24.0, 28.0),
+        ProjectiveTransform::identity(),
+        GraphicsLayer {
+            render_effect: Some(RenderEffect::blur(radius)),
+            ..GraphicsLayer::default()
+        },
+        vec![
+            support::solid_rect(rect(2.0, 2.0, 20.0, 24.0), fill),
+            support::solid_rect(rect(7.0, 8.0, 10.0, 10.0), Color::WHITE),
+        ],
+    );
+    card.node_id = Some(NodeId(2000 + index as usize));
+    card.cache_policy = CachePolicy::Offscreen;
+    RenderNode::Layer(Box::new(card))
+}
+
+fn nested_card(index: u32) -> RenderNode {
+    let cols = 8_u32;
+    let x = 8.0 + (index % cols) as f32 * 34.0;
+    let y = 8.0 + (index / cols) as f32 * 42.0;
+    let inner_fill = Color(
+        0.2 + ((index % 5) as f32) * 0.16,
+        0.75 - ((index % 4) as f32) * 0.15,
+        0.3 + ((index / 8) as f32) * 0.18,
+        1.0,
+    );
+    let mut inner = shared_test_support::layer_node(
+        rect(3.0, 3.0, 22.0, 24.0),
+        ProjectiveTransform::identity(),
+        GraphicsLayer {
+            alpha: 0.85,
+            ..GraphicsLayer::default()
+        },
+        vec![
+            support::solid_rect(rect(0.0, 0.0, 22.0, 24.0), inner_fill),
+            support::solid_rect(rect(5.0, 6.0, 12.0, 8.0), Color(0.95, 0.9, 0.2, 1.0)),
+        ],
+    );
+    inner.node_id = Some(NodeId(3000 + index as usize));
+    inner.cache_policy = CachePolicy::Offscreen;
+
+    let mut outer = shared_test_support::layer_node(
+        rect(0.0, 0.0, 28.0, 34.0),
+        ProjectiveTransform::translation(x, y),
+        GraphicsLayer {
+            alpha: 0.9,
+            ..GraphicsLayer::default()
+        },
+        vec![
+            support::solid_rect(rect(0.0, 0.0, 28.0, 34.0), Color(0.18, 0.22, 0.30, 1.0)),
+            RenderNode::Layer(Box::new(inner)),
+            support::solid_rect(rect(4.0, 28.0, 20.0, 4.0), Color::WHITE),
+        ],
+    );
+    outer.node_id = Some(NodeId(4000 + index as usize));
+    outer.cache_policy = CachePolicy::Offscreen;
+    RenderNode::Layer(Box::new(outer))
+}
+
+fn slice_rect(pixels: &[u8], width: u32, area: Rect) -> Vec<u8> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "test card rect coordinates are non-negative integers"
+    )]
+    let (x0, y0, w, h) = (
+        area.x as u32,
+        area.y as u32,
+        area.width as u32,
+        area.height as u32,
+    );
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in y0..y0 + h {
+        let start = ((y * width + x0) * 4) as usize;
+        out.extend_from_slice(&pixels[start..start + (w * 4) as usize]);
+    }
+    out
+}
+
+fn empty_page_passes() -> u32 {
+    let page = support::page_graph(
+        WIDTH,
+        HEIGHT,
+        vec![support::solid_rect(
+            rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+            Color::BLACK,
+        )],
+    );
+    let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    support::capture_graph(&mut renderer, &page, WIDTH, HEIGHT);
+    renderer
+        .last_frame_stats()
+        .expect("empty page stats")
+        .pass_count
+}
+
+#[test]
+fn many_offscreen_shader_layers_fill_in_shared_passes_with_same_picture() {
+    const KEYS: u32 = 45;
+    let _lock = support::gpu_test_lock();
+    let baseline = empty_page_passes();
+
+    let offscreen = offscreen_keys_graph(KEYS, CompositingStrategy::Offscreen);
+    let reference = {
+        let mut r = support::LockedRenderer::beside_locked().expect("reference renderer");
+        support::capture_graph_settled(
+            &mut r,
+            &offscreen_keys_graph(KEYS, CompositingStrategy::Auto),
+            WIDTH,
+            HEIGHT,
+        )
+    };
+
+    let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    let mut pass_counts = Vec::new();
+    let mut settled_pixels = None;
+    for _ in 0..32 {
+        let frame = support::capture_graph(&mut renderer, &offscreen, WIDTH, HEIGHT);
+        let stats = renderer.last_frame_stats().expect("frame statistics");
+        pass_counts.push(stats.pass_count);
+        settled_pixels = Some(frame.pixels);
+        if stats.pipelines_settled() && !renderer.needs_frame_warmup() {
+            break;
+        }
+    }
+    let settled = settled_pixels.expect("at least one frame");
+    let max_ramp_passes = baseline + 1;
+    assert!(
+        pass_counts.iter().all(|&passes| passes <= max_ramp_passes),
+        "offscreen shader fills should share one pass per frame (<= {max_ramp_passes}, baseline={baseline}): {pass_counts:?}"
+    );
+    let extra_passes: u32 = pass_counts
+        .iter()
+        .map(|&p| p.saturating_sub(baseline))
+        .sum();
+    assert!(
+        extra_passes < KEYS / 2,
+        "total extra fill passes across launch should scale logarithmically, not linearly with {KEYS}: extra={extra_passes}, per_frame={pass_counts:?}"
+    );
+
+    support::capture_graph(&mut renderer, &offscreen, WIDTH, HEIGHT);
+    let steady = renderer.last_frame_stats().expect("steady stats");
+    drop(renderer);
+    assert!(
+        steady.pass_count <= baseline,
+        "settled frame should add 0 extra passes over baseline ({baseline}): {steady:?}"
+    );
+    assert_eq!(
+        steady.layer_cache_hits, KEYS,
+        "every offscreen shader should hit the cache at rest: {steady:?}"
+    );
+    support::assert_same_bytes(
+        "45 batched offscreen shader layers match direct render",
+        WIDTH,
+        &settled,
+        &reference.pixels,
+    );
+}
+
+#[test]
+fn many_foreground_shader_effect_layers_batch_content_and_effect_passes() {
+    const CARDS: u32 = 36;
+    let _lock = support::gpu_test_lock();
+    let baseline = empty_page_passes();
+
+    for (label, rotation_z, alpha, max_extra_passes, tolerance) in [
+        ("grid-opaque", 0.0_f32, 1.0_f32, 1_u32, 0_u8),
+        ("grid-alpha", 0.0_f32, 0.9_f32, 1_u32, 1_u8),
+        ("rotated", 8.0_f32, 0.9_f32, 2_u32, 1_u8),
+    ] {
+        let batched_graph =
+            foreground_shader_cards_graph(CARDS, rotation_z, alpha, BatchedMode::Batched);
+        let standalone_graph =
+            foreground_shader_cards_graph(CARDS, rotation_z, alpha, BatchedMode::Standalone);
+
+        let mut batched_renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+        let batched_frame =
+            support::capture_graph(&mut batched_renderer, &batched_graph, WIDTH, HEIGHT);
+        let first = batched_renderer
+            .last_frame_stats()
+            .expect("first frame stats");
+        let max_passes = baseline + max_extra_passes;
+        assert!(
+            first.pass_count <= max_passes,
+            "{label}: {CARDS} foreground shader layers should use <= {max_passes} passes (baseline={baseline} + {max_extra_passes}), got {} ({first:?})",
+            first.pass_count
+        );
+        drop(batched_renderer);
+
+        let mut ref_renderer = support::LockedRenderer::beside_locked().expect("reference GPU");
+        let ref_frame = support::capture_graph(&mut ref_renderer, &standalone_graph, WIDTH, HEIGHT);
+        drop(ref_renderer);
+
+        support::assert_bytes_within(
+            &format!("{label} batched foreground shader cards match standalone"),
+            WIDTH,
+            &batched_frame.pixels,
+            &ref_frame.pixels,
+            tolerance,
+        );
+    }
+}
+
+#[test]
+fn many_foreground_blur_layers_batch_into_shared_passes_with_same_picture() {
+    const CARDS: u32 = 32;
+    let _lock = support::gpu_test_lock();
+    let baseline = empty_page_passes();
+    let bg = support::solid_rect(
+        rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+        Color(0.04, 0.05, 0.07, 1.0),
+    );
+
+    for (label, radius, max_extra_passes, tolerance) in [
+        ("small blur", 3.0_f32, 3_u32, 0_u8),
+        ("large blur", 12.0_f32, 4_u32, 1_u8),
+    ] {
+        let mut nodes = Vec::with_capacity(CARDS as usize + 1);
+        nodes.push(bg.clone());
+        for i in 0..CARDS {
+            nodes.push(blur_card(i, radius));
+        }
+        let graph = support::page_graph(WIDTH, HEIGHT, nodes);
+
+        let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+        let frame = support::capture_graph(&mut renderer, &graph, WIDTH, HEIGHT);
+        let first = renderer.last_frame_stats().expect("first blur frame stats");
+        drop(renderer);
+        let max_passes = baseline + max_extra_passes;
+        assert!(
+            first.pass_count <= max_passes,
+            "{label}: {CARDS} blurred foreground layers should use <= {max_passes} passes (baseline={baseline} + {max_extra_passes}), got {} ({first:?})",
+            first.pass_count
+        );
+
+        // Verify pixel parity against single-card unbatched renders on sampled
+        // cards spanning the atlas.
+        let mut single_renderer = support::LockedRenderer::beside_locked().expect("reference GPU");
+        for sample in [0_u32, 7, 15, 24, 31] {
+            let single =
+                support::page_graph(WIDTH, HEIGHT, vec![bg.clone(), blur_card(sample, radius)]);
+            let ref_frame = support::capture_graph(&mut single_renderer, &single, WIDTH, HEIGHT);
+            let cols = 8_u32;
+            let card_rect = rect(
+                10.0 + (sample % cols) as f32 * 34.0,
+                10.0 + (sample / cols) as f32 * 40.0,
+                24.0,
+                28.0,
+            );
+            let got = slice_rect(&frame.pixels, WIDTH, card_rect);
+            let expected = slice_rect(&ref_frame.pixels, WIDTH, card_rect);
+            support::assert_bytes_within(
+                &format!("{label} card {sample} matches single-card unbatched render"),
+                24,
+                &got,
+                &expected,
+                tolerance,
+            );
+        }
+        drop(single_renderer);
+    }
+}
+
+#[test]
+fn nested_isolated_foreground_layers_follow_dependency_levels_not_layer_count() {
+    const CARDS: u32 = 32;
+    let _lock = support::gpu_test_lock();
+    let baseline = empty_page_passes();
+    let bg = support::solid_rect(
+        rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+        Color(0.05, 0.06, 0.08, 1.0),
+    );
+    let mut nodes = Vec::with_capacity(CARDS as usize + 1);
+    nodes.push(bg.clone());
+    for i in 0..CARDS {
+        nodes.push(nested_card(i));
+    }
+    let graph = support::page_graph(WIDTH, HEIGHT, nodes);
+
+    let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    let frame = support::capture_graph(&mut renderer, &graph, WIDTH, HEIGHT);
+    let first = renderer
+        .last_frame_stats()
+        .expect("first nested frame stats");
+    let max_passes = baseline + 2;
+    assert!(
+        first.pass_count <= max_passes,
+        "64 isolated layers across 2 dependency levels should use <= {max_passes} passes (baseline={baseline} + 2), got {} ({first:?})",
+        first.pass_count
+    );
+
+    support::capture_graph(&mut renderer, &graph, WIDTH, HEIGHT);
+    let steady = renderer.last_frame_stats().expect("steady nested stats");
+    drop(renderer);
+    assert!(
+        steady.pass_count <= baseline,
+        "settled frame with cached outer cards should add 0 extra passes over baseline ({baseline}): {steady:?}"
+    );
+    assert!(
+        steady.layer_cache_hits >= CARDS,
+        "outer cards should hit layer cache at rest: {steady:?}"
+    );
+
+    let mut single_renderer = support::LockedRenderer::beside_locked().expect("reference GPU");
+    for sample in [0_u32, 9, 18, 31] {
+        let single = support::page_graph(WIDTH, HEIGHT, vec![bg.clone(), nested_card(sample)]);
+        let ref_frame = support::capture_graph(&mut single_renderer, &single, WIDTH, HEIGHT);
+        let cols = 8_u32;
+        let card_rect = rect(
+            8.0 + (sample % cols) as f32 * 34.0,
+            8.0 + (sample / cols) as f32 * 42.0,
+            28.0,
+            34.0,
+        );
+        let got = slice_rect(&frame.pixels, WIDTH, card_rect);
+        let expected = slice_rect(&ref_frame.pixels, WIDTH, card_rect);
+        support::assert_same_bytes(
+            &format!("nested card {sample} matches single-card render"),
+            28,
+            &got,
+            &expected,
+        );
+    }
+}
