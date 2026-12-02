@@ -183,49 +183,60 @@ mod desktop {
             .spawn();
     }
 
+    pub(super) fn notify_command(request: &NotifyRequest) -> Command {
+        #[cfg(target_os = "linux")]
+        {
+            let mut command = crate::windowless_command("notify-send");
+            command
+                .arg("--replace-id")
+                .arg(numeric_id(&request.id).to_string())
+                .arg("--app-name")
+                .arg("cranpose")
+                .arg("--")
+                .arg(&request.title)
+                .arg(&request.body);
+            command
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut command = crate::windowless_command("osascript");
+            command
+                .arg("-e")
+                .arg("on run argv")
+                .arg("-e")
+                .arg("display notification (item 2 of argv) with title (item 1 of argv)")
+                .arg("-e")
+                .arg("end run")
+                .arg("--")
+                .arg(&request.title)
+                .arg(&request.body);
+            command
+        }
+        #[cfg(target_os = "windows")]
+        {
+            const SCRIPT: &str = "\
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
+$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
+$n = $t.GetElementsByTagName('text'); \
+$n.Item(0).AppendChild($t.CreateTextNode([string]$env:TOAST_TITLE)) > $null; \
+$n.Item(1).AppendChild($t.CreateTextNode([string]$env:TOAST_BODY)) > $null; \
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('cranpose').Show([Windows.UI.Notifications.ToastNotification]::new($t))";
+            let mut command = crate::windowless_command("powershell");
+            command
+                .arg("-NoProfile")
+                .arg("-Command")
+                .arg(SCRIPT)
+                .env("TOAST_TITLE", &request.title)
+                .env("TOAST_BODY", &request.body);
+            command
+        }
+    }
+
     impl Notifier for DesktopNotifier {
         fn request_permission(&self) {}
 
         fn notify(&self, request: NotifyRequest) {
-            #[cfg(target_os = "linux")]
-            {
-                let mut command = crate::windowless_command("notify-send");
-                command
-                    .arg("--replace-id")
-                    .arg(numeric_id(&request.id).to_string())
-                    .arg("--app-name")
-                    .arg("cranpose")
-                    .arg(&request.title)
-                    .arg(&request.body);
-                spawn_silent(command);
-            }
-            #[cfg(target_os = "macos")]
-            {
-                let script = format!(
-                    "display notification \"{}\" with title \"{}\"",
-                    request.body.replace('\\', "\\\\").replace('"', "\\\""),
-                    request.title.replace('\\', "\\\\").replace('"', "\\\"")
-                );
-                let mut command = crate::windowless_command("osascript");
-                command.arg("-e").arg(script);
-                spawn_silent(command);
-            }
-            #[cfg(target_os = "windows")]
-            {
-                let script = format!(
-                    "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
-                     $t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
-                     $n = $t.GetElementsByTagName('text'); \
-                     $n.Item(0).AppendChild($t.CreateTextNode('{}')) > $null; \
-                     $n.Item(1).AppendChild($t.CreateTextNode('{}')) > $null; \
-                     [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('cranpose').Show([Windows.UI.Notifications.ToastNotification]::new($t))",
-                    request.title.replace('\'', "''"),
-                    request.body.replace('\'', "''")
-                );
-                let mut command = crate::windowless_command("powershell");
-                command.arg("-NoProfile").arg("-Command").arg(script);
-                spawn_silent(command);
-            }
+            spawn_silent(notify_command(&request));
         }
 
         #[allow(unused_variables, reason = "only Linux reads the id")]
