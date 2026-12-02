@@ -257,7 +257,10 @@ fn reclaimed_and_forgotten_metal_drawables_repaint_whole_without_black_backgroun
     // CoreAnimation drops and recreates the layer's back-buffers while the
     // wgpu surface stays configured: a button-only damage change must repaint
     // the entire drawable instead of leaving the untouched background black.
-    let _ = fixture.device.poll(wgpu::PollType::wait_indefinitely());
+    fixture
+        .device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("device poll should succeed");
     bounce_layer_back_buffers(&fixture.layer);
 
     let frame = acquire_ready(&fixture.surface);
