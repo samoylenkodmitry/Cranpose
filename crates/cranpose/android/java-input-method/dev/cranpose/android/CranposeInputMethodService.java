@@ -46,6 +46,7 @@ public class CranposeInputMethodService extends InputMethodService
     private boolean framePosted;
     private boolean started;
     private boolean surfaceValid;
+    private boolean surfaceWindowVisible;
     private SurfaceView surfaceView;
     private int bottomInset;
 
@@ -70,6 +71,7 @@ public class CranposeInputMethodService extends InputMethodService
     @Override
     public void onDestroy() {
         surfaceValid = false;
+        surfaceWindowVisible = false;
         if (started) {
             nativeSurfaceDestroyed();
         }
@@ -89,11 +91,30 @@ public class CranposeInputMethodService extends InputMethodService
     @Override
     public View onCreateInputView() {
         surfaceValid = false;
+        surfaceWindowVisible = false;
         FrameLayout frame = new FrameLayout(this);
         surfaceView = new SurfaceView(this) {
             @Override
             public boolean onTouchEvent(MotionEvent event) {
                 return routeTouch(event);
+            }
+
+            @Override
+            protected void onAttachedToWindow() {
+                surfaceWindowVisible = getWindowVisibility() == View.VISIBLE;
+                super.onAttachedToWindow();
+            }
+
+            @Override
+            protected void onDetachedFromWindow() {
+                surfaceWindowVisible = false;
+                super.onDetachedFromWindow();
+            }
+
+            @Override
+            protected void onWindowVisibilityChanged(int visibility) {
+                surfaceWindowVisible = visibility == View.VISIBLE;
+                super.onWindowVisibilityChanged(visibility);
             }
         };
         surfaceView.getHolder().addCallback(this);
@@ -193,7 +214,24 @@ public class CranposeInputMethodService extends InputMethodService
     }
 
     private void ensureSurfaceAttached() {
-        if (surfaceValid || surfaceView == null) {
+        if (surfaceView == null) {
+            return;
+        }
+        // On Android 15+, InputMethodService.hideWindow() dispatches View.GONE
+        // directly to the input view while leaving the IME window's AttachInfo
+        // visibility VISIBLE during its ~500 ms hide grace period. SurfaceView
+        // caches mWindowVisibility=false and destroys its surface; if the
+        // keyboard reopens before the window tears down (e.g. switching
+        // between two apps with the keyboard open), ViewRootImpl sees no
+        // visibility transition and never dispatches View.VISIBLE again,
+        // leaving the SurfaceView surface destroyed. Re-dispatch View.VISIBLE
+        // whenever the window is actually visible so SurfaceView recreates it.
+        if (!surfaceWindowVisible
+                && surfaceView.isAttachedToWindow()
+                && surfaceView.getWindowVisibility() == View.VISIBLE) {
+            surfaceView.dispatchWindowVisibilityChanged(View.VISIBLE);
+        }
+        if (surfaceValid) {
             return;
         }
         SurfaceHolder holder = surfaceView.getHolder();
@@ -203,6 +241,10 @@ public class CranposeInputMethodService extends InputMethodService
         if (surface != null && surface.isValid() && width > 0 && height > 0) {
             surfaceValid = true;
             nativeSurfaceChanged(surface, width, height, getResources().getDisplayMetrics().density);
+        } else if (surfaceView.isAttachedToWindow()
+                && surfaceView.getWindowVisibility() == View.VISIBLE
+                && surfaceView.getVisibility() == View.VISIBLE) {
+            surfaceView.requestLayout();
         }
     }
 

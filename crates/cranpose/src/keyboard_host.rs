@@ -290,8 +290,13 @@ impl<W: KeyboardWindow> KeyboardState<W> {
     pub(crate) fn set_visible(&self, visible: bool) {
         if let Some(host) = self.host.borrow_mut().as_mut() {
             let shown = visible && host.target.is_some();
+            let was_visible = host.view.is_visible();
             host.view.set_visible(shown);
             if shown {
+                if !was_visible {
+                    host.view.shell().renderer().note_surface_reconfigured();
+                    host.view.shell().renderer().release_kept_copy();
+                }
                 host.view.mark_dirty();
             }
         }

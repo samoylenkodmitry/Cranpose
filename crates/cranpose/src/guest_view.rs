@@ -116,6 +116,11 @@ impl GuestView {
         Ok(size_changed)
     }
 
+    /// Whether the view is currently visible and advancing frames.
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
     /// Suspends drawing while hidden and cancels any active gesture.
     /// Becoming visible draws the next frame whatever changed.
     pub fn set_visible(&mut self, visible: bool) {
