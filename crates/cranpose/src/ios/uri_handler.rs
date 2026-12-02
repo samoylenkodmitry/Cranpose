@@ -2,7 +2,9 @@
 
 use std::rc::Rc;
 
-use cranpose_services::{UriHandler, UriHandlerError, set_platform_uri_handler};
+use cranpose_services::{
+    UriHandler, UriHandlerError, set_platform_uri_handler, validate_external_uri,
+};
 use objc2::{MainThreadMarker, rc::Retained, runtime::AnyObject};
 use objc2_foundation::{NSDictionary, NSString, NSURL};
 use objc2_ui_kit::UIApplication;
@@ -15,6 +17,7 @@ struct IosUriHandler;
 
 impl UriHandler for IosUriHandler {
     fn open_uri(&self, uri: &str) -> Result<(), UriHandlerError> {
+        validate_external_uri(uri)?;
         let Some(mtm) = MainThreadMarker::new() else {
             return Err(UriHandlerError::OpenFailed(
                 "opening a URL must run on the main thread".into(),

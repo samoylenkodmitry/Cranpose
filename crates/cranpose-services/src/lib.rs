@@ -355,7 +355,7 @@ pub use theme::{
 };
 pub use uri_handler::{
     ProvideUriHandler, UriHandler, UriHandlerError, UriHandlerRef, clear_platform_uri_handler,
-    default_uri_handler, local_uri_handler, set_platform_uri_handler,
+    default_uri_handler, local_uri_handler, set_platform_uri_handler, validate_external_uri,
 };
 #[cfg(all(feature = "video-web", target_arch = "wasm32", target_os = "unknown"))]
 pub use video_decoder::WebVideoSource;

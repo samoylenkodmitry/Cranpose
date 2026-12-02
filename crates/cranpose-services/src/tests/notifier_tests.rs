@@ -39,3 +39,61 @@ fn default_is_noop_then_registered_takes_over() {
     assert_eq!(rec.posted.lock().as_slice(), &["done".to_string()]);
     clear_platform_notifier();
 }
+
+#[cfg(all(
+    feature = "notifier-native",
+    not(target_arch = "wasm32"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
+#[test]
+fn desktop_command_isolates_untrusted_title_and_body() {
+    let payload_title = "-evil ‘quote’ \"double\" \\ \r\n";
+    let payload_body = "--flag ’; calc.exe; ‘";
+    let request = NotifyRequest::new("id", payload_title, payload_body);
+    let command = desktop::notify_command(&request);
+    let args: Vec<&std::ffi::OsStr> = command.get_args().collect();
+
+    #[cfg(target_os = "linux")]
+    {
+        let sep = args
+            .iter()
+            .position(|arg| *arg == std::ffi::OsStr::new("--"))
+            .expect("notify-send must pass -- before title/body");
+        assert_eq!(args[sep + 1], std::ffi::OsStr::new(payload_title));
+        assert_eq!(args[sep + 2], std::ffi::OsStr::new(payload_body));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let sep = args
+            .iter()
+            .position(|arg| *arg == std::ffi::OsStr::new("--"))
+            .expect("osascript must pass -- before argv");
+        for arg in &args[..sep] {
+            let text = arg.to_string_lossy();
+            assert!(!text.contains(payload_title));
+            assert!(!text.contains(payload_body));
+        }
+        assert_eq!(args[sep + 1], std::ffi::OsStr::new(payload_title));
+        assert_eq!(args[sep + 2], std::ffi::OsStr::new(payload_body));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        for arg in &args {
+            let text = arg.to_string_lossy();
+            assert!(!text.contains(payload_title));
+            assert!(!text.contains(payload_body));
+        }
+        let envs: Vec<(&std::ffi::OsStr, Option<&std::ffi::OsStr>)> = command.get_envs().collect();
+        assert!(envs.contains(&(
+            std::ffi::OsStr::new("TOAST_TITLE"),
+            Some(std::ffi::OsStr::new(payload_title)),
+        )));
+        assert!(envs.contains(&(
+            std::ffi::OsStr::new("TOAST_BODY"),
+            Some(std::ffi::OsStr::new(payload_body)),
+        )));
+    }
+}
