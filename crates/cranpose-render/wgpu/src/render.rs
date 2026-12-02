@@ -1716,15 +1716,15 @@ impl GpuRenderer {
     /// Records the frame: the root and overlay layer scenes into the frame's
     /// target, the output conversion when the target is not the presented
     /// image, and the viewport uniforms the recorded passes claimed.
-    fn encode_frame(
+    fn encode_frame<C: FrameCommandRecorder>(
         &mut self,
-        mut recorder: &mut (dyn FrameCommandRecorder + '_),
+        recorder: &mut C,
         draw: FrameDraw<'_>,
         page: Rc<OffscreenTarget>,
         output: OutputStep<'_>,
     ) -> Result<(), String> {
         let scene_motion = draw.scene_motion;
-        FrameExecutor::new(self, &mut recorder).render_frame(
+        FrameExecutor::new(self, recorder).render_frame(
             draw.root,
             draw.overlay,
             page,
@@ -1745,7 +1745,7 @@ impl GpuRenderer {
                 }
                 .encode(
                     &self.device,
-                    &mut recorder,
+                    recorder,
                     output_view,
                     bind_group,
                     self.pipelines.adapter_backend,
@@ -1765,7 +1765,7 @@ impl GpuRenderer {
                 recorder.record_pass();
             }
         }
-        self.stage_frame_uploads(&mut recorder);
+        self.stage_frame_uploads(recorder);
         self.depth_gate.end_frame();
         self.pipelines.end_frame(scene_motion);
         self.viewport_uniforms.uploads.finish_frame();

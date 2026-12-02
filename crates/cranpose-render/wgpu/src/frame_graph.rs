@@ -1,5 +1,4 @@
 mod buffer_uploads;
-mod dyn_recorder;
 pub(crate) mod fence_profile;
 mod mapped_pool;
 pub(crate) mod pass_timing;

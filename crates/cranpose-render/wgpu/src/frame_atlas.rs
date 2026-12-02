@@ -190,14 +190,11 @@ impl SurfaceAtlases {
     // The width members of `sizes` pack into: the width earlier frames
     // packed into, chosen again once a member is wider or the side of the
     // members' square passes `SHELF_WIDTH_REACH` times it.
-    pub(super) fn shelf_width(
-        &mut self,
-        sizes: impl IntoIterator<Item = (u32, u32)> + Clone,
-        limit: u32,
-    ) -> u32 {
-        let square = square_width(sizes.clone(), limit);
+    pub(super) fn shelf_width(&mut self, sizes: &[(u32, u32)], limit: u32) -> u32 {
+        let square = square_width(sizes, limit);
         let widest = sizes
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|&(width, height)| width <= limit && height <= limit)
             .map(|(width, _)| width)
             .max()
@@ -281,13 +278,32 @@ impl SurfaceAtlases {
 }
 
 // The side of the square members of `sizes` would fill.
-pub(super) fn square_width(sizes: impl IntoIterator<Item = (u32, u32)>, limit: u32) -> u32 {
+pub(super) fn square_width(sizes: &[(u32, u32)], limit: u32) -> u32 {
     let area: u64 = sizes
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|&(width, height)| width <= limit && height <= limit)
         .map(|(width, height)| u64::from(width) * u64::from(height))
         .sum();
     u32::try_from(area.isqrt()).unwrap_or(limit)
+}
+
+// Packs `sizes` tallest-first into shelves up to `shelf_width`, returning the
+// resulting packer and each input's placement in original index order.
+pub(super) fn pack_sizes(
+    sizes: &[(u32, u32)],
+    limit: u32,
+    shelf_width: u32,
+) -> (AtlasPacker, Vec<Option<AtlasPlacement>>) {
+    let mut packer = AtlasPacker::new(limit).with_shelf_width(shelf_width);
+    let mut order: Vec<usize> = (0..sizes.len()).collect();
+    order.sort_unstable_by(|&a, &b| sizes[b].1.cmp(&sizes[a].1).then_with(|| a.cmp(&b)));
+    let mut slots: Vec<Option<AtlasPlacement>> = vec![None; sizes.len()];
+    for pos in order {
+        let (width, height) = sizes[pos];
+        slots[pos] = packer.place(width, height);
+    }
+    (packer, slots)
 }
 
 // The padded dimension one padding step under `value`, a padded dimension.

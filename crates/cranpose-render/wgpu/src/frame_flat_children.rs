@@ -7,9 +7,9 @@ use cranpose_render_common::raster_cache::LayerRasterCacheKey;
 use cranpose_ui_graphics::RenderEffect;
 
 use super::{
-    AtlasPacker, AtlasPlacement, BatchedEffect, Beneath, ChildFrame, CompositeSource, DeviceRect,
-    FrameExecutor, LayerPass, Resolved, SourceDecision, SurfacePlan, SurfaceRender, batched_effect,
-    child_surface_bound, square_width, z_ordered_ops,
+    AtlasPlacement, BatchedEffect, Beneath, ChildFrame, CompositeSource, DeviceRect, FrameExecutor,
+    LayerPass, Resolved, SourceDecision, SurfacePlan, SurfaceRender, batched_effect,
+    child_surface_bound, pack_sizes, square_width, z_ordered_ops,
 };
 use crate::{
     collect::ChildLayer,
@@ -214,24 +214,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         surfaces: &mut Vec<(usize, SurfaceRender)>,
     ) -> Result<(), String> {
         let limit = self.renderer.surface_atlases.limit();
-        let sizes = group
+        let sizes: Vec<(u32, u32)> = group
             .iter()
-            .map(|member| (member.plan.width, member.plan.height));
+            .map(|member| (member.plan.width, member.plan.height))
+            .collect();
         let shelf_width = match retention {
-            AtlasRetention::KeptInPlace => square_width(sizes, limit),
-            AtlasRetention::Transient => self.renderer.surface_atlases.shelf_width(sizes, limit),
+            AtlasRetention::KeptInPlace => square_width(&sizes, limit),
+            AtlasRetention::Transient => self.renderer.surface_atlases.shelf_width(&sizes, limit),
         };
-        let mut packer = AtlasPacker::new(limit).with_shelf_width(shelf_width);
         // A kept surface is read in place or copied out, so where it lands
         // costs nothing later: the tallest go first, into an atlas near
         // square.
-        let mut tallest_first: Vec<usize> = (0..group.len()).collect();
-        tallest_first.sort_by_key(|&index| std::cmp::Reverse(group[index].plan.height));
-        let mut placements: Vec<Option<AtlasPlacement>> = vec![None; group.len()];
-        for index in tallest_first {
-            let plan = &group[index].plan;
-            placements[index] = packer.place(plan.width, plan.height);
-        }
+        let (packer, placements) = pack_sizes(&sizes, limit, shelf_width);
         // A kept atlas stays in the cache for as long as its members do: it
         // takes its own size from the retained surfaces' pool, as the kept
         // surfaces did. A pooled size that serves later frames' atlases
