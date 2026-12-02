@@ -71,18 +71,22 @@ impl FillBudget {
         }
     }
 
+    fn evict_expired(&mut self, span: Duration) {
+        let now = Instant::now();
+        while self
+            .fresh
+            .front()
+            .is_some_and(|&drawn| now.duration_since(drawn) >= span)
+        {
+            self.fresh.pop_front();
+        }
+    }
+
     // The later frame that fills an output of `pixels` pixels, `None`
     // when this frame does.
     pub(crate) fn deferral(&mut self, pixels: u64) -> Option<Deferral> {
         if let Some(limit) = self.limit {
-            let now = Instant::now();
-            while self
-                .fresh
-                .front()
-                .is_some_and(|&drawn| now.duration_since(drawn) >= limit.span)
-            {
-                self.fresh.pop_front();
-            }
+            self.evict_expired(limit.span);
             if let Some(&oldest) = self.fresh.front()
                 && u32::try_from(self.fresh.len()).unwrap_or(u32::MAX) >= limit.fills.get()
             {
@@ -92,6 +96,20 @@ impl FillBudget {
             }
         }
         (self.spent > 0 && self.spent + pixels > self.pixels).then_some(Deferral::NextFrame)
+    }
+
+    // Whether an output of `pixels` fits after `extra_fills` / `extra_pixels`
+    // already planned in this frame's batch, without mutating the budget.
+    pub(crate) fn can_admit(&mut self, extra_fills: u32, extra_pixels: u64, pixels: u64) -> bool {
+        if let Some(limit) = self.limit {
+            self.evict_expired(limit.span);
+            let used = u32::try_from(self.fresh.len()).unwrap_or(u32::MAX);
+            if used.saturating_add(extra_fills) >= limit.fills.get() {
+                return false;
+            }
+        }
+        let spent = self.spent.saturating_add(extra_pixels);
+        spent == 0 || spent.saturating_add(pixels) <= self.pixels
     }
 
     pub(crate) fn spend(&mut self, pixels: u64) {

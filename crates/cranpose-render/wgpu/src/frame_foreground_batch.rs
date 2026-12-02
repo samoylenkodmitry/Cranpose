@@ -1,0 +1,670 @@
+// Dependency-level foreground pass batching: resolves isolated foreground
+// layers bottom-up so each dependency level shares render passes instead of
+// encoding one pass per layer.
+
+use cranpose_render_common::{graph::CachePolicy, raster_cache::LayerRasterCacheKey};
+use cranpose_ui_graphics::RenderEffect;
+
+use super::{
+    ChildFrame, CompositeSource, DeviceRect, FrameExecutor, LayerPass, Resolved, ResolvedComposite,
+    SourceDecision, SurfacePlan, SurfaceRender, Window, child_surface_bound, clip_to_placeholder,
+    composites_nothing, draws_nothing,
+    effect_batch::{EffectOutcome, EffectWork},
+    flat_children::{SurfaceBatchMember, can_read_atlas_surface},
+    shader_layers::{ShaderPlace, shader_only_place},
+};
+use crate::{
+    collect::ChildLayer,
+    draw_pass::SourceContent,
+    frame_graph::{FrameCommandRecorder, UploadMode},
+    pending_pipelines::RetainedPixels,
+    render::admission_gate::AdmissionGate,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NestingPlan {
+    FlatOnly,
+    FlattenNested,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlacementMode {
+    InPlace,
+    Isolated,
+}
+
+struct DirectSurfaceCandidate<'a> {
+    index: usize,
+    child: &'a ChildLayer,
+    scale: f32,
+    frame: ChildFrame,
+    visible: DeviceRect,
+    shown: DeviceRect,
+    mode: PlacementMode,
+}
+
+impl<'a> DirectSurfaceCandidate<'a> {
+    fn into_node(self, kind: FgNodeKind) -> FgNode<'a> {
+        FgNode {
+            child: self.child,
+            parent: None,
+            child_index: self.index,
+            scale: self.scale,
+            frame: self.frame,
+            visible: self.visible,
+            shown: self.shown,
+            level: 0,
+            kind,
+        }
+    }
+}
+
+pub(super) struct FgNode<'a> {
+    pub(super) child: &'a ChildLayer,
+    pub(super) parent: Option<usize>,
+    pub(super) child_index: usize,
+    scale: f32,
+    frame: ChildFrame,
+    visible: DeviceRect,
+    shown: DeviceRect,
+    level: usize,
+    pub(super) kind: FgNodeKind,
+}
+
+pub(super) enum FgNodeKind {
+    ShaderOnly(ShaderPlace),
+    CachedSurface(SurfaceRender),
+    Surface {
+        plan: SurfacePlan,
+        retain: Option<LayerRasterCacheKey>,
+        sub_children: Vec<usize>,
+    },
+    Done,
+}
+
+fn is_plain_content_container(child: &ChildLayer) -> bool {
+    !child.reads_backdrop()
+        && child.mesh.is_empty()
+        && child.content.scene.backdrop_layers.is_empty()
+        && child.content.scene.effect_layers.is_empty()
+        && child.content.scene.shadow_draws.is_empty()
+}
+
+fn nested_window(plan: &SurfacePlan) -> Window {
+    Window {
+        bounds: DeviceRect {
+            x: plan.surface_rect.x,
+            y: plan.surface_rect.y,
+            width: plan.width as f32,
+            height: plan.height as f32,
+        },
+        parts: None,
+    }
+}
+
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "foreground pass batching in its file"
+)]
+impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
+    // Resolves isolated foreground layers bottom-up by dependency level into
+    // shared surface, kept-shader, and effect atlas passes ahead of their z.
+    pub(super) fn resolve_foreground_batches(
+        &mut self,
+        pass: &mut LayerPass<'_>,
+    ) -> Result<(), String> {
+        let layer = pass.layer;
+        if layer.children.is_empty() {
+            return Ok(());
+        }
+        let scale = pass.scale;
+        let target = pass.window();
+        let nested_containers = layer
+            .children
+            .iter()
+            .filter(|child| {
+                !child.content.children.is_empty()
+                    && is_plain_content_container(child)
+                    && can_read_atlas_surface(child)
+                    && self.can_batch_nested_children(child)
+            })
+            .count();
+        let nesting = if nested_containers >= 2 {
+            NestingPlan::FlattenNested
+        } else {
+            NestingPlan::FlatOnly
+        };
+
+        let mut resolved: Vec<Option<Resolved>> = std::iter::repeat_with(|| None)
+            .take(layer.children.len())
+            .collect();
+        let mut nodes: Vec<FgNode<'_>> = Vec::new();
+        for (index, child) in layer.children.iter().enumerate() {
+            self.plan_direct_child(
+                pass,
+                (index, child, scale, &target, nesting),
+                &mut resolved,
+                &mut nodes,
+            );
+        }
+
+        if !nodes.is_empty() {
+            self.execute_foreground_tree(&mut nodes, &mut resolved)?;
+        }
+        pass.resolved = resolved;
+        Ok(())
+    }
+
+    fn can_batch_nested_children(&mut self, parent: &ChildLayer) -> bool {
+        parent.content.children.iter().all(|child| {
+            if composites_nothing(child) {
+                return true;
+            }
+            if let Some(RenderEffect::Shader { shader }) = &child.effect
+                && draws_nothing(&child.content)
+                && child.backdrop.is_none()
+                && self.shader_tail_composites(child, shader)
+            {
+                return true;
+            }
+            !child.in_place
+                && is_plain_content_container(child)
+                && can_read_atlas_surface(child)
+                && self.can_batch_nested_children(child)
+        })
+    }
+
+    fn plan_direct_child<'a>(
+        &mut self,
+        pass: &LayerPass<'_>,
+        (index, child, scale, target, nesting): (usize, &'a ChildLayer, f32, &Window, NestingPlan),
+        resolved: &mut [Option<Resolved>],
+        nodes: &mut Vec<FgNode<'a>>,
+    ) {
+        if !child.mesh.is_empty() || composites_nothing(child) {
+            return;
+        }
+        let frame = ChildFrame::of(child, scale, target);
+        let Some(visible) = frame.visible else {
+            return;
+        };
+        if let Some(place) = self.plan_shader_only(child, scale, &frame, visible) {
+            if child.cache_policy == CachePolicy::Offscreen {
+                nodes.push(FgNode {
+                    child,
+                    parent: None,
+                    child_index: index,
+                    scale,
+                    frame,
+                    visible,
+                    shown: visible,
+                    level: 0,
+                    kind: FgNodeKind::ShaderOnly(place),
+                });
+            }
+            return;
+        }
+        if !is_plain_content_container(child) {
+            return;
+        }
+        let shown = child_surface_bound(child, frame.snap, scale, target).unwrap_or(visible);
+        let mode = if pass.can_draw_in_place(child) {
+            PlacementMode::InPlace
+        } else {
+            PlacementMode::Isolated
+        };
+        let candidate = DirectSurfaceCandidate {
+            index,
+            child,
+            scale,
+            frame,
+            visible,
+            shown,
+            mode,
+        };
+        if child.content.children.is_empty() {
+            self.plan_flat_leaf(candidate, resolved, nodes);
+            return;
+        }
+        if nesting != NestingPlan::FlattenNested
+            || !can_read_atlas_surface(child)
+            || !self.can_batch_nested_children(child)
+        {
+            return;
+        }
+        let Some(plan) = self.direct_surface_plan(&candidate, resolved) else {
+            return;
+        };
+        let Some(parent_id) = self.plan_direct_surface(candidate, plan, resolved, nodes) else {
+            return;
+        };
+        let child_window = nested_window(&plan);
+        let (sub_children, max_sub_level) =
+            self.plan_nested_children(parent_id, child, plan.surface_scale, &child_window, nodes);
+        let level = if sub_children.is_empty() {
+            0
+        } else {
+            max_sub_level + 1
+        };
+        nodes[parent_id].level = level;
+        if let FgNodeKind::Surface {
+            sub_children: slot, ..
+        } = &mut nodes[parent_id].kind
+        {
+            *slot = sub_children;
+        }
+    }
+
+    fn direct_surface_plan(
+        &self,
+        candidate: &DirectSurfaceCandidate<'_>,
+        resolved: &mut [Option<Resolved>],
+    ) -> Option<SurfacePlan> {
+        let Some(plan) = SurfacePlan::of(
+            candidate.child,
+            candidate.scale,
+            candidate.frame.grid,
+            candidate.shown,
+        ) else {
+            resolved[candidate.index] = Some(match candidate.mode {
+                PlacementMode::InPlace => Resolved::InPlace,
+                PlacementMode::Isolated => Resolved::Surface(None),
+            });
+            return None;
+        };
+        Some(plan)
+    }
+
+    fn plan_direct_surface<'a>(
+        &mut self,
+        candidate: DirectSurfaceCandidate<'a>,
+        plan: SurfacePlan,
+        resolved: &mut [Option<Resolved>],
+        nodes: &mut Vec<FgNode<'a>>,
+    ) -> Option<usize> {
+        let gate = self.batch_admission_gate(candidate.mode);
+        match self.source_decision(candidate.child, &plan, gate) {
+            SourceDecision::Cached(surface) => {
+                nodes.push(candidate.into_node(FgNodeKind::CachedSurface(surface)));
+                None
+            }
+            SourceDecision::Render(None) if candidate.mode == PlacementMode::InPlace => {
+                resolved[candidate.index] = Some(Resolved::InPlace);
+                None
+            }
+            SourceDecision::Render(retain) => {
+                let id = nodes.len();
+                nodes.push(candidate.into_node(FgNodeKind::Surface {
+                    plan,
+                    retain,
+                    sub_children: Vec::new(),
+                }));
+                Some(id)
+            }
+        }
+    }
+
+    fn plan_flat_leaf<'a>(
+        &mut self,
+        candidate: DirectSurfaceCandidate<'a>,
+        resolved: &mut [Option<Resolved>],
+        nodes: &mut Vec<FgNode<'a>>,
+    ) {
+        let Some(plan) = self.direct_surface_plan(&candidate, resolved) else {
+            return;
+        };
+        if !can_read_atlas_surface(candidate.child) {
+            if let Some(RenderEffect::Shader { shader }) = &candidate.child.effect
+                && shader.substrates().is_empty()
+                && self
+                    .renderer
+                    .effect_renderer
+                    .shader_cache
+                    .position_independent(shader)
+                && let Some(key) = plan.cache_key(candidate.child)
+                && let Some(retained) =
+                    self.cached_source(candidate.child, key, plan.width, plan.height)
+            {
+                let surface = plan.surface(
+                    CompositeSource {
+                        texture: retained.texture,
+                        content: SourceContent::retained(&key),
+                    },
+                    retained.region,
+                    retained.pixels,
+                );
+                nodes.push(candidate.into_node(FgNodeKind::CachedSurface(surface)));
+            }
+            return;
+        }
+        self.plan_direct_surface(candidate, plan, resolved, nodes);
+    }
+
+    fn plan_nested_children<'a>(
+        &mut self,
+        parent_id: usize,
+        parent: &'a ChildLayer,
+        scale: f32,
+        target: &Window,
+        nodes: &mut Vec<FgNode<'a>>,
+    ) -> (Vec<usize>, usize) {
+        let mut sub_children = Vec::new();
+        let mut max_level = 0;
+        for (child_index, child) in parent.content.children.iter().enumerate() {
+            if composites_nothing(child) {
+                continue;
+            }
+            let frame = ChildFrame::of(child, scale, target);
+            let Some(visible) = frame.visible else {
+                continue;
+            };
+            if let Some(place) = self.plan_shader_only(child, scale, &frame, visible) {
+                let id = nodes.len();
+                nodes.push(FgNode {
+                    child,
+                    parent: Some(parent_id),
+                    child_index,
+                    scale,
+                    frame,
+                    visible,
+                    shown: visible,
+                    level: 0,
+                    kind: FgNodeKind::ShaderOnly(place),
+                });
+                sub_children.push(id);
+                continue;
+            }
+            let shown = child_surface_bound(child, frame.snap, scale, target).unwrap_or(visible);
+            let Some(plan) = SurfacePlan::of(child, scale, frame.grid, shown) else {
+                continue;
+            };
+            let gate = self.batch_admission_gate(PlacementMode::Isolated);
+            match self.source_decision(child, &plan, gate) {
+                SourceDecision::Cached(surface) => {
+                    let id = nodes.len();
+                    nodes.push(FgNode {
+                        child,
+                        parent: Some(parent_id),
+                        child_index,
+                        scale,
+                        frame,
+                        visible,
+                        shown,
+                        level: 0,
+                        kind: FgNodeKind::CachedSurface(surface),
+                    });
+                    sub_children.push(id);
+                }
+                SourceDecision::Render(retain) => {
+                    let id = nodes.len();
+                    nodes.push(FgNode {
+                        child,
+                        parent: Some(parent_id),
+                        child_index,
+                        scale,
+                        frame,
+                        visible,
+                        shown,
+                        level: 0,
+                        kind: FgNodeKind::Surface {
+                            plan,
+                            retain,
+                            sub_children: Vec::new(),
+                        },
+                    });
+                    let level = if child.content.children.is_empty() {
+                        0
+                    } else {
+                        let child_window = nested_window(&plan);
+                        let (grand, grand_max) = self.plan_nested_children(
+                            id,
+                            child,
+                            plan.surface_scale,
+                            &child_window,
+                            nodes,
+                        );
+                        let has_grand = !grand.is_empty();
+                        if let FgNodeKind::Surface {
+                            sub_children: slot, ..
+                        } = &mut nodes[id].kind
+                        {
+                            *slot = grand;
+                        }
+                        if has_grand { grand_max + 1 } else { 0 }
+                    };
+                    nodes[id].level = level;
+                    max_level = max_level.max(level);
+                    sub_children.push(id);
+                }
+            }
+        }
+        (sub_children, max_level)
+    }
+
+    fn plan_shader_only(
+        &mut self,
+        child: &ChildLayer,
+        scale: f32,
+        frame: &ChildFrame,
+        visible: DeviceRect,
+    ) -> Option<ShaderPlace> {
+        let effect = child.effect.as_ref()?;
+        let RenderEffect::Shader { shader } = effect else {
+            return None;
+        };
+        if !draws_nothing(&child.content) || !self.shader_tail_composites(child, shader) {
+            return None;
+        }
+        shader_only_place(child, effect, shader, child.z_index, scale, frame, visible)
+    }
+
+    fn batch_admission_gate(
+        &self,
+        mode: PlacementMode,
+    ) -> fn(LayerRasterCacheKey) -> AdmissionGate {
+        if mode == PlacementMode::InPlace {
+            AdmissionGate::drawn_in_place
+        } else if self.renderer.copy_free == UploadMode::Mapped {
+            AdmissionGate::rendered
+        } else {
+            AdmissionGate::copied_out_of_atlas
+        }
+    }
+
+    fn execute_foreground_tree(
+        &mut self,
+        nodes: &mut [FgNode<'_>],
+        resolved: &mut [Option<Resolved>],
+    ) -> Result<(), String> {
+        let max_level = nodes.iter().map(|node| node.level).max().unwrap_or(0);
+        let mut node_composites: Vec<Option<ResolvedComposite>> =
+            std::iter::repeat_with(|| None).take(nodes.len()).collect();
+        let mut node_pixels: Vec<RetainedPixels> = vec![RetainedPixels::Final; nodes.len()];
+
+        for level in 0..=max_level {
+            let level_ids: Vec<usize> = nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(id, node)| (node.level == level).then_some(id))
+                .collect();
+            if level_ids.is_empty() {
+                continue;
+            }
+            self.resolve_shader_only_level(
+                nodes,
+                &level_ids,
+                resolved,
+                &mut node_composites,
+                &mut node_pixels,
+            )?;
+            let surfaces =
+                self.resolve_surface_level(nodes, &level_ids, &mut node_composites, &node_pixels)?;
+            self.resolve_effect_level(
+                nodes,
+                surfaces,
+                resolved,
+                &mut node_composites,
+                &mut node_pixels,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn resolve_surface_level<'a>(
+        &mut self,
+        nodes: &mut [FgNode<'a>],
+        level_ids: &[usize],
+        node_composites: &mut [Option<ResolvedComposite>],
+        node_pixels: &[RetainedPixels],
+    ) -> Result<Vec<(usize, SurfaceRender)>, String> {
+        let mut results = Vec::new();
+        let mut batch: Vec<SurfaceBatchMember<'a>> = Vec::new();
+        for &id in level_ids {
+            let node = &mut nodes[id];
+            match std::mem::replace(&mut node.kind, FgNodeKind::Done) {
+                FgNodeKind::CachedSurface(surface) => {
+                    results.push((id, surface));
+                }
+                FgNodeKind::Surface {
+                    plan,
+                    retain,
+                    sub_children,
+                } => {
+                    let mut composites = Vec::with_capacity(sub_children.len());
+                    let mut child_pixels = RetainedPixels::Final;
+                    for sub_id in sub_children {
+                        if let Some(composite) = node_composites[sub_id].take() {
+                            composites.push(composite);
+                        }
+                        child_pixels = child_pixels.with(&node_pixels[sub_id]);
+                    }
+                    composites.sort_by_key(|composite| composite.z_index);
+                    batch.push(SurfaceBatchMember {
+                        index: id,
+                        child: node.child,
+                        plan,
+                        retain,
+                        composites,
+                        child_pixels,
+                    });
+                }
+                other @ (FgNodeKind::ShaderOnly(_) | FgNodeKind::Done) => {
+                    node.kind = other;
+                }
+            }
+        }
+        if !batch.is_empty() {
+            results.extend(self.render_surface_batch(batch)?);
+        }
+        Ok(results)
+    }
+
+    fn resolve_effect_level(
+        &mut self,
+        nodes: &[FgNode<'_>],
+        surfaces: Vec<(usize, SurfaceRender)>,
+        resolved: &mut [Option<Resolved>],
+        node_composites: &mut [Option<ResolvedComposite>],
+        node_pixels: &mut [RetainedPixels],
+    ) -> Result<(), String> {
+        let mut effect_work = Vec::new();
+        for (id, surface) in surfaces {
+            let node = &nodes[id];
+            node_pixels[id] = surface.pixels.clone();
+            if node.child.effect.is_some() {
+                effect_work.push(EffectWork {
+                    node: id,
+                    child: node.child,
+                    surface,
+                    frame: node.frame,
+                    visible: node.visible,
+                    shown: node.shown,
+                    scale: node.scale,
+                });
+            } else if node.parent.is_some() {
+                let item = EffectWork {
+                    node: id,
+                    child: node.child,
+                    surface,
+                    frame: node.frame,
+                    visible: node.visible,
+                    shown: node.shown,
+                    scale: node.scale,
+                };
+                let source = item.surface.source.clone();
+                let region = item.surface.region;
+                node_composites[id] = self.composite_effect_surface(&item, source, region);
+            } else {
+                resolved[node.child_index] = Some(Resolved::Surface(Some(surface)));
+            }
+        }
+        if effect_work.is_empty() {
+            return Ok(());
+        }
+        for (id, outcome) in self.resolve_effect_batch(effect_work)? {
+            let node = &nodes[id];
+            match outcome {
+                EffectOutcome::Composite(composite) => {
+                    if node.parent.is_some() {
+                        node_composites[id] = composite;
+                    } else {
+                        resolved[node.child_index] = Some(Resolved::Composite(composite));
+                    }
+                }
+                EffectOutcome::Fallback(surface) => {
+                    if node.parent.is_some() {
+                        node_composites[id] = self.resolve_nested_fallback(node, surface)?;
+                    } else {
+                        resolved[node.child_index] = Some(Resolved::Surface(Some(surface)));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve_nested_fallback(
+        &mut self,
+        node: &FgNode<'_>,
+        surface: SurfaceRender,
+    ) -> Result<Option<ResolvedComposite>, String> {
+        let child = node.child;
+        let z = child.z_index;
+        let (source, waiting) = match self.surface_through_effect(
+            child,
+            &surface,
+            node.frame.snap,
+            z,
+            node.scale,
+            node.shown,
+        )? {
+            super::ThroughEffect::Tail(composite) => return Ok(Some(composite)),
+            super::ThroughEffect::Source { source, waiting } => (source, waiting),
+        };
+        if let Some(effect) = waiting.filter(|_| draws_nothing(&child.content)) {
+            return Ok(self.empty_layer_placeholder(
+                child,
+                effect,
+                node.frame.dest,
+                node.visible,
+                node.frame.snap,
+                node.scale,
+            ));
+        }
+        let item = EffectWork {
+            node: 0,
+            child,
+            surface,
+            frame: node.frame,
+            visible: node.visible,
+            shown: node.shown,
+            scale: node.scale,
+        };
+        let region = item.surface.region;
+        let mut composite = self.composite_effect_surface(&item, source, region);
+        if let Some(composite) = composite.as_mut() {
+            clip_to_placeholder(composite, waiting, node.frame.dest, node.scale);
+        }
+        Ok(composite)
+    }
+}

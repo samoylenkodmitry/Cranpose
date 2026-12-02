@@ -31,6 +31,7 @@ mod offscreen_targets;
 mod readiness;
 mod reserved_uniforms;
 mod scratch_targets;
+mod shader_atlas;
 mod uniform_values;
 mod upload_specs;
 use blur_draw::{
@@ -546,10 +547,41 @@ fn kernel_margin((radius_x, radius_y): (f32, f32)) -> (u32, u32) {
     (radius_x.ceil() as u32 + 1, radius_y.ceil() as u32 + 1)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum AtlasBlurOutput<'a> {
+    Result,
+    Keep(&'a OffscreenTarget),
+    Clear(&'a OffscreenTarget),
+}
+
+impl<'a> AtlasBlurOutput<'a> {
+    fn target(self, result: &'a OffscreenTarget) -> &'a OffscreenTarget {
+        match self {
+            Self::Result => result,
+            Self::Keep(target) | Self::Clear(target) => target,
+        }
+    }
+
+    fn mean_output(self, output: &'a OffscreenTarget) -> MeanOutput<'a> {
+        match self {
+            Self::Keep(_) => MeanOutput::Keep(output),
+            Self::Result | Self::Clear(_) => MeanOutput::Clear(output),
+        }
+    }
+
+    fn vertical_load_op(self, substrates: &[SubstrateRegion]) -> wgpu::LoadOp<wgpu::Color> {
+        if !matches!(self, Self::Keep(_)) && substrates.is_empty() {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        }
+    }
+}
+
 pub(crate) struct AtlasSideWork<'a> {
     pub(crate) blurs: &'a [BlurRegion],
     pub(crate) averages: &'a [SubstrateRegion],
-    pub(crate) blur_output: Option<&'a OffscreenTarget>,
+    pub(crate) blur_output: AtlasBlurOutput<'a>,
 }
 
 impl BlurRegion {
@@ -569,6 +601,20 @@ impl BlurRegion {
             (radius_x * steps.0, radius_y * steps.1),
             self.blur.tile_mode,
         )
+    }
+
+    fn vertical_scissor(&self) -> (u32, u32, u32, u32) {
+        if self.dest.2 == self.scratch.2 && self.dest.3 == self.scratch.3 {
+            let (x, y, width, height) = self.pass_scissor((0, 0));
+            (
+                self.dest.0 + (x - self.scratch.0),
+                self.dest.1 + (y - self.scratch.1),
+                width,
+                height,
+            )
+        } else {
+            self.dest
+        }
     }
 }
 
@@ -1822,15 +1868,7 @@ impl EffectRenderer {
                 tile_mode: region.blur.tile_mode,
             },
             filter: BlurFilter::Kernel,
-            scissor: Some({
-                let (x, y, width, height) = region.pass_scissor((0, 0));
-                (
-                    region.dest.0 + (x - region.scratch.0),
-                    region.dest.1 + (y - region.scratch.1),
-                    width,
-                    height,
-                )
-            }),
+            scissor: Some(region.vertical_scissor()),
         });
         let mean_draws = substrates
             .iter()
@@ -1865,13 +1903,14 @@ impl EffectRenderer {
         scratch: &OffscreenTarget,
         result: &OffscreenTarget,
         work: AtlasSideWork<'_>,
-    ) {
+    ) -> u32 {
         let AtlasSideWork {
             blurs: regions,
             averages: substrates,
             blur_output,
         } = work;
-        let output = blur_output.unwrap_or(result);
+        let output = blur_output.target(result);
+        let mut passes = 0_u32;
         let has_mean_substrates = substrates
             .iter()
             .any(|substrate| matches!(substrate.average, SubstrateAverage::Mean));
@@ -1883,22 +1922,24 @@ impl EffectRenderer {
                 device,
                 atlas,
                 scratch,
-                if blur_output.is_some() {
-                    MeanOutput::Keep(output)
-                } else {
-                    MeanOutput::Clear(output)
-                },
+                blur_output.mean_output(output),
                 substrates,
             );
+            passes += 2;
         }
-        let has_downsample = regions
-            .iter()
-            .any(|region| blur_block(region.source, region.scratch) > 1)
+        let has_downsample = folded
+            || regions
+                .iter()
+                .any(|region| blur_block(region.source, region.scratch) > 1)
             || substrates
                 .iter()
-                .any(|substrate| matches!(substrate.average, SubstrateAverage::Block(_)))
-            || folded;
+                .any(|substrate| matches!(substrate.average, SubstrateAverage::Block(_)));
         if has_downsample {
+            let load_op = if has_means && matches!(blur_output, AtlasBlurOutput::Result) {
+                wgpu::LoadOp::Load
+            } else {
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            };
             self.encode_blur_pass(
                 recorder,
                 device,
@@ -1907,18 +1948,15 @@ impl EffectRenderer {
                     pass_id: UploadAllocatorId::BlurDownsample,
                     view: &result.view,
                     size: (result.width, result.height),
-                    load_op: if has_means && blur_output.is_none() {
-                        wgpu::LoadOp::Load
-                    } else {
-                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                    },
+                    load_op,
                 },
                 BlurSourceSet::single(atlas),
                 Self::downsample_draws(atlas, regions, substrates, folded),
             );
+            passes += 1;
         }
         if regions.is_empty() {
-            return;
+            return passes;
         }
         self.encode_blur_pass(
             recorder,
@@ -1942,16 +1980,13 @@ impl EffectRenderer {
                 pass_id: UploadAllocatorId::BlurVertical,
                 view: &output.view,
                 size: (output.width, output.height),
-                load_op: if blur_output.is_none() && substrates.is_empty() {
-                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                } else {
-                    wgpu::LoadOp::Load
-                },
+                load_op: blur_output.vertical_load_op(substrates),
             },
             BlurSourceSet::single(scratch),
             Self::vertical_draws(scratch, regions, substrates, folded),
         );
         self.record_blur_pass();
+        passes + 2
     }
 
     pub(crate) fn encode_offset<C: FrameCommandRecorder>(
@@ -2014,92 +2049,6 @@ impl EffectRenderer {
                 substrate_regions: [None; MAX_SUBSTRATES],
             },
         )
-    }
-
-    pub(crate) fn prepare_shader_draw<'a, C: FrameCommandRecorder>(
-        &mut self,
-        recorder: &mut C,
-        device: &wgpu::Device,
-        item: &ShaderCompositeBatchItem<'a>,
-    ) -> Option<PreparedShaderDraw<'a>> {
-        let specialization = item
-            .shader
-            .draw_specialization(layer_pixels(item.layer_pixel_rect));
-        let (pipeline, fit) = self
-            .shader_cache
-            .get_or_create(item.shader, specialization)?;
-        let pipeline = pipeline.clone();
-        self.record_shader_pipeline_fit(fit);
-        let (dest_x, dest_y, _, _) = item.dest_viewport;
-        let mask = item.rounded_mask.map(|mask| RoundedCompositeMask {
-            rect: [
-                mask.rect[0] - dest_x,
-                mask.rect[1] - dest_y,
-                mask.rect[2],
-                mask.rect[3],
-            ],
-            radii: mask.radii,
-        });
-        let padded = ReservedShaderUniforms {
-            placement: item.placement.uniform,
-            layer_pixel_rect: item.layer_pixel_rect,
-            source_region: item.source_region,
-            substrate_regions: item.substrate_regions,
-            mask,
-            logical_size: item.source_logical_size,
-            alpha: item.alpha,
-            input_size: item.source.input_size(),
-        }
-        .padded(item.shader);
-        let uniform = recorder.upload_uniform(
-            UploadAllocatorId::EffectUniform,
-            effect_uniform_spec(),
-            device,
-            &self.effect_uniform_bind_group_layout,
-            bytemuck::cast_slice(&padded),
-        );
-
-        let texture_bind_group = item.source.get_or_create_bind_group(
-            device,
-            &self.effect_texture_bind_group_layout,
-            &self.effect_linear_sampler,
-        );
-        Some(PreparedShaderDraw {
-            texture_bind_group,
-            uniform,
-            scissor: item.scissor,
-            dest_viewport: item.dest_viewport,
-            viewport: item.placement.viewport,
-            pipeline,
-        })
-    }
-
-    pub(crate) fn draw_prepared_shader_src_over(
-        &mut self,
-        pass: &mut wgpu::RenderPass<'_>,
-        viewport: (u32, u32),
-        draw: &PreparedShaderDraw<'_>,
-    ) {
-        pass.set_bind_group(0, draw.texture_bind_group, &[]);
-        pass.set_bind_group(1, &draw.uniform.bind_group, &[draw.uniform.offset]);
-        let (x, y, width, height) = draw.dest_viewport;
-        let (left, top, view_width, view_height) = draw.viewport;
-        debug_assert!(
-            left >= 0.0
-                && top >= 0.0
-                && left + view_width <= viewport.0 as f32
-                && top + view_height <= viewport.1 as f32,
-            "a viewport must lie inside its target: Safari's WebGPU drops the frame otherwise"
-        );
-        pass.set_viewport(left, top, view_width, view_height, 0.0, 1.0);
-        let scissor = draw.scissor.unwrap_or((0, 0, viewport.0, viewport.1));
-        self.debug_shader_pixels
-            .set(self.debug_shader_pixels.get() + shaded_pixels((x, y, width, height), scissor));
-        pass.set_pipeline(&draw.pipeline);
-        pass.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
-        pass.draw(0..4, 0..1);
-        pass.set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, 0.0, 1.0);
-        pass.set_scissor_rect(0, 0, viewport.0, viewport.1);
     }
 
     fn encode_shader_pass<C: FrameCommandRecorder>(
@@ -2168,7 +2117,7 @@ impl EffectRenderer {
         let layout = ChainedSubstrates::new(shader, source.width, source.height);
         let scratch = scratch_targets.next()?;
         let packed = scratch_targets.next()?;
-        self.encode_blur_atlas_passes(
+        let _passes = self.encode_blur_atlas_passes(
             recorder,
             device,
             source,
@@ -2177,7 +2126,7 @@ impl EffectRenderer {
             AtlasSideWork {
                 blurs: &layout.blurs,
                 averages: &layout.averages,
-                blur_output: None,
+                blur_output: AtlasBlurOutput::Result,
             },
         );
         let copied = copy_compatible(source, packed);

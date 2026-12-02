@@ -1,18 +1,19 @@
-// A layer's flat children resolved ahead of their z: from the cache, drawn
-// in place, or rendered with the others into atlases.
+// Shared surface-atlas batching for isolated foreground layers and the
+// in-place decision for children that may draw straight into their parent.
 
 use std::{borrow::Cow, rc::Rc};
 
 use cranpose_render_common::raster_cache::LayerRasterCacheKey;
+use cranpose_ui_graphics::RenderEffect;
 
 use super::{
-    AtlasPacker, AtlasPlacement, BatchMember, Beneath, ChildFrame, CompositeSource, DeviceRect,
-    FrameExecutor, LayerPass, Resolved, SourceDecision, SurfacePlan, SurfaceRender,
-    child_surface_bound, composites_nothing, renders_flat, square_width, z_ordered_ops,
+    AtlasPacker, AtlasPlacement, BatchedEffect, Beneath, ChildFrame, CompositeSource, DeviceRect,
+    FrameExecutor, LayerPass, Resolved, SourceDecision, SurfacePlan, SurfaceRender, batched_effect,
+    child_surface_bound, square_width, z_ordered_ops,
 };
 use crate::{
-    collect::{ChildLayer, LayerScene},
-    draw_pass::{PassSegment, PassTarget, SegmentLayout, SourceContent},
+    collect::ChildLayer,
+    draw_pass::{PassSegment, PassTarget, ResolvedComposite, SegmentLayout, SourceContent},
     frame_graph::{FrameCommandRecorder, TextureRegionCopy, UploadMode, copy_compatible},
     geometry::SegmentTransform,
     layer_cache::Retained,
@@ -21,6 +22,50 @@ use crate::{
     render::admission_gate::AdmissionGate,
     scene::DrawOp,
 };
+
+pub(super) struct SurfaceBatchMember<'a> {
+    pub(super) index: usize,
+    pub(super) child: &'a ChildLayer,
+    pub(super) plan: SurfacePlan,
+    pub(super) retain: Option<LayerRasterCacheKey>,
+    pub(super) composites: Vec<ResolvedComposite>,
+    pub(super) child_pixels: RetainedPixels,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AtlasRetention {
+    KeptInPlace,
+    Transient,
+}
+
+pub(super) fn renders_flat(child: &ChildLayer) -> bool {
+    child.effect.is_none()
+        && !child.reads_backdrop()
+        && child.content.children.is_empty()
+        && child.content.scene.backdrop_layers.is_empty()
+        && child.content.scene.effect_layers.is_empty()
+        && child.content.scene.shadow_draws.is_empty()
+}
+
+pub(super) fn batched_foreground_effect(effect: &RenderEffect) -> Option<BatchedEffect<'_>> {
+    let batched = batched_effect(effect)?;
+    match batched {
+        BatchedEffect::Blur(_) => Some(batched),
+        BatchedEffect::Shader(shader) | BatchedEffect::BlurThenShader(_, shader)
+            if shader.substrates().is_empty() =>
+        {
+            Some(batched)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn can_read_atlas_surface(child: &ChildLayer) -> bool {
+    match &child.effect {
+        None => !child.reads_backdrop(),
+        Some(effect) => !child.reads_backdrop() && batched_foreground_effect(effect).is_some(),
+    }
+}
 
 #[expect(clippy::multiple_inherent_impl, reason = "flat children in their file")]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
@@ -58,80 +103,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         Ok(false)
     }
 
-    /// Resolves every flat child ahead of its z: from the cache, drawn in
-    /// place, or rendered with the others into atlases, so a frame that
-    /// renders many flat surfaces -- a grid laid out again, or one whose cells
-    /// just held still long enough to be kept -- renders them in a few passes.
-    pub(super) fn resolve_flat_children(&mut self, pass: &mut LayerPass<'_>) -> Result<(), String> {
-        let layer = pass.layer;
-        if !layer.children.iter().any(renders_flat) {
-            return Ok(());
-        }
-        let scale = pass.scale;
-        let target = pass.window();
-        let mut resolved: Vec<Option<Resolved>> = std::iter::repeat_with(|| None)
-            .take(layer.children.len())
-            .collect();
-        let mut batch: Vec<BatchMember> = Vec::new();
-        for (index, child) in layer.children.iter().enumerate() {
-            if !renders_flat(child) || !child.mesh.is_empty() {
-                continue;
-            }
-            let frame = ChildFrame::of(child, scale, &target);
-            let Some(visible) = frame.visible else {
-                continue;
-            };
-            if composites_nothing(child) {
-                continue;
-            }
-            let in_place = pass.can_draw_in_place(child);
-            let shown = child_surface_bound(child, frame.snap, scale, &target).unwrap_or(visible);
-            let Some(plan) = SurfacePlan::of(child, scale, frame.grid, shown) else {
-                resolved[index] = Some(if in_place {
-                    Resolved::InPlace
-                } else {
-                    Resolved::Surface(None)
-                });
-                continue;
-            };
-            // A member rendered with the others lands in an atlas: a kept
-            // one is read there in place copy-free, else copied out of it.
-            let gate = if in_place {
-                AdmissionGate::drawn_in_place
-            } else if self.renderer.copy_free == UploadMode::Mapped {
-                AdmissionGate::rendered
-            } else {
-                AdmissionGate::copied_out_of_atlas
-            };
-            resolved[index] = match self.source_decision(child, &plan, gate) {
-                SourceDecision::Cached(surface) => Some(Resolved::Surface(Some(surface))),
-                SourceDecision::Render(None) if in_place => Some(Resolved::InPlace),
-                SourceDecision::Render(retain) => {
-                    batch.push(BatchMember {
-                        index,
-                        plan,
-                        retain,
-                    });
-                    None
-                }
-            };
-        }
-        for (index, surface) in self.render_surface_batch(layer, batch)? {
-            resolved[index] = Some(Resolved::Surface(Some(surface)));
-        }
-        pass.resolved = resolved;
-        Ok(())
-    }
-
-    /// Renders the batch's members together. Copy-free, those the cache
-    /// keeps go into an atlas of their own, which the cache keeps while it
-    /// keeps any of them and reads in place, and the others into one the
-    /// frame lets go; otherwise all share one atlas the kept ones are
-    /// copied out of. See [`UploadMode::copy_free`].
-    fn render_surface_batch(
+    // Renders the batch's members together. Copy-free, those the cache keeps go
+    // into an atlas of their own, which the cache keeps while it keeps any of
+    // them and reads in place, and the others into one the frame lets go;
+    // otherwise all share one atlas the kept ones are copied out of.
+    pub(super) fn render_surface_batch(
         &mut self,
-        layer: &LayerScene,
-        mut batch: Vec<BatchMember>,
+        mut batch: Vec<SurfaceBatchMember<'_>>,
     ) -> Result<Vec<(usize, SurfaceRender)>, String> {
         let mut surfaces = Vec::with_capacity(batch.len());
         let kept = if self.renderer.copy_free == UploadMode::Mapped {
@@ -141,13 +119,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             0
         };
         let (kept, drawn) = batch.split_at(kept);
-        for (group, keeps) in [(kept, true), (drawn, false)] {
+        for (group, retention) in [
+            (kept, AtlasRetention::KeptInPlace),
+            (drawn, AtlasRetention::Transient),
+        ] {
             match group {
                 [] => {}
                 [member] => {
-                    surfaces.push((member.index, self.render_member_alone(layer, member)?));
+                    surfaces.push((member.index, self.render_member_alone(member)?));
                 }
-                group => self.render_surface_atlas(layer, group, keeps, &mut surfaces)?,
+                group => self.render_surface_atlas(group, retention, &mut surfaces)?,
             }
         }
         Ok(surfaces)
@@ -155,30 +136,90 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn render_member_alone(
         &mut self,
-        layer: &LayerScene,
-        member: &BatchMember,
+        member: &SurfaceBatchMember<'_>,
     ) -> Result<SurfaceRender, String> {
-        let cleared = Beneath::over(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
-        self.render_planned_surface(
-            &layer.children[member.index],
-            &member.plan,
-            member.retain,
-            &cleared,
-        )
+        if member.composites.is_empty() {
+            let cleared = Beneath::over(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+            return self.render_planned_surface(
+                member.child,
+                &member.plan,
+                member.retain,
+                &cleared,
+            );
+        }
+        let plan = &member.plan;
+        let texture = if member.retain.is_some() {
+            Rc::new(
+                self.renderer
+                    .acquire_retained_surface(plan.width, plan.height),
+            )
+        } else {
+            self.acquire_transient("Layer Surface", plan.width, plan.height)
+        };
+        self.renderer.frame_stats.record_isolated_layer_render(
+            plan.width,
+            plan.height,
+            member.child.node_id,
+            plan.surface_logical,
+        );
+        let mark = self.renderer.stand_in_mark();
+        let ops = z_ordered_ops(&member.child.content.scene.draw_ops);
+        let segment = PassSegment {
+            scene: &member.child.content.scene,
+            ops: &ops,
+            composites: &member.composites,
+            offset: [plan.surface_rect.x, plan.surface_rect.y],
+            scissor: None,
+            first_run_window: None,
+            transform: SegmentTransform::IDENTITY,
+            scale: plan.surface_scale,
+        };
+        let target = PassTarget {
+            view: &texture.view,
+            width: texture.width,
+            height: texture.height,
+        };
+        self.renderer.encode_pass(
+            self.recorder,
+            target,
+            (&[segment], SegmentLayout::Stacked),
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            "Layer Surface Pass",
+        )?;
+        let pixels = self.retained_pixels_since(mark).with(&member.child_pixels);
+        let retained = member.retain.filter(|key| {
+            self.retain_source(
+                member.child.node_id,
+                *key,
+                Retained::surface(Rc::clone(&texture), pixels.clone()),
+                None,
+            )
+        });
+        Ok(plan.surface(
+            CompositeSource {
+                texture,
+                content: retained.map_or(SourceContent::Transient, |key| {
+                    SourceContent::retained(&key)
+                }),
+            },
+            None,
+            pixels,
+        ))
     }
 
     fn render_surface_atlas(
         &mut self,
-        layer: &LayerScene,
-        group: &[BatchMember],
-        keeps: bool,
+        group: &[SurfaceBatchMember<'_>],
+        retention: AtlasRetention,
         surfaces: &mut Vec<(usize, SurfaceRender)>,
     ) -> Result<(), String> {
         let limit = self.renderer.surface_atlases.limit();
-        let shelf_width = if keeps {
-            square_width(group, limit)
-        } else {
-            self.renderer.surface_atlases.shelf_width(group, limit)
+        let sizes = group
+            .iter()
+            .map(|member| (member.plan.width, member.plan.height));
+        let shelf_width = match retention {
+            AtlasRetention::KeptInPlace => square_width(sizes, limit),
+            AtlasRetention::Transient => self.renderer.surface_atlases.shelf_width(sizes, limit),
         };
         let mut packer = AtlasPacker::new(limit).with_shelf_width(shelf_width);
         // A kept surface is read in place or copied out, so where it lands
@@ -200,19 +241,22 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .iter()
             .map(|atlas| {
                 let renderer = &mut *self.renderer;
-                if keeps {
-                    let size = atlas.padded_size(limit);
-                    Rc::new(renderer.acquire_retained_surface(size.0, size.1))
-                } else {
-                    let stats = &renderer.frame_stats;
-                    let atlases = &mut renderer.surface_atlases;
-                    atlases.acquire(&renderer.device, atlas, limit, stats)
+                match retention {
+                    AtlasRetention::KeptInPlace => {
+                        let size = atlas.padded_size(limit);
+                        Rc::new(renderer.acquire_retained_surface(size.0, size.1))
+                    }
+                    AtlasRetention::Transient => {
+                        let stats = &renderer.frame_stats;
+                        let atlases = &mut renderer.surface_atlases;
+                        atlases.acquire(&renderer.device, atlas, limit, stats)
+                    }
                 }
             })
             .collect();
-        let atlas_pixels = self.encode_atlases(layer, group, &placements, &atlases)?;
+        let atlas_pixels = self.encode_atlases(group, &placements, &atlases)?;
         for (member, placement) in group.iter().zip(placements) {
-            let child = &layer.children[member.index];
+            let child = member.child;
             let surface = match placement {
                 Some(placement) => {
                     self.renderer.frame_stats.record_isolated_layer_render(
@@ -221,15 +265,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         child.node_id,
                         member.plan.surface_logical,
                     );
-                    let pixels = atlas_pixels[placement.atlas].for_scene(&child.content.scene);
+                    let pixels = if member.composites.is_empty() {
+                        atlas_pixels[placement.atlas].for_scene(&child.content.scene)
+                    } else {
+                        atlas_pixels[placement.atlas].with(&member.child_pixels)
+                    };
                     self.retain_from_atlas(
-                        child,
                         member,
                         &atlases[placement.atlas],
-                        (placement, keeps, pixels),
+                        (placement, retention, pixels),
                     )
                 }
-                None => self.render_member_alone(layer, member)?,
+                None => self.render_member_alone(member)?,
             };
             surfaces.push((member.index, surface));
         }
@@ -240,14 +287,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // returning the pending pipelines recorded for each atlas pass.
     fn encode_atlases(
         &mut self,
-        layer: &LayerScene,
-        group: &[BatchMember],
+        group: &[SurfaceBatchMember<'_>],
         placements: &[Option<AtlasPlacement>],
         atlases: &[Rc<OffscreenTarget>],
     ) -> Result<Vec<RetainedPixels>, String> {
         let ops: Vec<Cow<'_, [DrawOp]>> = group
             .iter()
-            .map(|member| z_ordered_ops(&layer.children[member.index].content.scene.draw_ops))
+            .map(|member| z_ordered_ops(&member.child.content.scene.draw_ops))
             .collect();
         let mut per_atlas = Vec::with_capacity(atlases.len());
         for (atlas_index, atlas) in atlases.iter().enumerate() {
@@ -260,9 +306,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     let placement = placement.filter(|placement| placement.atlas == atlas_index)?;
                     let plan = &member.plan;
                     Some(PassSegment {
-                        scene: &layer.children[member.index].content.scene,
+                        scene: &member.child.content.scene,
                         ops,
-                        composites: &[],
+                        composites: &member.composites,
                         offset: [
                             plan.surface_rect.x - placement.x as f32,
                             plan.surface_rect.y - placement.y as f32,
@@ -296,42 +342,37 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         Ok(per_atlas)
     }
 
-    /// The member's surface in `atlas`, kept by the cache when it admits
-    /// it: in place when the atlas holds kept members alone, else copied
-    /// out into a texture of its own.
+    // The member's surface in `atlas`, kept by the cache when it admits it: in
+    // place when the atlas holds kept members alone, else copied out into a
+    // texture of its own.
     fn retain_from_atlas(
         &mut self,
-        child: &ChildLayer,
-        member: &BatchMember,
+        member: &SurfaceBatchMember<'_>,
         atlas: &Rc<OffscreenTarget>,
-        (placement, in_place, pixels): (AtlasPlacement, bool, RetainedPixels),
+        (placement, retention, pixels): (AtlasPlacement, AtlasRetention, RetainedPixels),
     ) -> SurfaceRender {
         let plan = &member.plan;
-        let in_atlas = plan.surface(
-            CompositeSource {
-                texture: Rc::clone(atlas),
-                content: SourceContent::Transient,
-            },
-            Some(DeviceRect {
-                x: placement.x as f32,
-                y: placement.y as f32,
-                width: plan.width as f32,
-                height: plan.height as f32,
-            }),
-            pixels.clone(),
-        );
-        let Some(key) = member.retain else {
-            return in_atlas;
-        };
-        if !in_place {
-            return self.copy_out_of_atlas(child, member, atlas, placement, key, in_atlas);
-        }
+        let child = member.child;
         let region = DeviceRect {
             x: placement.x as f32,
             y: placement.y as f32,
             width: plan.width as f32,
             height: plan.height as f32,
         };
+        let in_atlas = plan.surface(
+            CompositeSource {
+                texture: Rc::clone(atlas),
+                content: SourceContent::Transient,
+            },
+            Some(region),
+            pixels.clone(),
+        );
+        let Some(key) = member.retain else {
+            return in_atlas;
+        };
+        if retention != AtlasRetention::KeptInPlace {
+            return self.copy_out_of_atlas(child, member, atlas, placement, key, in_atlas);
+        }
         let transient = self.transient_descriptor(atlas);
         if !self.retain_source(
             child.node_id,
@@ -354,7 +395,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn copy_out_of_atlas(
         &mut self,
         child: &ChildLayer,
-        member: &BatchMember,
+        member: &SurfaceBatchMember<'_>,
         atlas: &Rc<OffscreenTarget>,
         placement: AtlasPlacement,
         key: LayerRasterCacheKey,
