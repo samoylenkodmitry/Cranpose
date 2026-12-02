@@ -19,7 +19,9 @@
 //! the buttons and the thumbstick of a runtime's model move with the inputs.
 //!
 //! A [`SpatialExternalSurface`] gives the app a surface that a hardware video decoder or a camera
-//! writes into. The compositor shows its pictures as a layer with no copy. A [`StreamedScene`]
+//! writes into. The compositor shows its pictures as a layer with no copy. A [`SpatialImage`]
+//! uploads a static [`cranpose::ImageBitmap`] once to its own compositor layer at native pixel
+//! resolution with optional supersampling and sharpening. A [`StreamedScene`]
 //! shows frames that another machine rendered, from the head pose that each was rendered for.
 //! Outside a headset it shows the left eye's picture of the newest frame in the layout.
 //!
@@ -185,6 +187,8 @@ mod hologram_meshes;
 mod hologram_objects;
 mod hologram_scene;
 mod hologram_stage;
+#[cfg(any(test, headset))]
+mod image_pixels;
 mod input_action;
 mod input_event;
 mod input_source;
@@ -302,6 +306,7 @@ mod spatial_gltf_model_state;
 #[cfg(feature = "gltf")]
 mod spatial_gltf_model_status;
 mod spatial_hologram;
+mod spatial_image;
 mod spatial_move_event;
 #[cfg(any(test, headset))]
 mod spatial_offer;
@@ -486,6 +491,7 @@ pub use spatial_gltf_model_state::{SpatialGltfModelState, rememberSpatialGltfMod
 #[cfg(feature = "gltf")]
 pub use spatial_gltf_model_status::SpatialGltfModelStatus;
 pub use spatial_hologram::SpatialHologram;
+pub use spatial_image::{SpatialImage, SpatialImageScope};
 pub use spatial_move_event::{SpatialMoveEvent, SpatialMoveEventType};
 pub use spatial_panel::SpatialPanel;
 pub use spatial_particle_wave::SpatialParticleWave;

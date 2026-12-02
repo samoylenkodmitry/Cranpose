@@ -40,7 +40,9 @@ impl Hit {
     pub(crate) fn target(&self) -> Target {
         match self.slot.kind {
             PanelKind::Content => Target::Atlas,
-            PanelKind::Surface(..) | PanelKind::Volume { .. } => Target::Surface(self.slot.id),
+            PanelKind::Surface(..) | PanelKind::Image(..) | PanelKind::Volume { .. } => {
+                Target::Surface(self.slot.id)
+            }
         }
     }
 

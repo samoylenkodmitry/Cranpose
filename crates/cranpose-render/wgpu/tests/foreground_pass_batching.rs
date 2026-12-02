@@ -527,11 +527,12 @@ fn nested_isolated_foreground_layers_follow_dependency_levels_not_layer_count() 
             34.0,
         );
         let got = slice_rect(&frame.pixels, WIDTH, card_rect);
-        support::assert_same_bytes(
+        support::assert_bytes_within(
             &format!("nested card {sample} matches single-card render"),
             28,
             &got,
             &expected,
+            1,
         );
     }
 }

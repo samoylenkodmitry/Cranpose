@@ -58,7 +58,7 @@ fn project(gpu: &GpuContext, layers: &[ProjectedLayer], image: &Eye, drawn: bool
         (4, GREEN.repeat(16))
     });
     let atlas = solid(gpu, ATLAS, BLUE);
-    pass.prepare(gpu, layers, Some(&atlas));
+    pass.prepare(gpu, layers, Some(&atlas), &[]);
     let camera = EyeCamera::of(&eye(0.0), (EYE, EYE), FirstRow::Top).expect("a camera");
     let mut encoder = gpu
         .device
@@ -169,4 +169,38 @@ fn a_handle_shows_the_picture_of_its_sphere() {
     let pixels = read(&gpu, &image.color, 4);
     assert_eq!(pixel(&pixels, EYE / 2, EYE / 2), GREEN, "the nearer handle");
     assert_eq!(pixel(&pixels, 54, EYE / 2), BLUE, "the panel behind it");
+}
+
+#[test]
+fn a_projected_static_image_draws_its_own_texture_over_a_panel() {
+    let gpu = gpu();
+    let image = Eye::new(&gpu);
+    let mut pass = ProjectedPass::new(&gpu, COLOR, Some(SCENE_DEPTH_FORMAT), |_| {
+        (4, GREEN.repeat(16))
+    });
+    let atlas = solid(&gpu, ATLAS, BLUE);
+    let static_tex = solid(&gpu, 4, RED);
+    let layers = [
+        panel(1.2, [0.8, 0.8], None),
+        ProjectedLayer {
+            picture: Picture::Image(42),
+            ..panel(1.0, [0.3, 0.3], None)
+        },
+    ];
+    pass.prepare(&gpu, &layers, Some(&atlas), &[(42, &static_tex)]);
+    let camera = EyeCamera::of(&eye(0.0), (EYE, EYE), FirstRow::Top).expect("a camera");
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let target = EyeTarget {
+        color: &image.color_view,
+        depth: Some(&image.depth_view),
+        size: (EYE, EYE),
+        drawn: false,
+    };
+    pass.draw(&gpu, &mut encoder, (0, &camera), &target, &layers);
+    gpu.queue.submit([encoder.finish()]);
+    let pixels = read(&gpu, &image.color, 4);
+    assert_eq!(pixel(&pixels, EYE / 2, EYE / 2), RED, "the nearer image");
+    assert_eq!(pixel(&pixels, 48, EYE / 2), BLUE, "the panel behind it");
 }
