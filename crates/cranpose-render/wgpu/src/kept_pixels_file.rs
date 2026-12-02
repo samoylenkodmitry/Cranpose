@@ -240,34 +240,42 @@ fn replace(
     drawn: Vec<Drawn>,
     used: &HashSet<u64>,
 ) -> std::io::Result<Written> {
-    let tmp = path.with_extension("pixels.tmp");
-    let mut writer = BufWriter::new(File::create(&tmp)?);
-    writer.write_all(MAGIC)?;
-    writer.write_all(&file_key().to_le_bytes())?;
-    writer.write_all(&launch.to_le_bytes())?;
-    let fresh: HashSet<u64> = drawn.iter().map(|drawn| drawn.head.key).collect();
-    let written = write_drawn(&mut writer, 0, drawn)?;
-    let mut total = written.total;
-    if let Some((_, mut earlier, index)) = File::open(path).ok().and_then(read_index) {
-        let mut bytes = Vec::new();
-        for Indexed { head, offset } in kept_order(index, &fresh, used, launch) {
-            let len = u64::from(head.len);
-            if total + len > MOST_BYTES {
-                continue;
+    static REPLACE_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = REPLACE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let tmp = crate::pipeline_disk_cache::unique_temp_path(path);
+    let result = (|| -> std::io::Result<Written> {
+        let mut writer = BufWriter::new(File::create(&tmp)?);
+        writer.write_all(MAGIC)?;
+        writer.write_all(&file_key().to_le_bytes())?;
+        writer.write_all(&launch.to_le_bytes())?;
+        let fresh: HashSet<u64> = drawn.iter().map(|drawn| drawn.head.key).collect();
+        let written = write_drawn(&mut writer, 0, drawn)?;
+        let mut total = written.total;
+        if let Some((_, mut earlier, index)) = File::open(path).ok().and_then(read_index) {
+            let mut bytes = Vec::new();
+            for Indexed { head, offset } in kept_order(index, &fresh, used, launch) {
+                let len = u64::from(head.len);
+                if total + len > MOST_BYTES {
+                    continue;
+                }
+                bytes.resize(head.len as usize, 0);
+                earlier.seek(SeekFrom::Start(offset))?;
+                earlier.read_exact(&mut bytes)?;
+                write_entry(&mut writer, head, &bytes)?;
+                total += len;
             }
-            bytes.resize(head.len as usize, 0);
-            earlier.seek(SeekFrom::Start(offset))?;
-            earlier.read_exact(&mut bytes)?;
-            write_entry(&mut writer, head, &bytes)?;
-            total += len;
         }
+        writer.into_inner()?.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        Ok(Written {
+            outputs: written.outputs,
+            total,
+        })
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    writer.into_inner()?.sync_all()?;
-    std::fs::rename(&tmp, path)?;
-    Ok(Written {
-        outputs: written.outputs,
-        total,
-    })
+    result
 }
 
 // The entries of the file that `launch` keeps beside its `fresh` outputs:
