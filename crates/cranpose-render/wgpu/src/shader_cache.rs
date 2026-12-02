@@ -495,48 +495,57 @@ impl ShaderPipelineCache {
     /// Whether drawing `shader` now finds a pipeline built: its
     /// own or a first screen's stand-in. When neither is, its own is asked
     /// for, unless a stand-in covers it.
-    pub(crate) fn ready_to_draw(
+    pub(crate) fn missing_to_draw(
         &mut self,
         shader: &RuntimeShader,
         specialization: DrawSpecialization<'_>,
-    ) -> bool {
+    ) -> Option<crate::pending_pipelines::PendingPipeline> {
+        use crate::pending_pipelines::PendingPipeline;
+        let pending_for = |cache: &Self, key: PipelineKey| {
+            cache
+                .pipelines
+                .get(&key)
+                .map_or_else(PendingPipeline::any_landing, PendingPipeline::optional)
+        };
         if !self.compiler.is_active() {
             #[cfg(target_arch = "wasm32")]
             if self.factory.backend == wgpu::Backend::BrowserWebGpu {
                 let key = self.key(shader, specialization);
-                if !self
-                    .pipelines
-                    .get(&key)
-                    .is_some_and(|slot| slot.get().is_some())
-                {
+                if !self.pipelines.get(&key).is_some_and(|s| s.get().is_some()) {
                     self.build_now(shader, specialization, key, None);
                 }
-                return self.ready(key);
+                return (!self.ready(key)).then(|| pending_for(self, key));
             }
-            return true;
+            return None;
         }
         let key = self.key(shader, specialization);
         if let Some(slot) = self.pipelines.get(&key)
             && let Some(built) = slot.get()
         {
-            return built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready);
+            return (!built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
+                .then(|| PendingPipeline::optional(slot));
         }
         if self.cached(key) {
-            return true;
+            return None;
         }
-        // A first screen's shared stand-in draws its materials until their
-        // own pipelines, queued after the first frame, land. No general
-        // stands in: it draws a glass several times slower than its
-        // specialization (on a Mali, ~300 ms frames), and compiles several
-        // times longer, holding the pipelines the screen waits for.
         if specialization.exact()
             && key != key.general()
             && let Some(index) = self.stand_in_for(key, specialization)
         {
-            return self.ready(self.stand_ins[index].key);
+            let stand_in = self.stand_ins[index].key;
+            return (!self.ready(stand_in)).then(|| pending_for(self, stand_in));
         }
         self.demand(shader, specialization, key);
-        false
+        Some(pending_for(self, key))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ready_to_draw(
+        &mut self,
+        shader: &RuntimeShader,
+        specialization: DrawSpecialization<'_>,
+    ) -> bool {
+        self.missing_to_draw(shader, specialization).is_none()
     }
 
     /// Whether the loaded driver cache holds `key`, so its draw builds it as

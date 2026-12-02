@@ -28,6 +28,7 @@ use crate::{
 mod blur_draw;
 mod blur_pipelines;
 mod offscreen_targets;
+mod readiness;
 mod reserved_uniforms;
 mod scratch_targets;
 mod uniform_values;
@@ -132,6 +133,7 @@ enum MeanOutput<'a> {
 struct SkippedDraws {
     count: Cell<u64>,
     seen: Cell<u64>,
+    pending: RefCell<Vec<crate::pending_pipelines::PendingPipeline>>,
 }
 
 pub(crate) struct EffectRenderer {
@@ -986,115 +988,6 @@ impl EffectRenderer {
             .warm_first_screen(records, framework_shader_sources());
     }
 
-    /// Whether `effect` over a `source_size` source draws now without
-    /// waiting for a pipeline to compile: its shaders' pipelines (its last
-    /// one drawn at `target`, the rest each in a pass of its own), and the
-    /// blur pipelines its blurs and substrates draw with. What
-    /// is missing is queued, so a later frame finds it.
-    pub(crate) fn effect_ready(
-        &mut self,
-        device: &wgpu::Device,
-        effect: &RenderEffect,
-        layer_pixels: u64,
-        source_size: (u32, u32),
-    ) -> bool {
-        match effect {
-            RenderEffect::Shader { shader } => {
-                let specialization = shader.draw_specialization(layer_pixels);
-                let mut ready = self.shader_cache.ready_to_draw(shader, specialization);
-                for &substrate in shader.substrates() {
-                    ready &= self.substrate_ready(device, substrate, source_size);
-                }
-                ready
-            }
-            RenderEffect::Blur {
-                radius_x,
-                radius_y,
-                edge_treatment,
-            } => self.blur_draws_now(device, *edge_treatment, source_size, *radius_x, *radius_y),
-            RenderEffect::Offset { .. } => {
-                self.offset_pipeline
-                    .ready_or_queue(&self.compiler, self.adapter_backend, || {
-                        self.offset_pipeline_job(device)
-                    })
-            }
-            RenderEffect::Chain { first, second } => {
-                let first = self.effect_ready(device, first, layer_pixels, source_size);
-                let second = self.effect_ready(device, second, layer_pixels, source_size);
-                first & second
-            }
-        }
-    }
-
-    /// Whether a blur by `radius_x` and `radius_y` of a `source_size` source
-    /// draws now; what it misses is queued.
-    pub(crate) fn blur_draws_now(
-        &self,
-        device: &wgpu::Device,
-        edge_treatment: TileMode,
-        source_size: (u32, u32),
-        radius_x: f32,
-        radius_y: f32,
-    ) -> bool {
-        if radius_x <= 0.0 && radius_y <= 0.0 {
-            return true;
-        }
-        let tile_mode = BLUR_TILE_MODES
-            .iter()
-            .position(|mode| *mode == edge_treatment)
-            .unwrap_or(0);
-        let (width, height) = source_size;
-        let scratch = blur_scratch_size(radius_x, radius_y, width, height);
-        self.blur_pipelines_ready(device, tile_mode, source_size, scratch)
-    }
-
-    /// Whether the substrate `spec` of a `source_size` source draws now.
-    fn substrate_ready(
-        &self,
-        device: &wgpu::Device,
-        spec: SubstrateSpec,
-        source_size: (u32, u32),
-    ) -> bool {
-        let clamp = 0;
-        match spec {
-            SubstrateSpec::Mean => self.blurs.ready(device, BlurPipeline::Mean),
-            SubstrateSpec::Average { block } => {
-                block <= 1
-                    || self.blurs.ready(
-                        device,
-                        BlurPipeline::Downsample {
-                            block,
-                            tile_mode: clamp,
-                        },
-                    )
-            }
-            SubstrateSpec::Blur { radius_px } => {
-                let (width, height) = source_size;
-                let scratch = substrate_scratch_size(radius_px, width, height);
-                self.blur_pipelines_ready(device, clamp, source_size, scratch)
-            }
-        }
-    }
-
-    /// Whether a blur from a `source_size` source into `scratch` draws now:
-    /// its kernel, and the downsample of its block when the scratch is
-    /// coarser than the source.
-    fn blur_pipelines_ready(
-        &self,
-        device: &wgpu::Device,
-        tile_mode: usize,
-        (width, height): (u32, u32),
-        (scratch_width, scratch_height): (u32, u32),
-    ) -> bool {
-        let block = blur_block((0, 0, width, height), (0, 0, scratch_width, scratch_height));
-        let kernel = self.blurs.ready(device, BlurPipeline::Kernel { tile_mode });
-        let downsample = block <= 1
-            || self
-                .blurs
-                .ready(device, BlurPipeline::Downsample { block, tile_mode });
-        kernel & downsample
-    }
-
     /// Queues the recorded pipelines a stand-in drew the first frame for.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn warm_after_first_frame(&mut self) {
@@ -1265,13 +1158,41 @@ impl EffectRenderer {
                 let general = CompositeVariant::new(false, variant.depth);
                 self.blit_pipeline_target(blend_mode, general).0.built()
             });
-        self.note_skipped(pipeline.is_none());
+        if pipeline.is_none() {
+            self.note_skipped(resource);
+        }
         pipeline
     }
 
-    fn note_skipped(&self, skipped: bool) {
+    fn note_skipped(&self, resource: &FixedPipeline) {
         let count = &self.skipped.count;
-        count.set(count.get() + u64::from(skipped));
+        count.set(count.get() + 1);
+        self.skipped
+            .pending
+            .borrow_mut()
+            .push(crate::pending_pipelines::PendingPipeline::fixed(
+                resource,
+                crate::pending_pipelines::PendingKind::Other,
+            ));
+    }
+
+    pub(crate) fn clear_skipped_pending(&self) {
+        self.skipped.pending.borrow_mut().clear();
+    }
+
+    pub(crate) fn skipped_pending_len(&self) -> usize {
+        self.skipped.pending.borrow().len()
+    }
+
+    pub(crate) fn extend_skipped_pending_since(
+        &self,
+        start: usize,
+        out: &mut smallvec::SmallVec<[crate::pending_pipelines::PendingPipeline; 2]>,
+    ) {
+        let pending = self.skipped.pending.borrow();
+        if let Some(slice) = pending.get(start..) {
+            out.extend(slice.iter().cloned());
+        }
     }
 
     /// Whether a composite was left out since the last call because its
@@ -1343,7 +1264,9 @@ impl EffectRenderer {
             resource.when_ready(&self.recorder, &self.compiler, self.adapter_backend, || {
                 self.projective_pipeline_job(device, blend_mode, variant)
             });
-        self.note_skipped(pipeline.is_none());
+        if pipeline.is_none() {
+            self.note_skipped(resource);
+        }
         pipeline
     }
 
@@ -2648,12 +2571,23 @@ impl EffectRenderer {
         &self,
         device: &wgpu::Device,
         draw: &PreparedCompositeDraw<'a>,
-    ) -> Option<&'a wgpu::BindGroup> {
+    ) -> Option<(
+        &'a wgpu::BindGroup,
+        crate::pending_pipelines::PendingPipeline,
+    )> {
         let (blit, _, _) = self.blit_pipeline_target(draw.blend_mode, draw.variant);
         let job = || self.blit_pipeline_job(device, draw.blend_mode, draw.variant);
         let own = matches!(draw.blend_mode, BlendMode::Src | BlendMode::DstOut)
             || blit.ready_or_queue(&self.compiler, self.adapter_backend, job);
-        (!own).then_some(draw.texture_bind_group)
+        (!own).then(|| {
+            (
+                draw.texture_bind_group,
+                crate::pending_pipelines::PendingPipeline::fixed(
+                    blit,
+                    crate::pending_pipelines::PendingKind::Other,
+                ),
+            )
+        })
     }
 
     // `composite_stand_in` for a tilted layer's composite.
@@ -2661,12 +2595,23 @@ impl EffectRenderer {
         &self,
         device: &wgpu::Device,
         draw: &PreparedProjectiveComposite<'a>,
-    ) -> Option<&'a wgpu::BindGroup> {
+    ) -> Option<(
+        &'a wgpu::BindGroup,
+        crate::pending_pipelines::PendingPipeline,
+    )> {
         let (pipeline, _, _) = self.projective_pipeline_target(draw.blend_mode, draw.variant);
         let job = || self.projective_pipeline_job(device, draw.blend_mode, draw.variant);
         let own = matches!(draw.blend_mode, BlendMode::Src | BlendMode::DstOut)
             || pipeline.ready_or_queue(&self.compiler, self.adapter_backend, job);
-        (!own).then_some(draw.texture_bind_group)
+        (!own).then(|| {
+            (
+                draw.texture_bind_group,
+                crate::pending_pipelines::PendingPipeline::fixed(
+                    pipeline,
+                    crate::pending_pipelines::PendingKind::Other,
+                ),
+            )
+        })
     }
 
     pub(crate) fn draw_prepared_composite(

@@ -2,9 +2,13 @@
 // may show it.
 
 use cranpose_ui_graphics::RenderEffect;
+use smallvec::SmallVec;
 
-use super::{FrameExecutor, PendingBackdrop, StandInMark, StandInPixels};
-use crate::frame_graph::FrameCommandRecorder;
+use super::{FrameExecutor, PendingBackdrop, StandInMark};
+use crate::{
+    frame_graph::FrameCommandRecorder,
+    pending_pipelines::{PendingPipeline, RetainedPixels},
+};
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -12,17 +16,20 @@ use crate::frame_graph::FrameCommandRecorder;
 )]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // The pixels drawn since `mark`.
-    pub(super) fn pixels_since(&self, mark: StandInMark) -> StandInPixels {
-        mark.pixels_until(self.renderer.stand_in_mark())
+    pub(super) fn retained_pixels_since(&self, mark: StandInMark) -> RetainedPixels {
+        self.renderer.retained_pixels_since(mark)
     }
 
     // The pixels of the frame's pages so far, and of the window pixels
     // they keep: a backdrop holds them.
-    pub(super) fn page_pixels(&self) -> StandInPixels {
-        if self.renderer.pipelines.stand_ins.kept() {
-            StandInPixels::Interim
+    pub(super) fn page_retained_pixels(&self) -> RetainedPixels {
+        let drawn = self.retained_pixels_since(self.stand_ins_at_start);
+        if drawn.is_interim() {
+            drawn
+        } else if self.renderer.pipelines.stand_ins.kept() {
+            RetainedPixels::any_landing()
         } else {
-            self.pixels_since(self.stand_ins_at_start)
+            RetainedPixels::Final
         }
     }
 
@@ -36,14 +43,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         source_size: (u32, u32),
     ) -> bool {
         let renderer = &mut *self.renderer;
-        let ready = renderer.effect_renderer.effect_ready(
+        let mut missing: SmallVec<[PendingPipeline; 2]> = SmallVec::new();
+        let ready = renderer.effect_renderer.effect_ready_or_pending(
             &renderer.device,
             effect,
             crate::effect_renderer::layer_pixels(layer_pixel_rect),
             source_size,
+            &mut |pending| missing.push(pending),
         );
         if !ready {
-            renderer.pipelines.note_placeholder(&renderer.frame_stats);
+            renderer
+                .pipelines
+                .note_placeholder_deps(&renderer.frame_stats, &missing);
         }
         ready
     }

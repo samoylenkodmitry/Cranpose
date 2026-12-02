@@ -11,9 +11,9 @@ use cranpose_ui_graphics::{BlendMode, Point, Rect, RenderEffect, RenderHash, Run
 
 use super::{
     ChildFrame, ChildLayer, CompositeSlot, CompositeSource, DeviceRect, FrameExecutor,
-    MAX_SURFACE_PIXELS, ResolvedComposite, SourceContent, StandInPixels, SurfaceRender,
-    TRANSPARENT_SOURCE, child_composite_support, child_surface_rect, draws_nothing, expand_rect,
-    grid_rounded_mask, layer_pixel_rect, placeholder_mask, projected_child_composite,
+    MAX_SURFACE_PIXELS, ResolvedComposite, SourceContent, SurfaceRender, TRANSPARENT_SOURCE,
+    child_composite_support, child_surface_rect, draws_nothing, expand_rect, grid_rounded_mask,
+    layer_pixel_rect, placeholder_mask, projected_child_composite,
 };
 use crate::{
     effect_renderer::{EffectReads, RoundedCompositeMask},
@@ -21,6 +21,7 @@ use crate::{
     kept_pixels::disk_key,
     layer_cache::Retained,
     offscreen::OffscreenTarget,
+    pending_pipelines::RetainedPixels,
     render::transparent_sources::TransparentInput,
 };
 
@@ -203,7 +204,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             (width, height),
             RasterScale::from_scale(place.scale),
         );
-        if let Some(cached) = self.renderer.layer_cache.get(&key) {
+        if let Some(cached) = self.renderer.cached_layer(&key) {
             self.renderer
                 .frame_stats
                 .record_layer_cache_hit(&key, width, height);
@@ -233,7 +234,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let cache = &mut self.renderer.layer_cache;
         if stored && let Some(stats) = cache.disk.upload(&self.renderer.queue, stored_key, &kept) {
             self.renderer.frame_stats.record_command_stats(stats);
-            let retained = Retained::surface(Rc::clone(&kept), StandInPixels::Final);
+            let retained = Retained::surface(Rc::clone(&kept), RetainedPixels::Final);
             cache.insert(key, retained, None);
             return Some(composite_kept_shader(child, place, key, kept));
         }
@@ -249,10 +250,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         )
         .ok()?;
         self.renderer.layer_cache.fills.spend(pixels);
-        let held = self.pixels_since(mark);
+        let held = self.retained_pixels_since(mark);
+        let final_pixels = held.is_final();
         let cache = &mut self.renderer.layer_cache;
         cache.insert(key, Retained::surface(Rc::clone(&kept), held), None);
-        if held == StandInPixels::Final {
+        if final_pixels {
             let gpu = (&*self.renderer.device, &*self.renderer.queue);
             cache.disk.drew(gpu, key);
         }
@@ -343,7 +345,7 @@ fn composite_kept_shader(
                 scale: place.scale,
                 grid_dest: None,
                 region: None,
-                pixels: StandInPixels::Final,
+                pixels: RetainedPixels::Final,
             };
             projected_child_composite(
                 child,

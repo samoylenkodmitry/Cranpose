@@ -85,12 +85,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             beneath,
         )?;
-        let pixels = self.pixels_since(mark);
+        let pixels = self.retained_pixels_since(mark);
         let retained = retain.filter(|key| {
             self.retain_source(
                 child.node_id,
                 *key,
-                Retained::surface(Rc::clone(&texture), pixels),
+                Retained::surface(Rc::clone(&texture), pixels.clone()),
                 None,
             )
         });
@@ -124,8 +124,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let node_id = child.node_id;
         let retained = self
             .renderer
-            .layer_cache
-            .get(&key)
+            .cached_layer(&key)
             .filter(|retained| retained.region.is_none() || renders_flat(child))?;
         self.renderer
             .frame_stats

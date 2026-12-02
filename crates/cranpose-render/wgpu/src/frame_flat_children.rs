@@ -7,7 +7,7 @@ use cranpose_render_common::raster_cache::LayerRasterCacheKey;
 
 use super::{
     AtlasPacker, AtlasPlacement, BatchMember, Beneath, ChildFrame, CompositeSource, DeviceRect,
-    FrameExecutor, LayerPass, Resolved, SourceDecision, StandInPixels, SurfacePlan, SurfaceRender,
+    FrameExecutor, LayerPass, Resolved, SourceDecision, SurfacePlan, SurfaceRender,
     child_surface_bound, composites_nothing, renders_flat, square_width, z_ordered_ops,
 };
 use crate::{
@@ -17,6 +17,7 @@ use crate::{
     geometry::SegmentTransform,
     layer_cache::Retained,
     offscreen::OffscreenTarget,
+    pending_pipelines::RetainedPixels,
     render::admission_gate::AdmissionGate,
     scene::DrawOp,
 };
@@ -209,8 +210,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 }
             })
             .collect();
-        // Members share their passes, so one stand-in marks them all.
-        let pixels = self.encode_atlases(layer, group, &placements, &atlases)?;
+        let atlas_pixels = self.encode_atlases(layer, group, &placements, &atlases)?;
         for (member, placement) in group.iter().zip(placements) {
             let child = &layer.children[member.index];
             let surface = match placement {
@@ -221,6 +221,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         child.node_id,
                         member.plan.surface_logical,
                     );
+                    let pixels = atlas_pixels[placement.atlas].for_scene(&child.content.scene);
                     self.retain_from_atlas(
                         child,
                         member,
@@ -236,20 +237,21 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     }
 
     // Draws `group`'s members into `atlases` where `placements` put them,
-    // and the pixels it drew.
+    // returning the pending pipelines recorded for each atlas pass.
     fn encode_atlases(
         &mut self,
         layer: &LayerScene,
         group: &[BatchMember],
         placements: &[Option<AtlasPlacement>],
         atlases: &[Rc<OffscreenTarget>],
-    ) -> Result<StandInPixels, String> {
-        let mark = self.renderer.stand_in_mark();
+    ) -> Result<Vec<RetainedPixels>, String> {
         let ops: Vec<Cow<'_, [DrawOp]>> = group
             .iter()
             .map(|member| z_ordered_ops(&layer.children[member.index].content.scene.draw_ops))
             .collect();
+        let mut per_atlas = Vec::with_capacity(atlases.len());
         for (atlas_index, atlas) in atlases.iter().enumerate() {
+            let mark = self.renderer.stand_in_mark();
             let segments: Vec<PassSegment<'_>> = group
                 .iter()
                 .zip(placements)
@@ -289,8 +291,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 "Layer Surface Atlas Pass",
             )?;
+            per_atlas.push(self.retained_pixels_since(mark));
         }
-        Ok(self.pixels_since(mark))
+        Ok(per_atlas)
     }
 
     /// The member's surface in `atlas`, kept by the cache when it admits
@@ -301,7 +304,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         child: &ChildLayer,
         member: &BatchMember,
         atlas: &Rc<OffscreenTarget>,
-        (placement, in_place, pixels): (AtlasPlacement, bool, StandInPixels),
+        (placement, in_place, pixels): (AtlasPlacement, bool, RetainedPixels),
     ) -> SurfaceRender {
         let plan = &member.plan;
         let in_atlas = plan.surface(
@@ -315,7 +318,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 width: plan.width as f32,
                 height: plan.height as f32,
             }),
-            pixels,
+            pixels.clone(),
         );
         let Some(key) = member.retain else {
             return in_atlas;
@@ -333,7 +336,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if !self.retain_source(
             child.node_id,
             key,
-            Retained::surface_in(Rc::clone(atlas), region, pixels),
+            Retained::surface_in(Rc::clone(atlas), region, pixels.clone()),
             transient,
         ) {
             return in_atlas;
@@ -372,11 +375,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             dest_origin: [0, 0],
             size: [plan.width, plan.height],
         });
-        let pixels = in_atlas.pixels;
+        let pixels = in_atlas.pixels.clone();
         if !self.retain_source(
             child.node_id,
             key,
-            Retained::surface(Rc::clone(&retained), pixels),
+            Retained::surface(Rc::clone(&retained), pixels.clone()),
             None,
         ) {
             return in_atlas;

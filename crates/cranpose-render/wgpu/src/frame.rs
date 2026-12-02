@@ -40,6 +40,7 @@ use crate::{
     layer_cache::{Retained, RetainedContent},
     offscreen::OffscreenTarget,
     opaque_prefix::{OpaquePrefix, PageFill, PrefixContext, opaque_prefix, page_fill_color},
+    pending_pipelines::RetainedPixels,
     render::{
         GpuRenderer,
         admission_gate::{AdmissionGate, NodeGate},
@@ -47,7 +48,6 @@ use crate::{
     scene::{BackdropLayer, CompositorScene, DrawOp, DrawOpKind, EffectLayer, LayerRoundedClip},
     scissor::scissor_in_target,
 };
-
 const MAX_SURFACE_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_RESOLVE_DEPTH: usize = 128;
 
@@ -1998,7 +1998,7 @@ struct SurfaceRender {
     scale: f32,
     grid_dest: Option<DeviceRect>,
     region: Option<DeviceRect>,
-    pixels: StandInPixels,
+    pixels: RetainedPixels,
 }
 
 #[derive(Clone, Copy)]
@@ -2330,7 +2330,7 @@ impl SurfacePlan {
         &self,
         source: CompositeSource,
         region: Option<DeviceRect>,
-        pixels: StandInPixels,
+        pixels: RetainedPixels,
     ) -> SurfaceRender {
         SurfaceRender {
             source,
@@ -2958,7 +2958,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         pass: &LayerPass<'_>,
         ops: &[DrawOp],
         base: wgpu::LoadOp<wgpu::Color>,
-    ) -> Result<StandInPixels, String> {
+    ) -> Result<RetainedPixels, String> {
         let segment = PassSegment {
             scene: &pass.layer.scene,
             ops,
@@ -2977,7 +2977,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             base,
             "Layer Pass Prefix",
         )?;
-        Ok(self.pixels_since(mark))
+        Ok(self.retained_pixels_since(mark))
     }
 
     fn reuse_opaque_prefix(
@@ -3017,7 +3017,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
         let (x, y, width, height) = prefix.device_rect;
         let (pixel_width, pixel_height) = (width as u32, height as u32);
-        if let Some(retained) = self.renderer.layer_cache.get(&prefix.key) {
+        if let Some(retained) = self.renderer.cached_layer(&prefix.key) {
             self.renderer.frame_stats.record_layer_cache_hit(
                 &prefix.key,
                 pixel_width,
@@ -3233,7 +3233,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
 
     fn cached_backdrop(&mut self, item: &PendingBackdrop<'_>) -> Option<ResolvedComposite> {
         let key = item.key?;
-        let retained = self.renderer.layer_cache.get(&key)?;
+        let retained = self.renderer.cached_layer(&key)?;
         let RetainedContent::Composite(kind) = &retained.content else {
             return None;
         };
@@ -3300,7 +3300,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let retained = Retained::composite(
             Rc::clone(&output.source),
             output.kind.clone(),
-            self.page_pixels(),
+            self.page_retained_pixels(),
         );
         if !self
             .renderer
@@ -4223,7 +4223,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 (width, height),
                 RasterScale::from_scale(surface.scale),
             );
-            if let Some(cached) = self.renderer.layer_cache.get(&key) {
+            if let Some(cached) = self.renderer.cached_layer(&key) {
                 self.renderer
                     .frame_stats
                     .record_layer_cache_hit(&key, width, height);
@@ -4254,7 +4254,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     layer_pixel_rect,
                     EffectReads::default(),
                 )?;
-                let pixels = surface.pixels.with(self.pixels_since(mark));
+                let pixels = surface.pixels.with(&self.retained_pixels_since(mark));
                 if self.renderer.layer_cache.insert(
                     key,
                     Retained::surface(Rc::clone(&dest), pixels),

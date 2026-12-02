@@ -324,6 +324,7 @@ pub(crate) struct InstantDraw<'a> {
     pub(crate) uniform_slot: usize,
     pub(crate) indices: Range<u32>,
     pub(crate) scissor: Option<(u32, u32, u32, u32)>,
+    pub(crate) waiting: crate::pending_pipelines::PendingPipeline,
 }
 
 impl<'a> InstantDraw<'a> {
@@ -333,6 +334,7 @@ impl<'a> InstantDraw<'a> {
         uniform_slot: usize,
         indices: Range<u32>,
         scissor: Option<(u32, u32, u32, u32)>,
+        waiting: crate::pending_pipelines::PendingPipeline,
     ) -> Self {
         Self {
             texture: Some(texture),
@@ -340,6 +342,7 @@ impl<'a> InstantDraw<'a> {
             uniform_slot,
             indices,
             scissor,
+            waiting,
         }
     }
 
@@ -348,6 +351,7 @@ impl<'a> InstantDraw<'a> {
         uniform_slot: usize,
         indices: Range<u32>,
         scissor: Option<(u32, u32, u32, u32)>,
+        waiting: crate::pending_pipelines::PendingPipeline,
     ) -> Self {
         Self {
             texture: None,
@@ -355,6 +359,7 @@ impl<'a> InstantDraw<'a> {
             uniform_slot,
             indices,
             scissor,
+            waiting,
         }
     }
 }

@@ -12,11 +12,13 @@ use super::{
     SharedShader, TurnedGlyph, ViewportUniforms, create_glyph_atlas_pipeline,
     create_image_pipeline,
 };
+pub(crate) use crate::pending_pipelines::StandIns;
 use crate::{
     draw_pass::TrackedPass,
     fill_budget::Deferral,
     gpu_stats::FrameStats,
     instant_triangles::{InstantBuffers, InstantDraw, InstantStandIn, InstantTriangles},
+    pending_pipelines::{DeferredFills, FrameLanding, PendingKind, PendingPipeline},
     pipeline_compiler::PipelineCompiler,
     rrect_shadow::create_rrect_shadow_pipeline,
     run_store::RunDrawCall,
@@ -93,50 +95,6 @@ pub(crate) enum FixedDraw<'a> {
     Own(&'a wgpu::RenderPipeline),
     Instant(InstantStandIn<'a>),
     LeftOut,
-}
-
-// The draws that took a stand-in while their pipelines compiled.
-#[derive(Default)]
-pub(crate) struct StandIns {
-    // how many so far
-    drawn: Cell<u64>,
-    // whether one was drawn since the kept layers and blurred shadows were
-    // last dropped, so they may hold it
-    kept: Cell<bool>,
-    // the later frame that fills a kept shader output this frame left
-    deferred: Cell<Option<Deferral>>,
-    // the frames that did, each counted as a landing by the frame after it
-    deferrals: Cell<u64>,
-}
-
-impl StandIns {
-    fn note(&self) {
-        self.drawn.set(self.drawn.get() + 1);
-        self.kept.set(true);
-    }
-
-    pub(crate) fn drawn(&self) -> u64 {
-        self.drawn.get()
-    }
-
-    pub(crate) fn kept(&self) -> bool {
-        self.kept.get()
-    }
-
-    // The kept layers and blurred shadows were dropped.
-    pub(crate) fn drop_kept(&self) {
-        self.kept.set(false);
-    }
-
-    // Whether the last frame left a kept shader output to this one, counted
-    // as a landing once read.
-    fn take_deferred(&self) -> bool {
-        let deferred = self.deferred.replace(None).is_some();
-        if deferred {
-            self.deferrals.set(self.deferrals.get() + 1);
-        }
-        deferred
-    }
 }
 
 pub(crate) struct RendererPipelines {
@@ -258,12 +216,19 @@ impl RendererPipelines {
     // the web a landing counted since the last frame does while the kept
     // drawing may hold stand-ins: WebGL's paced builds, the pipelines the
     // browser compiled in the background, the shapes among them.
-    pub(crate) fn take_landing_at_frame_start(&mut self, culled_landings: Option<u64>) -> bool {
+    pub(crate) fn take_landing_at_frame_start(
+        &mut self,
+        culled_landings: Option<u64>,
+    ) -> FrameLanding {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let deferred = self.stand_ins.take_deferred();
+            let deferred_due = deferred == DeferredFills::Due;
             let Some(landing) = &self.landing else {
-                return deferred;
+                return FrameLanding {
+                    any_landed: deferred_due,
+                    deferred,
+                };
             };
             let current = landing.built();
             if let Some(cap) = culled_landings
@@ -272,7 +237,10 @@ impl RendererPipelines {
                 let next = cap.max(self.built_at_frame_start);
                 let built_landed = std::mem::replace(&mut self.built_at_frame_start, next) != next
                     && self.stand_ins.kept();
-                return deferred | built_landed;
+                return FrameLanding {
+                    any_landed: deferred_due | built_landed,
+                    deferred,
+                };
             }
             // Read `take_landed` before `built`: `after_build` increments `built`
             // before setting `landed`, so observing `landed == true` guarantees
@@ -288,15 +256,22 @@ impl RendererPipelines {
             }
             let built_landed = std::mem::replace(&mut self.built_at_frame_start, next) != next
                 && self.stand_ins.kept();
-            (next == built && landed) | deferred | built_landed
+            FrameLanding {
+                any_landed: (next == built && landed) | deferred_due | built_landed,
+                deferred,
+            }
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = culled_landings;
-            self.stand_ins.take_deferred();
+            let deferred = self.stand_ins.take_deferred();
             let landings = self.landings();
             let started = std::mem::replace(&mut self.built_at_frame_start, landings);
-            started != landings && self.stand_ins.kept()
+            FrameLanding {
+                any_landed: (started != landings && self.stand_ins.kept())
+                    || deferred == DeferredFills::Due,
+                deferred,
+            }
         }
     }
 
@@ -423,7 +398,7 @@ impl RendererPipelines {
         match ready {
             Some(built) => built.as_ref(),
             None => {
-                self.note_placeholder(stats);
+                self.note_placeholder(stats, PendingPipeline::optional_pending(pipeline.pending()));
                 None
             }
         }
@@ -542,11 +517,11 @@ impl RendererPipelines {
         }
         match self.instant_stand_in(variant.depth) {
             Some(stand_in) if blend_mode == BlendMode::SrcOver => {
-                self.note_instant(stats);
+                self.note_instant(stats, PendingPipeline::fixed(own, PendingKind::Image));
                 FixedDraw::Instant(stand_in)
             }
             _ => {
-                self.note_placeholder(stats);
+                self.note_placeholder(stats, PendingPipeline::fixed(own, PendingKind::Image));
                 FixedDraw::LeftOut
             }
         }
@@ -565,16 +540,15 @@ impl RendererPipelines {
         None
     }
 
-    // Whether a pass with a depth buffer or not draws its shadows through
-    // the instant pipeline: it is built, and their own is neither built nor
-    // in the driver's cache, so it is queued on the demand lane.
-    pub(crate) fn shadows_stand_in(&self, depth: PassDepth) -> bool {
-        self.instant_stand_in(depth).is_some()
-            && !self.rrect_shadow_pipeline[depth.index()].ready_or_queue(
-                &self.compiler,
-                self.adapter_backend,
-                || self.rrect_shadow_pipeline_job(depth),
-            )
+    // When a pass with a depth buffer or not draws its shadows through the
+    // instant pipeline, returns the pending shadow pipeline it stands in for.
+    pub(crate) fn shadows_stand_in(&self, depth: PassDepth) -> Option<PendingPipeline> {
+        let pipeline = &self.rrect_shadow_pipeline[depth.index()];
+        let stand_in = self.instant_stand_in(depth).is_some()
+            && !pipeline.ready_or_queue(&self.compiler, self.adapter_backend, || {
+                self.rrect_shadow_pipeline_job(depth)
+            });
+        stand_in.then(|| PendingPipeline::fixed(pipeline, PendingKind::RRectShadow))
     }
 
     // Whether a pass with a depth buffer or not draws its turned glyphs with
@@ -593,6 +567,7 @@ impl RendererPipelines {
         &self,
         stats: &FrameStats,
         pipeline: &'a FixedPipeline,
+        kind: PendingKind,
         job: impl FnOnce() -> J,
     ) -> Option<&'a wgpu::RenderPipeline>
     where
@@ -600,7 +575,7 @@ impl RendererPipelines {
     {
         let ready = pipeline.when_ready(&self.recorder, &self.compiler, self.adapter_backend, job);
         if ready.is_none() {
-            self.note_placeholder(stats);
+            self.note_placeholder(stats, PendingPipeline::fixed(pipeline, kind));
         }
         ready
     }
@@ -640,7 +615,7 @@ impl RendererPipelines {
                 .built()
         });
         if ready.is_none() {
-            self.note_placeholder(stats);
+            self.note_placeholder(stats, PendingPipeline::fixed(resource, PendingKind::Glyph));
         }
         ready
     }
@@ -701,6 +676,19 @@ impl RendererPipelines {
         move || create_rrect_shadow_pipeline(&device, cache.as_ref(), format, &shader, depth)
     }
 
+    pub(super) fn rrect_shadow_pipeline_ready(
+        &self,
+        stats: &FrameStats,
+        depth: PassDepth,
+    ) -> Option<&wgpu::RenderPipeline> {
+        self.ready_or_left_out(
+            stats,
+            &self.rrect_shadow_pipeline[depth.index()],
+            PendingKind::RRectShadow,
+            || self.rrect_shadow_pipeline_job(depth),
+        )
+    }
+
     pub(super) fn glyph_atlas_pipeline_resource(
         &self,
         depth: PassDepth,
@@ -757,7 +745,7 @@ impl RendererPipelines {
     // Notes a kept shader output left to the fill of a later frame: a
     // stand-in that frame replaces, as if a pipeline it waited for landed.
     pub(crate) fn note_deferred_fill(&self, stats: &FrameStats, deferral: Deferral) {
-        self.note_placeholder(stats);
+        self.note_placeholder(stats, PendingPipeline::deferred_fill());
         if self.stand_ins.deferred.get() != Some(Deferral::NextFrame) {
             self.stand_ins.deferred.set(Some(deferral));
         }
@@ -765,11 +753,47 @@ impl RendererPipelines {
 
     /// Notes an effect drawn as its placeholder, or a draw left out, while
     /// its pipelines compile, and waits for the next one to land.
-    pub(crate) fn note_placeholder(&self, stats: &FrameStats) {
+    pub(crate) fn note_placeholder(&self, stats: &FrameStats, dep: PendingPipeline) {
         stats
             .placeholder_draws
             .set(stats.placeholder_draws.get() + 1);
-        self.await_landing();
+        self.await_landing(dep);
+    }
+
+    // Notes a placeholder whose pending pipelines were already recorded
+    // individually (such as an effect waiting on multiple pipelines or a
+    // skipped composite recorded by `EffectRenderer`).
+    pub(crate) fn note_placeholder_deps(&self, stats: &FrameStats, deps: &[PendingPipeline]) {
+        stats
+            .placeholder_draws
+            .set(stats.placeholder_draws.get() + 1);
+        self.stand_ins.note_many(deps);
+        self.await_landing_over_stand_ins();
+    }
+
+    // Notes a cached entry that still holds interim pixels while its awaited
+    // pipelines compile so parent layers inherit its dependencies and the
+    // frame still awaits those pipelines.
+    pub(crate) fn note_interim_read(
+        &self,
+        stats: &FrameStats,
+        deps: &[PendingPipeline],
+        pixels: u64,
+    ) {
+        self.stand_ins.note_many(deps);
+        stats
+            .kept_stand_in_pixels
+            .set(stats.kept_stand_in_pixels.get().saturating_add(pixels));
+        self.await_landing_over_stand_ins();
+    }
+
+    // Notes composites skipped by `EffectRenderer` after `render_graph`
+    // finished (their pending pipelines were recorded during the pass).
+    pub(crate) fn note_skipped_composite(&self, stats: &FrameStats) {
+        stats
+            .placeholder_draws
+            .set(stats.placeholder_draws.get() + 1);
+        self.await_landing_over_stand_ins();
     }
 
     // Lays a pass's turned glyphs as instant triangles while their pipeline
@@ -809,30 +833,51 @@ impl RendererPipelines {
         uniforms.bind(pass, draw.uniform_slot)?;
         let texture = (draw.texture, draw.texels);
         stand_in.draw(pass, buffers, texture, draw.indices.clone());
-        self.note_instant(stats);
+        self.note_instant(stats, draw.waiting.clone());
         Ok(())
     }
 
     // Notes a draw that took the instant pipeline while its own compiles,
     // and waits for the next pipeline to land.
-    pub(crate) fn note_instant(&self, stats: &FrameStats) {
+    pub(crate) fn note_instant(&self, stats: &FrameStats, dep: PendingPipeline) {
         stats.instant_draws.set(stats.instant_draws.get() + 1);
-        self.await_landing();
+        self.await_landing(dep);
     }
 
     /// Notes a shape drawn as fallback triangles while its pipeline
     /// compiles, and waits for the next one to land.
-    pub(super) fn note_mesh_fallback(&self, stats: &FrameStats) {
+    pub(super) fn note_mesh_fallback(&self, stats: &FrameStats, dep: PendingPipeline) {
         stats
             .shape_pipeline_fallback_draws
             .set(stats.shape_pipeline_fallback_draws.get() + 1);
-        self.await_landing();
+        self.await_landing(dep);
+    }
+
+    fn pending_shape(&self, key: super::ShapePipelineKey) -> PendingPipeline {
+        self.shape_pipelines
+            .pending(key)
+            .map_or_else(PendingPipeline::any_landing, |pending| {
+                PendingPipeline::shape(key, pending)
+            })
+    }
+
+    pub(super) fn note_shape_placeholder(&self, stats: &FrameStats, key: super::ShapePipelineKey) {
+        self.note_placeholder(stats, self.pending_shape(key));
+    }
+
+    pub(super) fn note_shape_fallback(&self, stats: &FrameStats, key: super::ShapePipelineKey) {
+        self.note_mesh_fallback(stats, self.pending_shape(key));
+    }
+
+    pub(super) fn note_turned_glyph(&self, stats: &FrameStats, depth: PassDepth) {
+        let turned = self.glyph_atlas_pipeline_resource(depth, GlyphQuads::Turned);
+        self.note_instant(stats, PendingPipeline::fixed(turned, PendingKind::Glyph));
     }
 
     /// Asks for the frame after the next pipeline lands: this one drew
     /// something in place of what that pipeline draws.
-    fn await_landing(&self) {
-        self.stand_ins.note();
+    fn await_landing(&self, dep: PendingPipeline) {
+        self.stand_ins.note(dep);
         self.await_landing_over_stand_ins();
     }
 

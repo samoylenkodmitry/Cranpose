@@ -1152,12 +1152,10 @@ impl GpuRenderer {
         scissor: Option<(u32, u32, u32, u32)>,
         frame: PassFrame,
     ) -> Result<(), String> {
-        let depth = frame.depth;
-        let Some(pipeline) = self.pipelines.ready_or_left_out(
-            &self.frame_stats,
-            &self.pipelines.rrect_shadow_pipeline[depth.index()],
-            || self.pipelines.rrect_shadow_pipeline_job(depth),
-        ) else {
+        let Some(pipeline) = self
+            .pipelines
+            .rrect_shadow_pipeline_ready(&self.frame_stats, frame.depth)
+        else {
             return Ok(());
         };
         let (x, y, width, height) = frame.scissor(scissor);
@@ -1331,7 +1329,7 @@ impl GpuRenderer {
         }
         let after_graph = Instant::now();
         if self.effect_renderer.take_skipped_draw() {
-            self.pipelines.note_placeholder(&self.frame_stats);
+            self.pipelines.note_skipped_composite(&self.frame_stats);
         }
         self.flush_deferred_offscreen_releases(&mut submit.executor);
         self.pass_scratch.glyph_instances.end_frame();
@@ -2028,17 +2026,16 @@ impl GpuRenderer {
         for (position, draw) in planned.enumerate() {
             let key = draw.key;
             let Some((pipeline, fallback)) = self.pipelines.shape_pipelines.get(key) else {
-                // Its pipeline compiles: the draw takes its fallback
-                // triangles, or is left out, until it lands.
                 let mesh = meshes.and_then(|(meshes, depth)| {
                     let range = meshes.ranges.get(position)?.clone()?;
                     Some((range, meshes, self.pipelines.mesh_pipeline(depth)?))
                 });
                 let Some((range, meshes, mesh_pipeline)) = mesh else {
-                    self.pipelines.note_placeholder(&self.frame_stats);
+                    self.pipelines
+                        .note_shape_placeholder(&self.frame_stats, key);
                     continue;
                 };
-                self.pipelines.note_mesh_fallback(&self.frame_stats);
+                self.pipelines.note_shape_fallback(&self.frame_stats, key);
                 pass.set_pipeline(mesh_pipeline);
                 meshes.draw(pass, range);
                 bound_class = None;
@@ -2233,7 +2230,8 @@ impl GpuRenderer {
             if let Some((laid, instances)) = turned_slot.laid(&draw.step) {
                 self.viewport_uniforms.bind(pass, uniform_slot)?;
                 laid.draw(pass, instances);
-                self.pipelines.note_instant(&self.frame_stats);
+                self.pipelines
+                    .note_turned_glyph(&self.frame_stats, frame.depth);
                 (bound_pipeline, shared_bound, bound_run_instances) = (None, None, None);
                 continue;
             }

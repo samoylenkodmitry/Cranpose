@@ -35,7 +35,7 @@ fn texture(device: &wgpu::Device, width: u32) -> Rc<OffscreenTarget> {
 fn pin(cache: &mut LayerCache, index: u64, atlas: &Rc<OffscreenTarget>) {
     assert!(cache.insert(
         key(index),
-        Retained::composite(Rc::clone(atlas), blit(), StandInPixels::Final),
+        Retained::composite(Rc::clone(atlas), blit(), RetainedPixels::Final),
         Some(descriptor(64)),
     ));
 }
@@ -123,14 +123,14 @@ fn entries_replaying_one_stage_texture_pay_for_it_once_and_retire_it_once() {
     assert_eq!(cache.bytes(), atlas_bytes);
     cache.insert(
         key(1),
-        Retained::surface(texture(&device, 8), StandInPixels::Final),
+        Retained::surface(texture(&device, 8), RetainedPixels::Final),
         None,
     );
     assert!(cache.take_released().next().is_none());
     assert_eq!(cache.bytes(), atlas_bytes + offscreen_byte_size(8, 1));
     cache.insert(
         key(2),
-        Retained::surface(texture(&device, 8), StandInPixels::Final),
+        Retained::surface(texture(&device, 8), RetainedPixels::Final),
         None,
     );
     assert_eq!(cache.bytes(), 2 * offscreen_byte_size(8, 1));
@@ -153,7 +153,7 @@ fn the_budget_evicts_the_least_recently_used_entry_and_returns_its_surface() {
     for index in 1..=3 {
         cache.insert(
             key(index),
-            Retained::surface(texture(&device, 64), StandInPixels::Final),
+            Retained::surface(texture(&device, 64), RetainedPixels::Final),
             None,
         );
     }
@@ -166,7 +166,7 @@ fn the_budget_evicts_the_least_recently_used_entry_and_returns_its_surface() {
     assert!(cache.get(&key(2)).is_some());
     cache.insert(
         key(4),
-        Retained::surface(texture(&device, 64), StandInPixels::Final),
+        Retained::surface(texture(&device, 64), RetainedPixels::Final),
         None,
     );
     assert!(
@@ -183,12 +183,12 @@ fn a_raster_no_frame_reads_for_the_idle_frames_is_released() {
     let mut cache = LayerCache::new();
     cache.insert(
         key(1),
-        Retained::surface(texture(&device, 8), StandInPixels::Final),
+        Retained::surface(texture(&device, 8), RetainedPixels::Final),
         None,
     );
     cache.insert(
         key(2),
-        Retained::surface(texture(&device, 8), StandInPixels::Final),
+        Retained::surface(texture(&device, 8), RetainedPixels::Final),
         None,
     );
     for _ in 0..IDLE_FRAMES {
@@ -220,7 +220,7 @@ fn idle_rasters_stay_within_the_idle_floor() {
     for index in 1..=3 {
         cache.insert(
             key(index),
-            Retained::surface(texture(&device, 8), StandInPixels::Final),
+            Retained::surface(texture(&device, 8), RetainedPixels::Final),
             None,
         );
     }
@@ -248,13 +248,13 @@ fn a_texture_over_the_budget_is_refused_without_evicting_anything() {
     let mut cache = LayerCache::with_budget(bytes);
     assert!(cache.insert(
         key(1),
-        Retained::surface(texture(&device, 64), StandInPixels::Final),
+        Retained::surface(texture(&device, 64), RetainedPixels::Final),
         None
     ));
     assert!(!cache.fits(65, 1));
     assert!(!cache.insert(
         key(2),
-        Retained::surface(texture(&device, 65), StandInPixels::Final),
+        Retained::surface(texture(&device, 65), RetainedPixels::Final),
         None
     ));
     assert_eq!(cache.len(), 1);
@@ -272,7 +272,7 @@ fn a_texture_retained_again_while_pending_retirement_is_pending_no_more() {
     pin(&mut cache, 1, &atlas);
     assert!(cache.insert(
         key(1),
-        Retained::surface(texture(&device, 8), StandInPixels::Final),
+        Retained::surface(texture(&device, 8), RetainedPixels::Final),
         None
     ));
     assert_eq!(cache.bytes(), offscreen_byte_size(8, 1));
@@ -285,7 +285,7 @@ fn a_texture_retained_again_while_pending_retirement_is_pending_no_more() {
     );
     assert!(cache.insert(
         key(2),
-        Retained::surface(texture(&device, 8), StandInPixels::Final),
+        Retained::surface(texture(&device, 8), RetainedPixels::Final),
         None
     ));
     let released: Vec<_> = cache.take_released().collect();
@@ -302,7 +302,7 @@ fn many_small_surfaces_stay_cached_within_the_byte_budget() {
     for index in 0..surfaces {
         assert!(cache.insert(
             key(index),
-            Retained::surface(texture(&device, 1), StandInPixels::Final),
+            Retained::surface(texture(&device, 1), RetainedPixels::Final),
             None
         ));
     }
@@ -329,7 +329,7 @@ fn an_atlas_whose_kept_surfaces_mostly_left_goes_back_to_its_pool() {
         };
         assert!(cache.insert(
             key(index),
-            Retained::surface_in(Rc::clone(&atlas), region, StandInPixels::Final),
+            Retained::surface_in(Rc::clone(&atlas), region, RetainedPixels::Final),
             Some(descriptor(80)),
         ));
     }

@@ -56,18 +56,26 @@ impl GpuRenderer {
         let content = key.map_or(SourceContent::Transient, |key| {
             SourceContent::retained(&key)
         });
-        if let Some(target) = key.and_then(|key| self.shadow_surfaces.get(&key, owner)) {
-            return Some((Rc::clone(target), true, content));
+        if let Some((target, pixels)) = key.and_then(|key| self.shadow_surfaces.get(&key, owner)) {
+            if pixels.is_interim() {
+                let area = u64::from(target.width) * u64::from(target.height);
+                self.pipelines
+                    .note_interim_read(&self.frame_stats, pixels.deps(), area);
+            }
+            return Some((target, true, content));
         }
         // A shadow whose blur compiles is left out until the blur lands.
+        let mut missing =
+            smallvec::SmallVec::<[crate::pending_pipelines::PendingPipeline; 2]>::new();
         if !self.effect_renderer.blur_draws_now(
             &self.device,
             TileMode::Decal,
             (source_device.width, source_device.height),
-            pixel_radius,
-            pixel_radius,
+            (pixel_radius, pixel_radius),
+            &mut |pending| missing.push(pending),
         ) {
-            self.pipelines.note_placeholder(&self.frame_stats);
+            self.pipelines
+                .note_placeholder_deps(&self.frame_stats, &missing);
             return None;
         }
         let shape_only = shadow.texts.is_empty();
@@ -83,7 +91,7 @@ impl GpuRenderer {
             root_scale,
             key.is_some(),
         )?;
-        let pixels = mark.pixels_until(self.stand_in_mark());
+        let pixels = self.retained_pixels_since(mark);
         let Some(key) = key else {
             return Some((source, false, content));
         };

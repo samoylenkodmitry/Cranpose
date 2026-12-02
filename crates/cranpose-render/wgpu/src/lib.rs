@@ -56,6 +56,7 @@ mod mesh_fallback;
 mod offscreen;
 mod opaque_prefix;
 mod output_conversion;
+mod pending_pipelines;
 mod pipeline;
 mod pipeline_compiler;
 /// The file in which the driver's compiled pipelines, and a record of the pipelines the first

@@ -156,6 +156,10 @@ impl FixedPipeline {
         self.resource.label()
     }
 
+    pub(crate) fn pending(&self) -> Pending<wgpu::RenderPipeline> {
+        self.resource.pending()
+    }
+
     /// Builds the pipeline here unless it is built, ahead of its first draw,
     /// which is still the one noted as drawn.
     pub(crate) fn build_ahead(

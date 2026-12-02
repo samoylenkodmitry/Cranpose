@@ -386,6 +386,22 @@ impl KeyReader {
 impl ShapePipelineKey {
     pub(crate) const DISK_LAYOUT: [u8; 8] = *b"CPKEY003";
 
+    pub(crate) fn may_draw_segment(&self, segment: &RecordSegment) -> bool {
+        if supported_blend_mode(segment.blend) != self.blend_mode {
+            return false;
+        }
+        if (variant_kinds(segment.kinds) & self.variant.kinds) == 0 {
+            return false;
+        }
+        if self.variant.solid && segment.gradient {
+            return false;
+        }
+        if !self.variant.solid && !segment.gradient && !segment.vertex_gradient {
+            return false;
+        }
+        true
+    }
+
     /// The flat solid rect fill of a pass without a depth buffer, which
     /// every screen draws: on all 38 demo pages, and in a launch's first
     /// frames, which draw without the depth pre-pass.

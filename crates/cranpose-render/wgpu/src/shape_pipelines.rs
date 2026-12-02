@@ -249,6 +249,10 @@ impl<B: KeyedBuild> ShapePipelines<B> {
             None => general(),
         }
     }
+
+    pub(crate) fn pending(&self, key: ShapePipelineKey) -> Option<Pending<B::Output>> {
+        self.slots.pending(key)
+    }
 }
 
 /// The shape pipelines a stretch of draws needs: a pass gathers them as it
@@ -379,6 +383,12 @@ impl<B: KeyedBuild> Slots<B> {
 
     pub(crate) fn get(&self, key: ShapePipelineKey) -> Option<&B::Output> {
         self.entries.get(&key)?.value.get()
+    }
+
+    pub(crate) fn pending(&self, key: ShapePipelineKey) -> Option<Pending<B::Output>> {
+        self.entries
+            .get(&key)
+            .map(|entry| Pending(Arc::clone(&entry.value)))
     }
 
     pub(crate) fn want(&mut self, key: ShapePipelineKey) {
