@@ -74,6 +74,24 @@ else
     failures=$((failures + 1))
 fi
 
+# A job that skips steps for docs-only PRs must never record a skipped tree as passed.
+bad_docs_memo="$(awk '
+    /^  [a-zA-Z0-9_-]+:$/ { has_docs = 0 }
+    /scripts\/ci\/docs_only_change\.sh/ { has_docs = 1 }
+    /if:/ { last_if = $0 }
+    /run: scripts\/ci\/tree_memo\.sh record/ {
+        if (has_docs && last_if !~ /steps\.changes\.outputs\.docs_only != '\''true'\''/) {
+            print FILENAME ":" FNR
+        }
+    }
+' "$script_dir"/../../.github/workflows/*.yml)"
+if [[ -z "$bad_docs_memo" ]]; then
+    echo "ok    no docs-only-skipped job records a tree memo"
+else
+    echo "FAIL  docs-only jobs recording tree memo without guard: $bad_docs_memo"
+    failures=$((failures + 1))
+fi
+
 if [[ "$failures" -ne 0 ]]; then
     echo "$failures tree memo check(s) failed" >&2
     exit 1

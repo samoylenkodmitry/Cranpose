@@ -201,7 +201,7 @@ jobs:
         run: just doc
 
       - name: Remember that this tree passed
-        if: ${{ success() && steps.memo.outputs.passed != 'true' }}
+        if: ${{ success() && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
 
@@ -366,6 +366,6 @@ jobs:
         run: just web-chrome-lifeline
 
       - name: Remember that this tree passed
-        if: ${{ success() && steps.memo.outputs.passed != 'true' }}
+        if: ${{ success() && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
