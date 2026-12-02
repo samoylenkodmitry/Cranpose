@@ -14,6 +14,7 @@ mod hand_actions;
 mod handle_layers;
 mod headset_input;
 mod host;
+mod image_layers;
 mod panel_layers;
 mod passthrough;
 mod ray_layers;

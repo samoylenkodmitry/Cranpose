@@ -17,6 +17,7 @@ use super::{
     handle_layers::{self, Handle, HandleLayers},
     headset_input::HeadsetInput,
     host::{Host, SystemKeyboard},
+    image_layers::ImageLayers,
     panel_layers::{DENSITY, PanelLayers},
     ray_layers::RayLayers,
     render_models::RenderModels,
@@ -39,7 +40,7 @@ use crate::{
     local_headset_properties, local_planes, local_pointer_settings, local_spatial_capabilities,
     local_spatial_environment, local_tracking_capabilities,
     pointers::Pointers,
-    projected_pass::ProjectedLayer,
+    projected_pass::{Picture, ProjectedLayer},
     session_status::{SessionStatus, StatusWatch},
     soft_keyboard::SoftKeyboard,
     sound_stage::SoundStage,
@@ -151,6 +152,7 @@ struct Immersive {
     // The meshes of the volumes that a ray points at, for the pointer to meet
     picks: PickMeshes,
     layers: PanelLayers,
+    images: ImageLayers,
     volumes: VolumeLayers,
     streams: StreamLayers,
     surfaces: SurfaceLayers,
@@ -180,16 +182,12 @@ impl Immersive {
         mut content: impl FnMut() + 'static,
     ) -> Result<Self, String> {
         let (graphics, gpu) = Graphics::open(&runtime.instance, runtime.system)?;
-        let tracking = runtime.tracking;
-        let spatial = runtime.spatial;
+        let (tracking, spatial) = (runtime.tracking, runtime.spatial);
         let render_models = RenderModels::new(runtime.render_models);
         let xr_session = XrSession::new(runtime, &graphics)?;
-        let room = Room::new(spatial, &xr_session);
         let headset = HeadsetInput::new(&xr_session, tracking)?;
         let layers = PanelLayers::new(&xr_session)?;
-        let streams = StreamLayers::new(&graphics, &xr_session);
         let format = layers.format();
-        let volumes = VolumeLayers::new(&xr_session, format);
         let (width, height) = headset.eye_image_size();
         let scene_size = [width as f32, height as f32];
         let rays = RayLayers::new(&xr_session, &gpu, format)?;
@@ -253,14 +251,15 @@ impl Immersive {
             system_keyboard,
             environment,
             entitlement,
-            room,
+            room: Room::new(spatial, &xr_session),
             store,
             room_events: Vec::new(),
             pointers: Pointers::default(),
             picks: PickMeshes::default(),
             layers,
-            volumes,
-            streams,
+            images: ImageLayers::new(format),
+            volumes: VolumeLayers::new(&xr_session, format),
+            streams: StreamLayers::new(&graphics, &xr_session),
             surfaces: SurfaceLayers::new(),
             rays,
             handles,
@@ -434,6 +433,8 @@ impl Immersive {
             &self.space,
             panels,
         )?;
+        self.images
+            .sync(&self.xr_session, &self.gpu, &self.space, panels);
         self.streams
             .update(&self.xr_session, &self.space, self.headset.display_time());
         self.surfaces.sync(&self.xr_session, &self.space, panels);
@@ -443,6 +444,25 @@ impl Immersive {
             sort_back_to_front(panels, head);
         }
         self.plan_layers(panels, head);
+        let projected_images: Vec<(u64, &wgpu::Texture)> = if self
+            .plan
+            .projected
+            .iter()
+            .any(|layer| matches!(layer.picture, Picture::Image(_)))
+        {
+            let mut list = Vec::new();
+            for layer in &self.plan.projected {
+                if let Picture::Image(id) = layer.picture
+                    && !list.iter().any(|(known, _)| *known == id)
+                    && let Some(texture) = self.images.fallback_texture(id)
+                {
+                    list.push((id, texture));
+                }
+            }
+            list
+        } else {
+            Vec::new()
+        };
         self.volumes.draw(
             &mut self.guest,
             &self.gpu,
@@ -453,6 +473,7 @@ impl Immersive {
                 size: self.headset.eye_image_size(),
                 layers: &self.plan.projected,
                 atlas: self.layers.atlas(),
+                images: &projected_images,
             },
         );
         self.end_with_layers(display_time, panels, head)
@@ -480,7 +501,7 @@ impl Immersive {
                     distance: head.map_or(0.0, |head| plane_distance(head, &slot.pose)),
                     priority: slot.priority,
                     pointed: pointed(slot.id),
-                    content: self.layers.layer(slot).is_some(),
+                    content: self.layers.layer(slot).is_some() || self.images.layer(slot).is_some(),
                     surfaces: self.surfaces.layers(slot).count(),
                     handles: handle_layers::placed(slot, active, head).count(),
                 }
@@ -507,7 +528,12 @@ impl Immersive {
         for (index, slot) in panels.iter().enumerate() {
             let placement = self.plan.budget.placement(index);
             if placement.content == Place::Projected {
-                self.plan.projected.extend(self.layers.projected(slot));
+                self.plan
+                    .projected
+                    .extend(self.layers.projected(slot).or_else(|| {
+                        self.images
+                            .projected(slot, &self.space, &self.gpu, &self.xr_session)
+                    }));
             }
             if placement.handles == Place::Projected {
                 self.plan
@@ -531,8 +557,9 @@ impl Immersive {
         let beams = self.pointers.beams();
         let active = self.pointers.handles();
         let spaces = self.headset.tracked_spaces(&self.xr_session);
-        let (layers, surfaces, handles, budget) = (
+        let (layers, images, surfaces, handles, budget) = (
             &self.layers,
+            &self.images,
             &self.surfaces,
             &self.handles,
             &self.plan.budget,
@@ -548,6 +575,7 @@ impl Immersive {
                 let place = slot.tracked.and_then(|tracked| spaces.located(tracked));
                 let content = layers
                     .layer(slot)
+                    .or_else(|| images.layer(slot))
                     .filter(|_| placement.content == Place::Own);
                 let surfaces = surfaces
                     .layers(slot)

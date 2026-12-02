@@ -23,6 +23,8 @@ const VERTICES: u32 = 6 * 32;
 pub(crate) enum Picture {
     // A panel's part of the atlas: left, top, width and height in pixels
     Atlas([u32; 4]),
+    // A static image panel's fallback texture, keyed by bitmap identity
+    Image(u64),
     // The sphere of a handle
     Handle(HandleKind),
 }
@@ -76,6 +78,8 @@ pub(crate) struct ProjectedPass {
     handles: [Bound; 2],
     // The atlas that the frame's panels sample, bound once for each texture that the atlas is
     atlas: Option<Bound>,
+    // Static image fallback textures currently projected, keyed by bitmap identity
+    images: Vec<(u64, Bound)>,
 }
 
 impl ProjectedPass {
@@ -137,16 +141,19 @@ impl ProjectedPass {
             bytes: Vec::new(),
             handles,
             atlas: None,
+            images: Vec::new(),
             picture_layout,
         }
     }
 
-    // Takes the pictures of the frame, which sample `atlas`. Both eyes draw the same ones.
+    // Takes the pictures of the frame, which sample `atlas` and any projected `images`. Both eyes
+    // draw the same ones.
     pub(crate) fn prepare(
         &mut self,
         gpu: &GpuContext,
         layers: &[ProjectedLayer],
         atlas: Option<&wgpu::Texture>,
+        images: &[(u64, &wgpu::Texture)],
     ) {
         if let Some(atlas) = atlas
             && self
@@ -161,6 +168,27 @@ impl ProjectedPass {
                 atlas.clone(),
             ));
         }
+        self.images
+            .retain(|(id, _)| images.iter().any(|(wanted, _)| wanted == id));
+        for &(id, texture) in images {
+            let existing = self.images.iter().position(|(known, _)| *known == id);
+            let unchanged = existing.is_some_and(|index| self.images[index].1.texture == *texture);
+            if !unchanged {
+                let entry = (
+                    id,
+                    bound(
+                        &gpu.device,
+                        &self.picture_layout,
+                        &self.sampler,
+                        texture.clone(),
+                    ),
+                );
+                match existing {
+                    Some(index) => self.images[index] = entry,
+                    None => self.images.push(entry),
+                }
+            }
+        }
         let atlas_size = atlas.map_or([1.0; 2], |atlas| {
             [atlas.width() as f32, atlas.height() as f32]
         });
@@ -173,7 +201,7 @@ impl ProjectedPass {
                     (x + width) as f32 / atlas_size[0],
                     (y + height) as f32 / atlas_size[1],
                 ],
-                Picture::Handle(_) => [0.0, 0.0, 1.0, 1.0],
+                Picture::Image(_) | Picture::Handle(_) => [0.0, 0.0, 1.0, 1.0],
             };
             let axis = |direction, extent: f32| {
                 let [x, y, z] = layer.pose.rotate(direction);
@@ -265,6 +293,11 @@ impl ProjectedPass {
         for (index, layer) in layers.iter().enumerate() {
             let bound = match layer.picture {
                 Picture::Atlas(_) => self.atlas.as_ref(),
+                Picture::Image(id) => self
+                    .images
+                    .iter()
+                    .find(|(known, _)| *known == id)
+                    .map(|(_, bound)| bound),
                 Picture::Handle(HandleKind::Move) => Some(&self.handles[0]),
                 Picture::Handle(HandleKind::Resize) => Some(&self.handles[1]),
             };

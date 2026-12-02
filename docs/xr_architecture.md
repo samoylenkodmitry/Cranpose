@@ -26,6 +26,7 @@ sharp. Each composable maps to one compositor primitive:
 | `SpatialPanel`: a flat panel of 2D Cranpose content | quad layer | core |
 | `SpatialCurvedRow`: panels on a curve | cylinder layer for each panel | `XR_KHR_composition_layer_cylinder` |
 | `SpatialExternalSurface`: a surface for a video decoder or another engine | swapchain backed by an Android `Surface` | `XR_KHR_android_surface_swapchain` |
+| `SpatialImage`: a static `ImageBitmap` at native pixel resolution | static quad or cylinder layer (`STATIC_IMAGE`) | core, `XR_KHR_composition_layer_cylinder`, `XR_FB_composition_layer_settings` |
 | `SpatialVolume`: 3D content of `scene3d` and `mesh_surface` | one projection layer for all volumes, with depth where the runtime takes it | core, `XR_KHR_composition_layer_depth`, `XR_FB_composition_layer_depth_test` |
 
 A panel draws only when its content changes. The compositor shows the last image of a layer
