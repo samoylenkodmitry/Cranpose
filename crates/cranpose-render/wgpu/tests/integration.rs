@@ -72,6 +72,8 @@ mod liquid_control_tone;
 mod liquid_modifier_order;
 mod many_images;
 mod mesh_surface_pixels;
+#[cfg(target_os = "macos")]
+mod metal_kept_surface;
 mod nested_composite_order;
 mod nested_rotated_relayout;
 mod never_wait;

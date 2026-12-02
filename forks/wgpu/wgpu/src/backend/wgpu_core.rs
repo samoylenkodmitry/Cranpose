@@ -4041,6 +4041,10 @@ impl dispatch::SurfaceInterface for CoreSurface {
         self.context.0.surface_keep_presented_images(self.id, keep);
     }
 
+    fn forget_presented_images(&self) {
+        self.context.0.surface_forget_presented_images(self.id);
+    }
+
     fn configure(&self, device: &dispatch::DispatchDevice, config: &crate::SurfaceConfiguration) {
         let device = device.as_core();
 

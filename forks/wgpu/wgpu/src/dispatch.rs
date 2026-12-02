@@ -620,6 +620,10 @@ pub trait SurfaceInterface: CommonTraits {
     fn keep_presented_images(&self, keep: bool) {
         let _ = keep;
     }
+
+    /// See [`crate::Surface::forget_presented_images`]; a backend whose
+    /// images are not numbered does nothing.
+    fn forget_presented_images(&self) {}
 }
 
 pub trait SurfaceOutputDetailInterface: CommonTraits {

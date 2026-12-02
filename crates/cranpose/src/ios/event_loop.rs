@@ -387,8 +387,7 @@ impl<F: FnMut() + 'static> IosApp<F> {
                 &self.webviews,
             );
         }
-        if super::background::app_is_off_screen() {
-            gpu.surface_dirty = true;
+        if hold_off_screen_surface(gpu) {
             return Redraw::Settled;
         }
         let PresentStep::Present = surface_present_step(
@@ -437,6 +436,17 @@ impl<F: FnMut() + 'static> IosApp<F> {
             Redraw::Owed => self.event_proxy.wake_up(),
             Redraw::Settled => {}
         });
+    }
+
+    fn handle_occlusion(&mut self, window: &Arc<dyn Window>, occluded: bool) {
+        follow_occlusion(occluded);
+        if !occluded {
+            if let Some(gpu) = self.gpu.as_mut() {
+                gpu.surface.forget_presented_images();
+                gpu.surface_dirty = true;
+            }
+            window.request_redraw();
+        }
     }
 
     fn request_owed_frame(&self) {
@@ -676,7 +686,7 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
             }
-            WindowEvent::Occluded(occluded) => follow_occlusion(occluded),
+            WindowEvent::Occluded(occluded) => self.handle_occlusion(&window, occluded),
             _ => {}
         }
     }
@@ -686,6 +696,15 @@ impl<F: FnMut() + 'static> Drop for IosApp<F> {
     fn drop(&mut self) {
         advance_lifecycle(LifecycleState::Destroyed);
     }
+}
+
+fn hold_off_screen_surface(gpu: &mut GpuResources) -> bool {
+    if !super::background::app_is_off_screen() {
+        return false;
+    }
+    gpu.surface.forget_presented_images();
+    gpu.surface_dirty = true;
+    true
 }
 
 // UIKit puts the app in the background (`occluded`) or brings it back to

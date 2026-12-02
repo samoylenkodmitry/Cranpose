@@ -1,0 +1,312 @@
+// End-to-end verification that Metal surfaces with `keep_presented_images(true)`
+// repaint the full window (never leaving black pixels around partial-damage
+// rects) both when CoreAnimation drops and recreates zeroed back-buffers and
+// when the host invalidates kept images on return from occlusion.
+#![expect(unsafe_code, reason = "creates a CAMetalLayer and hands it to wgpu")]
+
+use std::{ffi::c_void, sync::Arc};
+
+use cranpose_render_common::{Renderer, graph::LayerNode};
+use cranpose_render_wgpu::{GpuTarget, WgpuRenderer};
+use cranpose_ui_graphics::{Color, Rect};
+use objc2::{
+    encode::{Encode, Encoding, RefEncode},
+    msg_send,
+    rc::{Retained, autoreleasepool},
+    runtime::{AnyClass, AnyObject},
+};
+
+use crate::support;
+
+const WIDTH: u32 = 64;
+const HEIGHT: u32 = 64;
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CgSize {
+    width: f64,
+    height: f64,
+}
+
+// SAFETY: `CgSize` matches CoreGraphics's C struct `CGSize { double width; double height; }` on 64-bit macOS.
+unsafe impl Encode for CgSize {
+    const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
+}
+
+// SAFETY: `CgSize` is `#[repr(C)]` with a valid pointer encoding matching `CGSize*`.
+unsafe impl RefEncode for CgSize {
+    const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
+}
+
+struct MetalSurfaceFixture {
+    // Dropped before `layer` so the surface never outlives its CAMetalLayer.
+    surface: wgpu::Surface<'static>,
+    layer: Retained<AnyObject>,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    renderer: WgpuRenderer,
+}
+
+impl MetalSurfaceFixture {
+    fn new() -> Self {
+        let layer_cls = AnyClass::get(c"CAMetalLayer").expect("CAMetalLayer class should exist");
+        // SAFETY: `CAMetalLayer` responds to `+new` and returns a retained instance.
+        let layer: Retained<AnyObject> = unsafe { msg_send![layer_cls, new] };
+        let layer_ptr = Retained::as_ptr(&layer).cast_mut().cast::<c_void>();
+
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::METAL;
+        let instance = wgpu::Instance::new(desc);
+        // SAFETY: `layer` is retained in `MetalSurfaceFixture` and dropped after `surface`.
+        let surface = unsafe {
+            instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer_ptr))
+                .expect("Metal surface should create from CAMetalLayer")
+        };
+        surface.keep_presented_images(true);
+
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .expect("Metal adapter should be available");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("Metal device should open");
+        let device = Arc::new(device);
+        let queue = Arc::new(queue);
+
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            format: FORMAT,
+            width: WIDTH,
+            height: HEIGHT,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            color_space: wgpu::SurfaceColorSpace::Srgb,
+            view_formats: Vec::new(),
+        };
+        surface.configure(&device, &config);
+
+        let mut renderer = WgpuRenderer::new(&[support::TEST_FONT]);
+        renderer.init_gpu(GpuTarget::on_adapter(
+            &adapter,
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            FORMAT,
+        ));
+
+        Self {
+            layer,
+            surface,
+            device,
+            queue,
+            renderer,
+        }
+    }
+
+    fn warm_up_kept(&mut self, frames: u32) -> bool {
+        let mut saw_kept = false;
+        for i in 0..frames {
+            let color = if i % 2 == 0 {
+                Color::from_rgb_u8(38, 98, 190)
+            } else {
+                Color::from_rgb_u8(30, 130, 80)
+            };
+            self.renderer.scene_mut().describe(&scene(color));
+            let frame = acquire_ready(&self.surface);
+            saw_kept |= frame.image().is_some_and(|image| image.kept);
+            let view = frame
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            self.renderer
+                .render_surface_texture(&frame, &view, WIDTH, HEIGHT)
+                .expect("warm-up frame should render");
+            self.renderer.present(frame);
+        }
+        saw_kept
+    }
+
+    fn render_reference(&mut self, button_color: Color) -> Vec<u8> {
+        self.renderer.scene_mut().describe(&scene(button_color));
+        let (ref_tex, ref_view) = support::render_target(
+            &self.device,
+            WIDTH,
+            HEIGHT,
+            FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        self.renderer
+            .render(&ref_tex, &ref_view, WIDTH, HEIGHT)
+            .expect("reference frame should render");
+        support::read_texture(&self.device, &self.queue, &ref_tex)
+    }
+}
+
+fn scene(button_color: Color) -> LayerNode {
+    support::page_graph(
+        WIDTH,
+        HEIGHT,
+        vec![
+            support::solid_rect(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: WIDTH as f32,
+                    height: HEIGHT as f32,
+                },
+                Color::from_rgb_u8(34, 38, 47),
+            ),
+            support::solid_rect(
+                Rect {
+                    x: 8.0,
+                    y: 8.0,
+                    width: 16.0,
+                    height: 16.0,
+                },
+                button_color,
+            ),
+        ],
+    )
+}
+
+fn acquire_ready(surface: &wgpu::Surface<'_>) -> wgpu::SurfaceTexture {
+    match surface.get_current_texture() {
+        wgpu::CurrentSurfaceTexture::Success(frame)
+        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+        other => panic!("expected surface texture, got {other:?}"),
+    }
+}
+
+fn clear_texture_black(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) {
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("simulate-purged-drawable"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+    }
+    queue.submit([encoder.finish()]);
+}
+
+fn bounce_layer_back_buffers(layer: &AnyObject) {
+    // SAFETY: `layer` is a configured `CAMetalLayer` whose `device`, `setDrawableSize:`,
+    // `nextDrawable`, `newCommandQueue`, `commandBuffer`, `presentDrawable:`, `commit`, and
+    // `waitUntilCompleted` selectors follow the standard CoreAnimation/Metal signatures.
+    unsafe {
+        let device: *mut AnyObject = msg_send![layer, device];
+        assert!(
+            !device.is_null(),
+            "configured CAMetalLayer must have a device"
+        );
+        let cmd_queue: Retained<AnyObject> = msg_send![device, newCommandQueue];
+        let _: () = msg_send![
+            layer,
+            setDrawableSize: CgSize {
+                width: (WIDTH + 2) as f64,
+                height: HEIGHT as f64,
+            }
+        ];
+        for _ in 0..3 {
+            autoreleasepool(|_| {
+                let drawable: *mut AnyObject = msg_send![layer, nextDrawable];
+                assert!(!drawable.is_null(), "66x64 drawable should be acquired");
+                let cb: *mut AnyObject = msg_send![&*cmd_queue, commandBuffer];
+                let _: () = msg_send![cb, presentDrawable: drawable];
+                let _: () = msg_send![cb, commit];
+                let _: () = msg_send![cb, waitUntilCompleted];
+            });
+        }
+        let _: () = msg_send![
+            layer,
+            setDrawableSize: CgSize {
+                width: WIDTH as f64,
+                height: HEIGHT as f64,
+            }
+        ];
+    }
+}
+
+#[test]
+fn reclaimed_and_forgotten_metal_drawables_repaint_whole_without_black_background() {
+    let mut fixture = MetalSurfaceFixture::new();
+    assert!(
+        fixture.warm_up_kept(6),
+        "steady Metal drawables should come back kept"
+    );
+
+    let target_button = Color::from_rgb_u8(150, 60, 60);
+    let reference_pixels = fixture.render_reference(target_button);
+
+    // CoreAnimation drops and recreates the layer's back-buffers while the
+    // wgpu surface stays configured: a button-only damage change must repaint
+    // the entire drawable instead of leaving the untouched background black.
+    let _ = fixture.device.poll(wgpu::PollType::wait_indefinitely());
+    bounce_layer_back_buffers(&fixture.layer);
+
+    let frame = acquire_ready(&fixture.surface);
+    let image = frame
+        .image()
+        .expect("Metal surface frame should carry image metadata");
+    assert!(
+        !image.kept,
+        "recreated Metal drawable must report kept == false even if macOS reuses its IOSurfaceID"
+    );
+    let view = frame
+        .texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    fixture
+        .renderer
+        .render_surface_texture(&frame, &view, WIDTH, HEIGHT)
+        .expect("post-reclaim frame should render");
+    assert_eq!(
+        support::read_texture(&fixture.device, &fixture.queue, &frame.texture),
+        reference_pixels,
+        "post-reclaim Metal frame must match full reference without black regions"
+    );
+    fixture.renderer.present(frame);
+
+    // Re-warm to `kept == true`, then call `forget_presented_images()` as
+    // desktop and iOS do on `Occluded(false)`.
+    assert!(fixture.warm_up_kept(4));
+    fixture.surface.forget_presented_images();
+    fixture.renderer.scene_mut().describe(&scene(target_button));
+    let frame = acquire_ready(&fixture.surface);
+    let image = frame
+        .image()
+        .expect("Metal surface frame should carry image metadata");
+    assert!(
+        !image.kept,
+        "forget_presented_images() must make the next acquired frame report kept == false"
+    );
+    clear_texture_black(&fixture.device, &fixture.queue, &frame.texture);
+    let view = frame
+        .texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    fixture
+        .renderer
+        .render_surface_texture(&frame, &view, WIDTH, HEIGHT)
+        .expect("post-forget frame should render");
+    assert_eq!(
+        support::read_texture(&fixture.device, &fixture.queue, &frame.texture),
+        reference_pixels,
+        "post-forget frame must repaint the full window over a black drawable"
+    );
+    fixture.renderer.present(frame);
+}
