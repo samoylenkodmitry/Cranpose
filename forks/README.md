@@ -23,7 +23,7 @@ while it gains enough to justify the fork; each one is offered upstream.
 
 Upstream: <https://github.com/gfx-rs/wgpu>, commit
 `40f4a34ebaf56f9a046231f54125ad046239d3f3` (`wgpu-hal` 30.0.1).
-`cranpose-wgpu-hal` is at 30.0.27 for the catch-up barrier, the Metal
+`cranpose-wgpu-hal` is at 30.0.28 for the catch-up barrier, the Metal
 pipeline switch, the dedicated Vulkan allocations, the GL point size, the
 GL state tracker, the web surface usages, the boxed GL copy commands, the
 Vulkan command pools that give a burst's memory back, the GL shaders
@@ -32,14 +32,14 @@ only on failure, the GLSL templates, the GL link reads, the WebGL
 extensions, the GL varying minimum, the presentable image identities, the
 WebGL frames drawn into the canvas, the GL bindings a link already
 sets, the NUL after each GL debug string, WebGL `VideoFrame` uploads
-without `web_sys_unstable_apis`, the GL viewport limit and non-blocking
-parallel GL link polling below. `cranpose-wgpu-core` is at
-30.0.31 to require those, to make
+without `web_sys_unstable_apis`, the GL viewport limit, non-blocking
+parallel GL link polling and Metal fences releasing completed command buffers
+below. `cranpose-wgpu-core` is at 30.0.32 to require those, to make
 template modules, to configure a surface while another thread submits, to
 let Vulkan and Metal pipelines drop their shader modules, to hand presented
 images back as they presented, to encode a buffer copy without a heap
 list, to expose the GL viewport limit and to expose non-blocking GL link
-polling. `cranpose-wgpu` is at 30.0.35 for
+polling. `cranpose-wgpu` is at 30.0.36 for
 the background compiles, the pipeline readiness, the kept swapchain
 images, the GL viewport limit, WebKit `TRANSIENT_ATTACHMENT` stripping,
 `RenderPipeline::await_ready`, serialized background compile pacing and
@@ -598,6 +598,16 @@ blocking or blanking, and `Device::serializes_background_compiles` /
 `wgpu-hal` detects `KHR_parallel_shader_compile`, polls
 `COMPLETION_STATUS_KHR` without stalling `GL_LINK_STATUS`, and exposes
 non-blocking `Device::poll_program_links` through `wgpu-core` and `wgpu`.
+
+### Metal fences drop completed command buffers on completion
+
+Upstream `wgpu-hal`'s Metal `Fence::pending_command_buffers` retains each
+submitted `MTLCommandBuffer` until the next `Queue::submit` calls
+`Fence::maintain`. When a frame completes and the process goes idle, the last
+frame's command buffer stays retained until another frame submits. The fork
+shares `pending_command_buffers` with the completion handler registered by
+`Queue::submit` and drains completed entries inside an `autoreleasepool` as
+soon as the GPU finishes them.
 
 ### Update the fork
 

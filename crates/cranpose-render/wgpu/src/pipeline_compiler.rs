@@ -373,7 +373,7 @@ fn spawn_thread(
         .spawn(move || {
             crate::render::mark_thread_off_frame();
             while let Some(job) = pool.take(warm_ups) {
-                job();
+                crate::apple_pool::drain_after(job);
                 landing.after_build();
             }
             let _ = finished.send(());

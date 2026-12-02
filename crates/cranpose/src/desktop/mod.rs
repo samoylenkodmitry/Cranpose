@@ -4,6 +4,7 @@
 
 pub(crate) mod accessibility;
 pub(crate) mod accessibility_options;
+pub(crate) mod apple_pool;
 pub(crate) mod bundled_assets;
 pub(crate) mod cursor;
 pub(crate) mod event_loop;

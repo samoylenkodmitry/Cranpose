@@ -12,6 +12,7 @@ use super::{
     update_app_with_native_window_registry,
 };
 use crate::{
+    desktop::apple_pool,
     native_window::{self, NativeWindowOptions},
     wgpu_surface::{
         PresentStep, SurfaceFrame, current_surface_texture,
@@ -51,6 +52,14 @@ impl App {
     // holds, draws the frame it owes into it and presents it. True when a
     // frame went.
     pub(super) fn redraw_native_window(
+        app: &mut AppShell<WgpuRenderer>,
+        native: &mut NativeWindowSurface,
+        registry: &Rc<native_window::NativeWindowRegistry>,
+    ) -> bool {
+        apple_pool::drain_after(|| Self::redraw_native_window_inner(app, native, registry))
+    }
+
+    fn redraw_native_window_inner(
         app: &mut AppShell<WgpuRenderer>,
         native: &mut NativeWindowSurface,
         registry: &Rc<native_window::NativeWindowRegistry>,

@@ -431,12 +431,12 @@ impl<F: FnMut() + 'static> IosApp<F> {
     }
 
     fn redraw(&mut self) {
-        match self.render() {
+        objc2::rc::autoreleasepool(|_| match self.render() {
             Redraw::Presented => self.request_owed_frame(),
             // Nothing else asks iOS to draw this frame again.
             Redraw::Owed => self.event_proxy.wake_up(),
             Redraw::Settled => {}
-        }
+        });
     }
 
     fn request_owed_frame(&self) {
