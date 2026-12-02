@@ -644,6 +644,7 @@ pub struct Surface {
     render_layer: Mutex<Retained<CAMetalLayer>>,
     swapchain_format: RwLock<Option<wgt::TextureFormat>>,
     extent: RwLock<wgt::Extent3d>,
+    drawable_ids: Mutex<surface::DrawableIds>,
 }
 
 unsafe impl Send for Surface {}
@@ -656,9 +657,10 @@ pub struct SurfaceTexture {
     // window resizing.
     drawable: Retained<ProtocolObject<dyn MTLDrawable>>,
     present_with_transaction: bool,
-    /// The system-wide ID of the IOSurface behind the drawable: the layer
-    /// hands its few drawables out again and again, each over the same
-    /// IOSurface, whose ID is not used again.
+    /// Per-instance monotonic ID of a live, non-volatile drawable texture.
+    /// `IOSurfaceGetID` is reused by macOS/iOS when CoreAnimation drops and
+    /// recreates back-buffers (`removeBackBuffers`), so object lifetime and
+    /// purgeable state are checked instead.
     image_id: Option<u64>,
 }
 

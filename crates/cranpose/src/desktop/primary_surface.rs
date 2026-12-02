@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use cranpose_app_shell::AppShell;
 use cranpose_render_wgpu::WgpuRenderer;
-use winit::window::Window;
+use winit::{event::WindowEvent, window::Window};
 
-use super::request_redraw_once;
+use super::{occlusion_leaves_a_frame_owed, request_redraw_once};
 use crate::app_launcher::AppSettings;
 
 // The primary window's surface, its configuration and the viewport a
@@ -116,6 +116,22 @@ pub(super) fn apply_primary_surface_resize(
     *primary_surface_dirty = true;
     *primary_redraw_pending = false;
     request_redraw_once(primary.window, primary_redraw_pending);
+}
+
+pub(super) fn present_primary_frame_owed_while_hidden(
+    event: &WindowEvent,
+    primary: &PrimarySurface<'_>,
+    surface_dirty: &mut bool,
+    redraw_pending: &mut bool,
+) {
+    if let WindowEvent::Occluded(occluded) = event
+        && occlusion_leaves_a_frame_owed(*occluded)
+    {
+        primary.surface.forget_presented_images();
+        *surface_dirty = true;
+        *redraw_pending = false;
+        request_redraw_once(primary.window, redraw_pending);
+    }
 }
 
 pub(super) fn primary_viewport_for_surface_size(

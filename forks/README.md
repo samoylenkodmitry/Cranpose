@@ -23,25 +23,26 @@ while it gains enough to justify the fork; each one is offered upstream.
 
 Upstream: <https://github.com/gfx-rs/wgpu>, commit
 `40f4a34ebaf56f9a046231f54125ad046239d3f3` (`wgpu-hal` 30.0.1).
-`cranpose-wgpu-hal` is at 30.0.28 for the catch-up barrier, the Metal
+`cranpose-wgpu-hal` is at 30.0.29 for the catch-up barrier, the Metal
 pipeline switch, the dedicated Vulkan allocations, the GL point size, the
 GL state tracker, the web surface usages, the boxed GL copy commands, the
 Vulkan command pools that give a burst's memory back, the GL shaders
 without the branches their constants decide, the GL program status read
 only on failure, the GLSL templates, the GL link reads, the WebGL
-extensions, the GL varying minimum, the presentable image identities, the
+extensions, the GL varying minimum, the presentable image identities (with
+weak-referenced non-volatile Metal drawable tracking), the
 WebGL frames drawn into the canvas, the GL bindings a link already
 sets, the NUL after each GL debug string, WebGL `VideoFrame` uploads
 without `web_sys_unstable_apis`, the GL viewport limit, non-blocking
 parallel GL link polling and Metal fences releasing completed command buffers
-below. `cranpose-wgpu-core` is at 30.0.32 to require those, to make
+below. `cranpose-wgpu-core` is at 30.0.33 to require those, to make
 template modules, to configure a surface while another thread submits, to
 let Vulkan and Metal pipelines drop their shader modules, to hand presented
-images back as they presented, to encode a buffer copy without a heap
+images back as they presented (and forget them on occlusion or request), to encode a buffer copy without a heap
 list, to expose the GL viewport limit and to expose non-blocking GL link
-polling. `cranpose-wgpu` is at 30.0.36 for
+polling. `cranpose-wgpu` is at 30.0.37 for
 the background compiles, the pipeline readiness, the kept swapchain
-images, the GL viewport limit, WebKit `TRANSIENT_ATTACHMENT` stripping,
+images (`keep_presented_images` and `forget_presented_images`), the GL viewport limit, WebKit `TRANSIENT_ATTACHMENT` stripping,
 `RenderPipeline::await_ready`, serialized background compile pacing and
 non-blocking GL link polling below and to require them.
 
@@ -498,14 +499,20 @@ DXGI swapchains made with the sequential flip. Cranpose's renderer draws
 into such an image only what changed since the frame it holds.
 
 Each backend tells its presentable images apart (`DynSurfaceTexture::
-image_id`): Vulkan by the swapchain index, Metal by the system-wide ID of
-the drawable's IOSurface, GL by its one texture or renderbuffer, DX12 by
-the buffer resource. `Surface::keep_presented_images(true)`, asked before
+image_id`): Vulkan by the swapchain index, Metal by a monotonic ID bound via
+a zeroing weak reference to each live, non-volatile `MTLTexture` drawable
+(because macOS and iOS reuse `IOSurfaceGetID` integers when CoreAnimation
+reclaims and recreates back-buffers via `removeBackBuffers`, and can purge
+volatile backing storage in place), GL by its one texture or renderbuffer,
+DX12 by the buffer resource. `Surface::keep_presented_images(true)`, asked before
 the surface is configured, makes `wgpu-core` give each image a slot (8 at
 once) and count whether it presented since the surface was configured;
 such an image is handed out initialized and in the layout it presented in,
-so a pass that loads it reads its pixels. A failed present or a discard
-forgets the image. `SurfaceTexture::image` gives the slot and whether the
+so a pass that loads it reads its pixels. A failed present, a discard, an
+`Occluded`/`Lost`/`Outdated` acquire error, or an explicit
+`Surface::forget_presented_images()` (called when a desktop or iOS window
+returns from occlusion) forgets the kept state so the next frame into each
+image draws whole. `SurfaceTexture::image` gives the slot and whether the
 image is kept; a browser's WebGPU canvas, which keeps no frame by design,
 gives `None`. For such a canvas Cranpose's renderer keeps the frame in a
 texture of its own while frames change a small part of a heavy window, and

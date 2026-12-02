@@ -2927,7 +2927,7 @@ impl App {
                 {
                     surface.refresh_pointer_icon();
                 }
-                present_native_frame_owed_while_hidden(native, &event);
+                native_frame::present_native_frame_owed_while_hidden(native, &event);
             }
         }
 
@@ -4461,30 +4461,6 @@ fn deliver_native_surface_event(
     None
 }
 
-fn present_native_frame_owed_while_hidden(native: &mut NativeWindowSurface, event: &WindowEvent) {
-    if let WindowEvent::Occluded(occluded) = event
-        && occlusion_leaves_a_frame_owed(*occluded)
-    {
-        native.surface_dirty = true;
-        native.window.request_redraw();
-    }
-}
-
-fn present_primary_frame_owed_while_hidden(
-    event: &WindowEvent,
-    window: &Arc<dyn Window>,
-    surface_dirty: &mut bool,
-    redraw_pending: &mut bool,
-) {
-    if let WindowEvent::Occluded(occluded) = event
-        && occlusion_leaves_a_frame_owed(*occluded)
-    {
-        *surface_dirty = true;
-        *redraw_pending = false;
-        request_redraw_once(window, redraw_pending);
-    }
-}
-
 fn initial_present_redraw_needed(initial_present_pending: bool, redraw_pending: bool) -> bool {
     initial_present_pending && !redraw_pending
 }
@@ -5279,9 +5255,9 @@ impl ApplicationHandler for App {
             }
             event => {
                 restore_pointer_icon_the_window_system_drew_over(self.app.as_ref(), &event);
-                present_primary_frame_owed_while_hidden(
+                primary_surface::present_primary_frame_owed_while_hidden(
                     &event,
-                    window,
+                    &primary,
                     &mut self.primary_surface_dirty,
                     &mut self.primary_redraw_pending,
                 );
