@@ -6,12 +6,13 @@ use cranpose_render_common::raster_cache::LayerRasterCacheKey;
 use crate::{
     draw_pass::ResolvedCompositeKind,
     fill_budget::FillBudget,
-    frame::{DeviceRect, StandInPixels},
+    frame::DeviceRect,
     frame_graph::FrameTextureDescriptor,
     geometry::offscreen_byte_size,
     idle_pool::IDLE_FRAMES,
     kept_pixels::KeptPixels,
     offscreen::OffscreenTarget,
+    pending_pipelines::{DeferredFills, RetainedPixels},
 };
 
 const MAX_ENTRIES: usize = 4096;
@@ -30,13 +31,13 @@ pub(crate) struct Retained {
     /// member's place when the texture is an atlas other entries share.
     pub(crate) region: Option<DeviceRect>,
     pub(crate) content: RetainedContent,
-    // Whether the pixels may hold a stand-in drawn while a pipeline
-    // compiled, which the next landing drops.
-    pub(crate) pixels: StandInPixels,
+    // Pending pipelines whose stand-ins these pixels may show; dropped once
+    // those pipelines land.
+    pub(crate) pixels: RetainedPixels,
 }
 
 impl Retained {
-    pub(crate) fn surface(texture: Rc<OffscreenTarget>, pixels: StandInPixels) -> Self {
+    pub(crate) fn surface(texture: Rc<OffscreenTarget>, pixels: RetainedPixels) -> Self {
         Self {
             texture,
             region: None,
@@ -49,7 +50,7 @@ impl Retained {
     pub(crate) fn surface_in(
         texture: Rc<OffscreenTarget>,
         region: DeviceRect,
-        pixels: StandInPixels,
+        pixels: RetainedPixels,
     ) -> Self {
         Self {
             texture,
@@ -62,7 +63,7 @@ impl Retained {
     pub(crate) fn composite(
         texture: Rc<OffscreenTarget>,
         kind: ResolvedCompositeKind,
-        pixels: StandInPixels,
+        pixels: RetainedPixels,
     ) -> Self {
         Self {
             texture,
@@ -73,7 +74,7 @@ impl Retained {
     }
 
     /// The pixels the entry holds.
-    fn area(&self) -> u64 {
+    pub(crate) fn area(&self) -> u64 {
         match self.region {
             Some(region) => (region.width * region.height) as u64,
             None => u64::from(self.texture.width) * u64::from(self.texture.height),
@@ -164,6 +165,7 @@ pub(crate) struct LayerCache {
     // Reads of entries that may hold a stand-in: a layer drawn from one
     // holds it too.
     interim_reads: u64,
+    interim_entries: usize,
     pub(crate) fills: FillBudget,
     pub(crate) disk: KeptPixels,
 }
@@ -183,6 +185,7 @@ impl LayerCache {
             idle_floor: 0,
             frame: 0,
             interim_reads: 0,
+            interim_entries: 0,
             fills: FillBudget::default(),
             disk: KeptPixels::load(),
         }
@@ -192,7 +195,7 @@ impl LayerCache {
         let frame = self.frame;
         let entry = self.entries.get_mut(key)?;
         entry.used = frame;
-        if entry.retained.pixels == StandInPixels::Interim {
+        if entry.retained.pixels.is_interim() {
             self.interim_reads += 1;
         }
         let retained = entry.retained.clone();
@@ -244,6 +247,9 @@ impl LayerCache {
             self.release(evicted.retained);
         }
         let used = self.frame;
+        if retained.pixels.is_interim() {
+            self.interim_entries += 1;
+        }
         if let Some((_, replaced)) = self.entries.push(key, Entry { retained, used }) {
             self.release(replaced.retained);
         }
@@ -287,6 +293,9 @@ impl LayerCache {
     }
 
     fn release(&mut self, entry: Retained) {
+        if entry.pixels.is_interim() {
+            self.interim_entries = self.interim_entries.saturating_sub(1);
+        }
         let id = texture_id(&entry.texture);
         match self.ledger.detach(id, entry.area()) {
             Some(allocation) => self.retired.push((allocation.transient, entry.texture)),
@@ -295,18 +304,24 @@ impl LayerCache {
         }
     }
 
-    // Releases every raster that may hold a stand-in drawn while a
-    // pipeline compiled.
-    pub(crate) fn drop_interim(&mut self) {
-        let interim: Vec<LayerRasterCacheKey> = self
+    // Releases only the interim rasters whose awaited pipelines have landed.
+    pub(crate) fn drop_landed(&mut self, deferred: DeferredFills) {
+        if self.interim_entries == 0 {
+            return;
+        }
+        let ready: Vec<LayerRasterCacheKey> = self
             .entries
             .iter()
-            .filter(|(_, entry)| entry.retained.pixels == StandInPixels::Interim)
+            .filter(|(_, entry)| entry.retained.pixels.ready_to_replace(deferred))
             .map(|(key, _)| *key)
             .collect();
-        for key in interim {
+        for key in ready {
             self.remove(&key);
         }
+    }
+
+    pub(crate) fn has_interim(&self) -> bool {
+        self.interim_entries > 0
     }
 
     pub(crate) fn remove(&mut self, key: &LayerRasterCacheKey) {

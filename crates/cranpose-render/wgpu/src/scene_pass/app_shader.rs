@@ -106,4 +106,8 @@ impl ShaderPipeline {
         }
         None
     }
+
+    pub(crate) fn pending(&self) -> crate::lazy_resource::Pending<Option<wgpu::RenderPipeline>> {
+        self.resource.pending()
+    }
 }
