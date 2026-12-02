@@ -141,7 +141,7 @@ impl Density {
     /// one. Halving in floats instead is the single easiest way to soften every
     /// edge in a row.
     pub fn centre(self, available: f32, content: f32) -> f32 {
-        self.round((available - content) * 0.5)
+        cranpose_ui_layout::bias_offset(0.0, available, content, self.density)
     }
 }
 

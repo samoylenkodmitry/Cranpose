@@ -19,13 +19,29 @@ pub fn round_to_px(value: f32, density: f32) -> f32 {
 /// [`round_to_px`] at a density known to be finite and positive.
 #[inline]
 pub fn round_to_grid(value: f32, density: f32) -> f32 {
-    // An infinite or NaN length comes out as it went in, with no test of
-    // its own. At density 1 the scale and the division change no bit; a chip with no
-    // float divider skips them.
+    from_px(to_whole_px(value, density), density)
+}
+
+// `value` in whole device pixels at a finite positive `density`, exact halves
+// up as Kotlin's `roundToInt` rounds them. An infinite or NaN length comes out
+// as it went in, with no test of its own; at density 1 the scale changes no bit.
+#[inline]
+pub(crate) fn to_whole_px(value: f32, density: f32) -> f32 {
     if density == 1.0 {
-        return whole::floor(value + 0.5);
+        whole::floor(value + 0.5)
+    } else {
+        whole::floor(value * density + 0.5)
     }
-    whole::floor(value * density + 0.5) / density
+}
+
+// Device pixels back in layout points at a finite positive `density`.
+#[inline]
+pub(crate) fn from_px(pixels: f32, density: f32) -> f32 {
+    if density == 1.0 {
+        pixels
+    } else {
+        pixels / density
+    }
 }
 
 /// A length moved up onto the next whole device pixel, as Compose sizes

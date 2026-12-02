@@ -27,6 +27,7 @@ tags = [
   "hdr_meta",
   "hdr_sub",
   "hdr_title",
+  "z1_chain_inner",
   "z5_hmax_bar",
   "z5_hmax_fill",
   "z5_hmax_p1",
@@ -57,51 +58,9 @@ tags = [
   "z6_txt_minlines_box",
   "z6_txt_nowrap",
   "z6_txt_nowrap_box",
-]
-
-[[layout.unexpected]]
-id = "fractional-density-rounding-drift"
-issue = "#2460"
-densities = ["1.75"]
-kind = "bounds_delta"
-max_dp = 1.2
-reason = "Layout rounding at 1.75x density drifts by 1 to 2 physical pixels (0.57 to 1.14 dp) from Compose pixel-snapped constraints and placements."
-tags = [
-  "z1_chain_inner",
-  "z1_frac_child",
-  "z1_sizein_min",
-  "z1_sizein_min_c",
-  "z1_wh_in",
-  "z1_wh_in_c",
-  "z2_a_tc",
-  "z7_bwc",
-  "z7_bwc_nested",
-  "z7_custom_layout",
-  "z7_diag_2",
-  "z7_diag_3",
-  "z7_mod_layout_inner",
-  "z7_mod_layout_outer",
   "z8_sub_anchor",
+  "z8_sub_bot_l",
   "z8_sub_bot_r",
   "z8_sub_rem",
-  "z8_sub_t4",
-  "z8_sub_t5",
-  "z8_sub_t6",
   "z8_sub_under",
-  "z9_rtl_off_rel",
-  "z10_fc_5",
-  "z10_fc_6",
-  "z10_fr_4",
-  "z15_sg_2",
-  "z15_sg_3",
-  "z15_sg_7",
-  "z15_vg_0",
-  "z15_vg_3",
-  "z15_vg_5",
-  "z19_ag0",
-  "z19_ag1",
-  "z19_ag2",
-  "z19_ag3",
-  "z19_ag4",
-  "z19_ag5",
 ]

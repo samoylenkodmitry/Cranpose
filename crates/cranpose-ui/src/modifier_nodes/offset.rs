@@ -64,10 +64,17 @@ impl OffsetElement {
                 y: self.y,
             };
         }
-        let offset = self.offset(at.direction);
+        // Compose rounds `x` to whole pixels before `placeRelative` mirrors
+        // the sign for RTL, so an exact half pixel rounds away from zero once
+        // mirrored instead of toward zero.
+        let x = round_to_px(self.x, at.density);
         Point {
-            x: round_to_px(offset.x, at.density),
-            y: round_to_px(offset.y, at.density),
+            x: if self.rtl_aware() && at.direction.is_rtl() {
+                -x
+            } else {
+                x
+            },
+            y: round_to_px(self.y, at.density),
         }
     }
 

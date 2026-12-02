@@ -40,11 +40,11 @@ the entry is removed from `divergences.toml` and from the table below.
 
 Current counts (`0.5` dp tolerance):
 
-- `1.0x`: 429/462 common nodes pass (`92.9%`, all 429 exact within `0.01` dp),
+- `1.0x`: 431/462 common nodes pass (`93.3%`, all 431 exact within `0.01` dp),
   0 non-finite bounds, 0 nodes absent from Cranpose, 31 expected text-metric
-  divergences, 2 unexpected divergences.
-- `1.75x`: 405/462 common nodes pass (`87.7%`, 335 exact), 0 non-finite bounds,
-  0 nodes absent from Cranpose, 18 expected text-metric divergences, 39
+  divergences, 0 unexpected divergences.
+- `1.75x`: 438/462 common nodes pass (`94.8%`, 406 exact), 0 non-finite bounds,
+  0 nodes absent from Cranpose, 24 expected text-metric divergences, 0
   unexpected divergences.
 - Stress suite: Compose `8/8` pass. Cranpose `20/20` pass.
 
@@ -55,16 +55,12 @@ tracked as bounded allowances in `divergences.toml` rather than bugs.
 
 | Ledger rule | Densities | Scope | Bound | Reason |
 |---|---|---|---|---|
-| `text-line-height-and-glyph-metrics` | `1.0x`, `1.75x` | Chrome (`hdr_*`, `ftr_*`), Zone 5 intrinsics (`z5_*`), Zone 6 baselines and text boxes (`z6_*`) | `<= 2.0` dp | SkParagraph and Cranpose text layout round font ascent, descent, and ellipsis advance differently ([text.md](text.md)). |
+| `text-line-height-and-glyph-metrics` | `1.0x`, `1.75x` | Chrome (`hdr_*`, `ftr_*`), Zone 1 text (`z1_chain_inner`), Zone 5 intrinsics (`z5_*`), Zone 6 baselines and text boxes (`z6_*`), Zone 8 text-sized anchor and its dependents (`z8_sub_anchor`, `z8_sub_under`, `z8_sub_rem`, `z8_sub_bot_l`, `z8_sub_bot_r`) | `<= 2.0` dp | SkParagraph and Cranpose text layout round font ascent, descent, and ellipsis advance differently ([text.md](text.md)). |
 
 ### Unexpected divergences to fix
 
 Every unexpected divergence in the layout atlas or behavioral stress suite has a
-linked GitHub issue and a ratchet entry in `divergences.toml`.
-
-| Ledger rule | Issue | Densities | Kind | Observed impact | Summary |
-|---|---|---|---|---|---|
-| `fractional-density-rounding-drift` | [#2460](https://github.com/samoylenkodmitry/Cranpose/issues/2460) | `1.75x` | `bounds_delta` | 37 nodes across Zones 1, 2, 7, 8, 9, 10, 15, 19 (`0.57`–`1.14` dp) | Layout rounding at `1.75x` drifts by 1 to 2 physical pixels from Compose pixel-snapped constraints and placements. |
+linked GitHub issue and a ratchet entry in `divergences.toml`. None are open.
 
 ## Generated comparison, 2026-10-15
 
@@ -593,7 +589,7 @@ Sampled against Compose's `androidx.compose.ui`/`foundation-layout`:
 |---|---|---|---|
 | `Modifier.padding(...)`, `.fillMaxSize()`, `.fillMaxWidth()`, `.fillMaxHeight()`, `.weight()`, `.size()`, `.offset()`, `.background()`, `.clip()` | `.padding`, `.fill_max_size`, `.fill_max_width`, `.fill_max_height`, `.weight`, `.size`, `.offset`, `.background` | Implemented | snake_case per Rust convention; matched by the case/separator-insensitive key. |
 | `Modifier.offset { }`, `Modifier.absoluteOffset { }` | `Modifier::offset_with(\|\| Point)`, `Modifier::absolute_offset_with(\|\| Point)` | Implemented | Rust has no overloading, so the closure forms take their own names beside `offset(x, y)`. The closure returns logical pixels, where Compose's returns an `IntOffset` in pixels. As Compose places with a layer, the scene reads the closure as a layer translation while it draws: a state it reads moves the content and where it takes clicks without composing or measuring again. A right-to-left layout mirrors `x` for `offset_with`. Semantics bounds do not follow a node's own layer yet (#2059). |
-| `Modifier.layout { measurable, constraints -> }` | `Modifier::layout(\|measurable, constraints\| LayoutModifierMeasureResult)` | Implemented | The closure measures the content and returns the modifier's size and where the content lies in it, in logical pixels: one placement of one placeable, which is what Compose's `layout(w, h) { placeable.place(x, y) }` gives. It runs at measure, and a state it reads measures the node again; Compose runs the placement block later, so a state read only there places again without a measure. No `MeasureScope` receiver: lengths are logical pixels. Intrinsic sizes run the closure on the content standing in at its intrinsic size, as Compose's `MeasuringIntrinsics`. |
+| `Modifier.layout { measurable, constraints -> }` | `Modifier::layout(\|scope, measurable, constraints\| LayoutModifierMeasureResult)` | Implemented | The closure receives `&dyn MeasureScope` for the layout's density and font scale, measures the content, and returns the modifier's size and where the content lies in it, in logical pixels: one placement of one placeable, which is what Compose's `layout(w, h) { placeable.place(x, y) }` gives. It runs at measure, and a state it reads measures the node again; Compose runs the placement block later, so a state read only there places again without a measure. Intrinsic sizes run the closure on the content standing in at its intrinsic size, as Compose's `MeasuringIntrinsics`. |
 | `Modifier.clickable(onClick: () -> Unit, enabled, role, onClickLabel, interactionSource, indication)` | `Modifier::clickable(handler: impl Fn(Point))` | **Partial, same name different signature** | See Findings -- this is the most consequential divergence found. |
 | `Modifier.pointerInput(vararg keys, block: suspend PointerInputScope.() -> Unit)` | `Modifier::pointer_input(key: K, handler: F)` | Renamed/reshaped | Single key (use a tuple for Compose's variadic-key case), same idea otherwise. |
 | `PointerEventType.Press` / `Release` for every mouse button, with `PointerEvent.button` and `buttons.isSecondaryPressed` | `PointerEventKind::Down` / `Up` for the primary button, a finger and a pen; `PointerEventKind::ButtonDown(button)` / `ButtonUp(button)` for the right, middle and side buttons; `PointerEvent::buttons` | Reshaped | A click, a drag or a scroll starts only from `Down`, so a right press never clicks or scrolls; a handler that wants another button, such as a camera that turns while the right button drags, matches `ButtonDown`. The nodes that took the press receive the moves until the last button rises. Desktop, the web and Android send them; the web canvas keeps the browser's context menu off. |
