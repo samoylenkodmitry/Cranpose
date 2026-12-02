@@ -72,6 +72,7 @@ struct RareSlices {
     text_window: Option<Rc<std::cell::Cell<cranpose_ui_graphics::WindowCoordinates>>>,
     viewport_window_rect: Option<Rc<dyn crate::modifier_nodes::WindowRectSink>>,
     graphics_layer_resolver: Option<Rc<dyn Fn() -> GraphicsLayer>>,
+    placement_offset_resolver: Option<Rc<dyn Fn() -> Point>>,
     chain_guard: Option<Rc<ChainGuard>>,
     z_index: f32,
 }
@@ -88,6 +89,7 @@ impl RareSlices {
             && self.text_window.is_none()
             && self.viewport_window_rect.is_none()
             && self.graphics_layer_resolver.is_none()
+            && self.placement_offset_resolver.is_none()
             && self.chain_guard.is_none()
             && self.z_index == 0.0
     }
@@ -103,6 +105,7 @@ impl RareSlices {
         self.text_window = None;
         self.viewport_window_rect = None;
         self.graphics_layer_resolver = None;
+        self.placement_offset_resolver = None;
         self.chain_guard = None;
         self.z_index = 0.0;
     }
@@ -615,6 +618,35 @@ impl ModifierNodeSlices {
             || self
                 .rare()
                 .is_some_and(|rare| rare.graphics_layer_resolver.is_some())
+    }
+
+    /// Returns the combined placement offset from lazy offset modifiers (`Modifier::offset_with`,
+    /// `Modifier::absolute_offset_with`) in the chain, in logical pixels.
+    #[inline]
+    pub fn placement_offset(&self) -> Point {
+        self.rare()
+            .and_then(|rare| rare.placement_offset_resolver.as_ref())
+            .map_or_else(Point::default, |resolve| resolve())
+    }
+
+    pub(crate) fn has_live_graphics_layer(&self) -> bool {
+        self.rare()
+            .is_some_and(|rare| rare.graphics_layer_resolver.is_some())
+    }
+
+    fn push_placement_offset(&mut self, resolver: Rc<dyn Fn() -> Point>) {
+        let existing = self
+            .rare()
+            .and_then(|rare| rare.placement_offset_resolver.clone());
+        let combined: Rc<dyn Fn() -> Point> = match existing {
+            None => resolver,
+            Some(prev) => Rc::new(move || {
+                let a = prev();
+                let b = resolver();
+                Point::new(a.x + b.x, a.y + b.y)
+            }),
+        };
+        self.rare_mut().placement_offset_resolver = Some(combined);
     }
 
     /// The rounded corner shape the chain's clip to bounds cuts with: the

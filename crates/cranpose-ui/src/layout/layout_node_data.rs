@@ -132,6 +132,18 @@ impl fmt::Debug for LayoutNodeKind {
     }
 }
 
+pub(super) fn apply_parent_transform(
+    top_left: Point,
+    own_offset: Point,
+    parent_transform: Option<ProjectiveTransform>,
+) -> Point {
+    let shifted = Point {
+        x: top_left.x + own_offset.x,
+        y: top_left.y + own_offset.y,
+    };
+    parent_transform.map_or(shifted, |transform| transform.map_point(shifted))
+}
+
 pub(super) fn snapshot_node_data(
     applier: &mut MemoryApplier,
     node_id: NodeId,
