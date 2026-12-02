@@ -3,7 +3,7 @@ use cranpose_core::{
     collections::map::{HashMap, HashSet},
 };
 use cranpose_foundation::SemanticsReach;
-use cranpose_ui_graphics::{ProjectiveTransform, layer_transform::laid_out_transform_to_window};
+use cranpose_ui_graphics::ProjectiveTransform;
 
 use super::{
     GeometryRect, LayoutNode, LayoutState, MeasuredNode, PlacedChildren, Point,
@@ -350,14 +350,7 @@ fn transformed_semantics_frame(
         x: raw_bounds.x,
         y: raw_bounds.y,
     };
-    let window_transform = slices.graphics_layer().map_or(parent_transform, |layer| {
-        laid_out_transform_to_window(
-            parent_transform,
-            top_left,
-            slices.layer_bounds(state.size()),
-            &layer,
-        )
-    });
+    let window_transform = slices.transform_to_window(parent_transform, top_left, state.size());
     let reported_origin =
         apply_parent_transform(top_left, slices.placement_offset(), parent_transform);
     let bounds = GeometryRect {

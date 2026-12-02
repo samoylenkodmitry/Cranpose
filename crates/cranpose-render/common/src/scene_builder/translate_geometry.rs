@@ -34,6 +34,7 @@ impl TranslateGeometry {
     // window worked out from `parent_abs` when the update reads it.
     pub(super) fn new(
         layout_state: &cranpose_ui::widgets::LayoutState,
+        slices: &ModifierNodeSlices,
         graphics_layer: &GraphicsLayer,
         local_bounds: Rect,
         parent_abs: Option<&AbsOrigin>,
@@ -44,6 +45,11 @@ impl TranslateGeometry {
                 x: parent_abs.content_origin.x + layout_state.position().x,
                 y: parent_abs.content_origin.y + layout_state.position().y,
             };
+            let outer_window = slices.outer_transform_to_window(
+                parent_abs.window_transform,
+                top_left,
+                layout_state.size(),
+            );
             WindowPlace {
                 top_left,
                 children: AbsOrigin {
@@ -52,7 +58,7 @@ impl TranslateGeometry {
                         y: top_left.y + content_offset.y,
                     },
                     window_transform: laid_out_transform_to_window(
-                        parent_abs.window_transform,
+                        outer_window,
                         top_left,
                         local_bounds,
                         graphics_layer,

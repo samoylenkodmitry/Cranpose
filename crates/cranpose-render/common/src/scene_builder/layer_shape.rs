@@ -1,16 +1,16 @@
 use std::borrow::Cow;
 
-use cranpose_ui::{ModifierNodeSlices, Rect};
+use cranpose_ui::{ModifierNodeSlices, OuterLayerSlice, Rect};
 use cranpose_ui_graphics::{
     CornerRadii, GraphicsLayer, LayerShape, RoundedCornerShape, rounded_corner_alpha_mask_effect,
 };
 
 const ROUNDED_CLIP_EDGE_FEATHER: f32 = 1.0;
 
-/// The graphics layer of a node with `slices` and bounds `local_bounds`:
-/// the chain's own, its clip rounded to the chain's corner shape when it clips to its bounds. Lent by
-/// the slices unless the shaping changes it, and returned straight from
-/// them when nothing shapes it: a layer kept in a local first is copied out.
+// The graphics layer of a node with `slices` and bounds `local_bounds`:
+// the chain's own, its clip rounded to the chain's corner shape when it clips to its bounds. Lent by
+// the slices unless the shaping changes it, and returned straight from
+// them when nothing shapes it: a layer kept in a local first is copied out.
 #[inline]
 pub(super) fn shaped_graphics_layer(
     slices: &ModifierNodeSlices,
@@ -19,6 +19,21 @@ pub(super) fn shaped_graphics_layer(
     match clip_corners(slices.clip_shape(), local_bounds) {
         None => slices.graphics_layer(),
         Some(corners) => rounded_graphics_layer(slices, corners, local_bounds),
+    }
+}
+
+#[inline]
+pub(super) fn shaped_outer_graphics_layer(
+    outer: OuterLayerSlice<'_>,
+    local_bounds: Rect,
+) -> Option<Cow<'_, GraphicsLayer>> {
+    match clip_corners(outer.clip_shape(), local_bounds) {
+        None => outer.graphics_layer(),
+        Some(corners) => {
+            let mut graphics_layer = outer.graphics_layer();
+            round_clip(&mut graphics_layer, corners, local_bounds);
+            graphics_layer
+        }
     }
 }
 

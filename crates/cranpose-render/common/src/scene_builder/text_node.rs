@@ -112,6 +112,7 @@ pub(super) fn translate_leaf_text(
     let layer = store.layer(container);
     let geometry = TranslateGeometry::new(
         layout_state,
+        slices,
         layer.graphics_layer(),
         layer.local_bounds(),
         parent_abs,
