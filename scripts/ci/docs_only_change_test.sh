@@ -60,8 +60,11 @@ git -C "$repo" config commit.gpgsign false
 git -C "$repo" config core.fsmonitor false
 mkdir -p "$repo/docs/render-reference" "$repo/crates/foo/src" \
          "$repo/crates/foo/shaders" "$repo/tools/api-surface/src" \
+         "$repo/apps/desktop-demo/robot-fixtures" \
          "$repo/.github/workflows"
+echo prose > "$repo/docs/notes.md"
 echo prose > "$repo/docs/guide.md"
+echo prose > "$repo/apps/desktop-demo/robot-fixtures/leetcode_daily_default.md"
 echo prose > "$repo/README.md"
 echo 'fn main() {}' > "$repo/crates/foo/src/lib.rs"
 echo 'fn helper() {}' > "$repo/crates/foo/src/helper.rs"
@@ -84,15 +87,22 @@ git -C "$repo" commit -qm base
 # Prose, the case the filter exists for. Nested and root-level both count:
 # TIME_WASTERS.md and AGENTS.md live at the root, and the `**/*.md` glob that
 # looks like the obvious filter does not match them.
-open_pr prose-nested; echo more >> "$repo/docs/guide.md"
+open_pr prose-nested; echo more >> "$repo/docs/notes.md"
 git -C "$repo" commit -qam .; land prose-nested true path "nested .md only"
 
 open_pr prose-root; echo more >> "$repo/README.md"
 git -C "$repo" commit -qam .; land prose-root true path "root-level .md only"
 
+# Markdown files that build.rs or robot fixtures read are not prose-only.
+open_pr guide-only; echo more >> "$repo/docs/guide.md"
+git -C "$repo" commit -qam .; land guide-only false path "compiled docs/guide.md"
+
+open_pr robot-fixture-md; echo more >> "$repo/apps/desktop-demo/robot-fixtures/leetcode_daily_default.md"
+git -C "$repo" commit -qam .; land robot-fixture-md false path "robot markdown fixture"
+
 # Everything a build can observe. Each of these must outvote the prose in the
 # same diff, so the mixed case carries a doc edit alongside the source edit.
-open_pr mixed; echo more >> "$repo/docs/guide.md"
+open_pr mixed; echo more >> "$repo/docs/notes.md"
 echo '// tweak' >> "$repo/crates/foo/src/lib.rs"
 git -C "$repo" commit -qam .; land mixed false path "mixed: one doc + one .rs"
 
@@ -188,7 +198,7 @@ check "step output written" "docs_only=false" "$(cat "$output_file")"
 # path-based case must now report `true`; one that still reports `false` is
 # passing for some unrelated reason and is not testing what it claims.
 mutant="$workdir/mutant.sh"
-sed 's|^        \*) emit false ;;$|        *) ;;|' "$detector" > "$mutant"
+sed 's|emit false ;;$|;;|' "$detector" > "$mutant"
 if cmp -s "$detector" "$mutant"; then
     echo "FAIL  mutation did not apply -- the predicate moved, update this test" >&2
     exit 1
