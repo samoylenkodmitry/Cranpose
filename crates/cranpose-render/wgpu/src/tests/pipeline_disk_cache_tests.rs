@@ -80,14 +80,16 @@ fn builds_already_written_do_not_wake_the_watcher() {
 
 #[test]
 fn concurrent_atomic_writes_to_one_cache_file_do_not_collide() {
-    let dir = std::env::temp_dir().join(format!(
-        "cranpose-pl-cache-race-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("unix epoch")
-            .as_nanos()
-    ));
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../target/test-output/pipeline-disk-cache")
+        .join(format!(
+            "race-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("unix epoch")
+                .as_nanos()
+        ));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let target = Arc::new(dir.join("pipeline-cache.bin"));
     let barrier = Arc::new(std::sync::Barrier::new(8));
@@ -125,5 +127,5 @@ fn concurrent_atomic_writes_to_one_cache_file_do_not_collide() {
         vec![std::ffi::OsString::from("pipeline-cache.bin")],
         "no leftover temp files should remain: {entries:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::remove_dir_all(&dir).expect("remove temp dir");
 }

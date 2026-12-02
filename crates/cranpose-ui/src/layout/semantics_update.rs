@@ -441,7 +441,7 @@ impl<'a> SemanticsUpdate<'a> {
         };
         let self_transformed = child_frame.transformed;
         self.saw_modal |= node.details().is_modal;
-        self.children(&mut node.children, first_child, child_frame)?;
+        self.children(&mut node.children, first_child, &child_frame)?;
         node.placement.subtree_transformed = self_transformed
             || node
                 .children
@@ -607,7 +607,7 @@ impl<'a> SemanticsUpdate<'a> {
         &mut self,
         children: &mut Vec<SemanticsNode>,
         first_child: usize,
-        frame: ChildFrame,
+        frame: &ChildFrame,
     ) -> Result<(), NodeError> {
         let end = self.child_stack.len();
         let mut held = HeldChildren::default();
@@ -625,7 +625,7 @@ impl<'a> SemanticsUpdate<'a> {
                     .position(|child| child.node_id == child_id)
                 {
                     held.extend(children.drain(kept..kept + offset));
-                    if self.child(child_id, peek, &frame, &mut children[kept], true)? {
+                    if self.child(child_id, peek, frame, &mut children[kept], true)? {
                         kept += 1;
                     } else {
                         children.remove(kept);
@@ -638,7 +638,7 @@ impl<'a> SemanticsUpdate<'a> {
             let taken = held.take(child_id);
             let known = taken.is_some();
             let mut child = taken.unwrap_or_default();
-            if self.child(child_id, peek, &frame, &mut child, known)? {
+            if self.child(child_id, peek, frame, &mut child, known)? {
                 if children.capacity() == 0 {
                     children.reserve_exact((end - index).min(4));
                 }

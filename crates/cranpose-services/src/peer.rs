@@ -192,18 +192,20 @@ impl PeerServer {
                     }
                     let Ok(mut stream) = stream else { continue };
                     let Some(slot) = ConnectionSlot::try_acquire(&active) else {
-                        let _ = stream.set_nonblocking(true);
-                        let _ = write_status(&mut stream, 503, "Service Unavailable");
+                        drop(stream.set_nonblocking(true));
+                        drop(write_status(&mut stream, 503, "Service Unavailable"));
                         continue;
                     };
                     let token = token.clone();
                     let resolver = Arc::clone(&resolver);
-                    let _ = std::thread::Builder::new()
-                        .name("cranpose-peer-conn".to_string())
-                        .spawn(move || {
-                            let _slot = slot;
-                            let _ = handle_connection(stream, &token, &resolver);
-                        });
+                    drop(
+                        std::thread::Builder::new()
+                            .name("cranpose-peer-conn".to_string())
+                            .spawn(move || {
+                                let _slot = slot;
+                                drop(handle_connection(stream, &token, &resolver));
+                            }),
+                    );
                 }
             })
             .map_err(|error| PeerError::Io(error.to_string()))?;
@@ -225,7 +227,7 @@ impl PeerServer {
 impl Drop for PeerServer {
     fn drop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
-        let _ = TcpStream::connect(wake_addr(self.addr));
+        drop(TcpStream::connect(wake_addr(self.addr)));
     }
 }
 

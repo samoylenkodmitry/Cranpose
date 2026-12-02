@@ -162,17 +162,18 @@ impl MeasurePolicy for FlowMeasurePolicy {
 
         let density = scope.density();
         let snapped = density > 0.0 && density.is_finite();
+        let unit = density.to_bits() == 1.0_f32.to_bits();
         let to_px = |value: f32| {
             if !snapped {
                 value
-            } else if density == 1.0 {
+            } else if unit {
                 whole::floor(value + 0.5)
             } else {
                 whole::floor(value * density + 0.5)
             }
         };
         let from_px = |pixels: f32| {
-            if !snapped || density == 1.0 {
+            if !snapped || unit {
                 pixels
             } else {
                 pixels / density

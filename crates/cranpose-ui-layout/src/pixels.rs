@@ -22,12 +22,14 @@ pub fn round_to_grid(value: f32, density: f32) -> f32 {
     from_px(to_whole_px(value, density), density)
 }
 
+const UNIT_DENSITY_BITS: u32 = 1.0_f32.to_bits();
+
 // `value` in whole device pixels at a finite positive `density`, exact halves
 // up as Kotlin's `roundToInt` rounds them. An infinite or NaN length comes out
 // as it went in, with no test of its own; at density 1 the scale changes no bit.
 #[inline]
 pub(crate) fn to_whole_px(value: f32, density: f32) -> f32 {
-    if density == 1.0 {
+    if density.to_bits() == UNIT_DENSITY_BITS {
         whole::floor(value + 0.5)
     } else {
         whole::floor(value * density + 0.5)
@@ -37,7 +39,7 @@ pub(crate) fn to_whole_px(value: f32, density: f32) -> f32 {
 // Device pixels back in layout points at a finite positive `density`.
 #[inline]
 pub(crate) fn from_px(pixels: f32, density: f32) -> f32 {
-    if density == 1.0 {
+    if density.to_bits() == UNIT_DENSITY_BITS {
         pixels
     } else {
         pixels / density
@@ -55,7 +57,7 @@ pub fn ceil_to_px(value: f32, density: f32) -> f32 {
 
 /// [`ceil_to_px`] at a density known to be finite and positive.
 pub fn ceil_to_grid(value: f32, density: f32) -> f32 {
-    if density == 1.0 {
+    if density.to_bits() == UNIT_DENSITY_BITS {
         return whole::ceil(value);
     }
     let scaled = value * density;

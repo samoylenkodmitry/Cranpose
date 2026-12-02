@@ -7,12 +7,14 @@
 // entry under a key replaces an earlier one.
 
 use std::{
+    ffi::OsStr,
     fs::{File, OpenOptions},
     hash::{Hash, Hasher},
     io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
     thread::JoinHandle,
@@ -231,6 +233,17 @@ struct Written {
     total: u64,
 }
 
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+// A sibling staging path unique to this process and call, so concurrent
+// atomic writes to `path` never collide before rename.
+pub(crate) fn unique_temp_path(path: &Path) -> PathBuf {
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let name = path.file_name().and_then(OsStr::to_str).unwrap_or("cache");
+    path.with_file_name(format!("{name}.{pid}.{seq}.tmp"))
+}
+
 // Replaces the file with `drawn` and with the outputs it kept that this
 // launch `used` or drew, or that a recent launch used, the most recent
 // first while they fit.
@@ -242,7 +255,7 @@ fn replace(
 ) -> std::io::Result<Written> {
     static REPLACE_LOCK: Mutex<()> = Mutex::new(());
     let _guard = REPLACE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let tmp = crate::pipeline_disk_cache::unique_temp_path(path);
+    let tmp = unique_temp_path(path);
     let result = (|| -> std::io::Result<Written> {
         let mut writer = BufWriter::new(File::create(&tmp)?);
         writer.write_all(MAGIC)?;
@@ -273,7 +286,7 @@ fn replace(
         })
     })();
     if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        drop(std::fs::remove_file(&tmp));
     }
     result
 }

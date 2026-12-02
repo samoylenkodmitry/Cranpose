@@ -1,11 +1,10 @@
 use std::{
-    ffi::OsStr,
     hash::Hasher,
     io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
 };
 
@@ -287,17 +286,6 @@ fn file_bytes<'a>(
 }
 
 static PERSIST_LOCK: Mutex<()> = Mutex::new(());
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-pub(crate) fn unique_temp_path(path: &Path) -> PathBuf {
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let name = path
-        .file_name()
-        .and_then(OsStr::to_str)
-        .unwrap_or("pipeline-cache");
-    path.with_file_name(format!("{name}.{pid}.{seq}.tmp"))
-}
 
 fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = std::fs::File::create(path)?;
@@ -308,9 +296,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = unique_temp_path(path);
+    let tmp = crate::kept_pixels_file::unique_temp_path(path);
     if let Err(error) = write_file(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)) {
-        let _ = std::fs::remove_file(&tmp);
+        drop(std::fs::remove_file(&tmp));
         return Err(error);
     }
     Ok(())
