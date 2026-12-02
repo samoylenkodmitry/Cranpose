@@ -8,8 +8,9 @@ use cranpose_ui_graphics::RenderEffect;
 use super::{
     ChildFrame, CompositeSource, DeviceRect, FrameExecutor, LayerPass, Resolved, ResolvedComposite,
     SourceDecision, SurfacePlan, SurfaceRender, Window, child_surface_bound, clip_to_placeholder,
-    composites_nothing, draws_nothing,
+    composite_z, composites_nothing, draws_nothing,
     effect_batch::{EffectOutcome, EffectWork},
+    ensure_sorted_by_key,
     flat_children::{SurfaceBatchMember, can_read_atlas_surface},
     shader_layers::{ShaderPlace, shader_only_place},
 };
@@ -576,7 +577,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         }
                         child_pixels = child_pixels.with(&node_pixels[sub_id]);
                     }
-                    composites.sort_by_key(|composite| composite.z_index);
+                    ensure_sorted_by_key(&mut composites, composite_z);
                     batch.push(SurfaceBatchMember {
                         index: id,
                         child: node.child,

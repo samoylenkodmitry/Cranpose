@@ -11,7 +11,7 @@ use cranpose_ui_graphics::{MAX_SUBSTRATES, Rect, RenderEffect, RenderHash, Runti
 use super::{
     AtlasPacker, AtlasPlacement, BatchedEffect, ChildFrame, CompositeSlot, CompositeSource,
     DeviceRect, FrameExecutor, ResolvedComposite, ResolvedCompositeKind, SurfaceRender,
-    flat_children::batched_foreground_effect, grid_rounded_mask, layer_pixel_rect,
+    flat_children::batched_foreground_effect, grid_rounded_mask, layer_pixel_rect, pack_sizes,
     projected_child_composite, square_width,
 };
 use crate::{
@@ -89,7 +89,48 @@ struct PureBlurAtlasCtx<'a> {
 }
 
 type EffectCacheKey = (NodeId, LayerRasterCacheKey);
+type AdmittedEffect = (usize, Option<EffectCacheKey>);
 type PackedEffectSlot = (usize, Option<EffectCacheKey>, AtlasPlacement);
+
+fn split_effect_storage(
+    admitted: Vec<AdmittedEffect>,
+    copy_free: UploadMode,
+) -> [(Vec<AdmittedEffect>, EffectAtlasStorage); 2] {
+    if copy_free == UploadMode::Mapped {
+        let mut kept = Vec::new();
+        let mut transient = Vec::new();
+        for item in admitted {
+            if item.1.is_some() {
+                kept.push(item);
+            } else {
+                transient.push(item);
+            }
+        }
+        [
+            (kept, EffectAtlasStorage::KeptInPlace),
+            (transient, EffectAtlasStorage::Transient),
+        ]
+    } else {
+        [
+            (Vec::new(), EffectAtlasStorage::KeptInPlace),
+            (admitted, EffectAtlasStorage::Transient),
+        ]
+    }
+}
+
+fn atlas_effect_members(
+    members_in: &[(usize, Option<EffectCacheKey>)],
+    slots: &[Option<AtlasPlacement>],
+    atlas_idx: usize,
+) -> Vec<PackedEffectSlot> {
+    let mut members = Vec::new();
+    for (&(i, cache), &slot) in members_in.iter().zip(slots) {
+        if let Some(slot) = slot.filter(|s| s.atlas == atlas_idx) {
+            members.push((i, cache, slot));
+        }
+    }
+    members
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct ShaderAtlasSlot<'a> {
@@ -374,32 +415,28 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn run_foreground_blur_batches(
         &mut self,
         work: &[EffectWork<'_>],
-        mut blurs: Vec<BlurWorkItem>,
+        mut remaining: Vec<BlurWorkItem>,
         shaders: &mut Vec<ShaderWorkItem>,
         outcomes: &mut [Option<EffectOutcome>],
     ) -> Result<(), String> {
-        if blurs.is_empty() {
-            return Ok(());
-        }
-        blurs
-            .sort_by_key(|item| Rc::as_ptr(&work[item.work_index].surface.source.texture) as usize);
-        let mut start = 0;
-        while start < blurs.len() {
-            let source_ptr = Rc::as_ptr(&work[blurs[start].work_index].surface.source.texture);
-            let mut end = start + 1;
-            while end < blurs.len()
-                && Rc::as_ptr(&work[blurs[end].work_index].surface.source.texture) == source_ptr
-            {
-                end += 1;
+        while !remaining.is_empty() {
+            let source_ptr = Rc::as_ptr(&work[remaining[0].work_index].surface.source.texture);
+            let mut group = Vec::with_capacity(remaining.len());
+            let mut rest = Vec::new();
+            for item in remaining {
+                if Rc::as_ptr(&work[item.work_index].surface.source.texture) == source_ptr {
+                    group.push(item);
+                } else {
+                    rest.push(item);
+                }
             }
-            let group = &blurs[start..end];
+            remaining = rest;
             let needs_region = group
                 .iter()
                 .any(|item| work[item.work_index].surface.region.is_some());
             if group.len() >= 2 || needs_region {
-                self.encode_blur_source_group(work, group, shaders, outcomes)?;
+                self.encode_blur_source_group(work, &group, shaders, outcomes)?;
             }
-            start = end;
         }
         Ok(())
     }
@@ -444,16 +481,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 (i, decision)
             })
             .collect();
-        let copy_free = self.renderer.copy_free == UploadMode::Mapped;
-        let (kept, transient): (Vec<_>, Vec<_>) = if copy_free {
-            admitted.into_iter().partition(|(_, cache)| cache.is_some())
-        } else {
-            (Vec::new(), admitted)
-        };
-        for (sub, storage) in [
-            (kept, EffectAtlasStorage::KeptInPlace),
-            (transient, EffectAtlasStorage::Transient),
-        ] {
+        for (sub, storage) in split_effect_storage(admitted, self.renderer.copy_free) {
             if !sub.is_empty() {
                 self.encode_pure_blur_atlas(work, &source_atlas, group, &sub, storage, outcomes)?;
             }
@@ -577,37 +605,31 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         outcomes: &mut [Option<EffectOutcome>],
     ) -> Result<(), String> {
         let limit = self.renderer.surface_atlases.limit();
-        let raw_indices: Vec<usize> = members_in.iter().map(|&(i, _)| i).collect();
-        let dest_sizes = raw_indices.iter().map(|&i| group[i].surface_size);
+        let dest_sizes: Vec<(u32, u32)> = members_in
+            .iter()
+            .map(|&(i, _)| group[i].surface_size)
+            .collect();
         let dest_shelf = match storage {
-            EffectAtlasStorage::KeptInPlace => square_width(dest_sizes, limit),
-            EffectAtlasStorage::Transient => {
-                self.renderer.surface_atlases.shelf_width(dest_sizes, limit)
-            }
+            EffectAtlasStorage::KeptInPlace => square_width(&dest_sizes, limit),
+            EffectAtlasStorage::Transient => self
+                .renderer
+                .surface_atlases
+                .shelf_width(&dest_sizes, limit),
         };
-        let (dest_packer, dest_slots) =
-            pack_sizes(&raw_indices, |i| group[i].surface_size, limit, dest_shelf);
+        let (dest_packer, dest_slots) = pack_sizes(&dest_sizes, limit, dest_shelf);
         let dest_atlases = self.acquire_effect_atlases(&dest_packer, limit, storage);
 
         for (atlas_idx, dest_atlas) in dest_atlases.iter().enumerate() {
-            let members: Vec<PackedEffectSlot> = members_in
-                .iter()
-                .copied()
-                .zip(dest_slots.iter().copied())
-                .filter_map(|((i, cache), slot)| {
-                    Some((i, cache, slot.filter(|s| s.atlas == atlas_idx)?))
-                })
-                .collect();
+            let members = atlas_effect_members(members_in, &dest_slots, atlas_idx);
             if members.is_empty() {
                 continue;
             }
-            let scratch_shelf = square_width(
-                members.iter().map(|&(i, _, _)| group[i].scratch_size),
-                limit,
-            );
-            let member_ids: Vec<usize> = members.iter().map(|&(i, _, _)| i).collect();
-            let (scratch_packer, scratch_slots) =
-                pack_sizes(&member_ids, |i| group[i].scratch_size, limit, scratch_shelf);
+            let scratch_sizes: Vec<(u32, u32)> = members
+                .iter()
+                .map(|&(i, _, _)| group[i].scratch_size)
+                .collect();
+            let scratch_shelf = square_width(&scratch_sizes, limit);
+            let (scratch_packer, scratch_slots) = pack_sizes(&scratch_sizes, limit, scratch_shelf);
             let ctx = PureBlurAtlasCtx {
                 work,
                 source_atlas,
@@ -639,8 +661,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     ) -> Result<(), String> {
         let source_atlas = Rc::clone(&work[group[indices[0]].work_index].surface.source.texture);
         let limit = self.renderer.surface_atlases.limit();
-        let shelf = square_width(indices.iter().map(|&i| group[i].scratch_size), limit);
-        let (packer, slots) = pack_sizes(indices, |i| group[i].scratch_size, limit, shelf);
+        let sizes: Vec<(u32, u32)> = indices.iter().map(|&i| group[i].scratch_size).collect();
+        let (packer, slots) = pack_sizes(&sizes, limit, square_width(&sizes, limit));
         for (atlas_idx, atlas_spec) in packer.atlases.iter().enumerate() {
             let (sw, sh) = atlas_spec.padded_size(limit);
             let scratch = self.acquire_transient("Foreground Chain Blur Scratch", sw, sh);
@@ -744,16 +766,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .enumerate()
             .map(|(i, item)| (i, self.admit_effect_cache(item.cache_key, item.dest_size)))
             .collect();
-        let copy_free = self.renderer.copy_free == UploadMode::Mapped;
-        let (kept, transient): (Vec<_>, Vec<_>) = if copy_free {
-            admitted.into_iter().partition(|(_, cache)| cache.is_some())
-        } else {
-            (Vec::new(), admitted)
-        };
-        for (members, storage) in [
-            (kept, EffectAtlasStorage::KeptInPlace),
-            (transient, EffectAtlasStorage::Transient),
-        ] {
+        for (members, storage) in split_effect_storage(admitted, self.renderer.copy_free) {
             if !members.is_empty() {
                 self.encode_foreground_shader_atlas(work, shaders, &members, storage, outcomes)?;
             }
@@ -770,26 +783,21 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         outcomes: &mut [Option<EffectOutcome>],
     ) -> Result<(), String> {
         let limit = self.renderer.surface_atlases.limit();
-        let raw_indices: Vec<usize> = members_in.iter().map(|&(i, _)| i).collect();
-        let sizes = raw_indices.iter().map(|&i| shaders[i].dest_size);
+        let sizes: Vec<(u32, u32)> = members_in
+            .iter()
+            .map(|&(i, _)| shaders[i].dest_size)
+            .collect();
         let shelf = match storage {
-            EffectAtlasStorage::KeptInPlace => square_width(sizes, limit),
+            EffectAtlasStorage::KeptInPlace => square_width(&sizes, limit),
             EffectAtlasStorage::Transient => {
-                self.renderer.surface_atlases.shelf_width(sizes, limit)
+                self.renderer.surface_atlases.shelf_width(&sizes, limit)
             }
         };
-        let (packer, slots) = pack_sizes(&raw_indices, |i| shaders[i].dest_size, limit, shelf);
+        let (packer, slots) = pack_sizes(&sizes, limit, shelf);
         let atlases = self.acquire_effect_atlases(&packer, limit, storage);
 
         for (atlas_idx, atlas) in atlases.iter().enumerate() {
-            let members: Vec<PackedEffectSlot> = members_in
-                .iter()
-                .copied()
-                .zip(slots.iter().copied())
-                .filter_map(|((i, cache), slot)| {
-                    Some((i, cache, slot.filter(|s| s.atlas == atlas_idx)?))
-                })
-                .collect();
+            let members = atlas_effect_members(members_in, &slots, atlas_idx);
             if members.is_empty() {
                 continue;
             }
@@ -968,21 +976,4 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
         }
     }
-}
-
-pub(super) fn pack_sizes(
-    indices: &[usize],
-    size_of: impl Fn(usize) -> (u32, u32),
-    limit: u32,
-    shelf_width: u32,
-) -> (AtlasPacker, Vec<Option<AtlasPlacement>>) {
-    let mut packer = AtlasPacker::new(limit).with_shelf_width(shelf_width);
-    let mut order: Vec<usize> = (0..indices.len()).collect();
-    order.sort_by_key(|&pos| std::cmp::Reverse(size_of(indices[pos]).1));
-    let mut slots: Vec<Option<AtlasPlacement>> = vec![None; indices.len()];
-    for pos in order {
-        let (width, height) = size_of(indices[pos]);
-        slots[pos] = packer.place(width, height);
-    }
-    (packer, slots)
 }

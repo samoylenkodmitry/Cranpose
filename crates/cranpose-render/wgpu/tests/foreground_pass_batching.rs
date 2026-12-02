@@ -473,18 +473,21 @@ fn nested_isolated_foreground_layers_follow_dependency_levels_not_layer_count() 
         first.pass_count
     );
 
-    // Copied-upload backends (such as Vulkan) admit shared-atlas surfaces on
-    // frame 1 and hit the cache from frame 2; mapped-upload backends hit on
-    // frame 1. Every admission frame stays within the same 2-level pass bound.
-    support::capture_graph(&mut renderer, &graph, WIDTH, HEIGHT);
-    let second = renderer
-        .last_frame_stats()
-        .expect("second nested frame stats");
-    assert!(
-        second.pass_count <= max_passes,
-        "admission frame should stay within <= {max_passes} passes (baseline={baseline} + 2), got {} ({second:?})",
-        second.pass_count
-    );
+    // Copied-upload backends (such as Vulkan) use `AdmissionGate::copied_out_of_atlas`
+    // (`patience = 2`), so they observe on frames 0-1, admit on frame 2, and hit
+    // cache from frame 3; mapped-upload backends hit on frame 1. Every warmup
+    // frame stays within the same 2-level pass bound.
+    for frame_idx in 1..=2 {
+        support::capture_graph(&mut renderer, &graph, WIDTH, HEIGHT);
+        let warmup = renderer
+            .last_frame_stats()
+            .expect("warmup nested frame stats");
+        assert!(
+            warmup.pass_count <= max_passes,
+            "warmup frame {frame_idx} should stay within <= {max_passes} passes (baseline={baseline} + 2), got {} ({warmup:?})",
+            warmup.pass_count
+        );
+    }
 
     support::capture_graph(&mut renderer, &graph, WIDTH, HEIGHT);
     let steady = renderer.last_frame_stats().expect("steady nested stats");

@@ -4,15 +4,15 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use cranpose_core::collections::map::HashMap;
 use cranpose_render_common::{graph::CachePolicy, raster_cache::LayerRasterCacheKey};
 use cranpose_ui_graphics::{RenderEffect, RuntimeShader};
 
 use super::{
     AtlasPlacement, CompositeSlot, CompositeSource, DeviceRect, FrameExecutor, Resolved,
     ResolvedComposite, TRANSPARENT_SOURCE,
-    effect_batch::{EffectAtlasStorage, ShaderAtlasSlot, pack_sizes, shader_atlas_batch_item},
+    effect_batch::{EffectAtlasStorage, ShaderAtlasSlot, shader_atlas_batch_item},
     foreground_batch::{FgNode, FgNodeKind},
+    pack_sizes,
     shader_layers::{ShaderPlace, ShaderPlacement, composite_kept_shader, kept_shader_key},
     square_width,
 };
@@ -45,13 +45,13 @@ struct FilledShader {
 struct ShaderOnlyCandidate {
     node_id: usize,
     key: LayerRasterCacheKey,
+    fill_idx: usize,
     is_duplicate: bool,
 }
 
 #[derive(Default)]
 struct FillPlan<'a> {
     fills: Vec<KeptShaderFill<'a>>,
-    seen: HashMap<LayerRasterCacheKey, usize>,
     candidates: Vec<ShaderOnlyCandidate>,
     planned_pixels: u64,
 }
@@ -94,7 +94,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             let FgNodeKind::ShaderOnly(place) = &node.kind else {
                 continue;
             };
-            let Some(entry) = filled.get(&candidate.key) else {
+            let Some(entry) = filled.get(candidate.fill_idx).and_then(Option::as_ref) else {
                 continue;
             };
             if candidate.is_duplicate {
@@ -201,10 +201,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         nested_slot: &mut Option<ResolvedComposite>,
         plan: &mut FillPlan<'a>,
     ) {
-        if plan.seen.contains_key(&key) {
+        if let Some(fill_idx) = plan.fills.iter().position(|fill| fill.key == key) {
             plan.candidates.push(ShaderOnlyCandidate {
                 node_id: id,
                 key,
+                fill_idx,
                 is_duplicate: true,
             });
             return;
@@ -224,7 +225,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
             return;
         }
-        plan.seen.insert(key, plan.fills.len());
+        let fill_idx = plan.fills.len();
         plan.planned_pixels = plan.planned_pixels.saturating_add(pixels);
         plan.fills.push(KeptShaderFill {
             key,
@@ -236,6 +237,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         plan.candidates.push(ShaderOnlyCandidate {
             node_id: id,
             key,
+            fill_idx,
             is_duplicate: false,
         });
     }
@@ -298,30 +300,29 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn encode_kept_shader_atlas(
         &mut self,
         fills: &[KeptShaderFill<'_>],
-    ) -> Result<HashMap<LayerRasterCacheKey, FilledShader>, String> {
+    ) -> Result<Vec<Option<FilledShader>>, String> {
         let limit = self.renderer.surface_atlases.limit();
-        let indices: Vec<usize> = (0..fills.len()).collect();
         let storage = if self.renderer.copy_free == UploadMode::Mapped {
             EffectAtlasStorage::KeptInPlace
         } else {
             EffectAtlasStorage::Transient
         };
-        let sizes = fills.iter().map(|fill| fill.size);
+        let sizes: Vec<(u32, u32)> = fills.iter().map(|fill| fill.size).collect();
         let shelf_width = match storage {
-            EffectAtlasStorage::KeptInPlace => square_width(sizes, limit),
+            EffectAtlasStorage::KeptInPlace => square_width(&sizes, limit),
             EffectAtlasStorage::Transient => {
-                self.renderer.surface_atlases.shelf_width(sizes, limit)
+                self.renderer.surface_atlases.shelf_width(&sizes, limit)
             }
         };
-        let (packer, slots) = pack_sizes(&indices, |i| fills[i].size, limit, shelf_width);
+        let (packer, slots) = pack_sizes(&sizes, limit, shelf_width);
         let atlases = self.acquire_effect_atlases(&packer, limit, storage);
 
-        let mut results: HashMap<LayerRasterCacheKey, FilledShader> = HashMap::default();
+        let mut results: Vec<Option<FilledShader>> = vec![None; fills.len()];
         for (atlas_idx, atlas) in atlases.iter().enumerate() {
-            let members: Vec<(usize, AtlasPlacement)> = indices
+            let members: Vec<(usize, AtlasPlacement)> = slots
                 .iter()
                 .copied()
-                .zip(slots.iter().copied())
+                .enumerate()
                 .filter_map(|(i, slot)| Some((i, slot.filter(|s| s.atlas == atlas_idx)?)))
                 .collect();
             if members.is_empty() {
@@ -359,7 +360,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             for (i, slot) in members {
                 let fill = &fills[i];
                 let retained = self.retain_kept_shader_slot(atlas, slot, fill, storage, &held);
-                results.insert(fill.key, retained);
+                results[i] = Some(retained);
             }
         }
         Ok(results)
