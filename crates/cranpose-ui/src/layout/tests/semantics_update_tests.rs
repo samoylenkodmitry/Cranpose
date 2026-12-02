@@ -208,8 +208,16 @@ impl Scroller {
     }
 
     fn stack(&mut self, children: &[NodeId]) -> Result<NodeId, NodeError> {
+        self.stack_with_modifier(Modifier::empty(), children)
+    }
+
+    fn stack_with_modifier(
+        &mut self,
+        modifier: Modifier,
+        children: &[NodeId],
+    ) -> Result<NodeId, NodeError> {
         let mut stack = LayoutNode::new(
-            Modifier::empty(),
+            modifier,
             Rc::new(ScrolledStackPolicy {
                 offset: Rc::new(Cell::new(0.0)),
             }),
@@ -837,4 +845,79 @@ impl MeasurePolicy for GrowingLeafPolicy {
     fn max_intrinsic_height(&self, _measurables: Measurables<'_>, _width: f32) -> f32 {
         self.height.get()
     }
+}
+
+#[test]
+fn incremental_update_resets_descendant_bounds_when_layer_rotation_returns_to_zero()
+-> Result<(), NodeError> {
+    let _app_context = crate::render_state::app_context_test_scope();
+    let mut scroller = Scroller::new();
+    let angle = Rc::new(Cell::new(10.0_f32));
+    let angle_reader = Rc::clone(&angle);
+    let top = scroller.labelled_row("Top");
+    let grandchild = scroller.labelled_row("Grandchild");
+    let inner = scroller.stack(&[top, grandchild])?;
+    let rotated = scroller.stack_with_modifier(
+        Modifier::empty().graphics_layer(move || cranpose_ui_graphics::GraphicsLayer {
+            rotation_z: angle_reader.get(),
+            ..cranpose_ui_graphics::GraphicsLayer::DEFAULT
+        }),
+        &[inner],
+    )?;
+    scroller.set_children(&[rotated])?;
+    scroller.relayout()?;
+    scroller.update()?;
+
+    let rotated_bounds =
+        scroller.tree.as_ref().expect("tree").root().children[0].children[0].children[1].bounds;
+    assert!(
+        rotated_bounds.x.abs() > 0.1,
+        "rotated grandchild should shift in x: {rotated_bounds:?}"
+    );
+
+    // Live layer resets to identity without relayout: update() verifies exact match with fresh build.
+    angle.set(0.0);
+    scroller.update()?;
+    let reset_bounds =
+        scroller.tree.as_ref().expect("tree").root().children[0].children[0].children[1].bounds;
+    assert_eq!((reset_bounds.x, reset_bounds.y), (0.0, ROW_HEIGHT));
+    Ok(())
+}
+
+#[test]
+fn incremental_update_recomputes_static_rotated_subtree_when_ancestor_scrolls()
+-> Result<(), NodeError> {
+    let _app_context = crate::render_state::app_context_test_scope();
+    let mut scroller = Scroller::new();
+    let first = scroller.labelled_row("First");
+    let second = scroller.labelled_row("Second");
+    let rotated = scroller.stack_with_modifier(
+        Modifier::empty().graphics_layer_value(cranpose_ui_graphics::GraphicsLayer {
+            rotation_z: 10.0,
+            ..cranpose_ui_graphics::GraphicsLayer::DEFAULT
+        }),
+        &[first, second],
+    )?;
+    scroller.set_children(&[rotated])?;
+    scroller.relayout()?;
+    scroller.update()?;
+
+    scroller.offset.set(25.0);
+    scroller.relayout()?;
+    scroller.update()?;
+
+    let measured = measure_layout_with_options(
+        &mut scroller.applier,
+        scroller.root,
+        Size::new(100.0, 100.0),
+        MeasureLayoutOptions {
+            collect_semantics: true,
+            build_layout_tree: false,
+        },
+    )?;
+    let live_tree = measured.semantics_tree().expect("live semantics tree");
+    let fresh = build_semantics_tree_from_applier(&mut scroller.applier, scroller.root)?
+        .expect("fresh semantics tree");
+    assert_eq!(outline(live_tree.root()), outline(fresh.root()));
+    Ok(())
 }

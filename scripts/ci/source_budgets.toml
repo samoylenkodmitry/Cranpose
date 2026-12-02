@@ -3,7 +3,7 @@
 # removes the cause (`just source-budgets-lower`).
 
 [counts]
-too_many_arguments = 10
+too_many_arguments = 9
 private_docs = 11817
 for_test_fns = 38
 cranpose_env_names = 76
@@ -66,7 +66,7 @@ limit = 1000
 "crates/cranpose-testing/src/robot_helpers.rs" = 1430
 "crates/cranpose-ui-graphics/src/geometry.rs" = 1860
 "crates/cranpose-ui-graphics/src/record.rs" = 1702
-"crates/cranpose-ui/src/layout/mod.rs" = 2150
+"crates/cranpose-ui/src/layout/mod.rs" = 2064
 "crates/cranpose-ui/src/modifier/scroll.rs" = 1112
 "crates/cranpose-ui/src/modifier_nodes.rs" = 1161
 "crates/cranpose-ui/src/render_state.rs" = 1284

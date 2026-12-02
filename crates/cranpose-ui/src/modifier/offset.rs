@@ -201,6 +201,11 @@ impl OffsetPxNode {
         &self.layer
     }
 
+    pub(crate) fn offset_resolver(&self) -> Rc<dyn Fn() -> Point> {
+        let mirror = self.rtl_aware && self.layout_direction.is_rtl();
+        resolved_offset(Rc::clone(&self.offset), mirror)
+    }
+
     pub(crate) fn set_layout_direction(&mut self, direction: LayoutDirection) {
         if self.layout_direction != direction {
             self.layout_direction = direction;
@@ -215,6 +220,13 @@ impl OffsetPxNode {
         self.layer
             .set_lazy(translation(Rc::clone(&self.offset), mirror));
     }
+}
+
+fn resolved_offset(offset: Rc<dyn Fn() -> Point>, mirror: bool) -> Rc<dyn Fn() -> Point> {
+    Rc::new(move || {
+        let offset = offset();
+        Point::new(if mirror { -offset.x } else { offset.x }, offset.y)
+    })
 }
 
 fn translation(offset: Rc<dyn Fn() -> Point>, mirror: bool) -> Rc<dyn Fn() -> GraphicsLayer> {

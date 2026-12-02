@@ -453,8 +453,12 @@ fn collect_draw_node(
         collect_draw_closures(draw_node, site, slices);
     }
 
-    let layer_node = as_kind::<GraphicsLayerNode>(any, kind)
-        .or_else(|| as_kind::<OffsetPxNode>(any, kind).map(OffsetPxNode::layer));
+    let offset_node = as_kind::<OffsetPxNode>(any, kind);
+    let layer_node =
+        as_kind::<GraphicsLayerNode>(any, kind).or_else(|| offset_node.map(OffsetPxNode::layer));
+    if let Some(offset_node) = offset_node {
+        slices.push_placement_offset(offset_node.offset_resolver());
+    }
     if let Some(layer_node) = layer_node {
         slices.push_graphics_layer(
             layer_node.layer_snapshot(),
