@@ -1,13 +1,26 @@
 //! Alignment utilities for positioning content
 
-use crate::round_to_px;
+use cranpose_ui_graphics::whole;
+
+use crate::pixels::{from_px, to_whole_px};
 
 /// Compose's `BiasAlignment`: the offset that puts `child` at `bias` of
 /// `available` (-1 the start, 0 the middle, 1 the end), on a whole device
 /// pixel of `density` as Kotlin's `roundToInt` rounds it, and before the
 /// start when the child is the larger.
 pub fn bias_offset(bias: f32, available: f32, child: f32, density: f32) -> f32 {
-    round_to_px((available - child) / 2.0 * (1.0 + bias), density)
+    if density <= 0.0 || !density.is_finite() {
+        return (available - child) / 2.0 * (1.0 + bias);
+    }
+    // Snap both extents to whole device pixels before subtracting so an odd
+    // pixel difference halved at a fractional density (such as 1.75) stays an
+    // exact `.5` instead of losing a ULP and flooring down.
+    let available_px = to_whole_px(available, density);
+    let child_px = to_whole_px(child, density);
+    from_px(
+        whole::floor((available_px - child_px) * 0.5 * (1.0 + bias) + 0.5),
+        density,
+    )
 }
 
 /// Alignment across both axes used for positioning content within a box.

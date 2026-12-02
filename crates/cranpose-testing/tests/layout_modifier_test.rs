@@ -17,7 +17,7 @@ use cranpose_ui::{
 
 // A modifier that adds `extra` around its content's height, half above.
 fn taller(modifier: Modifier, extra: impl Fn() -> f32 + 'static) -> Modifier {
-    modifier.layout(move |measurable, constraints| {
+    modifier.layout(move |_scope, measurable, constraints| {
         let extra = extra();
         let placeable = measurable.measure(constraints);
         LayoutModifierMeasureResult::new(

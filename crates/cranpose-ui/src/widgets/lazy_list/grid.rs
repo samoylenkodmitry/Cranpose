@@ -16,6 +16,7 @@ use cranpose_foundation::lazy::{
     LazyListMeasureResult, LazyListMeasuredItem, LazyListState, SmallOffsetVec,
     measure_lazy_list_with_beyond_bounds_policy, rememberLazyListStateWithPosition,
 };
+use cranpose_ui_graphics::whole;
 use cranpose_ui_layout::{Axis, LinearArrangement, MeasureScope as _};
 
 use super::{
@@ -42,13 +43,20 @@ pub enum GridCells {
 
 impl GridCells {
     /// The number of columns in `available` width with `spacing` between them.
-    pub(super) fn columns(self, available: f32, spacing: f32) -> usize {
+    pub(super) fn columns(self, available: f32, spacing: f32, density: f32) -> usize {
         match self {
             Self::Fixed(columns) => columns.max(1),
-            Self::Adaptive(size) | Self::FixedSize(size) if size + spacing > 0.0 => {
-                (((available + spacing) / (size + spacing)).floor() as usize).max(1)
+            Self::Adaptive(size) | Self::FixedSize(size) => {
+                let density = density.max(f32::EPSILON);
+                let available = whole::floor(available.max(0.0) * density + 0.5);
+                let spacing = whole::floor(spacing.max(0.0) * density + 0.5);
+                let size = whole::floor(size.max(0.0) * density + 0.5);
+                if size + spacing > 0.0 {
+                    (((available + spacing) / (size + spacing)).floor() as usize).max(1)
+                } else {
+                    1
+                }
             }
-            Self::Adaptive(_) | Self::FixedSize(_) => 1,
         }
     }
 
@@ -595,8 +603,12 @@ pub(super) struct CellSizes {
 impl CellSizes {
     pub(super) fn new(available: f32, columns: usize, spacing: f32, density: f32) -> Self {
         let density = density.max(f32::EPSILON);
-        let spacing = (spacing * density).round();
-        let cells = ((available * density).floor() - spacing * (columns - 1) as f32).max(0.0);
+        let spacing = whole::floor(spacing.max(0.0) * density + 0.5);
+        // `available` is a device-pixel count divided by `density`, which at
+        // fractional densities can scale back a hair below the integer count;
+        // round to the nearest pixel rather than flooring away a whole pixel.
+        let available = whole::floor(available.max(0.0) * density + 0.5);
+        let cells = (available - spacing * (columns - 1) as f32).max(0.0);
         let base = (cells / columns as f32).floor();
         Self {
             base,
@@ -609,7 +621,7 @@ impl CellSizes {
     /// The sizes with every column `size` logical pixels wide, when they
     /// would be wider: the width left over stays empty at the end.
     fn at_most(self, size: f32) -> Self {
-        let size = (size * self.density).round();
+        let size = whole::floor(size.max(0.0) * self.density + 0.5);
         if size >= self.base {
             return self;
         }
@@ -774,7 +786,8 @@ pub(super) fn measure_grid_viewport(
 ) -> (LazyListMeasureResult, usize) {
     let state = context.state;
     let available = frame.item_cross_axis_size;
-    let columns = grid.cells.columns(available, grid.spacing);
+    let density = scope.density();
+    let columns = grid.cells.columns(available, grid.spacing, density);
     if !grid.lines.borrow().built_for(content, columns) {
         let pending = grid.lines.borrow().pending.take();
         *grid.lines.borrow_mut() = GridLines::new(content, columns);

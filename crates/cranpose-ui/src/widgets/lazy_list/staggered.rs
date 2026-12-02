@@ -12,7 +12,7 @@ use cranpose_foundation::lazy::{
     LazyListState, LazyStaggeredItemSource, StaggeredGridMeasureConfig, StaggeredLanes,
     measure_lazy_staggered_grid, rememberLazyListStateWithPosition,
 };
-use cranpose_ui_layout::{LinearArrangement, MeasureScope as _};
+use cranpose_ui_layout::{LinearArrangement, MeasureScope as _, round_to_px};
 
 use super::{
     LazyColumnNode, LazyColumnSpec, LazyFrame, LazyListContentHandle, LazyListItemMeasureInputs,
@@ -189,12 +189,13 @@ impl LazyStaggeredGridState {
         self.list
     }
 
-    /// The layout a grid of `cells` with `spacing` between its lanes
-    /// measures with.
-    fn layout(&self, cells: GridCells, spacing: f32) -> Option<CellLayout> {
+    // The layout a grid of `cells` with `spacing` between its lanes and
+    // `cross_padding_sum` of combined cross-axis content padding measures with.
+    fn layout(&self, cells: GridCells, spacing: f32, cross_padding_sum: f32) -> Option<CellLayout> {
         Some(CellLayout::Staggered(StaggeredLayout {
             cells,
             spacing,
+            cross_padding_sum,
             lanes: Rc::clone(&self.lanes),
         }))
     }
@@ -205,6 +206,7 @@ impl LazyStaggeredGridState {
 pub(super) struct StaggeredLayout {
     cells: GridCells,
     spacing: f32,
+    cross_padding_sum: f32,
     lanes: Rc<RefCell<StaggeredLanes>>,
 }
 
@@ -212,6 +214,7 @@ impl PartialEq for StaggeredLayout {
     fn eq(&self, other: &Self) -> bool {
         self.cells == other.cells
             && self.spacing == other.spacing
+            && self.cross_padding_sum == other.cross_padding_sum
             && Rc::ptr_eq(&self.lanes, &other.lanes)
     }
 }
@@ -282,11 +285,16 @@ pub(super) fn measure_staggered_viewport(
     layout: &StaggeredLayout,
 ) -> (LazyListMeasureResult, usize) {
     let state = context.state;
-    let available = frame.item_cross_axis_size;
-    let lanes = layout.cells.columns(available, layout.spacing);
+    let density = scope.density();
+    // Compose's `LazyStaggeredGridDsl.kt` rounds the summed cross-axis content
+    // padding once (`(start + end).roundToPx()`), whereas `LazyVerticalGrid`
+    // rounds each edge separately.
+    let available =
+        (frame.cross_axis_size - round_to_px(layout.cross_padding_sum, density)).max(0.0);
+    let lanes = layout.cells.columns(available, layout.spacing, density);
     let sizes = layout
         .cells
-        .sizes(available, lanes, layout.spacing, scope.density());
+        .sizes(available, lanes, layout.spacing, density);
     context
         .measured_item_cache
         .borrow_mut()
@@ -361,7 +369,8 @@ where
         beyond_bounds_item_count: spec.beyond_bounds_item_count,
         reverse_layout: spec.reverse_layout,
     };
-    let layout = state.layout(spec.columns, spec.horizontal_spacing);
+    let cross_padding_sum = spec.content_padding.start.max(0.0) + spec.content_padding.end.max(0.0);
+    let layout = state.layout(spec.columns, spec.horizontal_spacing, cross_padding_sum);
     LazyColumnNode(
         modifier,
         state.list,
@@ -389,7 +398,9 @@ where
         beyond_bounds_item_count: spec.beyond_bounds_item_count,
         reverse_layout: spec.reverse_layout,
     };
-    let layout = state.layout(spec.rows, spec.vertical_spacing);
+    let cross_padding_sum =
+        spec.content_padding.top.max(0.0) + spec.content_padding.bottom.max(0.0);
+    let layout = state.layout(spec.rows, spec.vertical_spacing, cross_padding_sum);
     LazyRowNode(
         modifier,
         state.list,

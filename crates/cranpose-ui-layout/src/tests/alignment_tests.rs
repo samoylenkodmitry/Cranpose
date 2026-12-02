@@ -32,6 +32,23 @@ fn a_bias_between_the_edges_is_rounded_half_up() {
 }
 
 #[test]
+fn centering_odd_pixel_differences_at_fractional_density_rounds_half_up() {
+    let density = 1.75;
+    for (available_px, child_px, expected_px) in [
+        (60.0_f32, 39.0_f32, 11.0_f32),
+        (131.0, 40.0, 46.0),
+        (35.0, 32.0, 2.0),
+    ] {
+        let offset = bias_offset(0.0, available_px / density, child_px / density, density);
+        assert!(
+            (offset * density - expected_px).abs() < 1e-4,
+            "({available_px} - {child_px}) / 2 at {density}x gave {} px, expected {expected_px} px",
+            offset * density
+        );
+    }
+}
+
+#[test]
 fn the_nine_alignments_pair_each_edge_with_each_edge() {
     use HorizontalAlignment::{CenterHorizontally, End, Start};
     use VerticalAlignment::{Bottom, CenterVertically, Top};

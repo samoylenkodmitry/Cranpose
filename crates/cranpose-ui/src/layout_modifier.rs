@@ -10,18 +10,21 @@ use cranpose_foundation::{
     Constraints, DelegatableNode, InvalidationKind, LayoutModifierNode, Measurable, ModifierNode,
     ModifierNodeContext, ModifierNodeElement, NodeCapabilities, NodeState,
 };
-use cranpose_ui_layout::{LayoutModifierMeasureResult, Placeable};
+use cranpose_ui_layout::{LayoutModifierMeasureResult, MeasureScope, Placeable};
 
 use crate::{
+    density::{Density, DensityMeasureScope},
     modifier::{Modifier, inspector_metadata},
     modifier_nodes::impl_layout_modifier_node,
 };
 
-type MeasureBlock = dyn Fn(&dyn Measurable, Constraints) -> LayoutModifierMeasureResult;
+type MeasureBlock =
+    dyn Fn(&dyn MeasureScope, &dyn Measurable, Constraints) -> LayoutModifierMeasureResult;
 
 impl Modifier {
     /// Measures and places the content this modifier wraps by `measure`:
     /// Compose's `Modifier.layout { measurable, constraints -> }`. `measure`
+    /// receives the layout's [`MeasureScope`] (its density and font scale),
     /// measures the content with the constraints it chooses and gives the
     /// size this modifier takes and where the content lies in it, in
     /// logical pixels. A state it reads measures it again, and the intrinsic
@@ -33,7 +36,7 @@ impl Modifier {
     /// ```
     /// use cranpose_ui::{LayoutModifierMeasureResult, Modifier, Size};
     ///
-    /// let taller = Modifier::empty().layout(|measurable, constraints| {
+    /// let taller = Modifier::empty().layout(|_scope, measurable, constraints| {
     ///     let placeable = measurable.measure(constraints);
     ///     LayoutModifierMeasureResult::new(
     ///         Size::new(placeable.width(), placeable.height() + 20.0),
@@ -44,7 +47,8 @@ impl Modifier {
     /// ```
     pub fn layout(
         self,
-        measure: impl Fn(&dyn Measurable, Constraints) -> LayoutModifierMeasureResult + 'static,
+        measure: impl Fn(&dyn MeasureScope, &dyn Measurable, Constraints) -> LayoutModifierMeasureResult
+        + 'static,
     ) -> Self {
         let modifier = Self::with_element(LayoutElement {
             measure: Rc::new(measure),
@@ -118,27 +122,31 @@ impl_layout_modifier_node!(LayoutModifierImpl, invalidate = InvalidationKind::La
 impl LayoutModifierNode for LayoutModifierImpl {
     fn measure(
         &self,
-        _context: &mut dyn ModifierNodeContext,
+        context: &mut dyn ModifierNodeContext,
         measurable: &dyn Measurable,
         constraints: Constraints,
     ) -> LayoutModifierMeasureResult {
-        (self.measure)(measurable, constraints)
+        let scope = DensityMeasureScope::new(Density::with_curve(
+            context.density(),
+            Density::from_host().font_scale_curve(),
+        ));
+        (self.measure)(&scope, measurable, constraints)
     }
 
-    fn min_intrinsic_width(&self, measurable: &dyn Measurable, height: f32, _density: f32) -> f32 {
-        self.intrinsic(measurable, Intrinsic::MinWidth, height)
+    fn min_intrinsic_width(&self, measurable: &dyn Measurable, height: f32, density: f32) -> f32 {
+        self.intrinsic(measurable, Intrinsic::MinWidth, height, density)
     }
 
-    fn max_intrinsic_width(&self, measurable: &dyn Measurable, height: f32, _density: f32) -> f32 {
-        self.intrinsic(measurable, Intrinsic::MaxWidth, height)
+    fn max_intrinsic_width(&self, measurable: &dyn Measurable, height: f32, density: f32) -> f32 {
+        self.intrinsic(measurable, Intrinsic::MaxWidth, height, density)
     }
 
-    fn min_intrinsic_height(&self, measurable: &dyn Measurable, width: f32, _density: f32) -> f32 {
-        self.intrinsic(measurable, Intrinsic::MinHeight, width)
+    fn min_intrinsic_height(&self, measurable: &dyn Measurable, width: f32, density: f32) -> f32 {
+        self.intrinsic(measurable, Intrinsic::MinHeight, width, density)
     }
 
-    fn max_intrinsic_height(&self, measurable: &dyn Measurable, width: f32, _density: f32) -> f32 {
-        self.intrinsic(measurable, Intrinsic::MaxHeight, width)
+    fn max_intrinsic_height(&self, measurable: &dyn Measurable, width: f32, density: f32) -> f32 {
+        self.intrinsic(measurable, Intrinsic::MaxHeight, width, density)
     }
 }
 
@@ -146,14 +154,24 @@ impl LayoutModifierImpl {
     // The intrinsic size `asked`, across `extent`: Compose's
     // `MeasuringIntrinsics`, which measures with the content standing in at
     // its intrinsic size.
-    fn intrinsic(&self, content: &dyn Measurable, asked: Intrinsic, extent: f32) -> f32 {
+    fn intrinsic(
+        &self,
+        content: &dyn Measurable,
+        asked: Intrinsic,
+        extent: f32,
+        density: f32,
+    ) -> f32 {
+        let scope = DensityMeasureScope::new(Density::with_curve(
+            density,
+            Density::from_host().font_scale_curve(),
+        ));
         let stand_in = IntrinsicStandIn { content, asked };
         if asked.is_width() {
-            (self.measure)(&stand_in, Constraints::loose(f32::INFINITY, extent))
+            (self.measure)(&scope, &stand_in, Constraints::loose(f32::INFINITY, extent))
                 .size
                 .width
         } else {
-            (self.measure)(&stand_in, Constraints::loose(extent, f32::INFINITY))
+            (self.measure)(&scope, &stand_in, Constraints::loose(extent, f32::INFINITY))
                 .size
                 .height
         }

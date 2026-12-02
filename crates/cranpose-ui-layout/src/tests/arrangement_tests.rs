@@ -29,6 +29,14 @@ fn center_sends_a_half_pixel_up_as_kotlin_does() {
         arranged(LinearArrangement::Center, 1.0, 9.0, &[10.0]),
         [0.0]
     );
+    let density = 1.75;
+    let centered = arranged(
+        LinearArrangement::Center,
+        density,
+        60.0 / density,
+        &[39.0 / density],
+    );
+    assert!((centered[0] * density - 11.0).abs() < 1e-4);
 }
 
 #[test]

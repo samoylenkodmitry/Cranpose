@@ -1,3 +1,4 @@
+use cranpose_ui_graphics::whole;
 use cranpose_ui_layout::{
     Axis, Constraints, IntrinsicSize, MeasurePolicy, MeasureResult, MeasureScope, Placement,
 };
@@ -136,7 +137,7 @@ impl MeasurePolicy for FlowMeasurePolicy {
 
     fn measure_into(
         &self,
-        _scope: &dyn MeasureScope,
+        scope: &dyn MeasureScope,
         measurables: Measurables<'_>,
         constraints: Constraints,
         placements: &mut Vec<Placement>,
@@ -159,7 +160,28 @@ impl MeasurePolicy for FlowMeasurePolicy {
             .map(|measurable| measurable.measure(child_constraints))
             .collect();
 
-        let (max_main, _) = self.along(constraints.max_width, constraints.max_height);
+        let density = scope.density();
+        let snapped = density > 0.0 && density.is_finite();
+        let to_px = |value: f32| {
+            if !snapped {
+                value
+            } else if density == 1.0 {
+                whole::floor(value + 0.5)
+            } else {
+                whole::floor(value * density + 0.5)
+            }
+        };
+        let from_px = |pixels: f32| {
+            if !snapped || density == 1.0 {
+                pixels
+            } else {
+                pixels / density
+            }
+        };
+
+        let main_spacing = to_px(self.main_axis_spacing);
+        let cross_spacing = to_px(self.cross_axis_spacing);
+        let (max_main, _) = self.along(to_px(constraints.max_width), to_px(constraints.max_height));
         let mut cursor = 0.0_f32;
         let mut line_start = 0.0_f32;
         let mut line_cross = 0.0_f32;
@@ -167,17 +189,18 @@ impl MeasurePolicy for FlowMeasurePolicy {
 
         placements.reserve(placeables.len());
         for placeable in &placeables {
-            let (child_main, child_cross) = self.along(placeable.width(), placeable.height());
+            let (child_main, child_cross) =
+                self.along(to_px(placeable.width()), to_px(placeable.height()));
 
-            if cursor > 0.0 && cursor + self.main_axis_spacing + child_main > max_main {
+            if cursor > 0.0 && cursor + main_spacing + child_main > max_main {
                 longest_line = longest_line.max(cursor);
-                line_start += line_cross + self.cross_axis_spacing;
+                line_start += line_cross + cross_spacing;
                 cursor = 0.0;
                 line_cross = 0.0;
             }
 
             let main = if cursor > 0.0 {
-                cursor + self.main_axis_spacing
+                cursor + main_spacing
             } else {
                 0.0
             };
@@ -189,17 +212,25 @@ impl MeasurePolicy for FlowMeasurePolicy {
         }
         longest_line = longest_line.max(cursor);
 
-        let (width, height) = self.along(longest_line, line_start + line_cross);
-        let width = width.clamp(constraints.min_width, constraints.max_width);
-        let height = height.clamp(constraints.min_height, constraints.max_height);
-        if self.layout_direction.is_rtl() {
-            for (placement, placeable) in placements.iter_mut().zip(&placeables) {
-                placement.x = self
-                    .layout_direction
-                    .place_x(placement.x, width, placeable.width());
-            }
+        let (width_px, height_px) = self.along(longest_line, line_start + line_cross);
+        let width_px = width_px.clamp(to_px(constraints.min_width), to_px(constraints.max_width));
+        let height_px =
+            height_px.clamp(to_px(constraints.min_height), to_px(constraints.max_height));
+        for (placement, placeable) in placements.iter_mut().zip(&placeables) {
+            let x_px = if self.layout_direction.is_rtl() {
+                self.layout_direction
+                    .place_x(placement.x, width_px, to_px(placeable.width()))
+            } else {
+                placement.x
+            };
+            placement.x = from_px(x_px);
+            placement.y = from_px(placement.y);
         }
-        crate::modifier::Size { width, height }.into()
+        crate::modifier::Size {
+            width: from_px(width_px),
+            height: from_px(height_px),
+        }
+        .into()
     }
 
     fn min_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {
