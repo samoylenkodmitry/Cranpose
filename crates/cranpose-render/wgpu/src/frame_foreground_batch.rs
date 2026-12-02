@@ -33,6 +33,12 @@ enum PlacementMode {
     Isolated,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SurfaceBatchScope {
+    Single,
+    SharedAtlas,
+}
+
 struct DirectSurfaceCandidate<'a> {
     index: usize,
     child: &'a ChildLayer,
@@ -41,6 +47,7 @@ struct DirectSurfaceCandidate<'a> {
     visible: DeviceRect,
     shown: DeviceRect,
     mode: PlacementMode,
+    scope: SurfaceBatchScope,
 }
 
 impl<'a> DirectSurfaceCandidate<'a> {
@@ -114,7 +121,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         pass: &mut LayerPass<'_>,
     ) -> Result<(), String> {
         let layer = pass.layer;
-        if layer.children.is_empty() {
+        if layer.children.len() < 2 {
             return Ok(());
         }
         let scale = pass.scale;
@@ -134,6 +141,22 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         } else {
             NestingPlan::FlatOnly
         };
+        let isolated_surfaces = layer
+            .children
+            .iter()
+            .filter(|child| {
+                !pass.can_draw_in_place(child)
+                    && !composites_nothing(child)
+                    && is_plain_content_container(child)
+                    && can_read_atlas_surface(child)
+                    && (child.content.children.is_empty() || nesting == NestingPlan::FlattenNested)
+            })
+            .count();
+        let scope = if isolated_surfaces >= 2 {
+            SurfaceBatchScope::SharedAtlas
+        } else {
+            SurfaceBatchScope::Single
+        };
 
         let mut resolved: Vec<Option<Resolved>> = std::iter::repeat_with(|| None)
             .take(layer.children.len())
@@ -142,7 +165,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         for (index, child) in layer.children.iter().enumerate() {
             self.plan_direct_child(
                 pass,
-                (index, child, scale, &target, nesting),
+                (index, child, scale, &target, nesting, scope),
                 &mut resolved,
                 &mut nodes,
             );
@@ -177,7 +200,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn plan_direct_child<'a>(
         &mut self,
         pass: &LayerPass<'_>,
-        (index, child, scale, target, nesting): (usize, &'a ChildLayer, f32, &Window, NestingPlan),
+        (index, child, scale, target, nesting, scope): (
+            usize,
+            &'a ChildLayer,
+            f32,
+            &Window,
+            NestingPlan,
+            SurfaceBatchScope,
+        ),
         resolved: &mut [Option<Resolved>],
         nodes: &mut Vec<FgNode<'a>>,
     ) {
@@ -221,6 +251,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             visible,
             shown,
             mode,
+            scope,
         };
         if child.content.children.is_empty() {
             self.plan_flat_leaf(candidate, resolved, nodes);
@@ -282,7 +313,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         resolved: &mut [Option<Resolved>],
         nodes: &mut Vec<FgNode<'a>>,
     ) -> Option<usize> {
-        let gate = self.batch_admission_gate(candidate.mode);
+        let gate = self.batch_admission_gate(candidate.mode, candidate.scope);
         match self.source_decision(candidate.child, &plan, gate) {
             SourceDecision::Cached(surface) => {
                 nodes.push(candidate.into_node(FgNodeKind::CachedSurface(surface)));
@@ -378,7 +409,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             let Some(plan) = SurfacePlan::of(child, scale, frame.grid, shown) else {
                 continue;
             };
-            let gate = self.batch_admission_gate(PlacementMode::Isolated);
+            let gate = self.nested_admission_gate();
             match self.source_decision(child, &plan, gate) {
                 SourceDecision::Cached(surface) => {
                     let id = nodes.len();
@@ -458,13 +489,20 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         shader_only_place(child, effect, shader, child.z_index, scale, frame, visible)
     }
 
+    fn nested_admission_gate(&self) -> fn(LayerRasterCacheKey) -> AdmissionGate {
+        self.batch_admission_gate(PlacementMode::Isolated, SurfaceBatchScope::SharedAtlas)
+    }
+
     fn batch_admission_gate(
         &self,
         mode: PlacementMode,
+        scope: SurfaceBatchScope,
     ) -> fn(LayerRasterCacheKey) -> AdmissionGate {
         if mode == PlacementMode::InPlace {
             AdmissionGate::drawn_in_place
-        } else if self.renderer.copy_free == UploadMode::Mapped {
+        } else if scope == SurfaceBatchScope::Single
+            || self.renderer.copy_free == UploadMode::Mapped
+        {
             AdmissionGate::rendered
         } else {
             AdmissionGate::copied_out_of_atlas
