@@ -25,7 +25,7 @@ use crate::{
 // before a layer, handles no pointer, publishes no window geometry, does
 // not translate content, and its layer would be its own rect.
 fn slices_lower_inline(slices: &ModifierNodeSlices, size: Size) -> bool {
-    slices.outer_draw_command_count() == 0
+    !slices.has_outer_wrapper()
         && !slices.clip_to_bounds()
         && !slices.has_graphics_layer()
         && !slices.translated_content_context()

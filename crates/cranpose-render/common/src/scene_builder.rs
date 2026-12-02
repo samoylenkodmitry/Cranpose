@@ -30,7 +30,7 @@ use hit_graph::rebuild_tracking_hits;
 mod inline_leaf;
 use inline_leaf::{lower_child, update_dirty_inline};
 mod layer_shape;
-use layer_shape::shaped_graphics_layer;
+use layer_shape::{shaped_graphics_layer, shaped_outer_graphics_layer};
 mod text_node;
 mod translate_geometry;
 use text_node::translate_unwrapped;
@@ -39,10 +39,11 @@ mod node_data;
 use node_data::{PlacedGeometry, placed_child_geometry, read_node_data, read_placed_node_data};
 mod node_layer;
 use node_layer::{
-    AbsOrigin, LowerContext, assign_layer, hit_test_from_slices, layer_and_node_bounds,
-    layer_identity, lower_root_into, modifier_slices_have_origin_sinks, outer_commands,
-    outer_draws, placing_transform, set_bounds, slices_hit_something, take_wrapped_layer,
-    with_node_layer, write_node_content, write_node_layer, write_wrapper,
+    AbsOrigin, LowerContext, WrapperLevel, WrapperPlacement, assign_layer, assign_wrapper_head,
+    clear_wrapper_draws, hit_test_from_slices, layer_and_node_bounds, layer_identity,
+    lower_root_into, modifier_slices_have_origin_sinks, placing_transform, set_bounds,
+    slices_hit_something, with_node_layer, wrapper_bounds, wrapper_levels, write_node_content,
+    write_node_layer, write_wrapper_chain,
 };
 mod parent_origin;
 use parent_origin::ParentOrigin;
@@ -576,15 +577,30 @@ fn move_retained_layer(
     Some(previous.changes_against(&HitGraphState::of(moved)))
 }
 
-fn content_layer(store: &SceneStore, container: RecordId) -> Option<RecordId> {
-    let layer = store.layer(container);
-    let Some(node_id) = layer.wraps() else {
-        return Some(container);
-    };
-    layer
-        .children()
-        .find(|child| child.kind() == RecordKind::Layer && child.node_id() == Some(node_id))
-        .map(LayerRef::id)
+fn collect_wrapper_chain(
+    store: &SceneStore,
+    container: RecordId,
+    node_id: NodeId,
+) -> Option<(smallvec::SmallVec<[RecordId; 4]>, RecordId)> {
+    let mut wrappers = smallvec::SmallVec::new();
+    let mut current = container;
+    loop {
+        let layer = store.layer(current);
+        if layer.kind() == RecordKind::Layer && layer.node_id() == Some(node_id) {
+            return Some((wrappers, current));
+        }
+        if layer.kind() != RecordKind::Wrapper || layer.wraps() != Some(node_id) {
+            return None;
+        }
+        wrappers.push(current);
+        current = layer
+            .children()
+            .find(|child| {
+                (child.kind() == RecordKind::Layer && child.node_id() == Some(node_id))
+                    || (child.kind() == RecordKind::Wrapper && child.wraps() == Some(node_id))
+            })?
+            .id();
+    }
 }
 
 fn retained_layer_matches_layout(
@@ -600,7 +616,54 @@ fn retained_layer_matches_layout(
         && Rect::from_size(state.size()) == layer.node_rect()
         && slices.layer_bounds(state.size()) == layer.local_bounds()
         && state.content_offset() == layer.content_offset()
-        && (slices.outer_draw_command_count() > 0) == (wrapping == Wrapping::Wrapped)
+        && slices.has_outer_wrapper() == (wrapping == Wrapping::Wrapped)
+}
+
+fn retained_wrapper_matches_layout(
+    wrapper: LayerRef<'_>,
+    level: &WrapperLevel<'_>,
+    size: cranpose_ui::Size,
+) -> bool {
+    let (local_bounds, _) = wrapper_bounds(level, size);
+    let clip_to_bounds = level.outer.is_some_and(|outer| outer.clip_to_bounds());
+    Rect::from_size(size) == wrapper.node_rect()
+        && local_bounds == wrapper.local_bounds()
+        && clip_to_bounds == wrapper.clip_to_bounds()
+}
+
+fn wrappers_match_layout(
+    store: &SceneStore,
+    wrappers: &[RecordId],
+    levels: &[WrapperLevel<'_>],
+    size: cranpose_ui::Size,
+) -> bool {
+    wrappers.len() == levels.len()
+        && wrappers.iter().zip(levels.iter()).all(|(&wrapper, level)| {
+            retained_wrapper_matches_layout(store.layer(wrapper), level, size)
+        })
+}
+
+fn update_wrapper_chain_properties(
+    store: &mut SceneStore,
+    wrappers: &[RecordId],
+    target: RecordId,
+    levels: &[WrapperLevel<'_>],
+    outer_place: WrapperPlacement,
+) -> GraphChanges {
+    let mut changes = GraphChanges::default();
+    for index in (0..wrappers.len()).rev() {
+        let wrapper = wrappers[index];
+        let prev_wrapper = HitGraphState::of(store.layer(wrapper));
+        let place = if index == 0 {
+            outer_place
+        } else {
+            WrapperPlacement::INNER
+        };
+        assign_wrapper_head(store, wrapper, target, &levels[index], place);
+        changes |= prev_wrapper.changes_against(&HitGraphState::of(store.layer(wrapper)));
+        store.note_property_change(wrapper);
+    }
+    changes
 }
 
 fn update_layer_properties(
@@ -625,11 +688,13 @@ fn update_layer_properties(
         return None;
     }
     let placement = layer.origin_in_parent();
-    let changes = read_placed_node_data(applier, node_id, level, |data| {
-        let target = content_layer(store, container)?;
+    read_placed_node_data(applier, node_id, level, |data| {
+        let (wrappers, target) = collect_wrapper_chain(store, container, node_id)?;
         let slices = &data.modifier_slices;
         let state = &data.layout_state;
+        let levels = wrapper_levels(node_id, slices);
         if !retained_layer_matches_layout(store.layer(target), &data, placement, wrapping, position)
+            || !wrappers_match_layout(store, &wrappers, &levels, state.size())
         {
             return None;
         }
@@ -660,6 +725,15 @@ fn update_layer_properties(
             );
             store.set_placement(target, Point::default(), Some(transform));
         }
+        let mut changes = previous.changes_against(&HitGraphState::of(store.layer(target)));
+        if wrapped {
+            let outer_place = WrapperPlacement {
+                placement,
+                parent_content_offset: ancestors.inherited.parent_content_offset,
+            };
+            changes |=
+                update_wrapper_chain_properties(store, &wrappers, target, &levels, outer_place);
+        }
         let layer = store.layer(target);
         if layer.has_origin_sinks()
             && let Some(child_abs) = &child_context.parent_abs
@@ -668,12 +742,8 @@ fn update_layer_properties(
                 publish_retained_window_geometry(applier, child, child_abs);
             }
         }
-        Some(previous.changes_against(&HitGraphState::of(layer)))
-    })??;
-    if wrapped {
-        store.note_property_change(container);
-    }
-    Some(changes)
+        Some(changes)
+    })?
 }
 
 pub(crate) fn publish_space(applier: &MemoryApplier, store: &SceneStore) {

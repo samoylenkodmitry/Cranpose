@@ -156,3 +156,50 @@ fn a_change_of_direction_mirrors_the_offset_again() {
     assert!(hits(150.0), "right to left, from 100 to 200 again");
     assert!(!hits(250.0), "not at the right edge, where the box starts");
 }
+
+#[test]
+fn clip_before_offset_with_clips_pointer_hits_at_outer_bounds() {
+    let clicks = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&clicks);
+    let shift: Rc<Cell<Option<MutableState<f32>>>> = Rc::default();
+    let install = Rc::clone(&shift);
+    let mut robot = create_headless_robot_test(WIDTH, 200, move || {
+        let state = rememberMutableStateOf(|| 0.0f32);
+        install.set(Some(state));
+        let counted = Rc::clone(&counted);
+        Box(
+            Modifier::empty().fill_max_size(),
+            BoxSpec::default(),
+            move || {
+                let counted = Rc::clone(&counted);
+                Box(
+                    Modifier::empty()
+                        .size(Size::new(100.0, 50.0))
+                        .clip_to_bounds()
+                        .offset_with(move || Point::new(state.get(), 0.0))
+                        .clickable(move |_| counted.set(counted.get() + 1)),
+                    BoxSpec::default(),
+                    || {},
+                );
+            },
+        );
+    });
+    let hits = |robot: &mut RobotTestRule<TestRenderer>, x: f32| {
+        let before = clicks.get();
+        robot.click_at(x, 25.0);
+        clicks.get() > before
+    };
+
+    assert!(hits(&mut robot, 50.0), "initial unshifted box takes clicks");
+    shift.get().expect("composed").set(60.0);
+    robot.wait_for_idle();
+    assert!(!hits(&mut robot, 30.0), "content shifted right past x=30");
+    assert!(
+        hits(&mut robot, 80.0),
+        "overlap (60..100) remains clickable"
+    );
+    assert!(
+        !hits(&mut robot, 130.0),
+        "content shifted past x=100 is clipped by the outer clip_to_bounds"
+    );
+}

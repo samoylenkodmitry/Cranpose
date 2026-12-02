@@ -6,8 +6,11 @@ use cranpose_ui_graphics::{
     Size,
 };
 
+mod outer_layer;
 mod snapshot;
 
+use outer_layer::OuterLayer;
+pub use outer_layer::OuterLayerSlice;
 pub(crate) use snapshot::SlicesSnapshot;
 pub use snapshot::{collect_modifier_slices, collect_slices_from_modifier};
 
@@ -73,6 +76,7 @@ struct RareSlices {
     viewport_window_rect: Option<Rc<dyn crate::modifier_nodes::WindowRectSink>>,
     graphics_layer_resolver: Option<Rc<dyn Fn() -> GraphicsLayer>>,
     placement_offset_resolver: Option<Rc<dyn Fn() -> Point>>,
+    outer_layers: Vec<OuterLayer>,
     chain_guard: Option<Rc<ChainGuard>>,
     z_index: f32,
 }
@@ -90,6 +94,7 @@ impl RareSlices {
             && self.viewport_window_rect.is_none()
             && self.graphics_layer_resolver.is_none()
             && self.placement_offset_resolver.is_none()
+            && self.outer_layers.is_empty()
             && self.chain_guard.is_none()
             && self.z_index == 0.0
     }
@@ -106,6 +111,7 @@ impl RareSlices {
         self.viewport_window_rect = None;
         self.graphics_layer_resolver = None;
         self.placement_offset_resolver = None;
+        self.outer_layers.clear();
         self.chain_guard = None;
         self.z_index = 0.0;
     }
@@ -311,24 +317,134 @@ impl ModifierNodeSlices {
     }
 
     /// How many leading [`draw_commands`](Self::draw_commands) come from
-    /// modifiers chained before the node's graphics layer or clip. Those draw
-    /// around the layer in the parent's space, outside its clip, alpha and
-    /// transform, exactly as an outer `drawBehind` wraps a `graphicsLayer`.
+    /// modifiers chained before the node's innermost graphics layer or clip.
+    /// Those draw outside that layer, either in a plain wrapper before every
+    /// layer or inside one of [`outer_layers`](Self::outer_layers).
     #[inline]
     pub fn outer_draw_command_count(&self) -> usize {
         self.layer.as_ref().map_or(0, |layer| layer.draw_boundary)
     }
 
+    /// How many clip or graphics layers precede the node's innermost layer.
+    #[inline]
+    pub fn outer_layer_count(&self) -> usize {
+        self.rare().map_or(0, |rare| rare.outer_layers.len())
+    }
+
+    /// Returns the `index`-th outer clip or graphics layer, from outermost to
+    /// innermost.
+    #[inline]
+    pub fn outer_layer(&self, index: usize) -> Option<OuterLayerSlice<'_>> {
+        self.rare()?
+            .outer_layers
+            .get(index)
+            .map(OuterLayerSlice::new)
+    }
+
+    /// Outer clip or graphics layers chained before the node's innermost layer,
+    /// from outermost to innermost.
+    #[inline]
+    pub fn outer_layers(&self) -> impl ExactSizeIterator<Item = OuterLayerSlice<'_>> + '_ {
+        self.rare()
+            .map_or(&[][..], |rare| rare.outer_layers.as_slice())
+            .iter()
+            .map(OuterLayerSlice::new)
+    }
+
+    /// Returns whether the node needs at least one wrapper around its
+    /// innermost layer, either for leading draw commands or for outer layers.
+    #[inline]
+    pub fn has_outer_wrapper(&self) -> bool {
+        self.outer_layer_count() > 0 || self.outer_draw_command_count() > 0
+    }
+
+    /// Extends `parent`'s layout-to-window transform with every outer graphics
+    /// layer chained before the node's innermost layer, for a node at `origin`
+    /// of `node_size`.
+    pub fn outer_transform_to_window(
+        &self,
+        mut parent: Option<cranpose_ui_graphics::ProjectiveTransform>,
+        origin: Point,
+        node_size: Size,
+    ) -> Option<cranpose_ui_graphics::ProjectiveTransform> {
+        if let Some(rare) = self.rare() {
+            for outer in &rare.outer_layers {
+                let slice = OuterLayerSlice::new(outer);
+                if let Some(layer) = slice.graphics_layer() {
+                    parent = cranpose_ui_graphics::layer_transform::laid_out_transform_to_window(
+                        parent,
+                        origin,
+                        slice.layer_bounds(node_size),
+                        &layer,
+                    );
+                }
+            }
+        }
+        parent
+    }
+
+    /// Extends `parent`'s layout-to-window transform with every graphics layer
+    /// in this chain, from outermost to innermost, for a node at `origin` of
+    /// `node_size`.
+    pub fn transform_to_window(
+        &self,
+        parent: Option<cranpose_ui_graphics::ProjectiveTransform>,
+        origin: Point,
+        node_size: Size,
+    ) -> Option<cranpose_ui_graphics::ProjectiveTransform> {
+        let outer = self.outer_transform_to_window(parent, origin, node_size);
+        self.graphics_layer().map_or(outer, |layer| {
+            cranpose_ui_graphics::layer_transform::laid_out_transform_to_window(
+                outer,
+                origin,
+                self.layer_bounds(node_size),
+                &layer,
+            )
+        })
+    }
+
+    fn layer_depth(&self) -> usize {
+        if self.layer.is_some() {
+            self.outer_layer_count() + 1
+        } else {
+            0
+        }
+    }
+
+    fn split_layer(&mut self) {
+        let Some(current) = self.layer.take() else {
+            return;
+        };
+        let resolver = self
+            .rare
+            .as_deref_mut()
+            .and_then(|rare| rare.graphics_layer_resolver.take());
+        self.rare_mut().outer_layers.push(OuterLayer {
+            draw_boundary: current.draw_boundary,
+            clip_to_bounds: current.clip_to_bounds,
+            coordinator: current.coordinator,
+            graphics_layer: current.graphics_layer,
+            graphics_layer_resolver: resolver,
+            corner_shape: current.corner_shape,
+        });
+    }
+
     fn insert_background_draw(
         &mut self,
         insert_index: usize,
-        precedes_layer: bool,
+        layer_depth: usize,
         command: DrawCommand,
     ) {
         let insert_index = insert_index.min(self.draw_commands.len());
         self.draw_commands.insert(insert_index, command);
-        if let Some(layer) = self.layer.as_deref_mut()
-            && precedes_layer
+        let outer_count = self.outer_layer_count();
+        if let Some(rare) = self.rare.as_deref_mut() {
+            for outer in &mut rare.outer_layers[layer_depth.min(outer_count)..] {
+                outer.draw_boundary += 1;
+            }
+        }
+        if layer_depth <= outer_count
+            && let Some(layer) = self.layer.as_deref_mut()
         {
             layer.draw_boundary += 1;
         }
@@ -630,8 +746,13 @@ impl ModifierNodeSlices {
     }
 
     pub(crate) fn has_live_graphics_layer(&self) -> bool {
-        self.rare()
-            .is_some_and(|rare| rare.graphics_layer_resolver.is_some())
+        self.rare().is_some_and(|rare| {
+            rare.graphics_layer_resolver.is_some()
+                || rare
+                    .outer_layers
+                    .iter()
+                    .any(|outer| outer.graphics_layer_resolver.is_some())
+        })
     }
 
     fn push_placement_offset(&mut self, resolver: Rc<dyn Fn() -> Point>) {
@@ -667,13 +788,19 @@ impl ModifierNodeSlices {
         }
     }
 
-    /// Records the layer's coordinator when this is the chain's outermost
-    /// clip or graphics layer.
+    // Records the layer's coordinator when this is the first coordinator of
+    // the active clip or graphics layer.
     fn enter_layer(&mut self, site: &DrawSite) {
         let layer = self.layer_mut();
         if layer.coordinator.is_none() {
             layer.coordinator = Some(site.coordinator.clone());
         }
+    }
+
+    // Moves the active layer's coordinator to `site`, used when a clip or
+    // graphics layer merges onto an offset-only layer at a later coordinator.
+    fn set_layer_coordinator(&mut self, coordinator: CoordinatorRect) {
+        self.layer_mut().coordinator = Some(coordinator);
     }
 
     // Whether the chain holds a fixed graphics layer.

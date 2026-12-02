@@ -99,8 +99,8 @@ pub(crate) use semantics::{
 };
 pub(crate) use slices::SlicesSnapshot;
 pub use slices::{
-    ModifierNodeSlices, ModifierNodeSlicesDebugStats, SliceTextRef, collect_modifier_slices,
-    collect_slices_from_modifier,
+    ModifierNodeSlices, ModifierNodeSlicesDebugStats, OuterLayerSlice, SliceTextRef,
+    collect_modifier_slices, collect_slices_from_modifier,
 };
 pub use window_root::{
     WindowRootDescriptor, WindowRootElement, WindowRootEntry, WindowRootNode, WindowRootRegistry,

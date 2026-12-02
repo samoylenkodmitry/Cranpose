@@ -5,14 +5,15 @@
 use std::rc::Rc;
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId};
-use cranpose_ui::{ModifierNodeSlices, Point, Rect, Size, widgets::LayoutState};
+use cranpose_ui::{ModifierNodeSlices, OuterLayerSlice, Point, Rect, Size, widgets::LayoutState};
 use cranpose_ui_graphics::{CompositingStrategy, DrawPlacement, GraphicsLayer, LayerShape};
+use smallvec::SmallVec;
 
 use super::{
     DrawPass, DrawTarget, GroupPaint, Inherited, Level, NodeCommands, NodeDraws, OwnDraws,
     SnapshotNodeData, TranslateAncestorContext, TranslateGeometry, append_draw_nodes, draw_nodes,
     inline_leaf::lower_child, layer_node_capacity, note_space_change, read_placed_node_data,
-    shaped_graphics_layer, text_item,
+    shaped_graphics_layer, shaped_outer_graphics_layer, text_item,
 };
 use crate::{
     graph::{CachePolicy, HitTestNode, IsolationReasons, PrimitivePhase, ProjectiveTransform},
@@ -305,18 +306,19 @@ pub(super) fn write_node_content(
 }
 
 // Writes a node's layer into `target`, whose items are empty: in `target`
-// itself, or, when the node chains draws before its graphics layer, in a
-// record under `target`, which becomes the wrapper of those draws.
-// `write_content` writes the items of the node's layer.
+// itself, or, when the node chains draws or outer layers before its innermost
+// layer, in a record under a chain of wrapper records rooted at `target`.
+// `write_content` writes the items of the node's innermost layer.
 fn write_layer_with_outer(
     store: &mut SceneStore,
     target: RecordId,
     head: &LayerHead<'_>,
-    outer: Option<(NodeCommands<'_>, DrawTarget<'_>)>,
-    parent_content_offset: Point,
+    levels: &[WrapperLevel<'_>],
+    place: WrapperPlacement,
+    draws: DrawTarget<'_>,
     write_content: impl FnOnce(&mut SceneStore, RecordId, &mut Vec<Item>, Option<&GraphicsLayer>),
 ) {
-    let Some((outer, draws)) = outer else {
+    if levels.is_empty() {
         begin_record(store, target, head.kind, head.content_offset);
         let mut list = store.lists.take();
         write_content(store, target, &mut list, head.graphics_layer);
@@ -324,17 +326,28 @@ fn write_layer_with_outer(
         store.lists.give(list);
         assign_layer(store, target, head);
         return;
-    };
+    }
     let HeadKind::Node(node_id) = head.kind else {
-        unreachable!("only a node's layer chains outer draws");
+        unreachable!("only a node's layer chains outer wrappers");
     };
-    let placement = head.origin_in_parent;
+    let mut wrappers: SmallVec<[RecordId; 4]> = SmallVec::with_capacity(levels.len());
+    wrappers.push(target);
     begin_record(store, target, HeadKind::Wrapper(node_id), Point::default());
-    let outer = outer_draws(store, target, outer, draws);
+    for _ in 1..levels.len() {
+        let parent = *wrappers.last().expect("at least one wrapper");
+        let next = store.insert(RecordSeed {
+            kind: RecordKind::Wrapper,
+            node: Some(node_id),
+            parent: Some(parent),
+        });
+        begin_record(store, next, HeadKind::Wrapper(node_id), Point::default());
+        wrappers.push(next);
+    }
+    let innermost_wrapper = *wrappers.last().expect("at least one wrapper");
     let layer = store.insert(RecordSeed {
         kind: RecordKind::Layer,
         node: Some(node_id),
-        parent: Some(target),
+        parent: Some(innermost_wrapper),
     });
     begin_record(store, layer, head.kind, head.content_offset);
     let mut list = store.lists.take();
@@ -342,14 +355,7 @@ fn write_layer_with_outer(
     store.write_items(layer, &list);
     store.lists.give(list);
     assign_layer(store, layer, head);
-    write_wrapper(
-        store,
-        target,
-        layer,
-        placement,
-        outer,
-        parent_content_offset,
-    );
+    write_wrapper_chain(store, &wrappers, layer, levels, place, draws);
 }
 
 #[derive(Clone, Copy)]
@@ -460,6 +466,7 @@ pub(super) fn with_node_layer<R>(
     let graphics_layer = shaped.as_deref();
     let geometry = TranslateGeometry::new(
         layout_state,
+        slices,
         graphics_layer.unwrap_or(&GraphicsLayer::DEFAULT),
         local_bounds,
         context.parent_abs.as_ref(),
@@ -509,13 +516,18 @@ pub(super) fn write_node_layer(
                 motion_context_animated: head.motion_context_animated,
                 paint: None,
             };
-            let outer = outer_commands(node_id, &slices).map(|commands| (commands, draws));
+            let levels = wrapper_levels(node_id, &slices);
+            let place = WrapperPlacement {
+                placement: head.origin_in_parent,
+                parent_content_offset: context.inherited.parent_content_offset,
+            };
             write_layer_with_outer(
                 store,
                 target,
                 head,
-                outer,
-                context.inherited.parent_content_offset,
+                &levels,
+                place,
+                draws,
                 |store, record, list, layer| {
                     let draws = DrawTarget {
                         paint: layer.map(GroupPaint::Layer),
@@ -550,16 +562,70 @@ pub(super) struct OuterDraws {
     overlay: Vec<Item>,
 }
 
-pub(super) fn outer_commands(
+pub(super) struct WrapperLevel<'a> {
+    pub(super) commands: Option<NodeCommands<'a>>,
+    pub(super) outer: Option<OuterLayerSlice<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct WrapperPlacement {
+    pub(super) placement: Point,
+    pub(super) parent_content_offset: Point,
+}
+
+impl WrapperPlacement {
+    pub(super) const INNER: Self = Self {
+        placement: Point { x: 0.0, y: 0.0 },
+        parent_content_offset: Point { x: 0.0, y: 0.0 },
+    };
+}
+
+pub(super) fn wrapper_levels(
     node_id: NodeId,
     slices: &ModifierNodeSlices,
-) -> Option<NodeCommands<'_>> {
-    let count = slices.outer_draw_command_count();
-    (count > 0).then(|| NodeCommands {
-        node_id,
-        commands: &slices.draw_commands()[..count],
-        first_index: 0,
-    })
+) -> SmallVec<[WrapperLevel<'_>; 2]> {
+    let mut levels = SmallVec::new();
+    let outer_draw_end = slices.outer_draw_command_count();
+    let outer_count = slices.outer_layer_count();
+    let all = slices.draw_commands();
+    let slice_commands = |start: usize, end: usize| {
+        (end > start).then(|| NodeCommands {
+            node_id,
+            commands: &all[start..end],
+            first_index: start,
+        })
+    };
+    if outer_count == 0 {
+        if let Some(commands) = slice_commands(0, outer_draw_end) {
+            levels.push(WrapperLevel {
+                commands: Some(commands),
+                outer: None,
+            });
+        }
+        return levels;
+    }
+    let first_boundary = slices
+        .outer_layer(0)
+        .expect("outer_count > 0")
+        .draw_boundary();
+    if let Some(commands) = slice_commands(0, first_boundary) {
+        levels.push(WrapperLevel {
+            commands: Some(commands),
+            outer: None,
+        });
+    }
+    for index in 0..outer_count {
+        let outer = slices.outer_layer(index).expect("index < outer_count");
+        let start = outer.draw_boundary();
+        let end = slices
+            .outer_layer(index + 1)
+            .map_or(outer_draw_end, |next| next.draw_boundary());
+        levels.push(WrapperLevel {
+            commands: slice_commands(start, end),
+            outer: Some(outer),
+        });
+    }
+    levels
 }
 
 pub(super) fn outer_draws(
@@ -592,77 +658,127 @@ pub(super) fn outer_draws(
     OuterDraws { behind, overlay }
 }
 
-pub(super) fn write_wrapper(
+pub(super) fn wrapper_bounds(level: &WrapperLevel<'_>, size: Size) -> (Rect, Option<Rect>) {
+    let node_rect = Rect::from_size(size);
+    let local_bounds = level
+        .outer
+        .map_or(node_rect, |outer| outer.layer_bounds(size));
+    (
+        local_bounds,
+        (local_bounds != node_rect).then_some(node_rect),
+    )
+}
+
+pub(super) fn assign_wrapper_head(
     store: &mut SceneStore,
     wrapper: RecordId,
-    layer: RecordId,
-    placement: Point,
-    outer: OuterDraws,
-    parent_content_offset: Point,
+    inner_layer: RecordId,
+    level: &WrapperLevel<'_>,
+    place: WrapperPlacement,
 ) {
-    let inner = store.layer(layer);
+    let inner = store.layer(inner_layer);
     let node_id = inner.node_id().expect("a wrapped layer draws for a node");
-    let node_rect = inner.node_rect();
+    let size = inner.node_rect().size();
     let motion_context_animated = inner.motion_context_animated();
-    let transform = layer_transform_to_parent(
-        inner.local_bounds(),
-        Point::default(),
-        inner.graphics_layer(),
-    );
-    store.set_content_offset(wrapper, Point::default());
-    store.set_placement(layer, Point::default(), Some(transform));
-    let OuterDraws {
-        mut behind,
-        overlay,
-    } = outer;
-    behind.push(Item::child(layer));
-    behind.extend_from_slice(&overlay);
-    store.write_items(wrapper, &behind);
-    store.lists.give(behind);
-    store.lists.give(overlay);
+    let (local_bounds, node_bounds) = wrapper_bounds(level, size);
+    let shaped = level
+        .outer
+        .and_then(|outer| shaped_outer_graphics_layer(outer, local_bounds));
+    let graphics_layer = shaped.as_deref();
+    let properties = graphics_layer.unwrap_or(&GraphicsLayer::DEFAULT);
+    let isolation = isolation_reasons(properties);
     let head = LayerHead {
         kind: HeadKind::Wrapper(node_id),
-        local_bounds: node_rect,
-        node_bounds: None,
-        transform_to_parent: placed_transform(node_rect, placement, None, parent_content_offset),
+        local_bounds,
+        node_bounds,
+        transform_to_parent: placed_transform(
+            local_bounds,
+            place.placement,
+            graphics_layer,
+            place.parent_content_offset,
+        ),
         content_offset: Point::default(),
         motion_context_animated,
         translated_content_context: false,
         translated_content_offset: Point::default(),
-        origin_in_parent: placement,
-        graphics_layer: None,
-        clip_to_bounds: false,
+        origin_in_parent: place.placement,
+        graphics_layer,
+        clip_to_bounds: level.outer.is_some_and(|outer| outer.clip_to_bounds()),
         hit_test: None,
         has_origin_sinks: false,
-        isolation: IsolationReasons::default(),
-        cache_policy: CachePolicy::None,
+        isolation,
+        cache_policy: layer_cache_policy(properties, isolation),
     };
     assign_layer(store, wrapper, &head);
 }
 
-pub(super) fn take_wrapped_layer(
+pub(super) fn write_wrapper_chain(
     store: &mut SceneStore,
-    wrapper: RecordId,
-    node_id: NodeId,
-) -> Option<RecordId> {
-    let mut wrapped = None;
+    wrappers: &[RecordId],
+    inner_layer: RecordId,
+    levels: &[WrapperLevel<'_>],
+    place: WrapperPlacement,
+    draws: DrawTarget<'_>,
+) {
+    debug_assert_eq!(
+        wrappers.len(),
+        levels.len(),
+        "each wrapper level needs a record"
+    );
+    let size = store.layer(inner_layer).node_rect().size();
+    let mut child = inner_layer;
+    for index in (0..wrappers.len()).rev() {
+        let wrapper = wrappers[index];
+        let level = &levels[index];
+        let level_place = if index == 0 {
+            place
+        } else {
+            WrapperPlacement::INNER
+        };
+        let child_layer = store.layer(child);
+        let child_transform = layer_transform_to_parent(
+            child_layer.local_bounds(),
+            Point::default(),
+            child_layer.graphics_layer(),
+        );
+        store.set_content_offset(wrapper, Point::default());
+        store.set_placement(child, Point::default(), Some(child_transform));
+        let (local_bounds, _) = wrapper_bounds(level, size);
+        let shaped = level
+            .outer
+            .and_then(|outer| shaped_outer_graphics_layer(outer, local_bounds));
+        if let Some(commands) = level.commands {
+            let level_draws = DrawTarget {
+                paint: shaped.as_deref().map(GroupPaint::Layer),
+                ..draws
+            };
+            let OuterDraws {
+                mut behind,
+                overlay,
+            } = outer_draws(store, wrapper, commands, level_draws);
+            behind.push(Item::child(child));
+            behind.extend_from_slice(&overlay);
+            store.write_items(wrapper, &behind);
+            store.lists.give(behind);
+            store.lists.give(overlay);
+        } else {
+            store.write_items(wrapper, &[Item::child(child)]);
+        }
+        assign_wrapper_head(store, wrapper, inner_layer, level, level_place);
+        child = wrapper;
+    }
+}
+
+pub(super) fn clear_wrapper_draws(store: &mut SceneStore, wrapper: RecordId, kept_child: RecordId) {
     let mut list = store.lists.take();
     list.extend_from_slice(store.items(wrapper));
     store.write_items(wrapper, &[]);
     for &item in &list {
-        match item.as_child() {
-            Some(child)
-                if wrapped.is_none()
-                    && store.layer(child).kind() == RecordKind::Layer
-                    && store.layer(child).node_id() == Some(node_id) =>
-            {
-                wrapped = Some(child);
-            }
-            _ => store.remove_item(item),
+        if item.as_child() != Some(kept_child) {
+            store.remove_item(item);
         }
     }
     store.lists.give(list);
-    wrapped
 }
 
 // The node `layer` draws for or wraps; `None` for a draw group.

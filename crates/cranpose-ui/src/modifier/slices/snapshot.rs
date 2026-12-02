@@ -129,6 +129,7 @@ fn collect_modifier_slices_into(
 
     let mut backgrounds = Backgrounds::default();
     let mut indication: Option<IndicationSite> = None;
+    let mut layers = LayerTrack::default();
     let mut padding = EdgeInsets::default();
     // The layout nodes walked so far: the index of the coordinator the next
     // draw belongs to, which is the next layout node's (or a layout node's
@@ -147,7 +148,8 @@ fn collect_modifier_slices_into(
             displaceable: has_layout,
             modifier_index,
         };
-        if let Some(insets) = backgrounds.take_plain(&node_ref, site, density, slices) {
+        if let Some(insets) = backgrounds.take_plain(&node_ref, site, density, slices, &mut layers)
+        {
             padding += insets;
             layout_ordinal += 1;
         }
@@ -174,7 +176,7 @@ fn collect_modifier_slices_into(
                     displaceable: has_layout,
                     modifier_index,
                 };
-                collect_draw_node(node, &draw, slices, &mut indication);
+                collect_draw_node(node, &draw, slices, &mut indication, &mut layers);
             }
 
             // `InPlaceReach::of` names the layout elements whose values no
@@ -263,11 +265,51 @@ impl PlainSite<'_> {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ActiveLayer {
+    #[default]
+    None,
+    OffsetOnly,
+    Layer,
+}
+
+#[derive(Clone, Copy, Default)]
+struct LayerTrack {
+    active: ActiveLayer,
+    draws_since_open: bool,
+}
+
+impl LayerTrack {
+    fn note_draw(&mut self) {
+        if self.active != ActiveLayer::None {
+            self.draws_since_open = true;
+        }
+    }
+
+    fn split_if_drawn(&mut self, slices: &mut ModifierNodeSlices) {
+        if self.active != ActiveLayer::None && self.draws_since_open {
+            slices.split_layer();
+            self.active = ActiveLayer::None;
+            self.draws_since_open = false;
+        }
+    }
+
+    fn split_for_offset(&mut self, slices: &mut ModifierNodeSlices) {
+        let must_split = self.active == ActiveLayer::Layer
+            || (self.active == ActiveLayer::OffsetOnly && self.draws_since_open);
+        if must_split {
+            slices.split_layer();
+            self.active = ActiveLayer::None;
+            self.draws_since_open = false;
+        }
+    }
+}
+
 struct BackgroundSlot {
     color: crate::modifier::Color,
     coordinator: CoordinatorRect,
     insert_index: usize,
-    precedes_layer: bool,
+    layer_depth: usize,
     corner_shape: Option<RoundedCornerShape>,
 }
 
@@ -283,7 +325,7 @@ impl Backgrounds {
             color,
             coordinator,
             insert_index: slices.draw_commands.len(),
-            precedes_layer: slices.layer.is_none(),
+            layer_depth: slices.layer_depth(),
             corner_shape,
         });
     }
@@ -298,19 +340,29 @@ impl Backgrounds {
         site: PlainSite<'_>,
         density: f32,
         slices: &mut ModifierNodeSlices,
+        layers: &mut LayerTrack,
     ) -> Option<EdgeInsets> {
         let (fns, words) = node_ref.plain_words()?;
         if let Some(background) = fns.read::<BackgroundElement>(words) {
             self.push(background.color(), site.coordinator(), slices);
+            layers.note_draw();
         } else if let Some(shape) = fns.read::<CornerShapeElement>(words) {
             self.shape(shape.shape());
+            slices.set_corner_shape(self.last_shape);
         } else if fns.read::<ClipToBoundsElement>(words).is_some() {
+            layers.split_if_drawn(slices);
+            let coordinator = site.coordinator();
+            if layers.active == ActiveLayer::OffsetOnly {
+                slices.set_layer_coordinator(coordinator.clone());
+            }
             slices.layer_mut().clip_to_bounds = true;
+            slices.set_corner_shape(self.last_shape);
             slices.enter_layer(&DrawSite {
-                coordinator: site.coordinator(),
+                coordinator,
                 displaceable: site.displaceable,
                 modifier_index: site.modifier_index,
             });
+            layers.active = ActiveLayer::Layer;
         }
         fns.capabilities()
             .contains(NodeCapabilities::LAYOUT)
@@ -347,10 +399,9 @@ impl Backgrounds {
         }
     }
 
-    /// Inserts every background at its place, the last first so the places
-    /// of those before it still hold.
+    // Inserts every background at its place, the last first so the places
+    // of those before it still hold.
     fn insert_into(&mut self, slices: &mut ModifierNodeSlices) {
-        slices.set_corner_shape(self.last_shape);
         // Room for them all at once: an insert into a full list makes room
         // for four, which the shrink after the walk gives back.
         slices.draw_commands.reserve_exact(self.slots.len());
@@ -361,12 +412,12 @@ impl Backgrounds {
                 color,
                 coordinator,
                 insert_index,
-                precedes_layer,
+                layer_depth,
                 corner_shape,
             } = slot;
             slices.insert_background_draw(
                 insert_index,
-                precedes_layer,
+                layer_depth,
                 DrawCommand::Background(crate::BackgroundDraw::new(
                     color,
                     corner_shape,
@@ -418,7 +469,7 @@ impl IndicationSite {
     }
 }
 
-/// Collects what a draw-capable node contributes, drawn at `site`.
+// Collects what a draw-capable node contributes, drawn at `site`.
 // A clickable leaves its indication in `indication`, which the walk places
 // once it knows the chain's backgrounds.
 fn collect_draw_node(
@@ -426,6 +477,7 @@ fn collect_draw_node(
     site: &DrawSite,
     slices: &mut ModifierNodeSlices,
     indication: &mut Option<IndicationSite>,
+    layers: &mut LayerTrack,
 ) {
     let any = node.as_any();
     // The node's type, asked once: each check below compares it, where a
@@ -441,6 +493,7 @@ fn collect_draw_node(
         slices.rare_mut().z_index += z_index_node.z_index();
     }
 
+    let draws_before = slices.draw_commands.len();
     if let Some(commands) = as_kind::<DrawCommandNode>(any, kind) {
         slices.draw_commands.extend(
             commands
@@ -452,19 +505,31 @@ fn collect_draw_node(
     if let Some(draw_node) = node.as_draw_node() {
         collect_draw_closures(draw_node, site, slices);
     }
-
-    let offset_node = as_kind::<OffsetPxNode>(any, kind);
-    let layer_node =
-        as_kind::<GraphicsLayerNode>(any, kind).or_else(|| offset_node.map(OffsetPxNode::layer));
-    if let Some(offset_node) = offset_node {
-        slices.push_placement_offset(offset_node.offset_resolver());
+    if slices.draw_commands.len() > draws_before {
+        layers.note_draw();
     }
-    if let Some(layer_node) = layer_node {
+
+    if let Some(offset_node) = as_kind::<OffsetPxNode>(any, kind) {
+        slices.push_placement_offset(offset_node.offset_resolver());
+        layers.split_for_offset(slices);
+        let layer_node = offset_node.layer();
         slices.push_graphics_layer(
             layer_node.layer_snapshot(),
             layer_node.layer_resolver(site.modifier_index),
         );
         slices.enter_layer(site);
+        layers.active = ActiveLayer::OffsetOnly;
+    } else if let Some(layer_node) = as_kind::<GraphicsLayerNode>(any, kind) {
+        layers.split_if_drawn(slices);
+        if layers.active == ActiveLayer::OffsetOnly {
+            slices.set_layer_coordinator(site.coordinator.clone());
+        }
+        slices.push_graphics_layer(
+            layer_node.layer_snapshot(),
+            layer_node.layer_resolver(site.modifier_index),
+        );
+        slices.enter_layer(site);
+        layers.active = ActiveLayer::Layer;
     }
 }
 

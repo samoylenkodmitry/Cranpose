@@ -4,7 +4,7 @@
 
 [counts]
 too_many_arguments = 9
-private_docs = 11812
+private_docs = 11805
 for_test_fns = 38
 cranpose_env_names = 76
 source_text_checks = 324
