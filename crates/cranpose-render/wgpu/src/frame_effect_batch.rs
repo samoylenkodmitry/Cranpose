@@ -71,6 +71,7 @@ struct ShaderWorkItem {
     cache_key: Option<(NodeId, LayerRasterCacheKey)>,
 }
 
+#[derive(Clone, Copy)]
 struct AtlasRetainSpec<'a> {
     atlas: &'a Rc<OffscreenTarget>,
     slot: AtlasPlacement,
@@ -90,6 +91,7 @@ struct PureBlurAtlasCtx<'a> {
 type EffectCacheKey = (NodeId, LayerRasterCacheKey);
 type PackedEffectSlot = (usize, Option<EffectCacheKey>, AtlasPlacement);
 
+#[derive(Clone, Copy)]
 pub(super) struct ShaderAtlasSlot<'a> {
     pub(super) source: &'a OffscreenTarget,
     pub(super) shader: &'a RuntimeShader,
@@ -195,7 +197,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
 
         self.run_foreground_blur_batches(&work, blurs, &mut shaders, &mut outcomes)?;
-        self.run_foreground_shader_batches(&work, shaders, &mut outcomes)?;
+        self.run_foreground_shader_batches(&work, &shaders, &mut outcomes)?;
 
         Ok(work
             .into_iter()
@@ -730,7 +732,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn run_foreground_shader_batches(
         &mut self,
         work: &[EffectWork<'_>],
-        shaders: Vec<ShaderWorkItem>,
+        shaders: &[ShaderWorkItem],
         outcomes: &mut [Option<EffectOutcome>],
     ) -> Result<(), String> {
         let needs_region = shaders.iter().any(|item| item.source_region.is_some());
@@ -753,7 +755,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             (transient, EffectAtlasStorage::Transient),
         ] {
             if !members.is_empty() {
-                self.encode_foreground_shader_atlas(work, &shaders, &members, storage, outcomes)?;
+                self.encode_foreground_shader_atlas(work, shaders, &members, storage, outcomes)?;
             }
         }
         Ok(())

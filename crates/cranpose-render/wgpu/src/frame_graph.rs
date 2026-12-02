@@ -1,4 +1,5 @@
 mod buffer_uploads;
+mod dyn_recorder;
 pub(crate) mod fence_profile;
 mod mapped_pool;
 pub(crate) mod pass_timing;
@@ -966,11 +967,9 @@ pub(crate) trait FrameCommandRecorder {
     /// Copies a region between two textures of copy-compatible formats.
     fn copy_texture_region(&mut self, copy: TextureRegionCopy<'_>);
     fn record_passes(&mut self, count: u32);
-
     fn record_pass(&mut self) {
         self.record_passes(1);
     }
-
     fn recorded_pass_count(&self) -> u32;
 }
 

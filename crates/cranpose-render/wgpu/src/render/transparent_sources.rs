@@ -32,7 +32,7 @@ pub(super) struct TransparentSources {
     // the inputs by layer size and kind; a texel input shares `texel`
     by_size: HashMap<(u32, u32, TransparentInput), Rc<OffscreenTarget>>,
     // 1x1 solid-color texels for shader placeholders, keyed by color bit pattern
-    solid_texels: HashMap<[u32; 4], Rc<OffscreenTarget>>,
+    solid_texels: Vec<([u32; 4], Rc<OffscreenTarget>)>,
 }
 
 fn channel_u8(value: f32) -> u8 {
@@ -93,11 +93,16 @@ impl GpuRenderer {
     ) -> Rc<OffscreenTarget> {
         let Color(r, g, b, a) = color;
         let key = [r.to_bits(), g.to_bits(), b.to_bits(), a.to_bits()];
-        if let Some(texel) = self.transparent_sources.solid_texels.get(&key) {
+        if let Some((_, texel)) = self
+            .transparent_sources
+            .solid_texels
+            .iter()
+            .find(|(cached, _)| *cached == key)
+        {
             return Rc::clone(texel);
         }
         if self.transparent_sources.solid_texels.len() >= MAX_SOLID_TEXELS {
-            for (_, texel) in self.transparent_sources.solid_texels.drain() {
+            for (_, texel) in self.transparent_sources.solid_texels.drain(..) {
                 if let Ok(target) = Rc::try_unwrap(texel) {
                     self.deferred_offscreen_releases.push(target);
                 }
@@ -106,7 +111,7 @@ impl GpuRenderer {
         let texel = Rc::new(self.filled_texel(recorder, color));
         self.transparent_sources
             .solid_texels
-            .insert(key, Rc::clone(&texel));
+            .push((key, Rc::clone(&texel)));
         texel
     }
 

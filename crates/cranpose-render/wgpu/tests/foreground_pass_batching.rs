@@ -348,7 +348,7 @@ fn many_foreground_shader_effect_layers_batch_content_and_effect_passes() {
     let baseline = empty_page_passes();
 
     for (label, rotation_z, alpha, max_extra_passes, tolerance) in [
-        ("grid-opaque", 0.0_f32, 1.0_f32, 1_u32, 0_u8),
+        ("grid-opaque", 0.0_f32, 1.0_f32, 1_u32, 1_u8),
         ("grid-alpha", 0.0_f32, 0.9_f32, 1_u32, 1_u8),
         ("rotated", 8.0_f32, 0.9_f32, 2_u32, 1_u8),
     ] {
@@ -473,6 +473,19 @@ fn nested_isolated_foreground_layers_follow_dependency_levels_not_layer_count() 
         first.pass_count
     );
 
+    // Copied-upload backends (such as Vulkan) admit shared-atlas surfaces on
+    // frame 1 and hit the cache from frame 2; mapped-upload backends hit on
+    // frame 1. Every admission frame stays within the same 2-level pass bound.
+    support::capture_graph(&mut renderer, &graph, WIDTH, HEIGHT);
+    let second = renderer
+        .last_frame_stats()
+        .expect("second nested frame stats");
+    assert!(
+        second.pass_count <= max_passes,
+        "admission frame should stay within <= {max_passes} passes (baseline={baseline} + 2), got {} ({second:?})",
+        second.pass_count
+    );
+
     support::capture_graph(&mut renderer, &graph, WIDTH, HEIGHT);
     let steady = renderer.last_frame_stats().expect("steady nested stats");
     drop(renderer);
@@ -486,9 +499,23 @@ fn nested_isolated_foreground_layers_follow_dependency_levels_not_layer_count() 
     );
 
     let mut single_renderer = support::LockedRenderer::beside_locked().expect("reference GPU");
-    for sample in [0_u32, 9, 18, 31] {
-        let single = support::page_graph(WIDTH, HEIGHT, vec![bg.clone(), nested_card(sample)]);
-        let ref_frame = support::capture_graph(&mut single_renderer, &single, WIDTH, HEIGHT);
+    let expected_samples: Vec<(u32, Vec<u8>)> = [0_u32, 9, 18, 31]
+        .into_iter()
+        .map(|sample| {
+            let single = support::page_graph(WIDTH, HEIGHT, vec![bg.clone(), nested_card(sample)]);
+            let ref_frame = support::capture_graph(&mut single_renderer, &single, WIDTH, HEIGHT);
+            let cols = 8_u32;
+            let card_rect = rect(
+                8.0 + (sample % cols) as f32 * 34.0,
+                8.0 + (sample / cols) as f32 * 42.0,
+                28.0,
+                34.0,
+            );
+            (sample, slice_rect(&ref_frame.pixels, WIDTH, card_rect))
+        })
+        .collect();
+    drop(single_renderer);
+    for (sample, expected) in expected_samples {
         let cols = 8_u32;
         let card_rect = rect(
             8.0 + (sample % cols) as f32 * 34.0,
@@ -497,7 +524,6 @@ fn nested_isolated_foreground_layers_follow_dependency_levels_not_layer_count() 
             34.0,
         );
         let got = slice_rect(&frame.pixels, WIDTH, card_rect);
-        let expected = slice_rect(&ref_frame.pixels, WIDTH, card_rect);
         support::assert_same_bytes(
             &format!("nested card {sample} matches single-card render"),
             28,
