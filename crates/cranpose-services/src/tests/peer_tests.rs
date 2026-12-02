@@ -90,7 +90,10 @@ fn rejects_oversized_header_line_and_excess_headers() {
 
     let mut stream = TcpStream::connect(server.local_addr()).expect("connect");
     let huge = "X".repeat(MAX_HEADER_LINE_BYTES + 256);
-    let _ = write!(stream, "GET /track/a HTTP/1.1\r\nX-Big: {huge}\r\n\r\n");
+    drop(write!(
+        stream,
+        "GET /track/a HTTP/1.1\r\nX-Big: {huge}\r\n\r\n"
+    ));
     let mut response = String::new();
     BufReader::new(stream)
         .read_line(&mut response)
@@ -98,13 +101,13 @@ fn rejects_oversized_header_line_and_excess_headers() {
     assert!(response.starts_with("HTTP/1.1 431 "), "got {response:?}");
 
     let mut stream = TcpStream::connect(server.local_addr()).expect("connect");
-    let _ = stream.write_all(b"GET /track/a HTTP/1.1\r\n");
+    drop(stream.write_all(b"GET /track/a HTTP/1.1\r\n"));
     for i in 0..=MAX_HEADER_COUNT {
         if write!(stream, "X-H-{i}: v\r\n").is_err() {
             break;
         }
     }
-    let _ = stream.write_all(b"\r\n");
+    drop(stream.write_all(b"\r\n"));
     let mut response = String::new();
     BufReader::new(stream)
         .read_line(&mut response)
@@ -119,10 +122,10 @@ fn rejects_oversized_content_length_without_allocating() {
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("accept");
         let mut req = [0u8; 512];
-        let _ = stream.read(&mut req);
-        let _ = stream.write_all(
+        drop(stream.read(&mut req));
+        drop(stream.write_all(
             b"HTTP/1.1 200 OK\r\nContent-Length: 999999999999\r\nConnection: close\r\n\r\n",
-        );
+        ));
     });
 
     let err = fetch_range(&addr.to_string(), "t", "a", 0, Some(1))
@@ -156,6 +159,10 @@ fn caps_active_connections_with_503() {
             rejected = true;
             break;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "waits for listener thread to accept held connections before probing 503"
+        )]
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(rejected, "expected 503 when active connections reach cap");
@@ -168,6 +175,10 @@ fn caps_active_connections_with_503() {
             recovered = true;
             break;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "waits for connection worker threads to release slots after sockets close"
+        )]
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(recovered, "server should serve again once slots free");
