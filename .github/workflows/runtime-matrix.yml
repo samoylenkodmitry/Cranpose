@@ -200,14 +200,16 @@ jobs:
         env:
           ORG_GRADLE_PROJECT_cranposeReleaseAbis: x86_64
         run: just android-robot-build
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - name: Upload runtime Android APKs
+        uses: ./.github/actions/upload-artifact-retry
         with:
           name: runtime-android-apks
           path: |
             apps/android-demo/android/app/build/outputs/apk/release/app-release.apk
             apps/android-demo/android/app/build/outputs/apk/androidTest/release/app-release-androidTest.apk
-          retention-days: 1
+          retention-days: "1"
           if-no-files-found: error
+          compression-level: "0"
 
   # Reader navigation, the accessibility audit and interaction tests in an
   # Android emulator. Hosted Linux runners have KVM.
