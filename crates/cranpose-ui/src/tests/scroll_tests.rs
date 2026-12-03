@@ -648,6 +648,49 @@ fn cross_axis_drag_locks_scrollable_out_for_the_rest_of_the_gesture() {
 }
 
 #[test]
+fn slight_horizontal_jitter_does_not_lock_out_vertical_scroll() {
+    let _app_context = crate::render_state::app_context_test_scope();
+    with_test_runtime(|| {
+        let vertical = ScrollState::new(100.0);
+        measure_scroll_max(vertical, 400.0);
+        let (handler, _chain) =
+            pointer_handler_for(Modifier::empty().vertical_scroll(vertical, false));
+
+        handler(scroll_pointer_event(PointerEventKind::Down, 100.0, 100.0));
+        for (dx, dy) in [
+            (4.0, -2.0),
+            (8.0, -4.0),
+            (12.0, -6.0),
+            (14.0, -1.0),
+            (16.0, 4.0),
+            (18.0, 9.0),
+            (20.0, 14.0),
+            (22.0, 19.0),
+            (24.0, 24.0),
+        ] {
+            handler(scroll_pointer_event(
+                PointerEventKind::Move,
+                100.0 + dx,
+                100.0 + dy,
+            ));
+        }
+        let scroll_move = scroll_pointer_event(PointerEventKind::Move, 130.0, 160.0);
+        handler(scroll_move.clone());
+        handler(scroll_pointer_event(PointerEventKind::Up, 130.0, 160.0));
+
+        assert!(
+            scroll_move.is_consumed(),
+            "vertical scrollable must still capture after slight horizontal thumb jitter"
+        );
+        assert!(
+            vertical.value_non_reactive() < 75.0,
+            "vertical scrollable must scroll after slight horizontal thumb jitter, got {}",
+            vertical.value_non_reactive()
+        );
+    });
+}
+
+#[test]
 fn lazy_touch_drag_up_scrolls_toward_later_items() {
     let _app_context = crate::render_state::app_context_test_scope();
     with_test_runtime(|| {

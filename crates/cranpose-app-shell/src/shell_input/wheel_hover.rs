@@ -137,9 +137,63 @@ where
     R: Renderer,
     R::Error: Debug,
 {
+    fn update_hover_hits(
+        &mut self,
+        x: f32,
+        y: f32,
+        event_time: PointerEventTime,
+    ) -> Vec<<<R as Renderer>::Scene as RenderScene>::HitTarget> {
+        let hits = if self.inspector_blocks_pointer(x, y) {
+            Vec::new()
+        } else {
+            self.surface().renderer.scene().hit_test(x, y)
+        };
+        let new_ids: Vec<NodeId> = hits.iter().map(HitTestTarget::node_id).collect();
+        let pos = Point { x, y };
+        let previously_hovered = std::mem::take(&mut self.surface_mut().hovered_nodes);
+        let exit_source = self.surface().hovered_source;
+        self.send_hover_changes(
+            Hover {
+                pointer: PointerId::PRIMARY,
+                hovered: &previously_hovered,
+                exit_source,
+                at: pos,
+                buttons: self.surface().buttons_pressed,
+                time: event_time,
+            },
+            &hits,
+        );
+        let source = self.surface().pointer_source;
+        self.surface_mut().hovered_nodes = new_ids;
+        self.surface_mut().hovered_source = source;
+        self.apply_hovered_pointer_icon(&hits);
+        hits
+    }
+
+    // Processes an unpressed primary cursor move: hover belongs to the mouse
+    // and the stylus, so touch clears any prior hover and sends no hover
+    // events.
+    pub(super) fn hover_at(&mut self, x: f32, y: f32, event_time: PointerEventTime) -> bool {
+        if !self.surface().pointer_source.supports_hover() {
+            self.clear_hover_targets(event_time);
+            return false;
+        }
+        let hits = self.update_hover_hits(x, y, event_time);
+        if hits.is_empty() {
+            return false;
+        }
+        let pos = Point { x, y };
+        let event = self
+            .pointer_event(PointerEventKind::Move, pos, pos, event_time)
+            .with_buttons(self.surface().buttons_pressed)
+            .with_source(self.surface().pointer_source);
+        self.dispatch_targets(&hits, event, Stop::AtConsumer);
+        true
+    }
+
     // Ends active hover on every hovered target and restores the default cursor
-    // icon. Used both when a gesture cancels and once when a wheel scroll
-    // starts.
+    // icon. Used when a gesture cancels, when touch takes over from a hovered
+    // mouse or stylus, and once when a wheel scroll starts.
     pub(super) fn clear_hover_targets(&mut self, event_time: PointerEventTime) {
         if self.surface().hovered_nodes.is_empty() {
             return;
@@ -148,12 +202,13 @@ where
             x: self.surface().cursor.0,
             y: self.surface().cursor.1,
         };
+        let exit_source = self.surface().hovered_source;
         let hovered_nodes = std::mem::take(&mut self.surface_mut().hovered_nodes);
         for node_id in hovered_nodes {
             if let Some(target) = self.surface().renderer.scene().find_target(node_id) {
                 let exit_event = self
                     .pointer_event(PointerEventKind::Exit, pos, pos, event_time)
-                    .with_source(self.surface().pointer_source);
+                    .with_source(exit_source);
                 self.dispatch_targets(std::slice::from_ref(&target), exit_event, Stop::Never);
             }
         }
@@ -178,35 +233,18 @@ where
     // sending Enter to the targets now under the cursor and updating the
     // pointer icon.
     fn refresh_hover_after_wheel(&mut self, now_nanos: u64) {
-        if self.surface().buttons_pressed != PointerButtons::NONE {
+        if self.surface().buttons_pressed != PointerButtons::NONE
+            || !self.surface().pointer_source.supports_hover()
+        {
             return;
         }
         let (x, y) = self.surface().cursor;
-        let hits = if self.inspector_blocks_pointer(x, y) {
-            Vec::new()
-        } else {
-            self.surface().renderer.scene().hit_test(x, y)
-        };
-        let new_ids: Vec<NodeId> = hits.iter().map(HitTestTarget::node_id).collect();
-        let pos = Point { x, y };
         let event_time = PointerEventTime {
             platform_time_ms: None,
             animation_time_nanos: now_nanos,
             received_at: self.shell.app.start_time + Duration::from_nanos(now_nanos),
         };
-        let previously_hovered = std::mem::take(&mut self.surface_mut().hovered_nodes);
-        self.send_hover_changes(
-            Hover {
-                pointer: PointerId::PRIMARY,
-                hovered: &previously_hovered,
-                at: pos,
-                buttons: self.surface().buttons_pressed,
-                time: event_time,
-            },
-            &hits,
-        );
-        self.surface_mut().hovered_nodes = new_ids;
-        self.apply_hovered_pointer_icon(&hits);
+        drop(self.update_hover_hits(x, y, event_time));
     }
 }
 

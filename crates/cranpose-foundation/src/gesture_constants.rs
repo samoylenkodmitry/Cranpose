@@ -26,6 +26,11 @@
 /// - Matches common platform conventions (Android uses 8dp for ViewConfiguration.TOUCH_SLOP)
 pub const DRAG_THRESHOLD: f32 = 8.0;
 
+/// How long a press inside a scrollable container waits before showing press
+/// indication, in nanoseconds: 100 ms, matching Jetpack Compose's
+/// `TapIndicationDelay` (`ViewConfiguration.getTapTimeout()`).
+pub const TAP_INDICATION_DELAY_NANOS: u64 = 100_000_000;
+
 /// How long a press rests before it is a long press, in nanoseconds: 400 ms,
 /// Android's `ViewConfiguration.getLongPressTimeout()`.
 pub const LONG_PRESS_TIMEOUT_NANOS: u64 = 400_000_000;

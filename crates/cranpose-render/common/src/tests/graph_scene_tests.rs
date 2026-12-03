@@ -26,6 +26,7 @@ impl Default for HitRegionInit<'_> {
                 hit_clip_bounds: None,
                 hit_clips: &[],
                 surface: None,
+                in_scrollable_container: false,
             },
             clip_buffer: Vec::new(),
             shape: None,
@@ -67,6 +68,7 @@ fn hit_geometry_for_rect(rect: Rect) -> HitGeometry<'static> {
         hit_clip_bounds: None,
         hit_clips: &[],
         surface: None,
+        in_scrollable_container: false,
     }
 }
 
@@ -564,6 +566,7 @@ fn hit_test_uses_exact_quad_for_transformed_region() {
             hit_clip_bounds: None,
             hit_clips: &[],
             surface: None,
+            in_scrollable_container: false,
         },
         HitTargetSpec {
             shape: None,
@@ -613,6 +616,7 @@ fn dispatch_uses_inverse_transform_for_local_position() {
             hit_clip_bounds: None,
             hit_clips: &[],
             surface: None,
+            in_scrollable_container: false,
         },
         handlers: pointer_slices(&[handler]),
         ..Default::default()

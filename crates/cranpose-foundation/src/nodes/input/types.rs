@@ -188,6 +188,12 @@ impl PointerSource {
     pub fn is_touch_like(self) -> bool {
         matches!(self, Self::Touch | Self::Stylus)
     }
+
+    /// Whether this pointer device can hover over elements without pressing, as
+    /// a mouse or stylus does. A finger on a touchscreen cannot hover.
+    pub fn supports_hover(self) -> bool {
+        !matches!(self, Self::Touch)
+    }
 }
 
 /// A button of a mouse or of a similar pointing device.
@@ -411,6 +417,7 @@ pub struct PointerEvent {
     /// finds the event's position where the ray meets the surface, in place
     /// of where `global_position` shows. `None` for a pointer on the window.
     pub ray: Option<Ray>,
+    in_scrollable_container: bool,
     consumed: Rc<Cell<bool>>,
     deferred_post_dispatch: DeferredPostDispatch,
 }
@@ -451,6 +458,7 @@ impl PointerEvent {
             source: PointerSource::Unknown,
             modifiers: None,
             ray: None,
+            in_scrollable_container: false,
             consumed: Rc::new(Cell::new(false)),
             deferred_post_dispatch: DeferredPostDispatch {
                 action: Rc::new(RefCell::new(None)),
@@ -641,6 +649,21 @@ impl PointerEvent {
         }
     }
 
+    /// Whether the receiving node sits inside a scrollable container.
+    ///
+    /// Clickables and press interaction trackers read this to delay press
+    /// indication by [`crate::TAP_INDICATION_DELAY_NANOS`] so a scroll gesture
+    /// shows no press state before crossing touch slop.
+    pub fn in_scrollable_container(&self) -> bool {
+        self.in_scrollable_container
+    }
+
+    /// Marks this event as delivered to a node inside a scrollable container.
+    pub fn mark_in_scrollable_container(mut self) -> Self {
+        self.in_scrollable_container = true;
+        self
+    }
+
     /// Creates a copy of this event with a new local position, sharing the consumption state. The
     /// copy holds no `previous_position`.
     pub fn copy_with_local_position(&self, position: Point) -> Self {
@@ -672,6 +695,7 @@ impl PointerEvent {
             source: self.source,
             modifiers: self.modifiers,
             ray: self.ray,
+            in_scrollable_container: self.in_scrollable_container,
             consumed: Rc::clone(&self.consumed),
             deferred_post_dispatch: self.deferred_post_dispatch.clone(),
         }

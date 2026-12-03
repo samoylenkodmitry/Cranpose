@@ -3,8 +3,10 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::CompositionLocalProvider;
-use cranpose_foundation::{PointerEvent, PointerEventKind, PointerId, PointerSource};
+use cranpose_core::{CompositionLocalProvider, DefaultScheduler, Runtime};
+use cranpose_foundation::{
+    PointerEvent, PointerEventKind, PointerId, PointerSource, TAP_INDICATION_DELAY_NANOS,
+};
 use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, Rect, Size};
 
 use super::*;
@@ -220,4 +222,78 @@ fn a_clickable_with_no_indication_adds_no_draw_to_its_chain() {
     );
     slices.dispatch_pointer_event(event(PointerEventKind::Down, 20.0, PointerSource::Mouse));
     assert_eq!(fills(&slices), [(WHOLE, FACE, false)]);
+}
+
+#[test]
+fn a_clickable_inside_a_scroll_container_delays_press_indication_by_tap_delay() {
+    let _app_context = crate::render_state::app_context_test_scope();
+    let runtime = Runtime::new(std::sync::Arc::new(DefaultScheduler));
+    let clicks = Rc::new(Cell::new(0));
+    let slices = button(&clicks);
+    let pressed = Indication::default()
+        .pressed()
+        .expect("the default press shows");
+
+    // Drag past slop before TAP_INDICATION_DELAY_NANOS shows no press overlay at all.
+    slices.dispatch_pointer_event(
+        event(PointerEventKind::Down, 10.0, PointerSource::Touch).mark_in_scrollable_container(),
+    );
+    assert_eq!(
+        fills(&slices),
+        [(WHOLE, FACE, true)],
+        "press indication must stay hidden on Down inside a scrollable container"
+    );
+    runtime.handle().drain_frame_callbacks(100_000_000);
+    runtime
+        .handle()
+        .drain_frame_callbacks(100_000_000 + TAP_INDICATION_DELAY_NANOS / 2);
+    assert_eq!(
+        fills(&slices),
+        [(WHOLE, FACE, true)],
+        "press indication must stay hidden before TapIndicationDelay elapses"
+    );
+    slices.dispatch_pointer_event(
+        event(PointerEventKind::Move, 30.0, PointerSource::Touch).mark_in_scrollable_container(),
+    );
+    runtime
+        .handle()
+        .drain_frame_callbacks(100_000_000 + TAP_INDICATION_DELAY_NANOS * 2);
+    assert_eq!(
+        fills(&slices),
+        [(WHOLE, FACE, true)],
+        "cancelled press must never show indication after delay"
+    );
+    slices.dispatch_pointer_event(
+        event(PointerEventKind::Up, 30.0, PointerSource::Touch).mark_in_scrollable_container(),
+    );
+    assert_eq!(clicks.get(), 0);
+
+    // Holding still until TAP_INDICATION_DELAY_NANOS shows the press overlay.
+    slices.dispatch_pointer_event(
+        event(PointerEventKind::Down, 20.0, PointerSource::Touch).mark_in_scrollable_container(),
+    );
+    runtime.handle().drain_frame_callbacks(500_000_000);
+    assert_eq!(fills(&slices), [(WHOLE, FACE, true)]);
+    runtime
+        .handle()
+        .drain_frame_callbacks(500_000_000 + TAP_INDICATION_DELAY_NANOS);
+    assert_eq!(
+        fills(&slices),
+        [(WHOLE, FACE, true), (WHOLE, pressed, true)],
+        "press indication must show once TapIndicationDelay elapses"
+    );
+    slices.dispatch_pointer_event(
+        event(PointerEventKind::Up, 20.0, PointerSource::Touch).mark_in_scrollable_container(),
+    );
+    assert_eq!((clicks.get(), fills(&slices).len()), (1, 1));
+
+    // Quick tap before TapIndicationDelay clicks immediately without showing press.
+    slices.dispatch_pointer_event(
+        event(PointerEventKind::Down, 20.0, PointerSource::Touch).mark_in_scrollable_container(),
+    );
+    assert_eq!(fills(&slices), [(WHOLE, FACE, true)]);
+    slices.dispatch_pointer_event(
+        event(PointerEventKind::Up, 20.0, PointerSource::Touch).mark_in_scrollable_container(),
+    );
+    assert_eq!((clicks.get(), fills(&slices).len()), (2, 1));
 }

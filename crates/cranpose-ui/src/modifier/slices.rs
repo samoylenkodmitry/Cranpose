@@ -69,6 +69,7 @@ struct RareSlices {
     pointer_input_sizes: Vec<Rc<std::cell::Cell<Size>>>,
     pointer_icon: Option<PointerIcon>,
     motion_context_animated: bool,
+    scrollable_container: bool,
     translated_content_context: bool,
     translated_content_context_identity: Option<usize>,
     translated_content_offset_reader: Option<Rc<dyn Fn() -> Point>>,
@@ -87,6 +88,7 @@ impl RareSlices {
             && self.pointer_input_sizes.is_empty()
             && self.pointer_icon.is_none()
             && !self.motion_context_animated
+            && !self.scrollable_container
             && !self.translated_content_context
             && self.translated_content_context_identity.is_none()
             && self.translated_content_offset_reader.is_none()
@@ -104,6 +106,7 @@ impl RareSlices {
         self.pointer_input_sizes.clear();
         self.pointer_icon = None;
         self.motion_context_animated = false;
+        self.scrollable_container = false;
         self.translated_content_context = false;
         self.translated_content_context_identity = None;
         self.translated_content_offset_reader = None;
@@ -591,6 +594,11 @@ impl ModifierNodeSlices {
     /// fling or a settle.
     pub fn motion_context_animated(&self) -> bool {
         self.rare().is_some_and(|rare| rare.motion_context_animated)
+    }
+
+    /// Returns whether this node carries a scrollable container modifier.
+    pub fn scrollable_container(&self) -> bool {
+        self.rare().is_some_and(|rare| rare.scrollable_container)
     }
 
     /// Returns whether this node is a scroll container that draws its content translated by

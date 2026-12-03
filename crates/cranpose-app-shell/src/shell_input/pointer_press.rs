@@ -73,6 +73,9 @@ where
 
     fn pointer_pressed_inner(&mut self, event_time: PointerEventTime) -> bool {
         self.surface_mut().wheel_hover.clear();
+        if !self.surface().pointer_source.supports_hover() {
+            self.clear_hover_targets(event_time);
+        }
         self.activate();
         self.note_focus_moved_by_keyboard(false);
         self.surface_mut()
