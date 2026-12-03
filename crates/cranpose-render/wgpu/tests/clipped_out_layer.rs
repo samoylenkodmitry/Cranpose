@@ -132,26 +132,38 @@ fn scene_page(multisample: Multisample, placement: Point) -> LayerNode {
 
 #[test]
 fn a_scene3d_scrolled_out_of_its_list_paints_nothing() {
-    let mut renderer = match support::headless_renderer() {
-        Ok(renderer) => renderer,
-        Err(err) => {
-            eprintln!("skipping clipped out scene3d: {err}");
-            return;
-        }
+    let captures: Vec<_> = {
+        let mut renderer = match support::headless_renderer() {
+            Ok(renderer) => renderer,
+            Err(err) => {
+                eprintln!("skipping clipped out scene3d: {err}");
+                return;
+            }
+        };
+        [Multisample::Off, Multisample::X4]
+            .into_iter()
+            .map(|multisample| {
+                let shown = support::capture_graph(
+                    &mut renderer,
+                    &scene_page(multisample, SHOWN),
+                    FRAME,
+                    FRAME,
+                );
+                let scrolled = support::capture_graph(
+                    &mut renderer,
+                    &scene_page(multisample, SCROLLED_OUT),
+                    FRAME,
+                    FRAME,
+                );
+                (multisample, shown, scrolled)
+            })
+            .collect()
     };
-    for multisample in [Multisample::Off, Multisample::X4] {
-        let shown =
-            support::capture_graph(&mut renderer, &scene_page(multisample, SHOWN), FRAME, FRAME);
+    for (multisample, shown, scrolled) in captures {
         let (_, inside) = clip_band::red_pixels(&shown.pixels);
         assert!(
             inside > 1000,
             "the 3D scene must paint inside the band when shown ({multisample:?}), painted {inside}"
-        );
-        let scrolled = support::capture_graph(
-            &mut renderer,
-            &scene_page(multisample, SCROLLED_OUT),
-            FRAME,
-            FRAME,
         );
         let (above, inside) = clip_band::red_pixels(&scrolled.pixels);
         assert_eq!(

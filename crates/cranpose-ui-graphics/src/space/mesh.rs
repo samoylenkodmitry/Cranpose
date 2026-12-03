@@ -316,7 +316,7 @@ impl Mesh {
         let eps_dir = f64::from(f32::EPSILON * dir_len);
         let eps_dir_sq = eps_dir * eps_dir;
         let mut nearest: Option<(f32, u32, [f32; 3])> = None;
-        for (triangle, &[ia, ib, ic]) in triangles.iter().enumerate() {
+        for (triangle, &[ia, ib, ic]) in (0u32..).zip(triangles) {
             let a = Vec3::from_array(self.positions[ia as usize]);
             let b = Vec3::from_array(self.positions[ib as usize]);
             let c = Vec3::from_array(self.positions[ic as usize]);
@@ -327,7 +327,7 @@ impl Mesh {
             if nearest.is_some_and(|(best, _, _)| best <= distance) {
                 continue;
             }
-            nearest = Some((distance, triangle as u32, weights));
+            nearest = Some((distance, triangle, weights));
         }
         let (distance, triangle, weights) = nearest?;
         Some(MeshHit {
