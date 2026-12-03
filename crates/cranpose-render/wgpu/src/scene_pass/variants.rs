@@ -9,8 +9,10 @@ use super::{Blend, Depth, PipelineSpec, ScenePipeline, Stencil};
 pub(crate) enum ShadedVariant {
     /// The surfaces of a scene's own space without shadows.
     Plain,
-    /// The surfaces of a scene's own space, which read its shadow map.
+    /// The surfaces of a scene's own space with hard shadows (light size zero).
     Shadowed,
+    // The surfaces of a scene's own space with soft PCSS shadows (light size > 0).
+    ShadowedSoft,
     /// The surfaces in a portal's space, inside its window.
     Portal,
     // The glowing surfaces of a scene's own space, added onto the page.
@@ -27,6 +29,7 @@ impl ShadedVariant {
         match self {
             Self::Plain => ScenePipeline::Plain,
             Self::Shadowed => ScenePipeline::Shadowed,
+            Self::ShadowedSoft => ScenePipeline::ShadowedSoft,
             Self::Portal => ScenePipeline::Portal,
             Self::Glow => ScenePipeline::Glow,
             Self::PortalGlow => ScenePipeline::PortalGlow,
@@ -43,6 +46,7 @@ impl ShadedVariant {
         let fragment = match self {
             Self::Plain | Self::Glow => "mesh_shaded_fs",
             Self::Shadowed => "mesh_shaded_shadowed_fs",
+            Self::ShadowedSoft => "mesh_shaded_shadowed_soft_fs",
             Self::Portal | Self::PortalGlow => "mesh_shaded_portal_fs",
         };
         PipelineSpec {

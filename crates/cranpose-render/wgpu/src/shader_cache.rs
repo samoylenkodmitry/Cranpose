@@ -940,8 +940,10 @@ fn create_runtime_shader_module(
 }
 
 mod validation;
+pub(crate) use validation::{
+    BuiltAppShader, create_shaded_shader_module, create_volume_shader_module,
+};
 use validation::{ModuleFacts, validate_runtime_shader_source, validated_source};
-pub(crate) use validation::{create_shaded_shader_module, create_volume_shader_module};
 
 #[cfg(test)]
 #[path = "tests/shader_cache_tests.rs"]

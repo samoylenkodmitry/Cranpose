@@ -891,3 +891,73 @@ fn press_outside_scene3d_bounds_misses_while_drag_past_edge_continues() {
         recorded[0]
     );
 }
+
+#[test]
+fn a_scene3d_clipped_out_of_its_parent_takes_no_hits() {
+    let build = |offset_y: f32| {
+        let mut composition = cranpose_ui::run_test_composition(move || {
+            let plane = Arc::new(Mesh::plane());
+            Box(
+                Modifier::empty()
+                    .required_size(Size::new(200.0, 200.0))
+                    .clip_to_bounds(),
+                BoxSpec::default(),
+                move || {
+                    let plane = Arc::clone(&plane);
+                    Box(
+                        Modifier::empty()
+                            .offset(0.0, offset_y)
+                            .required_size(Size::new(200.0, 200.0))
+                            .scene3d(|| {
+                                Scene3d::new(Camera::look_at(
+                                    Vec3::new(100.0, 100.0, -400.0),
+                                    Vec3::new(100.0, 100.0, 0.0),
+                                    Vec3::new(0.0, 1.0, 0.0),
+                                    400.0,
+                                ))
+                            }),
+                        BoxSpec::default(),
+                        move || {
+                            let plane = Arc::clone(&plane);
+                            Box(
+                                Modifier::empty()
+                                    .required_size(Size::new(200.0, 200.0))
+                                    .mesh_surface(move || MeshSurface {
+                                        mesh: Arc::clone(&plane),
+                                        transform: Mat4::scaling(Vec3::new(200.0, 200.0, 1.0)),
+                                        material: Material::Unlit,
+                                        casts_shadow: false,
+                                        solid: true,
+                                    })
+                                    .clickable(|_| {}),
+                                BoxSpec::default(),
+                                || {},
+                            );
+                        },
+                    );
+                },
+            );
+        });
+        let root = composition.root().expect("a root");
+        let handle = composition.runtime_handle();
+        let mut applier = composition.applier_mut();
+        applier.set_runtime_handle(handle);
+        applier.compute_layout(root, VIEWPORT).expect("layout");
+        let mut scene = Scene::default();
+        scene.rebuild_from_applier(&applier, root);
+        applier.clear_runtime_handle();
+        scene
+    };
+
+    let shown_scene = build(0.0);
+    assert!(
+        !shown_scene.hit_test(100.0, 100.0).is_empty(),
+        "visible Scene3d must take hits inside its parent clip"
+    );
+    let scrolled_scene = build(-300.0);
+    assert!(
+        scrolled_scene.hit_test(100.0, 100.0).is_empty()
+            && scrolled_scene.hit_test(100.0, -200.0).is_empty(),
+        "clipped-out Scene3d must take no hits anywhere"
+    );
+}

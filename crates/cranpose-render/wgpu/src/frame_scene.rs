@@ -27,19 +27,24 @@ use crate::{
     scene_pass::{
         SceneMeshBuffers, ScenePage, ScenePipeline, ShadedVariant, SpaceShading, SurfaceShading,
         VolumeVariant, scene_scissor, scene_shaded_uniform_spec, scene_surface_uniform_spec,
-        scene_volume_uniform_spec, shaded_uniforms, surface_page_bounds, surface_uniforms,
-        view_depth, volume_uniforms,
+        scene_volume_uniform_spec, shaded_uniforms, surface_uniforms, view_depth, volume_uniforms,
     },
 };
 
 #[path = "frame_portal.rs"]
 mod portals;
+#[path = "frame_scene_prepass.rs"]
+mod prepass;
 #[path = "frame_scene_target.rs"]
 mod target;
 
 use self::{
     portals::{PortalPass, PreparedWindows, encode_portals},
-    target::SceneTarget,
+    prepass::{
+        HostDepth, ShadowMode, StepShadow, colour_pass_steps, depth_coverage, draw_opaque_prepass,
+        draw_translucent_soft, phase_draws, shadow_steps, step_is_empty,
+    },
+    target::{SceneTarget, glass_backdrop, source_region},
 };
 
 /// The surfaces of a scene that draw together, in the order the phases
@@ -93,6 +98,8 @@ impl ScenePhase {
 /// What a step draws its surfaces with.
 #[derive(Clone, Copy)]
 enum StepPipeline {
+    // In-pass opaque interior depth pre-pass, drawn front-to-back before colour.
+    OpaqueDepth,
     /// One of the scene pipelines.
     Fixed(ScenePipeline),
     /// Each volume's own pipeline of the variant.
@@ -100,6 +107,8 @@ enum StepPipeline {
     /// Each shaded surface's own pipeline of the variant, or the lit
     /// pipeline it takes the place of until it builds.
     Shaded(ShadedVariant),
+    // Soft-shadowed translucent surfaces drawn after opaque ones.
+    TranslucentSoft,
     /// The portals' windows and the spaces they show.
     Portals(PortalPass),
 }
@@ -338,28 +347,25 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 draws.push(draw);
             }
         }
-        let shadows = light_projection.is_some() && self.draw_shadow_map(&draws, target.samples);
-        let windows = self.prepare_windows(&draws, (&scene, page, eye));
-        let opaque = StepPipeline::Fixed(if shadows {
-            ScenePipeline::Shadowed
+        let shadow_mode = if scene.light.is_some_and(|light| light.size > 0.0) {
+            ShadowMode::Soft
         } else {
-            ScenePipeline::Plain
-        });
-        let shaded = shaded_step(shadows);
-        let volumes = StepPipeline::Volumes(VolumeVariant::Color);
-        let portals = |pass: PortalPass| (StepPipeline::Portals(pass), ScenePhase::Portal);
-        let glow = (StepPipeline::Fixed(ScenePipeline::Glow), ScenePhase::Glow);
+            ShadowMode::Hard
+        };
+        let shadow_kind = (light_projection.is_some()
+            && self.draw_shadow_map(&draws, target.samples, shadow_mode))
+        .then_some(shadow_mode);
+        let host_depth = if self.renderer.depth_targets.has_host(full_page.size) {
+            HostDepth::Present
+        } else {
+            HostDepth::None
+        };
+        let (step_shadow, opaque, shaded) = shadow_steps(shadow_kind, host_depth);
+        let windows = self.prepare_windows(&draws, (&scene, page, eye));
         let Some(backdrop) = backdrop else {
-            let steps = [
-                (opaque, ScenePhase::Opaque),
-                shaded,
-                (volumes, ScenePhase::Volume),
-                portals(PortalPass::Colour { glow: true }),
-                glow,
-                SHADED_GLOW,
-            ];
+            let steps = colour_pass_steps(opaque, shaded, PortalPass::Colour { glow: true });
             let drawn = self.encode_steps(
-                (pass, &target, shadows),
+                (pass, &target, step_shadow),
                 &steps,
                 (&draws, windows.as_ref(), None),
             );
@@ -372,19 +378,20 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
         // Glass reads the page the other surfaces left, so draws in a pass
         // of its own after the copy, over their depth drawn again.
+        let steps = colour_pass_steps(opaque, shaded, PortalPass::Colour { glow: false });
         let first = self.encode_steps(
-            (pass, &target, shadows),
-            &[
-                (opaque, ScenePhase::Opaque),
-                shaded,
-                (volumes, ScenePhase::Volume),
-                portals(PortalPass::Colour { glow: false }),
-            ],
+            (pass, &target, step_shadow),
+            &steps[..6],
             (&draws, windows.as_ref(), None),
         );
         self.write_host_depth((pass, &target, full_page), (&[], None), &draws);
+        let glass_shadow = if shadow_kind.is_some() {
+            StepShadow::Hard
+        } else {
+            StepShadow::None
+        };
         self.encode_glass(
-            (pass, &target, shadows),
+            (pass, &target, glass_shadow),
             (&draws, windows.as_ref(), backdrop),
             first_z,
         )?;
@@ -395,7 +402,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // surfaces left and their depth drawn again.
     fn encode_glass(
         &mut self,
-        (pass, target, shadows): (&mut LayerPass<'_>, &SceneTarget, bool),
+        (pass, target, shadow): (&mut LayerPass<'_>, &SceneTarget, StepShadow),
         (draws, windows, backdrop): (&[PreparedSurface<'_>], Option<&PreparedWindows>, DeviceRect),
         first_z: usize,
     ) -> Result<(), String> {
@@ -409,7 +416,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let below = target.drawn_below(first_z);
         let copy = self.capture(pass, below, backdrop, "Scene Glass Backdrop")?;
         self.encode_steps(
-            (pass, target, shadows),
+            (pass, target, shadow),
             &[
                 (
                     StepPipeline::Fixed(ScenePipeline::Depth),
@@ -460,20 +467,48 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             ScenePhase::Opaque,
         ); 5];
         let mut count = 0;
+        let mut has_opaque = false;
+        let mut has_shaded = false;
         for (index, &(kind, phase)) in steps.iter().enumerate() {
-            let swapped = match kind {
-                StepPipeline::Fixed(ScenePipeline::Plain | ScenePipeline::Shadowed) => {
-                    StepPipeline::Fixed(ScenePipeline::Depth)
+            if !drawn.is_some_and(|mask| mask & (1 << index) != 0) {
+                continue;
+            }
+            match kind {
+                StepPipeline::Fixed(
+                    ScenePipeline::Plain | ScenePipeline::Shadowed | ScenePipeline::ShadowedSoft,
+                ) if !has_opaque => {
+                    has_opaque = true;
+                    depth_steps[count] = (StepPipeline::Fixed(ScenePipeline::Depth), phase);
+                    count += 1;
                 }
-                StepPipeline::Shaded(variant) if !variant.adds() => {
-                    StepPipeline::Fixed(ScenePipeline::Depth)
+                StepPipeline::Shaded(variant) if !variant.adds() && !has_shaded => {
+                    has_shaded = true;
+                    depth_steps[count] = (StepPipeline::Fixed(ScenePipeline::Depth), phase);
+                    count += 1;
                 }
-                StepPipeline::Volumes(_) => StepPipeline::Volumes(VolumeVariant::Depth),
-                _ => continue,
-            };
-            if drawn.is_some_and(|mask| mask & (1 << index) != 0) {
-                depth_steps[count] = (swapped, phase);
-                count += 1;
+                StepPipeline::TranslucentSoft => {
+                    if !has_opaque {
+                        has_opaque = true;
+                        depth_steps[count] = (
+                            StepPipeline::Fixed(ScenePipeline::Depth),
+                            ScenePhase::Opaque,
+                        );
+                        count += 1;
+                    }
+                    if !has_shaded {
+                        has_shaded = true;
+                        depth_steps[count] = (
+                            StepPipeline::Fixed(ScenePipeline::Depth),
+                            ScenePhase::Shaded,
+                        );
+                        count += 1;
+                    }
+                }
+                StepPipeline::Volumes(_) => {
+                    depth_steps[count] = (StepPipeline::Volumes(VolumeVariant::Depth), phase);
+                    count += 1;
+                }
+                _ => {}
             }
         }
         if count == 0 {
@@ -486,7 +521,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return;
         };
         let ran = self.encode_steps(
-            (pass, &depth, false),
+            (pass, &depth, StepShadow::None),
             &depth_steps[..count],
             (draws, None, None),
         );
@@ -502,7 +537,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     /// and one without surfaces asks for no pipeline.
     fn encode_steps(
         &mut self,
-        (pass, target, shadows): (&mut LayerPass<'_>, &SceneTarget, bool),
+        (pass, target, shadow): (&mut LayerPass<'_>, &SceneTarget, StepShadow),
         steps: &[(StepPipeline, ScenePhase)],
         (draws, windows, backdrop): (
             &[PreparedSurface<'_>],
@@ -510,13 +545,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             Option<&Rc<OffscreenTarget>>,
         ),
     ) -> Option<u8> {
-        let drawn = |phase: ScenePhase| draws.iter().filter(move |draw| draw.phase == phase);
-        // The portals' step draws while a window shows any space.
-        let empty = |&(kind, phase): &(StepPipeline, ScenePhase)| match kind {
-            StepPipeline::Portals(_) => windows.is_none(),
-            _ => drawn(phase).next().is_none(),
-        };
-        if steps.iter().all(empty) {
+        let coverage = depth_coverage(draws, shadow.host_depth());
+        let step_ctx = (shadow, coverage, windows);
+        if steps
+            .iter()
+            .all(|&step| step_is_empty(self.renderer, draws, step, step_ctx))
+        {
             return None;
         }
         let mut drew = 0_u8;
@@ -524,7 +558,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let resolved = self.scene_resolved(target);
         let samples = target.samples;
         let renderer = &*self.renderer;
-        let shadow_group = match (shadows, &renderer.scene_pass.shadow_map) {
+        let shadow_group = match (shadow.uses_shadow_map(), &renderer.scene_pass.shadow_map) {
             (true, Some(map)) => &map.group,
             _ => renderer.scene_no_shadow(),
         };
@@ -542,44 +576,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .recorder
             .begin_scene_pass("Scene Surfaces", colour, depth);
         render_pass.set_bind_group(2, shadow_group, &[]);
-        for (index, step) in steps.iter().enumerate() {
-            // A pipeline no surface takes is not asked for, so never compiles.
-            if empty(step) {
+        for (index, &step) in steps.iter().enumerate() {
+            if step_is_empty(renderer, draws, step, step_ctx) {
                 continue;
             }
-            let &(kind, phase) = step;
-            let phase_draws = drawn(phase);
-            let fixed = match kind {
-                StepPipeline::Fixed(kind) => match renderer.scene_surface_pipeline(kind, samples) {
-                    Some(pipeline) => Some(pipeline),
-                    None => continue,
-                },
-                StepPipeline::Volumes(_) | StepPipeline::Shaded(_) => None,
-                StepPipeline::Portals(portal_pass) => {
-                    drew |= 1 << index;
-                    if let (Some(first), Some(windows)) = (draws.first(), windows) {
-                        let texture = first.texture((device, effects));
-                        encode_portals(
-                            &mut render_pass,
-                            renderer,
-                            (draws, windows, portal_pass),
-                            (0, 0),
-                            (device, texture, backdrop),
-                        );
-                    }
-                    continue;
-                }
-            };
-            drew |= 1 << index;
-            if let Some(pipeline) = fixed {
-                render_pass.set_pipeline(pipeline);
-            }
-            draw_surfaces(
+            if encode_scene_step(
                 &mut render_pass,
-                (renderer, kind, samples),
-                phase_draws,
-                (device, backdrop),
-            );
+                (renderer, samples, shadow, coverage),
+                step,
+                (draws, windows, backdrop),
+            ) {
+                drew |= 1 << index;
+            }
         }
         drop(render_pass);
         self.recorder.record_pass();
@@ -589,13 +597,32 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     /// Draws the scene's shadow casters into the shadow map, as the light
     /// sees them; false while the shadow pipelines compile.
-    fn draw_shadow_map(&mut self, draws: &[PreparedSurface<'_>], samples: Multisample) -> bool {
-        // Both pipelines are asked for, so both compile side by side.
-        let shadowed = self
-            .renderer
-            .scene_surface_pipeline(ScenePipeline::Shadowed, samples)
-            .is_some();
+    fn draw_shadow_map(
+        &mut self,
+        draws: &[PreparedSurface<'_>],
+        samples: Multisample,
+        mode: ShadowMode,
+    ) -> bool {
+        // Both pipelines are asked for when an opaque surface or background
+        // stand-in needs the lit shadowed pipeline, so they compile side by side.
+        let shadow_kind = match mode {
+            ShadowMode::Soft => ScenePipeline::ShadowedSoft,
+            ShadowMode::Hard => ScenePipeline::Shadowed,
+        };
+        let needs_lit_shadow = draws.iter().any(|draw| draw.phase == ScenePhase::Opaque)
+            || self.renderer.pipelines.compiler.is_active();
+        let shadowed = !needs_lit_shadow
+            || self
+                .renderer
+                .scene_surface_pipeline(shadow_kind, samples)
+                .is_some();
+        let prepass_ready = mode != ShadowMode::Soft
+            || self
+                .renderer
+                .scene_surface_pipeline(ScenePipeline::OpaqueDepth, samples)
+                .is_some();
         if !shadowed
+            || !prepass_ready
             || self
                 .renderer
                 .scene_pass
@@ -852,66 +879,68 @@ const SHADED_GLOW: (StepPipeline, ScenePhase) = (
     ScenePhase::ShadedGlow,
 );
 
-// The step that draws the shaded surfaces, lit by the shadow map when the
-// scene casts shadows.
-fn shaded_step(shadows: bool) -> (StepPipeline, ScenePhase) {
-    let variant = if shadows {
-        ShadedVariant::Shadowed
-    } else {
-        ShadedVariant::Plain
-    };
-    (StepPipeline::Shaded(variant), ScenePhase::Shaded)
-}
-
-/// The device pixels a scene's glass reads behind it: the pixels each glass
-/// surface covers, widened by half on each side for the rays it bends
-/// outward, within the scene; the whole scene where a surface reaches
-/// behind the eye. `None` without glass.
-fn glass_backdrop(meshes: &[PendingMesh], page: ScenePage) -> Option<DeviceRect> {
-    let mut covered: Option<DeviceRect> = None;
-    for held in meshes {
-        if !matches!(held.mesh.surface.material, Material::Glass(_)) {
-            continue;
+fn encode_scene_step(
+    render_pass: &mut wgpu::RenderPass<'_>,
+    (renderer, samples, shadow, coverage): (
+        &crate::render::GpuRenderer,
+        Multisample,
+        StepShadow,
+        prepass::DepthCoverage,
+    ),
+    (kind, phase): (StepPipeline, ScenePhase),
+    (draws, windows, backdrop): (
+        &[PreparedSurface<'_>],
+        Option<&PreparedWindows>,
+        Option<&wgpu::BindGroup>,
+    ),
+) -> bool {
+    let device = &renderer.device;
+    let effects = &renderer.effect_renderer;
+    let fixed = match kind {
+        StepPipeline::OpaqueDepth => {
+            draw_opaque_prepass(
+                render_pass,
+                (renderer, samples, coverage),
+                draws,
+                (device, backdrop),
+            );
+            return false;
         }
-        let scene = &held.mesh.scene;
-        let Some((left, top, width, height)) = scene_scissor(scene, held.clip, page) else {
-            continue;
-        };
-        let shown = DeviceRect {
-            x: left as f32 + page.offset[0],
-            y: top as f32 + page.offset[1],
-            width: width as f32,
-            height: height as f32,
-        };
-        let surface = &held.mesh.surface;
-        let reach = surface_page_bounds(scene, &surface.transform, &surface.mesh, page)
-            .and_then(|[left, top, right, bottom]| {
-                let margin = (right - left).max(bottom - top) * 0.5;
-                DeviceRect {
-                    x: left + page.offset[0],
-                    y: top + page.offset[1],
-                    width: right - left,
-                    height: bottom - top,
-                }
-                .expand(margin)
-                .intersect(shown)
-            })
-            .unwrap_or(shown);
-        covered = Some(covered.map_or(reach, |covered| covered.union(reach)));
+        StepPipeline::TranslucentSoft => {
+            draw_translucent_soft(
+                render_pass,
+                (renderer, samples, shadow.host_depth()),
+                draws,
+                (device, backdrop),
+            );
+            return true;
+        }
+        StepPipeline::Fixed(kind) => match renderer.scene_surface_pipeline(kind, samples) {
+            Some(pipeline) => Some(pipeline),
+            None => return false,
+        },
+        StepPipeline::Volumes(_) | StepPipeline::Shaded(_) => None,
+        StepPipeline::Portals(portal_pass) => {
+            if let (Some(first), Some(windows)) = (draws.first(), windows) {
+                encode_portals(
+                    render_pass,
+                    renderer,
+                    (draws, windows, portal_pass),
+                    (0, 0),
+                    (device, first.texture((device, effects)), backdrop),
+                );
+            }
+            return true;
+        }
+    };
+    if let Some(pipeline) = fixed {
+        render_pass.set_pipeline(pipeline);
     }
-    covered.map(DeviceRect::snap_out)
-}
-
-/// The texels of `content`, in the surface's local coordinates, within the
-/// surface's texture: its top left texel and its size.
-fn source_region(surface: &SurfaceRender, content: Rect) -> [f32; 4] {
-    let (region_x, region_y) = surface
-        .region
-        .map_or((0.0, 0.0), |region| (region.x, region.y));
-    [
-        region_x + content.x * surface.scale - surface.rect.x,
-        region_y + content.y * surface.scale - surface.rect.y,
-        content.width * surface.scale,
-        content.height * surface.scale,
-    ]
+    draw_surfaces(
+        render_pass,
+        (renderer, kind, samples),
+        phase_draws(renderer, draws, phase, shadow),
+        (device, backdrop),
+    );
+    true
 }

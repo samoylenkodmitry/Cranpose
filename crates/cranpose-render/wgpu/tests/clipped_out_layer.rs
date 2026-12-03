@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use cranpose_render_common::graph::{LayerNode, RenderNode};
 use cranpose_ui_graphics::{
-    Brush, Color, GraphicsLayer, Point, RUNTIME_SHADER_PRELUDE_WGSL, RenderEffect, RuntimeShader,
+    Brush, Color, CompositingStrategy, GraphicsLayer, Point, RUNTIME_SHADER_PRELUDE_WGSL,
+    RenderEffect, RuntimeShader,
     space::{
         Camera, LayerSpace, Mat4, Material, Mesh, MeshSurface, MeshSurfaces, Multisample, Scene3d,
         Vec3,
@@ -173,4 +174,58 @@ fn a_scene3d_scrolled_out_of_its_list_paints_nothing() {
              {inside} inside"
         );
     }
+}
+
+#[test]
+fn an_isolated_layer_scrolled_out_of_its_list_paints_nothing() {
+    let mut renderer = match support::headless_renderer() {
+        Ok(renderer) => renderer,
+        Err(err) => {
+            eprintln!("skipping clipped out isolated layer: {err}");
+            return;
+        }
+    };
+    let isolated = || GraphicsLayer {
+        compositing_strategy: CompositingStrategy::Offscreen,
+        render_effect: Some(RenderEffect::blur(4.0)),
+        ..GraphicsLayer::default()
+    };
+    let fill = || {
+        vec![support::brush_rect(
+            CHILD,
+            Brush::solid(Color(0.86, 0.12, 0.12, 1.0)),
+        )]
+    };
+    let shown = support::capture_graph(
+        &mut renderer,
+        &clip_band::page(isolated(), SHOWN, fill()),
+        FRAME,
+        FRAME,
+    );
+    let shown_blurs = renderer
+        .last_frame_stats()
+        .expect("frame stats")
+        .blur_passes;
+    let (_, inside) = clip_band::red_pixels(&shown.pixels);
+    assert!(
+        inside > 1000 && shown_blurs > 0,
+        "isolated layer must render and blur when shown, painted {inside} pixels with {shown_blurs} blurs"
+    );
+
+    let scrolled = support::capture_graph(
+        &mut renderer,
+        &clip_band::page(isolated(), SCROLLED_OUT, fill()),
+        FRAME,
+        FRAME,
+    );
+    let scrolled_stats = renderer.last_frame_stats().expect("frame stats");
+    let scrolled_blurs = scrolled_stats.blur_passes;
+    let scrolled_isolated = scrolled_stats.isolated_layer_renders;
+    drop(renderer);
+    let (above, inside) = clip_band::red_pixels(&scrolled.pixels);
+    assert_eq!(
+        (above, inside, scrolled_blurs, scrolled_isolated),
+        (0, 0, 0, 0),
+        "isolated layer scrolled out of its clip must paint and render nothing"
+    );
 }

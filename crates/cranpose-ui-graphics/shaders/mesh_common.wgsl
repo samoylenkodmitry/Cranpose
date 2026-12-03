@@ -94,12 +94,10 @@ fn before_window(position: vec3<f32>) -> bool {
     return dot(mesh.clip.xyz, position) + mesh.clip.w < 0.0;
 }
 
-// Point `index` of `count` spread evenly over the unit disc, the whole
-// pattern turned by `turn` radians: the taps of a soft shadow.
-fn disc_point(index: u32, count: u32, turn: f32) -> vec2<f32> {
-    let angle = f32(index) * 2.399963 + turn;
-    return sqrt((f32(index) + 0.5) / f32(count)) * vec2<f32>(cos(angle), sin(angle));
-}
+// Cosine and sine of the golden angle (2.399963 rad), so soft shadow taps
+// step around the unit disc by 2D rotation instead of calling cos/sin per tap.
+const GOLDEN_COS: f32 = -0.73736888;
+const GOLDEN_SIN: f32 = 0.67549029;
 
 // How far the taps turn at the screen pixel `pixel`: interleaved gradient
 // noise. One pattern for every pixel would draw each tap as a copy of the
@@ -110,36 +108,50 @@ fn tap_turn(pixel: vec2<f32>) -> f32 {
     return noise * 6.2831853;
 }
 
-// The share of the light that reaches a point at `position` in the shadow
-// map, seen at the screen pixel `pixel`. A light of no size takes four
-// taps around the point; one of some size first finds how far the casters
-// around the point lie in front of it, then filters over the penumbra that
-// distance opens, with more taps for a wider penumbra.
-fn shadow_visibility(position: vec3<f32>, pixel: vec2<f32>) -> f32 {
+// The share of a hard light (size zero) that reaches `position` in the shadow
+// map: four taps around the point.
+fn shadow_visibility_hard(position: vec3<f32>) -> f32 {
     let uv = vec2<f32>(position.x * 0.5 + 0.5, 0.5 - position.y * 0.5);
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
         return 1.0;
     }
     let depth = clamp(position.z, 0.0, 1.0) - mesh.shadow.y;
-    if (mesh.shadow_soft.z <= 0.0) {
-        let step = mesh.shadow.x * 0.5;
-        var lit = 0.0;
-        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-step, -step), depth);
-        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(step, -step), depth);
-        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-step, step), depth);
-        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(step, step), depth);
-        return lit * 0.25;
+    let step = mesh.shadow.x * 0.5;
+    var lit = textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-step, -step), depth);
+    lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(step, -step), depth);
+    lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-step, step), depth);
+    lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(step, step), depth);
+    return lit * 0.25;
+}
+
+// The share of a soft light (size > 0) that reaches `position` in the shadow
+// map, seen at the screen pixel `pixel`: first finds how far the casters
+// around the point lie in front of it, then filters over the penumbra that
+// distance opens, with more taps for a wider penumbra.
+fn shadow_visibility_soft(position: vec3<f32>, pixel: vec2<f32>) -> f32 {
+    let uv = vec2<f32>(position.x * 0.5 + 0.5, 0.5 - position.y * 0.5);
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
+        return 1.0;
     }
+    let depth = clamp(position.z, 0.0, 1.0) - mesh.shadow.y;
     let turn = tap_turn(pixel);
+    let base_dir = vec2<f32>(cos(turn), sin(turn));
     let search = mesh.shadow_soft.xy * depth;
     var blockers = 0.0;
     var blocker_depth = 0.0;
+    var dir = base_dir;
+    var r_sq = 0.03125;
     for (var index = 0u; index < 16u; index++) {
-        let found = textureSampleLevel(shadow_depth, shadow_depth_sampler, uv + disc_point(index, 16u, turn) * search, 0.0).r;
+        let found = textureSampleLevel(shadow_depth, shadow_depth_sampler, uv + (sqrt(r_sq) * dir) * search, 0.0).r;
         if (found < depth) {
             blockers += 1.0;
             blocker_depth += found;
         }
+        dir = vec2<f32>(
+            dir.x * GOLDEN_COS - dir.y * GOLDEN_SIN,
+            dir.x * GOLDEN_SIN + dir.y * GOLDEN_COS,
+        );
+        r_sq += 0.0625;
     }
     if (blockers == 0.0) {
         return 1.0;
@@ -147,9 +159,17 @@ fn shadow_visibility(position: vec3<f32>, pixel: vec2<f32>) -> f32 {
     let penumbra = max(mesh.shadow_soft.xy * (depth - blocker_depth / blockers), vec2<f32>(mesh.shadow.x));
     let texels = max(penumbra.x, penumbra.y) / mesh.shadow.x;
     let count = u32(clamp(texels, 16.0, 32.0));
+    let inv_count = 1.0 / f32(count);
     var lit = 0.0;
+    dir = base_dir;
+    r_sq = 0.5 * inv_count;
     for (var index = 0u; index < count; index++) {
-        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + disc_point(index, count, turn) * penumbra, depth);
+        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + (sqrt(r_sq) * dir) * penumbra, depth);
+        dir = vec2<f32>(
+            dir.x * GOLDEN_COS - dir.y * GOLDEN_SIN,
+            dir.x * GOLDEN_SIN + dir.y * GOLDEN_COS,
+        );
+        r_sq += inv_count;
     }
-    return lit / f32(count);
+    return lit * inv_count;
 }

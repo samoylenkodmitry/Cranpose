@@ -44,7 +44,10 @@ use rigid_snap::{layer_has_pixel_sensitive_subtree, rigid_snap_anchor};
 use rounded_clip_corners::{
     content_admits_rounded_clip, content_takes_rounded_clip, rounded_clip_for_layer,
 };
-use shown::{Drawn, ShownSpace, culled, record_drawn, record_hidden, surface_space};
+use shown::{
+    Drawn, ShownSpace, clipped_away, culled, isolated_clipped_away, outside_clip, record_drawn,
+    record_hidden, surface_space,
+};
 pub(crate) use shown::{ShownArea, ShownRecord};
 use space_children::collect_space_children;
 
@@ -921,6 +924,12 @@ fn collect_isolated_child(
             context.offset.y,
         ));
     let child_bounds = transform.bounds_for_rect(child.local_bounds());
+    if mesh.is_empty() && isolated_clipped_away(child, transform, context.visual_clip) {
+        record_hidden(child, context, out);
+        return context.settings.wants_pixel_sensitive
+            && direct_translation(child.transform_to_parent()).is_some()
+            && layer_has_pixel_sensitive_subtree(child);
+    }
     let shadow_clip = resolve_clip(
         context.visual_clip,
         child
@@ -952,31 +961,6 @@ fn collect_isolated_child(
     };
     record_drawn(child, context, drawn, out);
     direct_translation(child.transform_to_parent()).is_some() && has_pixel_sensitive_subtree
-}
-
-/// Whether nothing `child`, placed at `bounds`, draws can show inside
-/// `clip`: those bounds miss the clip, it casts no shadow, and its subtree
-/// draws within its bounds.
-fn clipped_away(child: &Visit<'_>, bounds: Rect, clip: Option<Rect>) -> bool {
-    clip.is_some_and(|clip| {
-        outside_clip(bounds, clip)
-            && child.graphics.shadow_elevation <= 0.0
-            && child.layer.draws_within_bounds()
-    })
-}
-
-// Whether `bounds`, widened by the slack a contained draw may take, miss
-// `clip`.
-fn outside_clip(bounds: Rect, clip: Rect) -> bool {
-    let slack = cranpose_render_common::graph::CONTAINED_DRAW_SLACK;
-    Rect {
-        x: bounds.x - slack,
-        y: bounds.y - slack,
-        width: bounds.width + slack * 2.0,
-        height: bounds.height + slack * 2.0,
-    }
-    .intersect(clip)
-    .is_none()
 }
 
 fn content_needs_rigid_snap(layer: LayerRef<'_>, translated: bool) -> bool {

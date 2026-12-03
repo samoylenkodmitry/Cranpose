@@ -7,11 +7,16 @@
 // It follows `mesh_common.wgsl`.
 
 struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
+    @invariant @builtin(position) clip_position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) scene_position: vec3<f32>,
     @location(3) light_position: vec3<f32>,
+}
+
+struct OpaqueDepthOutput {
+    @invariant @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
 }
 
 struct ShadowOutput {
@@ -40,6 +45,17 @@ fn mesh_surface_vs(input: VertexInput) -> VertexOutput {
     return output;
 }
 
+// How strongly the light falls on the viewer-facing side of the surface.
+fn surface_reach(input: VertexOutput) -> f32 {
+    if (mesh.params.y <= 0.5) {
+        return 1.0;
+    }
+    let toward_eye = mesh.eye.xyz - input.scene_position;
+    let seen = select(-input.normal, input.normal, dot(input.normal, toward_eye) >= 0.0);
+    let normal_length = length(seen);
+    return select(0.0, max(0.0, -dot(seen, mesh.light.xyz)) / normal_length, normal_length > 0.0);
+}
+
 // How bright the surface is where the light reaches it by `visibility`, from
 // 0 in full shadow to 1. The side the viewer sees takes the light that falls
 // on that side.
@@ -47,14 +63,7 @@ fn shade(input: VertexOutput, visibility: f32) -> f32 {
     if ((mesh.light.w < 0.0) | (mesh.params.y > 1.5)) {
         return 1.0;
     }
-    var reach = 1.0;
-    if (mesh.params.y > 0.5) {
-        let toward_eye = mesh.eye.xyz - input.scene_position;
-        let seen = select(-input.normal, input.normal, dot(input.normal, toward_eye) >= 0.0);
-        let normal_length = length(seen);
-        reach = select(0.0, max(0.0, -dot(seen, mesh.light.xyz)) / normal_length, normal_length > 0.0);
-    }
-    return mesh.light.w + (1.0 - mesh.light.w) * reach * visibility;
+    return mesh.light.w + (1.0 - mesh.light.w) * surface_reach(input) * visibility;
 }
 
 fn shaded(color: vec4<f32>, shade: f32) -> vec4<f32> {
@@ -104,12 +113,32 @@ fn mesh_surface_shadowed_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     if (color.a < 1.0 / 255.0) {
         discard;
     }
-    // A surface that emits its colour takes no shadow, so reads no map.
-    var visibility = 1.0;
-    if (mesh.params.y < 1.5) {
-        visibility = shadow_visibility(input.light_position, input.clip_position.xy);
+    if ((mesh.light.w < 0.0) | (mesh.params.y > 1.5)) {
+        return shaded(color, 1.0);
     }
-    return shaded(color, shade(input, visibility));
+    let reach = surface_reach(input);
+    var visibility = 0.0;
+    if (reach > 0.0) {
+        visibility = shadow_visibility_hard(input.light_position);
+    }
+    return shaded(color, mesh.light.w + (1.0 - mesh.light.w) * reach * visibility);
+}
+
+@fragment
+fn mesh_surface_shadowed_soft_fs(input: VertexOutput) -> @location(0) vec4<f32> {
+    let color = content_color(input.uv) * outline_coverage(input.uv);
+    if (color.a < 1.0 / 255.0) {
+        discard;
+    }
+    if ((mesh.light.w < 0.0) | (mesh.params.y > 1.5)) {
+        return shaded(color, 1.0);
+    }
+    let reach = surface_reach(input);
+    var visibility = 0.0;
+    if (reach > 0.0) {
+        visibility = shadow_visibility_soft(input.light_position, input.clip_position.xy);
+    }
+    return shaded(color, mesh.light.w + (1.0 - mesh.light.w) * reach * visibility);
 }
 
 // The page's colour behind the glass at `pixel`, from the backdrop copy.
@@ -188,6 +217,25 @@ fn glass_color(input: VertexOutput) -> vec4<f32> {
 @fragment
 fn mesh_depth_fs(input: VertexOutput) {
     if (content_color(input.uv).a < 1.0 / 255.0) {
+        discard;
+    }
+}
+
+@vertex
+fn mesh_opaque_depth_vs(input: VertexInput) -> OpaqueDepthOutput {
+    var output: OpaqueDepthOutput;
+    output.clip_position = mesh.clip_from_model * vec4<f32>(input.position, 1.0);
+    output.uv = input.uv;
+    return output;
+}
+
+// Writes depth only for fully opaque interior pixels so early-Z rejects
+// occluded surfaces while translucent pixels and antialiased outlines still
+// blend over what lies behind.
+@fragment
+fn mesh_opaque_depth_fs(input: OpaqueDepthOutput) {
+    let coverage = outline_coverage(input.uv);
+    if ((content_color(input.uv).a < 254.5 / 255.0) | (coverage < 0.999)) {
         discard;
     }
 }
