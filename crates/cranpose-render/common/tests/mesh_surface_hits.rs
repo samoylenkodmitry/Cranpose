@@ -799,3 +799,95 @@ fn find_target_on_stale_scrolled_2d_tree_matches_collected_target() {
     assert_eq!(direct_child.hit_clip_bounds, full_child.hit_clip_bounds);
     assert_eq!(direct_child.hit_clips, full_child.hit_clips);
 }
+
+#[test]
+fn press_outside_scene3d_bounds_misses_while_drag_past_edge_continues() {
+    let moved: Rc<RefCell<Vec<Point>>> = Rc::default();
+    let sink = Rc::clone(&moved);
+    let box_size = Size::new(200.0, 200.0);
+    let box_camera = Camera::look_at(
+        Vec3::new(100.0, 100.0, -400.0),
+        Vec3::new(100.0, 100.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        400.0,
+    );
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let plane = Arc::new(Mesh::plane());
+        let sink = Rc::clone(&sink);
+        Box(
+            Modifier::empty()
+                .required_size(box_size)
+                .scene3d(move || Scene3d::new(box_camera)),
+            BoxSpec::default(),
+            move || {
+                // Surface extends well beyond the 200x200 scene box in 3D space.
+                let plane = Arc::clone(&plane);
+                let sink = Rc::clone(&sink);
+                Box(
+                    Modifier::empty()
+                        .required_size(Size::new(600.0, 600.0))
+                        .mesh_surface(move || MeshSurface {
+                            mesh: Arc::clone(&plane),
+                            transform: Mat4::scaling(Vec3::new(600.0, 600.0, 1.0))
+                                .then(&Mat4::translation(Vec3::new(-200.0, -200.0, 0.0))),
+                            material: Material::Unlit,
+                            casts_shadow: false,
+                            solid: true,
+                        })
+                        .pointer_input((), move |scope| {
+                            let sink = Rc::clone(&sink);
+                            async move {
+                                scope
+                                    .await_pointer_event_scope(|await_scope| async move {
+                                        loop {
+                                            let event = await_scope.await_pointer_event().await;
+                                            if event.kind == PointerEventKind::Move {
+                                                sink.borrow_mut().push(event.position);
+                                            }
+                                        }
+                                    })
+                                    .await;
+                            }
+                        }),
+                    BoxSpec::default(),
+                    || {},
+                );
+            },
+        );
+    });
+    let root = composition.root().expect("a root");
+    let handle = composition.runtime_handle();
+    let mut applier = composition.applier_mut();
+    applier.set_runtime_handle(handle);
+    applier.compute_layout(root, VIEWPORT).expect("layout");
+    let mut scene = Scene::default();
+    scene.rebuild_from_applier(&applier, root);
+    applier.clear_runtime_handle();
+
+    assert!(
+        scene.hit_test(260.0, 100.0).is_empty(),
+        "a press outside the 200x200 Scene3d bounds must not hit its surface"
+    );
+    let target = scene
+        .hit_test(100.0, 100.0)
+        .into_iter()
+        .next()
+        .expect("press inside Scene3d hits surface");
+    target.dispatch(PointerEvent::new(
+        PointerEventKind::Down,
+        Point::new(100.0, 100.0),
+        Point::new(100.0, 100.0),
+    ));
+    target.dispatch(PointerEvent::new(
+        PointerEventKind::Move,
+        Point::new(260.0, 100.0),
+        Point::new(260.0, 100.0),
+    ));
+    let recorded = moved.borrow();
+    assert_eq!(recorded.len(), 1);
+    assert!(
+        (recorded[0].x - 460.0).abs() < 2.0,
+        "drag past Scene3d edge continues tracking onto surface plane: {:?}",
+        recorded[0]
+    );
+}

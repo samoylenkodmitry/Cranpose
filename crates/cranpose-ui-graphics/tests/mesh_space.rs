@@ -334,3 +334,48 @@ fn a_surface_content_space_lies_on_its_mesh_with_depth_into_it() {
         "a surface placed by the space takes its transform after its own"
     );
 }
+
+#[test]
+fn mesh_cast_handles_flat_planes_bounds_rejects_and_interior_origins() {
+    let plane = Mesh::plane();
+    let hit = plane
+        .cast(Vec3::new(0.25, 0.75, -2.0), Vec3::new(0.0, 0.0, 1.0))
+        .expect("perpendicular ray hits flat plane");
+    assert!((hit.distance - 2.0).abs() < 1e-4);
+    assert!((hit.uv[0] - 0.25).abs() < 1e-4 && (hit.uv[1] - 0.75).abs() < 1e-4);
+
+    assert!(
+        plane
+            .cast(Vec3::new(0.5, 0.5, 2.0), Vec3::new(0.0, 0.0, 1.0))
+            .is_none(),
+        "plane behind origin must miss"
+    );
+    assert!(
+        plane
+            .cast(Vec3::new(2.0, 0.5, -2.0), Vec3::new(0.0, 0.0, 1.0))
+            .is_none(),
+        "ray outside plane bounds must miss"
+    );
+    assert!(
+        plane
+            .cast(Vec3::new(0.5, 0.5, 0.0), Vec3::new(1.0, 0.0, 0.0))
+            .is_none(),
+        "ray parallel to plane must miss"
+    );
+
+    let sphere = Mesh::sphere(12, 12);
+    let inside = sphere
+        .cast(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0))
+        .expect("ray from inside sphere hits shell");
+    assert!((inside.distance - 1.0).abs() < 0.05);
+    assert!(
+        sphere
+            .cast(Vec3::new(3.0, 0.0, -5.0), Vec3::new(0.0, 0.0, 1.0))
+            .is_none(),
+        "ray missing sphere bounds must return None"
+    );
+
+    let center = plane.point_at([0.5, 0.5]).expect("center on plane");
+    assert!((center - Vec3::new(0.5, 0.5, 0.0)).length() < 1e-4);
+    assert!(plane.point_at([1.2, 0.5]).is_none());
+}

@@ -162,14 +162,24 @@ trait Walker<'a> {
     ) -> Option<usize>;
 
     // The mesh surfaces of `layer`, at `frame` in space `cell`. Returns the number of the first of
-    // its meshes among those the walker keeps, and the map from its content to the space.
+    // its meshes among those the walker keeps.
     fn surface(
         &mut self,
         layer: LayerRef<'a>,
         surfaces: &MeshSurfaces,
         frame: &Mat4,
         cell: usize,
-    ) -> (usize, Option<Mat4>);
+    ) -> usize;
+
+    // The map from a surface layer's content to its space, computed only when a 3D child lies
+    // inside the surface.
+    fn content_to_scene(
+        &self,
+        index: usize,
+        surfaces: &MeshSurfaces,
+        frame: &Mat4,
+        size: Size,
+    ) -> Option<Mat4>;
 }
 
 // Walks the children of `layer`, which lies at `frame` in space `cell`.
@@ -194,18 +204,22 @@ fn walk<'a>(
                 }
             }
             Some(LayerSpace::Surface(surfaces)) => {
-                let content = child.local_bounds();
-                let (index, to_scene) = walker.surface(child, surfaces, &child_frame, cell);
-                if let Some(to_scene) = to_scene {
-                    // The children lie in the layer, whose content starts at the corner of its
-                    // bounds.
-                    let to_content = ProjectiveTransform::translation(-content.x, -content.y);
-                    walk(
-                        walker,
-                        child,
-                        &embed(to_content).then(&to_scene),
-                        (cell, Some((index, to_content))),
-                    );
+                let index = walker.surface(child, surfaces, &child_frame, cell);
+                if child.children().any(LayerRef::has_space) {
+                    let content = child.local_bounds();
+                    if let Some(to_scene) =
+                        walker.content_to_scene(index, surfaces, &child_frame, content.size())
+                    {
+                        // The children lie in the layer, whose content starts at the corner of its
+                        // bounds.
+                        let to_content = ProjectiveTransform::translation(-content.x, -content.y);
+                        walk(
+                            walker,
+                            child,
+                            &embed(to_content).then(&to_scene),
+                            (cell, Some((index, to_content))),
+                        );
+                    }
                 }
             }
             Some(LayerSpace::Transform(transform)) => {
@@ -258,7 +272,7 @@ impl<'a> Walker<'a> for SpaceTree<'a> {
         surfaces: &MeshSurfaces,
         frame: &Mat4,
         cell: usize,
-    ) -> (usize, Option<Mat4>) {
+    ) -> usize {
         let content = layer.local_bounds();
         let index = self.surfaces.len();
         for (mesh, surface) in surfaces.iter().enumerate() {
@@ -270,10 +284,17 @@ impl<'a> Walker<'a> for SpaceTree<'a> {
                 content,
             });
         }
-        let to_scene = self.surfaces[index]
-            .surface
-            .content_to_scene(content.size());
-        (index, to_scene)
+        index
+    }
+
+    fn content_to_scene(
+        &self,
+        index: usize,
+        _surfaces: &MeshSurfaces,
+        _frame: &Mat4,
+        size: Size,
+    ) -> Option<Mat4> {
+        self.surfaces[index].surface.content_to_scene(size)
     }
 }
 
@@ -363,7 +384,7 @@ impl<'a> Walker<'a> for Meshes<'_> {
         surfaces: &MeshSurfaces,
         frame: &Mat4,
         _cell: usize,
-    ) -> (usize, Option<Mat4>) {
+    ) -> usize {
         for (mesh, surface) in surfaces.iter().enumerate() {
             (self.visit)(&MeshVisit {
                 node: layer.node_id(),
@@ -372,11 +393,17 @@ impl<'a> Walker<'a> for Meshes<'_> {
                 to_frame: surface.transform.then(frame),
             });
         }
-        let to_scene = surfaces
-            .owner()
-            .placed_by(frame)
-            .content_to_scene(layer.local_bounds().size());
-        (0, to_scene)
+        0
+    }
+
+    fn content_to_scene(
+        &self,
+        _index: usize,
+        surfaces: &MeshSurfaces,
+        frame: &Mat4,
+        size: Size,
+    ) -> Option<Mat4> {
+        surfaces.owner().placed_by(frame).content_to_scene(size)
     }
 }
 

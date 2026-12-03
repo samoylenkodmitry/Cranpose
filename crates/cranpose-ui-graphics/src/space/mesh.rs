@@ -305,22 +305,36 @@ impl Mesh {
     /// The nearest place in front of `origin` where the ray along
     /// `direction` meets a triangle, from either side.
     pub fn cast(&self, origin: Vec3, direction: Vec3) -> Option<MeshHit> {
-        let mut nearest: Option<MeshHit> = None;
-        for triangle in 0..self.triangle_count() {
-            let [a, b, c] = self.corners(triangle);
-            let Some((distance, weights)) = ray_triangle(origin, direction, [a, b, c]) else {
+        let triangles = self.indices.as_chunks::<3>().0;
+        if triangles.is_empty() {
+            return None;
+        }
+        let dir_len = direction.length();
+        if !dir_len.is_normal() || !ray_hits_bounds(origin, direction, self.bounds()) {
+            return None;
+        }
+        let eps_dir = f64::from(f32::EPSILON * dir_len);
+        let eps_dir_sq = eps_dir * eps_dir;
+        let mut nearest: Option<(f32, u32, [f32; 3])> = None;
+        for (triangle, &[ia, ib, ic]) in triangles.iter().enumerate() {
+            let a = Vec3::from_array(self.positions[ia as usize]);
+            let b = Vec3::from_array(self.positions[ib as usize]);
+            let c = Vec3::from_array(self.positions[ic as usize]);
+            let Some((distance, weights)) = ray_triangle(origin, direction, [a, b, c], eps_dir_sq)
+            else {
                 continue;
             };
-            if nearest.is_some_and(|hit| hit.distance <= distance) {
+            if nearest.is_some_and(|(best, _, _)| best <= distance) {
                 continue;
             }
-            nearest = Some(MeshHit {
-                distance,
-                triangle,
-                uv: self.uv_at(triangle, weights),
-            });
+            nearest = Some((distance, triangle as u32, weights));
         }
-        nearest
+        let (distance, triangle, weights) = nearest?;
+        Some(MeshHit {
+            distance,
+            triangle,
+            uv: self.uv_at(triangle, weights),
+        })
     }
 
     /// Where the ray meets the plane of `triangle`, as a texture coordinate
@@ -350,21 +364,37 @@ impl Mesh {
     /// the first triangle that covers it; `None` when none does.
     pub fn point_at(&self, uv: [f32; 2]) -> Option<Vec3> {
         const EDGE: f32 = 1.0e-4;
-        let point = Vec3::new(uv[0], uv[1], 0.0);
-        (0..self.triangle_count()).find_map(|triangle| {
-            let [ia, ib, ic] = self.triangle_indices(triangle);
-            let corner = |index: usize| {
-                let [u, v] = self.uvs[index];
-                Vec3::new(u, v, 0.0)
-            };
-            let flat = [corner(ia), corner(ib), corner(ic)];
-            let normal = (flat[1] - flat[0]).cross(flat[2] - flat[0]);
-            let [wa, wb, wc] = barycentric(point, flat, normal)?;
-            (wa >= -EDGE && wb >= -EDGE && wc >= -EDGE).then(|| {
-                let position = |index: usize| Vec3::from_array(self.positions[index]);
-                position(ia) * wa + position(ib) * wb + position(ic) * wc
-            })
-        })
+        let [u, v] = uv;
+        for &[ia, ib, ic] in self.indices.as_chunks::<3>().0 {
+            let (ia, ib, ic) = (ia as usize, ib as usize, ic as usize);
+            let [ua, va] = self.uvs[ia];
+            let [ub, vb] = self.uvs[ib];
+            let [uc, vc] = self.uvs[ic];
+            let (du1, dv1) = (ub - ua, vb - va);
+            let (du2, dv2) = (uc - ua, vc - va);
+            let det = du1 * dv2 - dv1 * du2;
+            if !(det * det).is_normal() {
+                continue;
+            }
+            let inv = 1.0 / det;
+            let (pu, pv) = (u - ua, v - va);
+            let wb = (pu * dv2 - pv * du2) * inv;
+            if wb < -EDGE || wb > 1.0 + 2.0 * EDGE {
+                continue;
+            }
+            let wc = (du1 * pv - dv1 * pu) * inv;
+            if wc < -EDGE {
+                continue;
+            }
+            let wa = 1.0 - wb - wc;
+            if wa >= -EDGE {
+                let a = Vec3::from_array(self.positions[ia]);
+                let b = Vec3::from_array(self.positions[ib]);
+                let c = Vec3::from_array(self.positions[ic]);
+                return Some(a * wa + b * wb + c * wc);
+            }
+        }
+        None
     }
 
     /// The point of the mesh, placed by `transform`, nearest `point`, with
@@ -592,13 +622,47 @@ fn wrapped_grid_indices(segments: u32, rows: u32) -> Vec<u32> {
     indices
 }
 
-/// Where the ray meets the triangle, from either side: the distance along
-/// `direction` and the corners' weights at the hit.
-fn ray_triangle(origin: Vec3, direction: Vec3, [a, b, c]: [Vec3; 3]) -> Option<(f32, [f32; 3])> {
+// Whether the ray in front of `origin` along `direction` meets the axis-aligned box `(low, high)`,
+// padded slightly so flat planes and edge hits are not dropped by rounding.
+fn ray_hits_bounds(origin: Vec3, direction: Vec3, (low, high): (Vec3, Vec3)) -> bool {
+    const SLACK: f32 = 1.0e-4;
+    let mut near = 0.0_f32;
+    let mut far = f32::INFINITY;
+    for (o, d, lo, hi) in [
+        (origin.x, direction.x, low.x - SLACK, high.x + SLACK),
+        (origin.y, direction.y, low.y - SLACK, high.y + SLACK),
+        (origin.z, direction.z, low.z - SLACK, high.z + SLACK),
+    ] {
+        let inv = 1.0 / d;
+        if !inv.is_finite() {
+            if o < lo || o > hi {
+                return false;
+            }
+            continue;
+        }
+        let (t0, t1) = ((lo - o) * inv, (hi - o) * inv);
+        near = near.max(t0.min(t1));
+        far = far.min(t0.max(t1));
+        if far < near {
+            return false;
+        }
+    }
+    far > 0.0
+}
+
+// Where the ray meets the triangle, from either side: the distance along
+// `direction` and the corners' weights at the hit.
+fn ray_triangle(
+    origin: Vec3,
+    direction: Vec3,
+    [a, b, c]: [Vec3; 3],
+    eps_dir_sq: f64,
+) -> Option<(f32, [f32; 3])> {
     let (edge_b, edge_c) = (b - a, c - a);
     let p = direction.cross(edge_c);
     let determinant = edge_b.dot(p);
-    if determinant.abs() <= f32::EPSILON * edge_b.length() * edge_c.length() * direction.length() {
+    let det = f64::from(determinant);
+    if det * det <= eps_dir_sq * f64::from(edge_b.dot(edge_b)) * f64::from(edge_c.dot(edge_c)) {
         return None;
     }
     let inverse = 1.0 / determinant;
