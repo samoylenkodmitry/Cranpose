@@ -8,6 +8,7 @@ use super::{
     PendingMesh, PreparedSurface, ScenePhase, StepPipeline, draw_surfaces, portals::PreparedWindows,
 };
 use crate::{
+    frame_graph::UniformUpload,
     render::GpuRenderer,
     scene_pass::{ScenePipeline, ShadedShader, ShadedVariant},
 };
@@ -48,24 +49,77 @@ impl StepShadow {
     }
 }
 
-pub(super) fn opaque_prepass_eligible(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SoftSurfacePlan {
+    None,
+    OpaqueOwn,
+    OpaqueLitStandIn,
+    TranslucentOwn,
+    TranslucentLitStandIn,
+}
+
+impl SoftSurfacePlan {
+    pub(super) fn writes_opaque_depth(self) -> bool {
+        matches!(self, Self::OpaqueOwn | Self::OpaqueLitStandIn)
+    }
+
+    pub(super) fn uses_lit_stand_in(self) -> bool {
+        matches!(self, Self::OpaqueLitStandIn | Self::TranslucentLitStandIn)
+    }
+
+    pub(super) fn is_translucent(self) -> bool {
+        matches!(self, Self::TranslucentOwn | Self::TranslucentLitStandIn)
+    }
+}
+
+// Resolves a surface's soft-shadow shader (or its lit stand-in) before
+// classifying depth behaviour so both choices stay fixed across the prepass
+// and colour pass of the frame.
+pub(super) fn plan_soft_surface(
     renderer: &GpuRenderer,
     phase: ScenePhase,
     held: &PendingMesh,
-) -> bool {
-    if held.alpha < 1.0 {
-        return false;
+    shaded_uniform: Option<&UniformUpload>,
+    (shadow_mode, samples): (ShadowMode, Multisample),
+) -> SoftSurfacePlan {
+    if shadow_mode != ShadowMode::Soft {
+        return SoftSurfacePlan::None;
     }
+    let opaque_alpha = held.alpha >= 1.0;
     match phase {
-        ScenePhase::Opaque => true,
-        ScenePhase::Shaded => match &held.mesh.surface.material {
-            Material::Shaded(shaded) => renderer
+        ScenePhase::Opaque => {
+            if opaque_alpha {
+                SoftSurfacePlan::OpaqueOwn
+            } else {
+                SoftSurfacePlan::TranslucentOwn
+            }
+        }
+        ScenePhase::Shaded => {
+            let Material::Shaded(shaded) = &held.mesh.surface.material else {
+                return SoftSurfacePlan::None;
+            };
+            let has_own = shaded_uniform.is_some()
+                && renderer
+                    .scene_shaded_pipeline(&shaded.shader, (ShadedVariant::ShadowedSoft, samples))
+                    .is_some();
+            if !has_own {
+                return if opaque_alpha {
+                    SoftSurfacePlan::OpaqueLitStandIn
+                } else {
+                    SoftSurfacePlan::TranslucentLitStandIn
+                };
+            }
+            let preserves_alpha = renderer
                 .scene_pass
                 .shaded(&shaded.shader)
-                .is_some_and(ShadedShader::preserves_alpha),
-            _ => false,
-        },
-        _ => false,
+                .is_some_and(ShadedShader::preserves_alpha);
+            if opaque_alpha && preserves_alpha {
+                SoftSurfacePlan::OpaqueOwn
+            } else {
+                SoftSurfacePlan::TranslucentOwn
+            }
+        }
+        _ => SoftSurfacePlan::None,
     }
 }
 
@@ -74,7 +128,10 @@ pub(super) fn opaque_prepass_eligible(
 pub(super) fn opaque_prepass_draws<'d>(
     draws: &'d [PreparedSurface<'d>],
 ) -> impl Iterator<Item = &'d PreparedSurface<'d>> {
-    draws.iter().rev().filter(|draw| draw.opaque_prepass)
+    draws
+        .iter()
+        .rev()
+        .filter(|draw| draw.soft_plan.writes_opaque_depth())
 }
 
 pub(super) fn phase_draws<'d>(
@@ -87,7 +144,7 @@ pub(super) fn phase_draws<'d>(
         draw.phase == phase
             && (!soft_prepass
                 || !matches!(phase, ScenePhase::Opaque | ScenePhase::Shaded)
-                || draw.opaque_prepass)
+                || draw.soft_plan.writes_opaque_depth())
     })
 }
 
@@ -174,9 +231,7 @@ pub(super) fn colour_pass_steps(
 }
 
 pub(super) fn has_translucent_soft(draws: &[PreparedSurface<'_>]) -> bool {
-    draws.iter().any(|draw| {
-        matches!(draw.phase, ScenePhase::Opaque | ScenePhase::Shaded) && !draw.opaque_prepass
-    })
+    draws.iter().any(|draw| draw.soft_plan.is_translucent())
 }
 
 // Draws soft-shadowed surfaces excluded from `OpaqueDepth` (layer alpha < 1 or
@@ -189,17 +244,15 @@ pub(super) fn draw_translucent_soft<'d>(
 ) {
     let effects = &renderer.effect_renderer;
     let lit_soft = renderer.scene_surface_pipeline(ScenePipeline::ShadowedSoft, samples);
-    for draw in draws.iter().filter(|draw| {
-        matches!(draw.phase, ScenePhase::Opaque | ScenePhase::Shaded) && !draw.opaque_prepass
-    }) {
+    for draw in draws.iter().filter(|draw| draw.soft_plan.is_translucent()) {
         let (pipeline, shaded) = match draw.phase {
-            ScenePhase::Shaded => {
+            ScenePhase::Shaded if !draw.soft_plan.uses_lit_stand_in() => {
                 match draw.shaded_pipeline(renderer, (ShadedVariant::ShadowedSoft, samples)) {
                     Some(own) => (Some(own), true),
                     None => (lit_soft, false),
                 }
             }
-            ScenePhase::Opaque => (lit_soft, false),
+            ScenePhase::Shaded | ScenePhase::Opaque => (lit_soft, false),
             _ => continue,
         };
         let Some(pipeline) = pipeline else {
@@ -219,9 +272,7 @@ pub(super) fn draw_translucent_soft<'d>(
         && let Some(depth_pipeline) = renderer.scene_surface_pipeline(ScenePipeline::Depth, samples)
     {
         render_pass.set_pipeline(depth_pipeline);
-        for draw in draws.iter().filter(|draw| {
-            matches!(draw.phase, ScenePhase::Opaque | ScenePhase::Shaded) && !draw.opaque_prepass
-        }) {
+        for draw in draws.iter().filter(|draw| draw.soft_plan.is_translucent()) {
             let (x, y, width, height) = draw.scissor;
             render_pass.set_scissor_rect(x, y, width, height);
             draw.bind(render_pass, (device, effects), backdrop);
