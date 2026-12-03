@@ -384,17 +384,18 @@ impl<S: HitGraphSink> HitWalk<'_, S> {
             .scene
             .as_ref()
             .is_some_and(|scene| scene.holds_scene(layer));
-        let clipped_out = hit_clip_bounds.is_some_and(|clip| {
-            transform
-                .bounds_for_rect(layer.local_bounds())
-                .intersect(clip)
-                .is_none()
-        });
-        let shown = match (layer.wraps(), through_portal, clipped_out) {
-            (None, false, false) => {
-                ScenePick::of(layer, transform, self.holds.as_ref()).map(Rc::new)
-            }
-            _ => None,
+        let shown = if layer.wraps().is_none()
+            && !through_portal
+            && crate::space::scene_of(layer).is_some()
+            && !hit_clip_bounds.is_some_and(|clip| {
+                transform
+                    .bounds_for_rect(layer.local_bounds())
+                    .intersect(clip)
+                    .is_none()
+            }) {
+            ScenePick::of(layer, transform, self.holds.as_ref()).map(Rc::new)
+        } else {
+            None
         };
         let (scene, scene_clips) = match shown {
             Some(pick) => (Some(pick), (hit_clip_bounds, self.hit_clips.len())),
