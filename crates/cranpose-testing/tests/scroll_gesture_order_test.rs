@@ -11,11 +11,12 @@ use std::{
 
 use cranpose_app_shell::{AppShell, PointerSource, WheelScroll};
 use cranpose_core::{location_key, remember};
-use cranpose_foundation::{DRAG_THRESHOLD, PointerEventKind};
+use cranpose_foundation::{DRAG_THRESHOLD, PointerEventKind, TAP_INDICATION_DELAY_NANOS};
 use cranpose_testing::TestRenderer;
 use cranpose_ui::{
-    Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, DrawStyle, Modifier, Path, Point,
-    PointerInputScope, ScrollState, Size, Spacer, Stroke, composable,
+    Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, DrawStyle, Interaction, Modifier,
+    MutableInteractionSource, Path, Point, PointerInputScope, PressInteraction, ScrollState, Size,
+    Spacer, Stroke, composable, rememberMutableInteractionSource,
 };
 
 struct ScrollItemState {
@@ -77,6 +78,69 @@ fn build_scrolled_shell() -> (AppShell<TestRenderer>, ScrollItemState) {
     )
 }
 
+fn track_chart_hover(
+    modifier: Modifier,
+    chart_hover: Rc<Cell<Option<Point>>>,
+    chart_events: Rc<RefCell<Vec<PointerEventKind>>>,
+) -> Modifier {
+    modifier.pointer_input((), move |scope: PointerInputScope| {
+        let chart_hover = Rc::clone(&chart_hover);
+        let chart_events = Rc::clone(&chart_events);
+        async move {
+            scope
+                .await_pointer_event_scope(|events| async move {
+                    loop {
+                        let event = events.await_pointer_event().await;
+                        chart_events.borrow_mut().push(event.kind);
+                        match event.kind {
+                            PointerEventKind::Enter
+                            | PointerEventKind::Move
+                            | PointerEventKind::Down => chart_hover.set(Some(event.position)),
+                            PointerEventKind::Exit | PointerEventKind::Cancel => {
+                                chart_hover.set(None);
+                            }
+                            _ => {}
+                        }
+                    }
+                })
+                .await;
+        }
+    })
+}
+
+fn track_row_hover(
+    modifier: Modifier,
+    row: usize,
+    hovered_row: Rc<Cell<Option<usize>>>,
+    hover_events: Rc<RefCell<Vec<PointerEventKind>>>,
+) -> Modifier {
+    modifier.pointer_input(row, move |scope: PointerInputScope| {
+        let hovered_row = Rc::clone(&hovered_row);
+        let hover_events = Rc::clone(&hover_events);
+        async move {
+            scope
+                .await_pointer_event_scope(|events| async move {
+                    loop {
+                        let event = events.await_pointer_event().await;
+                        hover_events.borrow_mut().push(event.kind);
+                        match event.kind {
+                            PointerEventKind::Enter
+                            | PointerEventKind::Move
+                            | PointerEventKind::Down => hovered_row.set(Some(row)),
+                            PointerEventKind::Exit | PointerEventKind::Cancel
+                                if hovered_row.get() == Some(row) =>
+                            {
+                                hovered_row.set(None);
+                            }
+                            _ => {}
+                        }
+                    }
+                })
+                .await;
+        }
+    })
+}
+
 #[composable]
 fn ScrolledContent(
     scroll: ScrollState,
@@ -92,72 +156,25 @@ fn ScrolledContent(
             .vertical_scroll(scroll, false),
         ColumnSpec::default(),
         move || {
-            let chart_hover = Rc::clone(&chart_hover);
-            let chart_events = Rc::clone(&chart_events);
             Box(
-                Modifier::empty()
-                    .size(Size::new(300.0, 100.0))
-                    .pointer_input((), move |scope: PointerInputScope| {
-                        let chart_hover = Rc::clone(&chart_hover);
-                        let chart_events = Rc::clone(&chart_events);
-                        async move {
-                            scope
-                                .await_pointer_event_scope(|events| async move {
-                                    loop {
-                                        let event = events.await_pointer_event().await;
-                                        chart_events.borrow_mut().push(event.kind);
-                                        match event.kind {
-                                            PointerEventKind::Enter
-                                            | PointerEventKind::Move
-                                            | PointerEventKind::Down => {
-                                                chart_hover.set(Some(event.position));
-                                            }
-                                            PointerEventKind::Exit => chart_hover.set(None),
-                                            _ => {}
-                                        }
-                                    }
-                                })
-                                .await;
-                        }
-                    }),
+                track_chart_hover(
+                    Modifier::empty().size(Size::new(300.0, 100.0)),
+                    Rc::clone(&chart_hover),
+                    Rc::clone(&chart_events),
+                ),
                 BoxSpec::default(),
                 || {},
             );
 
             for row in 0..8usize {
                 let toggles = Rc::clone(&toggles);
-                let hovered_row = Rc::clone(&hovered_row);
-                let hover_events = Rc::clone(&hover_events);
                 Box(
-                    Modifier::empty()
-                        .size(Size::new(300.0, 40.0))
-                        .pointer_input(row, move |scope: PointerInputScope| {
-                            let hovered_row = Rc::clone(&hovered_row);
-                            let hover_events = Rc::clone(&hover_events);
-                            async move {
-                                scope
-                                    .await_pointer_event_scope(|events| async move {
-                                        loop {
-                                            let event = events.await_pointer_event().await;
-                                            hover_events.borrow_mut().push(event.kind);
-                                            match event.kind {
-                                                PointerEventKind::Enter
-                                                | PointerEventKind::Move
-                                                | PointerEventKind::Down => {
-                                                    hovered_row.set(Some(row));
-                                                }
-                                                PointerEventKind::Exit
-                                                    if hovered_row.get() == Some(row) =>
-                                                {
-                                                    hovered_row.set(None);
-                                                }
-                                                _ => {}
-                                            }
-                                        }
-                                    })
-                                    .await;
-                            }
-                        }),
+                    track_row_hover(
+                        Modifier::empty().size(Size::new(300.0, 40.0)),
+                        row,
+                        Rc::clone(&hovered_row),
+                        Rc::clone(&hover_events),
+                    ),
                     BoxSpec::default(),
                     move || {
                         let toggles = Rc::clone(&toggles);
@@ -258,7 +275,23 @@ fn touch_drag_past_slop_on_toggleable_item_scrolls_without_selecting() {
     assert_eq!(
         state.hovered_row.get(),
         None,
-        "touch drag claimed by scroller must clear row hover set on Down"
+        "touch drag claimed by scroller must cancel row press state set on Down"
+    );
+    assert!(
+        state
+            .hover_events
+            .borrow()
+            .contains(&PointerEventKind::Cancel),
+        "touch drag claimed by scroller must deliver Cancel to the child row"
+    );
+    assert!(
+        !state
+            .hover_events
+            .borrow()
+            .iter()
+            .any(|kind| matches!(kind, PointerEventKind::Enter | PointerEventKind::Exit)),
+        "touch pointer must never send Enter or Exit: {:?}",
+        state.hover_events.borrow()
     );
 }
 
@@ -307,6 +340,25 @@ fn drag_past_slop_starting_on_chart_scrolls_and_clears_chart_hover() {
             moves_after_cancel, 0,
             "{source:?} chart must not keep updating during drag scroll"
         );
+        if source == PointerSource::Touch {
+            assert!(
+                !state
+                    .chart_events
+                    .borrow()
+                    .iter()
+                    .any(|kind| matches!(kind, PointerEventKind::Enter | PointerEventKind::Exit)),
+                "touch pointer on chart must never send Enter or Exit: {:?}",
+                state.chart_events.borrow()
+            );
+        } else {
+            assert!(
+                state
+                    .chart_events
+                    .borrow()
+                    .contains(&PointerEventKind::Exit),
+                "mouse drag claimed by scroller must send Exit to hovered chart"
+            );
+        }
     }
 }
 
@@ -605,5 +657,341 @@ fn wheel_scroll_over_charts_runs_no_canvas_closures_again() {
         canvas_draws.get(),
         draws_after_first_frame,
         "scrolling unchanged charts must not re-run Canvas draw closures"
+    );
+}
+
+#[test]
+fn touch_never_sends_hover_enter_or_exit_while_mouse_and_stylus_do() {
+    let seen: Rc<RefCell<Vec<(PointerEventKind, PointerSource)>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let hover_source_slot: Rc<RefCell<Option<MutableInteractionSource>>> =
+        Rc::new(RefCell::new(None));
+    let seen_in = Rc::clone(&seen);
+    let hover_slot_in = Rc::clone(&hover_source_slot);
+
+    let mut shell = AppShell::new(
+        TestRenderer::default(),
+        location_key(file!(), line!(), column!()),
+        move || {
+            let hover_source = rememberMutableInteractionSource();
+            *hover_slot_in.borrow_mut() = Some(hover_source);
+            let seen = Rc::clone(&seen_in);
+            Box(
+                Modifier::empty()
+                    .size(Size::new(200.0, 120.0))
+                    .hoverable(hover_source, true)
+                    .pointer_input((), move |scope: PointerInputScope| {
+                        let seen = Rc::clone(&seen);
+                        async move {
+                            scope
+                                .await_pointer_event_scope(|events| async move {
+                                    loop {
+                                        let event = events.await_pointer_event().await;
+                                        seen.borrow_mut().push((event.kind, event.source));
+                                    }
+                                })
+                                .await;
+                        }
+                    }),
+                BoxSpec::default(),
+                || {},
+            );
+        },
+    );
+    shell.set_viewport(320.0, 240.0);
+    shell.set_buffer_size(320, 240);
+    shell.update_at_frame_time_nanos(16_000_000);
+    let hover_source = hover_source_slot
+        .borrow()
+        .expect("hover interaction source initialized");
+    let hovered = hover_source.collectIsHoveredAsState();
+
+    // Pure touch cursor move, press, drag, release and cancel send zero Enter/Exit.
+    shell.set_pointer_source(PointerSource::Touch);
+    shell.set_cursor_at_time(80.0, 60.0, Some(10));
+    shell.pointer_pressed_at_position(80.0, 60.0);
+    shell.set_cursor_at_time(90.0, 60.0, Some(26));
+    shell.pointer_released_at_position_time(90.0, 60.0, Some(42));
+    shell.cancel_gesture();
+    assert!(!hovered.get(), "touch must never mark hoverable as hovered");
+    assert!(
+        !seen
+            .borrow()
+            .iter()
+            .any(|(kind, _)| matches!(kind, PointerEventKind::Enter | PointerEventKind::Exit)),
+        "touch must never deliver Enter or Exit: {:?}",
+        seen.borrow()
+    );
+
+    // Mouse hover enters and a subsequent touch press exits with Mouse source, never Touch.
+    seen.borrow_mut().clear();
+    shell.set_pointer_source(PointerSource::Mouse);
+    shell.set_cursor_at_time(80.0, 60.0, Some(60));
+    assert!(hovered.get(), "mouse must hover the target");
+    shell.set_pointer_source(PointerSource::Touch);
+    shell.pointer_pressed_at_position(80.0, 60.0);
+    shell.pointer_released_at_position_time(80.0, 60.0, Some(76));
+    assert!(
+        !hovered.get(),
+        "touch taking over must clear prior mouse hover"
+    );
+    assert!(
+        seen.borrow()
+            .contains(&(PointerEventKind::Exit, PointerSource::Mouse)),
+        "clearing prior mouse hover must emit Exit with Mouse source: {:?}",
+        seen.borrow()
+    );
+    assert!(
+        !seen
+            .borrow()
+            .iter()
+            .any(|(kind, src)| *src == PointerSource::Touch
+                && matches!(kind, PointerEventKind::Enter | PointerEventKind::Exit)),
+        "touch must never emit Enter or Exit even after mouse hover: {:?}",
+        seen.borrow()
+    );
+
+    // Stylus hovers and exits normally.
+    seen.borrow_mut().clear();
+    shell.set_pointer_source(PointerSource::Stylus);
+    shell.set_cursor_at_time(80.0, 60.0, Some(100));
+    assert!(hovered.get(), "stylus must hover the target");
+    shell.set_cursor_at_time(260.0, 200.0, Some(116));
+    assert!(!hovered.get(), "stylus moving off target must end hover");
+    assert!(
+        seen.borrow()
+            .contains(&(PointerEventKind::Enter, PointerSource::Stylus))
+            && seen
+                .borrow()
+                .contains(&(PointerEventKind::Exit, PointerSource::Stylus)),
+        "stylus must receive Enter and Exit: {:?}",
+        seen.borrow()
+    );
+}
+
+struct TapDelayShellState {
+    scroll: ScrollState,
+    inside_source: MutableInteractionSource,
+    outside_source: MutableInteractionSource,
+    inside_clicks: Rc<Cell<u32>>,
+    outside_clicks: Rc<Cell<u32>>,
+}
+
+fn build_tap_delay_shell() -> (AppShell<TestRenderer>, TapDelayShellState) {
+    let scroll_slot: Rc<RefCell<Option<ScrollState>>> = Rc::new(RefCell::new(None));
+    let inside_source_slot: Rc<RefCell<Option<MutableInteractionSource>>> =
+        Rc::new(RefCell::new(None));
+    let outside_source_slot: Rc<RefCell<Option<MutableInteractionSource>>> =
+        Rc::new(RefCell::new(None));
+    let inside_clicks = Rc::new(Cell::new(0u32));
+    let outside_clicks = Rc::new(Cell::new(0u32));
+
+    let scroll_out = Rc::clone(&scroll_slot);
+    let inside_source_out = Rc::clone(&inside_source_slot);
+    let outside_source_out = Rc::clone(&outside_source_slot);
+    let inside_clicks_in = Rc::clone(&inside_clicks);
+    let outside_clicks_in = Rc::clone(&outside_clicks);
+
+    let mut shell = AppShell::new(
+        TestRenderer::default(),
+        location_key(file!(), line!(), column!()),
+        move || {
+            let scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
+            *scroll_out.borrow_mut() = Some(scroll);
+            let inside_source = rememberMutableInteractionSource();
+            *inside_source_out.borrow_mut() = Some(inside_source);
+            let outside_source = rememberMutableInteractionSource();
+            *outside_source_out.borrow_mut() = Some(outside_source);
+
+            let inside_clicks = Rc::clone(&inside_clicks_in);
+            let outside_clicks = Rc::clone(&outside_clicks_in);
+            Column(
+                Modifier::empty().fill_max_size(),
+                ColumnSpec::default(),
+                move || {
+                    let outside_clicks = Rc::clone(&outside_clicks);
+                    Box(
+                        Modifier::empty()
+                            .size(Size::new(300.0, 60.0))
+                            .background(Color(0.2, 0.2, 0.2, 1.0))
+                            .press_interaction_source(outside_source)
+                            .clickable(move |_| outside_clicks.set(outside_clicks.get() + 1)),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                    let inside_clicks = Rc::clone(&inside_clicks);
+                    Column(
+                        Modifier::empty()
+                            .size(Size::new(300.0, 180.0))
+                            .vertical_scroll(scroll, false),
+                        ColumnSpec::default(),
+                        move || {
+                            let inside_clicks = Rc::clone(&inside_clicks);
+                            Box(
+                                Modifier::empty()
+                                    .size(Size::new(300.0, 80.0))
+                                    .background(Color(0.2, 0.2, 0.2, 1.0))
+                                    .press_interaction_source(inside_source)
+                                    .clickable(move |_| inside_clicks.set(inside_clicks.get() + 1)),
+                                BoxSpec::default(),
+                                || {},
+                            );
+                            Spacer(Modifier::empty().size(Size::new(10.0, 600.0)));
+                        },
+                    );
+                },
+            );
+        },
+    );
+    shell.set_viewport(320.0, 240.0);
+    shell.set_buffer_size(320, 240);
+    shell.update_at_frame_time_nanos(16_000_000);
+
+    let scroll = scroll_slot.borrow().expect("scroll state initialized");
+    let inside_source = inside_source_slot
+        .borrow()
+        .expect("inside interaction source initialized");
+    let outside_source = outside_source_slot
+        .borrow()
+        .expect("outside interaction source initialized");
+    (
+        shell,
+        TapDelayShellState {
+            scroll,
+            inside_source,
+            outside_source,
+            inside_clicks,
+            outside_clicks,
+        },
+    )
+}
+
+#[test]
+fn clickable_and_press_source_inside_scroll_delay_indication_by_tap_delay() {
+    let (
+        mut shell,
+        TapDelayShellState {
+            scroll,
+            inside_source,
+            outside_source,
+            inside_clicks,
+            outside_clicks,
+        },
+    ) = build_tap_delay_shell();
+    let inside_pressed = inside_source.collectIsPressedAsState();
+    let inside_last = inside_source.collectLastInteractionAsState();
+    let outside_pressed = outside_source.collectIsPressedAsState();
+
+    // Outside a scrollable container, press shows immediately on Down.
+    shell.set_pointer_source(PointerSource::Touch);
+    shell.pointer_pressed_at_position(100.0, 30.0);
+    assert!(
+        outside_pressed.get(),
+        "press outside a scrollable container must emit immediately"
+    );
+    shell.pointer_released_at_position_time(100.0, 30.0, Some(32));
+    assert_eq!(outside_clicks.get(), 1);
+    assert!(!outside_pressed.get());
+
+    // Inside a scrollable container, a drag past slop before TAP_INDICATION_DELAY_NANOS
+    // scrolls without emitting any PressInteraction.
+    shell.pointer_pressed_at_position(100.0, 100.0);
+    assert!(
+        !inside_pressed.get(),
+        "press inside a scrollable container must wait for TapIndicationDelay"
+    );
+    assert_eq!(inside_last.get(), None);
+    shell.update_at_frame_time_nanos(100_000_000);
+    shell.update_at_frame_time_nanos(148_000_000);
+    assert!(
+        !inside_pressed.get(),
+        "press must stay hidden before TapIndicationDelay expires"
+    );
+    for step in 1..=5 {
+        shell.set_cursor_at_time(100.0, 100.0 - step as f32 * 10.0, Some(100 + step * 16));
+    }
+    shell.pointer_released_at_position_time(100.0, 50.0, Some(200));
+    shell.update_at_frame_time_nanos(300_000_000);
+    assert!(scroll.value_non_reactive() > 30.0, "drag must scroll");
+    assert_eq!(inside_clicks.get(), 0, "scroll must not click");
+    assert!(
+        inside_last.get().is_none(),
+        "scroll before TapIndicationDelay must emit zero PressInteraction: {:?}",
+        inside_last.get()
+    );
+
+    // Scroll back to top so the clickable box is at y=60..140 again.
+    scroll.dispatch_raw_delta(-scroll.value_non_reactive());
+    assert!(
+        scroll.value_non_reactive().abs() < 0.01,
+        "scroll must return to 0, got {}",
+        scroll.value_non_reactive()
+    );
+    shell.update_at_frame_time_nanos(316_000_000);
+
+    // Holding still past TAP_INDICATION_DELAY_NANOS shows the press, and releasing clicks.
+    shell.pointer_pressed_at_position(100.0, 100.0);
+    shell.update_at_frame_time_nanos(400_000_000);
+    assert!(!inside_pressed.get(), "still pending on anchor frame");
+    shell.update_at_frame_time_nanos(400_000_000 + TAP_INDICATION_DELAY_NANOS / 2);
+    assert!(!inside_pressed.get(), "still pending halfway through delay");
+    shell.update_at_frame_time_nanos(400_000_000 + TAP_INDICATION_DELAY_NANOS);
+    assert!(
+        inside_pressed.get(),
+        "press must show once TapIndicationDelay elapses"
+    );
+    shell.pointer_released_at_position_time(100.0, 100.0, Some(520));
+    assert_eq!(inside_clicks.get(), 1);
+    assert!(!inside_pressed.get());
+
+    // A quick tap shorter than TAP_INDICATION_DELAY_NANOS still clicks and emits press+release.
+    shell.pointer_pressed_at_position(100.0, 100.0);
+    assert!(!inside_pressed.get());
+    shell.pointer_released_at_position_time(100.0, 100.0, Some(540));
+    assert_eq!(inside_clicks.get(), 2);
+    assert!(!inside_pressed.get());
+    assert!(matches!(
+        inside_last.get(),
+        Some(Interaction::Press(PressInteraction::Release(_)))
+    ));
+}
+
+#[test]
+fn slight_horizontal_jitter_does_not_lock_out_vertical_scroll() {
+    let (mut shell, state) = build_scrolled_shell();
+    let (x, start_y) = (120.0, 160.0);
+
+    shell.set_pointer_source(PointerSource::Touch);
+    shell.pointer_pressed_at_position(x, start_y);
+    // Curved thumb jitter (+12,+6 reversing through +16,-4) before scrolling up.
+    for (idx, (dx, dy)) in [
+        (4.0, 2.0),
+        (8.0, 4.0),
+        (12.0, 6.0),
+        (14.0, 1.0),
+        (16.0, -4.0),
+        (18.0, -9.0),
+        (20.0, -14.0),
+        (22.0, -19.0),
+        (24.0, -24.0),
+        (28.0, -80.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        shell.set_cursor_at_time(x + dx, start_y + dy, Some(116 + idx as i64 * 16));
+    }
+    shell.pointer_released_at_position_time(x + 28.0, start_y - 80.0, Some(280));
+    shell.update_at_frame_time_nanos(32_000_000);
+
+    assert!(
+        state.scroll.value_non_reactive() > 40.0,
+        "slight horizontal thumb jitter must not lock vertical scroll out, got {}",
+        state.scroll.value_non_reactive()
+    );
+    assert_eq!(
+        state.toggles.get(),
+        0,
+        "vertical scroll after slight horizontal jitter must not toggle the item"
     );
 }

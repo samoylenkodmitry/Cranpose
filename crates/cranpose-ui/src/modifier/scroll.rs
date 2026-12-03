@@ -194,7 +194,7 @@ impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
                 } else if self.scroll_target.can_scroll() {
                     edge_candidate = true;
                 }
-            } else if cross_delta > DRAG_THRESHOLD && cross_delta > main_delta {
+            } else if cross_delta >= DRAG_THRESHOLD * 2.5 && cross_delta > main_delta * 2.0 {
                 gs.axis_locked_out = true;
             }
         }

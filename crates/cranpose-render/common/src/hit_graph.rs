@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use cranpose_core::NodeId;
-use cranpose_ui_graphics::{Rect, layer_transform::layer_surface};
+use cranpose_ui_graphics::{Point, Rect, RoundedCornerShape, layer_transform::layer_surface};
 use smallvec::SmallVec;
 
 use crate::{
@@ -123,6 +123,7 @@ pub fn collect_hits_from_graph<S: HitGraphSink>(
         pointer_input_ancestors: Vec::new(),
         capture_path: SmallVec::new(),
         surface: None,
+        scrollable_depth: 0,
     };
     walk.visit(
         layer,
@@ -171,6 +172,7 @@ pub(crate) fn find_hit_target_in_graph(
         pointer_input_ancestors: Vec::new(),
         capture_path: SmallVec::new(),
         surface: None,
+        scrollable_depth: 0,
     };
     let mut transform = ProjectiveTransform::identity();
     let mut hit_clip = None;
@@ -183,12 +185,15 @@ pub(crate) fn find_hit_target_in_graph(
             }
             return sink.hit;
         }
-        if layer
-            .hit_test()
-            .is_some_and(|ancestor| !ancestor.handlers.pointer_inputs().is_empty())
-            && let Some(ancestor_id) = layer.node_id()
-        {
-            walk.pointer_input_ancestors.push(ancestor_id);
+        if let Some(ancestor) = layer.hit_test() {
+            if !ancestor.handlers.pointer_inputs().is_empty()
+                && let Some(ancestor_id) = layer.node_id()
+            {
+                walk.pointer_input_ancestors.push(ancestor_id);
+            }
+            if ancestor.handlers.scrollable_container() {
+                walk.scrollable_depth += 1;
+            }
         }
         space = ParentSpace {
             content: step.placed.content,
@@ -210,6 +215,7 @@ struct HitWalk<'s, S> {
     pointer_input_ancestors: Vec<NodeId>,
     capture_path: SmallVec<[NodeId; 8]>,
     surface: Option<SurfaceWalk>,
+    scrollable_depth: usize,
 }
 
 struct SurfaceWalk {
@@ -315,6 +321,12 @@ impl<S: HitGraphSink> HitWalk<'_, S> {
         if let Some(node_id) = pointer_input_ancestor {
             self.pointer_input_ancestors.push(node_id);
         }
+        let scrollable_ancestor = layer
+            .hit_test()
+            .is_some_and(|hit| hit.handlers.scrollable_container());
+        if scrollable_ancestor {
+            self.scrollable_depth += 1;
+        }
 
         let children_space = ParentSpace {
             content: step.placed.content,
@@ -332,6 +344,9 @@ impl<S: HitGraphSink> HitWalk<'_, S> {
             );
         }
 
+        if scrollable_ancestor {
+            self.scrollable_depth -= 1;
+        }
         if pointer_input_ancestor.is_some() {
             let _ = self.pointer_input_ancestors.pop();
         }
@@ -369,6 +384,8 @@ impl<S: HitGraphSink> HitWalk<'_, S> {
                 hit_clip_bounds: node.hit_clip_bounds,
                 hit_clips: &self.hit_clips,
                 surface,
+                in_scrollable_container: self.scrollable_depth > 0
+                    || hit.handlers.scrollable_container(),
             },
             hit,
         );
@@ -576,6 +593,64 @@ fn hit_quad(transform: &ProjectiveTransform, rect: Rect) -> [[f32; 2]; 4] {
         [bounds.x, bottom],
         [right, bottom],
     ]
+}
+
+pub(crate) fn point_in_rounded_rect(point: Point, rect: Rect, shape: RoundedCornerShape) -> bool {
+    if !rect.contains(point.x, point.y) {
+        return false;
+    }
+
+    let local_x = point.x - rect.x;
+    let local_y = point.y - rect.y;
+    let radii = shape.resolve(rect.width, rect.height);
+    let tl = radii.top_left;
+    let tr = radii.top_right;
+    let bl = radii.bottom_left;
+    let br = radii.bottom_right;
+
+    if local_x < tl && local_y < tl {
+        let dx = tl - local_x;
+        let dy = tl - local_y;
+        return dx * dx + dy * dy <= tl * tl;
+    }
+
+    if local_x > rect.width - tr && local_y < tr {
+        let dx = local_x - (rect.width - tr);
+        let dy = tr - local_y;
+        return dx * dx + dy * dy <= tr * tr;
+    }
+
+    if local_x < bl && local_y > rect.height - bl {
+        let dx = bl - local_x;
+        let dy = local_y - (rect.height - bl);
+        return dx * dx + dy * dy <= bl * bl;
+    }
+
+    if local_x > rect.width - br && local_y > rect.height - br {
+        let dx = local_x - (rect.width - br);
+        let dy = local_y - (rect.height - br);
+        return dx * dx + dy * dy <= br * br;
+    }
+
+    true
+}
+
+pub(crate) fn point_in_quad(point: Point, quad: [[f32; 2]; 4]) -> bool {
+    point_in_triangle(point, quad[0], quad[1], quad[3])
+        || point_in_triangle(point, quad[0], quad[3], quad[2])
+}
+
+fn point_in_triangle(point: Point, a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> bool {
+    let d1 = triangle_sign(point, a, b);
+    let d2 = triangle_sign(point, b, c);
+    let d3 = triangle_sign(point, c, a);
+    let has_negative = d1 < -f32::EPSILON || d2 < -f32::EPSILON || d3 < -f32::EPSILON;
+    let has_positive = d1 > f32::EPSILON || d2 > f32::EPSILON || d3 > f32::EPSILON;
+    !(has_negative && has_positive)
+}
+
+fn triangle_sign(point: Point, a: [f32; 2], b: [f32; 2]) -> f32 {
+    (point.x - b[0]) * (a[1] - b[1]) - (a[0] - b[0]) * (point.y - b[1])
 }
 
 #[cfg(test)]

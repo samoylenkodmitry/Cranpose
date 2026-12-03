@@ -4,7 +4,9 @@
 use std::fmt::Debug;
 
 use cranpose_core::{NodeId, enter_event_handler_scope, run_in_mutable_snapshot};
-use cranpose_foundation::{PointerButton, PointerButtons, PointerEvent, PointerEventKind};
+use cranpose_foundation::{
+    PointerButton, PointerButtons, PointerEvent, PointerEventKind, PointerSource,
+};
 use cranpose_render_common::{HitTestTarget, RenderScene, Renderer};
 use cranpose_ui_graphics::Point;
 
@@ -17,6 +19,7 @@ use crate::{AppShell, PointerEventTime, PointerId, SurfaceMut};
 pub(super) struct Hover<'a> {
     pub(super) pointer: PointerId,
     pub(super) hovered: &'a [NodeId],
+    pub(super) exit_source: PointerSource,
     pub(super) at: Point,
     pub(super) buttons: PointerButtons,
     pub(super) time: PointerEventTime,
@@ -31,6 +34,7 @@ struct IndependentPointer {
     at: Point,
     buttons: PointerButtons,
     hovered: Vec<NodeId>,
+    hovered_source: PointerSource,
 }
 
 // The independent pointers of a surface. A headset has two at most, so a list that is searched is
@@ -70,6 +74,7 @@ impl IndependentPointers {
                     at: Point::default(),
                     buttons: PointerButtons::NONE,
                     hovered: Vec::new(),
+                    hovered_source: PointerSource::Unknown,
                 });
                 self.0.len() - 1
             });
@@ -81,10 +86,23 @@ impl IndependentPointers {
         Some(self.0.swap_remove(index))
     }
 
-    pub(super) fn retain_hovered(&mut self, id: PointerId, keep: impl Fn(NodeId) -> bool) {
-        if let Some(state) = self.find_mut(id) {
-            state.hovered.retain(|&node| keep(node));
-        }
+    pub(super) fn take_claimed_hovered(
+        &mut self,
+        id: PointerId,
+        claimed: impl Fn(NodeId) -> bool,
+    ) -> (Vec<NodeId>, PointerSource) {
+        let Some(state) = self.find_mut(id) else {
+            return (Vec::new(), PointerSource::Unknown);
+        };
+        let mut exited = Vec::new();
+        state.hovered.retain(|&node| {
+            let remove = claimed(node);
+            if remove {
+                exited.push(node);
+            }
+            !remove
+        });
+        (exited, state.hovered_source)
     }
 }
 
@@ -427,16 +445,24 @@ where
             self.dispatch_targets(&targets, event, Stop::Never);
             return true;
         }
+        if !self.surface().pointer_source.supports_hover() {
+            self.clear_independent_hover(pointer, at, event_time);
+            return false;
+        }
         let hits = self.surface().renderer.scene().hit_test(at.x, at.y);
-        let hovered = self
+        let (hovered, exit_source) = self
             .surface_mut()
             .independent_pointers
             .find_mut(pointer)
-            .map_or_else(Vec::new, |state| std::mem::take(&mut state.hovered));
+            .map_or_else(
+                || (Vec::new(), PointerSource::Unknown),
+                |state| (std::mem::take(&mut state.hovered), state.hovered_source),
+            );
         self.send_hover_changes(
             Hover {
                 pointer,
                 hovered: &hovered,
+                exit_source,
                 at,
                 buttons,
                 time: event_time,
@@ -446,8 +472,10 @@ where
         let mut hovered = hovered;
         hovered.clear();
         hovered.extend(hits.iter().map(HitTestTarget::node_id));
+        let source = self.surface().pointer_source;
         if let Some(state) = self.surface_mut().independent_pointers.find_mut(pointer) {
             state.hovered = hovered;
+            state.hovered_source = source;
         }
         let Some(event) = self.independent_event(pointer, PointerEventKind::Move, event_time)
         else {
@@ -460,6 +488,31 @@ where
         true
     }
 
+    fn clear_independent_hover(
+        &mut self,
+        pointer: PointerId,
+        at: Point,
+        event_time: PointerEventTime,
+    ) {
+        let Some((hovered, exit_source)) = self
+            .surface_mut()
+            .independent_pointers
+            .find_mut(pointer)
+            .map(|state| (std::mem::take(&mut state.hovered), state.hovered_source))
+        else {
+            return;
+        };
+        for node in hovered {
+            if let Some(target) = self.surface().renderer.scene().find_target(node) {
+                let event = self
+                    .pointer_event(PointerEventKind::Exit, at, at, event_time)
+                    .with_source(exit_source)
+                    .with_id(pointer);
+                self.dispatch_targets(std::slice::from_ref(&target), event, Stop::Never);
+            }
+        }
+    }
+
     fn independent_press(
         &mut self,
         pointer: PointerId,
@@ -470,8 +523,12 @@ where
         self.note_focus_moved_by_keyboard(false);
         let state = self.surface_mut().independent_pointers.entry(pointer);
         let first = state.buttons == PointerButtons::NONE;
-        state.buttons.insert(button);
         let at = state.at;
+        if first && !self.surface().pointer_source.supports_hover() {
+            self.clear_independent_hover(pointer, at, event_time);
+        }
+        let state = self.surface_mut().independent_pointers.entry(pointer);
+        state.buttons.insert(button);
         let kind = match button {
             PointerButton::Primary => PointerEventKind::Down,
             other => PointerEventKind::ButtonDown(other),
@@ -571,7 +628,7 @@ where
             if let Some(target) = self.surface().renderer.scene().find_target(node) {
                 let event = self
                     .pointer_event(PointerEventKind::Exit, gone.at, gone.at, event_time)
-                    .with_source(self.surface().pointer_source)
+                    .with_source(gone.hovered_source)
                     .with_id(pointer);
                 self.dispatch_targets(std::slice::from_ref(&target), event, Stop::Never);
                 changed = true;
@@ -591,28 +648,30 @@ where
         let Hover {
             pointer,
             hovered,
+            exit_source,
             at,
             buttons,
             time,
         } = hover;
-        let event = |surface: &Self, kind| {
+        let event = |surface: &Self, kind, source| {
             surface
                 .pointer_event(kind, at, at, time)
                 .with_buttons(buttons)
-                .with_source(surface.surface().pointer_source)
+                .with_source(source)
                 .with_id(pointer)
         };
         for &old_id in hovered {
             if !hits.iter().any(|hit| hit.node_id() == old_id)
                 && let Some(target) = self.surface().renderer.scene().find_target(old_id)
             {
-                let exit_event = event(self, PointerEventKind::Exit);
+                let exit_event = event(self, PointerEventKind::Exit, exit_source);
                 self.dispatch_targets(std::slice::from_ref(&target), exit_event, Stop::Never);
             }
         }
+        let enter_source = self.surface().pointer_source;
         for hit in hits {
             if !hovered.contains(&hit.node_id()) {
-                let enter_event = event(self, PointerEventKind::Enter);
+                let enter_event = event(self, PointerEventKind::Enter, enter_source);
                 self.dispatch_targets(std::slice::from_ref(hit), enter_event, Stop::Never);
             }
         }

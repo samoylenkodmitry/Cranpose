@@ -4,31 +4,51 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::NodeId;
+use cranpose_core::{
+    NodeId, RuntimeHandle, current_runtime_handle, internal::FrameCallbackRegistration,
+};
 use cranpose_foundation::{
     DRAG_THRESHOLD, DelegatableNode, InvalidationKind, ModifierNode, ModifierNodeContext,
     ModifierNodeElement, NodeCapabilities, NodeState, PointerEvent, PointerEventKind, PointerId,
-    PointerInputNode, PointerSource,
+    PointerInputNode, TAP_INDICATION_DELAY_NANOS,
 };
 use cranpose_ui_graphics::Color;
 use smallvec::SmallVec;
 
 use crate::{Indication, IndicationState, modifier::Point};
 
-/// Where a clickable's press stands.
+// Where a clickable's press stands.
 #[derive(Clone, Copy, Debug)]
 enum ClickPress {
     Idle,
-    /// A pointer went down here, and the id of that pointer.
+    // A pointer went down inside a scrollable container and waits for
+    // `TAP_INDICATION_DELAY_NANOS` before showing press indication.
+    Pending(Point, PointerId),
+    // A pointer went down here, and the id of that pointer.
     Pressed(Point, PointerId),
-    /// The press was cancelled, by a long press that took it among others:
-    /// its release does not click.
+    // The press was cancelled, by a long press or scroller that took it:
+    // its release does not click.
     Cancelled,
+}
+
+impl ClickPress {
+    fn holder(self) -> Option<PointerId> {
+        match self {
+            Self::Pending(_, id) | Self::Pressed(_, id) => Some(id),
+            Self::Idle | Self::Cancelled => None,
+        }
+    }
+
+    fn origin(self) -> Option<Point> {
+        match self {
+            Self::Pending(origin, _) | Self::Pressed(origin, _) => Some(origin),
+            Self::Idle | Self::Cancelled => None,
+        }
+    }
 }
 
 // What a clickable shares between its pointer handler and the draw of its
 // indication.
-#[derive(Debug)]
 pub(crate) struct ClickLook {
     press: Cell<ClickPress>,
     // The pointers that rest over the control. Two hands of a headset can
@@ -37,6 +57,8 @@ pub(crate) struct ClickLook {
     indication: Cell<Indication>,
     // The layout node whose draw shows the indication, once the node is attached
     node: Cell<Option<NodeId>>,
+    delay_started_nanos: Cell<Option<u64>>,
+    delay_timer: RefCell<Option<FrameCallbackRegistration>>,
 }
 
 impl ClickLook {
@@ -46,6 +68,8 @@ impl ClickLook {
             hovers: RefCell::new(SmallVec::new()),
             indication: Cell::new(indication),
             node: Cell::new(None),
+            delay_started_nanos: Cell::new(None),
+            delay_timer: RefCell::new(None),
         }
     }
 
@@ -65,11 +89,10 @@ impl ClickLook {
         self.indication.get().color(self.state())
     }
 
-    // A finger rests on nothing: a touch's enter comes with its press and no
-    // exit follows its lift.
+    // A finger rests on nothing: hover belongs to the mouse and the stylus.
     fn hover(&self, event: &PointerEvent) {
         match event.kind {
-            PointerEventKind::Enter if event.source != PointerSource::Touch => {
+            PointerEventKind::Enter if event.source.supports_hover() => {
                 let mut hovers = self.hovers.borrow_mut();
                 if !hovers.contains(&event.id) {
                     hovers.push(event.id);
@@ -88,8 +111,48 @@ impl ClickLook {
         redraw(self.node.get());
     }
 
+    fn cancel_delay(&self) {
+        self.delay_timer.borrow_mut().take();
+        self.delay_started_nanos.set(None);
+    }
+
+    fn start_delay(look: &Rc<Self>, runtime: &RuntimeHandle) {
+        look.cancel_delay();
+        if look.indication.get() == Indication::NONE {
+            return;
+        }
+        Self::watch_delay(look, runtime);
+    }
+
+    fn watch_delay(look: &Rc<Self>, runtime: &RuntimeHandle) {
+        let weak = Rc::downgrade(look);
+        let next = runtime.clone();
+        let registration = runtime.frame_clock().with_frame_nanos(move |frame_nanos| {
+            let Some(look) = weak.upgrade() else {
+                return;
+            };
+            look.delay_timer.borrow_mut().take();
+            let ClickPress::Pending(origin, id) = look.press.get() else {
+                look.delay_started_nanos.set(None);
+                return;
+            };
+            let started = look.delay_started_nanos.get().unwrap_or(frame_nanos);
+            look.delay_started_nanos.set(Some(started));
+            if frame_nanos.saturating_sub(started) < TAP_INDICATION_DELAY_NANOS {
+                Self::watch_delay(&look, &next);
+                return;
+            }
+            look.delay_started_nanos.set(None);
+            let before = look.state();
+            look.press.set(ClickPress::Pressed(origin, id));
+            look.redraw_after(before);
+        });
+        *look.delay_timer.borrow_mut() = Some(registration);
+    }
+
     // The node leaves: nothing of its interaction stays for a later attach.
     fn end(&self) {
+        self.cancel_delay();
         self.press.set(ClickPress::Idle);
         self.hovers.borrow_mut().clear();
     }
@@ -168,7 +231,7 @@ impl ClickableNode {
         Rc::new(move |event: PointerEvent| {
             let before = look.state();
             look.hover(&event);
-            handle_press(&look.press, on_press.as_deref(), &*on_click, &event);
+            handle_press(&look, on_press.as_deref(), &*on_click, &event);
             look.redraw_after(before);
         })
     }
@@ -188,46 +251,73 @@ impl ClickableNode {
     }
 }
 
+fn clear_consumed_press(look: &ClickLook, kind: PointerEventKind) {
+    match kind {
+        PointerEventKind::Down | PointerEventKind::Move | PointerEventKind::Cancel => {
+            look.cancel_delay();
+            look.press.set(ClickPress::Cancelled);
+        }
+        PointerEventKind::Up => {
+            look.cancel_delay();
+            look.press.set(ClickPress::Idle);
+        }
+        _ => {}
+    }
+}
+
+fn begin_press(look: &Rc<ClickLook>, event: &PointerEvent) {
+    if event.in_scrollable_container()
+        && let Some(runtime) = current_runtime_handle()
+    {
+        look.press
+            .set(ClickPress::Pending(event.travelled_to(), event.id));
+        ClickLook::start_delay(look, &runtime);
+    } else {
+        look.cancel_delay();
+        look.press
+            .set(ClickPress::Pressed(event.travelled_to(), event.id));
+    }
+}
+
 fn handle_press(
-    press: &Cell<ClickPress>,
+    look: &Rc<ClickLook>,
     on_press: Option<&dyn Fn(Point)>,
     on_click: &dyn Fn(Point),
     event: &PointerEvent,
 ) {
-    if matches!(press.get(), ClickPress::Pressed(_, holder) if holder != event.id) {
+    let press = &look.press;
+    if press
+        .get()
+        .holder()
+        .is_some_and(|holder| holder != event.id)
+    {
         return;
     }
 
     if event.is_consumed() {
-        match event.kind {
-            PointerEventKind::Down | PointerEventKind::Move | PointerEventKind::Cancel => {
-                press.set(ClickPress::Cancelled);
-            }
-            PointerEventKind::Up => {
-                press.set(ClickPress::Idle);
-            }
-            _ => {}
-        }
+        clear_consumed_press(look, event.kind);
         return;
     }
 
     match event.kind {
         PointerEventKind::Down => {
-            press.set(ClickPress::Pressed(event.travelled_to(), event.id));
+            begin_press(look, event);
             if let Some(on_press) = on_press {
                 on_press(event.position);
             }
         }
         PointerEventKind::Move => {
-            if let ClickPress::Pressed(origin, _) = press.get()
+            if let Some(origin) = press.get().origin()
                 && (event.travelled_to() - origin).distance() > DRAG_THRESHOLD
             {
+                look.cancel_delay();
                 press.set(ClickPress::Cancelled);
             }
         }
         PointerEventKind::Up => {
+            look.cancel_delay();
             let should_click = match press.replace(ClickPress::Idle) {
-                ClickPress::Pressed(origin, _) => {
+                ClickPress::Pending(origin, _) | ClickPress::Pressed(origin, _) => {
                     (event.travelled_to() - origin).distance() <= DRAG_THRESHOLD
                 }
                 // A release with no press before it clicks for the primary pointer only: another
@@ -245,6 +335,7 @@ fn handle_press(
             }
         }
         PointerEventKind::Cancel => {
+            look.cancel_delay();
             press.set(ClickPress::Cancelled);
         }
         _ => {}

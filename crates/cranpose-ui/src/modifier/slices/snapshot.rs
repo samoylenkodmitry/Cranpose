@@ -182,47 +182,7 @@ fn collect_modifier_slices_into(
             // `InPlaceReach::of` names the layout elements whose values no
             // slice reads; a slice that reads one here takes it off that list.
             if has_layout && node_caps.intersects(NodeCapabilities::LAYOUT) {
-                if let Some(motion_context_node) = any.downcast_ref::<MotionContextAnimatedNode>() {
-                    slices.rare_mut().motion_context_animated = motion_context_node.is_active();
-                }
-
-                collect_window_geometry_sink(
-                    any,
-                    // The text a selectable wraps is the layout node after it.
-                    CoordinatorRect::new(parts, layout_ordinal + 1, padding),
-                    slices,
-                );
-
-                if let Some(translated_content_node) =
-                    any.downcast_ref::<TranslatedContentContextNode>()
-                {
-                    let rare = slices.rare_mut();
-                    rare.translated_content_context = translated_content_node.is_active();
-                    rare.translated_content_context_identity =
-                        Some(translated_content_node.identity());
-                    rare.translated_content_offset_reader =
-                        translated_content_node.content_offset_reader();
-                }
-
-                if let Some(text_node) = any.downcast_ref::<TextModifierNode>() {
-                    slices.text_coordinator =
-                        Some(CoordinatorRect::new(parts, layout_ordinal, padding));
-                    slices.text = Some(SliceText::Text(text_node.prepared_layout_handle()));
-                }
-
-                if let Some(text_field_node) = any.downcast_ref::<TextFieldModifierNode>() {
-                    slices.text = Some(SliceText::Field(Rc::new(FieldText {
-                        content: text_field_node.shown_text(),
-                        style: text_field_node.style().clone(),
-                        layout: text_field_node.layout_handle(),
-                        pan: text_field_node.text_pan_resolver(),
-                    })));
-                    slices.rare_mut().text_window = Some(text_field_node.window_sink());
-
-                    let coordinator = CoordinatorRect::new(parts, layout_ordinal, padding);
-                    text_field_node.set_content_origin(coordinator.clone());
-                    slices.text_coordinator = Some(coordinator);
-                }
+                collect_layout_node(any, parts, (layout_ordinal, padding), slices);
                 layout_ordinal += 1;
             }
         });
@@ -234,6 +194,52 @@ fn collect_modifier_slices_into(
     // growth left past the commands. A collect into these again pushes as
     // many commands, mostly, which then fit without growing.
     slices.draw_commands.shrink_to_fit();
+}
+
+fn collect_layout_node(
+    any: &dyn Any,
+    parts: Option<&Rc<LayoutParts>>,
+    (layout_ordinal, padding): (usize, EdgeInsets),
+    slices: &mut ModifierNodeSlices,
+) {
+    if let Some(motion_context_node) = any.downcast_ref::<MotionContextAnimatedNode>() {
+        let rare = slices.rare_mut();
+        rare.motion_context_animated = motion_context_node.is_active();
+        rare.scrollable_container = true;
+    }
+
+    collect_window_geometry_sink(
+        any,
+        // The text a selectable wraps is the layout node after it.
+        CoordinatorRect::new(parts, layout_ordinal + 1, padding),
+        slices,
+    );
+
+    if let Some(translated_content_node) = any.downcast_ref::<TranslatedContentContextNode>() {
+        let rare = slices.rare_mut();
+        rare.translated_content_context = translated_content_node.is_active();
+        rare.translated_content_context_identity = Some(translated_content_node.identity());
+        rare.translated_content_offset_reader = translated_content_node.content_offset_reader();
+    }
+
+    if let Some(text_node) = any.downcast_ref::<TextModifierNode>() {
+        slices.text_coordinator = Some(CoordinatorRect::new(parts, layout_ordinal, padding));
+        slices.text = Some(SliceText::Text(text_node.prepared_layout_handle()));
+    }
+
+    if let Some(text_field_node) = any.downcast_ref::<TextFieldModifierNode>() {
+        slices.text = Some(SliceText::Field(Rc::new(FieldText {
+            content: text_field_node.shown_text(),
+            style: text_field_node.style().clone(),
+            layout: text_field_node.layout_handle(),
+            pan: text_field_node.text_pan_resolver(),
+        })));
+        slices.rare_mut().text_window = Some(text_field_node.window_sink());
+
+        let coordinator = CoordinatorRect::new(parts, layout_ordinal, padding);
+        text_field_node.set_content_origin(coordinator.clone());
+        slices.text_coordinator = Some(coordinator);
+    }
 }
 
 /// The chain's backgrounds as the walk finds them. Each draws at its place in

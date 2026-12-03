@@ -103,21 +103,38 @@ where
         cursor: Point,
         event_time: PointerEventTime,
     ) {
-        if pointer.is_primary() {
-            self.surface_mut()
-                .hovered_nodes
-                .retain(|id| !targets.iter().any(|target| target.node_id() == *id));
+        if !self.surface().pointer_source.supports_hover() {
+            return;
+        }
+        let (exited_ids, source) = if pointer.is_primary() {
+            let source = self.surface().hovered_source;
+            let mut exited = Vec::new();
+            self.surface_mut().hovered_nodes.retain(|id| {
+                let claimed = targets.iter().any(|target| target.node_id() == *id);
+                if claimed {
+                    exited.push(*id);
+                }
+                !claimed
+            });
+            (exited, source)
         } else {
             self.surface_mut()
                 .independent_pointers
-                .retain_hovered(pointer, |id| {
-                    !targets.iter().any(|target| target.node_id() == id)
-                });
+                .take_claimed_hovered(pointer, |id| {
+                    targets.iter().any(|target| target.node_id() == id)
+                })
+        };
+        if exited_ids.is_empty() {
+            return;
         }
         let exit = self
             .pointer_event(PointerEventKind::Exit, cursor, cursor, event_time)
-            .with_source(self.surface().pointer_source)
+            .with_source(source)
             .with_id(pointer);
-        self.dispatch_targets(targets, exit, Stop::Never);
+        for target in targets {
+            if exited_ids.contains(&target.node_id()) {
+                self.dispatch_targets(std::slice::from_ref(target), exit.clone(), Stop::Never);
+            }
+        }
     }
 }

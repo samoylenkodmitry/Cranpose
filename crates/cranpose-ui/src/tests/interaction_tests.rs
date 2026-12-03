@@ -323,3 +323,23 @@ fn a_finger_that_joins_and_only_moves_does_not_hold_the_hover_after_the_first_po
         "the first pointer left, and the finger sends no exit"
     );
 }
+
+#[test]
+fn a_hoverable_node_ignores_touch_enter_and_move() {
+    let composition = Composition::new(MemoryApplier::new());
+    let source = MutableInteractionSource::with_runtime(composition.runtime_handle());
+    let hovered = source.collectIsHoveredAsState();
+    let node = hover_node(source, true);
+    let handler = node.pointer_input_handler().expect("a pointer handler");
+
+    for kind in [PointerEventKind::Enter, PointerEventKind::Move] {
+        handler(
+            PointerEvent::new(kind, Point::ZERO, Point::ZERO)
+                .with_source(cranpose_foundation::PointerSource::Touch),
+        );
+        assert!(
+            !hovered.get(),
+            "touch {kind:?} must never mark hoverable as hovered"
+        );
+    }
+}

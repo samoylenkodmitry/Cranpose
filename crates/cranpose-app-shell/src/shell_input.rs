@@ -199,38 +199,7 @@ where
             return false;
         }
 
-        let hits = if self.inspector_blocks_pointer(x, y) {
-            Vec::new()
-        } else {
-            self.surface().renderer.scene().hit_test(x, y)
-        };
-        let new_ids: Vec<NodeId> = hits.iter().map(HitTestTarget::node_id).collect();
-
-        let pos = Point { x, y };
-        let previously_hovered = self.surface().hovered_nodes.clone();
-        self.send_hover_changes(
-            Hover {
-                pointer: PointerId::PRIMARY,
-                hovered: &previously_hovered,
-                at: pos,
-                buttons: self.surface().buttons_pressed,
-                time: event_time,
-            },
-            &hits,
-        );
-        self.surface_mut().hovered_nodes = new_ids;
-        self.apply_hovered_pointer_icon(&hits);
-
-        if !hits.is_empty() {
-            let event = self
-                .pointer_event(PointerEventKind::Move, pos, pos, event_time)
-                .with_buttons(self.surface().buttons_pressed)
-                .with_source(self.surface().pointer_source);
-            self.dispatch_targets(&hits, event, Stop::AtConsumer);
-            true
-        } else {
-            false
-        }
+        self.hover_at(x, y, event_time)
     }
 
     /// An event of `kind` at the cursor, with the buttons held and the

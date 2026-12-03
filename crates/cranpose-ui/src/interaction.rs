@@ -7,12 +7,13 @@ use std::{
 };
 
 use cranpose_core::{
-    OwnedMutableState, RuntimeCell, RuntimeHandle, State, collections::map::HashSet, remember,
-    with_current_composer,
+    OwnedMutableState, RuntimeCell, RuntimeHandle, State, collections::map::HashSet,
+    current_runtime_handle, internal::FrameCallbackRegistration, remember, with_current_composer,
 };
 use cranpose_foundation::{
-    DelegatableNode, InvalidationKind, ModifierNode, ModifierNodeContext, ModifierNodeElement,
-    NodeCapabilities, NodeState, PointerId, PointerInputNode,
+    DRAG_THRESHOLD, DelegatableNode, InvalidationKind, ModifierNode, ModifierNodeContext,
+    ModifierNodeElement, NodeCapabilities, NodeState, PointerId, PointerInputNode,
+    TAP_INDICATION_DELAY_NANOS,
 };
 
 use crate::{
@@ -354,89 +355,181 @@ impl Modifier {
     }
 }
 
-/// What a pointer node reports to an interaction source: which pointer
-/// events start and end the interaction it tracks, and how to end one
-/// early.
+// What a pointer node reports to an interaction source: which pointer
+// events start and end the interaction it tracks, and how to end one
+// early.
 trait InteractionTracker: Copy + PartialEq + std::fmt::Debug + Hash + 'static {
-    /// The interaction the node holds while it lasts.
-    type Active: Copy + 'static;
+    type State: Default + 'static;
 
-    /// Feeds a pointer's `event` to `source`, starting or ending the interaction `held` holds.
-    /// `held` lists the pointers in it: a press has the first one down, a hover every one over.
     fn handle(
         self,
         source: MutableInteractionSource,
-        held: &Held<Self::Active>,
+        state: &Rc<RefCell<Self::State>>,
         event: &PointerEvent,
     );
 
-    /// Ends `active` early: the node left, or stopped tracking.
-    fn end(source: MutableInteractionSource, active: Self::Active);
+    fn end(source: MutableInteractionSource, state: &RefCell<Self::State>);
 }
 
-// What a node holds of its interaction: the interaction that lasts, and the pointers that take
-// part in it.
-struct Held<A> {
-    active: RefCell<Option<A>>,
-    pointers: RefCell<Vec<PointerId>>,
+#[derive(Clone, Copy, Default)]
+enum PressPhase {
+    #[default]
+    Idle,
+    Pending {
+        pointer: PointerId,
+        position: Point,
+        travel_origin: Point,
+    },
+    Pressed {
+        pointer: PointerId,
+        press: PressInteractionPress,
+    },
 }
 
-impl<A> Held<A> {
-    fn new() -> Rc<Self> {
-        Rc::new(Self {
-            active: RefCell::new(None),
-            pointers: RefCell::new(Vec::new()),
-        })
+impl PressPhase {
+    fn holder(self) -> Option<PointerId> {
+        match self {
+            Self::Idle => None,
+            Self::Pending { pointer, .. } | Self::Pressed { pointer, .. } => Some(pointer),
+        }
     }
+}
+
+#[derive(Default)]
+struct PressState {
+    phase: PressPhase,
+    delay_started_nanos: Option<u64>,
+    delay_timer: Option<FrameCallbackRegistration>,
+}
+
+impl PressState {
+    fn take_phase(&mut self) -> PressPhase {
+        self.delay_timer.take();
+        self.delay_started_nanos = None;
+        std::mem::take(&mut self.phase)
+    }
+}
+
+fn watch_press_delay(
+    source: MutableInteractionSource,
+    state: &Rc<RefCell<PressState>>,
+    runtime: &RuntimeHandle,
+) {
+    let weak = Rc::downgrade(state);
+    let next = runtime.clone();
+    let registration = runtime.frame_clock().with_frame_nanos(move |frame_nanos| {
+        let Some(state) = weak.upgrade() else {
+            return;
+        };
+        let ready = {
+            let mut inner = state.borrow_mut();
+            inner.delay_timer.take();
+            let PressPhase::Pending {
+                pointer, position, ..
+            } = inner.phase
+            else {
+                inner.delay_started_nanos = None;
+                return;
+            };
+            let started = inner.delay_started_nanos.unwrap_or(frame_nanos);
+            inner.delay_started_nanos = Some(started);
+            if frame_nanos.saturating_sub(started) < TAP_INDICATION_DELAY_NANOS {
+                None
+            } else {
+                inner.delay_started_nanos = None;
+                Some((pointer, position))
+            }
+        };
+        let Some((pointer, position)) = ready else {
+            watch_press_delay(source, &state, &next);
+            return;
+        };
+        let press = source.press(position);
+        state.borrow_mut().phase = PressPhase::Pressed { pointer, press };
+    });
+    state.borrow_mut().delay_timer = Some(registration);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct PressTracker;
 
 impl InteractionTracker for PressTracker {
-    type Active = PressInteractionPress;
+    type State = PressState;
 
     // The first pointer that goes down holds the press. The others pass by until it lifts, as a
     // second finger does, and as the other controller of a headset does.
     fn handle(
         self,
         source: MutableInteractionSource,
-        held: &Held<PressInteractionPress>,
+        state: &Rc<RefCell<PressState>>,
         event: &PointerEvent,
     ) {
-        let (active, pointers) = (&held.active, &held.pointers);
-        let holds = pointers.borrow().first() == Some(&event.id);
-        if !holds && active.borrow().is_some() {
+        if state
+            .borrow()
+            .phase
+            .holder()
+            .is_some_and(|holder| holder != event.id)
+        {
             return;
         }
         if event.is_consumed() {
-            if let Some(press) = active.borrow_mut().take() {
-                pointers.borrow_mut().clear();
+            if let PressPhase::Pressed { press, .. } = state.borrow_mut().take_phase() {
                 source.cancel(press);
             }
             return;
         }
         match event.kind {
             PointerEventKind::Down => {
-                if active.borrow().is_none() {
-                    pointers.borrow_mut().push(event.id);
-                    *active.borrow_mut() = Some(source.press(event.position));
+                if !matches!(state.borrow().phase, PressPhase::Idle) {
+                    return;
+                }
+                if event.in_scrollable_container()
+                    && let Some(runtime) = current_runtime_handle()
+                {
+                    {
+                        let mut inner = state.borrow_mut();
+                        inner.delay_timer.take();
+                        inner.delay_started_nanos = None;
+                        inner.phase = PressPhase::Pending {
+                            pointer: event.id,
+                            position: event.position,
+                            travel_origin: event.travelled_to(),
+                        };
+                    }
+                    watch_press_delay(source, state, &runtime);
+                } else {
+                    let press = source.press(event.position);
+                    state.borrow_mut().phase = PressPhase::Pressed {
+                        pointer: event.id,
+                        press,
+                    };
+                }
+            }
+            PointerEventKind::Move => {
+                let mut inner = state.borrow_mut();
+                if let PressPhase::Pending { travel_origin, .. } = inner.phase
+                    && (event.travelled_to() - travel_origin).distance() > DRAG_THRESHOLD
+                {
+                    inner.take_phase();
                 }
             }
             PointerEventKind::Up => {
-                if let Some(press) = active.borrow_mut().take() {
-                    pointers.borrow_mut().clear();
-                    source.release(press);
+                let ended = state.borrow_mut().take_phase();
+                match ended {
+                    PressPhase::Pending { position, .. } => {
+                        let press = source.press(position);
+                        source.release(press);
+                    }
+                    PressPhase::Pressed { press, .. } => source.release(press),
+                    PressPhase::Idle => {}
                 }
             }
             PointerEventKind::Cancel => {
-                if let Some(press) = active.borrow_mut().take() {
-                    pointers.borrow_mut().clear();
+                if let PressPhase::Pressed { press, .. } = state.borrow_mut().take_phase() {
                     source.cancel(press);
                 }
             }
-            PointerEventKind::Move
-            | PointerEventKind::Scroll
+            PointerEventKind::Scroll
             | PointerEventKind::Zoom
             | PointerEventKind::RotaryScrollPre
             | PointerEventKind::RotaryScroll
@@ -447,9 +540,17 @@ impl InteractionTracker for PressTracker {
         }
     }
 
-    fn end(source: MutableInteractionSource, active: PressInteractionPress) {
-        source.cancel(active);
+    fn end(source: MutableInteractionSource, state: &RefCell<PressState>) {
+        if let PressPhase::Pressed { press, .. } = state.borrow_mut().take_phase() {
+            source.cancel(press);
+        }
     }
+}
+
+#[derive(Default)]
+struct HoverState {
+    active: Option<HoverInteractionEnter>,
+    pointers: Vec<PointerId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -458,35 +559,48 @@ struct HoverTracker {
 }
 
 impl InteractionTracker for HoverTracker {
-    type Active = HoverInteractionEnter;
+    type State = HoverState;
 
-    // The node stays hovered while any pointer is over it.
+    // The node stays hovered while any hover-capable pointer is over it.
     fn handle(
         self,
         source: MutableInteractionSource,
-        held: &Held<HoverInteractionEnter>,
+        state: &Rc<RefCell<HoverState>>,
         event: &PointerEvent,
     ) {
-        let (active, pointers) = (&held.active, &held.pointers);
         match event.kind {
-            PointerEventKind::Enter if self.enabled => {
-                if !pointers.borrow().contains(&event.id) {
-                    pointers.borrow_mut().push(event.id);
-                }
-                if active.borrow().is_none() {
-                    *active.borrow_mut() = Some(source.enter_hover());
+            PointerEventKind::Enter if self.enabled && event.source.supports_hover() => {
+                let needs_enter = {
+                    let mut inner = state.borrow_mut();
+                    if !inner.pointers.contains(&event.id) {
+                        inner.pointers.push(event.id);
+                    }
+                    inner.active.is_none()
+                };
+                if needs_enter {
+                    let enter = source.enter_hover();
+                    state.borrow_mut().active = Some(enter);
                 }
             }
             // A move over a node that saw no enter starts the hover, but it names no pointer: a
             // finger that joins another sends moves and never an exit.
-            PointerEventKind::Move if self.enabled && active.borrow().is_none() => {
-                *active.borrow_mut() = Some(source.enter_hover());
+            PointerEventKind::Move if self.enabled && event.source.supports_hover() => {
+                if state.borrow().active.is_none() {
+                    let enter = source.enter_hover();
+                    state.borrow_mut().active = Some(enter);
+                }
             }
             PointerEventKind::Exit => {
-                pointers.borrow_mut().retain(|id| *id != event.id);
-                if pointers.borrow().is_empty()
-                    && let Some(enter) = active.borrow_mut().take()
-                {
+                let exited = {
+                    let mut inner = state.borrow_mut();
+                    inner.pointers.retain(|id| *id != event.id);
+                    if inner.pointers.is_empty() {
+                        inner.active.take()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(enter) = exited {
                     source.exit_hover(enter);
                 }
             }
@@ -494,8 +608,15 @@ impl InteractionTracker for HoverTracker {
         }
     }
 
-    fn end(source: MutableInteractionSource, active: HoverInteractionEnter) {
-        source.exit_hover(active);
+    fn end(source: MutableInteractionSource, state: &RefCell<HoverState>) {
+        let exited = {
+            let mut inner = state.borrow_mut();
+            inner.pointers.clear();
+            inner.active.take()
+        };
+        if let Some(enter) = exited {
+            source.exit_hover(enter);
+        }
     }
 }
 
@@ -533,16 +654,16 @@ impl<T: InteractionTracker> ModifierNodeElement for InteractionElement<T> {
     type Node = InteractionNode<T>;
 
     fn create(&self) -> Self::Node {
-        let held = Held::new();
+        let tracker_state = Rc::new(RefCell::new(T::State::default()));
         InteractionNode {
             interaction_source: self.interaction_source,
             tracker: self.tracker,
             cached_handler: InteractionNode::handler(
                 self.interaction_source,
                 self.tracker,
-                Rc::clone(&held),
+                Rc::clone(&tracker_state),
             ),
-            held,
+            tracker_state,
             state: NodeState::new(),
         }
     }
@@ -559,7 +680,7 @@ impl<T: InteractionTracker> ModifierNodeElement for InteractionElement<T> {
 struct InteractionNode<T: InteractionTracker> {
     interaction_source: MutableInteractionSource,
     tracker: T,
-    held: Rc<Held<T::Active>>,
+    tracker_state: Rc<RefCell<T::State>>,
     cached_handler: Rc<dyn Fn(PointerEvent)>,
     state: NodeState,
 }
@@ -572,23 +693,21 @@ impl<T: InteractionTracker> InteractionNode<T> {
         self.end_active();
         self.interaction_source = interaction_source;
         self.tracker = tracker;
-        self.cached_handler = Self::handler(interaction_source, tracker, Rc::clone(&self.held));
+        self.cached_handler =
+            Self::handler(interaction_source, tracker, Rc::clone(&self.tracker_state));
     }
 
     fn end_active(&self) {
-        self.held.pointers.borrow_mut().clear();
-        if let Some(active) = self.held.active.borrow_mut().take() {
-            T::end(self.interaction_source, active);
-        }
+        T::end(self.interaction_source, &self.tracker_state);
     }
 
     fn handler(
         interaction_source: MutableInteractionSource,
         tracker: T,
-        held: Rc<Held<T::Active>>,
+        tracker_state: Rc<RefCell<T::State>>,
     ) -> Rc<dyn Fn(PointerEvent)> {
         Rc::new(move |event: PointerEvent| {
-            tracker.handle(interaction_source, &held, &event);
+            tracker.handle(interaction_source, &tracker_state, &event);
         })
     }
 }

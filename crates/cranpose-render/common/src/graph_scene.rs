@@ -16,6 +16,7 @@ use crate::graph::LayerNode;
 use crate::{
     HitTestTarget, RenderScene, SceneUpdates,
     graph::ProjectiveTransform,
+    hit_graph::{point_in_quad, point_in_rounded_rect},
     left_nodes::LeftNodes,
     scene_pick::{ScenePick, SurfaceHolds},
     scene_store::{LayerRef, RecordEvents, SceneStore},
@@ -160,6 +161,8 @@ pub struct HitGeometry<'a> {
     /// content. The window-space fields above then hold the surface's flat
     /// stand-in, exact only on a flat mesh; the surface decides the hit.
     pub surface: Option<SurfaceGeometry<'a>>,
+    /// Whether this target sits inside a scrollable container.
+    pub in_scrollable_container: bool,
 }
 
 /// What a hit target answers with: the shape that narrows its bounds, and the
@@ -200,6 +203,7 @@ pub struct HitRegion {
     pub hit_clip_bounds: Option<Rect>,
     /// Clips of the ancestors that cut this target, as transformed quads in window space.
     pub hit_clips: Vec<HitClip>,
+    in_scrollable_container: bool,
     surface: Option<Rc<SurfaceRegion>>,
     diagnostics: Rc<RenderDiagnostics>,
 }
@@ -300,6 +304,7 @@ impl HitRegion {
             hit_clip_bounds,
             hit_clips: clips,
             surface,
+            in_scrollable_container,
         } = geometry;
         hit_clips.extend_from_slice(clips);
         Self {
@@ -314,6 +319,7 @@ impl HitRegion {
             z_index,
             hit_clip_bounds,
             hit_clips,
+            in_scrollable_container,
             surface: surface.map(|surface| {
                 Rc::new(SurfaceRegion {
                     target: Rc::clone(surface.target),
@@ -425,19 +431,25 @@ impl HitRegion {
         };
         // The previous place maps as the place of now does, through the node as it stands now, so a
         // node that moves under the pointer reads the pointer's whole travel
-        if let Some(surface) = &self.surface
+        let localized = if let Some(surface) = &self.surface
             && let Some(on_surface) = surface.drag_point(event)
         {
-            return event.copy_with_local_positions(
+            event.copy_with_local_positions(
                 local(on_surface),
                 surface.previous_drag_point(event).map(local),
-            );
+            )
+        } else {
+            let in_root = |point: Point| local(self.world_to_local.map_point(point));
+            event.copy_with_local_positions(
+                in_root(event.global_position),
+                event.previous_global_position.map(in_root),
+            )
+        };
+        if self.in_scrollable_container {
+            localized.mark_in_scrollable_container()
+        } else {
+            localized
         }
-        let in_root = |point: Point| local(self.world_to_local.map_point(point));
-        event.copy_with_local_positions(
-            in_root(event.global_position),
-            event.previous_global_position.map(in_root),
-        )
     }
 
     fn dispatch_modifier_slices(&self, modifier_slices: &ModifierNodeSlices, event: PointerEvent) {
@@ -928,64 +940,6 @@ impl RenderScene for Scene {
     fn read_left_nodes(&mut self, left: &mut Vec<NodeId>) -> bool {
         self.left_nodes.read(&self.store, left)
     }
-}
-
-fn point_in_rounded_rect(point: Point, rect: Rect, shape: RoundedCornerShape) -> bool {
-    if !rect.contains(point.x, point.y) {
-        return false;
-    }
-
-    let local_x = point.x - rect.x;
-    let local_y = point.y - rect.y;
-    let radii = shape.resolve(rect.width, rect.height);
-    let tl = radii.top_left;
-    let tr = radii.top_right;
-    let bl = radii.bottom_left;
-    let br = radii.bottom_right;
-
-    if local_x < tl && local_y < tl {
-        let dx = tl - local_x;
-        let dy = tl - local_y;
-        return dx * dx + dy * dy <= tl * tl;
-    }
-
-    if local_x > rect.width - tr && local_y < tr {
-        let dx = local_x - (rect.width - tr);
-        let dy = tr - local_y;
-        return dx * dx + dy * dy <= tr * tr;
-    }
-
-    if local_x < bl && local_y > rect.height - bl {
-        let dx = bl - local_x;
-        let dy = local_y - (rect.height - bl);
-        return dx * dx + dy * dy <= bl * bl;
-    }
-
-    if local_x > rect.width - br && local_y > rect.height - br {
-        let dx = local_x - (rect.width - br);
-        let dy = local_y - (rect.height - br);
-        return dx * dx + dy * dy <= br * br;
-    }
-
-    true
-}
-
-fn point_in_quad(point: Point, quad: [[f32; 2]; 4]) -> bool {
-    point_in_triangle(point, quad[0], quad[1], quad[3])
-        || point_in_triangle(point, quad[0], quad[3], quad[2])
-}
-
-fn point_in_triangle(point: Point, a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> bool {
-    let d1 = triangle_sign(point, a, b);
-    let d2 = triangle_sign(point, b, c);
-    let d3 = triangle_sign(point, c, a);
-    let has_negative = d1 < -f32::EPSILON || d2 < -f32::EPSILON || d3 < -f32::EPSILON;
-    let has_positive = d1 > f32::EPSILON || d2 > f32::EPSILON || d3 > f32::EPSILON;
-    !(has_negative && has_positive)
-}
-
-fn triangle_sign(point: Point, a: [f32; 2], b: [f32; 2]) -> f32 {
-    (point.x - b[0]) * (a[1] - b[1]) - (a[0] - b[0]) * (point.y - b[1])
 }
 
 #[cfg(test)]

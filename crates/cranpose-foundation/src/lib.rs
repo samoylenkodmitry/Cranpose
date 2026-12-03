@@ -13,7 +13,9 @@ pub mod text;
 pub mod velocity_tracker;
 
 pub use bring_into_view_spec::BringIntoViewSpec;
-pub use gesture_constants::{DRAG_THRESHOLD, MAX_FLING_VELOCITY, MINIMUM_TOUCH_TARGET_SIZE};
+pub use gesture_constants::{
+    DRAG_THRESHOLD, MAX_FLING_VELOCITY, MINIMUM_TOUCH_TARGET_SIZE, TAP_INDICATION_DELAY_NANOS,
+};
 pub use modifier::*;
 pub use nodes::input::{
     DEFAULT_ROTARY_SCROLL_FACTOR_DP, Modifiers, PointerButton, PointerButtons, PointerEvent,
