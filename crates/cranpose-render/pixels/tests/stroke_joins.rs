@@ -291,3 +291,70 @@ fn a_dense_reverse_ordered_mask_rasterizes_every_tooth() {
         );
     }
 }
+
+// A right-to-left monotone polyline (including nearly collinear round joins
+// whose f32 offsets land on the same x) renders identically to left-to-right.
+#[test]
+fn a_reversed_round_joined_polyline_matches_its_forward_stroke() {
+    let mut forward = Vec::with_capacity(24);
+    for index in 0u16..24 {
+        let x = 8.0 + f32::from(index) * 4.5;
+        let y = if index % 6 == 2 {
+            54.0 + 1.0e-4
+        } else if index % 6 == 3 {
+            54.0
+        } else if index % 2 == 0 {
+            28.0 + f32::from(index % 5) * 4.0
+        } else {
+            84.0 - f32::from(index % 5) * 4.0
+        };
+        forward.push(Point::new(x, y));
+    }
+    let mut reversed = forward.clone();
+    reversed.reverse();
+    for join in [StrokeJoin::Round, StrokeJoin::Miter] {
+        let stroke = Stroke::new(2.0).with_join(join);
+        let fwd_pts = forward.clone();
+        let rev_pts = reversed.clone();
+        let fwd = render_canvas(move |scope| {
+            let path = build_path(&fwd_pts, false);
+            scope.draw_path(&path, Brush::solid(Color::WHITE), DrawStyle::Stroke(stroke));
+        });
+        let rev = render_canvas(move |scope| {
+            let path = build_path(&rev_pts, false);
+            scope.draw_path(&path, Brush::solid(Color::WHITE), DrawStyle::Stroke(stroke));
+        });
+        let mut inked = 0usize;
+        for (index, (&a, &b)) in fwd.iter().zip(&rev).enumerate() {
+            inked += usize::from(index % 4 == 0 && a > 0);
+            assert!(
+                a.abs_diff(b) <= 2,
+                "join={join:?} byte {index}: forward={a} reversed={b}"
+            );
+        }
+        assert!(inked > 200, "join={join:?}: expected visible stroke");
+    }
+}
+
+// An open L-shape starting with a vertical segment has an interior upright edge
+// once the leading cap edge is attached; both arms and corner must render once.
+#[test]
+fn a_translucent_vertical_start_l_stroke_paints_both_arms_and_corner_once() {
+    let l = [
+        Point::new(24.0, 20.0),
+        Point::new(24.0, 90.0),
+        Point::new(96.0, 90.0),
+    ];
+    let stroke = Stroke::new(12.0);
+    let vertical_arm = stroked_path_pixel(&l, stroke, (24, 55));
+    let corner = stroked_path_pixel(&l, stroke, (24, 90));
+    let horizontal_arm = stroked_path_pixel(&l, stroke, (60, 90));
+    assert_eq!(
+        corner, vertical_arm,
+        "vertical-start L corner was painted differently from vertical arm: {corner:?} vs {vertical_arm:?}"
+    );
+    assert_eq!(
+        horizontal_arm, vertical_arm,
+        "vertical-start L horizontal arm differed from vertical arm: {horizontal_arm:?} vs {vertical_arm:?}"
+    );
+}

@@ -71,7 +71,7 @@ pub(crate) struct FramePacket {
     pub(crate) root_scale: f32,
     pub(crate) root: Box<LayerScene>,
     pub(crate) overlay: Option<Box<LayerScene>>,
-    pub(crate) clear: wgpu::Color,
+    pub(crate) transparent_background: bool,
     // The generation of the debug toggles at the build. The present side
     // compares frames by the value the producer culled by, so a toggle
     // flipped before the draw refuses no packet.
@@ -98,6 +98,10 @@ pub(crate) struct FramePacket {
 }
 
 impl FramePacket {
+    pub(crate) fn clear_color(&self) -> wgpu::Color {
+        crate::render::frame_clear_color(self.transparent_background)
+    }
+
     // How the packet's scene moved since the frame that drew `drawn`, the
     // scene update before.
     pub(crate) fn scene_motion(&self, drawn: Option<SceneVersion>) -> SceneMotion {

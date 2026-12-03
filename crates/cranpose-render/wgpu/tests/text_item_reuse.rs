@@ -71,8 +71,13 @@ fn TextReuseProbe(state: MutableState<ProbeState>) {
                 Modifier::empty()
             };
             Box(container, BoxSpec::default(), move || {
+                let label = if current.phase == 0 {
+                    "Sphinx of black quartz 12345".to_string()
+                } else {
+                    format!("Tick {:04} quote +1.23%", current.phase)
+                };
                 Text(
-                    "Sphinx of black quartz 12345".to_string(),
+                    label,
                     text_modifier.clone(),
                     TextStyle::from_span_style(SpanStyle {
                         color: Some(INK),
@@ -541,5 +546,44 @@ fn clipped_and_transformed_text_reuses_exact_draw_across_equal_frames() {
             && rotated_frames[1].1.text_item_shifted_hits == 0,
         "a transformed text across two equal frames must reuse its exact prepared draw: {:?}",
         rotated_frames[1].1
+    );
+}
+
+#[test]
+fn changing_text_redraws_every_frame_and_reuses_again_once_still() {
+    let tick = |phase: u32| ProbeState {
+        phase,
+        ..ProbeState::base()
+    };
+    let states = [
+        tick(1),
+        tick(2),
+        tick(3),
+        tick(4),
+        tick(5),
+        tick(5),
+        tick(5),
+    ];
+    let Some(frames) = render_sequence_with_stats(&states, 1.0) else {
+        return;
+    };
+    let fresh_3 = render_sequence(&[tick(3)], 1.0).expect("headless WGPU init failed mid-suite");
+    let fresh_5 = render_sequence(&[tick(5)], 1.0).expect("headless WGPU init failed mid-suite");
+    assert_eq!(
+        frames[2].0.pixels, fresh_3[0].pixels,
+        "a text changing every frame must draw its updated glyphs accurately"
+    );
+    assert_eq!(
+        frames[4].0.pixels, fresh_5[0].pixels,
+        "the first frame after text stops changing must match a fresh render"
+    );
+    assert_eq!(
+        frames[6].0.pixels, fresh_5[0].pixels,
+        "the steady frame after re-admitting volatile text must match a fresh render"
+    );
+    assert!(
+        frames[6].1.text_item_exact_hits >= 1 && frames[6].1.text_item_shifted_hits == 0,
+        "a volatile text that settles must re-admit and hit the exact draw cache: {:?}",
+        frames[6].1
     );
 }

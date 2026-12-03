@@ -1606,11 +1606,11 @@ impl GpuRenderer {
         let graph_start = Instant::now();
         let scene_motion =
             packet.scene_motion(self.drawn_scene_update.replace(packet.scene_update));
+        let clear = packet.clear_color();
         let FramePacket {
             root,
             overlay,
             root_scale,
-            clear,
             culled,
             ..
         } = packet;

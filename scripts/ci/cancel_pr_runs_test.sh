@@ -64,13 +64,14 @@ cat > "$runs_file" <<JSON
   {"id": 102, "event": "pull_request", "status": "in_progress", "head_sha": "$MERGED_SHA"},
   {"id": 103, "event": "pull_request", "status": "completed", "head_sha": "$MERGED_SHA"},
   {"id": 104, "event": "push", "status": "in_progress", "head_sha": "$MERGED_SHA"},
-  {"id": 105, "event": "pull_request", "status": "in_progress", "head_sha": "$OTHER_SHA"}
+  {"id": 105, "event": "pull_request", "status": "in_progress", "head_sha": "$OTHER_SHA"},
+  {"id": 106, "event": "pull_request", "status": "in_progress", "head_sha": "$MERGED_SHA"}
 ]}
 JSON
 
 run_script() {
     : > "$calls_file"
-    PATH="$bin_dir:$PATH" bash "$SCRIPT" --repo owner/repo --head-sha "$MERGED_SHA" \
+    PATH="$bin_dir:$PATH" bash "$SCRIPT" --repo owner/repo --head-sha "$MERGED_SHA" --exclude-run-id 106 \
         > "$work_dir/out" 2> "$work_dir/err"
 }
 
@@ -91,6 +92,8 @@ check "the push run main is waiting on is left alone" \
     not_matched 'actions/runs/104/cancel' "$calls_file"
 check "another commit's run is left alone" \
     not_matched 'actions/runs/105/cancel' "$calls_file"
+check "the excluded cancel run itself is left alone" \
+    not_matched 'actions/runs/106/cancel' "$calls_file"
 check "exactly the two superseded runs were cancelled" test "$cancelled" -eq 2
 
 

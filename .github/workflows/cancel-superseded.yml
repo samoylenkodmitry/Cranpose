@@ -10,11 +10,12 @@ name: Cancel superseded runs
 # run when a newer event arrives on the same ref, and a merge sends no event to
 # the branch it came from.
 #
-# So the close event does it. `pull_request_target` is what grants a writable
-# token on a fork's pull request; nothing here checks out or runs pull request
-# code, only the base branch's own script.
+# So the close event does it. Same-repository pull requests get `actions: write`
+# under `pull_request: [closed]` without relying on `pull_request_target` (which
+# GitHub blocks by default on public repositories), and the job checks out only
+# the base branch's own script.
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
 
 permissions:
@@ -28,15 +29,18 @@ concurrency:
 jobs:
   cancel:
     name: free the runners a closed pull request still holds
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.base_ref }}
           persist-credentials: false
       - name: Cancel the runs this pull request no longer needs
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REPO: ${{ github.repository }}
-        run: bash scripts/ci/cancel_pr_runs.sh --repo "$REPO" --head-sha "$HEAD_SHA"
+          CURRENT_RUN_ID: ${{ github.run_id }}
+        run: bash scripts/ci/cancel_pr_runs.sh --repo "$REPO" --head-sha "$HEAD_SHA" --exclude-run-id "$CURRENT_RUN_ID"

@@ -246,6 +246,17 @@ impl SlabSpan {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntryState {
+    // Slab holds valid glyphs; not yet read by a later frame.
+    Fresh,
+    // Slab holds valid glyphs and has served at least one hit on a later frame.
+    Hot,
+    // Content changed before the previous write served a hit; `content` tracks
+    // the latest key without copying glyphs until a later frame repeats it.
+    Volatile,
+}
+
 struct TextItemEntry {
     content: ContentKey,
     // Reusable slot owned by this entry in `TextItemCache::paints`, kept
@@ -259,6 +270,7 @@ struct TextItemEntry {
     exact_plain: SlabSpan,
     exact_turned: SlabSpan,
     last_frame: u64,
+    state: EntryState,
 }
 
 #[derive(Clone, Copy)]
@@ -428,8 +440,9 @@ impl TextItemCache {
             return TextItemHit::Miss;
         }
         let entry = &mut self.entries[slot.0 as usize];
-        if self.frame.saturating_sub(entry.last_frame)
-            > super::text_glyph_cache::TEXT_GLYPH_RUN_IDLE_FRAMES
+        if entry.state == EntryState::Volatile
+            || self.frame.saturating_sub(entry.last_frame)
+                > super::text_glyph_cache::TEXT_GLYPH_RUN_IDLE_FRAMES
             || !entry
                 .content
                 .matches(text_draw, root_scale, entry.paint_slot, &self.paints)
@@ -438,6 +451,7 @@ impl TextItemCache {
         }
         if entry.last_frame != self.frame {
             entry.last_frame = self.frame;
+            entry.state = EntryState::Hot;
             self.seen_entries += 1;
             self.seen_instances += u64::from(entry.run.len);
             self.seen_exact_plain += u64::from(entry.exact_plain.len);
@@ -630,6 +644,15 @@ impl TextItemCache {
             .entry(node_id.0)
             .copied()
             .filter(|slot| !slot.is_vacant());
+        let same_content = existing.is_some_and(|slot| {
+            let entry = &self.entries[slot.0 as usize];
+            entry.content.matches(
+                item.text_draw,
+                item.root_scale,
+                entry.paint_slot,
+                &self.paints,
+            )
+        });
         let (paint_slot, has_paint) = self.store_paint(
             &item.text_draw.layer_paint,
             existing.map_or(NO_PAINT, |slot| self.entries[slot.0 as usize].paint_slot),
@@ -644,6 +667,7 @@ impl TextItemCache {
             return self
                 .update_entry(
                     slot.0 as usize,
+                    same_content,
                     (content, paint_slot, exact_key, exact, item, run_len),
                     write,
                 )
@@ -667,6 +691,7 @@ impl TextItemCache {
             exact_plain: SlabSpan::default(),
             exact_turned: SlabSpan::default(),
             last_frame: self.frame,
+            state: EntryState::Fresh,
         });
         self.index.update(node_id.0, |slot| {
             *slot = EntryIndex(entry_index);
@@ -679,6 +704,7 @@ impl TextItemCache {
     fn update_entry(
         &mut self,
         slot_index: usize,
+        same_content: bool,
         (content, paint_slot, exact_key, exact, item, run_len): (
             ContentKey,
             u32,
@@ -690,12 +716,47 @@ impl TextItemCache {
         write: impl FnOnce(WriteTarget<'_>),
     ) -> bool {
         let entry = &mut self.entries[slot_index];
+        let idle_expired = self.frame.saturating_sub(entry.last_frame)
+            > super::text_glyph_cache::TEXT_GLYPH_RUN_IDLE_FRAMES;
+        let next_state = match entry.state {
+            EntryState::Hot => EntryState::Fresh,
+            EntryState::Fresh => {
+                if !idle_expired
+                    && entry.content.text_hash != content.text_hash
+                    && entry.last_frame != self.frame
+                {
+                    EntryState::Volatile
+                } else {
+                    EntryState::Fresh
+                }
+            }
+            EntryState::Volatile => {
+                if idle_expired || (same_content && entry.last_frame != self.frame) {
+                    EntryState::Fresh
+                } else {
+                    EntryState::Volatile
+                }
+            }
+        };
+        if next_state == EntryState::Volatile {
+            if entry.last_frame != self.frame {
+                entry.last_frame = self.frame;
+                self.seen_entries += 1;
+            }
+            entry.state = EntryState::Volatile;
+            entry.content = content;
+            entry.paint_slot = paint_slot;
+            entry.run.len = 0;
+            entry.exact_plain.len = 0;
+            entry.exact_turned.len = 0;
+            entry.exact_key = ExactKey::EMPTY;
+            entry.exact = None;
+            return false;
+        }
         if entry.last_frame != self.frame {
             entry.last_frame = self.frame;
             self.seen_entries += 1;
             self.seen_instances += u64::from(run_len);
-            self.seen_exact_plain += u64::from(entry.exact_plain.len);
-            self.seen_exact_turned += u64::from(entry.exact_turned.len);
         }
         if run_len <= entry.run.cap {
             let start = entry.run.start as usize;
@@ -709,11 +770,14 @@ impl TextItemCache {
             entry.run.start = run_start;
             entry.run.cap = run_len;
         }
+        entry.state = EntryState::Fresh;
         entry.content = content;
         entry.paint_slot = paint_slot;
         entry.base_origin = item.base_origin;
         entry.run.len = run_len;
         entry.run_bounds = item.run_bounds;
+        entry.exact_plain.len = 0;
+        entry.exact_turned.len = 0;
         entry.exact_key = exact_key;
         entry.exact = exact;
         true

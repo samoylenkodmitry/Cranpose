@@ -245,9 +245,9 @@ impl PathSlicer {
         self.events
             .extend(self.edges.iter().flat_map(|edge| [edge.x0, edge.x1]));
         // A contour's edges come in runs already ordered, as a chart's do
-        // from its left end to its right and back; a stable sort merges the
-        // runs instead of sorting the whole.
-        self.events.sort_by(f32::total_cmp);
+        // from its left end to its right and back; sorting `events` in place
+        // avoids allocating a merge buffer on every fallback sweep.
+        self.events.sort_unstable_by(f32::total_cmp);
         self.events.dedup();
         self.edges.sort_by(|a, b| a.x0.total_cmp(&b.x0));
         let mut next_edge = 0;
@@ -279,40 +279,53 @@ impl PathSlicer {
     }
 
     // Slices a single open monotone stroke directly from its two offset point
-    // chains, without copying them into a closed contour or populating edge
-    // buffers. Returns `None` if either side turns back left, has an interior
-    // upright edge, holds a non-finite coordinate, or exceeds the slice limit.
+    // chains (left-to-right or right-to-left), without copying them into a
+    // closed contour or populating edge buffers. Returns `None` if either side
+    // reverses in x, has an interior upright edge larger than `TOLERANCE`,
+    // holds a non-finite coordinate, or exceeds the slice limit.
     pub(crate) fn slice_monotone_sides(
         &mut self,
         pos: &[Point],
         neg: &[Point],
     ) -> Option<&[Trapezoid]> {
-        let pos_edges = monotone_side_edges(pos)?;
-        let neg_edges = monotone_side_edges(neg)?;
-        let first_pos = pos[0];
-        let first_neg = neg[0];
-        let last_pos = pos[pos.len() - 1];
-        let last_neg = neg[neg.len() - 1];
-        let end_edges = usize::from(first_pos.x < first_neg.x || first_neg.x < first_pos.x)
-            + usize::from(last_pos.x < last_neg.x || last_neg.x < last_pos.x);
+        let (&first_pos, &last_pos) = (pos.first()?, pos.last()?);
+        let (&first_neg, &last_neg) = (neg.first()?, neg.last()?);
+        if pos.len() < 2 || neg.len() < 2 {
+            return None;
+        }
+        let direction = if first_pos.x < last_pos.x && first_neg.x < last_neg.x {
+            SideDirection::Forward
+        } else if first_pos.x > last_pos.x && first_neg.x > last_neg.x {
+            SideDirection::Reverse
+        } else {
+            return None;
+        };
+        let (left_pos, right_pos, left_neg, right_neg) = match direction {
+            SideDirection::Forward => (first_pos, last_pos, first_neg, last_neg),
+            SideDirection::Reverse => (last_pos, first_pos, last_neg, first_neg),
+        };
+        let pos_lead = (left_neg.x < left_pos.x).then_some((left_neg, left_pos));
+        let pos_tail = (right_pos.x < right_neg.x).then_some((right_pos, right_neg));
+        let neg_lead = (left_pos.x < left_neg.x).then_some((left_pos, left_neg));
+        let neg_tail = (right_neg.x < right_pos.x).then_some((right_neg, right_pos));
+        let pos_edges =
+            monotone_side_edges(pos, direction, pos_lead.is_some(), pos_tail.is_some())?;
+        let neg_edges =
+            monotone_side_edges(neg, direction, neg_lead.is_some(), neg_tail.is_some())?;
+        let end_edges = usize::from(pos_lead.is_some())
+            + usize::from(pos_tail.is_some())
+            + usize::from(neg_lead.is_some())
+            + usize::from(neg_tail.is_some());
         let total_edges = pos_edges + neg_edges + end_edges;
         if total_edges > MAX_EDGES {
             return None;
         }
-        let pos_chain = SideChain {
-            points: pos,
-            index: 0,
-            lead: (first_neg.x < first_pos.x).then_some((first_neg, first_pos)),
-            tail: (last_pos.x < last_neg.x).then_some((last_pos, last_neg)),
-            winding: 1,
+        let (pos_winding, neg_winding) = match direction {
+            SideDirection::Forward => (1, -1),
+            SideDirection::Reverse => (-1, 1),
         };
-        let neg_chain = SideChain {
-            points: neg,
-            index: 0,
-            lead: (first_pos.x < first_neg.x).then_some((first_pos, first_neg)),
-            tail: (last_neg.x < last_pos.x).then_some((last_neg, last_pos)),
-            winding: -1,
-        };
+        let pos_chain = SideChain::new(pos, direction, pos_lead, pos_tail, pos_winding);
+        let neg_chain = SideChain::new(neg, direction, neg_lead, neg_tail, neg_winding);
         self.slice_edge_pair(pos_chain, neg_chain, total_edges)
             .then_some(&self.slices)
     }
@@ -600,6 +613,7 @@ fn chain_edges(
     let last = points.len() - 1;
     let mut index = from;
     let mut upright_after_edge = false;
+    let mut same_x_y = points[from].y;
     while index != to {
         let next = match (step > 0, index) {
             (true, index) if index == last => 0,
@@ -617,7 +631,8 @@ fn chain_edges(
             }
             let winding = if step > 0 { 1 } else { -1 };
             edges.push(Edge::new(a, b, winding));
-        } else if a.y != b.y && !edges.is_empty() {
+            same_x_y = b.y;
+        } else if (b.y - same_x_y).abs() > TOLERANCE && !edges.is_empty() {
             upright_after_edge = true;
         }
         index = next;
@@ -625,17 +640,38 @@ fn chain_edges(
     true
 }
 
-// Counts non-vertical edges along a stroke side when the points are finite,
-// non-decreasing in `x`, and free of interior upright edges.
-fn monotone_side_edges(points: &[Point]) -> Option<usize> {
-    let first = *points.first()?;
-    if points.len() < 2 || !(first.x.is_finite() && first.y.is_finite()) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SideDirection {
+    Forward,
+    Reverse,
+}
+
+// Counts non-vertical edges along a stroke side walked from left to right when
+// the points are finite, monotone in `x`, and free of interior upright edges
+// larger than `TOLERANCE`.
+fn monotone_side_edges(
+    points: &[Point],
+    direction: SideDirection,
+    has_lead: bool,
+    has_tail: bool,
+) -> Option<usize> {
+    let mut iter = points.iter().copied();
+    let first = match direction {
+        SideDirection::Forward => iter.next()?,
+        SideDirection::Reverse => iter.next_back()?,
+    };
+    if !(first.x.is_finite() && first.y.is_finite()) {
         return None;
     }
     let mut prev = first;
     let mut count = 0usize;
+    let mut has_edge = has_lead;
     let mut upright_after_edge = false;
-    for &point in &points[1..] {
+    let mut same_x_y = first.y;
+    while let Some(point) = match direction {
+        SideDirection::Forward => iter.next(),
+        SideDirection::Reverse => iter.next_back(),
+    } {
         if !(point.x.is_finite() && point.y.is_finite()) || prev.x > point.x {
             return None;
         }
@@ -644,10 +680,15 @@ fn monotone_side_edges(points: &[Point]) -> Option<usize> {
                 return None;
             }
             count += 1;
-        } else if (prev.y < point.y || point.y < prev.y) && count > 0 {
+            has_edge = true;
+            same_x_y = point.y;
+        } else if has_edge && (point.y - same_x_y).abs() > TOLERANCE {
             upright_after_edge = true;
         }
         prev = point;
+    }
+    if has_tail && upright_after_edge {
+        return None;
     }
     (count > 0).then_some(count)
 }
@@ -655,9 +696,33 @@ fn monotone_side_edges(points: &[Point]) -> Option<usize> {
 struct SideChain<'a> {
     points: &'a [Point],
     index: usize,
+    direction: SideDirection,
     lead: Option<(Point, Point)>,
     tail: Option<(Point, Point)>,
     winding: i32,
+}
+
+impl<'a> SideChain<'a> {
+    fn new(
+        points: &'a [Point],
+        direction: SideDirection,
+        lead: Option<(Point, Point)>,
+        tail: Option<(Point, Point)>,
+        winding: i32,
+    ) -> Self {
+        let index = match direction {
+            SideDirection::Forward => 0,
+            SideDirection::Reverse => points.len().saturating_sub(1),
+        };
+        Self {
+            points,
+            index,
+            direction,
+            lead,
+            tail,
+            winding,
+        }
+    }
 }
 
 impl Iterator for SideChain<'_> {
@@ -668,12 +733,26 @@ impl Iterator for SideChain<'_> {
         if let Some((a, b)) = self.lead.take() {
             return Some(Edge::new(a, b, self.winding));
         }
-        while self.index + 1 < self.points.len() {
-            let a = self.points[self.index];
-            let b = self.points[self.index + 1];
-            self.index += 1;
-            if a.x < b.x {
-                return Some(Edge::new(a, b, self.winding));
+        match self.direction {
+            SideDirection::Forward => {
+                while self.index + 1 < self.points.len() {
+                    let a = self.points[self.index];
+                    let b = self.points[self.index + 1];
+                    self.index += 1;
+                    if a.x < b.x {
+                        return Some(Edge::new(a, b, self.winding));
+                    }
+                }
+            }
+            SideDirection::Reverse => {
+                while self.index > 0 {
+                    let a = self.points[self.index];
+                    let b = self.points[self.index - 1];
+                    self.index -= 1;
+                    if a.x < b.x {
+                        return Some(Edge::new(a, b, self.winding));
+                    }
+                }
             }
         }
         self.tail.take().map(|(a, b)| Edge::new(a, b, self.winding))
