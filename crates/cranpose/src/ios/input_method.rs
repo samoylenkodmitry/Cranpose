@@ -836,9 +836,15 @@ pub(crate) fn open_url(url: &str) -> bool {
         return false;
     };
     // Walk the UIResponder chain from the keyboard view controller to reach
-    // UIApplication (UIApplication.sharedApplication is unavailable inside app
-    // extensions) and invoke `openURL:options:completionHandler:`.
+    // UIApplication (or, on iOS 18+, UIScene). Both respond to
+    // `openURL:options:completionHandler:`, but UIApplication expects an
+    // NSDictionary while UIScene expects UISceneOpenExternalURLOptions (or nil);
+    // passing an NSDictionary to UIScene throws an ObjC unrecognized-selector
+    // exception and aborts the keyboard extension. Prefer UIApplication if
+    // present in the responder chain, otherwise fall back to UIScene with `nil`.
     let options = objc2_foundation::NSDictionary::<NSString, objc2_foundation::NSObject>::new();
+    let app_class = AnyClass::get(c"UIApplication");
+    let mut scene_fallback: Option<Retained<UIResponder>> = None;
     let mut responder: Option<Retained<UIResponder>> = Some(Retained::into_super(
         Retained::into_super(Retained::into_super(controller)),
     ));
@@ -847,17 +853,35 @@ pub(crate) fn open_url(url: &str) -> bool {
             msg_send![&*current, respondsToSelector: sel!(openURL:options:completionHandler:)]
         };
         if responds {
-            let _: () = unsafe {
-                msg_send![
-                    &*current,
-                    openURL: &*ns_url,
-                    options: &*options,
-                    completionHandler: std::ptr::null::<objc2::runtime::AnyObject>()
-                ]
-            };
-            return true;
+            let is_app =
+                app_class.is_some_and(|cls| unsafe { msg_send![&*current, isKindOfClass: cls] });
+            if is_app {
+                let _: () = unsafe {
+                    msg_send![
+                        &*current,
+                        openURL: &*ns_url,
+                        options: &*options,
+                        completionHandler: std::ptr::null::<objc2::runtime::AnyObject>()
+                    ]
+                };
+                return true;
+            }
+            if scene_fallback.is_none() {
+                scene_fallback = Some(current.clone());
+            }
         }
         responder = current.nextResponder();
+    }
+    if let Some(scene) = scene_fallback {
+        let _: () = unsafe {
+            msg_send![
+                &*scene,
+                openURL: &*ns_url,
+                options: std::ptr::null::<objc2::runtime::AnyObject>(),
+                completionHandler: std::ptr::null::<objc2::runtime::AnyObject>()
+            ]
+        };
+        return true;
     }
     false
 }

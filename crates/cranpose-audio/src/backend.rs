@@ -26,7 +26,12 @@ pub use microphone::{AudioSource, InputFormat, InputPreset, Recorder, open_micro
     all(feature = "aaudio", target_os = "android"),
     all(
         feature = "cpal-backend",
-        not(any(target_os = "android", target_arch = "wasm32"))
+        not(any(
+            target_os = "android",
+            target_os = "ios",
+            target_os = "watchos",
+            target_arch = "wasm32"
+        ))
     )
 ))]
 mod atomic_duration;
@@ -34,21 +39,31 @@ mod atomic_duration;
 #[cfg(any(test, all(feature = "aaudio", target_os = "android")))]
 mod hardware_position;
 
-#[cfg(all(feature = "avaudio", target_os = "watchos"))]
+#[cfg(all(feature = "avaudio", any(target_os = "ios", target_os = "watchos")))]
 mod avaudio;
 
-#[cfg(all(feature = "avaudio", target_os = "watchos"))]
+#[cfg(all(feature = "avaudio", any(target_os = "ios", target_os = "watchos")))]
 mod avaudio_microphone;
 
 #[cfg(all(
     feature = "cpal-backend",
-    not(any(target_os = "android", target_arch = "wasm32"))
+    not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "watchos",
+        target_arch = "wasm32"
+    ))
 ))]
 mod cpal_device;
 
 #[cfg(all(
     feature = "cpal-backend",
-    not(any(target_os = "android", target_arch = "wasm32"))
+    not(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "watchos",
+        target_arch = "wasm32"
+    ))
 ))]
 mod cpal_microphone;
 
@@ -193,10 +208,18 @@ pub trait AudioSink: Send + Sync {
 /// Whether this build has a real output device compiled in.
 pub fn is_compiled() -> bool {
     cfg!(all(feature = "aaudio", target_os = "android"))
-        || cfg!(all(feature = "avaudio", target_os = "watchos"))
+        || cfg!(all(
+            feature = "avaudio",
+            any(target_os = "ios", target_os = "watchos")
+        ))
         || cfg!(all(
             feature = "cpal-backend",
-            not(any(target_os = "android", target_arch = "wasm32"))
+            not(any(
+                target_os = "android",
+                target_os = "ios",
+                target_os = "watchos",
+                target_arch = "wasm32"
+            ))
         ))
         || cfg!(all(feature = "web-audio", target_arch = "wasm32"))
 }
@@ -216,14 +239,19 @@ pub fn open(renderer: Box<dyn Renderer>) -> Result<Box<dyn AudioSink>, AudioErro
         return aaudio::open(renderer);
     }
 
-    #[cfg(all(feature = "avaudio", target_os = "watchos"))]
+    #[cfg(all(feature = "avaudio", any(target_os = "ios", target_os = "watchos")))]
     {
         return avaudio::open(renderer);
     }
 
     #[cfg(all(
         feature = "cpal-backend",
-        not(any(target_os = "android", target_arch = "wasm32"))
+        not(any(
+            target_os = "android",
+            target_os = "ios",
+            target_os = "watchos",
+            target_arch = "wasm32"
+        ))
     ))]
     {
         return cpal_device::open(renderer);
@@ -236,10 +264,15 @@ pub fn open(renderer: Box<dyn Renderer>) -> Result<Box<dyn AudioSink>, AudioErro
 
     #[cfg(not(any(
         all(feature = "aaudio", target_os = "android"),
-        all(feature = "avaudio", target_os = "watchos"),
+        all(feature = "avaudio", any(target_os = "ios", target_os = "watchos")),
         all(
             feature = "cpal-backend",
-            not(any(target_os = "android", target_arch = "wasm32"))
+            not(any(
+                target_os = "android",
+                target_os = "ios",
+                target_os = "watchos",
+                target_arch = "wasm32"
+            ))
         ),
         all(feature = "web-audio", target_arch = "wasm32")
     )))]
