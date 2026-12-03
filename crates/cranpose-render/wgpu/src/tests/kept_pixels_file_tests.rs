@@ -81,7 +81,7 @@ fn writer_publishes_readable_offsets_for_replaced_and_appended_batches() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/test-output/kept-pixels");
     std::fs::create_dir_all(&dir).expect("the test output folder");
     let path = dir.join(format!("{}_publish.pixels", std::process::id()));
-    let _ = std::fs::remove_file(&path);
+    drop(std::fs::remove_file(&path));
     let writer = Writer::spawn_with_limit(path.clone(), 1, TEST_LIMIT).expect("the writer thread");
     let mut used = HashSet::default();
     used.insert(11);

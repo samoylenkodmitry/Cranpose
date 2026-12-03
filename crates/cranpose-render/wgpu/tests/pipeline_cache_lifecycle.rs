@@ -253,21 +253,10 @@ fn first_frame_waits(renderer: &mut support::LockedRenderer) -> u64 {
     waits
 }
 
-/// Waits for the background compiler to fall quiet: no pipeline built off
-/// the frame for half a second.
+/// Waits for the background compiler to finish every queued and in-flight
+/// warm-up build.
 fn wait_for_warm_ups() {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut seen = pipelines_created_off_frame();
-    let mut quiet_since = Instant::now();
-    while quiet_since.elapsed() < Duration::from_millis(500) {
-        assert!(Instant::now() < deadline, "warm-ups never fell quiet");
-        std::thread::sleep(Duration::from_millis(20));
-        let built = pipelines_created_off_frame();
-        if built != seen {
-            seen = built;
-            quiet_since = Instant::now();
-        }
-    }
+    support::wait_for_background_compiler_idle();
 }
 
 #[test]

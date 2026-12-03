@@ -7,34 +7,42 @@
 // cache keeps around outputs shows them again when the next frame draws it
 // from the cache. An output no launch used for a few launches goes.
 
+use std::rc::Rc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
     fs::File,
     hash::{Hash, Hasher},
     io::{Read, Seek, SeekFrom},
     ops::Range,
     path::PathBuf,
-    rc::Rc,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 use cranpose_core::collections::map::{HashMap, HashSet};
 use cranpose_render_common::raster_cache::LayerRasterCacheKey;
+#[cfg(not(target_arch = "wasm32"))]
 use cranpose_ui_graphics::FxHasher;
 
+use crate::{frame_graph::FrameCommandStats, offscreen::OffscreenTarget};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::{
     frame_graph::{
-        FrameCommandStats,
         texture_copies::{ReadBackState, ReadBackStatus, TextureReadBack, read_back_textures},
         texture_format_bytes_per_pixel, upload_texture,
     },
     kept_pixels_file::{Drawn, Head, Indexed, Published, Writer, read_index},
-    offscreen::OffscreenTarget,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct KeptPixels {
     // none where the app gives no file
     file: Option<KeptFile>,
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct KeptPixels;
+
+#[cfg(not(target_arch = "wasm32"))]
 struct KeptFile {
     path: PathBuf,
     launch: u32,
@@ -68,6 +76,7 @@ struct KeptFile {
 
 // The outputs a frame drew. A parent that the cache kept around some of
 // them names the outputs drawn inside it.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct FrameOutputs {
     outputs: Vec<LayerRasterCacheKey>,
@@ -75,6 +84,7 @@ struct FrameOutputs {
     parents: Vec<(LayerRasterCacheKey, Range<usize>)>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl FrameOutputs {
     fn clear(&mut self) {
         self.outputs.clear();
@@ -93,16 +103,30 @@ impl FrameOutputs {
 
 #[derive(Clone)]
 pub(crate) struct KeptSurface {
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "browsers keep no disk pixel cache")
+    )]
     pub(crate) target: Rc<OffscreenTarget>,
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "browsers keep no disk pixel cache")
+    )]
     pub(crate) origin: [u32; 2],
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "browsers keep no disk pixel cache")
+    )]
     pub(crate) size: [u32; 2],
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Requested {
     key: u64,
     surface: KeptSurface,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Reading {
     head: Head,
     // the bytes of a row of pixels, and of a row in the buffer
@@ -113,12 +137,19 @@ struct Reading {
 }
 
 // A layer cache key as the file names it.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn disk_key(key: &LayerRasterCacheKey) -> u64 {
     let mut hasher = FxHasher::default();
     key.hash(&mut hasher);
     hasher.finish()
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn disk_key(_key: &LayerRasterCacheKey) -> u64 {
+    0
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn format_key(format: wgpu::TextureFormat) -> u64 {
     let mut hasher = FxHasher::default();
     format.hash(&mut hasher);
@@ -126,24 +157,73 @@ fn format_key(format: wgpu::TextureFormat) -> u64 {
 }
 
 // The bytes of a row of `width` pixels of `format`; none past u32.
+#[cfg(not(target_arch = "wasm32"))]
 fn row_bytes(format: wgpu::TextureFormat, width: u32) -> Option<u32> {
     u32::try_from(texture_format_bytes_per_pixel(format))
         .ok()?
         .checked_mul(width)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn pixel_bytes(format: wgpu::TextureFormat, width: u32, height: u32) -> u64 {
     texture_format_bytes_per_pixel(format) * u64::from(width) * u64::from(height)
 }
 
+#[cfg(target_arch = "wasm32")]
+impl KeptPixels {
+    pub(crate) fn load() -> Self {
+        Self
+    }
+
+    pub(crate) fn holds(
+        &mut self,
+        _key: u64,
+        _size: (u32, u32),
+        _format: wgpu::TextureFormat,
+    ) -> bool {
+        false
+    }
+
+    pub(crate) fn upload(
+        &mut self,
+        _queue: &wgpu::Queue,
+        _key: u64,
+        _target: &OffscreenTarget,
+    ) -> Option<FrameCommandStats> {
+        None
+    }
+
+    pub(crate) fn drew(&mut self, _gpu: (&wgpu::Device, &wgpu::Queue), _key: LayerRasterCacheKey) {}
+
+    pub(crate) fn mark(&self) -> usize {
+        0
+    }
+
+    pub(crate) fn kept_around(&mut self, _parent: LayerRasterCacheKey, _mark: usize) {}
+
+    pub(crate) fn shown(
+        &mut self,
+        _key: &LayerRasterCacheKey,
+        _surface: KeptSurface,
+        _kept: impl Fn(&LayerRasterCacheKey) -> Option<KeptSurface>,
+    ) {
+    }
+
+    pub(crate) fn forget_unsubmitted(&mut self) {}
+
+    pub(crate) fn awaits_frame(&self) -> bool {
+        false
+    }
+
+    pub(crate) fn end_frame(&mut self) {}
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl KeptPixels {
     // The index of the pixels the last launches kept, beside the pipeline
     // cache file; nothing where the app gives no file.
     pub(crate) fn load() -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
         let path = crate::pipeline_disk_cache::file_path();
-        #[cfg(target_arch = "wasm32")]
-        let path: Option<PathBuf> = None;
         let file = path.map(|path| {
             let path = path.with_extension("pixels");
             let (launch, earlier, index) = match File::open(&path).ok().and_then(read_index) {
@@ -356,6 +436,7 @@ impl KeptPixels {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl KeptFile {
     fn sync_published(&mut self) {
         let Some(writer) = &self.writer else {
@@ -364,10 +445,8 @@ impl KeptFile {
         while let Some(published) = writer.try_recv_published() {
             match published {
                 Published::Replaced { file, index } => {
-                    for key in index.keys() {
-                        self.pending_write.remove(key);
-                        self.in_writer.remove(key);
-                    }
+                    self.pending_write.retain(|key| !index.contains_key(key));
+                    self.in_writer.retain(|key| !index.contains_key(key));
                     self.earlier = Some(file);
                     self.index = index;
                 }
@@ -444,6 +523,7 @@ impl KeptFile {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Reading {
     // A buffer to copy `surface`, drawn this launch, into; none when a row
     // of its pixels passes u32.

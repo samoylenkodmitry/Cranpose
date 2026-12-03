@@ -655,7 +655,7 @@ fn animated_downscale_press_composites_kept_shader_without_refills() {
 // `count` adjacent `cell x cell` offscreen shader-only layers, each using a
 // distinct position-independent runtime shader so each compiles its own pipeline.
 pub(crate) fn distinct_offscreen_shader_cells(count: u32, cell: u32) -> Vec<RenderNode> {
-    let denom = f32::from((count + 1) as u16);
+    let denom = f32::from(u16::try_from(count + 1).expect("shader cell count fits u16"));
     (0..count)
         .map(|i| {
             let mut s = RuntimeShader::new(&format!(
@@ -748,7 +748,7 @@ fn a_fresh_fill_limit_paces_cold_live_shader_compiles() {
     const CELL: u32 = 12;
     const W: u32 = COUNT * CELL;
     const H: u32 = CELL;
-    let denom = f32::from((COUNT + 1) as u16);
+    let denom = f32::from(u16::try_from(COUNT + 1).expect("shader cell count fits u16"));
     let cells: Vec<RenderNode> = (0..COUNT)
         .map(|i| {
             let mut s = RuntimeShader::new(&format!(

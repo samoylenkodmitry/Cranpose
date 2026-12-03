@@ -204,7 +204,7 @@ impl Writer {
         };
         let (ack_tx, ack_rx) = mpsc::channel();
         if messages.send(Message::Flush(ack_tx)).is_ok() {
-            let _ = ack_rx.recv();
+            let _flushed = ack_rx.recv();
         }
     }
 }
@@ -231,24 +231,26 @@ fn write_batch(
     used: &HashSet<u64>,
     publish: &mpsc::Sender<Published>,
 ) -> Option<u64> {
-    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let bytes: u64 = batch.iter().map(|entry| u64::from(entry.head.len)).sum();
-    let written = match total {
-        Some(current) if current + bytes <= most_bytes => {
-            match append(path, current, most_bytes, batch) {
-                Ok((written, entries)) => Ok((written, Published::Appended(entries))),
-                Err(error) => {
-                    log::warn!("[kept-pixels] append {path:?}: {error}");
-                    Err(error)
+    let written = {
+        let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        match total {
+            Some(current) if current + bytes <= most_bytes => {
+                match append(path, current, most_bytes, batch) {
+                    Ok((written, entries)) => Ok((written, Published::Appended(entries))),
+                    Err(error) => {
+                        log::warn!("[kept-pixels] append {path:?}: {error}");
+                        Err(error)
+                    }
                 }
             }
+            _ => replace(path, launch, most_bytes, batch, used),
         }
-        _ => replace(path, launch, most_bytes, batch, used),
     };
     match written {
         Ok((Written { outputs, total }, published)) => {
             log::info!("[kept-pixels] wrote {outputs} outputs, {total} B of pixels");
-            let _ = publish.send(published);
+            drop(publish.send(published));
             Some(total)
         }
         Err(error) => {
@@ -285,7 +287,7 @@ fn run(
                     used = batch_used;
                 }
                 Ok(Message::Flush(ack)) => {
-                    let _ = ack.send(());
+                    let _sent = ack.send(());
                     continue;
                 }
                 Err(_) => return,
@@ -316,7 +318,7 @@ fn run(
         let batch = std::mem::take(&mut drawn);
         total = write_batch(path, launch, most_bytes, total, batch, &used, publish);
         for ack in flushes.drain(..) {
-            let _ = ack.send(());
+            let _sent = ack.send(());
         }
         if closed {
             return;
@@ -357,10 +359,8 @@ fn write_replacement_file(
     writer.write_all(&launch.to_le_bytes())?;
     let fresh: HashSet<u64> = drawn.iter().map(|entry| entry.head.key).collect();
     let mut offset = HEADER_BYTES as u64;
-    let mut index = HashMap::default();
-    let written = write_drawn(&mut writer, 0, most_bytes, &mut offset, drawn, |entry| {
-        index.insert(entry.head.key, entry);
-    })?;
+    let (written, written_entries) = write_drawn(&mut writer, 0, most_bytes, &mut offset, drawn)?;
+    let mut index: HashMap<u64, Indexed> = written_entries.into_iter().collect();
     let mut total = written.total;
     if let Some((_, mut earlier, earlier_index)) = File::open(path).ok().and_then(read_index) {
         let mut bytes = Vec::new();
@@ -404,8 +404,6 @@ fn replace(
     drawn: Vec<Drawn>,
     used: &HashSet<u64>,
 ) -> std::io::Result<(Written, Published)> {
-    static REPLACE_LOCK: Mutex<()> = Mutex::new(());
-    let _guard = REPLACE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -455,45 +453,38 @@ fn append(
     let file = OpenOptions::new().append(true).open(path)?;
     let mut offset = file.metadata()?.len();
     let mut writer = BufWriter::new(file);
-    let mut appended = Vec::with_capacity(drawn.len());
-    let written = write_drawn(
-        &mut writer,
-        total,
-        most_bytes,
-        &mut offset,
-        drawn,
-        |entry| {
-            appended.push((entry.head.key, entry));
-        },
-    )?;
+    let (written, appended) = write_drawn(&mut writer, total, most_bytes, &mut offset, drawn)?;
     writer.into_inner()?.sync_all()?;
     Ok((written, appended))
 }
 
 fn write_drawn(
-    writer: &mut impl Write,
+    writer: &mut BufWriter<File>,
     mut total: u64,
     most_bytes: u64,
     offset: &mut u64,
     drawn: Vec<Drawn>,
-    mut on_entry: impl FnMut(Indexed),
-) -> std::io::Result<Written> {
+) -> std::io::Result<(Written, Vec<(u64, Indexed)>)> {
     let mut outputs = 0;
+    let mut entries = Vec::with_capacity(drawn.len());
     for entry in drawn {
         let len = u64::from(entry.head.len);
         if total + len <= most_bytes {
             write_entry(writer, entry.head, &entry.bytes)?;
             *offset += HEAD_BYTES as u64;
-            on_entry(Indexed {
-                head: entry.head,
-                offset: *offset,
-            });
+            entries.push((
+                entry.head.key,
+                Indexed {
+                    head: entry.head,
+                    offset: *offset,
+                },
+            ));
             *offset += len;
             total += len;
             outputs += 1;
         }
     }
-    Ok(Written { outputs, total })
+    Ok((Written { outputs, total }, entries))
 }
 
 #[cfg(test)]

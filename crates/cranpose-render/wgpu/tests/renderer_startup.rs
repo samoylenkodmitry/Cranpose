@@ -21,10 +21,10 @@ use cranpose_ui_graphics::shader_warm_ups_after;
 
 /// A renderer builds no pipeline on the creating thread, and its compiler
 /// builds exactly the warm-ups requested so far, each once, the instant
-/// tier's three (shape triangles with and without depth, instant triangles
-/// without), and, with no record of a first screen, the eight most screens
-/// draw with: text on whole pixels and turned, the layer blit both ways and
-/// the turned one, rounded images, shadows and flat solid rects.
+/// tier's five (shape triangles with and without depth, instant triangles
+/// without, and horizontal text on whole and fractional pixels), and, with no
+/// record of a first screen, the seven remaining common pipelines: turned text,
+/// the layer blit both ways and turned, rounded images, shadows and solid rects.
 #[test]
 fn a_new_renderer_builds_only_the_requested_warm_ups() {
     let (_lock, (created, created_off_frame, requested), _renderer) =
@@ -45,7 +45,7 @@ fn a_new_renderer_builds_only_the_requested_warm_ups() {
     support::wait_for_background_compiler_idle();
     assert_eq!(
         pipelines_created_off_frame() - created_off_frame,
-        requested as u64 + 11,
-        "the compiler must build the requested warm-ups, the instant tier and the common eight"
+        requested as u64 + 12,
+        "the compiler must build the requested warm-ups, the instant tier and the common pipelines"
     );
 }
