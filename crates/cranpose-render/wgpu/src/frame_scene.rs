@@ -41,8 +41,8 @@ mod target;
 use self::{
     portals::{PortalPass, PreparedWindows, encode_portals},
     prepass::{
-        HostDepth, ShadowMode, StepShadow, colour_pass_steps, draw_opaque_prepass,
-        draw_translucent_soft, opaque_prepass_eligible, phase_draws, shadow_steps, step_is_empty,
+        HostDepth, ShadowMode, SoftSurfacePlan, StepShadow, colour_pass_steps, draw_opaque_prepass,
+        draw_translucent_soft, phase_draws, plan_soft_surface, shadow_steps, step_is_empty,
     },
     target::{SceneTarget, glass_backdrop, source_region},
 };
@@ -348,7 +348,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             };
         let mut draws = Vec::with_capacity(meshes.len());
         for held in meshes {
-            let shown = (page, eye, light_projection, backdrop_region, shadow_mode);
+            let shown = (
+                page,
+                eye,
+                light_projection,
+                backdrop_region,
+                (shadow_mode, target.samples),
+            );
             if let Some(draw) = self.prepare_surface(held, shown) {
                 draws.push(draw);
             }
@@ -669,12 +675,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn prepare_surface<'m>(
         &mut self,
         held: &'m PendingMesh,
-        (page, eye, light_projection, backdrop_region, shadow_mode): (
+        (page, eye, light_projection, backdrop_region, soft_target): (
             ScenePage,
             Vec3,
             Option<Mat4>,
             [f32; 4],
-            ShadowMode,
+            (ShadowMode, Multisample),
         ),
     ) -> Option<PreparedSurface<'m>> {
         let scene = &held.mesh.scene;
@@ -748,13 +754,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .renderer
             .scene_pass
             .mesh_buffers((&self.renderer.device, &mut *self.recorder), &surface.mesh);
-        let opaque_prepass =
-            shadow_mode == ShadowMode::Soft && opaque_prepass_eligible(self.renderer, phase, held);
+        let soft_plan = plan_soft_surface(self.renderer, phase, held, shaded.as_ref(), soft_target);
         self.renderer.frame_stats.record_command_stats(staged);
         Some(PreparedSurface {
             held,
             phase,
-            opaque_prepass,
+            soft_plan,
             buffers,
             uniform,
             shaded,
@@ -766,7 +771,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 struct PreparedSurface<'m> {
     held: &'m PendingMesh,
     phase: ScenePhase,
-    opaque_prepass: bool,
+    soft_plan: SoftSurfacePlan,
     buffers: SceneMeshBuffers,
     uniform: crate::frame_graph::UniformUpload,
     /// For a shaded surface, the values its shader reads.
@@ -857,7 +862,13 @@ fn draw_surfaces<'d>(
                 render_pass.set_pipeline(pipeline);
             }
             (StepPipeline::Shaded(variant), _) => {
-                let own = draw.shaded_pipeline(renderer, (variant, samples));
+                let own = if variant == ShadedVariant::ShadowedSoft
+                    && draw.soft_plan.uses_lit_stand_in()
+                {
+                    None
+                } else {
+                    draw.shaded_pipeline(renderer, (variant, samples))
+                };
                 shaded = own.is_some();
                 // A glowing surface draws nothing until its shader builds,
                 // so its first frames show no box of its content's colour
