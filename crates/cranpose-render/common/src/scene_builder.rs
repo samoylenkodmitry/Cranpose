@@ -760,10 +760,25 @@ fn publish_space_now(applier: &MemoryApplier, store: &SceneStore) {
         return;
     };
     let root = ProjectiveTransform::identity();
-    crate::space::for_each_window_eye(root_layer, root, &mut |tree, view, to_window| {
-        if let Some(eye) = &tree.cells[0].scene.eye {
-            eye.world.rebuild(|world| view.build_world(tree, world));
+    crate::space::for_each_window_scene(root_layer, root, &mut |scene_layer, to_window| {
+        let Some(scene) = crate::space::scene_of(scene_layer) else {
+            return;
+        };
+        if scene.eye.is_none() && !scene_layer.has_origin_sinks() {
+            return;
         }
+        let Some(tree) = crate::space::SpaceTree::of(scene_layer) else {
+            return;
+        };
+        let rect = scene_layer.local_bounds();
+        let view = crate::space::EyeView::of(&tree, rect.size());
+        if let Some(eye) = &scene.eye {
+            eye.world.rebuild(|world| view.build_world(&tree, world));
+        }
+        if !scene_layer.has_origin_sinks() {
+            return;
+        }
+        let to_window = ProjectiveTransform::translation(rect.x, rect.y).then(to_window);
         // The owner of a layer drawn on several meshes places it.
         for seen in view
             .surfaces

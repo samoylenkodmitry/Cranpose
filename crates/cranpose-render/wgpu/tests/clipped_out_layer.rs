@@ -1,7 +1,14 @@
+use std::sync::Arc;
+
+use cranpose_render_common::graph::{LayerNode, RenderNode};
 use cranpose_ui_graphics::{
-    GraphicsLayer, Point, RUNTIME_SHADER_PRELUDE_WGSL, RenderEffect, RuntimeShader,
+    Brush, Color, GraphicsLayer, Point, RUNTIME_SHADER_PRELUDE_WGSL, RenderEffect, RuntimeShader,
+    space::{
+        Camera, LayerSpace, Mat4, Material, Mesh, MeshSurface, MeshSurfaces, Multisample, Scene3d,
+        Vec3,
+    },
 };
-use support::clip_band::{self, FRAME};
+use support::clip_band::{self, CHILD, FRAME};
 
 use crate::support;
 
@@ -73,4 +80,85 @@ fn a_glass_control_scrolled_out_of_its_list_paints_nothing() {
         "a glass control scrolled out of its list painted {above} pixels above the list and \
          {inside} inside it"
     );
+}
+
+fn scene_page(multisample: Multisample, placement: Point) -> LayerNode {
+    let focal = 400.0;
+    let middle = Vec3::new(CHILD.width * 0.5, CHILD.height * 0.5, 0.0);
+    let camera = Camera::look_at(
+        middle - Vec3::new(0.0, 0.0, focal),
+        middle,
+        Vec3::new(0.0, 1.0, 0.0),
+        focal,
+    );
+    let scene_layer = GraphicsLayer {
+        space: Some(Arc::new(LayerSpace::Scene(Scene3d {
+            camera,
+            light: None,
+            eye: None,
+            multisample,
+        }))),
+        ..GraphicsLayer::default()
+    };
+    let surface_layer = GraphicsLayer {
+        space: Some(Arc::new(LayerSpace::Surface(MeshSurfaces::new(
+            MeshSurface {
+                mesh: Arc::new(Mesh::plane()),
+                transform: Mat4::scaling(Vec3::new(CHILD.width, CHILD.height, 1.0)),
+                material: Material::Unlit,
+                casts_shadow: false,
+                solid: true,
+            },
+            Vec::new(),
+        )))),
+        ..GraphicsLayer::default()
+    };
+    let surface_child = LayerNode {
+        size: CHILD.size(),
+        layer_bounds: Some(CHILD),
+        graphics_layer: surface_layer.into(),
+        children: vec![support::brush_rect(
+            CHILD,
+            Brush::solid(Color(0.86, 0.12, 0.12, 1.0)),
+        )],
+        ..Default::default()
+    };
+    clip_band::page(
+        scene_layer,
+        placement,
+        vec![RenderNode::Layer(Box::new(surface_child))],
+    )
+}
+
+#[test]
+fn a_scene3d_scrolled_out_of_its_list_paints_nothing() {
+    let mut renderer = match support::headless_renderer() {
+        Ok(renderer) => renderer,
+        Err(err) => {
+            eprintln!("skipping clipped out scene3d: {err}");
+            return;
+        }
+    };
+    for multisample in [Multisample::Off, Multisample::X4] {
+        let shown =
+            support::capture_graph(&mut renderer, &scene_page(multisample, SHOWN), FRAME, FRAME);
+        let (_, inside) = clip_band::red_pixels(&shown.pixels);
+        assert!(
+            inside > 1000,
+            "the 3D scene must paint inside the band when shown ({multisample:?}), painted {inside}"
+        );
+        let scrolled = support::capture_graph(
+            &mut renderer,
+            &scene_page(multisample, SCROLLED_OUT),
+            FRAME,
+            FRAME,
+        );
+        let (above, inside) = clip_band::red_pixels(&scrolled.pixels);
+        assert_eq!(
+            (above, inside),
+            (0, 0),
+            "a 3D scene scrolled out of its list ({multisample:?}) painted {above} above and \
+             {inside} inside"
+        );
+    }
 }

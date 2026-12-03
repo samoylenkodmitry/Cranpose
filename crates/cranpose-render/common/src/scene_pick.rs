@@ -359,7 +359,15 @@ impl ScenePick {
         {
             return nearest;
         }
-        let nearest = self.ray(window).and_then(|ray| self.nearest_along(ray));
+        let local = self.window_to_scene.map_point(window);
+        let in_scene = local.x >= 0.0
+            && local.y >= 0.0
+            && local.x <= self.size.width
+            && local.y <= self.size.height;
+        let nearest = in_scene
+            .then(|| self.camera.ray(local, self.size))
+            .flatten()
+            .and_then(|ray| self.nearest_along(ray));
         self.last.set(Some((window, nearest)));
         nearest
     }

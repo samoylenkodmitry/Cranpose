@@ -5,29 +5,38 @@ use std::sync::Arc;
 
 use cranpose_render_common::{
     scene_store::{ItemRef, LayerRef},
-    space::{EyeView, SeenSurface, SpaceTree},
+    space::{EyeView, SeenSurface, SpaceTree, scene_of},
 };
 
 use super::{
     LayerMotion, LayerScene, LayerSceneRecycler, MeshChild, MeshChildren, SceneDraw, SeenDraw,
-    WalkContext, WalkSettings, collect_child, collect_inline, collect_isolated_child, push_content,
+    WalkContext, WalkSettings, collect_child, collect_inline, collect_isolated_child,
+    layer_has_pixel_sensitive_subtree, push_content,
 };
 use crate::scene::ContentContext;
 
-/// The scene `layer` shows to the window, as the eye of the scene sees it,
-/// with `context` the walk of its children; `None` when it shows none.
+// The scene `layer` shows to the window, as the eye of the scene sees it,
+// with `context` the walk of its children; `None` when it shows none or its
+// bounds lie wholly outside the active clip.
 fn window_scene<'a>(
     layer: LayerRef<'a>,
     context: &WalkContext<'_>,
 ) -> Option<(Arc<SceneDraw>, EyeView<'a>)> {
-    let tree = SpaceTree::of(layer)?;
-    // The scene fills its layer's bounds.
+    // The scene fills its layer's bounds and clips every surface to them.
     let bounds = layer.local_bounds();
+    let rect = bounds.translate(context.offset.x, context.offset.y);
+    if context
+        .visual_clip
+        .is_some_and(|clip| rect.intersect(clip).is_none())
+    {
+        return None;
+    }
+    let tree = SpaceTree::of(layer)?;
     let view = EyeView::of(&tree, bounds.size());
     let scene = SceneDraw {
         camera: view.camera,
         light: view.seen[0].light,
-        rect: bounds.translate(context.offset.x, context.offset.y),
+        rect,
         clip: context.visual_clip,
         seen: view
             .seen
@@ -44,11 +53,11 @@ fn window_scene<'a>(
     Some((Arc::new(scene), view))
 }
 
-/// Collects the children of a layer that shows a scene or lies in a
-/// scene's space, under `context`. The layers in 3D there are the scene's:
-/// its surfaces draw together where its first child in 3D comes, flat
-/// children before it under them and the rest over them. Kept out of line:
-/// a flat layer's walk stops at the check before it.
+// Collects the children of a layer that shows a scene or lies in a
+// scene's space, under `context`. The layers in 3D there are the scene's:
+// its surfaces draw together where its first child in 3D comes, flat
+// children before it under them and the rest over them. Kept out of line:
+// a flat layer's walk stops at the check before it.
 #[cold]
 #[inline(never)]
 pub(super) fn collect_space_children(
@@ -60,10 +69,11 @@ pub(super) fn collect_space_children(
 ) -> bool {
     // Only a scene outside every other scene's space shows to the window;
     // one inside is a doorway its window scene draws.
-    let mut pending = (!context.settings.in_space)
+    let is_window_scene = !context.settings.in_space && scene_of(layer).is_some();
+    let mut pending = is_window_scene
         .then(|| window_scene(layer, context))
         .flatten();
-    let in_space = context.settings.in_space || pending.is_some();
+    let in_space = context.settings.in_space || is_window_scene;
     let settings = WalkSettings {
         in_space,
         ..*context.settings
@@ -74,8 +84,9 @@ pub(super) fn collect_space_children(
         ..*context
     };
     let content_offset = layer.content_offset();
-    let mut has_pixel_sensitive_subtree =
-        context.settings.wants_pixel_sensitive && layer.own_draw_facts().pixel_sensitive;
+    let mut has_pixel_sensitive_subtree = context.settings.wants_pixel_sensitive
+        && (layer.own_draw_facts().pixel_sensitive
+            || (is_window_scene && pending.is_none() && layer_has_pixel_sensitive_subtree(layer)));
     for child in layer.items() {
         has_pixel_sensitive_subtree |= match child {
             ItemRef::Layer(child_layer) => {

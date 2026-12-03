@@ -731,7 +731,7 @@ fn push_layer_items(
     // A scene draws the surfaces its eye sees in its own space where its
     // first child in 3D comes, far ones first: this renderer keeps no depth
     // between them, and draws a scene behind a doorway flat on its surface.
-    let (mut seen, in_space) = layer_space(layer, graphics_layer, &transform, context.in_space);
+    let (mut seen, in_space) = layer_space(layer, &transform, visual_clip, context.in_space);
     // The outermost translated container whose content a rigid snap carries
     // may be a frame: a push that passes over a node its clip cuts away
     // ends that.
@@ -856,12 +856,22 @@ fn push_inline_items(
 
 fn layer_space<'a>(
     layer: LayerRef<'a>,
-    graphics_layer: &GraphicsLayer,
     transform: &ProjectiveTransform,
+    visual_clip: Option<Rect>,
     in_space: bool,
 ) -> (Option<Vec<(LayerRef<'a>, ProjectiveTransform)>>, bool) {
-    if graphics_layer.space.is_none() {
+    if layer.graphics_layer().space.is_none() {
         return (None, in_space);
+    }
+    if cranpose_render_common::space::scene_of(layer).is_some()
+        && visual_clip.is_some_and(|clip| {
+            transform
+                .bounds_for_rect(layer.local_bounds())
+                .intersect(clip)
+                .is_none()
+        })
+    {
+        return (None, true);
     }
     let seen = seen_surfaces(layer, transform);
     let in_space = in_space || seen.is_some();

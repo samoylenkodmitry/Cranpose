@@ -172,6 +172,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let Some(owner) = child.mesh.first() else {
             return Ok(());
         };
+        let page = ScenePage {
+            scale: pass.scale,
+            offset: pass.page.offset,
+            size: (pass.page.texture.width, pass.page.texture.height),
+        };
+        if scene_scissor(&owner.scene, None, page).is_none() {
+            return Ok(());
+        }
         // A volume shows what its shader finds, with or without content.
         let volume = child
             .mesh
