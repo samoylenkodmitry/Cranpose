@@ -89,6 +89,8 @@ pub(crate) mod launch_args;
 pub(crate) mod locale_list;
 #[cfg(all(feature = "media-backend", target_os = "android"))]
 pub(crate) mod media;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod media_captures;
 #[cfg(all(
     any(feature = "media-backend", feature = "video"),
     target_os = "android"
@@ -151,6 +153,8 @@ pub(crate) mod purchase_wire;
 pub(crate) mod purchases;
 #[cfg(all(feature = "video", feature = "renderer-wgpu", target_os = "android"))]
 mod raw_device;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+pub(crate) mod screen_capture;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod services;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]

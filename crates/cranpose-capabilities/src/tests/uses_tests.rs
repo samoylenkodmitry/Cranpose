@@ -91,6 +91,56 @@ fn a_network_request_asks_to_change_the_network_state_and_no_sentence() {
     assert!(!android_manifest(&NONE).contains("CHANGE_NETWORK_STATE"));
 }
 
+const SCREEN_CAPTURE: [Use; 1] = [Use::screen_capture()];
+
+#[test]
+fn screen_capture_declares_media_projection_foreground_service_permissions() {
+    let capture = Capabilities {
+        uses: &SCREEN_CAPTURE,
+        demands: &[],
+        opens: &[],
+        links: &[],
+    };
+    assert_eq!(
+        android_permissions(&capture),
+        vec![
+            "android.permission.FOREGROUND_SERVICE",
+            "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
+        ]
+    );
+    assert!(json(&capture).contains("{ \"name\": \"screen-capture\", \"reason\": null }"));
+    assert!(rust_source(&capture).contains("Use::screen_capture(),"));
+    assert!(!android_manifest(&NONE).contains("FOREGROUND_SERVICE_MEDIA_PROJECTION"));
+}
+
+const MEDIA_CAPTURES: [Use; 1] = [Use::media_captures(
+    "Syncs headset screenshots and recordings.",
+)];
+
+#[test]
+fn media_captures_declares_read_permissions_across_android_levels() {
+    let captures = Capabilities {
+        uses: &MEDIA_CAPTURES,
+        demands: &[],
+        opens: &[],
+        links: &[],
+    };
+    assert_eq!(
+        android_permissions(&captures),
+        vec![
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_MEDIA_VIDEO",
+        ]
+    );
+    assert_eq!(
+        android_permissions_up_to(&captures),
+        vec![("android.permission.READ_EXTERNAL_STORAGE", 32)]
+    );
+    assert!(json(&captures).contains("\"media-captures\""));
+    assert!(rust_source(&captures).contains("Use::media_captures("));
+    assert!(apple_usage(&captures).contains("NSPhotoLibraryUsageDescription"));
+}
+
 const FACE: [Use; 1] = [Use::face_tracking()];
 const ALL_TRACKING: [Use; 4] = [
     Use::hand_tracking(),

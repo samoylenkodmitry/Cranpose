@@ -35,4 +35,10 @@ pub(crate) fn register(app: &android_activity::AndroidApp, capabilities: &Capabi
     if capabilities.has(Service::NetworkRequest) {
         super::network_request::register(app.clone());
     }
+    if capabilities.has(Service::ScreenCapture) {
+        super::screen_capture::register(app.clone());
+    }
+    if capabilities.has(Service::MediaCaptures) {
+        super::media_captures::register(app.clone());
+    }
 }

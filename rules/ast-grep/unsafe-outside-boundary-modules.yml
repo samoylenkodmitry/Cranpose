@@ -106,6 +106,7 @@ ignores:
   - crates/cranpose/src/android/process.rs
   - crates/cranpose/src/android/raw_device.rs
   - crates/cranpose/src/android/purchases.rs
+  - crates/cranpose/src/android/screen_capture.rs
   - crates/cranpose/src/android/services.rs
   - crates/cranpose/src/android/surface.rs
   - crates/cranpose/src/android_symbols.rs

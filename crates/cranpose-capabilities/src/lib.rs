@@ -12,6 +12,7 @@ use std::{
 
 use fluent_syntax::ast::{Entry, Expression, InlineExpression, Message, Pattern, PatternElement};
 
+mod capture;
 mod demand;
 mod network;
 mod tracking;
@@ -84,15 +85,22 @@ pub enum Service {
     /// The headset's own 3D models of its controllers, which the runtime
     /// hands to an application.
     ControllerModels,
+    /// Capturing screenshots or recordings of the device's display through
+    /// the platform's screen-sharing consent flow.
+    ScreenCapture,
+    /// Reading the device's system screenshot and screen-recording library.
+    MediaCaptures,
 }
 
 impl Service {
     /// The name this service carries in the build's own files.
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Camera => "camera",
-            Self::PhotoLibrary => "photo-library",
-            Self::PhotoLibraryAdd => "photo-library-add",
+            Self::Camera
+            | Self::PhotoLibrary
+            | Self::PhotoLibraryAdd
+            | Self::ScreenCapture
+            | Self::MediaCaptures => capture::of(self).name,
             Self::Microphone => "microphone",
             Self::Location => "location",
             Self::Notifications => "notifications",
@@ -125,9 +133,11 @@ impl Service {
     /// and needs no permission from the application.
     pub const fn android_permissions(self) -> &'static [&'static str] {
         match self {
-            Self::Camera => &["android.permission.CAMERA"],
-            Self::PhotoLibrary => &[],
-            Self::PhotoLibraryAdd => &[],
+            Self::Camera
+            | Self::PhotoLibrary
+            | Self::PhotoLibraryAdd
+            | Self::ScreenCapture
+            | Self::MediaCaptures => capture::of(self).permissions,
             Self::Microphone => &["android.permission.RECORD_AUDIO"],
             Self::Location => &["android.permission.ACCESS_COARSE_LOCATION"],
             Self::Notifications => &["android.permission.POST_NOTIFICATIONS"],
@@ -195,6 +205,7 @@ impl Service {
     pub const fn android_permissions_up_to(self) -> &'static [(&'static str, u32)] {
         match self {
             Self::HeartRate => &[("android.permission.BODY_SENSORS", 35)],
+            Self::MediaCaptures => capture::of(self).permissions_up_to,
             _ => &[],
         }
     }
@@ -203,7 +214,7 @@ impl Service {
     pub const fn apple_key(self) -> Option<&'static str> {
         match self {
             Self::Camera => Some("NSCameraUsageDescription"),
-            Self::PhotoLibrary => Some("NSPhotoLibraryUsageDescription"),
+            Self::PhotoLibrary | Self::MediaCaptures => Some("NSPhotoLibraryUsageDescription"),
             Self::PhotoLibraryAdd => Some("NSPhotoLibraryAddUsageDescription"),
             Self::Microphone => Some("NSMicrophoneUsageDescription"),
             Self::Location => Some("NSLocationWhenInUseUsageDescription"),

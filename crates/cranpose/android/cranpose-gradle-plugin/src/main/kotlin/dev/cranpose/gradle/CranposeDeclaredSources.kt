@@ -42,6 +42,11 @@ internal val DECLARED_SERVICES: Map<String, DeclaredService> = mapOf(
     "plane-tracking" to DeclaredService(javaSource = "java-permissions"),
     "background" to DeclaredService(manifest = "manifests/background.xml"),
     "media" to DeclaredService(manifest = "manifests/media.xml"),
+    "screen-capture" to DeclaredService(
+        javaSource = "java-screen-capture",
+        manifest = "manifests/screen-capture.xml",
+    ),
+    "media-captures" to DeclaredService(javaSource = "java-media-captures"),
 )
 
 /**

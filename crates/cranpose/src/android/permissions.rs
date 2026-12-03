@@ -5,13 +5,18 @@
 //! `permission<TAB>granted` line each, and each goes to the service that
 //! asked.
 
-use cranpose_services::{publish_heart_rate_permission, publish_microphone_permission};
+use cranpose_services::{
+    publish_heart_rate_permission, publish_media_captures_permission, publish_microphone_permission,
+};
 use jni::{
     EnvUnowned, Outcome,
     objects::{JClass, JString},
 };
 
-use super::{heart_rate::HEART_RATE_PERMISSIONS, microphone::MICROPHONE_PERMISSION};
+use super::{
+    heart_rate::HEART_RATE_PERMISSIONS, media_captures::MEDIA_CAPTURES_PERMISSIONS,
+    microphone::MICROPHONE_PERMISSION,
+};
 
 #[doc(hidden)]
 #[unsafe(no_mangle)]
@@ -31,6 +36,9 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     }
     if answer(&results, &[MICROPHONE_PERMISSION]).is_some() {
         publish_microphone_permission();
+    }
+    if answer(&results, &MEDIA_CAPTURES_PERMISSIONS).is_some() {
+        publish_media_captures_permission();
     }
 }
 
