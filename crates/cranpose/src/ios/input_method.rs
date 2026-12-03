@@ -174,6 +174,8 @@ pub(crate) fn run(settings: AppSettings) -> ! {
     super::app_info::register();
     super::device_info::register();
     super::haptics::register();
+    #[cfg(feature = "device-motion")]
+    crate::apple::device_motion::register();
     crate::process_info::install();
     settings.start_process();
     with_keyboard(|keyboard| keyboard.install(settings));
@@ -806,4 +808,45 @@ pub(crate) fn hide() {
     if let Some(controller) = current_controller() {
         controller.dismissKeyboard();
     }
+}
+
+pub(crate) fn request_height_update() {
+    if let Some(controller) = current_controller() {
+        controller.hold_height();
+    }
+}
+
+pub(crate) fn open_url(url: &str) -> bool {
+    let Some(controller) = current_controller() else {
+        return false;
+    };
+    let ns_str = NSString::from_str(url);
+    let Some(ns_url) = objc2_foundation::NSURL::URLWithString(&ns_str) else {
+        return false;
+    };
+    // Walk the UIResponder chain from the keyboard view controller to reach
+    // UIApplication (UIApplication.sharedApplication is unavailable inside app
+    // extensions) and invoke `openURL:options:completionHandler:`.
+    let options = objc2_foundation::NSDictionary::<NSString, objc2_foundation::NSObject>::new();
+    let mut responder: Option<Retained<UIResponder>> = Some(Retained::into_super(
+        Retained::into_super(Retained::into_super(controller)),
+    ));
+    while let Some(current) = responder {
+        let responds: bool = unsafe {
+            msg_send![&*current, respondsToSelector: sel!(openURL:options:completionHandler:)]
+        };
+        if responds {
+            let _: () = unsafe {
+                msg_send![
+                    &*current,
+                    openURL: &*ns_url,
+                    options: &*options,
+                    completionHandler: std::ptr::null::<objc2::runtime::AnyObject>()
+                ]
+            };
+            return true;
+        }
+        responder = current.nextResponder();
+    }
+    false
 }

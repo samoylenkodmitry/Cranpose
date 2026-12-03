@@ -317,6 +317,27 @@ pub(crate) fn hide() {
     });
 }
 
+pub(crate) fn request_height_update() {
+    call_service(|env, class| {
+        env.call_static_method(class, jni_str!("refreshHeight"), jni_sig!("()V"), &[])
+            .map(|_| ())
+    });
+}
+
+pub(crate) fn open_url(url: &str) -> bool {
+    call_service(|env, class| {
+        let jurl = env.new_string(url)?;
+        env.call_static_method(
+            class,
+            jni_str!("openUrl"),
+            jni_sig!("(Ljava/lang/String;)Z"),
+            &[JValue::Object(jurl.as_ref())],
+        )
+        .and_then(jni::JValueOwned::z)
+    })
+    .unwrap_or(false)
+}
+
 fn call_service<T>(
     run: impl for<'local> FnOnce(&mut jni::Env<'local>, JClass<'local>) -> jni::errors::Result<T>,
 ) -> Option<T> {

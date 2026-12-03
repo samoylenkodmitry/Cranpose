@@ -2,8 +2,10 @@ package dev.cranpose.android;
 
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.inputmethodservice.InputMethodService;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -988,6 +990,35 @@ public class CranposeInputMethodService extends InputMethodService
         CranposeInputMethodService service = current;
         if (service != null) {
             service.requestHideSelf(0);
+        }
+    }
+
+    /** Re-queries preferred height and resizes the input view immediately. */
+    static void refreshHeight() {
+        CranposeInputMethodService service = current;
+        if (service == null) {
+            return;
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            service.resizeBoard();
+        } else {
+            service.handler.post(service::resizeBoard);
+        }
+    }
+
+    /** Opens a URI (such as a companion-app deep link) from the IME service. */
+    static boolean openUrl(String url) {
+        CranposeInputMethodService service = current;
+        if (service == null || url == null || url.isEmpty()) {
+            return false;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            service.startActivity(intent);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 

@@ -272,6 +272,20 @@ impl InputConnection {
     pub fn hide(self) {
         platform::hide();
     }
+
+    /// Asks the platform host to re-query [`InputMethod::height`] and resize
+    /// the keyboard surface immediately (for example after changing keyboard
+    /// height or toggling a top number row).
+    pub fn request_height_update(self) {
+        platform::request_height_update();
+    }
+
+    /// Opens `url` (such as a companion-app deep link like
+    /// `cranboard://dictate`) from inside the keyboard extension or IME
+    /// service. Returns `true` when the handoff was dispatched.
+    pub fn open_url(self, url: &str) -> bool {
+        platform::open_url(url)
+    }
 }
 
 /// The keyboard's connection while the composition runs as the system
@@ -304,9 +318,9 @@ pub(crate) fn provide(connection: InputConnection, content: impl FnOnce()) {
 mod platform {
     pub(super) use crate::android::input_method::{
         commit_text, delete_backward, delete_surrounding_text, extend_selection,
-        extend_selection_lines, hide, move_cursor, move_cursor_lines, perform_ime_action,
-        select_all, selected_text, send_modified_char, send_special_key, switch_to_next_keyboard,
-        text_after_cursor, text_before_cursor,
+        extend_selection_lines, hide, move_cursor, move_cursor_lines, open_url, perform_ime_action,
+        request_height_update, select_all, selected_text, send_modified_char, send_special_key,
+        switch_to_next_keyboard, text_after_cursor, text_before_cursor,
     };
 }
 
@@ -314,9 +328,9 @@ mod platform {
 mod platform {
     pub(super) use crate::ios::input_method::{
         commit_text, delete_backward, delete_surrounding_text, extend_selection,
-        extend_selection_lines, hide, move_cursor, move_cursor_lines, perform_ime_action,
-        select_all, selected_text, send_modified_char, send_special_key, switch_to_next_keyboard,
-        text_after_cursor, text_before_cursor,
+        extend_selection_lines, hide, move_cursor, move_cursor_lines, open_url, perform_ime_action,
+        request_height_update, select_all, selected_text, send_modified_char, send_special_key,
+        switch_to_next_keyboard, text_after_cursor, text_before_cursor,
     };
 }
 
@@ -354,4 +368,8 @@ mod platform {
     pub(super) fn send_special_key(_key: SpecialKey, _modifiers: KeyModifiers) {}
     pub(super) fn send_modified_char(_ch: char, _modifiers: KeyModifiers) {}
     pub(super) fn hide() {}
+    pub(super) fn request_height_update() {}
+    pub(super) fn open_url(_url: &str) -> bool {
+        false
+    }
 }
