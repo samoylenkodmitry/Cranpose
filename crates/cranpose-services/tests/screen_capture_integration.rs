@@ -14,36 +14,50 @@ struct FakeCapture {
     state: Mutex<ScreenCaptureState>,
 }
 
+impl FakeCapture {
+    fn transition(
+        &self,
+        expected: ScreenCaptureState,
+        next: ScreenCaptureState,
+        mismatch: ScreenCaptureError,
+    ) -> Result<(), ScreenCaptureError> {
+        let mut state = self.state.lock().expect("lock state");
+        if *state != expected {
+            return Err(mismatch);
+        }
+        *state = next;
+        drop(state);
+        Ok(())
+    }
+}
+
 impl ScreenCapture for FakeCapture {
     fn state(&self) -> ScreenCaptureState {
         *self.state.lock().expect("lock state")
     }
 
     fn take_screenshot(&self, _config: ScreenCaptureConfig) -> Result<(), ScreenCaptureError> {
-        let mut s = self.state.lock().expect("lock state");
-        if *s != ScreenCaptureState::Idle {
-            return Err(ScreenCaptureError::Busy);
-        }
-        *s = ScreenCaptureState::CapturingScreenshot;
-        Ok(())
+        self.transition(
+            ScreenCaptureState::Idle,
+            ScreenCaptureState::CapturingScreenshot,
+            ScreenCaptureError::Busy,
+        )
     }
 
     fn start_recording(&self, _config: ScreenCaptureConfig) -> Result<(), ScreenCaptureError> {
-        let mut s = self.state.lock().expect("lock state");
-        if *s != ScreenCaptureState::Idle {
-            return Err(ScreenCaptureError::Busy);
-        }
-        *s = ScreenCaptureState::Recording;
-        Ok(())
+        self.transition(
+            ScreenCaptureState::Idle,
+            ScreenCaptureState::Recording,
+            ScreenCaptureError::Busy,
+        )
     }
 
     fn stop_recording(&self) -> Result<(), ScreenCaptureError> {
-        let mut s = self.state.lock().expect("lock state");
-        if *s != ScreenCaptureState::Recording {
-            return Err(ScreenCaptureError::NotRecording);
-        }
-        *s = ScreenCaptureState::Finalizing;
-        Ok(())
+        self.transition(
+            ScreenCaptureState::Recording,
+            ScreenCaptureState::Finalizing,
+            ScreenCaptureError::NotRecording,
+        )
     }
 }
 
