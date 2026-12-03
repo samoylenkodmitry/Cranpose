@@ -360,6 +360,7 @@ impl TextResources {
 
         // The draws queued so far bind the full atlas: the glyphs they placed
         // reach it before a new atlas takes its place.
+        let prev_size = self.glyph_atlas.size();
         self.flush_glyph_uploads(upload);
         self.glyph_atlas.reset(
             &upload.pipelines.device,
@@ -369,45 +370,48 @@ impl TextResources {
                 linear: &upload.pipelines.image_linear_sampler,
             },
         );
+        let (generation, next_size) = (self.glyph_atlas.generation(), self.glyph_atlas.size());
+        log::warn!("[text-glyph-atlas] reset gen={generation} {prev_size}->{next_size}");
         Err("text glyph atlas filled and was reset".to_string())
     }
 
     /// The atlas entries of a run's drawing glyphs: of `cached_glyph_run`,
-    /// which holds only those, or of the drawing glyphs of `collected_run`,
-    /// a run just collected, whose new glyphs are uploaded here.
+    /// which holds only those, or of `collected_run`, retrying once if the
+    /// atlas fills and grows mid-run.
     fn prepare_text_glyph_entries(
         &mut self,
         run_key: TextGlyphRunCacheKey,
-        atlas_generation: u64,
         cached_glyph_run: Option<&RunGlyphs>,
         collected_run: &[AtlasGlyph],
         entries: &mut Vec<GlyphAtlasEntry>,
         upload: &mut FrameUploads<'_>,
     ) -> Result<Rc<[GlyphAtlasEntry]>, String> {
-        entries.clear();
-        let mut seen = RunAtlasEntries::new();
-        if let Some(glyph_run) = cached_glyph_run {
-            for glyph in glyph_run.iter() {
-                entries.push(
-                    seen.entry((&mut *self, &mut *upload), &glyph, |text, upload| {
-                        text.glyph_atlas_entry_for(&glyph, upload)
-                    })?,
-                );
-            }
-        } else {
-            for glyph in collected_run {
-                entries.push(
-                    seen.entry((&mut *self, &mut *upload), glyph, |text, upload| {
-                        text.glyph_atlas_entry_for(glyph, upload)
-                    })?,
-                );
+        for attempt in 0..2 {
+            let gen_before = self.glyph_atlas.generation();
+            entries.clear();
+            let mut seen = RunAtlasEntries::new();
+            let mut place = |glyph: &AtlasGlyph| {
+                entries.push(seen.entry((&mut *self, &mut *upload), glyph, |t, u| {
+                    t.glyph_atlas_entry_for(glyph, u)
+                })?);
+                Ok(())
+            };
+            let filled = match cached_glyph_run {
+                Some(run) => run.iter().try_for_each(|glyph| place(&glyph)),
+                None => collected_run.iter().try_for_each(place),
+            };
+            match filled {
+                Ok(()) => break,
+                Err(_) if attempt == 0 && self.glyph_atlas.generation() != gen_before => {
+                    self.item_cache.sync_atlas(self.glyph_atlas.generation());
+                }
+                Err(error) => return Err(error),
             }
         }
-
         let entries = self.spare_entries.filled(entries);
         if let Some(cached) = self.glyph_run_cache.get_mut(&run_key) {
             cached.atlas_entries = Some(Rc::clone(&entries));
-            cached.atlas_generation = atlas_generation;
+            cached.atlas_generation = self.glyph_atlas.generation();
         }
         Ok(entries)
     }
@@ -726,7 +730,6 @@ impl TextResources {
             None => {
                 let Ok(entries) = self.prepare_text_glyph_entries(
                     run_key,
-                    self.glyph_atlas.generation(),
                     run.cached.then_some(&run.glyphs),
                     collected_run,
                     generated_entries,

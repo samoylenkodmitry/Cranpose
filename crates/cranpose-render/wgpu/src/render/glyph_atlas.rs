@@ -20,7 +20,7 @@ use crate::{
 
 const MAX_TEXT_GLYPH_ATLAS_ITEMS: usize = 8192;
 
-pub(super) const TEXT_GLYPH_ATLAS_MIN_SIZE: u32 = 512;
+pub(super) const TEXT_GLYPH_ATLAS_MIN_SIZE: u32 = 1024;
 
 const TEXT_GLYPH_ATLAS_MAX_SIZE: u32 = 4096;
 

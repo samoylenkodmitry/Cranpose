@@ -357,6 +357,7 @@ define_class!(
                 // The board left its surface when it hid; the layout makes one again.
                 session.view.setNeedsLayout();
             });
+            self.hold_height();
             self.start_frames();
             with_keyboard(|keyboard| keyboard.set_visible(true));
         }
@@ -426,7 +427,7 @@ impl KeyboardController {
             return;
         };
         let screen = main_screen(self.mtm()).bounds().size;
-        let Some(height) = with_keyboard(|keyboard| {
+        let Some(requested) = with_keyboard(|keyboard| {
             keyboard.height(Size {
                 width: screen.width as f32,
                 height: screen.height as f32,
@@ -434,22 +435,33 @@ impl KeyboardController {
         }) else {
             return;
         };
+        let max_ios = (screen.height as f32 * 0.48).max(210.0);
+        let height = requested.clamp(170.0, max_ios);
+        let allows_self_sizing: bool =
+            unsafe { msg_send![&*root, respondsToSelector: sel!(setAllowsSelfSizing:)] };
+        if allows_self_sizing {
+            let _: () = unsafe { msg_send![&*root, setAllowsSelfSizing: true] };
+        }
         with_own_session(self, |session| {
-            if let Some(existing) = session.height.as_ref()
-                && (existing.constant() - f64::from(height)).abs() < 0.5
-            {
+            if let Some(existing) = session.height.as_ref() {
+                if (existing.constant() - f64::from(height)).abs() < 0.5 && existing.isActive() {
+                    return;
+                }
+                existing.setConstant(f64::from(height));
+                existing.setActive(true);
+                root.setNeedsLayout();
                 return;
-            }
-            if let Some(old) = session.height.take() {
-                old.setActive(false);
             }
             let constraint = root
                 .heightAnchor()
                 .constraintEqualToConstant(f64::from(height));
-            // UILayoutPriorityDefaultHigh.
-            constraint.setPriority(750.0);
+            // Just below UILayoutPriorityRequired (1000) so UIKit honours our
+            // height over its default 224 pt fallback without asserting during
+            // host transition animations.
+            constraint.setPriority(999.0);
             constraint.setActive(true);
             session.height = Some(constraint);
+            root.setNeedsLayout();
         });
     }
 
