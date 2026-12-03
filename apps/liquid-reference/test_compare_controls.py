@@ -72,6 +72,18 @@ class ControlComparisonTests(unittest.TestCase):
     def test_navigation_comparison_includes_the_large_title(self):
         self.check_region("control-nav-bar-light-0", (24, 130), (0, 60, 402, 250))
 
+    def test_scroll_edge_comparison_includes_status_bar_icons_and_excludes_clock(self):
+        self.check_region("control-scroll-edge-dark-solid-0", (320, 25), (0, 0, 402, 170))
+        a = self.capture(self.root / "clock-native", case="control-scroll-edge-dark-solid-0")
+        b = self.capture(self.root / "clock-cranpose", case="control-scroll-edge-dark-solid-0")
+        with Image.open(b / "capture.png") as image:
+            changed = image.copy()
+        changed.putpixel((70, 25), (0, 0, 0, 255))
+        changed.save(b / "capture.png")
+        row = compare(a, b, self.root / "clock-comparison")[0]
+        self.assertEqual(row["unequal_pixels"], 0)
+        self.assertEqual(row["excluded_points"], [(40, 10, 110, 45)])
+
     def test_duplicate_or_failed_captures_are_rejected(self):
         directory = self.capture(self.root / "native")
         manifest_path = directory / "manifest.json"
