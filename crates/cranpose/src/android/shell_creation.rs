@@ -1,9 +1,19 @@
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, num::NonZeroU32, rc::Rc, sync::Arc, time::Duration};
 
 use cranpose_app_shell::{AppShell, DisplayScale, default_root_key};
-use cranpose_render_wgpu::WgpuRenderer;
+use cranpose_render_wgpu::{FreshFillLimit, WgpuRenderer};
 
 use super::event_loop::{GpuResources, ShellInputs, android_platform_env};
+
+// Paces cold Pass-0 offscreen fills to 1 per Vulkan submit on Android GPUs
+// (e.g. Adreno 650) so heavy ray-marched offscreen layers never combine into a
+// >3 s KGSL hardware watchdog hang (`errno 35` / device lost). Warm disk-cached
+// starts upload straight from `.pixels` with 0 fresh fills.
+pub(super) const ANDROID_FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFillLimit {
+    fills: NonZeroU32::new(1).unwrap(),
+    span: Duration::from_millis(16),
+    idle_bytes: 24 * 1024 * 1024,
+});
 
 pub(super) fn create<F: FnMut() + 'static>(
     renderer: WgpuRenderer,
@@ -42,6 +52,9 @@ pub(super) fn create<F: FnMut() + 'static>(
         },
     );
     shell.set_semantics_enabled(true);
+    shell
+        .renderer()
+        .set_fresh_fill_limit(ANDROID_FRESH_FILL_LIMIT);
     crate::accessibility::install_inspector(&mut shell, inputs.settings.developer_inspector);
     shell.set_safe_area(android_platform_env().safe_area());
     let tv =

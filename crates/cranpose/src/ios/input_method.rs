@@ -435,6 +435,11 @@ impl KeyboardController {
             return;
         };
         with_own_session(self, |session| {
+            if let Some(existing) = session.height.as_ref()
+                && (existing.constant() - f64::from(height)).abs() < 0.5
+            {
+                return;
+            }
             if let Some(old) = session.height.take() {
                 old.setActive(false);
             }
@@ -811,9 +816,15 @@ pub(crate) fn hide() {
 }
 
 pub(crate) fn request_height_update() {
-    if let Some(controller) = current_controller() {
-        controller.hold_height();
-    }
+    // Dispatch asynchronously on the main queue: `request_height_update` is
+    // commonly triggered from a `LaunchedEffect` inside `KeyboardState::frame()`
+    // while `self.host` is mutably borrowed, and updating Auto Layout constraints
+    // synchronously can re-enter `layoutSubviews` -> `surface_changed()`.
+    DispatchQueue::main().exec_async(|| {
+        if let Some(controller) = current_controller() {
+            controller.hold_height();
+        }
+    });
 }
 
 pub(crate) fn open_url(url: &str) -> bool {
