@@ -8,6 +8,52 @@ use std::sync::{
 
 use crate::frame_packet::SceneMotion;
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+static JOBS_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[doc(hidden)]
+pub fn background_compiles_in_flight() -> usize {
+    JOBS_IN_FLIGHT.load(Ordering::Acquire)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn note_jobs_queued(
+    #[cfg_attr(
+        not(feature = "test-support"),
+        expect(unused_variables, reason = "only test-support tracks queued job count")
+    )]
+    count: usize,
+) {
+    #[cfg(feature = "test-support")]
+    JOBS_IN_FLIGHT.fetch_add(count, Ordering::AcqRel);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn note_jobs_skipped(
+    #[cfg_attr(
+        not(feature = "test-support"),
+        expect(unused_variables, reason = "only test-support tracks queued job count")
+    )]
+    count: usize,
+) {
+    #[cfg(feature = "test-support")]
+    if count > 0 {
+        JOBS_IN_FLIGHT.fetch_sub(count, Ordering::AcqRel);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct FinishInFlight;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for FinishInFlight {
+    fn drop(&mut self) {
+        #[cfg(feature = "test-support")]
+        JOBS_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Tells a renderer that drew a placeholder when a pipeline lands, so it
 /// draws again with the pipeline instead of the placeholder.
 #[cfg(not(target_arch = "wasm32"))]
@@ -353,17 +399,23 @@ struct Workers {
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for Workers {
     fn drop(&mut self) {
-        let skipped = {
+        let (skipped_queued, skipped) = {
             let mut queues = self.pool.queues();
             queues.closed = true;
+            let skipped_queued =
+                queues.stand_ins.len() + queues.demanded.len() + queues.warm_up.len();
             (
-                std::mem::take(&mut queues.stand_ins),
-                std::mem::take(&mut queues.demanded),
-                std::mem::take(&mut queues.warm_up),
-                std::mem::take(self.later.get_mut().unwrap_or_else(PoisonError::into_inner)),
+                skipped_queued,
+                (
+                    std::mem::take(&mut queues.stand_ins),
+                    std::mem::take(&mut queues.demanded),
+                    std::mem::take(&mut queues.warm_up),
+                    std::mem::take(self.later.get_mut().unwrap_or_else(PoisonError::into_inner)),
+                ),
             )
         };
         drop(skipped);
+        note_jobs_skipped(skipped_queued);
         self.pool.queued.notify_all();
         let finished = self
             .finished
@@ -399,6 +451,7 @@ fn spawn_thread(
         .spawn(move || {
             crate::render::mark_thread_off_frame();
             while let Some(job) = pool.take(role) {
+                let _in_flight = FinishInFlight;
                 crate::apple_pool::drain_after(job);
                 landing.after_build();
             }
@@ -637,10 +690,12 @@ impl PipelineCompiler {
             if later.is_empty() {
                 return;
             }
+            let count = later.len();
             workers
                 .landing
                 .queued
-                .fetch_add(later.len() as u64, Ordering::AcqRel);
+                .fetch_add(count as u64, Ordering::AcqRel);
+            note_jobs_queued(count);
             workers.pool.queues().warm_up.extend(later.drain(..));
             drop(later);
             workers.pool.queued.notify_all();
@@ -703,6 +758,7 @@ impl PipelineCompiler {
                 return;
             }
             workers.landing.queued.fetch_add(1, Ordering::AcqRel);
+            note_jobs_queued(1);
             let job: Job = if lane == CompileLane::StandIn {
                 let landed = StandInLanded(Arc::clone(&workers.pool));
                 Box::new(move || {

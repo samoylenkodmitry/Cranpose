@@ -276,16 +276,20 @@ impl TextProxyCursor for MockProxy {
         let oob = target < 0 || target > self.units.len() as isize;
         if oob {
             if !ignore_oob {
-                let clamped = target.clamp(0, self.units.len() as isize) as usize;
+                let clamped = usize::try_from(target.clamp(0, self.units.len() as isize))
+                    .expect("clamped target is non-negative");
                 self.host_pos.set(clamped);
             }
         } else {
-            self.host_pos.set(target as usize);
+            self.host_pos
+                .set(usize::try_from(target).expect("in-bounds target is non-negative"));
         }
         // Synchronously slice only inside the locally cached window, matching UIKit.
-        let local_next = (self.local_pos.get() as isize + offset_utf16)
-            .clamp(self.vis_start.get() as isize, self.vis_end.get() as isize)
-            as usize;
+        let local_next = usize::try_from(
+            (self.local_pos.get() as isize + offset_utf16)
+                .clamp(self.vis_start.get() as isize, self.vis_end.get() as isize),
+        )
+        .expect("clamped local position is non-negative");
         self.local_pos.set(local_next);
         if !(oob && drop_oob_ack) {
             self.xpc_dirty.set(true);

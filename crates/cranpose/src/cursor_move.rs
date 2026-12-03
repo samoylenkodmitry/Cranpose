@@ -493,7 +493,7 @@ fn dispatch_horizontal_right(
     snap: CursorSnapshot,
     offset: i32,
 ) {
-    let steps = offset as usize;
+    let steps = usize::try_from(offset).unwrap_or(0);
     nav.at_bof_char = false;
     nav.at_top_line = false;
     if snap.after.is_empty() {

@@ -1107,18 +1107,19 @@ pub(crate) fn wait_for_background_compiler_idle() {
     let mut seen = cranpose_render_wgpu::pipelines_created_off_frame();
     let mut quiet_since = std::time::Instant::now();
     loop {
-        std::thread::sleep(Duration::from_millis(50));
+        let pending = cranpose_render_wgpu::background_compiles_in_flight();
         let now = cranpose_render_wgpu::pipelines_created_off_frame();
-        if now != seen {
+        if pending > 0 || now != seen {
             seen = now;
             quiet_since = std::time::Instant::now();
-        } else if quiet_since.elapsed() >= Duration::from_secs(1) {
+        } else if quiet_since.elapsed() >= Duration::from_millis(100) {
             return;
         }
         assert!(
             std::time::Instant::now() < deadline,
             "the background compiler never went idle"
         );
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 

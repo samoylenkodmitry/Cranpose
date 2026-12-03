@@ -20,6 +20,7 @@ mod frame;
 mod geometry;
 mod idle_pool;
 mod kept_pixels;
+#[cfg(not(target_arch = "wasm32"))]
 mod kept_pixels_file;
 mod layer_cache;
 mod renderer_impl;
@@ -114,8 +115,6 @@ pub use gpu_stats::{
 };
 pub use gpu_target::{AtlasViewportBounds, GpuTarget, optional_device_features};
 pub use initial_present::{clear_to_background, clear_to_default_background};
-#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-pub use inline_present_runtime::InlinePresentRuntime;
 use pipeline_compiler::PipelineCompilation;
 #[cfg(not(target_arch = "wasm32"))]
 use present_handle::PresentHandle;
@@ -132,9 +131,12 @@ pub use render::{
 pub use scene::{HitRegion, Scene};
 pub use scene_pass::SCENE_DEPTH_FORMAT;
 pub use shared_shader::{shader_stages_flattened, shader_stages_folded};
-#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-pub use test_target::TestImages;
 pub use text_system::WgpuTextSystem;
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+pub use {
+    inline_present_runtime::InlinePresentRuntime, pipeline_compiler::background_compiles_in_flight,
+    test_target::TestImages,
+};
 
 /// Why a [`WgpuRenderer`] call failed.
 #[derive(Debug)]

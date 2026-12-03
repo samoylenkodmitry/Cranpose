@@ -103,7 +103,9 @@ fn cold_glyphs_show_before_all_runtime_shaders_compile() {
     let frame = support::capture_graph(&mut renderer, &scene, WIDTH, HEIGHT);
     let bright_glyph_pixels = frame
         .pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| px[0] > 180 && px[1] > 180 && px[2] > 180)
         .count();
     assert!(
