@@ -118,30 +118,36 @@ pub(crate) fn winit_view(window: &dyn Window) -> Option<Retained<UIView>> {
 }
 
 pub(crate) fn hold_window(window: Arc<dyn Window>) {
-    super::host::hold_window(Arc::clone(&window));
-    let Some(ui_window) = winit_view(&*window).and_then(|view| view.window()) else {
-        return;
-    };
-    crate::thread_state::with(|state| *state.ios.window.borrow_mut() = Some(ui_window));
-    link();
+    if let Some(ui_window) = winit_view(&*window).and_then(|view| view.window()) {
+        crate::thread_state::with(|state| *state.ios.window.borrow_mut() = Some(ui_window));
+        link();
+    }
+    super::host::hold_window(window);
 }
 
 fn link() {
     if MainThreadMarker::new().is_none() {
         return;
     }
-    crate::thread_state::with(|state| {
+    let linked = crate::thread_state::with(|state| {
         let scene_borrow = state.ios.window_scene.borrow();
         let Some(scene) = scene_borrow.as_ref() else {
-            return;
+            return false;
         };
         let window_borrow = state.ios.window.borrow();
         let Some(window) = window_borrow.as_ref() else {
-            return;
+            return false;
         };
         if window.windowScene().is_none() {
             window.setWindowScene(Some(scene));
             window.makeKeyAndVisible();
+            return true;
         }
+        false
     });
+    if linked {
+        // Winit creates and shows its UIWindow before UIKit connects the
+        // UIWindowScene, so earlier status bar updates reached no scene.
+        super::host::refresh_system_bar_icons();
+    }
 }

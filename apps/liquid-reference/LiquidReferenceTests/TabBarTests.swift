@@ -218,7 +218,7 @@ class NativeControlTests: ReferenceUITests {
         app.terminate()
     }
 
-    private func launchControl(_ component: String, scheme: String = "light", backdrop: String = "solid", value: String = "0") -> XCUIApplication {
+    func launchControl(_ component: String, scheme: String = "light", backdrop: String = "solid", value: String = "0") -> XCUIApplication {
         let app = XCUIApplication(bundleIdentifier: bundleIdentifier)
         app.launchEnvironment["REFERENCE_COMPONENT"] = component
         app.launchEnvironment["REFERENCE_VALUE"] = value
@@ -354,6 +354,74 @@ class NativeControlTests: ReferenceUITests {
     }
 
     func testDate() { captureStates("date", values: ["0"]) }
+
+    func testStatusBarIcons() throws {
+        // On a mid-gray backdrop both white (light) and black (dark) status bar
+        // glyphs stand out from the background, so neither can match by hiding.
+        for (scheme, expectLight) in [("dark", true), ("light", false)] {
+            let app = launchControl("button", scheme: scheme, backdrop: "gray-0.5")
+            Thread.sleep(forTimeInterval: 0.5)
+            try assertStatusBarGlyphs(in: app, expectLight: expectLight, label: scheme)
+            capture("status-bar-\(scheme)", app: app)
+            app.terminate()
+        }
+    }
+
+    func assertStatusBarGlyphs(in app: XCUIApplication, expectLight: Bool, label: String) throws {
+        let image = try XCTUnwrap(app.screenshot().image.cgImage)
+        let data = try XCTUnwrap(image.dataProvider?.data) as Data
+        XCTAssertEqual(image.bitsPerComponent, 8)
+        XCTAssertTrue([24, 32].contains(image.bitsPerPixel))
+        let stride = image.bitsPerPixel / 8
+        let firstAlpha = [CGImageAlphaInfo.first, .premultipliedFirst, .noneSkipFirst].contains(image.alphaInfo)
+        let little = image.bitmapInfo.contains(.byteOrder32Little)
+        let colorStart = stride == 4 && firstAlpha != little ? 1 : 0
+        let scale = CGFloat(image.width) / app.frame.width
+        let regions: [(String, CGRect)] = [
+            ("clock", CGRect(x: 40, y: 10, width: 70, height: 35)),
+            ("indicators", CGRect(x: 275, y: 10, width: 110, height: 35)),
+        ]
+        for (regionName, rect) in regions {
+            let left = max(0, Int(rect.minX * scale))
+            let right = min(image.width, Int(rect.maxX * scale))
+            let top = max(0, Int(rect.minY * scale))
+            let bottom = min(image.height, Int(rect.maxY * scale))
+            var lightPixels = 0
+            var darkPixels = 0
+            for y in top..<bottom {
+                for x in left..<right {
+                    let offset = y * image.bytesPerRow + x * stride + colorStart
+                    let c0 = data[offset]
+                    let c1 = data[offset + 1]
+                    let c2 = data[offset + 2]
+                    if c0 > 200 && c1 > 200 && c2 > 200 {
+                        lightPixels += 1
+                    } else if c0 < 60 && c1 < 60 && c2 < 60 {
+                        darkPixels += 1
+                    }
+                }
+            }
+            if expectLight {
+                XCTAssertGreaterThan(
+                    lightPixels, 50,
+                    "\(label) \(regionName): expected light status bar glyphs, got light=\(lightPixels) dark=\(darkPixels)"
+                )
+                XCTAssertEqual(
+                    darkPixels, 0,
+                    "\(label) \(regionName): expected no dark status bar glyphs, got light=\(lightPixels) dark=\(darkPixels)"
+                )
+            } else {
+                XCTAssertGreaterThan(
+                    darkPixels, 50,
+                    "\(label) \(regionName): expected dark status bar glyphs, got light=\(lightPixels) dark=\(darkPixels)"
+                )
+                XCTAssertEqual(
+                    lightPixels, 0,
+                    "\(label) \(regionName): expected no light status bar glyphs, got light=\(lightPixels) dark=\(darkPixels)"
+                )
+            }
+        }
+    }
 
     private func captureStates(_ component: String, values: [String]) {
         for scheme in ["light", "dark"] {
@@ -522,6 +590,35 @@ class NativeControlTests: ReferenceUITests {
 @MainActor
 final class CranposeControlTests: NativeControlTests {
     override var bundleIdentifier: String { "io.cranpose.liquid-cranpose" }
+
+    func testStatusBarIconsLiveSwitch() throws {
+        let app = launchControl("status-bar", scheme: "dark", backdrop: "gray-0.5")
+        Thread.sleep(forTimeInterval: 0.5)
+        try assertStatusBarGlyphs(in: app, expectLight: true, label: "initial-light")
+
+        let darkButton = app.buttons["Dark icons"].firstMatch
+        XCTAssertTrue(darkButton.waitForExistence(timeout: 5))
+        darkButton.tap()
+        Thread.sleep(forTimeInterval: 0.5)
+        try assertStatusBarGlyphs(in: app, expectLight: false, label: "switched-dark")
+
+        let lightButton = app.buttons["Light icons"].firstMatch
+        XCTAssertTrue(lightButton.waitForExistence(timeout: 5))
+        lightButton.tap()
+        Thread.sleep(forTimeInterval: 0.5)
+        try assertStatusBarGlyphs(in: app, expectLight: true, label: "switched-light")
+
+        darkButton.tap()
+        Thread.sleep(forTimeInterval: 0.5)
+        try assertStatusBarGlyphs(in: app, expectLight: false, label: "before-worker-light")
+
+        let workerButton = app.buttons["Worker light"].firstMatch
+        XCTAssertTrue(workerButton.waitForExistence(timeout: 5))
+        workerButton.tap()
+        Thread.sleep(forTimeInterval: 0.5)
+        try assertStatusBarGlyphs(in: app, expectLight: true, label: "worker-light")
+        app.terminate()
+    }
 }
 
 @MainActor

@@ -13,9 +13,8 @@ VISIBLE_DIFFERENCE = 8
 
 # The native popover of each `confirmation` source value grown by 45 points,
 # and kept below the status bar.
-# The status bar's clock and icons, in points: the clock's minutes differ
-# between captures, and the twin's icons do not follow its scheme.
-STATUS_BAR_GLYPHS = [(40, 10, 110, 45), (275, 10, 385, 45)]
+# The status bar's clock, in points: its minutes differ between captures.
+STATUS_BAR_CLOCK = [(40, 10, 110, 45)]
 CONFIRMATION_REGIONS = {"0": (36, 199, 366, 474), "1": (23, 60, 366, 315), "2": (36, 587, 379, 840)}
 
 
@@ -106,7 +105,7 @@ def compare(native, cranpose, output, native_extra=(), cranpose_extra=(), prefix
             crop = tuple(round(coordinate * scale) for coordinate in region)
             a = a.convert("RGBA").crop(crop)
             b = b.convert("RGBA").crop(crop)
-            excluded = STATUS_BAR_GLYPHS if region[1] < 45 else []
+            excluded = STATUS_BAR_CLOCK if region[1] < 45 else []
             for rect in excluded:
                 box = tuple(round((coordinate - region[index % 2]) * scale) for index, coordinate in enumerate(rect))
                 b.paste(a.crop(box), box[:2])

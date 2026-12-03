@@ -45,6 +45,7 @@ pub(crate) enum Control {
     Sheet,
     Refresh,
     Date,
+    StatusBar,
 }
 
 // The names shared with the native app's `REFERENCE_COMPONENT`.
@@ -86,6 +87,7 @@ const NAMES: &[(&str, Control)] = &[
     ("sheet", Control::Sheet),
     ("refresh", Control::Refresh),
     ("date", Control::Date),
+    ("status-bar", Control::StatusBar),
 ];
 
 impl Control {
@@ -216,6 +218,7 @@ fn ControlContent(control: Control, initial: f32, activations: cranpose::Mutable
         Control::Sheet => ReferenceSheet(initial as usize == 1),
         Control::Refresh => ReferenceRefresh(),
         Control::Date => ReferenceDate(),
+        Control::StatusBar => ReferenceStatusBar(),
         _ => ReferenceSurface(control, initial, activations),
     }
 }
@@ -913,6 +916,44 @@ fn ReferenceTile(label: &'static str, size: Size, fill: Color, radius: f32) {
             let mut style = liquid_typography().body;
             style.span_style.color = Some(Color::WHITE);
             Text(label, Modifier::empty(), style);
+        },
+    );
+}
+
+#[composable]
+fn ReferenceStatusBar() {
+    let icons = rememberMutableStateOf(|| cranpose::SystemBarIcons::Light);
+    cranpose::SystemBarAppearance(icons.get());
+    cranpose::widgets::Column(
+        Modifier::empty(),
+        cranpose::widgets::ColumnSpec::default()
+            .vertical_arrangement(cranpose::LinearArrangement::SpacedBy(16.0)),
+        move || {
+            ReferenceButton(
+                "Light icons",
+                GlassButtonSpec::glass().with_size(GlassButtonSize::Large),
+                move || {
+                    icons.set(cranpose::SystemBarIcons::Light);
+                },
+            );
+            ReferenceButton(
+                "Dark icons",
+                GlassButtonSpec::glass().with_size(GlassButtonSize::Large),
+                move || {
+                    icons.set(cranpose::SystemBarIcons::Dark);
+                },
+            );
+            ReferenceButton(
+                "Worker light",
+                GlassButtonSpec::glass().with_size(GlassButtonSize::Large),
+                || {
+                    drop(std::thread::spawn(|| {
+                        if let Some(host) = cranpose::host_controller() {
+                            host.set_system_bar_icons(cranpose::SystemBarIcons::Light);
+                        }
+                    }));
+                },
+            );
         },
     );
 }

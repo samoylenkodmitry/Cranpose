@@ -46,6 +46,8 @@
     <true/>
     <key>CADisableMinimumFrameDurationOnPhone</key>
     <true/>
+    <key>UIViewControllerBasedStatusBarAppearance</key>
+    <true/>
     <key>MinimumOSVersion</key>
     <string>13.0</string>
     <key>UIDeviceFamily</key>
