@@ -43,7 +43,7 @@ struct ShadedSurface {
 }
 
 struct ShadedVaryings {
-    @builtin(position) clip_position: vec4<f32>,
+    @invariant @builtin(position) clip_position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) position: vec3<f32>,
     @location(2) normal: vec3<f32>,
@@ -103,7 +103,24 @@ fn mesh_shaded_shadowed_fs(input: ShadedVaryings) -> @location(0) vec4<f32> {
     if (color.a < 1.0 / 255.0) {
         discard;
     }
-    let visibility = shadow_visibility(input.light_position, input.clip_position.xy);
+    var visibility = 1.0;
+    if (shaded.light.w >= 0.0) {
+        visibility = shadow_visibility_hard(input.light_position);
+    }
+    return shade(shaded_surface(input, color, visibility)) * (mesh.params.x * coverage);
+}
+
+@fragment
+fn mesh_shaded_shadowed_soft_fs(input: ShadedVaryings) -> @location(0) vec4<f32> {
+    let coverage = outline_coverage(input.uv);
+    let color = content_color(input.uv);
+    if (color.a < 1.0 / 255.0) {
+        discard;
+    }
+    var visibility = 1.0;
+    if (shaded.light.w >= 0.0) {
+        visibility = shadow_visibility_soft(input.light_position, input.clip_position.xy);
+    }
     return shade(shaded_surface(input, color, visibility)) * (mesh.params.x * coverage);
 }
 

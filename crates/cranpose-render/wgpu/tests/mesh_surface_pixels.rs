@@ -1849,3 +1849,102 @@ fn a_sheet_whose_outline_is_its_texture_edge_draws_a_smooth_outline() {
         "with four samples the outline still fades over its pixels: {sampled}"
     );
 }
+
+const TRANSLUCENT_SHADED_WGSL: &str = r"
+fn shade(surface: ShadedSurface) -> vec4<f32> {
+    return vec4<f32>(0.5, 0.0, 0.0, 0.5);
+}
+";
+
+const OPAQUE_SHADED_WGSL: &str = r"
+fn shade(surface: ShadedSurface) -> vec4<f32> {
+    return vec4<f32>(surface.color.rgb * (surface.ambient + (1.0 - surface.ambient) * surface.lit), surface.color.a);
+}
+";
+
+#[composable]
+fn SoftShadowPrepassScene() {
+    static TRANSLUCENT: OnceLock<Arc<str>> = OnceLock::new();
+    static OPAQUE: OnceLock<Arc<str>> = OnceLock::new();
+    let (plane, sphere) = meshes();
+    Scene(120.0, move || {
+        // Caster so the scene uses the soft-shadow path with opaque depth pre-pass.
+        Surface(
+            Arc::clone(&sphere),
+            Mat4::scaling(Vec3::new(60.0, 60.0, 60.0))
+                .then(&Mat4::translation(Vec3::new(-400.0, -250.0, 100.0))),
+            (Material::Lit, true, Color(1.0, 1.0, 1.0, 1.0)),
+        );
+        // Far opaque blue shaded wall across the scene.
+        Surface(
+            Arc::clone(&plane),
+            panel((2000.0, 1500.0), Vec3::new(0.0, 0.0, 600.0)),
+            (
+                shaded_of(&OPAQUE, OPAQUE_SHADED_WGSL),
+                false,
+                Color(0.0, 0.0, 1.0, 1.0),
+            ),
+        );
+        // Left: translucent shaded surface (does not preserve alpha) must reveal the blue wall.
+        Surface(
+            Arc::clone(&plane),
+            panel((220.0, 220.0), Vec3::new(-220.0, 0.0, 300.0)),
+            (
+                shaded_of(&TRANSLUCENT, TRANSLUCENT_SHADED_WGSL),
+                false,
+                Color(1.0, 1.0, 1.0, 1.0),
+            ),
+        );
+        // Middle: opaque green shaded surface (preserves alpha) must hide the blue wall.
+        Surface(
+            Arc::clone(&plane),
+            panel((220.0, 220.0), Vec3::new(0.0, 0.0, 300.0)),
+            (
+                shaded_of(&OPAQUE, OPAQUE_SHADED_WGSL),
+                false,
+                Color(0.0, 1.0, 0.0, 1.0),
+            ),
+        );
+        // Right: translucent layer-alpha lit surface in front of the shaded wall must reveal blue.
+        let right_plane = Arc::clone(&plane);
+        Box(
+            Modifier::empty()
+                .required_size(Size::new(64.0, 64.0))
+                .graphics_layer_block(|layer| layer.alpha = 0.5)
+                .mesh_surface(move || MeshSurface {
+                    mesh: Arc::clone(&right_plane),
+                    transform: panel((220.0, 220.0), Vec3::new(220.0, 0.0, 300.0)),
+                    material: Material::Lit,
+                    casts_shadow: false,
+                    solid: true,
+                })
+                .background(Color(1.0, 0.0, 0.0, 1.0)),
+            BoxSpec::default(),
+            || {},
+        );
+    });
+}
+
+#[test]
+fn soft_shadow_prepass_hides_behind_opaque_shaded_and_reveals_behind_translucent() {
+    for samples in [Multisample::Off, Multisample::X4] {
+        let Some(frame) = capture_with(SoftShadowPrepassScene, samples) else {
+            return;
+        };
+        let left = pixel_at(&frame, Vec3::new(-220.0, 0.0, 300.0));
+        assert!(
+            left[0] > 90 && left[2] > 90,
+            "translucent shaded surface ({samples:?}) reveals the blue wall behind it: {left:?}"
+        );
+        let middle = pixel_at(&frame, Vec3::new(0.0, 0.0, 300.0));
+        assert!(
+            middle[1] > 180 && middle[2] < 30,
+            "opaque shaded surface ({samples:?}) hides the blue wall behind it: {middle:?}"
+        );
+        let right = pixel_at(&frame, Vec3::new(220.0, 0.0, 300.0));
+        assert!(
+            right[0] > 80 && right[2] > 80,
+            "layer-alpha lit surface ({samples:?}) reveals the blue shaded wall behind it: {right:?}"
+        );
+    }
+}

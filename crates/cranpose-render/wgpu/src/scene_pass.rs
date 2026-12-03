@@ -21,7 +21,7 @@ use crate::{
     idle_pool::{IDLE_FRAMES, IdlePool},
     pipeline_compiler::CompilerSend,
     render::{DEPTH_FORMAT, create_render_pipeline_logged},
-    shader_cache::{create_shaded_shader_module, create_volume_shader_module},
+    shader_cache::{BuiltAppShader, create_shaded_shader_module, create_volume_shader_module},
     shaders,
     shared_shader::SharedShader,
 };
@@ -198,45 +198,33 @@ impl Default for ScenePass {
 /// Which of the scene pipelines a draw takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScenePipeline {
-    /// Surfaces of a scene without shadows.
     Plain,
-    /// Surfaces that read the scene's shadow map.
     Shadowed,
-    /// Casters drawn into the shadow map.
+    ShadowedSoft,
     Shadow,
-    /// Glass, which reads the page behind it.
     Glass,
-    /// Glow, added onto the page without hiding what lies behind it.
     Glow,
-    /// The depth of the surfaces that are not glass, again, in the pass that
-    /// draws glass after the copy it reads.
     Depth,
-    /// A portal's window, marked in the stencil where it shows.
+    OpaqueDepth,
     WindowMark,
-    /// The depth inside a portal's window, cleared to the far plane.
     WindowClear,
-    /// A portal's window, its depth written again and its mark taken back.
     WindowRestore,
-    /// Surfaces in a portal's space, inside its window and beyond its plane.
     Portal,
-    /// Glow in a portal's space, added inside its window beyond its plane.
     PortalGlow,
-    /// The depth of the surfaces in a portal's space that are not glass,
-    /// again, for the pass that draws glass.
     PortalDepth,
-    /// Glass in a portal's space, inside its window beyond its plane.
     PortalGlass,
 }
 
 impl ScenePipeline {
-    /// Every scene pipeline.
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::Plain,
         Self::Shadowed,
+        Self::ShadowedSoft,
         Self::Shadow,
         Self::Glass,
         Self::Glow,
         Self::Depth,
+        Self::OpaqueDepth,
         Self::WindowMark,
         Self::WindowClear,
         Self::WindowRestore,
@@ -246,8 +234,6 @@ impl ScenePipeline {
         Self::PortalGlass,
     ];
 
-    // The label a launch records the pipeline of `samples` under. The
-    // shadow map takes one sample, so no pass asks for its pipeline of four.
     fn record_label(self, samples: Multisample) -> &'static str {
         let labels = match self {
             Self::Plain => ["scene/mesh-surface", "scene/mesh-surface-x4"],
@@ -255,10 +241,15 @@ impl ScenePipeline {
                 "scene/mesh-surface-shadowed",
                 "scene/mesh-surface-shadowed-x4",
             ],
+            Self::ShadowedSoft => [
+                "scene/mesh-surface-shadowed-soft",
+                "scene/mesh-surface-shadowed-soft-x4",
+            ],
             Self::Shadow => ["scene/mesh-shadow", "scene/mesh-shadow-x4"],
             Self::Glass => ["scene/mesh-glass", "scene/mesh-glass-x4"],
             Self::Glow => ["scene/mesh-glow", "scene/mesh-glow-x4"],
             Self::Depth => ["scene/mesh-depth", "scene/mesh-depth-x4"],
+            Self::OpaqueDepth => ["scene/mesh-opaque-depth", "scene/mesh-opaque-depth-x4"],
             Self::WindowMark => ["scene/window-mark", "scene/window-mark-x4"],
             Self::WindowClear => ["scene/window-clear", "scene/window-clear-x4"],
             Self::WindowRestore => ["scene/window-restore", "scene/window-restore-x4"],
@@ -283,7 +274,6 @@ impl ScenePipeline {
         }
     }
 
-    /// The pipeline's label and its vertex and fragment entry points.
     fn shader(self) -> (&'static str, (&'static str, &'static str)) {
         match self {
             Self::Plain => (
@@ -293,6 +283,10 @@ impl ScenePipeline {
             Self::Shadowed => (
                 "Scene Shadowed Surface Pipeline",
                 ("mesh_surface_vs", "mesh_surface_shadowed_fs"),
+            ),
+            Self::ShadowedSoft => (
+                "Scene Soft Shadowed Surface Pipeline",
+                ("mesh_surface_vs", "mesh_surface_shadowed_soft_fs"),
             ),
             Self::Shadow => (
                 "Scene Shadow Pipeline",
@@ -304,6 +298,10 @@ impl ScenePipeline {
                 ("mesh_surface_vs", "mesh_surface_fs"),
             ),
             Self::Depth => ("Scene Depth Pipeline", ("mesh_surface_vs", "mesh_depth_fs")),
+            Self::OpaqueDepth => (
+                "Scene Opaque Depth Pipeline",
+                ("mesh_opaque_depth_vs", "mesh_opaque_depth_fs"),
+            ),
             Self::WindowMark => (
                 "Scene Window Mark Pipeline",
                 ("mesh_surface_vs", "mesh_depth_fs"),
@@ -335,16 +333,17 @@ impl ScenePipeline {
         }
     }
 
-    /// How the pipeline blends colour, if it writes any, and how it uses
-    /// depth and the stencil.
     fn targets(self) -> (Option<Blend>, Depth, Stencil) {
         match self {
-            Self::Plain | Self::Shadowed | Self::Glass => {
-                (Some(Blend::Over), Depth::Tested, Stencil::Ignored)
+            Self::Plain | Self::Shadowed => (Some(Blend::Over), Depth::Tested, Stencil::Ignored),
+            // Soft-shadow scenes run `OpaqueDepth` first; disabling depth writes on
+            // the discard-using colour shader lets tile GPUs run early-Z rejection.
+            Self::ShadowedSoft => (Some(Blend::Over), Depth::Read, Stencil::Ignored),
+            Self::Glass => (Some(Blend::Over), Depth::Tested, Stencil::Ignored),
+            Self::Shadow | Self::Depth | Self::OpaqueDepth => {
+                (None, Depth::Tested, Stencil::Ignored)
             }
-            Self::Shadow => (None, Depth::Tested, Stencil::Ignored),
             Self::Glow => (Some(Blend::Add), Depth::Read, Stencil::Ignored),
-            Self::Depth => (None, Depth::Tested, Stencil::Ignored),
             Self::WindowMark => (None, Depth::Read, Stencil::Mark),
             Self::WindowClear | Self::WindowRestore => (
                 None,
@@ -553,6 +552,7 @@ impl ScenePass {
                     [
                         "scene/shaded",
                         "scene/shaded-shadowed",
+                        "scene/shaded-shadowed-soft",
                         "scene/shaded-portal",
                         "scene/shaded-glow",
                         "scene/shaded-portal-glow",
@@ -560,6 +560,7 @@ impl ScenePass {
                     [
                         "scene/shaded-x4",
                         "scene/shaded-shadowed-x4",
+                        "scene/shaded-shadowed-soft-x4",
                         "scene/shaded-portal-x4",
                         "scene/shaded-glow-x4",
                         "scene/shaded-portal-glow-x4",
@@ -856,7 +857,7 @@ pub(crate) fn shaded_pipeline_job(
 
 /// The module an app shader's source builds, after the framework's part,
 /// for a backend; `None` when it does not build.
-type AppModule = fn(&wgpu::Device, &str, wgpu::Backend) -> Option<wgpu::ShaderModule>;
+type AppModule = fn(&wgpu::Device, &str, wgpu::Backend) -> Option<BuiltAppShader>;
 
 /// The build of one of an app shader's pipelines, of `spec`, for targets of
 /// `format`, its module built once by `module_of`.
@@ -872,14 +873,14 @@ fn app_pipeline_job<const N: usize>(
     let source = kept.source.upgrade();
     move || {
         let source = source?;
-        let module = module
+        let built = module
             .get_or_init(backend, || module_of(&device, &source, backend))
             .as_ref()?;
         Some(create_scene_pipeline(
             &device,
             cache.as_ref(),
             spec.label,
-            (&layout, module, spec.entry_points),
+            (&layout, &built.module, spec.entry_points),
             (
                 &color_target(format, spec.color),
                 depth_state(&spec, false),

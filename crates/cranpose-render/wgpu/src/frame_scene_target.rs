@@ -21,12 +21,16 @@
 use std::rc::Rc;
 
 use cranpose_ui_graphics::{
-    BlendMode,
+    BlendMode, Rect,
     space::{Material, Multisample},
 };
 
-use super::super::{
-    FrameExecutor, LayerPass, composite_z, draw_op_z, filtered_ops_in_range, is_transparent_clear,
+use super::{
+    super::{
+        DeviceRect, FrameExecutor, LayerPass, SurfaceRender, composite_z, draw_op_z,
+        filtered_ops_in_range, is_transparent_clear,
+    },
+    PendingMesh,
 };
 use crate::{
     collect::SceneDraw,
@@ -327,4 +331,57 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             colour: SceneColour::Placeholder(colour),
         })
     }
+}
+
+// The device pixels a scene's glass reads behind it: the pixels each glass
+// surface covers, widened by half on each side for the rays it bends outward,
+// within the scene; the whole scene where a surface reaches behind the eye.
+pub(super) fn glass_backdrop(meshes: &[PendingMesh], page: ScenePage) -> Option<DeviceRect> {
+    let mut covered: Option<DeviceRect> = None;
+    for held in meshes {
+        if !matches!(held.mesh.surface.material, Material::Glass(_)) {
+            continue;
+        }
+        let scene = &held.mesh.scene;
+        let Some((left, top, width, height)) = scene_scissor(scene, held.clip, page) else {
+            continue;
+        };
+        let shown = DeviceRect {
+            x: left as f32 + page.offset[0],
+            y: top as f32 + page.offset[1],
+            width: width as f32,
+            height: height as f32,
+        };
+        let surface = &held.mesh.surface;
+        let reach =
+            crate::scene_pass::surface_page_bounds(scene, &surface.transform, &surface.mesh, page)
+                .and_then(|[left, top, right, bottom]| {
+                    let margin = (right - left).max(bottom - top) * 0.5;
+                    DeviceRect {
+                        x: left + page.offset[0],
+                        y: top + page.offset[1],
+                        width: right - left,
+                        height: bottom - top,
+                    }
+                    .expand(margin)
+                    .intersect(shown)
+                })
+                .unwrap_or(shown);
+        covered = Some(covered.map_or(reach, |covered| covered.union(reach)));
+    }
+    covered.map(DeviceRect::snap_out)
+}
+
+// The texels of `content`, in the surface's local coordinates, within the
+// surface's texture: its top left texel and its size.
+pub(super) fn source_region(surface: &SurfaceRender, content: Rect) -> [f32; 4] {
+    let (region_x, region_y) = surface
+        .region
+        .map_or((0.0, 0.0), |region| (region.x, region.y));
+    [
+        region_x + content.x * surface.scale - surface.rect.x,
+        region_y + content.y * surface.scale - surface.rect.y,
+        content.width * surface.scale,
+        content.height * surface.scale,
+    ]
 }

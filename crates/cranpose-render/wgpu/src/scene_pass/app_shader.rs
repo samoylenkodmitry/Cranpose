@@ -13,13 +13,14 @@ use crate::{
     lazy_resource::LazyGpuResource,
     pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler},
     pipeline_recorder::PipelineRecorder,
+    shader_cache::BuiltAppShader,
 };
 
 // The pipelines of one app shader, kept while anyone holds the shader, one
 // for each of its `N` variants.
 pub(crate) struct AppShader<const N: usize> {
     pub(super) source: Weak<str>,
-    pub(super) module: LazyGpuResource<Option<wgpu::ShaderModule>>,
+    pub(super) module: LazyGpuResource<Option<BuiltAppShader>>,
     // The variants' pipelines for each sample count, in the order of
     // `super::SAMPLES`.
     pipelines: [[ShaderPipeline; N]; 2],
@@ -28,7 +29,7 @@ pub(crate) struct AppShader<const N: usize> {
 // A volume shader's pipelines, one for each [`super::VolumeVariant`].
 pub(crate) type VolumeShader = AppShader<4>;
 // A shaded surface's shader's pipelines, one for each [`super::ShadedVariant`].
-pub(crate) type ShadedShader = AppShader<5>;
+pub(crate) type ShadedShader = AppShader<6>;
 
 impl<const N: usize> AppShader<N> {
     pub(super) fn new(
@@ -46,6 +47,13 @@ impl<const N: usize> AppShader<N> {
     // The pipeline of the variant numbered `variant`.
     pub(crate) fn pipeline(&self, variant: usize, samples: Multisample) -> &ShaderPipeline {
         &self.pipelines[sample_slot(samples)][variant]
+    }
+
+    // Whether the built shader guarantees opaque output when content alpha is 1.
+    pub(crate) fn preserves_alpha(&self) -> bool {
+        self.module
+            .get()
+            .is_some_and(|built| built.as_ref().is_some_and(|shader| shader.preserves_alpha))
     }
 }
 

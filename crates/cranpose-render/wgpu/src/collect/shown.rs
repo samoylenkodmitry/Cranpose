@@ -8,7 +8,7 @@ use cranpose_render_common::{
     primitive_emit::resolve_clip,
     scene_store::{LayerRef, Reach, RecordFlags},
 };
-use cranpose_ui_graphics::{Point, Rect};
+use cranpose_ui_graphics::{Point, Rect, RenderEffect};
 
 use super::{LayerScene, WalkContext};
 use crate::{
@@ -234,4 +234,56 @@ fn pushed_shadows(scene: &CompositorScene, from: usize, scale: f32) -> Reach {
             None => Reach::Empty,
         })
         .fold(Reach::Empty, Reach::union)
+}
+
+// Whether an isolated layer without 3D content or backdrop effects has no
+// visible area within `clip`.
+pub(super) fn isolated_clipped_away(
+    child: LayerRef<'_>,
+    transform: ProjectiveTransform,
+    clip: Option<Rect>,
+) -> bool {
+    let Some(clip) = clip else { return false };
+    let g = child.graphics_layer();
+    if g.shadow_elevation > 0.0
+        || g.backdrop_effect.is_some()
+        || child.has_space()
+        || !child.draws_within_bounds()
+    {
+        return false;
+    }
+    let pad = g
+        .render_effect
+        .as_ref()
+        .map_or(0.0, RenderEffect::output_padding);
+    let b = child.local_bounds();
+    let reached = transform.bounds_for_rect(Rect {
+        x: b.x - pad,
+        y: b.y - pad,
+        width: b.width + pad * 2.0,
+        height: b.height + pad * 2.0,
+    });
+    outside_clip(reached, clip)
+}
+
+// Whether nothing `child`, placed at `bounds`, draws can show inside `clip`.
+pub(super) fn clipped_away(child: &super::Visit<'_>, bounds: Rect, clip: Option<Rect>) -> bool {
+    clip.is_some_and(|clip| {
+        outside_clip(bounds, clip)
+            && child.graphics.shadow_elevation <= 0.0
+            && child.layer.draws_within_bounds()
+    })
+}
+
+// Whether `bounds`, widened by the slack a contained draw may take, miss `clip`.
+pub(super) fn outside_clip(bounds: Rect, clip: Rect) -> bool {
+    let slack = cranpose_render_common::graph::CONTAINED_DRAW_SLACK;
+    Rect {
+        x: bounds.x - slack,
+        y: bounds.y - slack,
+        width: bounds.width + slack * 2.0,
+        height: bounds.height + slack * 2.0,
+    }
+    .intersect(clip)
+    .is_none()
 }

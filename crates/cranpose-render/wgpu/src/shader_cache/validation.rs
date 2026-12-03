@@ -211,6 +211,12 @@ pub(super) fn validated_source(text: &str, _parsed: naga::Module) -> wgpu::Shade
     wgpu::ShaderSource::Wgsl(text.into())
 }
 
+// A validated app shader module and static properties read from its Naga IR.
+pub(crate) struct BuiltAppShader {
+    pub(crate) module: wgpu::ShaderModule,
+    pub(crate) preserves_alpha: bool,
+}
+
 // The module of a volume's shader: `source` after the framework's
 // prelude. `None`, with a warning, when it does not validate for
 // `backend`.
@@ -218,8 +224,8 @@ pub(crate) fn create_volume_shader_module(
     device: &wgpu::Device,
     source: &str,
     backend: wgpu::Backend,
-) -> Option<wgpu::ShaderModule> {
-    create_app_shader_module(
+) -> Option<BuiltAppShader> {
+    let (module, _) = create_app_shader_module(
         device,
         (
             cranpose_ui_graphics::framework_shaders::MESH_VOLUME_PRELUDE_WGSL,
@@ -227,7 +233,12 @@ pub(crate) fn create_volume_shader_module(
         ),
         (backend, ("mesh_volume_vs", "mesh_volume_fs")),
         ("Scene Volume", "Leaving out the volumes"),
-    )
+        |_| false,
+    )?;
+    Some(BuiltAppShader {
+        module,
+        preserves_alpha: false,
+    })
 }
 
 // The module of a shaded surface's shader: `source` after the framework's
@@ -237,8 +248,8 @@ pub(crate) fn create_shaded_shader_module(
     device: &wgpu::Device,
     source: &str,
     backend: wgpu::Backend,
-) -> Option<wgpu::ShaderModule> {
-    create_app_shader_module(
+) -> Option<BuiltAppShader> {
+    let (module, preserves_alpha) = create_app_shader_module(
         device,
         (
             cranpose_ui_graphics::framework_shaders::MESH_SHADED_PRELUDE_WGSL,
@@ -246,7 +257,12 @@ pub(crate) fn create_shaded_shader_module(
         ),
         (backend, ("mesh_shaded_vs", "mesh_shaded_fs")),
         ("Scene Shaded Surface", "Drawing lit the surfaces"),
-    )
+        shade_preserves_alpha,
+    )?;
+    Some(BuiltAppShader {
+        module,
+        preserves_alpha,
+    })
 }
 
 // The module of `source` after `prelude`, labelled `label`, once it holds
@@ -257,16 +273,226 @@ fn create_app_shader_module(
     (prelude, source): (&str, &str),
     (backend, entry_points): (wgpu::Backend, (&str, &str)),
     (label, left_out): (&'static str, &str),
-) -> Option<wgpu::ShaderModule> {
+    analyze: fn(&naga::Module) -> bool,
+) -> Option<(wgpu::ShaderModule, bool)> {
     let text = format!("{prelude}{source}");
     match validate_shader_source(&text, backend, entry_points) {
-        Ok((parsed, _, _)) => Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(label),
-            source: validated_source(&text, parsed),
-        })),
+        Ok((parsed, _, _)) => {
+            let fact = analyze(&parsed);
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: validated_source(&text, parsed),
+            });
+            Some((module, fact))
+        }
         Err(err) => {
             log::warn!("{left_out} of a shader that does not build: {err}");
             None
         }
     }
+}
+
+// Whether `fn shade(surface: ShadedSurface) -> vec4<f32>` guarantees output
+// alpha >= 1 whenever `surface.color.a == 1` and never discards.
+fn shade_preserves_alpha(module: &naga::Module) -> bool {
+    let mut discards = false;
+    for (_, f) in module.functions.iter() {
+        visit_block(&f.body, &mut |stmt| {
+            if matches!(stmt, naga::Statement::Kill) {
+                discards = true;
+            }
+        });
+    }
+    if discards {
+        return false;
+    }
+    let Some((_, func)) = module
+        .functions
+        .iter()
+        .find(|(_, f)| f.name.as_deref() == Some("shade"))
+    else {
+        return false;
+    };
+    let mut returns = 0usize;
+    let mut ok = true;
+    visit_block(&func.body, &mut |stmt| {
+        if let naga::Statement::Return { value } = stmt {
+            returns += 1;
+            let Some(expr) = value else {
+                ok = false;
+                return;
+            };
+            if !vec4_preserves_alpha(module, func, *expr, 8) {
+                ok = false;
+            }
+        }
+    });
+    ok && returns > 0
+}
+
+fn visit_block(block: &naga::Block, f: &mut impl FnMut(&naga::Statement)) {
+    for stmt in block {
+        f(stmt);
+        match stmt {
+            naga::Statement::Block(inner) => visit_block(inner, f),
+            naga::Statement::If { accept, reject, .. } => {
+                visit_block(accept, f);
+                visit_block(reject, f);
+            }
+            naga::Statement::Switch { cases, .. } => {
+                for case in cases {
+                    visit_block(&case.body, f);
+                }
+            }
+            naga::Statement::Loop {
+                body, continuing, ..
+            } => {
+                visit_block(body, f);
+                visit_block(continuing, f);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_surface_color(func: &naga::Function, expr: naga::Handle<naga::Expression>) -> bool {
+    matches!(
+        func.expressions[expr],
+        naga::Expression::AccessIndex { base, index: 0 }
+            if matches!(func.expressions[base], naga::Expression::FunctionArgument(0))
+    )
+}
+
+fn is_const_at_least_one(module: &naga::Module, expr: &naga::Expression) -> bool {
+    match expr {
+        naga::Expression::Literal(naga::Literal::F32(v)) => *v >= 1.0,
+        naga::Expression::Literal(naga::Literal::AbstractFloat(v)) => *v >= 1.0,
+        naga::Expression::Constant(handle) => is_const_at_least_one(
+            module,
+            &module.global_expressions[module.constants[*handle].init],
+        ),
+        _ => false,
+    }
+}
+
+fn scalar_preserves_alpha(
+    module: &naga::Module,
+    func: &naga::Function,
+    expr: naga::Handle<naga::Expression>,
+    depth: u8,
+) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    match &func.expressions[expr] {
+        e if is_const_at_least_one(module, e) => true,
+        naga::Expression::AccessIndex { base, index: 3 } => is_surface_color(func, *base),
+        naga::Expression::Select { accept, reject, .. } => {
+            scalar_preserves_alpha(module, func, *accept, depth - 1)
+                && scalar_preserves_alpha(module, func, *reject, depth - 1)
+        }
+        naga::Expression::Load { pointer } => {
+            let naga::Expression::LocalVariable(local) = func.expressions[*pointer] else {
+                return false;
+            };
+            local_preserves(module, func, local, depth - 1, scalar_preserves_alpha)
+        }
+        _ => false,
+    }
+}
+
+fn vec4_preserves_alpha(
+    module: &naga::Module,
+    func: &naga::Function,
+    expr: naga::Handle<naga::Expression>,
+    depth: u8,
+) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    if is_surface_color(func, expr) {
+        return true;
+    }
+    match &func.expressions[expr] {
+        naga::Expression::Compose { components, .. } => components
+            .last()
+            .is_some_and(|&alpha| scalar_preserves_alpha(module, func, alpha, depth - 1)),
+        naga::Expression::Binary {
+            op: naga::BinaryOperator::Multiply,
+            left,
+            right,
+        } => {
+            (vec4_preserves_alpha(module, func, *left, depth - 1)
+                && scalar_preserves_alpha(module, func, *right, depth - 1))
+                || (scalar_preserves_alpha(module, func, *left, depth - 1)
+                    && vec4_preserves_alpha(module, func, *right, depth - 1))
+                || (vec4_preserves_alpha(module, func, *left, depth - 1)
+                    && vec4_preserves_alpha(module, func, *right, depth - 1))
+        }
+        naga::Expression::Select { accept, reject, .. } => {
+            vec4_preserves_alpha(module, func, *accept, depth - 1)
+                && vec4_preserves_alpha(module, func, *reject, depth - 1)
+        }
+        naga::Expression::Load { pointer } => {
+            let naga::Expression::LocalVariable(local) = func.expressions[*pointer] else {
+                return false;
+            };
+            local_preserves(module, func, local, depth - 1, vec4_preserves_alpha)
+        }
+        _ => false,
+    }
+}
+
+fn local_preserves(
+    module: &naga::Module,
+    func: &naga::Function,
+    local: naga::Handle<naga::LocalVariable>,
+    depth: u8,
+    check: fn(&naga::Module, &naga::Function, naga::Handle<naga::Expression>, u8) -> bool,
+) -> bool {
+    let Some(init) = func.local_variables[local].init else {
+        return false;
+    };
+    if !check(module, func, init, depth) {
+        return false;
+    }
+    let mut ok = true;
+    visit_block(&func.body, &mut |stmt| match stmt {
+        naga::Statement::Store { pointer, value } => {
+            if matches!(func.expressions[*pointer], naga::Expression::LocalVariable(v) if v == local)
+            {
+                if !check(module, func, *value, depth) {
+                    ok = false;
+                }
+            } else if accesses_local(func, *pointer, local) {
+                ok = false;
+            }
+        }
+        naga::Statement::Call { arguments, .. }
+            if arguments
+                .iter()
+                .any(|&arg| accesses_local(func, arg, local)) =>
+        {
+            ok = false;
+        }
+        _ => {}
+    });
+    ok
+}
+
+fn accesses_local(
+    func: &naga::Function,
+    mut expr: naga::Handle<naga::Expression>,
+    local: naga::Handle<naga::LocalVariable>,
+) -> bool {
+    for _ in 0..8 {
+        match func.expressions[expr] {
+            naga::Expression::LocalVariable(v) => return v == local,
+            naga::Expression::Access { base, .. } | naga::Expression::AccessIndex { base, .. } => {
+                expr = base;
+            }
+            _ => return false,
+        }
+    }
+    true
 }
