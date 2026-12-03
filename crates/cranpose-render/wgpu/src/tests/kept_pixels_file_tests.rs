@@ -2,8 +2,9 @@ use std::path::Path;
 
 use super::*;
 
-// Eight outputs of this size fill the file.
+// Eight outputs of this size fill a 32 MiB test file.
 const LEN: u32 = 4 << 20;
+const TEST_LIMIT: u64 = 32 << 20;
 
 fn drawn(key: u64, launch: u32) -> Drawn {
     Drawn {
@@ -15,14 +16,15 @@ fn drawn(key: u64, launch: u32) -> Drawn {
             last: launch,
             len: LEN,
         },
-        bytes: vec![0; LEN as usize],
+        bytes: vec![(key & 0xff) as u8; LEN as usize],
     }
 }
 
 // Writes what `launch` draws in `bursts`, each after the one before it
 // paused, after the launch used the earlier outputs `used`.
 fn run_launch(path: &Path, launch: u32, used: &[u64], bursts: &[&[u64]]) {
-    let writer = Writer::spawn(path.to_path_buf(), launch).expect("the writer thread");
+    let writer = Writer::spawn_with_limit(path.to_path_buf(), launch, TEST_LIMIT)
+        .expect("the writer thread");
     let used: HashSet<u64> = used.iter().copied().collect();
     for (at, keys) in bursts.iter().enumerate() {
         if at > 0 {
@@ -33,7 +35,7 @@ fn run_launch(path: &Path, launch: u32, used: &[u64], bursts: &[&[u64]]) {
             std::thread::sleep(QUIET + Duration::from_millis(200));
         }
         let outputs = keys.iter().map(|&key| drawn(key, launch)).collect();
-        writer.send(outputs, used.clone());
+        assert!(writer.send(outputs, used.clone()));
     }
 }
 
@@ -69,4 +71,51 @@ fn a_launch_keeps_every_output_it_draws_in_a_full_file() {
         );
     }
     assert_eq!(kept.len(), 8, "the file stays full: {kept:?}");
+}
+
+// A launch must be able to read back outputs written earlier in the same
+// launch (both from the initial replace and subsequent appends) via the
+// published handle and index, without restarting.
+#[test]
+fn writer_publishes_readable_offsets_for_replaced_and_appended_batches() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/test-output/kept-pixels");
+    std::fs::create_dir_all(&dir).expect("the test output folder");
+    let path = dir.join(format!("{}_publish.pixels", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let writer = Writer::spawn_with_limit(path.clone(), 1, TEST_LIMIT).expect("the writer thread");
+    let mut used = HashSet::default();
+    used.insert(11);
+    assert!(writer.send(vec![drawn(11, 1)], used.clone()));
+    writer.flush();
+    let Some(Published::Replaced {
+        mut file,
+        mut index,
+    }) = writer.try_recv_published()
+    else {
+        panic!("first write must publish Replaced");
+    };
+    used.insert(22);
+    used.insert(33);
+    assert!(writer.send(vec![drawn(22, 1), drawn(33, 1)], used));
+    writer.flush();
+    match writer.try_recv_published() {
+        Some(Published::Appended(entries)) => {
+            for (key, entry) in entries {
+                index.insert(key, entry);
+            }
+        }
+        _ => panic!("second write within limit must publish Appended"),
+    }
+    let mut buf = vec![0u8; 16];
+    for key in [11_u64, 22, 33] {
+        let entry = index.get(&key).copied().expect("published key");
+        file.seek(SeekFrom::Start(entry.offset)).expect("seek");
+        file.read_exact(&mut buf).expect("read published bytes");
+        assert!(
+            buf.iter().all(|&b| b == (key & 0xff) as u8),
+            "published bytes for key {key} corrupted: {buf:?}"
+        );
+    }
+    drop(writer);
+    std::fs::remove_file(&path).expect("remove temporary kept-pixels file");
 }
