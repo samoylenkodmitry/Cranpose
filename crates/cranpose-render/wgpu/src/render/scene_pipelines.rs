@@ -72,15 +72,16 @@ impl GpuRenderer {
     }
 
     // The pipeline of `variant` and `samples` of a shaded surface's shader
-    // a frame noted; `None` while it compiles, when the frame after it
-    // lands draws the surfaces with it, or when the shader does not build.
-    pub(crate) fn scene_shaded_pipeline(
+    // a frame noted, together with whether that shader preserves surface alpha;
+    // `None` while it compiles, when the frame after it lands draws the
+    // surfaces with it, or when the shader does not build.
+    pub(crate) fn scene_shaded_surface_pipeline(
         &self,
         shader: &Arc<str>,
         (variant, samples): (ShadedVariant, Multisample),
-    ) -> Option<&wgpu::RenderPipeline> {
+    ) -> Option<(&wgpu::RenderPipeline, bool)> {
         let kept = self.scene_pass.shaded(shader)?;
-        self.pipelines.app_shader_pipeline(
+        let pipeline = self.pipelines.app_shader_pipeline(
             &self.frame_stats,
             kept.pipeline(variant as usize, samples),
             || {
@@ -92,7 +93,20 @@ impl GpuRenderer {
                     (self.scene_pipeline_parts(), kept),
                 )
             },
-        )
+        )?;
+        Some((pipeline, kept.preserves_alpha()))
+    }
+
+    // The pipeline of `variant` and `samples` of a shaded surface's shader
+    // a frame noted; `None` while it compiles, when the frame after it
+    // lands draws the surfaces with it, or when the shader does not build.
+    pub(crate) fn scene_shaded_pipeline(
+        &self,
+        shader: &Arc<str>,
+        key: (ShadedVariant, Multisample),
+    ) -> Option<&wgpu::RenderPipeline> {
+        self.scene_shaded_surface_pipeline(shader, key)
+            .map(|(pipeline, _)| pipeline)
     }
 
     // The format the scene's surfaces draw into and the backend that draws

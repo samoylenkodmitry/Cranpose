@@ -2068,3 +2068,139 @@ fn first_frame_of_shared_uncompiled_shader_under_soft_shadows_draws_every_surfac
         }
     }
 }
+
+const BLUE_TINT_OPAQUE_SHADED_WGSL: &str = r"
+fn shade(surface: ShadedSurface) -> vec4<f32> {
+    let lit = surface.ambient + (1.0 - surface.ambient) * surface.lit;
+    return vec4<f32>(surface.color.r * lit, surface.color.g * lit, 0.9 * lit, surface.color.a);
+}
+";
+
+thread_local! {
+    static PENDING_SHADER_ACTIVE: RefCell<Option<MutableState<bool>>> = const { RefCell::new(None) };
+}
+
+#[composable]
+fn PendingShaderSoftShadowScene() {
+    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
+    let active = rememberMutableStateOf(|| false);
+    PENDING_SHADER_ACTIVE.with(|slot| *slot.borrow_mut() = Some(active));
+    let use_shader = active.get();
+    let (plane, sphere) = meshes();
+    Scene(SOFT_LIGHT, move || {
+        Surface(
+            Arc::clone(&sphere),
+            Mat4::scaling(Vec3::new(40.0, 40.0, 40.0))
+                .then(&Mat4::translation(Vec3::new(-400.0, -250.0, 100.0))),
+            (Material::Lit, true, Color(1.0, 1.0, 1.0, 1.0)),
+        );
+        let material = if use_shader {
+            shaded_of(&SHADER, BLUE_TINT_OPAQUE_SHADED_WGSL)
+        } else {
+            Material::Lit
+        };
+        Surface(
+            Arc::clone(&plane),
+            crossed_wall(CROSS_TURN).then(&Mat4::translation(Vec3::new(0.0, 0.0, 5.0))),
+            (material.clone(), false, Color(1.0, 0.0, 0.0, 1.0)),
+        );
+        Surface(
+            Arc::clone(&plane),
+            crossed_wall(-CROSS_TURN).then(&Mat4::translation(Vec3::new(0.0, 0.0, -5.0))),
+            (material, false, Color(0.0, 1.0, 0.0, 1.0)),
+        );
+    });
+}
+
+fn assert_crossed_walls(
+    frame: &cranpose_render_wgpu::CapturedFrame,
+    samples: Multisample,
+    expect_shader_tint: bool,
+    stage: &str,
+) {
+    for along in [-250.0, 250.0] {
+        let red_pt = on_crossed_wall(CROSS_TURN, along) + Vec3::new(0.0, 0.0, 5.0);
+        let green_pt = on_crossed_wall(-CROSS_TURN, along) + Vec3::new(0.0, 0.0, -5.0);
+        let (point, red_nearer) = if red_pt.z < green_pt.z {
+            (red_pt, true)
+        } else {
+            (green_pt, false)
+        };
+        let pixel = pixel_at(frame, point);
+        if red_nearer {
+            assert!(
+                pixel[0] > 80 && pixel[1] < 20,
+                "{stage}: nearer red wall shows at along={along} ({samples:?}): {pixel:?}"
+            );
+        } else {
+            assert!(
+                pixel[1] > 80 && pixel[0] < 20,
+                "{stage}: nearer green wall shows at along={along} ({samples:?}): {pixel:?}"
+            );
+        }
+        if expect_shader_tint {
+            assert!(
+                pixel[2] > 140,
+                "{stage}: compiled shader adds blue tint at along={along} ({samples:?}): {pixel:?}"
+            );
+        } else {
+            assert!(
+                pixel[2] < 20,
+                "{stage}: pending compile uses lit stand-in at along={along} ({samples:?}): {pixel:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn crossing_shaded_surfaces_under_soft_shadows_keep_depth_order_while_compiling_and_after() {
+    for samples in [Multisample::Off, Multisample::X4] {
+        SAMPLES.with(|slot| slot.set(samples));
+        PENDING_SHADER_ACTIVE.with(|slot| *slot.borrow_mut() = None);
+        let Ok((_lock, renderer)) = support::headless_renderer_parts_compiling_in_background_for(
+            wgpu::TextureFormat::Rgba8Unorm,
+        ) else {
+            return;
+        };
+        let root_key = cranpose_core::location_key(file!(), line!(), column!());
+        let mut shell =
+            cranpose_app_shell::AppShell::new(renderer, root_key, PendingShaderSoftShadowScene);
+        shell.set_viewport(FRAME_WIDTH as f32, FRAME_HEIGHT as f32);
+        shell.set_buffer_size(FRAME_WIDTH, FRAME_HEIGHT);
+        shell.update();
+        shell.update();
+        // Warm fixed soft-shadow pipelines (Shadow, OpaqueDepth, ShadowedSoft) before introducing
+        // the cold app shader.
+        for _ in 0..3 {
+            drop(
+                shell
+                    .renderer()
+                    .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+                    .expect("warmup frame capture should succeed"),
+            );
+            support::wait_for_background_compiler_idle();
+            shell.update();
+        }
+        // Introduce the cold app shader; its background compile is pending on this frame.
+        PENDING_SHADER_ACTIVE.with(|slot| {
+            slot.borrow()
+                .expect("scene should publish active state")
+                .set(true);
+        });
+        shell.update();
+        let pending_frame = shell
+            .renderer()
+            .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+            .expect("pending-compile frame capture should succeed");
+        assert_crossed_walls(&pending_frame, samples, false, "pending compile");
+
+        // Wait for the background compile to land and verify the move to the compiled shader.
+        support::wait_for_background_compiler_idle();
+        shell.update();
+        let compiled_frame = shell
+            .renderer()
+            .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+            .expect("compiled-shader frame capture should succeed");
+        assert_crossed_walls(&compiled_frame, samples, true, "compiled shader");
+    }
+}

@@ -42,7 +42,8 @@ use self::{
     portals::{PortalPass, PreparedWindows, encode_portals},
     prepass::{
         HostDepth, ShadowMode, SoftSurfacePlan, StepShadow, colour_pass_steps, draw_opaque_prepass,
-        draw_translucent_soft, phase_draws, plan_soft_surface, shadow_steps, step_is_empty,
+        draw_opaque_shaded_soft, draw_translucent_soft, phase_draws, plan_soft_surfaces,
+        shadow_steps, step_is_empty, step_may_draw,
     },
     target::{SceneTarget, glass_backdrop, source_region},
 };
@@ -348,13 +349,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             };
         let mut draws = Vec::with_capacity(meshes.len());
         for held in meshes {
-            let shown = (
-                page,
-                eye,
-                light_projection,
-                backdrop_region,
-                (shadow_mode, target.samples),
-            );
+            let shown = (page, eye, light_projection, backdrop_region);
             if let Some(draw) = self.prepare_surface(held, shown) {
                 draws.push(draw);
             }
@@ -553,9 +548,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         ),
     ) -> Option<u8> {
         let step_ctx = (shadow, windows);
-        if steps
+        if !steps
             .iter()
-            .all(|&step| step_is_empty(draws, step, step_ctx))
+            .any(|&step| step_may_draw(draws, step, step_ctx))
         {
             return None;
         }
@@ -564,6 +559,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let resolved = self.scene_resolved(target);
         let samples = target.samples;
         let renderer = &*self.renderer;
+        let soft_plans = if shadow.uses_prepass() {
+            plan_soft_surfaces(renderer, draws, samples)
+        } else {
+            Vec::new()
+        };
         let shadow_group = match (shadow.uses_shadow_map(), &renderer.scene_pass.shadow_map) {
             (true, Some(map)) => &map.group,
             _ => renderer.scene_no_shadow(),
@@ -583,14 +583,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .begin_scene_pass("Scene Surfaces", colour, depth);
         render_pass.set_bind_group(2, shadow_group, &[]);
         for (index, &step) in steps.iter().enumerate() {
-            if step_is_empty(draws, step, step_ctx) {
+            if step_is_empty(draws, &soft_plans, step, step_ctx) {
                 continue;
             }
             if encode_scene_step(
                 &mut render_pass,
                 (renderer, samples, shadow),
                 step,
-                (draws, windows, backdrop),
+                (draws, &soft_plans, windows, backdrop),
             ) {
                 drew |= 1 << index;
             }
@@ -675,13 +675,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn prepare_surface<'m>(
         &mut self,
         held: &'m PendingMesh,
-        (page, eye, light_projection, backdrop_region, soft_target): (
-            ScenePage,
-            Vec3,
-            Option<Mat4>,
-            [f32; 4],
-            (ShadowMode, Multisample),
-        ),
+        (page, eye, light_projection, backdrop_region): (ScenePage, Vec3, Option<Mat4>, [f32; 4]),
     ) -> Option<PreparedSurface<'m>> {
         let scene = &held.mesh.scene;
         let surface = &held.mesh.surface;
@@ -754,12 +748,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .renderer
             .scene_pass
             .mesh_buffers((&self.renderer.device, &mut *self.recorder), &surface.mesh);
-        let soft_plan = plan_soft_surface(self.renderer, phase, held, shaded.as_ref(), soft_target);
         self.renderer.frame_stats.record_command_stats(staged);
         Some(PreparedSurface {
             held,
             phase,
-            soft_plan,
             buffers,
             uniform,
             shaded,
@@ -771,7 +763,6 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 struct PreparedSurface<'m> {
     held: &'m PendingMesh,
     phase: ScenePhase,
-    soft_plan: SoftSurfacePlan,
     buffers: SceneMeshBuffers,
     uniform: crate::frame_graph::UniformUpload,
     /// For a shaded surface, the values its shader reads.
@@ -862,13 +853,7 @@ fn draw_surfaces<'d>(
                 render_pass.set_pipeline(pipeline);
             }
             (StepPipeline::Shaded(variant), _) => {
-                let own = if variant == ShadedVariant::ShadowedSoft
-                    && draw.soft_plan.uses_lit_stand_in()
-                {
-                    None
-                } else {
-                    draw.shaded_pipeline(renderer, (variant, samples))
-                };
+                let own = draw.shaded_pipeline(renderer, (variant, samples));
                 shaded = own.is_some();
                 // A glowing surface draws nothing until its shader builds,
                 // so its first frames show no box of its content's colour
@@ -904,8 +889,9 @@ fn encode_scene_step(
     render_pass: &mut wgpu::RenderPass<'_>,
     (renderer, samples, shadow): (&crate::render::GpuRenderer, Multisample, StepShadow),
     (kind, phase): (StepPipeline, ScenePhase),
-    (draws, windows, backdrop): (
+    (draws, soft_plans, windows, backdrop): (
         &[PreparedSurface<'_>],
+        &[SoftSurfacePlan<'_>],
         Option<&PreparedWindows>,
         Option<&wgpu::BindGroup>,
     ),
@@ -914,14 +900,28 @@ fn encode_scene_step(
     let effects = &renderer.effect_renderer;
     let fixed = match kind {
         StepPipeline::OpaqueDepth => {
-            draw_opaque_prepass(render_pass, (renderer, samples), draws, (device, backdrop));
+            draw_opaque_prepass(
+                render_pass,
+                (renderer, samples),
+                (draws, soft_plans),
+                (device, backdrop),
+            );
             return false;
         }
         StepPipeline::TranslucentSoft => {
             draw_translucent_soft(
                 render_pass,
                 (renderer, samples, shadow.host_depth()),
-                draws,
+                (draws, soft_plans),
+                (device, backdrop),
+            );
+            return true;
+        }
+        StepPipeline::Shaded(ShadedVariant::ShadowedSoft) if shadow.uses_prepass() => {
+            draw_opaque_shaded_soft(
+                render_pass,
+                renderer,
+                (draws, soft_plans),
                 (device, backdrop),
             );
             return true;
@@ -950,7 +950,7 @@ fn encode_scene_step(
     draw_surfaces(
         render_pass,
         (renderer, kind, samples),
-        phase_draws(draws, phase, shadow),
+        phase_draws(draws, soft_plans, phase, shadow),
         (device, backdrop),
     );
     true
