@@ -147,12 +147,6 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
             return;
         }
-        if !self.effect_draws_now(effect, place.layer_pixel_rect, place.size) {
-            if node.parent.is_some() {
-                *nested_slot = self.shader_placeholder(node.child, shader, place);
-            }
-            return;
-        }
         let (width, height) = place.size;
         let key = kept_shader_key(effect, place);
         if let Some(cached) = self.renderer.cached_layer(&key) {
@@ -182,6 +176,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         {
             if let Some(composite) = self.kept_shader_output(node.child, effect, shader, place) {
                 record_shader_only_outcome(node, composite, resolved, nested_slot);
+            }
+            return;
+        }
+        let pixels = u64::from(width) * u64::from(height);
+        if !self.shader_draws_or_paces(effect, shader, place.layer_pixel_rect, place.size, pixels) {
+            if node.parent.is_some() {
+                *nested_slot = self.shader_placeholder(node.child, shader, place);
             }
             return;
         }

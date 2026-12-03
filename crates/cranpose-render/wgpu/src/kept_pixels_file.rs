@@ -7,6 +7,7 @@
 // entry under a key replaces an earlier one.
 
 use std::{
+    cmp::Reverse,
     ffi::OsStr,
     fs::{File, OpenOptions},
     hash::{Hash, Hasher},
@@ -18,22 +19,24 @@ use std::{
         mpsc::{self, RecvTimeoutError},
     },
     thread::JoinHandle,
-    time::Duration,
 };
 
 use cranpose_core::collections::map::{HashMap, HashSet};
 use cranpose_ui_graphics::FxHasher;
+use web_time::{Duration, Instant};
 
 const MAGIC: &[u8; 4] = b"CKP2";
 const HEADER_BYTES: usize = 4 + 8 + 4;
 const HEAD_BYTES: usize = 8 + 8 + 4 + 4 + 4 + 4;
 // How many launches an output stays on disk after the last that used it.
-const KEPT_LAUNCHES: u32 = 4;
-// The most bytes of pixels the file keeps.
-const MOST_BYTES: u64 = 32 << 20;
-// How long drawn outputs must pause before the file takes them: the fills
-// of a screen's first frames reach the file in one write.
-const QUIET: Duration = Duration::from_secs(1);
+const KEPT_LAUNCHES: u32 = 32;
+// The most bytes of pixels the file keeps: holds multiple themes, day/night,
+// and orientations at 3x scale on disk without resident RAM cost.
+const MOST_BYTES: u64 = 192 << 20;
+// How long drawn outputs pause before the file takes them, and the longest a
+// steady stream of draws waits before flushing so same-launch evictions hit disk.
+const QUIET: Duration = Duration::from_millis(350);
+const MAX_BATCH_WAIT: Duration = Duration::from_millis(700);
 
 // Only one writer reads and writes a file at a time.
 static WRITING: Mutex<()> = Mutex::new(());
@@ -60,15 +63,29 @@ pub(crate) struct Drawn {
     pub(crate) bytes: Vec<u8>,
 }
 
-struct Batch {
-    drawn: Vec<Drawn>,
-    // every key the launch used so far
-    used: HashSet<u64>,
+enum Message {
+    Batch {
+        drawn: Vec<Drawn>,
+        // every key the launch used so far
+        used: HashSet<u64>,
+    },
+    // Flushes any buffered outputs at once and signals completion.
+    Flush(mpsc::Sender<()>),
+}
+
+// What a completed write made readable on disk during this launch.
+pub(crate) enum Published {
+    Replaced {
+        file: File,
+        index: HashMap<u64, Indexed>,
+    },
+    Appended(Vec<(u64, Indexed)>),
 }
 
 // The thread that writes what a launch draws into its file.
 pub(crate) struct Writer {
-    batches: Option<mpsc::Sender<Batch>>,
+    messages: Option<mpsc::Sender<Message>>,
+    published: mpsc::Receiver<Published>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -142,13 +159,19 @@ fn write_entry(writer: &mut impl Write, head: Head, bytes: &[u8]) -> std::io::Re
 impl Writer {
     // A thread that writes `launch`'s outputs into the file at `path`.
     pub(crate) fn spawn(path: PathBuf, launch: u32) -> Option<Self> {
-        let (batches, received) = mpsc::channel();
+        Self::spawn_with_limit(path, launch, MOST_BYTES)
+    }
+
+    fn spawn_with_limit(path: PathBuf, launch: u32, most_bytes: u64) -> Option<Self> {
+        let (messages, received) = mpsc::channel();
+        let (publish_tx, published) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("kept-pixels".into())
-            .spawn(move || run(&path, launch, &received));
+            .spawn(move || run(&path, launch, most_bytes, &received, &publish_tx));
         match thread {
             Ok(thread) => Some(Self {
-                batches: Some(batches),
+                messages: Some(messages),
+                published,
                 thread: Some(thread),
             }),
             Err(error) => {
@@ -159,11 +182,29 @@ impl Writer {
     }
 
     // Hands `drawn` to the file, with every key the launch `used` so far.
-    pub(crate) fn send(&self, drawn: Vec<Drawn>, used: HashSet<u64>) {
-        if let Some(batches) = &self.batches
-            && batches.send(Batch { drawn, used }).is_err()
-        {
+    pub(crate) fn send(&self, drawn: Vec<Drawn>, used: HashSet<u64>) -> bool {
+        if let Some(messages) = &self.messages {
+            if messages.send(Message::Batch { drawn, used }).is_ok() {
+                return true;
+            }
             log::warn!("[kept-pixels] the writer stopped");
+        }
+        false
+    }
+
+    // Drains the next completed write published by the writer thread.
+    pub(crate) fn try_recv_published(&self) -> Option<Published> {
+        self.published.try_recv().ok()
+    }
+
+    // Waits until every batch sent so far is flushed and published.
+    pub(crate) fn flush(&self) {
+        let Some(messages) = &self.messages else {
+            return;
+        };
+        let (ack_tx, ack_rx) = mpsc::channel();
+        if messages.send(Message::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv();
         }
     }
 }
@@ -172,7 +213,7 @@ impl Drop for Writer {
     // Writes what is left at once and waits for it, so the next launch
     // finds it.
     fn drop(&mut self) {
-        self.batches = None;
+        self.messages = None;
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {
@@ -181,44 +222,102 @@ impl Drop for Writer {
     }
 }
 
-// Writes each burst of drawn outputs once it pauses: the launch's first
-// write replaces the file with its outputs and the kept ones; a later
-// write adds its outputs at the file's end while they fit, and replaces the
-// file again when they do not, so older outputs make room for them.
-fn run(path: &Path, launch: u32, batches: &mpsc::Receiver<Batch>) {
+fn write_batch(
+    path: &Path,
+    launch: u32,
+    most_bytes: u64,
+    total: Option<u64>,
+    batch: Vec<Drawn>,
+    used: &HashSet<u64>,
+    publish: &mpsc::Sender<Published>,
+) -> Option<u64> {
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let bytes: u64 = batch.iter().map(|entry| u64::from(entry.head.len)).sum();
+    let written = match total {
+        Some(current) if current + bytes <= most_bytes => {
+            match append(path, current, most_bytes, batch) {
+                Ok((written, entries)) => Ok((written, Published::Appended(entries))),
+                Err(error) => {
+                    log::warn!("[kept-pixels] append {path:?}: {error}");
+                    Err(error)
+                }
+            }
+        }
+        _ => replace(path, launch, most_bytes, batch, used),
+    };
+    match written {
+        Ok((Written { outputs, total }, published)) => {
+            log::info!("[kept-pixels] wrote {outputs} outputs, {total} B of pixels");
+            let _ = publish.send(published);
+            Some(total)
+        }
+        Err(error) => {
+            log::warn!("[kept-pixels] write {path:?}: {error}");
+            None
+        }
+    }
+}
+
+// Writes each burst of drawn outputs once it pauses (or when flushed): the
+// launch's first write replaces the file with its outputs and the kept ones; a
+// later write adds its outputs at the file's end while they fit, and replaces
+// the file again when they do not, so older outputs make room for them.
+fn run(
+    path: &Path,
+    launch: u32,
+    most_bytes: u64,
+    messages: &mpsc::Receiver<Message>,
+    publish: &mpsc::Sender<Published>,
+) {
     // the bytes of pixels in the file, once this launch replaced it
     let mut total = None;
-    while let Ok(Batch {
-        mut drawn,
-        mut used,
-    }) = batches.recv()
-    {
+    let mut drawn: Vec<Drawn> = Vec::new();
+    let mut used = HashSet::default();
+    let mut flushes: Vec<mpsc::Sender<()>> = Vec::new();
+    loop {
+        if drawn.is_empty() {
+            match messages.recv() {
+                Ok(Message::Batch {
+                    drawn: batch,
+                    used: batch_used,
+                }) => {
+                    drawn = batch;
+                    used = batch_used;
+                }
+                Ok(Message::Flush(ack)) => {
+                    let _ = ack.send(());
+                    continue;
+                }
+                Err(_) => return,
+            }
+        }
+        let deadline = Instant::now() + MAX_BATCH_WAIT;
         let closed = loop {
-            match batches.recv_timeout(QUIET) {
-                Ok(batch) => {
-                    drawn.extend(batch.drawn);
-                    used = batch.used;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break false;
+            }
+            match messages.recv_timeout(QUIET.min(remaining)) {
+                Ok(Message::Batch {
+                    drawn: batch,
+                    used: batch_used,
+                }) => {
+                    drawn.extend(batch);
+                    used = batch_used;
+                }
+                Ok(Message::Flush(ack)) => {
+                    flushes.push(ack);
+                    break false;
                 }
                 Err(RecvTimeoutError::Timeout) => break false,
                 Err(RecvTimeoutError::Disconnected) => break true,
             }
         };
-        let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-        let bytes: u64 = drawn.iter().map(|drawn| u64::from(drawn.head.len)).sum();
-        let written = match total {
-            Some(total) if total + bytes <= MOST_BYTES => append(path, total, drawn),
-            _ => replace(path, launch, drawn, &used),
-        };
-        total = match written {
-            Ok(Written { outputs, total }) => {
-                log::info!("[kept-pixels] wrote {outputs} outputs, {total} B of pixels");
-                Some(total)
-            }
-            Err(error) => {
-                log::warn!("[kept-pixels] write {path:?}: {error}");
-                None
-            }
-        };
+        let batch = std::mem::take(&mut drawn);
+        total = write_batch(path, launch, most_bytes, total, batch, &used, publish);
+        for ack in flushes.drain(..) {
+            let _ = ack.send(());
+        }
         if closed {
             return;
         }
@@ -244,47 +343,74 @@ pub(crate) fn unique_temp_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{name}.{pid}.{seq}.tmp"))
 }
 
+fn write_replacement_file(
+    tmp: &Path,
+    path: &Path,
+    launch: u32,
+    most_bytes: u64,
+    drawn: Vec<Drawn>,
+    used: &HashSet<u64>,
+) -> std::io::Result<(Written, Published)> {
+    let mut writer = BufWriter::new(File::create(tmp)?);
+    writer.write_all(MAGIC)?;
+    writer.write_all(&file_key().to_le_bytes())?;
+    writer.write_all(&launch.to_le_bytes())?;
+    let fresh: HashSet<u64> = drawn.iter().map(|entry| entry.head.key).collect();
+    let mut offset = HEADER_BYTES as u64;
+    let mut index = HashMap::default();
+    let written = write_drawn(&mut writer, 0, most_bytes, &mut offset, drawn, |entry| {
+        index.insert(entry.head.key, entry);
+    })?;
+    let mut total = written.total;
+    if let Some((_, mut earlier, earlier_index)) = File::open(path).ok().and_then(read_index) {
+        let mut bytes = Vec::new();
+        for Indexed { head, offset: src } in kept_order(earlier_index, &fresh, used, launch) {
+            let len = u64::from(head.len);
+            if total + len > most_bytes {
+                continue;
+            }
+            bytes.resize(head.len as usize, 0);
+            earlier.seek(SeekFrom::Start(src))?;
+            earlier.read_exact(&mut bytes)?;
+            write_entry(&mut writer, head, &bytes)?;
+            offset += HEAD_BYTES as u64;
+            index.insert(head.key, Indexed { head, offset });
+            offset += len;
+            total += len;
+        }
+    }
+    writer.into_inner()?.sync_all()?;
+    std::fs::rename(tmp, path)?;
+    let readable = File::open(path)?;
+    Ok((
+        Written {
+            outputs: written.outputs,
+            total,
+        },
+        Published::Replaced {
+            file: readable,
+            index,
+        },
+    ))
+}
+
 // Replaces the file with `drawn` and with the outputs it kept that this
 // launch `used` or drew, or that a recent launch used, the most recent
 // first while they fit.
 fn replace(
     path: &Path,
     launch: u32,
+    most_bytes: u64,
     drawn: Vec<Drawn>,
     used: &HashSet<u64>,
-) -> std::io::Result<Written> {
+) -> std::io::Result<(Written, Published)> {
     static REPLACE_LOCK: Mutex<()> = Mutex::new(());
     let _guard = REPLACE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let tmp = unique_temp_path(path);
-    let result = (|| -> std::io::Result<Written> {
-        let mut writer = BufWriter::new(File::create(&tmp)?);
-        writer.write_all(MAGIC)?;
-        writer.write_all(&file_key().to_le_bytes())?;
-        writer.write_all(&launch.to_le_bytes())?;
-        let fresh: HashSet<u64> = drawn.iter().map(|drawn| drawn.head.key).collect();
-        let written = write_drawn(&mut writer, 0, drawn)?;
-        let mut total = written.total;
-        if let Some((_, mut earlier, index)) = File::open(path).ok().and_then(read_index) {
-            let mut bytes = Vec::new();
-            for Indexed { head, offset } in kept_order(index, &fresh, used, launch) {
-                let len = u64::from(head.len);
-                if total + len > MOST_BYTES {
-                    continue;
-                }
-                bytes.resize(head.len as usize, 0);
-                earlier.seek(SeekFrom::Start(offset))?;
-                earlier.read_exact(&mut bytes)?;
-                write_entry(&mut writer, head, &bytes)?;
-                total += len;
-            }
-        }
-        writer.into_inner()?.sync_all()?;
-        std::fs::rename(&tmp, path)?;
-        Ok(Written {
-            outputs: written.outputs,
-            total,
-        })
-    })();
+    let result = write_replacement_file(&tmp, path, launch, most_bytes, drawn, used);
     if result.is_err() {
         drop(std::fs::remove_file(&tmp));
     }
@@ -310,28 +436,59 @@ fn kept_order(
         })
         .filter(|indexed| launch.wrapping_sub(indexed.head.last) < KEPT_LAUNCHES)
         .collect();
-    kept.sort_unstable_by_key(|indexed| (launch.wrapping_sub(indexed.head.last), indexed.offset));
+    kept.sort_unstable_by_key(|indexed| {
+        (
+            launch.wrapping_sub(indexed.head.last),
+            Reverse(indexed.offset),
+        )
+    });
     kept
 }
 
 // Adds `drawn` at the end of the file, which holds `total` bytes of pixels.
-fn append(path: &Path, total: u64, drawn: Vec<Drawn>) -> std::io::Result<Written> {
-    let mut writer = BufWriter::new(OpenOptions::new().append(true).open(path)?);
-    let written = write_drawn(&mut writer, total, drawn)?;
+fn append(
+    path: &Path,
+    total: u64,
+    most_bytes: u64,
+    drawn: Vec<Drawn>,
+) -> std::io::Result<(Written, Vec<(u64, Indexed)>)> {
+    let file = OpenOptions::new().append(true).open(path)?;
+    let mut offset = file.metadata()?.len();
+    let mut writer = BufWriter::new(file);
+    let mut appended = Vec::with_capacity(drawn.len());
+    let written = write_drawn(
+        &mut writer,
+        total,
+        most_bytes,
+        &mut offset,
+        drawn,
+        |entry| {
+            appended.push((entry.head.key, entry));
+        },
+    )?;
     writer.into_inner()?.sync_all()?;
-    Ok(written)
+    Ok((written, appended))
 }
 
 fn write_drawn(
     writer: &mut impl Write,
     mut total: u64,
+    most_bytes: u64,
+    offset: &mut u64,
     drawn: Vec<Drawn>,
+    mut on_entry: impl FnMut(Indexed),
 ) -> std::io::Result<Written> {
     let mut outputs = 0;
-    for drawn in drawn {
-        let len = u64::from(drawn.head.len);
-        if total + len <= MOST_BYTES {
-            write_entry(writer, drawn.head, &drawn.bytes)?;
+    for entry in drawn {
+        let len = u64::from(entry.head.len);
+        if total + len <= most_bytes {
+            write_entry(writer, entry.head, &entry.bytes)?;
+            *offset += HEAD_BYTES as u64;
+            on_entry(Indexed {
+                head: entry.head,
+                offset: *offset,
+            });
+            *offset += len;
             total += len;
             outputs += 1;
         }

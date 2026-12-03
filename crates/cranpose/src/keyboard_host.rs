@@ -281,14 +281,45 @@ impl<W: KeyboardWindow> KeyboardState<W> {
     pub(crate) fn surface_destroyed(&self) {
         if let Some(host) = self.host.borrow_mut().as_mut() {
             host.view.set_visible(false);
+            host.view.shell().renderer().note_surface_reconfigured();
+            host.view.shell().renderer().release_kept_copy();
             host.target = None;
         }
     }
 
     pub(crate) fn set_visible(&self, visible: bool) {
         if let Some(host) = self.host.borrow_mut().as_mut() {
-            host.view.set_visible(visible && host.target.is_some());
+            let shown = visible && host.target.is_some();
+            let was_visible = host.view.is_visible();
+            host.view.set_visible(shown);
+            if shown {
+                if !was_visible {
+                    host.view.shell().renderer().note_surface_reconfigured();
+                    host.view.shell().renderer().release_kept_copy();
+                }
+                host.view.mark_dirty();
+            }
         }
+    }
+
+    // The platform needs the current surface painted again (for example
+    // Android's `SurfaceHolder.Callback2.surfaceRedrawNeeded` during an app
+    // transition). Draws synchronously into the live surface and returns
+    // whether a follow-up frame is still owed.
+    #[cfg(target_os = "android")]
+    pub(crate) fn redraw_needed(&self) -> bool {
+        let mut slot = self.host.borrow_mut();
+        let Some(host) = slot.as_mut() else {
+            return false;
+        };
+        let Some(target) = host.target.as_mut() else {
+            return false;
+        };
+        host.view.set_visible(true);
+        host.view.shell().renderer().note_surface_reconfigured();
+        host.view.shell().renderer().release_kept_copy();
+        host.view.mark_dirty();
+        draw(&mut host.view, target, &host.gpu)
     }
 
     // Draws a frame when the board changed and says when the next is due.
@@ -387,6 +418,12 @@ impl<W> Host<W> {
     fn show(&mut self, size: (u32, u32), density: f32) -> Result<(), GuestViewError> {
         self.view.resize(size.0, size.1, density)?;
         self.view.set_visible(true);
+        // A new or reconfigured surface allocates fresh blank swapchain images;
+        // reset swapchain damage history and force a full paint even when size,
+        // density and visibility stayed equal across an app switch.
+        self.view.shell().renderer().note_surface_reconfigured();
+        self.view.shell().renderer().release_kept_copy();
+        self.view.mark_dirty();
         self.density = density;
         Ok(())
     }
@@ -402,6 +439,9 @@ fn draw<W>(view: &mut GuestView, target: &mut Target<W>, gpu: &GpuContext) -> bo
         SurfaceFrame::Ready(frame) => frame,
         SurfaceFrame::Reconfigure => {
             target.surface.configure(&gpu.device, &target.config);
+            view.shell().renderer().note_surface_reconfigured();
+            view.shell().renderer().release_kept_copy();
+            view.mark_dirty();
             return true;
         }
         SurfaceFrame::Skip => return true,

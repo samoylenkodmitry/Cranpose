@@ -439,3 +439,19 @@ fn a_moving_scene_gets_its_demanded_builds_after_a_bounded_wait() {
     landing.built();
     assert!(!landing.waited_out(true));
 }
+
+#[test]
+fn single_worker_role_prioritizes_demanded_over_warm_up_without_spread() {
+    let mut queues = super::Queues::default();
+    let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let push = |lane: CompileLane, label: &'static str, queues: &mut super::Queues| {
+        let log = Arc::clone(&order);
+        queues.push(lane, Box::new(move || log.lock().unwrap().push(label)));
+    };
+    push(CompileLane::WarmUp, "warm", &mut queues);
+    push(CompileLane::Demanded, "demanded", &mut queues);
+    while let Some(job) = queues.next(super::WorkerRole::Single, false) {
+        job();
+    }
+    assert_eq!(*order.lock().unwrap(), vec!["demanded", "warm"]);
+}

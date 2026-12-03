@@ -1149,3 +1149,111 @@ fn assert_drawn_from_disk(
     );
     support::assert_same_bytes("kept outputs", 96, &frame.pixels, &expected.pixels);
 }
+
+// A relaunch over kept offscreen outputs uploads them from disk without
+// compiling the runtime shaders that drew them on the first launch.
+#[test]
+fn a_relaunch_uploads_kept_shader_outputs_without_compiling_their_shaders() {
+    let _lock = support::gpu_test_lock();
+    let files = CacheFiles::new();
+    let cache = files.select("kept-no-compile.bin");
+    let page = support::page_graph(
+        96,
+        16,
+        crate::offscreen_shader_layers::distinct_offscreen_shader_cells(6, 16),
+    );
+    let mut launch = support::LockedRenderer::beside_locked().expect("GPU required");
+    settle_kept(&mut launch, &page, (96, 16));
+    let expected = support::capture_graph(&mut launch, &page, 96, 16);
+    drop(launch);
+    assert!(
+        fs::metadata(cache.with_extension("pixels")).is_ok_and(|f| f.len() > 0),
+        "first launch saved kept pixels"
+    );
+
+    let mut relaunch =
+        support::LockedRenderer::beside_locked_compiling_in_background().expect("GPU required");
+    support::wait_for_background_compiler_idle();
+    let before_on = pipelines_created();
+    let before_off = pipelines_created_off_frame();
+    let frame = support::capture_graph(&mut relaunch, &page, 96, 16);
+    support::wait_for_background_compiler_idle();
+    let stats = relaunch.last_frame_stats().expect("frame stats");
+    let compiled_on = pipelines_created() - before_on;
+    let compiled_off = pipelines_created_off_frame() - before_off;
+    drop(relaunch);
+
+    assert_eq!(
+        (stats.effect_applies, stats.placeholder_draws),
+        (0, 0),
+        "all 6 kept outputs upload directly from disk without drawing shaders: {stats:?}"
+    );
+    // At most the fixed composite blit pipeline may build; none of the 6 runtime shaders compile.
+    assert!(
+        compiled_on + compiled_off <= 2,
+        "relaunch compiled kept-output runtime shaders: on={compiled_on}, off={compiled_off}"
+    );
+    support::assert_same_bytes("kept pixels match", 96, &frame.pixels, &expected.pixels);
+}
+
+// Cycling between pages (e.g. keyboard themes) past IDLE_FRAMES evicts the
+// earlier page from LayerCache. Same-launch writes published to `.pixels` must
+// upload it back in a single frame with 0 placeholders, 0 effect applies, and
+// 0 pipeline compiles, even under a FreshFillLimit.
+#[test]
+fn cyclic_page_switch_past_idle_eviction_uploads_from_same_launch_disk_cache() {
+    let _lock = support::gpu_test_lock();
+    let files = CacheFiles::new();
+    let _cache = files.select("cyclic-same-launch.bin");
+    let shader = crate::offscreen_shader_layers::shader();
+    let page_a = crate::offscreen_shader_layers::page(
+        &shader,
+        cranpose_ui_graphics::CompositingStrategy::Offscreen,
+        0.15,
+    );
+    let page_b = crate::offscreen_shader_layers::page(
+        &shader,
+        cranpose_ui_graphics::CompositingStrategy::Offscreen,
+        0.85,
+    );
+
+    let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    renderer.set_fresh_fill_limit(Some(cranpose_render_wgpu::FreshFillLimit {
+        fills: std::num::NonZeroU32::new(3).expect("three fills"),
+        span: Duration::from_millis(30),
+        idle_bytes: 0,
+    }));
+
+    let settle_paced = |r: &mut support::LockedRenderer, p: &LayerNode| {
+        let started = Instant::now();
+        loop {
+            assert!(started.elapsed() < Duration::from_secs(10), "never settled");
+            let frame = support::capture_graph(r, p, 96, 96);
+            match r.frame_warmup_due_in() {
+                Some(wait) => support::pause(wait),
+                None if r.needs_frame_warmup() => support::pause(Duration::from_millis(5)),
+                None => return frame,
+            }
+        }
+    };
+
+    let expected_a = settle_paced(&mut renderer, &page_a);
+    // Show Page A two more frames so KeptPixels reads back and hands it to the writer.
+    support::capture_graph(&mut renderer, &page_a, 96, 96);
+    support::capture_graph(&mut renderer, &page_a, 96, 96);
+
+    // Switch to Page B and run past IDLE_FRAMES (120) so Page A's unique cells
+    // are evicted from LayerCache (idle_bytes = 0).
+    settle_paced(&mut renderer, &page_b);
+    for _ in 0..130 {
+        support::capture_graph(&mut renderer, &page_b, 96, 96);
+    }
+
+    // Switch back to Page A: must upload immediately from same-launch `.pixels`
+    // with 0 placeholders, 0 effect applies, and 0 pipeline compiles.
+    let before = pipelines_created() + pipelines_created_off_frame();
+    assert_drawn_from_disk(&mut renderer, &page_a, &expected_a);
+    let after = pipelines_created() + pipelines_created_off_frame();
+    drop(renderer);
+    assert_eq!(after - before, 0, "cyclic return compiled new pipelines");
+}

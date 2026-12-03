@@ -10,7 +10,7 @@ use std::sync::{
 };
 
 #[cfg(target_arch = "wasm32")]
-use super::{Job, PipelineCompiler};
+use super::{Job, PipelineCompiler, WorkerRole};
 #[cfg(target_arch = "wasm32")]
 use crate::frame_packet::SceneMotion;
 
@@ -194,17 +194,19 @@ impl PipelineCompiler {
             }
             return;
         }
-        let warm_ups = match scene_motion {
-            SceneMotion::Still => Some(true),
+        let role = match scene_motion {
+            SceneMotion::Still => Some(WorkerRole::Single),
             SceneMotion::Moving => {
                 let demanded = !self.paced.borrow().demanded.is_empty();
-                self.paced_landing.waited_out(demanded).then_some(false)
+                self.paced_landing
+                    .waited_out(demanded)
+                    .then_some(WorkerRole::DemandedOnly)
             }
             SceneMotion::Held => None,
         };
-        let paced = warm_ups
+        let paced = role
             .filter(|_| self.paced_landing.may_build())
-            .and_then(|warm_ups| self.paced.borrow_mut().next(warm_ups, true));
+            .and_then(|role| self.paced.borrow_mut().next(role, true));
         if let Some(job) = paced {
             job();
             self.paced_landing.built();
@@ -213,17 +215,21 @@ impl PipelineCompiler {
     }
 
     fn next_async_paced(&self, scene_motion: SceneMotion, allow_warm_ups: bool) -> Option<Job> {
-        let warm_ups = match scene_motion {
-            SceneMotion::Still => Some(allow_warm_ups),
+        let role = match scene_motion {
+            SceneMotion::Still => Some(if allow_warm_ups {
+                WorkerRole::Single
+            } else {
+                WorkerRole::DemandedOnly
+            }),
             SceneMotion::Moving => {
                 let demanded = !self.paced.borrow().demanded.is_empty();
                 self.paced_landing
                     .waited_out_async(demanded)
-                    .then_some(false)
+                    .then_some(WorkerRole::DemandedOnly)
             }
             SceneMotion::Held => None,
         };
-        warm_ups.and_then(|warm_ups| self.paced.borrow_mut().next(warm_ups, true))
+        role.and_then(|role| self.paced.borrow_mut().next(role, true))
     }
 
     // While the page draws no frames: advances paced builds and link reads
@@ -244,7 +250,7 @@ impl PipelineCompiler {
             self.note_landing();
             return !self.paced.borrow().is_empty();
         }
-        if let Some(job) = self.paced.borrow_mut().next(true, true) {
+        if let Some(job) = self.paced.borrow_mut().next(WorkerRole::Single, true) {
             job();
             self.paced_landing.built_between_frames(queue);
             return true;
@@ -260,8 +266,12 @@ impl PipelineCompiler {
             self.note_landing();
             return !self.paced.borrow().is_empty();
         }
-        let allow_warm_ups = self.background_warm_ups.compiling_in_background.get();
-        let Some(job) = self.paced.borrow_mut().next(allow_warm_ups, true) else {
+        let role = if self.background_warm_ups.compiling_in_background.get() {
+            WorkerRole::Single
+        } else {
+            WorkerRole::DemandedOnly
+        };
+        let Some(job) = self.paced.borrow_mut().next(role, true) else {
             return false;
         };
         job();
@@ -280,7 +290,7 @@ impl PipelineCompiler {
             return links.linking > 0 || !self.paced.borrow().is_empty();
         }
         if links.linking < MAX_PARALLEL_GL_LINKS
-            && let Some(job) = self.paced.borrow_mut().next(true, true)
+            && let Some(job) = self.paced.borrow_mut().next(WorkerRole::Single, true)
         {
             job();
             return true;

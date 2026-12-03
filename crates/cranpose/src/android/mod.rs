@@ -85,6 +85,8 @@ pub(crate) mod jni;
 pub(crate) mod keyboard;
 #[cfg(any(test, feature = "renderer-wgpu"))]
 pub(crate) mod launch_args;
+#[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
+pub(crate) mod locale_list;
 #[cfg(all(feature = "media-backend", target_os = "android"))]
 pub(crate) mod media;
 #[cfg(all(

@@ -66,15 +66,14 @@ impl KeyboardWindow for KeyboardLayer {
     type Error = KeyboardSurfaceError;
 
     // iOS ends a keyboard extension past about 177 MB. On an iPhone 17 Pro
-    // Max each fresh fill of a key holds about 4.5 MB of driver memory for
-    // about 1.25 s. Twelve fills a span added 50 to 66 MB, and a switch to
-    // night that filled every key afresh ended a keyboard at 171 MB; six
-    // keep the fills under about 27 MB. The idle bytes keep a keyboard's
-    // pages in the cache between switches.
+    // Max each fresh fill holds driver memory for ~1.5-2 s, and full-board
+    // background / wheel targets weigh 2-3 slots each. Three slots per 2 s
+    // span keep cold multi-shader updates (background, wheel, and themed keys)
+    // well below the ceiling while idle bytes keep letters + digits warm.
     const FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFillLimit {
-        fills: NonZeroU32::new(6).unwrap(),
+        fills: NonZeroU32::new(3).unwrap(),
         span: Duration::from_secs(2),
-        idle_bytes: 32 * 1024 * 1024,
+        idle_bytes: 20 * 1024 * 1024,
     });
 
     fn same(&self, other: &Self) -> bool {
@@ -137,6 +136,7 @@ pub(crate) struct KeyboardSession {
     height: Option<Retained<NSLayoutConstraint>>,
     // The document of the focused field, which changes with the field.
     document: Option<Retained<NSUUID>>,
+    cursor_nav: crate::cursor_move::CursorNavigator,
 }
 
 fn with_keyboard<R>(f: impl FnOnce(&KeyboardState<KeyboardLayer>) -> R) -> R {
@@ -303,8 +303,10 @@ define_class!(
 
     unsafe impl UITextInputDelegate for KeyboardController {
         #[unsafe(method(textDidChange:))]
-        fn text_did_change(&self, _text_input: Option<&ProtocolObject<dyn UITextInput>>) {
+        fn text_did_change(&self, text_input: Option<&ProtocolObject<dyn UITextInput>>) {
+            let _: () = unsafe { msg_send![super(self), textDidChange: text_input] };
             self.read_field();
+            self.on_proxy_updated();
         }
     }
 
@@ -330,6 +332,7 @@ define_class!(
                     link: None,
                     height: None,
                     document: None,
+                    cursor_nav: crate::cursor_move::CursorNavigator::default(),
                 });
             });
             self.hold_height();
@@ -340,6 +343,7 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), viewWillAppear: animated] };
             with_own_session(self, |session| {
                 session.document = None;
+                session.cursor_nav.reset_session();
                 // The board's view left the root when the board hid.
                 if session.view.superview().is_none()
                     && let Some(root) = self.view()
@@ -453,6 +457,21 @@ impl KeyboardController {
         });
     }
 
+    // Drains any queued cursor steps or deferred column alignment now
+    // that UIKit delivered updated context from the host app.
+    fn on_proxy_updated(&self) {
+        let proxy = self.textDocumentProxy();
+        let mode = field_line_mode(&proxy);
+        let cursor = ProxyCursor(&proxy);
+        let next_flight = with_own_session(self, |session| {
+            crate::cursor_move::on_proxy_context_updated(&cursor, &mut session.cursor_nav, mode)
+        })
+        .flatten();
+        if let Some(flight_id) = next_flight {
+            schedule_flight_timeout(flight_id);
+        }
+    }
+
     // Reads the focused field from the text proxy. A new document means a
     // new field took the keyboard.
     fn read_field(&self) {
@@ -467,21 +486,31 @@ impl KeyboardController {
         let before = proxy
             .documentContextBeforeInput()
             .map_or_else(String::new, |text| text.to_string());
+        let after = proxy
+            .documentContextAfterInput()
+            .map_or_else(String::new, |text| text.to_string());
         let editor = editor_info(traits, &before);
         // The proxy names no document while its field is still coming up:
         // the field stays the one the board last saw, or a new one when it
         // saw none.
         let document: Option<Retained<NSUUID>> = unsafe { msg_send![&*proxy, documentIdentifier] };
-        let started = with_own_session(self, |session| match document {
-            Some(document) => {
-                let same = session
-                    .document
-                    .as_ref()
-                    .is_some_and(|current| current.isEqual(Some(&document)));
-                session.document = Some(document);
-                !same
+        let started = with_own_session(self, |session| {
+            let changed = match document {
+                Some(document) => {
+                    let same = session
+                        .document
+                        .as_ref()
+                        .is_some_and(|current| current.isEqual(Some(&document)));
+                    session.document = Some(document);
+                    !same
+                }
+                None => session.document.is_none(),
+            };
+            if changed {
+                session.cursor_nav.reset_session();
             }
-            None => session.document.is_none(),
+            session.cursor_nav.note_context(&before, &after);
+            changed
         });
         with_keyboard(|keyboard| match started {
             Some(true) => keyboard.start_input(editor),
@@ -515,11 +544,83 @@ fn with_proxy(f: impl FnOnce(&ProtocolObject<dyn UITextDocumentProxy>)) {
     }
 }
 
+struct ProxyCursor<'a>(&'a ProtocolObject<dyn UITextDocumentProxy>);
+
+impl crate::cursor_move::TextProxyCursor for ProxyCursor<'_> {
+    fn before(&self) -> String {
+        self.0
+            .documentContextBeforeInput()
+            .map_or_default(|s| s.to_string())
+    }
+
+    fn after(&self) -> String {
+        self.0
+            .documentContextAfterInput()
+            .map_or_default(|s| s.to_string())
+    }
+
+    fn selection(&self) -> crate::cursor_move::CursorSelection {
+        if self.0.selectedText().is_some_and(|s| !s.is_empty()) {
+            crate::cursor_move::CursorSelection::Range
+        } else {
+            crate::cursor_move::CursorSelection::Caret
+        }
+    }
+
+    fn adjust(&self, offset_utf16: isize) {
+        if offset_utf16 != 0 {
+            self.0.adjustTextPositionByCharacterOffset(offset_utf16);
+        }
+    }
+}
+
+fn schedule_flight_timeout(flight_id: u64) {
+    if let Ok(when) = DispatchTime::try_from(crate::cursor_move::XPC_SYNC_TIMEOUT) {
+        let _ = DispatchQueue::main().after(when, move || {
+            let Some(controller) = current_controller() else {
+                return;
+            };
+            let proxy = controller.textDocumentProxy();
+            let mode = field_line_mode(&proxy);
+            let cursor = ProxyCursor(&proxy);
+            let next_flight = with_own_session(&controller, |session| {
+                crate::cursor_move::on_proxy_timeout(
+                    &cursor,
+                    &mut session.cursor_nav,
+                    mode,
+                    flight_id,
+                )
+            })
+            .flatten();
+            if let Some(next_id) = next_flight {
+                schedule_flight_timeout(next_id);
+            }
+        });
+    }
+}
+
+fn reset_cursor_navigation() {
+    with_session(|session| session.cursor_nav.reset_navigation());
+}
+
+fn field_line_mode(
+    proxy: &ProtocolObject<dyn UITextDocumentProxy>,
+) -> crate::cursor_move::FieldLineMode {
+    // UIKeyboardType: URL(3), NumberPad(4), PhonePad(5), NamePhonePad(6),
+    // EmailAddress(7), DecimalPad(8), WebSearch(10).
+    match proxy.keyboardType().0 {
+        3..=8 | 10 => crate::cursor_move::FieldLineMode::SingleLineHint,
+        _ => crate::cursor_move::FieldLineMode::Multiline,
+    }
+}
+
 pub(crate) fn commit_text(text: &str) {
+    reset_cursor_navigation();
     with_proxy(|proxy| proxy.insertText(&NSString::from_str(text)));
 }
 
 pub(crate) fn delete_backward() {
+    reset_cursor_navigation();
     with_proxy(UIKeyInput::deleteBackward);
 }
 
@@ -544,12 +645,39 @@ pub(crate) fn text_before_cursor(max: usize) -> Option<String> {
     Some(text.chars().skip(skip).collect())
 }
 
+pub(crate) fn text_after_cursor(max: usize) -> Option<String> {
+    let controller = current_controller()?;
+    let text = controller
+        .textDocumentProxy()
+        .documentContextAfterInput()?
+        .to_string();
+    Some(text.chars().take(max).collect())
+}
+
+pub(crate) fn selected_text() -> Option<String> {
+    let controller = current_controller()?;
+    let text = controller.textDocumentProxy().selectedText()?.to_string();
+    (!text.is_empty()).then_some(text)
+}
+
 // The proxy deletes one character before the cursor at a time; the
 // characters after it are deleted from past their end.
 pub(crate) fn delete_surrounding_text(before: usize, after: usize) {
+    reset_cursor_navigation();
     with_proxy(|proxy| {
         if after > 0 {
-            proxy.adjustTextPositionByCharacterOffset(isize::try_from(after).unwrap_or(isize::MAX));
+            let after_text = proxy
+                .documentContextAfterInput()
+                .map_or_default(|s| s.to_string());
+            let delta = crate::cursor_move::clamp_cursor_offset_utf16(
+                "",
+                &after_text,
+                crate::cursor_move::CursorSelection::Caret,
+                i32::try_from(after).unwrap_or(i32::MAX),
+            );
+            if delta > 0 {
+                proxy.adjustTextPositionByCharacterOffset(delta);
+            }
         }
         for _ in 0..before + after {
             proxy.deleteBackward();
@@ -557,8 +685,121 @@ pub(crate) fn delete_surrounding_text(before: usize, after: usize) {
     });
 }
 
+fn adjust_cursor(compute: impl FnOnce(&str, &str, crate::cursor_move::CursorSelection) -> isize) {
+    with_proxy(|proxy| {
+        let before = proxy
+            .documentContextBeforeInput()
+            .map_or_default(|s| s.to_string());
+        let after = proxy
+            .documentContextAfterInput()
+            .map_or_default(|s| s.to_string());
+        let selection = if proxy.selectedText().is_some_and(|s| !s.is_empty()) {
+            crate::cursor_move::CursorSelection::Range
+        } else {
+            crate::cursor_move::CursorSelection::Caret
+        };
+        let delta = compute(&before, &after, selection);
+        if delta != 0 {
+            proxy.adjustTextPositionByCharacterOffset(delta);
+        }
+    });
+}
+
+fn run_cursor_step(
+    step: impl Fn(
+        &ProxyCursor<'_>,
+        &mut crate::cursor_move::CursorNavigator,
+        crate::cursor_move::FieldLineMode,
+    ) -> Option<u64>,
+) {
+    let Some(controller) = current_controller() else {
+        log::warn!("the keyboard has no field to type into");
+        return;
+    };
+    let proxy = controller.textDocumentProxy();
+    let mode = field_line_mode(&proxy);
+    let cursor = ProxyCursor(&proxy);
+    let mut flight_id = None;
+    let handled = with_session(|session| {
+        flight_id = step(&cursor, &mut session.cursor_nav, mode);
+    });
+    if handled.is_none() {
+        let mut nav = crate::cursor_move::CursorNavigator::default();
+        let _ = step(&cursor, &mut nav, mode);
+    } else if let Some(id) = flight_id {
+        schedule_flight_timeout(id);
+    }
+}
+
+// Serializes horizontal cursor moves through the async-XPC navigator so moves
+// cross `\n` boundaries cleanly on multiline views without spamming out-of-bounds
+// offsets on single-line fields or desynchronizing rapid bursts.
 pub(crate) fn move_cursor(offset: i32) {
-    with_proxy(|proxy| proxy.adjustTextPositionByCharacterOffset(offset as isize));
+    if offset == 0 {
+        return;
+    }
+    run_cursor_step(|cursor, nav, mode| {
+        crate::cursor_move::step_horizontal_proxy(cursor, nav, mode, offset)
+    });
+}
+
+pub(crate) fn move_cursor_lines(lines: i32) {
+    if lines == 0 {
+        return;
+    }
+    run_cursor_step(|cursor, nav, mode| {
+        crate::cursor_move::step_vertical_proxy(cursor, nav, mode, lines)
+    });
+}
+
+pub(crate) fn extend_selection(offset: i32) {
+    // UIKit's UITextDocumentProxy does not expose programmatic range selection;
+    // keep caret navigation graceful while `selected_text()` exposes native selections.
+    move_cursor(offset);
+}
+
+pub(crate) fn extend_selection_lines(lines: i32) {
+    move_cursor_lines(lines);
+}
+
+pub(crate) fn select_all() {
+    // UIKit's UITextDocumentProxy has no select-all selector.
+}
+
+pub(crate) fn send_special_key(
+    key: crate::input_method::SpecialKey,
+    modifiers: crate::input_method::KeyModifiers,
+) {
+    use crate::input_method::SpecialKey;
+    match key {
+        SpecialKey::Escape => commit_text("\x1b"),
+        SpecialKey::Tab => commit_text(if modifiers.shift { "\x1b[Z" } else { "\t" }),
+        SpecialKey::ForwardDelete => delete_surrounding_text(0, 1),
+        SpecialKey::ArrowLeft => move_cursor(-1),
+        SpecialKey::ArrowRight => move_cursor(1),
+        SpecialKey::ArrowUp => move_cursor_lines(-1),
+        SpecialKey::ArrowDown => move_cursor_lines(1),
+        SpecialKey::Home => {
+            reset_cursor_navigation();
+            adjust_cursor(|before, _, _| crate::cursor_move::line_home_offset_utf16(before));
+        }
+        SpecialKey::End => {
+            reset_cursor_navigation();
+            adjust_cursor(|_, after, _| crate::cursor_move::line_end_offset_utf16(after));
+        }
+        SpecialKey::PageUp => move_cursor_lines(-8),
+        SpecialKey::PageDown => move_cursor_lines(8),
+        other => {
+            if let Some(seq) = crate::cursor_move::special_key_sequence(other, modifiers) {
+                commit_text(&seq);
+            }
+        }
+    }
+}
+
+pub(crate) fn send_modified_char(ch: char, modifiers: crate::input_method::KeyModifiers) {
+    let seq = crate::cursor_move::modified_char_sequence(ch, modifiers);
+    commit_text(&seq);
 }
 
 pub(crate) fn hide() {

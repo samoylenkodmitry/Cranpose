@@ -116,6 +116,11 @@ impl GuestView {
         Ok(size_changed)
     }
 
+    /// Whether the view is currently visible and advancing frames.
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
     /// Suspends drawing while hidden and cancels any active gesture.
     /// Becoming visible draws the next frame whatever changed.
     pub fn set_visible(&mut self, visible: bool) {
@@ -130,6 +135,14 @@ impl GuestView {
             self.shell.cancel_gesture();
             self.shell.notify_app_paused();
         }
+    }
+
+    /// Marks the target surface dirty so the next visible frame paints even
+    /// when the composition itself did not change (for example after swapchain
+    /// recreation, surface reconfiguration or a platform redraw request).
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.shell.mark_dirty();
     }
 
     /// What the view asks its host for: the shell's schedule while visible,

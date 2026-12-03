@@ -26,7 +26,7 @@ use crate::{
         texture_copies::{ReadBackState, ReadBackStatus, TextureReadBack, read_back_textures},
         texture_format_bytes_per_pixel, upload_texture,
     },
-    kept_pixels_file::{Drawn, Head, Indexed, Writer, read_index},
+    kept_pixels_file::{Drawn, Head, Indexed, Published, Writer, read_index},
     offscreen::OffscreenTarget,
 };
 
@@ -45,6 +45,10 @@ struct KeptFile {
     index: HashMap<u64, Indexed>,
     // the keys this launch kept or uploaded, whose pixels stay on disk
     used: HashSet<u64>,
+    // keys queued for readback or sent to the writer, not yet published to `index`
+    pending_write: HashSet<u64>,
+    // keys already handed to the writer thread and awaiting flush/publish
+    in_writer: HashSet<u64>,
     // the outputs this frame drew, and those the last submitted frame drew,
     // which this frame keeps when it shows them again
     drawn: FrameOutputs,
@@ -155,6 +159,8 @@ impl KeptPixels {
                 earlier,
                 index,
                 used: HashSet::default(),
+                pending_write: HashSet::default(),
+                in_writer: HashSet::default(),
                 drawn: FrameOutputs::default(),
                 last_drawn: FrameOutputs::default(),
                 gpu: None,
@@ -167,18 +173,34 @@ impl KeptPixels {
         Self { file }
     }
 
-    // Whether an earlier launch kept the pixels of a `format` target of
-    // `size` under `key`.
-    pub(crate) fn holds(&self, key: u64, size: (u32, u32), format: wgpu::TextureFormat) -> bool {
-        self.file
-            .as_ref()
-            .and_then(|file| file.index.get(&key))
-            .is_some_and(|indexed| {
-                let head = indexed.head;
-                head.format == format_key(format)
-                    && (head.width, head.height) == size
-                    && u64::from(head.len) == pixel_bytes(format, head.width, head.height)
-            })
+    // Whether an earlier launch or an earlier draw of this launch kept the
+    // pixels of a `format` target of `size` under `key`.
+    pub(crate) fn holds(
+        &mut self,
+        key: u64,
+        size: (u32, u32),
+        format: wgpu::TextureFormat,
+    ) -> bool {
+        let Some(file) = self.file.as_mut() else {
+            return false;
+        };
+        file.sync_published();
+        if !file.index.contains_key(&key) && file.in_writer.contains(&key) {
+            if let Some(writer) = &file.writer {
+                writer.flush();
+            }
+            file.sync_published();
+            if !file.index.contains_key(&key) {
+                file.in_writer.remove(&key);
+                file.pending_write.remove(&key);
+            }
+        }
+        file.index.get(&key).is_some_and(|indexed| {
+            let head = indexed.head;
+            head.format == format_key(format)
+                && (head.width, head.height) == size
+                && u64::from(head.len) == pixel_bytes(format, head.width, head.height)
+        })
     }
 
     // Uploads the pixels an earlier launch kept under `key` into `target`;
@@ -265,14 +287,21 @@ impl KeptPixels {
         let Some(file) = self.file.as_mut() else {
             return;
         };
+        file.sync_published();
         let last = &file.last_drawn;
         if last.outputs.is_empty() {
             return;
         }
-        let (used, requested) = (&mut file.used, &mut file.requested);
+        let (index, used, pending, requested) = (
+            &file.index,
+            &mut file.used,
+            &mut file.pending_write,
+            &mut file.requested,
+        );
         let mut request = |key: &LayerRasterCacheKey, surface: KeptSurface| {
             let key = disk_key(key);
-            if used.insert(key) {
+            used.insert(key);
+            if !index.contains_key(&key) && pending.insert(key) {
                 requested.push(Requested { key, surface });
             }
         };
@@ -308,6 +337,7 @@ impl KeptPixels {
         let Some(file) = self.file.as_mut() else {
             return;
         };
+        file.sync_published();
         std::mem::swap(&mut file.last_drawn, &mut file.drawn);
         file.drawn.clear();
         file.upload = Vec::new();
@@ -327,13 +357,42 @@ impl KeptPixels {
 }
 
 impl KeptFile {
+    fn sync_published(&mut self) {
+        let Some(writer) = &self.writer else {
+            return;
+        };
+        while let Some(published) = writer.try_recv_published() {
+            match published {
+                Published::Replaced { file, index } => {
+                    for key in index.keys() {
+                        self.pending_write.remove(key);
+                        self.in_writer.remove(key);
+                    }
+                    self.earlier = Some(file);
+                    self.index = index;
+                }
+                Published::Appended(entries) => {
+                    for (key, indexed) in entries {
+                        self.pending_write.remove(&key);
+                        self.in_writer.remove(&key);
+                        self.index.insert(key, indexed);
+                    }
+                }
+            }
+        }
+    }
+
     fn read_back(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let launch = self.launch;
+        let pending = &mut self.pending_write;
         let copies: Vec<(KeptSurface, Reading)> = self
             .requested
             .drain(..)
             .filter_map(|Requested { key, surface }| {
-                let reading = Reading::new(device, key, &surface, launch)?;
+                let Some(reading) = Reading::new(device, key, &surface, launch) else {
+                    pending.remove(&key);
+                    return None;
+                };
                 Some((surface, reading))
             })
             .collect();
@@ -354,18 +413,33 @@ impl KeptFile {
     }
 
     fn write_finished(&mut self) {
-        let settled = self.reading.extract_if(.., |reading| {
+        let mut drawn = Vec::new();
+        for reading in self.reading.extract_if(.., |reading| {
             reading.state.status() != ReadBackStatus::Pending
-        });
-        let drawn: Vec<Drawn> = settled.filter_map(Reading::into_drawn).collect();
+        }) {
+            let key = reading.head.key;
+            match reading.into_drawn() {
+                Some(entry) => drawn.push(entry),
+                None => {
+                    self.pending_write.remove(&key);
+                }
+            }
+        }
         if drawn.is_empty() {
             return;
         }
         if self.writer.is_none() {
             self.writer = Writer::spawn(self.path.clone(), self.launch);
         }
-        if let Some(writer) = &self.writer {
-            writer.send(drawn, self.used.clone());
+        let keys: Vec<u64> = drawn.iter().map(|entry| entry.head.key).collect();
+        if let Some(writer) = &self.writer
+            && writer.send(drawn, self.used.clone())
+        {
+            self.in_writer.extend(keys);
+        } else {
+            for key in keys {
+                self.pending_write.remove(&key);
+            }
         }
     }
 }

@@ -22,7 +22,7 @@ use ndk::native_window::NativeWindow;
 use super::surface::{AndroidSurfaceError, create_android_wgpu_surface};
 use crate::{
     AppSettings, GpuContext,
-    input_method::EditorInfo,
+    input_method::{EditorInfo, KeyModifiers, SpecialKey},
     keyboard_host::{FrameRequest, KeyboardState, KeyboardWindow, TouchPhase},
 };
 
@@ -193,13 +193,13 @@ pub(crate) fn switch_to_next_keyboard() {
     });
 }
 
-pub(crate) fn text_before_cursor(max: usize) -> Option<String> {
+fn text_around_cursor(method: &jni::strings::JNIStr, max: usize) -> Option<String> {
     let max = jint::try_from(max).unwrap_or(jint::MAX);
     call_service(|env, class| {
         let value = env
             .call_static_method(
                 class,
-                jni_str!("textBeforeCursor"),
+                method,
                 jni_sig!("(I)Ljava/lang/String;"),
                 &[JValue::Int(max)],
             )
@@ -207,6 +207,30 @@ pub(crate) fn text_before_cursor(max: usize) -> Option<String> {
         nullable_string(env, value)
     })
     .flatten()
+}
+
+pub(crate) fn text_before_cursor(max: usize) -> Option<String> {
+    text_around_cursor(jni_str!("textBeforeCursor"), max)
+}
+
+pub(crate) fn text_after_cursor(max: usize) -> Option<String> {
+    text_around_cursor(jni_str!("textAfterCursor"), max)
+}
+
+pub(crate) fn selected_text() -> Option<String> {
+    call_service(|env, class| {
+        let value = env
+            .call_static_method(
+                class,
+                jni_str!("selectedText"),
+                jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )
+            .and_then(jni::JValueOwned::l)?;
+        nullable_string(env, value)
+    })
+    .flatten()
+    .filter(|s| !s.is_empty())
 }
 
 // The text of `value`, a `String` the service returned, or none for null.
@@ -236,16 +260,54 @@ pub(crate) fn delete_surrounding_text(before: usize, after: usize) {
     });
 }
 
+fn call_cursor_move(method: &jni::strings::JNIStr, delta: i32) {
+    call_service(|env, class| {
+        env.call_static_method(class, method, jni_sig!("(I)V"), &[JValue::Int(delta)])
+            .map(|_| ())
+    });
+}
+
 pub(crate) fn move_cursor(offset: i32) {
+    call_cursor_move(jni_str!("moveCursor"), offset);
+}
+
+pub(crate) fn move_cursor_lines(lines: i32) {
+    call_cursor_move(jni_str!("moveCursorLines"), lines);
+}
+
+pub(crate) fn extend_selection(offset: i32) {
+    call_cursor_move(jni_str!("extendSelection"), offset);
+}
+
+pub(crate) fn extend_selection_lines(lines: i32) {
+    call_cursor_move(jni_str!("extendSelectionLines"), lines);
+}
+
+pub(crate) fn select_all() {
+    call_service(|env, class| {
+        env.call_static_method(class, jni_str!("selectAll"), jni_sig!("()V"), &[])
+            .map(|_| ())
+    });
+}
+
+fn call_key_dispatch(method: &jni::strings::JNIStr, code: jint, modifiers: KeyModifiers) {
     call_service(|env, class| {
         env.call_static_method(
             class,
-            jni_str!("moveCursor"),
-            jni_sig!("(I)V"),
-            &[JValue::Int(offset)],
+            method,
+            jni_sig!("(II)V"),
+            &[JValue::Int(code), JValue::Int(modifiers.bits())],
         )
         .map(|_| ())
     });
+}
+
+pub(crate) fn send_special_key(key: SpecialKey, modifiers: KeyModifiers) {
+    call_key_dispatch(jni_str!("sendSpecialKey"), key as jint, modifiers);
+}
+
+pub(crate) fn send_modified_char(ch: char, modifiers: KeyModifiers) {
+    call_key_dispatch(jni_str!("sendModifiedChar"), ch as jint, modifiers);
 }
 
 pub(crate) fn hide() {
@@ -313,6 +375,15 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodServi
     _class: JClass<'_>,
 ) {
     with_keyboard(KeyboardState::surface_destroyed);
+}
+
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeInputMethodService_nativeSurfaceRedrawNeeded(
+    _env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+) -> jboolean {
+    with_keyboard(KeyboardState::redraw_needed)
 }
 
 #[doc(hidden)]

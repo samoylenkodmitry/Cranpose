@@ -663,6 +663,18 @@ impl RendererPipelines {
             self.instant
                 .job(device, self.pipeline_cache.clone(), format, depth),
         );
+        // Horizontal text draws through the glyph atlas pipelines with no
+        // fallback stand-in; building them in the instant tier ensures key
+        // labels and UI text appear immediately while runtime shaders compile
+        // on hosts with one warm-up thread (such as iOS keyboard extensions).
+        for quads in [GlyphQuads::Aligned, GlyphQuads::Plain] {
+            self.glyph_atlas_pipeline_resource(depth, quads).queue(
+                compiler,
+                lane,
+                backend,
+                self.glyph_atlas_pipeline_job(depth, quads),
+            );
+        }
     }
 
     pub(super) fn rrect_shadow_pipeline_job(

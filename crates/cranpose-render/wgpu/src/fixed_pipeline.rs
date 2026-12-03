@@ -15,12 +15,26 @@ use crate::{
 /// shares.
 pub(crate) struct FixedPipeline {
     resource: LazyGpuResource<wgpu::RenderPipeline>,
-    /// Whether its build is queued, so it is queued once.
+    // Whether its build is queued on any lane, so warm-ups queue once.
     queued: Cell<bool>,
+    // Whether its build has been queued on a demand/stand-in lane, so a
+    // warm-up still promotes ahead of heavy shaders when a frame needs it.
+    demanded: Cell<bool>,
     /// Whether the loaded driver cache holds it: a draw builds it in its
     /// frame as a cache hit.
     cached: Cell<bool>,
     drawn: Cell<bool>,
+}
+
+fn demands_priority(lane: CompileLane) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        matches!(lane, CompileLane::StandIn | CompileLane::Demanded)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        matches!(lane, CompileLane::Demanded)
+    }
 }
 
 impl FixedPipeline {
@@ -28,6 +42,7 @@ impl FixedPipeline {
         Self {
             resource: LazyGpuResource::new(label),
             queued: Cell::new(false),
+            demanded: Cell::new(false),
             cached: Cell::new(false),
             drawn: Cell::new(false),
         }
@@ -80,7 +95,8 @@ impl FixedPipeline {
         self.resource.get().filter(|pipeline| pipeline.is_ready())
     }
 
-    /// Queues the build on `lane` unless it is already built or queued.
+    /// Queues the build on `lane` unless it is already built or queued at
+    /// equal or higher priority.
     pub(crate) fn queue(
         &self,
         compiler: &PipelineCompiler,
@@ -88,7 +104,16 @@ impl FixedPipeline {
         backend: wgpu::Backend,
         create: impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
     ) {
-        if self.resource.get().is_none() && !self.queued.replace(true) {
+        if self.resource.get().is_some() {
+            return;
+        }
+        let should_queue = if demands_priority(lane) {
+            self.queued.set(true);
+            !self.demanded.replace(true)
+        } else {
+            !self.queued.replace(true)
+        };
+        if should_queue {
             self.resource.queue(compiler, lane, backend, create);
         }
     }
@@ -112,7 +137,12 @@ impl FixedPipeline {
         if !compiler.builds_ahead() || self.resource.get().is_some() || self.cached.get() {
             return None;
         }
-        if !self.queued.get() {
+        let already = if demands_priority(lane) {
+            self.demanded.get()
+        } else {
+            self.queued.get()
+        };
+        if !already {
             self.queue(compiler, lane, backend, job());
         }
         Some(self.resource.pending())

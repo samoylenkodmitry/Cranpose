@@ -492,6 +492,33 @@ impl ShaderPipelineCache {
             .map(|pipeline| (pipeline, fit))
     }
 
+    // Whether drawing `shader` now finds a built or driver-cached pipeline
+    // without queueing a new background compile.
+    pub(crate) fn is_ready_without_queueing(
+        &self,
+        shader: &RuntimeShader,
+        specialization: DrawSpecialization<'_>,
+    ) -> bool {
+        let key = self.key(shader, specialization);
+        if !self.compiler.is_active() {
+            #[cfg(target_arch = "wasm32")]
+            if self.factory.backend == wgpu::Backend::BrowserWebGpu {
+                return self.ready(key);
+            }
+            return true;
+        }
+        if self.ready(key) || self.cached(key) {
+            return true;
+        }
+        if specialization.exact()
+            && key != key.general()
+            && let Some(index) = self.stand_in_for(key, specialization)
+        {
+            return self.ready(self.stand_ins[index].key);
+        }
+        false
+    }
+
     /// Whether drawing `shader` now finds a pipeline built: its
     /// own or a first screen's stand-in. When neither is, its own is asked
     /// for, unless a stand-in covers it.
@@ -912,80 +939,9 @@ fn create_runtime_shader_module(
     })
 }
 
-/// The shader source wgpu takes: natively the module validation parsed, so
-/// wgpu does not parse the text again (the liquid glass shader is 56 KB of
-/// WGSL); a browser takes the text.
-#[cfg(not(target_arch = "wasm32"))]
-fn validated_source(_text: &str, parsed: naga::Module) -> wgpu::ShaderSource<'static> {
-    wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(parsed))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn validated_source(text: &str, _parsed: naga::Module) -> wgpu::ShaderSource<'_> {
-    wgpu::ShaderSource::Wgsl(text.into())
-}
-
-/// The module of a volume's shader: `source` after the framework's
-/// prelude. `None`, with a warning, when it does not validate for
-/// `backend`.
-pub(crate) fn create_volume_shader_module(
-    device: &wgpu::Device,
-    source: &str,
-    backend: wgpu::Backend,
-) -> Option<wgpu::ShaderModule> {
-    create_app_shader_module(
-        device,
-        (
-            cranpose_ui_graphics::framework_shaders::MESH_VOLUME_PRELUDE_WGSL,
-            source,
-        ),
-        (backend, ("mesh_volume_vs", "mesh_volume_fs")),
-        ("Scene Volume", "Leaving out the volumes"),
-    )
-}
-
-/// The module of a shaded surface's shader: `source` after the framework's
-/// prelude. `None`, with a warning, when it does not validate for
-/// `backend`.
-pub(crate) fn create_shaded_shader_module(
-    device: &wgpu::Device,
-    source: &str,
-    backend: wgpu::Backend,
-) -> Option<wgpu::ShaderModule> {
-    create_app_shader_module(
-        device,
-        (
-            cranpose_ui_graphics::framework_shaders::MESH_SHADED_PRELUDE_WGSL,
-            source,
-        ),
-        (backend, ("mesh_shaded_vs", "mesh_shaded_fs")),
-        ("Scene Shaded Surface", "Drawing lit the surfaces"),
-    )
-}
-
-/// The module of `source` after `prelude`, labelled `label`, once it holds
-/// `entry_points` and validates for `backend`; otherwise `None`, with a
-/// warning that starts with `left_out`.
-fn create_app_shader_module(
-    device: &wgpu::Device,
-    (prelude, source): (&str, &str),
-    (backend, entry_points): (wgpu::Backend, (&str, &str)),
-    (label, left_out): (&'static str, &str),
-) -> Option<wgpu::ShaderModule> {
-    let text = format!("{prelude}{source}");
-    match validate_shader_source(&text, backend, entry_points) {
-        Ok((parsed, _, _)) => Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(label),
-            source: validated_source(&text, parsed),
-        })),
-        Err(err) => {
-            log::warn!("{left_out} of a shader that does not build: {err}");
-            None
-        }
-    }
-}
 mod validation;
-use validation::{ModuleFacts, validate_runtime_shader_source, validate_shader_source};
+use validation::{ModuleFacts, validate_runtime_shader_source, validated_source};
+pub(crate) use validation::{create_shaded_shader_module, create_volume_shader_module};
 
 #[cfg(test)]
 #[path = "tests/shader_cache_tests.rs"]

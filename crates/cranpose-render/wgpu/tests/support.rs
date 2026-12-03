@@ -131,6 +131,13 @@ impl LockedRenderer {
         Ok(with_app_context(headless_renderer_beside_locked()?, None))
     }
 
+    pub(crate) fn beside_locked_compiling_in_background() -> Result<Self, String> {
+        Ok(with_app_context(
+            compiling_renderer(device::Pipelines::Background)?,
+            None,
+        ))
+    }
+
     // A renderer on a device of `adapter`, compiling as an app's renderer does.
     #[cfg_attr(
         not(all(target_os = "linux", feature = "backend-gles")),
