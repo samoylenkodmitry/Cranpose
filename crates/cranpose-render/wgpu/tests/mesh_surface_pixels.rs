@@ -1948,3 +1948,114 @@ fn soft_shadow_prepass_hides_behind_opaque_shaded_and_reveals_behind_translucent
         );
     }
 }
+
+#[composable]
+fn IntersectingSoftShadowScene() {
+    let (plane, sphere) = meshes();
+    Scene(SOFT_LIGHT, move || {
+        // Near caster so the scene uses soft shadows while the red crossed quad
+        // remains the farthest surface.
+        Surface(
+            Arc::clone(&sphere),
+            Mat4::scaling(Vec3::new(40.0, 40.0, 40.0))
+                .then(&Mat4::translation(Vec3::new(-400.0, -250.0, 100.0))),
+            (Material::Lit, true, Color(1.0, 1.0, 1.0, 1.0)),
+        );
+        Surface(
+            Arc::clone(&plane),
+            crossed_wall(CROSS_TURN).then(&Mat4::translation(Vec3::new(0.0, 0.0, 5.0))),
+            (Material::Unlit, false, Color(1.0, 0.0, 0.0, 1.0)),
+        );
+        Surface(
+            Arc::clone(&plane),
+            crossed_wall(-CROSS_TURN).then(&Mat4::translation(Vec3::new(0.0, 0.0, -5.0))),
+            (Material::Unlit, false, Color(0.0, 1.0, 0.0, 1.0)),
+        );
+    });
+}
+
+#[test]
+fn intersecting_meshes_under_soft_shadows_show_the_nearer_surface() {
+    for samples in [Multisample::Off, Multisample::X4] {
+        let Some(frame) = capture_with(IntersectingSoftShadowScene, samples) else {
+            return;
+        };
+        for along in [-250.0, 250.0] {
+            let red_pt = on_crossed_wall(CROSS_TURN, along) + Vec3::new(0.0, 0.0, 5.0);
+            let green_pt = on_crossed_wall(-CROSS_TURN, along) + Vec3::new(0.0, 0.0, -5.0);
+            if red_pt.z < green_pt.z {
+                let pixel = pixel_at(&frame, red_pt);
+                assert!(
+                    pixel[0] > 200 && pixel[1] < 40,
+                    "red surface is nearer at along={along} ({samples:?}): {pixel:?}"
+                );
+            } else {
+                let pixel = pixel_at(&frame, green_pt);
+                assert!(
+                    pixel[1] > 200 && pixel[0] < 40,
+                    "green surface is nearer at along={along} ({samples:?}): {pixel:?}"
+                );
+            }
+        }
+    }
+}
+
+#[composable]
+fn ColdSharedShaderSoftShadowScene() {
+    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
+    let (plane, sphere) = meshes();
+    Scene(SOFT_LIGHT, move || {
+        Surface(
+            Arc::clone(&sphere),
+            Mat4::scaling(Vec3::new(40.0, 40.0, 40.0))
+                .then(&Mat4::translation(Vec3::new(-400.0, -250.0, 100.0))),
+            (Material::Lit, true, Color(1.0, 1.0, 1.0, 1.0)),
+        );
+        for (x, color) in [
+            (-240.0, Color(1.0, 0.0, 0.0, 1.0)),
+            (0.0, Color(0.0, 1.0, 0.0, 1.0)),
+            (240.0, Color(0.0, 0.0, 1.0, 1.0)),
+        ] {
+            Surface(
+                Arc::clone(&plane),
+                panel((180.0, 180.0), Vec3::new(x, 0.0, 300.0)),
+                (shaded_of(&SHADER, OPAQUE_SHADED_WGSL), false, color),
+            );
+        }
+    });
+}
+
+#[test]
+fn first_frame_of_shared_uncompiled_shader_under_soft_shadows_draws_every_surface() {
+    for samples in [Multisample::Off, Multisample::X4] {
+        SAMPLES.with(|slot| slot.set(samples));
+        let Some((_lock, mut shell)) = support::app_shell_for(
+            ColdSharedShaderSoftShadowScene,
+            FRAME_WIDTH,
+            FRAME_HEIGHT,
+            wgpu::TextureFormat::Rgba8Unorm,
+            |_| {},
+        ) else {
+            return;
+        };
+        let frame = shell
+            .renderer()
+            .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+            .expect("first frame capture should succeed");
+        let left = pixel_at(&frame, Vec3::new(-240.0, 0.0, 300.0));
+        let middle = pixel_at(&frame, Vec3::new(0.0, 0.0, 300.0));
+        let right = pixel_at(&frame, Vec3::new(240.0, 0.0, 300.0));
+        assert!(
+            left[0] > 150 && left[1] < 40 && left[2] < 40,
+            "first surface shows on cold first frame ({samples:?}): {left:?}"
+        );
+        assert!(
+            middle[1] > 150 && middle[0] < 40 && middle[2] < 40,
+            "second surface sharing cold shader shows on first frame ({samples:?}): {middle:?}"
+        );
+        assert!(
+            right[2] > 150 && right[0] < 40 && right[1] < 40,
+            "third surface sharing cold shader shows on first frame ({samples:?}): {right:?}"
+        );
+    }
+}
