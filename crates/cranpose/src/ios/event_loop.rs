@@ -319,6 +319,9 @@ impl<F: FnMut() + 'static> IosApp<F> {
                 bottom,
                 ..EdgeInsets::default()
             });
+            if let Some(shell) = self.shell.as_mut() {
+                shell.mark_dirty();
+            }
         }
         self.event_proxy.wake_up();
     }

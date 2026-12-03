@@ -65,15 +65,15 @@ pub(crate) enum KeyboardSurfaceError {
 impl KeyboardWindow for KeyboardLayer {
     type Error = KeyboardSurfaceError;
 
-    // iOS ends a keyboard extension past about 177 MB. On an iPhone 17 Pro
-    // Max each fresh fill holds driver memory for ~1.5-2 s, and full-board
-    // background / wheel targets weigh 2-3 slots each. Three slots per 2 s
-    // span keep cold multi-shader updates (background, wheel, and themed keys)
-    // well below the ceiling while idle bytes keep letters + digits warm.
+    // iOS ends a keyboard extension past about 177 MB. On an iPhone 17 Pro Max
+    // each cold Metal shader compile + fresh fill holds driver scratch memory
+    // for ~1.5-2 s. Pacing to 1 slot per 1.6 s guarantees Metal never stacks
+    // multiple cold compiles/fills inside the Jetsam window while idle bytes
+    // keep letters + digits warm on subsequent shows.
     const FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFillLimit {
-        fills: NonZeroU32::new(3).unwrap(),
-        span: Duration::from_secs(2),
-        idle_bytes: 20 * 1024 * 1024,
+        fills: NonZeroU32::new(1).unwrap(),
+        span: Duration::from_millis(1600),
+        idle_bytes: 12 * 1024 * 1024,
     });
 
     fn same(&self, other: &Self) -> bool {
