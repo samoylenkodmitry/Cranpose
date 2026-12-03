@@ -44,6 +44,7 @@ pub mod launch_args;
 pub mod launcher;
 mod lifecycle_source;
 pub mod media;
+pub mod media_captures;
 mod media_source;
 mod media_uri;
 pub mod memory_pressure;
@@ -62,6 +63,7 @@ pub mod preferences;
 pub mod purchases;
 mod registry;
 mod retain;
+pub mod screen_capture;
 pub mod share_sheet;
 #[cfg(feature = "storage-space")]
 pub mod storage;
@@ -261,6 +263,13 @@ pub use media::{
     set_media_volume, set_platform_media_player, set_platform_media_source_opener, stop_media,
     toggle_media, uri_for_path,
 };
+pub use media_captures::{
+    MediaCaptureEntry, MediaCaptureError, MediaCaptureKind, MediaCapturePermission, MediaCaptures,
+    MediaCapturesRef, clear_platform_media_captures, list_media_captures,
+    media_captures_permission, media_captures_permission_changes, open_media_captures_settings,
+    publish_media_captures_permission, read_media_capture_chunk, request_media_captures_permission,
+    set_platform_media_captures,
+};
 pub use memory_pressure::{
     MemoryPressure, MemoryPressureObserver, observe_memory_pressure, publish_memory_pressure,
     rememberMemoryPressure,
@@ -342,6 +351,13 @@ pub use purchases::{
     store_state,
 };
 pub use retain::retain;
+pub use screen_capture::{
+    ScreenCapture, ScreenCaptureConfig, ScreenCaptureError, ScreenCaptureEvent, ScreenCaptureKind,
+    ScreenCaptureRef, ScreenCaptureState, clear_platform_screen_capture,
+    drain_screen_capture_events, publish_screen_capture_event, screen_capture_changes,
+    screen_capture_state, screen_capture_supported, set_platform_screen_capture,
+    start_screen_capture_recording, stop_screen_capture_recording, take_screen_capture_screenshot,
+};
 pub use share_sheet::{
     ProvideShareSheet, ShareContent, ShareError, ShareSheet, ShareSheetRef,
     clear_platform_share_sheet, default_share_sheet, local_share_sheet, set_platform_share_sheet,

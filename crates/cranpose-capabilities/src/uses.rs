@@ -236,6 +236,25 @@ impl Use {
         }
     }
 
+    /// Capturing screenshots or recordings of the device's display through
+    /// the platform's screen-sharing consent flow; see
+    /// `cranpose_services::screen_capture`.
+    pub const fn screen_capture() -> Self {
+        Self {
+            service: Service::ScreenCapture,
+            reason: None,
+        }
+    }
+
+    /// Reading the device's system screenshot and screen-recording library,
+    /// with what the person is told; see `cranpose_services::media_captures`.
+    pub const fn media_captures(reason: &'static str) -> Self {
+        Self {
+            service: Service::MediaCaptures,
+            reason: Some(reason),
+        }
+    }
+
     /// Which service this is.
     pub const fn service(self) -> Service {
         self.service

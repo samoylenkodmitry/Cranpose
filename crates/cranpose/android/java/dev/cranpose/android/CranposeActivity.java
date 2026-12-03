@@ -1,6 +1,7 @@
 package dev.cranpose.android;
 
 import android.annotation.TargetApi;
+import android.app.Activity;
 import android.app.NativeActivity;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -110,6 +111,24 @@ public class CranposeActivity extends NativeActivity {
      * such as the confirm-credential screen of the device unlock.
      */
     private static native void nativeOnActivityResult(int requestCode, int resultCode);
+
+    /** Callback registered by an optional declared service that needs the result Intent. */
+    public interface ServiceActivityResultHandler {
+        void onActivityResult(Activity activity, int resultCode, Intent data);
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, ServiceActivityResultHandler>
+            SERVICE_ACTIVITY_RESULTS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Registers a handler for an optional service's activity request code. */
+    public static void registerActivityResultHandler(
+            int requestCode, ServiceActivityResultHandler handler) {
+        if (handler == null) {
+            SERVICE_ACTIVITY_RESULTS.remove(requestCode);
+        } else {
+            SERVICE_ACTIVITY_RESULTS.put(requestCode, handler);
+        }
+    }
 
     /** One preview frame, in the format the sensor produced. */
     static void onCameraFrame(
@@ -2235,6 +2254,11 @@ public class CranposeActivity extends NativeActivity {
     @SuppressWarnings("deprecation")
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        ServiceActivityResultHandler handler = SERVICE_ACTIVITY_RESULTS.get(requestCode);
+        if (handler != null) {
+            handler.onActivityResult(this, resultCode, data);
+            return;
+        }
         if ((requestCode & 0xFFFF0000) != REQUEST_BASE) {
             // Rust routes it to the service that asked, if one did.
             nativeOnActivityResult(requestCode, resultCode);

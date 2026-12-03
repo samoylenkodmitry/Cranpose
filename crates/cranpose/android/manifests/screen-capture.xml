@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Foreground service of type mediaProjection required by Android 14+ before
+    obtaining a MediaProjection token for screen capture. Permissions come from
+    `Use::screen_capture()`.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <service
+            android:name="dev.cranpose.android.CranposeScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+    </application>
+</manifest>
