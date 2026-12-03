@@ -888,14 +888,9 @@ impl GpuRenderer {
         first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
     ) {
         self.pipelines.warm_instant_tier(first_screen);
-        self.warm_fixed_pipelines(&|label| {
-            records
-                .fixed
-                .iter()
-                .any(|fixed| fixed.first_screen && fixed.entry == label)
-        });
+        self.warm_fixed_pipelines(records, FixedWarmUp::for_first_screen(first_screen));
         if first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cached {
-            self.effect_renderer.trust_cached(records);
+            self.effect_renderer.trust_cached_shaders(records);
         }
         self.effect_renderer.warm_first_screen_shaders(
             records
@@ -975,7 +970,7 @@ impl GpuRenderer {
     /// otherwise compile inside the first frame that draws with it.
     #[cfg(not(target_arch = "wasm32"))]
     fn warm_recent(&mut self, records: &crate::pipeline_records::PipelineRecords) {
-        self.warm_fixed_pipelines(&|label| records.fixed.iter().any(|fixed| fixed.entry == label));
+        self.warm_fixed_pipelines(records, FixedWarmUp::AllRecorded);
         let shapes = records
             .shapes
             .iter()
@@ -989,18 +984,22 @@ impl GpuRenderer {
             .warm_recorded_shaders(records.shaders.iter().map(|shader| &shader.entry));
     }
 
-    /// Queues the fixed pipelines whose labels `wanted` accepts.
     #[cfg(not(target_arch = "wasm32"))]
-    fn warm_fixed_pipelines(&self, wanted: &dyn Fn(&str) -> bool) {
+    fn warm_fixed_pipelines(
+        &self,
+        records: &crate::pipeline_records::PipelineRecords,
+        mode: FixedWarmUp,
+    ) {
         let compiler = self.effect_renderer.compiler();
+        let backend = self.pipelines.adapter_backend;
         self.for_each_fixed_pipeline(&mut |pipeline, job| {
-            if wanted(pipeline.label()) {
-                pipeline.queue(
-                    compiler,
-                    CompileLane::WarmUp,
-                    self.pipelines.adapter_backend,
-                    job(),
-                );
+            if let Some(fixed) = records.fixed.iter().find(|f| f.entry == pipeline.label()) {
+                if mode == FixedWarmUp::FirstScreenCached {
+                    pipeline.trust_cached();
+                }
+                if mode == FixedWarmUp::AllRecorded || fixed.first_screen {
+                    pipeline.queue(compiler, CompileLane::WarmUp, backend, job());
+                }
             }
         });
     }
@@ -1153,12 +1152,10 @@ impl GpuRenderer {
         scissor: Option<(u32, u32, u32, u32)>,
         frame: PassFrame,
     ) -> Result<(), String> {
-        let depth = frame.depth;
-        let Some(pipeline) = self.pipelines.ready_or_left_out(
-            &self.frame_stats,
-            &self.pipelines.rrect_shadow_pipeline[depth.index()],
-            || self.pipelines.rrect_shadow_pipeline_job(depth),
-        ) else {
+        let Some(pipeline) = self
+            .pipelines
+            .rrect_shadow_pipeline_ready(&self.frame_stats, frame.depth)
+        else {
             return Ok(());
         };
         let (x, y, width, height) = frame.scissor(scissor);
@@ -1293,7 +1290,7 @@ impl GpuRenderer {
         self.warm_requested_shaders();
         self.pipelines.shape_pipelines.begin_frame();
         self.pipelines.recorder.begin_frame((width, height));
-        let stand_ins_at_start = self.begin_kept_frame(packet.fresh_fill_limit);
+        let stand_ins_at_start = self.begin_kept_frame(&packet);
         self.viewport_uniforms.begin_frame();
         self.run_store.begin_frame(gpu_stats_enabled());
         self.text.begin_text_glyph_run_frame();
@@ -1332,7 +1329,7 @@ impl GpuRenderer {
         }
         let after_graph = Instant::now();
         if self.effect_renderer.take_skipped_draw() {
-            self.pipelines.note_placeholder(&self.frame_stats);
+            self.pipelines.note_skipped_composite(&self.frame_stats);
         }
         self.flush_deferred_offscreen_releases(&mut submit.executor);
         self.pass_scratch.glyph_instances.end_frame();
@@ -1383,9 +1380,7 @@ impl GpuRenderer {
                         .saturating_mul(COMPOSITION_BYTES_PER_PIXEL)
                 })),
         );
-        self.frame_stats
-            .text_pool_size
-            .set(self.text.image_cache.len() as u32);
+        self.text.record_cache_sizes(&self.frame_stats);
         self.frame_stats
             .image_cache_size
             .set(self.images.len() as u32);
@@ -1771,9 +1766,8 @@ impl GpuRenderer {
             }
         }
         self.stage_frame_uploads(recorder);
-        self.pipelines.shape_pipelines.build_wanted();
         self.depth_gate.end_frame();
-        self.pipelines.compiler.end_frame(scene_motion);
+        self.pipelines.end_frame(scene_motion);
         self.viewport_uniforms.uploads.finish_frame();
         self.run_store.finish_frame();
         Ok(())
@@ -2032,17 +2026,16 @@ impl GpuRenderer {
         for (position, draw) in planned.enumerate() {
             let key = draw.key;
             let Some((pipeline, fallback)) = self.pipelines.shape_pipelines.get(key) else {
-                // Its pipeline compiles: the draw takes its fallback
-                // triangles, or is left out, until it lands.
                 let mesh = meshes.and_then(|(meshes, depth)| {
                     let range = meshes.ranges.get(position)?.clone()?;
                     Some((range, meshes, self.pipelines.mesh_pipeline(depth)?))
                 });
                 let Some((range, meshes, mesh_pipeline)) = mesh else {
-                    self.pipelines.note_placeholder(&self.frame_stats);
+                    self.pipelines
+                        .note_shape_placeholder(&self.frame_stats, key);
                     continue;
                 };
-                self.pipelines.note_mesh_fallback(&self.frame_stats);
+                self.pipelines.note_shape_fallback(&self.frame_stats, key);
                 pass.set_pipeline(mesh_pipeline);
                 meshes.draw(pass, range);
                 bound_class = None;
@@ -2237,7 +2230,8 @@ impl GpuRenderer {
             if let Some((laid, instances)) = turned_slot.laid(&draw.step) {
                 self.viewport_uniforms.bind(pass, uniform_slot)?;
                 laid.draw(pass, instances);
-                self.pipelines.note_instant(&self.frame_stats);
+                self.pipelines
+                    .note_turned_glyph(&self.frame_stats, frame.depth);
                 (bound_pipeline, shared_bound, bound_run_instances) = (None, None, None);
                 continue;
             }
@@ -2471,12 +2465,12 @@ mod glyph_atlas;
 mod landings;
 mod renderer_pipelines;
 pub(crate) mod transparent_sources;
-#[cfg(not(target_arch = "wasm32"))]
-use renderer_pipelines::MESH_FALLBACK_PIPELINES;
 use renderer_pipelines::{
     FixedDraw, GLYPH_ATLAS_PIPELINES, IMAGE_DST_OUT_PIPELINES, IMAGE_SRC_OVER_PIPELINES,
     RRECT_SHADOW_PIPELINES, RendererPipelines, StandIns,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use renderer_pipelines::{FixedWarmUp, MESH_FALLBACK_PIPELINES};
 mod draw_space;
 mod interior_run_draws;
 pub(crate) use interior_run_draws::interior_run_draws;
@@ -2485,6 +2479,7 @@ pub(crate) use draw_space::{ArenaPlacement, DrawSpace};
 mod image_textures;
 use image_textures::ImageTextures;
 mod text_glyph_cache;
+mod text_item_cache;
 mod text_resources;
 pub(crate) use image_draws::{
     ImageBatch, ImageDrawCmd, ImageSlot, Vertex, place_image_draws, resolve_image_geometry,
@@ -2541,12 +2536,11 @@ use text_glyph_cache::{
 };
 
 #[cfg(test)]
-#[path = "tests/render_text_bounds_tests.rs"]
-mod text_bounds_tests;
-
-#[cfg(test)]
 #[path = "tests/render_retained_glyph_tests.rs"]
 mod retained_glyph_tests;
+#[cfg(test)]
+#[path = "tests/render_text_bounds_tests.rs"]
+mod text_bounds_tests;
 
 #[cfg(test)]
 #[path = "tests/frame_clear_tests.rs"]

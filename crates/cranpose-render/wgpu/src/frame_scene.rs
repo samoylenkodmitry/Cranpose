@@ -15,7 +15,7 @@ use cranpose_ui_graphics::{
 };
 
 use super::{
-    CompositeSource, DeviceRect, Event, FrameExecutor, LayerPass, StandInPixels, SurfaceRender,
+    CompositeSource, DeviceRect, Event, FrameExecutor, LayerPass, SurfaceRender,
     composites_nothing, draws_nothing,
 };
 use crate::{
@@ -23,6 +23,7 @@ use crate::{
     draw_pass::SourceContent,
     frame_graph::{FrameCommandRecorder, UploadAllocatorId},
     offscreen::OffscreenTarget,
+    pending_pipelines::RetainedPixels,
     scene_pass::{
         SceneMeshBuffers, ScenePage, ScenePipeline, ShadedVariant, SpaceShading, SurfaceShading,
         VolumeVariant, scene_scissor, scene_shaded_uniform_spec, scene_surface_uniform_spec,
@@ -233,7 +234,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             scale: 1.0,
             grid_dest: None,
             region: None,
-            pixels: StandInPixels::Final,
+            pixels: RetainedPixels::Final,
         }
     }
 

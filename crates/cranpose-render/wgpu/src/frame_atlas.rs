@@ -2,8 +2,7 @@ use std::rc::Rc;
 
 use smallvec::SmallVec;
 
-use super::BatchMember;
-use crate::{gpu_stats::FrameStats, offscreen::OffscreenTarget};
+use crate::{gpu_stats::FrameStats, gpu_target::AtlasViewportBounds, offscreen::OffscreenTarget};
 
 const ATLAS_SIZE_STEP: u32 = 16;
 
@@ -84,6 +83,7 @@ const SHRINK_FRAMES: u32 = 480;
 pub(crate) struct SurfaceAtlases {
     format: wgpu::TextureFormat,
     limit: u32,
+    viewport_bounds: AtlasViewportBounds,
     shelf_width: u32,
     slots: SmallVec<[AtlasSlot; 2]>,
     next_slot: usize,
@@ -133,20 +133,38 @@ impl AtlasSlot {
     }
 }
 
+fn default_atlas_viewport_bounds(adapter_backend: wgpu::Backend) -> AtlasViewportBounds {
+    #[cfg(target_arch = "wasm32")]
+    if adapter_backend == wgpu::Backend::BrowserWebGpu {
+        return AtlasViewportBounds::WithinTarget;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _: wgpu::Backend = adapter_backend;
+    AtlasViewportBounds::FixedLimit
+}
+
 impl SurfaceAtlases {
     pub(crate) fn new(
         init: &crate::gpu_target::GpuRendererInit,
         format: wgpu::TextureFormat,
     ) -> Self {
         let device = &init.target.device;
-        let viewport_dims = match (device.max_viewport_dims(), init.max_viewport_dims) {
+        let viewport_dims = match (
+            device.max_viewport_dims(),
+            init.atlas_viewport.max_viewport_dims,
+        ) {
             (Some([dw, dh]), Some([cw, ch])) => Some([dw.min(cw), dh.min(ch)]),
             (device_dims, cap_dims) => device_dims.or(cap_dims),
         };
         let limit = atlas_limit(device.limits().max_texture_dimension_2d, viewport_dims);
+        let viewport_bounds = init
+            .atlas_viewport
+            .bounds
+            .unwrap_or_else(|| default_atlas_viewport_bounds(init.target.adapter_backend));
         Self {
             format,
             limit,
+            viewport_bounds,
             shelf_width: 0,
             slots: SmallVec::new(),
             next_slot: 0,
@@ -158,15 +176,27 @@ impl SurfaceAtlases {
         self.limit
     }
 
-    // The width the members of `group` pack into: the width earlier frames
+    pub(super) fn pass_viewport(&self, target: (u32, u32)) -> (u32, u32) {
+        match self.viewport_bounds {
+            AtlasViewportBounds::FixedLimit => (self.limit, self.limit),
+            AtlasViewportBounds::WithinTarget => target,
+        }
+    }
+
+    pub(crate) fn viewport_bounds(&self) -> AtlasViewportBounds {
+        self.viewport_bounds
+    }
+
+    // The width members of `sizes` pack into: the width earlier frames
     // packed into, chosen again once a member is wider or the side of the
     // members' square passes `SHELF_WIDTH_REACH` times it.
-    pub(super) fn shelf_width(&mut self, group: &[BatchMember], limit: u32) -> u32 {
-        let square = square_width(group, limit);
-        let widest = group
+    pub(super) fn shelf_width(&mut self, sizes: &[(u32, u32)], limit: u32) -> u32 {
+        let square = square_width(sizes, limit);
+        let widest = sizes
             .iter()
-            .filter(|member| member.plan.width <= limit && member.plan.height <= limit)
-            .map(|member| member.plan.width)
+            .copied()
+            .filter(|&(width, height)| width <= limit && height <= limit)
+            .map(|(width, _)| width)
             .max()
             .unwrap_or(0);
         if self.shelf_width < widest || square > SHELF_WIDTH_REACH * self.shelf_width {
@@ -247,14 +277,33 @@ impl SurfaceAtlases {
     }
 }
 
-// The side of the square the members of `group` would fill.
-pub(super) fn square_width(group: &[BatchMember], limit: u32) -> u32 {
-    let area: u64 = group
+// The side of the square members of `sizes` would fill.
+pub(super) fn square_width(sizes: &[(u32, u32)], limit: u32) -> u32 {
+    let area: u64 = sizes
         .iter()
-        .filter(|member| member.plan.width <= limit && member.plan.height <= limit)
-        .map(|member| u64::from(member.plan.width) * u64::from(member.plan.height))
+        .copied()
+        .filter(|&(width, height)| width <= limit && height <= limit)
+        .map(|(width, height)| u64::from(width) * u64::from(height))
         .sum();
     u32::try_from(area.isqrt()).unwrap_or(limit)
+}
+
+// Packs `sizes` tallest-first into shelves up to `shelf_width`, returning the
+// resulting packer and each input's placement in original index order.
+pub(super) fn pack_sizes(
+    sizes: &[(u32, u32)],
+    limit: u32,
+    shelf_width: u32,
+) -> (AtlasPacker, Vec<Option<AtlasPlacement>>) {
+    let mut packer = AtlasPacker::new(limit).with_shelf_width(shelf_width);
+    let mut order: Vec<usize> = (0..sizes.len()).collect();
+    order.sort_unstable_by(|&a, &b| sizes[b].1.cmp(&sizes[a].1).then_with(|| a.cmp(&b)));
+    let mut slots: Vec<Option<AtlasPlacement>> = vec![None; sizes.len()];
+    for pos in order {
+        let (width, height) = sizes[pos];
+        slots[pos] = packer.place(width, height);
+    }
+    (packer, slots)
 }
 
 // The padded dimension one padding step under `value`, a padded dimension.

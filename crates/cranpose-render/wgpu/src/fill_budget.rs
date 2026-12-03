@@ -140,6 +140,27 @@ impl FillBudget {
         (self.spent > 0 && self.spent + pixels > self.pixels).then_some(Deferral::NextFrame)
     }
 
+    // Whether an output of `pixels` fits after `extra_fills` / `extra_pixels`
+    // already planned in this frame's batch, without mutating the budget.
+    pub(crate) fn can_admit(&mut self, extra_fills: u32, extra_pixels: u64, pixels: u64) -> bool {
+        if let Some(limit) = self.limit {
+            let now = Instant::now();
+            self.prune_fresh(limit, now);
+            let used = u32::try_from(self.fresh.len())
+                .unwrap_or(u32::MAX)
+                .saturating_add(extra_fills);
+            let slots = fill_slots(limit, pixels);
+            if self.waiting_for_span
+                || used >= limit.fills.get()
+                || (used > 0 && used.saturating_add(slots) > limit.fills.get())
+            {
+                return false;
+            }
+        }
+        let spent = self.spent.saturating_add(extra_pixels);
+        spent == 0 || spent.saturating_add(pixels) <= self.pixels
+    }
+
     // Whether queueing an unready shader of `source_hash` and `pixels` pixels
     // must wait for this span's fresh fills or for compiles already in flight.
     pub(crate) fn compile_deferral(
@@ -183,7 +204,6 @@ impl FillBudget {
             self.compiling = self.compiling.saturating_add(slots);
         }
     }
-
     pub(crate) fn spend(&mut self, pixels: u64) {
         self.spent += pixels;
         if let Some(limit) = self.limit {

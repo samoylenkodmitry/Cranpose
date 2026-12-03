@@ -601,11 +601,11 @@ fn a_filled_shell_of_a_virtual_node_is_a_plain_node() {
     shell.prepare_for_recycle();
     assert!(shell.is_virtual(), "a shell keeps the kind of its node");
     shell.fill(
-        &Modifier::empty(),
         Rc::new(TestMeasurePolicy),
         LayoutEnvironment::default(),
         RecyclableShell::Pooled,
     );
+    shell.apply_modifier(&Modifier::empty(), None, ModifierApply::Fill);
     let made = fresh_node();
     assert!(!shell.is_virtual());
     assert_eq!(shell.needs_semantics(), made.needs_semantics());

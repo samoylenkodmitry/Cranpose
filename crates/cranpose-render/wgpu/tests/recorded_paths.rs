@@ -7,7 +7,8 @@
 
 use cranpose_ui::Size;
 use cranpose_ui_graphics::{
-    Brush, DrawScope, DrawStyle, LineGeometry, Path, Point, Stroke, for_each_stroke_line,
+    Brush, DrawScope, DrawStyle, LineGeometry, Path, Point, Stroke, StrokeCap, StrokeJoin,
+    for_each_stroke_line,
 };
 use support::page::*;
 
@@ -43,7 +44,9 @@ fn long_zigzag() -> Vec<Point> {
     zigzag(400, 0.2)
 }
 
-const ZIGZAG_STROKE: Stroke = Stroke::new(2.0);
+const ZIGZAG_STROKE: Stroke = Stroke::new(2.0)
+    .with_cap(StrokeCap::Round)
+    .with_join(StrokeJoin::Round);
 
 // The rows of the frame the ring leaves alone.
 const BELOW_RING: u32 = 66;

@@ -34,6 +34,12 @@ pub(crate) trait KeyedBuild: CompilerSend + CompilerSync + 'static {
     fn landed(_output: &Self::Output) -> bool {
         true
     }
+
+    // Whether background builds must run one at a time between frames to
+    // avoid stalling frame presentation (WebKit WebGPU).
+    fn serializes_builds(&self) -> bool {
+        false
+    }
 }
 
 impl KeyedBuild for ShapePipelineFactory {
@@ -41,6 +47,10 @@ impl KeyedBuild for ShapePipelineFactory {
 
     fn landed(pipeline: &wgpu::RenderPipeline) -> bool {
         pipeline.is_ready()
+    }
+
+    fn serializes_builds(&self) -> bool {
+        self.device.serializes_background_compiles()
     }
 
     fn build(&self, key: ShapePipelineKey) -> wgpu::RenderPipeline {
@@ -64,6 +74,9 @@ pub(crate) struct ShapePipelines<B: KeyedBuild = ShapePipelineFactory> {
     stands_in: bool,
     /// Whether pipelines built now compile in the browser's background.
     background_builds: bool,
+    // Whether specialized builds wait for idle periods one at a time instead
+    // of launching all at once at frame end.
+    serializes_builds: bool,
     /// Whether the compiler's threads build every missing pipeline while
     /// its draws take fallback triangles, instead of the frame building it.
     draws_when_ready: bool,
@@ -86,6 +99,7 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         first_screen: impl IntoIterator<Item = ShapePipelineKey>,
         recorder: crate::pipeline_recorder::PipelineRecorder,
     ) -> Self {
+        let serializes_builds = factory.serializes_builds();
         let mut slots = Slots::new(compiler, factory);
         for key in first_screen {
             slots.warm(key);
@@ -94,6 +108,7 @@ impl<B: KeyedBuild> ShapePipelines<B> {
             slots,
             stands_in: backend == wgpu::Backend::BrowserWebGpu,
             background_builds: false,
+            serializes_builds,
             draws_when_ready: compiler.is_active(),
             recorder,
             compiling: SmallVec::new(),
@@ -133,8 +148,9 @@ impl<B: KeyedBuild> ShapePipelines<B> {
 
     pub(crate) fn begin_frame(&mut self) {
         // Until the browser compiles in the background, the wants wait for
-        // it with the stand-ins drawn on screen.
-        if self.background_builds {
+        // it with the stand-ins drawn on screen. Serialized browsers drain
+        // them one at a time in idle periods instead of per-frame batches.
+        if self.background_builds && !self.serializes_builds {
             self.slots.begin_frame();
         }
     }
@@ -163,10 +179,19 @@ impl<B: KeyedBuild> ShapePipelines<B> {
     /// Builds the specialized pipelines the frame's draws stood in for, once
     /// the browser compiles them in the background.
     pub(crate) fn build_wanted(&mut self) {
-        if self.background_builds {
+        if self.background_builds && !self.serializes_builds {
             let compiling = &mut self.compiling;
             self.slots.build_wanted(|key| compiling.push(key));
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn build_next_wanted(&mut self) -> bool {
+        if !self.background_builds || !self.serializes_builds {
+            return false;
+        }
+        let compiling = &mut self.compiling;
+        self.slots.build_next_wanted(|key| compiling.push(key))
     }
 
     /// Builds `key`'s pipeline here unless it is built, ahead of any draw;
@@ -223,6 +248,10 @@ impl<B: KeyedBuild> ShapePipelines<B> {
             Some(pipeline) => general().or(Some((pipeline, false))),
             None => general(),
         }
+    }
+
+    pub(crate) fn pending(&self, key: ShapePipelineKey) -> Option<Pending<B::Output>> {
+        self.slots.pending(key)
     }
 }
 
@@ -356,6 +385,12 @@ impl<B: KeyedBuild> Slots<B> {
         self.entries.get(&key)?.value.get()
     }
 
+    pub(crate) fn pending(&self, key: ShapePipelineKey) -> Option<Pending<B::Output>> {
+        self.entries
+            .get(&key)
+            .map(|entry| Pending(Arc::clone(&entry.value)))
+    }
+
     pub(crate) fn want(&mut self, key: ShapePipelineKey) {
         self.wanted.add(key);
     }
@@ -370,6 +405,19 @@ impl<B: KeyedBuild> Slots<B> {
                 built(key);
             }
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn build_next_wanted(&mut self, mut built: impl FnMut(ShapePipelineKey)) -> bool {
+        while let Some(key) = self.wanted.0.pop() {
+            let value = &Self::entry(&mut self.entries, key).value;
+            if value.get().is_none() {
+                value.get_or_init(|| self.builder.build(key));
+                built(key);
+                return true;
+            }
+        }
+        false
     }
 
     /// Forgets the wants of a frame that ended before queuing them.

@@ -237,7 +237,7 @@ impl PresentState {
     }
 
     pub(crate) fn run_once(&mut self, msg: PresentMsg) -> bool {
-        match msg {
+        crate::apple_pool::drain_after(|| match msg {
             PresentMsg::Control(control) => self.handle_control(control),
             PresentMsg::Packet(packet) => {
                 if self.waiting_packet.is_some() {
@@ -246,7 +246,7 @@ impl PresentState {
                 self.waiting_packet = Some(packet);
                 true
             }
-        }
+        })
     }
 
     #[cfg(feature = "test-support")]
@@ -256,7 +256,7 @@ impl PresentState {
 
     pub(crate) fn consume_waiting(&mut self) {
         if let Some(packet) = self.waiting_packet.take() {
-            self.consume_packet(packet);
+            crate::apple_pool::drain_after(|| self.consume_packet(packet));
         }
     }
 

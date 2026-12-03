@@ -23,23 +23,28 @@ while it gains enough to justify the fork; each one is offered upstream.
 
 Upstream: <https://github.com/gfx-rs/wgpu>, commit
 `40f4a34ebaf56f9a046231f54125ad046239d3f3` (`wgpu-hal` 30.0.1).
-`cranpose-wgpu-hal` is at 30.0.26 for the catch-up barrier, the Metal
+`cranpose-wgpu-hal` is at 30.0.29 for the catch-up barrier, the Metal
 pipeline switch, the dedicated Vulkan allocations, the GL point size, the
 GL state tracker, the web surface usages, the boxed GL copy commands, the
 Vulkan command pools that give a burst's memory back, the GL shaders
 without the branches their constants decide, the GL program status read
 only on failure, the GLSL templates, the GL link reads, the WebGL
-extensions, the GL varying minimum, the presentable image identities, the
+extensions, the GL varying minimum, the presentable image identities (with
+weak-referenced non-volatile Metal drawable tracking), the
 WebGL frames drawn into the canvas, the GL bindings a link already
 sets, the NUL after each GL debug string, WebGL `VideoFrame` uploads
-without `web_sys_unstable_apis` and the GL viewport limit below. `cranpose-wgpu-core` is at
-30.0.30 to require those, to make
+without `web_sys_unstable_apis`, the GL viewport limit, non-blocking
+parallel GL link polling and Metal fences releasing completed command buffers
+below. `cranpose-wgpu-core` is at 30.0.33 to require those, to make
 template modules, to configure a surface while another thread submits, to
 let Vulkan and Metal pipelines drop their shader modules, to hand presented
-images back as they presented, to encode a buffer copy without a heap
-list and to expose the GL viewport limit. `cranpose-wgpu` is at 30.0.34 for
+images back as they presented (and forget them on occlusion or request), to encode a buffer copy without a heap
+list, to expose the GL viewport limit and to expose non-blocking GL link
+polling. `cranpose-wgpu` is at 30.0.37 for
 the background compiles, the pipeline readiness, the kept swapchain
-images and the GL viewport limit below and to require them.
+images (`keep_presented_images` and `forget_presented_images`), the GL viewport limit, WebKit `TRANSIENT_ATTACHMENT` stripping,
+`RenderPipeline::await_ready`, serialized background compile pacing and
+non-blocking GL link polling below and to require them.
 
 | fork | upstream |
 | --- | --- |
@@ -494,14 +499,20 @@ DXGI swapchains made with the sequential flip. Cranpose's renderer draws
 into such an image only what changed since the frame it holds.
 
 Each backend tells its presentable images apart (`DynSurfaceTexture::
-image_id`): Vulkan by the swapchain index, Metal by the system-wide ID of
-the drawable's IOSurface, GL by its one texture or renderbuffer, DX12 by
-the buffer resource. `Surface::keep_presented_images(true)`, asked before
+image_id`): Vulkan by the swapchain index, Metal by a monotonic ID bound via
+a zeroing weak reference to each live, non-volatile `MTLTexture` drawable
+(because macOS and iOS reuse `IOSurfaceGetID` integers when CoreAnimation
+reclaims and recreates back-buffers via `removeBackBuffers`, and can purge
+volatile backing storage in place), GL by its one texture or renderbuffer,
+DX12 by the buffer resource. `Surface::keep_presented_images(true)`, asked before
 the surface is configured, makes `wgpu-core` give each image a slot (8 at
 once) and count whether it presented since the surface was configured;
 such an image is handed out initialized and in the layout it presented in,
-so a pass that loads it reads its pixels. A failed present or a discard
-forgets the image. `SurfaceTexture::image` gives the slot and whether the
+so a pass that loads it reads its pixels. A failed present, a discard, an
+`Occluded`/`Lost`/`Outdated` acquire error, or an explicit
+`Surface::forget_presented_images()` (called when a desktop or iOS window
+returns from occlusion) forgets the kept state so the next frame into each
+image draws whole. `SurfaceTexture::image` gives the slot and whether the
 image is kept; a browser's WebGPU canvas, which keeps no frame by design,
 gives `None`. For such a canvas Cranpose's renderer keeps the frame in a
 texture of its own while frames change a small part of a heavy window, and
@@ -576,6 +587,34 @@ attachment size cannot tell whether GL will clamp it. The GL adapter now reads
 `MAX_VIEWPORT_DIMS` once when exposed, and `wgpu::Device::max_viewport_dims`
 returns `Some([width, height])` on GL/GLES/WebGL and `None` on backends whose
 viewport limit is at least their 2D texture limit.
+
+### WebKit strips `TRANSIENT_ATTACHMENT`; web pipelines expose readiness and non-blocking GL links
+
+WebKit's WebGPU implementation crashes `com.apple.WebKit.GPU`
+(`kIOGPUCommandBufferCallbackErrorInvalidResource`) when multi-command-buffer
+submissions use `TextureUsages::TRANSIENT_ATTACHMENT` (`0x20`). The WebGPU
+backend strips `TRANSIENT_ATTACHMENT` on WebKit and on browsers whose
+`GPUTextureUsage.TRANSIENT_ATTACHMENT` does not expose `0x20`, while keeping
+it on Chrome WebGPU.
+
+On WebGPU, `RenderPipeline::await_ready` marks an unfinished background
+pipeline as left out so renderers can draw placeholder stubs instead of
+blocking or blanking, and `Device::serializes_background_compiles` /
+`Device::when_background_compiles_idle` let serialized WebGPU browsers
+(WebKit) pace `createRenderPipelineAsync` one compile at a time. On WebGL2,
+`wgpu-hal` detects `KHR_parallel_shader_compile`, polls
+`COMPLETION_STATUS_KHR` without stalling `GL_LINK_STATUS`, and exposes
+non-blocking `Device::poll_program_links` through `wgpu-core` and `wgpu`.
+
+### Metal fences drop completed command buffers on completion
+
+Upstream `wgpu-hal`'s Metal `Fence::pending_command_buffers` retains each
+submitted `MTLCommandBuffer` until the next `Queue::submit` calls
+`Fence::maintain`. When a frame completes and the process goes idle, the last
+frame's command buffer stays retained until another frame submits. The fork
+shares `pending_command_buffers` with the completion handler registered by
+`Queue::submit` and drains completed entries inside an `autoreleasepool` as
+soon as the GPU finishes them.
 
 ### Update the fork
 

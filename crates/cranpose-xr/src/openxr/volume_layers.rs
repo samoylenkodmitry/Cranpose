@@ -52,12 +52,13 @@ const MODEL_REACH: f32 = 0.15;
 
 // What a frame draws into the projection layer: the eyes' views, the size of the pictures of their
 // whole views in pixels, and the pictures of the layers that it draws in place of their own, which
-// sample `atlas`.
+// sample `atlas` and any projected static `images`.
 pub(crate) struct ProjectionFrame<'a> {
     pub(crate) views: [Option<RenderViewpoint>; 2],
     pub(crate) size: (u32, u32),
     pub(crate) layers: &'a [ProjectedLayer],
     pub(crate) atlas: Option<&'a wgpu::Texture>,
+    pub(crate) images: &'a [(u64, &'a wgpu::Texture)],
 }
 
 // The size of the eyes' images in pixels, the eyes' cameras and the poses they draw from.
@@ -185,6 +186,7 @@ impl VolumeLayers {
             size,
             layers,
             atlas,
+            images: projected_images,
         } = *frame;
         // The swapchains stay through a frame that cannot draw, such as one in which the runtime
         // loses the eyes. They go with the scene's window when the hold after the last volume, the
@@ -226,7 +228,7 @@ impl VolumeLayers {
             self.eyes = None;
             self.eyes = Some(self.make_swapchains(gpu, xr_session, images)?);
         }
-        self.prepare_projected(gpu, layers, atlas);
+        self.prepare_projected(gpu, layers, atlas, projected_images);
         let Self {
             pass,
             eyes: Some(eyes),
@@ -364,12 +366,13 @@ impl VolumeLayers {
     }
 
     // Hands the pass that draws the pictures of other layers the frame's `layers`, which sample
-    // `atlas`. The first frame that has any makes the pass.
+    // `atlas` and any projected `images`. The first frame that has any makes the pass.
     fn prepare_projected(
         &mut self,
         gpu: &GpuContext,
         layers: &[ProjectedLayer],
         atlas: Option<&wgpu::Texture>,
+        images: &[(u64, &wgpu::Texture)],
     ) {
         if layers.is_empty() {
             return;
@@ -383,7 +386,7 @@ impl VolumeLayers {
                     |kind| handle_layers::picture(kind, FirstRow::Top),
                 )
             })
-            .prepare(gpu, layers, atlas);
+            .prepare(gpu, layers, atlas, images);
     }
 
     // The layer of the pictures that the last draw made, or `None` for a frame with no 3D content.

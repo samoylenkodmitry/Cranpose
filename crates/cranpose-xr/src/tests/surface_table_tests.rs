@@ -176,12 +176,19 @@ fn panels_above_runtime_max_clamp_preserving_aspect_ratio() {
     let non_finite = slot(4, [f32::NAN, f32::INFINITY], None, SurfaceOrigin::Own);
     let panels = [six_meter, eight_meter, tall, non_finite];
 
+    let fake_surface = |id: u64| {
+        (
+            u32::try_from(id).expect("test panel id fits u32"),
+            SurfaceKey(usize::try_from(id).expect("test panel id fits usize")),
+        )
+    };
+
     table.sync(
         &panels,
         QUEST_SPEC,
         |id, size| {
             created_sizes.borrow_mut().push((id, size));
-            Some((id as u32, SurfaceKey(id as usize)))
+            Some(fake_surface(id))
         },
         |_, _| false,
         |_| None,
@@ -214,7 +221,7 @@ fn panels_above_runtime_max_clamp_preserving_aspect_ratio() {
         },
         |id, size| {
             capped_sizes.borrow_mut().push((id, size));
-            Some((id as u32, SurfaceKey(id as usize)))
+            Some(fake_surface(id))
         },
         |_, _| false,
         |_| None,
@@ -233,7 +240,7 @@ fn panels_above_runtime_max_clamp_preserving_aspect_ratio() {
             density: 1.5,
             max_size: (0, 0),
         },
-        |id, _| Some((id as u32, SurfaceKey(id as usize))),
+        |id, _| Some(fake_surface(id)),
         |_, _| false,
         |_| None,
     );

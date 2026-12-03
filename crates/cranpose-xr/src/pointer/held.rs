@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use super::{DRAG_SLOP, Frame, LET_GO, Pointer};
 use crate::{
-    METERS_PER_DP, Pose, SpatialMoveEventType, SpatialResizeEventType,
+    HandleState, METERS_PER_DP, Pose, SpatialMoveEventType, SpatialResizeEventType,
     carry::Carry,
     gestures::Gestures,
     handle::{HandleFocus, HandleKind},
@@ -73,6 +73,15 @@ impl Held {
             panel,
             kind,
             pressed: true,
+        }
+    }
+
+    pub(super) fn state(&self) -> HandleState {
+        match self {
+            Self::Carry(carried) if carried.pressed.is_some() => HandleState::Pressed,
+            Self::Carry(_) => HandleState::Carrying,
+            Self::Resize(resized) if !resized.started => HandleState::Pressed,
+            Self::Resize(_) => HandleState::Resizing,
         }
     }
 

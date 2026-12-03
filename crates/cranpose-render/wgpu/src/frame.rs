@@ -29,7 +29,7 @@ use crate::{
         SourceContent, op_draw_bounds, segment_draws_anything,
     },
     effect_renderer::{
-        AtlasSideWork, BlurRegion, BlurSpec, CompositeSampleMode, EffectReads,
+        AtlasBlurOutput, AtlasSideWork, BlurRegion, BlurSpec, CompositeSampleMode, EffectReads,
         EffectScratchTargetProvider, EffectTarget, RoundedCompositeMask, SubstrateAverage,
         SubstrateRegion, SubstrateRegions, blur_scratch_size, substrate_scratch_size,
     },
@@ -40,6 +40,7 @@ use crate::{
     layer_cache::{Retained, RetainedContent},
     offscreen::OffscreenTarget,
     opaque_prefix::{OpaquePrefix, PageFill, PrefixContext, opaque_prefix, page_fill_color},
+    pending_pipelines::RetainedPixels,
     render::{
         GpuRenderer,
         admission_gate::{AdmissionGate, NodeGate},
@@ -47,7 +48,6 @@ use crate::{
     scene::{BackdropLayer, CompositorScene, DrawOp, DrawOpKind, EffectLayer, LayerRoundedClip},
     scissor::scissor_in_target,
 };
-
 const MAX_SURFACE_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_RESOLVE_DEPTH: usize = 128;
 
@@ -1223,17 +1223,6 @@ impl<'a> ResolveStages<'a> {
     }
 }
 
-/// Where a child lands in its parent: its z, the device pixels it may
-/// touch, its device bounds and its snap.
-#[derive(Clone, Copy)]
-struct ChildPlacement {
-    z: usize,
-    visible: DeviceRect,
-    support: DeviceRect,
-    dest: DeviceRect,
-    snap: Point,
-}
-
 /// A child's device bounds in its parent, and the part of them its clip and
 /// the target leave visible.
 fn child_device_placement(
@@ -1368,12 +1357,13 @@ impl CompositeSlot {
         child: &ChildLayer,
         shader: &Arc<RuntimeShader>,
         layer_pixel_rect: [f32; 4],
+        source_region: Option<(f32, f32, f32, f32)>,
         rounded_mask: Option<RoundedCompositeMask>,
     ) -> ResolvedComposite {
         self.composite(ResolvedCompositeKind::Shader {
             shader: Arc::clone(shader),
             layer_pixel_rect,
-            source_region: None,
+            source_region,
             source_logical_size: None,
             substrate_regions: [None; MAX_SUBSTRATES],
             rounded_mask,
@@ -1496,7 +1486,7 @@ fn projected_child_composite(
             inverse: inverse.matrix(),
             alpha: child.alpha,
             blend_mode: child.blend_mode,
-            sample_mode: if renders_flat(child) {
+            sample_mode: if surface.region.is_some() || renders_flat(child) {
                 CompositeSampleMode::Texels
             } else {
                 CompositeSampleMode::Linear
@@ -1998,7 +1988,7 @@ struct SurfaceRender {
     scale: f32,
     grid_dest: Option<DeviceRect>,
     region: Option<DeviceRect>,
-    pixels: StandInPixels,
+    pixels: RetainedPixels,
 }
 
 #[derive(Clone, Copy)]
@@ -2240,6 +2230,7 @@ impl ChildFrame {
     }
 }
 
+#[derive(Clone, Copy)]
 struct SurfacePlan {
     surface_logical: Rect,
     surface_rect: DeviceRect,
@@ -2330,7 +2321,7 @@ impl SurfacePlan {
         &self,
         source: CompositeSource,
         region: Option<DeviceRect>,
-        pixels: StandInPixels,
+        pixels: RetainedPixels,
     ) -> SurfaceRender {
         SurfaceRender {
             source,
@@ -2348,26 +2339,12 @@ impl SurfacePlan {
 enum Resolved {
     InPlace,
     Surface(Option<SurfaceRender>),
+    Composite(Option<ResolvedComposite>),
 }
 
 enum SourceDecision {
     Cached(SurfaceRender),
     Render(Option<LayerRasterCacheKey>),
-}
-
-struct BatchMember {
-    index: usize,
-    plan: SurfacePlan,
-    retain: Option<LayerRasterCacheKey>,
-}
-
-fn renders_flat(child: &ChildLayer) -> bool {
-    child.effect.is_none()
-        && !child.reads_backdrop()
-        && child.content.children.is_empty()
-        && child.content.scene.backdrop_layers.is_empty()
-        && child.content.scene.effect_layers.is_empty()
-        && child.content.scene.shadow_draws.is_empty()
 }
 
 fn z_ordered_ops(ops: &[DrawOp]) -> Cow<'_, [DrawOp]> {
@@ -2556,24 +2533,14 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     /// effect whose pipelines compile.
     fn placeholder_fill(
         &mut self,
-        Color(r, g, b, a): Color,
+        color: Color,
         z: usize,
         dest: DeviceRect,
         visible: DeviceRect,
         alpha: f32,
         rounded_mask: Option<RoundedCompositeMask>,
     ) -> ResolvedComposite {
-        let source = self.acquire_transient("Placeholder", 1, 1);
-        self.renderer.clear_target(
-            self.recorder,
-            &source.view,
-            wgpu::LoadOp::Clear(wgpu::Color {
-                r: f64::from(r),
-                g: f64::from(g),
-                b: f64::from(b),
-                a: f64::from(a),
-            }),
-        );
+        let source = self.renderer.solid_texel(self.recorder, color);
         ResolvedComposite {
             z_index: z,
             source,
@@ -2690,7 +2657,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         };
         let window = pass.window();
         let capture_bounds = pass.capture_bounds();
-        self.resolve_flat_children(&mut pass)?;
+        self.resolve_foreground_batches(&mut pass)?;
 
         for (z, event) in layer_events(layer) {
             self.end_scene_before(&mut pass, &event)?;
@@ -2755,7 +2722,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
         let in_place = match pass.resolved_at(index) {
             Some(Resolved::InPlace) => true,
-            Some(Resolved::Surface(_)) => false,
+            Some(Resolved::Surface(_) | Resolved::Composite(_)) => false,
             None => pass.can_draw_in_place(child) && self.draws_in_place(pass, index, child)?,
         };
         if in_place {
@@ -2958,7 +2925,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         pass: &LayerPass<'_>,
         ops: &[DrawOp],
         base: wgpu::LoadOp<wgpu::Color>,
-    ) -> Result<StandInPixels, String> {
+    ) -> Result<RetainedPixels, String> {
         let segment = PassSegment {
             scene: &pass.layer.scene,
             ops,
@@ -2977,7 +2944,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             base,
             "Layer Pass Prefix",
         )?;
-        Ok(self.pixels_since(mark))
+        Ok(self.retained_pixels_since(mark))
     }
 
     fn reuse_opaque_prefix(
@@ -3017,7 +2984,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
         let (x, y, width, height) = prefix.device_rect;
         let (pixel_width, pixel_height) = (width as u32, height as u32);
-        if let Some(retained) = self.renderer.layer_cache.get(&prefix.key) {
+        if let Some(retained) = self.renderer.cached_layer(&prefix.key) {
             self.renderer.frame_stats.record_layer_cache_hit(
                 &prefix.key,
                 pixel_width,
@@ -3233,7 +3200,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
 
     fn cached_backdrop(&mut self, item: &PendingBackdrop<'_>) -> Option<ResolvedComposite> {
         let key = item.key?;
-        let retained = self.renderer.layer_cache.get(&key)?;
+        let retained = self.renderer.cached_layer(&key)?;
         let RetainedContent::Composite(kind) = &retained.content else {
             return None;
         };
@@ -3300,7 +3267,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let retained = Retained::composite(
             Rc::clone(&output.source),
             output.kind.clone(),
-            self.page_pixels(),
+            self.page_retained_pixels(),
         );
         if !self
             .renderer
@@ -3386,17 +3353,24 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         &mut self,
         pass: &mut LayerPass<'_>,
         child: &ChildLayer,
-        backdrop: &RenderEffect,
-        placement: ChildPlacement,
+        frame: &ChildFrame,
     ) -> Result<Option<ResolvedComposite>, String> {
         let scale = pass.scale;
-        let ChildPlacement {
-            z,
-            visible,
-            support,
-            dest,
-            snap,
-        } = placement;
+        let (snap, dest, z) = (frame.snap, frame.dest, child.z_index);
+        if self.renderer.ablation.stages || child.backdrop_alpha == 0.0 {
+            return Ok(None);
+        }
+        let Some(backdrop) = &child.backdrop else {
+            return Ok(None);
+        };
+        let Some(visible) = backdrop_written(child, backdrop, snap, scale, &pass.window()) else {
+            return Ok(None);
+        };
+        let Some(support) =
+            child_composite_support(child, backdrop.output_support(), snap, scale, visible)
+        else {
+            return Ok(None);
+        };
         let padding = (backdrop.input_padding() * scale).ceil();
         let expanded = visible.expand(padding);
         let capture_rect = expanded
@@ -3594,11 +3568,8 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     }),
             );
         }
-        if side_scratch.blurred.is_empty()
-            && members
-                .iter()
-                .all(|(index, _)| view.substrates(*index).is_empty())
-        {
+        let no_substrates = members.iter().all(|(i, _)| view.substrates(*i).is_empty());
+        if side_scratch.blurred.is_empty() && no_substrates {
             return Ok(None);
         }
         let mut sinks = SideRegionSinks {
@@ -3632,6 +3603,21 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 substrates: &side_scratch.member_regions,
             }));
         }
+        let result = self.encode_side_regions(atlas, members, view, side_scratch);
+        Ok(Some(StageSideRegions {
+            result,
+            blurred: &side_scratch.slots,
+            substrates: &side_scratch.member_regions,
+        }))
+    }
+
+    fn encode_side_regions(
+        &mut self,
+        atlas: &Rc<OffscreenTarget>,
+        members: &[(usize, AtlasPlacement)],
+        view: &AtlasView<'_>,
+        side_scratch: &mut StageSideScratch,
+    ) -> Rc<OffscreenTarget> {
         let (width, height) = view.side_size();
         let direct = direct_side_slots(
             &mut side_scratch.regions,
@@ -3641,13 +3627,19 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         );
         let blur_scratch = self.acquire_transient("Backdrop Blur Scratch", width, height);
         let result = self.acquire_transient("Backdrop Blur Result", width, height);
-        self.renderer.effect_renderer.record_substrates(
-            members
-                .iter()
-                .map(|(index, _)| view.substrates(*index).len() as u32)
-                .sum(),
-        );
-        self.renderer.effect_renderer.encode_blur_atlas_passes(
+        let substrate_count = members
+            .iter()
+            .map(|(i, _)| view.substrates(*i).len() as u32)
+            .sum();
+        self.renderer
+            .effect_renderer
+            .record_substrates(substrate_count);
+        let blur_output = if direct {
+            AtlasBlurOutput::Keep(atlas)
+        } else {
+            AtlasBlurOutput::Result
+        };
+        let _passes = self.renderer.effect_renderer.encode_blur_atlas_passes(
             self.recorder,
             &self.renderer.device,
             atlas,
@@ -3656,7 +3648,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             AtlasSideWork {
                 blurs: &side_scratch.regions,
                 averages: &side_scratch.averaged,
-                blur_output: direct.then_some(atlas),
+                blur_output,
             },
         );
         if !direct {
@@ -3670,11 +3662,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 &side_scratch.average_slots,
             );
         }
-        Ok(Some(StageSideRegions {
-            result,
-            blurred: &side_scratch.slots,
-            substrates: &side_scratch.member_regions,
-        }))
+        result
     }
 
     /// Resolves one backdrop effect from its own capture texture: a shader
@@ -4066,25 +4054,8 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let (snap, grid, dest) = (frame.snap, frame.grid, frame.dest);
         let layer_rect = dest;
 
-        if !self.renderer.ablation.stages
-            && child.backdrop_alpha != 0.0
-            && let Some(backdrop) = &child.backdrop
-            && let Some(visible) = backdrop_written(child, backdrop, snap, scale, &pass.window())
-            && let Some(support) =
-                child_composite_support(child, backdrop.output_support(), snap, scale, visible)
-        {
-            let placement = ChildPlacement {
-                z,
-                visible,
-                support,
-                dest,
-                snap,
-            };
-            if let Some(composite) =
-                self.resolve_child_backdrop(pass, child, backdrop, placement)?
-            {
-                pass.pending.push(composite);
-            }
+        if let Some(composite) = self.resolve_child_backdrop(pass, child, &frame)? {
+            pass.pending.push(composite);
         }
 
         let Some(visible) = frame.visible else {
@@ -4093,14 +4064,18 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         if composites_nothing(child) {
             return Ok(());
         }
-        if let Some(composite) = self.shader_only_child(child, z, scale, &frame, visible) {
-            pass.pending.extend(composite);
-            return Ok(());
-        }
         let shown = child_surface_bound(child, snap, scale, &pass.window()).unwrap_or(visible);
         let resolved = match pass.resolved.get_mut(index).and_then(Option::take) {
+            Some(Resolved::Composite(composite)) => {
+                pass.pending.extend(composite);
+                return Ok(());
+            }
             Some(Resolved::Surface(resolved)) => resolved,
             Some(Resolved::InPlace) | None => {
+                if let Some(composite) = self.shader_only_child(child, z, scale, &frame, visible) {
+                    pass.pending.extend(composite);
+                    return Ok(());
+                }
                 self.render_child_surface(pass, child, z, grid, shown)?
             }
         };
@@ -4202,7 +4177,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     ) -> Result<Option<CompositeSource>, String> {
         let layer_pixel_rect = layer_pixel_rect(child, surface.rect, surface.scale);
         let source = &surface.source.texture;
-        let (width, height) = (source.width, source.height);
+        let (width, height) = surface.pixel_size();
         if !self.effect_draws_now(effect, layer_pixel_rect, (width, height)) {
             return Ok(None);
         }
@@ -4223,7 +4198,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 (width, height),
                 RasterScale::from_scale(surface.scale),
             );
-            if let Some(cached) = self.renderer.layer_cache.get(&key) {
+            if let Some(cached) = self.renderer.cached_layer(&key) {
                 self.renderer
                     .frame_stats
                     .record_layer_cache_hit(&key, width, height);
@@ -4254,7 +4229,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     layer_pixel_rect,
                     EffectReads::default(),
                 )?;
-                let pixels = surface.pixels.with(self.pixels_since(mark));
+                let pixels = surface.pixels.with(&self.retained_pixels_since(mark));
                 if self.renderer.layer_cache.insert(
                     key,
                     Retained::surface(Rc::clone(&dest), pixels),
@@ -4718,7 +4693,7 @@ pub(crate) fn scene_bounds(layer: &LayerScene, scale: f32) -> Option<Rect> {
 #[path = "frame_atlas.rs"]
 mod surface_atlas;
 pub(crate) use surface_atlas::SurfaceAtlases;
-use surface_atlas::{AtlasPacker, AtlasPlacement, square_width};
+use surface_atlas::{AtlasPacker, AtlasPlacement, pack_sizes, square_width};
 
 #[path = "frame_composites.rs"]
 mod composites;
@@ -4729,6 +4704,16 @@ mod scene_surfaces;
 
 #[path = "frame_flat_children.rs"]
 mod flat_children;
+use flat_children::{can_read_atlas_surface, renders_flat};
+
+#[path = "frame_effect_batch.rs"]
+mod effect_batch;
+
+#[path = "frame_foreground_batch.rs"]
+mod foreground_batch;
+
+#[path = "frame_kept_shader_batch.rs"]
+mod kept_shader_batch;
 
 #[path = "frame_stand_ins.rs"]
 mod stand_ins;

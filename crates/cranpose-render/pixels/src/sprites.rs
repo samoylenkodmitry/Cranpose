@@ -607,9 +607,8 @@ fn hash_text(hasher: &mut FxHasher, draw: &TextDraw) {
         layout,
         ink,
         color,
-        layer_paint,
+        layer_paint: _,
         text_style,
-        font_size,
         scale,
         clip,
     } = draw;
@@ -622,9 +621,9 @@ fn hash_text(hasher: &mut FxHasher, draw: &TextDraw) {
     hash_point(hasher, *snap_anchor);
     hasher.write_u64(text.render_hash());
     hash_color(hasher, *color);
-    layer_paint.hash(hasher);
+    draw.layer_paint().hash(hasher);
     hasher.write_u64(text_style.render_hash());
-    hash_floats(hasher, &[*font_size, *scale]);
+    hash_floats(hasher, &[*scale]);
     hash_clip(hasher, *clip);
 }
 

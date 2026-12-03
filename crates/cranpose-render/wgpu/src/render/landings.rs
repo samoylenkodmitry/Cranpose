@@ -1,25 +1,38 @@
 // What a frame does once pipelines that earlier frames waited for land.
 
+use cranpose_render_common::raster_cache::LayerRasterCacheKey;
+use smallvec::SmallVec;
 use web_time::{Duration, Instant};
 
 use super::GpuRenderer;
-use crate::{fill_budget::FreshFillLimit, frame::StandInMark};
+use crate::{
+    frame::StandInMark,
+    frame_packet::FramePacket,
+    layer_cache::Retained,
+    pending_pipelines::{DeferredFills, InterimRetention, PendingPipeline, RetainedPixels},
+};
 
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "pipeline landings in their file"
 )]
 impl GpuRenderer {
-    // Starts a frame whose fresh fills follow `limit`: once a pipeline a
-    // placeholder waited for has landed, the retained layers, which may
-    // hold that placeholder, are dropped.
-    pub(super) fn begin_kept_frame(&mut self, limit: Option<FreshFillLimit>) -> StandInMark {
+    // Starts a frame whose fresh fills follow `packet`'s limit: once a
+    // pipeline a placeholder waited for has landed, the retained layers whose
+    // awaited pipelines have landed are dropped.
+    pub(super) fn begin_kept_frame(&mut self, packet: &FramePacket) -> StandInMark {
+        let limit = packet.fresh_fill_limit;
         self.layer_cache.fills.set_limit(limit);
         self.layer_cache
             .set_idle_floor(limit.map_or(0, |limit| limit.idle_bytes));
         self.pipelines.drew_placeholder.set(false);
-        if self.pipelines.take_landing_at_frame_start() {
-            self.drop_kept_drawing();
+        self.pipelines.stand_ins.clear_frame_log();
+        self.effect_renderer.clear_skipped_pending();
+        let landing = self
+            .pipelines
+            .take_landing_at_frame_start(packet.culled_landings);
+        if landing.any_landed {
+            self.drop_kept_drawing(landing.deferred);
         }
         self.stand_in_mark()
     }
@@ -35,20 +48,60 @@ impl GpuRenderer {
     // The stand-ins drawn so far: a layer drawn while the mark moved may
     // hold one.
     pub(crate) fn stand_in_mark(&self) -> StandInMark {
-        StandInMark(
-            self.pipelines.stand_ins.drawn()
+        StandInMark {
+            count: self.pipelines.stand_ins.drawn()
                 + self.effect_renderer.skipped_draws()
                 + self.layer_cache.interim_reads()
                 + self.shadow_surfaces.interim_reads(),
-        )
+            pipelines_len: self.pipelines.stand_ins.pending_len(),
+            skipped_len: self.effect_renderer.skipped_pending_len(),
+        }
     }
 
-    // Drops the layers that may hold stand-ins and the blurred shadows
-    // earlier frames drew and kept, as pipelines landed.
-    fn drop_kept_drawing(&mut self) {
-        self.layer_cache.drop_interim();
-        self.shadow_surfaces.clear();
-        self.pipelines.stand_ins.drop_kept();
+    // Pending pipelines drawn since `mark`, or `Final` when none ran.
+    pub(crate) fn retained_pixels_since(&self, mark: StandInMark) -> RetainedPixels {
+        let now = self.stand_in_mark();
+        if now.count == mark.count {
+            return RetainedPixels::Final;
+        }
+        let mut deps: SmallVec<[PendingPipeline; 2]> = SmallVec::new();
+        self.pipelines
+            .stand_ins
+            .extend_pending_since(mark.pipelines_len, &mut deps);
+        self.effect_renderer
+            .extend_skipped_pending_since(mark.skipped_len, &mut deps);
+        if deps.is_empty() {
+            RetainedPixels::any_landing()
+        } else {
+            RetainedPixels::from_deps(deps)
+        }
+    }
+
+    // Reads a cached layer and propagates any pending pipelines its interim
+    // pixels still wait on into this frame.
+    pub(crate) fn cached_layer(&mut self, key: &LayerRasterCacheKey) -> Option<Retained> {
+        let retained = self.layer_cache.get(key)?;
+        if retained.pixels.is_interim() {
+            self.pipelines.note_interim_read(
+                &self.frame_stats,
+                retained.pixels.deps(),
+                retained.area(),
+            );
+        }
+        Some(retained)
+    }
+
+    // Drops only the kept layers and blurred shadows whose awaited pipelines
+    // have landed.
+    fn drop_kept_drawing(&mut self, deferred: DeferredFills) {
+        self.layer_cache.drop_landed(deferred);
+        self.shadow_surfaces.drop_landed(deferred);
+        let retention = if self.layer_cache.has_interim() || self.shadow_surfaces.has_interim() {
+            InterimRetention::Retained
+        } else {
+            InterimRetention::Empty
+        };
+        self.pipelines.stand_ins.sync_kept(retention);
     }
 
     /// Queues every pipeline the cache file records, as the first frame of

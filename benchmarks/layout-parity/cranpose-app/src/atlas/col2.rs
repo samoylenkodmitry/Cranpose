@@ -9,7 +9,7 @@ use cranpose_ui::{
 use cranpose_ui_graphics::{Brush, Color, Point, Size, Stroke};
 use cranpose_ui_layout::{
     Alignment, Constraints, IntrinsicSize, LinearArrangement, Measurables, MeasurePolicy,
-    MeasureScope, Placement, VerticalAlignment,
+    MeasureScope, Placement, VerticalAlignment, bias_offset, round_to_px,
 };
 
 use super::common::{
@@ -216,13 +216,15 @@ struct CustomBaselinePolicy;
 impl MeasurePolicy for CustomBaselinePolicy {
     fn measure(
         &self,
-        _scope: &dyn MeasureScope,
+        scope: &dyn MeasureScope,
         _measurables: Measurables<'_>,
         constraints: Constraints,
     ) -> MeasureResult {
-        let (w, h) = constraints.constrain(28.0, 24.0);
+        let density = scope.density();
+        let (w, h) = constraints.constrain(round_to_px(28.0, density), round_to_px(24.0, density));
+        let baseline = round_to_px(18.0, density);
         MeasureResult::new(Size::new(w, h), Vec::new())
-            .with_alignment_lines(AlignmentLines::new(Some(18.0), Some(18.0)))
+            .with_alignment_lines(AlignmentLines::new(Some(baseline), Some(baseline)))
     }
     fn min_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
         28.0
@@ -465,10 +467,13 @@ struct DiagonalCascadePolicy;
 impl MeasurePolicy for DiagonalCascadePolicy {
     fn measure(
         &self,
-        _scope: &dyn MeasureScope,
+        scope: &dyn MeasureScope,
         measurables: Measurables<'_>,
         constraints: Constraints,
     ) -> MeasureResult {
+        let density = scope.density();
+        let step_x = round_to_px(22.0, density);
+        let step_y = round_to_px(11.0, density);
         let loose = Constraints {
             min_width: 0.0,
             max_width: constraints.max_width,
@@ -480,8 +485,8 @@ impl MeasurePolicy for DiagonalCascadePolicy {
         let mut placements = Vec::with_capacity(measurables.len());
         for (i, m) in measurables.iter().enumerate() {
             let p = m.measure(loose);
-            let x = i as f32 * 22.0;
-            let y = i as f32 * 11.0;
+            let x = i as f32 * step_x;
+            let y = i as f32 * step_y;
             max_r = max_r.max(x + p.width());
             max_b = max_b.max(y + p.height());
             placements.push(Placement::new(p.node_id(), x, y, 0.0));
@@ -504,7 +509,10 @@ impl MeasurePolicy for DiagonalCascadePolicy {
 }
 
 fn halo_layout_modifier(modifier: Modifier, dx: f32, dy: f32) -> Modifier {
-    modifier.layout(move |m, c| {
+    modifier.layout(move |scope, m, c| {
+        let density = scope.density();
+        let dx = round_to_px(dx, density);
+        let dy = round_to_px(dy, density);
         let p = m.measure(Constraints {
             min_width: 0.0,
             max_width: c.max_width,
@@ -570,10 +578,13 @@ fn Zone7TopRow() {
                     .test_tag("z7_mod_layout_outer")
                     .background(CYAN_SOFT)
                     .border(1.0, CYAN, rect_shape())
-                    .layout(|measurable, constraints| {
-                        let inner_max_w = (constraints.max_width - 24.0).max(0.0);
+                    .layout(|scope, measurable, constraints| {
+                        let density = scope.density();
+                        let pad_x = round_to_px(12.0, density);
+                        let pad_y = round_to_px(6.0, density);
+                        let inner_max_w = (constraints.max_width - pad_x * 2.0).max(0.0);
                         let inner_max_h = if constraints.max_height.is_finite() {
-                            (constraints.max_height - 12.0).max(0.0)
+                            (constraints.max_height - pad_y * 2.0).max(0.0)
                         } else {
                             f32::INFINITY
                         };
@@ -583,8 +594,9 @@ fn Zone7TopRow() {
                             min_height: 0.0,
                             max_height: inner_max_h,
                         });
-                        let (w, h) = constraints.constrain(p.width() + 24.0, p.height() + 12.0);
-                        LayoutModifierMeasureResult::new(Size::new(w, h), 12.0, 6.0)
+                        let (w, h) = constraints
+                            .constrain(p.width() + pad_x * 2.0, p.height() + pad_y * 2.0);
+                        LayoutModifierMeasureResult::new(Size::new(w, h), pad_x, pad_y)
                     }),
                 BoxSpec::default(),
                 || {
@@ -794,8 +806,9 @@ fn Zone8TwoPassSubcompose() {
             .background(BG_SUBTLE)
             .border(1.0, BORDER_STRONG, rect_shape()),
         |scope, constraints| {
-            let pad = 4.0_f32;
-            let gap = 6.0_f32;
+            let density = scope.density();
+            let pad = round_to_px(4.0, density);
+            let gap = round_to_px(6.0, density);
             let inner_w = (constraints.max_width - pad * 2.0).max(0.0);
             let loose = Constraints {
                 min_width: 0.0,
@@ -831,7 +844,7 @@ fn Zone8TwoPassSubcompose() {
                 anchor_ps.push(p);
             }
             let rem_w = (inner_w - anchor_w - gap).max(0.0);
-            let half_w = (anchor_w * 0.5).round();
+            let half_w = bias_offset(0.0, anchor_w, 0.0, density);
             let rest_w = (inner_w - half_w - gap).max(0.0);
 
             let track_ps: Vec<_> = scope
@@ -847,9 +860,9 @@ fn Zone8TwoPassSubcompose() {
                 placements.push(Placement::new(p.node_id(), pad, pad, 0.0));
             }
             if track_ps.len() >= 4 {
-                let bot_y = pad + anchor_h + 14.0;
+                let bot_y = pad + anchor_h + round_to_px(14.0, density);
                 let coords = [
-                    (pad, pad + anchor_h + 3.0),
+                    (pad, pad + anchor_h + round_to_px(3.0, density)),
                     (pad + anchor_w + gap, pad),
                     (pad, bot_y),
                     (pad + half_w + gap, bot_y),
@@ -873,11 +886,20 @@ fn Zone8DynamicSlotSubcompose() {
             .background(AMBER_SOFT)
             .border(1.0, AMBER, rect_shape()),
         |scope, constraints| {
-            let (pad, tile_w, tile_h, gap) = (4.0_f32, 36.0_f32, 22.0_f32, 5.0_f32);
+            let density = scope.density();
+            let pad = round_to_px(4.0, density);
+            let tile_w = round_to_px(36.0, density);
+            let tile_h = round_to_px(22.0, density);
+            let gap = round_to_px(5.0, density);
             let usable = (constraints.max_width - pad * 2.0).max(0.0);
-            let count = (((usable + gap) / (tile_w + gap)).floor() as usize).max(1);
+            let usable_px = (usable * density + 0.5).floor();
+            let tile_w_px = (tile_w * density + 0.5).floor();
+            let tile_h_px = (tile_h * density + 0.5).floor();
+            let gap_px = (gap * density + 0.5).floor();
+            let count = (((usable_px + gap_px) / (tile_w_px + gap_px)).floor() as usize).max(1);
             let fixed = Constraints::tight(tile_w, tile_h);
-            let top_y = ((constraints.max_height - tile_h) / 2.0).floor().max(0.0);
+            let max_h_px = (constraints.max_height * density + 0.5).floor();
+            let top_y = ((max_h_px - tile_h_px) / 2.0).floor().max(0.0) / density;
             let mut placements = Vec::with_capacity(count);
             for i in 0..count {
                 let ms = scope.subcompose(SlotId::new(100 + i as u64), fixed, move || {

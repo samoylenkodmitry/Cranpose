@@ -80,18 +80,19 @@ impl FixedPipeline {
             recorder.note_fixed(self.resource.label(), recorder.in_first_screen());
         }
         if let Some(pipeline) = self.resource.get() {
-            return Some(pipeline);
+            return pipeline.await_ready().then_some(pipeline);
         }
         if self.cached.get() || !compiler.is_active() {
-            return Some(self.resource.for_draw(recorder, backend, || job()()));
+            let pipeline = self.resource.for_draw(recorder, backend, || job()());
+            return pipeline.await_ready().then_some(pipeline);
         }
         self.queue(compiler, CompileLane::Demanded, backend, job());
         None
     }
 
-    /// The pipeline when it is built.
+    /// The pipeline when it is built and ready to draw without stalling.
     pub(crate) fn built(&self) -> Option<&wgpu::RenderPipeline> {
-        self.resource.get()
+        self.resource.get().filter(|pipeline| pipeline.is_ready())
     }
 
     /// Queues the build on `lane` unless it is already built or queued at
@@ -158,12 +159,19 @@ impl FixedPipeline {
     where
         J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
     {
-        if self.resource.get().is_some() || self.cached.get() {
+        if let Some(pipeline) = self.resource.get() {
+            return pipeline.await_ready();
+        }
+        if self.cached.get() {
             return true;
         }
         if compiler.is_active() {
             self.queue(compiler, CompileLane::Demanded, backend, job());
             return false;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if backend == wgpu::Backend::BrowserWebGpu {
+            return self.resource.get_or_init(backend, || job()()).await_ready();
         }
         true
     }
@@ -176,6 +184,10 @@ impl FixedPipeline {
 
     pub(crate) fn label(&self) -> &'static str {
         self.resource.label()
+    }
+
+    pub(crate) fn pending(&self) -> Pending<wgpu::RenderPipeline> {
+        self.resource.pending()
     }
 
     /// Builds the pipeline here unless it is built, ahead of its first draw,

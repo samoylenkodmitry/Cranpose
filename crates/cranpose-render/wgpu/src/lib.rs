@@ -4,6 +4,7 @@
 pub use offscreen::{COMPOSITION_BYTES_PER_PIXEL, offscreen_render_target_for_tests};
 pub use render::presentable_root_usages;
 mod ablation;
+mod apple_pool;
 mod arc_trig_fill;
 mod capture_hash;
 mod captured_frame;
@@ -55,6 +56,7 @@ mod mesh_fallback;
 mod offscreen;
 mod opaque_prefix;
 mod output_conversion;
+mod pending_pipelines;
 mod pipeline;
 mod pipeline_compiler;
 /// The file in which the driver's compiled pipelines, and a record of the pipelines the first
@@ -110,7 +112,7 @@ pub(crate) use geometry::rect_to_quad;
 pub use gpu_stats::{
     BatchBreaks, FrameDamage, FrameStatsSnapshot as RenderStatsSnapshot, WindowRects,
 };
-pub use gpu_target::{GpuTarget, optional_device_features};
+pub use gpu_target::{AtlasViewportBounds, GpuTarget, optional_device_features};
 pub use initial_present::{clear_to_background, clear_to_default_background};
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use inline_present_runtime::InlinePresentRuntime;
@@ -194,7 +196,7 @@ pub struct WgpuRenderer {
     renderer_epoch: u64,
     surface_epoch: u64,
     on_device_lost: Option<DeviceLostHandler>,
-    max_viewport_dims: Option<[u32; 2]>,
+    atlas_viewport: gpu_target::AtlasViewportConfig,
 }
 
 /// What a host runs when the device it handed a [`WgpuRenderer`] is lost,
@@ -225,7 +227,7 @@ impl WgpuRenderer {
             renderer_epoch: 0,
             surface_epoch: 0,
             on_device_lost: None,
-            max_viewport_dims: None,
+            atlas_viewport: gpu_target::AtlasViewportConfig::default(),
         }
     }
 
@@ -238,7 +240,13 @@ impl WgpuRenderer {
     /// Bounds layer-surface atlas viewports on later `init_gpu` calls to at
     /// most `max_viewport_dims`, intersected with the device's own limits.
     pub fn set_max_viewport_dims(&mut self, max_viewport_dims: Option<[u32; 2]>) {
-        self.max_viewport_dims = max_viewport_dims;
+        self.atlas_viewport.max_viewport_dims = max_viewport_dims;
+    }
+
+    /// Chooses whether layer-surface atlas passes on later `init_gpu` calls
+    /// may set a viewport larger than the atlas attachment.
+    pub fn set_atlas_viewport_bounds(&mut self, bounds: Option<AtlasViewportBounds>) {
+        self.atlas_viewport.bounds = bounds;
     }
 
     fn sync_gpu_renderer(&self) -> Option<&GpuRenderer> {
@@ -306,7 +314,7 @@ impl WgpuRenderer {
             self.renderer_epoch,
             pipeline_compilation,
             self.on_device_lost.clone(),
-            self.max_viewport_dims,
+            self.atlas_viewport,
         )
     }
 
@@ -450,10 +458,10 @@ impl WgpuRenderer {
     /// Before [`init_gpu`](Self::init_gpu) there is no queue, and the image is
     /// released without being shown.
     pub fn present(&self, frame: wgpu::SurfaceTexture) {
-        match self.sync_gpu_renderer() {
+        apple_pool::drain_after(|| match self.sync_gpu_renderer() {
             Some(gpu_renderer) => gpu_renderer.queue.present(frame),
             None => log::debug!("surface image released: the renderer has no GPU queue"),
-        }
+        });
     }
 
     /// Draws a swapchain image the way the present runtime does on a surface
@@ -526,7 +534,9 @@ impl WgpuRenderer {
         let epochs = (self.renderer_epoch, self.surface_epoch);
         let output = FrameOutput::display(texture, view, image);
         let draw = |packet, returns: &mut RenderReturns| {
-            gpu_renderer.render(submit, (width, height), packet, epochs.1, returns, output)
+            apple_pool::drain_after(|| {
+                gpu_renderer.render(submit, (width, height), packet, epochs.1, returns, output)
+            })
         };
         self.frontend
             .draw_window((width, height), epochs, image, draw)
@@ -619,13 +629,15 @@ impl WgpuRenderer {
             )
             .ok_or_else(|| WgpuRendererError::Wgpu("scene graph is missing".to_string()))?;
         let mut returns = RenderReturns::default();
-        let result = gpu_renderer.render_to_rgba_pixels(
-            submit,
-            (width, height),
-            packet,
-            self.surface_epoch,
-            &mut returns,
-        );
+        let result = apple_pool::drain_after(|| {
+            gpu_renderer.render_to_rgba_pixels(
+                submit,
+                (width, height),
+                packet,
+                self.surface_epoch,
+                &mut returns,
+            )
+        });
         self.frontend.apply_returns(returns);
         let pixels = result.map_err(WgpuRendererError::Wgpu)?;
         Ok(CapturedFrame {

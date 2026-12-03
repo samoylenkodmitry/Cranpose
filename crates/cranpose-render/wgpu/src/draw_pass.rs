@@ -10,6 +10,7 @@ use crate::{
     frame_graph::FrameCommandRecorder,
     geometry::SegmentTransform,
     instant_triangles::{InstantDraw, LayerTexels},
+    pending_pipelines::PendingPipeline,
     render::{
         ArenaPlacement, GpuRenderer, PassDepth, TargetRect, ViewportUniformParams,
         supported_blend_mode,
@@ -552,22 +553,20 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         self.depth.is_on().then(|| self.next_place())
     }
 
-    // Pushes a layer's composite or, while its pipeline compiles and the
-    // instant one is built, the instant triangles `lay` lays with its
-    // surface `stand_in`, drawn at `place` within `scissor`.
+    // Pushes `composite`, or `stand_in` instant triangles while its pipeline compiles.
     fn push_layer(
         &mut self,
         (renderer, run): (&mut GpuRenderer, &SegmentRun<'s, '_>),
-        (composite, stand_in): (Batch<'s>, Option<&'s wgpu::BindGroup>),
+        (composite, stand_in): (Batch<'s>, Option<(&'s wgpu::BindGroup, PendingPipeline)>),
         (scissor, place): (Option<TargetRect>, Option<u32>),
         lay: impl FnOnce() -> std::ops::Range<u32>,
     ) {
         let instant = renderer.pipelines.instant_stand_in(self.depth);
-        let Some(texture) = stand_in.filter(|_| instant.is_some()) else {
+        let Some((texture, waiting)) = stand_in.filter(|_| instant.is_some()) else {
             return self.batches.push(composite);
         };
         let uniform_slot = self.placed_slot(renderer, run.binding, run.binding.bound, place);
-        let draw = InstantDraw::layer(texture, uniform_slot, lay(), scissor);
+        let draw = InstantDraw::layer(texture, uniform_slot, lay(), scissor, waiting);
         self.batches.push(Batch::Instant(draw));
     }
 
@@ -968,10 +967,10 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         }
         let uniform_slot = self.placed_slot(renderer, run.binding, run.viewport, place);
         let scissor = run.segment.scissor;
-        if renderer.pipelines.shadows_stand_in(self.depth) {
+        if let Some(waiting) = renderer.pipelines.shadows_stand_in(self.depth) {
             let parts = scratch.shadow_instances[start..end].iter();
             let indices = scratch.instant.lay_shadows(parts.map(ShadowInstance::part));
-            let draw = InstantDraw::shadows(uniform_slot, indices, scissor);
+            let draw = InstantDraw::shadows(uniform_slot, indices, scissor, waiting);
             return self.batches.push(Batch::Instant(draw));
         }
         self.batches.push(Batch::Shadows {

@@ -68,6 +68,10 @@ files="$(git diff --no-renames --name-only HEAD^1 HEAD)" || emit false
 
 while IFS= read -r file; do
     case "$file" in
+        # apps/desktop-demo/build.rs compiles fenced preview blocks from docs/guide.md,
+        # and robot tests load markdown fixtures under robot-fixtures/.
+        docs/guide.md) emit false ;;
+        apps/desktop-demo/robot-fixtures/*.md) emit false ;;
         *.md) ;;
         LICENSE|LICENSE-APACHE|LICENSE-MIT|NOTICE|AUTHORS) ;;
         */LICENSE|*/LICENSE-APACHE|*/LICENSE-MIT|*/NOTICE|*/AUTHORS) ;;

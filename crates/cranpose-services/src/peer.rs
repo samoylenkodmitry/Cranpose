@@ -30,10 +30,16 @@ use std::{
     net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
+
+const MAX_ACTIVE_CONNECTIONS: usize = 64;
+const MAX_HEADER_LINE_BYTES: usize = 8 * 1024;
+const MAX_HEADER_COUNT: usize = 64;
+const MAX_FETCH_RANGE_BYTES: u64 = 64 * 1024 * 1024;
+const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Errors from peer serving or fetching.
 #[derive(thiserror::Error, Debug)]
@@ -116,6 +122,52 @@ pub struct PeerServer {
     running: Arc<AtomicBool>,
 }
 
+struct ConnectionSlot {
+    active: Arc<AtomicUsize>,
+}
+
+impl ConnectionSlot {
+    fn try_acquire(active: &Arc<AtomicUsize>) -> Option<Self> {
+        let mut current = active.load(Ordering::Acquire);
+        loop {
+            if current >= MAX_ACTIVE_CONNECTIONS {
+                return None;
+            }
+            match active.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Some(Self {
+                        active: Arc::clone(active),
+                    });
+                }
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn wake_addr(addr: SocketAddr) -> SocketAddr {
+    match addr {
+        SocketAddr::V4(v4) if v4.ip().is_unspecified() => {
+            SocketAddr::from(([127, 0, 0, 1], v4.port()))
+        }
+        SocketAddr::V6(v6) if v6.ip().is_unspecified() => {
+            SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], v6.port()))
+        }
+        other => other,
+    }
+}
+
 impl PeerServer {
     /// Binds `bind_addr` (e.g. `"0.0.0.0:0"` for an OS-chosen port) and serves
     /// shared sources, authorizing every request against `token`.
@@ -127,6 +179,7 @@ impl PeerServer {
         let listener = TcpListener::bind(bind_addr)?;
         let addr = listener.local_addr()?;
         let running = Arc::new(AtomicBool::new(true));
+        let active = Arc::new(AtomicUsize::new(0));
         let token = token.into();
 
         let loop_running = Arc::clone(&running);
@@ -137,14 +190,22 @@ impl PeerServer {
                     if !loop_running.load(Ordering::SeqCst) {
                         break;
                     }
-                    let Ok(stream) = stream else { continue };
+                    let Ok(mut stream) = stream else { continue };
+                    let Some(slot) = ConnectionSlot::try_acquire(&active) else {
+                        drop(stream.set_nonblocking(true));
+                        drop(write_status(&mut stream, 503, "Service Unavailable"));
+                        continue;
+                    };
                     let token = token.clone();
                     let resolver = Arc::clone(&resolver);
-                    let _ = std::thread::Builder::new()
-                        .name("cranpose-peer-conn".to_string())
-                        .spawn(move || {
-                            let _ = handle_connection(stream, &token, &resolver);
-                        });
+                    drop(
+                        std::thread::Builder::new()
+                            .name("cranpose-peer-conn".to_string())
+                            .spawn(move || {
+                                let _slot = slot;
+                                drop(handle_connection(stream, &token, &resolver));
+                            }),
+                    );
                 }
             })
             .map_err(|error| PeerError::Io(error.to_string()))?;
@@ -166,36 +227,104 @@ impl PeerServer {
 impl Drop for PeerServer {
     fn drop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
-        let _ = TcpStream::connect(self.addr);
+        drop(TcpStream::connect(wake_addr(self.addr)));
     }
 }
 
-fn handle_connection(
-    mut stream: TcpStream,
-    token: &str,
-    resolver: &SourceResolver,
-) -> Result<(), PeerError> {
-    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
+enum ReadLineError {
+    TooLong,
+    InvalidUtf8,
+    Io(std::io::Error),
+}
 
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line)? == 0 {
-        return Ok(());
-    }
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let path = parts.next().unwrap_or("");
-
-    let mut authorization = None;
-    let mut range = None;
+fn read_line_bounded(
+    reader: &mut impl BufRead,
+    max_bytes: usize,
+) -> Result<Option<String>, ReadLineError> {
+    let mut bytes = Vec::new();
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
+        let buf = match reader.fill_buf() {
+            Ok(buf) => buf,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(ReadLineError::Io(err)),
+        };
+        if buf.is_empty() {
+            if bytes.is_empty() {
+                return Ok(None);
+            }
             break;
         }
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if bytes.len() + take > max_bytes {
+                return Err(ReadLineError::TooLong);
+            }
+            bytes.extend_from_slice(&buf[..take]);
+            reader.consume(take);
+            break;
+        }
+        let len = buf.len();
+        if bytes.len() + len > max_bytes {
+            return Err(ReadLineError::TooLong);
+        }
+        bytes.extend_from_slice(buf);
+        reader.consume(len);
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| ReadLineError::InvalidUtf8)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = a.len() ^ b.len();
+    let len = a.len().max(b.len());
+    for i in 0..len {
+        let lhs = a.get(i).copied().unwrap_or(0);
+        let rhs = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(lhs ^ rhs);
+    }
+    diff == 0
+}
+
+struct RequestHeaders {
+    authorization: Option<String>,
+    range: Option<(u64, Option<u64>)>,
+}
+
+enum HeaderParseOutcome {
+    Parsed(RequestHeaders),
+    Reject(u16, &'static str),
+}
+
+fn read_request_headers(reader: &mut impl BufRead) -> Result<HeaderParseOutcome, PeerError> {
+    let mut authorization = None;
+    let mut range = None;
+    let mut header_count = 0usize;
+    loop {
+        let line = match read_line_bounded(reader, MAX_HEADER_LINE_BYTES) {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(ReadLineError::TooLong) => {
+                return Ok(HeaderParseOutcome::Reject(
+                    431,
+                    "Request Header Fields Too Large",
+                ));
+            }
+            Err(ReadLineError::InvalidUtf8) => {
+                return Ok(HeaderParseOutcome::Reject(400, "Bad Request"));
+            }
+            Err(ReadLineError::Io(err)) => return Err(err.into()),
+        };
         let line = line.trim_end();
         if line.is_empty() {
             break;
+        }
+        header_count += 1;
+        if header_count > MAX_HEADER_COUNT {
+            return Ok(HeaderParseOutcome::Reject(
+                431,
+                "Request Header Fields Too Large",
+            ));
         }
         if let Some((name, value)) = line.split_once(':') {
             let value = value.trim();
@@ -206,11 +335,46 @@ fn handle_connection(
             }
         }
     }
+    Ok(HeaderParseOutcome::Parsed(RequestHeaders {
+        authorization,
+        range,
+    }))
+}
+
+fn handle_connection(
+    mut stream: TcpStream,
+    token: &str,
+    resolver: &SourceResolver,
+) -> Result<(), PeerError> {
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+
+    let request_line = match read_line_bounded(&mut reader, MAX_HEADER_LINE_BYTES) {
+        Ok(Some(line)) => line,
+        Ok(None) => return Ok(()),
+        Err(ReadLineError::TooLong) => return write_status(&mut stream, 414, "URI Too Long"),
+        Err(ReadLineError::InvalidUtf8) => return write_status(&mut stream, 400, "Bad Request"),
+        Err(ReadLineError::Io(err)) => return Err(err.into()),
+    };
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("");
+
+    let headers = match read_request_headers(&mut reader)? {
+        HeaderParseOutcome::Parsed(headers) => headers,
+        HeaderParseOutcome::Reject(code, reason) => return write_status(&mut stream, code, reason),
+    };
 
     if method != "GET" {
         return write_status(&mut stream, 405, "Method Not Allowed");
     }
-    if authorization.as_deref() != Some(&format!("Bearer {token}")) {
+    let authorized = headers
+        .authorization
+        .as_deref()
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .is_some_and(|presented| constant_time_eq(presented.as_bytes(), token.as_bytes()));
+    if !authorized {
         return write_status(&mut stream, 401, "Unauthorized");
     }
     let Some(handle) = path.strip_prefix("/track/") else {
@@ -221,7 +385,7 @@ fn handle_connection(
         return write_status(&mut stream, 404, "Not Found");
     };
 
-    serve_source(&mut stream, source.as_ref(), range)
+    serve_source(&mut stream, source.as_ref(), headers.range)
 }
 
 fn serve_source(
@@ -335,42 +499,55 @@ struct ResponseHead {
     reader: BufReader<TcpStream>,
 }
 
-fn open_request(
-    base: &str,
-    token: &str,
-    handle: &str,
-    start: u64,
-    len: Option<u64>,
-) -> Result<ResponseHead, PeerError> {
-    let mut stream = TcpStream::connect(base)?;
-    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+fn validate_header_value(field: &str, value: &str) -> Result<(), PeerError> {
+    if value.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+        return Err(PeerError::Protocol(format!(
+            "{field} must not contain CR, LF, or NUL"
+        )));
+    }
+    Ok(())
+}
 
-    let range = match len {
-        Some(len) if len > 0 => format!("bytes={start}-{}", start + len - 1),
-        Some(_) => format!("bytes={start}-{start}"),
-        None => format!("bytes={start}-"),
-    };
-    let request = format!(
-        "GET /track/{} HTTP/1.1\r\nHost: {base}\r\nAuthorization: Bearer {token}\r\nRange: {range}\r\nConnection: close\r\n\r\n",
-        encode_handle(handle)
-    );
-    stream.write_all(request.as_bytes())?;
+fn read_client_line(reader: &mut impl BufRead) -> Result<Option<String>, PeerError> {
+    match read_line_bounded(reader, MAX_HEADER_LINE_BYTES) {
+        Ok(line) => Ok(line),
+        Err(ReadLineError::TooLong) => {
+            Err(PeerError::Protocol("response header line too long".into()))
+        }
+        Err(ReadLineError::InvalidUtf8) => {
+            Err(PeerError::Protocol("response header is not UTF-8".into()))
+        }
+        Err(ReadLineError::Io(err)) => Err(err.into()),
+    }
+}
 
-    let mut reader = BufReader::new(stream);
-    let mut status_line = String::new();
-    reader.read_line(&mut status_line)?;
-    let status = parse_status(&status_line)?;
+fn build_range_header(start: u64, len: Option<u64>) -> Result<String, PeerError> {
+    match len {
+        Some(len) if len > 0 => {
+            let end = start
+                .checked_add(len - 1)
+                .ok_or_else(|| PeerError::Protocol("range end overflow".into()))?;
+            Ok(format!("bytes={start}-{end}"))
+        }
+        Some(_) => Ok(format!("bytes={start}-{start}")),
+        None => Ok(format!("bytes={start}-")),
+    }
+}
 
+fn read_response_headers(
+    reader: &mut impl BufRead,
+) -> Result<(Option<u64>, Option<u64>), PeerError> {
     let mut total_len = None;
     let mut content_length = None;
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
-            break;
-        }
+    let mut header_count = 0usize;
+    while let Some(line) = read_client_line(reader)? {
         let line = line.trim_end();
         if line.is_empty() {
             break;
+        }
+        header_count += 1;
+        if header_count > MAX_HEADER_COUNT {
+            return Err(PeerError::Protocol("too many response headers".into()));
         }
         if let Some((name, value)) = line.split_once(':') {
             match name.trim().to_ascii_lowercase().as_str() {
@@ -380,6 +557,35 @@ fn open_request(
             }
         }
     }
+    Ok((total_len, content_length))
+}
+
+fn open_request(
+    base: &str,
+    token: &str,
+    handle: &str,
+    start: u64,
+    len: Option<u64>,
+) -> Result<ResponseHead, PeerError> {
+    validate_header_value("base", base)?;
+    validate_header_value("token", token)?;
+    let range = build_range_header(start, len)?;
+
+    let mut stream = TcpStream::connect(base)?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+
+    let request = format!(
+        "GET /track/{} HTTP/1.1\r\nHost: {base}\r\nAuthorization: Bearer {token}\r\nRange: {range}\r\nConnection: close\r\n\r\n",
+        encode_handle(handle)
+    );
+    stream.write_all(request.as_bytes())?;
+
+    let mut reader = BufReader::new(stream);
+    let status_line = read_client_line(&mut reader)?
+        .ok_or_else(|| PeerError::Protocol("empty response status line".into()))?;
+    let status = parse_status(&status_line)?;
+    let (total_len, content_length) = read_response_headers(&mut reader)?;
 
     match status {
         401 => Err(PeerError::Unauthorized),
@@ -402,15 +608,30 @@ pub fn fetch_range(
     start: u64,
     len: Option<u64>,
 ) -> Result<FetchResult, PeerError> {
-    let mut head = open_request(base, token, handle, start, len)?;
+    let head = open_request(base, token, handle, start, len)?;
     let mut bytes = Vec::new();
     match head.content_length {
         Some(length) => {
-            bytes.resize(length as usize, 0);
-            head.reader.read_exact(&mut bytes)?;
+            if length > MAX_FETCH_RANGE_BYTES {
+                return Err(PeerError::Protocol(format!(
+                    "response Content-Length {length} exceeds {MAX_FETCH_RANGE_BYTES} byte limit"
+                )));
+            }
+            bytes.reserve(usize::try_from(length.min(64 * 1024)).unwrap_or(0));
+            head.reader.take(length).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 != length {
+                return Err(PeerError::Io("unexpected end of response body".into()));
+            }
         }
         None => {
-            head.reader.read_to_end(&mut bytes)?;
+            head.reader
+                .take(MAX_FETCH_RANGE_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MAX_FETCH_RANGE_BYTES {
+                return Err(PeerError::Protocol(format!(
+                    "response body exceeds {MAX_FETCH_RANGE_BYTES} byte limit"
+                )));
+            }
         }
     }
     Ok(FetchResult {

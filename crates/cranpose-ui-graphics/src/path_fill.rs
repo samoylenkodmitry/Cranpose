@@ -148,15 +148,39 @@ struct Edge {
 }
 
 impl Edge {
+    #[inline]
+    fn new(from: Point, to: Point, winding: i32) -> Self {
+        Self {
+            x0: from.x,
+            y0: from.y,
+            x1: to.x,
+            y1: to.y,
+            winding,
+        }
+    }
+
     /// Its y at `x`, exact at its ends, so slices that meet at a vertex
     /// agree where.
+    #[inline]
     fn y_at(&self, x: f32) -> f32 {
         // A level edge, as a chart's base is, is that high all along: the
-        // slope term below is zero there.
+        // ratio below is zero there.
         if x <= self.x0 || self.y0 == self.y1 {
             self.y0
         } else if x >= self.x1 {
             self.y1
+        } else {
+            self.y0 + (x - self.x0) * (self.y1 - self.y0) / (self.x1 - self.x0)
+        }
+    }
+
+    // Its y at `x` when `self.x0 <= x <= self.x1` already holds.
+    #[inline]
+    fn y_within(&self, x: f32) -> f32 {
+        if self.x1 <= x {
+            self.y1
+        } else if self.y0.to_bits() == self.y1.to_bits() {
+            self.y0
         } else {
             self.y0 + (x - self.x0) * (self.y1 - self.y0) / (self.x1 - self.x0)
         }
@@ -254,6 +278,45 @@ impl PathSlicer {
         Some(&self.slices)
     }
 
+    // Slices a single open monotone stroke directly from its two offset point
+    // chains, without copying them into a closed contour or populating edge
+    // buffers. Returns `None` if either side turns back left, has an interior
+    // upright edge, holds a non-finite coordinate, or exceeds the slice limit.
+    pub(crate) fn slice_monotone_sides(
+        &mut self,
+        pos: &[Point],
+        neg: &[Point],
+    ) -> Option<&[Trapezoid]> {
+        let pos_edges = monotone_side_edges(pos)?;
+        let neg_edges = monotone_side_edges(neg)?;
+        let first_pos = pos[0];
+        let first_neg = neg[0];
+        let last_pos = pos[pos.len() - 1];
+        let last_neg = neg[neg.len() - 1];
+        let end_edges = usize::from(first_pos.x < first_neg.x || first_neg.x < first_pos.x)
+            + usize::from(last_pos.x < last_neg.x || last_neg.x < last_pos.x);
+        let total_edges = pos_edges + neg_edges + end_edges;
+        if total_edges > MAX_EDGES {
+            return None;
+        }
+        let pos_chain = SideChain {
+            points: pos,
+            index: 0,
+            lead: (first_neg.x < first_pos.x).then_some((first_neg, first_pos)),
+            tail: (last_pos.x < last_neg.x).then_some((last_pos, last_neg)),
+            winding: 1,
+        };
+        let neg_chain = SideChain {
+            points: neg,
+            index: 0,
+            lead: (first_pos.x < first_neg.x).then_some((first_pos, first_neg)),
+            tail: (last_neg.x < last_pos.x).then_some((last_neg, last_pos)),
+            winding: -1,
+        };
+        self.slice_edge_pair(pos_chain, neg_chain, total_edges)
+            .then_some(&self.slices)
+    }
+
     /// Slices a contour that each upright line crosses at most twice, as a
     /// chart's area or a convex shape: its two chains from the leftmost
     /// vertex to the rightmost, walked together, give the slices from left
@@ -270,18 +333,67 @@ impl PathSlicer {
         {
             return ChainSlicing::NotMonotone;
         }
-        if self.edges.len() + self.active.len() > MAX_EDGES {
+        let total_edges = self.edges.len() + self.active.len();
+        if total_edges > MAX_EDGES {
             return ChainSlicing::Unsliceable;
         }
+        let edges = std::mem::take(&mut self.edges);
+        let active = std::mem::take(&mut self.active);
+        let ok = self.slice_edge_pair(edges.iter().copied(), active.iter().copied(), total_edges);
+        self.edges = edges;
+        self.active = active;
+        if ok {
+            ChainSlicing::Sliced
+        } else {
+            ChainSlicing::Unsliceable
+        }
+    }
+
+    fn slice_edge_pair(
+        &mut self,
+        mut first_edges: impl Iterator<Item = Edge>,
+        mut second_edges: impl Iterator<Item = Edge>,
+        expected_slices: usize,
+    ) -> bool {
         self.slices.clear();
-        let (mut first, mut second) = (0, 0);
-        let mut left = self.edges.first().map_or(0.0, |edge| edge.x0);
+        self.slices.reserve(expected_slices);
+        let (Some(mut a), Some(mut b)) = (first_edges.next(), second_edges.next()) else {
+            return true;
+        };
+        let mut left = a.x0;
+        let mut a_start = a.y_at(left);
+        let mut b_start = b.y_at(left);
         let mut previous_sliced = false;
-        while let (Some(&a), Some(&b)) = (self.edges.get(first), self.active.get(second)) {
-            let next = a.x1.min(b.x1);
-            let (top, bottom, cut) = ordered_pair(a, b, left, next);
+        loop {
+            let next = if a.x1 < b.x1 { a.x1 } else { b.x1 };
+            let a_end = a.y_within(next);
+            let b_end = b.y_within(next);
+            // Inline the common non-crossing case to avoid constructing and
+            // copying `Crossing` structs on every slice of chart fills/strokes.
+            let (top_start, top_end, bottom_start, bottom_end, cut) =
+                if b_start + TOLERANCE < a_start && b_end <= a_end + TOLERANCE {
+                    (b_start, b_end, a_start, a_end, None)
+                } else if a_start + TOLERANCE < b_start && a_end <= b_end + TOLERANCE {
+                    (a_start, a_end, b_start, b_end, None)
+                } else {
+                    let (top, bottom, cut) = ordered_pair(
+                        Crossing {
+                            edge: a,
+                            start: a_start,
+                            end: a_end,
+                        },
+                        Crossing {
+                            edge: b,
+                            start: b_start,
+                            end: b_end,
+                        },
+                        left,
+                        next,
+                    );
+                    (top.start, top.end, bottom.start, bottom.end, cut)
+                };
             let right = cut.unwrap_or(next);
-            let sliced = top.start != bottom.start || top.end != bottom.end;
+            let sliced = top_start != bottom_start || top_end != bottom_end;
             if sliced {
                 if previous_sliced && let Some(previous) = self.slices.last_mut() {
                     previous.open_right = false;
@@ -289,23 +401,42 @@ impl PathSlicer {
                 self.slices.push(Trapezoid {
                     left,
                     right,
-                    top: [top.start, top.end],
-                    bottom: [bottom.start, bottom.end],
+                    top: [top_start, top_end],
+                    bottom: [bottom_start, bottom_end],
                     open_left: !previous_sliced,
                     open_right: true,
                 });
                 if self.slices.len() > MAX_SLICES {
-                    return ChainSlicing::Unsliceable;
+                    return false;
                 }
             }
             previous_sliced = sliced;
             left = right;
-            if cut.is_none() {
-                first += usize::from(a.x1 <= left);
-                second += usize::from(b.x1 <= left);
+            if let Some(cut_x) = cut {
+                a_start = a.y_at(cut_x);
+                b_start = b.y_at(cut_x);
+                continue;
+            }
+            if a.x1 <= left {
+                let Some(next_a) = first_edges.next() else {
+                    break;
+                };
+                a = next_a;
+                a_start = if left <= a.x0 { a.y0 } else { a.y_at(left) };
+            } else {
+                a_start = a_end;
+            }
+            if b.x1 <= left {
+                let Some(next_b) = second_edges.next() else {
+                    break;
+                };
+                b = next_b;
+                b_start = if left <= b.x0 { b.y0 } else { b.y_at(left) };
+            } else {
+                b_start = b_end;
             }
         }
-        ChainSlicing::Sliced
+        true
     }
 
     fn collect_edges<'a>(&mut self, contours: impl IntoIterator<Item = &'a [Point]>) -> Option<()> {
@@ -316,17 +447,10 @@ impl PathSlicer {
                 if !(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite()) {
                     return None;
                 }
-                let edge = |from: &Point, to: &Point, winding| Edge {
-                    x0: from.x,
-                    y0: from.y,
-                    x1: to.x,
-                    y1: to.y,
-                    winding,
-                };
                 if a.x < b.x {
-                    self.edges.push(edge(a, b, 1));
+                    self.edges.push(Edge::new(*a, *b, 1));
                 } else if a.x > b.x {
-                    self.edges.push(edge(b, a, -1));
+                    self.edges.push(Edge::new(*b, *a, -1));
                 }
             }
             if self.edges.len() > MAX_EDGES {
@@ -492,13 +616,7 @@ fn chain_edges(
                 return false;
             }
             let winding = if step > 0 { 1 } else { -1 };
-            edges.push(Edge {
-                x0: a.x,
-                y0: a.y,
-                x1: b.x,
-                y1: b.y,
-                winding,
-            });
+            edges.push(Edge::new(a, b, winding));
         } else if a.y != b.y && !edges.is_empty() {
             upright_after_edge = true;
         }
@@ -507,16 +625,78 @@ fn chain_edges(
     true
 }
 
+// Counts non-vertical edges along a stroke side when the points are finite,
+// non-decreasing in `x`, and free of interior upright edges.
+fn monotone_side_edges(points: &[Point]) -> Option<usize> {
+    let first = *points.first()?;
+    if points.len() < 2 || !(first.x.is_finite() && first.y.is_finite()) {
+        return None;
+    }
+    let mut prev = first;
+    let mut count = 0usize;
+    let mut upright_after_edge = false;
+    for &point in &points[1..] {
+        if !(point.x.is_finite() && point.y.is_finite()) || prev.x > point.x {
+            return None;
+        }
+        if prev.x < point.x {
+            if upright_after_edge {
+                return None;
+            }
+            count += 1;
+        } else if (prev.y < point.y || point.y < prev.y) && count > 0 {
+            upright_after_edge = true;
+        }
+        prev = point;
+    }
+    (count > 0).then_some(count)
+}
+
+struct SideChain<'a> {
+    points: &'a [Point],
+    index: usize,
+    lead: Option<(Point, Point)>,
+    tail: Option<(Point, Point)>,
+    winding: i32,
+}
+
+impl Iterator for SideChain<'_> {
+    type Item = Edge;
+
+    #[inline]
+    fn next(&mut self) -> Option<Edge> {
+        if let Some((a, b)) = self.lead.take() {
+            return Some(Edge::new(a, b, self.winding));
+        }
+        while self.index + 1 < self.points.len() {
+            let a = self.points[self.index];
+            let b = self.points[self.index + 1];
+            self.index += 1;
+            if a.x < b.x {
+                return Some(Edge::new(a, b, self.winding));
+            }
+        }
+        self.tail.take().map(|(a, b)| Edge::new(a, b, self.winding))
+    }
+}
+
 /// The crossings of edges `a` and `b` across the slice from `left` to
 /// `right`, upper first, ordered as [`PathSlicer::order_crossings`] orders
 /// them, and where they cross inside the slice, which ends it early.
-fn ordered_pair(a: Edge, b: Edge, left: f32, right: f32) -> (Crossing, Crossing, Option<f32>) {
-    let crossing = |edge: Edge| Crossing {
-        edge,
-        start: edge.y_at(left),
-        end: edge.y_at(right),
-    };
-    let (mut upper, mut lower) = (crossing(a), crossing(b));
+fn ordered_pair(
+    mut upper: Crossing,
+    mut lower: Crossing,
+    left: f32,
+    right: f32,
+) -> (Crossing, Crossing, Option<f32>) {
+    // Fast path for non-crossing edges separated by more than `TOLERANCE` at
+    // `left` (true for almost every slice of chart fills and stroked curves).
+    if upper.start + TOLERANCE < lower.start && upper.end <= lower.end + TOLERANCE {
+        return (upper, lower, None);
+    }
+    if lower.start + TOLERANCE < upper.start && lower.end <= upper.end + TOLERANCE {
+        return (lower, upper, None);
+    }
     if upper
         .start
         .total_cmp(&lower.start)

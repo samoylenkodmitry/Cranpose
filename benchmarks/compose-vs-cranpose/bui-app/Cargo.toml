@@ -7,7 +7,7 @@ license = "Apache-2.0 OR MIT"
 publish = false
 
 [dependencies]
-# Blender's interface as a library: its C kit rasterizes on the CPU on macOS.
+# Blender's interface as a library: OpenGL 3.3 on Linux, CPU raster on macOS.
 blenderui = "0.6.0"
 log = "0.4"
 perf-data = { path = "../perf-data" }

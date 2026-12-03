@@ -947,13 +947,25 @@ fn a_burst_of_nodes_that_comes_back_frames_later_takes_their_shells() {
     );
 }
 
-// A modifier holds a plain element by value: one alone takes no
-// allocation, and a chain of them built link by link takes one shared
-// allocation it extends in place.
+// A modifier packs up to four plain elements (seven words) by value with no
+// allocation; a chain past that limit takes one shared allocation it extends
+// in place.
 fn a_modifier_chain_of_plain_elements_allocates_one_shared_box() {
-    drop(Modifier::empty().padding(1.0).background(Color::RED));
+    drop(
+        Modifier::empty()
+            .padding(1.0)
+            .background(Color::RED)
+            .rounded_corners(3.0)
+            .size(Size {
+                width: 10.0,
+                height: 20.0,
+            }),
+    );
     let region = Region::new(GLOBAL);
-    let modifier = Modifier::empty().padding(1.0);
+    let modifier = Modifier::empty()
+        .padding(1.0)
+        .background(Color::RED)
+        .rounded_corners(3.0);
     let change = region.change();
     drop(modifier);
     assert_eq!(change.allocations, 0, "{change:?}");
@@ -962,7 +974,11 @@ fn a_modifier_chain_of_plain_elements_allocates_one_shared_box() {
     let modifier = Modifier::empty()
         .padding(1.0)
         .background(Color::RED)
-        .rounded_corners(3.0);
+        .rounded_corners(3.0)
+        .size(Size {
+            width: 10.0,
+            height: 20.0,
+        });
     let change = region.change();
     drop(modifier);
     assert_eq!(change.allocations, 1, "{change:?}");

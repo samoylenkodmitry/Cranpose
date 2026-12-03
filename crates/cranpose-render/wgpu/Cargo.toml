@@ -133,6 +133,11 @@ wgpu = { workspace = true, features = [
     "naga-ir",
 ] }
 
+# Drains Objective-C autoreleased objects around frames and GPU worker jobs
+# (`apple_pool`). The version `wgpu-hal` already resolves for Metal.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc2 = "0.6"
+
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 wgpu = { workspace = true, features = [
     "std",

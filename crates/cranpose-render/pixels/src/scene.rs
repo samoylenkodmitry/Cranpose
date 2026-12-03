@@ -163,11 +163,9 @@ pub(crate) struct TextDraw {
     // The color of glyphs whose style names none, before `layer_paint`.
     pub color: Color,
     // The paint of the layer over every resolved color of the glyphs and
-    // their shadows; `LayerPaint::NONE` for a draw with colors painted by
-    // the pipeline.
-    pub layer_paint: LayerPaint,
+    // their shadows; `None` when the layer leaves every color unchanged.
+    pub layer_paint: Option<Box<LayerPaint>>,
     pub text_style: Arc<TextStyle>,
-    pub font_size: f32,
     pub scale: f32,
     pub clip: Option<Rect>,
 }
@@ -197,6 +195,22 @@ pub(crate) struct ShadowDraw {
 }
 
 impl TextDraw {
+    pub(crate) fn layer_paint(&self) -> &LayerPaint {
+        const NONE: LayerPaint = LayerPaint::NONE;
+        self.layer_paint.as_deref().unwrap_or(&NONE)
+    }
+
+    pub(crate) fn layer_paint_of(
+        layer: &cranpose_ui_graphics::GraphicsLayer,
+    ) -> Option<Box<LayerPaint>> {
+        #[cold]
+        #[inline(never)]
+        fn boxed(layer: &cranpose_ui_graphics::GraphicsLayer) -> Box<LayerPaint> {
+            Box::new(LayerPaint::of(layer))
+        }
+        (layer.alpha != 1.0 || layer.color_filter.is_some()).then(|| boxed(layer))
+    }
+
     // Moves the text by `shift`, where it keeps its clip.
     pub(crate) fn shift_by(&mut self, shift: Shift) {
         self.rect = shift.rect(self.rect);
@@ -706,14 +720,25 @@ impl RasterScene {
         }
         if let Some(mut rewrite) = self.rewrite.take() {
             // The old item in the place stays until the new one is compared
-            // with it; then the new one takes its place.
+            // with it; an unchanged slot skips replacing it.
             match rewrite.place(self, &item) {
-                Some(slot) => item.take_place(&mut T::lists(self).0[slot]),
-                None => rewrite.spill(item),
+                crate::rewrite::Placement::Unchanged => {}
+                crate::rewrite::Placement::Replaced(slot) => {
+                    item.take_place(&mut T::lists(self).0[slot]);
+                }
+                crate::rewrite::Placement::Spill => rewrite.spill(item),
             }
             self.rewrite = Some(rewrite);
             return;
         }
+        self.append_item(item);
+    }
+
+    // Appends `item` when the scene builds anew or spills during a rewrite.
+    // Kept out of line of `push_item`, whose code the ESP32 holds in IRAM
+    // and runs mostly in the in-place rewrite path.
+    #[inline(never)]
+    pub(crate) fn append_item<T: SceneItem>(&mut self, item: T) {
         let (list, order) = T::lists(self);
         order.push(T::item(list.len()));
         list.push(item);

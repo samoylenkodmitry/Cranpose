@@ -1591,10 +1591,12 @@ fn per_subject_missing_metrics_keep_provisional_warnings_and_accurate_method_tex
         "missing gpu_ms_per_frame on one GPU subject must keep its warning: {labels:?}"
     );
     assert!(
-        labels
-            .iter()
-            .any(|text| text.contains("subjects without shown fps stay unranked")),
-        "method text must match unranked behavior when display_hz is present: {labels:?}"
+        labels.iter().any(|text| {
+            text.contains("new-frame content updates")
+                && text.contains("not raw MangoHud presents")
+                && text.contains("subjects without shown fps stay unranked")
+        }),
+        "method text must explain update-based shown fps and unranked behavior when display_hz is present: {labels:?}"
     );
     assert!(
         !labels

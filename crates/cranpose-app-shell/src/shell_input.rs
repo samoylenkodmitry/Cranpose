@@ -9,6 +9,7 @@ mod key_navigation;
 mod pointer_claim;
 mod pointer_press;
 mod rotary_scroll;
+pub(crate) mod wheel_hover;
 
 use dispatch_stop::Stop;
 use extra_pointers::Hover;
@@ -64,10 +65,12 @@ where
         targets
     }
 
-    fn dispatch_targets<I>(&mut self, targets: I, event: PointerEvent, stop: Stop)
-    where
-        I: IntoIterator<Item = <<R as Renderer>::Scene as RenderScene>::HitTarget>,
-    {
+    fn dispatch_targets(
+        &mut self,
+        targets: &[<<R as Renderer>::Scene as RenderScene>::HitTarget],
+        event: PointerEvent,
+        stop: Stop,
+    ) {
         let mut applier = self.shell.app.composition.applier_mut();
         for target in targets {
             let node_id = target.node_id();
@@ -108,7 +111,7 @@ where
             .filter_map(|node_id| self.surface().renderer.scene().find_target(node_id))
             .collect::<Vec<_>>();
 
-        self.dispatch_targets(targets, event.clone(), Stop::AtConsumer);
+        self.dispatch_targets(&targets, event.clone(), Stop::AtConsumer);
 
         event.is_consumed()
     }
@@ -170,6 +173,7 @@ where
     }
 
     fn set_cursor_inner(&mut self, x: f32, y: f32, event_time: PointerEventTime) -> bool {
+        self.surface_mut().wheel_hover.clear();
         let (from_x, from_y) = std::mem::replace(&mut self.surface_mut().cursor, (x, y));
         if self.inspector_move(x, y) {
             return true;
@@ -185,7 +189,7 @@ where
                             x: from_x,
                             y: from_y,
                         });
-                    self.dispatch_targets(targets, event, Stop::Never);
+                    self.dispatch_targets(&targets, event, Stop::Never);
                     return true;
                 }
 
@@ -222,7 +226,7 @@ where
                 .pointer_event(PointerEventKind::Move, pos, pos, event_time)
                 .with_buttons(self.surface().buttons_pressed)
                 .with_source(self.surface().pointer_source);
-            self.dispatch_targets(hits, event, Stop::AtConsumer);
+            self.dispatch_targets(&hits, event, Stop::AtConsumer);
             true
         } else {
             false
@@ -329,6 +333,7 @@ where
         button: PointerButton,
         event_time: PointerEventTime,
     ) -> bool {
+        self.surface_mut().wheel_hover.clear();
         self.activate();
         let first = self.surface().buttons_pressed == PointerButtons::NONE;
         self.surface_mut().buttons_pressed.insert(button);
@@ -342,7 +347,7 @@ where
         if targets.is_empty() {
             return false;
         }
-        self.dispatch_targets(targets, event, Stop::Never);
+        self.dispatch_targets(&targets, event, Stop::Never);
         true
     }
 
@@ -365,7 +370,7 @@ where
             return false;
         }
         let event = self.cursor_event(PointerEventKind::ButtonUp(button), event_time);
-        self.dispatch_targets(targets, event, Stop::Never);
+        self.dispatch_targets(&targets, event, Stop::Never);
         true
     }
 
@@ -499,7 +504,7 @@ where
                 .with_buttons(corrected_buttons)
                 .with_source(self.surface().pointer_source);
 
-            self.dispatch_targets(targets, event, Stop::Never);
+            self.dispatch_targets(&targets, event, Stop::Never);
             true
         } else {
             false
@@ -690,7 +695,11 @@ where
             })
             .with_source(self.surface().pointer_source);
 
-        self.dispatch_to_hits(&hits, event)
+        let consumed = self.dispatch_to_hits(&hits, event);
+        if consumed {
+            self.note_wheel_scrolled(event_time);
+        }
+        consumed
     }
 
     /// Cancels any active gesture, dispatching Cancel events to cached targets.
@@ -767,24 +776,11 @@ where
                 )
                 .with_source(self.surface().pointer_source);
 
-            self.dispatch_targets(targets, event, Stop::Never);
+            self.dispatch_targets(&targets, event, Stop::Never);
         }
 
-        let pos = Point {
-            x: self.surface().cursor.0,
-            y: self.surface().cursor.1,
-        };
-        let hovered_nodes = self.surface().hovered_nodes.clone();
-        for node_id in hovered_nodes {
-            if let Some(target) = self.surface().renderer.scene().find_target(node_id) {
-                let exit_event = self
-                    .pointer_event(PointerEventKind::Exit, pos, pos, event_time)
-                    .with_source(self.surface().pointer_source);
-                self.dispatch_targets(std::iter::once(target), exit_event, Stop::Never);
-            }
-        }
-        self.surface_mut().hovered_nodes.clear();
-        self.surface().pointer_icon.set(PointerIcon::DEFAULT);
+        self.surface_mut().wheel_hover.clear();
+        self.clear_hover_targets(event_time);
     }
 
     fn apply_hovered_pointer_icon(

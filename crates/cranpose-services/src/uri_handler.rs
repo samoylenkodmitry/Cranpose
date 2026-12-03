@@ -15,6 +15,10 @@ pub enum UriHandlerError {
     /// The browser blocked the new window for the URL.
     #[error("Popup blocked for URL: {0}")]
     PopupBlocked(String),
+    /// The URI uses a scheme outside the allowed external set (`http`, `https`, `mailto`) or is
+    /// not a valid URI.
+    #[error("Unsupported URI scheme: {0}")]
+    UnsupportedScheme(String),
     /// The platform has no way to open external links.
     #[error("Opening external links is not supported on this platform: {0}")]
     UnsupportedPlatform(String),
@@ -58,6 +62,23 @@ fn registered_platform_uri_handler() -> Option<UriHandlerRef> {
     crate::thread_state::with(|state| state.uri_handler.borrow().clone())
 }
 
+/// Validates that `uri` uses an allowed external scheme (`http`, `https`, or `mailto`) and
+/// contains no control characters.
+pub fn validate_external_uri(uri: &str) -> Result<(), UriHandlerError> {
+    if uri.chars().any(char::is_control) {
+        return Err(UriHandlerError::UnsupportedScheme(
+            "URI contains control characters".into(),
+        ));
+    }
+    let parsed = url::Url::parse(uri)
+        .map_err(|err| UriHandlerError::UnsupportedScheme(format!("{uri} ({err})")))?;
+    match parsed.scheme() {
+        "http" | "https" if parsed.host().is_some() => Ok(()),
+        "mailto" => Ok(()),
+        scheme => Err(UriHandlerError::UnsupportedScheme(scheme.to_string())),
+    }
+}
+
 struct PlatformUriHandler;
 
 impl UriHandler for PlatformUriHandler {
@@ -65,6 +86,7 @@ impl UriHandler for PlatformUriHandler {
         if let Some(handler) = registered_platform_uri_handler() {
             return handler.open_uri(uri);
         }
+        validate_external_uri(uri)?;
 
         #[cfg(all(
             not(target_arch = "wasm32"),

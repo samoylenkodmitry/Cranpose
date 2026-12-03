@@ -8,6 +8,15 @@ use crate::api::tlas::{CreateTlasDescriptor, Tlas};
 use crate::util::Mutex;
 use crate::*;
 
+/// Progress of reading pending GL program links.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProgramLinks {
+    /// Programs whose link finished and was read by this call.
+    pub read: usize,
+    /// Programs still linking on background threads.
+    pub linking: usize,
+}
+
 /// Open connection to a graphics and/or compute device.
 ///
 /// Responsible for the creation of most rendering and compute resources.
@@ -203,17 +212,26 @@ impl Device {
     }
 
     /// Reads the link of every program this GL `Device` built that no
-    /// submission has drawn with yet, and returns whether there was one;
-    /// nothing on another backend. A link is read at the first submission
-    /// that draws with its program, and the read waits for the GPU to reach
-    /// the link: call this between frames, once the GPU has done the work
-    /// submitted after the last pipeline was created, and that first frame
-    /// reads none.
-    #[cfg(wgpu_core)]
-    pub fn read_program_links(&self) -> bool {
-        self.inner
-            .as_core_opt()
-            .is_some_and(crate::backend::wgpu_core::CoreDevice::read_program_links)
+    /// submission has drawn with yet. When the GL context supports
+    /// `KHR_parallel_shader_compile`, programs still linking on background
+    /// threads are left unread without blocking and counted in
+    /// [`ProgramLinks::linking`]. Returns empty counts on other backends.
+    pub fn read_program_links(&self) -> ProgramLinks {
+        #[cfg(wgpu_core)]
+        if let Some(device) = self.inner.as_core_opt() {
+            return device.read_program_links();
+        }
+        ProgramLinks::default()
+    }
+
+    /// Whether this GL `Device` supports non-blocking link completion checks
+    /// (`KHR_parallel_shader_compile`); `false` on other backends.
+    pub fn has_parallel_shader_compile(&self) -> bool {
+        #[cfg(wgpu_core)]
+        if let Some(device) = self.inner.as_core_opt() {
+            return device.has_parallel_shader_compile();
+        }
+        false
     }
 
     /// The maximum viewport width and height the backend accepts when it can
@@ -495,6 +513,29 @@ impl Device {
             return device.compiles_in_background();
         }
         false
+    }
+
+    /// Whether this WebGPU browser serializes `createRenderPipelineAsync` on
+    /// its GPU process queue (WebKit / Safari), where queueing many pipelines
+    /// at once blocks frame presentation until all of them finish; `false`
+    /// elsewhere.
+    pub fn serializes_background_compiles(&self) -> bool {
+        #[cfg(webgpu)]
+        if let Some(device) = self.inner.as_webgpu_opt() {
+            return device.serializes_background_compiles();
+        }
+        false
+    }
+
+    /// Returns a future that resolves once every pipeline currently compiling
+    /// in the background has settled; `None` when none is in flight.
+    #[cfg(webgpu)]
+    pub fn when_background_compiles_idle(
+        &self,
+    ) -> Option<impl core::future::Future<Output = ()> + 'static> {
+        self.inner
+            .as_webgpu_opt()
+            .and_then(crate::backend::webgpu::WebDevice::when_background_compiles_idle)
     }
 
     /// Takes the pipelines compiling in the background whose draws a pass

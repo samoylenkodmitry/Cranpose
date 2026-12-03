@@ -206,7 +206,7 @@ impl WebDeviceLoss {
             match super::wgpu_host::open_device(&instance, &recovery.surface, loss.requirements)
                 .await
             {
-                Ok((adapter, device, queue)) => loss.hand_over(&recovery, adapter, device, queue),
+                Ok(opened) => loss.hand_over(&recovery, opened),
                 Err(error) => {
                     log::error!("[gpu-device] no new device after a loss: {error}");
                     loss.signal.borrow().report_loss();
@@ -217,13 +217,13 @@ impl WebDeviceLoss {
         });
     }
 
-    fn hand_over(
-        &self,
-        recovery: &Recovery,
-        adapter: wgpu::Adapter,
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-    ) {
+    fn hand_over(&self, recovery: &Recovery, opened: super::wgpu_host::OpenedDevice) {
+        let super::wgpu_host::OpenedDevice {
+            adapter,
+            device,
+            queue,
+            atlas_viewport_bounds,
+        } = opened;
         let backend = adapter.get_info().backend;
         let downlevel = adapter.get_downlevel_capabilities().flags;
         let (device, queue) = (Arc::new(device), Arc::new(queue));
@@ -237,12 +237,14 @@ impl WebDeviceLoss {
             backend,
             downlevel,
             surface_size: (config.width, config.height),
+            atlas_viewport_bounds,
         });
         drop(config);
         {
             let mut app = recovery.app.borrow_mut();
             if let Some(renderer) = app.renderer().as_wgpu() {
                 renderer.set_device_lost_handler(self.handler());
+                renderer.set_atlas_viewport_bounds(Some(atlas_viewport_bounds));
                 renderer.init_gpu(cranpose_render_wgpu::GpuTarget {
                     device: Arc::clone(&device),
                     queue: Arc::clone(&queue),

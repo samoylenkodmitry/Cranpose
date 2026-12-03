@@ -6,13 +6,14 @@ use cranpose_testing::create_headless_robot_test;
 
 use super::*;
 use crate::{
-    FollowMode, FollowTarget, FollowingSubspace, Hand, Pose, Ray, Recenter, TrackedDimensions,
+    FollowMode, FollowTarget, FollowingSubspace, Hand, Pose, Ray, Recenter, SpatialCurvedRow,
+    TrackedDimensions,
     aim::Aim,
     follow_origin::Poses,
     pointer_settings::PointerChoice,
     pointers::Pointers,
     pose::turn_degrees,
-    space::{PanelKind, PanelSlot, Space, SurfaceKey, SurfaceOrigin, SurfacePicture},
+    space::{PanelKind, PanelSlot, Shape, Space, SurfaceKey, SurfaceOrigin, SurfacePicture},
     volume_pick::PickMeshes,
 };
 
@@ -649,4 +650,217 @@ fn subspace_origin_is_none_while_a_following_subspace_has_no_place() {
 
     space.track(&Poses::default(), Duration::from_secs(2), None);
     assert_eq!(placement.subspace_origin(), None);
+}
+
+#[test]
+fn curved_surface_toggles_in_place_and_falls_back_to_flat() {
+    type Held = (Space, MutableState<Option<f32>>);
+    let held: Rc<RefCell<Option<Held>>> = Rc::new(RefCell::new(None));
+    let keep = Rc::clone(&held);
+    let mut robot = create_headless_robot_test(500, 400, move || {
+        let space = remember(Space::new).with(Clone::clone);
+        let radius = rememberMutableStateOf(|| Some(1500.0_f32));
+        keep.replace(Some((space.clone(), radius)));
+        CompositionLocalProvider([local_space().provides(Some(space))], move || {
+            let mut modifier = SubspaceModifier::new()
+                .size(3000.0, 1687.5)
+                .offset(0.0, 0.0, -500.0);
+            if let Some(r) = radius.get() {
+                modifier = modifier.curved(r);
+            }
+            SpatialExternalSurface(
+                StereoMode::Mono,
+                modifier,
+                SuperSamplingPattern::None,
+                Sharpening::Normal,
+                None,
+                |_| {},
+            );
+        });
+    });
+    robot.wait_for_idle();
+    let (space, radius) = held.take().expect("the content composed");
+
+    let initial = surfaces(&space);
+    assert_eq!(initial.len(), 1);
+    let owner_id = initial[0].id;
+    assert_eq!(
+        initial[0].shape,
+        Shape::Curved {
+            radius: 1500.0 * crate::METERS_PER_DP,
+        }
+    );
+
+    // A runtime without cylinder layers reports the same surface flat.
+    space.set_curves_shown(false);
+    assert_eq!(surfaces(&space)[0].shape, Shape::Flat);
+    space.set_curves_shown(true);
+    assert_eq!(
+        surfaces(&space)[0].shape,
+        Shape::Curved {
+            radius: 1500.0 * crate::METERS_PER_DP,
+        }
+    );
+
+    // Non-positive and non-finite radii produce a flat surface on the same panel id.
+    for invalid in [0.0, -1000.0, f32::INFINITY, f32::NAN] {
+        radius.set(Some(invalid));
+        robot.wait_for_idle();
+        let shown = surfaces(&space);
+        assert_eq!(shown[0].id, owner_id);
+        assert_eq!(shown[0].shape, Shape::Flat, "radius {invalid}");
+    }
+
+    // Toggling curved off keeps the same panel id and switches back cleanly.
+    radius.set(None);
+    robot.wait_for_idle();
+    let flat = surfaces(&space);
+    assert_eq!(flat[0].id, owner_id);
+    assert_eq!(flat[0].shape, Shape::Flat);
+
+    radius.set(Some(1350.0));
+    robot.wait_for_idle();
+    let curved_again = surfaces(&space);
+    assert_eq!(curved_again[0].id, owner_id);
+    assert_eq!(
+        curved_again[0].shape,
+        Shape::Curved {
+            radius: 1350.0 * crate::METERS_PER_DP,
+        }
+    );
+}
+
+#[test]
+fn ray_on_curved_surface_maps_along_arc_while_borrowed_view_stays_flat() {
+    let held: Rc<RefCell<Option<Space>>> = Rc::new(RefCell::new(None));
+    let seen: Rc<RefCell<Vec<Seen>>> = Rc::new(RefCell::new(Vec::new()));
+    let (keep, cb) = (Rc::clone(&held), Rc::clone(&seen));
+    let mut robot = create_headless_robot_test(500, 400, move || {
+        let space = remember(Space::new).with(Clone::clone);
+        keep.replace(Some(space.clone()));
+        let cb = Rc::clone(&cb);
+        CompositionLocalProvider([local_space().provides(Some(space))], move || {
+            let cb = Rc::clone(&cb);
+            SpatialExternalSurface(
+                StereoMode::Mono,
+                SubspaceModifier::new()
+                    .size(3000.0, 1687.5)
+                    .offset(0.0, 0.0, -500.0)
+                    .curved(1500.0),
+                SuperSamplingPattern::None,
+                Sharpening::Normal,
+                None,
+                move |scope| {
+                    let cb = Rc::clone(&cb);
+                    scope.on_pointer_event(move |event| record(&cb, &event));
+                },
+            );
+            // A borrowed view without `.curved(...)` stays flat even while its owner is curved.
+            PlacedSurface(
+                SurfacePicture {
+                    stereo_mode: StereoMode::Mono,
+                    sampling: SuperSamplingPattern::None,
+                    sharpening: Sharpening::Normal,
+                    source_rect: Some([0.4, 0.4, 0.6, 0.6]),
+                    origin: SurfaceOrigin::Shared(SurfaceKey(0x1234)),
+                },
+                SubspaceModifier::new()
+                    .size(480.0, 270.0)
+                    .offset(0.0, 0.0, 40.0),
+                |_, _| {},
+            );
+        });
+    });
+    robot.wait_for_idle();
+    let space = held.take().expect("the content composed");
+
+    let initial = surfaces(&space);
+    assert_eq!(initial.len(), 2);
+    assert_eq!(
+        initial[0].shape,
+        Shape::Curved {
+            radius: 1500.0 * crate::METERS_PER_DP,
+        }
+    );
+    assert_eq!(initial[1].shape, Shape::Flat);
+
+    // A ray from the cylinder axis (origin) 20 degrees right meets the 1.5 m cylinder at
+    // 1.5 * 20 deg = 523.60 mm along the arc (flat tangent would be 545.96 mm).
+    let yaw = 20.0_f32.to_radians();
+    let ray = Ray {
+        origin: [0.0; 3],
+        direction: [yaw.sin(), 0.0, -yaw.cos()],
+    };
+    let mut pointers = Pointers::default();
+    let picks = PickMeshes::default();
+    let panels = space.panels();
+    pointers.update(
+        [None, Some(Aim::pulling(ray, Pose::IDENTITY, 0.0))],
+        Duration::from_millis(10),
+        (&panels, &picks),
+        PointerChoice::default(),
+    );
+    for gesture in pointers.surface_events() {
+        space.deliver_to_surface(gesture);
+    }
+    let expected_x = 1500.0 + 1500.0 * yaw;
+    assert_events(
+        &seen.take(),
+        &[(PointerEventKind::Enter, [expected_x, 843.75], false)],
+    );
+}
+
+#[test]
+fn surface_inside_curved_row_curves_and_modifier_overrides_radius() {
+    let held: Rc<RefCell<Option<Space>>> = Rc::new(RefCell::new(None));
+    let keep = Rc::clone(&held);
+    let mut robot = create_headless_robot_test(500, 400, move || {
+        let space = remember(Space::new).with(Clone::clone);
+        keep.replace(Some(space.clone()));
+        CompositionLocalProvider([local_space().provides(Some(space))], move || {
+            SpatialCurvedRow(SubspaceModifier::new(), 1200.0, || {
+                SpatialExternalSurface(
+                    StereoMode::Mono,
+                    SubspaceModifier::new().size(1000.0, 600.0),
+                    SuperSamplingPattern::None,
+                    Sharpening::None,
+                    None,
+                    |_| {},
+                );
+                SpatialExternalSurface(
+                    StereoMode::Mono,
+                    SubspaceModifier::new().size(1000.0, 600.0).curved(2000.0),
+                    SuperSamplingPattern::None,
+                    Sharpening::None,
+                    None,
+                    |_| {},
+                );
+                SpatialExternalSurface(
+                    StereoMode::Mono,
+                    SubspaceModifier::new().size(480.0, 270.0).curved(0.0),
+                    SuperSamplingPattern::None,
+                    Sharpening::None,
+                    None,
+                    |_| {},
+                );
+            });
+        });
+    });
+    robot.wait_for_idle();
+    let space = held.take().expect("the content composed");
+    let shown = surfaces(&space);
+    assert_eq!(shown.len(), 3);
+    assert_eq!(
+        shown[0].shape,
+        Shape::Curved {
+            radius: 1200.0 * crate::METERS_PER_DP,
+        }
+    );
+    assert_eq!(
+        shown[1].shape,
+        Shape::Curved {
+            radius: 2000.0 * crate::METERS_PER_DP,
+        }
+    );
+    assert_eq!(shown[2].shape, Shape::Flat);
 }

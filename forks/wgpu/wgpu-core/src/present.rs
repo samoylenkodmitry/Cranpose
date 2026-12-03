@@ -106,6 +106,16 @@ impl PresentedImages {
             self.kept &= !bit;
         }
     }
+
+    /// Forgets what presented images hold; clears slot assignments too when
+    /// no image is currently acquired (`reset_slots`).
+    fn forget(&mut self, reset_slots: bool) {
+        if reset_slots {
+            *self = Self::default();
+        } else {
+            self.kept = 0;
+        }
+    }
 }
 
 /// Forgets the acquired image of a presentation, which goes back
@@ -355,22 +365,32 @@ impl Surface {
                 };
                 (Some(texture), status)
             }
-            Err(err) => (
-                None,
-                match err {
-                    hal::SurfaceError::Timeout => Status::Timeout,
-                    hal::SurfaceError::Occluded => Status::Occluded,
-                    hal::SurfaceError::Lost => Status::Lost,
-                    hal::SurfaceError::Device(err) => {
-                        return Err(device.handle_hal_error(err).into());
-                    }
-                    hal::SurfaceError::Outdated => Status::Outdated,
-                    hal::SurfaceError::Other(msg) => {
-                        log::error!("acquire error: {msg}");
-                        Status::Lost
-                    }
-                },
-            ),
+            Err(err) => {
+                if matches!(
+                    err,
+                    hal::SurfaceError::Occluded
+                        | hal::SurfaceError::Lost
+                        | hal::SurfaceError::Outdated
+                ) {
+                    self.forget_presented_images();
+                }
+                (
+                    None,
+                    match err {
+                        hal::SurfaceError::Timeout => Status::Timeout,
+                        hal::SurfaceError::Occluded => Status::Occluded,
+                        hal::SurfaceError::Lost => Status::Lost,
+                        hal::SurfaceError::Device(err) => {
+                            return Err(device.handle_hal_error(err).into());
+                        }
+                        hal::SurfaceError::Outdated => Status::Outdated,
+                        hal::SurfaceError::Other(msg) => {
+                            log::error!("acquire error: {msg}");
+                            Status::Lost
+                        }
+                    },
+                )
+            }
         };
 
         Ok(ResolvedSurfaceOutput {
@@ -387,6 +407,15 @@ impl Surface {
         };
         if let Some(present) = self.presentation.lock().as_mut() {
             present.images.keep(slot, true);
+        }
+    }
+
+    /// Forgets what every presented swapchain image holds so the next frame
+    /// into each image draws whole (Cranpose fork).
+    pub fn forget_presented_images(&self) {
+        if let Some(present) = self.presentation.lock().as_mut() {
+            let reset_slots = present.acquired_texture.is_none();
+            present.images.forget(reset_slots);
         }
     }
 
@@ -603,6 +632,12 @@ impl Global {
             .get(surface_id)
             .keep_images
             .store(keep, Ordering::Release);
+    }
+
+    /// Forgets what presented swapchain images of `surface_id` hold so the
+    /// next frame into each image draws whole (Cranpose fork).
+    pub fn surface_forget_presented_images(&self, surface_id: id::SurfaceId) {
+        self.surfaces.get(surface_id).forget_presented_images();
     }
 
     pub fn surface_present(&self, surface_id: id::SurfaceId) -> Result<Status, SurfaceError> {

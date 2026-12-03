@@ -489,7 +489,7 @@ fn menus_stay_centered_and_put_the_first_action_nearest_the_anchor() {
             });
         });
         robot.shell_mut().set_semantics_enabled(true);
-        robot.wait_for_idle();
+        robot.wait_for_motion();
         let tree = placed_semantics_from_shell(robot.shell_mut()).expect("placed menu");
         let bounds = |label| {
             tree.flatten()

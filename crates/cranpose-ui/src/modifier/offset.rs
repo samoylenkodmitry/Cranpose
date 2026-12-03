@@ -5,14 +5,11 @@ use std::{
 
 use cranpose_foundation::{
     DelegatableNode, ModifierNode, ModifierNodeContext, ModifierNodeElement, NodeCapabilities,
-    NodeState, plain_element,
+    NodeState,
 };
 
-use super::{GraphicsLayer, Modifier, Point, inspector_metadata};
-use crate::{
-    LayoutDirection,
-    modifier_nodes::{FractionalOffsetElement, GraphicsLayerNode, OffsetElement},
-};
+use super::{GraphicsLayer, Modifier, Point, inspector_metadata, packed::Plain};
+use crate::{LayoutDirection, modifier_nodes::GraphicsLayerNode};
 
 impl Modifier {
     /// Offset the content by (x, y). The offsets can be positive or negative.
@@ -24,11 +21,18 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().offset(10.0, 20.0)`
     pub fn offset(self, x: f32, y: f32) -> Self {
-        let modifier = Self::from_dyn_element(plain_element(&OffsetElement::new(x, y, true)))
-            .with_inspector_metadata(inspector_metadata("offset", move |info| {
-                info.add_offset_components("offsetX", "offsetY", Point { x, y });
-            }));
-        self.then(modifier)
+        self.push_plain_inspected(
+            &Plain::Offset {
+                x,
+                y,
+                rtl_aware: true,
+            },
+            move || {
+                inspector_metadata("offset", move |info| {
+                    info.add_offset_components("offsetX", "offsetY", Point { x, y });
+                })
+            },
+        )
     }
 
     /// Offset the content by (x, y) without considering layout direction.
@@ -39,11 +43,22 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().absolute_offset(10.0, 20.0)`
     pub fn absolute_offset(self, x: f32, y: f32) -> Self {
-        let modifier = Self::from_dyn_element(plain_element(&OffsetElement::new(x, y, false)))
-            .with_inspector_metadata(inspector_metadata("absoluteOffset", move |info| {
-                info.add_offset_components("absoluteOffsetX", "absoluteOffsetY", Point { x, y });
-            }));
-        self.then(modifier)
+        self.push_plain_inspected(
+            &Plain::Offset {
+                x,
+                y,
+                rtl_aware: false,
+            },
+            move || {
+                inspector_metadata("absoluteOffset", move |info| {
+                    info.add_offset_components(
+                        "absoluteOffsetX",
+                        "absoluteOffsetY",
+                        Point { x, y },
+                    );
+                })
+            },
+        )
     }
 
     /// Offset the content by a fraction of its own measured size.
@@ -60,14 +75,15 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().offset_fraction(0.0, -0.5)`
     pub fn offset_fraction(self, x_fraction: f32, y_fraction: f32) -> Self {
-        let modifier = Self::from_dyn_element(plain_element(&FractionalOffsetElement::new(
-            x_fraction, y_fraction,
-        )))
-        .with_inspector_metadata(inspector_metadata("offsetFraction", move |info| {
-            info.add_property("offsetFractionX", x_fraction.to_string());
-            info.add_property("offsetFractionY", y_fraction.to_string());
-        }));
-        self.then(modifier)
+        self.push_plain_inspected(
+            &Plain::FractionalOffset(x_fraction, y_fraction),
+            move || {
+                inspector_metadata("offsetFraction", move |info| {
+                    info.add_property("offsetFractionX", x_fraction.to_string());
+                    info.add_property("offsetFractionY", y_fraction.to_string());
+                })
+            },
+        )
     }
 
     /// Offsets the content by what `offset` returns, in logical pixels:
@@ -185,6 +201,11 @@ impl OffsetPxNode {
         &self.layer
     }
 
+    pub(crate) fn offset_resolver(&self) -> Rc<dyn Fn() -> Point> {
+        let mirror = self.rtl_aware && self.layout_direction.is_rtl();
+        resolved_offset(Rc::clone(&self.offset), mirror)
+    }
+
     pub(crate) fn set_layout_direction(&mut self, direction: LayoutDirection) {
         if self.layout_direction != direction {
             self.layout_direction = direction;
@@ -199,6 +220,13 @@ impl OffsetPxNode {
         self.layer
             .set_lazy(translation(Rc::clone(&self.offset), mirror));
     }
+}
+
+fn resolved_offset(offset: Rc<dyn Fn() -> Point>, mirror: bool) -> Rc<dyn Fn() -> Point> {
+    Rc::new(move || {
+        let offset = offset();
+        Point::new(if mirror { -offset.x } else { offset.x }, offset.y)
+    })
 }
 
 fn translation(offset: Rc<dyn Fn() -> Point>, mirror: bool) -> Rc<dyn Fn() -> GraphicsLayer> {

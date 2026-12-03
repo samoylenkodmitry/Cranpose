@@ -1,5 +1,5 @@
 //! The surfaces of the surface panels: a surface swapchain for each owning panel, which the
-//! compositor shows as quad layers for the owner and any borrowed views.
+//! compositor shows as quad or cylinder layers for the owner and any borrowed views.
 //!
 //! A decoder or a camera writes into the surface from its own thread. The compositor reads the
 //! pictures with no copy, so a surface and its views cost the frame loop nothing but their layers.
@@ -10,12 +10,14 @@ use openxr as xr;
 use crate::{
     METERS_PER_DP,
     openxr::{
+        cylinder_layers::CylinderLayer,
+        frame_layers::Layer,
         graphics::Api,
         panel_layers::DENSITY,
         session::{LayerSource, QuadLayer, XrSession},
         surface_swapchain,
     },
-    space::{PanelSlot, Space, SurfaceKey},
+    space::{PanelSlot, Shape, Space, SurfaceKey},
     surface_table::{SurfaceSpec, SurfaceTable},
 };
 
@@ -91,11 +93,13 @@ impl SurfaceLayers {
     }
 
     // The layers of a surface panel or borrowed view: one layer for a mono surface and one for
-    // each eye of a stereo surface. Another kind of panel or a view whose owner left has none.
+    // each eye of a stereo surface, as a quad or cylinder matching the slot's shape. Another kind
+    // of panel or a view whose owner left has none.
     pub(crate) fn layers<'a>(
         &'a self,
         slot: &'a PanelSlot,
-    ) -> impl Iterator<Item = QuadLayer<'a>> + use<'a> {
+    ) -> impl Iterator<Item = Layer<'a>> + use<'a> {
+        let size_m = slot.size().map(|dp| dp * METERS_PER_DP);
         self.table
             .resolve(slot)
             .into_iter()
@@ -103,12 +107,25 @@ impl SurfaceLayers {
                 picture
                     .stereo_mode
                     .views(size, picture.source_rect)
-                    .map(move |view| QuadLayer {
-                        swapchain: &entry.swapchain,
-                        source: LayerSource::Surface(view, picture),
-                        pose: slot.pose,
-                        size: slot.size().map(|dp| dp * METERS_PER_DP),
-                        space: None,
+                    .map(move |view| {
+                        let source = LayerSource::Surface(view, picture);
+                        match slot.shape {
+                            Shape::Flat => Layer::Quad(QuadLayer {
+                                swapchain: &entry.swapchain,
+                                source,
+                                pose: slot.pose,
+                                size: size_m,
+                                space: None,
+                            }),
+                            Shape::Curved { radius } => Layer::Cylinder(CylinderLayer {
+                                swapchain: &entry.swapchain,
+                                source,
+                                pose: slot.pose,
+                                radius,
+                                size: size_m,
+                                space: None,
+                            }),
+                        }
                     })
             })
     }

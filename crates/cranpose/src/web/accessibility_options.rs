@@ -52,19 +52,36 @@ where
     }
 }
 
-fn apply<R>(app: &Rc<RefCell<AppShell<R>>>, queries: &[MediaQueryList], font_scale: f32) -> bool
-where
-    R: Renderer,
-    R::Error: std::fmt::Debug,
-{
+pub(crate) fn initial_display_scale(
+    window: &Window,
+    density: f32,
+) -> cranpose_app_shell::DisplayScale {
+    let queries: Vec<MediaQueryList> = QUERIES
+        .iter()
+        .filter_map(|query| window.match_media(query).ok().flatten())
+        .collect();
+    let options = options_from(&queries, root_font_scale(window));
+    cranpose_services::set_platform_accessibility_options(options);
+    cranpose_app_shell::DisplayScale::linear(density, options.font_scale)
+}
+
+fn options_from(queries: &[MediaQueryList], font_scale: f32) -> AccessibilityOptions {
     let matches = |index: usize| queries.get(index).is_some_and(MediaQueryList::matches);
-    let options = AccessibilityOptions {
+    AccessibilityOptions {
         font_scale,
         reduce_motion: matches(0),
         reduce_transparency: matches(1),
         increase_contrast: matches(2),
         ..AccessibilityOptions::default()
-    };
+    }
+}
+
+fn apply<R>(app: &Rc<RefCell<AppShell<R>>>, queries: &[MediaQueryList], font_scale: f32) -> bool
+where
+    R: Renderer,
+    R::Error: std::fmt::Debug,
+{
+    let options = options_from(queries, font_scale);
     let mut shell = app.borrow_mut();
     let changed = crate::accessibility::apply_accessibility_options(&mut shell, options);
     if changed {

@@ -414,9 +414,10 @@ fn Zone11OffsetsRow() {
                     .border(1.0, SLATE, rect_shape()),
                 BoxSpec::default(),
                 || {
+                    let d = cranpose_ui::density();
                     Box(
                         Modifier::empty()
-                            .offset_with(|| Point::new(10.0, 6.0))
+                            .offset_with(move || Point::new(d.dp(10.0), d.dp(6.0)))
                             .test_tag("z11_off_lam")
                             .size_points(28.0, 16.0)
                             .background(BLUE),

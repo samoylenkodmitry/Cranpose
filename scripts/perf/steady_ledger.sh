@@ -205,15 +205,22 @@ rows_of() {
 }
 
 # Runs a command that makes a fat LTO build, one at a time on the host, under
-# SHARED/fatlto.lock. flock closes the lock in the command, so that no daemon
-# that the build starts keeps it. A host without flock(1) (macOS) builds
-# unlocked.
+# SHARED/fatlto.lock. Takes the host shared lock before fatlto.lock so this
+# script never inverts the lock order of CI jobs that already hold the host
+# shared lock when they invoke steady_ledger.sh (which otherwise deadlocks
+# beside a queued --exclusive turnstile waiter). flock closes the lock in the
+# command, so that no daemon that the build starts keeps it. A host without
+# flock(1) (macOS) builds without fatlto.lock.
 fatlto() {
-    if [ -n "${STEADY_LEDGER_FATLTO:-}" ] || ! command -v flock > /dev/null; then
-        "$@"
-    else
+    local run=("$@")
+    if [ -z "${STEADY_LEDGER_FATLTO:-}" ] && command -v flock > /dev/null; then
         mkdir -p "$SHARED"
-        STEADY_LEDGER_FATLTO=held flock -o "$SHARED/fatlto.lock" "$@"
+        run=(env STEADY_LEDGER_FATLTO=held flock -o "$SHARED/fatlto.lock" "${run[@]}")
+    fi
+    if [ -n "$lock" ] && [ -x "$lock" ]; then
+        "$lock" --shared "${run[@]}"
+    else
+        "${run[@]}"
     fi
 }
 
@@ -224,7 +231,7 @@ build_bin() {
     (
         cd "$src"
         [ -z "$target" ] || export CARGO_TARGET_DIR="$target"
-        fatlto "$lock" --shared "$@" --message-format=json-render-diagnostics
+        fatlto "$@" --message-format=json-render-diagnostics
     ) > "$json"
     exe=$(grep "\"name\":\"$name\"" "$json" |
         grep -o '"executable":"[^"]*"' | tail -1 | cut -d'"' -f4)
@@ -283,6 +290,22 @@ base_dir() {
     echo "$SHARED/base/$1"
 }
 
+# Finds with_host_lock.sh before the base tree is unpacked, so ensure_base
+# takes the host shared lock before fatlto.lock even on a fresh remote host.
+ensure_lock() {
+    local tar=$1
+    [ -n "$lock" ] && [ -x "$lock" ] && return 0
+    if [ -x "$SHARED/base/tree/src/scripts/ci/with_host_lock.sh" ]; then
+        lock="$SHARED/base/tree/src/scripts/ci/with_host_lock.sh"
+        return 0
+    fi
+    if [ -f "$tar" ] && tar -tf "$tar" scripts/ci/with_host_lock.sh > /dev/null 2>&1; then
+        mkdir -p "$dir/lock"
+        tar -x -C "$dir/lock" -f "$tar" scripts/ci/with_host_lock.sh scripts/dev_build_common.sh
+        lock="$dir/lock/scripts/ci/with_host_lock.sh"
+    fi
+}
+
 # Builds and measures the base SHA from TAR, unless a lane did so before;
 # leaves dir at the base's directory. All bases build in one tree, with the
 # fat LTO lock held from the unpack to the last build (--build-base).
@@ -291,6 +314,7 @@ ensure_base() {
     dir=$(base_dir "$sha")
     mkdir -p "$dir"
     if [ ! -f "$dir/bin/built" ]; then
+        ensure_lock "$tar"
         fatlto "$self" --dir "$dir" --build-base "$tar"
     fi
     use_tree "$SHARED/base/tree/src"

@@ -4,10 +4,10 @@ use cranpose::prelude::*;
 use cranpose_core::{CompositionLocal, CompositionLocalProvider};
 
 use crate::{
-    METERS_PER_DP, Pose, SubspaceModifier,
+    Pose, SubspaceModifier,
     locals::with_locals,
     pose::turn_degrees,
-    space::{Shape, local_space, local_subspace_origin},
+    space::{Origin, Shape, local_space, local_subspace_origin},
     subspace::FlatRow,
 };
 
@@ -34,13 +34,7 @@ pub fn SpatialCurvedRow(
     }
     let curve = Curve {
         origin: local_subspace_origin().current().then(&modifier.pose()),
-        shape: if curve_radius.is_finite() && curve_radius > 0.0 {
-            Shape::Curved {
-                radius: curve_radius * METERS_PER_DP,
-            }
-        } else {
-            Shape::Flat
-        },
+        shape: Shape::from_radius_dp(curve_radius),
     };
     CompositionLocalProvider([local_curve().provides(Some(curve))], content);
 }
@@ -73,6 +67,21 @@ impl Curve {
             orientation: own.orientation,
         };
         (self.origin.then(&on_curve).then(&at_place), self.shape)
+    }
+}
+
+// Resolves a panel's or surface's pose and shape from the enclosing row (if any), the subspace
+// origin and the panel's own modifier.
+pub(crate) fn resolve_placement(origin: Origin, modifier: &SubspaceModifier) -> (Pose, Shape) {
+    match local_curve().current() {
+        Some(curve) => {
+            let (pose, row_shape) = curve.place(modifier);
+            (pose, modifier.curve_shape().unwrap_or(row_shape))
+        }
+        None => (
+            origin.then(&modifier.pose()),
+            modifier.curve_shape().unwrap_or(Shape::Flat),
+        ),
     }
 }
 

@@ -74,6 +74,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:$PATH"
           benchmarks/compose-vs-cranpose/build_apps.sh linux
+          benchmarks/compose-vs-cranpose/build_apps.sh release
 
       - name: Measure the apps with MangoHud
         # Outside the job's shared lock: linux.py takes the exclusive host

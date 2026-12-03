@@ -28,8 +28,10 @@ use crate::{
 mod blur_draw;
 mod blur_pipelines;
 mod offscreen_targets;
+mod readiness;
 mod reserved_uniforms;
 mod scratch_targets;
+mod shader_atlas;
 mod uniform_values;
 mod upload_specs;
 use blur_draw::{
@@ -132,6 +134,7 @@ enum MeanOutput<'a> {
 struct SkippedDraws {
     count: Cell<u64>,
     seen: Cell<u64>,
+    pending: RefCell<Vec<crate::pending_pipelines::PendingPipeline>>,
 }
 
 pub(crate) struct EffectRenderer {
@@ -544,10 +547,41 @@ fn kernel_margin((radius_x, radius_y): (f32, f32)) -> (u32, u32) {
     (radius_x.ceil() as u32 + 1, radius_y.ceil() as u32 + 1)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum AtlasBlurOutput<'a> {
+    Result,
+    Keep(&'a OffscreenTarget),
+    Clear(&'a OffscreenTarget),
+}
+
+impl<'a> AtlasBlurOutput<'a> {
+    fn target(self, result: &'a OffscreenTarget) -> &'a OffscreenTarget {
+        match self {
+            Self::Result => result,
+            Self::Keep(target) | Self::Clear(target) => target,
+        }
+    }
+
+    fn mean_output(self, output: &'a OffscreenTarget) -> MeanOutput<'a> {
+        match self {
+            Self::Keep(_) => MeanOutput::Keep(output),
+            Self::Result | Self::Clear(_) => MeanOutput::Clear(output),
+        }
+    }
+
+    fn vertical_load_op(self, substrates: &[SubstrateRegion]) -> wgpu::LoadOp<wgpu::Color> {
+        if !matches!(self, Self::Keep(_)) && substrates.is_empty() {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        }
+    }
+}
+
 pub(crate) struct AtlasSideWork<'a> {
     pub(crate) blurs: &'a [BlurRegion],
     pub(crate) averages: &'a [SubstrateRegion],
-    pub(crate) blur_output: Option<&'a OffscreenTarget>,
+    pub(crate) blur_output: AtlasBlurOutput<'a>,
 }
 
 impl BlurRegion {
@@ -567,6 +601,20 @@ impl BlurRegion {
             (radius_x * steps.0, radius_y * steps.1),
             self.blur.tile_mode,
         )
+    }
+
+    fn vertical_scissor(&self) -> (u32, u32, u32, u32) {
+        if self.dest.2 == self.scratch.2 && self.dest.3 == self.scratch.3 {
+            let (x, y, width, height) = self.pass_scissor((0, 0));
+            (
+                self.dest.0 + (x - self.scratch.0),
+                self.dest.1 + (y - self.scratch.1),
+                width,
+                height,
+            )
+        } else {
+            self.dest
+        }
     }
 }
 
@@ -911,7 +959,7 @@ impl EffectRenderer {
             offscreen_pool: OffscreenPool::new(device, surface_format),
             shader_cache: ShaderPipelineCache::new(
                 device,
-                compiler.paced(adapter_backend),
+                compiler.paced(adapter_backend, device),
                 pipeline_cache.clone(),
                 adapter_backend,
                 surface_format,
@@ -920,7 +968,7 @@ impl EffectRenderer {
             ),
             blurs: BlurPipelines::new(
                 blur_shader,
-                &compiler,
+                compiler.paced(adapter_backend, device),
                 pipeline_cache.clone(),
                 recorder.clone(),
                 surface_format,
@@ -986,141 +1034,21 @@ impl EffectRenderer {
             .warm_first_screen(records, framework_shader_sources());
     }
 
-    /// Whether `effect` over a `source_size` source draws now without
-    /// waiting for a pipeline to compile: its shaders' pipelines (its last
-    /// one drawn at `target`, the rest each in a pass of its own), and the
-    /// blur pipelines its blurs and substrates draw with. What
-    /// is missing is queued, so a later frame finds it.
-    pub(crate) fn effect_ready(
-        &mut self,
-        device: &wgpu::Device,
-        effect: &RenderEffect,
-        layer_pixels: u64,
-        source_size: (u32, u32),
-    ) -> bool {
-        match effect {
-            RenderEffect::Shader { shader } => {
-                let specialization = shader.draw_specialization(layer_pixels);
-                let mut ready = self.shader_cache.ready_to_draw(shader, specialization);
-                for &substrate in shader.substrates() {
-                    ready &= self.substrate_ready(device, substrate, source_size);
-                }
-                ready
-            }
-            RenderEffect::Blur {
-                radius_x,
-                radius_y,
-                edge_treatment,
-            } => self.blur_draws_now(device, *edge_treatment, source_size, *radius_x, *radius_y),
-            RenderEffect::Offset { .. } => {
-                self.offset_pipeline
-                    .ready_or_queue(&self.compiler, self.adapter_backend, || {
-                        self.offset_pipeline_job(device)
-                    })
-            }
-            RenderEffect::Chain { first, second } => {
-                let first = self.effect_ready(device, first, layer_pixels, source_size);
-                let second = self.effect_ready(device, second, layer_pixels, source_size);
-                first & second
-            }
-        }
-    }
-
-    /// Whether a blur by `radius_x` and `radius_y` of a `source_size` source
-    /// draws now; what it misses is queued.
-    pub(crate) fn blur_draws_now(
-        &self,
-        device: &wgpu::Device,
-        edge_treatment: TileMode,
-        source_size: (u32, u32),
-        radius_x: f32,
-        radius_y: f32,
-    ) -> bool {
-        if radius_x <= 0.0 && radius_y <= 0.0 {
-            return true;
-        }
-        let tile_mode = BLUR_TILE_MODES
-            .iter()
-            .position(|mode| *mode == edge_treatment)
-            .unwrap_or(0);
-        let (width, height) = source_size;
-        let scratch = blur_scratch_size(radius_x, radius_y, width, height);
-        self.blur_pipelines_ready(device, tile_mode, source_size, scratch)
-    }
-
-    /// Whether the substrate `spec` of a `source_size` source draws now.
-    fn substrate_ready(
-        &self,
-        device: &wgpu::Device,
-        spec: SubstrateSpec,
-        source_size: (u32, u32),
-    ) -> bool {
-        let clamp = 0;
-        match spec {
-            SubstrateSpec::Mean => self.blurs.ready(device, BlurPipeline::Mean),
-            SubstrateSpec::Average { block } => {
-                block <= 1
-                    || self.blurs.ready(
-                        device,
-                        BlurPipeline::Downsample {
-                            block,
-                            tile_mode: clamp,
-                        },
-                    )
-            }
-            SubstrateSpec::Blur { radius_px } => {
-                let (width, height) = source_size;
-                let scratch = substrate_scratch_size(radius_px, width, height);
-                self.blur_pipelines_ready(device, clamp, source_size, scratch)
-            }
-        }
-    }
-
-    /// Whether a blur from a `source_size` source into `scratch` draws now:
-    /// its kernel, and the downsample of its block when the scratch is
-    /// coarser than the source.
-    fn blur_pipelines_ready(
-        &self,
-        device: &wgpu::Device,
-        tile_mode: usize,
-        (width, height): (u32, u32),
-        (scratch_width, scratch_height): (u32, u32),
-    ) -> bool {
-        let block = blur_block((0, 0, width, height), (0, 0, scratch_width, scratch_height));
-        let kernel = self.blurs.ready(device, BlurPipeline::Kernel { tile_mode });
-        let downsample = block <= 1
-            || self
-                .blurs
-                .ready(device, BlurPipeline::Downsample { block, tile_mode });
-        kernel & downsample
-    }
-
     /// Queues the recorded pipelines a stand-in drew the first frame for.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn warm_after_first_frame(&mut self) {
         self.shader_cache.queue_after_first_frame();
     }
 
-    /// Trusts the loaded driver cache with the pipelines `records` names,
-    /// which this build's launches drew: a frame needing one builds it as a
-    /// cache hit instead of drawing a placeholder.
+    // Trusts the loaded driver cache with the shader pipelines `records` names
+    // so a frame needing one builds it as a cache hit instead of a placeholder.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn trust_cached(&mut self, records: &crate::pipeline_records::PipelineRecords) {
+    pub(crate) fn trust_cached_shaders(
+        &mut self,
+        records: &crate::pipeline_records::PipelineRecords,
+    ) {
         self.shader_cache
             .trust_cached(records.shaders.iter().map(|shader| &shader.entry));
-        let blurs = (0..BLUR_TILE_MODES.len())
-            .flat_map(blur_family)
-            .chain([BlurPipeline::Mean])
-            .map(|blur| self.blurs.resource(blur));
-        for pipeline in blurs.chain([&self.offset_pipeline]) {
-            if records
-                .fixed
-                .iter()
-                .any(|fixed| fixed.entry == pipeline.label())
-            {
-                pipeline.trust_cached();
-            }
-        }
     }
 
     /// Hands `visit` each fixed effect pipeline with the job that builds it.
@@ -1276,13 +1204,41 @@ impl EffectRenderer {
                 let general = CompositeVariant::new(false, variant.depth);
                 self.blit_pipeline_target(blend_mode, general).0.built()
             });
-        self.note_skipped(pipeline.is_none());
+        if pipeline.is_none() {
+            self.note_skipped(resource);
+        }
         pipeline
     }
 
-    fn note_skipped(&self, skipped: bool) {
+    fn note_skipped(&self, resource: &FixedPipeline) {
         let count = &self.skipped.count;
-        count.set(count.get() + u64::from(skipped));
+        count.set(count.get() + 1);
+        self.skipped
+            .pending
+            .borrow_mut()
+            .push(crate::pending_pipelines::PendingPipeline::fixed(
+                resource,
+                crate::pending_pipelines::PendingKind::Other,
+            ));
+    }
+
+    pub(crate) fn clear_skipped_pending(&self) {
+        self.skipped.pending.borrow_mut().clear();
+    }
+
+    pub(crate) fn skipped_pending_len(&self) -> usize {
+        self.skipped.pending.borrow().len()
+    }
+
+    pub(crate) fn extend_skipped_pending_since(
+        &self,
+        start: usize,
+        out: &mut smallvec::SmallVec<[crate::pending_pipelines::PendingPipeline; 2]>,
+    ) {
+        let pending = self.skipped.pending.borrow();
+        if let Some(slice) = pending.get(start..) {
+            out.extend(slice.iter().cloned());
+        }
     }
 
     /// Whether a composite was left out since the last call because its
@@ -1354,7 +1310,9 @@ impl EffectRenderer {
             resource.when_ready(&self.recorder, &self.compiler, self.adapter_backend, || {
                 self.projective_pipeline_job(device, blend_mode, variant)
             });
-        self.note_skipped(pipeline.is_none());
+        if pipeline.is_none() {
+            self.note_skipped(resource);
+        }
         pipeline
     }
 
@@ -1910,15 +1868,7 @@ impl EffectRenderer {
                 tile_mode: region.blur.tile_mode,
             },
             filter: BlurFilter::Kernel,
-            scissor: Some({
-                let (x, y, width, height) = region.pass_scissor((0, 0));
-                (
-                    region.dest.0 + (x - region.scratch.0),
-                    region.dest.1 + (y - region.scratch.1),
-                    width,
-                    height,
-                )
-            }),
+            scissor: Some(region.vertical_scissor()),
         });
         let mean_draws = substrates
             .iter()
@@ -1953,13 +1903,14 @@ impl EffectRenderer {
         scratch: &OffscreenTarget,
         result: &OffscreenTarget,
         work: AtlasSideWork<'_>,
-    ) {
+    ) -> u32 {
         let AtlasSideWork {
             blurs: regions,
             averages: substrates,
             blur_output,
         } = work;
-        let output = blur_output.unwrap_or(result);
+        let output = blur_output.target(result);
+        let mut passes = 0_u32;
         let has_mean_substrates = substrates
             .iter()
             .any(|substrate| matches!(substrate.average, SubstrateAverage::Mean));
@@ -1971,22 +1922,24 @@ impl EffectRenderer {
                 device,
                 atlas,
                 scratch,
-                if blur_output.is_some() {
-                    MeanOutput::Keep(output)
-                } else {
-                    MeanOutput::Clear(output)
-                },
+                blur_output.mean_output(output),
                 substrates,
             );
+            passes += 2;
         }
-        let has_downsample = regions
-            .iter()
-            .any(|region| blur_block(region.source, region.scratch) > 1)
+        let has_downsample = folded
+            || regions
+                .iter()
+                .any(|region| blur_block(region.source, region.scratch) > 1)
             || substrates
                 .iter()
-                .any(|substrate| matches!(substrate.average, SubstrateAverage::Block(_)))
-            || folded;
+                .any(|substrate| matches!(substrate.average, SubstrateAverage::Block(_)));
         if has_downsample {
+            let load_op = if has_means && matches!(blur_output, AtlasBlurOutput::Result) {
+                wgpu::LoadOp::Load
+            } else {
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            };
             self.encode_blur_pass(
                 recorder,
                 device,
@@ -1995,18 +1948,15 @@ impl EffectRenderer {
                     pass_id: UploadAllocatorId::BlurDownsample,
                     view: &result.view,
                     size: (result.width, result.height),
-                    load_op: if has_means && blur_output.is_none() {
-                        wgpu::LoadOp::Load
-                    } else {
-                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                    },
+                    load_op,
                 },
                 BlurSourceSet::single(atlas),
                 Self::downsample_draws(atlas, regions, substrates, folded),
             );
+            passes += 1;
         }
         if regions.is_empty() {
-            return;
+            return passes;
         }
         self.encode_blur_pass(
             recorder,
@@ -2030,16 +1980,13 @@ impl EffectRenderer {
                 pass_id: UploadAllocatorId::BlurVertical,
                 view: &output.view,
                 size: (output.width, output.height),
-                load_op: if blur_output.is_none() && substrates.is_empty() {
-                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                } else {
-                    wgpu::LoadOp::Load
-                },
+                load_op: blur_output.vertical_load_op(substrates),
             },
             BlurSourceSet::single(scratch),
             Self::vertical_draws(scratch, regions, substrates, folded),
         );
         self.record_blur_pass();
+        passes + 2
     }
 
     pub(crate) fn encode_offset<C: FrameCommandRecorder>(
@@ -2102,92 +2049,6 @@ impl EffectRenderer {
                 substrate_regions: [None; MAX_SUBSTRATES],
             },
         )
-    }
-
-    pub(crate) fn prepare_shader_draw<'a, C: FrameCommandRecorder>(
-        &mut self,
-        recorder: &mut C,
-        device: &wgpu::Device,
-        item: &ShaderCompositeBatchItem<'a>,
-    ) -> Option<PreparedShaderDraw<'a>> {
-        let specialization = item
-            .shader
-            .draw_specialization(layer_pixels(item.layer_pixel_rect));
-        let (pipeline, fit) = self
-            .shader_cache
-            .get_or_create(item.shader, specialization)?;
-        let pipeline = pipeline.clone();
-        self.record_shader_pipeline_fit(fit);
-        let (dest_x, dest_y, _, _) = item.dest_viewport;
-        let mask = item.rounded_mask.map(|mask| RoundedCompositeMask {
-            rect: [
-                mask.rect[0] - dest_x,
-                mask.rect[1] - dest_y,
-                mask.rect[2],
-                mask.rect[3],
-            ],
-            radii: mask.radii,
-        });
-        let padded = ReservedShaderUniforms {
-            placement: item.placement.uniform,
-            layer_pixel_rect: item.layer_pixel_rect,
-            source_region: item.source_region,
-            substrate_regions: item.substrate_regions,
-            mask,
-            logical_size: item.source_logical_size,
-            alpha: item.alpha,
-            input_size: item.source.input_size(),
-        }
-        .padded(item.shader);
-        let uniform = recorder.upload_uniform(
-            UploadAllocatorId::EffectUniform,
-            effect_uniform_spec(),
-            device,
-            &self.effect_uniform_bind_group_layout,
-            bytemuck::cast_slice(&padded),
-        );
-
-        let texture_bind_group = item.source.get_or_create_bind_group(
-            device,
-            &self.effect_texture_bind_group_layout,
-            &self.effect_linear_sampler,
-        );
-        Some(PreparedShaderDraw {
-            texture_bind_group,
-            uniform,
-            scissor: item.scissor,
-            dest_viewport: item.dest_viewport,
-            viewport: item.placement.viewport,
-            pipeline,
-        })
-    }
-
-    pub(crate) fn draw_prepared_shader_src_over(
-        &mut self,
-        pass: &mut wgpu::RenderPass<'_>,
-        viewport: (u32, u32),
-        draw: &PreparedShaderDraw<'_>,
-    ) {
-        pass.set_bind_group(0, draw.texture_bind_group, &[]);
-        pass.set_bind_group(1, &draw.uniform.bind_group, &[draw.uniform.offset]);
-        let (x, y, width, height) = draw.dest_viewport;
-        let (left, top, view_width, view_height) = draw.viewport;
-        debug_assert!(
-            left >= 0.0
-                && top >= 0.0
-                && left + view_width <= viewport.0 as f32
-                && top + view_height <= viewport.1 as f32,
-            "a viewport must lie inside its target: Safari's WebGPU drops the frame otherwise"
-        );
-        pass.set_viewport(left, top, view_width, view_height, 0.0, 1.0);
-        let scissor = draw.scissor.unwrap_or((0, 0, viewport.0, viewport.1));
-        self.debug_shader_pixels
-            .set(self.debug_shader_pixels.get() + shaded_pixels((x, y, width, height), scissor));
-        pass.set_pipeline(&draw.pipeline);
-        pass.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
-        pass.draw(0..4, 0..1);
-        pass.set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, 0.0, 1.0);
-        pass.set_scissor_rect(0, 0, viewport.0, viewport.1);
     }
 
     fn encode_shader_pass<C: FrameCommandRecorder>(
@@ -2256,7 +2117,7 @@ impl EffectRenderer {
         let layout = ChainedSubstrates::new(shader, source.width, source.height);
         let scratch = scratch_targets.next()?;
         let packed = scratch_targets.next()?;
-        self.encode_blur_atlas_passes(
+        let _passes = self.encode_blur_atlas_passes(
             recorder,
             device,
             source,
@@ -2265,7 +2126,7 @@ impl EffectRenderer {
             AtlasSideWork {
                 blurs: &layout.blurs,
                 averages: &layout.averages,
-                blur_output: None,
+                blur_output: AtlasBlurOutput::Result,
             },
         );
         let copied = copy_compatible(source, packed);
@@ -2659,12 +2520,23 @@ impl EffectRenderer {
         &self,
         device: &wgpu::Device,
         draw: &PreparedCompositeDraw<'a>,
-    ) -> Option<&'a wgpu::BindGroup> {
+    ) -> Option<(
+        &'a wgpu::BindGroup,
+        crate::pending_pipelines::PendingPipeline,
+    )> {
         let (blit, _, _) = self.blit_pipeline_target(draw.blend_mode, draw.variant);
         let job = || self.blit_pipeline_job(device, draw.blend_mode, draw.variant);
         let own = matches!(draw.blend_mode, BlendMode::Src | BlendMode::DstOut)
             || blit.ready_or_queue(&self.compiler, self.adapter_backend, job);
-        (!own).then_some(draw.texture_bind_group)
+        (!own).then(|| {
+            (
+                draw.texture_bind_group,
+                crate::pending_pipelines::PendingPipeline::fixed(
+                    blit,
+                    crate::pending_pipelines::PendingKind::Other,
+                ),
+            )
+        })
     }
 
     // `composite_stand_in` for a tilted layer's composite.
@@ -2672,12 +2544,23 @@ impl EffectRenderer {
         &self,
         device: &wgpu::Device,
         draw: &PreparedProjectiveComposite<'a>,
-    ) -> Option<&'a wgpu::BindGroup> {
+    ) -> Option<(
+        &'a wgpu::BindGroup,
+        crate::pending_pipelines::PendingPipeline,
+    )> {
         let (pipeline, _, _) = self.projective_pipeline_target(draw.blend_mode, draw.variant);
         let job = || self.projective_pipeline_job(device, draw.blend_mode, draw.variant);
         let own = matches!(draw.blend_mode, BlendMode::Src | BlendMode::DstOut)
             || pipeline.ready_or_queue(&self.compiler, self.adapter_backend, job);
-        (!own).then_some(draw.texture_bind_group)
+        (!own).then(|| {
+            (
+                draw.texture_bind_group,
+                crate::pending_pipelines::PendingPipeline::fixed(
+                    pipeline,
+                    crate::pending_pipelines::PendingKind::Other,
+                ),
+            )
+        })
     }
 
     pub(crate) fn draw_prepared_composite(

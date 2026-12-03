@@ -15,10 +15,10 @@ use super::{
     tracking::{EyeGazeAction, Trackers, TrackingSetup},
 };
 use crate::{
-    Controller, Hand, Haptics, HeadsetProperties, PointerSettings, Pose, Recenter, RenderViewpoint,
-    TrackingFeature, XrFrame, aim::Aim, follow_origin::Poses, frame_effects::FrameEffects,
-    haptics::controller_asks, pointer_aim::pointer_aim, pointer_settings::PointerChoice,
-    session_status::SessionStatus,
+    Controller, Hand, HandleState, Haptics, HeadsetProperties, PointerSettings, Pose, Recenter,
+    RenderViewpoint, TrackingFeature, XrFrame, aim::Aim, follow_origin::Poses,
+    frame_effects::FrameEffects, haptics::controller_asks, pointer_aim::pointer_aim,
+    pointer_settings::PointerChoice, session_status::SessionStatus,
 };
 
 // The handles on the headset that the app's content reads: the registry of its frame effects, its
@@ -232,9 +232,22 @@ impl HeadsetInput {
         aims
     }
 
+    // Records this frame's per-hand handle states on the frame before effects run. While the
+    // session has no input focus, both hands report `None`.
+    pub(crate) fn set_handles(&mut self, handles: [Option<HandleState>; 2]) {
+        let [left, right] = if self.frame.focused {
+            handles
+        } else {
+            [None, None]
+        };
+        self.frame.left_handle = left;
+        self.frame.right_handle = right;
+    }
+
     // Runs the app's frame effects for the frame sampled last and plays any vibrations that they
-    // or the app's handlers asked for. Runs after `Space::track` so effects read this frame's
-    // live subspace origins and their surface placement updates take effect on this frame.
+    // or the app's handlers asked for. Runs after `Space::track` and `Pointers::update` so
+    // effects read this frame's live subspace origins, panel hover and handle states, and their
+    // surface placement and controller-model updates take effect on this frame.
     pub(crate) fn run_effects(&mut self, xr_session: &mut XrSession) {
         self.effects.run(&self.frame);
         let asks = controller_asks(

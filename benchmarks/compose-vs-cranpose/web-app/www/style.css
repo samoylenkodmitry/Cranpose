@@ -409,6 +409,15 @@ body.still-wall {
   align-items: center;
   font-size: 14px;
   line-height: 1.4;
+  contain: strict;
+  will-change: transform;
+}
+
+.wall-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
 }
 
 .wall {
@@ -423,13 +432,15 @@ body.still-wall {
   gap: 1px;
   align-content: start;
   line-height: 1.4;
+  contain: strict;
+  will-change: transform;
 }
 
 .wall-tile {
   box-sizing: border-box;
   padding: var(--pad);
   border-radius: 2px;
-  overflow: hidden;
+  overflow: clip;
   white-space: nowrap;
 }
 

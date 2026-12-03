@@ -46,7 +46,7 @@ const BOLD_TEXT_BIT: u8 = 4;
 
 /// What the person set under Settings, Accessibility, as the activity last
 /// reported it, with the font size the configuration carries.
-fn system_options() -> cranpose_services::AccessibilityOptions {
+pub(super) fn system_options() -> cranpose_services::AccessibilityOptions {
     let bits = OPTION_BITS.load(Ordering::Relaxed);
     cranpose_services::AccessibilityOptions {
         font_scale: super::font_scale::font_scale_curve().scale(),

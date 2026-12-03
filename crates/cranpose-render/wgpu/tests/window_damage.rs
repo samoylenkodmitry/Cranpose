@@ -88,6 +88,9 @@ enum Scene {
     // Thirty-four small spots changing colour, two more than the renderer
     // keeps rects for.
     ManySpots,
+    // Two 3x3 boxes 148 points apart on one row: their union adds 987 pixels
+    // (< RECT_COST 1024), yet their 141 px gap must keep them separate.
+    ThinRowPair,
     // The page moving for `MOVES` steps, then a shape changing colour over
     // the page held still.
     MovedThenStill,
@@ -131,6 +134,9 @@ enum Scene {
     // A line at the top new each step, as the wall's clock is, and a cursor
     // that rests on another place of a row each step, as the wall's does.
     WallCursor,
+    // Many small non-overlapping tiles covering well under two windows of
+    // pixels, plus a small spot that changes colour each step.
+    SparseGrid,
 }
 
 // The lazy list of `Scene::LazyLabel`, its padding, its rows' height and the
@@ -426,7 +432,8 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::UnderBlurUnderBlur
         | Scene::UnderLiquidGlass
         | Scene::GlassOnce
-        | Scene::MovedThenStill => spot().background(shade(step.get())),
+        | Scene::MovedThenStill
+        | Scene::SparseGrid => spot().background(shade(step.get())),
         Scene::Arc => arc_drawn_again(SPOT, step, 30.0),
         Scene::Gradient => spot().draw_behind(move |scope| gradient(scope, step.get())),
         Scene::ShrunkClip => spot().draw_behind(move |scope| shrunk_clip(scope, step.get())),
@@ -460,6 +467,7 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::ShrunkParent
         | Scene::LazyLabel
         | Scene::WallCursor
+        | Scene::ThinRowPair
         | Scene::SlowShaderAndSpot => return None,
     })
 }
@@ -555,7 +563,7 @@ fn Changing(scene: Scene, step: MutableState<u32>) {
                 || {},
             );
         }
-        Scene::TenSpots | Scene::ManySpots => Spots(scene, step),
+        Scene::TenSpots | Scene::ManySpots | Scene::ThinRowPair => Spots(scene, step),
         Scene::WallCursor => WallCursor(step),
         Scene::SlowShaderAndSpot => SlowShaderAndSpot(step),
         Scene::MovedCaster => {
@@ -610,17 +618,39 @@ fn Changing(scene: Scene, step: MutableState<u32>) {
     }
 }
 
+// Step stride used by `SlowShaderAndSpot` to encode a shader batch index in the
+// upper part of `step` and the frame counter in the lower part.
+const SLOW_SHADER_BATCH_STRIDE: u32 = 1000;
+
 // Keep both boxes in the tree from step 0 and attach the slow shaders once
 // the 3-image swapchain is in partial-repaint mode so every image holds
-// `Damage::Part` stand-ins across partial frames.
+// `Damage::Part` stand-ins across partial frames. Bumping the encoded batch
+// attaches a fresh salted shader pair if an earlier batch finishes compiling
+// under parallel CI load on a fast driver.
 #[composable]
 fn SlowShaderAndSpot(step: MutableState<u32>) {
-    let shader_a = remember(|| slow_shader_salted(1)).with(Clone::clone);
-    let shader_b = remember(|| slow_shader_salted(2)).with(Clone::clone);
-    let active = step.get() >= 5;
+    let batches = remember(|| RefCell::new(Vec::<(RenderEffect, RenderEffect)>::new()));
+    let value = step.get();
+    let batch = (value / SLOW_SHADER_BATCH_STRIDE) as usize;
+    let frame = value % SLOW_SHADER_BATCH_STRIDE;
+    let active = batch > 0 || frame >= 5;
+    let pair = active.then(|| {
+        batches.with(|cell| {
+            let mut list = cell.borrow_mut();
+            while list.len() <= batch {
+                let id = u32::try_from(list.len()).expect("batch index fits u32");
+                list.push((
+                    slow_shader_salted(id * 2 + 1),
+                    slow_shader_salted(id * 2 + 2),
+                ));
+            }
+            list[batch].clone()
+        })
+    });
+    let (shader_a, shader_b) = pair.map_or((None, None), |(a, b)| (Some(a), Some(b)));
     Box(
         spot().graphics_layer(move || GraphicsLayer {
-            render_effect: active.then(|| shader_a.clone()),
+            render_effect: shader_a.clone(),
             ..Default::default()
         }),
         BoxSpec::default(),
@@ -628,14 +658,14 @@ fn SlowShaderAndSpot(step: MutableState<u32>) {
     );
     Box(
         rect_modifier([60.0, 20.0, 24.0, 24.0]).graphics_layer(move || GraphicsLayer {
-            render_effect: active.then(|| shader_b.clone()),
+            render_effect: shader_b.clone(),
             ..Default::default()
         }),
         BoxSpec::default(),
         || {},
     );
     Box(
-        rect_modifier(SPINNER).background(shade(step.get())),
+        rect_modifier(SPINNER).background(shade(frame)),
         BoxSpec::default(),
         || {},
     );
@@ -659,14 +689,14 @@ fn WallCursor(step: MutableState<u32>) {
     );
 }
 
-// The spots of `Scene::TenSpots` or `Scene::ManySpots`, changing colour a
-// step.
+// The spots of `Scene::TenSpots`, `Scene::ManySpots`, or `Scene::ThinRowPair`,
+// changing colour a step.
 #[composable]
 fn Spots(scene: Scene, step: MutableState<u32>) {
-    let spots: Vec<[f32; 4]> = if scene == Scene::ManySpots {
-        many_spots().collect()
-    } else {
-        SPOTS.to_vec()
+    let spots: Vec<[f32; 4]> = match scene {
+        Scene::ManySpots => many_spots().collect(),
+        Scene::ThinRowPair => vec![[20.0, 120.0, 3.0, 3.0], [168.0, 120.0, 3.0, 3.0]],
+        _ => SPOTS.to_vec(),
     };
     for spot in spots {
         Box(
@@ -813,6 +843,30 @@ fn TurningSurface(step: MutableState<u32>) {
 }
 
 #[composable]
+fn SparseTiles() {
+    // 16 by 16 tiles of 4 by 4 points spaced 10 points apart: 256 draw items
+    // whose total pixel area with the background stays around 1.03 windows,
+    // well below the two-window coverage threshold.
+    for row in 0..16u32 {
+        for col in 0..16u32 {
+            let x = 8.0 + col as f32 * 10.0;
+            let y = 8.0 + row as f32 * 10.0;
+            let tint = Color(
+                0.2 + (col as f32) * 0.04,
+                0.2 + (row as f32) * 0.04,
+                0.55,
+                1.0,
+            );
+            Box(
+                rect_modifier([x, y, 4.0, 4.0]).background(tint),
+                BoxSpec::default(),
+                || {},
+            );
+        }
+    }
+}
+
+#[composable]
 fn Page(scene: Scene, step: MutableState<u32>) {
     Box(
         Modifier::empty()
@@ -820,7 +874,9 @@ fn Page(scene: Scene, step: MutableState<u32>) {
             .background(Color(0.06, 0.06, 0.1, 1.0)),
         BoxSpec::default(),
         move || {
-            if scene != Scene::BareSpinner {
+            if scene == Scene::SparseGrid {
+                SparseTiles();
+            } else if scene != Scene::BareSpinner {
                 Cards(scene, step);
             }
             Changing(scene, step);
@@ -1915,6 +1971,44 @@ fn changes_past_the_rect_bound_merge_the_pairs_that_add_the_fewest_pixels() {
     }
 }
 
+// Two 3x3 boxes 148 px apart on one row expand to 7x7 rects with a 141 px gap:
+// their bounding box adds 987 pixels (< RECT_COST 1024), yet merging them
+// would repaint a 155x7 strip of untouched content. Keep them as two rects.
+#[test]
+fn two_thin_changes_far_apart_on_one_row_stay_separate() {
+    const PARTIAL_FRAMES: u32 = 4;
+    const BOX_PIXELS: u64 = 7 * 7;
+    for keeper in KEEPERS {
+        let Some((_lock, renderer)) = renderer() else {
+            return;
+        };
+        let mut harness = Harness::new(renderer, Scene::ThinRowPair, 1.0, keeper);
+        let start = keeper.start_frames();
+        for step in 0..start + PARTIAL_FRAMES {
+            let frame = harness.frame(step);
+            let stats = frame.stats;
+            let label = format!("{keeper:?} frame {step}: {stats:?}");
+            support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
+            if step < start {
+                continue;
+            }
+            let FrameDamage::Part(rects) = stats.damage else {
+                panic!("{label}: two thin changes must draw a part of the window");
+            };
+            assert_eq!(
+                rects.rects().len(),
+                2,
+                "{label}: thin rects 141 px apart must not merge across the row"
+            );
+            assert_eq!(
+                stats.repainted_pixels,
+                2 * BOX_PIXELS,
+                "{label}: only the two 7x7 areas should repaint"
+            );
+        }
+    }
+}
+
 /// A page that moves for long enough that its target stops summarizing for
 /// a while, and lets its summaries go, and then holds still: once it
 /// summarizes again a frame reports no damage, and every frame equals the
@@ -2114,6 +2208,45 @@ fn a_start_draws_a_heavy_page_whole_once_into_a_swapchain() {
     if let Some(start) = start(Scene::Shape, Keeper::Swapchain(DIRECT), &[], frames) {
         assert_eq!(start.drawn_whole, START_FRAMES);
         assert!(!start.last_copies, "the copy goes");
+    }
+}
+
+// A page with many small non-overlapping items covering less than two windows
+// of pixels still costs more drawn whole than copied, so it draws whole once
+// into its composition target and copies into the swapchain images that arrive
+// holding no frame.
+#[test]
+fn a_start_draws_a_sparse_many_item_page_whole_once_into_a_swapchain() {
+    let frames = 4 * SWAPCHAIN_START_FRAMES;
+    if let Some(start) = start(Scene::SparseGrid, Keeper::Swapchain(DIRECT), &[], frames) {
+        assert_eq!(start.drawn_whole, START_FRAMES);
+        assert!(!start.last_copies, "the copy goes");
+    }
+}
+
+// Into images that come cleared, a page with many small non-overlapping items
+// keeps a composition copy and repaints only the spot that changes.
+#[test]
+fn a_sparse_many_item_page_keeps_a_copy_into_cleared_images() {
+    let Some((_lock, renderer)) = renderer() else {
+        return;
+    };
+    let mut harness = Harness::new(renderer, Scene::SparseGrid, 1.0, Keeper::Cleared);
+    let whole = u64::from(WIDTH * HEIGHT);
+    for step in 0..6u32 {
+        let frame = harness.frame(step);
+        let label = format!("step {step}: {:?}", frame.stats);
+        support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
+        if step >= START_FRAMES {
+            assert!(
+                frame.stats.repainted_pixels < whole,
+                "{label}: expected partial repaint into kept copy"
+            );
+            assert!(
+                copies_a_window(&frame.stats),
+                "{label}: expected composition copy into cleared image"
+            );
+        }
     }
 }
 
@@ -2787,11 +2920,39 @@ fn an_early_shows_scene_check_recycles_producer_buffers_across_steady_frames() {
     );
 }
 
+fn draw_swapchain_step(harness: &mut Harness, step: u32) -> RenderStatsSnapshot {
+    harness.update(step);
+    let index = harness.presented % SWAPCHAIN_IMAGES;
+    let kept = harness.handed_out[index];
+    harness.handed_out[index] = true;
+    harness.presented += 1;
+    let image = &harness.swapchain[index];
+    let image_index = u32::try_from(index).expect("swapchain index fits u32");
+    let image_count = u32::try_from(SWAPCHAIN_IMAGES).expect("swapchain count fits u32");
+    harness
+        .shell
+        .renderer()
+        .render_swapchain_image_for_tests(
+            &image.texture,
+            &image.view,
+            image_index,
+            image_count,
+            kept,
+        )
+        .expect("swapchain frame renders");
+    harness
+        .shell
+        .renderer()
+        .last_frame_stats()
+        .expect("frame statistics")
+}
+
 // Partial frames presented over a 3-image swapchain while a runtime shader
 // stays pending keep stand-in summaries in bounded render-owned slots instead
 // of leaking a new buffer on every frame.
 #[test]
 fn a_pending_shader_across_partial_frames_allocates_no_damage_buffers() {
+    const MAX_SHADER_BATCHES: u32 = 6;
     let Some((_lock, renderer)) = support::headless_renderer_parts_compiling_in_background_for(
         wgpu::TextureFormat::Rgba8Unorm,
     )
@@ -2806,61 +2967,79 @@ fn a_pending_shader_across_partial_frames_allocates_no_damage_buffers() {
         Keeper::Swapchain(DIRECT),
     );
     let whole = u64::from(WIDTH * HEIGHT);
-    let draw_swapchain = |harness: &mut Harness, step: u32| -> RenderStatsSnapshot {
-        harness.update(step);
-        let index = harness.presented % SWAPCHAIN_IMAGES;
-        let kept = harness.handed_out[index];
-        harness.handed_out[index] = true;
-        harness.presented += 1;
-        let image = &harness.swapchain[index];
-        let image_index = u32::try_from(index).expect("swapchain index fits u32");
-        let image_count = u32::try_from(SWAPCHAIN_IMAGES).expect("swapchain count fits u32");
-        harness
-            .shell
-            .renderer()
-            .render_swapchain_image_for_tests(
-                &image.texture,
-                &image.view,
-                image_index,
-                image_count,
-                kept,
-            )
-            .expect("swapchain frame renders");
-        harness
-            .shell
-            .renderer()
-            .last_frame_stats()
-            .expect("frame statistics")
-    };
+    let encode_step = |batch: u32, frame: u32| batch * SLOW_SHADER_BATCH_STRIDE + frame;
 
-    // Warm up the 3-image swapchain and fill `FrameDamages` (8 entries) plus
-    // one full swapchain rotation with the pending shaders active so every
-    // image carries `Damage::Part` stand-ins.
-    for step in 0..5 {
-        draw_swapchain(&mut harness, step);
+    // Settle the base scene's own pipelines and enter partial-repaint mode
+    // across all 3 swapchain images before attaching the slow shaders, so
+    // unrelated base-scene landings cannot clear `kept_stand_in_pixels` or
+    // turn the test's `Damage::Part` stand-ins into whole-window stand-ins.
+    for frame in 0..5 {
+        draw_swapchain_step(&mut harness, frame);
     }
+    support::wait_for_background_compiler_idle();
+    let mut base_stats = draw_swapchain_step(&mut harness, 0);
+    for frame in 1..5 {
+        base_stats = draw_swapchain_step(&mut harness, frame);
+    }
+    assert!(
+        base_stats.pipelines_settled() && base_stats.repainted_pixels < whole,
+        "base scene must settle into partial repaints before slow shaders attach: {base_stats:?}"
+    );
+
+    // Fill `FrameDamages` (8 entries) plus one full swapchain rotation with
+    // the pending slow shaders active so every image carries `Damage::Part`
+    // stand-ins.
+    let mut batch = 0u32;
     let mut pending_warmup = 0usize;
-    for step in 5..18 {
-        let stats = draw_swapchain(&mut harness, step);
-        if stats.kept_stand_in_pixels > 0 {
-            pending_warmup += 1;
+    let mut last_stats = draw_swapchain_step(&mut harness, encode_step(batch, 5));
+    pending_warmup += usize::from(last_stats.kept_stand_in_pixels > 0);
+    for frame in 6..18 {
+        if last_stats.kept_stand_in_pixels == 0
+            && last_stats.placeholder_draws == 0
+            && batch < MAX_SHADER_BATCHES
+        {
+            batch += 1;
         }
+        last_stats = draw_swapchain_step(&mut harness, encode_step(batch, frame));
+        pending_warmup += usize::from(last_stats.kept_stand_in_pixels > 0);
     }
     assert!(
         pending_warmup > 0,
         "expected shaders to remain pending across initial swapchain partial frames"
     );
+    let mut frame = 18u32;
+    if last_stats.kept_stand_in_pixels == 0 && batch < MAX_SHADER_BATCHES {
+        if last_stats.placeholder_draws == 0 {
+            batch += 1;
+        }
+        for _ in 0..=SWAPCHAIN_IMAGES {
+            draw_swapchain_step(&mut harness, encode_step(batch, frame));
+            frame += 1;
+        }
+    }
 
     let before = harness.shell.renderer().debug_cpu_allocation_stats();
     let mut pending_steady = 0usize;
-    for step in 18..50 {
-        let stats = draw_swapchain(&mut harness, step);
+    while pending_steady < 12 && frame < 90 {
+        let stats = draw_swapchain_step(&mut harness, encode_step(batch, frame));
+        frame += 1;
         if stats.kept_stand_in_pixels == 0 {
+            if stats.placeholder_draws == 0 && batch < MAX_SHADER_BATCHES {
+                batch += 1;
+                continue;
+            }
+            if stats.placeholder_draws > 0 {
+                assert!(
+                    stats.repainted_pixels < whole,
+                    "frame {frame}: expected partial repaint when queueing fresh slow shaders: {stats:?}"
+                );
+                continue;
+            }
             break;
         }
         assert!(
-            stats.repainted_pixels < whole,
-            "step {step}: expected partial repaint while shader stays pending: {stats:?}"
+            stats.kept_stand_in_pixels < whole && stats.repainted_pixels < whole,
+            "frame {frame}: expected partial stand-ins and partial repaint while shader stays pending: {stats:?}"
         );
         pending_steady += 1;
     }

@@ -522,14 +522,14 @@ fn a_pull_just_above_the_bottom_edge_of_a_movable_panel_presses() {
 
 // A resizable `PANEL` with no limits: its corner handle stands 0.44 meters to the right of its
 // center and 0.29 meters below it.
-const RESIZABLE: PanelSlot = PanelSlot {
+pub(super) const RESIZABLE: PanelSlot = PanelSlot {
     resize: Some(ResizeLimits::new()),
     ..PANEL
 };
 
 // A controller at the origin that points `shift` meters to the right and up of the middle of the
 // corner handle of `slot`'s panel, with its trigger pulled by `trigger`.
-fn corner_aim(slot: &PanelSlot, shift: [f32; 2], trigger: f32) -> Option<Aim> {
+pub(super) fn corner_aim(slot: &PanelSlot, shift: [f32; 2], trigger: f32) -> Option<Aim> {
     let [x, y, z] = crate::resize::corner_center(slot);
     aim_at([0.0; 3], [x + shift[0], y + shift[1], z], trigger)
 }
@@ -760,14 +760,34 @@ fn a_panel_that_moves_and_resizes_has_a_handle_for_each() {
 }
 
 #[test]
-fn a_panel_on_a_curve_has_no_corner_handle() {
+fn a_panel_on_a_curve_has_a_corner_handle_on_its_cylinder_and_resizes() {
     let curved = PanelSlot {
         shape: Shape::Curved { radius: 1.0 },
         ..RESIZABLE
     };
     let mut frames = Frames::default();
-    frames.update([None, corner_aim(&RESIZABLE, [0.0; 2], 0.0)], &[curved]);
-    assert_eq!(frames.pointer.handles()[1], None);
+    frames.update([None, corner_aim(&curved, [0.0; 2], 0.0)], &[curved]);
+    assert_eq!(
+        frames.pointer.handles()[1],
+        Some(hovered(1, HandleKind::Resize))
+    );
+    frames.update([None, corner_aim(&curved, [0.0; 2], 1.0)], &[curved]);
+    // Drag outward along the cylinder (100 mm more arc) and 50 mm lower.
+    let target_angle: f32 = (0.4 + 0.04 + 0.1) / 1.0;
+    let target = [
+        target_angle.sin(),
+        -(0.25 + 0.04 + 0.05),
+        -target_angle.cos(),
+    ];
+    let steps = hold(&mut frames, curved, aim_at([0.0; 3], target, 1.0));
+    assert_eq!(steps[0].event_type, SpatialResizeEventType::Start);
+    let last = steps.last().expect("resize step");
+    assert_eq!(last.event_type, SpatialResizeEventType::Resizing);
+    assert!(
+        (last.size[0] - 1000.0).abs() <= 2.0 && (last.size[1] - 600.0).abs() <= 2.0,
+        "curved resize size {:?}",
+        last.size
+    );
 }
 
 #[test]

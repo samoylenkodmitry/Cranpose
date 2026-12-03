@@ -8,12 +8,14 @@
 
 use std::{
     cmp::Reverse,
+    ffi::OsStr,
     fs::{File, OpenOptions},
     hash::{Hash, Hasher},
     io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
     thread::JoinHandle,
@@ -330,21 +332,26 @@ struct Written {
     total: u64,
 }
 
-// Replaces the file with `drawn` and with the outputs it kept that this
-// launch `used` or drew, or that a recent launch used, the most recent
-// first while they fit.
-fn replace(
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+// A sibling staging path unique to this process and call, so concurrent
+// atomic writes to `path` never collide before rename.
+pub(crate) fn unique_temp_path(path: &Path) -> PathBuf {
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let name = path.file_name().and_then(OsStr::to_str).unwrap_or("cache");
+    path.with_file_name(format!("{name}.{pid}.{seq}.tmp"))
+}
+
+fn write_replacement_file(
+    tmp: &Path,
     path: &Path,
     launch: u32,
     most_bytes: u64,
     drawn: Vec<Drawn>,
     used: &HashSet<u64>,
 ) -> std::io::Result<(Written, Published)> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("pixels.tmp");
-    let mut writer = BufWriter::new(File::create(&tmp)?);
+    let mut writer = BufWriter::new(File::create(tmp)?);
     writer.write_all(MAGIC)?;
     writer.write_all(&file_key().to_le_bytes())?;
     writer.write_all(&launch.to_le_bytes())?;
@@ -373,7 +380,7 @@ fn replace(
         }
     }
     writer.into_inner()?.sync_all()?;
-    std::fs::rename(&tmp, path)?;
+    std::fs::rename(tmp, path)?;
     let readable = File::open(path)?;
     Ok((
         Written {
@@ -385,6 +392,29 @@ fn replace(
             index,
         },
     ))
+}
+
+// Replaces the file with `drawn` and with the outputs it kept that this
+// launch `used` or drew, or that a recent launch used, the most recent
+// first while they fit.
+fn replace(
+    path: &Path,
+    launch: u32,
+    most_bytes: u64,
+    drawn: Vec<Drawn>,
+    used: &HashSet<u64>,
+) -> std::io::Result<(Written, Published)> {
+    static REPLACE_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = REPLACE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = unique_temp_path(path);
+    let result = write_replacement_file(&tmp, path, launch, most_bytes, drawn, used);
+    if result.is_err() {
+        drop(std::fs::remove_file(&tmp));
+    }
+    result
 }
 
 // The entries of the file that `launch` keeps beside its `fresh` outputs:

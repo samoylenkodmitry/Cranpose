@@ -13,11 +13,12 @@ use cranpose_ui::{ModifierNodeSlices, Point, Rect, Size, widgets::LayoutState};
 use super::{
     DrawTarget, GraphChanges, GroupPaint, Inherited, KeptChild, LowerContext, OwnDraws,
     ParentOrigin, PlacedGeometry, SnapshotNodeData, TranslateAncestorContext, TranslateGeometry,
-    Wrapping, child_identity, content_layer, forget_dirty_node, hit_test_from_slices,
-    layer_and_node_bounds, layer_identity, lower_child, modifier_slices_have_origin_sinks,
-    move_kept_child, outer_commands, outer_draws, placed_child_geometry, placing_transform,
-    read_node_data, set_bounds, shaped_graphics_layer, take_wrapped_layer, text_node,
-    translate_unwrapped, write_node_content, write_wrapper,
+    WrapperPlacement, Wrapping, child_identity, clear_wrapper_draws, collect_wrapper_chain,
+    forget_dirty_node, hit_test_from_slices, layer_and_node_bounds, layer_identity, lower_child,
+    modifier_slices_have_origin_sinks, move_kept_child, placed_child_geometry, placing_transform,
+    read_node_data, retained_wrapper_matches_layout, set_bounds, shaped_graphics_layer,
+    shaped_outer_graphics_layer, text_node, translate_unwrapped, wrapper_bounds, wrapper_levels,
+    write_node_content, write_wrapper_chain,
 };
 use crate::{
     NodeUpdate,
@@ -58,14 +59,30 @@ fn try_translate_scrolled_layer(
             return translate_unwrapped(applier, store, container, dirty_nodes, ancestors, data);
         }
         let slices = Rc::clone(&data.modifier_slices);
-        let Some(commands) = outer_commands(node_id, &slices) else {
+        let levels = wrapper_levels(node_id, &slices);
+        if levels.is_empty() {
             return false;
-        };
+        }
         let size = data.layout_state.size();
         let placement = data.layout_state.position();
-        let Some(inner) = content_layer(store, container) else {
+        let Some((wrappers, inner)) = collect_wrapper_chain(store, container, node_id) else {
             return false;
         };
+        if wrappers.len() != levels.len()
+            || !wrappers.iter().zip(levels.iter()).all(|(&wrapper, level)| {
+                let (local_bounds, _) = wrapper_bounds(level, size);
+                let expected = level
+                    .outer
+                    .and_then(|outer| shaped_outer_graphics_layer(outer, local_bounds));
+                retained_wrapper_matches_layout(store.layer(wrapper), level, size)
+                    && graphics_layers_read_alike(
+                        store.graphics_layer(wrapper),
+                        expected.as_deref(),
+                    )
+            })
+        {
+            return false;
+        }
         if !translate_layer_from_data(
             applier,
             store,
@@ -82,18 +99,18 @@ fn try_translate_scrolled_layer(
             motion_context_animated: store.layer(inner).motion_context_animated(),
             paint: None,
         };
-        let layer = take_wrapped_layer(store, container, node_id)
-            .expect("the wrapped layer was found above");
-        let outer = outer_draws(store, container, commands, draws);
-        write_wrapper(
-            store,
-            container,
-            layer,
+        for index in 0..wrappers.len() {
+            let kept = wrappers.get(index + 1).copied().unwrap_or(inner);
+            clear_wrapper_draws(store, wrappers[index], kept);
+        }
+        let place = WrapperPlacement {
             placement,
-            outer,
-            ancestors.inherited.parent_content_offset,
-        );
-        store.note_content_change(container);
+            parent_content_offset: ancestors.inherited.parent_content_offset,
+        };
+        write_wrapper_chain(store, &wrappers, inner, &levels, place, draws);
+        for &wrapper in wrappers.iter().rev() {
+            store.note_content_change(wrapper);
+        }
         true
     })
     .unwrap_or(false)
@@ -119,8 +136,7 @@ pub(super) fn translated_container(
     if !layout_state.is_placed() {
         return None;
     }
-    let outer_count = modifier_slices.outer_draw_command_count();
-    if (outer_count > 0 && wrapping == Wrapping::Bare)
+    if (modifier_slices.has_outer_wrapper() && wrapping == Wrapping::Bare)
         || (inherited.motion_context_animated || modifier_slices.motion_context_animated())
             != layer.motion_context_animated()
         || modifier_slices.translated_content_context() != layer.translated_content_context()
@@ -629,6 +645,7 @@ fn translated_geometry(
     };
     TranslateGeometry::new(
         layout_state,
+        slices,
         layer.graphics_layer(),
         layer.local_bounds(),
         parent_abs,

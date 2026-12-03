@@ -83,7 +83,7 @@ impl<'a> From<&'a DynModifierElement> for HeldElement<'a> {
                 fns: value.fns(),
                 words: value.words(),
             },
-            Repr::Shared { element, .. } => Held::Element(element),
+            Repr::Shared(shared) => Held::Element(shared.element()),
         })
     }
 }
@@ -156,13 +156,8 @@ impl HeldElement<'_> {
         // a third more on the gauntlet.
         match (self.0, element.repr()) {
             (Held::Plain { fns, words }, Repr::Plain(value)) => value.equals_plain(fns, words),
-            (
-                Held::Element(held),
-                Repr::Shared {
-                    element: shared, ..
-                },
-            ) => {
-                Rc::ptr_eq(held, shared)
+            (Held::Element(held), Repr::Shared(shared)) => {
+                Rc::ptr_eq(held, shared.element())
                     || (!held.requires_update()
                         && !shared.requires_update()
                         && held.equals_element(&**shared))

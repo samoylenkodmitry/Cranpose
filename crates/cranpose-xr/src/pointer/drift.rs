@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use crate::{
-    Hand as Side, Ray, aim_filter::angle_between, reach::Scene, resize::plane_dp, space::PanelSlot,
+    Hand as Side, Ray, aim_filter::angle_between, reach::Scene, resize::surface_dp,
+    space::PanelSlot,
 };
 
 // Where a press began: the panel that it pressed, the ray's direction at the pull and where the
@@ -26,7 +27,7 @@ impl Drift {
             panel: slot.id,
             start,
             direction: ray.direction,
-            place: plane_dp(ray, &slot.face()),
+            place: surface_dp(ray, &slot.face(), slot.shape, 0.0),
             degrees: 0.0,
             dp: 0.0,
         }
@@ -38,11 +39,12 @@ impl Drift {
         self.degrees = self
             .degrees
             .max(angle_between(self.direction, ray.direction).to_degrees());
+        let near = self.place.map_or(0.0, |place| place[0]);
         let now = scene
             .panels
             .iter()
             .find(|slot| slot.id == self.panel)
-            .and_then(|slot| plane_dp(ray, &slot.face()));
+            .and_then(|slot| surface_dp(ray, &slot.face(), slot.shape, near));
         if let (Some(place), Some(now)) = (self.place, now) {
             self.dp = self.dp.max((now[0] - place[0]).hypot(now[1] - place[1]));
         }

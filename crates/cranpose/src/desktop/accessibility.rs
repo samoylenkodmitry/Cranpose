@@ -102,12 +102,32 @@ pub(crate) struct DesktopAccessibilityBridge {
     geometry_changed: bool,
 }
 
+pub(crate) fn start_options_probe(
+    waker: &EventLoopProxy,
+    source: super::accessibility_options::OptionsSource,
+) -> super::accessibility_options::OptionsProbe {
+    let waker = waker.clone();
+    super::accessibility_options::OptionsProbe::start(source, move || waker.wake_up())
+}
+
+pub(crate) fn take_options_probe(
+    slot: &mut Option<super::accessibility_options::OptionsProbe>,
+    waker: &EventLoopProxy,
+    source: super::accessibility_options::OptionsSource,
+) -> super::accessibility_options::OptionsProbe {
+    let waker = waker.clone();
+    super::accessibility_options::OptionsProbe::take_or_start(slot, source, move || waker.wake_up())
+}
+
 impl DesktopAccessibilityBridge {
-    pub(crate) fn new(window: &dyn Window, waker: EventLoopProxy, robot_drives: bool) -> Self {
+    pub(crate) fn new(
+        window: &dyn Window,
+        waker: EventLoopProxy,
+        options: super::accessibility_options::OptionsProbe,
+    ) -> Self {
         let actions = Arc::new(Mutex::new(Vec::new()));
         let reader_connected = Arc::new(AtomicBool::new(false));
         let tree_owed = Arc::new(AtomicBool::new(false));
-        let options_waker = waker.clone();
         let activation_waker = waker.clone();
         let adapter = PlatformAdapter::new(
             window,
@@ -140,9 +160,7 @@ impl DesktopAccessibilityBridge {
             watch: accessibility::TreeWatch::default(),
             announcement: None,
             announcement_turn: false,
-            options: super::accessibility_options::OptionsProbe::start(!robot_drives, move || {
-                options_waker.wake_up();
-            }),
+            options,
             scale_factor: window.scale_factor(),
             window_title: window.title(),
             geometry_changed: true,

@@ -1176,6 +1176,43 @@ fn app_shell_initial_composition_uses_constructor_density() {
 }
 
 #[test]
+fn app_shell_initial_composition_uses_constructor_font_scale_without_extra_redraw() {
+    let _guard = test_guard();
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let observed_in_compose = Rc::clone(&observed);
+
+    let mut shell = AppShell::new_with_display_scale(
+        TestRenderer::default(),
+        location_key(file!(), line!(), column!()),
+        move || {
+            observed_in_compose.borrow_mut().push((
+                cranpose_ui::current_density(),
+                cranpose_ui::current_font_scale(),
+            ));
+        },
+        (1600, 900),
+        (800.0, 450.0),
+        DisplayScale::linear(2.0, 1.5),
+    );
+
+    assert_eq!(shell.debug_current_density(), 2.0);
+    assert_eq!(shell.debug_current_font_scale(), 1.5);
+    assert_eq!(
+        observed.borrow().as_slice(),
+        &[(2.0, 1.5)],
+        "initial composition should see constructor density and font scale on frame 0"
+    );
+
+    shell.update();
+    assert!(!shell.needs_redraw());
+    shell.set_font_scale(1.5);
+    assert!(
+        !shell.needs_redraw(),
+        "re-reporting the initial font scale must not invalidate layout or trigger a redraw"
+    );
+}
+
+#[test]
 fn app_shell_scene_rebuilds_after_backdrop_effect_state_change() {
     let _guard = test_guard();
     APP_SHELL_BACKDROP_RADIUS_STATE.with(|slot| {
@@ -2925,8 +2962,24 @@ fn pointer_scrolled_dispatches_to_hovered_targets_and_respects_consumption() {
 
     let consumed = shell.pointer_scrolled(12.0, -18.0);
     assert!(consumed, "wheel dispatch should report consumption");
-    assert_eq!(consumed_events.borrow().len(), 1);
-    assert_eq!(skipped_events.borrow().len(), 0);
+    assert_eq!(
+        consumed_events
+            .borrow()
+            .iter()
+            .map(|event| event.kind)
+            .collect::<Vec<_>>(),
+        vec![PointerEventKind::Scroll, PointerEventKind::Exit],
+        "consumed scroll should clear stale hover on the hovered target"
+    );
+    assert_eq!(
+        skipped_events
+            .borrow()
+            .iter()
+            .map(|event| event.kind)
+            .collect::<Vec<_>>(),
+        vec![PointerEventKind::Exit],
+        "second target should not receive consumed scroll, only hover exit"
+    );
 
     let events = consumed_events.borrow();
     let event = events.first().expect("expected scroll event");
@@ -2969,10 +3022,22 @@ fn pointer_scrolled_dispatches_capture_path_ancestors() {
         consumed,
         "wheel dispatch should report ancestor scroll consumption"
     );
-    assert_eq!(child_events.borrow().len(), 1);
     assert_eq!(
-        ancestor_events.borrow().len(),
-        1,
+        child_events
+            .borrow()
+            .iter()
+            .map(|event| event.kind)
+            .collect::<Vec<_>>(),
+        vec![PointerEventKind::Scroll, PointerEventKind::Exit],
+        "hovered child should receive scroll then hover exit once scrolling starts"
+    );
+    assert_eq!(
+        ancestor_events
+            .borrow()
+            .iter()
+            .map(|event| event.kind)
+            .collect::<Vec<_>>(),
+        vec![PointerEventKind::Scroll],
         "scroll must bubble through capture-path ancestors"
     );
 }

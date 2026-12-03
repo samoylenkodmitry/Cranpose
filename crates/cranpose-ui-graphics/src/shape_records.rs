@@ -212,6 +212,18 @@ impl ShapeRecords {
         }
     }
 
+    // Appends rows for a plain run via `ExactSizeIterator`, so each column
+    // reserves once and writes with no per-row capacity checks.
+    #[inline]
+    pub(crate) fn extend_rows(
+        &mut self,
+        bodies: impl ExactSizeIterator<Item = ShapeRecordBody>,
+        curves: impl ExactSizeIterator<Item = ShapeRecordCurve>,
+    ) {
+        self.bodies.extend(bodies);
+        self.curves.extend(curves);
+    }
+
     // A row with no line or arc arguments to keep, as every row of a run is.
     // Each column makes its part of the row in place: `extend` takes the
     // room first, so no row waits on the stack while its column grows.

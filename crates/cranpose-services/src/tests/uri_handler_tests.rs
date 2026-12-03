@@ -90,3 +90,33 @@ fn provide_uri_handler_sets_current_handler() {
 
     assert!(captured.borrow().is_some());
 }
+
+#[test]
+fn disallowed_uri_schemes_are_rejected() {
+    clear_platform_uri_handler();
+    for bad in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "cmd://calc",
+        "ftp://example.com/file",
+        "https://example.com/\r\nInjected",
+        "https://",
+        "not a uri",
+    ] {
+        assert!(
+            matches!(
+                default_uri_handler().open_uri(bad),
+                Err(UriHandlerError::UnsupportedScheme(_))
+            ),
+            "expected UnsupportedScheme for {bad:?}"
+        );
+    }
+
+    for good in [
+        "https://example.com/path?q=1",
+        "http://localhost:8080/demo",
+        "mailto:user@example.com",
+    ] {
+        validate_external_uri(good).unwrap_or_else(|err| panic!("{good} failed: {err}"));
+    }
+}

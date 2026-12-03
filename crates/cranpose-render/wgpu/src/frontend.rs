@@ -304,6 +304,7 @@ impl RendererFrontend {
             scene_update,
             damage,
             skipped: window && !self.target.records(),
+            culled_landings: culled.as_ref().and(self.landings),
             culled,
         };
         let after_build = Instant::now();

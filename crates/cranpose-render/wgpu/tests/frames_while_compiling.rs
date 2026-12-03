@@ -148,6 +148,16 @@ fn built_where_needed(before: Option<&LayerNode>, graph: &LayerNode) -> Vec<u8> 
     support::capture_graph(&mut reference, graph, WIDTH, HEIGHT).pixels
 }
 
+/// What a synchronous renderer draws for `graph` after deferred offscreen
+/// fills have settled.
+fn built_where_needed_settled(before: Option<&LayerNode>, graph: &LayerNode) -> Vec<u8> {
+    let mut reference = LockedRenderer::beside_locked().expect("reference renderer");
+    if let Some(before) = before {
+        support::capture_graph_settled(&mut reference, before, WIDTH, HEIGHT);
+    }
+    support::capture_graph_settled(&mut reference, graph, WIDTH, HEIGHT).pixels
+}
+
 /// Draws `before`, if any, and then `graph` until its pipelines landed,
 /// asserting the first frame found them still compiling and asked for the
 /// frames after it; the frame once they landed.
@@ -227,5 +237,233 @@ fn a_kept_layer_drawn_with_its_own_pipelines_stays_kept_when_another_pipeline_la
         WIDTH,
         &landed.pixels,
         &built_where_needed(Some(&card), &beside),
+    );
+}
+
+/// A unique offscreen runtime shader pane at `(x, y)` tinted by `index`.
+fn unique_offscreen_shader_pane(tag: &str, index: usize, x: f32, y: f32) -> RenderNode {
+    let green = (index % 8) as f32 / 8.0;
+    let mut shader = RuntimeShader::new(&format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}
+         // compile-span shader {tag} #{index} pid={}
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+             return vec4<f32>(0.15, {green:.4}, 0.85, 1.0);
+         }}",
+        std::process::id()
+    ));
+    shader.set_placeholder(Some(ShaderPlaceholder {
+        color: Color(0.8, 0.2, 0.2, 1.0),
+        shape: None,
+    }));
+    shader.set_position_independent(true);
+    let mut node = shared_test_support::layer_node(
+        rect(0.0, 0.0, 14.0, 14.0),
+        ProjectiveTransform::translation(x, y),
+        GraphicsLayer {
+            render_effect: Some(RenderEffect::runtime_shader(shader)),
+            ..GraphicsLayer::default()
+        },
+        Vec::new(),
+    );
+    node.node_id = Some(NodeId(100 + index));
+    node.cache_policy = CachePolicy::Offscreen;
+    RenderNode::Layer(Box::new(node))
+}
+
+/// Captures frames until all pipelines settle, returning the final pixels and
+/// the cache misses observed on each frame.
+fn capture_compile_span(renderer: &mut LockedRenderer, graph: &LayerNode) -> (Vec<u8>, Vec<u32>) {
+    let mut misses_per_frame = Vec::new();
+    let frame = support::settle(|| {
+        let frame = support::capture_graph(renderer, graph, WIDTH, HEIGHT);
+        let stats = renderer.last_frame_stats().expect("frame statistics");
+        misses_per_frame.push(stats.layer_cache_misses);
+        (stats, frame)
+    });
+    assert!(
+        !renderer.awaits_pipelines(),
+        "settled frame should not still await compiling pipelines"
+    );
+    (frame.pixels, misses_per_frame)
+}
+
+#[test]
+fn compile_span_keeps_ready_layers_and_bounds_pending_layers_to_two_fills() {
+    const CARDS: u32 = 4;
+    const SHADERS: u32 = 8;
+
+    let frame = Rect::from_size(Size::new(WIDTH as f32, HEIGHT as f32));
+    let mut nodes: Vec<RenderNode> = vec![support::solid_rect(frame, Color::BLACK)];
+    for i in 0..CARDS {
+        let mut card = shared_test_support::layer_node(
+            rect(4.0 + i as f32 * 38.0, 6.0, 34.0, 36.0),
+            ProjectiveTransform::identity(),
+            GraphicsLayer {
+                alpha: 0.85,
+                rotation_z: 8.0,
+                ..GraphicsLayer::default()
+            },
+            vec![
+                support::solid_rect(rect(0.0, 0.0, 34.0, 36.0), Color(0.2, 0.35, 0.8, 1.0)),
+                support::text_node(
+                    10 + i as usize,
+                    &format!("K{i}"),
+                    rect(4.0, 10.0, 26.0, 16.0),
+                    12.0,
+                ),
+            ],
+        );
+        card.node_id = Some(NodeId(1 + i as usize));
+        card.cache_policy = CachePolicy::Offscreen;
+        nodes.push(RenderNode::Layer(Box::new(card)));
+    }
+    for i in 0..SHADERS {
+        let x = 4.0 + (i as f32) * 18.0;
+        nodes.push(unique_offscreen_shader_pane("bound", i as usize, x, 56.0));
+    }
+    let graph = shared_test_support::layer_node(
+        frame,
+        ProjectiveTransform::identity(),
+        GraphicsLayer::default(),
+        nodes,
+    );
+
+    let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
+    let (pixels, misses_per_frame) = capture_compile_span(&mut renderer, &graph);
+    let total_misses: u32 = misses_per_frame.iter().sum();
+
+    // Each card fills at most twice (interim + final) and each offscreen shader
+    // fills at most once once its pipeline lands.
+    let max_expected_misses = CARDS * 2 + SHADERS;
+    assert!(
+        total_misses <= max_expected_misses,
+        "layers refilled repeatedly across compile span: total_misses={total_misses} > {max_expected_misses}, per_frame={misses_per_frame:?}"
+    );
+
+    support::capture_graph(&mut renderer, &graph, WIDTH, HEIGHT);
+    let settled = renderer.last_frame_stats().expect("settled statistics");
+    drop(renderer);
+    assert_eq!(
+        settled.layer_cache_misses, 0,
+        "settled frame should hit every kept layer: {settled:?}"
+    );
+    assert!(
+        settled.layer_cache_hits >= CARDS + SHADERS,
+        "settled frame should keep all cards and shaders: {settled:?}"
+    );
+    support::assert_same_bytes(
+        "compile-span settled frame matches synchronous render",
+        WIDTH,
+        &pixels,
+        &built_where_needed_settled(None, &graph),
+    );
+}
+
+fn offscreen_solid_cell(id: usize, x: f32, color: Color) -> RenderNode {
+    let mut cell = shared_test_support::layer_node(
+        rect(x, 6.0, 20.0, 20.0),
+        ProjectiveTransform::identity(),
+        GraphicsLayer {
+            alpha: 0.9,
+            ..GraphicsLayer::default()
+        },
+        vec![support::solid_rect(rect(0.0, 0.0, 20.0, 20.0), color)],
+    );
+    cell.node_id = Some(NodeId(id));
+    cell.cache_policy = CachePolicy::Offscreen;
+    RenderNode::Layer(Box::new(cell))
+}
+
+#[test]
+fn flat_atlas_keeps_ready_members_when_sibling_pipeline_lands() {
+    const READY_CELLS: u32 = 4;
+    const TEXT_CELLS: u32 = 2;
+    const SHADERS: u32 = 6;
+
+    let frame = Rect::from_size(Size::new(WIDTH as f32, HEIGHT as f32));
+    // Warm the flat-atlas solid-rect pipeline (two offscreen solid cells) so
+    // `READY_CELLS` draw with ready pipelines on frame 0 of the full scene
+    // while glyphs and runtime shaders compile.
+    let mut warmup_nodes: Vec<RenderNode> = vec![support::solid_rect(frame, Color::BLACK)];
+    for i in 0..2u32 {
+        warmup_nodes.push(offscreen_solid_cell(
+            190 + i as usize,
+            4.0 + i as f32 * 24.0,
+            Color(0.5, 0.5, 0.5, 1.0),
+        ));
+    }
+    let warmup = shared_test_support::layer_node(
+        frame,
+        ProjectiveTransform::identity(),
+        GraphicsLayer::default(),
+        warmup_nodes,
+    );
+
+    let mut nodes: Vec<RenderNode> = vec![support::solid_rect(frame, Color::BLACK)];
+    for i in 0..READY_CELLS {
+        nodes.push(offscreen_solid_cell(
+            200 + i as usize,
+            4.0 + i as f32 * 24.0,
+            Color(0.2 + i as f32 * 0.15, 0.7, 0.3, 1.0),
+        ));
+    }
+    for i in 0..TEXT_CELLS {
+        let mut cell = shared_test_support::layer_node(
+            rect(104.0 + i as f32 * 26.0, 6.0, 22.0, 20.0),
+            ProjectiveTransform::identity(),
+            GraphicsLayer {
+                alpha: 0.9,
+                ..GraphicsLayer::default()
+            },
+            vec![
+                support::solid_rect(rect(0.0, 0.0, 22.0, 20.0), Color(0.3, 0.3, 0.7, 1.0)),
+                support::text_node(
+                    300 + i as usize,
+                    &format!("T{i}"),
+                    rect(2.0, 2.0, 18.0, 16.0),
+                    12.0,
+                ),
+            ],
+        );
+        cell.node_id = Some(NodeId(220 + i as usize));
+        cell.cache_policy = CachePolicy::Offscreen;
+        nodes.push(RenderNode::Layer(Box::new(cell)));
+    }
+    for i in 0..SHADERS {
+        nodes.push(unique_offscreen_shader_pane(
+            "atlas",
+            i as usize,
+            4.0 + i as f32 * 22.0,
+            44.0,
+        ));
+    }
+    let graph = shared_test_support::layer_node(
+        frame,
+        ProjectiveTransform::identity(),
+        GraphicsLayer::default(),
+        nodes,
+    );
+
+    let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
+    support::capture_graph_settled(&mut renderer, &warmup, WIDTH, HEIGHT);
+
+    let (pixels, misses_per_frame) = capture_compile_span(&mut renderer, &graph);
+    let total_misses: u32 = misses_per_frame.iter().sum();
+
+    // Ready solid cells fill once (never evicted when sibling glyph or shader
+    // pipelines land), text cells fill at most twice, and offscreen shaders
+    // fill once when ready.
+    let max_expected_misses = READY_CELLS + TEXT_CELLS * 2 + SHADERS;
+    assert!(
+        total_misses <= max_expected_misses,
+        "ready flat atlas members refilled when sibling pipelines landed: total_misses={total_misses} > {max_expected_misses}, per_frame={misses_per_frame:?}"
+    );
+
+    drop(renderer);
+    support::assert_same_bytes(
+        "flat atlas compile-span frame matches synchronous render",
+        WIDTH,
+        &pixels,
+        &built_where_needed_settled(Some(&warmup), &graph),
     );
 }

@@ -227,7 +227,7 @@ pub use modal::{
     ModalRegistration, clear_modals, dispatch_modal_back, local_modal_depth, modal_depth,
 };
 #[doc(hidden)]
-pub use modifier::__kept_modifier;
+pub use modifier::{__ConstModifier, __kept_modifier, __modifier_inspector_enabled};
 pub use modifier::{
     BlendMode, Brush, Color, CompositingStrategy, CornerRadii, DpOffset, DragAndDropEvent,
     DragAndDropOutcome, DragAndDropPayload, DragAndDropPoint, DragAndDropSource,
@@ -235,8 +235,8 @@ pub use modifier::{
     DragAndDropTargetElement, DragAndDropTargetNode, EdgeInsets, FocusDirection, FocusRequestError,
     FocusRequester, GlassMaterial, GraphicsLayer, KeyEventRoute, LayerShape, Modifier,
     ModifierLocalKey, ModifierLocalReadScope, ModifierNodeSlices, ModifierNodeSlicesDebugStats,
-    Point, PointerButton, PointerButtons, PointerEvent, PointerEventKind, PointerInputScope,
-    PointerSource, Rect, RenderEffect, ResolvedBackground, ResolvedModifiers,
+    OuterLayerSlice, Point, PointerButton, PointerButtons, PointerEvent, PointerEventKind,
+    PointerInputScope, PointerSource, Rect, RenderEffect, ResolvedBackground, ResolvedModifiers,
     RotaryInputModifierNode, RotaryScrollEvent, RoundedCornerShape, RuntimeShader,
     SemanticsRequester, Shadow, ShadowScope, Size, SliceTextRef, TransformOrigin,
     WindowRootDescriptor, WindowRootElement, WindowRootEntry, WindowRootNode, WindowRootRegistry,

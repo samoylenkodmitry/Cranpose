@@ -4,8 +4,8 @@
 use std::{cell::RefCell, rc::Rc};
 
 use super::{
-    DynModifierElement, EntryElement, HeldElement, ModifierNode, NodeCapabilities, NodeMaker,
-    PLAIN_WORDS_MAX, PlainFns, PlainLayoutFns, PlainValue, detach_node_tree,
+    EntryElement, HeldElement, ModifierNode, NodeCapabilities, NodeMaker, PLAIN_WORDS_MAX,
+    PlainFns, PlainLayoutFns, PlainValue, detach_node_tree,
 };
 
 // One element of a chain as the chain keeps it. The element's hash, which
@@ -36,14 +36,14 @@ pub(super) enum ModifierNodeEntry {
 
 impl ModifierNodeEntry {
     pub(super) fn of_node(
-        element: &DynModifierElement,
+        element: EntryElement,
         maker: &dyn NodeMaker,
         capabilities: NodeCapabilities,
     ) -> Self {
         let node = maker.create_node();
         node.borrow().node_state().set_capabilities(capabilities);
         Self::Node {
-            element: EntryElement::new(element, maker),
+            element,
             node,
             capabilities,
             aggregate: NodeCapabilities::empty(),

@@ -114,3 +114,180 @@ fn a_translucent_right_angle_paints_its_corner_once() {
         "the corner was painted again: {corner:?} against {segment:?}"
     );
 }
+
+fn render_canvas(draw: impl Fn(&mut dyn cranpose_ui_graphics::DrawScope) + 'static) -> Vec<u8> {
+    let draw = std::rc::Rc::new(draw);
+    let mut shell = AppShell::new_with_size(
+        PixelsRenderer::new(),
+        location_key(file!(), line!(), column!()),
+        move || {
+            let draw = std::rc::Rc::clone(&draw);
+            Box(
+                Modifier::empty().fill_max_size().draw_behind(move |scope| {
+                    scope.draw_rect(Brush::solid(Color::BLACK));
+                    draw(scope);
+                }),
+                BoxSpec::default(),
+                || {},
+            );
+        },
+        (SIDE, SIDE),
+        (SIDE as f32, SIDE as f32),
+    );
+    shell.update();
+    let mut frame = vec![0u8; (SIDE * SIDE * 4) as usize];
+    shell
+        .primary()
+        .with_renderer(|renderer| renderer.draw(&mut frame, SIDE, SIDE));
+    frame
+}
+
+fn build_path(points: &[Point], closed: bool) -> Path {
+    let mut path = Path::new();
+    if let Some((&first, rest)) = points.split_first() {
+        path.move_to(first);
+        for &point in rest {
+            path.line_to(point);
+        }
+        if closed {
+            path.close();
+        }
+    }
+    path
+}
+
+// A stroke's geometry must not depend on opacity: rendering the same corner at
+// opacity 0.5 and at opacity 1.0 must paint the exact same shape (scaled only
+// by alpha), for every join style and for both open and closed contours.
+#[test]
+fn a_stroked_corner_has_the_same_shape_at_half_and_full_opacity() {
+    let v = [
+        Point::new(20.0, 24.0),
+        Point::new(60.0, 92.0),
+        Point::new(100.0, 24.0),
+    ];
+    for closed in [false, true] {
+        for join in [StrokeJoin::Miter, StrokeJoin::Bevel, StrokeJoin::Round] {
+            let stroke = Stroke::new(12.0).with_join(join);
+            let full = render_canvas(move |scope| {
+                let path = build_path(&v, closed);
+                scope.draw_path(&path, Brush::solid(Color::WHITE), DrawStyle::Stroke(stroke));
+            });
+            let half = render_canvas(move |scope| {
+                let path = build_path(&v, closed);
+                scope.draw_path(
+                    &path,
+                    Brush::solid(Color(1.0, 1.0, 1.0, 0.5)),
+                    DrawStyle::Stroke(stroke),
+                );
+            });
+            let mut inked = 0usize;
+            for y in 0..SIDE {
+                for x in 0..SIDE {
+                    let at = ((y * SIDE + x) * 4) as usize;
+                    let full_r = i32::from(full[at]);
+                    let half_r = i32::from(half[at]);
+                    let expected = (full_r + 1) / 2;
+                    inked += usize::from(full_r > 0);
+                    assert!(
+                        (half_r - expected).abs() <= 2,
+                        "join={join:?} closed={closed} at ({x},{y}): opacity 0.5 gave {half_r}, opacity 1.0 gave {full_r} (expected ~{expected})"
+                    );
+                }
+            }
+            assert!(
+                inked > 0,
+                "join={join:?} closed={closed}: expected visible stroke"
+            );
+        }
+    }
+}
+
+// A step polygon with an interior upright edge exercises the cached Alpha8
+// coverage-mask fallback; changing opacity across frames must render the same
+// mask coverage scaled only by the frame's opacity.
+#[test]
+fn an_opacity_animation_draws_the_same_mask_coverage_on_each_frame() {
+    let step = [
+        Point::new(10.0, 12.0),
+        Point::new(56.0, 12.0),
+        Point::new(56.0, 44.0),
+        Point::new(104.0, 44.0),
+        Point::new(104.0, 102.0),
+        Point::new(10.0, 102.0),
+    ];
+    let full = render_canvas(move |scope| {
+        let path = build_path(&step, true);
+        scope.draw_path(&path, Brush::solid(Color::WHITE), DrawStyle::Fill);
+    });
+    for alpha in [0.25_f32, 0.5, 0.75] {
+        let faded = render_canvas(move |scope| {
+            let path = build_path(&step, true);
+            scope.draw_path(
+                &path,
+                Brush::solid(Color(1.0, 1.0, 1.0, alpha)),
+                DrawStyle::Fill,
+            );
+        });
+        let mut inked = 0usize;
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let at = ((y * SIDE + x) * 4) as usize;
+                let full_r = f32::from(full[at]);
+                let faded_r = f32::from(faded[at]);
+                let expected = (full_r * alpha).round();
+                inked += usize::from(full[at] > 0);
+                assert!(
+                    (faded_r - expected).abs() <= 2.0,
+                    "alpha={alpha} at ({x},{y}): got {faded_r}, expected {expected} (full={})",
+                    full[at]
+                );
+            }
+        }
+        assert!(inked > 2000, "step polygon must fill a large interior");
+    }
+}
+
+// A dense reverse-ordered comb with >32 active crossings per scanline exercises
+// the O(n log n) scanline crossing sort fallback and must match a known fill.
+#[test]
+fn a_dense_reverse_ordered_mask_rasterizes_every_tooth() {
+    let teeth = 24u16;
+    let frame = render_canvas(move |scope| {
+        let mut path = Path::new();
+        // Enter vertical teeth in right-to-left order so every scanline sees
+        // 48 reverse-ordered crossings (above the 32-edge insertion-sort limit).
+        for index in (0..teeth).rev() {
+            let x0 = 12.0 + f32::from(index) * 4.0;
+            let x1 = x0 + 2.0;
+            path.move_to(Point::new(x0, 10.0));
+            path.line_to(Point::new(x1, 10.0));
+            path.line_to(Point::new(x1, 100.0));
+            path.line_to(Point::new(x0, 100.0));
+            path.close();
+        }
+        // Add one interior upright step so the path takes the CPU mask path.
+        path.move_to(Point::new(10.0, 102.0));
+        path.line_to(Point::new(50.0, 102.0));
+        path.line_to(Point::new(50.0, 108.0));
+        path.line_to(Point::new(110.0, 108.0));
+        path.line_to(Point::new(110.0, 114.0));
+        path.line_to(Point::new(10.0, 114.0));
+        path.close();
+        scope.draw_path(&path, Brush::solid(Color::WHITE), DrawStyle::Fill);
+    });
+    for index in 0..teeth {
+        let inside_x = 13 + u32::from(index) * 4;
+        let gap_x = 15 + u32::from(index) * 4;
+        let at_in = ((55 * SIDE + inside_x) * 4) as usize;
+        let at_gap = ((55 * SIDE + gap_x) * 4) as usize;
+        assert_eq!(
+            frame[at_in], 255,
+            "tooth {index} interior at ({inside_x}, 55) must be filled"
+        );
+        assert_eq!(
+            frame[at_gap], 0,
+            "gap after tooth {index} at ({gap_x}, 55) must stay empty"
+        );
+    }
+}

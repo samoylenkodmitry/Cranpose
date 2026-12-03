@@ -88,8 +88,9 @@ pub enum SemanticsRole {
 pub struct SemanticsNode {
     /// Id of the runtime node this semantics node describes.
     pub node_id: NodeId,
-    /// Where the node lies in the root's coordinates: its layout rect,
-    /// before graphics-layer transforms, as [`LayoutBox::rect`](super::LayoutBox::rect) holds it.
+    /// Where the node lies in the root's coordinates, including placement
+    /// offsets and ancestor graphics-layer transforms, as
+    /// [`LayoutBox::rect`](super::LayoutBox::rect) holds it.
     pub bounds: GeometryRect,
     /// Where layout put the node inside its parent's content, from which a
     /// tree update moves a node that did not change along with its parent.
@@ -165,10 +166,17 @@ impl Default for SemanticsNode {
 
 /// Where layout put a semantics node: its offset inside its parent's
 /// content and where its own content starts inside it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct SemanticsPlacement {
     pub(super) position: Point,
     pub(super) content_offset: Point,
+    pub(super) subtree_transformed: bool,
+}
+
+impl PartialEq for SemanticsPlacement {
+    fn eq(&self, other: &Self) -> bool {
+        self.position == other.position && self.content_offset == other.content_offset
+    }
 }
 
 impl SemanticsPlacement {
@@ -176,6 +184,7 @@ impl SemanticsPlacement {
         Self {
             position: state.position(),
             content_offset: state.content_offset(),
+            subtree_transformed: false,
         }
     }
 

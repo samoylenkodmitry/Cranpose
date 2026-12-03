@@ -6,18 +6,32 @@ use cranpose_render_wgpu::WgpuRenderer;
 use super::{
     App, DesktopGpuContext, NativeWindowSurface, log_desktop_frame_telemetry, native_surface,
     native_window_redraw_held_while_hidden, native_window_timing_enabled,
-    native_window_trace_enabled, note_native_window_presented, pace_after_empty_redraw,
-    presented_frame_anchor, print_native_window_timing, print_native_window_trace,
-    should_chain_no_vsync_redraw, surface_reconfigure_requires_redraw,
+    native_window_trace_enabled, note_native_window_presented, occlusion_leaves_a_frame_owed,
+    pace_after_empty_redraw, presented_frame_anchor, print_native_window_timing,
+    print_native_window_trace, should_chain_no_vsync_redraw, surface_reconfigure_requires_redraw,
     update_app_with_native_window_registry,
 };
 use crate::{
+    desktop::apple_pool,
     native_window::{self, NativeWindowOptions},
     wgpu_surface::{
         PresentStep, SurfaceFrame, current_surface_texture,
         present_initial_placeholder_frame_cleared_to, surface_present_step,
     },
 };
+
+pub(super) fn present_native_frame_owed_while_hidden(
+    native: &mut NativeWindowSurface,
+    event: &winit::event::WindowEvent,
+) {
+    if let winit::event::WindowEvent::Occluded(occluded) = event
+        && occlusion_leaves_a_frame_owed(*occluded)
+    {
+        native.surface.forget_presented_images();
+        native.surface_dirty = true;
+        native.window.request_redraw();
+    }
+}
 
 // Configures a native window's `surface` with `config` and shows the
 // window's background on it until its first frame.
@@ -51,6 +65,14 @@ impl App {
     // holds, draws the frame it owes into it and presents it. True when a
     // frame went.
     pub(super) fn redraw_native_window(
+        app: &mut AppShell<WgpuRenderer>,
+        native: &mut NativeWindowSurface,
+        registry: &Rc<native_window::NativeWindowRegistry>,
+    ) -> bool {
+        apple_pool::drain_after(|| Self::redraw_native_window_inner(app, native, registry))
+    }
+
+    fn redraw_native_window_inner(
         app: &mut AppShell<WgpuRenderer>,
         native: &mut NativeWindowSurface,
         registry: &Rc<native_window::NativeWindowRegistry>,

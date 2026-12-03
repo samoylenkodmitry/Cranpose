@@ -2,7 +2,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{MutableState, location_key};
-use cranpose_render_wgpu::{CapturedFrame, RenderStatsSnapshot, WgpuRenderer};
+use cranpose_render_wgpu::{AtlasViewportBounds, CapturedFrame, RenderStatsSnapshot, WgpuRenderer};
 use cranpose_ui::{
     Alignment, Box, BoxSpec, Brush, Canvas, Color, CompositingStrategy, DrawStyle, GraphicsLayer,
     Modifier, Path, Point, Text, TextStyle, composable,
@@ -920,4 +920,55 @@ fn atlas_members_draw_equal_bytes_in_different_atlas_sizes() {
             &tall_bytes.pixels,
         );
     }
+}
+
+#[test]
+fn within_target_atlas_bounds_keep_batching_and_render_without_oversized_viewport() {
+    let _lock = support::gpu_test_lock();
+    let request = || {
+        support::device::HeadlessDevice::request(
+            wgpu::Backends::all(),
+            wgpu::Limits::default(),
+            "Within-Target Atlas Viewport Test Device",
+        )
+    };
+    let Ok(within_device) = request() else {
+        eprintln!("skipping (headless WGPU init failed)");
+        return;
+    };
+    let fixed_device = request().expect("reference headless device");
+
+    let mut within = WgpuRenderer::new(&[support::TEST_FONT]);
+    within.set_atlas_viewport_bounds(Some(AtlasViewportBounds::WithinTarget));
+    within_device.into_browser().attach(
+        &mut within,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        support::device::Pipelines::Inline,
+    );
+    let mut fixed = WgpuRenderer::new(&[support::TEST_FONT]);
+    fixed.set_atlas_viewport_bounds(Some(AtlasViewportBounds::FixedLimit));
+    fixed_device.into_browser().attach(
+        &mut fixed,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        support::device::Pipelines::Inline,
+    );
+
+    let (within_stats, within_frame) = CardsHarness::new(within, [true, true]).relabeled_frame();
+    let (fixed_stats, fixed_frame) = CardsHarness::new(fixed, [true, true]).relabeled_frame();
+    assert_eq!(within_stats.isolated_layer_renders, 2);
+    assert_eq!(within_stats.pass_count, fixed_stats.pass_count);
+    assert_eq!(within_stats.shape_passes, fixed_stats.shape_passes);
+    assert_eq!(within_stats.text_passes, fixed_stats.text_passes);
+    assert_eq!(within_stats.draw_calls, fixed_stats.draw_calls);
+    let max_channel_diff = within_frame
+        .pixels
+        .iter()
+        .zip(&fixed_frame.pixels)
+        .map(|(&a, &b)| a.abs_diff(b))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_channel_diff <= 2,
+        "within-target atlas pixels diverged from fixed-limit reference (max channel diff {max_channel_diff})"
+    );
 }

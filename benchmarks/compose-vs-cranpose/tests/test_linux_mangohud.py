@@ -33,6 +33,35 @@ fps,frametime,cpu_load,cpu_power,gpu_load,cpu_temp,gpu_temp,gpu_core_clock,gpu_m
 """
 
 
+def patch_writing_created(stack, filename, csv_text, first_row_s):
+    """Stub ``linux.Created`` so its timestamp sits ``first_row_s`` after ``launched``."""
+    real_monotonic = linux.time.monotonic
+    created_ready = False
+    launched_at = []
+
+    def record_monotonic():
+        now = real_monotonic()
+        if created_ready and not launched_at:
+            launched_at.append(now)
+        return now
+
+    class WritingCreated:
+        def __init__(self, folder):
+            nonlocal created_ready
+            (folder / filename).write_text(csv_text)
+            created_ready = True
+
+        @property
+        def at(self):
+            return launched_at[0] + first_row_s
+
+        def close(self):
+            pass
+
+    stack.enter_context(patch.object(linux, 'Created', WritingCreated))
+    stack.enter_context(patch.object(linux.time, 'monotonic', record_monotonic))
+
+
 class MangoHudLogTest(unittest.TestCase):
     def test_rows_count_from_the_moment_mangohud_created_its_log_with_the_first_row(self):
         system, rows = linux.read_log(LOG)
@@ -305,14 +334,6 @@ HDMI-1 connected 1920x1080+1920+0 (normal)
                     pass
 
             def run_leg(name, present_request):
-                class WritingCreated:
-                    def __init__(self, folder):
-                        self.at = linux.time.monotonic() + 0.02
-                        (folder / 'app_2026-11-29_00-00-00.csv').write_text(csvs[name])
-
-                    def close(self):
-                        pass
-
                 args = argparse.Namespace(
                     output=work, scenario='wall', key=linux.screen_key('wall', present_request), tier=20,
                     present=present_request, run=run_s, display=':0', xauthority='', scale={},
@@ -322,7 +343,7 @@ HDMI-1 connected 1920x1080+1920+0 (normal)
                     stack.enter_context(patch.dict(os.environ, {'PATH': f'{bin_dir}:{os.environ.get("PATH", "")}'}))
                     stack.enter_context(patch.dict(linux.APPS, apps))
                     stack.enter_context(patch.object(linux, 'wake_display', lambda *_: None))
-                    stack.enter_context(patch.object(linux, 'Created', WritingCreated))
+                    patch_writing_created(stack, 'app_2026-11-29_00-00-00.csv', csvs[name], 0.02)
                     stack.enter_context(patch.object(linux, 'Control', StubControl))
                     stack.enter_context(patch.object(linux, 'display_server', lambda *_: None))
                     stack.enter_context(patch.object(linux, 'machine_ticks', lambda: (0, 1)))
@@ -1110,14 +1131,6 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
             writer.write_text(writer_code)
 
             def run_case(csv_text, gpu_tuple, label, run_s=0.45, first_row_s=0.2):
-                class WritingCreated:
-                    def __init__(self, folder):
-                        self.at = linux.time.monotonic() + first_row_s
-                        (folder / 'app.csv').write_text(csv_text)
-
-                    def close(self):
-                        pass
-
                 class StubControl:
                     def __init__(self, _app):
                         self.stopped = threading.Event()
@@ -1133,7 +1146,7 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
                     stack.enter_context(patch.dict(os.environ, {'PATH': f'{bin_dir}:{os.environ.get("PATH", "")}'}))
                     stack.enter_context(patch.dict(linux.APPS, {'stub': [sys.executable, '-u', str(writer)]}))
                     stack.enter_context(patch.object(linux, 'wake_display', lambda *_: None))
-                    stack.enter_context(patch.object(linux, 'Created', WritingCreated))
+                    patch_writing_created(stack, 'app.csv', csv_text, first_row_s)
                     stack.enter_context(patch.object(linux, 'Control', StubControl))
                     stack.enter_context(patch.object(linux, 'display_server', lambda *_: None))
                     stack.enter_context(patch.object(linux, 'machine_ticks', lambda: (0, 1)))

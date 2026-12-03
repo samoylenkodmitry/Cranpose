@@ -397,18 +397,22 @@ define_class!(
 
         #[unsafe(method(step:))]
         fn step(&self, _link: &CADisplayLink) {
-            let request = with_keyboard(KeyboardState::frame);
-            let paused = request != FrameRequest::Next;
-            with_own_session(self, |session| {
-                if let Some(link) = &session.link {
-                    link.setPaused(paused);
+            // Drain Metal drawables, encoders and UIKit temporaries at the end
+            // of every display-link tick instead of waiting for the run loop.
+            objc2::rc::autoreleasepool(|_| {
+                let request = with_keyboard(KeyboardState::frame);
+                let paused = request != FrameRequest::Next;
+                with_own_session(self, |session| {
+                    if let Some(link) = &session.link {
+                        link.setPaused(paused);
+                    }
+                });
+                if let FrameRequest::After(wait) = request
+                    && let Ok(when) = DispatchTime::try_from(wait)
+                {
+                    let _ = DispatchQueue::main().after(when, wake);
                 }
             });
-            if let FrameRequest::After(wait) = request
-                && let Ok(when) = DispatchTime::try_from(wait)
-            {
-                let _ = DispatchQueue::main().after(when, wake);
-            }
         }
     }
 );

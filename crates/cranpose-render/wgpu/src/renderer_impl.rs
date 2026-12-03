@@ -106,14 +106,19 @@ impl Renderer for WgpuRenderer {
 
     #[cfg(target_arch = "wasm32")]
     fn build_while_idle(&mut self) -> bool {
-        let PresentBackend::Sync(sync) = &self.backend else {
+        let PresentBackend::Sync(sync) = &mut self.backend else {
             return false;
         };
-        let renderer = &sync.renderer;
-        renderer
+        let renderer = &mut sync.renderer;
+        if renderer
             .pipelines
             .compiler
             .build_while_idle(&renderer.device, &renderer.queue)
+        {
+            return true;
+        }
+        !renderer.device.compiles_in_background()
+            && renderer.pipelines.shape_pipelines.build_next_wanted()
     }
 
     fn set_inspector_overlay(&mut self, overlay: Option<OverlayLayer>) {

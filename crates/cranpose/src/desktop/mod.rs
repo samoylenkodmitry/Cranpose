@@ -4,6 +4,7 @@
 
 pub(crate) mod accessibility;
 pub(crate) mod accessibility_options;
+pub(crate) mod apple_pool;
 pub(crate) mod bundled_assets;
 pub(crate) mod cursor;
 pub(crate) mod event_loop;
@@ -33,6 +34,7 @@ pub(crate) mod macos_window;
 ))]
 pub(crate) mod menus;
 pub(crate) mod power;
+mod text_input;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_cursor;
 #[cfg(all(feature = "desktop-menus", target_os = "windows"))]

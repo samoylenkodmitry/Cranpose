@@ -2003,7 +2003,7 @@ impl crate::Device for super::Device {
         };
         Ok(super::Fence {
             sync: Arc::new((Mutex::new(0), Condvar::new())),
-            pending_command_buffers: RwLock::new(Vec::new()),
+            pending_command_buffers: Arc::new(RwLock::new(Vec::new())),
             shared_event,
         })
     }

@@ -40,3 +40,39 @@ fn the_environment_wins_over_the_system() {
     }
     assert!(set.reduce_motion && set.reduce_transparency && set.increase_contrast && set.bold_text);
 }
+
+#[test]
+fn gnome_interface_listing_reads_all_three_keys_in_one_pass() {
+    let listing = "\
+org.gnome.desktop.interface color-scheme 'prefer-dark'
+org.gnome.desktop.interface enable-animations false
+org.gnome.desktop.interface gtk-theme 'HighContrastInverse'
+org.gnome.desktop.interface text-scaling-factor 1.5000000000000004
+org.gnome.desktop.interface.extra text-scaling-factor 2.0
+";
+    let options = gnome_interface_options(listing);
+    assert!((options.font_scale - 1.5).abs() < 1e-6);
+    assert!(options.reduce_motion);
+    assert!(options.increase_contrast);
+    assert!(!options.reduce_transparency);
+    assert!(!options.bold_text);
+
+    let defaults = gnome_interface_options("org.gnome.desktop.interface gtk-theme 'Adwaita'\n");
+    assert_eq!(defaults, AccessibilityOptions::default());
+}
+
+#[test]
+fn probe_without_system_read_is_immediately_ready_once() {
+    let mut probe = OptionsProbe::start(OptionsSource::EnvironmentOnly, || {});
+    assert!(probe.take_ready().is_some());
+    assert!(probe.take_ready().is_none());
+}
+
+#[test]
+fn take_or_start_discards_probe_from_different_source() {
+    let mut slot = Some(OptionsProbe::start(OptionsSource::System, || {}));
+    let mut probe = OptionsProbe::take_or_start(&mut slot, OptionsSource::EnvironmentOnly, || {});
+    assert_eq!(probe.source(), OptionsSource::EnvironmentOnly);
+    assert!(slot.is_none());
+    assert!(probe.take_ready().is_some());
+}

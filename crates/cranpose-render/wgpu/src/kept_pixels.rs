@@ -91,9 +91,16 @@ impl FrameOutputs {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct KeptSurface {
+    pub(crate) target: Rc<OffscreenTarget>,
+    pub(crate) origin: [u32; 2],
+    pub(crate) size: [u32; 2],
+}
+
 struct Requested {
     key: u64,
-    target: Rc<OffscreenTarget>,
+    surface: KeptSurface,
 }
 
 struct Reading {
@@ -269,13 +276,13 @@ impl KeptPixels {
     }
 
     // Keeps the outputs that the cache entry under `key` shows again when
-    // the last submitted frame drew them: the entry's own output in `target`
-    // with the outputs drawn inside it, whose targets `kept` finds.
+    // the last submitted frame drew them: the entry's own output in `surface`
+    // with the outputs drawn inside it, whose surfaces `kept` finds.
     pub(crate) fn shown(
         &mut self,
         key: &LayerRasterCacheKey,
-        target: &Rc<OffscreenTarget>,
-        kept: impl Fn(&LayerRasterCacheKey) -> Option<Rc<OffscreenTarget>>,
+        surface: KeptSurface,
+        kept: impl Fn(&LayerRasterCacheKey) -> Option<KeptSurface>,
     ) {
         let Some(file) = self.file.as_mut() else {
             return;
@@ -291,19 +298,19 @@ impl KeptPixels {
             &mut file.pending_write,
             &mut file.requested,
         );
-        let mut request = |key: &LayerRasterCacheKey, target: Rc<OffscreenTarget>| {
+        let mut request = |key: &LayerRasterCacheKey, surface: KeptSurface| {
             let key = disk_key(key);
             used.insert(key);
             if !index.contains_key(&key) && pending.insert(key) {
-                requested.push(Requested { key, target });
+                requested.push(Requested { key, surface });
             }
         };
         if last.outputs.contains(key) {
-            request(key, Rc::clone(target));
+            request(key, surface);
         }
         for inside in last.inside(key) {
-            if let Some(target) = kept(inside) {
-                request(inside, target);
+            if let Some(surface) = kept(inside) {
+                request(inside, surface);
             }
         }
     }
@@ -378,22 +385,24 @@ impl KeptFile {
     fn read_back(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let launch = self.launch;
         let pending = &mut self.pending_write;
-        let copies: Vec<(Rc<OffscreenTarget>, Reading)> = self
+        let copies: Vec<(KeptSurface, Reading)> = self
             .requested
             .drain(..)
-            .filter_map(|Requested { key, target }| {
-                let Some(reading) = Reading::new(device, key, &target, launch) else {
+            .filter_map(|Requested { key, surface }| {
+                let Some(reading) = Reading::new(device, key, &surface, launch) else {
                     pending.remove(&key);
                     return None;
                 };
-                Some((target, reading))
+                Some((surface, reading))
             })
             .collect();
         read_back_textures(
             device,
             queue,
-            copies.iter().map(|(target, reading)| TextureReadBack {
-                source: target,
+            copies.iter().map(|(surface, reading)| TextureReadBack {
+                source: &surface.target,
+                origin: surface.origin,
+                size: surface.size,
                 buffer: &reading.buffer,
                 bytes_per_row: reading.row,
                 state: reading.state.clone(),
@@ -436,15 +445,16 @@ impl KeptFile {
 }
 
 impl Reading {
-    // A buffer to copy `target`, drawn this launch, into; none when a row
+    // A buffer to copy `surface`, drawn this launch, into; none when a row
     // of its pixels passes u32.
-    fn new(device: &wgpu::Device, key: u64, target: &OffscreenTarget, launch: u32) -> Option<Self> {
-        let format = target.texture().format();
-        let unpadded = row_bytes(format, target.width)?;
+    fn new(device: &wgpu::Device, key: u64, surface: &KeptSurface, launch: u32) -> Option<Self> {
+        let [width, height] = surface.size;
+        let format = surface.target.texture().format();
+        let unpadded = row_bytes(format, width)?;
         let row = unpadded.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Kept Pixels"),
-            size: u64::from(row) * u64::from(target.height),
+            size: u64::from(row) * u64::from(height),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -452,10 +462,10 @@ impl Reading {
             head: Head {
                 key,
                 format: format_key(format),
-                width: target.width,
-                height: target.height,
+                width,
+                height,
                 last: launch,
-                len: unpadded * target.height,
+                len: unpadded * height,
             },
             unpadded,
             row,

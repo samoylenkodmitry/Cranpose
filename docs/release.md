@@ -73,16 +73,29 @@ them is missing a public API; report that as a bug.
 
 ## Workflow
 
+All release jobs run on any free `cranpose-heavy` runner (Linux or macOS) and
+retry transient network failures on checkout and git fetch/push with bounded
+attempts.
+
 1. `publish_forks` publishes the Cranpose WGPU forks whose versions crates.io
    does not have yet. The semver gate builds each crate outside the
    workspace, so it needs the forks the crates name on crates.io.
-2. `sync_versions` validates the tag shape and the `main` head. The job runs
-   `cargo xtask bump-release-version` and the semver gate, commits
-   `release: vX.Y.Z [skip ci]`, pushes the metadata commit and moves the tag to
-   the new commit.
-3. `publish` checks out the tag and publishes framework crates in dependency
-   order.
-4. `bump_isolated_demo` updates the isolated consumer after registry publication.
+2. `sync_versions` validates the tag shape, verifies that the tagged commit is
+   an ancestor of `main` (so merges landing on `main` before the job starts do
+   not break the release) and verifies that both `Rust` and
+   `heavy (self-hosted)` push CI succeeded on the tagged commit. It then checks
+   out the exact tagged commit, runs `cargo xtask bump-release-version` and the
+   semver gate on that tree, commits `release: vX.Y.Z [skip ci]` on top of the
+   tagged commit, and moves the tag to that commit. On `main`, if `main` did
+   not move it fast-forwards `main` to that commit; if `main` moved in the
+   meantime, it lands a version-only `release: vX.Y.Z [skip ci]` commit on top
+   of current `main` (unless `main` is already at or above that version).
+3. `publish` checks out the moved tag and publishes framework crates in
+   dependency order. **What the published crates contain:** strictly the tagged
+   commit's tree plus the version update in `Cargo.toml` and `Cargo.lock` —
+   never commits that merged into `main` after the tagged commit.
+4. `bump_isolated_demo` updates the isolated consumer on `main` after registry
+   publication (with bounded rebase/push retries if `main` moves).
 5. The consumer checks build the published desktop, web and Android packages.
 
 The workspace version and isolated consumer pin differ between the metadata

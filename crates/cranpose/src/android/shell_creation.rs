@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use cranpose_app_shell::{AppShell, default_root_key};
+use cranpose_app_shell::{AppShell, DisplayScale, default_root_key};
 use cranpose_render_wgpu::WgpuRenderer;
 
 use super::event_loop::{GpuResources, ShellInputs, android_platform_env};
@@ -24,10 +24,12 @@ pub(super) fn create<F: FnMut() + 'static>(
     // (`prefetch_while_waiting`): a lazy list leaves them the items
     // beyond its viewport that its scroll does not soon reach.
     cranpose_ui::set_idle_prefetch_passes(true);
+    let initial_font_scale = super::font_scale::font_scale_curve();
+    cranpose_services::set_platform_accessibility_options(super::accessibility::system_options());
     let mut shell = crate::android_host_window::with_android_host_window_registry(
         inputs.host_window_registry,
         || {
-            AppShell::new_with_size_and_density(
+            AppShell::new_with_display_scale(
                 renderer,
                 default_root_key(),
                 move || {
@@ -35,7 +37,7 @@ pub(super) fn create<F: FnMut() + 'static>(
                 },
                 (width, height),
                 (width as f32 / density, height as f32 / density),
-                density,
+                DisplayScale::with_curve(density, initial_font_scale),
             )
         },
     );

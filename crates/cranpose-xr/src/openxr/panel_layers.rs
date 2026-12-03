@@ -116,7 +116,7 @@ impl PanelLayers {
             }),
             Shape::Curved { radius } => Layer::Cylinder(CylinderLayer {
                 swapchain: &image.swapchain,
-                image_size: image.content,
+                source: LayerSource::Drawn(image.content),
                 pose: slot.pose,
                 radius,
                 size,

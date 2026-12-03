@@ -70,9 +70,11 @@ pub(super) fn encode_texture_region_copy(
     note_texture_copy(copy.size);
 }
 
-// A whole texture copied into a buffer the CPU reads.
+// A texture region copied into a buffer the CPU reads.
 pub(crate) struct TextureReadBack<'a> {
     pub(crate) source: &'a OffscreenTarget,
+    pub(crate) origin: [u32; 2],
+    pub(crate) size: [u32; 2],
     pub(crate) buffer: &'a wgpu::Buffer,
     pub(crate) bytes_per_row: u32,
     pub(crate) state: ReadBackState,
@@ -117,9 +119,13 @@ pub(crate) fn read_back_textures<'a>(
         label: Some("Texture Read Back"),
     });
     for read in reads {
-        let size = read.source.texture().size();
+        let size = wgpu::Extent3d {
+            width: read.size[0],
+            height: read.size[1],
+            depth_or_array_layers: 1,
+        };
         encoder.copy_texture_to_buffer(
-            texel_copy_info(read.source, [0, 0]),
+            texel_copy_info(read.source, read.origin),
             wgpu::TexelCopyBufferInfo {
                 buffer: read.buffer,
                 layout: wgpu::TexelCopyBufferLayout {

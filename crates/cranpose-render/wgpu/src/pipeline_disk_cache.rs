@@ -113,19 +113,14 @@ pub(crate) fn load(device: &wgpu::Device) -> Loaded {
 /// draws, but its compiled pipelines are that driver's, so it is written
 /// under a build key no build has and loads without them.
 pub fn seed(path: &Path, mut bytes: Vec<u8>, same_driver: bool) {
+    let _guard = PERSIST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     if path.exists() {
         return;
     }
     if !same_driver && let Some(build) = bytes.get_mut(..blob_key().len()) {
         build.fill(0);
     }
-    if let Some(parent) = path.parent()
-        && let Err(error) = std::fs::create_dir_all(parent)
-    {
-        log::warn!("[pipeline-cache] create_dir_all {parent:?}: {error}");
-        return;
-    }
-    match write_file(path, &bytes) {
+    match write_atomic(path, &bytes) {
         Ok(()) => log::info!(
             "[pipeline-cache] seeded {} B from the app{}",
             bytes.len(),
@@ -290,9 +285,23 @@ fn file_bytes<'a>(
     Some(bytes)
 }
 
+static PERSIST_LOCK: Mutex<()> = Mutex::new(());
+
 fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = std::fs::File::create(path)?;
     file.write_all(bytes)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = crate::kept_pixels_file::unique_temp_path(path);
+    if let Err(error) = write_file(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)) {
+        drop(std::fs::remove_file(&tmp));
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub(crate) fn persist(
@@ -302,6 +311,7 @@ pub(crate) fn persist(
     recorder: &PipelineRecorder,
 ) {
     let started = Instant::now();
+    let _guard = PERSIST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let blob = cache
         .and_then(wgpu::PipelineCache::get_data)
         .unwrap_or_default();
@@ -346,15 +356,7 @@ pub(crate) fn persist(
     if existing.is_some_and(|existing| existing == bytes) {
         return;
     }
-    if let Some(parent) = path.parent()
-        && let Err(error) = std::fs::create_dir_all(parent)
-    {
-        log::warn!("[pipeline-cache] create_dir_all {parent:?}: {error}");
-        return;
-    }
-    let tmp = path.with_extension("tmp");
-    let written = write_file(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, path));
-    match written {
+    match write_atomic(path, &bytes) {
         Ok(()) => log::info!(
             "[pipeline-cache] persisted {} B and {} recorded pipelines in {:.1} ms",
             blob.len(),

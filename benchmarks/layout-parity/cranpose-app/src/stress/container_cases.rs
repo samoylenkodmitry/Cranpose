@@ -393,7 +393,7 @@ pub(super) fn hot_modifier_permutation() {
                 .horizontal_scroll(s, false)
                 .padding(6.0),
             3 => Modifier::empty()
-                .layout(|m, c| {
+                .layout(|_scope, m, c| {
                     let p = m.measure(c);
                     LayoutModifierMeasureResult::new(
                         Size::new(p.width() + 4.0, p.height() + 4.0),

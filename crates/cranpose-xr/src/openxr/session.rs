@@ -23,14 +23,13 @@ use super::{
     tracked_pose::tracked,
 };
 use crate::{
-    FieldOfView, Pose, TrackedPose,
+    FieldOfView, Pose, Sharpening, SuperSamplingPattern, TrackedPose,
     layer_limit::LayerLimit,
     session_status::{SessionState, SessionStatus},
     volume_plan::VolumePlan,
 };
 #[cfg(target_os = "android")]
 use crate::{
-    Sharpening, SuperSamplingPattern,
     space::SurfacePicture,
     stereo_mode::{Eye, EyeView},
 };
@@ -47,11 +46,91 @@ pub(crate) enum LayerSource {
     // The whole image of this size in pixels, which wgpu drew, to both eyes. The compositor
     // blends its alpha.
     Drawn((u32, u32)),
+    // A static native-resolution bitmap uploaded once to its own swapchain, with its compositor
+    // filters and whether the compositor blends its alpha.
+    Image {
+        size: (u32, u32),
+        opaque: bool,
+        sampling: SuperSamplingPattern,
+        sharpening: Sharpening,
+    },
     // The part of a picture that a decoder or a camera writes into a surface swapchain, the way
     // the compositor samples it and whether the compositor sharpens it. The picture is opaque. Only
     // an Android headset's compositor shows surfaces.
     #[cfg(target_os = "android")]
     Surface(EyeView, SurfacePicture),
+}
+
+fn layer_settings(
+    sampling: SuperSamplingPattern,
+    sharpening: Sharpening,
+) -> xr::sys::CompositionLayerSettingsFlagsFB {
+    type Flags = xr::sys::CompositionLayerSettingsFlagsFB;
+    let sampled = match sampling {
+        SuperSamplingPattern::Pentagon => Flags::QUALITY_SUPER_SAMPLING,
+        SuperSamplingPattern::None => Flags::EMPTY,
+    };
+    let sharpened = match sharpening {
+        Sharpening::None => Flags::EMPTY,
+        Sharpening::Normal => Flags::NORMAL_SHARPENING,
+        Sharpening::Quality => Flags::QUALITY_SHARPENING,
+    };
+    sampled | sharpened
+}
+
+impl LayerSource {
+    // The filters that the layer asks of the compositor (`XR_FB_composition_layer_settings`).
+    pub(crate) fn settings(self) -> xr::sys::CompositionLayerSettingsFlagsFB {
+        type Flags = xr::sys::CompositionLayerSettingsFlagsFB;
+        match self {
+            Self::Drawn(_) => Flags::EMPTY,
+            Self::Image {
+                sampling,
+                sharpening,
+                ..
+            } => layer_settings(sampling, sharpening),
+            #[cfg(target_os = "android")]
+            Self::Surface(_, picture) => layer_settings(picture.sampling, picture.sharpening),
+        }
+    }
+
+    // The eye visibility, layer flags and sub-image rectangle that the compositor takes for this
+    // source.
+    pub(crate) fn raw_parts(self) -> (xr::EyeVisibility, xr::CompositionLayerFlags, xr::Rect2Di) {
+        let (eye_visibility, offset, extent, blends) = match self {
+            Self::Drawn((width, height)) => {
+                (xr::EyeVisibility::BOTH, [0_u32, 0], [width, height], true)
+            }
+            Self::Image {
+                size: (width, height),
+                opaque,
+                ..
+            } => (
+                xr::EyeVisibility::BOTH,
+                [0_u32, 0],
+                [width, height],
+                !opaque,
+            ),
+            #[cfg(target_os = "android")]
+            Self::Surface(view, ..) => (eye_visibility(view.eye), view.offset, view.extent, false),
+        };
+        let layer_flags = if blends {
+            xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA
+        } else {
+            xr::CompositionLayerFlags::EMPTY
+        };
+        let image_rect = xr::Rect2Di {
+            offset: xr::Offset2Di {
+                x: offset[0] as i32,
+                y: offset[1] as i32,
+            },
+            extent: xr::Extent2Di {
+                width: extent[0] as i32,
+                height: extent[1] as i32,
+            },
+        };
+        (eye_visibility, layer_flags, image_rect)
+    }
 }
 
 // The far plane that a layer's depth names, in meters. The scene's depth is that of a far plane at
@@ -194,60 +273,23 @@ pub(crate) struct QuadLayer<'a> {
 impl QuadLayer<'_> {
     // The filters that the layer asks of the compositor (`XR_FB_composition_layer_settings`).
     pub(crate) fn settings(&self) -> xr::sys::CompositionLayerSettingsFlagsFB {
-        type Flags = xr::sys::CompositionLayerSettingsFlagsFB;
-        match self.source {
-            LayerSource::Drawn(_) => Flags::EMPTY,
-            #[cfg(target_os = "android")]
-            LayerSource::Surface(_, picture) => {
-                let sampled = match picture.sampling {
-                    SuperSamplingPattern::Pentagon => Flags::QUALITY_SUPER_SAMPLING,
-                    SuperSamplingPattern::None => Flags::EMPTY,
-                };
-                let sharpened = match picture.sharpening {
-                    Sharpening::None => Flags::EMPTY,
-                    Sharpening::Normal => Flags::NORMAL_SHARPENING,
-                    Sharpening::Quality => Flags::QUALITY_SHARPENING,
-                };
-                sampled | sharpened
-            }
-        }
+        self.source.settings()
     }
 
     // The compositor's struct for the layer in its own space, or in `space` for a layer in the
     // room. It names the swapchain by its handle, so the struct is valid for as long as the
     // swapchain lives.
     pub(crate) fn to_raw(&self, space: xr::sys::Space) -> xr::sys::CompositionLayerQuad {
-        let (eye_visibility, offset, extent, blends) = match self.source {
-            LayerSource::Drawn((width, height)) => {
-                (xr::EyeVisibility::BOTH, [0_u32, 0], [width, height], true)
-            }
-            #[cfg(target_os = "android")]
-            LayerSource::Surface(view, ..) => {
-                (eye_visibility(view.eye), view.offset, view.extent, false)
-            }
-        };
+        let (eye_visibility, layer_flags, image_rect) = self.source.raw_parts();
         xr::sys::CompositionLayerQuad {
             ty: xr::sys::CompositionLayerQuad::TYPE,
             next: ptr::null(),
-            layer_flags: if blends {
-                xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA
-            } else {
-                xr::CompositionLayerFlags::EMPTY
-            },
+            layer_flags,
             space: self.space.unwrap_or(space),
             eye_visibility,
             sub_image: xr::sys::SwapchainSubImage {
                 swapchain: self.swapchain.as_raw(),
-                image_rect: xr::Rect2Di {
-                    offset: xr::Offset2Di {
-                        x: offset[0] as i32,
-                        y: offset[1] as i32,
-                    },
-                    extent: xr::Extent2Di {
-                        width: extent[0] as i32,
-                        height: extent[1] as i32,
-                    },
-                },
+                image_rect,
                 image_array_index: 0,
             },
             pose: posef(&self.pose),
@@ -295,8 +337,7 @@ pub(crate) struct XrSession {
     logged_layers: Counts,
     // The most layers that the runtime takes in a frame
     limit: LayerLimit,
-    // The largest swapchain dimensions the runtime accepts, for Android surface swapchains
-    #[cfg(target_os = "android")]
+    // The largest swapchain dimensions the runtime accepts
     max_swapchain_size: (u32, u32),
 }
 
@@ -346,7 +387,6 @@ impl XrSession {
         let limit = LayerLimit::reported(properties.as_ref().map_or(0, |properties| {
             properties.graphics_properties.max_layer_count
         }));
-        #[cfg(target_os = "android")]
         let max_swapchain_size = properties.map_or((0, 0), |properties| {
             (
                 properties.graphics_properties.max_swapchain_image_width,
@@ -373,7 +413,6 @@ impl XrSession {
             layers: FrameLayers::new(local_handle),
             logged_layers: Counts::default(),
             limit,
-            #[cfg(target_os = "android")]
             max_swapchain_size,
         })
     }
@@ -382,7 +421,6 @@ impl XrSession {
         &self.instance
     }
 
-    #[cfg(target_os = "android")]
     pub(crate) fn max_swapchain_size(&self) -> (u32, u32) {
         self.max_swapchain_size
     }

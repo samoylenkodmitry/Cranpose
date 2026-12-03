@@ -644,6 +644,7 @@ pub struct Surface {
     render_layer: Mutex<Retained<CAMetalLayer>>,
     swapchain_format: RwLock<Option<wgt::TextureFormat>>,
     extent: RwLock<wgt::Extent3d>,
+    drawable_ids: Mutex<surface::DrawableIds>,
 }
 
 unsafe impl Send for Surface {}
@@ -656,9 +657,10 @@ pub struct SurfaceTexture {
     // window resizing.
     drawable: Retained<ProtocolObject<dyn MTLDrawable>>,
     present_with_transaction: bool,
-    /// The system-wide ID of the IOSurface behind the drawable: the layer
-    /// hands its few drawables out again and again, each over the same
-    /// IOSurface, whose ID is not used again.
+    /// Per-instance monotonic ID of a live, non-volatile drawable texture.
+    /// `IOSurfaceGetID` is reused by macOS/iOS when CoreAnimation drops and
+    /// recreates back-buffers (`removeBackBuffers`), so object lifetime and
+    /// purgeable state are checked instead.
     image_id: Option<u64>,
 }
 
@@ -744,9 +746,16 @@ impl crate::Queue for Queue {
 
             let extra_command_buffer = {
                 let fence_sync = Arc::clone(&signal_fence.sync);
+                let pending_cbs = Arc::clone(&signal_fence.pending_command_buffers);
                 let block = block2::RcBlock::new(move |_cmd_buf| {
-                    *fence_sync.0.lock() = signal_value;
+                    {
+                        let mut latest = fence_sync.0.lock();
+                        if signal_value > *latest {
+                            *latest = signal_value;
+                        }
+                    }
                     fence_sync.1.notify_all();
+                    Fence::drain_completed(&pending_cbs, signal_value);
                 });
 
                 let raw = match command_buffers.last() {
@@ -1260,7 +1269,7 @@ unsafe impl Sync for QuerySet {}
 pub struct Fence {
     sync: Arc<(Mutex<crate::FenceValue>, Condvar)>,
     /// The pending fence values have to be ascending.
-    pending_command_buffers: RwLock<Vec<PendingCommandBuffer>>,
+    pending_command_buffers: Arc<RwLock<Vec<PendingCommandBuffer>>>,
     shared_event: Option<Retained<ProtocolObject<dyn MTLSharedEvent>>>,
 }
 
@@ -1289,11 +1298,24 @@ impl Fence {
         max_value
     }
 
+    fn drain_completed(
+        pending_command_buffers: &RwLock<Vec<PendingCommandBuffer>>,
+        completed_value: crate::FenceValue,
+    ) {
+        let dropped: Vec<PendingCommandBuffer> = {
+            let mut pending = pending_command_buffers.write();
+            let split = pending.partition_point(|&(value, _)| value <= completed_value);
+            if split == 0 {
+                return;
+            }
+            pending.drain(..split).collect()
+        };
+        autoreleasepool(|_| drop(dropped));
+    }
+
     fn maintain(&self) {
         let latest = self.get_latest();
-        self.pending_command_buffers
-            .write()
-            .retain(|&(value, _)| value > latest);
+        Self::drain_completed(&self.pending_command_buffers, latest);
     }
 
     pub fn raw_shared_event(&self) -> Option<&ProtocolObject<dyn MTLSharedEvent>> {
@@ -1414,3 +1436,7 @@ pub enum OsType {
     Tvos,
     VisionOs,
 }
+
+#[cfg(test)]
+#[path = "tests/fence_release_tests.rs"]
+mod tests;

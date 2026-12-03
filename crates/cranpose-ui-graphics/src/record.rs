@@ -27,7 +27,7 @@ use materialize::{
     parts_segment_primitives,
 };
 pub use record_tables::RecordTables;
-use row_run::{RowRun, line_body, line_curve, slice_body, slice_curve};
+use row_run::{RowRun, line_body, line_curve};
 
 /// The kind bits of [`ShapeRecord::flags`]: a plain rect.
 pub const RECORD_KIND_RECT: u32 = 0;
@@ -1100,17 +1100,7 @@ impl ShapeRecorder {
             },
         );
         let brush = (handle, color);
-        let mut run = RowRun::new(blend, shading);
-        for trapezoid in trapezoids {
-            let bounds = trapezoid.bounds();
-            self.include_bounds(bounds);
-            run.push(
-                self,
-                || slice_body(trapezoid, bounds, brush, flags),
-                || slice_curve(trapezoid, radii),
-            );
-        }
-        run.close(self);
+        RowRun::new(blend, shading).push_trapezoids(self, trapezoids, brush, flags, radii);
     }
 
     /// Records a rect with `brush`, as an outline when `stroke` is `Some`. Returns the rect the

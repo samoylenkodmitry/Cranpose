@@ -59,7 +59,7 @@ use self::{
         LayoutStages, layout_measure_telemetry_threshold_ms, log_layout_measure_telemetry,
         log_node_measure_telemetry,
     },
-    semantics_update::semantics_placement,
+    semantics_update::{build_semantics_tree_from_live_nodes, semantics_placement},
 };
 pub use self::{
     layout_node_data::{LayoutNodeData, LayoutNodeKind},
@@ -303,8 +303,8 @@ pub struct LayoutBox {
     pub node_id: NodeId,
     /// Incarnation of the runtime node captured with these layout bounds.
     pub node_generation: u32,
-    /// Position and size of the node in root coordinates, in logical pixels, before graphics-layer
-    /// transforms.
+    /// Position and size of the node in root coordinates, in logical pixels, including placement
+    /// offsets and ancestor graphics-layer transforms.
     pub rect: GeometryRect,
     /// Content offset for scroll/inner transforms (applies to children, NOT this node's position)
     pub content_offset: Point,
@@ -581,14 +581,14 @@ fn place_layout_box(
         x: parent_content_origin.x + state.position().x,
         y: parent_content_origin.y + state.position().y,
     };
-    let rect = GeometryRect {
-        x: top_left.x,
-        y: top_left.y,
-        width: state.size().width,
-        height: state.size().height,
-    };
     let (data, window_transform) =
         snapshot_node_data(applier, node_id, top_left, state.size(), parent_transform)?;
+    let origin = layout_node_data::apply_parent_transform(
+        top_left,
+        data.modifier_slices.placement_offset(),
+        parent_transform,
+    );
+    let rect = GeometryRect::from_origin_size(origin, state.size());
     let child_origin = Point {
         x: top_left.x + state.content_offset().x,
         y: top_left.y + state.content_offset().y,
@@ -1841,16 +1841,6 @@ fn clear_semantics_dirty_flags(
     })
 }
 
-fn build_semantics_tree_from_live_nodes(
-    applier: &mut MemoryApplier,
-    node_id: NodeId,
-    node: &MeasuredNode,
-) -> Result<SemanticsTree, NodeError> {
-    Ok(SemanticsTree::new(build_semantics_node_from_live_nodes(
-        applier, node_id, node, None,
-    )?))
-}
-
 fn semantics_node_from_parts(
     node_id: NodeId,
     node_generation: u32,
@@ -1909,83 +1899,6 @@ fn semantics_node_from_parts(
     node.set_details(details);
     node.role = role;
     node
-}
-
-#[inline(never)]
-fn build_semantics_node_from_live_nodes(
-    applier: &mut MemoryApplier,
-    node_id: NodeId,
-    node: &MeasuredNode,
-    origin: Option<Point>,
-) -> Result<SemanticsNode, NodeError> {
-    let (role, config, (bounds, content), placement) =
-        match applier.with_node::<LayoutNode, _>(node_id, |layout| {
-            let role = role_from_modifier_slices(&layout.modifier_slices_snapshot());
-            let config = layout.semantics_configuration();
-            layout.clear_needs_semantics();
-            let state = layout.layout_state();
-            (
-                role,
-                config,
-                semantics_placement(&state, origin),
-                SemanticsPlacement::of(&state),
-            )
-        }) {
-            Ok(data) => data,
-            Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => {
-                match applier.with_node::<SubcomposeLayoutNode, _>(node_id, |subcompose| {
-                    subcompose.clear_needs_semantics();
-                    let state = subcompose.layout_state();
-                    (
-                        SemanticsRole::Subcompose,
-                        subcompose.semantics_configuration(),
-                        semantics_placement(&state, origin),
-                        SemanticsPlacement::of(&state),
-                    )
-                }) {
-                    Ok(data) => data,
-                    Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => {
-                        let top_left = origin.unwrap_or_default();
-                        (
-                            SemanticsRole::Unknown,
-                            None,
-                            (
-                                GeometryRect::from_origin_size(top_left, node.size),
-                                top_left,
-                            ),
-                            SemanticsPlacement::default(),
-                        )
-                    }
-                    Err(err) => return Err(err),
-                }
-            }
-            Err(err) => return Err(err),
-        };
-
-    let placed = PlacedChildren::of(applier, node_id);
-    let mut children = Vec::with_capacity(placed.len(applier));
-    placed.visit(applier, |applier, child_id, _, child| {
-        children.push(build_semantics_node_from_live_nodes(
-            applier,
-            child_id,
-            child,
-            Some(content),
-        )?);
-        Ok(())
-    })?;
-
-    Ok(SemanticsNode {
-        placement,
-        ..semantics_node_from_parts(
-            node_id,
-            applier.node_generation(node_id),
-            role,
-            config,
-            children,
-            None,
-            bounds,
-        )
-    })
 }
 
 fn record_semantics_allocation_stats(node: &SemanticsNode, stats: &mut LayoutAllocationDebugStats) {
@@ -2114,6 +2027,7 @@ fn build_semantics_node_from_layout_box(layout_box: &LayoutBox, origin: Point) -
                 y: rect.y - origin.y,
             },
             content_offset: layout_box.content_offset,
+            subtree_transformed: false,
         },
         ..semantics_node_from_parts(
             layout_box.node_id,

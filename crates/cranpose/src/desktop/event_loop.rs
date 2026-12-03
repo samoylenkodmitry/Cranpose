@@ -24,8 +24,6 @@ use super::{
     frame_wake::{FrameWakes, window_frame_waker},
     input::{app_modifiers, dispatch_keyboard_input},
 };
-#[cfg(feature = "robot")]
-use crate::robot::{RobotCommand, panic_payload_message};
 use crate::{
     app_launcher::{AppSettings, LaunchError},
     native_window::{
@@ -194,7 +192,7 @@ use primary_surface::{
     primary_viewport_for_surface_size, surface_logical_viewport_size,
 };
 #[cfg(feature = "robot")]
-use robot_driver::{RobotController, RobotTurn};
+use robot_driver::RobotTurn;
 use robot_seat::RobotSeat;
 
 struct DesktopGpuContext {
@@ -495,6 +493,7 @@ struct App {
     primary_staged: bool,
     /// The primary window's GPU, opening while the platform starts.
     gpu_start: GpuStart,
+    options_probe: Option<super::accessibility_options::OptionsProbe>,
     vsync_interval: Duration,
     exiting: bool,
     file_drops: super::incoming::FileDrops,
@@ -513,7 +512,11 @@ impl App {
             .record_to
             .take()
             .map(crate::recorder::InputRecorder::new);
-        let robot = RobotSeat::new(&mut settings);
+        let robot = RobotSeat::new(&mut settings, &event_proxy);
+        let options_probe = Some(super::accessibility::start_options_probe(
+            &event_proxy,
+            Self::options_source(&robot),
+        ));
         let integration = super::integration::Integration::new(settings.desktop_integration.take());
         let applied_frame_pacing_mode = settings.frame_pacing_mode;
         let custom_cursor_size = settings.custom_cursor_size;
@@ -583,10 +586,24 @@ impl App {
             #[cfg(target_os = "macos")]
             primary_staged: false,
             gpu_start,
+            options_probe,
             vsync_interval: default_vsync_interval(),
             exiting: false,
             file_drops: super::incoming::FileDrops::default(),
         }
+    }
+
+    fn options_source(robot: &RobotSeat) -> super::accessibility_options::OptionsSource {
+        if robot.drives() {
+            super::accessibility_options::OptionsSource::EnvironmentOnly
+        } else {
+            super::accessibility_options::OptionsSource::System
+        }
+    }
+
+    fn take_options_probe(&mut self) -> super::accessibility_options::OptionsProbe {
+        let source = Self::options_source(&self.robot);
+        super::accessibility::take_options_probe(&mut self.options_probe, &self.event_proxy, source)
     }
 
     fn begin_exit(&mut self, event_loop: &dyn ActiveEventLoop) {
@@ -2910,7 +2927,7 @@ impl App {
                 {
                     surface.refresh_pointer_icon();
                 }
-                present_native_frame_owed_while_hidden(native, &event);
+                native_frame::present_native_frame_owed_while_hidden(native, &event);
             }
         }
 
@@ -2936,11 +2953,6 @@ impl App {
         if sync_after_event {
             self.refresh_and_sync_native_windows(event_loop);
         }
-    }
-
-    #[cfg(feature = "robot")]
-    fn set_robot_controller(&mut self, controller: RobotController) {
-        self.robot.controller = Some(controller);
     }
 
     fn observe_presence(&mut self, window_id: WinitWindowId, event: &WindowEvent) {
@@ -4449,30 +4461,6 @@ fn deliver_native_surface_event(
     None
 }
 
-fn present_native_frame_owed_while_hidden(native: &mut NativeWindowSurface, event: &WindowEvent) {
-    if let WindowEvent::Occluded(occluded) = event
-        && occlusion_leaves_a_frame_owed(*occluded)
-    {
-        native.surface_dirty = true;
-        native.window.request_redraw();
-    }
-}
-
-fn present_primary_frame_owed_while_hidden(
-    event: &WindowEvent,
-    window: &Arc<dyn Window>,
-    surface_dirty: &mut bool,
-    redraw_pending: &mut bool,
-) {
-    if let WindowEvent::Occluded(occluded) = event
-        && occlusion_leaves_a_frame_owed(*occluded)
-    {
-        *surface_dirty = true;
-        *redraw_pending = false;
-        request_redraw_once(window, redraw_pending);
-    }
-}
-
 fn initial_present_redraw_needed(initial_present_pending: bool, redraw_pending: bool) -> bool {
     initial_present_pending && !redraw_pending
 }
@@ -4719,71 +4707,7 @@ fn monitor_refresh_interval(window: &Arc<dyn Window>) -> Duration {
         })
 }
 
-fn dispatch_ime_event(surface: &mut SurfaceMut<'_, WgpuRenderer>, ime_event: winit::event::Ime) {
-    use winit::event::Ime;
-
-    match ime_event {
-        Ime::Preedit(text, cursor) => {
-            surface.on_ime_preedit(&text, cursor);
-        }
-        Ime::Commit(text) => {
-            let _ = surface.on_ime_preedit("", None);
-            surface.on_paste(&text);
-        }
-        Ime::Enabled => {}
-        Ime::Disabled => {
-            surface.on_ime_preedit("", None);
-        }
-        Ime::DeleteSurrounding {
-            before_bytes,
-            after_bytes,
-        } => {
-            let _ = surface.on_ime_delete_surrounding(before_bytes, after_bytes);
-        }
-    }
-}
-
-struct DesktopTextInput {
-    window: std::sync::Weak<dyn Window>,
-}
-
-impl DesktopTextInput {
-    fn install(surface: &mut SurfaceMut<'_, WgpuRenderer>, window: &Arc<dyn Window>) {
-        surface.set_platform_text_input(Rc::new(Self {
-            window: Arc::downgrade(window),
-        }));
-    }
-}
-
-impl cranpose_app_shell::PlatformTextInputHandler for DesktopTextInput {
-    fn show_keyboard(&self) {
-        use winit::window::{ImeCapabilities, ImeEnableRequest, ImeRequest, ImeRequestData};
-
-        let Some(window) = self.window.upgrade() else {
-            return;
-        };
-        let Some(enable) = ImeEnableRequest::new(ImeCapabilities::new(), ImeRequestData::default())
-        else {
-            return;
-        };
-        match window.request_ime_update(ImeRequest::Enable(enable)) {
-            Ok(()) | Err(winit::window::ImeRequestError::AlreadyEnabled) => {}
-            Err(error) => log::debug!("winit IME enable failed: {error}"),
-        }
-    }
-
-    fn hide_keyboard(&self) {
-        use winit::window::{ImeRequest, ImeRequestError};
-
-        let Some(window) = self.window.upgrade() else {
-            return;
-        };
-        match window.request_ime_update(ImeRequest::Disable) {
-            Ok(()) | Err(ImeRequestError::NotEnabled) => {}
-            Err(error) => log::debug!("winit IME disable failed: {error}"),
-        }
-    }
-}
+use super::text_input::{DesktopTextInput, dispatch_ime_event};
 
 impl Drop for App {
     fn drop(&mut self) {
@@ -4930,21 +4854,20 @@ impl ApplicationHandler for App {
             self.device_loss.share(gpu.clone()),
             content,
         );
-        let registry = Rc::clone(&self.native_window_registry);
+        let mut probe = self.take_options_probe();
         let mut app = crate::window_shell::window_shell(
             renderer,
-            &registry,
+            &self.native_window_registry,
             content,
             (size.width, size.height),
             viewport,
-            initial_scale as f32,
+            probe.initial_display_scale(initial_scale as f32),
         );
         crate::accessibility::install_inspector(&mut app, self.settings.developer_inspector);
-
         let mut accessibility = super::accessibility::DesktopAccessibilityBridge::new(
             window.as_ref(),
             self.event_proxy.clone(),
-            self.robot.drives(),
+            probe,
         );
         accessibility.sync(&mut app);
         self.primary_wrap_size = wrap_primary_window_to_content(
@@ -5332,9 +5255,9 @@ impl ApplicationHandler for App {
             }
             event => {
                 restore_pointer_icon_the_window_system_drew_over(self.app.as_ref(), &event);
-                present_primary_frame_owed_while_hidden(
+                primary_surface::present_primary_frame_owed_while_hidden(
                     &event,
-                    window,
+                    &primary,
                     &mut self.primary_surface_dirty,
                     &mut self.primary_redraw_pending,
                 );
@@ -5658,24 +5581,6 @@ pub fn try_run(
     let _delegate = super::macos_open::install(event_proxy.clone());
     let launch_error = Rc::new(RefCell::new(None));
 
-    #[cfg(feature = "robot")]
-    let robot_controller = if let Some(driver) = settings.test_driver.take() {
-        let wake_proxy = event_proxy.clone();
-        let (controller, robot) = RobotController::new(move || wake_proxy.wake_up());
-        let panic_tx = robot.command_sender();
-        std::thread::spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                driver(robot);
-            }));
-            if let Err(payload) = result {
-                let _ = panic_tx.send(RobotCommand::DriverPanicked(panic_payload_message(payload)));
-            }
-        });
-        Some(controller)
-    } else {
-        None
-    };
-
     let surface_wake = event_proxy.clone();
     super::host_surface::install(move || surface_wake.wake_up());
 
@@ -5706,18 +5611,13 @@ pub fn try_run(
     crate::process_info::install();
 
     settings.start_process();
-    let mut app = App::new(
+    let app = App::new(
         settings,
         content,
         Rc::clone(&launch_error),
         event_proxy,
         gpu_start,
     );
-
-    #[cfg(feature = "robot")]
-    if let Some(controller) = robot_controller {
-        app.set_robot_controller(controller);
-    }
 
     let run_result = event_loop.run_app(app);
     if let Some(error) = launch_error.borrow_mut().take() {

@@ -302,18 +302,28 @@ fn publish_checkout(
 ) -> Result<(), String> {
     let publish = workflows.named("publish.yml")?;
     let job = publish.job("publish")?;
-    if !checkout_refs(job).any(|reference| reference == PUBLISH_TAG) {
+    let publish_refs: Vec<&str> = checkout_refs(job).collect();
+    if publish_refs.is_empty()
+        || !publish_refs
+            .iter()
+            .all(|&reference| reference == PUBLISH_TAG)
+    {
         problems.push(format!(
             "publish.yml: the publish job must check out `{PUBLISH_TAG}`; every release races every merge"
         ));
     }
-    if checkout_refs(job).any(|reference| reference == DEFAULT_BRANCH) {
+    if publish_refs.contains(&DEFAULT_BRANCH) {
         problems.push("publish.yml: the publish job must not follow the default branch".to_owned());
     }
     // The isolated demo pointer is a commit on the branch, so that job checks
     // the branch out.
     let bump = publish.job("bump_isolated_demo")?;
-    if !checkout_refs(bump).any(|reference| reference == DEFAULT_BRANCH) {
+    let bump_refs: Vec<&str> = checkout_refs(bump).collect();
+    if bump_refs.is_empty()
+        || !bump_refs
+            .iter()
+            .all(|&reference| reference == DEFAULT_BRANCH)
+    {
         problems.push(
             "publish.yml: bump_isolated_demo commits on the default branch and must check it out"
                 .to_owned(),

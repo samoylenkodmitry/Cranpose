@@ -145,6 +145,14 @@ impl Surface<'_> {
         self.inner.keep_presented_images(keep);
     }
 
+    /// Forgets what presented swapchain images hold so the next frame into
+    /// each image draws whole (Cranpose fork). Call when the window system
+    /// may have purged or replaced backing stores without forcing a
+    /// reconfigure, such as returning from occlusion or backgrounding.
+    pub fn forget_presented_images(&self) {
+        self.inner.forget_presented_images();
+    }
+
     /// Returns the next texture to be presented by the surface for drawing.
     ///
     /// After rendering to the returned [`SurfaceTexture`], submit work via [`Queue::submit`]

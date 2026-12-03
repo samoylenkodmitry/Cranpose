@@ -7,7 +7,7 @@ use cranpose_render_common::raster_cache::LayerRasterCacheKey;
 
 use super::{
     Beneath, CompositeSource, FrameExecutor, Page, SourceDecision, SurfacePlan, SurfaceRender,
-    renders_flat,
+    can_read_atlas_surface,
 };
 use crate::{
     collect::ChildLayer,
@@ -16,6 +16,20 @@ use crate::{
     layer_cache::Retained,
     render::admission_gate::{AdmissionGate, NodeGate},
 };
+
+impl SurfaceRender {
+    pub(super) fn pixel_size(&self) -> (u32, u32) {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "surface atlas regions hold non-negative pixel extents"
+        )]
+        match self.region {
+            Some(region) => (region.width as u32, region.height as u32),
+            None => (self.source.texture.width, self.source.texture.height),
+        }
+    }
+}
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -85,12 +99,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             beneath,
         )?;
-        let pixels = self.pixels_since(mark);
+        let pixels = self.retained_pixels_since(mark);
         let retained = retain.filter(|key| {
             self.retain_source(
                 child.node_id,
                 *key,
-                Retained::surface(Rc::clone(&texture), pixels),
+                Retained::surface(Rc::clone(&texture), pixels.clone()),
                 None,
             )
         });
@@ -124,9 +138,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let node_id = child.node_id;
         let retained = self
             .renderer
-            .layer_cache
-            .get(&key)
-            .filter(|retained| retained.region.is_none() || renders_flat(child))?;
+            .cached_layer(&key)
+            .filter(|retained| retained.region.is_none() || can_read_atlas_surface(child))?;
         self.renderer
             .frame_stats
             .record_layer_cache_hit(&key, width, height);

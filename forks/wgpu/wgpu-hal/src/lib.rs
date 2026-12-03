@@ -266,6 +266,15 @@ pub mod vulkan;
 pub mod auxil;
 mod glsl_template;
 pub use glsl_template::{GlslBlock, GlslMacro, GlslMacroKind, GlslTemplate, GlslTexture};
+
+/// Progress of reading pending GL program links.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProgramLinks {
+    /// Programs whose link finished and was read by this call.
+    pub read: usize,
+    /// Programs still linking on background threads.
+    pub linking: usize,
+}
 pub mod api {
     #[cfg(dx12)]
     pub use super::dx12::Api as Dx12;

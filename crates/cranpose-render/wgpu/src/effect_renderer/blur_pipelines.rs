@@ -86,7 +86,7 @@ pub(super) struct BlurPipelines {
 impl BlurPipelines {
     pub(super) fn new(
         shader: SharedShader,
-        compiler: &PipelineCompiler,
+        compiler: PipelineCompiler,
         pipeline_cache: Option<wgpu::PipelineCache>,
         recorder: PipelineRecorder,
         surface_format: wgpu::TextureFormat,
@@ -98,7 +98,7 @@ impl BlurPipelines {
             downsamples: BLUR_DOWNSAMPLE_LABELS.map(|labels| labels.map(FixedPipeline::new)),
             mean: FixedPipeline::new("effect/mean"),
             families_queued: Cell::new(0),
-            compiler: compiler.paced(adapter_backend),
+            compiler,
             pipeline_cache,
             recorder,
             surface_format,

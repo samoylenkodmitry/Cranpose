@@ -42,23 +42,38 @@ jobs:
   # Each fork depends on the one before it.
   publish_forks:
     name: Publish the wgpu forks
-    runs-on: [self-hosted, macOS, ARM64, recent-repo]
+    runs-on: [self-hosted, cranpose-heavy]
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           persist-credentials: false
+      - id: checkout_retry_1
+        if: steps.checkout.outcome != 'success'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - id: checkout_retry_2
+        if: steps.checkout.outcome != 'success' && steps.checkout_retry_1.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - name: Configure machine-local cache paths
+        env:
+          RUNNER_NAME: ${{ runner.name }}
+          RUNNER_OS: ${{ runner.os }}
+        run: scripts/ci/android_env.sh
       - name: Provision the pinned Rust toolchain
         run: |
-          # $HOME is not reliable here: actions/checkout temporarily overrides
-          # it, so resolve the account's real home instead.
-          real_home="$(eval echo "~$(id -un)")"
-          export PATH="$real_home/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-          echo "$real_home/.cargo/bin" >> "$GITHUB_PATH"
-          scripts/ci/install_toolchains.sh
+          scripts/ci/provision_toolchain.sh
           rustc --version
       - name: Publish upstream forks (skip existing versions)
         env:
@@ -91,17 +106,31 @@ jobs:
 
   sync_versions:
     name: Sync versions with tag
-    runs-on: [self-hosted, macOS, ARM64, recent-repo]
+    runs-on: [self-hosted, cranpose-heavy]
     needs: publish_forks
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
     permissions:
+      actions: read
       contents: write
     outputs:
       should_publish: ${{ steps.sync.outputs.should_publish }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: checkout_retry_1
+        if: steps.checkout.outcome != 'success'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: checkout_retry_2
+        if: steps.checkout.outcome != 'success' && steps.checkout_retry_1.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       # The semver gate builds every published crate twice. The runner's own
@@ -123,77 +152,13 @@ jobs:
           TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           IS_TAG_PUSH: ${{ github.event_name == 'push' }}
-        run: |
-          set -euo pipefail
-          tag="${TAG_NAME}"
-          tag_shape='^v[0-9]+\.[0-9]+\.[0-9]+$'
-          if [[ ! "$tag" =~ $tag_shape ]]; then
-            echo "Malformed release tag '$tag': expected the shape v<major>.<minor>.<patch>, as in v0.1.132" >&2
-            exit 1
-          fi
-          git fetch origin "$DEFAULT_BRANCH"
-          git checkout "$DEFAULT_BRANCH"
-
-          tag_commit="$(git rev-list -n 1 "$tag")"
-          branch_commit="$(git rev-parse HEAD)"
-          if [[ "$IS_TAG_PUSH" == "true" && "$tag_commit" != "$branch_commit" ]]; then
-            echo "Tag $tag must be created from $DEFAULT_BRANCH HEAD." >&2
-            exit 1
-          fi
-
-          previous="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
-          cargo xtask bump-release-version "$tag"
-
-          # A patch release must keep every published crate's API (docs/release.md).
-          # A rerun of a tag that main already carries has nothing to compare.
-          if [[ "$previous" != "${tag#v}" ]]; then
-            cargo semver-checks --version 2>/dev/null | grep -qx "cargo-semver-checks 0.51.0" \
-              || cargo install --locked cargo-semver-checks --version 0.51.0
-            scripts/ci/semver_gate.sh "$previous"
-          fi
-
-          # Do not update the isolated crates.io consumer before publishing.
-          # At this point the tagged version does not exist in the registry;
-          # suppressing that resolver failure and rewriting lockfile version
-          # strings would leave stale checksums. Update the isolated demo only
-          # after every crate in this release is available on crates.io.
-
-          if git diff --quiet; then
-            echo "No version changes needed for ${tag}."
-          elif [[ "$IS_TAG_PUSH" == "true" ]]; then
-            # A bare web-UI tag on an unbumped main is the NORMAL release
-            # flow: land the bump on the default branch and move the tag
-            # onto it so the tag tree matches the published crates. Pushes
-            # made with GITHUB_TOKEN do not retrigger workflows, so the
-            # moved tag cannot recurse into a second Publish run.
-            git diff --stat -- Cargo.toml Cargo.lock
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            # A runner whose git carries commit.gpgsign=true makes this bot
-            # commit reach for a human's key: gpg launches pinentry, nobody is
-            # there to answer it, and the release stops at "gpg: signing
-            # failed: Operation cancelled". The bot has no key and wants none.
-            git config commit.gpgsign false
-            git add Cargo.toml Cargo.lock
-            git commit -m "release: ${tag} [skip ci]"
-            if ! git push origin "HEAD:$DEFAULT_BRANCH"; then
-              echo "$DEFAULT_BRANCH moved while preparing ${tag}; re-tag from the new HEAD." >&2
-              exit 1
-            fi
-            git tag -f "$tag" HEAD
-            git push origin -f "refs/tags/$tag"
-            echo "Landed release metadata for ${tag} on $DEFAULT_BRANCH and moved the tag."
-          else
-            git diff -- Cargo.toml Cargo.lock
-            echo "$DEFAULT_BRANCH must already contain the release metadata for ${tag} for a manual dispatch." >&2
-            exit 1
-          fi
-
-          echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/ci/release_sync.sh
 
   publish:
     name: Publish to crates.io
-    runs-on: [self-hosted, macOS, ARM64, recent-repo]
+    runs-on: [self-hosted, cranpose-heavy]
     needs: sync_versions
     if: needs.sync_versions.outputs.should_publish == 'true'
     defaults:
@@ -204,35 +169,45 @@ jobs:
     steps:
       # The tag, not the branch.
       #
-      # `sync_versions` lands the version bump on the default branch and moves
-      # the tag onto it, so for a moment the tag and the branch are the same
-      # commit -- and checking out the branch worked for as long as nothing
-      # else landed in that moment. v0.1.139 failed with "Tag v0.1.139 does
-      # not point to HEAD" because a pull request merged between the two jobs,
-      # which is not a rare accident: every release races every merge.
-      #
-      # What this job must publish is the tree the tag names. That is true
-      # whatever main does next.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # `sync_versions` builds the version bump on top of the exact tagged
+      # commit and moves the tag onto it, while landing the metadata on the
+      # default branch even when main moved. What this job must publish is the
+      # tree the tag names. That is true whatever main does next.
+      - id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           persist-credentials: false
+      - id: checkout_retry_1
+        if: steps.checkout.outcome != 'success'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - id: checkout_retry_2
+        if: steps.checkout.outcome != 'success' && steps.checkout_retry_1.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - name: Configure machine-local cache paths
+        env:
+          RUNNER_NAME: ${{ runner.name }}
+          RUNNER_OS: ${{ runner.os }}
+        run: scripts/ci/android_env.sh
       - name: Provision the pinned Rust toolchain
         run: |
-          # $HOME is not reliable here: actions/checkout temporarily overrides
-          # it, so resolve the account's real home instead.
-          real_home="$(eval echo "~$(id -un)")"
-          export PATH="$real_home/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-          echo "$real_home/.cargo/bin" >> "$GITHUB_PATH"
-          # Named step so the pinned toolchain's first-use download shows up
-          # here rather than inside whichever cargo step ran first.
-          scripts/ci/install_toolchains.sh
+          scripts/ci/provision_toolchain.sh
           rustc --version
 
       - name: Verify tag and workspace versions
         run: |
-          git fetch --tags origin
+          scripts/ci/git_retry.sh fetch --tags origin
           tag_commit="$(git rev-list -n 1 "$TAG_NAME")"
           head_commit="$(git rev-parse HEAD)"
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$tag_commit" != "$head_commit" ]; then
@@ -275,7 +250,7 @@ jobs:
 
   bump_isolated_demo:
     name: Point isolated demo at the release
-    runs-on: [self-hosted, macOS, ARM64, recent-repo]
+    runs-on: [self-hosted, cranpose-heavy]
     needs: publish
     defaults:
       run:
@@ -286,20 +261,33 @@ jobs:
       TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.event.repository.default_branch }}
+      - id: checkout_retry_1
+        if: steps.checkout.outcome != 'success'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.repository.default_branch }}
+      - id: checkout_retry_2
+        if: steps.checkout.outcome != 'success' && steps.checkout_retry_1.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Configure machine-local cache paths
+        env:
+          RUNNER_NAME: ${{ runner.name }}
+          RUNNER_OS: ${{ runner.os }}
+        run: scripts/ci/android_env.sh
       - name: Provision the pinned Rust toolchain
         run: |
-          # $HOME is not reliable here: actions/checkout temporarily overrides
-          # it, so resolve the account's real home instead.
-          real_home="$(eval echo "~$(id -un)")"
-          export PATH="$real_home/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-          echo "$real_home/.cargo/bin" >> "$GITHUB_PATH"
-          # Named step so the pinned toolchain's first-use download shows up
-          # here rather than inside whichever cargo step ran first.
-          scripts/ci/install_toolchains.sh
+          scripts/ci/provision_toolchain.sh
           rustc --version
 
       # apps/isolated-demo is the canary that proves a release is consumable
@@ -350,12 +338,21 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git config commit.gpgsign false
+          git config push.followTags false
+          git config core.hooksPath /dev/null
           git add apps/isolated-demo
           git commit -m "chore: point isolated demo at ${TAG_NAME}"
           # Pushes made with GITHUB_TOKEN do not retrigger workflows, so this
           # cannot recurse into another Publish run.
-          git pull --rebase origin "$DEFAULT_BRANCH"
-          git push origin "HEAD:$DEFAULT_BRANCH"
+          for attempt in 1 2 3 4 5; do
+            scripts/ci/git_retry.sh pull --rebase origin "$DEFAULT_BRANCH"
+            if scripts/ci/git_retry.sh push origin "HEAD:$DEFAULT_BRANCH"; then
+              exit 0
+            fi
+            echo "$DEFAULT_BRANCH moved while pushing isolated demo bump (attempt ${attempt}/5); retrying..." >&2
+          done
+          echo "Failed to land isolated demo bump for ${TAG_NAME} after 5 attempts." >&2
+          exit 1
 
       # Bumping the version only claims the release is consumable. Building
       # proves it, and this is the one place it can be proved: apps/isolated-demo

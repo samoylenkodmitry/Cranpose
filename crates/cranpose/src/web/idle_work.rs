@@ -28,11 +28,21 @@ const TIMEOUT_IDLE_BUDGET: Duration = Duration::from_millis(12);
 // GPU process to link the last one looks again, as Chrome's longest idle
 // period comes again.
 const TIMEOUT_BUILD_POLL_MS: i32 = 50;
+// Shorter poll while placeholders wait for a parallel GL link to finish.
+const TIMEOUT_DEMANDED_POLL_MS: i32 = 16;
+
+#[derive(Clone, Copy)]
+enum IdleResume {
+    IdleCallback,
+    Timeout,
+}
 
 pub(crate) struct IdleWork {
     app: Weak<RefCell<AppShell<WebRenderer>>>,
     // Whether the page has asked for its next frame.
     frame_pending: Rc<Cell<bool>>,
+    // Asks the browser for the next frame once a demanded pipeline lands.
+    request_frame: Rc<dyn Fn()>,
     // Whether the app asked for nothing at its last frame's end: no frame,
     // no update and no timed event, so no animation waits behind a build.
     stands_still: Cell<bool>,
@@ -43,10 +53,12 @@ impl IdleWork {
     pub(crate) fn new(
         app: &Rc<RefCell<AppShell<WebRenderer>>>,
         frame_pending: &Rc<Cell<bool>>,
+        request_frame: &Rc<dyn Fn()>,
     ) -> Rc<Self> {
         Rc::new(Self {
             app: Rc::downgrade(app),
             frame_pending: Rc::clone(frame_pending),
+            request_frame: Rc::clone(request_frame),
             stands_still: Cell::new(false),
             queued: Cell::new(false),
         })
@@ -85,11 +97,15 @@ impl IdleWork {
             let builds_wait = this.run(Instant::now() + remaining);
             // A list or a build still waiting gets the next idle period; a
             // timeout runs passes only after a frame, whose start bounds it.
-            if (builds_wait || this.has_prefetch_work())
-                && !this.queued.replace(true)
-                && let Some(window) = super::frame_host::window()
-                && !this.ask_idle_period(&window)
-            {
+            if (builds_wait || this.has_prefetch_work()) && !this.queued.replace(true) {
+                if builds_wait && this.wait_for_background_compiles(IdleResume::IdleCallback) {
+                    return;
+                }
+                if let Some(window) = super::frame_host::window()
+                    && this.ask_idle_period(&window)
+                {
+                    return;
+                }
                 this.queued.set(false);
             }
         });
@@ -108,11 +124,20 @@ impl IdleWork {
         let this = Rc::clone(self);
         let timeout = Closure::once_into_js(move || {
             let started = frame_started.unwrap_or_else(Instant::now);
-            if this.run(started + TIMEOUT_IDLE_BUDGET)
-                && !this.queued.replace(true)
-                && let Some(window) = super::frame_host::window()
-            {
-                this.ask_timeout(&window, TIMEOUT_BUILD_POLL_MS, None);
+            if this.run(started + TIMEOUT_IDLE_BUDGET) && !this.queued.replace(true) {
+                if this.wait_for_background_compiles(IdleResume::Timeout) {
+                    return;
+                }
+                if let Some(window) = super::frame_host::window() {
+                    let delay_ms = if this.awaits_pipelines() {
+                        TIMEOUT_DEMANDED_POLL_MS
+                    } else {
+                        TIMEOUT_BUILD_POLL_MS
+                    };
+                    this.ask_timeout(&window, delay_ms, None);
+                } else {
+                    this.queued.set(false);
+                }
             }
         });
         if window
@@ -141,8 +166,54 @@ impl IdleWork {
         let builds_wait = self.stands_still.get()
             && !self.frame_pending.get()
             && app.renderer().build_while_idle();
+        if app.renderer().needs_frame_warmup() {
+            (self.request_frame)();
+            self.stands_still.set(false);
+            return false;
+        }
         self.stands_still.set(builds_wait);
         builds_wait
+    }
+
+    // Waits on in-flight WebGPU background compiles so the next idle step runs
+    // as soon as the browser finishes instead of polling on a timer.
+    fn wait_for_background_compiles(self: &Rc<Self>, resume: IdleResume) -> bool {
+        #[cfg(feature = "renderer-wgpu")]
+        if let Some(future) = self.app.upgrade().and_then(|app| {
+            let mut app = app.try_borrow_mut().ok()?;
+            app.renderer()
+                .as_wgpu()?
+                .try_device()?
+                .when_background_compiles_idle()
+        }) {
+            let this = Rc::clone(self);
+            wasm_bindgen_futures::spawn_local(async move {
+                future.await;
+                if !this.stands_still.get() && !this.has_prefetch_work() {
+                    this.queued.set(false);
+                    return;
+                }
+                let Some(window) = super::frame_host::window() else {
+                    this.queued.set(false);
+                    return;
+                };
+                if matches!(resume, IdleResume::IdleCallback) && this.ask_idle_period(&window) {
+                    return;
+                }
+                this.ask_timeout(&window, 0, None);
+            });
+            return true;
+        }
+        #[cfg(not(feature = "renderer-wgpu"))]
+        let _ = resume;
+        false
+    }
+
+    fn awaits_pipelines(&self) -> bool {
+        self.app.upgrade().is_some_and(|app| {
+            app.try_borrow_mut()
+                .is_ok_and(|mut app| app.renderer().awaits_pipelines())
+        })
     }
 
     fn has_prefetch_work(&self) -> bool {

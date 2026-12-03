@@ -14,12 +14,13 @@ use std::{
     time::Duration,
 };
 
-use cranpose::{ExternalSurface, MutableState, mutableStateOf};
+use cranpose::{ExternalSurface, ImageBitmap, MutableState, mutableStateOf};
 use cranpose_core::CompositionLocal;
 
 mod carry_snap;
 #[cfg(any(test, headset))]
 pub(crate) mod field_dock;
+mod images;
 mod panel_slot;
 mod surface_delivery;
 mod surface_placement;
@@ -27,8 +28,8 @@ mod surface_placement;
 #[cfg(any(test, headset))]
 pub(crate) use panel_slot::FacePlace;
 pub(crate) use panel_slot::{
-    Mobility, PanelKind, PanelSlot, Ride, Shape, SurfaceKey, SurfaceOrigin, SurfacePicture,
-    TrackedSpace,
+    ImagePicture, Mobility, PanelKind, PanelSlot, Ride, Shape, SurfaceKey, SurfaceOrigin,
+    SurfacePicture, TrackedSpace,
 };
 
 #[cfg(any(test, headset))]
@@ -230,6 +231,8 @@ struct Entry {
     dock: Dock,
     // Surface fields set through `SurfacePlacement`, kept across later recompositions.
     placed: SurfaceUpdate,
+    // For a static image panel: the bitmap whose pixels upload once to the panel's swapchain.
+    image: Option<ImageBitmap>,
 }
 
 // The place of a panel in a following subspace.
@@ -244,7 +247,7 @@ impl Entry {
     fn under(&self) -> Option<u64> {
         match self.slot.kind {
             PanelKind::Volume { under, .. } => under,
-            PanelKind::Content | PanelKind::Surface(..) => None,
+            PanelKind::Content | PanelKind::Surface(..) | PanelKind::Image(..) => None,
         }
     }
 
@@ -581,6 +584,7 @@ impl Space {
                     input: [SurfaceInput::default(); 2],
                     dock: Dock::Free,
                     placed: Default::default(),
+                    image: None,
                 });
                 (entries.len() - 1, true)
             }

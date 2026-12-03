@@ -244,6 +244,73 @@ async function pressCounts() {
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
+// On WebGPU, opening Liquid UI while its shaders compile in the background must
+// draw placeholders without spinning redraws, then replace them once compiled.
+async function liquidPlaceholdersWhileCompiling() {
+    const start = cdp.logs.length;
+    const errors = [];
+    await open("", "webgpu");
+    await cdp.until(ENABLE_MIRROR);
+    const liquidTab = `[...document.querySelectorAll('[data-cranpose-node]')].find(n => (n.getAttribute('aria-label') || n.textContent || '').trim() === 'Liquid UI')`;
+    await cdp.until(`!!(${liquidTab})`);
+    await cdp.evaluate(`(() => {
+        window.__heldPipelines = 0;
+        window.__resolvedPipelines = 0;
+        window.__submitsDuringCompile = 0;
+        window.__compiling = false;
+        const origAsync = GPUDevice.prototype.createRenderPipelineAsync;
+        GPUDevice.prototype.createRenderPipelineAsync = function(desc) {
+            const pending = origAsync.call(this, desc);
+            const label = desc?.label || '';
+            if (label.includes('RuntimeShader') || label.includes('Blur') || label.includes('Mean')) {
+                window.__heldPipelines++;
+                window.__compiling = true;
+                return pending.then(pipe => new Promise(resolve => setTimeout(() => {
+                    window.__resolvedPipelines++;
+                    if (window.__resolvedPipelines >= window.__heldPipelines) window.__compiling = false;
+                    resolve(pipe);
+                }, 400)));
+            }
+            return pending;
+        };
+        const origSubmit = GPUQueue.prototype.submit;
+        GPUQueue.prototype.submit = function(commandBuffers) {
+            if (window.__compiling) window.__submitsDuringCompile++;
+            return origSubmit.call(this, commandBuffers);
+        };
+    })()`);
+    const [x, y] = await cdp.evaluate(`(() => {
+        const rect = (${liquidTab}).getBoundingClientRect();
+        return [rect.left + rect.width / 2, rect.top + rect.height / 2];
+    })()`);
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+        await cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+    }
+    await pause(150);
+    const stubPng = (await cdp.send("Page.captureScreenshot", { format: "png" })).data;
+    const during = await cdp.evaluate(`({
+        held: window.__heldPipelines,
+        resolved: window.__resolvedPipelines,
+        submits: window.__submitsDuringCompile,
+    })`);
+    await cdp.until("window.__heldPipelines > 0 && window.__resolvedPipelines >= window.__heldPipelines", 10000);
+    await pause(300);
+    const finalPng = (await cdp.send("Page.captureScreenshot", { format: "png" })).data;
+    const after = await cdp.evaluate(`({
+        held: window.__heldPipelines,
+        resolved: window.__resolvedPipelines,
+        submits: window.__submitsDuringCompile,
+    })`);
+    await leave();
+    if (during.held === 0) errors.push("Liquid UI started no async shader/blur compiles");
+    if (during.submits > 3) errors.push(`Liquid UI spun ${during.submits} submits while shaders compiled`);
+    if (stubPng === finalPng) errors.push("Liquid UI did not replace its placeholder frame after shaders compiled");
+    errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
+    results.push({ page: "(liquid-placeholders)", errors, console: cdp.logs.slice(start) });
+    console.log(`${errors.length ? "FAIL" : "ok  "} (liquid-placeholders) held=${during.held} submits=${during.submits} resolved=${after.resolved}`);
+    for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
+}
+
 // Prints each distinct error once in full, with the pages that showed it.
 function printErrors() {
     const pages = new Map();
@@ -277,6 +344,7 @@ try {
     assert.ok(pages, "the default page did not start, so the demo's page list is unknown");
     for (const [index, query] of pages.entries()) await visit(query, index + 1);
     await pressCounts();
+    if (backend === "webgpu") await liquidPlaceholdersWhileCompiling();
     if (backend === "gl") await sameAsWebGpu();
     await deviceLoss();
     const failed = results.filter(result => result.errors.length);

@@ -151,11 +151,7 @@ impl Drop for AppContextScope {
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl AppContext {
-    pub fn new() -> Rc<Self> {
-        Self::new_with_density(1.0, None)
-    }
-
-    pub fn new_with_density(density: f32, runtime: Option<RuntimeHandle>) -> Rc<Self> {
+    pub(super) fn new_inner(density: f32, runtime: Option<RuntimeHandle>) -> Rc<Self> {
         let id = next_app_context_id();
         let context = Rc::new(Self {
             id,

@@ -6,7 +6,7 @@ use std::{cell::RefCell, fmt, rc::Rc};
 
 use cranpose_core::{MemoryApplier, NodeError, NodeId};
 use cranpose_foundation::SemanticsConfiguration;
-use cranpose_ui_graphics::{ProjectiveTransform, layer_transform::laid_out_transform_to_window};
+use cranpose_ui_graphics::ProjectiveTransform;
 
 use super::{SemanticsRole, SemanticsText};
 #[cfg(feature = "inspection")]
@@ -132,6 +132,18 @@ impl fmt::Debug for LayoutNodeKind {
     }
 }
 
+pub(super) fn apply_parent_transform(
+    top_left: Point,
+    own_offset: Point,
+    parent_transform: Option<ProjectiveTransform>,
+) -> Point {
+    let shifted = Point {
+        x: top_left.x + own_offset.x,
+        y: top_left.y + own_offset.y,
+    };
+    parent_transform.map_or(shifted, |transform| transform.map_point(shifted))
+}
+
 pub(super) fn snapshot_node_data(
     applier: &mut MemoryApplier,
     node_id: NodeId,
@@ -151,16 +163,7 @@ pub(super) fn snapshot_node_data(
         ..
     } = info;
 
-    let window_transform = modifier_slices
-        .graphics_layer()
-        .map_or(parent_transform, |layer| {
-            laid_out_transform_to_window(
-                parent_transform,
-                top_left,
-                modifier_slices.layer_bounds(size),
-                &layer,
-            )
-        });
+    let window_transform = modifier_slices.transform_to_window(parent_transform, top_left, size);
     modifier_slices.publish_window_geometry(top_left, window_transform, size);
 
     let data = LayoutNodeData {

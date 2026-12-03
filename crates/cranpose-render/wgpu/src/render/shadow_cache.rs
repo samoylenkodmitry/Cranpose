@@ -10,11 +10,11 @@ use super::{expand_rect, mask_rect};
 use crate::{
     capture_hash::{CaptureWindow, hash_shadow_casters},
     effect_renderer::RoundedCompositeMask,
-    frame::StandInPixels,
     geometry::{DevicePixelBounds, anchored_device_rect, offscreen_byte_size},
     gpu_stats::FrameStats,
     idle_pool::IDLE_FRAMES,
     offscreen::OffscreenTarget,
+    pending_pipelines::{DeferredFills, RetainedPixels},
     scene::{CompositorScene, DrawOp, DrawOpKind, RunDraw, ShadowDraw, SnapAnchor, TextDraw},
 };
 
@@ -39,7 +39,7 @@ struct CachedShadowSurface {
     byte_size: u64,
     // The last frame that drew the surface.
     used: u64,
-    pixels: StandInPixels,
+    pixels: RetainedPixels,
 }
 
 // The surface a text's shadow drew last and the frame that drew it.
@@ -60,6 +60,7 @@ pub(super) struct ShadowSurfaces {
     bytes: u64,
     frame: u64,
     interim_reads: u64,
+    interim_entries: usize,
 }
 
 impl ShadowSurfaces {
@@ -70,6 +71,7 @@ impl ShadowSurfaces {
             bytes: 0,
             frame: 0,
             interim_reads: 0,
+            interim_entries: 0,
         }
     }
 
@@ -77,17 +79,23 @@ impl ShadowSurfaces {
         self.interim_reads
     }
 
+    pub(super) fn has_interim(&self) -> bool {
+        self.interim_entries > 0
+    }
+
     pub(super) fn get(
         &mut self,
         key: &ShadowSurfaceCacheKey,
         owner: Option<NodeId>,
-    ) -> Option<&Rc<OffscreenTarget>> {
+    ) -> Option<(Rc<OffscreenTarget>, RetainedPixels)> {
         let frame = self.frame;
         let cached = self.cache.get_mut(key)?;
         cached.used = frame;
-        if cached.pixels == StandInPixels::Interim {
+        if cached.pixels.is_interim() {
             self.interim_reads += 1;
         }
+        let target = Rc::clone(&cached.target);
+        let pixels = cached.pixels.clone();
         if let Some(owner) = owner {
             self.owners.push(
                 owner,
@@ -97,7 +105,7 @@ impl ShadowSurfaces {
                 },
             );
         }
-        Some(&cached.target)
+        Some((target, pixels))
     }
 
     // Keeps `target` for `key`, evicting the least recently drawn surfaces
@@ -109,7 +117,7 @@ impl ShadowSurfaces {
         key: ShadowSurfaceCacheKey,
         target: Rc<OffscreenTarget>,
         owner: Option<NodeId>,
-        pixels: StandInPixels,
+        pixels: RetainedPixels,
     ) -> Option<Rc<OffscreenTarget>> {
         let used = self.frame;
         // The push hands back the owner's earlier entry, or the least recently
@@ -130,7 +138,10 @@ impl ShadowSurfaces {
             let Some((_, evicted)) = self.cache.pop_lru() else {
                 break;
             };
-            self.bytes = self.bytes.saturating_sub(evicted.byte_size);
+            self.account_removed(&evicted);
+        }
+        if pixels.is_interim() {
+            self.interim_entries += 1;
         }
         let cached = CachedShadowSurface {
             target,
@@ -139,10 +150,17 @@ impl ShadowSurfaces {
             pixels,
         };
         if let Some((_, replaced)) = self.cache.push(key, cached) {
-            self.bytes = self.bytes.saturating_sub(replaced.byte_size);
+            self.account_removed(&replaced);
         }
         self.bytes = self.bytes.saturating_add(byte_size);
         replaced
+    }
+
+    fn account_removed(&mut self, removed: &CachedShadowSurface) {
+        self.bytes = self.bytes.saturating_sub(removed.byte_size);
+        if removed.pixels.is_interim() {
+            self.interim_entries = self.interim_entries.saturating_sub(1);
+        }
     }
 
     // Drops the surface under `key` unless this frame drew it.
@@ -151,7 +169,7 @@ impl ShadowSurfaces {
             return None;
         }
         let removed = self.cache.pop(key)?;
-        self.bytes = self.bytes.saturating_sub(removed.byte_size);
+        self.account_removed(&removed);
         Some(removed.target)
     }
 
@@ -179,14 +197,26 @@ impl ShadowSurfaces {
             let Some((_, idle)) = self.cache.pop_lru() else {
                 break;
             };
-            self.bytes = self.bytes.saturating_sub(idle.byte_size);
+            self.account_removed(&idle);
         }
     }
 
-    pub(super) fn clear(&mut self) {
-        self.cache.clear();
-        self.owners.clear();
-        self.bytes = 0;
+    // Releases only the interim blurred shadows whose awaited pipelines landed.
+    pub(super) fn drop_landed(&mut self, deferred: DeferredFills) {
+        if self.interim_entries == 0 {
+            return;
+        }
+        let ready: Vec<ShadowSurfaceCacheKey> = self
+            .cache
+            .iter()
+            .filter(|(_, cached)| cached.pixels.ready_to_replace(deferred))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in ready {
+            if let Some(removed) = self.cache.pop(&key) {
+                self.account_removed(&removed);
+            }
+        }
     }
 }
 

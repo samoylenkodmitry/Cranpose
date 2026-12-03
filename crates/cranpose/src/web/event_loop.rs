@@ -11,6 +11,7 @@ use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 #[cfg(feature = "renderer-wgpu")]
 use super::backend_host::BackendStart;
 use super::{
+    accessibility_options::initial_display_scale,
     backend_host::{
         CanvasMetrics, WebReshapeTarget, build_presenter, start_backend, unpack_started,
     },
@@ -553,13 +554,13 @@ pub async fn run(
     // list leaves them the items beyond its viewport that its scroll does
     // not soon reach.
     cranpose_ui::set_idle_prefetch_passes(true);
-    let app = Rc::new(RefCell::new(AppShell::new_with_size_and_density(
+    let app = Rc::new(RefCell::new(AppShell::new_with_display_scale(
         unpacked.renderer,
         default_root_key(),
         content,
         (unpacked.actual_width, unpacked.actual_height),
         (css_width as f32, css_height as f32),
-        unpacked.effective_scale as f32,
+        initial_display_scale(&window, unpacked.effective_scale as f32),
     )));
     app.borrow_mut()
         .set_semantics_enabled(settings.web_accessibility_on_start);
@@ -654,7 +655,7 @@ pub async fn run(
     let mut webviews = super::webview::BrowserViews::default();
     #[cfg(feature = "webview")]
     let webview_canvas = canvas.clone();
-    let idle_work = super::idle_work::IdleWork::new(&app, &frame_pending);
+    let idle_work = super::idle_work::IdleWork::new(&app, &frame_pending, &request_frame);
 
     *render_loop.borrow_mut() = Some(Closure::wrap(Box::new(move || {
         let frame_started_at = web_time::Instant::now();

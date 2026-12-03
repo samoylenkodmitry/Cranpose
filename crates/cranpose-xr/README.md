@@ -105,7 +105,7 @@ SpatialPanel(
 );
 ```
 
-A panel inside a `SpatialCurvedRow` has no corner handle.
+A curved panel keeps its corner handle on its cylinder and drags along the arc.
 
 A `Subspace` stands a meter ahead of where the head was when the app started. A
 `FollowingSubspace(FollowTarget::View(FollowMode::Snap(TrackedDimensions::TranslationAndYaw)), ...)`
@@ -193,7 +193,9 @@ draws the panels with premultiplied alpha. A 40 by 40 dp panel with `rounded_cor
 circle.
 
 A `SpatialCurvedRow` bends the panels inside it around the viewer, as a cylinder layer of the
-compositor. `local_spatial_environment()` gives the app the room around its panels: where the
+compositor. `SubspaceModifier::curved(radius)` bends a single `SpatialPanel` or
+`SpatialExternalSurface` onto a cylinder of `radius` dp around the viewer.
+`local_spatial_environment()` gives the app the room around its panels: where the
 headset has passthrough, `set_preferred_passthrough_opacity(Some(1.0))` shows it. Check
 `local_spatial_capabilities().current().is_passthrough_control_enabled()` first.
 
@@ -824,6 +826,12 @@ A panel that one hand carries or resizes by its handle has no handle for the oth
 first lets go. The other hand presses, drags and scrolls on any panel meanwhile, also on the panel
 that the first hand carries. A hand that the runtime stops tracking lets its presses go, and the
 other hand goes on.
+
+`XrFrame::handle(hand)` reports what each hand's pointer is doing with a move or resize handle in
+this frame as `Option<HandleState>`: `Hovered` while its ray points at a handle, `Pressed` from
+the trigger or pinch press before the hand moves past the drag slop, and `Carrying` or `Resizing`
+once the panel moves or resizes until release (`HandleState::is_held` is true for the three held
+states). The other hand's state stays independent.
 
 The ids are `PointerId(1)` for the left hand and `PointerId(2)` for the right hand. `PointerId(0)`
 stays with the window's own mouse or finger. A surface or a volume gives its callback the events of

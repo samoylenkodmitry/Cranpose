@@ -290,6 +290,17 @@ impl SegmentTransform {
         self == Self::IDENTITY
     }
 
+    pub(crate) fn bits(self) -> [u32; 6] {
+        [
+            self.linear[0].to_bits(),
+            self.linear[1].to_bits(),
+            self.linear[2].to_bits(),
+            self.linear[3].to_bits(),
+            self.translation[0].to_bits(),
+            self.translation[1].to_bits(),
+        ]
+    }
+
     /// `self` applied first, then `outer`.
     pub(crate) fn then(self, outer: Self) -> Self {
         Self {

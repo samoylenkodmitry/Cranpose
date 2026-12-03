@@ -182,22 +182,54 @@ fn bind_varying(
 }
 
 impl super::Device {
-    /// Reads the link of every program whose link no submission read yet,
-    /// and returns whether there was one. Each read waits for the GPU to
-    /// reach that program's link; called once it has, between frames, the
-    /// reads cost only their replies there instead of in the first frame
-    /// that draws with the programs. In Chrome on a Huawei Mate 20 X that
-    /// frame read 22 links built ahead of it in 113 ms.
-    pub fn read_program_links(&self) -> bool {
+    /// Reads the link of every program whose link no submission read yet.
+    /// When the context supports `KHR_parallel_shader_compile`, programs still
+    /// linking on background threads are left unread instead of blocking the
+    /// caller, and counted in [`crate::ProgramLinks::linking`].
+    pub fn read_program_links(&self) -> crate::ProgramLinks {
         if self.shared.unread_links.load(Ordering::Relaxed) == 0 {
-            return false;
+            return crate::ProgramLinks::default();
         }
+        let mode = if self.has_parallel_shader_compile() {
+            LinkReadMode::NonBlocking
+        } else {
+            LinkReadMode::Blocking
+        };
         let gl = &self.shared.context.lock();
+        let mut progress = crate::ProgramLinks::default();
         for program in self.shared.program_cache.lock().values().flatten() {
             // SAFETY: the context is current while `gl` holds its lock.
-            drop(unsafe { program.read_link(gl, &self.shared.unread_links) });
+            match unsafe { program.try_read_link(gl, &self.shared.unread_links, mode) } {
+                LinkStatus::Ready => {}
+                LinkStatus::Linking => progress.linking += 1,
+                LinkStatus::JustFinished => progress.read += 1,
+            }
         }
-        true
+        progress
+    }
+
+    /// Whether the GL context supports non-blocking link completion checks
+    /// (`KHR_parallel_shader_compile` / `ARB_parallel_shader_compile`).
+    pub fn has_parallel_shader_compile(&self) -> bool {
+        self.shared
+            .private_caps
+            .contains(PrivateCapabilities::PARALLEL_SHADER_COMPILE)
+    }
+
+    /// Whether `pipeline` can draw without stalling on a background link.
+    /// Always `true` when the context lacks parallel shader compilation.
+    pub fn render_pipeline_is_ready(&self, pipeline: &super::RenderPipeline) -> bool {
+        if !self.has_parallel_shader_compile() || pipeline.inner.is_linked() {
+            return true;
+        }
+        let gl = &self.shared.context.lock();
+        // SAFETY: the context is current while `gl` holds its lock.
+        unsafe {
+            pipeline
+                .inner
+                .try_read_link(gl, &self.shared.unread_links, LinkReadMode::NonBlocking)
+                != LinkStatus::Linking
+        }
     }
 
     /// Result of `gl.get_parameter_i32_slice(glow::MAX_VIEWPORT_DIMS, ...)`,
@@ -831,7 +863,51 @@ impl PendingLink {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LinkReadMode {
+    Blocking,
+    NonBlocking,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LinkStatus {
+    Ready,
+    Linking,
+    JustFinished,
+}
+
 impl super::PipelineInner {
+    pub(super) fn is_linked(&self) -> bool {
+        self.link.lock().pending.is_none()
+    }
+
+    /// Attempts to read the program's link once. Under
+    /// [`LinkReadMode::NonBlocking`], checks `COMPLETION_STATUS_KHR` first and
+    /// returns [`LinkStatus::Linking`] without blocking if the driver is still
+    /// linking in the background.
+    pub(super) unsafe fn try_read_link(
+        &self,
+        gl: &glow::Context,
+        unread: &AtomicUsize,
+        mode: LinkReadMode,
+    ) -> LinkStatus {
+        let mut link = self.link.lock();
+        if link.pending.is_none() {
+            return LinkStatus::Ready;
+        }
+        if mode == LinkReadMode::NonBlocking
+            && !unsafe { gl.get_program_completion_status(self.program) }
+        {
+            return LinkStatus::Linking;
+        }
+        if let Some(pending) = link.pending.take() {
+            unread.fetch_sub(1, Ordering::Relaxed);
+            link.linked = Some(Arc::new(unsafe { pending.finish(gl, self.program) }));
+            return LinkStatus::JustFinished;
+        }
+        LinkStatus::Ready
+    }
+
     /// Reads the program's link once, when a submission first uses it.
     /// `unread` counts the programs whose link no command read yet.
     pub(super) unsafe fn read_link(

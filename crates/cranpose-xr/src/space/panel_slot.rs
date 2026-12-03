@@ -41,6 +41,17 @@ pub(crate) struct SurfacePicture {
     pub(crate) origin: SurfaceOrigin,
 }
 
+// How the compositor shows a static image panel: its bitmap identity, native pixel size, whether
+// every pixel is opaque, how the compositor samples it and whether it sharpens it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ImagePicture {
+    pub(crate) bitmap_id: u64,
+    pub(crate) size: [u32; 2],
+    pub(crate) opaque: bool,
+    pub(crate) sampling: SuperSamplingPattern,
+    pub(crate) sharpening: Sharpening,
+}
+
 // What a panel shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PanelKind {
@@ -49,6 +60,9 @@ pub(crate) enum PanelKind {
     // A surface that another producer writes into, and how the compositor shows its picture. It
     // has no part of the atlas, and no composition: a ray stops on it and presses nothing.
     Surface(SurfacePicture),
+    // A static bitmap uploaded once to its own swapchain at native resolution, with no room in the
+    // atlas. A ray stops on it and delivers pointer events when the composable registers a sink.
+    Image(ImagePicture),
     // 3D content that the scene of the volumes draws. The panel's pose is the center of its box,
     // its size is the box's width and height in dp, and `depth` is the box's depth in dp. It has no
     // part of the atlas: a ray stops on the box. A volume `under` a panel of content stands where
@@ -68,7 +82,7 @@ pub(crate) struct PanelSlot {
     pub(crate) pose: Pose,
     // Whether the user may carry the panel with a controller.
     pub(crate) mobility: Mobility,
-    // The shape the panel shows on. A surface panel is flat.
+    // The shape the panel shows on.
     pub(crate) shape: Shape,
     // How strongly the panel holds a layer of the compositor of its own
     pub(crate) priority: i32,
@@ -104,7 +118,7 @@ impl PanelSlot {
                 self.pose
                     .then(&Pose::at([0.0, 0.0, depth * METERS_PER_DP / 2.0]))
             }
-            PanelKind::Content | PanelKind::Surface(..) => self.pose,
+            PanelKind::Content | PanelKind::Surface(..) | PanelKind::Image(..) => self.pose,
         }
     }
 
@@ -113,9 +127,9 @@ impl PanelSlot {
         expect(dead_code, reason = "the headset backend calls it")
     )]
     // The sizes that the user may give the panel with its corner handle, or `None` for a panel
-    // that has none. A panel on a curve has none: its corner does not lie on its tangent plane.
+    // that has none.
     pub(crate) fn resize_limits(&self) -> Option<ResizeLimits> {
-        self.resize.filter(|_| self.shape == Shape::Flat)
+        self.resize
     }
 
     #[cfg_attr(
@@ -199,6 +213,19 @@ pub(crate) enum Shape {
     // A cylinder of `radius` meters. Its upright axis stands that far from the panel's center
     // along the panel's +z, and the panel's width is arc length.
     Curved { radius: f32 },
+}
+
+impl Shape {
+    // A cylinder of `radius_dp` dp, or flat when the radius is not positive or not finite.
+    pub(crate) fn from_radius_dp(radius_dp: f32) -> Self {
+        if radius_dp.is_finite() && radius_dp > 0.0 {
+            Self::Curved {
+                radius: radius_dp * METERS_PER_DP,
+            }
+        } else {
+            Self::Flat
+        }
+    }
 }
 
 // How a following subspace places a panel.
