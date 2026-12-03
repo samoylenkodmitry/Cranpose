@@ -627,3 +627,175 @@ fn an_eye_that_walks_through_a_doorway_sees_the_space_behind_it_and_back_through
         "the panel behind the doorway shows at {shown:?}, not {expected:?}"
     );
 }
+
+#[test]
+fn find_target_on_a_stale_scene_resolves_one_node_without_collecting_all_hits() {
+    let pressed: Rc<RefCell<Vec<(&'static str, Point)>>> = Rc::default();
+    let sink = Rc::clone(&pressed);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let plane = Arc::new(Mesh::plane());
+        let sink = Rc::clone(&sink);
+        Box(
+            Modifier::empty()
+                .fill_max_size()
+                .scene3d(|| Scene3d::new(camera())),
+            BoxSpec::default(),
+            move || {
+                let plane = Arc::clone(&plane);
+                let sink = Rc::clone(&sink);
+                Box(
+                    Modifier::empty()
+                        .required_size(PANEL)
+                        .mesh_surface(move || MeshSurface {
+                            mesh: Arc::clone(&plane),
+                            transform: panel_transform(FAR, 0.0),
+                            material: Material::Unlit,
+                            casts_shadow: false,
+                            solid: true,
+                        })
+                        .clickable(move |point| sink.borrow_mut().push(("far", point))),
+                    BoxSpec::default(),
+                    || {},
+                );
+            },
+        );
+    });
+    let root = composition.root().expect("a root");
+    let handle = composition.runtime_handle();
+    let mut applier = composition.applier_mut();
+    applier.set_runtime_handle(handle);
+    applier.compute_layout(root, VIEWPORT).expect("layout");
+    let mut initial_scene = Scene::default();
+    initial_scene.rebuild_from_applier(&applier, root);
+    let far = initial_scene
+        .hit_targets()
+        .into_iter()
+        .find(|hit| (hit.local_bounds.width - PANEL.width).abs() < 0.5)
+        .expect("far panel target")
+        .node_id;
+
+    let mut scene = Scene::default();
+    scene.rebuild_from_applier(&applier, root);
+    applier.clear_runtime_handle();
+
+    let direct = scene
+        .find_target(far)
+        .expect("find_target resolves a stale scene node directly");
+    assert_eq!(
+        scene.hit_storage().hits_len,
+        0,
+        "find_target on a stale scene must not collect the full scene hit list"
+    );
+    let content = Point::new(24.0, 48.0);
+    let at = shown(panel_transform(FAR, 0.0), content);
+    for kind in [PointerEventKind::Down, PointerEventKind::Up] {
+        direct.dispatch(PointerEvent::new(kind, at, at));
+    }
+    let received = pressed.borrow();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].0, "far");
+    assert!(
+        (received[0].1.x - content.x).abs() < 0.5 && (received[0].1.y - content.y).abs() < 0.5,
+        "direct find_target localized to {:?}, not {content:?}",
+        received[0].1
+    );
+    assert!(
+        scene.find_target(root).is_none(),
+        "a node without pointer handlers returns None"
+    );
+
+    // Compare capture_path and bounds against the full-scene collection.
+    let collected = scene
+        .hit_targets()
+        .into_iter()
+        .find(|hit| hit.node_id == far)
+        .expect("collected target");
+    assert_eq!(direct.capture_path(), collected.capture_path());
+    assert_eq!(direct.rect, collected.rect);
+    assert_eq!(direct.local_bounds, collected.local_bounds);
+}
+
+#[test]
+fn find_target_on_stale_scrolled_2d_tree_matches_collected_target() {
+    use cranpose_ui::{
+        Column, ColumnSpec, ScrollState,
+        widgets::{Box, BoxSpec},
+    };
+    let received: Rc<RefCell<Vec<Point>>> = Rc::default();
+    let sink = Rc::clone(&received);
+    let scroll = Rc::new(Cell::new(None::<ScrollState>));
+    let scroll_slot = Rc::clone(&scroll);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let state = cranpose_core::remember(|| ScrollState::new(0.0)).with(|s| *s);
+        scroll_slot.set(Some(state));
+        let sink = Rc::clone(&sink);
+        Column(
+            Modifier::empty()
+                .size_points(300.0, 200.0)
+                .vertical_scroll(state, false),
+            ColumnSpec::default(),
+            move || {
+                for i in 0..20 {
+                    let sink = Rc::clone(&sink);
+                    Box(
+                        Modifier::empty()
+                            .size_points(280.0, 40.0)
+                            .clickable(move |pt| {
+                                if i == 0 {
+                                    sink.borrow_mut().push(pt);
+                                }
+                            }),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                }
+            },
+        );
+    });
+    let root = composition.root().expect("a root");
+    let handle = composition.runtime_handle();
+    let mut applier = composition.applier_mut();
+    applier.set_runtime_handle(handle);
+    applier.compute_layout(root, VIEWPORT).expect("layout");
+    let mut scene = Scene::default();
+    scene.rebuild_from_applier(&applier, root);
+    let initial = scene.hit_targets();
+    let scroller = initial
+        .iter()
+        .find(|hit| (hit.local_bounds.height - 200.0).abs() < 0.5)
+        .expect("scroller target")
+        .node_id;
+    let first_child = initial
+        .iter()
+        .find(|hit| (hit.local_bounds.height - 40.0).abs() < 0.5)
+        .expect("child target")
+        .node_id;
+
+    // Rebuild a fresh stale scene (same state as after a scroll frame before hit_test).
+    let mut stale_scene = Scene::default();
+    stale_scene.rebuild_from_applier(&applier, root);
+    applier.clear_runtime_handle();
+
+    let direct_scroller = stale_scene
+        .find_target(scroller)
+        .expect("direct scroller target");
+    let direct_child = stale_scene
+        .find_target(first_child)
+        .expect("direct child target");
+    assert_eq!(
+        stale_scene.hit_storage().hits_len,
+        0,
+        "stale find_target must not walk all 20 sibling items"
+    );
+
+    let full = stale_scene.hit_targets();
+    let full_scroller = full.iter().find(|h| h.node_id == scroller).unwrap();
+    let full_child = full.iter().find(|h| h.node_id == first_child).unwrap();
+    assert_eq!(direct_scroller.capture_path(), full_scroller.capture_path());
+    assert_eq!(direct_scroller.rect, full_scroller.rect);
+    assert_eq!(direct_scroller.hit_clips, full_scroller.hit_clips);
+    assert_eq!(direct_child.capture_path(), full_child.capture_path());
+    assert_eq!(direct_child.rect, full_child.rect);
+    assert_eq!(direct_child.hit_clip_bounds, full_child.hit_clip_bounds);
+    assert_eq!(direct_child.hit_clips, full_child.hit_clips);
+}

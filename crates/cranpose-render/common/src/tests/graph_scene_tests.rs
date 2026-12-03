@@ -3,6 +3,39 @@ use std::cell::Cell;
 use super::*;
 use crate::pointer_slices::pointer_slices;
 
+impl Default for HitRegionInit<'_> {
+    fn default() -> Self {
+        Self {
+            node_id: NodeId(0),
+            capture_path: Vec::new(),
+            geometry: HitGeometry {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 0.0,
+                    height: 0.0,
+                },
+                quad: [[0.0, 0.0]; 4],
+                local_bounds: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 0.0,
+                    height: 0.0,
+                },
+                world_to_local: ProjectiveTransform::identity(),
+                hit_clip_bounds: None,
+                hit_clips: &[],
+                surface: None,
+            },
+            clip_buffer: Vec::new(),
+            shape: None,
+            handlers: Rc::default(),
+            z_index: 0,
+            diagnostics: Rc::new(RenderDiagnostics::new()),
+        }
+    }
+}
+
 fn rect_to_quad(rect: Rect) -> [[f32; 2]; 4] {
     [
         [rect.x, rect.y],

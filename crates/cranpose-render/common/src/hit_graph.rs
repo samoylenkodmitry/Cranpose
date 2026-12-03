@@ -7,7 +7,8 @@ use smallvec::SmallVec;
 use crate::{
     graph::{HitTestNode, ProjectiveTransform, quad_bounds},
     graph_scene::{
-        HitClip, HitGeometry, HitTargetSpec, HitTargets, Scene, SurfaceGeometry, SurfaceTarget,
+        HitClip, HitGeometry, HitRegion, HitTargetSpec, HitTargets, RenderDiagnostics, Scene,
+        SurfaceGeometry, SurfaceTarget,
     },
     primitive_emit::resolve_clip,
     scene_pick::{ScenePick, SurfaceHolds},
@@ -66,6 +67,34 @@ impl HitGraphSink for HitTargets<'_> {
     }
 }
 
+struct SingleHit<'a> {
+    hit: Option<HitRegion>,
+    diagnostics: &'a Rc<RenderDiagnostics>,
+    holds: &'a SurfaceHolds,
+}
+
+impl HitGraphSink for SingleHit<'_> {
+    fn push_hit(
+        &mut self,
+        node_id: NodeId,
+        capture_path: &[NodeId],
+        geometry: HitGeometry<'_>,
+        hit: &HitTestNode,
+    ) {
+        self.hit = HitRegion::from_spec(
+            node_id,
+            capture_path,
+            geometry,
+            hit_spec(hit),
+            self.diagnostics,
+        );
+    }
+
+    fn surface_holds(&self) -> Option<&SurfaceHolds> {
+        Some(self.holds)
+    }
+}
+
 fn hit_spec(hit: &HitTestNode) -> HitTargetSpec<'_> {
     HitTargetSpec {
         shape: None,
@@ -103,6 +132,77 @@ pub fn collect_hits_from_graph<S: HitGraphSink>(
     );
 }
 
+// Resolves one node's hit target along its ancestor chain without collecting
+// the rest of the scene.
+pub(crate) fn find_hit_target_in_graph(
+    root: LayerRef<'_>,
+    target: LayerRef<'_>,
+    holds: &SurfaceHolds,
+    diagnostics: &Rc<RenderDiagnostics>,
+) -> Option<HitRegion> {
+    let node_id = target.node_id()?;
+    let hit = target.hit_test()?;
+    if (hit.handlers.pointer_inputs().is_empty() && hit.handlers.pointer_icon().is_none())
+        || !root.has_hit_targets()
+    {
+        return None;
+    }
+    let mut chain: SmallVec<[LayerRef<'_>; 16]> = SmallVec::new();
+    let mut current = Some(target);
+    while let Some(layer) = current {
+        chain.push(layer);
+        if layer.id() == root.id() {
+            break;
+        }
+        current = layer.parent();
+    }
+    if chain.last().is_none_or(|top| top.id() != root.id()) {
+        return None;
+    }
+    let mut sink = SingleHit {
+        hit: None,
+        diagnostics,
+        holds,
+    };
+    let mut walk = HitWalk {
+        sink: &mut sink,
+        holds: Some(holds.clone()),
+        hit_clips: Vec::new(),
+        pointer_input_ancestors: Vec::new(),
+        capture_path: SmallVec::new(),
+        surface: None,
+    };
+    let mut transform = ProjectiveTransform::identity();
+    let mut hit_clip = None;
+    let mut space = ParentSpace::default();
+    for (index, layer) in chain.iter().copied().rev().enumerate() {
+        let step = walk.enter_layer(layer, transform, hit_clip, &space)?;
+        if index + 1 == chain.len() {
+            if !walk.hides_targets(step.unseen, step.behind_doorway) {
+                walk.push_node(node_id, hit, step.placed);
+            }
+            return sink.hit;
+        }
+        if layer
+            .hit_test()
+            .is_some_and(|ancestor| !ancestor.handlers.pointer_inputs().is_empty())
+            && let Some(ancestor_id) = layer.node_id()
+        {
+            walk.pointer_input_ancestors.push(ancestor_id);
+        }
+        space = ParentSpace {
+            content: step.placed.content,
+            content_clip: step.placed.content_clip,
+            behind_doorway: step.behind_doorway,
+            unseen: step.unseen,
+            ..walk.children_scene(layer, (step.transform, step.hit_clip_bounds), &space)
+        };
+        transform = step.transform;
+        hit_clip = step.hit_clip_bounds;
+    }
+    None
+}
+
 struct HitWalk<'s, S> {
     sink: &'s mut S,
     holds: Option<SurfaceHolds>,
@@ -128,20 +228,18 @@ struct ParentSpace {
 }
 
 impl<S: HitGraphSink> HitWalk<'_, S> {
-    fn visit(
+    fn enter_layer(
         &mut self,
         layer: LayerRef<'_>,
         parent_transform: ProjectiveTransform,
         parent_hit_clip: Option<Rect>,
         space: &ParentSpace,
-    ) {
+    ) -> Option<EnteredLayer> {
         if !layer.has_hit_targets() {
-            return;
+            return None;
         }
         // Behind a doorway the eye does not see through, nothing takes input.
-        let Some((doorway, unseen)) = Self::seen(layer, space) else {
-            return;
-        };
+        let (doorway, unseen) = Self::seen(layer, space)?;
         let transform = layer.transform_to_parent().then(parent_transform);
         // The node's handlers sit on its own rect; its clip, at its layer's
         // bounds, cuts them as it cuts what the layer holds.
@@ -154,12 +252,12 @@ impl<S: HitGraphSink> HitWalk<'_, S> {
         // behind a wall still sees what lies through its doorway.
         let in_scene = space.scene.is_some();
         if !in_scene && (transformed_rect.width <= 0.0 || transformed_rect.height <= 0.0) {
-            return;
+            return None;
         }
         let world_to_local = match transform.inverse() {
             Some(inverse) => inverse,
             None if in_scene => ProjectiveTransform::identity(),
-            None => return,
+            None => return None,
         };
 
         let (entered, content, content_clip) = self.enter_content(layer, (space, doorway));
@@ -168,15 +266,18 @@ impl<S: HitGraphSink> HitWalk<'_, S> {
             self.push_window_clip(layer, &transform, (parent_hit_clip, in_scene))
         else {
             self.leave(entered, content_clip.pushed);
-            return;
+            return None;
         };
 
-        if let (Some(node_id), Some(hit), false) = (
-            layer.node_id(),
-            layer.hit_test(),
-            self.hides_targets(unseen, behind_doorway),
-        ) {
-            let geometry = PlacedNode {
+        Some(EnteredLayer {
+            transform,
+            hit_clip_bounds,
+            pushed_clip,
+            entered,
+            content_clip_pushed: content_clip.pushed,
+            behind_doorway,
+            unseen,
+            placed: PlacedNode {
                 rect: transformed_rect,
                 quad: transformed_quad,
                 local_bounds: node_rect,
@@ -184,8 +285,27 @@ impl<S: HitGraphSink> HitWalk<'_, S> {
                 hit_clip_bounds,
                 content,
                 content_clip: content_clip.bounds,
-            };
-            self.push_node(node_id, hit, geometry);
+            },
+        })
+    }
+
+    fn visit(
+        &mut self,
+        layer: LayerRef<'_>,
+        parent_transform: ProjectiveTransform,
+        parent_hit_clip: Option<Rect>,
+        space: &ParentSpace,
+    ) {
+        let Some(step) = self.enter_layer(layer, parent_transform, parent_hit_clip, space) else {
+            return;
+        };
+
+        if let (Some(node_id), Some(hit), false) = (
+            layer.node_id(),
+            layer.hit_test(),
+            self.hides_targets(step.unseen, step.behind_doorway),
+        ) {
+            self.push_node(node_id, hit, step.placed);
         }
 
         let pointer_input_ancestor = layer
@@ -197,24 +317,29 @@ impl<S: HitGraphSink> HitWalk<'_, S> {
         }
 
         let children_space = ParentSpace {
-            content,
-            content_clip: content_clip.bounds,
-            behind_doorway,
-            unseen,
-            ..self.children_scene(layer, (transform, hit_clip_bounds), space)
+            content: step.placed.content,
+            content_clip: step.placed.content_clip,
+            behind_doorway: step.behind_doorway,
+            unseen: step.unseen,
+            ..self.children_scene(layer, (step.transform, step.hit_clip_bounds), space)
         };
         for child_layer in layer.children() {
-            self.visit(child_layer, transform, hit_clip_bounds, &children_space);
+            self.visit(
+                child_layer,
+                step.transform,
+                step.hit_clip_bounds,
+                &children_space,
+            );
         }
 
         if pointer_input_ancestor.is_some() {
             let _ = self.pointer_input_ancestors.pop();
         }
 
-        if pushed_clip {
+        if step.pushed_clip {
             let _ = self.hit_clips.pop();
         }
-        self.leave(entered, content_clip.pushed);
+        self.leave(step.entered, step.content_clip_pushed);
     }
 
     fn push_node(&mut self, node_id: NodeId, hit: &HitTestNode, node: PlacedNode) {
@@ -403,6 +528,18 @@ impl<S: HitGraphSink> HitWalk<'_, S> {
     }
 }
 
+struct EnteredLayer {
+    transform: ProjectiveTransform,
+    hit_clip_bounds: Option<Rect>,
+    pushed_clip: bool,
+    entered: Option<Option<SurfaceWalk>>,
+    content_clip_pushed: bool,
+    behind_doorway: bool,
+    unseen: bool,
+    placed: PlacedNode,
+}
+
+#[derive(Clone, Copy)]
 struct PlacedNode {
     rect: Rect,
     quad: [[f32; 2]; 4],

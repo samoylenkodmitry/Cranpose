@@ -280,39 +280,6 @@ struct HitRegionInit<'a> {
     diagnostics: Rc<RenderDiagnostics>,
 }
 
-impl Default for HitRegionInit<'_> {
-    fn default() -> Self {
-        Self {
-            node_id: NodeId(0),
-            capture_path: Vec::new(),
-            geometry: HitGeometry {
-                rect: Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 0.0,
-                    height: 0.0,
-                },
-                quad: [[0.0, 0.0]; 4],
-                local_bounds: Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 0.0,
-                    height: 0.0,
-                },
-                world_to_local: ProjectiveTransform::identity(),
-                hit_clip_bounds: None,
-                hit_clips: &[],
-                surface: None,
-            },
-            clip_buffer: Vec::new(),
-            shape: None,
-            handlers: Rc::default(),
-            z_index: 0,
-            diagnostics: Rc::new(RenderDiagnostics::new()),
-        }
-    }
-}
-
 impl HitRegion {
     fn with_diagnostics(init: HitRegionInit<'_>) -> Self {
         let HitRegionInit {
@@ -357,6 +324,29 @@ impl HitRegion {
             }),
             diagnostics,
         }
+    }
+
+    pub(crate) fn from_spec(
+        node_id: NodeId,
+        capture_path: &[NodeId],
+        geometry: HitGeometry<'_>,
+        target: HitTargetSpec<'_>,
+        diagnostics: &Rc<RenderDiagnostics>,
+    ) -> Option<Self> {
+        let HitTargetSpec { shape, handlers } = target;
+        if handlers.pointer_inputs().is_empty() && handlers.pointer_icon().is_none() {
+            return None;
+        }
+        Some(Self::with_diagnostics(HitRegionInit {
+            node_id,
+            capture_path: capture_path.to_vec(),
+            geometry,
+            clip_buffer: Vec::with_capacity(geometry.hit_clips.len()),
+            shape,
+            handlers: Rc::clone(handlers),
+            z_index: 0,
+            diagnostics: Rc::clone(diagnostics),
+        }))
     }
 
     fn contains(&self, x: f32, y: f32) -> bool {
@@ -839,11 +829,18 @@ impl RenderScene for Scene {
     }
 
     fn find_target(&self, node_id: NodeId) -> Option<Self::HitTarget> {
-        let list = self.fresh_hits();
-        list.node_index
-            .get(&node_id)
-            .and_then(|&index| list.hits.get(index))
-            .cloned()
+        let hits = self.hits.borrow();
+        if !hits.stale {
+            return hits
+                .node_index
+                .get(&node_id)
+                .and_then(|&index| hits.hits.get(index))
+                .cloned();
+        }
+        drop(hits);
+        let root = self.store.root_layer()?;
+        let target = self.store.layer(self.store.record_of(node_id)?);
+        crate::hit_graph::find_hit_target_in_graph(root, target, &self.holds, &self.diagnostics)
     }
 
     fn hit_test_ray(&self, scene: NodeId, ray: Ray) -> Vec<Self::HitTarget> {
@@ -893,8 +890,7 @@ impl RenderScene for Scene {
     }
 
     fn surface_window_bounds(&self, node_id: NodeId) -> Option<Rect> {
-        let list = self.fresh_hits();
-        let hit = list.hits.get(*list.node_index.get(&node_id)?)?;
+        let hit = self.find_target(node_id)?;
         let surface = hit.surface.as_ref()?;
         surface
             .target
