@@ -32,6 +32,9 @@ impl<T: Copy> RcSlicePool<T> {
         }
         let kept = &mut self.by_length[length];
         if kept.len() < PER_LENGTH {
+            if kept.capacity() == 0 {
+                kept.reserve_exact(PER_LENGTH);
+            }
             kept.push(slice);
         }
     }
