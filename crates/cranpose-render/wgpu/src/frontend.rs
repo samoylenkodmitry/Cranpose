@@ -297,7 +297,7 @@ impl RendererFrontend {
             root_scale,
             root,
             overlay,
-            clear: frame_clear_color(self.transparent_background),
+            transparent_background: self.transparent_background,
             debug_toggles,
             pointer_held: std::mem::take(&mut self.pointer_held),
             fresh_fill_limit: self.fresh_fill_limit,
@@ -656,7 +656,7 @@ impl RendererFrontend {
                 && packet.viewport == (width, height)
                 && (packet.renderer_epoch, packet.surface_epoch) == (renderer_epoch, surface_epoch)
                 && packet.root_scale.to_bits() == self.root_scale.to_bits()
-                && packet.clear == frame_clear_color(self.transparent_background)
+                && packet.transparent_background == self.transparent_background
             {
                 return Some(packet);
             }

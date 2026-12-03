@@ -281,12 +281,19 @@ fn contains(base: &Range<usize>, target: &Range<usize>) -> bool {
         && (base.end != target.end || (target.start == target.end) == (base.start == base.end))
 }
 
+fn count_overlapping_ranges<T>(styles: &[RangeStyle<T>], start: usize, end: usize) -> usize {
+    styles
+        .iter()
+        .filter(|style| style.range.start.max(start) < style.range.end.min(end))
+        .count()
+}
+
 fn clip_range_styles<T: Clone>(
     styles: &[RangeStyle<T>],
     start: usize,
     end: usize,
 ) -> Vec<RangeStyle<T>> {
-    let mut clipped = Vec::new();
+    let mut clipped = Vec::with_capacity(count_overlapping_ranges(styles, start, end));
     for style in styles {
         let intersection_start = style.range.start.max(start);
         let intersection_end = style.range.end.min(end);
@@ -306,6 +313,7 @@ pub type SpanBoundaries = smallvec::SmallVec<[usize; 8]>;
 
 fn span_boundaries_impl(text: &str, span_styles: &[RangeStyle<SpanStyle>]) -> SpanBoundaries {
     let mut boundaries: SpanBoundaries = smallvec::smallvec![0, text.len()];
+    boundaries.reserve_exact(span_styles.len() * 2);
     for span in span_styles {
         boundaries.push(span.range.start);
         boundaries.push(span.range.end);
@@ -685,6 +693,11 @@ fn append_clipped_ranges<T: Clone>(
     source_range: Range<usize>,
     target_offset: usize,
 ) {
+    target.reserve_exact(count_overlapping_ranges(
+        source,
+        source_range.start,
+        source_range.end,
+    ));
     for style in source {
         let intersection_start = style.range.start.max(source_range.start);
         let intersection_end = style.range.end.min(source_range.end);
@@ -756,6 +769,12 @@ impl Builder {
             range.clone(),
             target_offset,
         );
+        self.link_annotations
+            .reserve_exact(count_overlapping_ranges(
+                annotated.content.links(),
+                range.start,
+                range.end,
+            ));
         for link in annotated.link_annotations() {
             let start = link.range.start.max(range.start);
             let end = link.range.end.min(range.end);

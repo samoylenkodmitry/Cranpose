@@ -573,7 +573,9 @@ impl GpuRenderer {
     // no present; the frame then closes as drawn for the renderer's warm-up.
     // Carries any displaced producer buffer for return to the producer's pool.
     pub(crate) fn shows(&mut self, packet: &FramePacket, viewport: (u32, u32)) -> ShowsResult {
-        let setting = self.text.frame_setting(packet.clear, packet.debug_toggles);
+        let setting = self
+            .text
+            .frame_setting(packet.clear_color(), packet.debug_toggles);
         let landings = self.pipelines.landings();
         let (shown, displaced) = self.damage.shows(packet, viewport, setting, landings);
         if shown {
@@ -596,7 +598,9 @@ impl GpuRenderer {
         FrameWindow {
             packet,
             viewport,
-            setting: self.text.frame_setting(packet.clear, packet.debug_toggles),
+            setting: self
+                .text
+                .frame_setting(packet.clear_color(), packet.debug_toggles),
             landings,
         }
     }
