@@ -41,6 +41,8 @@ frameworks on the same phone and on a Mac M3Pro both native and from browser of 
 | [Cranslate](https://cranslate.dmitrysamoylenko.in/), an offline speech translator for a phone and a watch | Android, Wear OS, iOS, Apple Watch | [Google Play](https://play.google.com/store/apps/details?id=com.cranslate.app), [App Store](https://apps.apple.com/app/id6821701915) |
 | CranScan, a document and receipt scanner with on-device text recognition | Android, iOS | [Google Play](https://play.google.com/store/apps/details?id=com.cranscan.app), [App Store](https://apps.apple.com/app/id6795579921) |
 | [Orbit Breaker](https://orbitbreaker.dmitrysamoylenko.in/), a brick-breaking game for watches, steered with the crown | Wear OS, Apple Watch | [Google Play](https://play.google.com/store/apps/details?id=com.dmitry.orbitbreaker), [App Store](https://apps.apple.com/app/id6821956842) |
+| [Cranboard](https://cranboard.dmitrysamoylenko.in/), an offline system keyboard with WGSL-shaded material keys, a four-element wheel, multi-word swipe and a Terminal page | Android, iOS | [Google Play](https://play.google.com/store/apps/details?id=com.cranboard.app), [App Store](https://apps.apple.com/app/id6841859180) |
+| [cranvr](https://github.com/samoylenkodmitry/cranvr), a Windows Steam VR and Mac display streamer from an Apple Silicon Mac to a Meta Quest 3 | macOS, Meta Quest 3 | [Releases](https://github.com/samoylenkodmitry/cranvr/releases) |
 
 ## Start an app
 
