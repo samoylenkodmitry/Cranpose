@@ -522,6 +522,13 @@ public class CranposeInputMethodService extends InputMethodService
         }
     }
 
+    private static int safeVerticalDpadSteps(String text, int base, int pos, int lines, int window) {
+        String side = lines < 0 ? text.substring(0, pos) : text.substring(pos);
+        int nlSide = countNewlines(side);
+        boolean truncated = lines < 0 ? base > 0 : side.length() >= window;
+        return truncated ? Math.abs(lines) : Math.min(Math.abs(lines), nlSide);
+    }
+
     /**
      * Moves the cursor vertically by {@code lines} lines (negative = up,
      * positive = down), skipping single-line fields and clamping strictly
@@ -534,21 +541,33 @@ public class CranposeInputMethodService extends InputMethodService
         if (service == null || connection == null || lines == 0) {
             return;
         }
+        final int window = 2048;
         EditorInfo info = service.getCurrentInputEditorInfo();
-        if (info != null) {
-            int multiMask = InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE;
-            if ((info.inputType & InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT
-                    || (info.inputType & multiMask) == 0) {
-                return;
-            }
-        }
+        boolean multiFlag = info == null
+                || info.inputType == InputType.TYPE_NULL
+                || ((info.inputType & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT
+                        && (info.inputType
+                                & (InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                                        | InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE)) != 0);
+        int want = Math.abs(lines);
+        int key = lines < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN;
         if (Build.VERSION.SDK_INT >= 31) {
-            SurroundingText surrounding = connection.getSurroundingText(512, 512, 0);
+            SurroundingText surrounding = connection.getSurroundingText(window, window, 0);
             if (surrounding != null && surrounding.getOffset() >= 0) {
                 String text = surrounding.getText().toString();
+                if (!multiFlag && text.indexOf('\n') < 0) {
+                    return;
+                }
                 int selStart = Math.max(0, Math.min(surrounding.getSelectionStart(), text.length()));
                 int selEnd = Math.max(0, Math.min(surrounding.getSelectionEnd(), text.length()));
                 int cur = lines < 0 ? Math.min(selStart, selEnd) : Math.max(selStart, selEnd);
+                int safeSteps = safeVerticalDpadSteps(text, surrounding.getOffset(), cur, lines, window);
+                if (safeSteps > 0) {
+                    for (int step = 0; step < safeSteps; step++) {
+                        service.sendDownUpKeyEvents(key);
+                    }
+                    return;
+                }
                 int target = verticalTargetIndex(text, cur, lines);
                 if (target == cur && selStart == selEnd) {
                     return;
@@ -560,13 +579,21 @@ public class CranposeInputMethodService extends InputMethodService
             }
         }
         CharSequence side = lines < 0
-                ? connection.getTextBeforeCursor(512, 0)
-                : connection.getTextAfterCursor(512, 0);
+                ? connection.getTextBeforeCursor(window, 0)
+                : connection.getTextAfterCursor(window, 0);
         if (side == null) {
             return;
         }
-        int steps = Math.min(Math.abs(lines), countNewlines(side));
-        int key = lines < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN;
+        int nlSide = countNewlines(side);
+        if (!multiFlag && nlSide == 0) {
+            CharSequence other = lines < 0
+                    ? connection.getTextAfterCursor(window, 0)
+                    : connection.getTextBeforeCursor(window, 0);
+            if (other == null || countNewlines(other) == 0) {
+                return;
+            }
+        }
+        int steps = side.length() >= window ? want : Math.min(want, nlSide);
         for (int step = 0; step < steps; step++) {
             service.sendDownUpKeyEvents(key);
         }
@@ -626,8 +653,11 @@ public class CranposeInputMethodService extends InputMethodService
         if (service == null || connection == null || lines == 0) {
             return;
         }
+        int key = lines < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN;
+        int meta = KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
         if (Build.VERSION.SDK_INT >= 31) {
-            SurroundingText surrounding = connection.getSurroundingText(512, 512, 0);
+            final int window = 2048;
+            SurroundingText surrounding = connection.getSurroundingText(window, window, 0);
             if (surrounding != null && surrounding.getOffset() >= 0) {
                 String text = surrounding.getText().toString();
                 int base = surrounding.getOffset();
@@ -650,6 +680,14 @@ public class CranposeInputMethodService extends InputMethodService
                     anchorAbs = absStart;
                     focusLocal = selEnd;
                 }
+                int safeSteps = safeVerticalDpadSteps(text, base, focusLocal, lines, window);
+                if (safeSteps > 0) {
+                    selAnchorHint = anchorAbs;
+                    for (int step = 0; step < safeSteps; step++) {
+                        dispatchKeyEvent(connection, key, meta);
+                    }
+                    return;
+                }
                 int nextLocal = verticalTargetIndex(text, focusLocal, lines);
                 int nextAbs = base + nextLocal;
                 selAnchorHint = anchorAbs == nextAbs ? -1 : anchorAbs;
@@ -658,8 +696,6 @@ public class CranposeInputMethodService extends InputMethodService
                 }
             }
         }
-        int key = lines < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN;
-        int meta = KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
         for (int step = 0; step < Math.abs(lines); step++) {
             dispatchKeyEvent(connection, key, meta);
         }
@@ -727,17 +763,21 @@ public class CranposeInputMethodService extends InputMethodService
     private static int verticalTargetIndex(String text, int startPos, int lines) {
         final int softWrap = 36;
         int curLineStart = lineStart(text, startPos);
-        int desiredCol = (startPos - curLineStart) % softWrap;
+        int curLineEnd = lineEnd(text, startPos);
+        int curLen = curLineEnd - curLineStart;
+        int startCol = startPos - curLineStart;
+        int desiredCol = curLen > softWrap ? (startCol % softWrap) : startCol;
         int pos = startPos;
         int steps = Math.abs(lines);
         for (int i = 0; i < steps; i++) {
             int next;
             if (lines < 0) {
                 int ls = lineStart(text, pos);
+                int le = lineEnd(text, pos);
                 int col = pos - ls;
-                if (col >= softWrap) {
+                if (le - ls > softWrap && col >= softWrap) {
                     int prevRow = (col / softWrap) - 1;
-                    next = ls + prevRow * softWrap + desiredCol;
+                    next = ls + prevRow * softWrap + Math.min(desiredCol, softWrap - 1);
                 } else if (ls == 0) {
                     next = pos;
                 } else {
