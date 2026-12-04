@@ -67,3 +67,7 @@ harness = false
 [[bench]]
 name = "scrolled_charts"
 harness = false
+
+[[bench]]
+name = "touch_scroll_charts_and_scenes"
+harness = false

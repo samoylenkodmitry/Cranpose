@@ -353,6 +353,19 @@ jobs:
           path: ${{ runner.temp }}/music-check
           retention-days: 3
 
+      - name: Touch-scroll Performance charts, bars and Explainer in a phone viewport
+        id: touch_scroll
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        run: just web-touch-scroll-check "$RUNNER_TEMP/web-demo" "$RUNNER_TEMP/touch-scroll"
+
+      - name: Keep the touch-scroll check's screenshots and timings
+        if: ${{ failure() && steps.touch_scroll.conclusion == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: touch-scroll
+          path: ${{ runner.temp }}/touch-scroll
+          retention-days: 3
+
       - name: Open the web demo without WebAssembly and without scripts
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         run: just web-boot-check "$RUNNER_TEMP/web-demo" "$RUNNER_TEMP/boot-check"
