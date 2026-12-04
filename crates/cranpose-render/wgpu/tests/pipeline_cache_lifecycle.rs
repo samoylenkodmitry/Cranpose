@@ -211,6 +211,7 @@ fn dropping_a_renderer_stops_writing_its_previous_pipeline_cache() {
 fn cache_file_is_written_after_the_quiet_period_and_not_before() {
     const QUIET_PERIOD: Duration = Duration::from_millis(500);
     let _lock = support::gpu_test_lock();
+    let clock = cranpose_render_wgpu::pipeline_disk_cache::QuietClock::install();
     let files = CacheFiles::new();
     let cache = files.select("quiet-period.bin");
     let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
@@ -219,58 +220,83 @@ fn cache_file_is_written_after_the_quiet_period_and_not_before() {
         "an idle renderer must not write a cache file before any pipeline builds"
     );
 
-    // Warm the shared shape shader and output converter first so the measured
-    // frame compiles a single new shape pipeline cleanly inside the quiet period.
-    renderer.scene_mut().describe(&white_square());
-    renderer.capture_frame(16, 16).expect("warm-up frame");
-    wait_for_cache(&cache);
-    fs::remove_file(&cache).expect("remove warm-up cache before timed build");
-
     let built_before = pipelines_created();
     renderer.scene_mut().describe(&squares());
-    renderer.capture_frame(16, 16).expect("second frame");
+    renderer.capture_frame(16, 16).expect("first frame");
     assert!(
         pipelines_created() > built_before,
-        "second frame must compile a new shape pipeline"
+        "first frame must compile new shape pipelines"
     );
+    let (rev_first, quiet_first) = clock.wait_until_settled_quiet_wait();
+    assert_eq!(quiet_first, QUIET_PERIOD);
+    assert_eq!(clock.persisted_count(), 0);
     assert!(
         !cache.exists(),
-        "cache file must not be written before the {QUIET_PERIOD:?} quiet period elapses"
+        "cache file must not be written before the quiet period expires"
     );
 
-    let before_last_build = Instant::now();
     let built_before_last = pipelines_created();
     renderer.scene_mut().describe(&gradient_round_rect());
-    renderer.capture_frame(16, 16).expect("third frame");
+    renderer.capture_frame(16, 16).expect("second frame");
     assert!(
         pipelines_created() > built_before_last,
-        "third frame must compile another shape pipeline inside the quiet period"
+        "second frame must compile another shape pipeline inside the quiet period"
     );
+    let (rev_second, quiet_second) = clock.wait_until_settled_quiet_wait();
+    assert!(
+        rev_second > rev_first,
+        "a build inside the quiet period must advance the watcher to a new quiet window"
+    );
+    assert_eq!(quiet_second, QUIET_PERIOD);
+
+    // Expiring the superseded first deadline must not write while the
+    // restarted quiet window for `rev_second` is still active.
+    clock.expire(rev_first);
+    let (rev_still_waiting, _) = clock.wait_until_settled_quiet_wait();
+    assert_eq!(rev_still_waiting, rev_second);
+    assert_eq!(clock.persisted_count(), 0);
     assert!(
         !cache.exists(),
-        "a build inside the quiet period must keep the cache file unwritten"
+        "cache file must stay unwritten through the restarted quiet period"
     );
 
-    wait_for_cache(&cache);
-    let elapsed = before_last_build.elapsed();
+    clock.expire(rev_second);
+    clock.wait_until_persisted(rev_second);
+    assert_eq!(clock.persisted_count(), 1);
     assert!(
-        elapsed >= QUIET_PERIOD,
-        "cache file appeared after {elapsed:?}, before the {QUIET_PERIOD:?} quiet period"
+        fs::read(&cache).is_ok_and(|bytes| !bytes.is_empty()),
+        "cache file must be written once the restarted quiet period expires"
     );
 
+    // Snapshot the file before dropping the renderer so shutdown flushing
+    // cannot mask pipelines omitted from the quiet-period write.
+    let snapshot = files.select("snapshot-before-shutdown.bin");
+    fs::copy(&cache, &snapshot).expect("snapshot persisted cache before shutdown");
     drop(renderer);
+    drop(clock);
+
     let mut relaunch =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
     assert!(
         relaunch.first_screen_recorded(),
-        "the persisted cache file must record the built pipelines"
+        "the pre-shutdown snapshot must record the built pipelines"
     );
     wait_for_warm_ups();
-    let waits = first_frame_waits(&mut relaunch);
+    let (frame, _, waits) =
+        support::capture_with_waits(&mut relaunch, &gradient_round_rect(), 16, 16);
     drop(relaunch);
     assert_eq!(
         waits, 0,
-        "relaunch from the post-quiet cache must prepare the newly built shape pipeline"
+        "relaunch from the pre-shutdown snapshot must prepare the final gradient pipeline"
+    );
+    assert!(
+        frame
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[3] > 0),
+        "relaunch must render the gradient round rect"
     );
 }
 
