@@ -340,11 +340,17 @@ fn draw_frame(
         return Err("a stream image with no target".into());
     };
     let unwarps = eyes.map(|view| view.foveation.as_ref().map(FoveatedUnwarp::new));
-    let pass = |target, eye: &EyeTarget, crop: CropRect, rect: CropRect, unwarp| Pass {
+    let pass = |target, eye: &EyeTarget, crop: CropRect, view: &StreamedView, unwarp| Pass {
         target,
         size: eye.size,
-        part: [crop.x + rect.x, crop.y + rect.y, rect.width, rect.height],
+        part: [
+            crop.x + view.rect.x,
+            crop.y + view.rect.y,
+            view.rect.width,
+            view.rect.height,
+        ],
         unwarp,
+        sharpness: view.super_resolution.map(|sr| sr.sharpness),
     };
     match &frames {
         ReadyFrames::Combined(frame) => {
@@ -354,20 +360,8 @@ fn draw_frame(
                 frame.as_hardware_buffer_ptr(),
                 frame.size(),
                 &[
-                    pass(
-                        left_target,
-                        left,
-                        crop,
-                        views.left.rect,
-                        unwarps[0].as_ref(),
-                    ),
-                    pass(
-                        right_target,
-                        right,
-                        crop,
-                        views.right.rect,
-                        unwarps[1].as_ref(),
-                    ),
+                    pass(left_target, left, crop, &views.left, unwarps[0].as_ref()),
+                    pass(right_target, right, crop, &views.right, unwarps[1].as_ref()),
                 ],
             )?;
         }
@@ -379,7 +373,7 @@ fn draw_frame(
                     left_target,
                     left,
                     left_frame.crop(),
-                    views.left.rect,
+                    &views.left,
                     unwarps[0].as_ref(),
                 )],
             )?;
@@ -390,7 +384,7 @@ fn draw_frame(
                     right_target,
                     right,
                     right_frame.crop(),
-                    views.right.rect,
+                    &views.right,
                     unwarps[1].as_ref(),
                 )],
             )?;

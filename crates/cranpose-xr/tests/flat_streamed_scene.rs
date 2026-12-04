@@ -44,6 +44,7 @@ fn eye(rect: CropRect, foveation: Option<FoveatedEncoding>) -> StreamedView {
         fov: FieldOfView::symmetric(0.4358, 0.4899),
         rect,
         foveation,
+        super_resolution: None,
     }
 }
 

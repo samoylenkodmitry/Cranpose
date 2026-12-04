@@ -121,6 +121,7 @@ pub(crate) fn views(index: u64, base: Duration) -> StreamedViews {
             height: EYE,
         },
         foveation: Some(FoveatedEncoding { mirrored, ..LEFT }),
+        super_resolution: None,
     };
     StreamedViews {
         left: eye(-0.032, 0, false),

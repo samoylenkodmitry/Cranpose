@@ -636,6 +636,7 @@ fn clip_views(index: u64, base: Duration) -> StreamedViews {
             height: 360,
         },
         foveation: None,
+        super_resolution: None,
     };
     StreamedViews {
         left: eye(-0.032, 0),

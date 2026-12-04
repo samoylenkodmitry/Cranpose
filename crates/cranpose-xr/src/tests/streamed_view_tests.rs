@@ -12,6 +12,7 @@ fn view() -> StreamedView {
             height: 360,
         },
         foveation: None,
+        super_resolution: None,
     }
 }
 
