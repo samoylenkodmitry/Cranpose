@@ -37,7 +37,6 @@ mod host_gl;
 pub use first_screen_glsl::{
     FirstScreenGlslError, first_screen_stages, list_first_screen_stages, use_first_screen_glsl,
 };
-/// The GLSL templates of the built-in shader modules, which `build.rs` wrote.
 #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
 mod gl_templates {
     include!(concat!(env!("OUT_DIR"), "/gl_templates.rs"));
@@ -59,6 +58,8 @@ mod opaque_prefix;
 mod output_conversion;
 mod pending_pipelines;
 mod pipeline;
+#[cfg(target_arch = "wasm32")]
+pub use pipeline_compiler::PendingBuildWork;
 mod pipeline_compiler;
 /// The file in which the driver's compiled pipelines, and a record of the pipelines the first
 /// screen drew with, are kept between launches.
@@ -185,13 +186,8 @@ pub enum PublishOutcome {
     Published,
 }
 
-/// WGPU-based renderer for GPU-accelerated 2D rendering.
-///
-/// This renderer supports:
-/// - GPU-accelerated shape rendering (rectangles, rounded rectangles)
-/// - Gradients (solid, linear, radial)
-/// - GPU text rendering via retained raster image batches
-/// - Cross-platform support (Desktop, Web, Android)
+/// WGPU-based renderer for GPU-accelerated 2D and 3D rendering across desktop,
+/// web, Android, and Apple targets.
 pub struct WgpuRenderer {
     frontend: RendererFrontend,
     backend: PresentBackend,
@@ -199,6 +195,8 @@ pub struct WgpuRenderer {
     surface_epoch: u64,
     on_device_lost: Option<DeviceLostHandler>,
     atlas_viewport: gpu_target::AtlasViewportConfig,
+    #[cfg(target_arch = "wasm32")]
+    pending_build_work: PendingBuildWork,
 }
 
 /// What a host runs when the device it handed a [`WgpuRenderer`] is lost,
@@ -230,6 +228,8 @@ impl WgpuRenderer {
             surface_epoch: 0,
             on_device_lost: None,
             atlas_viewport: gpu_target::AtlasViewportConfig::default(),
+            #[cfg(target_arch = "wasm32")]
+            pending_build_work: PendingBuildWork::default(),
         }
     }
 
@@ -252,10 +252,10 @@ impl WgpuRenderer {
     }
 
     fn sync_gpu_renderer(&self) -> Option<&GpuRenderer> {
-        match &self.backend {
-            PresentBackend::Sync(sync) => Some(&sync.renderer),
-            _ => None,
-        }
+        let PresentBackend::Sync(sync) = &self.backend else {
+            return None;
+        };
+        Some(&sync.renderer)
     }
 
     fn retire_live_backend(&mut self) {
@@ -279,11 +279,8 @@ impl WgpuRenderer {
         self.retire_live_backend();
     }
 
-    /// Initialize GPU resources with a WGPU device and queue.
-    ///
-    /// Replacing a live renderer (Android surface recreation, device loss)
-    /// bumps the renderer epoch, so a packet built against the previous
-    /// renderer is cancelled instead of drawn.
+    /// Initialize GPU resources with a WGPU device and queue, bumping the epoch
+    /// so any packet built against a previous renderer is cancelled.
     pub fn init_gpu(&mut self, target: GpuTarget) {
         self.install_gpu(target, PipelineCompilation::Background);
     }
@@ -299,24 +296,28 @@ impl WgpuRenderer {
     fn install_gpu(&mut self, target: GpuTarget, pipeline_compilation: PipelineCompilation) {
         let init = self.next_gpu_init(target, pipeline_compilation);
         let submit = FrameSubmit::new(&init);
-        let renderer = GpuRenderer::new(init);
-        self.backend = PresentBackend::Sync(Box::new(SyncPresenter { renderer, submit }));
+        self.backend = PresentBackend::Sync(Box::new(SyncPresenter {
+            renderer: GpuRenderer::new(init),
+            submit,
+        }));
     }
 
-    // Retires the live backend and bumps the renderer epoch, then describes
-    // the renderer that replaces it on `target`.
     fn next_gpu_init(
         &mut self,
         target: GpuTarget,
         pipeline_compilation: PipelineCompilation,
     ) -> gpu_target::GpuRendererInit {
         self.retire_live_backend();
+        #[cfg(target_arch = "wasm32")]
+        self.pending_build_work.clear();
         self.renderer_epoch = self.renderer_epoch.wrapping_add(1);
         target.renderer_init(
             self.renderer_epoch,
             pipeline_compilation,
             self.on_device_lost.clone(),
             self.atlas_viewport,
+            #[cfg(target_arch = "wasm32")]
+            self.pending_build_work.clone(),
         )
     }
 
@@ -980,8 +981,7 @@ impl WgpuRenderer {
         );
         let outcome = returns.outcome;
         self.frontend.apply_returns(returns);
-        result.map_err(WgpuRendererError::Wgpu)?;
-        Ok(outcome)
+        result.map_err(WgpuRendererError::Wgpu).map(|()| outcome)
     }
 }
 

@@ -250,7 +250,7 @@ impl GpuRenderer {
         self.prefetch_overlay_pipelines(
             batches,
             scratch,
-            (PassDepth::On, CompileLane::Demanded),
+            (PassDepth::On, self.pipelines.frame_lane()),
             &mut |pending| awaited.push(pending),
         );
         self.depth_gate.waited_for(awaited);

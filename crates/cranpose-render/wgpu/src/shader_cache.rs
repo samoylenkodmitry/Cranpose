@@ -440,11 +440,15 @@ impl ShaderPipelineCache {
         lane: CompileLane,
     ) {
         if let Some(slot) = self.pipelines.get(&key) {
-            if slot.get().is_some() || lane != CompileLane::Demanded {
+            if slot.get().is_some() {
                 return;
             }
-            slot.touch_demand(&self.compiler);
-            if !slot.try_queue_demand() {
+            if lane == CompileLane::Demanded {
+                slot.touch_demand(&self.compiler);
+                if slot.is_demand_queued() {
+                    return;
+                }
+            } else if slot.is_warmed() || slot.is_demand_queued() {
                 return;
             }
             let job = self.job(shader, specialization, key);
@@ -457,11 +461,8 @@ impl ShaderPipelineCache {
         if lane == CompileLane::WarmUp {
             self.make_module_ahead(key.source);
         }
-        let slot = self.slot(key);
-        if lane == CompileLane::Demanded {
-            slot.try_queue_demand();
-        }
-        slot.queue(&self.compiler, lane, self.factory.backend, || job.build());
+        self.slot(key)
+            .queue(&self.compiler, lane, self.factory.backend, || job.build());
     }
 
     // On WebGPU, makes a warm-up's shader module in the page's idle periods
@@ -843,7 +844,9 @@ impl ShaderPipelineCache {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn queue_warm_up(&mut self, key: PipelineKey, constants: Vec<(&'static str, f64)>) {
-        if self.pipelines.contains_key(&key) {
+        if let Some(slot) = self.pipelines.get(&key)
+            && (slot.get().is_some() || slot.is_warmed() || slot.is_demand_queued())
+        {
             return;
         }
         let job = self.source_job(key, constants);

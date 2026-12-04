@@ -22,6 +22,10 @@ impl<T> Default for IdlePool<T> {
 }
 
 impl<T> IdlePool<T> {
+    pub(crate) fn clear(&mut self) {
+        self.available.clear();
+    }
+
     /// Takes the oldest item `matches` accepts.
     pub(crate) fn take(&mut self, matches: impl Fn(&T) -> bool) -> Option<T> {
         let index = self.available.iter().position(|(item, _)| matches(item))?;

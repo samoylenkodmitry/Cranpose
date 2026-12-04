@@ -52,6 +52,7 @@ impl EffectRenderer {
             ),
             RenderEffect::Offset { .. } => {
                 let ready = self.offset_pipeline.ready_or_queue(
+                    crate::pipeline_compiler::CompileLane::Demanded,
                     &self.compiler,
                     self.adapter_backend,
                     || self.offset_pipeline_job(device),
@@ -163,5 +164,31 @@ impl EffectRenderer {
                 missing,
             );
         kernel & downsample
+    }
+
+    pub(crate) fn clear_skipped_pending(&self) {
+        self.skipped.pending.borrow_mut().clear();
+    }
+
+    pub(crate) fn skipped_pending_len(&self) -> usize {
+        self.skipped.pending.borrow().len()
+    }
+
+    pub(crate) fn extend_skipped_pending_since(
+        &self,
+        start: usize,
+        out: &mut smallvec::SmallVec<[PendingPipeline; 2]>,
+    ) {
+        let pending = self.skipped.pending.borrow();
+        if let Some(slice) = pending.get(start..) {
+            out.extend(slice.iter().cloned());
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn note_skipped_required(&self, stand_ins: &crate::pending_pipelines::StandIns) {
+        for dep in self.skipped.pending.borrow().iter() {
+            stand_ins.note_required(dep.clone());
+        }
     }
 }

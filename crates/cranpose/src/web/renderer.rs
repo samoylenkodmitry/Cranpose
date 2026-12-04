@@ -54,6 +54,15 @@ impl WebRenderer {
     }
 
     #[cfg(feature = "renderer-wgpu")]
+    pub(crate) fn pending_build_work(&self) -> Option<cranpose_render_wgpu::PendingBuildWork> {
+        match self {
+            Self::Wgpu(renderer) => Some(renderer.pending_build_work()),
+            #[cfg(feature = "renderer-pixels")]
+            Self::Pixels(_) => None,
+        }
+    }
+
+    #[cfg(feature = "renderer-wgpu")]
     pub(crate) fn as_wgpu(&mut self) -> Option<&mut cranpose_render_wgpu::WgpuRenderer> {
         match self {
             Self::Wgpu(renderer) => Some(renderer),
@@ -154,16 +163,12 @@ impl Renderer for WebRenderer {
         delegate_renderer!(self, r => r.note_pointer_held());
     }
 
-    fn build_while_idle(&mut self) -> bool {
-        delegate_renderer!(self, r => r.build_while_idle())
+    fn build_while_idle(&mut self, budget: std::time::Duration) -> bool {
+        delegate_renderer!(self, r => r.build_while_idle(budget))
     }
 
-    fn has_pending_builds(&self) -> bool {
-        delegate_renderer!(self, r => r.has_pending_builds())
-    }
-
-    fn step_moving_builds(&mut self) -> bool {
-        delegate_renderer!(self, r => r.step_moving_builds())
+    fn step_moving_builds(&mut self, budget: std::time::Duration) -> bool {
+        delegate_renderer!(self, r => r.step_moving_builds(budget))
     }
 
     fn needs_frame_warmup(&self) -> bool {

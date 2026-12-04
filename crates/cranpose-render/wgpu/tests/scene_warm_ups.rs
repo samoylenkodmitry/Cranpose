@@ -2,6 +2,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{MutableState, location_key, remember, rememberMutableStateOf};
+use cranpose_render_common::Renderer;
 use cranpose_ui::{
     Color, Modifier, SceneWarmUp, Size, request_scene_warm_ups,
     space::{
@@ -302,6 +303,86 @@ fn requested_scene_warm_ups_draw_without_waiting_and_match_ready_pixels() {
         "warmed vs synchronous reference",
         WIDTH,
         &first.pixels,
+        &reference.pixels,
+    );
+}
+
+#[test]
+fn cold_scene_reveal_never_draws_intermediate_pixels_and_matches_ready_pixels() {
+    let opaque: Arc<str> = Arc::from(format!("// cold_scene_reveal opaque\n{OPAQUE_SHADED_WGSL}"));
+    let translucent: Arc<str> = Arc::from(format!(
+        "// cold_scene_reveal translucent\n{ALPHA_LOWERING_SHADED_WGSL}"
+    ));
+    let volume: Arc<str> = Arc::from(format!("// cold_scene_reveal volume\n{VOLUME_WGSL}"));
+
+    let (_sync_lock, sync_renderer) = support::headless_renderer_parts().expect("GPU required");
+    let (mut sync_shell, _) = build_scene_shell(
+        sync_renderer,
+        Arc::clone(&opaque),
+        Arc::clone(&translucent),
+        Arc::clone(&volume),
+        InitialView::Shown,
+    );
+    sync_shell.update();
+    let reference = sync_shell
+        .renderer()
+        .capture_frame(WIDTH, HEIGHT)
+        .expect("synchronous reference frame");
+    drop(sync_shell);
+    drop(_sync_lock);
+
+    // Reveal the 3D scene immediately without warming or waiting for background
+    // compilation. Every captured frame from the first cold frame through
+    // completion must match either the intact prior frame or the final ready
+    // scene byte for byte: never matte shaded fallbacks or vanished volumes.
+    let (_lock, renderer) =
+        support::headless_renderer_parts_compiling_in_background().expect("GPU required");
+    let (mut shell, show_handle) =
+        build_scene_shell(renderer, opaque, translucent, volume, InitialView::Hidden);
+    shell.update();
+    let hidden = shell
+        .renderer()
+        .capture_frame(WIDTH, HEIGHT)
+        .expect("initial hidden frame");
+
+    show_handle.borrow().expect("show state").set(true);
+    shell.update();
+    let deadline = web_time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut saw_scene = false;
+    let mut final_pixels = Vec::new();
+    loop {
+        let frame = shell
+            .renderer()
+            .capture_frame(WIDTH, HEIGHT)
+            .expect("cold reveal frame");
+        let is_hidden = frame.pixels == hidden.pixels;
+        let is_ready = frame.pixels == reference.pixels;
+        assert!(
+            is_hidden || is_ready,
+            "cold reveal drew intermediate pixels during compilation"
+        );
+        if is_ready {
+            saw_scene = true;
+            final_pixels = frame.pixels;
+        }
+        if saw_scene
+            && !shell.renderer().awaits_pipelines()
+            && !shell.renderer().needs_frame_warmup()
+        {
+            break;
+        }
+        assert!(
+            web_time::Instant::now() < deadline,
+            "cold 3D scene did not finish compiling and reveal in time"
+        );
+        std::thread::yield_now();
+        shell.update();
+    }
+    assert!(saw_scene, "cold 3D scene must eventually reveal");
+    support::assert_same_bytes(
+        "cold reveal final vs synchronous reference",
+        WIDTH,
+        &final_pixels,
         &reference.pixels,
     );
 }

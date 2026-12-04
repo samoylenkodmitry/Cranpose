@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 
 use crate::{
     lazy_resource::Pending,
-    pipeline_compiler::{CompileLane, CompilerSend, CompilerSync, PipelineCompiler},
+    pipeline_compiler::{CompileLane, CompilerSend, CompilerSync, DemandSlot, PipelineCompiler},
     render::{ShapePipelineKey, create_shape_pipeline},
     run_store::RunBufferMode,
     shared_shader::SharedShader,
@@ -67,18 +67,19 @@ impl KeyedBuild for ShapePipelineFactory {
 
 pub(crate) struct ShapePipelines<B: KeyedBuild = ShapePipelineFactory> {
     slots: Slots<B>,
-    /// Whether draws take the universal pipeline until their specialized one
-    /// compiled in the background, which they build only once
-    /// [`Self::build_in_background`] says the browser compiles there: see
-    /// [`Self::ensure`].
+    // Whether draws take the universal pipeline until their specialized one
+    // compiled in the background.
     stands_in: bool,
-    /// Whether pipelines built now compile in the browser's background.
+    // Whether WebGL2 paces both universal (demanded) and specialized (warm-up)
+    // shape compiles strictly outside frame execution.
+    paced_stand_in: bool,
+    // Whether pipelines built now compile in the browser's background.
     background_builds: bool,
     // Whether specialized builds wait for idle periods one at a time instead
     // of launching all at once at frame end.
     serializes_builds: bool,
-    /// Whether the compiler's threads build every missing pipeline while
-    /// its draws take fallback triangles, instead of the frame building it.
+    // Whether the compiler's threads build every missing pipeline while its
+    // draws take fallback triangles, instead of the frame building it.
     draws_when_ready: bool,
     recorder: crate::pipeline_recorder::PipelineRecorder,
     // The specialized pipelines built to compile in the background that had
@@ -89,9 +90,6 @@ pub(crate) struct ShapePipelines<B: KeyedBuild = ShapePipelineFactory> {
 }
 
 impl<B: KeyedBuild> ShapePipelines<B> {
-    /// Pipelines from `factory`. Those `first_screen` names, the ones the
-    /// last launch drew its first screen with, start building on the
-    /// compiler's warm-up lane at once, so the first frame finds them ready.
     pub(crate) fn new(
         factory: B,
         backend: wgpu::Backend,
@@ -100,16 +98,18 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         recorder: crate::pipeline_recorder::PipelineRecorder,
     ) -> Self {
         let serializes_builds = factory.serializes_builds();
+        let paced_stand_in = backend == wgpu::Backend::Gl && compiler.is_active();
         let mut slots = Slots::new(compiler, factory);
         for key in first_screen {
             slots.warm(key);
         }
         Self {
             slots,
-            stands_in: backend == wgpu::Backend::BrowserWebGpu,
+            stands_in: matches!(backend, wgpu::Backend::BrowserWebGpu | wgpu::Backend::Gl),
+            paced_stand_in,
             background_builds: false,
             serializes_builds,
-            draws_when_ready: compiler.is_active(),
+            draws_when_ready: compiler.is_active() && !paced_stand_in,
             recorder,
             compiling: SmallVec::new(),
             landings: 0,
@@ -155,13 +155,6 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         }
     }
 
-    /// Queues `key`'s build on the warm-up lane unless it is already queued
-    /// or built.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn warm(&mut self, key: ShapePipelineKey) {
-        self.slots.warm(key);
-    }
-
     /// Queues the build of `key` and of the interior it lays down on the
     /// demanded lane, handing `awaited` each still to land.
     pub(crate) fn demand_with_interior(
@@ -169,6 +162,12 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         key: ShapePipelineKey,
         awaited: &mut impl FnMut(Pending<B::Output>),
     ) {
+        if self.paced_stand_in {
+            if let Some(pending) = self.slots.warm_on(key.universal(), CompileLane::Required) {
+                awaited(pending);
+            }
+            return;
+        }
         for key in std::iter::once(key).chain(key.interior()) {
             if let Some(pending) = self.slots.warm_on(key, CompileLane::Demanded) {
                 awaited(pending);
@@ -186,12 +185,21 @@ impl<B: KeyedBuild> ShapePipelines<B> {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub(crate) fn has_wanted(&self) -> bool {
+        !self.slots.wanted.0.is_empty()
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn build_next_wanted(&mut self) -> bool {
         if !self.background_builds || !self.serializes_builds {
             return false;
         }
         let compiling = &mut self.compiling;
         self.slots.build_next_wanted(|key| compiling.push(key))
+    }
+
+    pub(crate) fn warm(&mut self, key: ShapePipelineKey) {
+        self.slots.warm(key);
     }
 
     /// Builds `key`'s pipeline here unless it is built, ahead of any draw;
@@ -201,9 +209,6 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         self.slots.build(key);
     }
 
-    /// Readies `key`'s pipeline for a draw. Where the compiler's threads
-    /// run, a missing one is queued and its draws take fallback triangles
-    /// until it lands; elsewhere the frame builds it here.
     pub(crate) fn ensure(&mut self, key: ShapePipelineKey) {
         let need = self.slots.need(key);
         if need.first {
@@ -213,6 +218,17 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         if need.ready && (!self.stands_in || self.slots.get(key).is_some_and(B::landed)) {
             return;
         }
+        if self.paced_stand_in {
+            let universal = key.universal();
+            if self.slots.get(universal).is_some_and(B::landed) {
+                if key != universal {
+                    self.slots.warm(key);
+                }
+                return;
+            }
+            self.slots.warm_on(universal, CompileLane::Required);
+            return;
+        }
         if self.draws_when_ready {
             // Behind the frame's image, glyph, shadow and composite
             // pipelines, which have no fallback.
@@ -220,13 +236,6 @@ impl<B: KeyedBuild> ShapePipelines<B> {
             return;
         }
         self.recorder.during_demand(|| {
-            // In the browser every specialized pipeline the first screen
-            // draws with compiles beside the others before it shows: on an
-            // Apple M5 with no Metal shader cached, the gauntlet's five
-            // shape pipelines and seven others ended their compiles 332 ms
-            // after they began; one universal pipeline in place of the five
-            // ended them after 227. Draws take it until their own compiled
-            // in the background.
             if self.stands_in && key != key.universal() {
                 self.slots.build(key.universal());
                 self.slots.want(key);
@@ -242,16 +251,27 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         } else {
             key.general()
         };
-        let general = || self.slots.get(stand_in).map(|pipeline| (pipeline, true));
+        let general = || {
+            self.slots
+                .get(stand_in)
+                .filter(|pipeline| !self.paced_stand_in || B::landed(pipeline))
+                .map(|pipeline| (pipeline, true))
+        };
         match self.slots.get(key) {
             Some(pipeline) if !self.stands_in || B::landed(pipeline) => Some((pipeline, false)),
+            Some(_) if self.paced_stand_in => general(),
             Some(pipeline) => general().or(Some((pipeline, false))),
             None => general(),
         }
     }
 
     pub(crate) fn pending(&self, key: ShapePipelineKey) -> Option<Pending<B::Output>> {
-        self.slots.pending(key)
+        let lookup = if self.paced_stand_in {
+            key.universal()
+        } else {
+            key
+        };
+        self.slots.pending(lookup)
     }
 }
 
@@ -291,7 +311,7 @@ pub(crate) struct Need {
 struct Entry<T> {
     value: Arc<OnceLock<T>>,
     needed: bool,
-    queued: bool,
+    demand: Option<DemandSlot>,
 }
 
 /// Values by key, each built once by whichever thread asks first: a job on
@@ -324,7 +344,7 @@ impl<B: KeyedBuild> Slots<B> {
         entries.entry(key).or_insert_with(|| Entry {
             value: Arc::new(OnceLock::new()),
             needed: false,
-            queued: false,
+            demand: None,
         })
     }
 
@@ -345,8 +365,8 @@ impl<B: KeyedBuild> Slots<B> {
         self.warm_on(key, CompileLane::WarmUp);
     }
 
-    /// Queues `key`'s build on `lane` unless it is already queued or built,
-    /// or no compiler runs; the value while it is still to land.
+    // Queues `key`'s build on `lane` unless it is already queued or built, or
+    // no compiler runs; returns the pending handle while it is still to land.
     pub(crate) fn warm_on(
         &mut self,
         key: ShapePipelineKey,
@@ -355,26 +375,68 @@ impl<B: KeyedBuild> Slots<B> {
         if !self.compiler.is_active() {
             return None;
         }
-        let builder = Arc::clone(&self.builder);
-        let stopped = Arc::clone(&self.stopped);
         let entry = Self::entry(&mut self.entries, key);
         if entry.value.get().is_some() {
             return None;
         }
         let value = Arc::clone(&entry.value);
-        if !std::mem::replace(&mut entry.queued, true) {
-            let building = Arc::clone(&value);
-            self.compiler.enqueue(lane, move || {
-                if !stopped.load(Ordering::Acquire) {
-                    building.get_or_init(|| builder.build(key));
+        let demand = entry.demand.get_or_insert_with(DemandSlot::default).clone();
+        match lane {
+            CompileLane::Required | CompileLane::Demanded => {
+                demand.touch(self.compiler.current_frame());
+                if let Some(guard) = demand.try_queue_demand() {
+                    let builder = Arc::clone(&self.builder);
+                    let stopped = Arc::clone(&self.stopped);
+                    let building = Arc::clone(&value);
+                    let run = move || {
+                        if !stopped.load(Ordering::Acquire) {
+                            building.get_or_init(|| builder.build(key));
+                        }
+                    };
+                    if lane == CompileLane::Required {
+                        self.compiler.enqueue_required(guard, run);
+                    } else {
+                        self.compiler.enqueue_demanded(guard, run);
+                    }
+                } else if lane == CompileLane::Required {
+                    self.compiler.promote_required(&demand);
                 }
-            });
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            CompileLane::StandIn => {
+                if let Some(guard) = demand.try_queue_demand() {
+                    self.enqueue_guarded(lane, key, &value, guard);
+                }
+            }
+            CompileLane::WarmUp | CompileLane::Later => {
+                if let Some(guard) = demand.try_queue_warm_up() {
+                    self.enqueue_guarded(lane, key, &value, guard);
+                }
+            }
         }
-        Some(Pending::untracked(value))
+        Some(Pending::tracked(value, demand))
     }
 
-    /// Builds `key`'s value here unless a job already built it, or waits
-    /// for the job building it.
+    fn enqueue_guarded<G: CompilerSend + 'static>(
+        &self,
+        lane: CompileLane,
+        key: ShapePipelineKey,
+        value: &Arc<OnceLock<B::Output>>,
+        guard: G,
+    ) {
+        let builder = Arc::clone(&self.builder);
+        let stopped = Arc::clone(&self.stopped);
+        let building = Arc::clone(value);
+        self.compiler.enqueue(lane, move || {
+            let _guard = guard;
+            if !stopped.load(Ordering::Acquire) {
+                building.get_or_init(|| builder.build(key));
+            }
+        });
+    }
+
+    // Builds `key`'s value here unless a job already built it, or waits for
+    // the job building it.
     pub(crate) fn build(&mut self, key: ShapePipelineKey) {
         Self::entry(&mut self.entries, key)
             .value
@@ -388,11 +450,14 @@ impl<B: KeyedBuild> Slots<B> {
     pub(crate) fn pending(&self, key: ShapePipelineKey) -> Option<Pending<B::Output>> {
         self.entries
             .get(&key)
-            .map(|entry| Pending::untracked(Arc::clone(&entry.value)))
+            .map(|entry| Pending::from_parts(Arc::clone(&entry.value), entry.demand.clone()))
     }
 
     pub(crate) fn want(&mut self, key: ShapePipelineKey) {
         self.wanted.add(key);
+        #[cfg(target_arch = "wasm32")]
+        self.compiler
+            .set_wanted_shapes(crate::pipeline_compiler::ShapeWant::Waiting);
     }
 
     // Builds here every pipeline draws wanted, handing `built` each key it

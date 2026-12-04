@@ -9,6 +9,26 @@ fn install_text_fonts(app_context: &cranpose_ui::AppContext, fonts: &TextFonts) 
     app_context.set_text_fonts(fonts.resolver());
 }
 
+#[cfg(target_arch = "wasm32")]
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "web build-work helpers live alongside Renderer impl"
+)]
+impl WgpuRenderer {
+    /// Returns a cheap cloneable handle reporting whether paced pipeline builds
+    /// or unread GL links are pending outside frame execution.
+    pub fn pending_build_work(&self) -> crate::PendingBuildWork {
+        self.pending_build_work.clone()
+    }
+
+    /// Returns whether the last rendered frame was withheld from presentation
+    /// while required non-effect pipelines finish compiling and linking.
+    pub fn is_holding_frame(&self) -> bool {
+        self.sync_gpu_renderer()
+            .is_some_and(|renderer| renderer.pipelines.is_holding_frame())
+    }
+}
+
 impl Renderer for WgpuRenderer {
     type Scene = Scene;
     type Error = WgpuRendererError;
@@ -105,35 +125,44 @@ impl Renderer for WgpuRenderer {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn build_while_idle(&mut self) -> bool {
+    fn build_while_idle(&mut self, budget: std::time::Duration) -> bool {
         let PresentBackend::Sync(sync) = &mut self.backend else {
             return false;
         };
+        let deadline = web_time::Instant::now() + budget;
         let renderer = &mut sync.renderer;
         if renderer
             .pipelines
             .compiler
-            .build_while_idle(&renderer.device, &renderer.queue)
+            .build_while_idle(&renderer.device, &renderer.queue, budget)
         {
             return true;
         }
-        !renderer.device.compiles_in_background()
-            && renderer.pipelines.shape_pipelines.build_next_wanted()
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn has_pending_builds(&self) -> bool {
-        let PresentBackend::Sync(sync) = &self.backend else {
+        if !renderer.pipelines.shape_pipelines.has_wanted() {
+            renderer
+                .pipelines
+                .compiler
+                .set_wanted_shapes(crate::pipeline_compiler::ShapeWant::Empty);
             return false;
+        }
+        if renderer.device.compiles_in_background()
+            || !crate::pipeline_compiler::has_build_budget(deadline)
+        {
+            return true;
+        }
+        let built = renderer.pipelines.shape_pipelines.build_next_wanted();
+        let remaining = renderer.pipelines.shape_pipelines.has_wanted();
+        let want = if remaining {
+            crate::pipeline_compiler::ShapeWant::Waiting
+        } else {
+            crate::pipeline_compiler::ShapeWant::Empty
         };
-        sync.renderer
-            .pipelines
-            .compiler
-            .has_pending_moving_builds(&sync.renderer.device)
+        renderer.pipelines.compiler.set_wanted_shapes(want);
+        built || remaining
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn step_moving_builds(&mut self) -> bool {
+    fn step_moving_builds(&mut self, budget: std::time::Duration) -> bool {
         let PresentBackend::Sync(sync) = &mut self.backend else {
             return false;
         };
@@ -141,7 +170,7 @@ impl Renderer for WgpuRenderer {
         renderer
             .pipelines
             .compiler
-            .step_moving_builds(&renderer.device, &renderer.queue)
+            .step_moving_builds(&renderer.device, &renderer.queue, budget)
     }
 
     fn set_inspector_overlay(&mut self, overlay: Option<OverlayLayer>) {
