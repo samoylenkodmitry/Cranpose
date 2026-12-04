@@ -6,7 +6,11 @@ use cranpose::{DecodedFrames, prelude::*};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::flat_stream::FlatStream;
-use crate::{StreamStats, StreamedViews, space::local_space, stream_source::StreamSource};
+use crate::{
+    StreamStats, StreamedViews,
+    space::local_space,
+    stream_source::{StreamFrames, StreamSource},
+};
 
 /// A scene that another machine renders for both eyes, streams to the headset and a
 /// [`VideoDecoder`](cranpose::VideoDecoder) decodes into `frames`. The headset's compositor
@@ -53,6 +57,36 @@ use crate::{StreamStats, StreamedViews, space::local_space, stream_source::Strea
 #[composable]
 pub fn StreamedScene(
     frames: DecodedFrames,
+    views: impl Fn(u64) -> StreamedViews + 'static,
+    stats: StreamStats,
+) {
+    register_stream(StreamFrames::Combined(frames), views, stats);
+}
+
+/// Like [`StreamedScene`], when the left and right eye pictures decode in separate
+/// [`VideoDecoder`](cranpose::VideoDecoder) instances running in parallel.
+///
+/// Both decoders tag the two eyes of the same frame with identical access-unit `metadata`. The
+/// headset pairs matching left and right frames by `metadata` and draws each eye straight from its
+/// own decoder buffer into that eye's swapchain with no extra copy or reassembly pass. Each
+/// decoder's `depth` must be at least 6 to cover the pending pairing queue, the display queue, the
+/// frame shown last and the decoder's next output.
+///
+/// Outside a headset, the scene shows `left` in the box that the layout gives it and drains
+/// `right` so the second decoder never stalls.
+#[composable]
+pub fn StereoStreamedScene(
+    left: DecodedFrames,
+    right: DecodedFrames,
+    views: impl Fn(u64) -> StreamedViews + 'static,
+    stats: StreamStats,
+) {
+    register_stream(StreamFrames::Stereo([left, right]), views, stats);
+}
+
+#[composable]
+fn register_stream(
+    frames: StreamFrames,
     views: impl Fn(u64) -> StreamedViews + 'static,
     stats: StreamStats,
 ) {

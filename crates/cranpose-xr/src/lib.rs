@@ -327,6 +327,8 @@ mod spatial_switch;
 mod spatial_tray;
 mod spatial_volume;
 mod stereo_mode;
+#[cfg(any(test, all(headset, target_os = "android")))]
+mod stereo_pair;
 mod stream_source;
 mod stream_stats;
 mod streamed_scene;
@@ -504,7 +506,7 @@ pub use spatial_tray::SpatialTray;
 pub use spatial_volume::{SpatialVolume, SpatialVolumeScope};
 pub use stereo_mode::StereoMode;
 pub use stream_stats::{StreamCounts, StreamStats};
-pub use streamed_scene::StreamedScene;
+pub use streamed_scene::{StereoStreamedScene, StreamedScene};
 pub use streamed_view::{StreamedView, StreamedViews};
 pub use subspace::Subspace;
 pub use subspace_modifier::{
