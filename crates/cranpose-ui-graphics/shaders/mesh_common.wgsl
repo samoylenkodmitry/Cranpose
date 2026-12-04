@@ -124,11 +124,28 @@ fn shadow_visibility_hard(position: vec3<f32>) -> f32 {
     return lit * 0.25;
 }
 
+// Shadow-map depth slope (dz/du, dz/dv) across the receiver triangle, computed
+// from screen-space derivatives in uniform control flow so distant PCSS taps
+// compare against the receiver's own plane instead of its centre depth.
+fn receiver_plane_depth_bias(position: vec3<f32>) -> vec2<f32> {
+    let dpos_dx = dpdx(position);
+    let dpos_dy = dpdy(position);
+    let det = dpos_dx.x * dpos_dy.y - dpos_dx.y * dpos_dy.x;
+    if (abs(det) <= 1.0e-10) {
+        return vec2<f32>(0.0);
+    }
+    let scale = 2.0 / det;
+    return vec2<f32>(
+        (dpos_dy.y * dpos_dx.z - dpos_dx.y * dpos_dy.z) * scale,
+        (dpos_dy.x * dpos_dx.z - dpos_dx.x * dpos_dy.z) * scale,
+    );
+}
+
 // The share of a soft light (size > 0) that reaches `position` in the shadow
 // map, seen at the screen pixel `pixel`: first finds how far the casters
-// around the point lie in front of it, then filters over the penumbra that
-// distance opens, with more taps for a wider penumbra.
-fn shadow_visibility_soft(position: vec3<f32>, pixel: vec2<f32>) -> f32 {
+// around the point lie in front of the receiver's plane, then filters over
+// the penumbra that distance opens, with more taps for a wider penumbra.
+fn shadow_visibility_soft(position: vec3<f32>, pixel: vec2<f32>, depth_slope: vec2<f32>) -> f32 {
     let uv = vec2<f32>(position.x * 0.5 + 0.5, 0.5 - position.y * 0.5);
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
         return 1.0;
@@ -138,33 +155,42 @@ fn shadow_visibility_soft(position: vec3<f32>, pixel: vec2<f32>) -> f32 {
     let base_dir = vec2<f32>(cos(turn), sin(turn));
     let search = mesh.shadow_soft.xy * depth;
     var blockers = 0.0;
-    var blocker_depth = 0.0;
+    var blocker_gap = 0.0;
     var dir = base_dir;
-    var r_sq = 0.03125;
     for (var index = 0u; index < 16u; index++) {
-        let found = textureSampleLevel(shadow_depth, shadow_depth_sampler, uv + (sqrt(r_sq) * dir) * search, 0.0).r;
-        if (found < depth) {
+        // Quadratic radius starts at the pixel itself (r = 0) and concentrates
+        // early taps near `uv` so small close casters (like lifted stamp edges)
+        // never slip between coarse outer rings of a wide search disk.
+        let t = f32(index) * (1.0 / 15.0);
+        let tap_uv = clamp(uv + ((t * t) * dir) * search, vec2<f32>(0.0), vec2<f32>(1.0));
+        let found = textureSampleLevel(shadow_depth, shadow_depth_sampler, tap_uv, 0.0).r;
+        // Only offset uphill toward the light (`dot < 0`): positive slope
+        // extrapolation on a convex mesh (like a curled stamp edge) pushes
+        // receiver_depth behind surfaces that actually lie behind it.
+        let receiver_depth = depth + min(dot(depth_slope, tap_uv - uv), 0.0);
+        if (found < receiver_depth) {
             blockers += 1.0;
-            blocker_depth += found;
+            blocker_gap += receiver_depth - found;
         }
         dir = vec2<f32>(
             dir.x * GOLDEN_COS - dir.y * GOLDEN_SIN,
             dir.x * GOLDEN_SIN + dir.y * GOLDEN_COS,
         );
-        r_sq += 0.0625;
     }
     if (blockers == 0.0) {
         return 1.0;
     }
-    let penumbra = max(mesh.shadow_soft.xy * (depth - blocker_depth / blockers), vec2<f32>(mesh.shadow.x));
+    let penumbra = max(mesh.shadow_soft.xy * (blocker_gap / blockers), vec2<f32>(mesh.shadow.x));
     let texels = max(penumbra.x, penumbra.y) / mesh.shadow.x;
     let count = u32(clamp(texels, 16.0, 32.0));
     let inv_count = 1.0 / f32(count);
     var lit = 0.0;
     dir = base_dir;
-    r_sq = 0.5 * inv_count;
+    var r_sq = 0.5 * inv_count;
     for (var index = 0u; index < count; index++) {
-        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + (sqrt(r_sq) * dir) * penumbra, depth);
+        let tap_uv = clamp(uv + (sqrt(r_sq) * dir) * penumbra, vec2<f32>(0.0), vec2<f32>(1.0));
+        let tap_depth = max(depth + min(dot(depth_slope, tap_uv - uv), 0.0), 0.0);
+        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, tap_uv, tap_depth);
         dir = vec2<f32>(
             dir.x * GOLDEN_COS - dir.y * GOLDEN_SIN,
             dir.x * GOLDEN_SIN + dir.y * GOLDEN_COS,
