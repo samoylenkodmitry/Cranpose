@@ -119,3 +119,52 @@ fn writer_publishes_readable_offsets_for_replaced_and_appended_batches() {
     drop(writer);
     std::fs::remove_file(&path).expect("remove temporary kept-pixels file");
 }
+
+#[test]
+fn streaming_replace_preserves_multi_chunk_entries_and_flush_timeout_succeeds() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/test-output/kept-pixels");
+    std::fs::create_dir_all(&dir).expect("the test output folder");
+    let path = dir.join(format!("{}_stream.pixels", std::process::id()));
+    drop(std::fs::remove_file(&path));
+    let payload_len = (COPY_CHUNK_BYTES * 3 + 1234) as u32;
+    let make_pattern = |key: u64| Drawn {
+        head: Head {
+            key,
+            format: 0,
+            width: 256,
+            height: payload_len / 256,
+            last: 1,
+            len: payload_len,
+        },
+        bytes: (0..payload_len as usize)
+            .map(|i| ((i.wrapping_mul(31).wrapping_add(key as usize)) & 0xff) as u8)
+            .collect(),
+    };
+    let expected = make_pattern(7).bytes.clone();
+    {
+        let writer =
+            Writer::spawn_with_limit(path.clone(), 1, TEST_LIMIT).expect("the writer thread");
+        let mut used = HashSet::default();
+        used.insert(7);
+        assert!(writer.send(vec![make_pattern(7)], used));
+        assert!(writer.flush_timeout(Duration::from_secs(5)));
+    }
+    {
+        let writer =
+            Writer::spawn_with_limit(path.clone(), 2, TEST_LIMIT).expect("the writer thread");
+        let mut used = HashSet::default();
+        used.insert(7);
+        used.insert(9);
+        assert!(writer.send(vec![make_pattern(9)], used));
+        assert!(writer.flush_timeout(Duration::from_secs(5)));
+        let Some(Published::Replaced { mut file, index }) = writer.try_recv_published() else {
+            panic!("second launch first write must replace and carry over earlier entry");
+        };
+        let entry = index.get(&7).copied().expect("carried-over key 7");
+        let mut actual = vec![0u8; payload_len as usize];
+        file.seek(SeekFrom::Start(entry.offset)).expect("seek");
+        file.read_exact(&mut actual).expect("read");
+        assert_eq!(actual, expected, "streaming copy must preserve every byte");
+    }
+    std::fs::remove_file(&path).expect("remove temporary kept-pixels file");
+}

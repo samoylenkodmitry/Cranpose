@@ -74,6 +74,11 @@ impl<T> IdlePool<T> {
     pub(crate) fn len(&self) -> usize {
         self.available.len()
     }
+
+    // forwards on purpose: encapsulates private `available` Vec for pool draining on hide/OOM
+    pub(crate) fn clear(&mut self) {
+        self.available.clear();
+    }
 }
 
 /// The most a frame of the last [`IDLE_FRAMES`] asked for. A busier frame

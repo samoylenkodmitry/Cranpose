@@ -670,10 +670,18 @@ impl GpuRenderer {
         }
     }
 
-    // Frees non-essential GPU textures when a host hides or warns of memory pressure.
+    // Frees non-essential GPU textures and idle pools when a host hides or
+    // warns of memory pressure.
     pub(crate) fn release_idle_memory(&mut self, all: bool) {
         self.release_kept_copy();
+        self.composition_target = None;
         self.deferred_offscreen_releases.clear();
+        self.effect_renderer.clear_offscreen_pool();
+        self.surface_atlases.clear();
+        self.depth_targets.clear();
+        self.sampled_targets.clear();
+        self.shadow_surfaces.clear();
+        self.transparent_sources.clear_sized();
         if all {
             self.layer_cache.clear_for_memory_pressure();
         } else {

@@ -136,6 +136,8 @@ pub(crate) struct KeyboardSession {
     height: Option<Retained<NSLayoutConstraint>>,
     // The document of the focused field, which changes with the field.
     document: Option<Retained<NSUUID>>,
+    // True only while the view controller is appeared with a live host link.
+    appeared: bool,
     cursor_nav: crate::cursor_move::CursorNavigator,
 }
 
@@ -211,6 +213,14 @@ define_class!(
         fn layout_subviews(&self) {
             let _: () = unsafe { msg_send![super(self), layoutSubviews] };
             self.surface_changed();
+        }
+
+        #[unsafe(method(didMoveToWindow))]
+        fn did_move_to_window(&self) {
+            let _: () = unsafe { msg_send![super(self), didMoveToWindow] };
+            if self.window().is_some() {
+                self.surface_changed();
+            }
         }
 
         #[unsafe(method(touchesBegan:withEvent:))]
@@ -326,6 +336,13 @@ define_class!(
         #[unsafe(method(textDidChange:))]
         fn text_did_change(&self, text_input: Option<&ProtocolObject<dyn UITextInput>>) {
             let _: () = unsafe { msg_send![super(self), textDidChange: text_input] };
+            // UIKit fires textDidChange both before host connection setup and
+            // during view-service teardown; ignore proxy queries while detached.
+            let active = with_own_session(self, |session| session.appeared).unwrap_or(false)
+                && self.view().and_then(|root| root.window()).is_some();
+            if !active {
+                return;
+            }
             self.read_field();
             self.on_proxy_updated();
         }
@@ -341,8 +358,9 @@ define_class!(
             let view = KeyboardView::new(self.mtm(), root.bounds());
             root.addSubview(&view);
             view.pin_to(&root);
-            crate::thread_state::with(|thread| {
+            let replaced = crate::thread_state::with(|thread| {
                 let mut slot = thread.ios.keyboard_session.borrow_mut();
+                let had_previous = slot.is_some();
                 // UIKit may load a new controller before the old one leaves;
                 // the old link would keep firing and keep the old controller.
                 if let Some(link) = slot.as_mut().and_then(|old| old.link.take()) {
@@ -354,9 +372,14 @@ define_class!(
                     link: None,
                     height: None,
                     document: None,
+                    appeared: false,
                     cursor_nav: crate::cursor_move::CursorNavigator::default(),
                 });
+                had_previous
             });
+            if replaced {
+                with_keyboard(KeyboardState::surface_destroyed);
+            }
             self.hold_height();
         }
 
@@ -365,6 +388,7 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), viewWillAppear: animated] };
             with_own_session(self, |session| {
                 session.document = None;
+                session.appeared = false;
                 session.cursor_nav.reset_session();
                 // The board's view left the root when the board hid.
                 if session.view.superview().is_none()
@@ -376,6 +400,8 @@ define_class!(
                 // The board left its surface when it hid; the layout makes one again.
                 session.view.setNeedsLayout();
             });
+            #[cfg(feature = "device-motion")]
+            crate::apple::device_motion::set_suspended(false);
             self.hold_height();
             self.start_frames();
             with_keyboard(|keyboard| keyboard.set_visible(true));
@@ -395,25 +421,57 @@ define_class!(
 
         // The text proxy can read freed state in viewWillAppear when UIKit
         // shows the board again soon after it hid: an iPhone 17 Pro Max
-        // crashed within ten shows two seconds apart. By viewDidAppear the
-        // proxy holds the field's state; thirty shows ran clean.
+        // crashed within ten shows two seconds apart. Deferring the initial
+        // proxy read to the next main-queue turn after viewDidAppear lets
+        // UIKit finish establishing the remote view-service host connection.
         #[unsafe(method(viewDidAppear:))]
         fn view_did_appear(&self, animated: bool) {
             let _: () = unsafe { msg_send![super(self), viewDidAppear: animated] };
-            self.read_field();
+            with_own_session(self, |session| {
+                session.appeared = true;
+            });
+            DispatchQueue::main().exec_async(|| {
+                let Some(controller) = current_controller() else {
+                    return;
+                };
+                let ready = with_own_session(&controller, |session| session.appeared)
+                    .unwrap_or(false)
+                    && controller.view().and_then(|root| root.window()).is_some();
+                if ready {
+                    controller.read_field();
+                }
+            });
+        }
+
+        #[unsafe(method(viewWillDisappear:))]
+        fn view_will_disappear(&self, animated: bool) {
+            let _: () = unsafe { msg_send![super(self), viewWillDisappear: animated] };
+            let own = with_own_session(self, |session| {
+                session.appeared = false;
+                if let Some(link) = session.link.take() {
+                    link.invalidate();
+                }
+            });
+            if own.is_some() {
+                #[cfg(feature = "device-motion")]
+                crate::apple::device_motion::set_suspended(true);
+            }
         }
 
         #[unsafe(method(viewDidDisappear:))]
         fn view_did_disappear(&self, animated: bool) {
             let _: () = unsafe { msg_send![super(self), viewDidDisappear: animated] };
             let own = with_own_session(self, |session| {
+                session.appeared = false;
                 // The link holds its target, so it goes before the controller can.
                 if let Some(link) = session.link.take() {
                     link.invalidate();
                 }
             });
             if own.is_some() {
-                // A hidden board keeps no surface images.
+                #[cfg(feature = "device-motion")]
+                crate::apple::device_motion::set_suspended(true);
+                // A hidden board keeps no surface images or pooled GPU targets.
                 with_keyboard(KeyboardState::surface_destroyed);
             }
             // UIKit keeps the root view of a controller it let go, and the

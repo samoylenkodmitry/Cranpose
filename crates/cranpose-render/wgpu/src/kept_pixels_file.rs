@@ -29,10 +29,20 @@ const MAGIC: &[u8; 4] = b"CKP2";
 const HEADER_BYTES: usize = 4 + 8 + 4;
 const HEAD_BYTES: usize = 8 + 8 + 4 + 4 + 4 + 4;
 // How many launches an output stays on disk after the last that used it.
+#[cfg(target_os = "ios")]
+const KEPT_LAUNCHES: u32 = 8;
+#[cfg(not(target_os = "ios"))]
 const KEPT_LAUNCHES: u32 = 32;
-// The most bytes of pixels the file keeps: holds multiple themes, day/night,
-// and orientations at 3x scale on disk without resident RAM cost.
+// The most bytes of pixels the file keeps: iOS keyboard extensions run under a
+// tight Jetsam + watchdog budget so a smaller file compacts quickly without
+// stalling main-thread flushes or spiking flash I/O.
+#[cfg(target_os = "ios")]
+const MOST_BYTES: u64 = 48 << 20;
+#[cfg(not(target_os = "ios"))]
 const MOST_BYTES: u64 = 192 << 20;
+// Streaming copy chunk size during replacement so 7 MB 3x scene textures never
+// allocate a multi-megabyte heap Vec on the background writer thread.
+const COPY_CHUNK_BYTES: usize = 64 * 1024;
 // How long drawn outputs pause before the file takes them, and the longest a
 // steady stream of draws waits before flushing so same-launch evictions hit disk.
 const QUIET: Duration = Duration::from_millis(350);
@@ -146,14 +156,35 @@ fn read_head(reader: &mut impl Read) -> Option<Head> {
     })
 }
 
-fn write_entry(writer: &mut impl Write, head: Head, bytes: &[u8]) -> std::io::Result<()> {
+fn write_entry_head(writer: &mut impl Write, head: Head) -> std::io::Result<()> {
     writer.write_all(&head.key.to_le_bytes())?;
     writer.write_all(&head.format.to_le_bytes())?;
     writer.write_all(&head.width.to_le_bytes())?;
     writer.write_all(&head.height.to_le_bytes())?;
     writer.write_all(&head.last.to_le_bytes())?;
-    writer.write_all(&head.len.to_le_bytes())?;
+    writer.write_all(&head.len.to_le_bytes())
+}
+
+fn write_entry(writer: &mut impl Write, head: Head, bytes: &[u8]) -> std::io::Result<()> {
+    write_entry_head(writer, head)?;
     writer.write_all(bytes)
+}
+
+fn copy_entry_streaming(
+    src: &mut File,
+    dst: &mut impl Write,
+    head: Head,
+    buf: &mut [u8],
+) -> std::io::Result<()> {
+    write_entry_head(dst, head)?;
+    let mut remaining = head.len as usize;
+    while remaining > 0 {
+        let step = remaining.min(buf.len());
+        src.read_exact(&mut buf[..step])?;
+        dst.write_all(&buf[..step])?;
+        remaining -= step;
+    }
+    Ok(())
 }
 
 impl Writer {
@@ -198,6 +229,7 @@ impl Writer {
     }
 
     // Waits until every batch sent so far is flushed and published.
+    #[cfg(any(not(target_os = "ios"), test))]
     pub(crate) fn flush(&self) {
         let Some(messages) = &self.messages else {
             return;
@@ -206,6 +238,20 @@ impl Writer {
         if messages.send(Message::Flush(ack_tx)).is_ok() {
             let _flushed = ack_rx.recv();
         }
+    }
+
+    // Waits up to `timeout` for pending batches to flush, returning whether
+    // the writer completed before the deadline.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn flush_timeout(&self, timeout: Duration) -> bool {
+        let Some(messages) = &self.messages else {
+            return true;
+        };
+        let (ack_tx, ack_rx) = mpsc::channel();
+        if messages.send(Message::Flush(ack_tx)).is_err() {
+            return true;
+        }
+        ack_rx.recv_timeout(timeout).is_ok()
     }
 }
 
@@ -363,16 +409,14 @@ fn write_replacement_file(
     let mut index: HashMap<u64, Indexed> = written_entries.into_iter().collect();
     let mut total = written.total;
     if let Some((_, mut earlier, earlier_index)) = File::open(path).ok().and_then(read_index) {
-        let mut bytes = Vec::new();
+        let mut chunk = vec![0u8; COPY_CHUNK_BYTES];
         for Indexed { head, offset: src } in kept_order(earlier_index, &fresh, used, launch) {
             let len = u64::from(head.len);
             if total + len > most_bytes {
                 continue;
             }
-            bytes.resize(head.len as usize, 0);
             earlier.seek(SeekFrom::Start(src))?;
-            earlier.read_exact(&mut bytes)?;
-            write_entry(&mut writer, head, &bytes)?;
+            copy_entry_streaming(&mut earlier, &mut writer, head, &mut chunk)?;
             offset += HEAD_BYTES as u64;
             index.insert(head.key, Indexed { head, offset });
             offset += len;

@@ -266,11 +266,21 @@ impl KeptPixels {
         };
         file.sync_published();
         if !file.index.contains_key(&key) && file.in_writer.contains(&key) {
-            if let Some(writer) = &file.writer {
-                writer.flush();
-            }
+            let flushed = if let Some(writer) = &file.writer {
+                #[cfg(target_os = "ios")]
+                {
+                    writer.flush_timeout(web_time::Duration::from_millis(150))
+                }
+                #[cfg(not(target_os = "ios"))]
+                {
+                    writer.flush();
+                    true
+                }
+            } else {
+                true
+            };
             file.sync_published();
-            if !file.index.contains_key(&key) {
+            if flushed && !file.index.contains_key(&key) {
                 file.in_writer.remove(&key);
                 file.pending_write.remove(&key);
             }

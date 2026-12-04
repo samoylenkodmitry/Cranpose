@@ -277,6 +277,11 @@ impl OffscreenPool {
         self.available.end_frame_keeping(MAX_IDLE_TARGETS);
     }
 
+    // forwards on purpose: encapsulates private `available` IdlePool for hide/memory-warning trim
+    pub(crate) fn clear(&mut self) {
+        self.available.clear();
+    }
+
     fn bytes_per_pixel(&self) -> u64 {
         crate::frame_graph::texture_format_bytes_per_pixel(self.format)
     }

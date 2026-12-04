@@ -310,7 +310,8 @@ impl LayerCache {
         }
     }
 
-    // Evicts cached rasters not read on the latest frame and drops retired textures.
+    // Evicts cached rasters not read on the latest frame, trims constrained
+    // hosts down to `idle_floor`, and drops retired textures.
     pub(crate) fn evict_unused(&mut self) {
         let active_frame = self.frame.saturating_sub(1);
         let stale: Vec<LayerRasterCacheKey> = self
@@ -321,6 +322,14 @@ impl LayerCache {
             .collect();
         for key in stale {
             self.remove(&key);
+        }
+        if self.idle_floor > 0 {
+            while self.ledger.bytes > self.idle_floor {
+                let Some((_, evicted)) = self.entries.pop_lru() else {
+                    break;
+                };
+                self.release(evicted.retained);
+            }
         }
         self.retired.clear();
     }

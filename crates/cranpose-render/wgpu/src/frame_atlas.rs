@@ -261,6 +261,14 @@ impl SurfaceAtlases {
         }
     }
 
+    // Drops atlas slot textures immediately on hide or OS memory warning; any
+    // live LayerCache entry still holding an Rc keeps its texture safely.
+    pub(crate) fn clear(&mut self) {
+        self.slots.clear();
+        self.next_slot = 0;
+        self.shelf_width = 0;
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.textures().count()
     }

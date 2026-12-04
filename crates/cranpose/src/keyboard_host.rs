@@ -215,21 +215,10 @@ impl<W: KeyboardWindow> KeyboardState<W> {
         let settings = settings.as_ref().ok_or(KeyboardError::NoKeyboard)?;
         let keyboard = settings.input_method.ok_or(KeyboardError::NoKeyboard)?;
         let mut slot = self.host.borrow_mut();
-        if let Some(host) = slot.as_mut() {
-            match host.target.as_mut() {
-                // The same window at a new size keeps its surface: a window
-                // takes one producer at a time.
-                Some(target) if target.window.same(&window) => {
-                    target.config.width = size.0;
-                    target.config.height = size.1;
-                    target.surface.configure(&host.gpu.device, &target.config);
-                    host.show(size, density)?;
-                    return Ok(());
-                }
-                // A new window: the old surface lets go of its window first.
-                Some(_) => host.target = None,
-                None => {}
-            }
+        if let Some(host) = slot.as_mut()
+            && host.reuse_or_detach(&window, size, density)?
+        {
+            return Ok(());
         }
         let gpu = match slot.as_ref() {
             Some(host) => host.gpu.clone(),
@@ -326,7 +315,7 @@ impl<W: KeyboardWindow> KeyboardState<W> {
         host.view.shell().renderer().note_surface_reconfigured();
         host.view.shell().renderer().release_kept_copy();
         host.view.mark_dirty();
-        draw(&mut host.view, target, &host.gpu)
+        draw(&mut host.view, target, &host.gpu) != DrawOutcome::Done
     }
 
     // Draws a frame when the board changed and says when the next is due.
@@ -335,12 +324,14 @@ impl<W: KeyboardWindow> KeyboardState<W> {
         let Some(host) = slot.as_mut() else {
             return FrameRequest::Idle;
         };
-        let owed = host
-            .target
-            .as_mut()
-            .is_some_and(|target| draw(&mut host.view, target, &host.gpu));
+        let outcome = host.target.as_mut().map_or(DrawOutcome::Done, |target| {
+            draw(&mut host.view, target, &host.gpu)
+        });
+        if outcome == DrawOutcome::Backoff {
+            return FrameRequest::After(Duration::from_millis(100));
+        }
         let schedule = host.view.frame_schedule();
-        if owed || schedule.needs_frame || schedule.needs_update {
+        if outcome == DrawOutcome::RetryNext || schedule.needs_frame || schedule.needs_update {
             FrameRequest::Next
         } else {
             schedule
@@ -421,6 +412,38 @@ fn new_gpu<W: KeyboardWindow>(
     })
 }
 
+impl<W: KeyboardWindow> Host<W> {
+    // Reuses the existing surface when `window` is unchanged (skipping redundant
+    // swapchain reconfigurations when size, density and visibility match), or
+    // detaches the old surface before creating a new one.
+    fn reuse_or_detach(
+        &mut self,
+        window: &W,
+        size: (u32, u32),
+        density: f32,
+    ) -> Result<bool, GuestViewError> {
+        let Some(target) = self.target.as_mut() else {
+            return Ok(false);
+        };
+        if !target.window.same(window) {
+            self.target = None;
+            return Ok(false);
+        }
+        if target.config.width == size.0
+            && target.config.height == size.1
+            && (self.density - density).abs() < f32::EPSILON
+            && self.view.is_visible()
+        {
+            return Ok(true);
+        }
+        target.config.width = size.0;
+        target.config.height = size.1;
+        target.surface.configure(&self.gpu.device, &target.config);
+        self.show(size, density)?;
+        Ok(true)
+    }
+}
+
 impl<W> Host<W> {
     fn show(&mut self, size: (u32, u32), density: f32) -> Result<(), GuestViewError> {
         self.view.resize(size.0, size.1, density)?;
@@ -436,11 +459,18 @@ impl<W> Host<W> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DrawOutcome {
+    Done,
+    RetryNext,
+    Backoff,
+}
+
 // Draws the board when it changed. Returns whether it still owes a frame,
-// because the surface gave no image this time.
-fn draw<W>(view: &mut GuestView, target: &mut Target<W>, gpu: &GpuContext) -> bool {
+// backing off on timeouts/occlusion so the display link never spins at 120 Hz.
+fn draw<W>(view: &mut GuestView, target: &mut Target<W>, gpu: &GpuContext) -> DrawOutcome {
     if !view.update() {
-        return false;
+        return DrawOutcome::Done;
     }
     let frame = match crate::wgpu_surface::current_surface_texture(&target.surface, "keyboard") {
         SurfaceFrame::Ready(frame) => frame,
@@ -449,12 +479,12 @@ fn draw<W>(view: &mut GuestView, target: &mut Target<W>, gpu: &GpuContext) -> bo
             view.shell().renderer().note_surface_reconfigured();
             view.shell().renderer().release_kept_copy();
             view.mark_dirty();
-            return true;
+            return DrawOutcome::RetryNext;
         }
-        SurfaceFrame::Skip => return true,
+        SurfaceFrame::Skip => return DrawOutcome::Backoff,
     };
     if let Err(error) = view.draw_surface(frame) {
         log::error!("the keyboard did not draw: {error}");
     }
-    false
+    DrawOutcome::Done
 }

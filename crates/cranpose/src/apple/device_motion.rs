@@ -34,6 +34,8 @@ const FASTEST_INTERVAL_SECONDS: f64 = 0.001;
 struct Held {
     manager: Retained<CMMotionManager>,
     queue: Retained<NSOperationQueue>,
+    active_config: Option<MotionConfig>,
+    suspended: bool,
 }
 
 // SAFETY: a `Held` is made, used and dropped only inside closures that run on
@@ -56,8 +58,35 @@ pub(crate) fn register() {
         let queue = NSOperationQueue::new();
         queue.setMaxConcurrentOperationCount(1);
         queue.setQualityOfService(NSQualityOfService::UserInteractive);
-        *held() = Some(Held { manager, queue });
+        *held() = Some(Held {
+            manager,
+            queue,
+            active_config: None,
+            suspended: false,
+        });
         set_platform_device_motion(Arc::new(AppleDeviceMotion { available }));
+    });
+}
+
+// Suspends Core Motion delivery while an iOS extension is hidden so the hidden
+// process does not keep waking on 30 Hz sensor callbacks in the background.
+#[cfg(target_os = "ios")]
+pub(crate) fn set_suspended(suspended: bool) {
+    on_main_after(Duration::ZERO, move |_| {
+        let mut guard = held();
+        let Some(held) = guard.as_mut() else {
+            return;
+        };
+        if held.suspended == suspended {
+            return;
+        }
+        held.suspended = suspended;
+        if suspended {
+            // SAFETY: the manager belongs to the main thread, where this runs.
+            unsafe { held.manager.stopDeviceMotionUpdates() };
+        } else if let Some(config) = held.active_config {
+            start_updates(held, config);
+        }
     });
 }
 
@@ -93,7 +122,8 @@ impl DeviceMotionSensor for AppleDeviceMotion {
 
     fn stop(&self) {
         on_main_after(Duration::ZERO, |_| {
-            if let Some(held) = held().as_ref() {
+            if let Some(held) = held().as_mut() {
+                held.active_config = None;
                 // SAFETY: the manager belongs to the main thread, where this runs.
                 unsafe { held.manager.stopDeviceMotionUpdates() };
             }
@@ -103,10 +133,18 @@ impl DeviceMotionSensor for AppleDeviceMotion {
 
 // Starts the updates, or switches them to `config`.
 fn begin(config: MotionConfig) {
-    let held = held();
-    let Some(held) = held.as_ref() else {
+    let mut guard = held();
+    let Some(held) = guard.as_mut() else {
         return;
     };
+    held.active_config = Some(config);
+    if held.suspended {
+        return;
+    }
+    start_updates(held, config);
+}
+
+fn start_updates(held: &Held, config: MotionConfig) {
     // SAFETY: a class method that reads the frames the device offers.
     let frames = unsafe { CMMotionManager::availableAttitudeReferenceFrames() };
     let (frame, reference) = match config.reference {
