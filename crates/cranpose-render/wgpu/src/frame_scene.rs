@@ -15,7 +15,7 @@ use cranpose_ui_graphics::{
 };
 
 use super::{
-    CompositeSource, DeviceRect, Event, FrameExecutor, LayerPass, SurfaceRender,
+    CompositeSource, DeviceRect, Event, FrameExecutor, LayerPass, SurfacePlan, SurfaceRender,
     composites_nothing, draws_nothing,
 };
 use crate::{
@@ -207,15 +207,33 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             )
         };
         let surface = if draws_nothing(&child.content) && child.mesh.iter().all(shaded) {
-            self.white_surface()
+            self.solid_surface([u8::MAX; 4])
         } else {
             let shown = DeviceRect::from_logical(owner.scene.rect, pass.scale);
-            let Some(surface) =
-                self.render_child_surface(pass, child, child.z_index, None, shown)?
-            else {
-                return Ok(());
-            };
-            surface
+            let solid = (child.effect.is_none()
+                && child.backdrop.is_none()
+                && child.rounded_clip.is_none()
+                && child.content.children.is_empty()
+                && child.content.scene.draw_ops.len() == 1)
+                .then(|| {
+                    let plan = SurfacePlan::of(child, pass.scale, None, shown)?;
+                    crate::opaque_prefix::solid_surface_fill(
+                        &child.content,
+                        plan.surface_rect,
+                        plan.surface_scale,
+                    )
+                })
+                .flatten();
+            if let Some(rgba) = solid {
+                self.solid_surface(rgba)
+            } else {
+                let Some(surface) =
+                    self.render_child_surface(pass, child, child.z_index, None, shown)?
+                else {
+                    return Ok(());
+                };
+                surface
+            }
         };
         for mesh in &child.mesh {
             pass.meshes.push(PendingMesh {
@@ -230,14 +248,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         Ok(())
     }
 
-    // The surface of a shaded mesh with no content: one white texel, which every texture
-    // coordinate of the mesh reads.
-    fn white_surface(&mut self) -> SurfaceRender {
+    // One cached 1x1 texel of `rgba`, which every texture coordinate of the mesh reads.
+    fn solid_surface(&mut self, rgba: [u8; 4]) -> SurfaceRender {
         let renderer = &*self.renderer;
         let texture = renderer
             .scene_pass
-            .white
-            .texture(&renderer.device, &renderer.queue);
+            .solid
+            .texture(&renderer.device, &renderer.queue, rgba);
         SurfaceRender {
             source: CompositeSource {
                 texture,

@@ -18,7 +18,7 @@ use cranpose_ui_graphics::space::{
 use crate::{
     fixed_pipeline::FixedPipeline,
     frame_graph::{FrameCommandRecorder, FrameCommandStats},
-    idle_pool::{IDLE_FRAMES, IdlePool},
+    idle_pool::{FrameScratch, IDLE_FRAMES, IdlePool},
     pipeline_compiler::CompilerSend,
     render::{DEPTH_FORMAT, create_render_pipeline_logged},
     shader_cache::{BuiltAppShader, create_shaded_shader_module, create_volume_shader_module},
@@ -28,9 +28,9 @@ use crate::{
 
 mod app_shader;
 mod shadow_map;
+mod solid_texels;
 mod uniforms;
 mod variants;
-mod white_texel;
 
 use app_shader::kept_shader;
 pub(crate) use app_shader::{AppShader, ShadedShader, ShaderPipeline, VolumeShader};
@@ -38,13 +38,13 @@ pub(crate) use shadow_map::ShadowMap;
 use shadow_map::{
     ShadowSamplers, create_shadow_map, depth_texture, shadow_group, shadow_map_entry,
 };
+use solid_texels::SolidTexels;
 pub(crate) use uniforms::{
     scene_scissor, scene_shaded_uniform_spec, scene_surface_uniform_spec,
     scene_volume_uniform_spec, shaded_uniforms, surface_page_bounds, surface_uniforms, view_depth,
     volume_uniforms,
 };
 pub(crate) use variants::{ShadedVariant, VolumeVariant};
-use white_texel::WhiteTexel;
 
 // The sample counts a scene's pass draws with, each with pipelines of its
 // own.
@@ -168,13 +168,14 @@ pub(crate) struct ScenePass {
     /// first shows a portal.
     window: OnceCell<Arc<Mesh>>,
     meshes: IdlePool<KeptMesh>,
+    scratch_vertices: FrameScratch<SceneVertex>,
     volumes: Vec<VolumeShader>,
     shaded: Vec<ShadedShader>,
     pub(crate) shadow_map: Option<ShadowMap>,
     /// The frames since a scene last drew shadows.
     shadow_map_idle: u64,
-    // The content of every shaded mesh whose node draws nothing
-    pub(crate) white: WhiteTexel,
+    // 1x1 solid-color texels for empty shaded meshes and solid-fill mesh surfaces.
+    pub(crate) solid: SolidTexels,
 }
 
 impl Default for ScenePass {
@@ -186,11 +187,12 @@ impl Default for ScenePass {
             }),
             window: OnceCell::new(),
             meshes: IdlePool::default(),
+            scratch_vertices: FrameScratch::default(),
             volumes: Vec::new(),
             shaded: Vec::new(),
             shadow_map: None,
             shadow_map_idle: 0,
-            white: WhiteTexel::default(),
+            solid: SolidTexels::default(),
         }
     }
 }
@@ -477,7 +479,7 @@ impl ScenePass {
         gpu: (&wgpu::Device, &mut impl FrameCommandRecorder),
     ) -> (SceneMeshBuffers, FrameCommandStats) {
         let mesh = self.window.get_or_init(|| Arc::new(Mesh::plane()));
-        kept_mesh_buffers(&mut self.meshes, gpu, mesh)
+        kept_mesh_buffers(&mut self.meshes, &mut self.scratch_vertices, gpu, mesh)
     }
 
     /// The shader, layouts and samplers, made on the first call;
@@ -510,7 +512,7 @@ impl ScenePass {
         gpu: (&wgpu::Device, &mut impl FrameCommandRecorder),
         mesh: &Arc<Mesh>,
     ) -> (SceneMeshBuffers, FrameCommandStats) {
-        kept_mesh_buffers(&mut self.meshes, gpu, mesh)
+        kept_mesh_buffers(&mut self.meshes, &mut self.scratch_vertices, gpu, mesh)
     }
 
     /// Keeps the pipelines of `shader`, whose volumes a frame draws.
@@ -580,6 +582,7 @@ impl ScenePass {
     /// cast shadows.
     pub(crate) fn end_frame(&mut self) {
         self.meshes.end_frame();
+        self.scratch_vertices.end_frame();
         self.volumes.retain(|kept| kept.source.strong_count() > 0);
         self.shaded.retain(|kept| kept.source.strong_count() > 0);
         self.shadow_map_idle += 1;
@@ -593,6 +596,7 @@ impl ScenePass {
 /// first time a frame draws it (see [`ScenePass::mesh_buffers`]).
 fn kept_mesh_buffers(
     meshes: &mut IdlePool<KeptMesh>,
+    scratch_vertices: &mut FrameScratch<SceneVertex>,
     (device, recorder): (&wgpu::Device, &mut impl FrameCommandRecorder),
     mesh: &Arc<Mesh>,
 ) -> (SceneMeshBuffers, FrameCommandStats) {
@@ -601,8 +605,8 @@ fn kept_mesh_buffers(
     let buffers = match meshes.take(|kept| kept.id == id) {
         Some(kept) => kept.buffers,
         None => {
-            let vertices = scene_vertices(mesh);
-            let vertices: &[u8] = bytemuck::cast_slice(&vertices);
+            fill_scene_vertices(mesh, scratch_vertices);
+            let vertices: &[u8] = bytemuck::cast_slice(scratch_vertices);
             let indices: &[u8] = bytemuck::cast_slice(mesh.indices());
             let freed = meshes.take(|kept| {
                 kept.mesh.strong_count() == 0
@@ -735,17 +739,19 @@ fn pipeline_parts(
 }
 
 /// `mesh`'s vertices as the pipelines read them.
-fn scene_vertices(mesh: &Mesh) -> Vec<SceneVertex> {
-    mesh.positions()
-        .iter()
-        .zip(mesh.normals())
-        .zip(mesh.uvs())
-        .map(|((&position, &normal), &uv)| SceneVertex {
-            position,
-            normal,
-            uv,
-        })
-        .collect()
+fn fill_scene_vertices(mesh: &Mesh, out: &mut FrameScratch<SceneVertex>) {
+    out.clear();
+    out.extend(
+        mesh.positions()
+            .iter()
+            .zip(mesh.normals())
+            .zip(mesh.uvs())
+            .map(|((&position, &normal), &uv)| SceneVertex {
+                position,
+                normal,
+                uv,
+            }),
+    );
 }
 
 /// A buffer of `usage` with room for `bytes` and, rounded up to a power of

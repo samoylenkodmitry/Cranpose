@@ -12,7 +12,9 @@ use cranpose_ui_graphics::{
 
 use crate::{
     capture_hash::capture_hasher,
-    geometry::{device_rect, snap_delta_for_anchor},
+    collect::LayerScene,
+    frame::DeviceRect,
+    geometry::{device_rect, snap_delta_for_anchor, unorm8_byte},
     render::hash_f32_for_cache,
     scene::{CompositorScene, DrawOp, DrawOpKind, RunDraw},
 };
@@ -300,6 +302,18 @@ pub(crate) fn page_fill_color(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Op
     })
 }
 
+fn is_single_solid_opaque(candidate: &Candidate<'_>) -> bool {
+    let run = candidate.run;
+    run.segments.end - run.segments.start == 1
+        && run
+            .tables()
+            .segments
+            .get(run.segments.start as usize)
+            .is_some_and(|segment| segment.count == 1)
+        && candidate.brush.is_none()
+        && is_opaque(candidate)
+}
+
 pub(crate) fn capture_solid_rect(
     scene: &CompositorScene,
     op: &DrawOp,
@@ -307,20 +321,10 @@ pub(crate) fn capture_solid_rect(
     scale: f32,
 ) -> Option<([f32; 4], Rect, Option<Rect>)> {
     let candidate = candidate(scene, op)?;
-    let run = candidate.run;
-    if run.segments.end - run.segments.start != 1
-        || run
-            .tables()
-            .segments
-            .get(run.segments.start as usize)?
-            .count
-            != 1
-        || candidate.brush.is_some()
-        || !is_opaque(&candidate)
-    {
+    if !is_single_solid_opaque(&candidate) {
         return None;
     }
-    let placement = &run.placement;
+    let placement = &candidate.run.placement;
     let snap = placement
         .snap_anchor
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, scale));
@@ -342,6 +346,35 @@ pub(crate) fn capture_solid_rect(
         device.intersect(capture).unwrap_or(device)
     });
     Some((candidate.record.color, painted, clip))
+}
+
+// The exact 8-bit RGBA fill when `content` paints nothing except one solid
+// opaque whole-pixel rectangle that covers `surface_rect` at `scale`.
+pub(crate) fn solid_surface_fill(
+    content: &LayerScene,
+    surface_rect: DeviceRect,
+    scale: f32,
+) -> Option<[u8; 4]> {
+    if !content.children.is_empty()
+        || !content.scene.shadow_draws.is_empty()
+        || !content.scene.backdrop_layers.is_empty()
+        || !content.scene.effect_layers.is_empty()
+        || content.scene.draw_ops.len() != 1
+    {
+        return None;
+    }
+    let op = content.scene.draw_ops.first()?;
+    let candidate = candidate(&content.scene, op)?;
+    if !is_single_solid_opaque(&candidate) || !candidate.record.color.iter().all(|c| c.is_finite())
+    {
+        return None;
+    }
+    let (edges, _) = placed_edges(&candidate, scale)?;
+    let covers = edges.left <= surface_rect.x
+        && edges.top <= surface_rect.y
+        && edges.right >= surface_rect.x + surface_rect.width
+        && edges.bottom >= surface_rect.y + surface_rect.height;
+    covers.then(|| candidate.record.color.map(unorm8_byte))
 }
 
 pub(crate) fn opaque_prefix(context: &PrefixContext<'_>, ops: &[DrawOp]) -> Option<OpaquePrefix> {

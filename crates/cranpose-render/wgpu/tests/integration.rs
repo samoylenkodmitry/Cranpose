@@ -71,6 +71,7 @@ mod line_coverage;
 mod liquid_control_tone;
 mod liquid_modifier_order;
 mod many_images;
+mod mesh_surface_cache;
 mod mesh_surface_pixels;
 #[cfg(target_os = "macos")]
 mod metal_kept_surface;
