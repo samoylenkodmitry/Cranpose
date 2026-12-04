@@ -262,8 +262,7 @@ impl Mat4 {
         if w == 1.0 || w == 0.0 {
             Vec3::new(x, y, z)
         } else {
-            let inv = 1.0 / w;
-            Vec3::new(x * inv, y * inv, z * inv)
+            Vec3::new(x / w, y / w, z / w)
         }
     }
 

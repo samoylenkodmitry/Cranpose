@@ -447,6 +447,18 @@ fn mesh_with_vertices_shares_indices_and_recomputes_bounds_and_plane() {
     assert_eq!(derived.point_at([0.5, 0.5]), fresh.point_at([0.5, 0.5]));
 }
 
+fn assert_encloses(lo: Vec3, hi: Vec3, point: Vec3) {
+    assert!(
+        lo.x <= point.x
+            && point.x <= hi.x
+            && lo.y <= point.y
+            && point.y <= hi.y
+            && lo.z <= point.z
+            && point.z <= hi.z,
+        "bounds ({lo:?}..={hi:?}) excluded transformed point {point:?}"
+    );
+}
+
 #[test]
 fn bounds_in_and_mat4_inverse_match_corners_and_shadow_projection() {
     let affine = Mat4::scaling(Vec3::new(2.0, 3.0, 0.5))
@@ -470,7 +482,7 @@ fn bounds_in_and_mat4_inverse_match_corners_and_shadow_projection() {
         [1.5, 0.1, 0.0, 4.0],
         [-0.2, 2.0, 0.3, -2.0],
         [0.0, 0.1, 1.2, 3.0],
-        [0.01, -0.02, 0.03, 1.0],
+        [0.001, -0.002, 0.003, 1.0],
     ]);
     let proj_inv = projective.inverse().expect("projective matrix inverts");
     assert_near_identity(projective.then(&proj_inv));
@@ -478,24 +490,6 @@ fn bounds_in_and_mat4_inverse_match_corners_and_shadow_projection() {
     assert!(singular.inverse().is_none());
 
     let mesh = curved_grid_mesh(8, 8, 10.0);
-    let (mlo, mhi) = mesh.bounds();
-    for mat in [affine, projective] {
-        let (lo, hi) = mesh.bounds_in(&mat);
-        let mut ref_lo = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
-        let mut ref_hi = -ref_lo;
-        for corner in 0..8 {
-            let p = mat.transform_point(Vec3::new(
-                if corner & 1 == 0 { mlo.x } else { mhi.x },
-                if corner & 2 == 0 { mlo.y } else { mhi.y },
-                if corner & 4 == 0 { mlo.z } else { mhi.z },
-            ));
-            ref_lo = ref_lo.min(p);
-            ref_hi = ref_hi.max(p);
-        }
-        assert!((lo - ref_lo).length() < 1e-3, "{lo:?} != {ref_lo:?}");
-        assert!((hi - ref_hi).length() < 1e-3, "{hi:?} != {ref_hi:?}");
-    }
-
     let surface = MeshSurface {
         mesh: Arc::new(mesh),
         transform: Mat4::translation(Vec3::new(-50.0, -40.0, 150.0)),
@@ -519,4 +513,59 @@ fn bounds_in_and_mat4_inverse_match_corners_and_shadow_projection() {
     assert!((-1.0..=1.0).contains(&clip.x));
     assert!((-1.0..=1.0).contains(&clip.y));
     assert!((0.0..=1.0).contains(&clip.z));
+}
+
+#[test]
+fn bounds_in_encloses_every_vertex_and_preserves_tiny_w() {
+    let affine = Mat4::scaling(Vec3::new(2.0, 3.0, 0.5))
+        .then(&Mat4::rotation_x(0.4))
+        .then(&Mat4::rotation_y(-0.7))
+        .then(&Mat4::translation(Vec3::new(12.0, -34.0, 56.0)));
+    let projective = Mat4::from_rows([
+        [1.5, 0.1, 0.0, 4.0],
+        [-0.2, 2.0, 0.3, -2.0],
+        [0.0, 0.1, 1.2, 3.0],
+        [0.001, -0.002, 0.003, 1.0],
+    ]);
+    let mesh = curved_grid_mesh(8, 8, 10.0);
+    let tiny = Mesh::new(
+        vec![[0.1, 0.1, 0.1], [1.3, 0.1, 0.2], [0.1, 1.7, 0.3]],
+        vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        None,
+        vec![0, 1, 2],
+    )
+    .expect("valid triangle mesh");
+    for subject in [&mesh, &tiny] {
+        let (mlo, mhi) = subject.bounds();
+        for mat in [Mat4::IDENTITY, affine, projective] {
+            let (lo, hi) = subject.bounds_in(&mat);
+            for &pos in subject.positions() {
+                assert_encloses(lo, hi, mat.transform_point(Vec3::from_array(pos)));
+            }
+            for corner in 0..8 {
+                let corner_point = Vec3::new(
+                    if corner & 1 == 0 { mlo.x } else { mhi.x },
+                    if corner & 2 == 0 { mlo.y } else { mhi.y },
+                    if corner & 4 == 0 { mlo.z } else { mhi.z },
+                );
+                assert_encloses(lo, hi, mat.transform_point(corner_point));
+            }
+        }
+    }
+
+    // Direct division preserves x / w == 1.0 even when 1.0 / w would overflow f32.
+    let subnormal = Mat4::from_rows([
+        [1.0e-40, 0.0, 0.0, 0.0],
+        [0.0, 1.0e-40, 0.0, 0.0],
+        [0.0, 0.0, 1.0e-40, 0.0],
+        [0.0, 0.0, 0.0, 1.0e-40],
+    ]);
+    assert_eq!(
+        subnormal.transform_point(Vec3::new(1.0, 1.0, 1.0)),
+        Vec3::new(1.0, 1.0, 1.0)
+    );
+
+    let (reclaimed_pos, reclaimed_norm) = tiny.into_vertices();
+    assert_eq!(reclaimed_pos.len(), 3);
+    assert_eq!(reclaimed_norm.len(), 3);
 }
