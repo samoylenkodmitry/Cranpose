@@ -471,9 +471,72 @@ public class CranposeInputMethodService extends InputMethodService
     static void deleteSurroundingText(int before, int after) {
         selAnchorHint = -1;
         InputConnection connection = connection();
-        if (connection != null) {
-            connection.deleteSurroundingTextInCodePoints(before, after);
+        if (connection == null || (before <= 0 && after <= 0)) {
+            return;
         }
+        if (connection.deleteSurroundingTextInCodePoints(before, after)) {
+            return;
+        }
+        // Fallback for custom or legacy InputConnections that reject or omit
+        // deleteSurroundingTextInCodePoints: convert code points to UTF-16 units.
+        int utf16Before = utf16UnitsBefore(connection, before);
+        int utf16After = utf16UnitsAfter(connection, after);
+        if ((utf16Before > 0 || utf16After > 0)
+                && connection.deleteSurroundingText(utf16Before, utf16After)) {
+            return;
+        }
+        if (before > 0) {
+            CranposeInputMethodService service = current;
+            if (service != null) {
+                service.sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL);
+            }
+        }
+    }
+
+    private static int utf16UnitsBefore(InputConnection connection, int codePoints) {
+        if (codePoints <= 0) {
+            return 0;
+        }
+        int fetch = codePoints <= Integer.MAX_VALUE / 2 ? codePoints * 2 : Integer.MAX_VALUE;
+        CharSequence text = connection.getTextBeforeCursor(fetch, 0);
+        if (text == null || text.length() == 0) {
+            return codePoints;
+        }
+        int idx = text.length();
+        int remaining = codePoints;
+        while (idx > 0 && remaining > 0) {
+            idx--;
+            if (idx > 0 && Character.isLowSurrogate(text.charAt(idx))
+                    && Character.isHighSurrogate(text.charAt(idx - 1))) {
+                idx--;
+            }
+            remaining--;
+        }
+        return text.length() - idx;
+    }
+
+    private static int utf16UnitsAfter(InputConnection connection, int codePoints) {
+        if (codePoints <= 0) {
+            return 0;
+        }
+        int fetch = codePoints <= Integer.MAX_VALUE / 2 ? codePoints * 2 : Integer.MAX_VALUE;
+        CharSequence text = connection.getTextAfterCursor(fetch, 0);
+        if (text == null || text.length() == 0) {
+            return codePoints;
+        }
+        int len = text.length();
+        int idx = 0;
+        int remaining = codePoints;
+        while (idx < len && remaining > 0) {
+            if (idx + 1 < len && Character.isHighSurrogate(text.charAt(idx))
+                    && Character.isLowSurrogate(text.charAt(idx + 1))) {
+                idx += 2;
+            } else {
+                idx++;
+            }
+            remaining--;
+        }
+        return idx;
     }
 
     /**
