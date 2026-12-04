@@ -609,3 +609,41 @@ fn bounds_in_encloses_every_vertex_and_preserves_tiny_w() {
     assert_eq!(reclaimed_pos.len(), 3);
     assert_eq!(reclaimed_norm.len(), 3);
 }
+
+#[test]
+fn with_vertices_texture_plane_matches_fresh_mesh_bit_for_bit() {
+    let base = curved_grid_mesh(16, 12, 0.0);
+    // Warm the topology's UV probes on the flat template, then deform it.
+    let flat_plane = base.texture_plane().expect("flat grid has a texture plane");
+
+    let deformed_positions: Vec<[f32; 3]> = base
+        .positions()
+        .iter()
+        .zip(base.uvs())
+        .map(|(&[x, y, _], &[u, v])| {
+            let ripple = (u * 5.0 + v * 3.0).sin() * 24.0 + (v - 0.5) * 14.0;
+            [x + v * 12.0, y + u * 8.0, ripple]
+        })
+        .collect();
+
+    let derived = base
+        .with_vertices(deformed_positions.clone(), None)
+        .expect("deformed grid matches vertex count");
+    let fresh = Mesh::new(
+        deformed_positions,
+        base.uvs().to_vec(),
+        None,
+        base.indices().to_vec(),
+    )
+    .expect("fresh deformed mesh");
+
+    let derived_plane = derived
+        .texture_plane()
+        .expect("derived curved grid has a texture plane");
+    let fresh_plane = fresh
+        .texture_plane()
+        .expect("fresh curved grid has a texture plane");
+    assert_ne!(derived_plane, flat_plane);
+    assert_eq!(derived_plane, fresh_plane);
+    assert_eq!(derived.indices_id(), base.indices_id());
+}

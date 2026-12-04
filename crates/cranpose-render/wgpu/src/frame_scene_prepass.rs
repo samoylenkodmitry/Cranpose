@@ -506,6 +506,9 @@ pub(super) fn prepare_shadow_resources(
             SoftMaskRole::MaskEligible => has_mask_writer = true,
             SoftMaskRole::DirectOnly => has_direct = true,
         }
+        if has_mask_writer && has_direct {
+            break;
+        }
     }
     if !has_mask_writer {
         let needs_direct = has_direct || compiler_active;

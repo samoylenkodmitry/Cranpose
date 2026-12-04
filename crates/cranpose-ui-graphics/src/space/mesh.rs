@@ -77,6 +77,21 @@ pub struct MeshContact {
     pub uv: [f32; 2],
 }
 
+#[derive(Clone, Copy)]
+struct UvProbeHit {
+    corners: [u32; 3],
+    weights: [f32; 3],
+}
+
+// Immutable mesh topology shared across frames derived via `Mesh::with_vertices`,
+// together with the cached triangle/barycentric hits for `TEXTURE_PROBES`.
+struct MeshTopology {
+    indices_id: u64,
+    uvs: Box<[[f32; 2]]>,
+    indices: Box<[u32]>,
+    texture_probes: OnceLock<Box<[Option<UvProbeHit>; TEXTURE_PROBES.len()]>>,
+}
+
 /// Triangles in 3D that a composable can be drawn on.
 ///
 /// Each vertex has a position, a normal and a texture coordinate. A
@@ -99,11 +114,9 @@ pub struct MeshContact {
 /// once made.
 pub struct Mesh {
     id: u64,
-    indices_id: u64,
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
-    uvs: Arc<[[f32; 2]]>,
-    indices: Arc<[u32]>,
+    topology: Arc<MeshTopology>,
     texture_edges: TextureEdges,
     texture_plane: OnceLock<Option<TexturePlane>>,
     bounds: OnceLock<(Vec3, Vec3)>,
@@ -188,14 +201,12 @@ impl Mesh {
         {
             return Err(MeshError::AttributeCountMismatch);
         }
-        let normals = normals.unwrap_or_else(|| smooth_normals(&positions, &self.indices));
+        let normals = normals.unwrap_or_else(|| smooth_normals(&positions, &self.topology.indices));
         Ok(Self {
             id: NEXT_MESH_ID.fetch_add(1, Ordering::Relaxed),
-            indices_id: self.indices_id,
             positions,
             normals,
-            uvs: Arc::clone(&self.uvs),
-            indices: Arc::clone(&self.indices),
+            topology: Arc::clone(&self.topology),
             texture_edges: self.texture_edges,
             texture_plane: OnceLock::new(),
             bounds: OnceLock::new(),
@@ -325,7 +336,7 @@ impl Mesh {
     /// [`Self::with_vertices`] share this identifier so renderers can skip
     /// uploading unchanged indices.
     pub fn indices_id(&self) -> u64 {
-        self.indices_id
+        self.topology.indices_id
     }
 
     /// The vertex positions.
@@ -340,18 +351,18 @@ impl Mesh {
 
     /// The vertex texture coordinates, one for each position.
     pub fn uvs(&self) -> &[[f32; 2]] {
-        &self.uvs
+        &self.topology.uvs
     }
 
     /// The vertex indices of the triangles' corners, three to a triangle.
     pub fn indices(&self) -> &[u32] {
-        &self.indices
+        &self.topology.indices
     }
 
     /// The nearest place in front of `origin` where the ray along
     /// `direction` meets a triangle, from either side.
     pub fn cast(&self, origin: Vec3, direction: Vec3) -> Option<MeshHit> {
-        let triangles = self.indices.as_chunks::<3>().0;
+        let triangles = self.topology.indices.as_chunks::<3>().0;
         if triangles.is_empty() {
             return None;
         }
@@ -410,8 +421,8 @@ impl Mesh {
     /// the first triangle that covers it; `None` when none does.
     pub fn point_at(&self, uv: [f32; 2]) -> Option<Vec3> {
         let mut hits = [None];
-        self.sample_uv_points(&[uv], &mut hits);
-        hits[0]
+        locate_uv_points(&self.topology.uvs, &self.topology.indices, &[uv], &mut hits);
+        hits[0].and_then(|hit| self.eval_uv_probe(hit))
     }
 
     /// The point of the mesh, placed by `transform`, nearest `point`, with
@@ -502,72 +513,37 @@ impl Mesh {
     /// on the mesh, or the mesh stretches it to a line there.
     pub fn texture_plane(&self) -> Option<TexturePlane> {
         *self.texture_plane.get_or_init(|| {
-            let mut hits = [None; TEXTURE_PROBES.len()];
-            self.sample_uv_points(&TEXTURE_PROBES, &mut hits);
+            let probes = self.topology.texture_probes.get_or_init(|| {
+                let mut hits = [None; TEXTURE_PROBES.len()];
+                locate_uv_points(
+                    &self.topology.uvs,
+                    &self.topology.indices,
+                    &TEXTURE_PROBES,
+                    &mut hits,
+                );
+                Box::new(hits)
+            });
+            let hits = probes.map(|probe| probe.and_then(|hit| self.eval_uv_probe(hit)));
             flat_texture_plane(&hits).or_else(|| tangent_texture_plane(&hits))
         })
     }
 
-    #[inline(never)]
-    fn sample_uv_points(&self, queries: &[[f32; 2]], hits: &mut [Option<Vec3>]) {
-        let mut remaining = queries.len().min(hits.len());
-        if remaining == 0 {
-            return;
-        }
-        for &[ia, ib, ic] in self.indices.as_chunks::<3>().0 {
-            let (ia, ib, ic) = (ia as usize, ib as usize, ic as usize);
-            let (Some(&[ua, va]), Some(&[ub, vb]), Some(&[uc, vc])) =
-                (self.uvs.get(ia), self.uvs.get(ib), self.uvs.get(ic))
-            else {
-                continue;
-            };
-            let (v_lo, v_hi) = uv_span(va, vb, vc);
-            let (u_lo, u_hi) = uv_span(ua, ub, uc);
-            let mut inv_det = 0.0_f32;
-            for (slot, &[u, v]) in hits.iter_mut().zip(queries) {
-                if slot.is_some() || v < v_lo || v > v_hi || u < u_lo || u > u_hi {
-                    continue;
-                }
-                let (du1, dv1, du2, dv2) = (ub - ua, vb - va, uc - ua, vc - va);
-                if inv_det == 0.0 {
-                    let det = du1 * dv2 - dv1 * du2;
-                    if !(det * det).is_normal() {
-                        break;
-                    }
-                    inv_det = 1.0 / det;
-                }
-                let (pu, pv) = (u - ua, v - va);
-                let wb = (pu * dv2 - pv * du2) * inv_det;
-                let wc = (du1 * pv - dv1 * pu) * inv_det;
-                let wa = 1.0 - wb - wc;
-                if wa >= -UV_EDGE && wb >= -UV_EDGE && wc >= -UV_EDGE {
-                    let (Some(&pa), Some(&pb), Some(&pc)) = (
-                        self.positions.get(ia),
-                        self.positions.get(ib),
-                        self.positions.get(ic),
-                    ) else {
-                        break;
-                    };
-                    let a = Vec3::from_array(pa);
-                    let b = Vec3::from_array(pb);
-                    let c = Vec3::from_array(pc);
-                    *slot = Some(a * wa + b * wb + c * wc);
-                    remaining -= 1;
-                    if remaining == 0 {
-                        return;
-                    }
-                }
-            }
-        }
+    fn eval_uv_probe(&self, hit: UvProbeHit) -> Option<Vec3> {
+        let [ia, ib, ic] = hit.corners;
+        let [wa, wb, wc] = hit.weights;
+        let a = Vec3::from_array(*self.positions.get(ia as usize)?);
+        let b = Vec3::from_array(*self.positions.get(ib as usize)?);
+        let c = Vec3::from_array(*self.positions.get(ic as usize)?);
+        Some(a * wa + b * wb + c * wc)
     }
 
     fn triangle_count(&self) -> u32 {
-        (self.indices.len() / 3) as u32
+        (self.topology.indices.len() / 3) as u32
     }
 
     fn triangle_indices(&self, triangle: u32) -> [usize; 3] {
         let first = triangle as usize * 3;
-        [0, 1, 2].map(|corner| self.indices[first + corner] as usize)
+        [0, 1, 2].map(|corner| self.topology.indices[first + corner] as usize)
     }
 
     fn corners(&self, triangle: u32) -> [Vec3; 3] {
@@ -576,7 +552,9 @@ impl Mesh {
     }
 
     fn uv_at(&self, triangle: u32, [wa, wb, wc]: [f32; 3]) -> [f32; 2] {
-        let [a, b, c] = self.triangle_indices(triangle).map(|index| self.uvs[index]);
+        let [a, b, c] = self
+            .triangle_indices(triangle)
+            .map(|index| self.topology.uvs[index]);
         [
             a[0] * wa + b[0] * wb + c[0] * wc,
             a[1] * wa + b[1] * wb + c[1] * wc,
@@ -591,14 +569,68 @@ impl Mesh {
     ) -> Self {
         Self {
             id: NEXT_MESH_ID.fetch_add(1, Ordering::Relaxed),
-            indices_id: NEXT_INDICES_ID.fetch_add(1, Ordering::Relaxed),
             positions,
             normals,
-            uvs: Arc::from(uvs),
-            indices: Arc::from(indices),
+            topology: Arc::new(MeshTopology {
+                indices_id: NEXT_INDICES_ID.fetch_add(1, Ordering::Relaxed),
+                uvs: uvs.into_boxed_slice(),
+                indices: indices.into_boxed_slice(),
+                texture_probes: OnceLock::new(),
+            }),
             texture_edges: TextureEdges::Seams,
             texture_plane: OnceLock::new(),
             bounds: OnceLock::new(),
+        }
+    }
+}
+
+fn locate_uv_points(
+    uvs: &[[f32; 2]],
+    indices: &[u32],
+    queries: &[[f32; 2]],
+    hits: &mut [Option<UvProbeHit>],
+) {
+    let mut remaining = queries.len().min(hits.len());
+    if remaining == 0 {
+        return;
+    }
+    for &[ia, ib, ic] in indices.as_chunks::<3>().0 {
+        let (Some(&[ua, va]), Some(&[ub, vb]), Some(&[uc, vc])) = (
+            uvs.get(ia as usize),
+            uvs.get(ib as usize),
+            uvs.get(ic as usize),
+        ) else {
+            continue;
+        };
+        let (v_lo, v_hi) = uv_span(va, vb, vc);
+        let (u_lo, u_hi) = uv_span(ua, ub, uc);
+        let mut inv_det = 0.0_f32;
+        for (slot, &[u, v]) in hits.iter_mut().zip(queries) {
+            if slot.is_some() || v < v_lo || v > v_hi || u < u_lo || u > u_hi {
+                continue;
+            }
+            let (du1, dv1, du2, dv2) = (ub - ua, vb - va, uc - ua, vc - va);
+            if inv_det == 0.0 {
+                let det = du1 * dv2 - dv1 * du2;
+                if !(det * det).is_normal() {
+                    break;
+                }
+                inv_det = 1.0 / det;
+            }
+            let (pu, pv) = (u - ua, v - va);
+            let wb = (pu * dv2 - pv * du2) * inv_det;
+            let wc = (du1 * pv - dv1 * pu) * inv_det;
+            let wa = 1.0 - wb - wc;
+            if wa >= -UV_EDGE && wb >= -UV_EDGE && wc >= -UV_EDGE {
+                *slot = Some(UvProbeHit {
+                    corners: [ia, ib, ic],
+                    weights: [wa, wb, wc],
+                });
+                remaining -= 1;
+                if remaining == 0 {
+                    return;
+                }
+            }
         }
     }
 }
@@ -616,7 +648,6 @@ const TEXTURE_PROBES: [[f32; 2]; 8] = [
     [0.5, 0.5 + TANGENT_STEP],
 ];
 
-#[inline(never)]
 fn uv_span(a: f32, b: f32, c: f32) -> (f32, f32) {
     let lo = a.min(b).min(c);
     let hi = a.max(b).max(c);
