@@ -31,6 +31,8 @@ pub struct HeadsetProperties {
     /// `XR_FB_display_refresh_rate`. [`XrFrame::refresh_rate`](crate::XrFrame::refresh_rate) gives
     /// the rate that the display runs at in a frame.
     pub refresh_rates: Vec<f32>,
+    /// Whether the runtime supports Application SpaceWarp (`XR_FB_space_warp`).
+    pub space_warp: bool,
 }
 
 /// The composition local that holds the [`HeadsetProperties`], or `None` outside a headset. The

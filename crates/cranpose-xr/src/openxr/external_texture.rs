@@ -22,7 +22,7 @@ use crate::foveated_unwarp::FoveatedUnwarp;
 // `EGL_NATIVE_BUFFER_ANDROID`: the target of an EGL image made from an `AHardwareBuffer`.
 const EGL_NATIVE_BUFFER_ANDROID: u32 = 0x3140;
 // `GL_TEXTURE_EXTERNAL_OES`
-const TEXTURE_EXTERNAL_OES: u32 = 0x8D65;
+pub(super) const TEXTURE_EXTERNAL_OES: u32 = 0x8D65;
 // The picture's first row is its top. The compositor reads the first row of a swapchain image as
 // the bottom one, so each pass puts the buffer's first row at the target's last row.
 const FLIP_ROWS: bool = true;
@@ -78,7 +78,7 @@ void main() {
 // Shared foveated unwarp math: `FoveatedUnwarp::sample` holds the same formulas. `part` is the
 // picture's rectangle in the buffer, as fractions of the buffer from its top left corner, and
 // `unwarp` holds the constants of both axes, which `FoveatedUnwarp::axes` packs.
-const FRAGMENT_FOVEATED_FN: &str = r"
+pub(super) const FRAGMENT_FOVEATED_FN: &str = r"
 uniform vec4 part;
 uniform vec4 unwarp[6];
 uniform float mirror;
@@ -281,17 +281,7 @@ impl ExternalTexture {
         // SAFETY: the context is current on this thread.
         unsafe {
             let plain = Shader::new(&gl, &[FRAGMENT_PLAIN])?;
-            let texture = gl.create_texture()?;
-            gl.bind_texture(TEXTURE_EXTERNAL_OES, Some(texture));
-            for (parameter, value) in [
-                (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
-                (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
-                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-            ] {
-                gl.tex_parameter_i32(TEXTURE_EXTERNAL_OES, parameter, value as i32);
-            }
-            gl.bind_texture(TEXTURE_EXTERNAL_OES, None);
+            let texture = create_external_texture(&gl)?;
             let array = gl.create_vertex_array()?;
             Ok(Self {
                 gl,
@@ -342,23 +332,21 @@ impl ExternalTexture {
         unsafe { self.gl.delete_framebuffer(target.0) };
     }
 
-    // Draws the parts of `buffer`, which is `size` pixels, that `passes` name. The buffer becomes
-    // one EGL image for all the passes.
-    pub(crate) fn draw(
-        &mut self,
-        buffer: *mut c_void,
-        size: (u32, u32),
-        passes: &[Pass<'_>],
-    ) -> Result<(), String> {
-        self.ensure_shaders(passes)?;
-        let gl = &self.gl;
-        // SAFETY: the buffer is a live AHardwareBuffer that the frame holds, and the function
-        // pointers match their extensions.
+    pub(super) fn gl(&self) -> &glow::Context {
+        &self.gl
+    }
+
+    pub(super) fn array(&self) -> glow::VertexArray {
+        self.array
+    }
+
+    pub(super) unsafe fn import_image(&self, buffer: *mut c_void) -> Result<*mut c_void, String> {
+        // SAFETY: `buffer` is a live AHardwareBuffer held by the caller.
         let client = unsafe { (self.native_client_buffer)(buffer) };
         if client.is_null() {
             return Err("the buffer has no EGL client buffer".into());
         }
-        // SAFETY: as above, and the display is the session's.
+        // SAFETY: `self.display` is the session's EGL display and `client` is valid.
         let image = unsafe {
             (self.create_image)(
                 self.display,
@@ -371,16 +359,47 @@ impl ExternalTexture {
         if image.is_null() {
             return Err("the buffer made no EGL image".into());
         }
+        Ok(image)
+    }
+
+    pub(super) unsafe fn destroy_image(&self, image: *mut c_void) {
+        // SAFETY: `image` was returned by `import_image` on `self.display`.
+        unsafe { (self.destroy_image)(self.display, image) };
+    }
+
+    pub(super) unsafe fn bind_external_image(
+        &self,
+        unit: u32,
+        texture: glow::Texture,
+        image: *mut c_void,
+    ) {
+        // SAFETY: the context is current and `texture`/`image` belong to it.
+        unsafe {
+            self.gl.active_texture(glow::TEXTURE0 + unit);
+            self.gl.bind_texture(TEXTURE_EXTERNAL_OES, Some(texture));
+            (self.target_texture)(TEXTURE_EXTERNAL_OES, image);
+            self.gl.bind_sampler(unit, None);
+        }
+    }
+
+    // Draws the parts of `buffer`, which is `size` pixels, that `passes` name. The buffer becomes
+    // one EGL image for all the passes.
+    pub(crate) fn draw(
+        &mut self,
+        buffer: *mut c_void,
+        size: (u32, u32),
+        passes: &[Pass<'_>],
+    ) -> Result<(), String> {
+        self.ensure_shaders(passes)?;
+        // SAFETY: `buffer` is a live AHardwareBuffer that the frame holds.
+        let image = unsafe { self.import_image(buffer)? };
+        let gl = &self.gl;
         let (buffer_width, buffer_height) = (size.0 as f32, size.1 as f32);
         // SAFETY: the context is current, and every object belongs to it.
         unsafe {
             let array = gl.get_parameter_i32(glow::VERTEX_ARRAY_BINDING);
             let unit = gl.get_parameter_i32(glow::ACTIVE_TEXTURE);
-            gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(TEXTURE_EXTERNAL_OES, Some(self.texture));
-            (self.target_texture)(TEXTURE_EXTERNAL_OES, image);
-            // A sampler object that wgpu left on the unit would replace the texture's own
-            gl.bind_sampler(0, None);
+            self.bind_external_image(0, self.texture, image);
             for state in [
                 glow::BLEND,
                 glow::SCISSOR_TEST,
@@ -715,13 +734,36 @@ impl Shader {
     }
 }
 
-// Compiles and links the shader program from the fragment shader's source.
-unsafe fn link(gl: &glow::Context, fragment: &str) -> Result<glow::Program, String> {
+// Allocates a linear-filtered `GL_TEXTURE_EXTERNAL_OES` texture.
+pub(super) unsafe fn create_external_texture(gl: &glow::Context) -> Result<glow::Texture, String> {
+    // SAFETY: the caller has the context current.
+    unsafe {
+        let texture = gl.create_texture()?;
+        gl.bind_texture(TEXTURE_EXTERNAL_OES, Some(texture));
+        for (parameter, value) in [
+            (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+            (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+        ] {
+            gl.tex_parameter_i32(TEXTURE_EXTERNAL_OES, parameter, value as i32);
+        }
+        gl.bind_texture(TEXTURE_EXTERNAL_OES, None);
+        Ok(texture)
+    }
+}
+
+// Compiles and links a shader program from vertex and fragment sources.
+pub(super) unsafe fn link_program(
+    gl: &glow::Context,
+    vertex: &str,
+    fragment: &str,
+) -> Result<glow::Program, String> {
     // SAFETY: the caller has the context current.
     unsafe {
         let program = gl.create_program()?;
         for (kind, source) in [
-            (glow::VERTEX_SHADER, VERTEX),
+            (glow::VERTEX_SHADER, vertex),
             (glow::FRAGMENT_SHADER, fragment),
         ] {
             let shader = gl.create_shader(kind)?;
@@ -744,4 +786,10 @@ unsafe fn link(gl: &glow::Context, fragment: &str) -> Result<glow::Program, Stri
         }
         Ok(program)
     }
+}
+
+// Compiles and links the shader program from the fragment shader's source.
+unsafe fn link(gl: &glow::Context, fragment: &str) -> Result<glow::Program, String> {
+    // SAFETY: the caller has the context current.
+    unsafe { link_program(gl, VERTEX, fragment) }
 }

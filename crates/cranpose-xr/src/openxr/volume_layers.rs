@@ -398,6 +398,7 @@ impl VolumeLayers {
             ProjectionEye {
                 swapchain: &swapchains.color,
                 size: swapchains.size,
+                rect: None,
                 pose: drawn.poses[index],
                 fov: camera.field_of_view,
                 depth: swapchains
@@ -408,6 +409,7 @@ impl VolumeLayers {
                         swapchain,
                         near: camera.depth_near,
                     }),
+                space_warp: None,
             }
         };
         Some(ProjectionLayer {

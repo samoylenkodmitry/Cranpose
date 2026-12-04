@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cranpose::CropRect;
 use openxr as xr;
 
 use super::{
@@ -23,7 +24,7 @@ use super::{
     tracked_pose::tracked,
 };
 use crate::{
-    FieldOfView, Pose, Sharpening, SuperSamplingPattern, TrackedPose,
+    FieldOfView, Pose, Sharpening, SpaceWarp, SuperSamplingPattern, TrackedPose,
     layer_limit::LayerLimit,
     session_status::{SessionState, SessionStatus},
     volume_plan::VolumePlan,
@@ -147,26 +148,57 @@ pub(crate) struct EyeDepth<'a> {
     pub(crate) near: f32,
 }
 
+// Application SpaceWarp motion vector and depth swapchains for one eye (`XR_FB_space_warp`).
+#[cfg_attr(
+    not(target_os = "android"),
+    expect(
+        dead_code,
+        reason = "only the streamed scenes of an Android headset supply SpaceWarp"
+    )
+)]
+pub(crate) struct EyeSpaceWarp<'a> {
+    pub(crate) motion_swapchain: &'a xr::Swapchain<Api>,
+    pub(crate) depth_swapchain: &'a xr::Swapchain<Api>,
+    pub(crate) size: (u32, u32),
+    pub(crate) params: SpaceWarp,
+}
+
 // One eye of a projection layer: a swapchain image, drawn from the pose and with the field of
 // view that the layer says.
 pub(crate) struct ProjectionEye<'a> {
     pub(crate) swapchain: &'a xr::Swapchain<Api>,
-    // The image's size in pixels. The eye shows all of it.
+    // The image's size in pixels. Used when `rect` is `None`.
     pub(crate) size: (u32, u32),
+    // Optional sub-rectangle within the swapchain image (used for direct stereo surface projection).
+    pub(crate) rect: Option<CropRect>,
     pub(crate) pose: Pose,
     pub(crate) fov: FieldOfView,
     // The depth of the picture, if the layer carries it
     pub(crate) depth: Option<EyeDepth<'a>>,
+    // Application SpaceWarp motion vectors and depth for this eye, if active
+    pub(crate) space_warp: Option<EyeSpaceWarp<'a>>,
 }
 
 impl ProjectionEye<'_> {
-    // The rectangle of an image that the eye shows: all of it.
+    // The rectangle of an image that the eye shows: `rect` when specified, else all of it.
     fn image_rect(&self) -> xr::Rect2Di {
-        xr::Rect2Di {
-            offset: xr::Offset2Di { x: 0, y: 0 },
-            extent: xr::Extent2Di {
-                width: self.size.0 as i32,
-                height: self.size.1 as i32,
+        match self.rect {
+            Some(rect) => xr::Rect2Di {
+                offset: xr::Offset2Di {
+                    x: rect.x as i32,
+                    y: rect.y as i32,
+                },
+                extent: xr::Extent2Di {
+                    width: rect.width as i32,
+                    height: rect.height as i32,
+                },
+            },
+            None => xr::Rect2Di {
+                offset: xr::Offset2Di { x: 0, y: 0 },
+                extent: xr::Extent2Di {
+                    width: self.size.0 as i32,
+                    height: self.size.1 as i32,
+                },
             },
         }
     }
@@ -201,6 +233,43 @@ impl ProjectionEye<'_> {
             far_z: DEPTH_FAR_Z,
         })
     }
+
+    // The struct that ties the eye's SpaceWarp motion vectors and depth to its view.
+    fn space_warp_to_raw(&self) -> Option<xr::sys::CompositionLayerSpaceWarpInfoFB> {
+        let sw = self.space_warp.as_ref()?;
+        let rect = xr::Rect2Di {
+            offset: xr::Offset2Di { x: 0, y: 0 },
+            extent: xr::Extent2Di {
+                width: sw.size.0 as i32,
+                height: sw.size.1 as i32,
+            },
+        };
+        let layer_flags = if sw.params.skip_frame {
+            xr::sys::CompositionLayerSpaceWarpInfoFlagsFB::FRAME_SKIP
+        } else {
+            xr::sys::CompositionLayerSpaceWarpInfoFlagsFB::EMPTY
+        };
+        Some(xr::sys::CompositionLayerSpaceWarpInfoFB {
+            ty: xr::sys::CompositionLayerSpaceWarpInfoFB::TYPE,
+            next: ptr::null(),
+            layer_flags,
+            motion_vector_sub_image: xr::sys::SwapchainSubImage {
+                swapchain: sw.motion_swapchain.as_raw(),
+                image_rect: rect,
+                image_array_index: 0,
+            },
+            app_space_delta_pose: posef(&sw.params.app_space_delta_pose),
+            depth_sub_image: xr::sys::SwapchainSubImage {
+                swapchain: sw.depth_swapchain.as_raw(),
+                image_rect: rect,
+                image_array_index: 0,
+            },
+            min_depth: 0.0,
+            max_depth: 1.0,
+            near_z: sw.params.near_z,
+            far_z: sw.params.far_z,
+        })
+    }
 }
 
 // Whether the compositor reads a layer's picture as opaque or blends it with what lies under it.
@@ -233,6 +302,7 @@ pub(crate) struct RawProjection {
     pub(crate) layer: xr::sys::CompositionLayerProjection,
     pub(crate) views: [xr::sys::CompositionLayerProjectionView; 2],
     pub(crate) depths: [Option<xr::sys::CompositionLayerDepthInfoKHR>; 2],
+    pub(crate) space_warp: [Option<xr::sys::CompositionLayerSpaceWarpInfoFB>; 2],
 }
 
 impl ProjectionLayer<'_> {
@@ -255,6 +325,7 @@ impl ProjectionLayer<'_> {
             layer,
             views: self.eyes.each_ref().map(ProjectionEye::to_raw),
             depths: self.eyes.each_ref().map(ProjectionEye::depth_to_raw),
+            space_warp: self.eyes.each_ref().map(ProjectionEye::space_warp_to_raw),
         }
     }
 }
@@ -339,6 +410,8 @@ pub(crate) struct XrSession {
     limit: LayerLimit,
     // The largest swapchain dimensions the runtime accepts
     max_swapchain_size: (u32, u32),
+    // Recommended SpaceWarp motion-vector swapchain size, if `XR_FB_space_warp` is supported
+    space_warp_size: Option<(u32, u32)>,
 }
 
 impl XrSession {
@@ -355,6 +428,7 @@ impl XrSession {
             tracking: _,
             spatial: _,
             render_models: _,
+            space_warp_size,
         } = runtime;
         if !Graphics::TOP_ROW_FIRST && !flips_layers {
             log::warn!("cranpose xr: the runtime cannot flip layers; panels show upside down");
@@ -414,7 +488,12 @@ impl XrSession {
             logged_layers: Counts::default(),
             limit,
             max_swapchain_size,
+            space_warp_size,
         })
+    }
+
+    pub(crate) fn space_warp_size(&self) -> Option<(u32, u32)> {
+        self.space_warp_size
     }
 
     pub(crate) fn instance(&self) -> &xr::Instance {

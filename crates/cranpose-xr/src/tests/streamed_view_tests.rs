@@ -27,6 +27,7 @@ fn views(left: StreamedView) -> StreamedViews {
             ..view()
         },
         target_display_time: None,
+        space_warp: None,
     }
 }
 
@@ -143,6 +144,7 @@ fn stereo_views_validate_each_eye_against_its_own_decoded_picture() {
         left: view(),
         right: view(),
         target_display_time: None,
+        space_warp: None,
     };
     assert!(stereo.checked_stereo((320, 360), (320, 360)).is_ok());
     assert!(stereo.checked_stereo((320, 360), (319, 360)).is_err());

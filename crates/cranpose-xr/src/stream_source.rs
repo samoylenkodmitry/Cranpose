@@ -2,11 +2,12 @@
 
 use std::rc::Rc;
 
-use cranpose::DecodedFrames;
+use cranpose::{DecodedFrames, ExternalSurface};
 
 use crate::{StreamStats, StreamedViews};
 
-// Whether a streamed scene decodes both eyes in one frame or one eye per decoder.
+// Whether a streamed scene decodes into `AHardwareBuffer` frames or straight into OpenXR Android
+// surface swapchains (`XR_KHR_android_surface_swapchain`) with zero GPU copy pass.
 #[cfg_attr(
     all(target_arch = "wasm32", not(test)),
     expect(
@@ -19,6 +20,60 @@ pub(crate) enum StreamFrames {
     Combined(DecodedFrames),
     // Two decoders output `[left, right]` eye frames tagged with matching metadata.
     Stereo([DecodedFrames; 2]),
+    // One decoder renders straight into a single OpenXR Android surface swapchain holding both eyes.
+    Direct {
+        #[cfg_attr(
+            not(all(headset, target_os = "android")),
+            expect(
+                dead_code,
+                reason = "only Android OpenXR creates direct surface swapchains"
+            )
+        )]
+        size: (u32, u32),
+        #[cfg_attr(
+            not(all(headset, target_os = "android")),
+            expect(
+                dead_code,
+                reason = "only Android OpenXR creates direct surface swapchains"
+            )
+        )]
+        on_surface: Rc<dyn Fn(ExternalSurface)>,
+        #[cfg_attr(
+            not(all(headset, target_os = "android")),
+            expect(
+                dead_code,
+                reason = "only Android OpenXR creates direct surface swapchains"
+            )
+        )]
+        frames: Option<DecodedFrames>,
+    },
+    // Two decoders render straight into `[left, right]` OpenXR Android surface swapchains.
+    DirectStereo {
+        #[cfg_attr(
+            not(all(headset, target_os = "android")),
+            expect(
+                dead_code,
+                reason = "only Android OpenXR creates direct surface swapchains"
+            )
+        )]
+        eye_size: (u32, u32),
+        #[cfg_attr(
+            not(all(headset, target_os = "android")),
+            expect(
+                dead_code,
+                reason = "only Android OpenXR creates direct surface swapchains"
+            )
+        )]
+        on_surfaces: Rc<dyn Fn([ExternalSurface; 2])>,
+        #[cfg_attr(
+            not(all(headset, target_os = "android")),
+            expect(
+                dead_code,
+                reason = "only Android OpenXR creates direct surface swapchains"
+            )
+        )]
+        frames: Option<[DecodedFrames; 2]>,
+    },
 }
 
 // The frames of a scene and the function that says each frame's views.

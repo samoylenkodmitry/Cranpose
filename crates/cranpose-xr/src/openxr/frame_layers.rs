@@ -283,11 +283,23 @@ impl FrameLayers {
                         layer,
                         views,
                         depths,
+                        space_warp,
                     } = &mut self.projections[*index];
-                    for (view, depth) in views.iter_mut().zip(depths.iter()) {
-                        view.next = depth
-                            .as_ref()
-                            .map_or(ptr::null(), |depth| ptr::from_ref(depth).cast());
+                    for ((view, depth), sw) in views
+                        .iter_mut()
+                        .zip(depths.iter_mut())
+                        .zip(space_warp.iter_mut())
+                    {
+                        let mut next: *const c_void = ptr::null();
+                        if let Some(sw) = sw.as_mut() {
+                            sw.next = next;
+                            next = ptr::from_ref(sw).cast();
+                        }
+                        if let Some(depth) = depth.as_mut() {
+                            depth.next = next;
+                            next = ptr::from_ref(depth).cast();
+                        }
+                        view.next = next;
                     }
                     layer.views = views.as_ptr();
                     layer.next = if *depth == Depth::Written {

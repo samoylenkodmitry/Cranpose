@@ -62,6 +62,7 @@ fn views_with(left_x: u32) -> impl Fn(u64) -> StreamedViews + 'static {
             left: eye(part(left_x), None),
             right: eye(part(EYE - left_x), None),
             target_display_time: None,
+            space_warp: None,
         }
     }
 }

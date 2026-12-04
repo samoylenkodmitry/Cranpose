@@ -27,6 +27,8 @@ mod render_models;
 mod runner;
 mod runtime;
 mod session;
+#[cfg(target_os = "android")]
+mod space_warp_pass;
 mod spatial;
 mod static_image;
 #[cfg(target_os = "android")]
