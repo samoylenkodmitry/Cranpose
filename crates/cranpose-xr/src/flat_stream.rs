@@ -10,7 +10,10 @@ use cranpose::{
     prelude::*,
 };
 
-use crate::{StreamCounts, StreamStats, StreamedViews, stream_source::StreamSource};
+use crate::{
+    StreamCounts, StreamStats, StreamedViews,
+    stream_source::{StreamFrames, StreamSource},
+};
 
 // What a flat scene keeps while it is in the composition.
 struct Flat {
@@ -27,7 +30,7 @@ struct Flat {
 // The left eye's picture of the newest frame, in the box that the layout gives it, scaled to fit.
 #[composable]
 pub(crate) fn FlatStream(
-    frames: DecodedFrames,
+    frames: StreamFrames,
     views: impl Fn(u64) -> StreamedViews + 'static,
     stats: StreamStats,
 ) {
@@ -48,11 +51,14 @@ pub(crate) fn FlatStream(
         }
     })
     .with(Rc::clone);
-    let frames = source.frames.clone();
+    let primary = match &source.frames {
+        StreamFrames::Combined(frames) => frames.clone(),
+        StreamFrames::Stereo([left, _]) => left.clone(),
+    };
     // The effect that takes the frames reads the latest views and stats, as the headset does
     *flat.source.borrow_mut() = source;
     PlayerSurfaceIntake(
-        frames,
+        primary,
         Modifier::empty().fill_max_size(),
         ContentScale::Fit,
         move |frames, presenter| flat.intake(frames, presenter),
@@ -64,6 +70,9 @@ impl Flat {
     // newest picture that the views accept is shown, and every other one is skipped.
     fn intake(&self, frames: &DecodedFrames, presenter: &mut FramePresenter) {
         let source = Rc::clone(&self.source.borrow());
+        if let StreamFrames::Stereo([_, right]) = &source.frames {
+            while right.next_frame().is_some() {}
+        }
         let mut counts = self.counts.get();
         let mut newest = None;
         while let Some(frame) = frames.next_frame() {
@@ -89,7 +98,13 @@ impl Flat {
     // the frame are refused.
     fn part(&self, source: &StreamSource, frame: &VideoFrame) -> Option<CropRect> {
         let crop = frame.crop();
-        let views = (source.views)(frame.info().metadata).checked((crop.width, crop.height));
+        let picture = (crop.width, crop.height);
+        let views = match &source.frames {
+            StreamFrames::Combined(_) => (source.views)(frame.info().metadata).checked(picture),
+            StreamFrames::Stereo(_) => {
+                (source.views)(frame.info().metadata).checked_stereo(picture, picture)
+            }
+        };
         match views {
             Ok(views) => {
                 self.refused.set(false);

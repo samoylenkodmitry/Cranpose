@@ -63,9 +63,25 @@ impl StreamedViews {
     // finite, the fields of view are proper, and each rectangle lies inside a picture of
     // `picture` pixels. A quaternion of a few percent off unit length is a rounding of the app.
     pub(crate) fn checked(self, picture: (u32, u32)) -> Result<Self, &'static str> {
+        self.checked_stereo(picture, picture)
+    }
+
+    #[cfg_attr(
+        all(target_arch = "wasm32", not(test)),
+        expect(
+            dead_code,
+            reason = "a web page has no decoder, so no flat scene reads it"
+        )
+    )]
+    // Like `checked`, when the left and right eyes come from separate decoded frames.
+    pub(crate) fn checked_stereo(
+        self,
+        left_picture: (u32, u32),
+        right_picture: (u32, u32),
+    ) -> Result<Self, &'static str> {
         Ok(Self {
-            left: self.left.checked(picture)?,
-            right: self.right.checked(picture)?,
+            left: self.left.checked(left_picture)?,
+            right: self.right.checked(right_picture)?,
             ..self
         })
     }

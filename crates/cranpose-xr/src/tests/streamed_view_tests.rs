@@ -135,3 +135,14 @@ fn a_foveated_view_is_shown_at_the_full_size_and_checked_with_its_description() 
     };
     assert!(views(left).checked((640, 360)).is_err());
 }
+
+#[test]
+fn stereo_views_validate_each_eye_against_its_own_decoded_picture() {
+    let stereo = StreamedViews {
+        left: view(),
+        right: view(),
+        target_display_time: None,
+    };
+    assert!(stereo.checked_stereo((320, 360), (320, 360)).is_ok());
+    assert!(stereo.checked_stereo((320, 360), (319, 360)).is_err());
+}

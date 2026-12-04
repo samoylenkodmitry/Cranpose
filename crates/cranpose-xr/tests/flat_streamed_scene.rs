@@ -14,8 +14,8 @@ use cranpose::{
     embedded_view::EmbeddedView, split_access_units,
 };
 use cranpose_xr::{
-    FieldOfView, FoveatedEncoding, Pose, StreamCounts, StreamStats, StreamedScene, StreamedView,
-    StreamedViews,
+    FieldOfView, FoveatedEncoding, Pose, StereoStreamedScene, StreamCounts, StreamStats,
+    StreamedScene, StreamedView, StreamedViews,
 };
 
 const CLIP: &[u8] = include_bytes!("../../../apps/xr-demo/assets/test_clip.h264");
@@ -343,4 +343,59 @@ fn a_scene_shows_a_foveated_picture_as_the_host_encoded_it() {
     scene.assert_bars("the encoded eye", &LEFT_BARS, 0, BARS_ROW);
     assert_eq!(scene.counts().shown, 1);
     assert_eq!(scene.counts().skipped, 0);
+}
+
+#[test]
+fn a_stereo_streamed_scene_shows_the_left_decoder_and_drains_the_right() {
+    let make_decoder = || {
+        VideoDecoder::new(DecoderConfig::new(
+            VideoCodec::H264,
+            WIDTH,
+            HEIGHT,
+            DecoderOutput::Frames { depth: 6 },
+        ))
+        .expect("a decoder")
+    };
+    let mut left_decoder = make_decoder();
+    let mut right_decoder = make_decoder();
+    let left_frames = left_decoder.frames();
+    let right_frames = right_decoder.frames();
+    let stats = StreamStats::new();
+    let scene_stats = stats.clone();
+    let views = Rc::new(views_with(0));
+    let mut view = AppLauncher::new()
+        .create_embedded_view(EYE, HEIGHT, 1.0, move || {
+            let views = Rc::clone(&views);
+            StereoStreamedScene(
+                left_frames.clone(),
+                right_frames.clone(),
+                move |index| views(index),
+                scene_stats.clone(),
+            );
+        })
+        .expect("GPU embedded component");
+    let mut pixels = Vec::new();
+    draw_settled(&mut view, &mut pixels);
+
+    let units = split_access_units(VideoCodec::H264, CLIP);
+    for (i, unit) in units.iter().take(4).enumerate() {
+        let au = AccessUnit {
+            data: unit,
+            timestamp: STEP * u32::try_from(i).expect("small"),
+            metadata: i as u64,
+        };
+        left_decoder.submit(au).expect("left unit");
+        right_decoder.submit(au).expect("right unit");
+    }
+    assert!(
+        wait_until(|| left_decoder.frames().stats().decoded >= 4
+            && right_decoder.frames().stats().decoded >= 4),
+        "both stereo decoders should emit decoded frames"
+    );
+    assert!(view.draw(&mut pixels).expect("frame"));
+    draw_settled(&mut view, &mut pixels);
+    assert_eq!(stats.counts().shown, 1);
+    assert_eq!(stats.counts().skipped, 3);
+    // Right eye queue was drained during intake so the second decoder never stalls.
+    assert!(right_decoder.frames().next_frame().is_none());
 }

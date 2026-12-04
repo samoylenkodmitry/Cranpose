@@ -23,7 +23,8 @@ use crate::{
         stream_costs::Costs,
     },
     space::Space,
-    stream_source::StreamSource,
+    stereo_pair::{EyeSide, StereoPair},
+    stream_source::{StreamFrames, StreamSource},
 };
 
 // One eye's swapchain.
@@ -36,9 +37,15 @@ struct EyeTarget {
     shown: bool,
 }
 
+// One decoded picture for both eyes, or one decoded picture per eye.
+enum ReadyFrames {
+    Combined(VideoFrame),
+    Stereo([VideoFrame; 2]),
+}
+
 // A decoded frame with the views that the app gave it, which the compositor accepts.
 struct Ready {
-    frame: VideoFrame,
+    frames: ReadyFrames,
     views: StreamedViews,
 }
 
@@ -46,9 +53,11 @@ struct Ready {
 struct Stream {
     id: u64,
     queue: FrameQueue<Ready>,
+    // Pending single-eye frames waiting for their matching opposite eye when two decoders run.
+    pair: StereoPair<VideoFrame>,
     // The frame drawn last. The GPU may still read its buffer, so the frame stays until the next
     // one is drawn.
-    held: Option<VideoFrame>,
+    held: Option<ReadyFrames>,
     eyes: [Option<EyeTarget>; 2],
     // The views of the frame drawn last
     views: Option<StreamedViews>,
@@ -106,8 +115,22 @@ impl StreamLayers {
         self.sync(&sources);
         for (id, source) in sources {
             if let Some(stream) = self.streams.iter_mut().find(|stream| stream.id == id) {
-                while source.frames.next_frame().is_some() {
-                    stream.queue.skipped();
+                match &source.frames {
+                    StreamFrames::Combined(frames) => {
+                        while frames.next_frame().is_some() {
+                            stream.queue.skipped();
+                        }
+                    }
+                    StreamFrames::Stereo([left, right]) => {
+                        for frames in [left, right] {
+                            while frames.next_frame().is_some() {
+                                stream.queue.skipped();
+                            }
+                        }
+                        for _ in 0..stream.pair.clear() {
+                            stream.queue.skipped();
+                        }
+                    }
                 }
                 stream.queue.clear();
                 source.stats.publish(stream.queue.counts());
@@ -161,6 +184,7 @@ impl StreamLayers {
                 self.streams.push(Stream {
                     id: *id,
                     queue: FrameQueue::new(),
+                    pair: StereoPair::default(),
                     held: None,
                     eyes: [None, None],
                     views: None,
@@ -216,26 +240,71 @@ impl Stream {
     // Takes the frames that the decoder has output into the queue, with the views that the app
     // gives each. A frame whose views the compositor would refuse is dropped.
     fn intake(&mut self, source: &StreamSource) {
-        while let Some(frame) = source.frames.next_frame() {
-            let crop = frame.crop();
-            let picture = (crop.width, crop.height);
-            match (source.views)(frame.info().metadata).checked(picture) {
-                Ok(views) => {
-                    self.refused = false;
-                    self.queue
-                        .push(Ready { frame, views }, views.target_display_time);
-                }
-                Err(reason) => {
-                    if !self.refused {
-                        log::warn!(
-                            "cranpose xr: the views of a streamed frame are refused: {reason}"
-                        );
+        match &source.frames {
+            StreamFrames::Combined(frames) => {
+                while let Some(frame) = frames.next_frame() {
+                    let crop = frame.crop();
+                    let picture = (crop.width, crop.height);
+                    match (source.views)(frame.info().metadata).checked(picture) {
+                        Ok(views) => {
+                            self.refused = false;
+                            self.queue.push(
+                                Ready {
+                                    frames: ReadyFrames::Combined(frame),
+                                    views,
+                                },
+                                views.target_display_time,
+                            );
+                        }
+                        Err(reason) => self.note_refused(reason),
                     }
-                    self.refused = true;
-                    self.queue.skipped();
+                }
+            }
+            StreamFrames::Stereo([left, right]) => {
+                for (side, decoder) in [(EyeSide::Left, left), (EyeSide::Right, right)] {
+                    while let Some(frame) = decoder.next_frame() {
+                        let metadata = frame.info().metadata;
+                        let (matched, evicted) = self.pair.push(side, metadata, frame);
+                        for _ in 0..evicted {
+                            self.queue.skipped();
+                        }
+                        let Some(paired) = matched else {
+                            continue;
+                        };
+                        for _ in 0..paired.dropped {
+                            self.queue.skipped();
+                        }
+                        let [left_frame, right_frame] = paired.frames;
+                        let left_crop = left_frame.crop();
+                        let right_crop = right_frame.crop();
+                        match (source.views)(paired.metadata).checked_stereo(
+                            (left_crop.width, left_crop.height),
+                            (right_crop.width, right_crop.height),
+                        ) {
+                            Ok(views) => {
+                                self.refused = false;
+                                self.queue.push(
+                                    Ready {
+                                        frames: ReadyFrames::Stereo([left_frame, right_frame]),
+                                        views,
+                                    },
+                                    views.target_display_time,
+                                );
+                            }
+                            Err(reason) => self.note_refused(reason),
+                        }
+                    }
                 }
             }
         }
+    }
+
+    fn note_refused(&mut self, reason: &str) {
+        if !self.refused {
+            log::warn!("cranpose xr: the views of a streamed frame are refused: {reason}");
+        }
+        self.refused = true;
+        self.queue.skipped();
     }
 }
 
@@ -247,8 +316,7 @@ fn draw_frame(
     stream: &mut Stream,
     ready: Ready,
 ) -> Result<(), String> {
-    let Ready { frame, views } = ready;
-    let crop = frame.crop();
+    let Ready { frames, views } = ready;
     let eyes = [views.left, views.right];
     for (slot, view) in stream.eyes.iter_mut().zip(eyes) {
         // The swapchain holds the picture that the compositor shows: the full view of a
@@ -271,26 +339,67 @@ fn draw_frame(
     let [Some(left_target), Some(right_target)] = targets else {
         return Err("a stream image with no target".into());
     };
-    // Both eyes' images are drawn from one EGL image of the frame's buffer
     let unwarps = eyes.map(|view| view.foveation.as_ref().map(FoveatedUnwarp::new));
-    let pass = |target, eye: &EyeTarget, rect: CropRect, unwarp| Pass {
+    let pass = |target, eye: &EyeTarget, crop: CropRect, rect: CropRect, unwarp| Pass {
         target,
         size: eye.size,
         part: [crop.x + rect.x, crop.y + rect.y, rect.width, rect.height],
         unwarp,
     };
-    importer.draw(
-        frame.as_hardware_buffer_ptr(),
-        frame.size(),
-        &[
-            pass(left_target, left, views.left.rect, unwarps[0].as_ref()),
-            pass(right_target, right, views.right.rect, unwarps[1].as_ref()),
-        ],
-    )?;
+    match &frames {
+        ReadyFrames::Combined(frame) => {
+            // Both eyes' images are drawn from one EGL image of the frame's buffer
+            let crop = frame.crop();
+            importer.draw(
+                frame.as_hardware_buffer_ptr(),
+                frame.size(),
+                &[
+                    pass(
+                        left_target,
+                        left,
+                        crop,
+                        views.left.rect,
+                        unwarps[0].as_ref(),
+                    ),
+                    pass(
+                        right_target,
+                        right,
+                        crop,
+                        views.right.rect,
+                        unwarps[1].as_ref(),
+                    ),
+                ],
+            )?;
+        }
+        ReadyFrames::Stereo([left_frame, right_frame]) => {
+            importer.draw(
+                left_frame.as_hardware_buffer_ptr(),
+                left_frame.size(),
+                &[pass(
+                    left_target,
+                    left,
+                    left_frame.crop(),
+                    views.left.rect,
+                    unwarps[0].as_ref(),
+                )],
+            )?;
+            importer.draw(
+                right_frame.as_hardware_buffer_ptr(),
+                right_frame.size(),
+                &[pass(
+                    right_target,
+                    right,
+                    right_frame.crop(),
+                    views.right.rect,
+                    unwarps[1].as_ref(),
+                )],
+            )?;
+        }
+    }
     left.release()?;
     right.release()?;
     stream.views = Some(views);
-    stream.held = Some(frame);
+    stream.held = Some(frames);
     Ok(())
 }
 
