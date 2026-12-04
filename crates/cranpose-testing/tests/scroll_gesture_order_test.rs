@@ -1114,3 +1114,183 @@ fn slight_horizontal_jitter_does_not_lock_out_vertical_scroll() {
         "vertical scroll after slight horizontal jitter must not toggle the item"
     );
 }
+
+fn layer_draws_solid_color(
+    layer: cranpose_render_common::scene_store::LayerRef<'_>,
+    expected: Color,
+) -> bool {
+    use cranpose_render_common::scene_store::ItemRef;
+    use cranpose_ui_graphics::DrawPrimitive;
+
+    let matches = |primitive: &DrawPrimitive| {
+        matches!(
+            primitive,
+            DrawPrimitive::Rect { brush: Brush::Solid(color), .. }
+                | DrawPrimitive::RoundRect { brush: Brush::Solid(color), .. }
+                if *color == expected
+        )
+    };
+    for item in layer.items() {
+        let hit = match item {
+            ItemRef::Layer(child) | ItemRef::Leaf(child) => {
+                layer_draws_solid_color(child, expected)
+            }
+            ItemRef::Draw(draw) => matches(&draw.primitive),
+            ItemRef::Shape(shape) => shape.primitives().any(|p| matches(&p)),
+            ItemRef::Run(run) => run
+                .recording
+                .primitives(run.segments.clone())
+                .any(|p| matches(&p)),
+            ItemRef::Text(_) => false,
+        };
+        if hit {
+            return true;
+        }
+    }
+    false
+}
+
+fn scene_shows_pressed_indication(shell: &AppShell<TestRenderer>) -> bool {
+    let pressed = cranpose_ui::Indication::default()
+        .pressed()
+        .expect("default press indication is visible");
+    shell
+        .scene()
+        .root_layer()
+        .is_some_and(|root| layer_draws_solid_color(root, pressed))
+}
+
+#[composable]
+fn scrolled_white_button(spec: cranpose_ui::ButtonSpec) {
+    cranpose_ui::Button(
+        Modifier::empty()
+            .size(Size::new(300.0, 100.0))
+            .background(Color::WHITE),
+        spec,
+        || {},
+        || {},
+    );
+    Spacer(Modifier::empty().size(Size::new(300.0, 200.0)));
+}
+
+fn touch_down_at(shell: &mut AppShell<TestRenderer>, x: f32, y: f32, time_ms: u64) {
+    let mut down = shell.exact_pointer_event_time(i64::try_from(time_ms).ok());
+    down.animation_time_nanos = time_ms * 1_000_000;
+    shell.pointer_pressed_at_position_event_time(x, y, down);
+}
+
+#[test]
+fn mixed_enabled_and_disabled_scroll_modifiers_keep_button_press_delay() {
+    let source_slot: Rc<RefCell<Option<MutableInteractionSource>>> = Rc::new(RefCell::new(None));
+    let out = Rc::clone(&source_slot);
+
+    let mut shell = AppShell::new(
+        TestRenderer::default(),
+        location_key(file!(), line!(), column!()),
+        move || {
+            let v_scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
+            let h_scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
+            let source = rememberMutableInteractionSource();
+            *out.borrow_mut() = Some(source);
+            Column(
+                Modifier::empty()
+                    .size(Size::new(300.0, 120.0))
+                    .vertical_scroll(v_scroll, false)
+                    .horizontal_scroll_without_gestures(h_scroll, false),
+                ColumnSpec::default(),
+                move || {
+                    scrolled_white_button(
+                        cranpose_ui::ButtonSpec::new().interaction_source(source),
+                    );
+                },
+            );
+        },
+    );
+    shell.set_viewport(320.0, 140.0);
+    shell.set_buffer_size(320, 140);
+    shell.update_at_frame_time_nanos(16_000_000);
+
+    let pressed = source_slot.borrow().unwrap().collectIsPressedAsState();
+    shell.set_pointer_source(PointerSource::Touch);
+    touch_down_at(&mut shell, 100.0, 50.0, 100);
+    shell.update_at_frame_time_nanos(100_000_000 + TAP_INDICATION_DELAY_NANOS / 2);
+    assert!(
+        !pressed.get() && !scene_shows_pressed_indication(&shell),
+        "a disabled scroll modifier after an enabled one on the same node must not drop the press delay"
+    );
+    shell.update_at_frame_time_nanos(100_000_000 + TAP_INDICATION_DELAY_NANOS);
+    assert!(
+        pressed.get() && scene_shows_pressed_indication(&shell),
+        "press must fire once TapIndicationDelay elapses on the mixed-scroll container"
+    );
+    shell.pointer_released();
+}
+
+#[test]
+fn button_source_change_during_pending_delay_keeps_held_indication() {
+    type ModeSlots = (
+        cranpose_core::MutableState<u8>,
+        MutableInteractionSource,
+        MutableInteractionSource,
+    );
+    let slots: Rc<RefCell<Option<ModeSlots>>> = Rc::new(RefCell::new(None));
+    let out = Rc::clone(&slots);
+
+    let mut shell = AppShell::new(
+        TestRenderer::default(),
+        location_key(file!(), line!(), column!()),
+        move || {
+            let scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
+            let mode = cranpose_core::rememberMutableStateOf(|| 0u8);
+            let source_a = rememberMutableInteractionSource();
+            let source_b = rememberMutableInteractionSource();
+            *out.borrow_mut() = Some((mode, source_a, source_b));
+            Column(
+                Modifier::empty()
+                    .size(Size::new(300.0, 120.0))
+                    .vertical_scroll(scroll, false),
+                ColumnSpec::default(),
+                move || {
+                    let spec = match mode.get() {
+                        0 => cranpose_ui::ButtonSpec::new().interaction_source(source_a),
+                        1 => cranpose_ui::ButtonSpec::new().interaction_source(source_b),
+                        _ => cranpose_ui::ButtonSpec::new(),
+                    };
+                    scrolled_white_button(spec);
+                },
+            );
+        },
+    );
+    shell.set_viewport(320.0, 140.0);
+    shell.set_buffer_size(320, 140);
+    shell.update_at_frame_time_nanos(16_000_000);
+
+    let (mode, source_a, source_b) = slots.borrow().unwrap();
+    let pressed_a = source_a.collectIsPressedAsState();
+    let pressed_b = source_b.collectIsPressedAsState();
+    shell.set_pointer_source(PointerSource::Touch);
+
+    touch_down_at(&mut shell, 100.0, 50.0, 100);
+    shell.app_context().enter(|| mode.set(1));
+    shell.update_at_frame_time_nanos(140_000_000);
+    assert!(!pressed_a.get() && !pressed_b.get() && !scene_shows_pressed_indication(&shell));
+    shell.update_at_frame_time_nanos(100_000_000 + TAP_INDICATION_DELAY_NANOS);
+    assert!(!pressed_a.get());
+    assert!(
+        pressed_b.get() && scene_shows_pressed_indication(&shell),
+        "swapping interaction_source during pending delay must keep the deadline for the new source and indication"
+    );
+    shell.pointer_released();
+    shell.update_at_frame_time_nanos(240_000_000);
+
+    touch_down_at(&mut shell, 100.0, 50.0, 300);
+    shell.app_context().enter(|| mode.set(2));
+    shell.update_at_frame_time_nanos(340_000_000);
+    assert!(!scene_shows_pressed_indication(&shell));
+    shell.update_at_frame_time_nanos(300_000_000 + TAP_INDICATION_DELAY_NANOS);
+    assert!(
+        !pressed_b.get() && scene_shows_pressed_indication(&shell),
+        "removing interaction_source during pending delay must keep the held visual press indication"
+    );
+    shell.pointer_released();
+}

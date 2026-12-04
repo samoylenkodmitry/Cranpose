@@ -518,9 +518,11 @@ impl ModifierNodeElement for ClickableElement {
         node.on_press.clone_from(&self.on_press);
         node.on_click.clone_from(&self.on_click);
         if node.look.interaction_source.get() != self.interaction_source {
-            node.look.cancel_delay();
             node.look.emit_cancel();
             node.look.interaction_source.set(self.interaction_source);
+            if self.indication == Indication::NONE && self.interaction_source.is_none() {
+                node.look.cancel_delay();
+            }
         }
         if node.look.indication.replace(self.indication) != self.indication {
             redraw(node.look.node.get());

@@ -204,8 +204,8 @@ fn collect_layout_node(
 ) {
     if let Some(motion_context_node) = any.downcast_ref::<MotionContextAnimatedNode>() {
         let rare = slices.rare_mut();
-        rare.motion_context_animated = motion_context_node.is_active();
-        rare.scrollable_container = motion_context_node.handles_gestures();
+        rare.motion_context_animated |= motion_context_node.is_active();
+        rare.scrollable_container |= motion_context_node.handles_gestures();
     }
 
     collect_window_geometry_sink(
