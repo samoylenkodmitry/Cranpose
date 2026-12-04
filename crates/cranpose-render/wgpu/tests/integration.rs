@@ -73,6 +73,7 @@ mod liquid_modifier_order;
 mod many_images;
 mod mesh_surface_cache;
 mod mesh_surface_pixels;
+mod mesh_surface_soft_shadow;
 #[cfg(target_os = "macos")]
 mod metal_kept_surface;
 mod nested_composite_order;
