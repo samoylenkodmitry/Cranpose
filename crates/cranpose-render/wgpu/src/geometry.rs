@@ -365,16 +365,27 @@ pub(crate) fn rect_to_quad(rect: Rect) -> [[f32; 2]; 4] {
     ]
 }
 
-// Snaps `value` in 0..=1 to its exact 8-bit unorm level (`floor(c * 255 + 0.5) / 255`
-// in real arithmetic via `255*c = 256*c - c`), used when `page_fill_color` turns a
-// whole-page solid fill into a `LoadOp::Clear`.
-pub(crate) fn snap_unorm8(value: f32) -> f32 {
+// Exact 8-bit unorm byte for `value` in 0..=1 (`floor(c * 255 + 0.5)` in real
+// arithmetic via `255*c = 256*c - c`).
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "level is an integer in 0..=255"
+)]
+pub(crate) fn unorm8_byte(value: f32) -> u8 {
     let c = value.clamp(0.0, 1.0);
     let s = c * 256.0;
     let hi = s.floor();
     let lo = s - hi;
     let level = hi + f32::from((lo - 0.5) >= c) - f32::from((c - 0.5) > lo);
-    level / 255.0
+    level as u8
+}
+
+// Snaps `value` in 0..=1 to its exact 8-bit unorm level (`floor(c * 255 + 0.5) / 255`
+// in real arithmetic via `255*c = 256*c - c`), used when `page_fill_color` turns a
+// whole-page solid fill into a `LoadOp::Clear`.
+pub(crate) fn snap_unorm8(value: f32) -> f32 {
+    f32::from(unorm8_byte(value)) / 255.0
 }
 
 #[cfg(test)]

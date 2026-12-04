@@ -575,8 +575,16 @@ fn push_isolated_child(
     let local_layer = local_content_layer_for(graphics);
     let translated = context.translated || layer.translated_content_context();
     let content_hash = content_key(layer, translated, context.settings.update);
+    // Mesh surfaces always render offscreen before the 3D pass reads them, so
+    // keeping their 2D texture avoids re-rendering static UI when the mesh or
+    // camera animates.
+    let cache_policy = if !mesh.is_empty() && !layer.cache_policy().keeps_pixels() {
+        CachePolicy::Auto
+    } else {
+        layer.cache_policy()
+    };
     let nominal_scale = layer_uniform_scale(graphics);
-    let retained_scale = if layer.cache_policy().keeps_pixels() {
+    let retained_scale = if cache_policy.keeps_pixels() {
         motion.retained_scale(layer.node_id(), nominal_scale, content_hash)
     } else {
         nominal_scale
@@ -624,7 +632,7 @@ fn push_isolated_child(
     } else {
         GraphicsLayer::composite_alpha_8bit(graphics.alpha)
     };
-    let cacheable = layer.cache_policy().keeps_pixels() && !content.contains_backdrop();
+    let cacheable = cache_policy.keeps_pixels() && !content.contains_backdrop();
     let surface_scale = if cacheable {
         retained_scale
     } else {
@@ -647,7 +655,7 @@ fn push_isolated_child(
         snap_anchor,
         surface_scale,
         content_hash,
-        cache_policy: layer.cache_policy(),
+        cache_policy,
         in_place,
         content,
         mesh,
