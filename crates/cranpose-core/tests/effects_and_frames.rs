@@ -834,7 +834,9 @@ fn a_derived_state_takes_the_argument_its_parent_passes_in_the_frame_its_value_c
 
 #[test]
 fn mixed_ordinary_and_deadline_frame_callbacks_keep_registration_order_across_cancellation() {
-    let runtime = cranpose_core::Runtime::new(Arc::new(cranpose_core::DefaultScheduler));
+    let runtime = cranpose_core::Runtime::new(cranpose_core::scheduler_ref(
+        cranpose_core::DefaultScheduler,
+    ));
     let handle = runtime.handle();
     let order = Rc::new(RefCell::new(Vec::<&'static str>::new()));
     let push = |tag: &'static str| {
