@@ -10,7 +10,9 @@ use crate::{
     NodeUpdate, SceneUpdates,
     graph::ProjectiveTransform,
     layer_transform::layer_transform_to_parent,
-    scene_store::{HeadKind, Item, LayerHead, LayerRef, MotionState, RecordKind, SceneStore},
+    scene_store::{
+        HeadKind, Item, LayerHead, LayerRef, MotionState, RecordFlags, RecordKind, SceneStore,
+    },
 };
 
 mod dirty_records;
@@ -806,7 +808,9 @@ fn publish_content_geometry(
     layer: LayerRef<'_>,
     to_window: ProjectiveTransform,
 ) {
-    if let Some(node_id) = layer.node_id() {
+    if layer.flags().contains(RecordFlags::ORIGIN_SINKS)
+        && let Some(node_id) = layer.node_id()
+    {
         read_node_data(applier, node_id, |data| {
             data.modifier_slices.publish_window_geometry(
                 Point::default(),
@@ -831,7 +835,9 @@ fn publish_retained_window_geometry(
         return;
     }
     let child_abs = parent_abs.children_of(layer);
-    if let Some(node_id) = layer.node_id() {
+    if layer.flags().contains(RecordFlags::ORIGIN_SINKS)
+        && let Some(node_id) = layer.node_id()
+    {
         let origin = layer.origin_in_parent();
         read_node_data(applier, node_id, |data| {
             data.modifier_slices.publish_window_geometry(

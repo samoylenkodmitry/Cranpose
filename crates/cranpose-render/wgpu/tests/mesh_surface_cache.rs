@@ -482,3 +482,132 @@ fn animated_solid_texel_upload_records_frame_upload_bytes() {
         "a new animated solid colour must record four uploaded RGBA bytes"
     );
 }
+
+fn deformed_sphere_positions(base: &Mesh, scale_z: f32) -> Vec<[f32; 3]> {
+    base.positions()
+        .iter()
+        .map(|&[x, y, z]| [x * 0.5 + 0.5, y * 0.5 + 0.5, z * scale_z])
+        .collect()
+}
+
+struct DeformingMeshHarness {
+    shell: AppShell<cranpose_render_wgpu::WgpuRenderer>,
+    mesh: Rc<RefCell<Option<MutableState<Arc<Mesh>>>>>,
+}
+
+fn deforming_mesh_shell(
+    renderer: cranpose_render_wgpu::WgpuRenderer,
+    initial: Arc<Mesh>,
+) -> DeformingMeshHarness {
+    let mesh_cell: Rc<RefCell<Option<MutableState<Arc<Mesh>>>>> = Rc::new(RefCell::new(None));
+    let mesh_for_app = Rc::clone(&mesh_cell);
+    let mut shell = AppShell::new(
+        renderer,
+        location_key(file!(), line!(), column!()),
+        move || {
+            let initial = Arc::clone(&initial);
+            let mesh = rememberMutableStateOf(move || Arc::clone(&initial));
+            *mesh_for_app.borrow_mut() = Some(mesh);
+            Box(scene_modifier(), BoxSpec::default(), move || {
+                Box(
+                    Modifier::empty()
+                        .size_points(PANEL_SIZE, PANEL_SIZE)
+                        .mesh_surface(move || MeshSurface {
+                            mesh: mesh.get(),
+                            transform: plane_transform(0.35),
+                            material: Material::Lit,
+                            casts_shadow: false,
+                            solid: true,
+                        })
+                        .background(Color(0.75, 0.25, 0.2, 1.0)),
+                    BoxSpec::default(),
+                    || {},
+                );
+            });
+        },
+    );
+    shell.set_viewport(WIDTH as f32, HEIGHT as f32);
+    shell.set_buffer_size(WIDTH, HEIGHT);
+    shell.update();
+    DeformingMeshHarness {
+        shell,
+        mesh: mesh_cell,
+    }
+}
+
+#[test]
+fn deforming_mesh_with_shared_indices_skips_index_reupload_and_renders_new_shape() {
+    let sphere = Mesh::sphere(12, 8);
+    let base = Arc::new(
+        sphere
+            .with_vertices(deformed_sphere_positions(&sphere, 0.1), None)
+            .expect("initial deformed sphere"),
+    );
+    let index_bytes = size_of_val(base.indices()) as u64;
+
+    let (_lock, renderer) = support::headless_renderer_parts().expect("headless renderer");
+    let DeformingMeshHarness {
+        mut shell,
+        mesh: mesh_cell,
+    } = deforming_mesh_shell(renderer, Arc::clone(&base));
+    let frame0 = shell
+        .renderer()
+        .capture_frame(WIDTH, HEIGHT)
+        .expect("frame 0");
+
+    let mesh_state = mesh_cell.borrow().expect("mesh state");
+    mesh_state.set(Arc::new(
+        base.with_vertices(deformed_sphere_positions(&sphere, 0.25), None)
+            .expect("step 1"),
+    ));
+    shell.update();
+    let _frame1 = shell
+        .renderer()
+        .capture_frame(WIDTH, HEIGHT)
+        .expect("frame 1");
+
+    // Step 2 reuses step 1's freed GPU buffers and shares `indices_id`, skipping index upload.
+    let step2_positions = deformed_sphere_positions(&sphere, 0.5);
+    mesh_state.set(Arc::new(
+        base.with_vertices(step2_positions.clone(), None)
+            .expect("step 2"),
+    ));
+    shell.update();
+    let frame2 = shell
+        .renderer()
+        .capture_frame(WIDTH, HEIGHT)
+        .expect("frame 2");
+    let shared_stats = shell.renderer().last_frame_stats().expect("shared stats");
+
+    // Step 3 uses a fresh `Mesh::new` with the same geometry (new `indices_id`), uploading indices.
+    let fresh = Mesh::new(
+        step2_positions,
+        base.uvs().to_vec(),
+        None,
+        base.indices().to_vec(),
+    )
+    .expect("step 3");
+    mesh_state.set(Arc::new(fresh));
+    shell.update();
+    let frame3 = shell
+        .renderer()
+        .capture_frame(WIDTH, HEIGHT)
+        .expect("frame 3");
+    let fresh_stats = shell.renderer().last_frame_stats().expect("fresh stats");
+
+    assert_ne!(frame0.pixels, frame2.pixels);
+    assert_eq!(
+        frame2.pixels, frame3.pixels,
+        "shared-index mesh deformation must match a freshly constructed mesh byte for byte"
+    );
+    assert_eq!(
+        fresh_stats.upload_writes,
+        shared_stats.upload_writes + 1,
+        "reusing indices via Mesh::with_vertices must save one index buffer upload write"
+    );
+    assert_eq!(
+        fresh_stats.upload_bytes,
+        shared_stats.upload_bytes + index_bytes,
+        "reusing indices via Mesh::with_vertices must skip uploading the {index_bytes}-byte index buffer"
+    );
+}

@@ -1,7 +1,7 @@
 use std::{
     f32::consts::PI,
     fmt,
-    sync::{OnceLock, atomic::Ordering},
+    sync::{Arc, OnceLock, atomic::Ordering},
 };
 
 use portable_atomic::AtomicU64;
@@ -9,6 +9,7 @@ use portable_atomic::AtomicU64;
 use super::math::{Mat4, Vec3};
 
 static NEXT_MESH_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_INDICES_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Why the parts given to [`Mesh::new`] do not make a mesh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,10 +99,11 @@ pub struct MeshContact {
 /// once made.
 pub struct Mesh {
     id: u64,
+    indices_id: u64,
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
-    uvs: Vec<[f32; 2]>,
-    indices: Vec<u32>,
+    uvs: Arc<[[f32; 2]]>,
+    indices: Arc<[u32]>,
     texture_edges: TextureEdges,
     texture_plane: OnceLock<Option<TexturePlane>>,
     bounds: OnceLock<(Vec3, Vec3)>,
@@ -167,6 +169,37 @@ impl Mesh {
         }
         let normals = normals.unwrap_or_else(|| smooth_normals(&positions, &indices));
         Ok(Self::assembled(positions, uvs, normals, indices))
+    }
+
+    /// A mesh with new vertex positions and normals that keeps this mesh's
+    /// texture coordinates, triangle indices and texture edges.
+    ///
+    /// Renderers reuse the index buffer across frames when a mesh deforms
+    /// through this method.
+    pub fn with_vertices(
+        &self,
+        positions: Vec<[f32; 3]>,
+        normals: Option<Vec<[f32; 3]>>,
+    ) -> Result<Self, MeshError> {
+        if positions.len() != self.positions.len()
+            || normals
+                .as_ref()
+                .is_some_and(|normals| normals.len() != positions.len())
+        {
+            return Err(MeshError::AttributeCountMismatch);
+        }
+        let normals = normals.unwrap_or_else(|| smooth_normals(&positions, &self.indices));
+        Ok(Self {
+            id: NEXT_MESH_ID.fetch_add(1, Ordering::Relaxed),
+            indices_id: self.indices_id,
+            positions,
+            normals,
+            uvs: Arc::clone(&self.uvs),
+            indices: Arc::clone(&self.indices),
+            texture_edges: self.texture_edges,
+            texture_plane: OnceLock::new(),
+            bounds: OnceLock::new(),
+        })
     }
 
     /// The unit square from `(0, 0, 0)` to `(1, 1, 0)`, facing the viewer,
@@ -282,6 +315,13 @@ impl Mesh {
         self.id
     }
 
+    /// Identifies the triangle index buffer this mesh uses. Meshes derived via
+    /// [`Self::with_vertices`] share this identifier so renderers can skip
+    /// uploading unchanged indices.
+    pub fn indices_id(&self) -> u64 {
+        self.indices_id
+    }
+
     /// The vertex positions.
     pub fn positions(&self) -> &[[f32; 3]] {
         &self.positions
@@ -363,38 +403,9 @@ impl Mesh {
     /// The position where the texture coordinate `uv` lies on the mesh, from
     /// the first triangle that covers it; `None` when none does.
     pub fn point_at(&self, uv: [f32; 2]) -> Option<Vec3> {
-        const EDGE: f32 = 1.0e-4;
-        let [u, v] = uv;
-        for &[ia, ib, ic] in self.indices.as_chunks::<3>().0 {
-            let (ia, ib, ic) = (ia as usize, ib as usize, ic as usize);
-            let [ua, va] = self.uvs[ia];
-            let [ub, vb] = self.uvs[ib];
-            let [uc, vc] = self.uvs[ic];
-            let (du1, dv1) = (ub - ua, vb - va);
-            let (du2, dv2) = (uc - ua, vc - va);
-            let det = du1 * dv2 - dv1 * du2;
-            if !(det * det).is_normal() {
-                continue;
-            }
-            let inv = 1.0 / det;
-            let (pu, pv) = (u - ua, v - va);
-            let wb = (pu * dv2 - pv * du2) * inv;
-            if wb < -EDGE || wb > 1.0 + 2.0 * EDGE {
-                continue;
-            }
-            let wc = (du1 * pv - dv1 * pu) * inv;
-            if wc < -EDGE {
-                continue;
-            }
-            let wa = 1.0 - wb - wc;
-            if wa >= -EDGE {
-                let a = Vec3::from_array(self.positions[ia]);
-                let b = Vec3::from_array(self.positions[ib]);
-                let c = Vec3::from_array(self.positions[ic]);
-                return Some(a * wa + b * wb + c * wc);
-            }
-        }
-        None
+        let mut hits = [None];
+        self.sample_uv_points(&[uv], &mut hits);
+        hits[0]
     }
 
     /// The point of the mesh, placed by `transform`, nearest `point`, with
@@ -421,23 +432,41 @@ impl Mesh {
 
     /// The smallest box along the axes that holds every vertex: its lowest
     /// and highest corners.
+    #[inline(never)]
     pub fn bounds(&self) -> (Vec3, Vec3) {
         *self.bounds.get_or_init(|| {
-            let mut low = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
-            let mut high = -low;
-            for &position in &self.positions {
-                let point = Vec3::from_array(position);
-                (low, high) = (low.min(point), high.max(point));
+            let (mut lx, mut ly, mut lz) = (f32::INFINITY, f32::INFINITY, f32::INFINITY);
+            let (mut hx, mut hy, mut hz) =
+                (f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+            for &[x, y, z] in &self.positions {
+                lx = lx.min(x);
+                ly = ly.min(y);
+                lz = lz.min(z);
+                hx = hx.max(x);
+                hy = hy.max(y);
+                hz = hz.max(z);
             }
-            (low, high)
+            (Vec3::new(lx, ly, lz), Vec3::new(hx, hy, hz))
         })
     }
 
     /// The smallest box along the axes that holds the corners of
     /// [`Self::bounds`] that `transform` maps: its lowest and highest
     /// corners.
+    #[inline(never)]
     pub fn bounds_in(&self, transform: &Mat4) -> (Vec3, Vec3) {
         let (mesh_low, mesh_high) = self.bounds();
+        if transform.is_affine() && mesh_low.x.is_finite() {
+            let center = (mesh_low + mesh_high) * 0.5;
+            let extent = (mesh_high - mesh_low) * 0.5;
+            let rows = transform.rows();
+            let mut lo = [0.0; 3];
+            let mut hi = [0.0; 3];
+            for axis in 0..3 {
+                (lo[axis], hi[axis]) = affine_row_range(rows[axis], center, extent);
+            }
+            return (Vec3::from_array(lo), Vec3::from_array(hi));
+        }
         let mut low = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
         let mut high = -low;
         for corner in 0..8 {
@@ -452,44 +481,82 @@ impl Mesh {
         (low, high)
     }
 
+    pub(super) fn z_range_in_product(&self, first: &Mat4, second: &Mat4) -> (f32, f32) {
+        if first.is_affine() && second.is_affine() {
+            let (mesh_low, mesh_high) = self.bounds();
+            if mesh_low.x.is_finite() {
+                let center = (mesh_low + mesh_high) * 0.5;
+                let extent = (mesh_high - mesh_low) * 0.5;
+                return affine_row_range(first.product_row(second, 2), center, extent);
+            }
+        }
+        let (low, high) = self.bounds_in(&first.then(second));
+        (low.z, high.z)
+    }
+
     /// The plane that carries texture coordinates onto the mesh, worked out
     /// once: the plane of a flat mesh, or the one that touches a curved mesh
     /// at the texture's middle. `None` when the texture's middle does not lie
     /// on the mesh, or the mesh stretches it to a line there.
     pub fn texture_plane(&self) -> Option<TexturePlane> {
         *self.texture_plane.get_or_init(|| {
-            self.flat_texture_plane()
-                .or_else(|| self.tangent_texture_plane())
+            let mut hits = [None; TEXTURE_PROBES.len()];
+            self.sample_uv_points(&TEXTURE_PROBES, &mut hits);
+            flat_texture_plane(&hits).or_else(|| tangent_texture_plane(&hits))
         })
     }
 
-    fn flat_texture_plane(&self) -> Option<TexturePlane> {
-        let origin = self.point_at([0.0, 0.0])?;
-        let u_axis = self.point_at([1.0, 0.0])? - origin;
-        let v_axis = self.point_at([0.0, 1.0])? - origin;
-        let plane = TexturePlane {
-            origin,
-            u_axis,
-            v_axis,
-        };
-        let tolerance = 1.0e-3 * (u_axis.length() + v_axis.length());
-        let lies_flat = [[1.0, 1.0], [0.5, 0.5], [0.25, 0.75]].iter().all(|&uv| {
-            self.point_at(uv)
-                .is_some_and(|point| (point - plane.at(uv)).length() <= tolerance)
-        });
-        (lies_flat && u_axis.cross(v_axis).length() > tolerance * tolerance).then_some(plane)
-    }
-
-    fn tangent_texture_plane(&self) -> Option<TexturePlane> {
-        const STEP: f32 = 1.0 / 64.0;
-        let middle = self.point_at([0.5, 0.5])?;
-        let u_axis = (self.point_at([0.5 + STEP, 0.5])? - middle) * (1.0 / STEP);
-        let v_axis = (self.point_at([0.5, 0.5 + STEP])? - middle) * (1.0 / STEP);
-        (u_axis.cross(v_axis).length() > f32::EPSILON).then(|| TexturePlane {
-            origin: middle - u_axis * 0.5 - v_axis * 0.5,
-            u_axis,
-            v_axis,
-        })
+    #[inline(never)]
+    fn sample_uv_points(&self, queries: &[[f32; 2]], hits: &mut [Option<Vec3>]) {
+        let mut remaining = queries.len().min(hits.len());
+        if remaining == 0 {
+            return;
+        }
+        for &[ia, ib, ic] in self.indices.as_chunks::<3>().0 {
+            let (ia, ib, ic) = (ia as usize, ib as usize, ic as usize);
+            let (Some(&[ua, va]), Some(&[ub, vb]), Some(&[uc, vc])) =
+                (self.uvs.get(ia), self.uvs.get(ib), self.uvs.get(ic))
+            else {
+                continue;
+            };
+            let (v_lo, v_hi) = uv_span(va, vb, vc);
+            let (u_lo, u_hi) = uv_span(ua, ub, uc);
+            let mut inv_det = 0.0_f32;
+            for (slot, &[u, v]) in hits.iter_mut().zip(queries) {
+                if slot.is_some() || v < v_lo || v > v_hi || u < u_lo || u > u_hi {
+                    continue;
+                }
+                let (du1, dv1, du2, dv2) = (ub - ua, vb - va, uc - ua, vc - va);
+                if inv_det == 0.0 {
+                    let det = du1 * dv2 - dv1 * du2;
+                    if !(det * det).is_normal() {
+                        break;
+                    }
+                    inv_det = 1.0 / det;
+                }
+                let (pu, pv) = (u - ua, v - va);
+                let wb = (pu * dv2 - pv * du2) * inv_det;
+                let wc = (du1 * pv - dv1 * pu) * inv_det;
+                let wa = 1.0 - wb - wc;
+                if wa >= -UV_EDGE && wb >= -UV_EDGE && wc >= -UV_EDGE {
+                    let (Some(&pa), Some(&pb), Some(&pc)) = (
+                        self.positions.get(ia),
+                        self.positions.get(ib),
+                        self.positions.get(ic),
+                    ) else {
+                        break;
+                    };
+                    let a = Vec3::from_array(pa);
+                    let b = Vec3::from_array(pb);
+                    let c = Vec3::from_array(pc);
+                    *slot = Some(a * wa + b * wb + c * wc);
+                    remaining -= 1;
+                    if remaining == 0 {
+                        return;
+                    }
+                }
+            }
+        }
     }
 
     fn triangle_count(&self) -> u32 {
@@ -522,15 +589,76 @@ impl Mesh {
     ) -> Self {
         Self {
             id: NEXT_MESH_ID.fetch_add(1, Ordering::Relaxed),
+            indices_id: NEXT_INDICES_ID.fetch_add(1, Ordering::Relaxed),
             positions,
             normals,
-            uvs,
-            indices,
+            uvs: Arc::from(uvs),
+            indices: Arc::from(indices),
             texture_edges: TextureEdges::Seams,
             texture_plane: OnceLock::new(),
             bounds: OnceLock::new(),
         }
     }
+}
+
+const UV_EDGE: f32 = 1.0e-4;
+const TANGENT_STEP: f32 = 1.0 / 64.0;
+const TEXTURE_PROBES: [[f32; 2]; 8] = [
+    [0.0, 0.0],
+    [1.0, 0.0],
+    [0.0, 1.0],
+    [1.0, 1.0],
+    [0.5, 0.5],
+    [0.25, 0.75],
+    [0.5 + TANGENT_STEP, 0.5],
+    [0.5, 0.5 + TANGENT_STEP],
+];
+
+#[inline(never)]
+fn uv_span(a: f32, b: f32, c: f32) -> (f32, f32) {
+    let lo = a.min(b).min(c);
+    let hi = a.max(b).max(c);
+    let pad = (hi - lo) * (4.0 * UV_EDGE) + UV_EDGE;
+    (lo - pad, hi + pad)
+}
+
+#[inline(never)]
+fn affine_row_range(row: [f32; 4], center: Vec3, extent: Vec3) -> (f32, f32) {
+    let mid = row[0] * center.x + row[1] * center.y + row[2] * center.z + row[3];
+    let radius = row[0].abs() * extent.x + row[1].abs() * extent.y + row[2].abs() * extent.z;
+    (mid - radius, mid + radius)
+}
+
+fn flat_texture_plane(hits: &[Option<Vec3>; 8]) -> Option<TexturePlane> {
+    let origin = hits[0]?;
+    let u_axis = hits[1]? - origin;
+    let v_axis = hits[2]? - origin;
+    let plane = TexturePlane {
+        origin,
+        u_axis,
+        v_axis,
+    };
+    let tolerance = 1.0e-3 * (u_axis.length() + v_axis.length());
+    let checks = [
+        (hits[3], [1.0, 1.0]),
+        (hits[4], [0.5, 0.5]),
+        (hits[5], [0.25, 0.75]),
+    ];
+    let lies_flat = checks
+        .iter()
+        .all(|&(hit, uv)| hit.is_some_and(|point| (point - plane.at(uv)).length() <= tolerance));
+    (lies_flat && u_axis.cross(v_axis).length() > tolerance * tolerance).then_some(plane)
+}
+
+fn tangent_texture_plane(hits: &[Option<Vec3>; 8]) -> Option<TexturePlane> {
+    let middle = hits[4]?;
+    let u_axis = (hits[6]? - middle) * (1.0 / TANGENT_STEP);
+    let v_axis = (hits[7]? - middle) * (1.0 / TANGENT_STEP);
+    (u_axis.cross(v_axis).length() > f32::EPSILON).then(|| TexturePlane {
+        origin: middle - u_axis * 0.5 - v_axis * 0.5,
+        u_axis,
+        v_axis,
+    })
 }
 
 impl TexturePlane {
