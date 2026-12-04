@@ -24,6 +24,7 @@ enum LightKind {
 #[derive(Clone, Copy)]
 enum TiltedScene {
     Solo,
+    ForegroundOnly,
     OverWall,
     WithCaster,
     SmallCloseCaster,
@@ -74,12 +75,13 @@ fn scene_planes(scene: TiltedScene) -> Vec<(Mat4, Color, bool)> {
     let caster = Color(0.2, 0.2, 0.9, 1.0);
     match scene {
         TiltedScene::Solo => vec![(tilted_transform(120.0, 500.0, 400.0), red, true)],
+        TiltedScene::ForegroundOnly => vec![(tilted_transform(0.0, 180.0, 180.0), red, true)],
         TiltedScene::OverWall => vec![
             (tilted_transform(0.0, 180.0, 180.0), red, true),
             (
                 plane_transform(900.0, 700.0, Vec3::new(0.0, 0.0, 180.0)),
                 wall,
-                false,
+                true,
             ),
         ],
         TiltedScene::WithCaster => vec![
@@ -196,31 +198,34 @@ fn unobstructed_tilted_plane_does_not_self_shadow_under_soft_light() {
 
 #[test]
 fn tilted_foreground_plane_is_not_shadowed_by_the_wall_behind_it() {
-    let Some(hard) = capture(TiltedScene::OverWall, LightKind::Hard) else {
+    let Some(without_wall) = capture(TiltedScene::ForegroundOnly, LightKind::Soft) else {
         return;
     };
-    let Some(soft) = capture(TiltedScene::OverWall, LightKind::Soft) else {
+    let Some(with_wall) = capture(TiltedScene::OverWall, LightKind::Soft) else {
         return;
     };
     let mut max_diff = 0u8;
+    let mut sampled = 0usize;
     for y in (115..185).step_by(5) {
         for x in (155..245).step_by(5) {
-            let h = pixel(&hard, x, y);
-            let s = pixel(&soft, x, y);
+            let base = pixel(&without_wall, x, y);
+            let over = pixel(&with_wall, x, y);
             assert!(
-                h[0] > 100 && h[1] < 60,
-                "foreground red plane covers ({x}, {y}): {h:?}"
+                base[0] > 40 && base[1] < 60,
+                "foreground red plane covers ({x}, {y}): {base:?}"
             );
-            max_diff = max_diff.max(h[0].abs_diff(s[0]));
+            max_diff = max_diff.max(base[0].abs_diff(over[0]));
+            sampled += 1;
         }
     }
+    assert!(sampled > 100);
     assert!(
         max_diff <= 2,
         "wall behind tilted foreground plane falsely shadowed it: max red diff {max_diff}"
     );
     // The foreground plane still casts a shadow onto the wall to its lower right.
-    let lit_wall = pixel(&soft, 60, 60);
-    let shadowed_wall = pixel(&soft, 265, 225);
+    let lit_wall = pixel(&with_wall, 60, 60);
+    let shadowed_wall = pixel(&with_wall, 265, 225);
     assert!(
         lit_wall[0] > shadowed_wall[0] + 25,
         "tilted foreground plane should still shadow the back wall: lit={lit_wall:?} shadow={shadowed_wall:?}"

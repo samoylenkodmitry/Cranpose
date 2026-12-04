@@ -126,13 +126,17 @@ fn mesh_surface_shadowed_fs(input: VertexOutput) -> @location(0) vec4<f32> {
 
 @fragment
 fn mesh_surface_shadowed_soft_fs(input: VertexOutput) -> @location(0) vec4<f32> {
+    if ((mesh.light.w < 0.0) | (mesh.params.y > 1.5)) {
+        let color = content_color(input.uv) * outline_coverage(input.uv);
+        if (color.a < 1.0 / 255.0) {
+            discard;
+        }
+        return shaded(color, 1.0);
+    }
     let depth_slope = receiver_plane_depth_bias(input.light_position);
     let color = content_color(input.uv) * outline_coverage(input.uv);
     if (color.a < 1.0 / 255.0) {
         discard;
-    }
-    if ((mesh.light.w < 0.0) | (mesh.params.y > 1.5)) {
-        return shaded(color, 1.0);
     }
     let reach = surface_reach(input);
     var visibility = 0.0;

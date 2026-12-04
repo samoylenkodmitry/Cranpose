@@ -112,14 +112,18 @@ fn mesh_shaded_shadowed_fs(input: ShadedVaryings) -> @location(0) vec4<f32> {
 
 @fragment
 fn mesh_shaded_shadowed_soft_fs(input: ShadedVaryings) -> @location(0) vec4<f32> {
-    let depth_slope = receiver_plane_depth_bias(input.light_position);
+    let lit_scene = shaded.light.w >= 0.0;
+    var depth_slope = vec2<f32>(0.0);
+    if (lit_scene) {
+        depth_slope = receiver_plane_depth_bias(input.light_position);
+    }
     let coverage = outline_coverage(input.uv);
     let color = content_color(input.uv);
     if (color.a < 1.0 / 255.0) {
         discard;
     }
     var visibility = 1.0;
-    if (shaded.light.w >= 0.0) {
+    if (lit_scene) {
         visibility = shadow_visibility_soft(input.light_position, input.clip_position.xy, depth_slope);
     }
     return shade(shaded_surface(input, color, visibility)) * (mesh.params.x * coverage);
