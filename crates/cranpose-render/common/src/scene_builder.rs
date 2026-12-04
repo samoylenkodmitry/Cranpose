@@ -10,7 +10,7 @@ use crate::{
     NodeUpdate, SceneUpdates,
     graph::ProjectiveTransform,
     layer_transform::layer_transform_to_parent,
-    scene_store::{HeadKind, Item, LayerHead, LayerRef, RecordKind, SceneStore},
+    scene_store::{HeadKind, Item, LayerHead, LayerRef, MotionState, RecordKind, SceneStore},
 };
 
 mod dirty_records;
@@ -712,10 +712,19 @@ fn update_layer_properties(
             },
         };
         let previous = HitGraphState::of(store.layer(target));
+        let previous_motion = store.layer(target).motion_context_animated();
         let child_context = with_node_layer(node_id, slices, state, context, |head, children| {
             assign_layer(store, target, head);
             children
         });
+        if child_context.inherited.motion_context_animated != previous_motion {
+            let next_motion = if child_context.inherited.motion_context_animated {
+                MotionState::Animated
+            } else {
+                MotionState::Settled
+            };
+            store.propagate_inherited_motion(target, next_motion);
+        }
         if wrapped {
             let layer = store.layer(target);
             let transform = layer_transform_to_parent(

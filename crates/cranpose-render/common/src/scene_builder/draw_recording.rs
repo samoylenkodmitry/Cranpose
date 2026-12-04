@@ -413,6 +413,7 @@ impl<'a> GroupedDraws<'a> {
             transform_to_parent,
             content_offset: Point::default(),
             motion_context_animated: self.motion_context_animated,
+            own_motion_context_animated: false,
             translated_content_context: false,
             translated_content_offset: Point::default(),
             origin_in_parent: transform_to_parent.as_translation().unwrap_or_default(),

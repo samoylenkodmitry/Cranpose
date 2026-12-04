@@ -11,13 +11,9 @@ use std::{
 use cranpose_app_shell::AppShell;
 use cranpose_core::{MutableState, NodeId, location_key, rememberMutableStateOf};
 use cranpose_macros::composable;
-use cranpose_render_common::{
-    Renderer,
-    graph::{
-        DrawPrimitiveNode, IsolationReasons, LayerNode, PrimitiveEntry, PrimitiveNode,
-        PrimitivePhase, ProjectiveTransform, RenderNode, TextPrimitiveNode,
-    },
-    scene_store::LayerRef,
+use cranpose_render_common::graph::{
+    DrawPrimitiveNode, IsolationReasons, LayerNode, PrimitiveEntry, PrimitiveNode, PrimitivePhase,
+    ProjectiveTransform, RenderNode, TextPrimitiveNode,
 };
 use cranpose_render_pixels::{PixelsRenderer, Scene, draw_scene};
 use cranpose_ui::{
@@ -257,7 +253,7 @@ fn a_column_scrolls_at_other_densities_and_keeps_its_frames() {
 fn checker_bitmap(side: u32) -> ImageBitmap {
     let pixels = (0..side * side)
         .flat_map(|i| {
-            let shade = if ((i % side) + (i / side)) % 2 == 0 {
+            let shade = if ((i % side) + (i / side)).is_multiple_of(2) {
                 245
             } else {
                 25
@@ -282,7 +278,12 @@ fn row_band(pixels: &[u8], frame_width: u32, top: u32, rows: u32) -> &[u8] {
 }
 
 #[composable]
-fn FractionalOffscreenContent(image: ImageBitmap, top_offset: f32) {
+fn FractionalOffscreenContent(
+    image: ImageBitmap,
+    left_offset: f32,
+    top_offset: f32,
+    draw_calls: Rc<Cell<u32>>,
+) {
     Box(
         Modifier::empty()
             .size_points(WIDTH as f32, 140.0)
@@ -293,36 +294,23 @@ fn FractionalOffscreenContent(image: ImageBitmap, top_offset: f32) {
         BoxSpec::default(),
         move || {
             let image = image.clone();
+            let draw_calls = Rc::clone(&draw_calls);
             Text(
                 "Fractional sample",
                 Modifier::empty()
                     .size_points(180.0, 48.0)
                     .graphics_layer_block(move |layer| {
-                        layer.translation_x = 10.5;
+                        layer.translation_x = left_offset;
                         layer.translation_y = top_offset + 0.5;
                     })
                     .draw_behind(move |scope| {
+                        draw_calls.set(draw_calls.get() + 1);
                         scope.draw_image(image.clone());
                     }),
                 TextStyle::default(),
             );
         },
     );
-}
-
-fn offscreen_descendant_motion_animated(layer: LayerRef<'_>) -> Option<bool> {
-    if layer.graphics_layer().compositing_strategy == CompositingStrategy::Offscreen {
-        return layer
-            .children()
-            .next()
-            .map(LayerRef::motion_context_animated);
-    }
-    for child in layer.children() {
-        if let Some(animated) = offscreen_descendant_motion_animated(child) {
-            return Some(animated);
-        }
-    }
-    None
 }
 
 fn has_non_background_pixel(pixels: &[u8], background: [u8; 4]) -> bool {
@@ -333,25 +321,32 @@ fn has_non_background_pixel(pixels: &[u8], background: [u8; 4]) -> bool {
         .any(|pixel| *pixel != background)
 }
 
-fn fractional_offscreen_scroll_shell(
-    image: ImageBitmap,
-) -> (AppShell<PixelsRenderer>, Rc<RefCell<Option<ScrollState>>>) {
+struct ScrollShellHarness {
+    shell: AppShell<PixelsRenderer>,
+    scroll: Rc<RefCell<Option<ScrollState>>>,
+    draw_calls: Rc<Cell<u32>>,
+}
+
+fn vertical_scroll_shell(content: impl Fn(Rc<Cell<u32>>) + Clone + 'static) -> ScrollShellHarness {
     let scroll_cell: Rc<RefCell<Option<ScrollState>>> = Rc::new(RefCell::new(None));
     let scroll_for_app = Rc::clone(&scroll_cell);
+    let draw_calls = Rc::new(Cell::new(0));
+    let draw_calls_for_app = Rc::clone(&draw_calls);
     let mut shell = AppShell::new_with_size_and_density(
         PixelsRenderer::new(),
         location_key(file!(), line!(), column!()),
         move || {
             let scroll = cranpose_core::remember(|| ScrollState::new(0.0)).with(|state| *state);
             *scroll_for_app.borrow_mut() = Some(scroll);
-            let image = image.clone();
+            let draw_calls = Rc::clone(&draw_calls_for_app);
+            let content = content.clone();
             Column(
                 Modifier::empty()
                     .size_points(WIDTH as f32, HEIGHT as f32)
                     .vertical_scroll(scroll, false),
                 ColumnSpec::default(),
                 move || {
-                    FractionalOffscreenContent(image.clone(), 60.0);
+                    content(Rc::clone(&draw_calls));
                     Spacer(Modifier::empty().height(HEIGHT as f32 * 2.0));
                 },
             );
@@ -361,13 +356,25 @@ fn fractional_offscreen_scroll_shell(
         1.0,
     );
     shell.update();
-    (shell, scroll_cell)
+    ScrollShellHarness {
+        shell,
+        scroll: scroll_cell,
+        draw_calls,
+    }
+}
+
+fn fractional_offscreen_scroll_shell(image: ImageBitmap) -> ScrollShellHarness {
+    vertical_scroll_shell(move |draw_calls| {
+        FractionalOffscreenContent(image.clone(), 10.5, 60.0, draw_calls);
+    })
 }
 
 fn fractional_offscreen_scrollable_reference(
     image: ImageBitmap,
+    left_offset: f32,
     top_offset: f32,
 ) -> AppShell<PixelsRenderer> {
+    let draw_calls = Rc::new(Cell::new(0));
     let mut reference = AppShell::new_with_size_and_density(
         PixelsRenderer::new(),
         location_key(file!(), line!(), column!()),
@@ -375,13 +382,19 @@ fn fractional_offscreen_scrollable_reference(
             let state =
                 cranpose_core::remember(|| ScrollableState::new(|delta| delta)).with(Clone::clone);
             let image = image.clone();
+            let draw_calls = Rc::clone(&draw_calls);
             Column(
                 Modifier::empty()
                     .size_points(WIDTH as f32, HEIGHT as f32)
                     .scrollable(Axis::Vertical, state),
                 ColumnSpec::default(),
                 move || {
-                    FractionalOffscreenContent(image.clone(), top_offset);
+                    FractionalOffscreenContent(
+                        image.clone(),
+                        left_offset,
+                        top_offset,
+                        Rc::clone(&draw_calls),
+                    );
                 },
             );
         },
@@ -394,38 +407,37 @@ fn fractional_offscreen_scrollable_reference(
 }
 
 #[test]
-fn fractional_offscreen_image_and_text_scroll_keeps_pixels_and_motion() {
+fn fractional_offscreen_image_and_text_scroll_keeps_pixels_and_draws() {
     let image = checker_bitmap(24);
-    let (mut shell, scroll_cell) = fractional_offscreen_scroll_shell(image.clone());
+    let ScrollShellHarness {
+        mut shell,
+        scroll: scroll_cell,
+        draw_calls,
+    } = fractional_offscreen_scroll_shell(image.clone());
     let before = render_rgba(&mut shell, WIDTH, HEIGHT);
-    let before_animated = shell.primary().with_renderer(|renderer| {
-        offscreen_descendant_motion_animated(renderer.scene().root_layer().expect("root layer"))
-    });
     assert_eq!(
-        before_animated,
-        Some(false),
-        "at rest the fractional layer inside the offscreen child must not be motion-animated"
+        draw_calls.get(),
+        1,
+        "initial frame records the descendant draw once"
     );
 
     shell.set_cursor(WIDTH as f32 * 0.5, 130.0);
     shell.pointer_pressed();
     shell.set_cursor(WIDTH as f32 * 0.5, 100.0);
     shell.update();
-    let scroll = scroll_cell.borrow().expect("scroll state").value();
+    let scroll_state = scroll_cell.borrow().expect("scroll state");
+    let scroll = scroll_state.value();
     assert!(
         scroll > 0.0 && (scroll - scroll.round()).abs() < 1e-3,
         "drag must scroll by a positive whole pixel amount, got {scroll}"
     );
+    assert_eq!(
+        draw_calls.get(),
+        1,
+        "starting a scroll must update inherited motion in place without redrawing retained children"
+    );
     let shift = scroll.round() as u32;
     let during = render_rgba(&mut shell, WIDTH, HEIGHT);
-    let during_animated = shell.primary().with_renderer(|renderer| {
-        offscreen_descendant_motion_animated(renderer.scene().root_layer().expect("root layer"))
-    });
-    assert_eq!(
-        during_animated,
-        Some(true),
-        "starting a scroll must keep raw motion_context_animated on offscreen descendants for pixels"
-    );
 
     let before_strip = row_band(&before, WIDTH, 56, 76);
     let during_strip = row_band(&during, WIDTH, 56 - shift, 76);
@@ -435,7 +447,7 @@ fn fractional_offscreen_image_and_text_scroll_keeps_pixels_and_motion() {
     );
 
     // Reference: active non-translated scrollable motion at the exact same shifted vertical offset.
-    let mut reference = fractional_offscreen_scrollable_reference(image, 60.0 - shift as f32);
+    let mut reference = fractional_offscreen_scrollable_reference(image, 10.5, 60.0 - shift as f32);
     let settled_ref = render_rgba(&mut reference, WIDTH, HEIGHT);
     let settled_ref_strip = row_band(&settled_ref, WIDTH, 56 - shift, 76);
     assert_eq!(
@@ -452,6 +464,104 @@ fn fractional_offscreen_image_and_text_scroll_keeps_pixels_and_motion() {
     assert_eq!(
         during_strip, expected_strip,
         "pixels scrolling offscreen fractional content must match active non-translated motion pixel by pixel"
+    );
+
+    shell.pointer_released();
+    let mut time_ns = 16_000_000u64;
+    for _ in 0..120 {
+        shell.update_at_frame_time_nanos(time_ns);
+        time_ns += 16_000_000;
+        if !scroll_state.is_scroll_in_progress() {
+            break;
+        }
+    }
+    assert!(
+        !scroll_state.is_scroll_in_progress(),
+        "scroll must settle after pointer release"
+    );
+    assert_eq!(
+        draw_calls.get(),
+        1,
+        "stopping a scroll must update inherited motion in place without redrawing retained children"
+    );
+    let final_shift = scroll_state.value().round() as u32;
+    let settled_after = render_rgba(&mut shell, WIDTH, HEIGHT);
+    let settled_after_strip = row_band(&settled_after, WIDTH, 56 - final_shift, 76);
+    assert_eq!(
+        settled_after_strip, before_strip,
+        "pixels offscreen fractional content must snap back identically once scroll settles"
+    );
+}
+
+#[test]
+fn scroll_stop_keeps_nested_animated_offscreen_child_unsnapped() {
+    let image = checker_bitmap(24);
+    let inner_cell: Rc<RefCell<Option<ScrollState>>> = Rc::new(RefCell::new(None));
+    let inner_for_app = Rc::clone(&inner_cell);
+    let image_for_app = image.clone();
+    let ScrollShellHarness {
+        mut shell,
+        scroll: outer_cell,
+        draw_calls,
+    } = vertical_scroll_shell(move |draw_calls| {
+        let inner = cranpose_core::remember(|| ScrollState::new(0.0)).with(|state| *state);
+        *inner_for_app.borrow_mut() = Some(inner);
+        let image = image_for_app.clone();
+        Row(
+            Modifier::empty()
+                .size_points(WIDTH as f32, 140.0)
+                .horizontal_scroll(inner, false),
+            RowSpec::default(),
+            move || {
+                FractionalOffscreenContent(image.clone(), 10.5, 60.0, Rc::clone(&draw_calls));
+                Spacer(Modifier::empty().width(WIDTH as f32 * 2.0));
+            },
+        );
+    });
+    let outer = outer_cell.borrow().expect("outer scroll");
+    let inner = inner_cell.borrow().expect("inner scroll");
+
+    shell.set_cursor(WIDTH as f32 * 0.5, 130.0);
+    shell.pointer_pressed();
+    shell.set_cursor(WIDTH as f32 * 0.5, 100.0);
+    shell.update();
+    assert!(outer.is_scroll_in_progress());
+    inner.animate_scroll_to(24.0);
+    shell.update_at_frame_time_nanos(16_000_000);
+    assert!(inner.is_scroll_in_progress());
+
+    shell.pointer_released();
+    shell.update_at_frame_time_nanos(32_000_000);
+    let mut time_ns = 48_000_000u64;
+    while outer.is_scroll_in_progress() && inner.is_scroll_in_progress() && time_ns < 500_000_000 {
+        shell.update_at_frame_time_nanos(time_ns);
+        time_ns += 16_000_000;
+    }
+    assert!(
+        !outer.is_scroll_in_progress() && inner.is_scroll_in_progress(),
+        "outer scroll must settle while the nested scroll stays active"
+    );
+    assert_eq!(
+        draw_calls.get(),
+        1,
+        "stopping the outer scroll must keep the nested animated child's retained draws"
+    );
+
+    let outer_shift = outer.value();
+    let inner_shift = inner.value();
+    let actual = render_rgba(&mut shell, WIDTH, HEIGHT);
+    let mut reference =
+        fractional_offscreen_scrollable_reference(image, 10.5 - inner_shift, 60.0 - outer_shift);
+    reference.set_cursor(WIDTH as f32 * 0.5, 130.0);
+    reference.pointer_pressed();
+    reference.set_cursor(WIDTH as f32 * 0.5, 100.0);
+    reference.update();
+    let expected = render_rgba(&mut reference, WIDTH, HEIGHT);
+    let top = (56.0 - outer_shift).max(0.0) as u32;
+    assert_eq!(
+        row_band(&actual, WIDTH, top, 76),
+        row_band(&expected, WIDTH, top, 76),
+        "stopping an outer scroll must leave an independently animated descendant un-snapped"
     );
 }
 

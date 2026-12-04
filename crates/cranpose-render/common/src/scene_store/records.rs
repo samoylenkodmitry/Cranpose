@@ -79,6 +79,9 @@ impl RecordFlags {
     // The record is a leaf whose last redraw changed only where it reached
     // at the refresh before that redraw.
     pub(crate) const REDRAWN_WITHIN: Self = Self(1 << 12);
+    // The record's own node runs an active motion context, independent of
+    // what its ancestors inherit.
+    pub(crate) const OWN_MOTION_ANIMATED: Self = Self(1 << 13);
     // The flags that follow a redraw through its update, which the update's
     // end clears.
     #[cfg(feature = "window-damage")]

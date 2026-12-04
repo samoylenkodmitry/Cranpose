@@ -13,6 +13,7 @@ mod layer_head;
 mod layer_props;
 mod layer_ref;
 mod leaf_write;
+mod motion;
 mod node_records;
 mod overlay_layer;
 #[cfg(feature = "window-damage")]
@@ -44,6 +45,7 @@ pub(crate) use layer_head::{HeadKind, LayerHead};
 pub use layer_props::LayerProps;
 pub use layer_ref::{ItemRef, LayerRef, RecordChanges};
 pub use leaf_write::Leaf;
+pub(crate) use motion::MotionState;
 use node_records::NodeRecords;
 pub use overlay_layer::OverlayLayer;
 pub use placement::Placement;

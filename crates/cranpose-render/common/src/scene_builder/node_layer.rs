@@ -20,7 +20,9 @@ use crate::{
     layer_transform::{
         laid_out_transform_to_window, layer_scales_or_rotates, layer_transform_to_parent,
     },
-    scene_store::{HeadKind, Item, LayerHead, LayerRef, RecordKind, RecordSeed, SceneStore},
+    scene_store::{
+        HeadKind, Item, LayerHead, LayerRef, RecordFlags, RecordKind, RecordSeed, SceneStore,
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -64,6 +66,7 @@ fn node_layer_head<'a>(
     context: LowerContext,
 ) -> LayerHead<'a> {
     let clip_to_bounds = slices.clip_to_bounds();
+    let own_motion_context_animated = slices.motion_context_animated();
     let translated_content_context = slices.translated_content_context();
     let properties = graphics_layer.unwrap_or(&GraphicsLayer::DEFAULT);
     let isolation = isolation_reasons(properties);
@@ -79,7 +82,8 @@ fn node_layer_head<'a>(
         ),
         content_offset: frame.content_offset,
         motion_context_animated: context.inherited.motion_context_animated
-            || slices.motion_context_animated(),
+            || own_motion_context_animated,
+        own_motion_context_animated,
         translated_content_context,
         translated_content_offset: if translated_content_context {
             frame.translated_content_offset
@@ -669,6 +673,7 @@ pub(super) fn assign_wrapper_head(
     let node_id = inner.node_id().expect("a wrapped layer draws for a node");
     let size = inner.node_rect().size();
     let motion_context_animated = inner.motion_context_animated();
+    let own_motion_context_animated = inner.flags().contains(RecordFlags::OWN_MOTION_ANIMATED);
     let (local_bounds, node_bounds) = wrapper_bounds(level, size);
     let shaped = level
         .outer
@@ -688,6 +693,7 @@ pub(super) fn assign_wrapper_head(
         ),
         content_offset: Point::default(),
         motion_context_animated,
+        own_motion_context_animated,
         translated_content_context: false,
         translated_content_offset: Point::default(),
         origin_in_parent: place.placement,
