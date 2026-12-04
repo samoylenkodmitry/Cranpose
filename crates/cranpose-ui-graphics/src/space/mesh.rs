@@ -89,7 +89,7 @@ struct MeshTopology {
     indices_id: u64,
     uvs: Box<[[f32; 2]]>,
     indices: Box<[u32]>,
-    texture_probes: OnceLock<Box<[Option<UvProbeHit>; TEXTURE_PROBES.len()]>>,
+    texture_probes: OnceLock<[Option<UvProbeHit>; TEXTURE_PROBES.len()]>,
 }
 
 /// Triangles in 3D that a composable can be drawn on.
@@ -521,7 +521,7 @@ impl Mesh {
                     &TEXTURE_PROBES,
                     &mut hits,
                 );
-                Box::new(hits)
+                hits
             });
             let hits = probes.map(|probe| probe.and_then(|hit| self.eval_uv_probe(hit)));
             flat_texture_plane(&hits).or_else(|| tangent_texture_plane(&hits))

@@ -34,3 +34,7 @@ default = []
 [[test]]
 name = "integration"
 path = "tests/integration.rs"
+
+[[bench]]
+name = "mesh_texture_plane"
+harness = false
