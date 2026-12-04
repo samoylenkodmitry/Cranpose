@@ -4,7 +4,7 @@ use cranpose_core::remember;
 use cranpose_macros::composable;
 use cranpose_ui::{
     Color, Modifier, Size,
-    space::{Camera, Light, Mat4, Material, Mesh, MeshSurface, Multisample, Scene3d, Vec3},
+    space::{Camera, Light, Mat4, Material, Mesh, MeshSurface, Multisample, Scene3d, Shaded, Vec3},
     widgets::{Box, BoxSpec},
 };
 
@@ -28,6 +28,7 @@ enum TiltedScene {
     OverWall,
     WithCaster,
     SmallCloseCaster,
+    AlphaCutoutOverlay,
 }
 
 thread_local! {
@@ -106,14 +107,34 @@ fn scene_planes(scene: TiltedScene) -> Vec<(Mat4, Color, bool)> {
                 true,
             ),
         ],
+        TiltedScene::AlphaCutoutOverlay => vec![
+            (tilted_transform(120.0, 500.0, 400.0), red, true),
+            (
+                plane_transform(150.0, 150.0, Vec3::new(-60.0, -80.0, 20.0)),
+                caster,
+                true,
+            ),
+        ],
     }
 }
+
+const TRANSPARENT_BAND_WGSL: &str = "
+fn shade(surface: ShadedSurface) -> vec4<f32> {
+    let inside = all(abs(surface.uv - vec2<f32>(0.5)) < vec2<f32>(0.15));
+    if (!inside) {
+        return vec4<f32>(0.0);
+    }
+    let lit = surface.ambient + (1.0 - surface.ambient) * surface.lit;
+    return vec4<f32>(surface.color.rgb * lit, 1.0);
+}
+";
 
 #[composable]
 fn SoftShadowBiasScene() {
     let plane = remember(|| Arc::new(Mesh::plane())).with(Arc::clone);
     let kind = LIGHT_KIND.with(Cell::get);
-    let planes = scene_planes(SCENE.with(Cell::get));
+    let scene = SCENE.with(Cell::get);
+    let planes = scene_planes(scene);
     Box(
         Modifier::empty()
             .required_size(Size::new(FRAME_WIDTH as f32, FRAME_HEIGHT as f32))
@@ -138,6 +159,27 @@ fn SoftShadowBiasScene() {
                             solid: true,
                         })
                         .background(color),
+                    BoxSpec::default(),
+                    || {},
+                );
+            }
+            if matches!(scene, TiltedScene::AlphaCutoutOverlay) {
+                let overlay_mesh = Arc::clone(&plane);
+                let shader: Arc<str> = Arc::from(TRANSPARENT_BAND_WGSL);
+                Box(
+                    Modifier::empty()
+                        .required_size(Size::new(128.0, 128.0))
+                        .mesh_surface(move || MeshSurface {
+                            mesh: Arc::clone(&overlay_mesh),
+                            transform: plane_transform(380.0, 280.0, Vec3::new(40.0, 20.0, 10.0)),
+                            material: Material::Shaded(Shaded {
+                                shader: Arc::clone(&shader),
+                                params: [0.0; Shaded::PARAMS],
+                            }),
+                            casts_shadow: false,
+                            solid: true,
+                        })
+                        .background(Color(0.2, 0.8, 0.2, 1.0)),
                     BoxSpec::default(),
                     || {},
                 );
@@ -303,5 +345,39 @@ fn small_close_caster_shadow_has_no_salt_and_pepper_dropouts() {
     assert!(
         max_neighbor_jump <= 20,
         "thin caster shadow had sharp salt-and-pepper noise: umbra_jump={max_neighbor_jump}"
+    );
+}
+
+#[test]
+fn alpha_lowering_shaded_overlay_preserves_soft_shadow_behind_transparent_band() {
+    let Some(base) = capture(TiltedScene::WithCaster, LightKind::Soft) else {
+        return;
+    };
+    let Some(overlay) = capture(TiltedScene::AlphaCutoutOverlay, LightKind::Soft) else {
+        return;
+    };
+    let mut compared = 0usize;
+    let mut max_diff = 0u8;
+    // Sample inside the overlay's transparent outer band where the caster's soft
+    // shadow falls on the red tilted receiver behind it.
+    for y in (120..210).step_by(4) {
+        for x in (170..235).step_by(4) {
+            let b = pixel(&base, x, y);
+            let o = pixel(&overlay, x, y);
+            // Skip pixels covered by the opaque green center of the overlay or the blue caster.
+            if o[1] > 100 || b[2] > 80 {
+                continue;
+            }
+            compared += 1;
+            max_diff = max_diff.max(b[0].abs_diff(o[0]));
+        }
+    }
+    assert!(
+        compared > 50,
+        "expected shadowed background samples under transparent band: {compared}"
+    );
+    assert!(
+        max_diff <= 2,
+        "transparent band of alpha-lowering shader erased soft shadow behind it: max red diff {max_diff}"
     );
 }

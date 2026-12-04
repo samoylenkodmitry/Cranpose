@@ -36,7 +36,8 @@ pub(crate) use mesh_buffers::SceneMeshBuffers;
 use mesh_buffers::{KeptMesh, SceneVertex, kept_mesh_buffers};
 pub(crate) use shadow_map::ShadowMap;
 use shadow_map::{
-    ShadowSamplers, create_shadow_map, depth_texture, shadow_group, shadow_map_entry,
+    ShadowSamplers, create_shadow_map, create_shadow_samplers, depth_texture, dummy_mask_view,
+    ensure_half_mask, shadow_group, shadow_map_entry,
 };
 use solid_texels::SolidTexels;
 pub(crate) use uniforms::{
@@ -120,6 +121,7 @@ pub(crate) struct ScenePipelineParts {
     pub(crate) uniform_layout: wgpu::BindGroupLayout,
     shadow_layout: wgpu::BindGroupLayout,
     shadow_samplers: ShadowSamplers,
+    dummy_mask: wgpu::TextureView,
     /// Bound in the shadow map's place for a scene that casts no shadow.
     pub(crate) no_shadow: wgpu::BindGroup,
     /// What a volume's pipeline binds: its texture and its uniforms.
@@ -175,6 +177,7 @@ pub(crate) enum ScenePipeline {
     Plain,
     Shadowed,
     ShadowedSoft,
+    SoftShadowMask,
     Shadow,
     Glass,
     Glow,
@@ -190,10 +193,11 @@ pub(crate) enum ScenePipeline {
 }
 
 impl ScenePipeline {
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::Plain,
         Self::Shadowed,
         Self::ShadowedSoft,
+        Self::SoftShadowMask,
         Self::Shadow,
         Self::Glass,
         Self::Glow,
@@ -218,6 +222,10 @@ impl ScenePipeline {
             Self::ShadowedSoft => [
                 "scene/mesh-surface-shadowed-soft",
                 "scene/mesh-surface-shadowed-soft-x4",
+            ],
+            Self::SoftShadowMask => [
+                "scene/mesh-surface-soft-shadow-mask",
+                "scene/mesh-surface-soft-shadow-mask-x4",
             ],
             Self::Shadow => ["scene/mesh-shadow", "scene/mesh-shadow-x4"],
             Self::Glass => ["scene/mesh-glass", "scene/mesh-glass-x4"],
@@ -261,6 +269,10 @@ impl ScenePipeline {
             Self::ShadowedSoft => (
                 "Scene Soft Shadowed Surface Pipeline",
                 ("mesh_surface_vs", "mesh_surface_shadowed_soft_fs"),
+            ),
+            Self::SoftShadowMask => (
+                "Scene Soft Shadow Mask Pipeline",
+                ("mesh_surface_vs", "mesh_surface_soft_shadow_mask_fs"),
             ),
             Self::Shadow => (
                 "Scene Shadow Pipeline",
@@ -313,6 +325,7 @@ impl ScenePipeline {
             // Soft-shadow scenes run `OpaqueDepth` first; disabling depth writes on
             // the discard-using colour shader lets tile GPUs run early-Z rejection.
             Self::ShadowedSoft => (Some(Blend::Over), Depth::Read, Stencil::Ignored),
+            Self::SoftShadowMask => (Some(Blend::Replace), Depth::Read, Stencil::Ignored),
             Self::Glass => (Some(Blend::Over), Depth::Tested, Stencil::Ignored),
             Self::Shadow | Self::Depth | Self::OpaqueDepth => {
                 (None, Depth::Tested, Stencil::Ignored)
@@ -352,6 +365,8 @@ enum Blend {
     Over,
     /// Premultiplied colour added onto the page, which keeps its alpha.
     Add,
+    // Raw channels written without blending.
+    Replace,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -476,6 +491,21 @@ impl ScenePass {
         self.shadow_map.as_ref()
     }
 
+    pub(crate) fn ensure_half_shadow_mask(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        size: (u32, u32),
+    ) -> Option<&ShadowMap> {
+        self.shadow_map_idle = 0;
+        let parts = self.parts.get()?;
+        let map = self
+            .shadow_map
+            .get_or_insert_with(|| create_shadow_map(device, parts));
+        ensure_half_mask(device, parts, map, format, size);
+        self.shadow_map.as_ref()
+    }
+
     /// The buffers of `mesh`, staged through `recorder` the first time a
     /// frame draws it, into the buffers of a mesh nobody holds any more
     /// where they fit; and what the staging wrote.
@@ -592,25 +622,16 @@ fn pipeline_parts(
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
                 count: None,
             },
+            shadow_map_entry(4, wgpu::TextureSampleType::Float { filterable: true }),
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
         ],
     });
-    let shadow_samplers = ShadowSamplers {
-        compare: device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Scene Shadow Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            compare: Some(wgpu::CompareFunction::LessEqual),
-            ..wgpu::SamplerDescriptor::default()
-        }),
-        depth: device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Scene Shadow Depth Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            ..wgpu::SamplerDescriptor::default()
-        }),
-    };
+    let shadow_samplers = create_shadow_samplers(device);
     let shader = SharedShader::new(
         device,
         backend,
@@ -624,7 +645,12 @@ fn pipeline_parts(
         ],
     );
     let no_shadow_view = depth_texture(device, "Scene No Shadow", 1);
-    let no_shadow = shadow_group(device, (&shadow_layout, &shadow_samplers), &no_shadow_view);
+    let dummy_mask = dummy_mask_view(device);
+    let no_shadow = shadow_group(
+        device,
+        (&shadow_layout, &shadow_samplers),
+        (&no_shadow_view, &dummy_mask),
+    );
     let volume_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Scene Volume Pipeline Layout"),
         bind_group_layouts: &[Some(texture_layout), Some(&uniform_layout)],
@@ -645,6 +671,7 @@ fn pipeline_parts(
         uniform_layout,
         shadow_layout,
         shadow_samplers,
+        dummy_mask,
         no_shadow,
         volume_layout,
         shaded_layout,
@@ -797,10 +824,11 @@ fn color_target(
     };
     [Some(wgpu::ColorTargetState {
         format,
-        blend: Some(match blend {
-            Some(Blend::Add) => added,
-            _ => wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-        }),
+        blend: match blend {
+            Some(Blend::Add) => Some(added),
+            Some(Blend::Replace) => None,
+            _ => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        },
         write_mask: if blend.is_some() {
             wgpu::ColorWrites::ALL
         } else {

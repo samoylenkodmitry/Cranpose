@@ -6,8 +6,9 @@ use cranpose_ui_graphics::space::{Material, Multisample};
 
 use super::{PreparedSurface, ScenePhase, StepPipeline, draw_surfaces, portals::PreparedWindows};
 use crate::{
+    frame_graph::FrameCommandRecorder,
     render::GpuRenderer,
-    scene_pass::{ScenePipeline, ShadedVariant},
+    scene_pass::{ScenePipeline, ShadedVariant, ShadowMap},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -30,10 +31,6 @@ pub(super) enum StepShadow {
 }
 
 impl StepShadow {
-    pub(super) fn uses_shadow_map(self) -> bool {
-        !matches!(self, Self::None)
-    }
-
     pub(super) fn uses_prepass(self) -> bool {
         matches!(self, Self::Soft { .. })
     }
@@ -365,6 +362,127 @@ pub(super) fn draw_translucent_soft(
             render_pass.set_scissor_rect(x, y, width, height);
             draw.bind(render_pass, (device, effects), backdrop);
             render_pass.draw_indexed(0..draw.buffers.index_count, 0, 0..1);
+        }
+    }
+}
+
+fn set_half_scissor(
+    pass: &mut wgpu::RenderPass<'_>,
+    sc: (u32, u32, u32, u32),
+    (hw, hh): (u32, u32),
+) -> bool {
+    if sc.2 == 0 || sc.3 == 0 {
+        return false;
+    }
+    let x = (sc.0 / 2).min(hw.saturating_sub(1));
+    let y = (sc.1 / 2).min(hh.saturating_sub(1));
+    let right = (sc.0 + sc.2).div_ceil(2).min(hw);
+    let bottom = (sc.1 + sc.3).div_ceil(2).min(hh);
+    let w = right.saturating_sub(x).min(hw.saturating_sub(x));
+    let h = bottom.saturating_sub(y).min(hh.saturating_sub(y));
+    if w == 0 || h == 0 {
+        return false;
+    }
+    pass.set_scissor_rect(x, y, w, h);
+    true
+}
+
+// Requests the half-resolution mask pipelines and target for a soft-shadow
+// scene; false while either pipeline is still compiling or the target cannot be built.
+pub(super) fn prepare_soft_shadow_mask(
+    renderer: &mut GpuRenderer,
+    samples: Multisample,
+    page_size: (u32, u32),
+) -> bool {
+    // Request every required pipeline without short-circuiting so background
+    // compilation builds them in parallel on the first frame.
+    let depth_samples = renderer
+        .scene_surface_pipeline(ScenePipeline::OpaqueDepth, samples)
+        .is_some();
+    let depth_off = renderer
+        .scene_surface_pipeline(ScenePipeline::OpaqueDepth, Multisample::Off)
+        .is_some();
+    let mask_off = renderer
+        .scene_surface_pipeline(ScenePipeline::SoftShadowMask, Multisample::Off)
+        .is_some();
+    if !(depth_samples && depth_off && mask_off) {
+        return false;
+    }
+    let half_size = (page_size.0.div_ceil(2), page_size.1.div_ceil(2));
+    renderer
+        .scene_pass
+        .ensure_half_shadow_mask(
+            &renderer.device,
+            renderer.pipelines.composition_format,
+            half_size,
+        )
+        .is_some()
+}
+
+// Draws the half-resolution soft-shadow visibility, depth-phase, and
+// tight-contact mask for opaque interior surfaces in one render pass.
+pub(super) fn encode_half_shadow_mask<C: FrameCommandRecorder>(
+    recorder: &mut C,
+    renderer: &GpuRenderer,
+    map: &ShadowMap,
+    draws: &[PreparedSurface<'_>],
+    soft_plans: &[SoftSurfacePlan<'_>],
+) {
+    let (Some(depth_pipe), Some(mask_pipe), Some(half_mask)) = (
+        renderer.scene_surface_pipeline(ScenePipeline::OpaqueDepth, Multisample::Off),
+        renderer.scene_surface_pipeline(ScenePipeline::SoftShadowMask, Multisample::Off),
+        map.half_mask.as_ref(),
+    ) else {
+        return;
+    };
+    let device = &renderer.device;
+    let effects = &renderer.effect_renderer;
+    let mut mask_pass = recorder.begin_timed_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Scene Half Shadow Mask"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &half_mask.color_view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                // Phase vector (0, 0) in gb guarantees alignment = 0 where no
+                // opaque surface drew, forcing full-res refinement on empty/translucent areas.
+                load: wgpu::LoadOp::Clear(wgpu::Color {
+                    r: 1.0,
+                    g: 0.5,
+                    b: 0.5,
+                    a: 0.0,
+                }),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &half_mask.depth_view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Discard,
+            }),
+            stencil_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(0),
+                store: wgpu::StoreOp::Discard,
+            }),
+        }),
+        ..Default::default()
+    });
+    mask_pass.set_bind_group(2, &map.group, &[]);
+    mask_pass.set_pipeline(depth_pipe);
+    for draw in opaque_prepass_draws(draws, soft_plans) {
+        if set_half_scissor(&mut mask_pass, draw.scissor, half_mask.size) {
+            draw.bind(&mut mask_pass, (device, effects), None);
+            mask_pass.draw_indexed(0..draw.buffers.index_count, 0, 0..1);
+        }
+    }
+    mask_pass.set_pipeline(mask_pipe);
+    for (draw, plan) in draws.iter().zip(soft_plans.iter().copied()) {
+        if plan.writes_opaque_depth()
+            && set_half_scissor(&mut mask_pass, draw.scissor, half_mask.size)
+        {
+            draw.bind(&mut mask_pass, (device, effects), None);
+            mask_pass.draw_indexed(0..draw.buffers.index_count, 0, 0..1);
         }
     }
 }

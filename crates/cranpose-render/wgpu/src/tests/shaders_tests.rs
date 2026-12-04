@@ -474,6 +474,7 @@ fn mesh_shaders_keep_invariant_on_vertex_outputs_and_off_gles_fragment_inputs() 
         "mesh_portal_surface_fs",
         "mesh_surface_shadowed_fs",
         "mesh_surface_shadowed_soft_fs",
+        "mesh_surface_soft_shadow_mask_fs",
         "mesh_glass_fs",
         "mesh_portal_glass_fs",
         "mesh_depth_fs",
