@@ -514,9 +514,10 @@ fn point_three_page_with_spot(spot_x: f32) -> LayerNode {
 
 #[test]
 fn a_point_three_page_fill_matches_between_full_and_partial_frames() {
-    let mut renderer =
-        match support::headless_renderer_with_display_format(wgpu::TextureFormat::Rgba8Unorm) {
-            Ok(renderer) => renderer,
+    let (_lock, mut renderer) =
+        match support::headless_renderer_parts_with_display_format(wgpu::TextureFormat::Rgba8Unorm)
+        {
+            Ok(parts) => parts,
             Err(err) => {
                 eprintln!("skipping (headless WGPU init failed): {err}");
                 return;
