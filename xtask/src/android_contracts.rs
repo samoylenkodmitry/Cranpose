@@ -294,8 +294,7 @@ const PROTECTED_ACTIONS: &[&str] = &["AudioManager.ACTION_AUDIO_BECOMING_NOISY"]
 
 fn filters_only_protected_actions(source: &str) -> bool {
     !source.contains("addAction(")
-        && source.match_indices("new IntentFilter(").all(|(at, call)| {
-            let argument = &source[at + call.len()..];
+        && source.split("new IntentFilter(").skip(1).all(|argument| {
             PROTECTED_ACTIONS.iter().any(|action| {
                 argument
                     .strip_prefix(action)
