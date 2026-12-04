@@ -35,18 +35,37 @@ impl GpuRenderer {
 
     // A scene pipeline for a scene's pass of `samples`, or `None` while it
     // compiles: the draws it takes are left out, and the frame after it
-    // lands draws them.
+    // lands draws them. Uses the paced handle on WebGL2 and serialized WebGPU
+    // so heavy scene pipelines compile off active touch drags.
     pub(crate) fn scene_surface_pipeline(
         &self,
         kind: ScenePipeline,
         samples: Multisample,
     ) -> Option<&wgpu::RenderPipeline> {
-        self.pipelines.ready_or_left_out(
-            &self.frame_stats,
-            self.scene_pass.pipeline(kind, samples),
-            crate::pending_pipelines::PendingKind::Other,
+        let pipeline = self.scene_pass.pipeline(kind, samples);
+        if let Some(ready) = pipeline.ready() {
+            return Some(ready);
+        }
+        let compiler = self
+            .pipelines
+            .compiler
+            .paced(self.pipelines.adapter_backend, &self.device);
+        let ready = pipeline.when_ready(
+            &self.pipelines.recorder,
+            &compiler,
+            self.pipelines.adapter_backend,
             || self.scene_surface_pipeline_job(kind, samples),
-        )
+        );
+        if ready.is_none() {
+            self.pipelines.note_placeholder(
+                &self.frame_stats,
+                crate::pending_pipelines::PendingPipeline::fixed(
+                    pipeline,
+                    crate::pending_pipelines::PendingKind::Other,
+                ),
+            );
+        }
+        ready
     }
 
     // The pipeline of `variant` and `samples` of a volume shader a frame

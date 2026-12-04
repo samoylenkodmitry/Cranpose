@@ -50,12 +50,17 @@ pub(crate) struct PacedLanding {
     in_flight: Arc<AtomicBool>,
     watch: std::cell::Cell<bool>,
     moving_frames: std::cell::Cell<u32>,
+    steady_moving: std::cell::Cell<bool>,
 }
 
 // The moving frames a demanded paced build waits for a still one at most on
-// non-parallel WebGL: a scene that never stands still gets its pipelines one
-// per this many frames.
-pub(crate) const MOVING_FRAMES_PER_BUILD: u32 = 60;
+// non-parallel WebGL: long enough that brief pauses between touch swipes run no
+// link, short enough that an animated scene settles promptly once touch ends.
+pub(crate) const MOVING_FRAMES_PER_BUILD: u32 = 20;
+
+// Stride between follow-up demanded builds on an unbroken non-held animated
+// scene once the initial wait has elapsed.
+const MOVING_FOLLOWUP_FRAMES: u32 = 6;
 
 // Moving-frame stride for backends whose build starts an asynchronous compile
 // or background link (serialized WebGPU or parallel-compile WebGL2).
@@ -78,15 +83,28 @@ impl PacedLanding {
         self.moving_frames.set(0);
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn reset_moving(&self) {
+    pub(crate) fn reset_moving(&self) {
         self.moving_frames.set(0);
+        self.steady_moving.set(false);
     }
 
     // Notes the end of a frame whose scene moved: whether `demanded` builds
-    // have waited `MOVING_FRAMES_PER_BUILD` such frames, so the next runs.
+    // have waited long enough without a still frame for the next build to run.
     pub(crate) fn waited_out(&self, demanded: bool) -> bool {
-        self.waited_out_after(demanded, MOVING_FRAMES_PER_BUILD)
+        if !demanded {
+            self.reset_moving();
+            return false;
+        }
+        let target = if self.steady_moving.get() {
+            MOVING_FOLLOWUP_FRAMES
+        } else {
+            MOVING_FRAMES_PER_BUILD
+        };
+        let ready = self.waited_out_after(true, target);
+        if ready {
+            self.steady_moving.set(true);
+        }
+        ready
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -153,7 +171,12 @@ pub(super) struct FirstFrame {
     reason = "web pacing separated from thread-pool compiler"
 )]
 impl PipelineCompiler {
-    pub(super) fn end_frame_web(&self, scene_motion: SceneMotion, device: &wgpu::Device) {
+    pub(super) fn end_frame_web(
+        &self,
+        scene_motion: SceneMotion,
+        device: &wgpu::Device,
+        ended_frame: u64,
+    ) {
         if self.first_frame.drawing.replace(false) {
             let held = std::mem::take(&mut *self.first_frame.held.borrow_mut());
             for job in held {
@@ -168,6 +191,7 @@ impl PipelineCompiler {
             if !device.compiles_in_background()
                 && let Some(job) = self.next_async_paced(
                     scene_motion,
+                    ended_frame,
                     self.background_warm_ups.compiling_in_background.get(),
                 )
             {
@@ -187,7 +211,7 @@ impl PipelineCompiler {
                 self.note_landing();
             }
             if links.linking < MAX_PARALLEL_GL_LINKS
-                && let Some(job) = self.next_async_paced(scene_motion, true)
+                && let Some(job) = self.next_async_paced(scene_motion, ended_frame, true)
             {
                 job();
                 self.paced_landing.reset_moving();
@@ -195,14 +219,20 @@ impl PipelineCompiler {
             return;
         }
         let role = match scene_motion {
-            SceneMotion::Still => Some(WorkerRole::Single),
+            SceneMotion::Still => {
+                self.paced_landing.reset_moving();
+                Some(WorkerRole::Single)
+            }
             SceneMotion::Moving => {
-                let demanded = !self.paced.borrow().demanded.is_empty();
+                let demanded = self.paced.borrow().has_current_demand(ended_frame);
                 self.paced_landing
                     .waited_out(demanded)
                     .then_some(WorkerRole::DemandedOnly)
             }
-            SceneMotion::Held => None,
+            SceneMotion::Held => {
+                self.paced_landing.reset_moving();
+                None
+            }
         };
         let paced = role
             .filter(|_| self.paced_landing.may_build())
@@ -214,20 +244,31 @@ impl PipelineCompiler {
         }
     }
 
-    fn next_async_paced(&self, scene_motion: SceneMotion, allow_warm_ups: bool) -> Option<Job> {
+    fn next_async_paced(
+        &self,
+        scene_motion: SceneMotion,
+        ended_frame: u64,
+        allow_warm_ups: bool,
+    ) -> Option<Job> {
         let role = match scene_motion {
-            SceneMotion::Still => Some(if allow_warm_ups {
-                WorkerRole::Single
-            } else {
-                WorkerRole::DemandedOnly
-            }),
+            SceneMotion::Still => {
+                self.paced_landing.reset_moving();
+                Some(if allow_warm_ups {
+                    WorkerRole::Single
+                } else {
+                    WorkerRole::DemandedOnly
+                })
+            }
             SceneMotion::Moving => {
-                let demanded = !self.paced.borrow().demanded.is_empty();
+                let demanded = self.paced.borrow().has_current_demand(ended_frame);
                 self.paced_landing
                     .waited_out_async(demanded)
                     .then_some(WorkerRole::DemandedOnly)
             }
-            SceneMotion::Held => None,
+            SceneMotion::Held => {
+                self.paced_landing.reset_moving();
+                None
+            }
         };
         role.and_then(|role| self.paced.borrow_mut().next(role, true))
     }

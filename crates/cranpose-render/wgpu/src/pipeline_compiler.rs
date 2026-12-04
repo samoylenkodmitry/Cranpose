@@ -1,9 +1,15 @@
-use std::collections::VecDeque;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{
-    Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
+    atomic::AtomicBool,
     mpsc::{self, Receiver, Sender},
+};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use crate::frame_packet::SceneMotion;
@@ -209,6 +215,27 @@ pub(crate) enum CompileLane {
     Later,
 }
 
+// The last frame on which a visible draw requested a pending pipeline.
+// Updated lock-free on every frame so demanded queues build what is currently
+// visible ahead of pipelines queued by scrolled-away sections.
+#[derive(Clone, Default)]
+pub(crate) struct DemandStamp(Arc<AtomicU64>);
+
+impl DemandStamp {
+    pub(crate) fn touch(&self, frame: u64) {
+        self.0.store(frame, Ordering::Relaxed);
+    }
+
+    pub(crate) fn last_frame(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+struct DemandedJob {
+    job: Job,
+    demand: Option<DemandStamp>,
+}
+
 /// Runs pipeline creation on background threads, so a draw finds its
 /// pipeline ready instead of paying the driver's compile inside the frame.
 /// Each [`CompileLane`] starts its jobs in the order they were queued. One
@@ -221,6 +248,7 @@ pub(crate) enum CompileLane {
 /// waits, up to [`LANE_FINISH_WAIT`], for the ones they had.
 #[derive(Clone, Default)]
 pub(crate) struct PipelineCompiler {
+    frame: Arc<AtomicU64>,
     #[cfg(not(target_arch = "wasm32"))]
     workers: Option<Arc<Workers>>,
     #[cfg(target_arch = "wasm32")]
@@ -262,7 +290,7 @@ struct Queues {
     // The stand-ins queued or building.
     #[cfg(not(target_arch = "wasm32"))]
     stand_ins_pending: usize,
-    demanded: VecDeque<Job>,
+    demanded: VecDeque<DemandedJob>,
     warm_up: VecDeque<Job>,
     /// Set by the last handle: the threads start nothing more.
     #[cfg(not(target_arch = "wasm32"))]
@@ -282,13 +310,48 @@ pub(super) enum WorkerRole {
 }
 
 impl Queues {
+    #[cfg(test)]
     fn push(&mut self, lane: CompileLane, job: Job) {
+        self.push_with_demand(lane, job, None);
+    }
+
+    fn push_with_demand(&mut self, lane: CompileLane, job: Job, demand: Option<DemandStamp>) {
         match lane {
             #[cfg(not(target_arch = "wasm32"))]
             CompileLane::StandIn => self.stand_ins.push_back(job),
-            CompileLane::Demanded => self.demanded.push_back(job),
+            CompileLane::Demanded => self.demanded.push_back(DemandedJob { job, demand }),
             CompileLane::WarmUp | CompileLane::Later => self.warm_up.push_back(job),
         }
+    }
+
+    // Picks the demanded job requested on the most recent frame, breaking ties
+    // in FIFO order so visible pipelines build ahead of scrolled-away ones.
+    fn pop_demanded(&mut self) -> Option<Job> {
+        let mut best_index = None;
+        let mut best_frame = 0_u64;
+        for (index, entry) in self.demanded.iter().enumerate() {
+            let frame = entry
+                .demand
+                .as_ref()
+                .map_or(u64::MAX, DemandStamp::last_frame);
+            if best_index.is_none() || frame > best_frame {
+                best_index = Some(index);
+                best_frame = frame;
+            }
+        }
+        best_index
+            .and_then(|index| self.demanded.remove(index))
+            .map(|entry| entry.job)
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn has_current_demand(&self, frame: u64) -> bool {
+        self.demanded.iter().any(|entry| {
+            entry
+                .demand
+                .as_ref()
+                .is_none_or(|stamp| stamp.last_frame() >= frame)
+        })
     }
 
     // The next job a worker with `role` starts; a warm-up thread takes demanded
@@ -303,16 +366,13 @@ impl Queues {
         spread: bool,
     ) -> Option<Job> {
         match role {
-            WorkerRole::DemandedOnly => self.demanded.pop_front(),
+            WorkerRole::DemandedOnly => self.pop_demanded(),
             #[cfg(not(target_arch = "wasm32"))]
             WorkerRole::WarmUp => {
-                let demanded = spread.then(|| self.demanded.pop_front()).flatten();
+                let demanded = spread.then(|| self.pop_demanded()).flatten();
                 demanded.or_else(|| self.warm_up.pop_front())
             }
-            WorkerRole::Single => self
-                .demanded
-                .pop_front()
-                .or_else(|| self.warm_up.pop_front()),
+            WorkerRole::Single => self.pop_demanded().or_else(|| self.warm_up.pop_front()),
         }
     }
 
@@ -526,6 +586,7 @@ impl PipelineCompiler {
                 });
             match spawned {
                 Ok(()) => Self {
+                    frame: Arc::default(),
                     workers: Some(Arc::new(workers)),
                 },
                 Err(error) => {
@@ -610,6 +671,33 @@ impl PipelineCompiler {
     // on the demo's tab bar created ten glass pipelines, which compiled in
     // 1.9-2.9 s, and the lens flew without its glass meanwhile. Elsewhere it
     // is this compiler.
+    #[cfg(target_arch = "wasm32")]
+    fn paced_web_builds(backend: wgpu::Backend, device: &wgpu::Device) -> WebBuilds {
+        match backend {
+            wgpu::Backend::Gl => WebBuilds::Paced,
+            wgpu::Backend::BrowserWebGpu if device.serializes_background_compiles() => {
+                WebBuilds::Paced
+            }
+            wgpu::Backend::BrowserWebGpu => WebBuilds::WarmsInBackground,
+            _ => WebBuilds::AtFirstUse,
+        }
+    }
+
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        expect(unused_variables, reason = "native builds compile on threads")
+    )]
+    pub(crate) fn is_paced_active(&self, backend: wgpu::Backend, device: &wgpu::Device) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.is_active()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self::paced_web_builds(backend, device) == WebBuilds::Paced
+        }
+    }
+
     #[cfg_attr(
         not(target_arch = "wasm32"),
         expect(unused_variables, reason = "native builds compile on threads")
@@ -617,14 +705,7 @@ impl PipelineCompiler {
     pub(crate) fn paced(&self, backend: wgpu::Backend, device: &wgpu::Device) -> Self {
         #[cfg(target_arch = "wasm32")]
         {
-            let builds = match backend {
-                wgpu::Backend::Gl => WebBuilds::Paced,
-                wgpu::Backend::BrowserWebGpu if device.serializes_background_compiles() => {
-                    WebBuilds::Paced
-                }
-                wgpu::Backend::BrowserWebGpu => WebBuilds::WarmsInBackground,
-                _ => WebBuilds::AtFirstUse,
-            };
+            let builds = Self::paced_web_builds(backend, device);
             if builds != WebBuilds::AtFirstUse {
                 return Self {
                     builds,
@@ -676,6 +757,10 @@ impl PipelineCompiler {
         self.first_frame.drawing.set(true);
     }
 
+    pub(crate) fn current_frame(&self) -> u64 {
+        self.frame.load(Ordering::Relaxed) + 1
+    }
+
     /// Ends the drawing frame: queues the jobs it held on [`CompileLane::Later`] behind the
     /// warm-ups, or on the web runs the jobs a first frame held, and on paced web backends the
     /// next one waiting as the frame's `scene_motion` allows (see [`Self::paced`]).
@@ -684,6 +769,9 @@ impl PipelineCompiler {
         expect(unused_variables, reason = "threads build ahead whatever the frame")
     )]
     pub(crate) fn end_frame(&self, scene_motion: SceneMotion, device: &wgpu::Device) {
+        let ended_frame = self.frame.fetch_add(1, Ordering::Relaxed) + 1;
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = ended_frame;
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(workers) = self.workers.as_ref() {
             let mut later = workers.later.lock().unwrap_or_else(PoisonError::into_inner);
@@ -701,7 +789,7 @@ impl PipelineCompiler {
             workers.pool.queued.notify_all();
         }
         #[cfg(target_arch = "wasm32")]
-        self.end_frame_web(scene_motion, device);
+        self.end_frame_web(scene_motion, device, ended_frame);
     }
 
     // After a frame's submit: when a frame ran a paced build, the next one
@@ -747,6 +835,23 @@ impl PipelineCompiler {
     /// has shown whole yet. An inactive compiler drops it, and the
     /// caller compiles at first use as before.
     pub(crate) fn enqueue(&self, lane: CompileLane, job: impl FnOnce() + CompilerSend + 'static) {
+        self.enqueue_with_demand(lane, None, job);
+    }
+
+    pub(crate) fn enqueue_demanded(
+        &self,
+        demand: DemandStamp,
+        job: impl FnOnce() + CompilerSend + 'static,
+    ) {
+        self.enqueue_with_demand(CompileLane::Demanded, Some(demand), job);
+    }
+
+    fn enqueue_with_demand(
+        &self,
+        lane: CompileLane,
+        demand: Option<DemandStamp>,
+        job: impl FnOnce() + CompilerSend + 'static,
+    ) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(workers) = self.workers.as_ref() {
             if lane == CompileLane::Later {
@@ -772,7 +877,7 @@ impl PipelineCompiler {
             if lane == CompileLane::StandIn {
                 queues.stand_ins_pending += 1;
             }
-            queues.push(lane, job);
+            queues.push_with_demand(lane, job, demand);
             drop(queues);
             // A warm-up wakes every thread: the one taking only demanded
             // jobs may be the one woken, and it would leave the job queued.
@@ -780,7 +885,11 @@ impl PipelineCompiler {
         }
         #[cfg(target_arch = "wasm32")]
         match self.builds {
-            WebBuilds::Paced => self.paced.borrow_mut().push(lane, Box::new(job)),
+            WebBuilds::Paced => {
+                self.paced
+                    .borrow_mut()
+                    .push_with_demand(lane, Box::new(job), demand);
+            }
             _ if self.first_frame.drawing.get() => {
                 self.first_frame.held.borrow_mut().push(Box::new(job));
             }
@@ -790,7 +899,7 @@ impl PipelineCompiler {
                     .borrow_mut()
                     .push_back(Box::new(job));
             }
-            WebBuilds::WarmsInBackground | WebBuilds::AtFirstUse => drop((lane, job)),
+            WebBuilds::WarmsInBackground | WebBuilds::AtFirstUse => drop((lane, demand, job)),
         }
     }
 }

@@ -368,6 +368,17 @@ impl ShaderPipelineCache {
         if let Some(known) = source.facts {
             return known;
         }
+        if let Some(built) = source.module.get() {
+            let known = built
+                .as_ref()
+                .map_or(ModuleFacts::UNKNOWN, |module| module.facts);
+            source.facts = Some(known);
+            self.note_module_out(hash);
+            return known;
+        }
+        if self.compiler.is_active() {
+            return ModuleFacts::UNKNOWN;
+        }
         let known = source
             .module
             .for_draw(&self.recorder, self.factory.backend, || {
@@ -433,6 +444,11 @@ impl ShaderPipelineCache {
         let queued = self.pipelines.contains_key(&key);
         let first_demand = lane == CompileLane::Demanded && self.demanded.insert(key);
         if queued && !first_demand {
+            if lane == CompileLane::Demanded
+                && let Some(slot) = self.pipelines.get(&key)
+            {
+                slot.touch_demand(&self.compiler);
+            }
             return;
         }
         let job = self.job(shader, specialization, key);
