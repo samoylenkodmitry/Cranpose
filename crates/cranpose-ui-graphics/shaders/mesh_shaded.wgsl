@@ -128,7 +128,12 @@ fn mesh_shaded_shadowed_soft_fs(input: ShadedFragmentInput) -> @location(0) vec4
     if (color.a < 1.0 / 255.0) {
         discard;
     }
-    let visibility = shadow_visibility_soft(input.light_position, input.clip_position.xy, depth_slope);
+    let visibility = shadow_visibility_half(
+        input.light_position,
+        input.clip_position.xy,
+        input.clip_position.z,
+        depth_slope,
+    );
     return shade(shaded_surface(input, color, visibility)) * (mesh.params.x * coverage);
 }
 

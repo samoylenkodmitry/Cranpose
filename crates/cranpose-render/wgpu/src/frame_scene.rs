@@ -42,8 +42,8 @@ use self::{
     portals::{PortalPass, PreparedWindows, encode_portals},
     prepass::{
         HostDepth, ShadowMode, SoftSurfacePlan, StepShadow, colour_pass_steps, draw_opaque_prepass,
-        draw_opaque_shaded_soft, draw_translucent_soft, phase_draws, plan_soft_surfaces,
-        shadow_steps, step_is_empty, step_may_draw,
+        draw_opaque_shaded_soft, draw_translucent_soft, encode_half_shadow_mask, phase_draws,
+        plan_soft_surfaces, prepare_soft_shadow_mask, shadow_steps, step_is_empty, step_may_draw,
     },
     target::{SceneTarget, glass_backdrop, source_region},
 };
@@ -371,7 +371,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
         }
         let shadow_kind = (light_projection.is_some()
-            && self.draw_shadow_map(&draws, target.samples, shadow_mode))
+            && self.draw_shadow_map(&draws, target.samples, shadow_mode, page.size))
         .then_some(shadow_mode);
         let host_depth = if self.renderer.depth_targets.has_host(full_page.size) {
             HostDepth::Present
@@ -580,8 +580,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         } else {
             Vec::new()
         };
-        let shadow_group = match (shadow.uses_shadow_map(), &renderer.scene_pass.shadow_map) {
-            (true, Some(map)) => &map.group,
+        let shadow_group = match (shadow, &renderer.scene_pass.shadow_map) {
+            (StepShadow::Soft { .. }, Some(map)) => {
+                encode_half_shadow_mask(self.recorder, renderer, map, draws, &soft_plans);
+                map.half_mask
+                    .as_ref()
+                    .map_or(&map.group, |mask| &mask.scene_group)
+            }
+            (StepShadow::Hard, Some(map)) => &map.group,
             _ => renderer.scene_no_shadow(),
         };
         let effects = &renderer.effect_renderer;
@@ -624,6 +630,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         draws: &[PreparedSurface<'_>],
         samples: Multisample,
         mode: ShadowMode,
+        page_size: (u32, u32),
     ) -> bool {
         // Both pipelines are asked for when an opaque surface or background
         // stand-in needs the lit shadowed pipeline, so they compile side by side.
@@ -638,19 +645,15 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 .renderer
                 .scene_surface_pipeline(shadow_kind, samples)
                 .is_some();
-        let prepass_ready = mode != ShadowMode::Soft
-            || self
-                .renderer
-                .scene_surface_pipeline(ScenePipeline::OpaqueDepth, samples)
-                .is_some();
-        if !shadowed
-            || !prepass_ready
-            || self
+        let ready = match mode {
+            ShadowMode::Soft => prepare_soft_shadow_mask(self.renderer, samples, page_size),
+            ShadowMode::Hard => self
                 .renderer
                 .scene_pass
                 .shadow_map(&self.renderer.device)
-                .is_none()
-        {
+                .is_some(),
+        };
+        if !shadowed || !ready {
             return false;
         }
         let renderer = &*self.renderer;

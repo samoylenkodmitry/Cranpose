@@ -138,6 +138,32 @@ fn mesh_surface_shadowed_fs(input: FragmentInput) -> @location(0) vec4<f32> {
     return shaded(color, mesh.light.w + (1.0 - mesh.light.w) * reach * visibility);
 }
 
+fn pack_mask_out(visibility: f32, clip_z: f32, softness: f32) -> vec4<f32> {
+    let phase = mask_depth_phase(clip_z);
+    let tightness = select(0.0, clamp(1.0 - softness * (32.0 / 12.0), 0.0, 1.0), visibility < 0.995);
+    return vec4<f32>(visibility, sin(phase) * 0.5 + 0.5, cos(phase) * 0.5 + 0.5, tightness);
+}
+
+// Writes half-resolution soft-shadow visibility, depth phase, and tight-contact
+// flag for opaque interior pixels matching `mesh_opaque_depth_fs`.
+@fragment
+fn mesh_surface_soft_shadow_mask_fs(input: FragmentInput) -> @location(0) vec4<f32> {
+    let coverage = outline_coverage(input.uv);
+    let color = content_color(input.uv);
+    if ((mesh.light.w < 0.0) | (mesh.params.y > 1.5)) {
+        if ((color.a < 254.5 / 255.0) | (coverage < 0.999)) {
+            discard;
+        }
+        return pack_mask_out(1.0, input.clip_position.z, 1.0);
+    }
+    let depth_slope = receiver_plane_depth_bias(input.light_position);
+    if ((color.a < 254.5 / 255.0) | (coverage < 0.999)) {
+        discard;
+    }
+    let sample = shadow_visibility_soft_pair(input.light_position, input.clip_position.xy, depth_slope);
+    return pack_mask_out(sample.x, input.clip_position.z, sample.y);
+}
+
 @fragment
 fn mesh_surface_shadowed_soft_fs(input: FragmentInput) -> @location(0) vec4<f32> {
     if ((mesh.light.w < 0.0) | (mesh.params.y > 1.5)) {
@@ -155,7 +181,12 @@ fn mesh_surface_shadowed_soft_fs(input: FragmentInput) -> @location(0) vec4<f32>
     let reach = surface_reach(input);
     var visibility = 0.0;
     if (reach > 0.0) {
-        visibility = shadow_visibility_soft(input.light_position, input.clip_position.xy, depth_slope);
+        visibility = shadow_visibility_half(
+            input.light_position,
+            input.clip_position.xy,
+            input.clip_position.z,
+            depth_slope,
+        );
     }
     return shaded(color, mesh.light.w + (1.0 - mesh.light.w) * reach * visibility);
 }
