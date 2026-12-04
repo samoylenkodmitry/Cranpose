@@ -287,32 +287,80 @@ fn is_silk_red(px: [u8; 4]) -> bool {
     px[0] > 120 && px[1] < 60 && px[2] < 60
 }
 
-fn verify_silk_gust_and_stamps_return(shell: &mut AppShell<WgpuRenderer>, clock_ms: &mut i64) {
+fn drive_to_returned_silk(
+    shell: &mut AppShell<WgpuRenderer>,
+    clock_ms: &mut i64,
+    check_transitions: bool,
+) -> Vec<u8> {
+    for _ in 0..4 {
+        shell.update_after_exact_interval(FRAME_STEP);
+        *clock_ms += 16;
+    }
+    let (paint_frame, _) = controlled_frame(shell);
+    *clock_ms += 16;
+
+    // Click the bottom-center Scroll pill to transition from Paint to Stamps.
+    click_at(
+        shell,
+        clock_ms,
+        LOGICAL.0 as f32 * 0.5,
+        LOGICAL.1 as f32 - 34.0,
+    );
+    for _ in 0..45 {
+        shell.update_after_exact_interval(FRAME_STEP);
+        *clock_ms += 16;
+    }
+    let (stamps_frame, _) = controlled_frame(shell);
+    *clock_ms += 16;
+    if check_transitions {
+        let stamps_marigold = count_pixels(&stamps_frame, is_marigold);
+        assert!(
+            diff_pixels(&paint_frame, &stamps_frame, 12) > 200_000 && stamps_marigold > 50_000,
+            "clicking Scroll should land on Stamps: marigold={stamps_marigold}"
+        );
+    }
+
     let low_y = LOGICAL.1 as f32 * 0.85;
     let high_y = LOGICAL.1 as f32 * 0.15;
+    drag_vertical(shell, clock_ms, low_y, high_y, 3, 10, 6);
+    drag_vertical(
+        shell,
+        clock_ms,
+        LOGICAL.1 as f32 * 0.75,
+        LOGICAL.1 as f32 * 0.30,
+        1,
+        10,
+        6,
+    );
+    let (silk_frame, _) = controlled_frame(shell);
+    *clock_ms += 16;
+    if check_transitions {
+        let silk_red = count_pixels(&silk_frame, is_silk_red);
+        assert!(
+            silk_red > 100_000,
+            "dragging down from Stamps should show Silk: red={silk_red}"
+        );
+    }
+    drag_vertical(shell, clock_ms, low_y, high_y, 3, 10, 6);
+    let (after_silk_frame, _) = controlled_frame(shell);
+    *clock_ms += 16;
+    if check_transitions {
+        let after_silk_red = count_pixels(&after_silk_frame, is_silk_red);
+        assert!(
+            after_silk_red < 30_000 && diff_pixels(&silk_frame, &after_silk_frame, 12) > 200_000,
+            "dragging past Silk should transition to the following section: red={after_silk_red}"
+        );
+    }
+
     drag_vertical(shell, clock_ms, high_y, low_y, 3, 10, 6);
     let (returned_silk, _) = controlled_frame(shell);
     *clock_ms += 16;
-    let returned_red = count_pixels(&returned_silk, is_silk_red);
-    assert!(
-        returned_red > 100_000,
-        "dragging back up should show Silk again: red={returned_red}"
-    );
-    let (button_x, button_y, gold_px) = find_gold_button_center(&returned_silk)
-        .expect("Send a gust button should be visible on full-screen Silk");
-    assert!(gold_px > 200, "gold button too small: {gold_px} px");
-    click_at(shell, clock_ms, button_x, button_y);
-    let mut after_gust = Vec::new();
-    for _ in 0..16 {
-        after_gust = controlled_frame(shell).0;
-        *clock_ms += 16;
-    }
-    let gust_moved = diff_pixels(&returned_silk, &after_gust, 4);
-    assert!(
-        gust_moved > 2_000,
-        "returned Silk should animate after Send a gust: moved={gust_moved}"
-    );
+    returned_silk
+}
 
+fn verify_stamps_return_click(shell: &mut AppShell<WgpuRenderer>, clock_ms: &mut i64) {
+    let low_y = LOGICAL.1 as f32 * 0.85;
+    let high_y = LOGICAL.1 as f32 * 0.15;
     drag_vertical(shell, clock_ms, high_y, low_y, 3, 10, 6);
     drag_vertical(
         shell,
@@ -349,65 +397,53 @@ fn verify_silk_gust_and_stamps_return(shell: &mut AppShell<WgpuRenderer>, clock_
 
 #[test]
 fn scrolling_across_explainer_sections_renders_transitions_and_keeps_interaction_working() {
-    let Some(mut shell) = explainer() else {
+    let Some(mut clicked_shell) = explainer() else {
         eprintln!("skipping the explainer's section transition test: no headless GPU");
         return;
     };
     let mut clock_ms: i64 = 16;
-    for _ in 0..4 {
-        shell.update_after_exact_interval(FRAME_STEP);
+    let returned_silk = drive_to_returned_silk(&mut clicked_shell, &mut clock_ms, true);
+    let returned_red = count_pixels(&returned_silk, is_silk_red);
+    assert!(
+        returned_red > 100_000,
+        "dragging back up should show Silk again: red={returned_red}"
+    );
+    let (button_x, button_y, gold_px) = find_gold_button_center(&returned_silk)
+        .expect("Send a gust button should be visible on full-screen Silk");
+    assert!(gold_px > 200, "gold button too small: {gold_px} px");
+    click_at(&mut clicked_shell, &mut clock_ms, button_x, button_y);
+    let mut with_gust = Vec::new();
+    for _ in 0..16 {
+        with_gust = controlled_frame(&mut clicked_shell).0;
         clock_ms += 16;
     }
-    let (paint_frame, _) = controlled_frame(&mut shell);
-    clock_ms += 16;
 
-    // Click the bottom-center Scroll pill to transition from Paint to Stamps.
-    click_at(
-        &mut shell,
-        &mut clock_ms,
-        LOGICAL.0 as f32 * 0.5,
-        LOGICAL.1 as f32 - 34.0,
-    );
-    for _ in 0..45 {
-        shell.update_after_exact_interval(FRAME_STEP);
-        clock_ms += 16;
+    // Run a second shell along the exact same controlled clock without clicking
+    // Send a gust so the comparison isolates the button click from the breeze.
+    let Some(mut breeze_shell) = explainer() else {
+        return;
+    };
+    let mut breeze_clock: i64 = 16;
+    drop(drive_to_returned_silk(
+        &mut breeze_shell,
+        &mut breeze_clock,
+        false,
+    ));
+    for _ in 0..2 {
+        breeze_shell.update_after_exact_interval(FRAME_STEP);
+        breeze_clock += 16;
     }
-    let (stamps_frame, _) = controlled_frame(&mut shell);
-    clock_ms += 16;
-    let stamps_marigold = count_pixels(&stamps_frame, is_marigold);
+    let mut breeze_only = Vec::new();
+    for _ in 0..16 {
+        breeze_only = controlled_frame(&mut breeze_shell).0;
+        breeze_clock += 16;
+    }
+    assert_eq!(clock_ms, breeze_clock);
+    let gust_delta = diff_pixels(&breeze_only, &with_gust, 12);
     assert!(
-        diff_pixels(&paint_frame, &stamps_frame, 12) > 200_000 && stamps_marigold > 50_000,
-        "clicking Scroll should land on Stamps: marigold={stamps_marigold}"
+        gust_delta > 5_000,
+        "clicking Send a gust must change the cloth beyond the steady breeze: diff={gust_delta}"
     );
 
-    // Drag down into full-screen Silk, then past Silk into the following section.
-    let low_y = LOGICAL.1 as f32 * 0.85;
-    let high_y = LOGICAL.1 as f32 * 0.15;
-    drag_vertical(&mut shell, &mut clock_ms, low_y, high_y, 3, 10, 6);
-    drag_vertical(
-        &mut shell,
-        &mut clock_ms,
-        LOGICAL.1 as f32 * 0.75,
-        LOGICAL.1 as f32 * 0.30,
-        1,
-        10,
-        6,
-    );
-    let (silk_frame, _) = controlled_frame(&mut shell);
-    clock_ms += 16;
-    let silk_red = count_pixels(&silk_frame, is_silk_red);
-    assert!(
-        silk_red > 100_000,
-        "dragging down from Stamps should show Silk: red={silk_red}"
-    );
-    drag_vertical(&mut shell, &mut clock_ms, low_y, high_y, 3, 10, 6);
-    let (after_silk_frame, _) = controlled_frame(&mut shell);
-    clock_ms += 16;
-    let after_silk_red = count_pixels(&after_silk_frame, is_silk_red);
-    assert!(
-        after_silk_red < 30_000 && diff_pixels(&silk_frame, &after_silk_frame, 12) > 200_000,
-        "dragging past Silk should transition to the following section: red={after_silk_red}"
-    );
-
-    verify_silk_gust_and_stamps_return(&mut shell, &mut clock_ms);
+    verify_stamps_return_click(&mut clicked_shell, &mut clock_ms);
 }

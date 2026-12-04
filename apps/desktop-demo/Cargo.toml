@@ -172,5 +172,9 @@ required-features = ["desktop", "robot-app"]
 name = "integration"
 path = "tests/integration.rs"
 
+[[bench]]
+name = "explainer_scroll"
+harness = false
+
 [build-dependencies]
 pulldown-cmark = { version = "0.13.6", default-features = false }
