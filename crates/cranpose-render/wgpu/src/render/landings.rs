@@ -78,14 +78,10 @@ impl GpuRenderer {
     }
 
     // Reads a cached layer and propagates any pending pipelines its interim
-    // pixels still wait on into this frame. Drops an interim hit whose demanded
-    // job was evicted while off screen so this frame re-queues it.
+    // pixels still wait on into this frame.
     pub(crate) fn cached_layer(&mut self, key: &LayerRasterCacheKey) -> Option<Retained> {
         let retained = self.layer_cache.get(key)?;
         if retained.pixels.is_interim() {
-            if retained.pixels.has_dropped_demand() {
-                return None;
-            }
             self.pipelines.note_interim_read(
                 &self.frame_stats,
                 retained.pixels.deps(),
@@ -131,133 +127,6 @@ impl GpuRenderer {
     pub(crate) fn warmup_due_in(&self) -> Option<Duration> {
         let due = self.layer_cache.fills.due()?;
         Some(due.saturating_duration_since(Instant::now()))
-    }
-
-    pub(super) fn encode_output_step<C: crate::frame_graph::FrameCommandRecorder>(
-        &mut self,
-        recorder: &mut C,
-        output: super::OutputStep<'_>,
-    ) {
-        let holding = self.pipelines.is_holding_frame();
-        match output {
-            super::OutputStep::None => {}
-            super::OutputStep::Convert {
-                view: output_view,
-                bind_group,
-                mode,
-            } if !holding || matches!(mode, super::OutputMode::Screenshot) => {
-                let converter = match mode {
-                    super::OutputMode::Display => &self.output_converter,
-                    super::OutputMode::Screenshot => &self.screenshot_converter,
-                };
-                if let Some(pending) = converter.encode(
-                    crate::output_conversion::OutputEncodeContext {
-                        device: &self.device,
-                        compiler: &self.pipelines.compiler,
-                        backend: self.pipelines.adapter_backend,
-                        recorder: &self.pipelines.recorder,
-                    },
-                    recorder,
-                    output_view,
-                    bind_group,
-                ) {
-                    self.pipelines.note_required_missing(
-                        &self.frame_stats,
-                        PendingPipeline::from_pending(
-                            pending,
-                            crate::pending_pipelines::PendingKind::Other,
-                        ),
-                    );
-                } else {
-                    recorder.record_pass();
-                }
-            }
-            super::OutputStep::Copy { from, to } if !holding => {
-                recorder.copy_texture_region(crate::frame_graph::TextureRegionCopy {
-                    source: from,
-                    source_origin: [0, 0],
-                    dest: to,
-                    dest_origin: [0, 0],
-                    size: [to.width, to.height],
-                });
-                recorder.record_pass();
-            }
-            super::OutputStep::Convert { .. } | super::OutputStep::Copy { .. } => {}
-        }
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn execute_frame_graph_web(
-        &mut self,
-        submit: &mut super::FrameSubmit,
-        draw: super::FrameDraw<'_>,
-        page: &std::rc::Rc<crate::offscreen::OffscreenTarget>,
-        output: super::OutputStep<'_>,
-        graph_start: Instant,
-    ) -> (Result<(), String>, bool) {
-        use crate::pipeline_compiler::FrameHold;
-        let (result, execution) = {
-            let mut frame_encoder = submit.begin(Some("Renderer Frame Encoder"));
-            let initial_pass_count = frame_encoder.recorded_pass_count();
-            let result =
-                self.encode_frame(&mut frame_encoder, draw, std::rc::Rc::clone(page), output);
-            if self.effect_renderer.take_skipped_draw() {
-                if self.pipelines.holds_missing_fixed() {
-                    self.effect_renderer
-                        .note_skipped_required(&self.pipelines.stand_ins);
-                }
-                self.pipelines.note_skipped_composite(&self.frame_stats);
-            }
-            let holding = self.pipelines.is_holding_frame();
-            let hold = if holding {
-                FrameHold::Holding
-            } else {
-                FrameHold::Clear
-            };
-            self.pipelines.compiler.set_frame_hold(hold, &self.device);
-            let execution = if result.is_ok()
-                && !holding
-                && frame_encoder.recorded_pass_count() > initial_pass_count
-            {
-                Some(frame_encoder.finish())
-            } else {
-                None
-            };
-            (result, execution)
-        };
-        let after_execute = Instant::now();
-        if let Some(total_ms) = super::should_log_wgpu_render_stage(graph_start, after_execute) {
-            log::warn!("[wgpu-render-stage:graph] total_ms={total_ms:.2}",);
-        }
-        if let Some(execution) = &execution {
-            self.frame_stats.record_command_stats(execution.stats);
-            self.pipelines.compiler.watch_paced_landing(&self.queue);
-        } else {
-            self.pipelines
-                .compiler
-                .watch_paced_landing_unsubmitted(&self.device, &self.queue);
-        }
-        (result, execution.is_some())
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FixedWarmUp {
-    FirstScreen,
-    FirstScreenCached,
-    AllRecorded,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl FixedWarmUp {
-    pub(super) fn for_first_screen(
-        first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
-    ) -> Self {
-        match first_screen {
-            crate::pipeline_disk_cache::FirstScreenPipelines::Cached => Self::FirstScreenCached,
-            _ => Self::FirstScreen,
-        }
     }
 }
 

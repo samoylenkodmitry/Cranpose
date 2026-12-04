@@ -481,11 +481,6 @@ fn open(uri_handler: &cranpose_services::UriHandlerRef, url: &str) {
     }
 }
 
-pub(super) fn cotton_shader() -> Arc<str> {
-    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
-    Arc::clone(SHADER.get_or_init(|| Arc::from(COTTON_WGSL)))
-}
-
 // The sheet's paper for a stage of `size` and unit `u`, its headline
 // pressed down to `headline_end`.
 fn cotton(
@@ -494,6 +489,7 @@ fn cotton(
     headline_end: f32,
     (pressed, wet, rtl): (f32, f32, bool),
 ) -> Material {
+    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
     let mut params = [0.0; Shaded::PARAMS];
     params[..9].copy_from_slice(&[
         size.width,
@@ -507,7 +503,7 @@ fn cotton(
         1.0,
     ]);
     Material::Shaded(Shaded {
-        shader: cotton_shader(),
+        shader: Arc::clone(SHADER.get_or_init(|| Arc::from(COTTON_WGSL))),
         params,
     })
 }

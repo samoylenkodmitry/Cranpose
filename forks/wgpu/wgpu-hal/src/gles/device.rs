@@ -217,31 +217,18 @@ impl super::Device {
     }
 
     /// Whether `pipeline` can draw without stalling on a background link.
-    /// On WebGL (`wasm32`), returns `true` only once the program's link has
-    /// been read outside the frame via [`Self::read_program_links`], so
-    /// checking readiness during a frame never calls GL or reads `LINK_STATUS`
-    /// inside `rAF`.
+    /// Always `true` when the context lacks parallel shader compilation.
     pub fn render_pipeline_is_ready(&self, pipeline: &super::RenderPipeline) -> bool {
-        if pipeline.inner.is_linked() {
+        if !self.has_parallel_shader_compile() || pipeline.inner.is_linked() {
             return true;
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            false
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if !self.has_parallel_shader_compile() {
-                return true;
-            }
-            let gl = &self.shared.context.lock();
-            // SAFETY: the context is current while `gl` holds its lock.
-            unsafe {
-                pipeline
-                    .inner
-                    .try_read_link(gl, &self.shared.unread_links, LinkReadMode::NonBlocking)
-                    != LinkStatus::Linking
-            }
+        let gl = &self.shared.context.lock();
+        // SAFETY: the context is current while `gl` holds its lock.
+        unsafe {
+            pipeline
+                .inner
+                .try_read_link(gl, &self.shared.unread_links, LinkReadMode::NonBlocking)
+                != LinkStatus::Linking
         }
     }
 

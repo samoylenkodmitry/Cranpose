@@ -5,9 +5,9 @@ use std::{
     sync::Arc,
 };
 
-use cranpose_ui_graphics::{DrawSpecialization, FxHashMap, RuntimeShader};
+use cranpose_ui_graphics::{DrawSpecialization, FxHashMap, FxHashSet, RuntimeShader};
 #[cfg(not(target_arch = "wasm32"))]
-use cranpose_ui_graphics::{FxHashSet, runtime_shader_overrides_hash, runtime_shader_source_hash};
+use cranpose_ui_graphics::{runtime_shader_overrides_hash, runtime_shader_source_hash};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::pipeline_records::ShaderPipelineRecord;
@@ -201,6 +201,9 @@ pub(crate) struct ShaderPipelineCache {
     compiler: PipelineCompiler,
     sources: FxHashMap<u64, ShaderSource>,
     pipelines: FxHashMap<PipelineKey, LazyGpuResource<Option<wgpu::RenderPipeline>>>,
+    /// Pipelines a frame has asked for, queued on the demanded lane even
+    /// when a warm-up of theirs already waits on the other.
+    demanded: FxHashSet<PipelineKey>,
     forced: Vec<&'static str>,
     forced_hash: u64,
     // The sources whose module a job or a draw asked for since their module
@@ -251,6 +254,7 @@ impl ShaderPipelineCache {
             compiler,
             sources: FxHashMap::default(),
             pipelines: FxHashMap::default(),
+            demanded: FxHashSet::default(),
             forced: Vec::new(),
             forced_hash: 0,
             modules_out: Vec::new(),
@@ -364,17 +368,6 @@ impl ShaderPipelineCache {
         if let Some(known) = source.facts {
             return known;
         }
-        if let Some(built) = source.module.get() {
-            let known = built
-                .as_ref()
-                .map_or(ModuleFacts::UNKNOWN, |module| module.facts);
-            source.facts = Some(known);
-            self.note_module_out(hash);
-            return known;
-        }
-        if self.compiler.is_active() {
-            return ModuleFacts::UNKNOWN;
-        }
         let known = source
             .module
             .for_draw(&self.recorder, self.factory.backend, || {
@@ -424,11 +417,9 @@ impl ShaderPipelineCache {
     }
 
     fn ready(&self, key: PipelineKey) -> bool {
-        let waits = self.compiler.is_active() || self.factory.backend != wgpu::Backend::Gl;
         self.pipelines.get(&key).is_some_and(|slot| {
-            slot.get().is_some_and(|built| {
-                !waits || built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready)
-            })
+            slot.get()
+                .is_some_and(|built| built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
         })
     }
 
@@ -439,21 +430,9 @@ impl ShaderPipelineCache {
         key: PipelineKey,
         lane: CompileLane,
     ) {
-        if let Some(slot) = self.pipelines.get(&key) {
-            if slot.get().is_some() {
-                return;
-            }
-            if lane == CompileLane::Demanded {
-                slot.touch_demand(&self.compiler);
-                if slot.is_demand_queued() {
-                    return;
-                }
-            } else if slot.is_warmed() || slot.is_demand_queued() {
-                return;
-            }
-            let job = self.job(shader, specialization, key);
-            self.slot(key)
-                .queue(&self.compiler, lane, self.factory.backend, || job.build());
+        let queued = self.pipelines.contains_key(&key);
+        let first_demand = lane == CompileLane::Demanded && self.demanded.insert(key);
+        if queued && !first_demand {
             return;
         }
         let job = self.job(shader, specialization, key);
@@ -844,9 +823,7 @@ impl ShaderPipelineCache {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn queue_warm_up(&mut self, key: PipelineKey, constants: Vec<(&'static str, f64)>) {
-        if let Some(slot) = self.pipelines.get(&key)
-            && (slot.get().is_some() || slot.is_warmed() || slot.is_demand_queued())
-        {
+        if self.pipelines.contains_key(&key) {
             return;
         }
         let job = self.source_job(key, constants);

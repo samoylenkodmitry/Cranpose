@@ -601,14 +601,14 @@ impl ScenePass {
         index
     }
 
+    /// The pipelines of a shaded surface noted during the current frame.
     pub(crate) fn shaded_at(&self, index: usize) -> Option<&ShadedShader> {
         self.shaded.get(index)
     }
 
-    pub(crate) fn clear_unsubmitted_meshes(&mut self) {
-        self.meshes.clear();
-    }
-
+    /// Drops the buffers of meshes no recent frame drew, the pipelines of
+    /// volume shaders nobody holds, and the shadow map once no recent frame
+    /// cast shadows.
     pub(crate) fn end_frame(&mut self) {
         self.meshes.end_frame();
         self.scratch_vertices.end_frame();
@@ -783,94 +783,6 @@ pub(crate) fn shaded_pipeline_job(
     )
 }
 
-// Queues one warm-up build for a solid shaded surface under soft shadows:
-// inspects `preserves_alpha` once the shader module builds and compiles only
-// the matching variant (`ShadowedSoftMasked` or `ShadowedSoft`).
-pub(crate) fn warm_solid_soft_shaded(
-    compiler: &crate::pipeline_compiler::PipelineCompiler,
-    device: &Arc<wgpu::Device>,
-    cache: Option<wgpu::PipelineCache>,
-    (format, backend, samples): (wgpu::TextureFormat, wgpu::Backend, Multisample),
-    (parts, kept): (&ScenePipelineParts, &ShadedShader),
-) {
-    let masked = kept.pipeline(ShadedVariant::ShadowedSoftMasked as usize, samples);
-    let direct = kept.pipeline(ShadedVariant::ShadowedSoft as usize, samples);
-    if !compiler.takes_warm_ups()
-        || masked.resource().get().is_some()
-        || direct.resource().get().is_some()
-        || masked.resource().is_demand_queued()
-    {
-        return;
-    }
-    let Some(guard) = masked.resource().try_queue_warm_up() else {
-        return;
-    };
-    let device = Arc::clone(device);
-    let masked_layout = parts.soft_mask(&device).shaded_layout.clone();
-    let direct_layout = parts.shaded_layout.clone();
-    let module = kept.module.clone();
-    let source = kept.source.upgrade();
-    let masked_res = masked.resource().clone();
-    let direct_res = direct.resource().clone();
-    compiler.enqueue(crate::pipeline_compiler::CompileLane::WarmUp, move || {
-        let _guard = guard;
-        let Some(source) = source else {
-            return;
-        };
-        let built = module.get_or_init(backend, || {
-            create_shaded_shader_module(&device, &source, backend)
-        });
-        let Some(built) = built.as_ref() else {
-            masked_res.get_or_init(backend, || None);
-            return;
-        };
-        let (target, layout, spec) = if built.preserves_alpha {
-            (
-                masked_res,
-                masked_layout,
-                ShadedVariant::ShadowedSoftMasked.spec(samples),
-            )
-        } else {
-            (
-                direct_res,
-                direct_layout,
-                ShadedVariant::ShadowedSoft.spec(samples),
-            )
-        };
-        target.get_or_init(backend, || {
-            Some(create_app_scene_pipeline(
-                &device,
-                cache.as_ref(),
-                &layout,
-                &built.module,
-                format,
-                &spec,
-            ))
-        });
-    });
-}
-
-fn create_app_scene_pipeline(
-    device: &wgpu::Device,
-    cache: Option<&wgpu::PipelineCache>,
-    layout: &wgpu::PipelineLayout,
-    module: &wgpu::ShaderModule,
-    format: wgpu::TextureFormat,
-    spec: &PipelineSpec,
-) -> wgpu::RenderPipeline {
-    create_scene_pipeline(
-        device,
-        cache,
-        spec.label,
-        (layout, module, spec.entry_points),
-        (
-            &color_target(format, spec.color),
-            depth_state(spec, false),
-            spec.samples,
-        ),
-    )
-}
-
 /// The module an app shader's source builds, after the framework's part,
 /// for a backend; `None` when it does not build.
 type AppModule = fn(&wgpu::Device, &str, wgpu::Backend) -> Option<BuiltAppShader>;
@@ -892,13 +804,16 @@ fn app_pipeline_job<const N: usize>(
         let built = module
             .get_or_init(backend, || module_of(&device, &source, backend))
             .as_ref()?;
-        Some(create_app_scene_pipeline(
+        Some(create_scene_pipeline(
             &device,
             cache.as_ref(),
-            &layout,
-            &built.module,
-            format,
-            &spec,
+            spec.label,
+            (&layout, &built.module, spec.entry_points),
+            (
+                &color_target(format, spec.color),
+                depth_state(&spec, false),
+                spec.samples,
+            ),
         ))
     }
 }
@@ -967,7 +882,11 @@ fn create_scene_pipeline(
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: size_of::<SceneVertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32x3,
+                        2 => Float32x2
+                    ],
                 })],
             },
             fragment: Some(wgpu::FragmentState {

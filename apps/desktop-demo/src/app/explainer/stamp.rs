@@ -23,7 +23,6 @@ use super::{
     curl::{Bend, CurlMeshes, PEEL},
     lettering::strong,
     perforation::{perforated, Winding},
-    stage::shared_shader,
     stamp_art::StampArt,
 };
 use crate::app::DemoTab;
@@ -190,14 +189,10 @@ fn StampFace(tab: DemoTab, layout: StampLayout) {
     );
 }
 
-pub(super) fn paper_shader() -> Arc<str> {
-    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
-    shared_shader(&SHADER, PAPER_WGSL)
-}
-
 // Paper `size` big bent as `bend` says, with a picture in `art` and printed
 // lines `line` tall.
 pub(super) fn stamp_paper(size: Size, bend: Bend, art: Option<Rect>, line: f32) -> Material {
+    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
     let mut params = [0.0; Shaded::PARAMS];
     params[..7].copy_from_slice(&[
         size.width,
@@ -216,7 +211,7 @@ pub(super) fn stamp_paper(size: Size, bend: Bend, art: Option<Rect>, line: f32) 
     }
     params[24] = line;
     Material::Shaded(Shaded {
-        shader: paper_shader(),
+        shader: Arc::clone(SHADER.get_or_init(|| Arc::from(PAPER_WGSL))),
         params,
     })
 }

@@ -56,9 +56,7 @@ impl GpuRenderer {
         let content = key.map_or(SourceContent::Transient, |key| {
             SourceContent::retained(&key)
         });
-        if let Some((target, pixels)) = key.and_then(|key| self.shadow_surfaces.get(&key, owner))
-            && !(pixels.is_interim() && pixels.has_dropped_demand())
-        {
+        if let Some((target, pixels)) = key.and_then(|key| self.shadow_surfaces.get(&key, owner)) {
             if pixels.is_interim() {
                 let area = u64::from(target.width) * u64::from(target.height);
                 self.pipelines

@@ -24,22 +24,12 @@ use super::renderer::WebRenderer;
 // the passes may run, a 60 Hz interval less a margin for the next frame.
 const TIMEOUT_IDLE_BUDGET: Duration = Duration::from_millis(12);
 
-// Maximum wait before an idle callback runs on browsers (such as Chrome on
-// Android) that park bare `requestIdleCallback` once rAF stops.
-const IDLE_CALLBACK_TIMEOUT_MS: u32 = 50;
-
 // Where the browser has no idle callbacks: when a build that waits for the
 // GPU process to link the last one looks again, as Chrome's longest idle
 // period comes again.
 const TIMEOUT_BUILD_POLL_MS: i32 = 50;
 // Shorter poll while placeholders wait for a parallel GL link to finish.
 const TIMEOUT_DEMANDED_POLL_MS: i32 = 16;
-
-#[derive(Clone, Copy)]
-pub(crate) enum PrefetchWork {
-    Idle,
-    Pending,
-}
 
 #[derive(Clone, Copy)]
 enum IdleResume {
@@ -49,10 +39,6 @@ enum IdleResume {
 
 pub(crate) struct IdleWork {
     app: Weak<RefCell<AppShell<WebRenderer>>>,
-    // Shared pending-work signal updated only when queues or link states change,
-    // so steady frames with nothing pending do one cell read and zero borrows.
-    #[cfg(feature = "renderer-wgpu")]
-    pending_builds: Option<cranpose_render_wgpu::PendingBuildWork>,
     // Whether the page has asked for its next frame.
     frame_pending: Rc<Cell<bool>>,
     // Asks the browser for the next frame once a demanded pipeline lands.
@@ -69,12 +55,8 @@ impl IdleWork {
         frame_pending: &Rc<Cell<bool>>,
         request_frame: &Rc<dyn Fn()>,
     ) -> Rc<Self> {
-        #[cfg(feature = "renderer-wgpu")]
-        let pending_builds = app.borrow_mut().renderer().pending_build_work();
         Rc::new(Self {
             app: Rc::downgrade(app),
-            #[cfg(feature = "renderer-wgpu")]
-            pending_builds,
             frame_pending: Rc::clone(frame_pending),
             request_frame: Rc::clone(request_frame),
             stands_still: Cell::new(false),
@@ -82,43 +64,25 @@ impl IdleWork {
         })
     }
 
-    // Asks for an idle period or post-frame macrotask after the frame that
-    // started at `frame_started`, when a lazy list waits or paced builds wait
-    // to run outside `requestAnimationFrame`. Costs a single cell read with no
-    // weak upgrade or app borrow when nothing is pending.
+    // Asks for an idle period after the frame that started at
+    // `frame_started`, when a lazy list waits for one or the app's
+    // `schedule` asks for nothing, which leaves builds no frame to run at.
+    // One is asked at a time.
     pub(crate) fn queue_after_frame(
         self: &Rc<Self>,
         frame_started: Instant,
         schedule: FrameSchedule,
-        prefetch: PrefetchWork,
     ) {
-        let has_prefetch = matches!(prefetch, PrefetchWork::Pending);
         // A timed event that waits, as a trim at rest, leaves the app still.
-        let stands_still = !schedule.needs_frame && !schedule.needs_update;
-        self.stands_still.set(stands_still);
-        if self.queued.get() {
-            return;
-        }
-        let has_any_builds = self.has_any_pending_builds();
-        let has_moving_builds = self.has_moving_builds_due();
-        let holding = self.is_holding_frame();
-        let needs_moving = !stands_still && has_moving_builds;
-        let needs_idle = stands_still && (has_prefetch || has_any_builds);
-        if !(holding || needs_moving || needs_idle || has_prefetch) {
+        self.stands_still
+            .set(!schedule.needs_frame && !schedule.needs_update);
+        if self.queued.get() || !(self.stands_still.get() || self.has_prefetch_work()) {
             return;
         }
         let Some(window) = super::frame_host::window() else {
             return;
         };
         self.queued.set(true);
-        if holding {
-            self.ask_timeout(&window, 0, None);
-            return;
-        }
-        if needs_moving {
-            self.ask_timeout(&window, 0, Some(frame_started));
-            return;
-        }
         if !self.ask_idle_period(&window) {
             self.ask_timeout(&window, 0, Some(frame_started));
         }
@@ -129,45 +93,23 @@ impl IdleWork {
     fn ask_idle_period(self: &Rc<Self>, window: &web_sys::Window) -> bool {
         let this = Rc::clone(self);
         let idle = Closure::once_into_js(move |deadline: web_sys::IdleDeadline| {
-            let did_timeout = deadline.did_timeout();
-            let remaining = if did_timeout {
-                Duration::ZERO
-            } else {
-                Duration::from_secs_f64(deadline.time_remaining().max(0.0) / 1000.0)
-            };
+            let remaining = Duration::from_secs_f64(deadline.time_remaining().max(0.0) / 1000.0);
             let builds_wait = this.run(Instant::now() + remaining);
-            // A list or a build still waiting gets the next idle period; an
-            // expired idle callback never starts a synchronous build itself.
+            // A list or a build still waiting gets the next idle period; a
+            // timeout runs passes only after a frame, whose start bounds it.
             if (builds_wait || this.has_prefetch_work()) && !this.queued.replace(true) {
                 if builds_wait && this.wait_for_background_compiles(IdleResume::IdleCallback) {
                     return;
                 }
-                if let Some(window) = super::frame_host::window() {
-                    if did_timeout
-                        && builds_wait
-                        && this.stands_still.get()
-                        && !this.frame_pending.get()
-                    {
-                        let delay_ms = if this.awaits_pipelines() {
-                            TIMEOUT_DEMANDED_POLL_MS
-                        } else {
-                            TIMEOUT_BUILD_POLL_MS
-                        };
-                        this.ask_timeout(&window, delay_ms, None);
-                        return;
-                    }
-                    if this.ask_idle_period(&window) {
-                        return;
-                    }
+                if let Some(window) = super::frame_host::window()
+                    && this.ask_idle_period(&window)
+                {
+                    return;
                 }
                 this.queued.set(false);
             }
         });
-        let options = web_sys::IdleRequestOptions::new();
-        options.set_timeout(IDLE_CALLBACK_TIMEOUT_MS);
-        window
-            .request_idle_callback_with_options(idle.unchecked_ref(), &options)
-            .is_ok()
+        window.request_idle_callback(idle.unchecked_ref()).is_ok()
     }
 
     // Runs the work from a timeout `delay_ms` from now, the passes until
@@ -182,10 +124,7 @@ impl IdleWork {
         let this = Rc::clone(self);
         let timeout = Closure::once_into_js(move || {
             let started = frame_started.unwrap_or_else(Instant::now);
-            let builds_wait = this.run(started + TIMEOUT_IDLE_BUDGET);
-            // Only chain repeated timeouts while the page stands still; moving
-            // scenes schedule one post-frame macrotask after each presented frame.
-            if builds_wait && this.stands_still.get() && !this.queued.replace(true) {
+            if this.run(started + TIMEOUT_IDLE_BUDGET) && !this.queued.replace(true) {
                 if this.wait_for_background_compiles(IdleResume::Timeout) {
                     return;
                 }
@@ -212,9 +151,8 @@ impl IdleWork {
         }
     }
 
-    // Runs the passes that fit before `deadline` and advances paced pipeline
-    // builds and link completion reads strictly outside frame execution within
-    // the remaining time before `deadline`.
+    // Runs the passes that fit before `deadline` and, while the app stands
+    // still, a build: whether builds still wait.
     fn run(&self, deadline: Instant) -> bool {
         self.queued.set(false);
         let Some(app) = self.app.upgrade() else {
@@ -224,21 +162,16 @@ impl IdleWork {
             return false;
         };
         app.run_idle_prefetch(Some(deadline), |_| false);
-        let budget = deadline.saturating_duration_since(Instant::now());
-        let stands_still = self.stands_still.get();
-        let builds_wait = if stands_still {
-            !self.frame_pending.get() && app.renderer().build_while_idle(budget)
-        } else {
-            app.renderer().step_moving_builds(budget)
-        };
+        // A frame asked for since runs first, and its end asks again.
+        let builds_wait = self.stands_still.get()
+            && !self.frame_pending.get()
+            && app.renderer().build_while_idle();
         if app.renderer().needs_frame_warmup() {
             (self.request_frame)();
             self.stands_still.set(false);
             return false;
         }
-        if stands_still {
-            self.stands_still.set(builds_wait);
-        }
+        self.stands_still.set(builds_wait);
         builds_wait
     }
 
@@ -281,30 +214,6 @@ impl IdleWork {
             app.try_borrow_mut()
                 .is_ok_and(|mut app| app.renderer().awaits_pipelines())
         })
-    }
-
-    fn has_any_pending_builds(&self) -> bool {
-        #[cfg(feature = "renderer-wgpu")]
-        if let Some(work) = &self.pending_builds {
-            return !work.is_empty();
-        }
-        false
-    }
-
-    fn has_moving_builds_due(&self) -> bool {
-        #[cfg(feature = "renderer-wgpu")]
-        if let Some(work) = &self.pending_builds {
-            return work.needs_moving_step();
-        }
-        false
-    }
-
-    fn is_holding_frame(&self) -> bool {
-        #[cfg(feature = "renderer-wgpu")]
-        if let Some(work) = &self.pending_builds {
-            return work.is_holding();
-        }
-        false
     }
 
     fn has_prefetch_work(&self) -> bool {
