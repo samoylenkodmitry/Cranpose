@@ -149,13 +149,6 @@ pub(crate) struct EyeDepth<'a> {
 }
 
 // Application SpaceWarp motion vector and depth swapchains for one eye (`XR_FB_space_warp`).
-#[cfg_attr(
-    not(target_os = "android"),
-    expect(
-        dead_code,
-        reason = "only the streamed scenes of an Android headset supply SpaceWarp"
-    )
-)]
 pub(crate) struct EyeSpaceWarp<'a> {
     pub(crate) motion_swapchain: &'a xr::Swapchain<Api>,
     pub(crate) depth_swapchain: &'a xr::Swapchain<Api>,
