@@ -36,12 +36,13 @@ impl SolidTexels {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> (Rc<OffscreenTarget>, FrameCommandStats) {
-        if let Some(existing) = self.white.get() {
-            return (Rc::clone(existing), FrameCommandStats::default());
-        }
-        let (target, stats) = create_solid_texel(device, queue, [u8::MAX; 4]);
-        let _ = self.white.set(Rc::clone(&target));
-        (target, stats)
+        let mut stats = FrameCommandStats::default();
+        let target = self.white.get_or_init(|| {
+            let (texel, uploaded) = create_solid_texel(device, queue, [u8::MAX; 4]);
+            stats = uploaded;
+            texel
+        });
+        (Rc::clone(target), stats)
     }
 
     pub(crate) fn solid(

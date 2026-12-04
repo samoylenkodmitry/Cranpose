@@ -436,7 +436,7 @@ fn fractional_offscreen_image_and_text_scroll_keeps_pixels_and_draws() {
         1,
         "starting a scroll must update inherited motion in place without redrawing retained children"
     );
-    let shift = scroll.round() as u32;
+    let shift = whole_pixel_u32(scroll.round());
     let during = render_rgba(&mut shell, WIDTH, HEIGHT);
 
     let before_strip = row_band(&before, WIDTH, 56, 76);
@@ -484,7 +484,7 @@ fn fractional_offscreen_image_and_text_scroll_keeps_pixels_and_draws() {
         1,
         "stopping a scroll must update inherited motion in place without redrawing retained children"
     );
-    let final_shift = scroll_state.value().round() as u32;
+    let final_shift = whole_pixel_u32(scroll_state.value().round());
     let settled_after = render_rgba(&mut shell, WIDTH, HEIGHT);
     let settled_after_strip = row_band(&settled_after, WIDTH, 56 - final_shift, 76);
     assert_eq!(
@@ -557,12 +557,21 @@ fn scroll_stop_keeps_nested_animated_offscreen_child_unsnapped() {
     reference.set_cursor(WIDTH as f32 * 0.5, 100.0);
     reference.update();
     let expected = render_rgba(&mut reference, WIDTH, HEIGHT);
-    let top = (56.0 - outer_shift).max(0.0) as u32;
+    let top = whole_pixel_u32((56.0 - outer_shift).max(0.0).floor());
     assert_eq!(
         row_band(&actual, WIDTH, top, 76),
         row_band(&expected, WIDTH, top, 76),
         "stopping an outer scroll must leave an independently animated descendant un-snapped"
     );
+}
+
+fn whole_pixel_u32(value: f32) -> u32 {
+    (0u16..=1024)
+        .find(|&n| (f32::from(n) - value).abs() < 0.5)
+        .map_or_else(
+            || panic!("expected whole pixel in 0..=1024, got {value}"),
+            u32::from,
+        )
 }
 
 fn fractional_offscreen_draw_and_text_root(

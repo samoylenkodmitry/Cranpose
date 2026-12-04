@@ -107,75 +107,77 @@ pub async fn run_app(
 ) -> Result<(), JsValue> {
     log::info!("Initializing Cranpose app");
 
-    if initial_tab.as_deref() == Some("accessibility_robot") {
-        return create_app()
+    let accessibility_robot = initial_tab.as_deref() == Some("accessibility_robot");
+    let mut launcher = create_app();
+    let startup = if accessibility_robot {
+        launcher = launcher
             .with_fps_counter(false)
-            .with_frame_pacing_controls(false)
-            .run_web(
-                "cranpose-canvas",
-                desktop_demo::test_screens::accessibility_robot::AccessibilityRobotScreen,
-            )
-            .await;
-    }
+            .with_frame_pacing_controls(false);
+        None
+    } else {
+        let requested_tab = initial_tab
+            .as_deref()
+            .and_then(desktop_demo::app::DemoTab::from_startup_name);
+        let requested_shader_section = initial_shader_section
+            .as_deref()
+            .and_then(desktop_demo::app::ShaderSection::from_startup_name);
+        let startup = desktop_demo::app::StartupSelection::from_requested(
+            requested_tab,
+            requested_shader_section,
+        );
 
-    let requested_tab = initial_tab
-        .as_deref()
-        .and_then(desktop_demo::app::DemoTab::from_startup_name);
-    let requested_shader_section = initial_shader_section
-        .as_deref()
-        .and_then(desktop_demo::app::ShaderSection::from_startup_name);
-    let startup = desktop_demo::app::StartupSelection::from_requested(
-        requested_tab,
-        requested_shader_section,
-    );
-
-    if let Some(requested) = initial_tab.as_deref() {
-        match requested_tab {
-            Some(tab) => {
-                log::info!(
-                    "Applying startup tab override: requested='{}' resolved='{}'",
-                    requested,
-                    tab.label()
-                );
-            }
-            None => {
-                log::warn!(
-                    "Ignoring unknown startup tab override '{requested}'; continuing with default tab"
-                );
+        if let Some(requested) = initial_tab.as_deref() {
+            match requested_tab {
+                Some(tab) => {
+                    log::info!(
+                        "Applying startup tab override: requested='{}' resolved='{}'",
+                        requested,
+                        tab.label()
+                    );
+                }
+                None => {
+                    log::warn!(
+                        "Ignoring unknown startup tab override '{requested}'; continuing with default tab"
+                    );
+                }
             }
         }
-    }
-    if let Some(requested) = initial_shader_section.as_deref() {
-        match requested_shader_section {
-            Some(section) if startup.initial_shader_section == Some(section) => {
-                log::info!(
-                    "Applying startup shader section override: requested='{}' resolved='{}'",
-                    requested,
-                    section.label()
-                );
-            }
-            Some(section) => {
-                log::warn!(
-                    "Ignoring startup shader section override '{}' ('{}') because the active startup tab is '{}'",
-                    requested,
-                    section.label(),
-                    startup
-                        .initial_tab
-                        .unwrap_or(desktop_demo::app::DemoTab::Counter)
-                        .label()
-                );
-            }
-            None => {
-                log::warn!(
-                    "Ignoring unknown startup shader section override '{requested}'; continuing with default shaders content"
-                );
+        if let Some(requested) = initial_shader_section.as_deref() {
+            match requested_shader_section {
+                Some(section) if startup.initial_shader_section == Some(section) => {
+                    log::info!(
+                        "Applying startup shader section override: requested='{}' resolved='{}'",
+                        requested,
+                        section.label()
+                    );
+                }
+                Some(section) => {
+                    log::warn!(
+                        "Ignoring startup shader section override '{}' ('{}') because the active startup tab is '{}'",
+                        requested,
+                        section.label(),
+                        startup
+                            .initial_tab
+                            .unwrap_or(desktop_demo::app::DemoTab::Counter)
+                            .label()
+                    );
+                }
+                None => {
+                    log::warn!(
+                        "Ignoring unknown startup shader section override '{requested}'; continuing with default shaders content"
+                    );
+                }
             }
         }
-    }
+        Some(startup)
+    };
 
-    create_app()
-        .run_web("cranpose-canvas", move || {
-            desktop_demo::app::combined_app_with_startup(startup);
+    launcher
+        .run_web("cranpose-canvas", move || match startup {
+            Some(startup) => desktop_demo::app::combined_app_with_startup(startup),
+            None => {
+                desktop_demo::test_screens::accessibility_robot::AccessibilityRobotScreen();
+            }
         })
         .await
 }

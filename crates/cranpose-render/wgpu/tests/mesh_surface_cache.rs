@@ -434,29 +434,41 @@ fn animated_solid_texel_upload_records_frame_upload_bytes() {
     shell.set_viewport(WIDTH as f32, HEIGHT as f32);
     shell.set_buffer_size(WIDTH, HEIGHT);
     shell.update();
-    let _ = shell
-        .renderer()
-        .capture_frame(WIDTH, HEIGHT)
-        .expect("warmup");
+    assert!(
+        !shell
+            .renderer()
+            .capture_frame(WIDTH, HEIGHT)
+            .expect("warmup")
+            .pixels
+            .is_empty()
+    );
 
     let turn = turn_cell.borrow().expect("turn");
     let color = color_cell.borrow().expect("color");
 
     turn.set(0.2);
     shell.update();
-    let _ = shell
-        .renderer()
-        .capture_frame(WIDTH, HEIGHT)
-        .expect("steady");
+    assert!(
+        !shell
+            .renderer()
+            .capture_frame(WIDTH, HEIGHT)
+            .expect("steady")
+            .pixels
+            .is_empty()
+    );
     let steady_stats = shell.renderer().last_frame_stats().expect("steady stats");
 
     turn.set(0.3);
     color.set(Color(0.8, 0.3, 0.2, 1.0));
     shell.update();
-    let _ = shell
-        .renderer()
-        .capture_frame(WIDTH, HEIGHT)
-        .expect("animated");
+    assert!(
+        !shell
+            .renderer()
+            .capture_frame(WIDTH, HEIGHT)
+            .expect("animated")
+            .pixels
+            .is_empty()
+    );
     let animated_stats = shell.renderer().last_frame_stats().expect("animated stats");
 
     assert_eq!(
