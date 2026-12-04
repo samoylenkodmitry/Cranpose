@@ -615,13 +615,17 @@ fn with_vertices_texture_plane_matches_fresh_mesh_bit_for_bit() {
     let base = curved_grid_mesh(16, 12, 0.0);
     // Warm the topology's UV probes on the flat template, then deform it.
     let flat_plane = base.texture_plane().expect("flat grid has a texture plane");
+    assert_eq!(flat_plane.origin, Vec3::new(0.0, 0.0, 0.0));
+    assert_eq!(flat_plane.u_axis, Vec3::new(100.0, 0.0, 0.0));
+    assert_eq!(flat_plane.v_axis, Vec3::new(0.0, 80.0, 0.0));
 
     let deformed_positions: Vec<[f32; 3]> = base
         .positions()
         .iter()
         .zip(base.uvs())
         .map(|(&[x, y, _], &[u, v])| {
-            let ripple = (u * 5.0 + v * 3.0).sin() * 24.0 + (v - 0.5) * 14.0;
+            let ripple = ((u - 0.3) * (u - 0.3) * 2.5 + (v - 0.4) * (v - 0.4) * 1.75) * 24.0
+                + (v - 0.5) * 14.0;
             [x + v * 12.0, y + u * 8.0, ripple]
         })
         .collect();
@@ -643,7 +647,31 @@ fn with_vertices_texture_plane_matches_fresh_mesh_bit_for_bit() {
     let fresh_plane = fresh
         .texture_plane()
         .expect("fresh curved grid has a texture plane");
-    assert_ne!(derived_plane, flat_plane);
+    // Exact plane bits recorded from commit 8553d19a2 before #2727 cached UV probes.
+    assert_eq!(
+        derived_plane.origin,
+        Vec3::new(
+            f32::from_bits(0x3900_0000),
+            f32::from_bits(0x0000_0000),
+            f32::from_bits(0xc1a1_d008),
+        )
+    );
+    assert_eq!(
+        derived_plane.u_axis,
+        Vec3::new(
+            f32::from_bits(0x42c7_ffe0),
+            f32::from_bits(0x4100_0000),
+            f32::from_bits(0x41c0_0008),
+        )
+    );
+    assert_eq!(
+        derived_plane.v_axis,
+        Vec3::new(
+            f32::from_bits(0x4140_0000),
+            f32::from_bits(0x42a0_0000),
+            f32::from_bits(0x41b3_3340),
+        )
+    );
     assert_eq!(derived_plane, fresh_plane);
     assert_eq!(derived.indices_id(), base.indices_id());
 }
