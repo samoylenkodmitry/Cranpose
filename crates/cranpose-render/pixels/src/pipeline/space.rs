@@ -34,9 +34,31 @@ pub(super) fn push_seen_surfaces(
     }
 }
 
+// Out of line: only layers placed in 3D space enter this check, so 2D frames
+// keep the hot traversal function (`populate_draws_from_graph`) compact in IRAM.
 #[cold]
 #[inline(never)]
-pub(super) fn seen_surfaces<'a>(
+pub(super) fn spaced_layer<'a>(
+    layer: LayerRef<'a>,
+    transform: &ProjectiveTransform,
+    visual_clip: Option<Rect>,
+) -> (Option<Vec<(LayerRef<'a>, ProjectiveTransform)>>, bool) {
+    if cranpose_render_common::space::scene_of(layer).is_some()
+        && visual_clip.is_some_and(|clip| {
+            transform
+                .bounds_for_rect(layer.local_bounds())
+                .intersect(clip)
+                .is_none()
+        })
+    {
+        return (None, true);
+    }
+    let seen = seen_surfaces(layer, transform);
+    let opens_scene = seen.is_some();
+    (seen, opens_scene)
+}
+
+fn seen_surfaces<'a>(
     layer: LayerRef<'a>,
     transform: &ProjectiveTransform,
 ) -> Option<Vec<(LayerRef<'a>, ProjectiveTransform)>> {
