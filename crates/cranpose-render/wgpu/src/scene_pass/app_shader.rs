@@ -68,10 +68,18 @@ pub(super) fn kept_shader<'k, const N: usize>(
     kept: &'k [AppShader<N>],
     shader: &Arc<str>,
 ) -> Option<&'k AppShader<N>> {
+    kept_shader_index(kept, shader).map(|index| &kept[index])
+}
+
+// The index of `shader` among `kept`.
+pub(super) fn kept_shader_index<const N: usize>(
+    kept: &[AppShader<N>],
+    shader: &Arc<str>,
+) -> Option<usize> {
     // A weak handle keeps the shader's memory, so no other shader takes its
     // address while the pipelines are kept.
     kept.iter()
-        .find(|kept| std::ptr::addr_eq(kept.source.as_ptr(), Arc::as_ptr(shader)))
+        .position(|kept| std::ptr::addr_eq(kept.source.as_ptr(), Arc::as_ptr(shader)))
 }
 
 // One of an app shader's pipelines; `None` once built when the shader

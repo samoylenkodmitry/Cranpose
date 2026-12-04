@@ -43,9 +43,9 @@ use self::{
     portals::{PortalPass, PreparedWindows, encode_portals},
     prepass::{
         HostDepth, ResolvedShadow, ShadowMode, SoftSurfacePlan, StepShadow, colour_pass_steps,
-        draw_opaque_prepass, draw_opaque_shaded_soft, draw_translucent_soft, phase_draws,
-        plan_soft_surfaces, prepare_pass_shadow_groups, prepare_shadow_resources, shadow_steps,
-        step_is_empty, step_may_draw, step_uses_soft_mask,
+        draw_opaque_prepass, draw_opaque_shaded_soft, draw_translucent_soft,
+        encode_masked_scene_steps, phase_draws, plan_soft_surfaces, prepare_pass_shadow_groups,
+        prepare_shadow_resources, shadow_steps, step_is_empty, step_may_draw,
     },
     target::{SceneTarget, glass_backdrop, source_region},
 };
@@ -608,31 +608,27 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .recorder
             .begin_scene_pass("Scene Surfaces", colour, depth);
         render_pass.set_bind_group(2, base_shadow_group, &[]);
-        let mut bound_mask = false;
-        for (index, &step) in steps.iter().enumerate() {
-            if step_is_empty(draws, &soft_plans, step, step_ctx) {
-                continue;
-            }
-            let want_mask = step_uses_soft_mask(step.0, mask_group);
-            if want_mask != bound_mask {
-                render_pass.set_bind_group(
-                    2,
-                    if want_mask {
-                        mask_group.unwrap_or(base_shadow_group)
-                    } else {
-                        base_shadow_group
-                    },
-                    &[],
-                );
-                bound_mask = want_mask;
-            }
-            if encode_scene_step(
+        if let Some(mask_group) = mask_group {
+            drew = encode_masked_scene_steps(
                 &mut render_pass,
                 (renderer, samples, shadow),
-                step,
+                steps,
                 (draws, &soft_plans, windows, backdrop),
-            ) {
-                drew |= 1 << index;
+                (base_shadow_group, mask_group),
+            );
+        } else {
+            for (index, &step) in steps.iter().enumerate() {
+                if step_is_empty(draws, &soft_plans, step, step_ctx) {
+                    continue;
+                }
+                if encode_scene_step(
+                    &mut render_pass,
+                    (renderer, samples, shadow),
+                    step,
+                    (draws, &soft_plans, windows, backdrop),
+                ) {
+                    drew |= 1 << index;
+                }
             }
         }
         drop(render_pass);
@@ -751,13 +747,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             _ => None,
         };
         // The pipelines of an app's shader stay while frames draw with it.
-        match &surface.material {
-            Material::Volume(volume) => self.renderer.scene_pass.note_volume(&volume.shader),
-            Material::Shaded(shaded) | Material::ShadedGlow(shaded) => {
-                self.renderer.scene_pass.note_shaded(&shaded.shader);
+        let shaded_index = match &surface.material {
+            Material::Volume(volume) => {
+                self.renderer.scene_pass.note_volume(&volume.shader);
+                None
             }
-            _ => {}
-        }
+            Material::Shaded(shaded) | Material::ShadedGlow(shaded) => {
+                Some(self.renderer.scene_pass.note_shaded(&shaded.shader))
+            }
+            _ => None,
+        };
         let (buffers, staged) = self
             .renderer
             .scene_pass
@@ -769,6 +768,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             buffers,
             uniform,
             shaded,
+            shaded_index,
             scissor,
         })
     }
@@ -781,6 +781,8 @@ struct PreparedSurface<'m> {
     uniform: crate::frame_graph::UniformUpload,
     /// For a shaded surface, the values its shader reads.
     shaded: Option<crate::frame_graph::UniformUpload>,
+    // Index into `ScenePass::shaded` noted for this frame.
+    shaded_index: Option<usize>,
     scissor: (u32, u32, u32, u32),
 }
 
@@ -811,13 +813,8 @@ impl PreparedSurface<'_> {
         renderer: &'r crate::render::GpuRenderer,
         (variant, samples): (ShadedVariant, Multisample),
     ) -> Option<&'r wgpu::RenderPipeline> {
-        let (Material::Shaded(shaded) | Material::ShadedGlow(shaded)) =
-            &self.held.mesh.surface.material
-        else {
-            return None;
-        };
         self.shaded.as_ref()?;
-        renderer.scene_shaded_pipeline(&shaded.shader, (variant, samples))
+        renderer.scene_shaded_pipeline(self.shaded_index?, (variant, samples))
     }
 
     /// Binds the values a shaded surface's shader reads, in the place of

@@ -78,11 +78,11 @@ impl GpuRenderer {
     // or alpha-lowering surfaces shade full-resolution directly without the mask.
     pub(crate) fn scene_shaded_soft_pipeline(
         &self,
-        shader: &Arc<str>,
+        shaded_index: usize,
         samples: Multisample,
         mode: SoftShadowMode,
     ) -> Option<(&wgpu::RenderPipeline, SoftShadowMode)> {
-        let kept = self.scene_pass.shaded(shader)?;
+        let kept = self.scene_pass.shaded_at(shaded_index)?;
         let try_masked = mode == SoftShadowMode::Masked && kept.alpha_preserved() != Some(false);
         if try_masked {
             let pipeline = self.pipelines.app_shader_pipeline(
@@ -123,10 +123,10 @@ impl GpuRenderer {
     // draws the surfaces with it, or when the shader does not build.
     pub(crate) fn scene_shaded_pipeline(
         &self,
-        shader: &Arc<str>,
+        shaded_index: usize,
         key: (ShadedVariant, Multisample),
     ) -> Option<&wgpu::RenderPipeline> {
-        let kept = self.scene_pass.shaded(shader)?;
+        let kept = self.scene_pass.shaded_at(shaded_index)?;
         self.pipelines.app_shader_pipeline(
             &self.frame_stats,
             kept.pipeline(key.0 as usize, key.1),

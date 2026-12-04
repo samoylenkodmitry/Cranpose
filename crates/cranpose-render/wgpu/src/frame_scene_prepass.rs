@@ -3,9 +3,12 @@
 // scenes, letting tile GPUs use early-Z rejection and skipping the mask pass
 // when no opaque surface contributes to it.
 
-use cranpose_ui_graphics::space::{Material, Multisample};
+use cranpose_ui_graphics::space::Multisample;
 
-use super::{PreparedSurface, ScenePhase, StepPipeline, draw_surfaces, portals::PreparedWindows};
+use super::{
+    PreparedSurface, ScenePhase, StepPipeline, draw_surfaces, encode_scene_step,
+    portals::PreparedWindows,
+};
 use crate::{
     frame_graph::FrameCommandRecorder,
     render::GpuRenderer,
@@ -88,8 +91,8 @@ impl SoftSurfacePlan<'_> {
 }
 
 // Resolves each soft-shadowed surface's pipeline (own shader or lit stand-in)
-// once per frame before classifying its depth pass, so the mask pass, prepass,
-// and colour pass share both decisions without searching shaders again.
+// once per frame before classifying its depth pass, reusing the shader index
+// noted during `prepare_surface` so no extra shader-cache searches run.
 pub(super) fn plan_soft_surfaces<'r>(
     renderer: &'r GpuRenderer,
     draws: &[PreparedSurface<'_>],
@@ -99,15 +102,23 @@ pub(super) fn plan_soft_surfaces<'r>(
     let lit_masked = (mode == SoftShadowMode::Masked)
         .then(|| renderer.scene_surface_pipeline(ScenePipeline::ShadowedSoftMasked, samples))
         .flatten();
-    let lit_direct = draws
-        .iter()
-        .any(|draw| may_be_translucent(renderer, draw, mode))
-        .then(|| renderer.scene_surface_pipeline(ScenePipeline::ShadowedSoft, samples))
-        .flatten();
+    let mut lit_direct: Option<Option<&'r wgpu::RenderPipeline>> = None;
     draws
         .iter()
-        .map(|draw| plan_one_soft_surface(renderer, draw, samples, mode, (lit_masked, lit_direct)))
+        .map(|draw| {
+            plan_one_soft_surface(renderer, draw, samples, mode, (lit_masked, &mut lit_direct))
+        })
         .collect()
+}
+
+fn resolve_lit_direct<'r>(
+    renderer: &'r GpuRenderer,
+    samples: Multisample,
+    cache: &mut Option<Option<&'r wgpu::RenderPipeline>>,
+) -> Option<&'r wgpu::RenderPipeline> {
+    *cache.get_or_insert_with(|| {
+        renderer.scene_surface_pipeline(ScenePipeline::ShadowedSoft, samples)
+    })
 }
 
 fn plan_one_soft_surface<'r>(
@@ -117,7 +128,7 @@ fn plan_one_soft_surface<'r>(
     mode: SoftShadowMode,
     (lit_masked, lit_direct): (
         Option<&'r wgpu::RenderPipeline>,
-        Option<&'r wgpu::RenderPipeline>,
+        &mut Option<Option<&'r wgpu::RenderPipeline>>,
     ),
 ) -> SoftSurfacePlan<'r> {
     let surface_mode = if mode == SoftShadowMode::Masked && draw.held.alpha >= 1.0 {
@@ -133,19 +144,20 @@ fn plan_one_soft_surface<'r>(
                     shaded: false,
                 })
             }
-            SoftShadowMode::Direct => lit_direct.map_or(SoftSurfacePlan::None, |pipeline| {
-                SoftSurfacePlan::Translucent {
+            SoftShadowMode::Direct => resolve_lit_direct(renderer, samples, lit_direct).map_or(
+                SoftSurfacePlan::None,
+                |pipeline| SoftSurfacePlan::Translucent {
                     pipeline,
                     shaded: false,
-                }
-            }),
+                },
+            ),
         },
         ScenePhase::Shaded => {
-            let Material::Shaded(shaded) = &draw.held.mesh.surface.material else {
+            let Some(shaded_index) = draw.shaded_index else {
                 return SoftSurfacePlan::None;
             };
             let own = draw.shaded.as_ref().and_then(|_| {
-                renderer.scene_shaded_soft_pipeline(&shaded.shader, samples, surface_mode)
+                renderer.scene_shaded_soft_pipeline(shaded_index, samples, surface_mode)
             });
             if let Some((pipeline, resolved)) = own {
                 return match resolved {
@@ -162,19 +174,16 @@ fn plan_one_soft_surface<'r>(
             let known_translucent = surface_mode == SoftShadowMode::Direct
                 || renderer
                     .scene_pass
-                    .shaded(&shaded.shader)
+                    .shaded_at(shaded_index)
                     .is_some_and(|kept| kept.alpha_preserved() == Some(false));
             if known_translucent {
-                lit_direct
-                    .or_else(|| {
-                        renderer.scene_surface_pipeline(ScenePipeline::ShadowedSoft, samples)
-                    })
-                    .map_or(SoftSurfacePlan::None, |pipeline| {
-                        SoftSurfacePlan::Translucent {
-                            pipeline,
-                            shaded: false,
-                        }
-                    })
+                resolve_lit_direct(renderer, samples, lit_direct).map_or(
+                    SoftSurfacePlan::None,
+                    |pipeline| SoftSurfacePlan::Translucent {
+                        pipeline,
+                        shaded: false,
+                    },
+                )
             } else {
                 lit_masked.map_or(SoftSurfacePlan::None, |pipeline| SoftSurfacePlan::Opaque {
                     pipeline,
@@ -186,50 +195,34 @@ fn plan_one_soft_surface<'r>(
     }
 }
 
-// Whether `draw` may contribute opaque interior pixels to the half-resolution mask.
-fn may_write_half_mask(renderer: &GpuRenderer, draw: &PreparedSurface<'_>) -> bool {
-    if draw.held.alpha < 1.0 {
-        return false;
-    }
-    match draw.phase {
-        ScenePhase::Opaque => true,
-        ScenePhase::Shaded => {
-            let Material::Shaded(shaded) = &draw.held.mesh.surface.material else {
-                return false;
-            };
-            renderer
-                .scene_pass
-                .shaded(&shaded.shader)
-                .is_none_or(|kept| kept.alpha_preserved() != Some(false))
-        }
-        _ => false,
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SoftMaskRole {
+    Skip,
+    MaskEligible,
+    DirectOnly,
 }
 
-// Whether `draw` may shade through the direct full-resolution translucent path.
-fn may_be_translucent(
-    renderer: &GpuRenderer,
-    draw: &PreparedSurface<'_>,
-    mode: SoftShadowMode,
-) -> bool {
+fn classify_soft_surface(renderer: &GpuRenderer, draw: &PreparedSurface<'_>) -> SoftMaskRole {
     if !matches!(draw.phase, ScenePhase::Opaque | ScenePhase::Shaded) {
-        return false;
+        return SoftMaskRole::Skip;
     }
-    if mode == SoftShadowMode::Direct || draw.held.alpha < 1.0 {
-        return true;
+    if draw.held.alpha < 1.0 {
+        return SoftMaskRole::DirectOnly;
     }
     match draw.phase {
-        ScenePhase::Opaque => false,
+        ScenePhase::Opaque => SoftMaskRole::MaskEligible,
         ScenePhase::Shaded => {
-            let Material::Shaded(shaded) = &draw.held.mesh.surface.material else {
-                return false;
-            };
-            renderer
-                .scene_pass
-                .shaded(&shaded.shader)
-                .is_some_and(|kept| kept.alpha_preserved() == Some(false))
+            let lowers_alpha = draw
+                .shaded_index
+                .and_then(|index| renderer.scene_pass.shaded_at(index))
+                .is_some_and(|kept| kept.alpha_preserved() == Some(false));
+            if lowers_alpha {
+                SoftMaskRole::DirectOnly
+            } else {
+                SoftMaskRole::MaskEligible
+            }
         }
-        _ => false,
+        _ => SoftMaskRole::Skip,
     }
 }
 
@@ -479,6 +472,11 @@ fn set_half_scissor(
     true
 }
 
+struct SoftShadowDemand {
+    lit_opaque: bool,
+    direct: bool,
+}
+
 // Requests the shadow pipelines and optional half-resolution mask targets for
 // a scene; returns `None` while any required pipeline is still compiling.
 pub(super) fn prepare_shadow_resources(
@@ -500,11 +498,17 @@ pub(super) fn prepare_shadow_resources(
         return (shadowed && map_ready).then_some(ResolvedShadow::Hard);
     }
 
-    if !draws.iter().any(|draw| may_write_half_mask(renderer, draw)) {
-        let needs_direct = draws
-            .iter()
-            .any(|draw| matches!(draw.phase, ScenePhase::Opaque | ScenePhase::Shaded))
-            || compiler_active;
+    let mut has_mask_writer = false;
+    let mut has_direct = false;
+    for draw in draws {
+        match classify_soft_surface(renderer, draw) {
+            SoftMaskRole::Skip => {}
+            SoftMaskRole::MaskEligible => has_mask_writer = true,
+            SoftMaskRole::DirectOnly => has_direct = true,
+        }
+    }
+    if !has_mask_writer {
+        let needs_direct = has_direct || compiler_active;
         let direct_ready = !needs_direct
             || renderer
                 .scene_surface_pipeline(ScenePipeline::ShadowedSoft, samples)
@@ -513,26 +517,26 @@ pub(super) fn prepare_shadow_resources(
         return (direct_ready && map_ready).then_some(ResolvedShadow::SoftDirect);
     }
 
-    prepare_masked_soft_shadow(renderer, draws, samples, needs_lit_opaque, page_size)
+    let demand = SoftShadowDemand {
+        lit_opaque: needs_lit_opaque,
+        direct: has_direct,
+    };
+    prepare_masked_soft_shadow(renderer, samples, demand, page_size)
 }
 
 fn prepare_masked_soft_shadow(
     renderer: &mut GpuRenderer,
-    draws: &[PreparedSurface<'_>],
     samples: Multisample,
-    needs_lit_opaque: bool,
+    demand: SoftShadowDemand,
     page_size: (u32, u32),
 ) -> Option<ResolvedShadow> {
     // Request every required masked soft-shadow pipeline without short-circuiting
     // so background compilation builds them in parallel on the first frame.
-    let masked_ready = !needs_lit_opaque
+    let masked_ready = !demand.lit_opaque
         || renderer
             .scene_surface_pipeline(ScenePipeline::ShadowedSoftMasked, samples)
             .is_some();
-    let needs_direct = draws
-        .iter()
-        .any(|draw| may_be_translucent(renderer, draw, SoftShadowMode::Masked));
-    let direct_ready = !needs_direct
+    let direct_ready = !demand.direct
         || renderer
             .scene_surface_pipeline(ScenePipeline::ShadowedSoft, samples)
             .is_some();
@@ -587,16 +591,54 @@ pub(super) fn prepare_pass_shadow_groups<'r, C: FrameCommandRecorder>(
     (base_group, mask_group)
 }
 
-pub(super) fn step_uses_soft_mask(
-    step: StepPipeline,
-    mask_group: Option<&wgpu::BindGroup>,
-) -> bool {
-    mask_group.is_some()
-        && matches!(
-            step,
+// Encodes scene steps for a pass with an active half-resolution soft-shadow
+// mask, switching `@group(2)` only for steps that sample the mask.
+pub(super) fn encode_masked_scene_steps(
+    render_pass: &mut wgpu::RenderPass<'_>,
+    (renderer, samples, shadow): (&GpuRenderer, Multisample, StepShadow),
+    steps: &[(StepPipeline, ScenePhase)],
+    (draws, soft_plans, windows, backdrop): (
+        &[PreparedSurface<'_>],
+        &[SoftSurfacePlan<'_>],
+        Option<&PreparedWindows>,
+        Option<&wgpu::BindGroup>,
+    ),
+    (base_shadow_group, mask_group): (&wgpu::BindGroup, &wgpu::BindGroup),
+) -> u8 {
+    let step_ctx = (shadow, windows);
+    let mut drew = 0_u8;
+    let mut bound_mask = false;
+    for (index, &step) in steps.iter().enumerate() {
+        if step_is_empty(draws, soft_plans, step, step_ctx) {
+            continue;
+        }
+        let want_mask = matches!(
+            step.0,
             StepPipeline::Fixed(ScenePipeline::ShadowedSoftMasked)
                 | StepPipeline::Shaded(ShadedVariant::ShadowedSoftMasked)
-        )
+        );
+        if want_mask != bound_mask {
+            render_pass.set_bind_group(
+                2,
+                if want_mask {
+                    mask_group
+                } else {
+                    base_shadow_group
+                },
+                &[],
+            );
+            bound_mask = want_mask;
+        }
+        if encode_scene_step(
+            render_pass,
+            (renderer, samples, shadow),
+            step,
+            (draws, soft_plans, windows, backdrop),
+        ) {
+            drew |= 1 << index;
+        }
+    }
+    drew
 }
 
 // Draws the half-resolution soft-shadow visibility, unwrapped log-depth, and

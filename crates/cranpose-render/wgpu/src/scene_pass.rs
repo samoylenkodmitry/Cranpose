@@ -30,8 +30,8 @@ mod solid_texels;
 mod uniforms;
 mod variants;
 
-use app_shader::kept_shader;
 pub(crate) use app_shader::{AppShader, ShadedShader, ShaderPipeline, VolumeShader};
+use app_shader::{kept_shader, kept_shader_index};
 pub(crate) use mesh_buffers::SceneMeshBuffers;
 use mesh_buffers::{KeptMesh, SceneVertex, kept_mesh_buffers};
 pub(crate) use shadow_map::ShadowMap;
@@ -569,38 +569,41 @@ impl ScenePass {
     }
 
     /// Keeps the pipelines of `shader`, whose shaded surfaces a frame draws.
-    pub(crate) fn note_shaded(&mut self, shader: &Arc<str>) {
-        if self.shaded(shader).is_none() {
-            self.shaded.push(AppShader::new(
-                shader,
-                "scene/shaded-module",
-                [
-                    [
-                        "scene/shaded",
-                        "scene/shaded-shadowed",
-                        "scene/shaded-shadowed-soft",
-                        "scene/shaded-shadowed-soft-masked",
-                        "scene/shaded-portal",
-                        "scene/shaded-glow",
-                        "scene/shaded-portal-glow",
-                    ],
-                    [
-                        "scene/shaded-x4",
-                        "scene/shaded-shadowed-x4",
-                        "scene/shaded-shadowed-soft-x4",
-                        "scene/shaded-shadowed-soft-masked-x4",
-                        "scene/shaded-portal-x4",
-                        "scene/shaded-glow-x4",
-                        "scene/shaded-portal-glow-x4",
-                    ],
-                ],
-            ));
+    pub(crate) fn note_shaded(&mut self, shader: &Arc<str>) -> usize {
+        if let Some(index) = kept_shader_index(&self.shaded, shader) {
+            return index;
         }
+        let index = self.shaded.len();
+        self.shaded.push(AppShader::new(
+            shader,
+            "scene/shaded-module",
+            [
+                [
+                    "scene/shaded",
+                    "scene/shaded-shadowed",
+                    "scene/shaded-shadowed-soft",
+                    "scene/shaded-shadowed-soft-masked",
+                    "scene/shaded-portal",
+                    "scene/shaded-glow",
+                    "scene/shaded-portal-glow",
+                ],
+                [
+                    "scene/shaded-x4",
+                    "scene/shaded-shadowed-x4",
+                    "scene/shaded-shadowed-soft-x4",
+                    "scene/shaded-shadowed-soft-masked-x4",
+                    "scene/shaded-portal-x4",
+                    "scene/shaded-glow-x4",
+                    "scene/shaded-portal-glow-x4",
+                ],
+            ],
+        ));
+        index
     }
 
-    /// The pipelines of `shader`, once a frame noted it.
-    pub(crate) fn shaded(&self, shader: &Arc<str>) -> Option<&ShadedShader> {
-        kept_shader(&self.shaded, shader)
+    /// The pipelines of a shaded surface noted during the current frame.
+    pub(crate) fn shaded_at(&self, index: usize) -> Option<&ShadedShader> {
+        self.shaded.get(index)
     }
 
     /// Drops the buffers of meshes no recent frame drew, the pipelines of
