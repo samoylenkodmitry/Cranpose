@@ -10,7 +10,30 @@ use cranpose_core::{SceneUpdate, collections::map::HashMap};
 
 use crate::raster_cache::LayerRasterCacheHashes;
 
-type Entry = (SceneUpdate, LayerRasterCacheHashes);
+const HAS_DIRECT: u8 = 1 << 0;
+const HAS_TRANSLATED: u8 = 1 << 1;
+
+#[derive(Clone, Copy)]
+struct Entry {
+    rev: SceneUpdate,
+    present: u8,
+    direct: LayerRasterCacheHashes,
+    translated_content: u64,
+}
+
+impl Entry {
+    fn empty(rev: SceneUpdate) -> Self {
+        Self {
+            rev,
+            present: 0,
+            direct: LayerRasterCacheHashes {
+                target_content: 0,
+                effect: 0,
+            },
+            translated_content: 0,
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct HashCache {
@@ -36,17 +59,52 @@ impl HashCache {
         subtree_rev: SceneUpdate,
         work_out: impl FnOnce() -> LayerRasterCacheHashes,
     ) -> LayerRasterCacheHashes {
-        let kept = self.entries.borrow().get(&row(index)).copied();
-        if let Some((rev, hashes)) = kept
-            && rev == subtree_rev
-        {
-            return hashes;
+        let key = row(index);
+        if let Some(entry) = self.cached(key, subtree_rev, HAS_DIRECT) {
+            return entry.direct;
         }
         let hashes = work_out();
-        self.entries
-            .borrow_mut()
-            .insert(row(index), (subtree_rev, hashes));
+        self.store(key, subtree_rev, HAS_DIRECT, |entry| entry.direct = hashes);
         hashes
+    }
+
+    // Content hash of the record at `index` with motion suppressed under a
+    // translated context, memoized beside the direct hashes.
+    pub(super) fn translated_content(
+        &self,
+        index: usize,
+        subtree_rev: SceneUpdate,
+        work_out: impl FnOnce() -> u64,
+    ) -> u64 {
+        let key = row(index);
+        if let Some(entry) = self.cached(key, subtree_rev, HAS_TRANSLATED) {
+            return entry.translated_content;
+        }
+        let content = work_out();
+        self.store(key, subtree_rev, HAS_TRANSLATED, |entry| {
+            entry.translated_content = content;
+        });
+        content
+    }
+
+    fn cached(&self, key: u32, subtree_rev: SceneUpdate, flag: u8) -> Option<Entry> {
+        self.entries
+            .borrow()
+            .get(&key)
+            .copied()
+            .filter(|entry| entry.rev == subtree_rev && (entry.present & flag) != 0)
+    }
+
+    fn store(&self, key: u32, subtree_rev: SceneUpdate, flag: u8, update: impl FnOnce(&mut Entry)) {
+        let mut entries = self.entries.borrow_mut();
+        let entry = entries
+            .entry(key)
+            .or_insert_with(|| Entry::empty(subtree_rev));
+        if entry.rev != subtree_rev {
+            *entry = Entry::empty(subtree_rev);
+        }
+        update(entry);
+        entry.present |= flag;
     }
 
     pub(super) fn clear(&mut self) {

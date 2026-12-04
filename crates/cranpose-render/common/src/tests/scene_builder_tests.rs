@@ -3637,15 +3637,20 @@ fn translated_content_offset_changes_visual_position_and_full_surface_hash() {
         moved.target_content_hash(),
         "a full-surface cache of the scroll viewport must include the scroll offset"
     );
-    assert_eq!(
+    assert_ne!(
         base.target_content_hash(),
         rested.target_content_hash(),
-        "translated scroll content snaps the same at rest and in motion, so its cache key must stay equal"
+        "raw target_content_hash still reflects motion_context_animated for renderers that reset translated context inside offscreen layers"
     );
     assert_eq!(
-        child_at(base, 0).target_content_hash(),
-        child_at(rested, 0).target_content_hash(),
-        "starting a translated scroll must not invalidate cached descendant layer hashes"
+        base.translated_target_content_hash(),
+        rested.translated_target_content_hash(),
+        "translated_target_content_hash stays equal at rest and in motion for renderers that keep translated context"
+    );
+    assert_eq!(
+        child_at(base, 0).translated_target_content_hash(),
+        child_at(rested, 0).translated_target_content_hash(),
+        "starting a translated scroll keeps cached descendant translated hashes equal"
     );
 }
 

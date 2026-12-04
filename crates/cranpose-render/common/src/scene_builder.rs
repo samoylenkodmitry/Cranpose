@@ -435,17 +435,6 @@ struct Inherited {
     parent_content_offset: Point,
 }
 
-impl Inherited {
-    // Both renderers snap a translated content block rigidly at rest and in
-    // motion, ignoring `motion_context_animated` inside it. Keeping the flag
-    // clear beneath a translated context avoids rebuilding the scroll subtree
-    // and invalidating cached offscreen layers when scrolling starts or stops.
-    fn motion_animated(self, translated_self: bool, slices: &ModifierNodeSlices) -> bool {
-        !(self.translated_content_context || translated_self)
-            && (self.motion_context_animated || slices.motion_context_animated())
-    }
-}
-
 #[derive(Clone, Copy)]
 struct TranslateAncestorContext<'a> {
     inherited: Inherited,
