@@ -74,7 +74,7 @@ fn problems_after_edit(file: &str, after: &str, from: &str, to: &str) -> String 
 
 // Each edit breaks one rule: the file, the text the edit comes after, the text
 // it replaces, its replacement, and a part of the problem that names the rule.
-const EDITS: [(&str, &str, &str, &str, &str); 20] = [
+const EDITS: [(&str, &str, &str, &str, &str); 22] = [
     (
         ".github/workflows/rust.yml",
         "concurrency:",
@@ -214,6 +214,20 @@ const EDITS: [(&str, &str, &str, &str, &str); 20] = [
         "{",
         "{ registerReceiver(receiver, filter);",
         "registers a receiver at run time",
+    ),
+    (
+        "crates/cranpose/android/java/dev/cranpose/android/CranposeMedia.java",
+        "private void listenForNoisyOutput(boolean listen)",
+        "new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)",
+        "new IntentFilter(\"dev.cranpose.PAUSE\")",
+        "CranposeMedia.java registers a receiver at run time",
+    ),
+    (
+        "crates/cranpose/android/java/dev/cranpose/android/CranposeMedia.java",
+        "private void listenForNoisyOutput(boolean listen)",
+        "if (Build.VERSION.SDK_INT",
+        "filter.addAction(\"dev.cranpose.PAUSE\");\n        if (Build.VERSION.SDK_INT",
+        "CranposeMedia.java registers a receiver at run time",
     ),
 ];
 

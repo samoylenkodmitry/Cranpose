@@ -288,9 +288,26 @@ fn billing_order_id(sources: &Sources, problems: &mut Vec<String>) -> Result<(),
     Ok(())
 }
 
+// Only the system may send these broadcasts, and Android 8 and later deliver
+// none of them to a receiver declared in the manifest.
+const PROTECTED_ACTIONS: &[&str] = &["AudioManager.ACTION_AUDIO_BECOMING_NOISY"];
+
+fn filters_only_protected_actions(source: &str) -> bool {
+    !source.contains("addAction(")
+        && source.match_indices("new IntentFilter(").all(|(at, call)| {
+            let argument = &source[at + call.len()..];
+            PROTECTED_ACTIONS.iter().any(|action| {
+                argument
+                    .strip_prefix(action)
+                    .is_some_and(|rest| rest.starts_with(')'))
+            })
+        })
+}
+
 // Before Android 13 any application can send to a receiver registered at run
-// time, and an intent taken out of another intent launches whatever the sender
-// put there.
+// time, unless the receiver hears only broadcasts that the system alone may
+// send. An intent taken out of another intent launches whatever the sender put
+// there.
 fn framework_receivers(sources: &Sources, problems: &mut Vec<String>) -> Result<(), String> {
     let java = sources.files(ANDROID, "java")?;
     if java.len() < 5 {
@@ -305,7 +322,7 @@ fn framework_receivers(sources: &Sources, problems: &mut Vec<String>) -> Result<
         let runtime_receiver = source
             .match_indices("registerReceiver(")
             .any(|(at, call)| !source[at + call.len()..].trim_start().starts_with("null"));
-        if runtime_receiver {
+        if runtime_receiver && !filters_only_protected_actions(&source) {
             problems.push(format!(
                 "{file} registers a receiver at run time; declare it in the manifest with \
                  android:exported=\"false\" and address it by class"
