@@ -28,6 +28,7 @@ enum TiltedScene {
     OverWall,
     WithCaster,
     SmallCloseCaster,
+    WideUmbraCaster,
 }
 
 thread_local! {
@@ -102,6 +103,20 @@ fn scene_planes(scene: TiltedScene) -> Vec<(Mat4, Color, bool)> {
             ),
             (
                 plane_transform(24.0, 140.0, Vec3::new(-20.0, 0.0, -25.0)),
+                caster,
+                true,
+            ),
+        ],
+        // A wide caster close to a flat receiver produces both a deep full-umbra
+        // core (early-out via max-depth mip) and a soft penumbra border.
+        TiltedScene::WideUmbraCaster => vec![
+            (
+                plane_transform(600.0, 450.0, Vec3::new(0.0, 0.0, 25.0)),
+                red,
+                false,
+            ),
+            (
+                plane_transform(240.0, 200.0, Vec3::new(-110.0, -95.0, -15.0)),
                 caster,
                 true,
             ),
@@ -303,5 +318,43 @@ fn small_close_caster_shadow_has_no_salt_and_pepper_dropouts() {
     assert!(
         max_neighbor_jump <= 20,
         "thin caster shadow had sharp salt-and-pepper noise: umbra_jump={max_neighbor_jump}"
+    );
+}
+
+#[test]
+fn wide_caster_deep_umbra_matches_hard_shadow_and_softens_its_border() {
+    let Some(hard) = capture(TiltedScene::WideUmbraCaster, LightKind::Hard) else {
+        return;
+    };
+    let Some(soft) = capture(TiltedScene::WideUmbraCaster, LightKind::Soft) else {
+        return;
+    };
+    let lit_ref = pixel(&soft, 340, 45)[0];
+    assert!(lit_ref > 150, "lit corner should be bright red: {lit_ref}");
+    let mut umbra_pixels = 0usize;
+    let mut max_umbra_diff = 0u8;
+    let mut penumbra_pixels = 0usize;
+    for y in 40..260 {
+        for x in 40..360 {
+            let h = pixel(&hard, x, y);
+            let s = pixel(&soft, x, y);
+            if h[2] >= 80 || s[2] >= 80 {
+                continue;
+            }
+            if lit_ref > h[0] + 50 && h[0].abs_diff(s[0]) <= 2 {
+                umbra_pixels += 1;
+                max_umbra_diff = max_umbra_diff.max(h[0].abs_diff(s[0]));
+            } else if h[0].abs_diff(s[0]) >= 12 {
+                penumbra_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        umbra_pixels > 200 && max_umbra_diff <= 2,
+        "wide caster should keep a deep full-umbra core matching hard shadow: umbra={umbra_pixels} diff={max_umbra_diff}"
+    );
+    assert!(
+        penumbra_pixels > 100,
+        "wide caster should still soften its shadow border: penumbra={penumbra_pixels}"
     );
 }

@@ -25,9 +25,11 @@ use crate::{
     offscreen::OffscreenTarget,
     pending_pipelines::RetainedPixels,
     scene_pass::{
-        SceneMeshBuffers, ScenePage, ScenePipeline, ShadedVariant, SpaceShading, SurfaceShading,
-        VolumeVariant, scene_scissor, scene_shaded_uniform_spec, scene_surface_uniform_spec,
-        scene_volume_uniform_spec, shaded_uniforms, surface_uniforms, view_depth, volume_uniforms,
+        SceneMeshBuffers, ScenePage, ScenePipeline, ShadedVariant, ShadowBoundsPipeline,
+        SpaceShading, SurfaceShading, VolumeVariant, encode_shadow_bounds, scene_scissor,
+        scene_shaded_uniform_spec, scene_shadow_bounds_uniform_spec, scene_surface_uniform_spec,
+        scene_volume_uniform_spec, shaded_uniforms, shadow_bounds_uniforms, surface_uniforms,
+        view_depth, volume_uniforms,
     },
 };
 
@@ -43,7 +45,7 @@ use self::{
     prepass::{
         HostDepth, ShadowMode, SoftSurfacePlan, StepShadow, colour_pass_steps, draw_opaque_prepass,
         draw_opaque_shaded_soft, draw_translucent_soft, phase_draws, plan_soft_surfaces,
-        shadow_steps, step_is_empty, step_may_draw,
+        shadow_pipelines_ready, shadow_steps, step_is_empty, step_may_draw,
     },
     target::{SceneTarget, glass_backdrop, source_region},
 };
@@ -370,9 +372,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 draws.push(draw);
             }
         }
-        let shadow_kind = (light_projection.is_some()
-            && self.draw_shadow_map(&draws, target.samples, shadow_mode))
-        .then_some(shadow_mode);
+        let shadow_kind = light_projection
+            .filter(|&projection| {
+                self.draw_shadow_map(&draws, target.samples, shadow_mode, projection)
+            })
+            .map(|_| shadow_mode);
         let host_depth = if self.renderer.depth_targets.has_host(full_page.size) {
             HostDepth::Present
         } else {
@@ -624,27 +628,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         draws: &[PreparedSurface<'_>],
         samples: Multisample,
         mode: ShadowMode,
+        light_projection: Mat4,
     ) -> bool {
-        // Both pipelines are asked for when an opaque surface or background
-        // stand-in needs the lit shadowed pipeline, so they compile side by side.
-        let shadow_kind = match mode {
-            ShadowMode::Soft => ScenePipeline::ShadowedSoft,
-            ShadowMode::Hard => ScenePipeline::Shadowed,
-        };
-        let needs_lit_shadow = draws.iter().any(|draw| draw.phase == ScenePhase::Opaque)
-            || self.renderer.pipelines.compiler.is_active();
-        let shadowed = !needs_lit_shadow
-            || self
-                .renderer
-                .scene_surface_pipeline(shadow_kind, samples)
-                .is_some();
-        let prepass_ready = mode != ShadowMode::Soft
-            || self
-                .renderer
-                .scene_surface_pipeline(ScenePipeline::OpaqueDepth, samples)
-                .is_some();
-        if !shadowed
-            || !prepass_ready
+        if !shadow_pipelines_ready(self.renderer, draws, samples, mode)
             || self
                 .renderer
                 .scene_pass
@@ -653,6 +639,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         {
             return false;
         }
+        let bounds_uniform = (mode == ShadowMode::Soft).then(|| {
+            let uniforms = shadow_bounds_uniforms(light_projection);
+            self.recorder.upload_uniform(
+                UploadAllocatorId::SceneShadowBounds,
+                scene_shadow_bounds_uniform_spec(),
+                &self.renderer.device,
+                self.renderer.scene_uniform_layout(),
+                bytemuck::bytes_of(&uniforms),
+            )
+        });
         let renderer = &*self.renderer;
         let (Some(pipeline), Some(map)) = (
             renderer.scene_surface_pipeline(ScenePipeline::Shadow, Multisample::Off),
@@ -682,6 +678,15 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         for draw in draws.iter().filter(|draw| casts_shadow(&draw.held.mesh)) {
             draw.bind(&mut shadow_pass, (device, effects), None);
             shadow_pass.draw_indexed(0..draw.buffers.index_count, 0, 0..1);
+        }
+        drop(shadow_pass);
+        if let Some(uniform) = bounds_uniform
+            && let (Some(first), Some(mip)) = (
+                renderer.scene_shadow_bounds_pipeline(ShadowBoundsPipeline::First),
+                renderer.scene_shadow_bounds_pipeline(ShadowBoundsPipeline::Mip),
+            )
+        {
+            encode_shadow_bounds(&mut *self.recorder, map, (first, mip), &uniform);
         }
         true
     }

@@ -17,10 +17,10 @@ use crate::{
     frame_graph::{FrameCommandRecorder, FrameCommandStats},
     idle_pool::{FrameScratch, IDLE_FRAMES, IdlePool},
     pipeline_compiler::CompilerSend,
-    render::{DEPTH_FORMAT, create_render_pipeline_logged},
+    render::{DEPTH_FORMAT, FULLSCREEN_VS, create_render_pipeline_logged},
     shader_cache::{BuiltAppShader, create_shaded_shader_module, create_volume_shader_module},
     shaders,
-    shared_shader::SharedShader,
+    shared_shader::{SharedShader, StripStages, create_fullscreen_strip_pipeline},
 };
 
 mod app_shader;
@@ -34,15 +34,16 @@ use app_shader::kept_shader;
 pub(crate) use app_shader::{AppShader, ShadedShader, ShaderPipeline, VolumeShader};
 pub(crate) use mesh_buffers::SceneMeshBuffers;
 use mesh_buffers::{KeptMesh, SceneVertex, kept_mesh_buffers};
-pub(crate) use shadow_map::ShadowMap;
 use shadow_map::{
-    ShadowSamplers, create_shadow_map, depth_texture, shadow_group, shadow_map_entry,
+    SHADOW_BOUNDS_FORMAT, ShadowSamplers, create_shadow_map, depth_texture, no_shadow_bounds_view,
+    shadow_bounds_layout, shadow_group, shadow_map_entry,
 };
+pub(crate) use shadow_map::{ShadowBoundsPipeline, ShadowMap, encode_shadow_bounds};
 use solid_texels::SolidTexels;
 pub(crate) use uniforms::{
-    scene_scissor, scene_shaded_uniform_spec, scene_surface_uniform_spec,
-    scene_volume_uniform_spec, shaded_uniforms, surface_page_bounds, surface_uniforms, view_depth,
-    volume_uniforms,
+    scene_scissor, scene_shaded_uniform_spec, scene_shadow_bounds_uniform_spec,
+    scene_surface_uniform_spec, scene_volume_uniform_spec, shaded_uniforms, shadow_bounds_uniforms,
+    surface_page_bounds, surface_uniforms, view_depth, volume_uniforms,
 };
 pub(crate) use variants::{ShadedVariant, VolumeVariant};
 
@@ -113,12 +114,22 @@ pub(crate) struct SceneShadedUniforms {
     params: [[f32; 4]; Shaded::PARAMS / 4],
 }
 
+// The block `shadow_bounds.wgsl` reads when reducing the shadow map into its
+// first min/max mip level.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct SceneShadowBoundsUniforms {
+    pub(crate) plane: [f32; 4],
+}
+
 /// What the scene pipelines are built and bound from, made when a scene
 /// first draws.
 pub(crate) struct ScenePipelineParts {
     shader: SharedShader,
+    shadow_bounds_shader: SharedShader,
     pub(crate) uniform_layout: wgpu::BindGroupLayout,
     shadow_layout: wgpu::BindGroupLayout,
+    shadow_bounds_layout: wgpu::BindGroupLayout,
     shadow_samplers: ShadowSamplers,
     /// Bound in the shadow map's place for a scene that casts no shadow.
     pub(crate) no_shadow: wgpu::BindGroup,
@@ -136,6 +147,8 @@ pub(crate) struct ScenePass {
     // The scene pipelines of each of `SAMPLES`, in the order of
     // `ScenePipeline::ALL`.
     pipelines: [[FixedPipeline; ScenePipeline::ALL.len()]; SAMPLES.len()],
+    // Soft-shadow min/max depth mip-chain pipelines.
+    bounds_pipelines: [FixedPipeline; ShadowBoundsPipeline::ALL.len()],
     /// The unit square portals' windows are drawn on, made when a scene
     /// first shows a portal.
     window: OnceCell<Arc<Mesh>>,
@@ -157,6 +170,8 @@ impl Default for ScenePass {
             pipelines: SAMPLES.map(|samples| {
                 ScenePipeline::ALL.map(|kind| FixedPipeline::new(kind.record_label(samples)))
             }),
+            bounds_pipelines: ShadowBoundsPipeline::ALL
+                .map(|kind| FixedPipeline::new(kind.record_label())),
             window: OnceCell::new(),
             meshes: IdlePool::default(),
             scratch_vertices: FrameScratch::default(),
@@ -444,6 +459,10 @@ impl ScenePass {
         &self.pipelines[sample_slot(samples)][kind as usize]
     }
 
+    pub(crate) fn bounds_pipeline(&self, kind: ShadowBoundsPipeline) -> &FixedPipeline {
+        &self.bounds_pipelines[kind as usize]
+    }
+
     /// The buffers of the unit square doorways are drawn on, as
     /// [`Self::mesh_buffers`] gives them.
     pub(crate) fn window_buffers(
@@ -565,6 +584,29 @@ impl ScenePass {
     }
 }
 
+fn create_shadow_samplers(device: &wgpu::Device) -> ShadowSamplers {
+    ShadowSamplers {
+        compare: device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Scene Shadow Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..wgpu::SamplerDescriptor::default()
+        }),
+        depth: device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Scene Shadow Depth Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..wgpu::SamplerDescriptor::default()
+        }),
+    }
+}
+
 fn pipeline_parts(
     device: &wgpu::Device,
     backend: wgpu::Backend,
@@ -592,25 +634,11 @@ fn pipeline_parts(
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
                 count: None,
             },
+            shadow_map_entry(4, wgpu::TextureSampleType::Float { filterable: false }),
         ],
     });
-    let shadow_samplers = ShadowSamplers {
-        compare: device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Scene Shadow Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            compare: Some(wgpu::CompareFunction::LessEqual),
-            ..wgpu::SamplerDescriptor::default()
-        }),
-        depth: device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Scene Shadow Depth Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            ..wgpu::SamplerDescriptor::default()
-        }),
-    };
+    let shadow_bounds_layout = shadow_bounds_layout(device);
+    let shadow_samplers = create_shadow_samplers(device);
     let shader = SharedShader::new(
         device,
         backend,
@@ -623,8 +651,20 @@ fn pipeline_parts(
             Some(texture_layout),
         ],
     );
+    let shadow_bounds_shader = SharedShader::new(
+        device,
+        backend,
+        "Scene Shadow Bounds Shader",
+        shaders::SHADOW_BOUNDS,
+        &[Some(&shadow_bounds_layout), Some(&uniform_layout)],
+    );
     let no_shadow_view = depth_texture(device, "Scene No Shadow", 1);
-    let no_shadow = shadow_group(device, (&shadow_layout, &shadow_samplers), &no_shadow_view);
+    let no_shadow_bounds = no_shadow_bounds_view(device);
+    let no_shadow = shadow_group(
+        device,
+        (&shadow_layout, &shadow_samplers),
+        (&no_shadow_view, &no_shadow_bounds),
+    );
     let volume_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Scene Volume Pipeline Layout"),
         bind_group_layouts: &[Some(texture_layout), Some(&uniform_layout)],
@@ -642,12 +682,47 @@ fn pipeline_parts(
     });
     ScenePipelineParts {
         shader,
+        shadow_bounds_shader,
         uniform_layout,
         shadow_layout,
+        shadow_bounds_layout,
         shadow_samplers,
         no_shadow,
         volume_layout,
         shaded_layout,
+    }
+}
+
+pub(crate) fn shadow_bounds_pipeline_job(
+    device: &Arc<wgpu::Device>,
+    cache: Option<wgpu::PipelineCache>,
+    kind: ShadowBoundsPipeline,
+    parts: &ScenePipelineParts,
+) -> impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static {
+    let device = Arc::clone(device);
+    let shader = parts.shadow_bounds_shader.clone();
+    move || {
+        let module = shader.module();
+        create_fullscreen_strip_pipeline(
+            &device,
+            cache.as_ref(),
+            kind.record_label(),
+            kind.label(),
+            shader.layout(),
+            StripStages {
+                vertex: (module, FULLSCREEN_VS),
+                fragment: (module, kind.fragment_entry()),
+                constants: &[],
+            },
+            (
+                wgpu::ColorTargetState {
+                    format: SHADOW_BOUNDS_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                },
+                None,
+            ),
+        )
     }
 }
 

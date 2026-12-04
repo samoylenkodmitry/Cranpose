@@ -7,13 +7,43 @@ use cranpose_ui_graphics::space::{Material, Multisample};
 use super::{PreparedSurface, ScenePhase, StepPipeline, draw_surfaces, portals::PreparedWindows};
 use crate::{
     render::GpuRenderer,
-    scene_pass::{ScenePipeline, ShadedVariant},
+    scene_pass::{ScenePipeline, ShadedVariant, ShadowBoundsPipeline},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ShadowMode {
     Hard,
     Soft,
+}
+
+pub(super) fn shadow_pipelines_ready(
+    renderer: &GpuRenderer,
+    draws: &[PreparedSurface<'_>],
+    samples: Multisample,
+    mode: ShadowMode,
+) -> bool {
+    let shadow_kind = match mode {
+        ShadowMode::Soft => ScenePipeline::ShadowedSoft,
+        ShadowMode::Hard => ScenePipeline::Shadowed,
+    };
+    let needs_lit_shadow = draws.iter().any(|draw| draw.phase == ScenePhase::Opaque)
+        || renderer.pipelines.compiler.is_active();
+    let shadowed = !needs_lit_shadow
+        || renderer
+            .scene_surface_pipeline(shadow_kind, samples)
+            .is_some();
+    let prepass_ready = mode != ShadowMode::Soft
+        || renderer
+            .scene_surface_pipeline(ScenePipeline::OpaqueDepth, samples)
+            .is_some();
+    let bounds_ready = mode != ShadowMode::Soft
+        || (renderer
+            .scene_shadow_bounds_pipeline(ShadowBoundsPipeline::First)
+            .is_some()
+            && renderer
+                .scene_shadow_bounds_pipeline(ShadowBoundsPipeline::Mip)
+                .is_some());
+    shadowed && prepass_ready && bounds_ready
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -9,7 +9,10 @@ use super::GpuRenderer;
 use crate::{
     fixed_pipeline::{FixedPipeline, FixedPipelineJob},
     pipeline_compiler::CompilerSend,
-    scene_pass::{SAMPLES, ScenePipeline, ScenePipelineParts, ShadedVariant, VolumeVariant},
+    scene_pass::{
+        SAMPLES, ScenePipeline, ScenePipelineParts, ShadedVariant, ShadowBoundsPipeline,
+        VolumeVariant,
+    },
 };
 
 #[expect(
@@ -29,6 +32,11 @@ impl GpuRenderer {
                 });
             }
         }
+        for kind in ShadowBoundsPipeline::ALL {
+            visit(self.scene_pass.bounds_pipeline(kind), &|| {
+                Box::new(self.scene_shadow_bounds_pipeline_job(kind))
+            });
+        }
     }
 
     // A scene pipeline for a scene's pass of `samples`, or `None` while it
@@ -44,6 +52,18 @@ impl GpuRenderer {
             self.scene_pass.pipeline(kind, samples),
             crate::pending_pipelines::PendingKind::Other,
             || self.scene_surface_pipeline_job(kind, samples),
+        )
+    }
+
+    pub(crate) fn scene_shadow_bounds_pipeline(
+        &self,
+        kind: ShadowBoundsPipeline,
+    ) -> Option<&wgpu::RenderPipeline> {
+        self.pipelines.ready_or_left_out(
+            &self.frame_stats,
+            self.scene_pass.bounds_pipeline(kind),
+            crate::pending_pipelines::PendingKind::Other,
+            || self.scene_shadow_bounds_pipeline_job(kind),
         )
     }
 
@@ -145,6 +165,18 @@ impl GpuRenderer {
             &self.device,
             self.pipelines.pipeline_cache.clone(),
             (self.pipelines.composition_format, kind, samples),
+            self.scene_pipeline_parts(),
+        )
+    }
+
+    fn scene_shadow_bounds_pipeline_job(
+        &self,
+        kind: ShadowBoundsPipeline,
+    ) -> impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static {
+        crate::scene_pass::shadow_bounds_pipeline_job(
+            &self.device,
+            self.pipelines.pipeline_cache.clone(),
+            kind,
             self.scene_pipeline_parts(),
         )
     }

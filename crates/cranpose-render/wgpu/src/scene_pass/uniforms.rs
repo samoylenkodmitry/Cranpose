@@ -6,8 +6,8 @@ use cranpose_ui_graphics::{
 };
 
 use super::{
-    SHADOW_DEPTH_BIAS, SHADOW_MAP_SIZE, ScenePage, SceneShadedUniforms, SceneSurfaceUniforms,
-    SceneVolumeUniforms, SpaceShading, SurfaceShading,
+    SHADOW_DEPTH_BIAS, SHADOW_MAP_SIZE, ScenePage, SceneShadedUniforms, SceneShadowBoundsUniforms,
+    SceneSurfaceUniforms, SceneVolumeUniforms, SpaceShading, SurfaceShading,
 };
 use crate::{collect::SceneDraw, frame_graph::UploadAllocatorSpec};
 
@@ -33,6 +33,45 @@ pub(crate) fn scene_shaded_uniform_spec() -> UploadAllocatorSpec {
         "Scene Shaded Uniform Bind Group",
         size_of::<SceneShadedUniforms>() as u64,
     )
+}
+
+pub(crate) fn scene_shadow_bounds_uniform_spec() -> UploadAllocatorSpec {
+    UploadAllocatorSpec::uniform(
+        "Scene Shadow Bounds Uniform Buffer",
+        "Scene Shadow Bounds Uniform Bind Group",
+        size_of::<SceneShadowBoundsUniforms>() as u64,
+    )
+}
+
+// Shadow-map depth slope (dz/du, dz/dv) of a screen-parallel plane (z = const)
+// under `light_projection`, used to detrend the soft-shadow min/max mip chain.
+fn plane_slope(light_projection: Option<Mat4>) -> [f32; 2] {
+    let Some(projection) = light_projection else {
+        return [0.0, 0.0];
+    };
+    let rows = projection.rows();
+    let (c0x, c0y, c0z) = (rows[0][0], rows[1][0], rows[2][0]);
+    let (c1x, c1y, c1z) = (rows[0][1], rows[1][1], rows[2][1]);
+    let det = c0x * c1y - c1x * c0y;
+    if det.abs() <= 1.0e-10 {
+        return [0.0, 0.0];
+    }
+    let scale = 2.0 / det;
+    let slope_u = (c1y * c0z - c0y * c1z) * scale;
+    let slope_v = (c1x * c0z - c0x * c1z) * scale;
+    if !slope_u.is_finite() || !slope_v.is_finite() || slope_u.abs() + slope_v.abs() > 16.0 {
+        return [0.0, 0.0];
+    }
+    [slope_u, slope_v]
+}
+
+pub(crate) fn shadow_bounds_uniforms(light_projection: Mat4) -> SceneShadowBoundsUniforms {
+    let [slope_u, slope_v] = plane_slope(Some(light_projection));
+    let offset = slope_u.max(0.0) + slope_v.max(0.0);
+    let inv_scale = 1.0 / (1.0 + slope_u.abs() + slope_v.abs());
+    SceneShadowBoundsUniforms {
+        plane: [slope_u, slope_v, offset, inv_scale],
+    }
 }
 
 /// A space's light for a shader: the direction it travels, of length one,
@@ -137,6 +176,7 @@ pub(crate) fn surface_uniforms(
     let glass_tint = glass.map_or([1.0; 4], |glass| {
         [glass.tint.0, glass.tint.1, glass.tint.2, 1.0]
     });
+    let slope = plane_slope(surface.light_projection);
     Some(SceneSurfaceUniforms {
         clip_from_model: columns(surface.transform.then(&clip_from_scene)),
         scene_from_model: columns(surface.transform),
@@ -158,7 +198,12 @@ pub(crate) fn surface_uniforms(
             f32::from(u8::from(surface.edges == TextureEdges::Outline)),
             0.0,
         ],
-        shadow: [1.0 / SHADOW_MAP_SIZE as f32, SHADOW_DEPTH_BIAS, 0.0, 0.0],
+        shadow: [
+            1.0 / SHADOW_MAP_SIZE as f32,
+            SHADOW_DEPTH_BIAS,
+            slope[0],
+            slope[1],
+        ],
         shadow_soft: penumbra_scale(scene, surface.light_projection),
         glass: [
             glass.map_or(1.0, |glass| 1.0 / glass.index.max(1.0)),

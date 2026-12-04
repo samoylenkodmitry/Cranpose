@@ -1433,6 +1433,7 @@ impl BufferUpload {
 
 /// Which uniform block a pass binds: each keeps its own bind group over
 /// the frame's uniform buffer, sized to its block.
+#[repr(usize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UploadAllocatorId {
     BlurHorizontal,
@@ -1446,25 +1447,14 @@ pub(crate) enum UploadAllocatorId {
     SceneSurface,
     SceneVolume,
     SceneShaded,
+    SceneShadowBounds,
 }
 
 impl UploadAllocatorId {
-    const COUNT: usize = 11;
+    const COUNT: usize = 12;
 
     fn index(self) -> usize {
-        match self {
-            Self::BlurHorizontal => 0,
-            Self::BlurVertical => 1,
-            Self::BlurDownsample => 2,
-            Self::Offset => 3,
-            Self::Blit => 4,
-            Self::ProjectiveBlitUniform => 5,
-            Self::EffectUniform => 6,
-            Self::Viewport => 7,
-            Self::SceneSurface => 8,
-            Self::SceneVolume => 9,
-            Self::SceneShaded => 10,
-        }
+        self as usize
     }
 }
 

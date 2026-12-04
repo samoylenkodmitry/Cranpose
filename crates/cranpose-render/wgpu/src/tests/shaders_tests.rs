@@ -7,6 +7,16 @@ fn every_built_in_module_validates_for_webgpu() {
     }
 }
 
+#[test]
+fn shadow_bounds_shader_validates_for_webgl() {
+    let shader = wgsl::SHADOW_BOUNDS_WGSL;
+    assert!(validate_glsl_portability(shader, "fullscreen_vs", ShaderStage::Vertex).is_ok());
+    for entry in ["shadow_bounds_first_fs", "shadow_bounds_mip_fs"] {
+        validate_glsl_portability(shader, entry, ShaderStage::Fragment)
+            .unwrap_or_else(|error| panic!("{entry}: {error}"));
+    }
+}
+
 use naga::ShaderStage;
 
 use crate::gles_lowering::ParsedShader;

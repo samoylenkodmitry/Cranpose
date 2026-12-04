@@ -55,6 +55,11 @@ pub static MESH_SURFACE_WGSL: &str = concat!(
     framework_wgsl!("mesh_common.wgsl"),
     framework_wgsl!("mesh_surface.wgsl")
 );
+/// Reduces a soft-shadow depth map into a min/max depth mip chain.
+pub static SHADOW_BOUNDS_WGSL: &str = concat!(
+    framework_wgsl!("fullscreen_quad_vs.wgsl"),
+    framework_wgsl!("shadow_bounds.wgsl")
+);
 /// The framework's part of a volume's shader, which the app's `volume`
 /// function follows: see [`crate::space::Volume`].
 pub static MESH_VOLUME_PRELUDE_WGSL: &str = framework_wgsl!("mesh_volume.wgsl");
@@ -67,7 +72,7 @@ pub static MESH_SHADED_PRELUDE_WGSL: &str = concat!(
 
 /// Each module the renderer builds pipelines from, by name: the shaders a
 /// WebGL page gets as GLSL templates written at build time.
-pub const MODULES: [(&str, &str); 10] = [
+pub const MODULES: [(&str, &str); 11] = [
     ("SHAPE", SHAPE_WGSL),
     ("IMAGE", IMAGE_WGSL),
     ("GLYPH_ATLAS", GLYPH_ATLAS_WGSL),
@@ -78,6 +83,7 @@ pub const MODULES: [(&str, &str); 10] = [
     ("PROJECTIVE_BLIT", PROJECTIVE_BLIT_WGSL),
     ("OUTPUT_CONVERSION", OUTPUT_CONVERSION_WGSL),
     ("MESH_SURFACE", MESH_SURFACE_WGSL),
+    ("SHADOW_BOUNDS", SHADOW_BOUNDS_WGSL),
 ];
 
 /// RuntimeShader source for GPU text brush effects (gradient/stroked text).

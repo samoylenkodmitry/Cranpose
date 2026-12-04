@@ -27,7 +27,9 @@ struct MeshUniforms {
     // 2 for one that emits its colour, which neither light nor shadow
     // changes; z = 1 for a sheet whose outline is its texture's edge.
     params: vec4<f32>,
-    // x = one shadow map texel in texture coordinates; y = the depth bias.
+    // x = one shadow map texel in texture coordinates; y = the depth bias;
+    // zw = screen-parallel shadow depth slope (dz/du, dz/dv) used to detrend
+    // the soft-shadow min/max depth mip chain.
     shadow: vec4<f32>,
     // xy = how wide a penumbra is, in shadow map coordinates along each
     // axis, a unit of shadow map depth behind its caster; z > 0 for a light
@@ -62,6 +64,9 @@ struct VertexInput {
 // plain sampler is not.
 @group(2) @binding(2) var shadow_depth: texture_2d<f32>;
 @group(2) @binding(3) var shadow_depth_sampler: sampler;
+// Conservative detrended min/max shadow depth mip chain (256x256 down to 1x1,
+// xy = 16-bit floor min, zw = 16-bit ceil max), built only for soft shadows.
+@group(2) @binding(4) var shadow_bounds: texture_2d<f32>;
 
 // The content's colour at `uv`, read half a texel in from its edge so a
 // surface that shares its texture never filters in a neighbour's texels.
@@ -141,6 +146,39 @@ fn receiver_plane_depth_bias(position: vec3<f32>) -> vec2<f32> {
     );
 }
 
+fn unpack_bounds_16(pair: vec2<f32>) -> f32 {
+    return (pair.x * 65280.0 + pair.y * 255.0) * (1.0 / 65535.0);
+}
+
+fn shadow_bounds_mip(lo: vec2<f32>, hi: vec2<f32>) -> f32 {
+    let span = max(hi.x - lo.x, hi.y - lo.y);
+    return clamp(ceil(log2(max(span * 256.0 * 1.004, 1.0))), 0.0, 8.0);
+}
+
+fn shadow_bounds_min(lo: vec2<f32>, hi: vec2<f32>) -> f32 {
+    let mip = shadow_bounds_mip(lo, hi);
+    let c0 = textureSampleLevel(shadow_bounds, shadow_depth_sampler, lo, mip).xy;
+    let c1 = textureSampleLevel(shadow_bounds, shadow_depth_sampler, vec2<f32>(hi.x, lo.y), mip).xy;
+    let c2 = textureSampleLevel(shadow_bounds, shadow_depth_sampler, vec2<f32>(lo.x, hi.y), mip).xy;
+    let c3 = textureSampleLevel(shadow_bounds, shadow_depth_sampler, hi, mip).xy;
+    return min(
+        min(unpack_bounds_16(c0), unpack_bounds_16(c1)),
+        min(unpack_bounds_16(c2), unpack_bounds_16(c3)),
+    );
+}
+
+fn shadow_bounds_max(lo: vec2<f32>, hi: vec2<f32>) -> f32 {
+    let mip = shadow_bounds_mip(lo, hi);
+    let c0 = textureSampleLevel(shadow_bounds, shadow_depth_sampler, lo, mip).zw;
+    let c1 = textureSampleLevel(shadow_bounds, shadow_depth_sampler, vec2<f32>(hi.x, lo.y), mip).zw;
+    let c2 = textureSampleLevel(shadow_bounds, shadow_depth_sampler, vec2<f32>(lo.x, hi.y), mip).zw;
+    let c3 = textureSampleLevel(shadow_bounds, shadow_depth_sampler, hi, mip).zw;
+    return max(
+        max(unpack_bounds_16(c0), unpack_bounds_16(c1)),
+        max(unpack_bounds_16(c2), unpack_bounds_16(c3)),
+    );
+}
+
 // The share of a soft light (size > 0) that reaches `position` in the shadow
 // map, seen at the screen pixel `pixel`: first finds how far the casters
 // around the point lie in front of the receiver's plane, then filters over
@@ -151,9 +189,29 @@ fn shadow_visibility_soft(position: vec3<f32>, pixel: vec2<f32>, depth_slope: ve
         return 1.0;
     }
     let depth = clamp(position.z, 0.0, 1.0) - mesh.shadow.y;
+    if (depth <= 0.0) {
+        return 1.0;
+    }
+    let texel = mesh.shadow.x;
+    let search = mesh.shadow_soft.xy * depth;
+    let plane_slope = mesh.shadow.zw;
+    let abs_plane = abs(plane_slope);
+    let bounds_offset = max(plane_slope.x, 0.0) + max(plane_slope.y, 0.0);
+    let bounds_scale = 1.0 + abs_plane.x + abs_plane.y;
+    let d_here = depth - dot(plane_slope, uv);
+    let rel_slope = abs(depth_slope - plane_slope);
+    let search_lo = clamp(uv - search - vec2<f32>(texel), vec2<f32>(0.0), vec2<f32>(1.0));
+    let search_hi = clamp(uv + search + vec2<f32>(texel), vec2<f32>(0.0), vec2<f32>(1.0));
+    let search_span = max(uv - search_lo, search_hi - uv);
+    let lit_margin = min(dot(rel_slope, search_span), dot(abs_plane, search_span))
+        + (abs_plane.x + abs_plane.y) * (0.5 * texel)
+        + 1.0e-5;
+    let min_d = shadow_bounds_min(search_lo, search_hi) * bounds_scale - bounds_offset;
+    if (min_d >= d_here + lit_margin) {
+        return 1.0;
+    }
     let turn = tap_turn(pixel);
     let base_dir = vec2<f32>(cos(turn), sin(turn));
-    let search = mesh.shadow_soft.xy * depth;
     var blockers = 0.0;
     var blocker_gap = 0.0;
     var dir = base_dir;
@@ -180,8 +238,18 @@ fn shadow_visibility_soft(position: vec3<f32>, pixel: vec2<f32>, depth_slope: ve
     if (blockers == 0.0) {
         return 1.0;
     }
-    let penumbra = max(mesh.shadow_soft.xy * (blocker_gap / blockers), vec2<f32>(mesh.shadow.x));
-    let texels = max(penumbra.x, penumbra.y) / mesh.shadow.x;
+    let penumbra = max(mesh.shadow_soft.xy * (blocker_gap / blockers), vec2<f32>(texel));
+    let pcf_lo = clamp(uv - penumbra - vec2<f32>(texel), vec2<f32>(0.0), vec2<f32>(1.0));
+    let pcf_hi = clamp(uv + penumbra + vec2<f32>(texel), vec2<f32>(0.0), vec2<f32>(1.0));
+    let pcf_span = max(uv - pcf_lo, pcf_hi - uv);
+    let umbra_margin = max(dot(rel_slope, pcf_span), dot(abs_plane, pcf_span))
+        + (abs_plane.x + abs_plane.y) * texel
+        + 1.0e-5;
+    let max_d = shadow_bounds_max(pcf_lo, pcf_hi) * bounds_scale - bounds_offset;
+    if (max_d < d_here - umbra_margin) {
+        return 0.0;
+    }
+    let texels = max(penumbra.x, penumbra.y) / texel;
     let count = u32(clamp(texels, 16.0, 32.0));
     let inv_count = 1.0 / f32(count);
     var lit = 0.0;
