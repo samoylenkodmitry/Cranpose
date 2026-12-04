@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use cranpose::{DecodedFrames, prelude::*};
+use cranpose::{DecodedFrames, ExternalSurface, prelude::*};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::flat_stream::FlatStream;
@@ -82,6 +82,58 @@ pub fn StereoStreamedScene(
     stats: StreamStats,
 ) {
     register_stream(StreamFrames::Stereo([left, right]), views, stats);
+}
+
+/// Like [`StreamedScene`], decoding directly into an OpenXR Android surface swapchain
+/// (`XR_KHR_android_surface_swapchain`) with zero GPU copy pass.
+///
+/// The headset creates a surface swapchain of `size` pixels and delivers its [`ExternalSurface`]
+/// through `on_surface`. The app opens a [`VideoDecoder`](cranpose::VideoDecoder) targeting
+/// [`DecoderOutput::Surface`](cranpose::DecoderOutput::Surface) and passes its [`DecodedFrames`]
+/// handle as `frames` once started; the headset reads decoded frame reports to keep each eye's
+/// pose and field of view synchronized with the picture on the surface.
+///
+/// Direct surface projection bypasses foveated unwarping, SGSR, and SpaceWarp. Outside an Android
+/// headset this composable renders nothing.
+#[composable]
+pub fn DirectStreamedScene(
+    size: (u32, u32),
+    on_surface: impl Fn(ExternalSurface) + 'static,
+    frames: Option<DecodedFrames>,
+    views: impl Fn(u64) -> StreamedViews + 'static,
+    stats: StreamStats,
+) {
+    register_stream(
+        StreamFrames::Direct {
+            size,
+            on_surface: Rc::new(on_surface),
+            frames,
+        },
+        views,
+        stats,
+    );
+}
+
+/// Like [`DirectStreamedScene`], when the left and right eye pictures decode in parallel straight
+/// into two separate OpenXR Android surface swapchains (`XR_KHR_android_surface_swapchain`) with
+/// zero GPU copy pass.
+#[composable]
+pub fn DirectStereoStreamedScene(
+    eye_size: (u32, u32),
+    on_surfaces: impl Fn([ExternalSurface; 2]) + 'static,
+    frames: Option<[DecodedFrames; 2]>,
+    views: impl Fn(u64) -> StreamedViews + 'static,
+    stats: StreamStats,
+) {
+    register_stream(
+        StreamFrames::DirectStereo {
+            eye_size,
+            on_surfaces: Rc::new(on_surfaces),
+            frames,
+        },
+        views,
+        stats,
+    );
 }
 
 #[composable]

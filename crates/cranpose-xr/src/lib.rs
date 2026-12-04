@@ -288,6 +288,7 @@ mod sound_sources;
 #[cfg(any(test, headset))]
 mod sound_stage;
 mod space;
+mod space_warp;
 mod spatial_button;
 mod spatial_capabilities;
 mod spatial_choice_group;
@@ -473,6 +474,7 @@ pub use scripted_controller::{ScriptedButtons, ScriptedController, script_contro
 pub use scripted_hand::{PinchCycle, ScriptedHand, script_hand};
 pub use sharpening::Sharpening;
 pub use soft_follow_mode::SoftFollowMode;
+pub use space_warp::{DEFAULT_FAR_Z, DEFAULT_NEAR_Z, SpaceWarp};
 pub use spatial_button::{ButtonShape, SpatialButton};
 pub use spatial_capabilities::{SpatialCapabilities, local_spatial_capabilities};
 pub use spatial_choice_group::{ChoiceForm, SpatialChoiceGroup};
@@ -507,7 +509,9 @@ pub use spatial_tray::SpatialTray;
 pub use spatial_volume::{SpatialVolume, SpatialVolumeScope};
 pub use stereo_mode::StereoMode;
 pub use stream_stats::{StreamCounts, StreamStats};
-pub use streamed_scene::{StereoStreamedScene, StreamedScene};
+pub use streamed_scene::{
+    DirectStereoStreamedScene, DirectStreamedScene, StereoStreamedScene, StreamedScene,
+};
 pub use streamed_view::{StreamedView, StreamedViews};
 pub use subspace::Subspace;
 pub use subspace_modifier::{

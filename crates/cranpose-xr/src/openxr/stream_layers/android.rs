@@ -1,39 +1,52 @@
 //! The streamed scenes: a projection layer for each, from the frames of a decoder.
 //!
-//! A frame holds both eyes' pictures. The decoded frames wait in a small queue. At each of the
-//! headset's frames the queue gives the frame whose target display time lies closest to the time
-//! of the frame being submitted. That frame is drawn into a swapchain for each eye, and the layer
-//! says which pose and field of view the frame was rendered with. The compositor reprojects the
-//! pictures from those poses to the head's newer pose. While no other frame is chosen, the layer
-//! shows the last pictures again.
+//! A frame holds both eyes' pictures (or one eye per decoder in stereo mode). Decoded
+//! `AHardwareBuffer` frames wait in a small queue, draw into eye swapchains (with optional
+//! foveated unwarping, SGSR, and `XR_FB_space_warp` motion-vector generation), and submit with
+//! the exact render pose and field of view. Direct surface scenes decode straight into
+//! `XR_KHR_android_surface_swapchain`s with zero GPU copy pass.
 
 use std::{rc::Rc, time::Duration};
 
 use cranpose::{CropRect, VideoFrame};
 use openxr as xr;
 
+use super::direct::DirectState;
 use crate::{
-    StreamedView, StreamedViews,
+    SpaceWarp, StreamedView, StreamedViews,
     foveated_unwarp::FoveatedUnwarp,
     frame_queue::FrameQueue,
     openxr::{
         external_texture::{ExternalTexture, Pass, Target},
         graphics::{Api, Graphics},
-        session::{Alpha, ProjectionEye, ProjectionLayer, XrSession},
+        session::{Alpha, EyeSpaceWarp, ProjectionEye, ProjectionLayer, XrSession},
+        space_warp_pass::{
+            DEPTH_FORMATS, MOTION_VECTOR_FORMAT, MotionPass, MotionTarget, SpaceWarpPass,
+        },
         stream_costs::Costs,
     },
     space::Space,
+    space_warp::reprojection_homography,
     stereo_pair::{EyeSide, StereoPair},
     stream_source::{StreamFrames, StreamSource},
 };
 
-// One eye's swapchain.
+// One eye's color swapchain for hardware-buffer streams.
 struct EyeTarget {
     swapchain: xr::Swapchain<Api>,
     size: (u32, u32),
-    // The target of each image of the swapchain, by the image's index
     targets: Vec<Target>,
-    // Whether the swapchain has an image to show
+    shown: bool,
+}
+
+// One eye's quarter-resolution motion-vector (`GL_RGBA16F`) and depth swapchains for SpaceWarp.
+struct SpaceWarpEye {
+    motion: xr::Swapchain<Api>,
+    depth: xr::Swapchain<Api>,
+    size: (u32, u32),
+    depth_count: usize,
+    // Flat `motion_count * depth_count` FBOs indexed by `motion_idx * depth_count + depth_idx`.
+    targets: Vec<MotionTarget>,
     shown: bool,
 }
 
@@ -53,24 +66,27 @@ struct Ready {
 struct Stream {
     id: u64,
     queue: FrameQueue<Ready>,
-    // Pending single-eye frames waiting for their matching opposite eye when two decoders run.
     pair: StereoPair<VideoFrame>,
-    // The frame drawn last. The GPU may still read its buffer, so the frame stays until the next
-    // one is drawn.
     held: Option<ReadyFrames>,
+    prev_held: Option<(ReadyFrames, StreamedViews)>,
     eyes: [Option<EyeTarget>; 2],
-    // The views of the frame drawn last
+    space_warp_eyes: [Option<SpaceWarpEye>; 2],
+    space_warp_params: Option<SpaceWarp>,
+    direct: DirectState,
     views: Option<StreamedViews>,
-    // Whether the stream failed and shows nothing
     failed: bool,
-    // Whether the latest frame's views were refused, so that the log says it once
     refused: bool,
 }
 
+struct DrawFormats {
+    color: u32,
+    depth: Option<u32>,
+}
+
 pub(crate) struct StreamLayers {
-    // `None` when the driver cannot import a hardware buffer: no stream shows
     importer: Option<ExternalTexture>,
-    format: u32,
+    space_warp_pass: SpaceWarpPass,
+    formats: DrawFormats,
     streams: Vec<Stream>,
     costs: Costs,
 }
@@ -88,59 +104,40 @@ impl StreamLayers {
                 None
             }
         };
-        // The shader writes linear light. An sRGB swapchain keeps the picture's own bytes, and
-        // loses no precision in the darks.
-        let formats = xr_session
+        let offered = xr_session
             .session
             .enumerate_swapchain_formats()
             .unwrap_or_default();
         let [srgb, linear] = Graphics::FORMATS.map(|format| format.api);
-        let format = if formats.contains(&srgb) {
+        let color = if offered.contains(&srgb) {
             srgb
         } else {
             linear
         };
+        let depth = DEPTH_FORMATS
+            .into_iter()
+            .find(|format| offered.contains(format));
         Self {
             importer,
-            format,
+            space_warp_pass: SpaceWarpPass::default(),
+            formats: DrawFormats { color, depth },
             streams: Vec::new(),
             costs: costs.unwrap_or_default(),
         }
     }
 
-    // Drops the frames of each scene. While the runtime shows none of the app's layers no frame is
-    // drawn, but a decoder whose frames wait would stop.
+    // Drops the frames of each scene while the runtime shows no app layers.
     pub(crate) fn skip(&mut self, space: &Space) {
         let sources = space.streams();
         self.sync(&sources);
         for (id, source) in sources {
             if let Some(stream) = self.streams.iter_mut().find(|stream| stream.id == id) {
-                match &source.frames {
-                    StreamFrames::Combined(frames) => {
-                        while frames.next_frame().is_some() {
-                            stream.queue.skipped();
-                        }
-                    }
-                    StreamFrames::Stereo([left, right]) => {
-                        for frames in [left, right] {
-                            while frames.next_frame().is_some() {
-                                stream.queue.skipped();
-                            }
-                        }
-                        for _ in 0..stream.pair.clear() {
-                            stream.queue.skipped();
-                        }
-                    }
-                }
-                stream.queue.clear();
-                source.stats.publish(stream.queue.counts());
+                stream.skip_source(&source);
             }
         }
     }
 
-    // Takes the decoded frames of each scene into its queue, and draws the frame that suits
-    // `display_time`, the time at which the headset's frame reaches the display. A frame that the
-    // app's views refuse goes.
+    // Updates every streamed scene for `display_time`.
     pub(crate) fn update(&mut self, xr_session: &XrSession, space: &Space, display_time: Duration) {
         let sources = space.streams();
         self.sync(&sources);
@@ -148,11 +145,31 @@ impl StreamLayers {
             let Some(stream) = self.streams.iter_mut().find(|stream| stream.id == id) else {
                 continue;
             };
+            if matches!(
+                source.frames,
+                StreamFrames::Direct { .. } | StreamFrames::DirectStereo { .. }
+            ) {
+                if !stream.failed
+                    && let Err(error) = stream.direct.update(xr_session, &source, &mut stream.views)
+                {
+                    log::error!("cranpose xr: the direct streamed scene {id} ends: {error}");
+                    stream.failed = true;
+                }
+                source.stats.publish(stream.direct.counts());
+                continue;
+            }
             stream.intake(&source);
             if let (Some(importer), false) = (self.importer.as_mut(), stream.failed) {
                 if let Some(ready) = stream.queue.choose(display_time) {
                     self.costs.begin(importer);
-                    let drawn = draw_frame(importer, self.format, xr_session, stream, ready);
+                    let drawn = draw_frame(
+                        importer,
+                        &mut self.space_warp_pass,
+                        &self.formats,
+                        xr_session,
+                        stream,
+                        ready,
+                    );
                     self.costs.end(importer);
                     if let Err(error) = drawn {
                         log::error!("cranpose xr: the streamed scene {id} ends: {error}");
@@ -166,7 +183,6 @@ impl StreamLayers {
         }
     }
 
-    // Makes a stream for each scene that is new, and forgets the scenes that are gone.
     fn sync(&mut self, sources: &[(u64, Rc<StreamSource>)]) {
         if let Some(importer) = &self.importer {
             for stream in self
@@ -186,7 +202,11 @@ impl StreamLayers {
                     queue: FrameQueue::new(),
                     pair: StereoPair::default(),
                     held: None,
+                    prev_held: None,
                     eyes: [None, None],
+                    space_warp_eyes: [None, None],
+                    space_warp_params: None,
+                    direct: DirectState::default(),
                     views: None,
                     failed: false,
                     refused: false,
@@ -200,19 +220,7 @@ impl StreamLayers {
         self.streams
             .iter()
             .filter(|stream| !stream.failed)
-            .filter_map(|stream| {
-                let views = stream.views?;
-                let [Some(left), Some(right)] = &stream.eyes else {
-                    return None;
-                };
-                (left.shown && right.shown).then(|| ProjectionLayer {
-                    alpha: Alpha::Ignored,
-                    eyes: [
-                        projection_eye(left, &views.left),
-                        projection_eye(right, &views.right),
-                    ],
-                })
-            })
+            .filter_map(Stream::layer)
     }
 }
 
@@ -224,21 +232,73 @@ impl Drop for StreamLayers {
         for stream in &mut self.streams {
             delete_targets(importer, stream);
         }
+        self.space_warp_pass.destroy(importer);
     }
 }
 
-// Deletes the framebuffers of the stream's swapchain images, which must go before the swapchains.
 fn delete_targets(importer: &ExternalTexture, stream: &mut Stream) {
     for eye in stream.eyes.iter_mut().filter_map(Option::take) {
         for target in eye.targets {
             importer.delete_target(target);
         }
     }
+    for eye in stream.space_warp_eyes.iter_mut().filter_map(Option::take) {
+        for target in eye.targets {
+            SpaceWarpPass::delete_target(importer, target);
+        }
+    }
 }
 
 impl Stream {
-    // Takes the frames that the decoder has output into the queue, with the views that the app
-    // gives each. A frame whose views the compositor would refuse is dropped.
+    fn layer(&self) -> Option<ProjectionLayer<'_>> {
+        let views = self.views?;
+        if self.direct.is_active() {
+            return self.direct.layer(&views);
+        }
+        let [Some(left), Some(right)] = &self.eyes else {
+            return None;
+        };
+        let sw = match (self.space_warp_params, &self.space_warp_eyes) {
+            (Some(params), [Some(sw_l), Some(sw_r)]) if sw_l.shown && sw_r.shown => {
+                [Some((sw_l, params)), Some((sw_r, params))]
+            }
+            _ => [None, None],
+        };
+        (left.shown && right.shown).then(|| ProjectionLayer {
+            alpha: Alpha::Ignored,
+            eyes: [
+                projection_eye(left, &views.left, sw[0]),
+                projection_eye(right, &views.right, sw[1]),
+            ],
+        })
+    }
+
+    fn skip_source(&mut self, source: &StreamSource) {
+        match &source.frames {
+            StreamFrames::Combined(frames) => {
+                while frames.next_frame().is_some() {
+                    self.queue.skipped();
+                }
+            }
+            StreamFrames::Stereo([left, right]) => {
+                for frames in [left, right] {
+                    while frames.next_frame().is_some() {
+                        self.queue.skipped();
+                    }
+                }
+                for _ in 0..self.pair.clear() {
+                    self.queue.skipped();
+                }
+            }
+            StreamFrames::Direct { .. } | StreamFrames::DirectStereo { .. } => {
+                self.direct.skip(source);
+                return;
+            }
+        }
+        self.queue.clear();
+        source.stats.publish(self.queue.counts());
+    }
+
     fn intake(&mut self, source: &StreamSource) {
         match &source.frames {
             StreamFrames::Combined(frames) => {
@@ -296,6 +356,7 @@ impl Stream {
                     }
                 }
             }
+            StreamFrames::Direct { .. } | StreamFrames::DirectStereo { .. } => {}
         }
     }
 
@@ -308,10 +369,10 @@ impl Stream {
     }
 }
 
-// Draws the frame into the stream's swapchains and remembers its views.
 fn draw_frame(
     importer: &mut ExternalTexture,
-    format: u32,
+    space_warp_pass: &mut SpaceWarpPass,
+    formats: &DrawFormats,
     xr_session: &XrSession,
     stream: &mut Stream,
     ready: Ready,
@@ -319,8 +380,6 @@ fn draw_frame(
     let Ready { frames, views } = ready;
     let eyes = [views.left, views.right];
     for (slot, view) in stream.eyes.iter_mut().zip(eyes) {
-        // The swapchain holds the picture that the compositor shows: the full view of a
-        // foveated picture
         let size = view.output_size();
         if slot.as_ref().is_none_or(|eye| eye.size != size) {
             if let Some(old) = slot.take() {
@@ -328,7 +387,7 @@ fn draw_frame(
                     importer.delete_target(target);
                 }
             }
-            *slot = Some(make_eye(importer, format, xr_session, size)?);
+            *slot = Some(make_eye(importer, formats.color, xr_session, size)?);
         }
     }
     let [Some(left), Some(right)] = &mut stream.eyes else {
@@ -340,6 +399,48 @@ fn draw_frame(
         return Err("a stream image with no target".into());
     };
     let unwarps = eyes.map(|view| view.foveation.as_ref().map(FoveatedUnwarp::new));
+    draw_color_eyes(
+        importer,
+        &frames,
+        &views,
+        [left, right],
+        [left_target, right_target],
+        &unwarps,
+    )?;
+    left.release()?;
+    right.release()?;
+
+    if let (Some(sw), Some(mv_size), Some(depth_format)) = (
+        views.space_warp,
+        xr_session.space_warp_size(),
+        formats.depth,
+    ) {
+        let mut ctx = SpaceWarpCtx {
+            importer,
+            pass_runner: space_warp_pass,
+            xr_session,
+            mv_size,
+            depth_format,
+        };
+        draw_space_warp_eyes(&mut ctx, stream, &frames, &views, &unwarps, sw)?;
+        stream.prev_held = stream.held.take().zip(stream.views);
+    } else {
+        stream.prev_held = None;
+        stream.space_warp_params = None;
+    }
+    stream.views = Some(views);
+    stream.held = Some(frames);
+    Ok(())
+}
+
+fn draw_color_eyes(
+    importer: &mut ExternalTexture,
+    frames: &ReadyFrames,
+    views: &StreamedViews,
+    eyes: [&EyeTarget; 2],
+    targets: [&Target; 2],
+    unwarps: &[Option<FoveatedUnwarp>; 2],
+) -> Result<(), String> {
     let pass = |target, eye: &EyeTarget, crop: CropRect, view: &StreamedView, unwarp| Pass {
         target,
         size: eye.size,
@@ -352,26 +453,25 @@ fn draw_frame(
         unwarp,
         sharpness: view.super_resolution.map(|sr| sr.sharpness),
     };
-    match &frames {
+    match frames {
         ReadyFrames::Combined(frame) => {
-            // Both eyes' images are drawn from one EGL image of the frame's buffer
             let crop = frame.crop();
             importer.draw(
                 frame.as_hardware_buffer_ptr(),
                 frame.size(),
                 &[
-                    pass(left_target, left, crop, &views.left, unwarps[0].as_ref()),
-                    pass(right_target, right, crop, &views.right, unwarps[1].as_ref()),
+                    pass(targets[0], eyes[0], crop, &views.left, unwarps[0].as_ref()),
+                    pass(targets[1], eyes[1], crop, &views.right, unwarps[1].as_ref()),
                 ],
-            )?;
+            )
         }
         ReadyFrames::Stereo([left_frame, right_frame]) => {
             importer.draw(
                 left_frame.as_hardware_buffer_ptr(),
                 left_frame.size(),
                 &[pass(
-                    left_target,
-                    left,
+                    targets[0],
+                    eyes[0],
                     left_frame.crop(),
                     &views.left,
                     unwarps[0].as_ref(),
@@ -381,34 +481,185 @@ fn draw_frame(
                 right_frame.as_hardware_buffer_ptr(),
                 right_frame.size(),
                 &[pass(
-                    right_target,
-                    right,
+                    targets[1],
+                    eyes[1],
                     right_frame.crop(),
                     &views.right,
                     unwarps[1].as_ref(),
                 )],
-            )?;
+            )
         }
     }
-    left.release()?;
-    right.release()?;
-    stream.views = Some(views);
-    stream.held = Some(frames);
+}
+
+struct SpaceWarpCtx<'a> {
+    importer: &'a ExternalTexture,
+    pass_runner: &'a mut SpaceWarpPass,
+    xr_session: &'a XrSession,
+    mv_size: (u32, u32),
+    depth_format: u32,
+}
+
+fn draw_space_warp_eyes(
+    ctx: &mut SpaceWarpCtx<'_>,
+    stream: &mut Stream,
+    frames: &ReadyFrames,
+    views: &StreamedViews,
+    unwarps: &[Option<FoveatedUnwarp>; 2],
+    sw: SpaceWarp,
+) -> Result<(), String> {
+    for slot in &mut stream.space_warp_eyes {
+        if slot.as_ref().is_none_or(|eye| eye.size != ctx.mv_size) {
+            if let Some(old) = slot.take() {
+                for target in old.targets {
+                    SpaceWarpPass::delete_target(ctx.importer, target);
+                }
+            }
+            *slot = Some(make_space_warp_eye(
+                ctx.importer,
+                ctx.xr_session,
+                ctx.mv_size,
+                ctx.depth_format,
+            )?);
+        }
+    }
+    let [Some(sw_l), Some(sw_r)] = &mut stream.space_warp_eyes else {
+        return Ok(());
+    };
+    let idx_l = sw_l.acquire()?;
+    let idx_r = sw_r.acquire()?;
+    let (Some(target_l), Some(target_r)) = (sw_l.targets.get(idx_l), sw_r.targets.get(idx_r))
+    else {
+        return Err("SpaceWarp image with no target".into());
+    };
+    let prev = stream.prev_held.as_ref().filter(|_| !sw.skip_frame);
+    let effective = run_motion_pass(ctx, prev, frames, views, [target_l, target_r], unwarps, sw)?;
+    sw_l.release()?;
+    sw_r.release()?;
+    stream.space_warp_params = Some(effective);
     Ok(())
 }
 
-fn make_eye(
-    importer: &ExternalTexture,
-    format: u32,
+fn motion_pass_for<'a>(
+    target: &'a MotionTarget,
+    mv_size: (u32, u32),
+    crop: CropRect,
+    view: &StreamedView,
+    prev_view: &StreamedView,
+    unwarp: Option<&'a FoveatedUnwarp>,
+) -> MotionPass<'a> {
+    MotionPass {
+        target,
+        size: mv_size,
+        part: [
+            crop.x + view.rect.x,
+            crop.y + view.rect.y,
+            view.rect.width,
+            view.rect.height,
+        ],
+        unwarp,
+        reproj: reprojection_homography(&prev_view.pose, &prev_view.fov, &view.pose, &view.fov),
+    }
+}
+
+fn run_motion_pass(
+    ctx: &mut SpaceWarpCtx<'_>,
+    prev: Option<&(ReadyFrames, StreamedViews)>,
+    frames: &ReadyFrames,
+    views: &StreamedViews,
+    targets: [&MotionTarget; 2],
+    unwarps: &[Option<FoveatedUnwarp>; 2],
+    sw: SpaceWarp,
+) -> Result<SpaceWarp, String> {
+    match (prev, frames) {
+        (
+            Some((ReadyFrames::Combined(prev_frame), prev_views)),
+            ReadyFrames::Combined(curr_frame),
+        ) => {
+            let crop = curr_frame.crop();
+            let left = motion_pass_for(
+                targets[0],
+                ctx.mv_size,
+                crop,
+                &views.left,
+                &prev_views.left,
+                unwarps[0].as_ref(),
+            );
+            let right = motion_pass_for(
+                targets[1],
+                ctx.mv_size,
+                crop,
+                &views.right,
+                &prev_views.right,
+                unwarps[1].as_ref(),
+            );
+            ctx.pass_runner.draw(
+                ctx.importer,
+                curr_frame.as_hardware_buffer_ptr(),
+                curr_frame.size(),
+                prev_frame.as_hardware_buffer_ptr(),
+                &[left, right],
+            )?;
+            Ok(sw)
+        }
+        (
+            Some((ReadyFrames::Stereo([prev_l, prev_r]), prev_views)),
+            ReadyFrames::Stereo([curr_l, curr_r]),
+        ) => {
+            let left = motion_pass_for(
+                targets[0],
+                ctx.mv_size,
+                curr_l.crop(),
+                &views.left,
+                &prev_views.left,
+                unwarps[0].as_ref(),
+            );
+            ctx.pass_runner.draw(
+                ctx.importer,
+                curr_l.as_hardware_buffer_ptr(),
+                curr_l.size(),
+                prev_l.as_hardware_buffer_ptr(),
+                &[left],
+            )?;
+            let right = motion_pass_for(
+                targets[1],
+                ctx.mv_size,
+                curr_r.crop(),
+                &views.right,
+                &prev_views.right,
+                unwarps[1].as_ref(),
+            );
+            ctx.pass_runner.draw(
+                ctx.importer,
+                curr_r.as_hardware_buffer_ptr(),
+                curr_r.size(),
+                prev_r.as_hardware_buffer_ptr(),
+                &[right],
+            )?;
+            Ok(sw)
+        }
+        _ => {
+            SpaceWarpPass::clear(ctx.importer, targets[0], ctx.mv_size);
+            SpaceWarpPass::clear(ctx.importer, targets[1], ctx.mv_size);
+            Ok(SpaceWarp {
+                skip_frame: true,
+                ..sw
+            })
+        }
+    }
+}
+
+fn create_swapchain(
     xr_session: &XrSession,
+    format: u32,
+    usage_flags: xr::SwapchainUsageFlags,
     size: (u32, u32),
-) -> Result<EyeTarget, String> {
-    let swapchain = xr_session
+) -> Result<xr::Swapchain<Api>, String> {
+    xr_session
         .session
         .create_swapchain(&xr::SwapchainCreateInfo {
             create_flags: xr::SwapchainCreateFlags::EMPTY,
-            usage_flags: xr::SwapchainUsageFlags::COLOR_ATTACHMENT
-                | xr::SwapchainUsageFlags::SAMPLED,
+            usage_flags,
             format,
             sample_count: 1,
             width: size.0,
@@ -417,7 +668,21 @@ fn make_eye(
             array_size: 1,
             mip_count: 1,
         })
-        .map_err(|error| format!("OpenXR stream swapchain of {size:?}: {error}"))?;
+        .map_err(|error| format!("OpenXR stream swapchain of {size:?}: {error}"))
+}
+
+fn make_eye(
+    importer: &ExternalTexture,
+    format: u32,
+    xr_session: &XrSession,
+    size: (u32, u32),
+) -> Result<EyeTarget, String> {
+    let swapchain = create_swapchain(
+        xr_session,
+        format,
+        xr::SwapchainUsageFlags::COLOR_ATTACHMENT | xr::SwapchainUsageFlags::SAMPLED,
+        size,
+    )?;
     let targets = swapchain
         .enumerate_images()
         .map_err(|error| format!("OpenXR stream swapchain images: {error}"))?
@@ -432,9 +697,48 @@ fn make_eye(
     })
 }
 
+fn make_space_warp_eye(
+    importer: &ExternalTexture,
+    xr_session: &XrSession,
+    size: (u32, u32),
+    depth_format: u32,
+) -> Result<SpaceWarpEye, String> {
+    let motion = create_swapchain(
+        xr_session,
+        MOTION_VECTOR_FORMAT,
+        xr::SwapchainUsageFlags::COLOR_ATTACHMENT | xr::SwapchainUsageFlags::SAMPLED,
+        size,
+    )?;
+    let depth = create_swapchain(
+        xr_session,
+        depth_format,
+        xr::SwapchainUsageFlags::DEPTH_STENCIL_ATTACHMENT | xr::SwapchainUsageFlags::SAMPLED,
+        size,
+    )?;
+    let motion_names = motion
+        .enumerate_images()
+        .map_err(|error| format!("SpaceWarp motion swapchain images: {error}"))?;
+    let depth_names = depth
+        .enumerate_images()
+        .map_err(|error| format!("SpaceWarp depth swapchain images: {error}"))?;
+    let depth_count = depth_names.len();
+    let mut targets = Vec::with_capacity(motion_names.len() * depth_count);
+    for &m in &motion_names {
+        for &d in &depth_names {
+            targets.push(SpaceWarpPass::target(importer, m, d)?);
+        }
+    }
+    Ok(SpaceWarpEye {
+        motion,
+        depth,
+        size,
+        depth_count,
+        targets,
+        shown: false,
+    })
+}
+
 impl EyeTarget {
-    // Takes the swapchain's next image and returns its index, once the compositor is done with
-    // it.
     fn acquire(&mut self) -> Result<usize, String> {
         let index = self
             .swapchain
@@ -446,7 +750,6 @@ impl EyeTarget {
         Ok(index as usize)
     }
 
-    // Hands the image that `acquire` took to the compositor.
     fn release(&mut self) -> Result<(), String> {
         self.swapchain
             .release_image()
@@ -456,12 +759,54 @@ impl EyeTarget {
     }
 }
 
-fn projection_eye<'a>(eye: &'a EyeTarget, view: &StreamedView) -> ProjectionEye<'a> {
+impl SpaceWarpEye {
+    fn acquire(&mut self) -> Result<usize, String> {
+        let m = self
+            .motion
+            .acquire_image()
+            .map_err(|error| format!("SpaceWarp motion acquire: {error}"))?;
+        self.motion
+            .wait_image(xr::Duration::INFINITE)
+            .map_err(|error| format!("SpaceWarp motion wait: {error}"))?;
+        let d = self
+            .depth
+            .acquire_image()
+            .map_err(|error| format!("SpaceWarp depth acquire: {error}"))?;
+        self.depth
+            .wait_image(xr::Duration::INFINITE)
+            .map_err(|error| format!("SpaceWarp depth wait: {error}"))?;
+        Ok((m as usize) * self.depth_count + (d as usize))
+    }
+
+    fn release(&mut self) -> Result<(), String> {
+        self.motion
+            .release_image()
+            .map_err(|error| format!("SpaceWarp motion release: {error}"))?;
+        self.depth
+            .release_image()
+            .map_err(|error| format!("SpaceWarp depth release: {error}"))?;
+        self.shown = true;
+        Ok(())
+    }
+}
+
+fn projection_eye<'a>(
+    eye: &'a EyeTarget,
+    view: &StreamedView,
+    space_warp: Option<(&'a SpaceWarpEye, SpaceWarp)>,
+) -> ProjectionEye<'a> {
     ProjectionEye {
         swapchain: &eye.swapchain,
         size: eye.size,
+        rect: None,
         pose: view.pose,
         fov: view.fov,
         depth: None,
+        space_warp: space_warp.map(|(sw, params)| EyeSpaceWarp {
+            motion_swapchain: &sw.motion,
+            depth_swapchain: &sw.depth,
+            size: sw.size,
+            params,
+        }),
     }
 }

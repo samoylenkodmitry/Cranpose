@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use cranpose::CropRect;
 
-use crate::{FieldOfView, FoveatedEncoding, Pose, SuperResolution};
+use crate::{FieldOfView, FoveatedEncoding, Pose, SpaceWarp, SuperResolution};
 
 #[cfg_attr(
     all(target_arch = "wasm32", not(test)),
@@ -52,6 +52,9 @@ pub struct StreamedViews {
     /// the display time of the frame that it submits. Frames with no target follow the newest
     /// frame.
     pub target_display_time: Option<Duration>,
+    /// Optional OpenXR Application SpaceWarp (`XR_FB_space_warp`) parameters for this frame, or
+    /// `None` when SpaceWarp is inactive.
+    pub space_warp: Option<SpaceWarp>,
 }
 
 impl StreamedViews {
@@ -82,9 +85,14 @@ impl StreamedViews {
         left_picture: (u32, u32),
         right_picture: (u32, u32),
     ) -> Result<Self, &'static str> {
+        let space_warp = match self.space_warp {
+            Some(sw) => Some(sw.checked()?),
+            None => None,
+        };
         Ok(Self {
             left: self.left.checked(left_picture)?,
             right: self.right.checked(right_picture)?,
+            space_warp,
             ..self
         })
     }

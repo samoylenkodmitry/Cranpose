@@ -39,6 +39,8 @@ pub(crate) struct Runtime {
     // Whether the instance has the extension that gives the runtime's models of the controllers
     // (`XR_FB_render_model`)
     pub(crate) render_models: bool,
+    // Recommended motion-vector swapchain size reported by `XR_FB_space_warp`, if supported.
+    pub(crate) space_warp_size: Option<(u32, u32)>,
 }
 
 impl Runtime {
@@ -125,6 +127,12 @@ impl Runtime {
         log::info!(
             "cranpose xr: the runtime lists {spatial_listed:?}; asked for {spatial_request:?}; anchors and planes {spatial:?}"
         );
+        let space_warp_size = query_space_warp_size(&instance, system, extensions.fb_space_warp);
+        log::info!(
+            "cranpose xr: space warp extension {} (motion vector size {:?})",
+            extensions.fb_space_warp,
+            space_warp_size
+        );
         Ok(Self {
             instance,
             system,
@@ -140,6 +148,7 @@ impl Runtime {
             },
             spatial,
             render_models: extensions.fb_render_model,
+            space_warp_size,
         })
     }
 }
@@ -157,6 +166,8 @@ fn wanted_extensions(available: &xr::ExtensionSet) -> xr::ExtensionSet {
     extensions.fb_composition_layer_settings = available.fb_composition_layer_settings;
     // The room around the panels shows through a passthrough layer
     extensions.fb_passthrough = available.fb_passthrough;
+    // Application SpaceWarp synthesizes intermediate frames from motion vectors and depth
+    extensions.fb_space_warp = available.fb_space_warp;
     // The runtime's times on the platform's monotonic clock
     #[cfg(unix)]
     {
@@ -207,4 +218,32 @@ fn log_runtime(instance: &xr::Instance, system: xr::SystemId) {
         ),
         Err(error) => log::warn!("cranpose xr: system properties: {error}"),
     }
+}
+
+fn query_space_warp_size(
+    instance: &xr::Instance,
+    system: xr::SystemId,
+    enabled: bool,
+) -> Option<(u32, u32)> {
+    if !enabled {
+        return None;
+    }
+    let mut props = xr::sys::SystemSpaceWarpPropertiesFB {
+        ty: xr::sys::SystemSpaceWarpPropertiesFB::TYPE,
+        next: std::ptr::null_mut(),
+        recommended_motion_vector_image_rect_width: 0,
+        recommended_motion_vector_image_rect_height: 0,
+    };
+    // SAFETY: `XR_FB_space_warp` is enabled on `instance`, and `props` is initialized with its type.
+    let result =
+        unsafe { tracking::fetch(instance, system, std::ptr::from_mut(&mut props).cast()) };
+    if result != xr::sys::Result::SUCCESS {
+        log::warn!("cranpose xr: space warp properties query failed: {result:?}");
+        return None;
+    }
+    let size = (
+        props.recommended_motion_vector_image_rect_width,
+        props.recommended_motion_vector_image_rect_height,
+    );
+    (size.0 > 0 && size.1 > 0).then_some(size)
 }

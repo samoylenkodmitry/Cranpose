@@ -127,5 +127,6 @@ pub(crate) fn views(index: u64, base: Duration) -> StreamedViews {
         left: eye(-0.032, 0, false),
         right: eye(0.032, EYE, true),
         target_display_time: Some(target_display_time(base, index)),
+        space_warp: None,
     }
 }
