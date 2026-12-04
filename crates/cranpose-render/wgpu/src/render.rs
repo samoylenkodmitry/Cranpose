@@ -22,8 +22,8 @@ use crate::{
     fixed_pipeline::{FixedPipeline, FixedPipelineJob},
     frame::{FrameExecutor, Held, ImageContent, Repaint, StageSideScratch},
     frame_graph::{
-        BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy,
-        UploadAllocatorSpec, UploadMode, WgpuFrameGraph, WgpuFrameGraphExecutor,
+        BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, UploadAllocatorSpec,
+        UploadMode, WgpuFrameGraph, WgpuFrameGraphExecutor,
     },
     frame_packet::{CancelReason, FramePacket, FrameSceneStorage, PresentOutcome, RenderReturns},
     geometry::{
@@ -691,19 +691,7 @@ impl GpuRenderer {
             TEXT_GLYPH_ATLAS_MIN_SIZE,
         );
 
-        if cranpose_core::DIAGNOSTICS.glass_material_folds.equals("1") {
-            cranpose_ui_graphics::set_glass_material_folds(true);
-        } else if cranpose_core::DIAGNOSTICS.glass_material_folds.equals("0") {
-            cranpose_ui_graphics::set_glass_material_folds(false);
-        }
-        log::info!(
-            "[gpu-init] liquid glass material folds {}",
-            if cranpose_ui_graphics::glass_material_folds_enabled() {
-                "on: a pipeline per material's feature set"
-            } else {
-                "off: one pipeline per blend mode"
-            }
-        );
+        landings::configure_glass_material_folds();
 
         #[cfg(not(target_arch = "wasm32"))]
         let crate::pipeline_disk_cache::Loaded {
@@ -731,8 +719,13 @@ impl GpuRenderer {
         );
 
         let effects_started = Instant::now();
-        let pipeline_compiler =
-            PipelineCompiler::for_compilation(pipeline_compilation, adapter_backend);
+        let pipeline_compiler = PipelineCompiler::for_renderer(
+            pipeline_compilation,
+            adapter_backend,
+            &device,
+            #[cfg(target_arch = "wasm32")]
+            init.pending_build_work,
+        );
         let depth_gate = crate::depth_gate::DepthGate::new(
             crate::draw_pass::lays_interiors_first(adapter_backend),
             pipeline_compiler.is_active(),
@@ -868,6 +861,8 @@ impl GpuRenderer {
         };
         #[cfg(not(target_arch = "wasm32"))]
         renderer.warm_first_screen(&records, first_screen_pipelines);
+        #[cfg(target_arch = "wasm32")]
+        renderer.warm_web_base_pipelines();
         renderer.warm_requested_shaders();
         let ready_ms = instant_ms(construction_started, Instant::now());
         log::info!(
@@ -1020,6 +1015,12 @@ impl GpuRenderer {
                 );
             }
         });
+        #[cfg(target_arch = "wasm32")]
+        if self.pipelines.adapter_backend == wgpu::Backend::Gl
+            && (!records.shapes.is_empty() || !records.fixed.is_empty())
+        {
+            self.pipelines.compiler.note_unread_links();
+        }
     }
 
     /// See [`crate::WgpuRenderer::first_screen_recorded`].
@@ -1593,6 +1594,7 @@ impl GpuRenderer {
     ) -> Result<bool, String> {
         #[cfg(target_arch = "wasm32")]
         let graph_start = Instant::now();
+        let prev_scene_update = self.drawn_scene_update;
         let scene_motion =
             packet.scene_motion(self.drawn_scene_update.replace(packet.scene_update));
         let clear = packet.clear_color();
@@ -1618,33 +1620,11 @@ impl GpuRenderer {
         let (result, submitted) = self.execute_frame_graph(submit, draw, &page, output);
 
         #[cfg(target_arch = "wasm32")]
-        let (result, submitted) = {
-            let (result, execution) = {
-                let mut frame_encoder = submit.begin(Some("Renderer Frame Encoder"));
-                let initial_pass_count = frame_encoder.recorded_pass_count();
-                let result = self.encode_frame(&mut frame_encoder, draw, Rc::clone(&page), output);
-                let execution =
-                    if result.is_ok() && frame_encoder.recorded_pass_count() > initial_pass_count {
-                        Some(frame_encoder.finish())
-                    } else {
-                        None
-                    };
-                (result, execution)
-            };
-            let after_execute = Instant::now();
-            if let Some(total_ms) = should_log_wgpu_render_stage(graph_start, after_execute) {
-                log::warn!("[wgpu-render-stage:graph] total_ms={total_ms:.2}",);
-            }
-            if let Some(execution) = &execution {
-                self.frame_stats.record_command_stats(execution.stats);
-                self.pipelines.compiler.watch_paced_landing(&self.queue);
-            } else {
-                self.pipelines
-                    .compiler
-                    .watch_paced_landing_unsubmitted(&self.device, &self.queue);
-            }
-            (result, execution.is_some())
-        };
+        let (result, submitted) =
+            self.execute_frame_graph_web(submit, draw, &page, output, graph_start);
+        if self.pipelines.is_holding_frame() {
+            self.drawn_scene_update = prev_scene_update;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if submitted {
             self.pipelines.recorder.note_frame_drawn();
@@ -1702,9 +1682,6 @@ impl GpuRenderer {
         }
     }
 
-    /// Records the frame: the root and overlay layer scenes into the frame's
-    /// target, the output conversion when the target is not the presented
-    /// image, and the viewport uniforms the recorded passes claimed.
     fn encode_frame<C: FrameCommandRecorder>(
         &mut self,
         recorder: &mut C,
@@ -1713,48 +1690,26 @@ impl GpuRenderer {
         output: OutputStep<'_>,
     ) -> Result<(), String> {
         let scene_motion = draw.scene_motion;
-        FrameExecutor::new(self, recorder).render_frame(
-            draw.root,
-            draw.overlay,
-            page,
-            draw.root_scale,
-            wgpu::LoadOp::Clear(draw.clear),
-            draw.repaint,
-        )?;
-        match output {
-            OutputStep::None => {}
-            OutputStep::Convert {
-                view: output_view,
-                bind_group,
-                mode,
-            } => {
-                match mode {
-                    OutputMode::Display => &self.output_converter,
-                    OutputMode::Screenshot => &self.screenshot_converter,
-                }
-                .encode(
-                    &self.device,
-                    recorder,
-                    output_view,
-                    bind_group,
-                    self.pipelines.adapter_backend,
-                    &self.pipelines.recorder,
-                );
-                recorder.record_pass();
-            }
-            OutputStep::Copy { from, to } => {
-                recorder.copy_texture_region(TextureRegionCopy {
-                    source: from,
-                    source_origin: [0, 0],
-                    dest: to,
-                    dest_origin: [0, 0],
-                    size: [to.width, to.height],
-                });
-                // The image takes the copy even when the frame drew nothing.
-                recorder.record_pass();
-            }
+        let scene_page = crate::scene_pass::ScenePage {
+            scale: draw.root_scale,
+            offset: [0.0, 0.0],
+            size: (page.width, page.height),
+        };
+        self.prepare_scene_pipelines(draw.root, draw.overlay, scene_page);
+        if !self.pipelines.is_holding_frame() {
+            FrameExecutor::new(self, recorder).render_frame(
+                draw.root,
+                draw.overlay,
+                page,
+                draw.root_scale,
+                wgpu::LoadOp::Clear(draw.clear),
+                draw.repaint,
+            )?;
         }
-        self.stage_frame_uploads(recorder);
+        self.encode_output_step(recorder, output);
+        if !self.pipelines.is_holding_frame() {
+            self.stage_frame_uploads(recorder);
+        }
         self.depth_gate.end_frame();
         self.pipelines.end_frame(scene_motion);
         self.viewport_uniforms.uploads.finish_frame();
@@ -2453,12 +2408,14 @@ mod glyph_atlas;
 mod landings;
 mod renderer_pipelines;
 pub(crate) mod transparent_sources;
+#[cfg(not(target_arch = "wasm32"))]
+use landings::FixedWarmUp;
+#[cfg(not(target_arch = "wasm32"))]
+use renderer_pipelines::MESH_FALLBACK_PIPELINES;
 use renderer_pipelines::{
     FixedDraw, GLYPH_ATLAS_PIPELINES, IMAGE_DST_OUT_PIPELINES, IMAGE_SRC_OVER_PIPELINES,
     RRECT_SHADOW_PIPELINES, RendererPipelines, StandIns,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use renderer_pipelines::{FixedWarmUp, MESH_FALLBACK_PIPELINES};
 mod draw_space;
 mod interior_run_draws;
 pub(crate) use interior_run_draws::interior_run_draws;

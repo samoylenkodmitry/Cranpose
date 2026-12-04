@@ -3,14 +3,17 @@ use std::sync::{Arc, OnceLock};
 use web_time::Instant;
 
 use crate::{
-    pipeline_compiler::{CompileLane, CompilerSend, CompilerSync, DemandSlot, PipelineCompiler},
+    pipeline_compiler::{
+        CompileLane, CompilerSend, CompilerSync, DemandSlot, PipelineCompiler, QueuedDemand,
+        QueuedWarmUp,
+    },
     pipeline_recorder::PipelineRecorder,
 };
 
-/// A GPU resource created once, by whichever thread asks first: a job
-/// queued on the background compiler, or the frame that needs it. A frame
-/// arriving while that job is under way waits for that one creation rather
-/// than starting a second.
+// A GPU resource created once, by whichever thread asks first: a job queued on
+// the background compiler, or the frame that needs it. A frame arriving while
+// that job is under way waits for that one creation rather than starting a
+// second.
 pub(crate) struct LazyGpuResource<T> {
     label: &'static str,
     value: Arc<OnceLock<T>>,
@@ -40,12 +43,20 @@ impl<T> LazyGpuResource<T> {
         self.demand.touch(compiler.current_frame());
     }
 
-    pub(crate) fn try_queue_demand(&self) -> bool {
-        self.demand.try_queue()
+    pub(crate) fn try_queue_demand(&self) -> Option<QueuedDemand> {
+        self.demand.try_queue_demand()
+    }
+
+    pub(crate) fn try_queue_warm_up(&self) -> Option<QueuedWarmUp> {
+        self.demand.try_queue_warm_up()
     }
 
     pub(crate) fn is_demand_queued(&self) -> bool {
         self.demand.is_queued()
+    }
+
+    pub(crate) fn is_warmed(&self) -> bool {
+        self.demand.is_warmed()
     }
 
     pub(crate) fn get_or_init(&self, backend: wgpu::Backend, create: impl FnOnce() -> T) -> &T {
@@ -66,13 +77,10 @@ impl<T> LazyGpuResource<T> {
         self.value.get()
     }
 
-    /// The resource while it is still being built, for whoever waits for it
-    /// to land.
+    // The resource while it is still being built, for whoever waits for it to
+    // land.
     pub(crate) fn pending(&self) -> Pending<T> {
-        Pending {
-            value: Arc::clone(&self.value),
-            demand: self.demand.clone(),
-        }
+        Pending::tracked(Arc::clone(&self.value), self.demand.clone())
     }
 
     pub(crate) fn for_draw(
@@ -92,29 +100,34 @@ impl<T> LazyGpuResource<T> {
     }
 }
 
-/// A resource a compiler thread or a later frame builds, which a caller
-/// waits for without blocking on it.
+// A resource a compiler thread or a later frame builds, which a caller waits
+// for without blocking on it.
 pub(crate) struct Pending<T> {
     pub(crate) value: Arc<OnceLock<T>>,
-    pub(crate) demand: DemandSlot,
+    pub(crate) demand: Option<DemandSlot>,
 }
 
 impl<T> Pending<T> {
-    pub(crate) fn untracked(value: Arc<OnceLock<T>>) -> Self {
+    pub(crate) fn from_parts(value: Arc<OnceLock<T>>, demand: Option<DemandSlot>) -> Self {
+        Self { value, demand }
+    }
+
+    pub(crate) fn tracked(value: Arc<OnceLock<T>>, demand: DemandSlot) -> Self {
         Self {
             value,
-            demand: DemandSlot::default(),
+            demand: Some(demand),
         }
     }
 
-    /// Whether the resource is built.
+    // Whether the resource is built.
     pub(crate) fn landed(&self) -> bool {
         self.value.get().is_some()
     }
 }
 
 impl<T: CompilerSend + CompilerSync + 'static> LazyGpuResource<T> {
-    /// Queues the creation on `lane` of the background compiler.
+    // Queues the creation on `lane` of the background compiler unless already
+    // built or queued on that lane.
     pub(crate) fn queue(
         &self,
         compiler: &PipelineCompiler,
@@ -122,17 +135,73 @@ impl<T: CompilerSend + CompilerSync + 'static> LazyGpuResource<T> {
         backend: wgpu::Backend,
         create: impl FnOnce() -> T + CompilerSend + 'static,
     ) {
-        let resource = self.clone();
-        if lane == CompileLane::Demanded {
-            self.touch_demand(compiler);
-            compiler.enqueue_demanded(self.demand.clone(), move || {
-                resource.get_or_init(backend, create);
-            });
-        } else {
-            compiler.enqueue(lane, move || {
-                resource.get_or_init(backend, create);
-            });
+        self.queue_lazy(compiler, lane, backend, || create);
+    }
+
+    // Like `queue`, building the job closure only when a queue slot is
+    // actually acquired.
+    pub(crate) fn queue_lazy<J>(
+        &self,
+        compiler: &PipelineCompiler,
+        lane: CompileLane,
+        backend: wgpu::Backend,
+        make_create: impl FnOnce() -> J,
+    ) where
+        J: FnOnce() -> T + CompilerSend + 'static,
+    {
+        if self.value.get().is_some() {
+            return;
         }
+        match lane {
+            CompileLane::Required | CompileLane::Demanded => {
+                self.touch_demand(compiler);
+                let Some(guard) = self.try_queue_demand() else {
+                    if lane == CompileLane::Required {
+                        compiler.promote_required(&self.demand);
+                    }
+                    return;
+                };
+                let create = make_create();
+                let resource = self.clone();
+                let run = move || {
+                    resource.get_or_init(backend, create);
+                };
+                if lane == CompileLane::Required {
+                    compiler.enqueue_required(guard, run);
+                } else {
+                    compiler.enqueue_demanded(guard, run);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            CompileLane::StandIn => {
+                if let Some(guard) = self.try_queue_demand() {
+                    self.enqueue_guarded(compiler, lane, backend, guard, make_create());
+                }
+            }
+            CompileLane::WarmUp | CompileLane::Later => {
+                if let Some(guard) = self.try_queue_warm_up() {
+                    self.enqueue_guarded(compiler, lane, backend, guard, make_create());
+                }
+            }
+        }
+    }
+
+    fn enqueue_guarded<G, F>(
+        &self,
+        compiler: &PipelineCompiler,
+        lane: CompileLane,
+        backend: wgpu::Backend,
+        guard: G,
+        create: F,
+    ) where
+        G: CompilerSend + 'static,
+        F: FnOnce() -> T + CompilerSend + 'static,
+    {
+        let resource = self.clone();
+        compiler.enqueue(lane, move || {
+            let _guard = guard;
+            resource.get_or_init(backend, create);
+        });
     }
 }
 

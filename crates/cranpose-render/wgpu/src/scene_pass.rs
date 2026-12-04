@@ -601,14 +601,14 @@ impl ScenePass {
         index
     }
 
-    /// The pipelines of a shaded surface noted during the current frame.
     pub(crate) fn shaded_at(&self, index: usize) -> Option<&ShadedShader> {
         self.shaded.get(index)
     }
 
-    /// Drops the buffers of meshes no recent frame drew, the pipelines of
-    /// volume shaders nobody holds, and the shadow map once no recent frame
-    /// cast shadows.
+    pub(crate) fn clear_unsubmitted_meshes(&mut self) {
+        self.meshes.clear();
+    }
+
     pub(crate) fn end_frame(&mut self) {
         self.meshes.end_frame();
         self.scratch_vertices.end_frame();
@@ -798,10 +798,13 @@ pub(crate) fn warm_solid_soft_shaded(
     if !compiler.takes_warm_ups()
         || masked.resource().get().is_some()
         || direct.resource().get().is_some()
-        || masked.mark_warmed()
+        || masked.resource().is_demand_queued()
     {
         return;
     }
+    let Some(guard) = masked.resource().try_queue_warm_up() else {
+        return;
+    };
     let device = Arc::clone(device);
     let masked_layout = parts.soft_mask(&device).shaded_layout.clone();
     let direct_layout = parts.shaded_layout.clone();
@@ -810,6 +813,7 @@ pub(crate) fn warm_solid_soft_shaded(
     let masked_res = masked.resource().clone();
     let direct_res = direct.resource().clone();
     compiler.enqueue(crate::pipeline_compiler::CompileLane::WarmUp, move || {
+        let _guard = guard;
         let Some(source) = source else {
             return;
         };
@@ -963,11 +967,7 @@ fn create_scene_pipeline(
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: size_of::<SceneVertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x3,
-                        1 => Float32x3,
-                        2 => Float32x2
-                    ],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
                 })],
             },
             fragment: Some(wgpu::FragmentState {

@@ -107,10 +107,12 @@ impl BlurPipelines {
     }
 
     pub(super) fn ready(&self, device: &wgpu::Device, pipeline: BlurPipeline) -> bool {
-        self.resource(pipeline)
-            .ready_or_queue(&self.compiler, self.adapter_backend, || {
-                self.job(device, pipeline)
-            })
+        self.resource(pipeline).ready_or_queue(
+            CompileLane::Demanded,
+            &self.compiler,
+            self.adapter_backend,
+            || self.job(device, pipeline),
+        )
     }
 
     pub(super) fn resource(&self, pipeline: BlurPipeline) -> &FixedPipeline {

@@ -125,10 +125,10 @@ impl ArcTrigFill {
 
     pub(crate) fn warm(&self, compiler: &PipelineCompiler) {
         let builder = self.builder.clone();
-        let pipeline = self.pipeline.clone();
-        compiler.enqueue(CompileLane::WarmUp, move || {
-            pipeline.get_or_init(builder.backend, || builder.build());
-        });
+        self.pipeline
+            .queue(compiler, CompileLane::WarmUp, builder.backend, move || {
+                builder.build()
+            });
     }
 
     fn pipeline(&self) -> &wgpu::ComputePipeline {

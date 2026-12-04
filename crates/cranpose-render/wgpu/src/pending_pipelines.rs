@@ -43,6 +43,9 @@ pub(crate) struct StandIns {
     pub(crate) deferrals: Cell<u64>,
     // pending pipelines recorded during the current frame
     pending: RefCell<Vec<PendingPipeline>>,
+    // required non-effect pipelines missing from the current frame; while any
+    // remain unready, presentation is held so visible pixels never degrade.
+    held_required: RefCell<Vec<PendingPipeline>>,
 }
 
 impl StandIns {
@@ -50,6 +53,23 @@ impl StandIns {
         self.drawn.set(self.drawn.get() + 1);
         self.kept.set(true);
         self.pending.borrow_mut().push(dep);
+    }
+
+    pub(crate) fn note_required(&self, dep: PendingPipeline) {
+        self.held_required.borrow_mut().push(dep);
+    }
+
+    pub(crate) fn is_holding_frame(&self) -> bool {
+        !self.held_required.borrow().is_empty()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn required_settled(&self) -> bool {
+        let held = self.held_required.borrow();
+        !held.is_empty()
+            && held
+                .iter()
+                .all(|dep| dep.landed(DeferredFills::Waiting) || dep.was_dropped())
     }
 
     pub(crate) fn note_many(&self, deps: &[PendingPipeline]) {
@@ -65,6 +85,7 @@ impl StandIns {
 
     pub(crate) fn clear_frame_log(&self) {
         self.pending.borrow_mut().clear();
+        self.held_required.borrow_mut().clear();
     }
 
     pub(crate) fn pending_len(&self) -> usize {
@@ -130,12 +151,12 @@ pub(crate) enum PendingKind {
 pub(crate) enum PendingPipeline {
     Pipeline {
         slot: Arc<OnceLock<wgpu::RenderPipeline>>,
-        demand: DemandSlot,
+        demand: Option<DemandSlot>,
         kind: PendingKind,
     },
     Optional {
         slot: Arc<OnceLock<Option<wgpu::RenderPipeline>>>,
-        demand: DemandSlot,
+        demand: Option<DemandSlot>,
         kind: PendingKind,
     },
     // Left out by `FillBudget`; retried once the deferral fires.
@@ -146,6 +167,14 @@ pub(crate) enum PendingPipeline {
 }
 
 impl PendingPipeline {
+    pub(crate) fn from_pending(pending: Pending<wgpu::RenderPipeline>, kind: PendingKind) -> Self {
+        Self::Pipeline {
+            slot: pending.value,
+            demand: pending.demand,
+            kind,
+        }
+    }
+
     pub(crate) fn fixed(pipeline: &FixedPipeline, kind: PendingKind) -> Self {
         let pending = pipeline.pending();
         Self::Pipeline {
@@ -221,19 +250,28 @@ impl PendingPipeline {
 
     pub(crate) fn touch_demand(&self, frame: u64) {
         match self {
-            Self::Pipeline { demand, .. } | Self::Optional { demand, .. } => {
-                if demand.is_queued() {
-                    demand.touch(frame);
-                }
+            Self::Pipeline {
+                demand: Some(demand),
+                ..
             }
-            Self::DeferredFill | Self::AnyLanding => {}
+            | Self::Optional {
+                demand: Some(demand),
+                ..
+            } if demand.is_queued() => {
+                demand.touch(frame);
+            }
+            _ => {}
         }
     }
 
     pub(crate) fn was_dropped(&self) -> bool {
         match self {
-            Self::Pipeline { slot, demand, .. } => slot.get().is_none() && demand.was_dropped(),
-            Self::Optional { slot, demand, .. } => slot.get().is_none() && demand.was_dropped(),
+            Self::Pipeline { slot, demand, .. } => {
+                slot.get().is_none() && demand.as_ref().is_some_and(DemandSlot::was_dropped)
+            }
+            Self::Optional { slot, demand, .. } => {
+                slot.get().is_none() && demand.as_ref().is_some_and(DemandSlot::was_dropped)
+            }
             Self::DeferredFill | Self::AnyLanding => false,
         }
     }

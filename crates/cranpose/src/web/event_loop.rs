@@ -695,20 +695,48 @@ pub async fn run(
         presenter.present_if_needed(&app, update_result, frame_started_at);
 
         frame_running.set(false);
-        let frame_driver = WebPlatformFrameDriver {
-            frame_timer: &frame_timer,
-            frame_pending: &frame_pending,
-            render_loop: &render_loop_for_deadline,
-        };
-        let schedule = app.borrow().schedule_platform_frame(&frame_driver);
-        release_kept_copy_when_idle(&app, schedule);
-        frame_driver.also_wake_at(schedule, accessibility.borrow().sync_wake());
-        idle_work.queue_after_frame(frame_started_at, schedule);
+        finish_frame_schedule(
+            &app,
+            &frame_timer,
+            &frame_pending,
+            &render_loop_for_deadline,
+            &accessibility,
+            &idle_work,
+            frame_started_at,
+        );
     }) as Box<dyn FnMut()>));
 
     request_frame();
 
     Ok(())
+}
+
+fn finish_frame_schedule(
+    app: &RefCell<AppShell<WebRenderer>>,
+    frame_timer: &Rc<WebFrameTimer>,
+    frame_pending: &Rc<Cell<bool>>,
+    render_loop: &RenderLoop,
+    accessibility: &RefCell<super::accessibility::WebAccessibilityBridge>,
+    idle_work: &Rc<super::idle_work::IdleWork>,
+    frame_started_at: web_time::Instant,
+) {
+    let frame_driver = WebPlatformFrameDriver {
+        frame_timer,
+        frame_pending,
+        render_loop,
+    };
+    let (schedule, prefetch) = {
+        let app_ref = app.borrow();
+        let prefetch = if app_ref.has_idle_prefetch_work() {
+            super::idle_work::PrefetchWork::Pending
+        } else {
+            super::idle_work::PrefetchWork::Idle
+        };
+        (app_ref.schedule_platform_frame(&frame_driver), prefetch)
+    };
+    release_kept_copy_when_idle(app, schedule);
+    frame_driver.also_wake_at(schedule, accessibility.borrow().sync_wake());
+    idle_work.queue_after_frame(frame_started_at, schedule, prefetch);
 }
 
 // Once the app holds still, the copy of the frame the renderer may keep for

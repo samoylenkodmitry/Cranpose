@@ -119,6 +119,7 @@ mod shadow_blur;
 mod shape_ablation;
 mod shape_mesh_fallback;
 mod shape_pipeline_readiness;
+mod shape_queue_overflow;
 mod shape_variant_parity;
 mod substrate_reference;
 mod surface_atlas;

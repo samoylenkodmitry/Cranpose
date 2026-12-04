@@ -405,7 +405,6 @@ impl ShapePipelineKey {
     /// The flat solid rect fill of a pass without a depth buffer, which
     /// every screen draws: on all 38 demo pages, and in a launch's first
     /// frames, which draw without the depth pre-pass.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) const SOLID_RECT: Self = Self {
         blend_mode: BlendMode::SrcOver,
         tier: RunTier::Arena,
@@ -568,6 +567,18 @@ impl ShapePipelineKey {
             variant: self.variant.universal(),
             turns: ShapeTurns::Mixed,
             ..self
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn rounded_universal(self) -> Self {
+        Self {
+            variant: ShapeVariant {
+                clip: SegmentClip::Rounded,
+                ..self.variant
+            }
+            .universal(),
+            ..self.universal()
         }
     }
 

@@ -4697,7 +4697,7 @@ use surface_atlas::{AtlasPacker, AtlasPlacement, pack_sizes, square_width};
 
 #[path = "frame_composites.rs"]
 mod composites;
-use composites::{composites_nothing, draws_nothing};
+pub(crate) use composites::{composites_nothing, draws_nothing};
 
 #[path = "frame_scene.rs"]
 mod scene_surfaces;

@@ -344,6 +344,12 @@ impl LayerCache {
         self.interim_entries > 0
     }
 
+    pub(crate) fn clear(&mut self) {
+        while let Some((_, entry)) = self.entries.pop_lru() {
+            self.release(entry.retained);
+        }
+    }
+
     pub(crate) fn remove(&mut self, key: &LayerRasterCacheKey) {
         if let Some(entry) = self.entries.pop(key) {
             self.release(entry.retained);

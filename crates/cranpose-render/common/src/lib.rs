@@ -415,22 +415,16 @@ pub trait Renderer {
     fn note_pointer_held(&mut self) {}
 
     /// Runs one step of the pipeline builds that wait for an idle period while
-    /// the app stands still, outside frame execution. Returns whether builds or
-    /// link reads still wait.
-    fn build_while_idle(&mut self) -> bool {
-        false
-    }
-
-    /// Returns whether paced builds or unread links are waiting to run outside
-    /// frame execution, even while the scene is moving.
-    fn has_pending_builds(&self) -> bool {
+    /// the app stands still, outside frame execution, respecting `budget`.
+    /// Returns whether builds or link reads still wait.
+    fn build_while_idle(&mut self, _budget: std::time::Duration) -> bool {
         false
     }
 
     /// Advances one step of paced pipeline compilation or link reading outside
-    /// frame execution after a moving frame has presented. Returns whether work
-    /// remains pending.
-    fn step_moving_builds(&mut self) -> bool {
+    /// frame execution after a moving frame has presented, respecting `budget`.
+    /// Returns whether work remains pending.
+    fn step_moving_builds(&mut self, _budget: std::time::Duration) -> bool {
         false
     }
 

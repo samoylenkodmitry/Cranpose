@@ -89,38 +89,31 @@ pub(super) fn overlay_shaders(
     ]
 }
 
-// What a fixed draw takes: its own pipeline, the instant one while its own
-// compiles, or nothing, when it is left out until its own lands.
 pub(crate) enum FixedDraw<'a> {
     Own(&'a wgpu::RenderPipeline),
     Instant(InstantStandIn<'a>),
     LeftOut,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum MissingPipeline {
+    Fixed,
+    Required,
+}
+
 pub(crate) struct RendererPipelines {
-    // The device, target format and backend every pipeline here builds
-    // for; a job that builds one off the frame holds the device.
     pub(super) device: Arc<wgpu::Device>,
     pub(crate) composition_format: wgpu::TextureFormat,
     pub(crate) adapter_backend: wgpu::Backend,
     pub(crate) pipeline_cache: Option<wgpu::PipelineCache>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) _pipeline_cache_watcher: Option<crate::pipeline_disk_cache::PersistWatcher>,
-    /// The pipelines recent launches of another build drew with, built once
-    /// this renderer's first frame is drawn.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) recent_after_update: Option<Arc<crate::pipeline_records::PipelineRecords>>,
-    /// What this renderer draws with, for the next launches.
     pub(crate) recorder: crate::pipeline_recorder::PipelineRecorder,
-    /// The background compiler, which builds a pass's missing pipelines side
-    /// by side.
     pub(crate) compiler: PipelineCompiler,
-    /// Where the background compiler says a pipeline a placeholder waited
-    /// for landed.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) landing: Option<Arc<crate::pipeline_compiler::Landing>>,
-    // The landings counted when this frame started: on native, the
-    // pipelines the background threads had built.
     pub(crate) built_at_frame_start: u64,
     /// Whether this frame drew a placeholder in place of an effect whose
     /// pipelines were compiling, or left out a draw whose pipeline was.
@@ -307,7 +300,9 @@ impl RendererPipelines {
     /// out until their pipelines land, so they go on the demand lane, ahead
     /// of the shape pipelines, whose draws take fallback triangles.
     pub(crate) fn frame_lane(&self) -> CompileLane {
-        if self.compiler.is_active() {
+        if self.holds_missing_fixed() {
+            CompileLane::Required
+        } else if self.compiler.is_active() {
             CompileLane::Demanded
         } else {
             CompileLane::WarmUp
@@ -355,7 +350,7 @@ impl RendererPipelines {
             self.shape_pipelines
                 .demand_with_interior(key, &mut |pending| awaited.push(pending));
         }
-        let (depth, lane) = (PassDepth::On, CompileLane::Demanded);
+        let (depth, lane) = (PassDepth::On, self.frame_lane());
         let aligned = self.glyph_atlas_pipeline_resource(depth, GlyphQuads::Aligned);
         awaited.extend(
             aligned.prefetch(lane, &self.compiler, self.adapter_backend, || {
@@ -382,8 +377,6 @@ impl RendererPipelines {
         self.recorder.first_screen_records(self.adapter_backend)
     }
 
-    /// One of an app shader's pipelines once built; `None` while `job`
-    /// builds it, which the frame notes, or when the shader does not build.
     pub(super) fn app_shader_pipeline<'p, J>(
         &'p self,
         stats: &FrameStats,
@@ -393,12 +386,13 @@ impl RendererPipelines {
     where
         J: FnOnce() -> Option<wgpu::RenderPipeline> + CompilerSend + 'static,
     {
-        let ready =
-            pipeline.when_ready((&self.recorder, &self.compiler, self.adapter_backend), job);
-        match ready {
+        match pipeline.when_ready((&self.recorder, &self.compiler, self.adapter_backend), job) {
             Some(built) => built.as_ref(),
             None => {
-                self.note_placeholder(stats, PendingPipeline::optional_pending(pipeline.pending()));
+                self.note_required_missing(
+                    stats,
+                    PendingPipeline::optional_pending(pipeline.pending()),
+                );
                 None
             }
         }
@@ -521,7 +515,7 @@ impl RendererPipelines {
                 FixedDraw::Instant(stand_in)
             }
             _ => {
-                self.note_placeholder(stats, PendingPipeline::fixed(own, PendingKind::Image));
+                self.note_fixed_missing(stats, PendingPipeline::fixed(own, PendingKind::Image));
                 FixedDraw::LeftOut
             }
         }
@@ -540,34 +534,34 @@ impl RendererPipelines {
         None
     }
 
-    // When a pass with a depth buffer or not draws its shadows through the
-    // instant pipeline, returns the pending shadow pipeline it stands in for.
     pub(crate) fn shadows_stand_in(&self, depth: PassDepth) -> Option<PendingPipeline> {
         let pipeline = &self.rrect_shadow_pipeline[depth.index()];
         let stand_in = self.instant_stand_in(depth).is_some()
-            && !pipeline.ready_or_queue(&self.compiler, self.adapter_backend, || {
-                self.rrect_shadow_pipeline_job(depth)
-            });
+            && !pipeline.ready_or_queue(
+                self.frame_lane(),
+                &self.compiler,
+                self.adapter_backend,
+                || self.rrect_shadow_pipeline_job(depth),
+            );
         stand_in.then(|| PendingPipeline::fixed(pipeline, PendingKind::RRectShadow))
     }
 
-    // Whether a pass with a depth buffer or not draws its turned glyphs with
-    // their own pipeline, built or in the driver's cache; when it does not,
-    // the pipeline is queued on the demand lane.
     pub(crate) fn turned_glyphs_ready(&self, depth: PassDepth) -> bool {
         self.glyph_atlas_pipeline_resource(depth, GlyphQuads::Turned)
-            .ready_or_queue(&self.compiler, self.adapter_backend, || {
-                self.glyph_atlas_pipeline_job(depth, GlyphQuads::Turned)
-            })
+            .ready_or_queue(
+                self.frame_lane(),
+                &self.compiler,
+                self.adapter_backend,
+                || self.glyph_atlas_pipeline_job(depth, GlyphQuads::Turned),
+            )
     }
 
-    /// `pipeline` for a draw, or `None` while it compiles, noting the draw
-    /// left out (see [`FixedPipeline::when_ready`]).
-    pub(super) fn ready_or_left_out<'a, J>(
+    pub(super) fn ready_or_missing<'a, J>(
         &self,
         stats: &FrameStats,
         pipeline: &'a FixedPipeline,
         kind: PendingKind,
+        policy: MissingPipeline,
         job: impl FnOnce() -> J,
     ) -> Option<&'a wgpu::RenderPipeline>
     where
@@ -575,7 +569,11 @@ impl RendererPipelines {
     {
         let ready = pipeline.when_ready(&self.recorder, &self.compiler, self.adapter_backend, job);
         if ready.is_none() {
-            self.note_placeholder(stats, PendingPipeline::fixed(pipeline, kind));
+            let dep = PendingPipeline::fixed(pipeline, kind);
+            match policy {
+                MissingPipeline::Fixed => self.note_fixed_missing(stats, dep),
+                MissingPipeline::Required => self.note_required_missing(stats, dep),
+            }
         }
         ready
     }
@@ -615,7 +613,7 @@ impl RendererPipelines {
                 .built()
         });
         if ready.is_none() {
-            self.note_placeholder(stats, PendingPipeline::fixed(resource, PendingKind::Glyph));
+            self.note_fixed_missing(stats, PendingPipeline::fixed(resource, PendingKind::Glyph));
         }
         ready
     }
@@ -693,10 +691,11 @@ impl RendererPipelines {
         stats: &FrameStats,
         depth: PassDepth,
     ) -> Option<&wgpu::RenderPipeline> {
-        self.ready_or_left_out(
+        self.ready_or_missing(
             stats,
             &self.rrect_shadow_pipeline[depth.index()],
             PendingKind::RRectShadow,
+            MissingPipeline::Fixed,
             || self.rrect_shadow_pipeline_job(depth),
         )
     }
@@ -763,8 +762,26 @@ impl RendererPipelines {
         }
     }
 
-    /// Notes an effect drawn as its placeholder, or a draw left out, while
-    /// its pipelines compile, and waits for the next one to land.
+    pub(crate) fn is_holding_frame(&self) -> bool {
+        self.stand_ins.is_holding_frame()
+    }
+
+    pub(crate) fn holds_missing_fixed(&self) -> bool {
+        cfg!(target_arch = "wasm32") && self.adapter_backend == wgpu::Backend::Gl
+    }
+
+    pub(crate) fn note_required_missing(&self, stats: &FrameStats, dep: PendingPipeline) {
+        self.stand_ins.note_required(dep.clone());
+        self.note_placeholder(stats, dep);
+    }
+
+    fn note_fixed_missing(&self, stats: &FrameStats, dep: PendingPipeline) {
+        if self.holds_missing_fixed() {
+            self.stand_ins.note_required(dep.clone());
+        }
+        self.note_placeholder(stats, dep);
+    }
+
     pub(crate) fn note_placeholder(&self, stats: &FrameStats, dep: PendingPipeline) {
         stats
             .placeholder_draws
@@ -772,9 +789,6 @@ impl RendererPipelines {
         self.await_landing(dep);
     }
 
-    // Notes a placeholder whose pending pipelines were already recorded
-    // individually (such as an effect waiting on multiple pipelines or a
-    // skipped composite recorded by `EffectRenderer`).
     pub(crate) fn note_placeholder_deps(&self, stats: &FrameStats, deps: &[PendingPipeline]) {
         stats
             .placeholder_draws
@@ -878,7 +892,7 @@ impl RendererPipelines {
     }
 
     pub(super) fn note_shape_placeholder(&self, stats: &FrameStats, key: super::ShapePipelineKey) {
-        self.note_placeholder(stats, self.pending_shape(key));
+        self.note_fixed_missing(stats, self.pending_shape(key));
     }
 
     pub(super) fn note_shape_fallback(&self, stats: &FrameStats, key: super::ShapePipelineKey) {
@@ -890,15 +904,11 @@ impl RendererPipelines {
         self.note_instant(stats, PendingPipeline::fixed(turned, PendingKind::Glyph));
     }
 
-    /// Asks for the frame after the next pipeline lands: this one drew
-    /// something in place of what that pipeline draws.
     fn await_landing(&self, dep: PendingPipeline) {
         self.stand_ins.note(dep);
         self.await_landing_over_stand_ins();
     }
 
-    // Asks for the frame after the next pipeline lands: this frame's image
-    // shows stand-ins, which that frame draws again.
     pub(crate) fn await_landing_over_stand_ins(&self) {
         self.drew_placeholder.set(true);
         self.recorder.hold_first_screen();
@@ -908,9 +918,6 @@ impl RendererPipelines {
         }
     }
 
-    /// Whether a frame must follow to replace a placeholder: a pipeline it
-    /// waited for landed, or, with nothing to wake the app when one does,
-    /// this frame drew one.
     pub(super) fn placeholder_awaits_frame(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -923,13 +930,14 @@ impl RendererPipelines {
         }
         #[cfg(target_arch = "wasm32")]
         {
+            if self.stand_ins.is_holding_frame() {
+                return self.stand_ins.required_settled() && !self.compiler.has_in_flight_link();
+            }
             self.stand_ins.deferred.get() == Some(Deferral::NextFrame)
                 || (self.drew_placeholder.get() && self.landings() != self.built_at_frame_start)
         }
     }
 
-    /// Whether the last frame drew a placeholder and pipelines are still
-    /// compiling, so its picture is not final yet.
     pub(crate) fn awaits_pipelines(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(landing) = &self.landing {
@@ -970,26 +978,5 @@ impl RendererPipelines {
                 },
             ],
         })
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FixedWarmUp {
-    FirstScreen,
-    FirstScreenCached,
-    AllRecorded,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl FixedWarmUp {
-    pub(super) fn for_first_screen(
-        first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
-    ) -> Self {
-        if first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cached {
-            Self::FirstScreenCached
-        } else {
-            Self::FirstScreen
-        }
     }
 }
