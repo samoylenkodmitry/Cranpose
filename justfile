@@ -687,6 +687,12 @@ bench-occlusion-cut-scan *args:
 bench-scrolled-charts *args:
     cargo bench -p cranpose-app-shell --bench scrolled_charts -- {{args}}
 
+# Phone-viewport touch scroll over chart cards, clickable bars and 16 lit
+# Scene3d stages (#2682): zero touch hover, scroll claim Cancel stopping child
+# Move delivery, and off-screen 3D scene scrolling. Nightly runs it.
+bench-touch-scroll *args:
+    cargo bench -p cranpose-app-shell --bench touch_scroll_charts_and_scenes -- {{args}}
+
 # Video playback steady-frame 0-allocation and 100-swipe vertical feed memory gate.
 test-player-memory:
     cargo test --locked --profile ci -p cranpose --features desktop,renderer-wgpu,video --test player_memory -- --nocapture
@@ -1036,6 +1042,12 @@ web-webgl-smoke site output:
 web-music-check site output:
     python3 scripts/a11y/web_robot.py --check music --site {{quote(site)}} --output {{quote(output)}}
 
+# Touch-drag over a Performance tab chart, a Performance tab bar and the
+# Explainer tab in a phone-sized headless Chrome viewport, holding rAF frame
+# times under budget (#2682).
+web-touch-scroll-check site output:
+    python3 scripts/a11y/web_robot.py --check touch-scroll --site {{quote(site)}} --output {{quote(output)}}
+
 # Open a packaged web demo in headless Chrome across boot-failure and CPU
 # fallback paths: Lockdown Mode (no WebAssembly), noscript, no-GPU CPU 2D
 # canvas fallback, forced GPU backend errors, and native-vs-browser CPU
@@ -1075,6 +1087,7 @@ web-backends: web
     just web-webgpu-smoke "$run/site" "$run/webgpu"
     just web-webgl-smoke "$run/site" "$run/webgl"
     just web-music-check "$run/site" "$run/music"
+    just web-touch-scroll-check "$run/site" "$run/touch-scroll"
     just web-boot-check "$run/site" "$run/boot"
     just web-combined-check "$run/combined"
     just web-chrome-lifeline
