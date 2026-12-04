@@ -280,6 +280,30 @@ impl LayerCache {
         self.idle_floor = bytes;
     }
 
+    // Evicts cached rasters not read on the latest frame and drops retired textures.
+    pub(crate) fn evict_unused(&mut self) {
+        let active_frame = self.frame.saturating_sub(1);
+        let stale: Vec<LayerRasterCacheKey> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.used < active_frame)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in stale {
+            self.remove(&key);
+        }
+        self.retired.clear();
+    }
+
+    // Drops all cached offscreen rasters on platform memory pressure; entries
+    // saved to `.pixels` upload back on the next show without shader compiles.
+    pub(crate) fn clear_for_memory_pressure(&mut self) {
+        while let Some((_, evicted)) = self.entries.pop_lru() {
+            self.release(evicted.retained);
+        }
+        self.retired.clear();
+    }
+
     /// Ends a frame, releasing the rasters no frame has read for
     /// [`IDLE_FRAMES`], down to the idle floor.
     pub(crate) fn end_frame(&mut self) {

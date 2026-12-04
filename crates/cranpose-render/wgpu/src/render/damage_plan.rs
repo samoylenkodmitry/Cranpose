@@ -669,4 +669,15 @@ impl GpuRenderer {
             None => self.damage.cleared.copied = false,
         }
     }
+
+    // Frees non-essential GPU textures when a host hides or warns of memory pressure.
+    pub(crate) fn release_idle_memory(&mut self, all: bool) {
+        self.release_kept_copy();
+        self.deferred_offscreen_releases.clear();
+        if all {
+            self.layer_cache.clear_for_memory_pressure();
+        } else {
+            self.layer_cache.evict_unused();
+        }
+    }
 }

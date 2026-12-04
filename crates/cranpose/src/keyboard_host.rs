@@ -282,8 +282,15 @@ impl<W: KeyboardWindow> KeyboardState<W> {
         if let Some(host) = self.host.borrow_mut().as_mut() {
             host.view.set_visible(false);
             host.view.shell().renderer().note_surface_reconfigured();
-            host.view.shell().renderer().release_kept_copy();
+            host.view.shell().renderer().release_idle_memory(false);
             host.target = None;
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn did_receive_memory_warning(&self) {
+        if let Some(host) = self.host.borrow_mut().as_mut() {
+            host.view.shell().renderer().release_idle_memory(true);
         }
     }
 

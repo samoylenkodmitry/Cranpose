@@ -9,6 +9,20 @@ fn install_text_fonts(app_context: &cranpose_ui::AppContext, fonts: &TextFonts) 
     app_context.set_text_fonts(fonts.resolver());
 }
 
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "memory-pressure trimming alongside Renderer impl"
+)]
+impl WgpuRenderer {
+    /// Releases idle GPU caches on hide or OS memory warnings.
+    pub fn release_idle_memory(&mut self, all: bool) {
+        if let PresentBackend::Sync(sync) = &mut self.backend {
+            sync.renderer.release_idle_memory(all);
+            self.frontend.forget_held();
+        }
+    }
+}
+
 impl Renderer for WgpuRenderer {
     type Scene = Scene;
     type Error = WgpuRendererError;

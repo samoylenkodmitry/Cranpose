@@ -68,12 +68,12 @@ impl KeyboardWindow for KeyboardLayer {
     // iOS ends a keyboard extension past about 177 MB. On an iPhone 17 Pro Max
     // each cold Metal shader compile + fresh fill holds driver scratch memory
     // for ~1.5-2 s. Pacing to 1 slot per 1.6 s guarantees Metal never stacks
-    // multiple cold compiles/fills inside the Jetsam window while idle bytes
-    // keep letters + digits warm on subsequent shows.
+    // multiple cold compiles/fills inside the Jetsam window while a tight idle
+    // floor prevents tall 3x backdrops from double-stacking across switches.
     const FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFillLimit {
         fills: NonZeroU32::new(1).unwrap(),
         span: Duration::from_millis(1600),
-        idle_bytes: 12 * 1024 * 1024,
+        idle_bytes: 6 * 1024 * 1024,
     });
 
     fn same(&self, other: &Self) -> bool {
@@ -262,6 +262,12 @@ impl KeyboardView {
     }
 
     fn surface_changed(&self) {
+        // Ignore pre-presentation layout passes while detached from a window
+        // so Metal never allocates a swapchain or bakes textures at a transient
+        // pre-constraint size before UIInputView self-sizing settles.
+        if self.window().is_none() {
+            return;
+        }
         let scale = self.contentScaleFactor();
         let bounds = self.bounds();
         let pixels = |points: f64| (points * scale).round().max(0.0) as u32;
@@ -381,6 +387,12 @@ define_class!(
             self.hold_height();
         }
 
+        #[unsafe(method(didReceiveMemoryWarning))]
+        fn did_receive_memory_warning(&self) {
+            let _: () = unsafe { msg_send![super(self), didReceiveMemoryWarning] };
+            with_keyboard(KeyboardState::did_receive_memory_warning);
+        }
+
         // The text proxy can read freed state in viewWillAppear when UIKit
         // shows the board again soon after it hid: an iPhone 17 Pro Max
         // crashed within ten shows two seconds apart. By viewDidAppear the
@@ -454,7 +466,7 @@ impl KeyboardController {
         }) else {
             return;
         };
-        let max_ios = (screen.height as f32 * 0.48).max(210.0);
+        let max_ios = (screen.height as f32 * 0.50).max(210.0);
         let height = requested.clamp(170.0, max_ios);
         let allows_self_sizing: bool =
             unsafe { msg_send![&*root, respondsToSelector: sel!(setAllowsSelfSizing:)] };

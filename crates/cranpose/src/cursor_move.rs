@@ -217,8 +217,6 @@ enum PendingAlign {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FlightKind {
-    HorizontalLeftEdge,
-    HorizontalRightEdge,
     HorizontalIntra,
     VerticalUpCross,
     VerticalDownCross,
@@ -422,7 +420,6 @@ struct CursorSnapshot {
 fn dispatch_horizontal_left(
     proxy: &impl TextProxyCursor,
     nav: &mut CursorNavigator,
-    mode: FieldLineMode,
     snap: CursorSnapshot,
     offset: i32,
 ) {
@@ -443,20 +440,12 @@ fn dispatch_horizontal_left(
             );
             return;
         }
-        if nav.at_bof_char || (mode == FieldLineMode::SingleLineHint && !nav.saw_newline) {
-            return;
-        }
-        nav.at_top_line = false;
-        if steps > 1 {
-            nav.queue.push_front(CursorOp::Horizontal(offset + 1));
-        }
-        nav.send_adjust(
-            proxy,
-            -1,
-            FlightKind::HorizontalLeftEdge,
-            snap.before,
-            snap.after,
-        );
+        // Never issue an out-of-bounds `-1` probe past empty `before`: in WKWebView
+        // and custom UITextInput hosts it corrupts or drops the DOM caret, whereas
+        // multiline UIKit text views already report `before == "\n"` at col 0 of
+        // line > 0 so horizontal crossing back across newlines stays non-empty.
+        nav.at_bof_char = true;
+        nav.drop_leading_blocked(CursorOp::is_backward);
         return;
     }
     let take = steps.min(snap.before.chars().count());
@@ -489,7 +478,6 @@ fn dispatch_horizontal_left(
 fn dispatch_horizontal_right(
     proxy: &impl TextProxyCursor,
     nav: &mut CursorNavigator,
-    mode: FieldLineMode,
     snap: CursorSnapshot,
     offset: i32,
 ) {
@@ -510,20 +498,11 @@ fn dispatch_horizontal_right(
             );
             return;
         }
-        if nav.at_eof_char || (mode == FieldLineMode::SingleLineHint && !nav.saw_newline) {
-            return;
-        }
-        nav.at_bottom_line = false;
-        if steps > 1 {
-            nav.queue.push_front(CursorOp::Horizontal(offset - 1));
-        }
-        nav.send_adjust(
-            proxy,
-            1,
-            FlightKind::HorizontalRightEdge,
-            snap.before,
-            snap.after,
-        );
+        // Never issue an out-of-bounds `+1` probe past empty `after`: in Safari /
+        // WKWebView and custom UITextInput editors, adjusting past the last word
+        // loses the caret/selection completely. Vertical swipes handle line crossing.
+        nav.at_eof_char = true;
+        nav.drop_leading_blocked(CursorOp::is_forward);
         return;
     }
     let take = steps.min(snap.after.chars().count());
@@ -550,16 +529,15 @@ fn dispatch_horizontal_right(
 fn dispatch_horizontal(
     proxy: &impl TextProxyCursor,
     nav: &mut CursorNavigator,
-    mode: FieldLineMode,
     snap: CursorSnapshot,
     offset: i32,
 ) {
     nav.target_col = None;
     nav.pending_align = None;
     if offset < 0 {
-        dispatch_horizontal_left(proxy, nav, mode, snap, offset);
+        dispatch_horizontal_left(proxy, nav, snap, offset);
     } else if offset > 0 {
-        dispatch_horizontal_right(proxy, nav, mode, snap, offset);
+        dispatch_horizontal_right(proxy, nav, snap, offset);
     }
 }
 
@@ -745,7 +723,7 @@ fn pump_queue(proxy: &impl TextProxyCursor, nav: &mut CursorNavigator, mode: Fie
         };
 
         match op {
-            CursorOp::Horizontal(offset) => dispatch_horizontal(proxy, nav, mode, snap, offset),
+            CursorOp::Horizontal(offset) => dispatch_horizontal(proxy, nav, snap, offset),
             CursorOp::Vertical(lines) => dispatch_vertical(proxy, nav, mode, snap, lines),
         }
     }
@@ -800,16 +778,6 @@ fn latch_boundary_if_unchanged(
     let has_after_body = !after.is_empty() && !after.starts_with('\n');
     let has_before_body = !before.is_empty() && !before.ends_with('\n');
     match flight.kind {
-        FlightKind::HorizontalLeftEdge if before.is_empty() && has_after_body => {
-            nav.at_bof_char = true;
-            nav.at_top_line = true;
-            nav.drop_leading_blocked(CursorOp::is_backward);
-        }
-        FlightKind::HorizontalRightEdge if after.is_empty() && has_before_body => {
-            nav.at_eof_char = true;
-            nav.at_bottom_line = true;
-            nav.drop_leading_blocked(CursorOp::is_forward);
-        }
         FlightKind::VerticalUpCross if has_after_body => {
             nav.at_top_line = true;
             nav.pending_align = None;
@@ -871,7 +839,10 @@ pub(crate) fn on_proxy_timeout(
         return None;
     }
     if let Some(flight) = nav.in_flight.take() {
-        nav.fallback_context = Some((flight.pre_before, flight.pre_after));
+        let pre_before = flight.pre_before.clone();
+        let pre_after = flight.pre_after.clone();
+        latch_boundary_if_unchanged(nav, &flight, &pre_before, &pre_after);
+        nav.fallback_context = Some((pre_before, pre_after));
     }
     nav.pending_align = None;
     let effective_mode = nav.mode.unwrap_or(mode);
