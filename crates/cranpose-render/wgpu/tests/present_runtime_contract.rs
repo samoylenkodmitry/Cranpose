@@ -355,14 +355,21 @@ fn needs_frame_warmup_reads_present_thread_atomic() {
     // Frames ask for the next one until the pipelines they drew stand-ins
     // for have landed and the shadow cache stops missing.
     let deadline = Instant::now() + Duration::from_secs(30);
-    while renderer.needs_frame_warmup() && Instant::now() < deadline {
-        assert_eq!(
-            renderer.publish_frame(WIDTH, HEIGHT),
-            PublishOutcome::Published
-        );
-        runtime.pump();
-        assert_eq!(renderer.drain_present_returns(), 1);
-        std::thread::sleep(Duration::from_millis(5));
+    while (renderer.needs_frame_warmup()
+        || renderer.awaits_pipelines()
+        || renderer.frame_warmup_due_in().is_some())
+        && Instant::now() < deadline
+    {
+        if renderer.needs_frame_warmup() {
+            assert_eq!(
+                renderer.publish_frame(WIDTH, HEIGHT),
+                PublishOutcome::Published
+            );
+            runtime.pump();
+            assert_eq!(renderer.drain_present_returns(), 1);
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
     let (atomic_warmup, _, _) = renderer
         .present_thread()
