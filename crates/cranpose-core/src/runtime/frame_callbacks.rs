@@ -23,13 +23,12 @@ pub(super) enum FrameCallback {
 }
 
 // Holds next-frame callbacks and future-deadline callbacks in strict
-// registration-id order. Reusable buffers are reserved at registration so
-// promoting due deadlines and draining a frame perform zero heap allocations.
+// registration-id order. `due_deadlines` is reserved at registration so
+// promoting due deadlines performs zero heap allocations.
 #[derive(Default)]
 pub(crate) struct FrameCallbackQueues {
     ready: VecDeque<FrameCallbackEntry>,
     deadlines: Vec<DeadlineFrameCallbackEntry>,
-    deadlines_scratch: Vec<DeadlineFrameCallbackEntry>,
     due_deadlines: VecDeque<FrameCallbackEntry>,
 }
 
@@ -60,14 +59,10 @@ impl FrameCallbackQueues {
         }
         self.deadlines
             .push(DeadlineFrameCallbackEntry { due_nanos, entry });
-        let count = self.deadlines.len();
-        if self.deadlines_scratch.capacity() < count {
-            self.deadlines_scratch
-                .reserve(count - self.deadlines_scratch.len());
-        }
-        if self.due_deadlines.capacity() < count {
+        let needed = self.due_deadlines.len() + self.deadlines.len();
+        if self.due_deadlines.capacity() < needed {
             self.due_deadlines
-                .reserve(count.saturating_sub(self.due_deadlines.len()));
+                .reserve(needed - self.due_deadlines.len());
         }
     }
 
@@ -84,26 +79,14 @@ impl FrameCallbackQueues {
             .map(|index| self.deadlines.remove(index).entry)
     }
 
-    // Scans waiting deadlines once and partitions due entries into
-    // `due_deadlines` in a single stable linear pass with zero shifts and
-    // zero heap allocations.
+    // Scans waiting deadlines once and extracts due entries in place into
+    // `due_deadlines` in strict registration order with zero heap allocations.
     fn promote_due_deadlines(&mut self, next_frame_id: FrameCallbackId, frame_time_nanos: u64) {
-        let any_due = self
-            .deadlines
-            .iter()
-            .any(|item| item.entry.id < next_frame_id && item.due_nanos <= frame_time_nanos);
-        if !any_due {
-            return;
+        for item in self.deadlines.extract_if(.., |item| {
+            item.entry.id < next_frame_id && item.due_nanos <= frame_time_nanos
+        }) {
+            self.due_deadlines.push_back(item.entry);
         }
-        self.deadlines_scratch.clear();
-        for item in self.deadlines.drain(..) {
-            if item.entry.id < next_frame_id && item.due_nanos <= frame_time_nanos {
-                self.due_deadlines.push_back(item.entry);
-            } else {
-                self.deadlines_scratch.push(item);
-            }
-        }
-        std::mem::swap(&mut self.deadlines, &mut self.deadlines_scratch);
     }
 
     fn has_run_callbacks(&self, next_frame_id: FrameCallbackId) -> bool {

@@ -849,9 +849,10 @@ fn mixed_ordinary_and_deadline_frame_callbacks_keep_registration_order_across_ca
         .register_frame_callback_at(200_000_000, push("cancelled_mid"))
         .expect("runtime alive");
     let _near_b = handle.register_frame_callback_at(200_000_000, push("near_b"));
+    let _near_c = handle.register_frame_callback_at(200_000_000, push("near_c"));
     let _ord_2 = handle.register_frame_callback(push("ord_2"));
 
-    // Cancelling a middle deadline must leave surviving deadlines in registration order.
+    // Cancelling an entry with two later deadlines exposes any `swap_remove` reorder.
     handle.cancel_frame_callback(cancelled_mid);
 
     handle.drain_frame_callbacks(100_000_000);
@@ -884,6 +885,7 @@ fn mixed_ordinary_and_deadline_frame_callbacks_keep_registration_order_across_ca
             "ord_2",
             "near_a",
             "near_b",
+            "near_c",
             "near_canceller",
             "ord_3"
         ]
@@ -898,6 +900,7 @@ fn mixed_ordinary_and_deadline_frame_callbacks_keep_registration_order_across_ca
             "ord_2",
             "near_a",
             "near_b",
+            "near_c",
             "near_canceller",
             "ord_3",
             "far"
