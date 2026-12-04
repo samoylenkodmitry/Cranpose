@@ -5,10 +5,10 @@ use cranpose_foundation::{
     lazy::{LazyListScope, LazyListState, rememberLazyListState},
 };
 use cranpose_ui::{
-    Color, Column, ColumnSpec, DrawCommand, LayoutBox, LayoutEngine, LayoutNode, LayoutTree,
+    Axis, Color, Column, ColumnSpec, DrawCommand, LayoutBox, LayoutEngine, LayoutNode, LayoutTree,
     LazyColumn, LazyColumnSpec, LinearArrangement, Modifier, Point, Rect, RoundedCornerShape,
-    ScrollState, Size, Spacer, Text, TextLayoutOptions, TextOptions, TextOverflow, TextStyle,
-    TextWithOptions,
+    ScrollState, ScrollableState, Size, Spacer, Text, TextLayoutOptions, TextOptions, TextOverflow,
+    TextStyle, TextWithOptions,
     text::{AnnotatedString, BaselineShift, SpanStyle, TextAlign, TextDirection, TextMotion},
 };
 use cranpose_ui_graphics::{
@@ -3468,7 +3468,7 @@ impl Composed {
     // Turns the wheel over the scroll container to scroll its content up by
     // `distance`, which starts its scroll motion, and builds the scene again.
     fn wheel(&mut self, distance: f32) {
-        let scroll = self.slices(ModifierNodeSlices::translated_content_context);
+        let scroll = self.slices(ModifierNodeSlices::scrollable_container);
         let handler = scroll
             .pointer_inputs()
             .first()
@@ -3637,10 +3637,15 @@ fn translated_content_offset_changes_visual_position_and_full_surface_hash() {
         moved.target_content_hash(),
         "a full-surface cache of the scroll viewport must include the scroll offset"
     );
-    assert_ne!(
+    assert_eq!(
         base.target_content_hash(),
         rested.target_content_hash(),
-        "full-surface cache keys must include active scroll motion policy"
+        "translated scroll content snaps the same at rest and in motion, so its cache key must stay equal"
+    );
+    assert_eq!(
+        child_at(base, 0).target_content_hash(),
+        child_at(rested, 0).target_content_hash(),
+        "starting a translated scroll must not invalidate cached descendant layer hashes"
     );
 }
 
@@ -3991,11 +3996,37 @@ fn translated_content_context_preserves_effectful_text_motion_when_unspecified()
 
 #[test]
 fn animated_motion_marker_preserves_descendant_text_motion_when_unspecified() {
-    let mut composed = scroll_column(0.0, placed_text("lazy", TextStyle::default()));
-    composed.wheel(18.0);
+    let rested = Composed::new(|| {
+        let state =
+            cranpose_core::remember(|| ScrollableState::new(|delta| delta)).with(Clone::clone);
+        Column(
+            Modifier::empty()
+                .size_points(160.0, 64.0)
+                .scrollable(Axis::Vertical, state),
+            ColumnSpec::default(),
+            placed_text("lazy", TextStyle::default()),
+        );
+    });
+    let mut active = Composed::new(|| {
+        let state =
+            cranpose_core::remember(|| ScrollableState::new(|delta| delta)).with(Clone::clone);
+        Column(
+            Modifier::empty()
+                .size_points(160.0, 64.0)
+                .scrollable(Axis::Vertical, state),
+            ColumnSpec::default(),
+            placed_text("lazy", TextStyle::default()),
+        );
+    });
+    active.wheel(18.0);
 
-    assert_eq!(text_motion(&composed), (None, true));
-    assert!(composed.root().motion_context_animated());
+    assert_eq!(text_motion(&active), (None, true));
+    assert!(active.root().motion_context_animated());
+    assert_ne!(
+        active.root().target_content_hash(),
+        rested.root().target_content_hash(),
+        "a non-translated animated motion context still changes rigid snapping and its cache hash"
+    );
 }
 
 #[test]
