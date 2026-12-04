@@ -1,7 +1,10 @@
 package dev.cranpose.android;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -65,6 +68,21 @@ final class CranposeMedia {
     private long durationMs = NO_DURATION;
     private boolean notificationShown = false;
     private boolean playing = false;
+    private boolean listeningForNoisyOutput = false;
+
+    /**
+     * Pauses when the output is about to fall back to the speaker: headphones
+     * removed or a Bluetooth device gone. Android sends this broadcast before
+     * it moves the route, so the music does not carry on out loud.
+     */
+    private final BroadcastReceiver noisyOutputReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                CranposeActivity.onMediaCommand(COMMAND_PAUSE, 0);
+            }
+        }
+    };
 
     CranposeMedia(Activity activity) {
         this.activity = activity;
@@ -94,12 +112,14 @@ final class CranposeMedia {
         durationMs = itemDurationMs > 0 ? itemDurationMs : NO_DURATION;
         if (state == SESSION_STOPPED) {
             playing = false;
+            listenForNoisyOutput(false);
             releaseSession();
             notificationShown = false;
             CranposeMediaService.stop(activity);
             return;
         }
         playing = state == SESSION_PLAYING;
+        listenForNoisyOutput(playing);
         openSession();
         applyMetadata();
         session.setPlaybackState(new PlaybackState.Builder()
@@ -293,8 +313,27 @@ final class CranposeMedia {
 
     // --- Lifecycle ----------------------------------------------------------
 
+    /** Listens for {@link AudioManager#ACTION_AUDIO_BECOMING_NOISY} while playback runs. */
+    private void listenForNoisyOutput(boolean listen) {
+        if (listen == listeningForNoisyOutput) {
+            return;
+        }
+        listeningForNoisyOutput = listen;
+        if (!listen) {
+            activity.unregisterReceiver(noisyOutputReceiver);
+            return;
+        }
+        IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            activity.registerReceiver(noisyOutputReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            activity.registerReceiver(noisyOutputReceiver, filter);
+        }
+    }
+
     /** Called when the activity goes away: the session must not outlive it. */
     void release() {
+        listenForNoisyOutput(false);
         abandonFocus();
         releaseSession();
         if (notificationShown) {

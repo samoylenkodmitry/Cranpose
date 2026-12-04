@@ -4,8 +4,10 @@
 )]
 
 use std::{
-    ops::Deref,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -34,26 +36,20 @@ struct DataContext {
     scratch: Vec<f32>,
 }
 
-// An open low-latency output stream that runs a renderer. Dropping it closes the stream, then
-// drops the renderer on the dropping thread: the stream is declared first, so it drops first.
+// A low-latency output stream that runs a renderer. Dropping it closes the stream, then drops
+// the renderer on the dropping thread: the stream is declared first, so it drops first.
 pub(super) struct OutputStream {
-    stream: Stream,
-    _data: Leaked<DataContext>,
-}
-
-impl Deref for OutputStream {
-    type Target = Stream;
-
-    fn deref(&self) -> &Stream {
-        &self.stream
-    }
+    // `None` after a route change closed the stream and no route took a new one yet.
+    stream: Option<Stream>,
+    data: Leaked<DataContext>,
+    library: &'static Library,
 }
 
 impl OutputStream {
     // `connected` turns false when AAudio reports the stream lost.
     pub(super) fn open(
         renderer: Box<dyn Renderer>,
-        connected: Arc<AtomicBool>,
+        connected: &Arc<AtomicBool>,
     ) -> Result<Self, AudioError> {
         let library = Library::load()?;
         let data = Leaked::new(DataContext {
@@ -61,39 +57,59 @@ impl OutputStream {
             renderer,
             scratch: vec![0.0; SCRATCH_SAMPLES],
         });
-        let stream = open_best_stream(library, &data, &connected)?;
+        let stream = open_best_stream(library, &data, connected)?;
         stream.shrink_buffer_to_double_burst();
         Ok(Self {
-            stream,
-            _data: data,
+            stream: Some(stream),
+            data,
+            library,
         })
     }
 
-    // Raises the buffer size by one burst up to the stream's capacity after a hardware underrun.
-    pub(super) fn grow_buffer_one_burst(&self) -> Option<(i32, i32)> {
-        let burst = self.frames_per_burst();
-        let current = self.buffer_size_in_frames();
-        let capacity = self.buffer_capacity_in_frames();
-        if burst <= 0 || current <= 0 || capacity <= 0 || current >= capacity {
-            return None;
-        }
-        let next = current.saturating_add(burst).min(capacity);
-        let applied = self.set_buffer_size_in_frames(next);
-        (applied > current).then_some((applied, capacity))
+    pub(super) fn stream(&self) -> Option<&Stream> {
+        self.stream.as_ref()
     }
 
-    // How long from now until the hardware presents the frame that the next render call writes,
-    // or `None` while the stream has no timestamp.
-    //
-    // The thread that owns the stream calls this, so the real-time callback does no extra work.
-    pub(super) fn output_latency(&self) -> Option<Duration> {
-        self.timestamp()?
-            .latency(self.frames_written(), monotonic_nanos(), self.sample_rate())
+    // Moves the renderer to a new stream on the current route. AAudio disconnects a stream when
+    // the route changes, for example when Bluetooth headphones connect, and a disconnected stream
+    // never plays again. The renderer keeps its place, so playback goes on from the same sample.
+    pub(super) fn reopen(&mut self, connected: &Arc<AtomicBool>) -> Result<&Stream, AudioError> {
+        // Closing joins the old stream's callback thread, so no old callback runs the renderer
+        // once the new stream starts. A stream opened while the old one is still open does not
+        // get the MMAP path: Android plays it through the AudioTrack mixer of another output.
+        self.stream = None;
+        connected.store(true, Ordering::Release);
+        let stream = open_best_stream(self.library, &self.data, connected).inspect_err(|_| {
+            connected.store(false, Ordering::Release);
+        })?;
+        stream.shrink_buffer_to_double_burst();
+        Ok(self.stream.insert(stream))
     }
+}
 
-    pub(super) fn underrun_count(&self) -> i32 {
-        self.xrun_count()
+// Raises the buffer size by one burst up to the stream's capacity after a hardware underrun.
+pub(super) fn grow_buffer_one_burst(stream: &Stream) -> Option<(i32, i32)> {
+    let burst = stream.frames_per_burst();
+    let current = stream.buffer_size_in_frames();
+    let capacity = stream.buffer_capacity_in_frames();
+    if burst <= 0 || current <= 0 || capacity <= 0 || current >= capacity {
+        return None;
     }
+    let next = current.saturating_add(burst).min(capacity);
+    let applied = stream.set_buffer_size_in_frames(next);
+    (applied > current).then_some((applied, capacity))
+}
+
+// How long from now until the hardware presents the frame that the next render call writes, or
+// `None` while the stream has no timestamp.
+//
+// The thread that owns the stream calls this, so the real-time callback does no extra work.
+pub(super) fn output_latency(stream: &Stream) -> Option<Duration> {
+    stream.timestamp()?.latency(
+        stream.frames_written(),
+        monotonic_nanos(),
+        stream.sample_rate(),
+    )
 }
 
 // Request native format + exclusive sharing first so devices with MMAP playback unlock direct
