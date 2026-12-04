@@ -23,8 +23,7 @@ impl GpuRenderer {
     pub(super) fn begin_kept_frame(&mut self, packet: &FramePacket) -> StandInMark {
         let limit = packet.fresh_fill_limit;
         self.layer_cache.fills.set_limit(limit);
-        self.layer_cache
-            .set_idle_floor(limit.map_or(0, |limit| limit.idle_bytes));
+        self.layer_cache.set_limit_budget(limit);
         self.pipelines.drew_placeholder.set(false);
         self.pipelines.stand_ins.clear_frame_log();
         self.effect_renderer.clear_skipped_pending();

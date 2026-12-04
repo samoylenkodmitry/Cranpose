@@ -11,8 +11,8 @@ use web_time::{Duration, Instant};
 const SOFT_WRAP_COLS: usize = 36;
 const CONTEXT_CHAR_CAP: usize = 512;
 // Failsafe wait for UIKit's async `textDidChange:` after an `adjustTextPositionByCharacterOffset`
-// call (real UIKit replies in ~2-13 ms even for out-of-bounds moves; this guards broken custom hosts).
-pub(crate) const XPC_SYNC_TIMEOUT: Duration = Duration::from_millis(65);
+// call (real UIKit replies in ~2-13 ms; WKWebView / Gmail can take longer before replying).
+pub(crate) const XPC_SYNC_TIMEOUT: Duration = Duration::from_millis(120);
 const MAX_QUEUED_OPS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -332,7 +332,17 @@ impl CursorNavigator {
             && let Some(flight) = self.in_flight.take()
         {
             self.pending_align = None;
-            self.fallback_context = Some((flight.pre_before, flight.pre_after));
+            if matches!(
+                flight.kind,
+                FlightKind::VerticalUpCross | FlightKind::VerticalDownCross
+            ) {
+                self.fallback_context = Some((flight.pre_before, flight.pre_after));
+            } else {
+                // Never replay stale queued burst moves against pre-move context when
+                // a host drops `textDidChange:` after an intra-line move (otherwise a
+                // left swipe reaching index 0 can fire another `-k` before letter 0).
+                self.queue.clear();
+            }
         }
     }
 
@@ -448,7 +458,8 @@ fn dispatch_horizontal_left(
         nav.drop_leading_blocked(CursorOp::is_backward);
         return;
     }
-    let take = steps.min(snap.before.chars().count());
+    let before_chars = snap.before.chars().count();
+    let take = steps.min(before_chars);
     let units: usize = snap
         .before
         .chars()
@@ -460,7 +471,10 @@ fn dispatch_horizontal_left(
     if snap.before.chars().rev().take(take).any(|c| c == '\n') {
         nav.at_top_line = false;
     }
-    if steps > take {
+    // Only queue excess horizontal steps past `before` when `before` looks like a
+    // truncated context window or line boundary; on a short line this move already
+    // reaches index 0 and queueing excess steps risks overshooting before letter 0.
+    if steps > take && (before_chars >= 64 || snap.before.starts_with('\n')) {
         let rem = i32::try_from(steps - take).unwrap_or(i32::MAX);
         nav.queue.push_front(CursorOp::Horizontal(-rem));
     }
@@ -505,13 +519,14 @@ fn dispatch_horizontal_right(
         nav.drop_leading_blocked(CursorOp::is_forward);
         return;
     }
-    let take = steps.min(snap.after.chars().count());
+    let after_chars = snap.after.chars().count();
+    let take = steps.min(after_chars);
     let units: usize = snap.after.chars().take(take).map(char::len_utf16).sum();
     let delta = isize::try_from(units).unwrap_or(isize::MAX);
     if snap.after.chars().take(take).any(|c| c == '\n') {
         nav.at_bottom_line = false;
     }
-    if steps > take {
+    if steps > take && (after_chars >= 64 || snap.after.ends_with('\n')) {
         let rem = i32::try_from(steps - take).unwrap_or(i32::MAX);
         nav.queue.push_front(CursorOp::Horizontal(rem));
     }
@@ -587,6 +602,13 @@ fn dispatch_vertical_up(
         nav.at_top_line = false;
         nav.at_bof_char = false;
         -utf16_len(&snap.before)
+    } else if snap.before.is_empty() && !snap.after.is_empty() {
+        // Real UIKit reports `before == "\n"` at col 0 of any line > 0; an empty
+        // `before` with text after it is BOF (right before the first letter), so
+        // never emit `-1` before the first character.
+        nav.at_top_line = true;
+        nav.at_bof_char = true;
+        return;
     } else {
         if nav.at_top_line
             || nav.at_bof_char
@@ -842,7 +864,24 @@ pub(crate) fn on_proxy_timeout(
         let pre_before = flight.pre_before.clone();
         let pre_after = flight.pre_after.clone();
         latch_boundary_if_unchanged(nav, &flight, &pre_before, &pre_after);
-        nav.fallback_context = Some((pre_before, pre_after));
+        if matches!(
+            flight.kind,
+            FlightKind::VerticalUpCross | FlightKind::VerticalDownCross
+        ) {
+            nav.fallback_context = Some((pre_before, pre_after));
+        } else {
+            // Do not replay stale queued steps against pre-move text when a host
+            // suppresses `textDidChange:` after an intra-line adjust.
+            nav.queue.clear();
+            let cur_before = proxy.before();
+            let cur_after = proxy.after();
+            if cur_before.is_empty() {
+                nav.at_bof_char = true;
+            }
+            if cur_after.is_empty() {
+                nav.at_eof_char = true;
+            }
+        }
     }
     nav.pending_align = None;
     let effective_mode = nav.mode.unwrap_or(mode);

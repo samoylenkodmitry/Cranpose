@@ -501,3 +501,40 @@ fn cursor_navigator_stops_spam_at_single_line_edges_and_respects_hints() {
     multi.deliver_xpc(&mut nav, FieldLineMode::Multiline);
     assert_eq!(multi.char_pos(), 12); // col 2 ("34|5678") after reset
 }
+
+#[test]
+fn horizontal_swipe_before_first_letter_never_overshoots_on_timeout_or_up_drift() {
+    // Repro: cursor is 2 chars in ("he|llo world"), user swipes left rapidly past the
+    // first letter while the host suppresses/delays `textDidChange:` at BOF.
+    let proxy = MockProxy::new("hello world", 2, ProxyStyle::RealUiKit { ignore_oob: true });
+    let mut nav = CursorNavigator::default();
+
+    let flight = step_horizontal_proxy(&proxy, &mut nav, FieldLineMode::Multiline, -1);
+    // Queue rapid follow-up left steps before `textDidChange:` arrives.
+    step_horizontal_proxy(&proxy, &mut nav, FieldLineMode::Multiline, -1);
+    step_horizontal_proxy(&proxy, &mut nav, FieldLineMode::Multiline, -1);
+    step_horizontal_proxy(&proxy, &mut nav, FieldLineMode::Multiline, -1);
+    // Simulate host suppressing `textDidChange:` so the XPC timeout fires:
+    // stale queued burst steps MUST NOT replay against pre-move "he".
+    let id = flight.expect("first step in flight");
+    on_proxy_timeout(&proxy, &mut nav, FieldLineMode::Multiline, id);
+    assert_eq!(proxy.char_pos(), 1);
+    assert_eq!(proxy.adjust_log.borrow().as_slice(), &[-1]);
+
+    // Reach index 0 cleanly, then attempt both horizontal left and accidental up-drift.
+    proxy.refresh_window();
+    step_horizontal_proxy(&proxy, &mut nav, FieldLineMode::Multiline, -5);
+    proxy.deliver_xpc(&mut nav, FieldLineMode::Multiline);
+    assert_eq!(proxy.char_pos(), 0);
+    let log_at_zero = proxy.adjust_log.borrow().len();
+
+    step_horizontal_proxy(&proxy, &mut nav, FieldLineMode::Multiline, -3);
+    step_vertical_proxy(&proxy, &mut nav, FieldLineMode::Multiline, -1);
+    proxy.deliver_xpc(&mut nav, FieldLineMode::Multiline);
+    assert_eq!(proxy.char_pos(), 0);
+    assert_eq!(
+        proxy.adjust_log.borrow().len(),
+        log_at_zero,
+        "must never send any adjust before the first letter (BOF)"
+    );
+}
