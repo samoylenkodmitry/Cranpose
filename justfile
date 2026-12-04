@@ -693,6 +693,11 @@ bench-scrolled-charts *args:
 bench-touch-scroll *args:
     cargo bench -p cranpose-app-shell --bench touch_scroll_charts_and_scenes -- {{args}}
 
+# Touch scroll inside the real Explainer tab (Paint and Silk sections, #2682).
+# Nightly runs it.
+bench-explainer-scroll *args:
+    cargo bench -p desktop-app --bench explainer_scroll -- {{args}}
+
 # Video playback steady-frame 0-allocation and 100-swipe vertical feed memory gate.
 test-player-memory:
     cargo test --locked --profile ci -p cranpose --features desktop,renderer-wgpu,video --test player_memory -- --nocapture

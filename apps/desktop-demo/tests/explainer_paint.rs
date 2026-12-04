@@ -412,6 +412,9 @@ fn scrolling_across_explainer_sections_renders_transitions_and_keeps_interaction
         .expect("Send a gust button should be visible on full-screen Silk");
     assert!(gold_px > 200, "gold button too small: {gold_px} px");
     click_at(&mut clicked_shell, &mut clock_ms, button_x, button_y);
+    // Place both shells' pointers at the same neutral spot off the button so
+    // hover state matches and the comparison isolates the cloth gust.
+    clicked_shell.set_cursor_at_time(4.0, 4.0, Some(clock_ms));
     let mut with_gust = Vec::new();
     for _ in 0..16 {
         with_gust = controlled_frame(&mut clicked_shell).0;
@@ -433,6 +436,7 @@ fn scrolling_across_explainer_sections_renders_transitions_and_keeps_interaction
         breeze_shell.update_after_exact_interval(FRAME_STEP);
         breeze_clock += 16;
     }
+    breeze_shell.set_cursor_at_time(4.0, 4.0, Some(breeze_clock));
     let mut breeze_only = Vec::new();
     for _ in 0..16 {
         breeze_only = controlled_frame(&mut breeze_shell).0;

@@ -570,6 +570,8 @@ jobs:
         run: just bench-scrolled-charts --wheel-frames=60 --hover-frames=30
       - name: Touch scroll over charts, bars and 3D scenes benchmark
         run: just bench-touch-scroll --drag-frames=60 --scene-frames=40
+      - name: Explainer Paint and Silk touch scroll benchmark
+        run: just bench-explainer-scroll --frames=20
       - name: Video player steady-frame allocations and 100-swipe feed memory gate
         run: just test-player-memory
 
