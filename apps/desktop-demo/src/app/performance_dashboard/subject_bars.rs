@@ -487,17 +487,20 @@ fn draw_bar(scope: &mut dyn DrawScope, palette: Palette, color: Color, look: Bar
     }
 }
 
-// Hovers `subject` in `focus` while the pointer is over the row.
+// Hovers `subject` in `focus` while a hover-capable pointer is over the row.
 fn row_hover(modifier: Modifier, focus: Focus, subject: usize) -> Modifier {
     modifier.pointer_input(subject, move |scope: PointerInputScope| async move {
         scope
             .await_pointer_event_scope(|events| async move {
                 loop {
-                    match events.await_pointer_event().await.kind {
-                        PointerEventKind::Enter
-                        | PointerEventKind::Move
-                        | PointerEventKind::Down => focus.hovered.set(Some(subject)),
-                        PointerEventKind::Exit
+                    let event = events.await_pointer_event().await;
+                    match event.kind {
+                        PointerEventKind::Enter | PointerEventKind::Move
+                            if event.source.supports_hover() =>
+                        {
+                            focus.hovered.set(Some(subject));
+                        }
+                        PointerEventKind::Exit | PointerEventKind::Cancel
                             if focus.hovered.get_non_reactive() == Some(subject) =>
                         {
                             focus.hovered.set(None);

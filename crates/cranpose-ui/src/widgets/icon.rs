@@ -265,7 +265,6 @@ where
 
     let mut modifier = modifier
         .size(Size::new(target, target))
-        .press_interaction_source(source)
         .stable_semantics(move |config| {
             config.content_description = Some(description.clone());
             config.role = Some(SemanticsWidgetRole::Button);
@@ -277,10 +276,11 @@ where
     }
     if enabled {
         // A button with its own pressed color shows the press with that color alone
-        modifier = match spec.colors.pressed_background {
-            Some(_) => modifier.clickable_with_indication(Indication::NONE, move |_| on_click()),
-            None => modifier.clickable(move |_| on_click()),
+        let indication = match spec.colors.pressed_background {
+            Some(_) => Indication::NONE,
+            None => crate::indication::current_indication(),
         };
+        modifier = modifier.clickable_with_source(source, indication, move |_| on_click());
     }
 
     Box(

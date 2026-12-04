@@ -75,3 +75,39 @@ fn frame_callback_registration_tracks_transient_and_perpetual_work() {
     handle.drain_frame_callbacks(456);
     assert!(!handle.has_frame_callbacks());
 }
+
+#[test]
+fn deadline_frame_callback_waits_until_due_without_firing_early_and_fires_on_late_frame() {
+    let runtime = Runtime::new(Arc::new(DefaultScheduler));
+    let handle = runtime.handle();
+    let clock = runtime.frame_clock();
+    let fired = Arc::new(std::sync::atomic::AtomicU64::new(0));
+
+    let fired_cb = Arc::clone(&fired);
+    let _reg = clock.at_frame_nanos(200_000_000, move |nanos| {
+        fired_cb.store(nanos, std::sync::atomic::Ordering::SeqCst);
+    });
+    assert!(handle.has_transient_frame_callbacks());
+
+    // Intermediate frames before due_nanos leave the callback queued without running it.
+    handle.drain_frame_callbacks(50_000_000);
+    handle.drain_frame_callbacks(199_999_999);
+    assert_eq!(fired.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(handle.has_transient_frame_callbacks());
+
+    // First frame at or after due_nanos runs it once and clears transient work.
+    handle.drain_frame_callbacks(250_000_000);
+    assert_eq!(fired.load(std::sync::atomic::Ordering::SeqCst), 250_000_000);
+    assert!(!handle.has_transient_frame_callbacks());
+
+    // Cancelling before due_nanos removes the callback so it never runs.
+    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancelled_cb = Arc::clone(&cancelled);
+    let reg = clock.at_frame_nanos(400_000_000, move |_| {
+        cancelled_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    reg.cancel();
+    assert!(!handle.has_transient_frame_callbacks());
+    handle.drain_frame_callbacks(500_000_000);
+    assert!(!cancelled.load(std::sync::atomic::Ordering::SeqCst));
+}

@@ -96,6 +96,7 @@ mod semantics_dispatch;
 mod semantics_layout_log;
 mod subcompose_layout;
 mod tap_counter;
+mod tap_delay;
 /// Text styling, measurement and layout.
 pub mod text;
 mod text_field_decorator_node;

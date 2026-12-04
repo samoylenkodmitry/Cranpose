@@ -12,10 +12,13 @@ use cranpose_ui_layout::Axis;
 
 mod drag_gesture;
 mod draggable;
+mod motion_context_node;
 mod release_motion;
 mod scroll_gesture_state;
 mod scroll_target;
 use drag_gesture::{DragGesture, nested_drag_gesture_input};
+pub(crate) use motion_context_node::MotionContextAnimatedNode;
+use motion_context_node::{MotionContextAnimatedElement, ScrollGestures};
 use scroll_gesture_state::ScrollGestureState;
 use scroll_target::{NestedTarget, ScrollTarget};
 
@@ -434,57 +437,6 @@ impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
     }
 }
 
-pub(crate) struct MotionContextAnimatedNode {
-    state: NodeState,
-    motion_context: ScrollMotionContext,
-    invalidation_callback_id: Option<u64>,
-    overscroll_callback_id: Option<u64>,
-    node_id: Option<NodeId>,
-}
-
-impl MotionContextAnimatedNode {
-    fn new(motion_context: ScrollMotionContext) -> Self {
-        Self {
-            state: NodeState::new(),
-            motion_context,
-            invalidation_callback_id: None,
-            overscroll_callback_id: None,
-            node_id: None,
-        }
-    }
-
-    pub(crate) fn is_active(&self) -> bool {
-        self.motion_context.is_active()
-    }
-
-    fn attach_callbacks(&mut self) {
-        if let Some(node_id) = self.node_id {
-            self.invalidation_callback_id = Some(self.motion_context.add_invalidate_callback(
-                Box::new(move || schedule_modifier_slices_repass(node_id)),
-            ));
-            self.overscroll_callback_id = Some(
-                self.motion_context
-                    .overscroll()
-                    .add_invalidate_callback(Box::new(move || {
-                        crate::schedule_measure_repass(node_id);
-                        schedule_modifier_slices_repass(node_id);
-                    })),
-            );
-        }
-    }
-
-    fn detach_callbacks(&mut self) {
-        if let Some(id) = self.invalidation_callback_id.take() {
-            self.motion_context.remove_invalidate_callback(id);
-        }
-        if let Some(id) = self.overscroll_callback_id.take() {
-            self.motion_context
-                .overscroll()
-                .remove_invalidate_callback(id);
-        }
-    }
-}
-
 pub(crate) struct TranslatedContentContextNode {
     state: NodeState,
     identity: usize,
@@ -554,76 +506,6 @@ impl ModifierNode for TranslatedContentContextNode {
     fn on_detach(&mut self) {
         self.detach_callback();
         self.node_id = None;
-    }
-}
-
-impl DelegatableNode for MotionContextAnimatedNode {
-    fn node_state(&self) -> &NodeState {
-        &self.state
-    }
-}
-
-impl ModifierNode for MotionContextAnimatedNode {
-    fn on_attach(&mut self, context: &mut dyn cranpose_foundation::ModifierNodeContext) {
-        self.node_id = context.node_id();
-        self.attach_callbacks();
-    }
-
-    fn on_detach(&mut self) {
-        self.detach_callbacks();
-        self.node_id = None;
-    }
-}
-
-#[derive(Clone)]
-struct MotionContextAnimatedElement {
-    motion_context: ScrollMotionContext,
-}
-
-impl MotionContextAnimatedElement {
-    fn new(motion_context: ScrollMotionContext) -> Self {
-        Self { motion_context }
-    }
-}
-
-impl std::fmt::Debug for MotionContextAnimatedElement {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MotionContextAnimatedElement").finish()
-    }
-}
-
-impl PartialEq for MotionContextAnimatedElement {
-    fn eq(&self, other: &Self) -> bool {
-        self.motion_context.ptr_eq(&other.motion_context)
-    }
-}
-
-impl Eq for MotionContextAnimatedElement {}
-
-impl std::hash::Hash for MotionContextAnimatedElement {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.motion_context.stable_key().hash(state);
-    }
-}
-
-impl ModifierNodeElement for MotionContextAnimatedElement {
-    type Node = MotionContextAnimatedNode;
-
-    fn create(&self) -> Self::Node {
-        MotionContextAnimatedNode::new(self.motion_context.clone())
-    }
-
-    fn update(&self, node: &mut Self::Node) {
-        if node.motion_context.ptr_eq(&self.motion_context) {
-            return;
-        }
-        node.detach_callbacks();
-        node.motion_context = self.motion_context.clone();
-        node.attach_callbacks();
-    }
-
-    fn capabilities(&self) -> NodeCapabilities {
-        NodeCapabilities::LAYOUT
     }
 }
 
@@ -794,7 +676,7 @@ impl Modifier {
             state,
             Axis::Horizontal,
             reverse_scrolling,
-            None,
+            ScrollGestures::Enabled,
             (0.0, 0.0),
         ))
     }
@@ -812,7 +694,7 @@ impl Modifier {
             state,
             Axis::Vertical,
             reverse_scrolling,
-            None,
+            ScrollGestures::Enabled,
             (0.0, 0.0),
         ))
     }
@@ -832,7 +714,7 @@ impl Modifier {
             state,
             Axis::Vertical,
             reverse_scrolling,
-            None,
+            ScrollGestures::Enabled,
             (density.dp(padding.top), density.dp(padding.bottom)),
         ))
         .window_insets_padding(padding)
@@ -853,7 +735,7 @@ impl Modifier {
             state,
             Axis::Horizontal,
             reverse_scrolling,
-            None,
+            ScrollGestures::Enabled,
             (density.dp(padding.left), density.dp(padding.right)),
         ))
         .window_insets_padding(padding)
@@ -874,7 +756,7 @@ impl Modifier {
             state,
             Axis::Horizontal,
             reverse_scrolling,
-            Some(Rc::new(|| false)),
+            ScrollGestures::Disabled,
             (0.0, 0.0),
         ))
     }
@@ -891,16 +773,11 @@ impl Modifier {
             state,
             Axis::Vertical,
             reverse_scrolling,
-            Some(Rc::new(|| false)),
+            ScrollGestures::Disabled,
             (0.0, 0.0),
         ))
     }
 
-    /// Creates a vertically scrollable modifier for lazy lists.
-    ///
-    /// This connects pointer gestures to LazyListState for scroll handling.
-    /// Unlike regular vertical_scroll, no layout offset is applied here
-    /// since LazyListState manages item positioning internally.
     /// Creates a vertically scrollable modifier for lazy lists.
     ///
     /// This connects pointer gestures to LazyListState for scroll handling.
@@ -978,7 +855,7 @@ fn scroll_impl(
     state: ScrollState,
     axis: Axis,
     reverse_scrolling: bool,
-    guard: Option<Rc<dyn Fn() -> bool>>,
+    gestures: ScrollGestures,
     content_padding: (f32, f32),
 ) -> Modifier {
     let motion_context = scroll_motion_context_for_key(ScrollMotionContextKey::ScrollState {
@@ -989,6 +866,10 @@ fn scroll_impl(
     motion_context
         .observe_activity(|| Box::new(move |active| state.set_scroll_in_progress(active)));
 
+    let guard: Option<Rc<dyn Fn() -> bool>> = match gestures {
+        ScrollGestures::Enabled => None,
+        ScrollGestures::Disabled => Some(Rc::new(|| false)),
+    };
     let pointer_input = nested_drag_gesture_input(
         (state.id(), axis),
         DragGesture {
@@ -1014,7 +895,10 @@ fn scroll_impl(
                 info.add_property("reverseScrolling", reverse_scrolling.to_string());
             },
         ));
-    let motion_modifier = Modifier::with_element(MotionContextAnimatedElement::new(motion_context));
+    let motion_modifier = Modifier::with_element(MotionContextAnimatedElement::with_gestures(
+        motion_context,
+        gestures,
+    ));
     let translated_content_modifier = Modifier::with_element(TranslatedContentContextElement::new(
         state.id() as usize,
         TranslatedContentOffsetSource::LayoutContentOffset,

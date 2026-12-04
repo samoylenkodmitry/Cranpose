@@ -9725,7 +9725,10 @@ fn shell_stamps_pointer_source_on_dispatched_events() {
         .expect("probe should install its capture cell");
 
     shell.set_pointer_source(PointerSource::Touch);
-    assert!(shell.set_cursor(50.0, 50.0));
+    assert!(
+        !shell.set_cursor(50.0, 50.0),
+        "unpressed touch cursor move must not hover"
+    );
     assert!(shell.pointer_pressed(), "down should hit the probe");
     assert_eq!(
         captured.get(),

@@ -80,7 +80,10 @@ pub(super) fn Paragraph(
                             .await_pointer_event_scope(|events| async move {
                                 loop {
                                     let event = events.await_pointer_event().await;
-                                    let over = !matches!(event.kind, PointerEventKind::Exit);
+                                    let over = !matches!(
+                                        event.kind,
+                                        PointerEventKind::Exit | PointerEventKind::Cancel
+                                    );
                                     point.pointer.set(over.then_some(Pointer {
                                         at: event.position,
                                         scroll: walk.scroll.value_non_reactive(),

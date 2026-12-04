@@ -839,6 +839,180 @@ fn the_pointer_picks_up_a_curve_only_near_it_and_holds_it_until_another_comes_ne
     );
 }
 
+#[test]
+fn touch_drag_over_chart_shows_no_tooltip_and_touch_tap_reads_curve() {
+    let mut robot = dashboard();
+    let chart = desktop_chart(&mut robot);
+    let at = chart.x + chart.width * AT_TWO_SECONDS;
+    let y = chart.y + EGUI_Y;
+    let tooltip = |robot: &mut RobotTestRule<TestRenderer>| {
+        robot.get_all_text().iter().any(|text| text == "2.00 s")
+    };
+
+    robot
+        .shell_mut()
+        .set_pointer_source(cranpose_app_shell::PointerSource::Touch);
+    robot.shell_mut().pointer_pressed_at_position(at, y);
+    robot.advance_time(16_666_667);
+    assert!(
+        !tooltip(&mut robot),
+        "touch down on a chart must not open the tooltip before deciding tap vs scroll"
+    );
+    for step in 1..=6 {
+        robot.shell_mut().set_cursor(at, y - step as f32 * 14.0);
+        robot.advance_time(16_666_667);
+    }
+    robot.shell_mut().pointer_released();
+    robot.wait_for_motion();
+    assert!(
+        !tooltip(&mut robot),
+        "touch drag over a chart must leave no tooltip open"
+    );
+
+    // A quick touch tap inspects the curve under the finger.
+    let chart = desktop_chart(&mut robot);
+    let at = chart.x + chart.width * AT_TWO_SECONDS;
+    let y = chart.y + EGUI_Y;
+    robot.shell_mut().pointer_pressed_at_position(at, y);
+    robot.advance_time(16_666_667);
+    robot.shell_mut().pointer_released();
+    robot.wait_for_motion();
+    assert!(
+        tooltip(&mut robot),
+        "a touch tap on a curve should open its tooltip"
+    );
+
+    // Dragging again cancels and clears the tapped tooltip.
+    robot.shell_mut().pointer_pressed_at_position(at, y);
+    for step in 1..=6 {
+        robot.shell_mut().set_cursor(at, y + step as f32 * 14.0);
+        robot.advance_time(16_666_667);
+    }
+    robot.shell_mut().pointer_released();
+    robot.wait_for_motion();
+    assert!(
+        !tooltip(&mut robot),
+        "starting a touch drag should clear a previously tapped chart tooltip"
+    );
+}
+
+fn scrolled_phone_dashboard() -> (RobotTestRule<TestRenderer>, cranpose_ui::ScrollState, f32) {
+    let index = Rc::new(PerfIndex::parse(INDEX).expect("the fixture parses"));
+    let source = frames();
+    let scroll_slot: Rc<std::cell::RefCell<Option<cranpose_ui::ScrollState>>> =
+        Rc::new(std::cell::RefCell::new(None));
+    let scroll_out = Rc::clone(&scroll_slot);
+    let mut robot = create_headless_robot_test(480, 700, move || {
+        let scroll =
+            cranpose_core::remember(|| cranpose_ui::ScrollState::new(0.0)).with(|state| *state);
+        *scroll_out.borrow_mut() = Some(scroll);
+        cranpose_ui::Column(
+            cranpose_ui::Modifier::empty()
+                .fill_max_size()
+                .vertical_scroll(scroll, false),
+            cranpose_ui::ColumnSpec::default(),
+            {
+                let index = Rc::clone(&index);
+                let source = source.clone();
+                move || PerformanceDashboard(Rc::clone(&index), None, source.clone())
+            },
+        );
+    });
+    robot.wait_for_motion();
+    let scroll = scroll_slot.borrow().expect("scroll state initialized");
+    let chart_y = desktop_chart(&mut robot).y;
+    scroll.dispatch_raw_delta(chart_y - 60.0);
+    robot.wait_for_motion();
+    robot
+        .shell_mut()
+        .set_pointer_source(cranpose_app_shell::PointerSource::Touch);
+    (robot, scroll, chart_y)
+}
+
+#[test]
+fn touch_scroll_over_scrolled_dashboard_starts_no_fade_and_clears_tooltip() {
+    let (mut robot, scroll, chart_y_full) = scrolled_phone_dashboard();
+    let bar_bounds = rect_of(&mut robot, "55.7");
+    let (bx, by) = (
+        bar_bounds.x + bar_bounds.width / 2.0,
+        bar_bounds.y + bar_bounds.height / 2.0,
+    );
+    let before_scroll = scroll.value_non_reactive();
+    let event_at = |robot: &mut RobotTestRule<TestRenderer>, ms: i64| {
+        let mut time = robot.shell_mut().exact_pointer_event_time(Some(ms));
+        time.animation_time_nanos = robot.frame_time_nanos();
+        time
+    };
+
+    robot.shell_mut().take_frame_owed();
+    let down_time = event_at(&mut robot, 100);
+    robot
+        .shell_mut()
+        .pointer_pressed_at_position_event_time(bx, by, down_time);
+    robot.advance_time(16_666_667);
+    assert!(
+        !robot.shell_mut().take_frame_owed(),
+        "touch down on a bar inside a scrolled dashboard must trigger no hover fade or press redraw"
+    );
+    for step in 1..=6 {
+        robot
+            .shell_mut()
+            .set_cursor_at_time(bx, by - step as f32 * 8.0, Some(100 + step * 32));
+        robot.advance_time(16_666_667);
+    }
+    assert!(
+        !robot.shell_mut().has_active_animations(),
+        "dragging past touch slop over a bar must leave no hover fade or tap-delay timer running"
+    );
+    robot.shell_mut().pointer_released_at_time(Some(360));
+    robot.wait_for_motion();
+    assert!(
+        scroll.value_non_reactive() > before_scroll + 20.0,
+        "touch drag over a bar must scroll the dashboard"
+    );
+
+    scroll.dispatch_raw_delta(-(scroll.value_non_reactive() - (chart_y_full - 60.0)));
+    robot.wait_for_motion();
+    let chart = desktop_chart(&mut robot);
+    let (at, cy) = (chart.x + chart.width * AT_TWO_SECONDS, chart.y + EGUI_Y);
+    let tooltip = |robot: &mut RobotTestRule<TestRenderer>| {
+        robot.get_all_text().iter().any(|text| text == "2.00 s")
+    };
+    let tap_down = event_at(&mut robot, 500);
+    robot
+        .shell_mut()
+        .pointer_pressed_at_position_event_time(at, cy, tap_down);
+    robot.advance_time(16_666_667);
+    robot.shell_mut().pointer_released_at_time(Some(520));
+    robot.wait_for_motion();
+    assert!(
+        tooltip(&mut robot),
+        "touch tap on chart should open tooltip"
+    );
+
+    let scroll_before_cancel = scroll.value_non_reactive();
+    let drag_down = event_at(&mut robot, 700);
+    robot
+        .shell_mut()
+        .pointer_pressed_at_position_event_time(at, cy, drag_down);
+    for step in 1..=6 {
+        robot
+            .shell_mut()
+            .set_cursor_at_time(at, cy - step as f32 * 8.0, Some(700 + step * 32));
+        robot.advance_time(16_666_667);
+    }
+    robot.shell_mut().pointer_released_at_time(Some(960));
+    robot.wait_for_motion();
+    assert!(
+        scroll.value_non_reactive() > scroll_before_cancel + 20.0,
+        "touch drag over chart must scroll the dashboard"
+    );
+    assert!(
+        !tooltip(&mut robot),
+        "scroll claim Cancel must clear a previously tapped chart tooltip"
+    );
+}
+
 // The rect of the first text `text` in the desktop card, after its heading.
 fn rect_of(robot: &mut RobotTestRule<TestRenderer>, text: &str) -> cranpose_ui::Rect {
     robot
