@@ -22,11 +22,12 @@ fn grid_uvs_and_indices(columns: usize, rows: usize) -> (Vec<[f32; 2]>, Vec<u32>
         }
     }
     let mut indices = Vec::with_capacity((columns - 1) * (rows - 1) * 6);
+    let stride = u32::try_from(columns).expect("grid width fits in u32");
     for row in 0..rows - 1 {
         for col in 0..columns - 1 {
-            let i00 = (row * columns + col) as u32;
+            let i00 = u32::try_from(row * columns + col).expect("vertex index fits in u32");
             let i10 = i00 + 1;
-            let i01 = i00 + columns as u32;
+            let i01 = i00 + stride;
             let i11 = i01 + 1;
             indices.extend_from_slice(&[i00, i10, i11, i00, i11, i01]);
         }
@@ -55,7 +56,7 @@ fn main() {
     let base = frame_vertices(&uvs, 0.0);
     let template = Mesh::new(base.positions, uvs.clone(), Some(base.normals), indices)
         .expect("grid makes a valid mesh");
-    let _ = black_box(template.texture_plane());
+    black_box(template.texture_plane());
 
     let mut frames: Vec<FrameVertices> = (0..WARMUP_FRAMES + MEASURED_FRAMES)
         .map(|frame| frame_vertices(&uvs, frame as f32 * 0.05))

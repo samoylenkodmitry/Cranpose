@@ -6,6 +6,8 @@ use std::{
     },
 };
 
+use web_time::Instant;
+
 use super::WgpuFrameGraphExecutor;
 
 const QUERY_CAPACITY: u32 = 512;
@@ -442,6 +444,60 @@ pub(crate) fn begin_timed_render_pass<'encoder>(
         timestamp_writes,
         ..descriptor.clone()
     })
+}
+
+// Records a load/clear-only render pass without timestamp writes: Metal does
+// not sample stage-boundary timestamps on a pass with zero draws, which would
+// leave the query slot untaken and reject the entire frame's GPU timings.
+pub(crate) fn record_empty_render_pass(
+    encoder: &mut wgpu::CommandEncoder,
+    descriptor: &wgpu::RenderPassDescriptor<'_>,
+) {
+    crate::frame_graph::note_render_pass(descriptor);
+    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        timestamp_writes: None,
+        ..descriptor.clone()
+    }));
+}
+
+pub(super) fn color_attachment(
+    view: &wgpu::TextureView,
+    load_op: wgpu::LoadOp<wgpu::Color>,
+) -> wgpu::RenderPassColorAttachment<'_> {
+    wgpu::RenderPassColorAttachment {
+        view,
+        resolve_target: None,
+        depth_slice: None,
+        ops: wgpu::Operations {
+            load: load_op,
+            store: wgpu::StoreOp::Store,
+        },
+    }
+}
+
+pub(crate) fn frame_graph_pass_telemetry_threshold_ms() -> Option<f64> {
+    cranpose_core::DIAGNOSTICS
+        .wgpu_render_stage_telemetry_ms
+        .threshold_ms()
+}
+
+pub(super) fn log_frame_graph_pass_timing(
+    start: Instant,
+    label: Option<&'static str>,
+    pass_index: usize,
+) {
+    let Some(threshold_ms) = frame_graph_pass_telemetry_threshold_ms() else {
+        return;
+    };
+    let total_ms = start.elapsed().as_secs_f64() * 1000.0;
+    if total_ms < threshold_ms {
+        return;
+    }
+    log::warn!(
+        "[wgpu-render-stage:frame-graph-pass] total_ms={total_ms:.2} index={} label={}",
+        pass_index,
+        label.unwrap_or("<unnamed>")
+    );
 }
 
 fn tick(mapped: &[u8], index: u32) -> Option<u64> {

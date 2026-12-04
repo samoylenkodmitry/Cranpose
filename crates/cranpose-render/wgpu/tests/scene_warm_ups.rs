@@ -237,10 +237,12 @@ fn requested_scene_warm_ups_draw_without_waiting_and_match_ready_pixels() {
     // Draw one unrelated blank frame so the renderer drains scene warm-ups
     // before the 3D scene becomes visible.
     shell.update();
-    let _ = shell
-        .renderer()
-        .capture_frame(WIDTH, HEIGHT)
-        .expect("blank frame");
+    drop(
+        shell
+            .renderer()
+            .capture_frame(WIDTH, HEIGHT)
+            .expect("blank frame"),
+    );
     support::wait_for_background_compiler_idle();
 
     // Now reveal the 3D scene: every stage, shaded (both alpha-preserving and

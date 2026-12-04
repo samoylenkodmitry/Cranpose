@@ -23,15 +23,24 @@ fn a_build_inside_the_quiet_period_restarts_it() {
     let stopped = AtomicBool::new(false);
     signal.note_change();
     let late = Arc::clone(&signal);
-    let builder = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(50));
-        late.note_change();
-    });
     let started = Instant::now();
+    let builder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        late.note_change();
+        Instant::now()
+    });
     let wake = signal.wait_for_quiet(0, Duration::from_millis(400), &stopped);
-    assert!(builder.join().is_ok());
+    let finished = Instant::now();
+    let noted_at = builder.join().expect("builder thread completes");
     assert_eq!(wake, Wake::Quiet(2), "the late build joins the burst");
-    assert!(started.elapsed() >= Duration::from_millis(450));
+    assert!(
+        finished.saturating_duration_since(noted_at) >= Duration::from_millis(380),
+        "quiet period must restart after the late change"
+    );
+    assert!(
+        finished.saturating_duration_since(started) >= Duration::from_millis(450),
+        "total wait must include the late change and its quiet period"
+    );
 }
 
 #[test]
