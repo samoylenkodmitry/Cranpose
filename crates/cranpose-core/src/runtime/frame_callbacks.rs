@@ -1,24 +1,144 @@
+use std::collections::VecDeque;
 #[cfg(any(feature = "internal", test))]
 use std::task::Waker;
 
 use super::{FrameCallbackKind, RuntimeHandle, RuntimeInner};
 use crate::FrameCallbackId;
 
-pub(crate) struct FrameCallbackEntry {
+struct FrameCallbackEntry {
     id: FrameCallbackId,
-    pub(super) kind: FrameCallbackKind,
+    kind: FrameCallbackKind,
     callback: FrameCallback,
 }
 
-pub(crate) struct DeadlineFrameCallbackEntry {
+struct DeadlineFrameCallbackEntry {
     due_nanos: u64,
-    pub(super) entry: FrameCallbackEntry,
+    entry: FrameCallbackEntry,
 }
 
 pub(super) enum FrameCallback {
     Run(Box<dyn FnOnce(u64) + 'static>),
     #[cfg(any(feature = "internal", test))]
     Wake(Waker),
+}
+
+// Holds next-frame callbacks and future-deadline callbacks in strict
+// registration-id order. Reusable buffers are reserved at registration so
+// promoting due deadlines and draining a frame perform zero heap allocations.
+#[derive(Default)]
+pub(crate) struct FrameCallbackQueues {
+    ready: VecDeque<FrameCallbackEntry>,
+    deadlines: Vec<DeadlineFrameCallbackEntry>,
+    deadlines_scratch: Vec<DeadlineFrameCallbackEntry>,
+    due_deadlines: VecDeque<FrameCallbackEntry>,
+}
+
+impl FrameCallbackQueues {
+    pub(super) fn len(&self) -> usize {
+        self.ready.len() + self.due_deadlines.len() + self.deadlines.len()
+    }
+
+    pub(super) fn capacity(&self) -> usize {
+        self.ready.capacity() + self.due_deadlines.capacity() + self.deadlines.capacity()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.ready.is_empty() && self.due_deadlines.is_empty() && self.deadlines.is_empty()
+    }
+
+    fn has_transient(&self) -> bool {
+        let is_transient = |entry: &FrameCallbackEntry| entry.kind == FrameCallbackKind::Transient;
+        self.ready.iter().any(is_transient)
+            || self.due_deadlines.iter().any(is_transient)
+            || self.deadlines.iter().any(|item| is_transient(&item.entry))
+    }
+
+    fn push(&mut self, due_nanos: u64, entry: FrameCallbackEntry) {
+        if due_nanos == 0 {
+            self.ready.push_back(entry);
+            return;
+        }
+        self.deadlines
+            .push(DeadlineFrameCallbackEntry { due_nanos, entry });
+        let count = self.deadlines.len();
+        if self.deadlines_scratch.capacity() < count {
+            self.deadlines_scratch
+                .reserve(count - self.deadlines_scratch.len());
+        }
+        if self.due_deadlines.capacity() < count {
+            self.due_deadlines
+                .reserve(count.saturating_sub(self.due_deadlines.len()));
+        }
+    }
+
+    fn cancel(&mut self, id: FrameCallbackId) -> Option<FrameCallbackEntry> {
+        if let Some(index) = self.ready.iter().position(|entry| entry.id == id) {
+            return self.ready.remove(index);
+        }
+        if let Some(index) = self.due_deadlines.iter().position(|entry| entry.id == id) {
+            return self.due_deadlines.remove(index);
+        }
+        self.deadlines
+            .iter()
+            .position(|item| item.entry.id == id)
+            .map(|index| self.deadlines.remove(index).entry)
+    }
+
+    // Scans waiting deadlines once and partitions due entries into
+    // `due_deadlines` in a single stable linear pass with zero shifts and
+    // zero heap allocations.
+    fn promote_due_deadlines(&mut self, next_frame_id: FrameCallbackId, frame_time_nanos: u64) {
+        let any_due = self
+            .deadlines
+            .iter()
+            .any(|item| item.entry.id < next_frame_id && item.due_nanos <= frame_time_nanos);
+        if !any_due {
+            return;
+        }
+        self.deadlines_scratch.clear();
+        for item in self.deadlines.drain(..) {
+            if item.entry.id < next_frame_id && item.due_nanos <= frame_time_nanos {
+                self.due_deadlines.push_back(item.entry);
+            } else {
+                self.deadlines_scratch.push(item);
+            }
+        }
+        std::mem::swap(&mut self.deadlines, &mut self.deadlines_scratch);
+    }
+
+    fn has_run_callbacks(&self, next_frame_id: FrameCallbackId) -> bool {
+        let is_run = |entry: &FrameCallbackEntry| matches!(entry.callback, FrameCallback::Run(_));
+        self.ready
+            .iter()
+            .take_while(|entry| entry.id < next_frame_id)
+            .any(is_run)
+            || self
+                .due_deadlines
+                .iter()
+                .take_while(|entry| entry.id < next_frame_id)
+                .any(is_run)
+    }
+
+    // Pops the earliest-registered due entry across `ready` and
+    // `due_deadlines` in O(1), keeping strict registration order.
+    fn pop_next_ready(&mut self, next_frame_id: FrameCallbackId) -> Option<FrameCallbackEntry> {
+        let ready_id = self
+            .ready
+            .front()
+            .filter(|entry| entry.id < next_frame_id)
+            .map(|entry| entry.id);
+        let due_id = self
+            .due_deadlines
+            .front()
+            .filter(|entry| entry.id < next_frame_id)
+            .map(|entry| entry.id);
+        match (ready_id, due_id) {
+            (Some(ready), Some(due)) if due < ready => self.due_deadlines.pop_front(),
+            (Some(_), _) => self.ready.pop_front(),
+            (None, Some(_)) => self.due_deadlines.pop_front(),
+            (None, None) => None,
+        }
+    }
 }
 
 #[expect(
@@ -28,19 +148,10 @@ pub(super) enum FrameCallback {
 impl RuntimeInner {
     pub(super) fn has_frame_callbacks(&self) -> bool {
         !self.frame_callbacks.borrow().is_empty()
-            || !self.deadline_frame_callbacks.borrow().is_empty()
     }
 
     pub(super) fn has_transient_frame_callbacks(&self) -> bool {
-        self.frame_callbacks
-            .borrow()
-            .iter()
-            .any(|entry| entry.kind == FrameCallbackKind::Transient)
-            || self
-                .deadline_frame_callbacks
-                .borrow()
-                .iter()
-                .any(|item| item.entry.kind == FrameCallbackKind::Transient)
+        self.frame_callbacks.borrow().has_transient()
     }
 
     pub(super) fn register_frame_callback(
@@ -51,14 +162,9 @@ impl RuntimeInner {
     ) -> FrameCallbackId {
         let id = self.next_frame_callback_id.get();
         self.next_frame_callback_id.set(id + 1);
-        let entry = FrameCallbackEntry { id, kind, callback };
-        if due_nanos == 0 {
-            self.frame_callbacks.borrow_mut().push_back(entry);
-        } else {
-            self.deadline_frame_callbacks
-                .borrow_mut()
-                .push(DeadlineFrameCallbackEntry { due_nanos, entry });
-        }
+        self.frame_callbacks
+            .borrow_mut()
+            .push(due_nanos, FrameCallbackEntry { id, kind, callback });
         self.schedule();
         id
     }
@@ -67,8 +173,8 @@ impl RuntimeInner {
     // entry takes `waker` when the one it holds would wake another task.
     #[cfg(any(feature = "internal", test))]
     pub(super) fn frame_waker_time(&self, id: FrameCallbackId, waker: &Waker) -> Option<u64> {
-        let mut callbacks = self.frame_callbacks.borrow_mut();
-        let Some(entry) = callbacks.iter_mut().find(|entry| entry.id == id) else {
+        let mut queues = self.frame_callbacks.borrow_mut();
+        let Some(entry) = queues.ready.iter_mut().find(|entry| entry.id == id) else {
             return self.last_frame_time_nanos.get();
         };
         if let FrameCallback::Wake(held) = &mut entry.callback
@@ -80,41 +186,9 @@ impl RuntimeInner {
     }
 
     pub(super) fn cancel_frame_callback(&self, id: FrameCallbackId) {
-        let removed = {
-            let mut callbacks = self.frame_callbacks.borrow_mut();
-            callbacks
-                .iter()
-                .position(|entry| entry.id == id)
-                .and_then(|index| callbacks.remove(index))
-        }
-        .or_else(|| {
-            let mut deadlines = self.deadline_frame_callbacks.borrow_mut();
-            deadlines
-                .iter()
-                .position(|item| item.entry.id == id)
-                .map(|index| deadlines.swap_remove(index).entry)
-        });
+        let removed = self.frame_callbacks.borrow_mut().cancel(id);
         drop(removed);
         self.clear_needs_frame_if_idle();
-    }
-
-    fn promote_due_deadlines(&self, next_frame_id: FrameCallbackId, frame_time_nanos: u64) {
-        let mut deadlines = self.deadline_frame_callbacks.borrow_mut();
-        if deadlines.is_empty() {
-            return;
-        }
-        let mut ready = self.frame_callbacks.borrow_mut();
-        let mut index = 0;
-        while index < deadlines.len() {
-            let due = deadlines[index].entry.id < next_frame_id
-                && deadlines[index].due_nanos <= frame_time_nanos;
-            if due {
-                let item = deadlines.remove(index);
-                ready.push_back(item.entry);
-            } else {
-                index += 1;
-            }
-        }
     }
 
     pub(super) fn drain_frame_callbacks(&self, frame_time_nanos: u64) {
@@ -127,16 +201,17 @@ impl RuntimeInner {
         }
         self.last_frame_time_nanos.set(Some(frame_time_nanos));
         let next_frame_id = self.next_frame_callback_id.get();
-        self.promote_due_deadlines(next_frame_id, frame_time_nanos);
+        let runs_callbacks = {
+            let mut queues = self.frame_callbacks.borrow_mut();
+            queues.promote_due_deadlines(next_frame_id, frame_time_nanos);
+            queues.has_run_callbacks(next_frame_id)
+        };
         let drain = || {
             loop {
-                let entry = {
-                    let mut callbacks = self.frame_callbacks.borrow_mut();
-                    match callbacks.front() {
-                        Some(front) if front.id < next_frame_id => callbacks.pop_front(),
-                        _ => None,
-                    }
-                };
+                let entry = self
+                    .frame_callbacks
+                    .borrow_mut()
+                    .pop_next_ready(next_frame_id);
                 let Some(entry) = entry else {
                     break;
                 };
@@ -149,12 +224,6 @@ impl RuntimeInner {
         };
         // Callbacks write state in one snapshot. Waking a task or waiting on a
         // future deadline writes none, so those frames open no snapshot.
-        let runs_callbacks = self
-            .frame_callbacks
-            .borrow()
-            .iter()
-            .take_while(|entry| entry.id < next_frame_id)
-            .any(|entry| matches!(entry.callback, FrameCallback::Run(_)));
         if runs_callbacks {
             let _ = crate::run_in_mutable_snapshot(drain);
         } else {
@@ -250,7 +319,7 @@ impl RuntimeHandle {
     }
 
     /// Animation-clock time of the most recent frame-callback drain (see
-    /// [`Runtime::last_frame_time_nanos`]).
+    /// [`crate::Runtime::last_frame_time_nanos`]).
     pub fn last_frame_time_nanos(&self) -> Option<u64> {
         self.inner
             .upgrade()
