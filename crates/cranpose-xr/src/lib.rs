@@ -335,6 +335,7 @@ mod streamed_scene;
 mod streamed_view;
 mod subspace;
 mod subspace_modifier;
+mod super_resolution;
 mod super_sampling_pattern;
 mod surface_input;
 mod surface_placement;
@@ -512,6 +513,7 @@ pub use subspace::Subspace;
 pub use subspace_modifier::{
     DEFAULT_PANEL_SIZE, DEFAULT_VOLUME_SIZE, METERS_PER_DP, SubspaceModifier,
 };
+pub use super_resolution::{DEFAULT_SHARPNESS, SuperResolution};
 pub use super_sampling_pattern::SuperSamplingPattern;
 pub use surface_placement::SurfacePlacement;
 pub use tracking_availability::TrackingAvailability;

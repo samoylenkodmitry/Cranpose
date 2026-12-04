@@ -75,10 +75,10 @@ void main() {
 }
 ";
 
-// The unwarp of a foveated picture: `FoveatedUnwarp::sample` holds the same formulas. `part` is
-// the picture's rectangle in the buffer, as fractions of the buffer from its top left corner,
-// and `unwarp` holds the constants of both axes, which `FoveatedUnwarp::axes` packs.
-const FRAGMENT_FOVEATED: &str = r"
+// Shared foveated unwarp math: `FoveatedUnwarp::sample` holds the same formulas. `part` is the
+// picture's rectangle in the buffer, as fractions of the buffer from its top left corner, and
+// `unwarp` holds the constants of both axes, which `FoveatedUnwarp::axes` packs.
+const FRAGMENT_FOVEATED_FN: &str = r"
 uniform vec4 part;
 uniform vec4 unwarp[6];
 uniform float mirror;
@@ -93,14 +93,93 @@ float unwarp_axis(float view, vec4 bounds, vec4 lower, vec4 upper) {
     }
     return position * lower.z;
 }
-void main() {
-    float x = mix(uv.x, 1.0 - uv.x, mirror);
+vec2 foveated_uv(vec2 view_uv) {
+    float x = mix(view_uv.x, 1.0 - view_uv.x, mirror);
     vec2 encoded = vec2(
         unwarp_axis(x, unwarp[0], unwarp[1], unwarp[2]),
-        unwarp_axis(uv.y, unwarp[3], unwarp[4], unwarp[5])
+        unwarp_axis(view_uv.y, unwarp[3], unwarp[4], unwarp[5])
     );
     encoded.x = mix(encoded.x, 1.0 - encoded.x, mirror);
-    color = vec4(linear(texture(picture, part.xy + encoded * part.zw).rgb), 1.0);
+    return part.xy + encoded * part.zw;
+}
+";
+
+const FRAGMENT_FOVEATED: &str = r"
+void main() {
+    color = vec4(linear(texture(picture, foveated_uv(uv)).rgb), 1.0);
+}
+";
+
+// Shared Snapdragon Game Super Resolution (SGSR v1) 5-tap edge-directed reconstruction and
+// adaptive sharpening over `samplerExternalOES`. Clamps every tap inside `clamp_bounds` so
+// side-by-side stereo eyes never bleed across their boundary.
+const FRAGMENT_SGSR_COMMON: &str = r"
+uniform vec4 clamp_bounds;
+uniform vec4 tex_info;
+uniform float sharpness;
+float fast_lanczos2(float x) {
+    float wa = x - 4.0;
+    float wb = x * wa - wa;
+    wa *= wa;
+    return wb * wa;
+}
+float sgsr_luma(vec3 rgb) {
+    return 0.25 * rgb.r + 0.5 * rgb.g + 0.25 * rgb.b;
+}
+vec3 sgsr_sample(vec2 pos) {
+    vec2 lo = clamp_bounds.xy;
+    vec2 hi = clamp_bounds.zw;
+    vec2 inv_size = tex_info.xy;
+    vec2 buf_size = tex_info.zw;
+    vec3 c = texture(picture, clamp(pos, lo, hi)).rgb;
+    float l_c = sgsr_luma(c);
+    float l_nw = sgsr_luma(texture(picture, clamp(pos + vec2(-inv_size.x, -inv_size.y), lo, hi)).rgb);
+    float l_ne = sgsr_luma(texture(picture, clamp(pos + vec2( inv_size.x, -inv_size.y), lo, hi)).rgb);
+    float l_sw = sgsr_luma(texture(picture, clamp(pos + vec2(-inv_size.x,  inv_size.y), lo, hi)).rgb);
+    float l_se = sgsr_luma(texture(picture, clamp(pos + vec2( inv_size.x,  inv_size.y), lo, hi)).rgb);
+    vec2 delta = vec2(
+        (l_ne - l_sw) + (l_se - l_nw),
+        (l_ne - l_sw) - (l_se - l_nw)
+    );
+    float edge = length(delta);
+    const float EDGE_THRESHOLD = 4.0 / 255.0;
+    float edge_factor = clamp((edge - EDGE_THRESHOLD) / (EDGE_THRESHOLD * 3.0), 0.0, 1.0);
+    if (edge_factor <= 0.0) {
+        return c;
+    }
+    vec2 n = delta / max(edge, 1e-4);
+    vec2 t = vec2(-n.y, n.x);
+    vec2 f = fract(pos * buf_size - 0.5) - 0.5;
+    float n_scale = 1.0 + sharpness * 0.65;
+    float w_c = fast_lanczos2(min(dot(f, f) * (1.0 + sharpness * 0.5), 4.0));
+    vec2 r0 = vec2(-0.5, -0.5) - f;
+    vec2 r1 = vec2( 0.5, -0.5) - f;
+    vec2 r2 = vec2(-0.5,  0.5) - f;
+    vec2 r3 = vec2( 0.5,  0.5) - f;
+    float w0 = fast_lanczos2(min(pow(dot(r0, t), 2.0) * 0.75 + pow(dot(r0, n), 2.0) * n_scale, 4.0));
+    float w1 = fast_lanczos2(min(pow(dot(r1, t), 2.0) * 0.75 + pow(dot(r1, n), 2.0) * n_scale, 4.0));
+    float w2 = fast_lanczos2(min(pow(dot(r2, t), 2.0) * 0.75 + pow(dot(r2, n), 2.0) * n_scale, 4.0));
+    float w3 = fast_lanczos2(min(pow(dot(r3, t), 2.0) * 0.75 + pow(dot(r3, n), 2.0) * n_scale, 4.0));
+    float sum_w = max(w_c + w0 + w1 + w2 + w3, 1e-4);
+    float l_dir = (w_c * l_c + w0 * l_nw + w1 * l_ne + w2 * l_sw + w3 * l_se) / sum_w;
+    float l_avg = 0.25 * (l_nw + l_ne + l_sw + l_se);
+    float l_boost = l_dir + (l_c - l_avg) * (0.35 * sharpness * edge_factor);
+    float l_min = min(l_c, min(min(l_nw, l_ne), min(l_sw, l_se)));
+    float l_max = max(l_c, max(max(l_nw, l_ne), max(l_sw, l_se)));
+    float l_out = mix(l_c, clamp(l_boost, l_min, l_max), edge_factor);
+    return clamp(c + vec3(l_out - l_c), 0.0, 1.0);
+}
+";
+
+const FRAGMENT_SGSR: &str = r"
+void main() {
+    color = vec4(linear(sgsr_sample(uv)), 1.0);
+}
+";
+
+const FRAGMENT_FOVEATED_SGSR: &str = r"
+void main() {
+    color = vec4(linear(sgsr_sample(foveated_uv(uv))), 1.0);
 }
 ";
 
@@ -114,6 +193,8 @@ pub(crate) struct Pass<'a> {
     // How to undo the compression of a foveated part, or `None` for a part that has the same
     // density everywhere. The part fills the target either way.
     pub(crate) unwarp: Option<&'a FoveatedUnwarp>,
+    // SGSR sharpness when single-pass super resolution is requested, or `None` for plain sampling.
+    pub(crate) sharpness: Option<f32>,
 }
 
 // A texture that a pass draws into, with the framebuffer that holds it.
@@ -127,9 +208,10 @@ pub(crate) struct ExternalTexture {
     native_client_buffer: NativeClientBuffer,
     target_texture: TargetTexture,
     plain: Shader,
-    // Linked when the first foveated pass needs it, so that an app with no foveated picture pays
-    // nothing for it
+    // Linked when the first foveated or SGSR pass needs it, so unused variants cost nothing.
     foveated: Option<Shader>,
+    sgsr: Option<Shader>,
+    foveated_sgsr: Option<Shader>,
     texture: glow::Texture,
     array: glow::VertexArray,
     #[cfg(feature = "stream-costs")]
@@ -141,10 +223,14 @@ struct Shader {
     program: glow::Program,
     origin: Option<glow::UniformLocation>,
     step: Option<glow::UniformLocation>,
-    // The uniforms of the foveated unwarp, which only that program has
+    // The uniforms of the foveated unwarp, which only foveated programs have
     part: Option<glow::UniformLocation>,
     unwarp: Option<glow::UniformLocation>,
     mirror: Option<glow::UniformLocation>,
+    // The uniforms of SGSR, which only SGSR programs have
+    clamp_bounds: Option<glow::UniformLocation>,
+    tex_info: Option<glow::UniformLocation>,
+    sharpness: Option<glow::UniformLocation>,
 }
 
 // Queries of the GPU time that the passes take, read without waiting.
@@ -194,7 +280,7 @@ impl ExternalTexture {
         let display = context.display();
         // SAFETY: the context is current on this thread.
         unsafe {
-            let plain = Shader::new(&gl, FRAGMENT_PLAIN)?;
+            let plain = Shader::new(&gl, &[FRAGMENT_PLAIN])?;
             let texture = gl.create_texture()?;
             gl.bind_texture(TEXTURE_EXTERNAL_OES, Some(texture));
             for (parameter, value) in [
@@ -216,6 +302,8 @@ impl ExternalTexture {
                 target_texture,
                 plain,
                 foveated: None,
+                sgsr: None,
+                foveated_sgsr: None,
                 texture,
                 array,
                 #[cfg(feature = "stream-costs")]
@@ -262,15 +350,7 @@ impl ExternalTexture {
         size: (u32, u32),
         passes: &[Pass<'_>],
     ) -> Result<(), String> {
-        if self.foveated.is_none() && passes.iter().any(|pass| pass.unwarp.is_some()) {
-            let started = std::time::Instant::now();
-            // SAFETY: the context is current on this thread.
-            self.foveated = Some(unsafe { Shader::new(&self.gl, FRAGMENT_FOVEATED)? });
-            log::info!(
-                "cranpose xr: the foveated stream shader compiled in {:?}",
-                started.elapsed()
-            );
-        }
+        self.ensure_shaders(passes)?;
         let gl = &self.gl;
         // SAFETY: the buffer is a live AHardwareBuffer that the frame holds, and the function
         // pointers match their extensions.
@@ -325,28 +405,40 @@ impl ExternalTexture {
                 // The shader maps a target's first row to the lowest value of the vertical
                 // coordinate. The buffer's first row is the picture's top at a coordinate of
                 // zero.
-                match (pass.unwarp, &self.foveated) {
-                    (Some(unwarp), Some(foveated)) => {
-                        gl.use_program(Some(foveated.program));
-                        // The view's coordinate runs down from its top, which is the target's
-                        // last row
-                        let (y, rise) = if FLIP_ROWS { (1.0, -1.0) } else { (0.0, 1.0) };
-                        gl.uniform_2_f32(foveated.origin.as_ref(), 0.0, y);
-                        gl.uniform_2_f32(foveated.step.as_ref(), 1.0, rise);
-                        gl.uniform_4_f32_slice(foveated.part.as_ref(), &part);
-                        gl.uniform_4_f32_slice(foveated.unwarp.as_ref(), &unwarp.axes());
-                        gl.uniform_1_f32(foveated.mirror.as_ref(), unwarp.mirror());
+                match (pass.unwarp, pass.sharpness) {
+                    (Some(unwarp), Some(sharp)) => {
+                        if let Some(shader) = &self.foveated_sgsr {
+                            bind_foveated_uniforms(gl, shader, &part, unwarp);
+                            bind_sgsr_uniforms(
+                                gl,
+                                shader,
+                                &part,
+                                buffer_width,
+                                buffer_height,
+                                sharp,
+                            );
+                        }
                     }
-                    _ => {
-                        gl.use_program(Some(self.plain.program));
-                        let [left, top, width, height] = part;
-                        let (y, rise) = if FLIP_ROWS {
-                            (top + height, -height)
-                        } else {
-                            (top, height)
-                        };
-                        gl.uniform_2_f32(self.plain.origin.as_ref(), left, y);
-                        gl.uniform_2_f32(self.plain.step.as_ref(), width, rise);
+                    (Some(unwarp), None) => {
+                        if let Some(shader) = &self.foveated {
+                            bind_foveated_uniforms(gl, shader, &part, unwarp);
+                        }
+                    }
+                    (None, Some(sharp)) => {
+                        if let Some(shader) = &self.sgsr {
+                            bind_plain_uniforms(gl, shader, &part);
+                            bind_sgsr_uniforms(
+                                gl,
+                                shader,
+                                &part,
+                                buffer_width,
+                                buffer_height,
+                                sharp,
+                            );
+                        }
+                    }
+                    (None, None) => {
+                        bind_plain_uniforms(gl, &self.plain, &part);
                     }
                 }
                 gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
@@ -357,6 +449,58 @@ impl ExternalTexture {
             gl.bind_texture(TEXTURE_EXTERNAL_OES, None);
             gl.active_texture(unit as u32);
             (self.destroy_image)(self.display, image);
+        }
+        Ok(())
+    }
+
+    // Lazily compiles any optional shader variants required by `passes`.
+    fn ensure_shaders(&mut self, passes: &[Pass<'_>]) -> Result<(), String> {
+        let need_foveated = passes
+            .iter()
+            .any(|pass| pass.unwarp.is_some() && pass.sharpness.is_none());
+        let need_sgsr = passes
+            .iter()
+            .any(|pass| pass.unwarp.is_none() && pass.sharpness.is_some());
+        let need_foveated_sgsr = passes
+            .iter()
+            .any(|pass| pass.unwarp.is_some() && pass.sharpness.is_some());
+        if need_foveated && self.foveated.is_none() {
+            let started = std::time::Instant::now();
+            // SAFETY: the context is current on this thread.
+            self.foveated =
+                Some(unsafe { Shader::new(&self.gl, &[FRAGMENT_FOVEATED_FN, FRAGMENT_FOVEATED])? });
+            log::info!(
+                "cranpose xr: the foveated stream shader compiled in {:?}",
+                started.elapsed()
+            );
+        }
+        if need_sgsr && self.sgsr.is_none() {
+            let started = std::time::Instant::now();
+            // SAFETY: the context is current on this thread.
+            self.sgsr =
+                Some(unsafe { Shader::new(&self.gl, &[FRAGMENT_SGSR_COMMON, FRAGMENT_SGSR])? });
+            log::info!(
+                "cranpose xr: the SGSR stream shader compiled in {:?}",
+                started.elapsed()
+            );
+        }
+        if need_foveated_sgsr && self.foveated_sgsr.is_none() {
+            let started = std::time::Instant::now();
+            // SAFETY: the context is current on this thread.
+            self.foveated_sgsr = Some(unsafe {
+                Shader::new(
+                    &self.gl,
+                    &[
+                        FRAGMENT_FOVEATED_FN,
+                        FRAGMENT_SGSR_COMMON,
+                        FRAGMENT_FOVEATED_SGSR,
+                    ],
+                )?
+            });
+            log::info!(
+                "cranpose xr: the foveated SGSR stream shader compiled in {:?}",
+                started.elapsed()
+            );
         }
         Ok(())
     }
@@ -467,21 +611,91 @@ impl Drop for ExternalTexture {
             self.gl.delete_vertex_array(self.array);
             self.gl.delete_texture(self.texture);
             self.gl.delete_program(self.plain.program);
-            if let Some(foveated) = &self.foveated {
-                self.gl.delete_program(foveated.program);
+            for shader in [&self.foveated, &self.sgsr, &self.foveated_sgsr]
+                .into_iter()
+                .flatten()
+            {
+                self.gl.delete_program(shader.program);
             }
         }
     }
 }
 
+unsafe fn bind_plain_uniforms(gl: &glow::Context, shader: &Shader, part: &[f32; 4]) {
+    let [left, top, width, height] = *part;
+    let (y, rise) = if FLIP_ROWS {
+        (top + height, -height)
+    } else {
+        (top, height)
+    };
+    // SAFETY: the caller has the context current and owns `shader`.
+    unsafe {
+        gl.use_program(Some(shader.program));
+        gl.uniform_2_f32(shader.origin.as_ref(), left, y);
+        gl.uniform_2_f32(shader.step.as_ref(), width, rise);
+    }
+}
+
+unsafe fn bind_foveated_uniforms(
+    gl: &glow::Context,
+    shader: &Shader,
+    part: &[f32; 4],
+    unwarp: &FoveatedUnwarp,
+) {
+    // The view's coordinate runs down from its top, which is the target's last row.
+    let (y, rise) = if FLIP_ROWS { (1.0, -1.0) } else { (0.0, 1.0) };
+    // SAFETY: the caller has the context current and owns `shader`.
+    unsafe {
+        gl.use_program(Some(shader.program));
+        gl.uniform_2_f32(shader.origin.as_ref(), 0.0, y);
+        gl.uniform_2_f32(shader.step.as_ref(), 1.0, rise);
+        gl.uniform_4_f32_slice(shader.part.as_ref(), part);
+        gl.uniform_4_f32_slice(shader.unwarp.as_ref(), &unwarp.axes());
+        gl.uniform_1_f32(shader.mirror.as_ref(), unwarp.mirror());
+    }
+}
+
+unsafe fn bind_sgsr_uniforms(
+    gl: &glow::Context,
+    shader: &Shader,
+    part: &[f32; 4],
+    buffer_width: f32,
+    buffer_height: f32,
+    sharpness: f32,
+) {
+    let half_x = 0.5 / buffer_width;
+    let half_y = 0.5 / buffer_height;
+    let bounds = [
+        part[0] + half_x,
+        part[1] + half_y,
+        part[0] + part[2] - half_x,
+        part[1] + part[3] - half_y,
+    ];
+    let info = [
+        1.0 / buffer_width,
+        1.0 / buffer_height,
+        buffer_width,
+        buffer_height,
+    ];
+    // SAFETY: the caller has the context current and `shader` is already bound.
+    unsafe {
+        gl.uniform_4_f32_slice(shader.clamp_bounds.as_ref(), &bounds);
+        gl.uniform_4_f32_slice(shader.tex_info.as_ref(), &info);
+        gl.uniform_1_f32(shader.sharpness.as_ref(), sharpness);
+    }
+}
+
 impl Shader {
-    // Compiles and links the vertex shader with the fragment shader that `main` completes.
+    // Compiles and links the vertex shader with the fragment shader pieces that follow `FRAGMENT_HEAD`.
     //
     // # Safety
     //
     // The caller has the context current.
-    unsafe fn new(gl: &glow::Context, main: &str) -> Result<Self, String> {
-        let fragment = [FRAGMENT_HEAD, main].concat();
+    unsafe fn new(gl: &glow::Context, parts: &[&str]) -> Result<Self, String> {
+        let mut fragment = String::from(FRAGMENT_HEAD);
+        for piece in parts {
+            fragment.push_str(piece);
+        }
         // SAFETY: the caller has the context current.
         unsafe {
             let program = link(gl, &fragment)?;
@@ -493,6 +707,9 @@ impl Shader {
                 part: location("part"),
                 unwarp: location("unwarp"),
                 mirror: location("mirror"),
+                clamp_bounds: location("clamp_bounds"),
+                tex_info: location("tex_info"),
+                sharpness: location("sharpness"),
             })
         }
     }

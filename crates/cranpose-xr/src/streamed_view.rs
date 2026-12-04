@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use cranpose::CropRect;
 
-use crate::{FieldOfView, FoveatedEncoding, Pose};
+use crate::{FieldOfView, FoveatedEncoding, Pose, SuperResolution};
 
 #[cfg_attr(
     all(target_arch = "wasm32", not(test)),
@@ -34,6 +34,9 @@ pub struct StreamedView {
     /// eye's full view, whose size is [`FoveatedEncoding::full_size`], and the `fov` is the field
     /// of view of that full view.
     pub foveation: Option<FoveatedEncoding>,
+    /// Optional single-pass Snapdragon Game Super Resolution (SGSR) upscaling and edge-directed
+    /// sharpening applied on the headset GPU, or `None` for standard bilinear sampling.
+    pub super_resolution: Option<SuperResolution>,
 }
 
 /// The views of a streamed frame, one for each eye.
@@ -96,42 +99,14 @@ impl StreamedView {
         )
     )]
     fn checked(mut self, picture: (u32, u32)) -> Result<Self, &'static str> {
-        if !self.pose.position.iter().all(|v| v.is_finite()) {
-            return Err("a pose has a position that is not finite");
-        }
-        let squared: f32 = self.pose.orientation.iter().map(|v| v * v).sum();
-        if !squared.is_finite() || !(0.81..=1.21).contains(&squared) {
-            return Err("a pose has an orientation that is far from a unit quaternion");
-        }
-        let length = squared.sqrt();
-        self.pose.orientation = self.pose.orientation.map(|v| v / length);
-        let FieldOfView {
-            angle_left,
-            angle_right,
-            angle_up,
-            angle_down,
-        } = self.fov;
-        let angles = [angle_left, angle_right, angle_up, angle_down];
-        if !angles.iter().all(|angle| angle.abs() < MAX_ANGLE) {
-            return Err("a field of view has an angle that is not finite or reaches 90 degrees");
-        }
-        if angle_left >= angle_right || angle_down >= angle_up {
-            return Err("a field of view has no area");
-        }
-        let CropRect {
-            x,
-            y,
-            width,
-            height,
-        } = self.rect;
-        let inside = x.checked_add(width).is_some_and(|right| right <= picture.0)
-            && y.checked_add(height)
-                .is_some_and(|bottom| bottom <= picture.1);
-        if width == 0 || height == 0 || !inside {
-            return Err("a rectangle is empty or lies outside the picture");
-        }
+        self.pose = checked_pose(self.pose)?;
+        checked_fov(self.fov)?;
+        checked_rect(self.rect, picture)?;
         if let Some(foveation) = &self.foveation {
             foveation.checked()?;
+        }
+        if let Some(super_resolution) = self.super_resolution {
+            super_resolution.checked()?;
         }
         Ok(self)
     }
@@ -140,14 +115,84 @@ impl StreamedView {
         not(any(test, all(headset, target_os = "android"))),
         expect(dead_code, reason = "the headset backend calls it")
     )]
-    // The size in pixels of the picture that the compositor receives: the full view of a foveated
-    // picture, or the rectangle itself.
+    // The size in pixels of the picture that the compositor receives: the super-resolution target
+    // when active, else the full view of a foveated picture, else the rectangle itself.
     pub(crate) fn output_size(&self) -> (u32, u32) {
+        if let Some(super_resolution) = self.super_resolution {
+            return super_resolution.output_size;
+        }
         self.foveation
             .map_or((self.rect.width, self.rect.height), |foveation| {
                 foveation.full_size
             })
     }
+}
+
+#[cfg_attr(
+    all(target_arch = "wasm32", not(test)),
+    expect(
+        dead_code,
+        reason = "a web page has no decoder, so no flat scene reads it"
+    )
+)]
+fn checked_pose(mut pose: Pose) -> Result<Pose, &'static str> {
+    if !pose.position.iter().all(|v| v.is_finite()) {
+        return Err("a pose has a position that is not finite");
+    }
+    let squared: f32 = pose.orientation.iter().map(|v| v * v).sum();
+    if !squared.is_finite() || !(0.81..=1.21).contains(&squared) {
+        return Err("a pose has an orientation that is far from a unit quaternion");
+    }
+    let length = squared.sqrt();
+    pose.orientation = pose.orientation.map(|v| v / length);
+    Ok(pose)
+}
+
+#[cfg_attr(
+    all(target_arch = "wasm32", not(test)),
+    expect(
+        dead_code,
+        reason = "a web page has no decoder, so no flat scene reads it"
+    )
+)]
+fn checked_fov(fov: FieldOfView) -> Result<(), &'static str> {
+    let FieldOfView {
+        angle_left,
+        angle_right,
+        angle_up,
+        angle_down,
+    } = fov;
+    let angles = [angle_left, angle_right, angle_up, angle_down];
+    if !angles.iter().all(|angle| angle.abs() < MAX_ANGLE) {
+        return Err("a field of view has an angle that is not finite or reaches 90 degrees");
+    }
+    if angle_left >= angle_right || angle_down >= angle_up {
+        return Err("a field of view has no area");
+    }
+    Ok(())
+}
+
+#[cfg_attr(
+    all(target_arch = "wasm32", not(test)),
+    expect(
+        dead_code,
+        reason = "a web page has no decoder, so no flat scene reads it"
+    )
+)]
+fn checked_rect(rect: CropRect, picture: (u32, u32)) -> Result<(), &'static str> {
+    let CropRect {
+        x,
+        y,
+        width,
+        height,
+    } = rect;
+    let inside = x.checked_add(width).is_some_and(|right| right <= picture.0)
+        && y.checked_add(height)
+            .is_some_and(|bottom| bottom <= picture.1);
+    if width == 0 || height == 0 || !inside {
+        return Err("a rectangle is empty or lies outside the picture");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
