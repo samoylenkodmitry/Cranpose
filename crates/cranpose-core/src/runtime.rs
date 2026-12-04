@@ -36,7 +36,7 @@ mod task_slots;
 mod ui_task;
 
 pub use debug_stats::RuntimeDebugStats;
-pub(crate) use frame_callbacks::{DeadlineFrameCallbackEntry, FrameCallbackEntry};
+pub(crate) use frame_callbacks::FrameCallbackQueues;
 pub(crate) use registered_runtime::{runtime_handle_by_id, with_state_arena_by_id};
 pub(crate) use scope_runtime::ScopeRuntime;
 pub(crate) use state_arena::{DerivedRefresh, StateArena};
@@ -189,8 +189,7 @@ struct RuntimeInner {
     spare_scopes: RefCell<Vec<RecomposeScope>>,
     // Places a pass's scopes in depth order.
     scope_order: RefCell<ScopeOrder>,
-    frame_callbacks: RefCell<VecDeque<FrameCallbackEntry>>,
-    deadline_frame_callbacks: RefCell<Vec<DeadlineFrameCallbackEntry>>,
+    frame_callbacks: RefCell<FrameCallbackQueues>,
     next_frame_callback_id: Cell<u64>,
     last_frame_time_nanos: Cell<Option<u64>>,
     ui_dispatcher: UiDispatcherRef,
@@ -234,8 +233,7 @@ impl RuntimeInner {
             scope_queue: RefCell::new(Vec::new()),
             spare_scopes: RefCell::new(Vec::new()),
             scope_order: RefCell::default(),
-            frame_callbacks: RefCell::new(VecDeque::new()),
-            deadline_frame_callbacks: RefCell::new(Vec::new()),
+            frame_callbacks: RefCell::new(FrameCallbackQueues::default()),
             next_frame_callback_id: Cell::new(1),
             last_frame_time_nanos: Cell::new(None),
             ui_dispatcher: dispatcher,
@@ -614,7 +612,6 @@ impl RuntimeInner {
         let node_updates = self.node_updates.borrow();
         let scope_queue = self.scope_queue.borrow();
         let frame_callbacks = self.frame_callbacks.borrow();
-        let deadline_callbacks = self.deadline_frame_callbacks.borrow();
         let local_tasks = self.local_tasks.borrow();
         let ui_conts = self.ui_conts.borrow();
         let tasks = self.tasks.borrow();
@@ -626,8 +623,8 @@ impl RuntimeInner {
             invalid_scopes_len: self.invalid_scope_count.get(),
             scope_queue_len: scope_queue.len(),
             scope_queue_cap: scope_queue.capacity(),
-            frame_callbacks_len: frame_callbacks.len() + deadline_callbacks.len(),
-            frame_callbacks_cap: frame_callbacks.capacity() + deadline_callbacks.capacity(),
+            frame_callbacks_len: frame_callbacks.len(),
+            frame_callbacks_cap: frame_callbacks.capacity(),
             local_tasks_len: local_tasks.len(),
             local_tasks_cap: local_tasks.capacity(),
             ui_conts_len: ui_conts.len(),

@@ -831,3 +831,77 @@ fn a_derived_state_takes_the_argument_its_parent_passes_in_the_frame_its_value_c
         seen.borrow()
     );
 }
+
+#[test]
+fn mixed_ordinary_and_deadline_frame_callbacks_keep_registration_order_across_cancellation() {
+    let runtime = cranpose_core::Runtime::new(Arc::new(cranpose_core::DefaultScheduler));
+    let handle = runtime.handle();
+    let order = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let push = |tag: &'static str| {
+        let order = Rc::clone(&order);
+        move |_: u64| order.borrow_mut().push(tag)
+    };
+
+    let _far = handle.register_frame_callback_at(500_000_000, push("far"));
+    let _near_a = handle.register_frame_callback_at(200_000_000, push("near_a"));
+    let _ord_1 = handle.register_frame_callback(push("ord_1"));
+    let cancelled_mid = handle
+        .register_frame_callback_at(200_000_000, push("cancelled_mid"))
+        .expect("runtime alive");
+    let _near_b = handle.register_frame_callback_at(200_000_000, push("near_b"));
+    let _ord_2 = handle.register_frame_callback(push("ord_2"));
+
+    // Cancelling a middle deadline must leave surviving deadlines in registration order.
+    handle.cancel_frame_callback(cancelled_mid);
+
+    handle.drain_frame_callbacks(100_000_000);
+    assert_eq!(*order.borrow(), vec!["ord_1", "ord_2"]);
+    assert!(handle.has_transient_frame_callbacks());
+
+    // An earlier deadline that becomes due must run before an ordinary callback registered later,
+    // and can cancel that later ordinary callback before it runs.
+    let doomed_slot: Rc<Cell<Option<u64>>> = Rc::new(Cell::new(None));
+    let doomed_for_deadline = Rc::clone(&doomed_slot);
+    let cancel_handle = handle.clone();
+    let order_for_canceller = Rc::clone(&order);
+    let _near_canceller = handle.register_frame_callback_at(200_000_000, move |_| {
+        order_for_canceller.borrow_mut().push("near_canceller");
+        if let Some(id) = doomed_for_deadline.get() {
+            cancel_handle.cancel_frame_callback(id);
+        }
+    });
+    let doomed_id = handle
+        .register_frame_callback(push("doomed_ord"))
+        .expect("runtime alive");
+    doomed_slot.set(Some(doomed_id));
+    let _ord_3 = handle.register_frame_callback(push("ord_3"));
+
+    handle.drain_frame_callbacks(200_000_000);
+    assert_eq!(
+        *order.borrow(),
+        vec![
+            "ord_1",
+            "ord_2",
+            "near_a",
+            "near_b",
+            "near_canceller",
+            "ord_3"
+        ]
+    );
+    assert!(handle.has_transient_frame_callbacks());
+
+    handle.drain_frame_callbacks(500_000_000);
+    assert_eq!(
+        *order.borrow(),
+        vec![
+            "ord_1",
+            "ord_2",
+            "near_a",
+            "near_b",
+            "near_canceller",
+            "ord_3",
+            "far"
+        ]
+    );
+    assert!(!handle.has_transient_frame_callbacks());
+}
