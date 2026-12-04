@@ -35,7 +35,7 @@ use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
 use objc2_ui_kit::{
     NSLayoutConstraint, UIEvent, UIInputViewController, UIKeyInput, UIResponder, UIScreen,
     UITextDocumentProxy, UITextInput, UITextInputDelegate, UITextInputTraits, UITouch, UIView,
-    UIViewAutoresizing, UIViewController,
+    UIViewController,
 };
 
 use crate::{
@@ -239,13 +239,26 @@ impl KeyboardView {
     fn new(mtm: MainThreadMarker, frame: CGRect) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(());
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
-        view.setAutoresizingMask(
-            UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
-        );
+        view.setTranslatesAutoresizingMaskIntoConstraints(false);
         view.setMultipleTouchEnabled(true);
         // A view backed by a CAMetalLayer starts at one pixel per point.
         view.setContentScaleFactor(main_screen(mtm).scale());
         view
+    }
+
+    fn pin_to(&self, root: &UIView) {
+        self.leadingAnchor()
+            .constraintEqualToAnchor(&root.leadingAnchor())
+            .setActive(true);
+        self.trailingAnchor()
+            .constraintEqualToAnchor(&root.trailingAnchor())
+            .setActive(true);
+        self.topAnchor()
+            .constraintEqualToAnchor(&root.topAnchor())
+            .setActive(true);
+        self.bottomAnchor()
+            .constraintEqualToAnchor(&root.bottomAnchor())
+            .setActive(true);
     }
 
     fn surface_changed(&self) {
@@ -321,6 +334,7 @@ define_class!(
             };
             let view = KeyboardView::new(self.mtm(), root.bounds());
             root.addSubview(&view);
+            view.pin_to(&root);
             crate::thread_state::with(|thread| {
                 let mut slot = thread.ios.keyboard_session.borrow_mut();
                 // UIKit may load a new controller before the old one leaves;
@@ -350,9 +364,8 @@ define_class!(
                 if session.view.superview().is_none()
                     && let Some(root) = self.view()
                 {
-                    // The host may have changed the board's height meanwhile.
-                    session.view.setFrame(root.bounds());
                     root.addSubview(&session.view);
+                    session.view.pin_to(&root);
                 }
                 // The board left its surface when it hid; the layout makes one again.
                 session.view.setNeedsLayout();
@@ -360,6 +373,12 @@ define_class!(
             self.hold_height();
             self.start_frames();
             with_keyboard(|keyboard| keyboard.set_visible(true));
+        }
+
+        #[unsafe(method(updateViewConstraints))]
+        fn update_view_constraints(&self) {
+            let _: () = unsafe { msg_send![super(self), updateViewConstraints] };
+            self.hold_height();
         }
 
         // The text proxy can read freed state in viewWillAppear when UIKit
@@ -449,18 +468,24 @@ impl KeyboardController {
                 }
                 existing.setConstant(f64::from(height));
                 existing.setActive(true);
+                session.view.setNeedsLayout();
                 root.setNeedsLayout();
+                if let Some(superview) = root.superview() {
+                    superview.setNeedsLayout();
+                }
                 return;
             }
-            let constraint = root
+            let constraint = session
+                .view
                 .heightAnchor()
                 .constraintEqualToConstant(f64::from(height));
             // Just below UILayoutPriorityRequired (1000) so UIKit honours our
-            // height over its default 224 pt fallback without asserting during
+            // height through UIInputView self-sizing without asserting during
             // host transition animations.
             constraint.setPriority(999.0);
             constraint.setActive(true);
             session.height = Some(constraint);
+            session.view.setNeedsLayout();
             root.setNeedsLayout();
         });
     }
