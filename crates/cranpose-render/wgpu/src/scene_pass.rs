@@ -840,7 +840,7 @@ pub(crate) fn warm_solid_soft_shaded(
                 &layout,
                 &built.module,
                 format,
-                spec,
+                &spec,
             ))
         });
     });
@@ -852,7 +852,7 @@ fn create_app_scene_pipeline(
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
     format: wgpu::TextureFormat,
-    spec: PipelineSpec,
+    spec: &PipelineSpec,
 ) -> wgpu::RenderPipeline {
     create_scene_pipeline(
         device,
@@ -861,7 +861,7 @@ fn create_app_scene_pipeline(
         (layout, module, spec.entry_points),
         (
             &color_target(format, spec.color),
-            depth_state(&spec, false),
+            depth_state(spec, false),
             spec.samples,
         ),
     )
@@ -894,7 +894,7 @@ fn app_pipeline_job<const N: usize>(
             &layout,
             &built.module,
             format,
-            spec,
+            &spec,
         ))
     }
 }

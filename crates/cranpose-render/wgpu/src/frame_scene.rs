@@ -656,24 +656,31 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
         let effects = &renderer.effect_renderer;
         let device = &renderer.device;
-        let mut shadow_pass = self
-            .recorder
-            .begin_timed_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Scene Shadow Map"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &map.view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
+        let descriptor = wgpu::RenderPassDescriptor {
+            label: Some("Scene Shadow Map"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &map.view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
                 }),
-                ..Default::default()
-            });
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        };
+        let mut casters = draws
+            .iter()
+            .filter(|draw| casts_shadow(&draw.held.mesh))
+            .peekable();
+        if casters.peek().is_none() {
+            self.recorder.record_empty_render_pass(&descriptor);
+            return Some(resolved);
+        }
+        let mut shadow_pass = self.recorder.begin_timed_render_pass(&descriptor);
         shadow_pass.set_pipeline(pipeline);
         shadow_pass.set_bind_group(2, renderer.scene_no_shadow(), &[]);
-        for draw in draws.iter().filter(|draw| casts_shadow(&draw.held.mesh)) {
+        for draw in casters {
             draw.bind(&mut shadow_pass, (device, effects), None);
             shadow_pass.draw_indexed(0..draw.buffers.index_count, 0, 0..1);
         }

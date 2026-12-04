@@ -2112,8 +2112,7 @@ impl GpuRenderer {
         view: &wgpu::TextureView,
         load_op: wgpu::LoadOp<wgpu::Color>,
     ) {
-        let pass = recorder.begin_color_pass(label, view, load_op);
-        drop(pass);
+        recorder.record_empty_color_pass(label, view, load_op);
         recorder.record_pass();
     }
     pub(crate) fn draw_image_cmds(

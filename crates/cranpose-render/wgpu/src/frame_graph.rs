@@ -808,26 +808,8 @@ fn take_render_pass_labels() -> Vec<(String, u32)> {
     crate::thread_state::with(|state| state.render_pass_labels.take())
 }
 
-pub(crate) fn frame_graph_pass_telemetry_threshold_ms() -> Option<f64> {
-    cranpose_core::DIAGNOSTICS
-        .wgpu_render_stage_telemetry_ms
-        .threshold_ms()
-}
-
-fn log_frame_graph_pass_timing(start: Instant, label: Option<&'static str>, pass_index: usize) {
-    let Some(threshold_ms) = frame_graph_pass_telemetry_threshold_ms() else {
-        return;
-    };
-    let total_ms = start.elapsed().as_secs_f64() * 1000.0;
-    if total_ms < threshold_ms {
-        return;
-    }
-    log::warn!(
-        "[wgpu-render-stage:frame-graph-pass] total_ms={total_ms:.2} index={} label={}",
-        pass_index,
-        label.unwrap_or("<unnamed>")
-    );
-}
+pub(crate) use pass_timing::frame_graph_pass_telemetry_threshold_ms;
+use pass_timing::{color_attachment, log_frame_graph_pass_timing};
 
 pub(crate) trait FrameCommandRecorder {
     fn stage_frame_buffer_copy(
@@ -851,6 +833,22 @@ pub(crate) trait FrameCommandRecorder {
         descriptor: &wgpu::RenderPassDescriptor<'_>,
     ) -> wgpu::RenderPass<'_>;
 
+    fn record_empty_render_pass(&mut self, descriptor: &wgpu::RenderPassDescriptor<'_>);
+
+    fn record_empty_color_pass(
+        &mut self,
+        label: &'static str,
+        view: &wgpu::TextureView,
+        load_op: wgpu::LoadOp<wgpu::Color>,
+    ) {
+        self.record_empty_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(color_attachment(view, load_op))],
+            depth_stencil_attachment: None,
+            ..Default::default()
+        });
+    }
+
     fn begin_compute_pass(&mut self, label: &'static str) -> wgpu::ComputePass<'_>;
 
     fn begin_frame_compute_pass(
@@ -859,8 +857,6 @@ pub(crate) trait FrameCommandRecorder {
         label: &'static str,
     ) -> wgpu::ComputePass<'_>;
 
-    /// A pass with one color attachment that loads with `load_op` and
-    /// stores, the shape of every pass this renderer records.
     fn begin_color_pass<'p>(
         &'p mut self,
         label: &'static str,
@@ -869,22 +865,12 @@ pub(crate) trait FrameCommandRecorder {
     ) -> wgpu::RenderPass<'p> {
         self.begin_timed_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+            color_attachments: &[Some(color_attachment(view, load_op))],
             depth_stencil_attachment: None,
             ..Default::default()
         })
     }
 
-    /// A color pass like [`Self::begin_color_pass`] with a transient depth
-    /// buffer that starts at the far plane and is discarded after.
     fn begin_depth_pass<'p>(
         &'p mut self,
         label: &'static str,
@@ -894,15 +880,7 @@ pub(crate) trait FrameCommandRecorder {
     ) -> wgpu::RenderPass<'p> {
         self.begin_timed_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: load_op,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+            color_attachments: &[Some(color_attachment(view, load_op))],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
                 depth_ops: Some(wgpu::Operations {
@@ -1021,6 +999,15 @@ impl FrameCommandRecorder for PassContext<'_> {
             fence_profile::split(self.device, self.encoder, Some(&bucket));
         }
         pass_timing::begin_timed_render_pass(self.pass_timer, self.encoder, descriptor)
+    }
+
+    fn record_empty_render_pass(&mut self, descriptor: &wgpu::RenderPassDescriptor<'_>) {
+        if fence_profile::enabled() {
+            self.uploads.buffers.finish();
+            let bucket = fence_profile::bucket_label(descriptor);
+            fence_profile::split(self.device, self.encoder, Some(&bucket));
+        }
+        pass_timing::record_empty_render_pass(self.encoder, descriptor);
     }
 
     fn begin_compute_pass(&mut self, label: &'static str) -> wgpu::ComputePass<'_> {
@@ -1245,6 +1232,10 @@ impl FrameCommandRecorder for WgpuFrameEncoder<'_> {
         descriptor: &wgpu::RenderPassDescriptor<'_>,
     ) -> wgpu::RenderPass<'_> {
         pass_timing::begin_timed_render_pass(self.pass_timer, &mut self.encoder, descriptor)
+    }
+
+    fn record_empty_render_pass(&mut self, descriptor: &wgpu::RenderPassDescriptor<'_>) {
+        pass_timing::record_empty_render_pass(&mut self.encoder, descriptor);
     }
 
     fn begin_compute_pass(&mut self, label: &'static str) -> wgpu::ComputePass<'_> {

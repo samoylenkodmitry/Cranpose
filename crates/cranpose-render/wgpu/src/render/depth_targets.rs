@@ -208,7 +208,7 @@ fn clear_scene_depth_descriptor(depth: &wgpu::TextureView) -> wgpu::RenderPassDe
 
 // A pass that clears `depth` to the far plane and stores it, with no colour attachment.
 fn clear_scene_depth(recorder: &mut impl FrameCommandRecorder, depth: &wgpu::TextureView) {
-    drop(recorder.begin_timed_render_pass(&clear_scene_depth_descriptor(depth)));
+    recorder.record_empty_render_pass(&clear_scene_depth_descriptor(depth));
     recorder.record_pass();
 }
 

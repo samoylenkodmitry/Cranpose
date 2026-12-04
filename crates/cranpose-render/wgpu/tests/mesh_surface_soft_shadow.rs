@@ -586,6 +586,19 @@ fn translucent_only_soft_scene_skips_half_mask_pass_and_keeps_shadow() {
             report.frames > 0,
             "adapters with TIMESTAMP_QUERY must record timed frames: {report:?}"
         );
+        assert_eq!(
+            report.invalid_frames, 0,
+            "empty clear passes must not invalidate frame timestamps: {report:?}"
+        );
+        let clear_passes = report
+            .entries
+            .iter()
+            .find(|entry| entry.label == "Clear Pass")
+            .map_or(0, |entry| entry.passes);
+        assert_eq!(
+            clear_passes, 0,
+            "zero-draw clear passes must not be timed: {report:?}"
+        );
         let mask_passes = report
             .entries
             .iter()
