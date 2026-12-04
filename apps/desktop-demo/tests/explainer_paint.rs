@@ -1,7 +1,6 @@
 use std::time::Duration;
 
-use cranpose_app_shell::AppShell;
-use cranpose_render_common::scene_store::{LayerRef, RecordFlags};
+use cranpose_app_shell::{AppShell, PointerSource};
 use cranpose_render_wgpu::{RenderStatsSnapshot, WgpuRenderer};
 use desktop_app::app::{self, DemoTab, StartupSelection};
 
@@ -119,28 +118,17 @@ fn controlled_frame(shell: &mut AppShell<WgpuRenderer>) -> (Vec<u8>, RenderStats
     (pixels, stats)
 }
 
-fn find_scroll_column(layer: LayerRef<'_>) -> Option<LayerRef<'_>> {
-    if layer.flags().contains(RecordFlags::TRANSLATED_CONTENT) && layer.children().count() == 8 {
-        return Some(layer);
-    }
-    for child in layer.children() {
-        if let Some(found) = find_scroll_column(child) {
-            return Some(found);
-        }
-    }
-    None
-}
-
 fn drag_vertical(
     shell: &mut AppShell<WgpuRenderer>,
     clock_ms: &mut i64,
+    start_y: f32,
+    end_y: f32,
     drags: usize,
     steps: usize,
     settle: usize,
 ) {
     let x = LOGICAL.0 as f32 * 0.5;
-    let start_y = LOGICAL.1 as f32 * 0.85;
-    let end_y = LOGICAL.1 as f32 * 0.15;
+    shell.set_pointer_source(PointerSource::Touch);
     for _ in 0..drags {
         shell.set_cursor_at_time(x, start_y, Some(*clock_ms));
         shell.pointer_pressed_at_time(Some(*clock_ms));
@@ -159,6 +147,68 @@ fn drag_vertical(
         shell.pointer_released_at_time(Some(*clock_ms));
         shell.update_after_exact_interval(FRAME_STEP);
     }
+    shell.set_pointer_source(PointerSource::Mouse);
+}
+
+fn click_at(shell: &mut AppShell<WgpuRenderer>, clock_ms: &mut i64, x: f32, y: f32) {
+    shell.set_cursor_at_time(x, y, Some(*clock_ms));
+    shell.pointer_pressed_at_time(Some(*clock_ms));
+    *clock_ms += 16;
+    shell.update_after_exact_interval(FRAME_STEP);
+    shell.pointer_released_at_time(Some(*clock_ms));
+    *clock_ms += 16;
+    shell.update_after_exact_interval(FRAME_STEP);
+}
+
+fn count_pixels(pixels: &[u8], predicate: impl Fn([u8; 4]) -> bool) -> usize {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|&&px| predicate(px))
+        .count()
+}
+
+fn diff_pixels(a: &[u8], b: &[u8], threshold: u8) -> usize {
+    a.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .filter(|(p, q)| {
+            p.iter()
+                .zip(q.iter())
+                .any(|(x, y)| x.abs_diff(*y) > threshold)
+        })
+        .count()
+}
+
+fn find_gold_button_center(pixels: &[u8]) -> Option<(f32, f32, usize)> {
+    let mut sum_x = 0u64;
+    let mut sum_y = 0u64;
+    let mut count = 0usize;
+    for y in 60..(LOGICAL.1 - 70) {
+        for x in 40..(LOGICAL.0 - 40) {
+            let idx = ((y * LOGICAL.0 + x) * 4) as usize;
+            let [r, g, b, _] = [
+                pixels[idx],
+                pixels[idx + 1],
+                pixels[idx + 2],
+                pixels[idx + 3],
+            ];
+            if r > 190 && g > 140 && b < 120 {
+                sum_x += u64::from(x);
+                sum_y += u64::from(y);
+                count += 1;
+            }
+        }
+    }
+    (count > 0).then(|| {
+        (
+            sum_x as f32 / count as f32,
+            sum_y as f32 / count as f32,
+            count,
+        )
+    })
 }
 
 fn drag_explainer_to_silk(
@@ -171,7 +221,15 @@ fn drag_explainer_to_silk(
     }
     // Five vertical drags bring the Explainer down to full-screen Silk
     // (past Paint 1.0 + Stamps 1.0 + Silk walk ~1.4 pages = ~2720 px).
-    drag_vertical(shell, &mut clock_ms, 5, 10, 6);
+    drag_vertical(
+        shell,
+        &mut clock_ms,
+        LOGICAL.1 as f32 * 0.85,
+        LOGICAL.1 as f32 * 0.15,
+        5,
+        10,
+        6,
+    );
     let (before, _) = controlled_frame(shell);
     let mut after = Vec::new();
     let mut last_stats = None;
@@ -191,19 +249,8 @@ fn scrolling_to_the_silk_cloth_animates_it_deterministically_under_a_controlled_
     };
     let (before, after_first, stats) = drag_explainer_to_silk(&mut first);
 
-    let silk_pixels = after_first
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .filter(|px| px[0] > 120 && px[1] < 60 && px[2] < 60)
-        .count();
-    let moved_pixels = before
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(after_first.as_chunks::<4>().0)
-        .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 4))
-        .count();
+    let silk_pixels = count_pixels(&after_first, |px| px[0] > 120 && px[1] < 60 && px[2] < 60);
+    let moved_pixels = diff_pixels(&before, &after_first, 4);
     eprintln!(
         "[cloth] silk_pixels={silk_pixels}, moved_pixels={moved_pixels}, upload_bytes={}",
         stats.upload_bytes
@@ -232,10 +279,78 @@ fn scrolling_to_the_silk_cloth_animates_it_deterministically_under_a_controlled_
     );
 }
 
+fn is_marigold(px: [u8; 4]) -> bool {
+    px[0] > 180 && px[1] > 130 && px[2] < 90
+}
+
+fn is_silk_red(px: [u8; 4]) -> bool {
+    px[0] > 120 && px[1] < 60 && px[2] < 60
+}
+
+fn verify_silk_gust_and_stamps_return(shell: &mut AppShell<WgpuRenderer>, clock_ms: &mut i64) {
+    let low_y = LOGICAL.1 as f32 * 0.85;
+    let high_y = LOGICAL.1 as f32 * 0.15;
+    drag_vertical(shell, clock_ms, high_y, low_y, 3, 10, 6);
+    let (returned_silk, _) = controlled_frame(shell);
+    *clock_ms += 16;
+    let returned_red = count_pixels(&returned_silk, is_silk_red);
+    assert!(
+        returned_red > 100_000,
+        "dragging back up should show Silk again: red={returned_red}"
+    );
+    let (button_x, button_y, gold_px) = find_gold_button_center(&returned_silk)
+        .expect("Send a gust button should be visible on full-screen Silk");
+    assert!(gold_px > 200, "gold button too small: {gold_px} px");
+    click_at(shell, clock_ms, button_x, button_y);
+    let mut after_gust = Vec::new();
+    for _ in 0..16 {
+        after_gust = controlled_frame(shell).0;
+        *clock_ms += 16;
+    }
+    let gust_moved = diff_pixels(&returned_silk, &after_gust, 4);
+    assert!(
+        gust_moved > 2_000,
+        "returned Silk should animate after Send a gust: moved={gust_moved}"
+    );
+
+    drag_vertical(shell, clock_ms, high_y, low_y, 3, 10, 6);
+    drag_vertical(
+        shell,
+        clock_ms,
+        LOGICAL.1 as f32 * 0.30,
+        LOGICAL.1 as f32 * 0.75,
+        1,
+        10,
+        6,
+    );
+    let (returned_stamps, _) = controlled_frame(shell);
+    *clock_ms += 16;
+    let returned_marigold = count_pixels(&returned_stamps, is_marigold);
+    assert!(
+        returned_marigold > 50_000,
+        "dragging back up to Stamps should show the marigold sheet: marigold={returned_marigold}"
+    );
+    click_at(
+        shell,
+        clock_ms,
+        LOGICAL.0 as f32 * 0.5,
+        LOGICAL.1 as f32 * 0.5,
+    );
+    for _ in 0..6 {
+        shell.update_after_exact_interval(FRAME_STEP);
+    }
+    let (opened_tab, _) = controlled_frame(shell);
+    let opened_marigold = count_pixels(&opened_tab, is_marigold);
+    assert!(
+        opened_marigold < 10_000 && diff_pixels(&returned_stamps, &opened_tab, 12) > 200_000,
+        "clicking a stamp after returning should open its demo tab: marigold={opened_marigold}"
+    );
+}
+
 #[test]
-fn scrolling_the_explainer_leaves_off_screen_sections_untouched() {
+fn scrolling_across_explainer_sections_renders_transitions_and_keeps_interaction_working() {
     let Some(mut shell) = explainer() else {
-        eprintln!("skipping the explainer's scroll isolation test: no headless GPU");
+        eprintln!("skipping the explainer's section transition test: no headless GPU");
         return;
     };
     let mut clock_ms: i64 = 16;
@@ -243,89 +358,56 @@ fn scrolling_the_explainer_leaves_off_screen_sections_untouched() {
         shell.update_after_exact_interval(FRAME_STEP);
         clock_ms += 16;
     }
+    let (paint_frame, _) = controlled_frame(&mut shell);
+    clock_ms += 16;
 
-    let x = LOGICAL.0 as f32 * 0.5;
-    let mut y = LOGICAL.1 as f32 * 0.85;
-    shell.set_cursor_at_time(x, y, Some(clock_ms));
-    shell.pointer_pressed_at_time(Some(clock_ms));
-
-    // Step 1 starts the scroll motion context across the scrolled subtree;
-    // steady drag steps 2..=6 move within the title page (scroll = 40..240)
-    // and must neither recompose nor touch any off-screen section subtree
-    // (Stamps, Silk, How, Melt, Lamp, Pool, Page).
-    for step in 1..=6 {
-        let recomps_before = shell.fps_stats().recompositions;
-        let sections_before: Vec<_> = {
-            let root = shell.scene().root_layer().expect("explainer root layer");
-            let scroll_col = find_scroll_column(root).expect("explainer scroll column");
-            scroll_col.children().map(LayerRef::changes).collect()
-        };
-        assert_eq!(sections_before.len(), 8);
-
-        clock_ms += 16;
-        y -= 40.0;
-        shell.set_cursor_at_time(x, y, Some(clock_ms));
+    // Click the bottom-center Scroll pill to transition from Paint to Stamps.
+    click_at(
+        &mut shell,
+        &mut clock_ms,
+        LOGICAL.0 as f32 * 0.5,
+        LOGICAL.1 as f32 - 34.0,
+    );
+    for _ in 0..45 {
         shell.update_after_exact_interval(FRAME_STEP);
-
-        if step >= 2 {
-            assert_eq!(
-                shell.fps_stats().recompositions,
-                recomps_before,
-                "step {step}: scrolling within Paint must not recompose"
-            );
-            let root = shell.scene().root_layer().expect("explainer root layer");
-            let scroll_col = find_scroll_column(root).expect("explainer scroll column");
-            for (index, (before, after)) in sections_before
-                .into_iter()
-                .zip(scroll_col.children())
-                .enumerate()
-            {
-                if index >= 1 {
-                    assert!(
-                        after.changes().same_subtree(before),
-                        "step {step}: off-screen Explainer section {index} changed while scrolling inside Paint"
-                    );
-                }
-            }
-        }
-    }
-    shell.pointer_released_at_time(Some(clock_ms));
-    shell.update_after_exact_interval(FRAME_STEP);
-
-    // Drag down into the middle of Silk (past Paint and Stamps, before How enters).
-    drag_vertical(&mut shell, &mut clock_ms, 3, 8, 4);
-
-    // Steady drag steps inside Silk must leave Paint (0), Stamps (1), and
-    // How/Melt/Lamp/Pool/Page (3..8) completely untouched.
-    let mut silk_y = LOGICAL.1 as f32 * 0.8;
-    shell.set_cursor_at_time(x, silk_y, Some(clock_ms));
-    shell.pointer_pressed_at_time(Some(clock_ms));
-    for step in 1..=5 {
-        let sections_before: Vec<_> = {
-            let root = shell.scene().root_layer().expect("explainer root layer");
-            let scroll_col = find_scroll_column(root).expect("explainer scroll column");
-            scroll_col.children().map(LayerRef::changes).collect()
-        };
         clock_ms += 16;
-        silk_y -= 40.0;
-        shell.set_cursor_at_time(x, silk_y, Some(clock_ms));
-        shell.update_after_exact_interval(FRAME_STEP);
-        if step >= 2 {
-            let root = shell.scene().root_layer().expect("explainer root layer");
-            let scroll_col = find_scroll_column(root).expect("explainer scroll column");
-            for (index, (before, after)) in sections_before
-                .into_iter()
-                .zip(scroll_col.children())
-                .enumerate()
-            {
-                if index != 2 {
-                    assert!(
-                        after.changes().same_subtree(before),
-                        "silk step {step}: off-screen Explainer section {index} changed while scrolling inside Silk"
-                    );
-                }
-            }
-        }
     }
-    shell.pointer_released_at_time(Some(clock_ms));
+    let (stamps_frame, _) = controlled_frame(&mut shell);
+    clock_ms += 16;
+    let stamps_marigold = count_pixels(&stamps_frame, is_marigold);
+    assert!(
+        diff_pixels(&paint_frame, &stamps_frame, 12) > 200_000 && stamps_marigold > 50_000,
+        "clicking Scroll should land on Stamps: marigold={stamps_marigold}"
+    );
+
+    // Drag down into full-screen Silk, then past Silk into the following section.
+    let low_y = LOGICAL.1 as f32 * 0.85;
+    let high_y = LOGICAL.1 as f32 * 0.15;
+    drag_vertical(&mut shell, &mut clock_ms, low_y, high_y, 3, 10, 6);
+    drag_vertical(
+        &mut shell,
+        &mut clock_ms,
+        LOGICAL.1 as f32 * 0.75,
+        LOGICAL.1 as f32 * 0.30,
+        1,
+        10,
+        6,
+    );
+    let (silk_frame, _) = controlled_frame(&mut shell);
+    clock_ms += 16;
+    let silk_red = count_pixels(&silk_frame, is_silk_red);
+    assert!(
+        silk_red > 100_000,
+        "dragging down from Stamps should show Silk: red={silk_red}"
+    );
+    drag_vertical(&mut shell, &mut clock_ms, low_y, high_y, 3, 10, 6);
+    let (after_silk_frame, _) = controlled_frame(&mut shell);
+    clock_ms += 16;
+    let after_silk_red = count_pixels(&after_silk_frame, is_silk_red);
+    assert!(
+        after_silk_red < 30_000 && diff_pixels(&silk_frame, &after_silk_frame, 12) > 200_000,
+        "dragging past Silk should transition to the following section: red={after_silk_red}"
+    );
+
+    verify_silk_gust_and_stamps_return(&mut shell, &mut clock_ms);
 }

@@ -482,7 +482,7 @@ fn bounds_in_and_mat4_inverse_match_corners_and_shadow_projection() {
         [1.5, 0.1, 0.0, 4.0],
         [-0.2, 2.0, 0.3, -2.0],
         [0.0, 0.1, 1.2, 3.0],
-        [0.001, -0.002, 0.003, 1.0],
+        [0.01, -0.02, 0.03, 1.0],
     ]);
     let proj_inv = projective.inverse().expect("projective matrix inverts");
     assert_near_identity(projective.then(&proj_inv));
@@ -490,6 +490,24 @@ fn bounds_in_and_mat4_inverse_match_corners_and_shadow_projection() {
     assert!(singular.inverse().is_none());
 
     let mesh = curved_grid_mesh(8, 8, 10.0);
+    let (mlo, mhi) = mesh.bounds();
+    for mat in [affine, projective] {
+        let (lo, hi) = mesh.bounds_in(&mat);
+        let mut ref_lo = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+        let mut ref_hi = -ref_lo;
+        for corner in 0..8 {
+            let p = mat.transform_point(Vec3::new(
+                if corner & 1 == 0 { mlo.x } else { mhi.x },
+                if corner & 2 == 0 { mlo.y } else { mhi.y },
+                if corner & 4 == 0 { mlo.z } else { mhi.z },
+            ));
+            ref_lo = ref_lo.min(p);
+            ref_hi = ref_hi.max(p);
+        }
+        assert!((lo - ref_lo).length() < 1e-3, "{lo:?} != {ref_lo:?}");
+        assert!((hi - ref_hi).length() < 1e-3, "{hi:?} != {ref_hi:?}");
+    }
+
     let surface = MeshSurface {
         mesh: Arc::new(mesh),
         transform: Mat4::translation(Vec3::new(-50.0, -40.0, 150.0)),
@@ -535,10 +553,27 @@ fn bounds_in_encloses_every_vertex_and_preserves_tiny_w() {
         vec![0, 1, 2],
     )
     .expect("valid triangle mesh");
-    for subject in [&mesh, &tiny] {
+    for (subject, mats) in [
+        (&mesh, [Mat4::IDENTITY, affine, projective]),
+        (
+            &tiny,
+            [
+                affine,
+                projective,
+                Mat4::from_rows([
+                    [1.5, 0.1, 0.0, 4.0],
+                    [-0.2, 2.0, 0.3, -2.0],
+                    [0.0, 0.1, 1.2, 3.0],
+                    [0.01, -0.02, 0.03, 1.0],
+                ]),
+            ],
+        ),
+    ] {
         let (mlo, mhi) = subject.bounds();
-        for mat in [Mat4::IDENTITY, affine, projective] {
+        for mat in mats {
             let (lo, hi) = subject.bounds_in(&mat);
+            let mut ref_lo = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+            let mut ref_hi = -ref_lo;
             for &pos in subject.positions() {
                 assert_encloses(lo, hi, mat.transform_point(Vec3::from_array(pos)));
             }
@@ -548,8 +583,13 @@ fn bounds_in_encloses_every_vertex_and_preserves_tiny_w() {
                     if corner & 2 == 0 { mlo.y } else { mhi.y },
                     if corner & 4 == 0 { mlo.z } else { mhi.z },
                 );
-                assert_encloses(lo, hi, mat.transform_point(corner_point));
+                let transformed = mat.transform_point(corner_point);
+                assert_encloses(lo, hi, transformed);
+                ref_lo = ref_lo.min(transformed);
+                ref_hi = ref_hi.max(transformed);
             }
+            assert!((lo - ref_lo).length() < 1e-3, "{lo:?} != {ref_lo:?}");
+            assert!((hi - ref_hi).length() < 1e-3, "{hi:?} != {ref_hi:?}");
         }
     }
 
