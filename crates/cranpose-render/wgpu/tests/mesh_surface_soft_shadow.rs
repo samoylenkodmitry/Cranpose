@@ -3,7 +3,7 @@ use std::{cell::Cell, sync::Arc};
 use cranpose_core::remember;
 use cranpose_macros::composable;
 use cranpose_ui::{
-    Color, Modifier, Size,
+    Color, GraphicsLayer, Modifier, Size,
     space::{Camera, Light, Mat4, Material, Mesh, MeshSurface, Multisample, Scene3d, Shaded, Vec3},
     widgets::{Box, BoxSpec},
 };
@@ -21,7 +21,7 @@ enum LightKind {
     Soft,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum TiltedScene {
     Solo,
     ForegroundOnly,
@@ -29,6 +29,9 @@ enum TiltedScene {
     WithCaster,
     SmallCloseCaster,
     AlphaCutoutOverlay,
+    PhaseCollisionTranslucent,
+    PhaseCollisionOpaqueEdge,
+    TranslucentOnly,
 }
 
 thread_local! {
@@ -115,7 +118,41 @@ fn scene_planes(scene: TiltedScene) -> Vec<(Mat4, Color, bool)> {
                 true,
             ),
         ],
+        TiltedScene::PhaseCollisionTranslucent | TiltedScene::PhaseCollisionOpaqueEdge => {
+            let (back_z, front_z) = phase_collision_depths();
+            let caster_z = front_z + 4.0;
+            let mut planes = vec![
+                (
+                    plane_transform(700.0, 600.0, Vec3::new(0.0, 0.0, back_z)),
+                    wall,
+                    false,
+                ),
+                (
+                    plane_transform(220.0, 220.0, Vec3::new(-100.0, -90.0, caster_z)),
+                    caster,
+                    true,
+                ),
+            ];
+            if matches!(scene, TiltedScene::PhaseCollisionOpaqueEdge) {
+                planes.push((
+                    plane_transform(120.0, 220.0, Vec3::new(82.0, -20.0, front_z)),
+                    Color(0.2, 0.9, 0.2, 1.0),
+                    false,
+                ));
+            }
+            planes
+        }
+        TiltedScene::TranslucentOnly => Vec::new(),
     }
+}
+
+// World z coordinates whose clip depths (0.99 and 0.9895359) differ by exactly
+// one 2*pi period of `96 * log2(1 - clip_z)`.
+fn phase_collision_depths() -> (f32, f32) {
+    let near = camera().near();
+    let back_z = EYE_Z + near / (1.0 - 0.99_f32);
+    let front_z = EYE_Z + near / (1.0 - 0.989_535_9_f32);
+    (back_z, front_z)
 }
 
 const TRANSPARENT_BAND_WGSL: &str = "
@@ -163,29 +200,90 @@ fn SoftShadowBiasScene() {
                     || {},
                 );
             }
-            if matches!(scene, TiltedScene::AlphaCutoutOverlay) {
-                let overlay_mesh = Arc::clone(&plane);
-                let shader: Arc<str> = Arc::from(TRANSPARENT_BAND_WGSL);
-                Box(
-                    Modifier::empty()
-                        .required_size(Size::new(128.0, 128.0))
-                        .mesh_surface(move || MeshSurface {
-                            mesh: Arc::clone(&overlay_mesh),
-                            transform: plane_transform(380.0, 280.0, Vec3::new(40.0, 20.0, 10.0)),
-                            material: Material::Shaded(Shaded {
-                                shader: Arc::clone(&shader),
-                                params: [0.0; Shaded::PARAMS],
-                            }),
-                            casts_shadow: false,
-                            solid: true,
-                        })
-                        .background(Color(0.2, 0.8, 0.2, 1.0)),
-                    BoxSpec::default(),
-                    || {},
-                );
-            }
+            ExtraSoftShadowSurfaces(scene, Arc::clone(&plane));
         },
     );
+}
+
+#[composable]
+fn TranslucentLitPlane(
+    plane: Arc<Mesh>,
+    transform: Mat4,
+    alpha: f32,
+    color: Color,
+    casts_shadow: bool,
+) {
+    Box(
+        Modifier::empty()
+            .required_size(Size::new(128.0, 128.0))
+            .graphics_layer(move || GraphicsLayer {
+                alpha,
+                ..GraphicsLayer::default()
+            })
+            .mesh_surface(move || MeshSurface {
+                mesh: Arc::clone(&plane),
+                transform,
+                material: Material::Lit,
+                casts_shadow,
+                solid: true,
+            })
+            .background(color),
+        BoxSpec::default(),
+        || {},
+    );
+}
+
+#[composable]
+fn ExtraSoftShadowSurfaces(scene: TiltedScene, plane: Arc<Mesh>) {
+    match scene {
+        TiltedScene::AlphaCutoutOverlay => {
+            let shader: Arc<str> = Arc::from(TRANSPARENT_BAND_WGSL);
+            Box(
+                Modifier::empty()
+                    .required_size(Size::new(128.0, 128.0))
+                    .mesh_surface(move || MeshSurface {
+                        mesh: Arc::clone(&plane),
+                        transform: plane_transform(380.0, 280.0, Vec3::new(40.0, 20.0, 10.0)),
+                        material: Material::Shaded(Shaded {
+                            shader: Arc::clone(&shader),
+                            params: [0.0; Shaded::PARAMS],
+                        }),
+                        casts_shadow: false,
+                        solid: true,
+                    })
+                    .background(Color(0.2, 0.8, 0.2, 1.0)),
+                BoxSpec::default(),
+                || {},
+            );
+        }
+        TiltedScene::PhaseCollisionTranslucent => {
+            let (_, front_z) = phase_collision_depths();
+            TranslucentLitPlane(
+                plane,
+                plane_transform(140.0, 220.0, Vec3::new(75.0, -20.0, front_z)),
+                0.99,
+                Color(0.2, 0.9, 0.2, 1.0),
+                false,
+            );
+        }
+        TiltedScene::TranslucentOnly => {
+            TranslucentLitPlane(
+                Arc::clone(&plane),
+                plane_transform(500.0, 400.0, Vec3::new(0.0, 0.0, 120.0)),
+                0.9,
+                Color(0.9, 0.2, 0.2, 1.0),
+                false,
+            );
+            TranslucentLitPlane(
+                plane,
+                plane_transform(150.0, 150.0, Vec3::new(-60.0, -80.0, 20.0)),
+                0.9,
+                Color(0.2, 0.2, 0.9, 1.0),
+                true,
+            );
+        }
+        _ => {}
+    }
 }
 
 fn capture(scene: TiltedScene, kind: LightKind) -> Option<cranpose_render_wgpu::CapturedFrame> {
@@ -380,4 +478,165 @@ fn alpha_lowering_shaded_overlay_preserves_soft_shadow_behind_transparent_band()
         max_diff <= 2,
         "transparent band of alpha-lowering shader erased soft shadow behind it: max red diff {max_diff}"
     );
+}
+
+fn assert_lit_green_matches_hard(scene: TiltedScene, (min_green, max_rb): (u8, u8), label: &str) {
+    let Some(hard) = capture(scene, LightKind::Hard) else {
+        return;
+    };
+    let Some(soft) = capture(scene, LightKind::Soft) else {
+        return;
+    };
+    let mut max_diff = 0u8;
+    let mut sampled = 0usize;
+    let mut worst = (0u32, 0u32, [0u8; 4], [0u8; 4]);
+    for y in 90..210 {
+        for x in 200..280 {
+            let h = pixel(&hard, x, y);
+            let s = pixel(&soft, x, y);
+            if h[1] > min_green && h[0] < max_rb && h[2] < max_rb {
+                sampled += 1;
+                let diff = h[1].abs_diff(s[1]);
+                if diff > max_diff {
+                    max_diff = diff;
+                    worst = (x, y, h, s);
+                }
+            }
+        }
+    }
+    assert!(
+        sampled > 200,
+        "{label}: expected lit green samples: {sampled}"
+    );
+    assert!(
+        max_diff <= 4,
+        "{label}: clip_z=0.9895359 took shadow from clip_z=0.99: max green diff {max_diff} at {worst:?}"
+    );
+}
+
+#[test]
+fn translucent_receiver_at_wrapped_depth_does_not_inherit_back_wall_shadow() {
+    assert_lit_green_matches_hard(
+        TiltedScene::PhaseCollisionTranslucent,
+        (150, 80),
+        "phase_collision_translucent",
+    );
+}
+
+#[test]
+fn opaque_edge_at_wrapped_depth_does_not_bleed_back_wall_shadow() {
+    // Exclude the 1px anti-aliased edge blended with the back wall; keep the
+    // first fully opaque pixel whose half-res neighborhood spans the wall.
+    assert_lit_green_matches_hard(
+        TiltedScene::PhaseCollisionOpaqueEdge,
+        (175, 60),
+        "phase_collision_opaque_edge",
+    );
+}
+
+#[test]
+fn translucent_only_soft_scene_skips_half_mask_pass_and_keeps_shadow() {
+    let _lock = support::gpu_test_lock();
+    let Ok(adapter) = support::device::headless_adapter(wgpu::Backends::all()) else {
+        return;
+    };
+    let can_time = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+    drop(_lock);
+
+    SCENE.with(|slot| slot.set(TiltedScene::TranslucentOnly));
+    LIGHT_KIND.with(|slot| slot.set(LightKind::Soft));
+    cranpose_core::debug_toggles::set_debug_toggle("CRANPOSE_GPU_PASS_TIMING", Some("1"));
+    let Some((_lock, mut shell)) = support::app_shell_for(
+        SoftShadowBiasScene,
+        FRAME_WIDTH,
+        FRAME_HEIGHT,
+        wgpu::TextureFormat::Rgba8Unorm,
+        |_| {},
+    ) else {
+        cranpose_core::debug_toggles::set_debug_toggle("CRANPOSE_GPU_PASS_TIMING", None);
+        return;
+    };
+    let mut frame = support::warm_shell_frame(&mut shell, FRAME_WIDTH, FRAME_HEIGHT).0;
+    for _ in 0..8 {
+        shell.update();
+        frame = shell
+            .renderer()
+            .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+            .expect("capture translucent-only soft scene");
+    }
+    let report = shell.renderer().gpu_pass_timings();
+    cranpose_core::debug_toggles::set_debug_toggle("CRANPOSE_GPU_PASS_TIMING", None);
+
+    let lit = pixel(&frame, 320, 80);
+    let mut darkest_drop = 0u8;
+    for y in (120..220).step_by(4) {
+        for x in (170..270).step_by(4) {
+            let p = pixel(&frame, x, y);
+            if p[2] < 80 {
+                darkest_drop = darkest_drop.max(lit[0].saturating_sub(p[0]));
+            }
+        }
+    }
+    assert!(
+        darkest_drop > 25,
+        "translucent-only soft scene must still render soft shadow: lit={lit:?} darkest_drop={darkest_drop}"
+    );
+    if can_time && report.frames > 0 {
+        let mask_passes = report
+            .entries
+            .iter()
+            .find(|entry| entry.label == "Scene Half Shadow Mask")
+            .map_or(0, |entry| entry.passes);
+        assert_eq!(
+            mask_passes, 0,
+            "translucent-only soft scene must skip the half-resolution mask pass: {report:?}"
+        );
+    }
+}
+
+#[test]
+fn alternating_soft_scene_sizes_render_cleanly_across_cached_masks() {
+    SCENE.with(|slot| slot.set(TiltedScene::WithCaster));
+    LIGHT_KIND.with(|slot| slot.set(LightKind::Soft));
+    let Some((_lock, mut shell)) = support::app_shell_for(
+        SoftShadowBiasScene,
+        FRAME_WIDTH,
+        FRAME_HEIGHT,
+        wgpu::TextureFormat::Rgba8Unorm,
+        |_| {},
+    ) else {
+        return;
+    };
+    let small = (280u32, 210u32);
+    let large = (FRAME_WIDTH, FRAME_HEIGHT);
+    let mut last_small = None;
+    let mut last_large = None;
+    for _ in 0..4 {
+        shell.set_viewport(large.0 as f32, large.1 as f32);
+        shell.set_buffer_size(large.0, large.1);
+        last_large = Some(support::warm_shell_frame(&mut shell, large.0, large.1).0);
+
+        shell.set_viewport(small.0 as f32, small.1 as f32);
+        shell.set_buffer_size(small.0, small.1);
+        last_small = Some(support::warm_shell_frame(&mut shell, small.0, small.1).0);
+    }
+    for (label, frame) in [
+        ("large", last_large.expect("large frame")),
+        ("small", last_small.expect("small frame")),
+    ] {
+        let lit = pixel(&frame, frame.width * 4 / 5, frame.height / 4);
+        let mut darkest_drop = 0u8;
+        for y in ((frame.height / 3)..(frame.height * 3 / 4)).step_by(4) {
+            for x in ((frame.width * 2 / 5)..(frame.width * 7 / 10)).step_by(4) {
+                let p = pixel(&frame, x, y);
+                if p[2] < 80 {
+                    darkest_drop = darkest_drop.max(lit[0].saturating_sub(p[0]));
+                }
+            }
+        }
+        assert!(
+            darkest_drop > 25,
+            "alternating soft scene {label} lost soft shadow: lit={lit:?} darkest_drop={darkest_drop}"
+        );
+    }
 }

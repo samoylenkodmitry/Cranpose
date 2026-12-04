@@ -9,7 +9,9 @@ use super::GpuRenderer;
 use crate::{
     fixed_pipeline::{FixedPipeline, FixedPipelineJob},
     pipeline_compiler::CompilerSend,
-    scene_pass::{SAMPLES, ScenePipeline, ScenePipelineParts, ShadedVariant, VolumeVariant},
+    scene_pass::{
+        SAMPLES, ScenePipeline, ScenePipelineParts, ShadedVariant, SoftShadowMode, VolumeVariant,
+    },
 };
 
 #[expect(
@@ -71,42 +73,73 @@ impl GpuRenderer {
         )
     }
 
-    // The pipeline of `variant` and `samples` of a shaded surface's shader
-    // a frame noted, together with whether that shader preserves surface alpha;
-    // `None` while it compiles, when the frame after it lands draws the
-    // surfaces with it, or when the shader does not build.
-    pub(crate) fn scene_shaded_surface_pipeline(
+    // Resolves the soft-shadow pipeline for a shaded surface in one lookup:
+    // opaque surfaces use the half-resolution mask variant, while translucent
+    // or alpha-lowering surfaces shade full-resolution directly without the mask.
+    pub(crate) fn scene_shaded_soft_pipeline(
         &self,
         shader: &Arc<str>,
-        (variant, samples): (ShadedVariant, Multisample),
-    ) -> Option<(&wgpu::RenderPipeline, bool)> {
+        samples: Multisample,
+        mode: SoftShadowMode,
+    ) -> Option<(&wgpu::RenderPipeline, SoftShadowMode)> {
         let kept = self.scene_pass.shaded(shader)?;
+        let try_masked = mode == SoftShadowMode::Masked && kept.alpha_preserved() != Some(false);
+        if try_masked {
+            let pipeline = self.pipelines.app_shader_pipeline(
+                &self.frame_stats,
+                kept.pipeline(ShadedVariant::ShadowedSoftMasked as usize, samples),
+                || {
+                    crate::scene_pass::shaded_pipeline_job(
+                        &self.device,
+                        self.pipelines.pipeline_cache.clone(),
+                        self.scene_target(),
+                        (ShadedVariant::ShadowedSoftMasked, samples),
+                        (self.scene_pipeline_parts(), kept),
+                    )
+                },
+            )?;
+            if kept.preserves_alpha() {
+                return Some((pipeline, SoftShadowMode::Masked));
+            }
+        }
         let pipeline = self.pipelines.app_shader_pipeline(
             &self.frame_stats,
-            kept.pipeline(variant as usize, samples),
+            kept.pipeline(ShadedVariant::ShadowedSoft as usize, samples),
             || {
                 crate::scene_pass::shaded_pipeline_job(
                     &self.device,
                     self.pipelines.pipeline_cache.clone(),
                     self.scene_target(),
-                    (variant, samples),
+                    (ShadedVariant::ShadowedSoft, samples),
                     (self.scene_pipeline_parts(), kept),
                 )
             },
         )?;
-        Some((pipeline, kept.preserves_alpha()))
+        Some((pipeline, SoftShadowMode::Direct))
     }
 
     // The pipeline of `variant` and `samples` of a shaded surface's shader
-    // a frame noted; `None` while it compiles, when the frame after it
-    // lands draws the surfaces with it, or when the shader does not build.
+    // a frame noted; `None` while it compiles, when the frame after it lands
+    // draws the surfaces with it, or when the shader does not build.
     pub(crate) fn scene_shaded_pipeline(
         &self,
         shader: &Arc<str>,
         key: (ShadedVariant, Multisample),
     ) -> Option<&wgpu::RenderPipeline> {
-        self.scene_shaded_surface_pipeline(shader, key)
-            .map(|(pipeline, _)| pipeline)
+        let kept = self.scene_pass.shaded(shader)?;
+        self.pipelines.app_shader_pipeline(
+            &self.frame_stats,
+            kept.pipeline(key.0 as usize, key.1),
+            || {
+                crate::scene_pass::shaded_pipeline_job(
+                    &self.device,
+                    self.pipelines.pipeline_cache.clone(),
+                    self.scene_target(),
+                    key,
+                    (self.scene_pipeline_parts(), kept),
+                )
+            },
+        )
     }
 
     // The format the scene's surfaces draw into and the backend that draws

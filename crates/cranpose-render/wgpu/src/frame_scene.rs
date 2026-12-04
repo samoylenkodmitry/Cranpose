@@ -25,9 +25,10 @@ use crate::{
     offscreen::OffscreenTarget,
     pending_pipelines::RetainedPixels,
     scene_pass::{
-        SceneMeshBuffers, ScenePage, ScenePipeline, ShadedVariant, SpaceShading, SurfaceShading,
-        VolumeVariant, scene_scissor, scene_shaded_uniform_spec, scene_surface_uniform_spec,
-        scene_volume_uniform_spec, shaded_uniforms, surface_uniforms, view_depth, volume_uniforms,
+        SceneMeshBuffers, ScenePage, ScenePipeline, ShadedVariant, SoftShadowMode, SpaceShading,
+        SurfaceShading, VolumeVariant, scene_scissor, scene_shaded_uniform_spec,
+        scene_surface_uniform_spec, scene_volume_uniform_spec, shaded_uniforms, surface_uniforms,
+        view_depth, volume_uniforms,
     },
 };
 
@@ -41,9 +42,10 @@ mod target;
 use self::{
     portals::{PortalPass, PreparedWindows, encode_portals},
     prepass::{
-        HostDepth, ShadowMode, SoftSurfacePlan, StepShadow, colour_pass_steps, draw_opaque_prepass,
-        draw_opaque_shaded_soft, draw_translucent_soft, encode_half_shadow_mask, phase_draws,
-        plan_soft_surfaces, prepare_soft_shadow_mask, shadow_steps, step_is_empty, step_may_draw,
+        HostDepth, ResolvedShadow, ShadowMode, SoftSurfacePlan, StepShadow, colour_pass_steps,
+        draw_opaque_prepass, draw_opaque_shaded_soft, draw_translucent_soft, phase_draws,
+        plan_soft_surfaces, prepare_pass_shadow_groups, prepare_shadow_resources, shadow_steps,
+        step_is_empty, step_may_draw, step_uses_soft_mask,
     },
     target::{SceneTarget, glass_backdrop, source_region},
 };
@@ -370,9 +372,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 draws.push(draw);
             }
         }
-        let shadow_kind = (light_projection.is_some()
-            && self.draw_shadow_map(&draws, target.samples, shadow_mode, page.size))
-        .then_some(shadow_mode);
+        let shadow_kind = if light_projection.is_some() {
+            self.draw_shadow_map(&draws, target.samples, shadow_mode, page.size)
+        } else {
+            None
+        };
         let host_depth = if self.renderer.depth_targets.has_host(full_page.size) {
             HostDepth::Present
         } else {
@@ -493,7 +497,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
             match kind {
                 StepPipeline::Fixed(
-                    ScenePipeline::Plain | ScenePipeline::Shadowed | ScenePipeline::ShadowedSoft,
+                    ScenePipeline::Plain
+                    | ScenePipeline::Shadowed
+                    | ScenePipeline::ShadowedSoft
+                    | ScenePipeline::ShadowedSoftMasked,
                 ) if !has_opaque => {
                     has_opaque = true;
                     depth_steps[count] = (StepPipeline::Fixed(ScenePipeline::Depth), phase);
@@ -576,20 +583,17 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let samples = target.samples;
         let renderer = &*self.renderer;
         let soft_plans = if shadow.uses_prepass() {
-            plan_soft_surfaces(renderer, draws, samples)
+            let mode = if shadow.mask_size().is_some() {
+                SoftShadowMode::Masked
+            } else {
+                SoftShadowMode::Direct
+            };
+            plan_soft_surfaces(renderer, draws, samples, mode)
         } else {
             Vec::new()
         };
-        let shadow_group = match (shadow, &renderer.scene_pass.shadow_map) {
-            (StepShadow::Soft { .. }, Some(map)) => {
-                encode_half_shadow_mask(self.recorder, renderer, map, draws, &soft_plans);
-                map.half_mask
-                    .as_ref()
-                    .map_or(&map.group, |mask| &mask.scene_group)
-            }
-            (StepShadow::Hard, Some(map)) => &map.group,
-            _ => renderer.scene_no_shadow(),
-        };
+        let (base_shadow_group, mask_group) =
+            prepare_pass_shadow_groups(self.recorder, renderer, shadow, draws, &soft_plans);
         let effects = &renderer.effect_renderer;
         let device = &renderer.device;
         let backdrop = backdrop.map(|texture| {
@@ -603,10 +607,24 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let mut render_pass = self
             .recorder
             .begin_scene_pass("Scene Surfaces", colour, depth);
-        render_pass.set_bind_group(2, shadow_group, &[]);
+        render_pass.set_bind_group(2, base_shadow_group, &[]);
+        let mut bound_mask = false;
         for (index, &step) in steps.iter().enumerate() {
             if step_is_empty(draws, &soft_plans, step, step_ctx) {
                 continue;
+            }
+            let want_mask = step_uses_soft_mask(step.0, mask_group);
+            if want_mask != bound_mask {
+                render_pass.set_bind_group(
+                    2,
+                    if want_mask {
+                        mask_group.unwrap_or(base_shadow_group)
+                    } else {
+                        base_shadow_group
+                    },
+                    &[],
+                );
+                bound_mask = want_mask;
             }
             if encode_scene_step(
                 &mut render_pass,
@@ -624,44 +642,21 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     }
 
     /// Draws the scene's shadow casters into the shadow map, as the light
-    /// sees them; false while the shadow pipelines compile.
+    /// sees them; `None` while the shadow pipelines compile.
     fn draw_shadow_map(
         &mut self,
         draws: &[PreparedSurface<'_>],
         samples: Multisample,
         mode: ShadowMode,
         page_size: (u32, u32),
-    ) -> bool {
-        // Both pipelines are asked for when an opaque surface or background
-        // stand-in needs the lit shadowed pipeline, so they compile side by side.
-        let shadow_kind = match mode {
-            ShadowMode::Soft => ScenePipeline::ShadowedSoft,
-            ShadowMode::Hard => ScenePipeline::Shadowed,
-        };
-        let needs_lit_shadow = draws.iter().any(|draw| draw.phase == ScenePhase::Opaque)
-            || self.renderer.pipelines.compiler.is_active();
-        let shadowed = !needs_lit_shadow
-            || self
-                .renderer
-                .scene_surface_pipeline(shadow_kind, samples)
-                .is_some();
-        let ready = match mode {
-            ShadowMode::Soft => prepare_soft_shadow_mask(self.renderer, samples, page_size),
-            ShadowMode::Hard => self
-                .renderer
-                .scene_pass
-                .shadow_map(&self.renderer.device)
-                .is_some(),
-        };
-        if !shadowed || !ready {
-            return false;
-        }
+    ) -> Option<ResolvedShadow> {
+        let resolved = prepare_shadow_resources(self.renderer, draws, samples, mode, page_size)?;
         let renderer = &*self.renderer;
         let (Some(pipeline), Some(map)) = (
             renderer.scene_surface_pipeline(ScenePipeline::Shadow, Multisample::Off),
             renderer.scene_pass.shadow_map.as_ref(),
         ) else {
-            return false;
+            return None;
         };
         let effects = &renderer.effect_renderer;
         let device = &renderer.device;
@@ -686,7 +681,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             draw.bind(&mut shadow_pass, (device, effects), None);
             shadow_pass.draw_indexed(0..draw.buffers.index_count, 0, 0..1);
         }
-        true
+        Some(resolved)
     }
 
     /// One surface's buffers, uniforms and scissor; `None` when nothing of
@@ -936,7 +931,9 @@ fn encode_scene_step(
             );
             return true;
         }
-        StepPipeline::Shaded(ShadedVariant::ShadowedSoft) if shadow.uses_prepass() => {
+        StepPipeline::Shaded(ShadedVariant::ShadowedSoft | ShadedVariant::ShadowedSoftMasked)
+            if shadow.uses_prepass() =>
+        {
             draw_opaque_shaded_soft(
                 render_pass,
                 renderer,

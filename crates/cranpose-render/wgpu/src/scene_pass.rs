@@ -36,8 +36,9 @@ pub(crate) use mesh_buffers::SceneMeshBuffers;
 use mesh_buffers::{KeptMesh, SceneVertex, kept_mesh_buffers};
 pub(crate) use shadow_map::ShadowMap;
 use shadow_map::{
-    ShadowSamplers, create_shadow_map, create_shadow_samplers, depth_texture, dummy_mask_view,
-    ensure_half_mask, shadow_group, shadow_map_entry,
+    ShadowLayoutKind, ShadowSamplers, SoftShadowMaskParts, create_shadow_map,
+    create_shadow_samplers, create_soft_shadow_mask_parts, depth_texture, ensure_half_mask,
+    shadow_bind_group_layout, shadow_group,
 };
 use solid_texels::SolidTexels;
 pub(crate) use uniforms::{
@@ -45,7 +46,7 @@ pub(crate) use uniforms::{
     scene_volume_uniform_spec, shaded_uniforms, surface_page_bounds, surface_uniforms, view_depth,
     volume_uniforms,
 };
-pub(crate) use variants::{ShadedVariant, VolumeVariant};
+pub(crate) use variants::{ShadedVariant, SoftShadowMode, VolumeVariant};
 
 // The sample counts a scene's pass draws with, each with pipelines of its
 // own.
@@ -118,10 +119,11 @@ pub(crate) struct SceneShadedUniforms {
 /// first draws.
 pub(crate) struct ScenePipelineParts {
     shader: SharedShader,
+    texture_layout: wgpu::BindGroupLayout,
     pub(crate) uniform_layout: wgpu::BindGroupLayout,
     shadow_layout: wgpu::BindGroupLayout,
     shadow_samplers: ShadowSamplers,
-    dummy_mask: wgpu::TextureView,
+    soft_mask: OnceCell<SoftShadowMaskParts>,
     /// Bound in the shadow map's place for a scene that casts no shadow.
     pub(crate) no_shadow: wgpu::BindGroup,
     /// What a volume's pipeline binds: its texture and its uniforms.
@@ -129,6 +131,14 @@ pub(crate) struct ScenePipelineParts {
     /// What a shaded surface's pipeline binds: a surface's groups, and its
     /// shader's values in the place of the backdrop glass reads.
     shaded_layout: wgpu::PipelineLayout,
+}
+
+impl ScenePipelineParts {
+    fn soft_mask(&self, device: &wgpu::Device) -> &SoftShadowMaskParts {
+        self.soft_mask.get_or_init(|| {
+            create_soft_shadow_mask_parts(device, &self.texture_layout, &self.uniform_layout)
+        })
+    }
 }
 
 /// The scene pipelines, the buffers of the meshes recent frames drew and
@@ -177,6 +187,7 @@ pub(crate) enum ScenePipeline {
     Plain,
     Shadowed,
     ShadowedSoft,
+    ShadowedSoftMasked,
     SoftShadowMask,
     Shadow,
     Glass,
@@ -193,10 +204,11 @@ pub(crate) enum ScenePipeline {
 }
 
 impl ScenePipeline {
-    pub(crate) const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::Plain,
         Self::Shadowed,
         Self::ShadowedSoft,
+        Self::ShadowedSoftMasked,
         Self::SoftShadowMask,
         Self::Shadow,
         Self::Glass,
@@ -222,6 +234,10 @@ impl ScenePipeline {
             Self::ShadowedSoft => [
                 "scene/mesh-surface-shadowed-soft",
                 "scene/mesh-surface-shadowed-soft-x4",
+            ],
+            Self::ShadowedSoftMasked => [
+                "scene/mesh-surface-shadowed-soft-masked",
+                "scene/mesh-surface-shadowed-soft-masked-x4",
             ],
             Self::SoftShadowMask => [
                 "scene/mesh-surface-soft-shadow-mask",
@@ -269,6 +285,10 @@ impl ScenePipeline {
             Self::ShadowedSoft => (
                 "Scene Soft Shadowed Surface Pipeline",
                 ("mesh_surface_vs", "mesh_surface_shadowed_soft_fs"),
+            ),
+            Self::ShadowedSoftMasked => (
+                "Scene Soft Shadowed Masked Surface Pipeline",
+                ("mesh_surface_vs", "mesh_surface_shadowed_soft_masked_fs"),
             ),
             Self::SoftShadowMask => (
                 "Scene Soft Shadow Mask Pipeline",
@@ -324,7 +344,9 @@ impl ScenePipeline {
             Self::Plain | Self::Shadowed => (Some(Blend::Over), Depth::Tested, Stencil::Ignored),
             // Soft-shadow scenes run `OpaqueDepth` first; disabling depth writes on
             // the discard-using colour shader lets tile GPUs run early-Z rejection.
-            Self::ShadowedSoft => (Some(Blend::Over), Depth::Read, Stencil::Ignored),
+            Self::ShadowedSoft | Self::ShadowedSoftMasked => {
+                (Some(Blend::Over), Depth::Read, Stencil::Ignored)
+            }
             Self::SoftShadowMask => (Some(Blend::Replace), Depth::Read, Stencil::Ignored),
             Self::Glass => (Some(Blend::Over), Depth::Tested, Stencil::Ignored),
             Self::Shadow | Self::Depth | Self::OpaqueDepth => {
@@ -557,6 +579,7 @@ impl ScenePass {
                         "scene/shaded",
                         "scene/shaded-shadowed",
                         "scene/shaded-shadowed-soft",
+                        "scene/shaded-shadowed-soft-masked",
                         "scene/shaded-portal",
                         "scene/shaded-glow",
                         "scene/shaded-portal-glow",
@@ -565,6 +588,7 @@ impl ScenePass {
                         "scene/shaded-x4",
                         "scene/shaded-shadowed-x4",
                         "scene/shaded-shadowed-soft-x4",
+                        "scene/shaded-shadowed-soft-masked-x4",
                         "scene/shaded-portal-x4",
                         "scene/shaded-glow-x4",
                         "scene/shaded-portal-glow-x4",
@@ -591,6 +615,8 @@ impl ScenePass {
         self.shadow_map_idle += 1;
         if self.shadow_map_idle > IDLE_FRAMES {
             self.shadow_map = None;
+        } else if let Some(map) = &mut self.shadow_map {
+            map.tick_half_masks();
         }
     }
 }
@@ -605,32 +631,11 @@ fn pipeline_parts(
         "Scene Surface Uniform Bind Group Layout",
         wgpu::ShaderStages::VERTEX_FRAGMENT,
     );
-    let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("Scene Shadow Map Bind Group Layout"),
-        entries: &[
-            shadow_map_entry(0, wgpu::TextureSampleType::Depth),
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                count: None,
-            },
-            shadow_map_entry(2, wgpu::TextureSampleType::Float { filterable: false }),
-            wgpu::BindGroupLayoutEntry {
-                binding: 3,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
-                count: None,
-            },
-            shadow_map_entry(4, wgpu::TextureSampleType::Float { filterable: true }),
-            wgpu::BindGroupLayoutEntry {
-                binding: 5,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-        ],
-    });
+    let shadow_layout = shadow_bind_group_layout(
+        device,
+        "Scene Shadow Map Bind Group Layout",
+        ShadowLayoutKind::Base,
+    );
     let shadow_samplers = create_shadow_samplers(device);
     let shader = SharedShader::new(
         device,
@@ -645,12 +650,7 @@ fn pipeline_parts(
         ],
     );
     let no_shadow_view = depth_texture(device, "Scene No Shadow", 1);
-    let dummy_mask = dummy_mask_view(device);
-    let no_shadow = shadow_group(
-        device,
-        (&shadow_layout, &shadow_samplers),
-        (&no_shadow_view, &dummy_mask),
-    );
+    let no_shadow = shadow_group(device, (&shadow_layout, &shadow_samplers), &no_shadow_view);
     let volume_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Scene Volume Pipeline Layout"),
         bind_group_layouts: &[Some(texture_layout), Some(&uniform_layout)],
@@ -668,10 +668,11 @@ fn pipeline_parts(
     });
     ScenePipelineParts {
         shader,
+        texture_layout: texture_layout.clone(),
         uniform_layout,
         shadow_layout,
         shadow_samplers,
-        dummy_mask,
+        soft_mask: OnceCell::new(),
         no_shadow,
         volume_layout,
         shaded_layout,
@@ -687,6 +688,11 @@ pub(crate) fn scene_pipeline_job(
 ) -> impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static {
     let device = Arc::clone(device);
     let shader = parts.shader.clone();
+    let layout = if kind == ScenePipeline::ShadowedSoftMasked {
+        parts.soft_mask(&device).surface_layout.clone()
+    } else {
+        shader.layout().clone()
+    };
     move || {
         let module = shader.module();
         let spec = kind.spec(samples);
@@ -697,7 +703,7 @@ pub(crate) fn scene_pipeline_job(
             &device,
             cache.as_ref(),
             spec.label,
-            (shader.layout(), module, spec.entry_points),
+            (&layout, module, spec.entry_points),
             (targets, depth_state(&spec, shadow), spec.samples),
         )
     }
@@ -761,11 +767,16 @@ pub(crate) fn shaded_pipeline_job(
     (variant, samples): (ShadedVariant, Multisample),
     (parts, kept): (&ScenePipelineParts, &ShadedShader),
 ) -> impl FnOnce() -> Option<wgpu::RenderPipeline> + CompilerSend + 'static {
+    let layout = if variant == ShadedVariant::ShadowedSoftMasked {
+        &parts.soft_mask(device).shaded_layout
+    } else {
+        &parts.shaded_layout
+    };
     app_pipeline_job(
         device,
         cache,
         (format, backend, variant.spec(samples)),
-        (&parts.shaded_layout, kept, create_shaded_shader_module),
+        (layout, kept, create_shaded_shader_module),
     )
 }
 

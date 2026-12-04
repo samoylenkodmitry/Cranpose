@@ -29,7 +29,7 @@ pub(crate) struct AppShader<const N: usize> {
 // A volume shader's pipelines, one for each [`super::VolumeVariant`].
 pub(crate) type VolumeShader = AppShader<4>;
 // A shaded surface's shader's pipelines, one for each [`super::ShadedVariant`].
-pub(crate) type ShadedShader = AppShader<6>;
+pub(crate) type ShadedShader = AppShader<7>;
 
 impl<const N: usize> AppShader<N> {
     pub(super) fn new(
@@ -49,11 +49,17 @@ impl<const N: usize> AppShader<N> {
         &self.pipelines[sample_slot(samples)][variant]
     }
 
-    // Whether the built shader guarantees opaque output when content alpha is 1.
-    pub(crate) fn preserves_alpha(&self) -> bool {
+    // Whether the built shader guarantees opaque output when content alpha is 1;
+    // `None` while the shader module has not finished building.
+    pub(crate) fn alpha_preserved(&self) -> Option<bool> {
         self.module
             .get()
-            .is_some_and(|built| built.as_ref().is_some_and(|shader| shader.preserves_alpha))
+            .map(|built| built.as_ref().is_some_and(|shader| shader.preserves_alpha))
+    }
+
+    // Whether the built shader guarantees opaque output when content alpha is 1.
+    pub(crate) fn preserves_alpha(&self) -> bool {
+        self.alpha_preserved().unwrap_or(false)
     }
 }
 

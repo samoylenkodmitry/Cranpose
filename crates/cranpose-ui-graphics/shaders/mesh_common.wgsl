@@ -63,7 +63,6 @@ struct VertexInput {
 @group(2) @binding(2) var shadow_depth: texture_2d<f32>;
 @group(2) @binding(3) var shadow_depth_sampler: sampler;
 @group(2) @binding(4) var shadow_mask: texture_2d<f32>;
-@group(2) @binding(5) var shadow_mask_sampler: sampler;
 
 // The content's colour at `uv`, read half a texel in from its edge so a
 // surface that shares its texture never filters in a neighbour's texels.
@@ -211,16 +210,19 @@ fn shadow_visibility_soft(position: vec3<f32>, pixel: vec2<f32>, depth_slope: ve
     return shadow_visibility_soft_pair(position, pixel, depth_slope).x;
 }
 
-// Log-depth phase wrapped onto the unit circle so one hardware bilinear read of
-// the 8-bit half-res mask detects depth jumps (silhouettes, perforations,
-// translucent surfaces) via phase alignment without floating-point attachments.
-fn mask_depth_phase(clip_z: f32) -> f32 {
-    return log2(max(1.0 - clip_z, 9.536743e-7)) * 96.0;
+// Unwrapped normalized log-depth in [0.01, 1.0]; 0.0 is reserved for cleared mask texels.
+fn mask_log_depth(clip_z: f32) -> f32 {
+    let norm = clamp((log2(max(1.0 - clip_z, 9.536743e-7)) + 20.0) * (1.0 / 20.0), 0.0, 1.0);
+    return 0.01 + norm * 0.99;
 }
 
-// Reads the half-resolution soft-shadow mask with one hardware bilinear fetch;
-// refines to full-resolution PCSS where depth disagrees, a tight contact shadow
-// narrows below the half-res Nyquist limit, or the quad straddles full umbra.
+fn unpack_mask_depth(gb: vec2<f32>) -> f32 {
+    return gb.x * (255.0 * 256.0 / 65535.0) + gb.y * (255.0 / 65535.0);
+}
+
+// Reads the four half-resolution soft-shadow mask texels around `pixel`,
+// checking unwrapped log-depth on every tap; refines to full-resolution PCSS
+// where any tap's depth disagrees, a tight contact narrows, or near full umbra.
 fn shadow_visibility_half(
     light_position: vec3<f32>,
     pixel: vec2<f32>,
@@ -228,12 +230,25 @@ fn shadow_visibility_half(
     depth_slope: vec2<f32>,
 ) -> f32 {
     let full_dims = max(mesh.glass.zw, vec2<f32>(1.0));
-    let m = textureSampleLevel(shadow_mask, shadow_mask_sampler, pixel / full_dims, 0.0);
-    let phase = mask_depth_phase(clip_z);
-    let align = dot(m.gb * 2.0 - vec2<f32>(1.0), vec2<f32>(sin(phase), cos(phase)));
-    let umbra_edge = (m.r > 0.002) & (m.r < 0.06);
-    if ((align < 0.993) | umbra_edge | (m.a > 0.02)) {
+    let mask_dims = vec2<i32>(textureDimensions(shadow_mask));
+    let tc = pixel * (vec2<f32>(mask_dims) / full_dims) - vec2<f32>(0.5);
+    let p0 = vec2<i32>(floor(tc));
+    let f = tc - vec2<f32>(p0);
+    let lim = mask_dims - vec2<i32>(1);
+    let z = mask_log_depth(clip_z);
+    var v = 0.0;
+    var bad = false;
+    for (var i = 0; i < 4; i += 1) {
+        let dx = i & 1;
+        let dy = i >> 1;
+        let wx = select(1.0 - f.x, f.x, dx == 1);
+        let wy = select(1.0 - f.y, f.y, dy == 1);
+        let t = textureLoad(shadow_mask, clamp(p0 + vec2<i32>(dx, dy), vec2<i32>(0), lim), 0);
+        bad = bad | (abs(unpack_mask_depth(t.gb) - z) > 0.00018) | (t.a > 0.02);
+        v += t.r * (wx * wy);
+    }
+    if (bad | ((v > 0.002) & (v < 0.06))) {
         return shadow_visibility_soft(light_position, pixel, depth_slope);
     }
-    return m.r;
+    return v;
 }

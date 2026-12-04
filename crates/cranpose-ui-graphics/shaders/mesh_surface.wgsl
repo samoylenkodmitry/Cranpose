@@ -139,13 +139,15 @@ fn mesh_surface_shadowed_fs(input: FragmentInput) -> @location(0) vec4<f32> {
 }
 
 fn pack_mask_out(visibility: f32, clip_z: f32, softness: f32) -> vec4<f32> {
-    let phase = mask_depth_phase(clip_z);
+    let q = floor(mask_log_depth(clip_z) * 65535.0 + 0.5);
+    let hi = floor(q * (1.0 / 256.0));
+    let lo = q - hi * 256.0;
     let tightness = select(0.0, clamp(1.0 - softness * (32.0 / 12.0), 0.0, 1.0), visibility < 0.995);
-    return vec4<f32>(visibility, sin(phase) * 0.5 + 0.5, cos(phase) * 0.5 + 0.5, tightness);
+    return vec4<f32>(visibility, hi * (1.0 / 255.0), lo * (1.0 / 255.0), tightness);
 }
 
-// Writes half-resolution soft-shadow visibility, depth phase, and tight-contact
-// flag for opaque interior pixels matching `mesh_opaque_depth_fs`.
+// Writes half-resolution soft-shadow visibility, unwrapped 16-bit log-depth,
+// and tight-contact flag for opaque interior pixels matching `mesh_opaque_depth_fs`.
 @fragment
 fn mesh_surface_soft_shadow_mask_fs(input: FragmentInput) -> @location(0) vec4<f32> {
     let coverage = outline_coverage(input.uv);
@@ -166,6 +168,28 @@ fn mesh_surface_soft_shadow_mask_fs(input: FragmentInput) -> @location(0) vec4<f
 
 @fragment
 fn mesh_surface_shadowed_soft_fs(input: FragmentInput) -> @location(0) vec4<f32> {
+    if ((mesh.light.w < 0.0) | (mesh.params.y > 1.5)) {
+        let color = content_color(input.uv) * outline_coverage(input.uv);
+        if (color.a < 1.0 / 255.0) {
+            discard;
+        }
+        return shaded(color, 1.0);
+    }
+    let depth_slope = receiver_plane_depth_bias(input.light_position);
+    let color = content_color(input.uv) * outline_coverage(input.uv);
+    if (color.a < 1.0 / 255.0) {
+        discard;
+    }
+    let reach = surface_reach(input);
+    var visibility = 0.0;
+    if (reach > 0.0) {
+        visibility = shadow_visibility_soft(input.light_position, input.clip_position.xy, depth_slope);
+    }
+    return shaded(color, mesh.light.w + (1.0 - mesh.light.w) * reach * visibility);
+}
+
+@fragment
+fn mesh_surface_shadowed_soft_masked_fs(input: FragmentInput) -> @location(0) vec4<f32> {
     if ((mesh.light.w < 0.0) | (mesh.params.y > 1.5)) {
         let color = content_color(input.uv) * outline_coverage(input.uv);
         if (color.a < 1.0 / 255.0) {

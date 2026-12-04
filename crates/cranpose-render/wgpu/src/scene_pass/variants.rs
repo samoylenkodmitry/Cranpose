@@ -4,6 +4,12 @@ use cranpose_ui_graphics::space::Multisample;
 
 use super::{Blend, Depth, PipelineSpec, ScenePipeline, Stencil};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SoftShadowMode {
+    Direct,
+    Masked,
+}
+
 /// Which of a shaded surface's shader's pipelines a draw takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShadedVariant {
@@ -11,8 +17,10 @@ pub(crate) enum ShadedVariant {
     Plain,
     /// The surfaces of a scene's own space with hard shadows (light size zero).
     Shadowed,
-    // The surfaces of a scene's own space with soft PCSS shadows (light size > 0).
+    // The surfaces of a scene's own space with direct full-resolution soft PCSS shadows.
     ShadowedSoft,
+    // The opaque surfaces of a scene's own space reading the half-resolution soft-shadow mask.
+    ShadowedSoftMasked,
     /// The surfaces in a portal's space, inside its window.
     Portal,
     // The glowing surfaces of a scene's own space, added onto the page.
@@ -30,6 +38,7 @@ impl ShadedVariant {
             Self::Plain => ScenePipeline::Plain,
             Self::Shadowed => ScenePipeline::Shadowed,
             Self::ShadowedSoft => ScenePipeline::ShadowedSoft,
+            Self::ShadowedSoftMasked => ScenePipeline::ShadowedSoftMasked,
             Self::Portal => ScenePipeline::Portal,
             Self::Glow => ScenePipeline::Glow,
             Self::PortalGlow => ScenePipeline::PortalGlow,
@@ -47,6 +56,7 @@ impl ShadedVariant {
             Self::Plain | Self::Glow => "mesh_shaded_fs",
             Self::Shadowed => "mesh_shaded_shadowed_fs",
             Self::ShadowedSoft => "mesh_shaded_shadowed_soft_fs",
+            Self::ShadowedSoftMasked => "mesh_shaded_shadowed_soft_masked_fs",
             Self::Portal | Self::PortalGlow => "mesh_shaded_portal_fs",
         };
         PipelineSpec {
