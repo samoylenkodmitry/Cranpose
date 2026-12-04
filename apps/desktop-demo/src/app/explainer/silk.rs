@@ -26,7 +26,7 @@ use super::{
     curtain::{Curtain, Gust, Mount, MountNow, SoakNow, LEAF_GOLD},
     lettering::{headline, strong, DISPLAY_FAMILY, STRONG_FAMILY},
     stage::{SceneStage, Wall, STAGE_LIGHT},
-    walk::{ease, unit, Walk},
+    walk::{ease, rememberWalk, unit, Walk},
 };
 
 // How many window heights the section takes: one page, then the walk.
@@ -48,7 +48,7 @@ const HALFTONE_WGSL: &str = cranpose_ui::include_wgsl!("noise.wgsl", "halftone.w
 // The section, `top` pixels down the article that `scroll` scrolls.
 #[composable(no_skip)]
 pub(super) fn SilkSection(size: Size, scroll: ScrollState, top: f32, moving: bool) {
-    let walk = Walk::new(scroll, top, size.height, SILK_PAGES);
+    let walk = rememberWalk(scroll, top, size.height, SILK_PAGES);
     let gust = remember(Gust::default).with(Clone::clone);
     Box(
         Modifier::empty()

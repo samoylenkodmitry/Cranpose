@@ -77,25 +77,36 @@ pub(super) struct Air {
 }
 
 #[derive(Clone, Copy)]
-struct Link {
-    a: usize,
-    b: usize,
+struct TopLink {
+    a: u16,
+    b: u16,
     rest: f32,
     stiffness: f32,
+    total: f32,
+    free_a: f32,
+    free_b: f32,
+}
+
+#[derive(Clone, Copy)]
+struct GridRest {
+    x: f32,
+    y: f32,
+    diagonal: f32,
 }
 
 pub(super) struct Cloth {
     hang: ClothHang,
+    rest: GridRest,
     positions: Vec<Vec3>,
     previous: Vec<Vec3>,
-    // Zero for a particle a clip holds, one for a free one.
-    freedom: Vec<f32>,
-    links: Vec<Link>,
+    // Zero for a particle a clip holds, one for a free one (only row 0 has clips).
+    top_freedom: Vec<f32>,
+    top_links: Vec<TopLink>,
     // Seconds of simulation the steps have not taken yet.
     owed: f32,
     time: f32,
-    uvs: Vec<[f32; 2]>,
-    indices: Vec<u32>,
+    across: Vec<Vec3>,
+    template: Mesh,
 }
 
 impl Cloth {
@@ -109,9 +120,14 @@ impl Cloth {
         };
         let rest_x = hang.content.width / (columns - 1) as f32;
         let rest_y = hang.content.height / (rows - 1) as f32;
+        let rest = GridRest {
+            x: rest_x,
+            y: rest_y,
+            diagonal: (rest_x * rest_x + rest_y * rest_y).sqrt(),
+        };
         let clip_columns = clip_columns(&hang);
         let mut positions = Vec::with_capacity(columns * rows);
-        let mut freedom = Vec::with_capacity(columns * rows);
+        let mut top_freedom = Vec::with_capacity(columns);
         for row in 0..rows {
             for column in 0..columns {
                 let x = hang.top_left.x + hang.span * column as f32 / (columns - 1) as f32;
@@ -120,22 +136,35 @@ impl Cloth {
                 let between = pleat(&clip_columns, column);
                 let z = hang.top_left.z - 6.0 - between * 16.0;
                 positions.push(Vec3::new(x, hang.top_left.y + rest_y * row as f32, z));
-                let held = row == 0 && clip_columns.contains(&column);
-                freedom.push(if held { 0.0 } else { 1.0 });
+                if row == 0 {
+                    let held = clip_columns.contains(&column);
+                    top_freedom.push(if held { 0.0 } else { 1.0 });
+                }
             }
         }
-        let links = links((columns, rows), (rest_x, rest_y));
+        let top_links = build_top_links((columns, rows), rest, &top_freedom);
+        let (fine_columns, fine_rows) = fine_size(columns, rows);
         let (uvs, indices) = fine_grid(columns, rows);
+        let fine_count = fine_columns * fine_rows;
+        let template = Mesh::new(
+            vec![[0.0, 0.0, 0.0]; fine_count],
+            uvs,
+            Some(vec![[0.0, 0.0, -1.0]; fine_count]),
+            indices,
+        )
+        .expect("a grid of two or more points each way makes whole triangles")
+        .with_texture_edges(TextureEdges::Outline);
         Self {
             hang,
+            rest,
             previous: positions.clone(),
             positions,
-            freedom,
-            links,
+            top_freedom,
+            top_links,
             owed: 0.0,
             time: 0.0,
-            uvs,
-            indices,
+            across: Vec::with_capacity(fine_columns * rows),
+            template,
         }
     }
 
@@ -153,42 +182,38 @@ impl Cloth {
     fn step(&mut self, seconds: f32, air: Air) {
         let height = self.hang.content.height.max(1.0);
         let top = self.hang.top_left.y;
-        let time = self.time;
-        for ((position, previous), &free) in self
-            .positions
+        let dt2 = seconds * seconds;
+        let (t1, t2, t3) = (self.time * 1.3, self.time * 2.1, self.time * 5.0);
+        let columns = self.hang.columns;
+        let has_gust = air.gust != 0.0;
+
+        for ((position, previous), &free) in self.positions[..columns]
             .iter_mut()
-            .zip(&mut self.previous)
-            .zip(&self.freedom)
+            .zip(&mut self.previous[..columns])
+            .zip(&self.top_freedom)
         {
             if free == 0.0 {
                 *previous = *position;
                 continue;
             }
-            let down = ((position.y - top) / height).clamp(0.0, 1.0);
-            let push = air_push(*position, time, down, air);
-            let speed = (*position - *previous) * KEEP_SPEED;
-            let acceleration = Vec3::new(push.x, GRAVITY + push.y, push.z);
-            *previous = *position;
-            *position = *position + speed + acceleration * (seconds * seconds);
+            integrate_particle(position, previous, (top, height, dt2), (t1, t2, t3), air);
         }
-        let wall = self.hang.wall - WALL_GAP;
-        for _ in 0..SOLVER_ITERATIONS {
-            for link in &self.links {
-                let (a, b) = (link.a, link.b);
-                let (free_a, free_b) = (self.freedom[a], self.freedom[b]);
-                let total = free_a + free_b;
-                if total == 0.0 {
-                    continue;
-                }
-                let delta = self.positions[b] - self.positions[a];
-                let length = delta.length();
-                if length <= f32::EPSILON {
-                    continue;
-                }
-                let correction = delta * ((length - link.rest) / length * link.stiffness / total);
-                self.positions[a] = self.positions[a] + correction * free_a;
-                self.positions[b] = self.positions[b] - correction * free_b;
+        for (position, previous) in self.positions[columns..]
+            .iter_mut()
+            .zip(&mut self.previous[columns..])
+        {
+            if !has_gust {
+                integrate_breeze_only(position, previous, (top, height, dt2), (t1, t2), air.breeze);
+            } else {
+                integrate_particle(position, previous, (top, height, dt2), (t1, t2, t3), air);
             }
+        }
+
+        let wall = self.hang.wall - WALL_GAP;
+        let rows = self.hang.rows;
+        for _ in 0..SOLVER_ITERATIONS {
+            solve_top_links(&mut self.positions, &self.top_links);
+            solve_free_grid(&mut self.positions, columns, rows, self.rest);
             for position in &mut self.positions {
                 position.z = position.z.min(wall);
             }
@@ -197,99 +222,284 @@ impl Cloth {
 
     // The cloth as it hangs now, smoothed into a finer mesh whose texture
     // coordinates lay the content on it flat.
-    pub(super) fn mesh(&self) -> Mesh {
+    pub(super) fn mesh(&mut self) -> Mesh {
         let (columns, rows) = (self.hang.columns, self.hang.rows);
         let (fine_columns, fine_rows) = fine_size(columns, rows);
-        // Rows of the coarse grid smoothed along x first, then each fine
-        // column along y.
-        let mut across = Vec::with_capacity(fine_columns * rows);
-        for row in 0..rows {
-            let line = &self.positions[row * columns..(row + 1) * columns];
-            for column in 0..fine_columns {
-                across.push(spline_at(line, 1, column as f32 / SMOOTHING as f32));
-            }
-        }
-        let mut positions = Vec::with_capacity(fine_columns * fine_rows);
-        for row in 0..fine_rows {
-            for column in 0..fine_columns {
-                let point = spline_at(
-                    &across[column..],
-                    fine_columns,
-                    row as f32 / SMOOTHING as f32,
-                );
-                positions.push(point);
-            }
-        }
+        smooth_rows(&self.positions, columns, rows, &mut self.across);
+        let positions = smooth_columns(&self.across, fine_columns, rows);
         let normals = grid_normals(&positions, fine_columns, fine_rows);
-        Mesh::new(
-            positions
-                .iter()
-                .map(|point| [point.x, point.y, point.z])
-                .collect(),
-            self.uvs.clone(),
-            Some(normals),
-            self.indices.clone(),
-        )
-        .expect("a grid of two or more points each way makes whole triangles")
-        .with_texture_edges(TextureEdges::Outline)
+        self.template
+            .with_vertices(positions, Some(normals))
+            .expect("fine grid matches template vertex count")
     }
 }
 
-// The springs between the cloth's points: along each row and column, across
-// each cell and over every second point, which resists bending.
-fn links((columns, rows): (usize, usize), (rest_x, rest_y): (f32, f32)) -> Vec<Link> {
-    let index = |column: usize, row: usize| row * columns + column;
-    let mut links = Vec::new();
-    let mut link = |a: (usize, usize), b: (usize, usize), rest: f32, stiffness: f32| {
-        links.push(Link {
-            a: index(a.0, a.1),
-            b: index(b.0, b.1),
-            rest,
-            stiffness,
-        });
+#[inline]
+fn integrate_breeze_only(
+    position: &mut Vec3,
+    previous: &mut Vec3,
+    (top, height, dt2): (f32, f32, f32),
+    (t1, t2): (f32, f32),
+    breeze: f32,
+) {
+    let p = *position;
+    let prev = *previous;
+    let down = ((p.y - top) / height).clamp(0.0, 1.0);
+    let wander = (p.x * 0.0041 + t1).sin() * 0.6 + (p.x * 0.0073 - p.y * 0.0052 + t2).sin() * 0.4;
+    let push_z = -breeze * wander * down.sqrt();
+    let speed = (p - prev) * KEEP_SPEED;
+    let acceleration = Vec3::new(0.0, GRAVITY, push_z);
+    *previous = p;
+    *position = p + speed + acceleration * dt2;
+}
+
+#[inline]
+fn integrate_particle(
+    position: &mut Vec3,
+    previous: &mut Vec3,
+    (top, height, dt2): (f32, f32, f32),
+    (t1, t2, t3): (f32, f32, f32),
+    air: Air,
+) {
+    let p = *position;
+    let prev = *previous;
+    let down = ((p.y - top) / height).clamp(0.0, 1.0);
+    let reach = down.sqrt();
+    let wander = (p.x * 0.0041 + t1).sin() * 0.6 + (p.x * 0.0073 - p.y * 0.0052 + t2).sin() * 0.4;
+    let breeze = air.breeze * wander * reach;
+    let (gx, gy, gz) = if air.gust != 0.0 {
+        let gust_wave = 0.65 + 0.35 * (p.x * 0.006 - t3).sin();
+        let gust = air.gust * reach * gust_wave;
+        (gust * 0.55, -gust * 0.1, -breeze - gust)
+    } else {
+        (0.0, 0.0, -breeze)
     };
-    let diagonal = (rest_x * rest_x + rest_y * rest_y).sqrt();
-    for row in 0..rows {
-        for column in 0..columns {
-            if column + 1 < columns {
-                link((column, row), (column + 1, row), rest_x, STRETCH_STIFFNESS);
+    let speed = (p - prev) * KEEP_SPEED;
+    let acceleration = Vec3::new(gx, GRAVITY + gy, gz);
+    *previous = p;
+    *position = p + speed + acceleration * dt2;
+}
+
+const HALF_STRETCH: f32 = STRETCH_STIFFNESS * 0.5;
+const HALF_SHEAR: f32 = SHEAR_STIFFNESS * 0.5;
+const HALF_BEND: f32 = BEND_STIFFNESS * 0.5;
+
+fn solve_top_links(positions: &mut [Vec3], links: &[TopLink]) {
+    for link in links {
+        let (a, b) = (link.a as usize, link.b as usize);
+        let (pa, pb) = (positions[a], positions[b]);
+        let delta = pb - pa;
+        let distance = delta.length();
+        if distance <= f32::EPSILON {
+            continue;
+        }
+        let correction = delta * ((distance - link.rest) / distance * link.stiffness / link.total);
+        positions[a] = pa + correction * link.free_a;
+        positions[b] = pb - correction * link.free_b;
+    }
+}
+
+#[inline]
+fn relax_free(a: &mut Vec3, b: &mut Vec3, rest: f32, half_stiffness: f32) {
+    let delta = *b - *a;
+    let distance = delta.length();
+    if distance > f32::EPSILON {
+        let correction = delta * ((distance - rest) / distance * half_stiffness);
+        *a = *a + correction;
+        *b = *b - correction;
+    }
+}
+
+// Relaxes the shared row-to-next-row constraints (horizontal stretch, vertical
+// stretch, and both cell shears) in the exact row-major order.
+#[inline]
+fn relax_cell_core(
+    (p0, p1): (&mut Vec3, &mut Vec3),
+    (b0, b1): (&mut Vec3, &mut Vec3),
+    rest: GridRest,
+) {
+    relax_free(p0, p1, rest.x, HALF_STRETCH);
+    relax_free(p0, b0, rest.y, HALF_STRETCH);
+    relax_free(p0, b1, rest.diagonal, HALF_SHEAR);
+    relax_free(p1, b0, rest.diagonal, HALF_SHEAR);
+}
+
+fn solve_interior_row(r0: &mut [Vec3], r1: &mut [Vec3], r2: &mut [Vec3], rest: GridRest) {
+    let cols = r0.len();
+    let (bend_x, bend_y) = (rest.x * 2.0, rest.y * 2.0);
+    let (mut p0, mut p1, mut b0) = (r0[0], r0[1], r1[0]);
+    for c in 0..cols - 2 {
+        let (mut p2, mut b1, mut d0) = (r0[c + 2], r1[c + 1], r2[c]);
+        relax_cell_core((&mut p0, &mut p1), (&mut b0, &mut b1), rest);
+        relax_free(&mut p0, &mut p2, bend_x, HALF_BEND);
+        relax_free(&mut p0, &mut d0, bend_y, HALF_BEND);
+        r0[c] = p0;
+        r1[c] = b0;
+        r2[c] = d0;
+        (p0, p1, b0) = (p1, p2, b1);
+    }
+    let last_pair = cols - 2;
+    let (mut b1, mut d0) = (r1[last_pair + 1], r2[last_pair]);
+    relax_cell_core((&mut p0, &mut p1), (&mut b0, &mut b1), rest);
+    relax_free(&mut p0, &mut d0, bend_y, HALF_BEND);
+    r0[last_pair] = p0;
+    r1[last_pair] = b0;
+    r2[last_pair] = d0;
+    let last = cols - 1;
+    let mut d1 = r2[last];
+    relax_free(&mut p1, &mut b1, rest.y, HALF_STRETCH);
+    relax_free(&mut p1, &mut d1, bend_y, HALF_BEND);
+    r0[last] = p1;
+    r1[last] = b1;
+    r2[last] = d1;
+}
+
+fn solve_penultimate_row(r0: &mut [Vec3], r1: &mut [Vec3], rest: GridRest) {
+    let cols = r0.len();
+    let bend_x = rest.x * 2.0;
+    let (mut p0, mut p1, mut b0) = (r0[0], r0[1], r1[0]);
+    for c in 0..cols - 2 {
+        let (mut p2, mut b1) = (r0[c + 2], r1[c + 1]);
+        relax_cell_core((&mut p0, &mut p1), (&mut b0, &mut b1), rest);
+        relax_free(&mut p0, &mut p2, bend_x, HALF_BEND);
+        r0[c] = p0;
+        r1[c] = b0;
+        (p0, p1, b0) = (p1, p2, b1);
+    }
+    let last_pair = cols - 2;
+    let mut b1 = r1[last_pair + 1];
+    relax_cell_core((&mut p0, &mut p1), (&mut b0, &mut b1), rest);
+    r0[last_pair] = p0;
+    r1[last_pair] = b0;
+    let last = cols - 1;
+    relax_free(&mut p1, &mut b1, rest.y, HALF_STRETCH);
+    r0[last] = p1;
+    r1[last] = b1;
+}
+
+fn solve_last_row(r0: &mut [Vec3], rest_x: f32) {
+    let cols = r0.len();
+    let bend_x = rest_x * 2.0;
+    let (mut p0, mut p1) = (r0[0], r0[1]);
+    for c in 0..cols - 2 {
+        let mut p2 = r0[c + 2];
+        relax_free(&mut p0, &mut p1, rest_x, HALF_STRETCH);
+        relax_free(&mut p0, &mut p2, bend_x, HALF_BEND);
+        r0[c] = p0;
+        (p0, p1) = (p1, p2);
+    }
+    let last_pair = cols - 2;
+    relax_free(&mut p0, &mut p1, rest_x, HALF_STRETCH);
+    r0[last_pair] = p0;
+    r0[last_pair + 1] = p1;
+}
+
+fn solve_narrow_grid(positions: &mut [Vec3], columns: usize, rows: usize, rest: GridRest) {
+    for row in 1..rows {
+        let base = row * columns;
+        for col in 0..columns {
+            let a = base + col;
+            if col + 1 < columns {
+                let (l, r) = positions.split_at_mut(a + 1);
+                relax_free(&mut l[a], &mut r[0], rest.x, HALF_STRETCH);
             }
             if row + 1 < rows {
-                link((column, row), (column, row + 1), rest_y, STRETCH_STIFFNESS);
+                let (l, r) = positions.split_at_mut(a + columns);
+                relax_free(&mut l[a], &mut r[0], rest.y, HALF_STRETCH);
             }
-            if column + 1 < columns && row + 1 < rows {
-                link(
-                    (column, row),
-                    (column + 1, row + 1),
-                    diagonal,
-                    SHEAR_STIFFNESS,
-                );
-                link(
-                    (column + 1, row),
-                    (column, row + 1),
-                    diagonal,
-                    SHEAR_STIFFNESS,
-                );
-            }
-            if column + 2 < columns {
-                link(
-                    (column, row),
-                    (column + 2, row),
-                    rest_x * 2.0,
-                    BEND_STIFFNESS,
-                );
+            if col + 1 < columns && row + 1 < rows {
+                let (l, r) = positions.split_at_mut(a + columns);
+                relax_free(&mut l[a], &mut r[1], rest.diagonal, HALF_SHEAR);
+                relax_free(&mut l[a + 1], &mut r[0], rest.diagonal, HALF_SHEAR);
             }
             if row + 2 < rows {
-                link(
-                    (column, row),
-                    (column, row + 2),
-                    rest_y * 2.0,
-                    BEND_STIFFNESS,
-                );
+                let (l, r) = positions.split_at_mut(a + 2 * columns);
+                relax_free(&mut l[a], &mut r[0], rest.y * 2.0, HALF_BEND);
             }
         }
     }
-    links
+}
+
+// Solves every free-free distance constraint (rows 1..rows) in the exact
+// row-major order while keeping the moving window of particles in registers
+// without an indirect link table.
+fn solve_free_grid(positions: &mut [Vec3], columns: usize, rows: usize, rest: GridRest) {
+    if rows < 2 {
+        return;
+    }
+    if columns < 3 {
+        solve_narrow_grid(positions, columns, rows, rest);
+        return;
+    }
+    for row in 1..rows.saturating_sub(2) {
+        let base = row * columns;
+        let (r0, tail) = positions[base..base + 3 * columns].split_at_mut(columns);
+        let (r1, r2) = tail.split_at_mut(columns);
+        solve_interior_row(r0, r1, r2, rest);
+    }
+    if rows >= 3 {
+        let base = (rows - 2) * columns;
+        let (r0, r1) = positions[base..base + 2 * columns].split_at_mut(columns);
+        solve_penultimate_row(r0, r1, rest);
+    }
+    let last_base = (rows - 1) * columns;
+    solve_last_row(&mut positions[last_base..last_base + columns], rest.x);
+}
+
+// Row 0 springs that can touch held clips: along row 0, down to rows 1 and 2,
+// and across row 0-to-1 cells. All rows below are free-free and solved directly
+// in `solve_free_grid`.
+fn build_top_links(
+    (columns, rows): (usize, usize),
+    rest: GridRest,
+    top_freedom: &[f32],
+) -> Vec<TopLink> {
+    let index =
+        |column: usize, row: usize| u16::try_from(row * columns + column).expect("cloth fits u16");
+    let freedom_at = |idx: u16| -> f32 {
+        let i = idx as usize;
+        if i < columns {
+            top_freedom[i]
+        } else {
+            1.0
+        }
+    };
+    let mut top_links = Vec::new();
+    let mut push = |a: (usize, usize), b: (usize, usize), link_rest: f32, stiffness: f32| {
+        let (ia, ib) = (index(a.0, a.1), index(b.0, b.1));
+        let (fa, fb) = (freedom_at(ia), freedom_at(ib));
+        let total = fa + fb;
+        if total > 0.0 {
+            top_links.push(TopLink {
+                a: ia,
+                b: ib,
+                rest: link_rest,
+                stiffness,
+                total,
+                free_a: fa,
+                free_b: fb,
+            });
+        }
+    };
+    for column in 0..columns {
+        if column + 1 < columns {
+            push((column, 0), (column + 1, 0), rest.x, STRETCH_STIFFNESS);
+        }
+        if rows > 1 {
+            push((column, 0), (column, 1), rest.y, STRETCH_STIFFNESS);
+        }
+        if column + 1 < columns && rows > 1 {
+            push((column, 0), (column + 1, 1), rest.diagonal, SHEAR_STIFFNESS);
+            push((column + 1, 0), (column, 1), rest.diagonal, SHEAR_STIFFNESS);
+        }
+        if column + 2 < columns {
+            push((column, 0), (column + 2, 0), rest.x * 2.0, BEND_STIFFNESS);
+        }
+        if rows > 2 {
+            push((column, 0), (column, 2), rest.y * 2.0, BEND_STIFFNESS);
+        }
+    }
+    top_links
 }
 
 // The texture coordinates and the triangles of the fine grid the cloth is
@@ -336,70 +546,159 @@ fn pleat(clips: &[usize], column: usize) -> f32 {
     sign * depth * (share * std::f32::consts::PI).sin()
 }
 
-// The air's push on a particle at `point`, `down` of the way from the top
-// edge to the bottom: a breeze that wanders over the cloth and a gust.
-fn air_push(point: Vec3, time: f32, down: f32, air: Air) -> Vec3 {
-    let wander = (point.x * 0.0041 + time * 1.3).sin() * 0.6
-        + (point.x * 0.0073 - point.y * 0.0052 + time * 2.1).sin() * 0.4;
-    let reach = down.sqrt();
-    let breeze = air.breeze * wander * reach;
-    let gust_wave = 0.65 + 0.35 * (point.x * 0.006 - time * 5.0).sin();
-    let gust = air.gust * reach * gust_wave;
-    Vec3::new(gust * 0.55, -gust * 0.1, -breeze - gust)
-}
-
 fn fine_size(columns: usize, rows: usize) -> (usize, usize) {
     ((columns - 1) * SMOOTHING + 1, (rows - 1) * SMOOTHING + 1)
 }
 
-// The uniform cubic B-spline through `points[0]`, `points[stride]`, ... at
-// `at`, measured in points. Points past either end are mirrored through
-// the end point, so the curve starts and ends on the end points.
-fn spline_at(points: &[Vec3], stride: usize, at: f32) -> Vec3 {
-    let count = points.len().div_ceil(stride);
-    let last = count - 1;
-    let base = whole::count(at.floor()).min(last);
-    // `shifted` is the index plus one: counting from one keeps the point
-    // before the curve, which has no index, at zero.
-    let point = |shifted: usize| -> Vec3 {
-        match shifted.checked_sub(1) {
-            None => points[0] * 2.0 - points[stride],
-            Some(index) if index > last => {
-                points[last * stride] * 2.0 - points[(2 * last - index) * stride]
-            }
-            Some(index) => points[index * stride],
+const EVEN_OUT: f32 = 1.0 / 6.0;
+const EVEN_MID: f32 = 4.0 / 6.0;
+const ODD_OUT: f32 = 0.125 / 6.0;
+const ODD_IN: f32 = 2.875 / 6.0;
+
+#[inline]
+fn spline_even(prev: Vec3, curr: Vec3, next: Vec3) -> Vec3 {
+    prev * EVEN_OUT + curr * EVEN_MID + next * EVEN_OUT
+}
+
+#[inline]
+fn spline_odd(p_prev: Vec3, p0: Vec3, p1: Vec3, p_next2: Vec3) -> Vec3 {
+    p_prev * ODD_OUT + p0 * ODD_IN + p1 * ODD_IN + p_next2 * ODD_OUT
+}
+
+// Uniform cubic B-spline refinement with `SMOOTHING == 2` along each row.
+// Even samples sit at t = 0 with weights [1/6, 4/6, 1/6, 0]; odd samples
+// sit at t = 0.5 with weights [1/48, 23/48, 23/48, 1/48].
+fn smooth_rows(coarse: &[Vec3], columns: usize, rows: usize, out: &mut Vec<Vec3>) {
+    let fine_columns = (columns - 1) * SMOOTHING + 1;
+    let last = columns - 1;
+    out.clear();
+    out.reserve(fine_columns * rows);
+    for row in 0..rows {
+        let line = &coarse[row * columns..(row + 1) * columns];
+        out.push(spline_even(line[0] * 2.0 - line[1], line[0], line[1]));
+        for i in 0..last {
+            let p0 = line[i];
+            let p1 = line[i + 1];
+            let p_prev = if i == 0 { p0 * 2.0 - p1 } else { line[i - 1] };
+            let p_next2 = if i + 2 > last {
+                p1 * 2.0 - p0
+            } else {
+                line[i + 2]
+            };
+            out.push(spline_odd(p_prev, p0, p1, p_next2));
+            let next = if i + 1 < last {
+                line[i + 2]
+            } else {
+                p1 * 2.0 - p0
+            };
+            out.push(spline_even(p0, p1, next));
         }
-    };
-    let t = at - base as f32;
-    let (t2, t3) = (t * t, t * t * t);
-    let weights = [
-        (1.0 - t).powi(3) / 6.0,
-        (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0,
-        (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0,
-        t3 / 6.0,
-    ];
-    let mut sum = Vec3::ZERO;
-    for (shifted, weight) in (base..base + 4).zip(weights) {
-        sum = sum + point(shifted) * weight;
     }
-    sum
+}
+
+// Uniform cubic B-spline refinement with `SMOOTHING == 2` along columns,
+// written sequentially row-by-row for cache locality.
+fn smooth_columns(across: &[Vec3], fine_columns: usize, rows: usize) -> Vec<[f32; 3]> {
+    let fine_rows = (rows - 1) * SMOOTHING + 1;
+    let last = rows - 1;
+    let mut out = Vec::with_capacity(fine_columns * fine_rows);
+    let row_slice = |r: usize| &across[r * fine_columns..(r + 1) * fine_columns];
+
+    let row0 = row_slice(0);
+    let row1 = row_slice(1);
+    for c in 0..fine_columns {
+        let p = spline_even(row0[c] * 2.0 - row1[c], row0[c], row1[c]);
+        out.push([p.x, p.y, p.z]);
+    }
+    for r in 0..last {
+        let r0 = row_slice(r);
+        let r1 = row_slice(r + 1);
+        if r > 0 && r + 2 < rows {
+            let rm1 = row_slice(r - 1);
+            let r2 = row_slice(r + 2);
+            for c in 0..fine_columns {
+                let p = spline_odd(rm1[c], r0[c], r1[c], r2[c]);
+                out.push([p.x, p.y, p.z]);
+            }
+        } else {
+            let rm1 = if r > 0 { Some(row_slice(r - 1)) } else { None };
+            let r2 = if r + 2 < rows {
+                Some(row_slice(r + 2))
+            } else {
+                None
+            };
+            for c in 0..fine_columns {
+                let p_prev = rm1.map_or_else(|| r0[c] * 2.0 - r1[c], |s| s[c]);
+                let p_next2 = r2.map_or_else(|| r1[c] * 2.0 - r0[c], |s| s[c]);
+                let p = spline_odd(p_prev, r0[c], r1[c], p_next2);
+                out.push([p.x, p.y, p.z]);
+            }
+        }
+        if r + 1 < last {
+            let r2 = row_slice(r + 2);
+            for c in 0..fine_columns {
+                let p = spline_even(r0[c], r1[c], r2[c]);
+                out.push([p.x, p.y, p.z]);
+            }
+        } else {
+            for c in 0..fine_columns {
+                let p = spline_even(r0[c], r1[c], r1[c] * 2.0 - r0[c]);
+                out.push([p.x, p.y, p.z]);
+            }
+        }
+    }
+    out
+}
+
+#[inline]
+fn normal_from_tangents(a0: [f32; 3], a1: [f32; 3], d0: [f32; 3], d1: [f32; 3]) -> [f32; 3] {
+    let ax = a1[0] - a0[0];
+    let ay = a1[1] - a0[1];
+    let az = a1[2] - a0[2];
+    let dx = d1[0] - d0[0];
+    let dy = d1[1] - d0[1];
+    let dz = d1[2] - d0[2];
+    let nx = dy * az - dz * ay;
+    let ny = dz * ax - dx * az;
+    let nz = dx * ay - dy * ax;
+    let len_sq = nx * nx + ny * ny + nz * nz;
+    if len_sq.is_normal() {
+        let inv = 1.0 / len_sq.sqrt();
+        [nx * inv, ny * inv, nz * inv]
+    } else {
+        [0.0, 0.0, -1.0]
+    }
 }
 
 // Each point's normal from its neighbours across and down the grid, facing
 // the viewer, who looks along +z.
-fn grid_normals(positions: &[Vec3], columns: usize, rows: usize) -> Vec<[f32; 3]> {
-    let at = |column: usize, row: usize| positions[row * columns + column];
+fn grid_normals(positions: &[[f32; 3]], columns: usize, rows: usize) -> Vec<[f32; 3]> {
     let mut normals = Vec::with_capacity(positions.len());
     for row in 0..rows {
-        for column in 0..columns {
-            let across = at((column + 1).min(columns - 1), row) - at(column.saturating_sub(1), row);
-            let down = at(column, (row + 1).min(rows - 1)) - at(column, row.saturating_sub(1));
-            let normal = down
-                .cross(across)
-                .normalized()
-                .unwrap_or(Vec3::new(0.0, 0.0, -1.0));
-            normals.push([normal.x, normal.y, normal.z]);
+        let prev_row = &positions[row.saturating_sub(1) * columns..];
+        let curr_row = &positions[row * columns..(row + 1) * columns];
+        let next_row = &positions[(row + 1).min(rows - 1) * columns..];
+        normals.push(normal_from_tangents(
+            curr_row[0],
+            curr_row[1],
+            prev_row[0],
+            next_row[0],
+        ));
+        for col in 1..columns - 1 {
+            normals.push(normal_from_tangents(
+                curr_row[col - 1],
+                curr_row[col + 1],
+                prev_row[col],
+                next_row[col],
+            ));
         }
+        let last = columns - 1;
+        normals.push(normal_from_tangents(
+            curr_row[last - 1],
+            curr_row[last],
+            prev_row[last],
+            next_row[last],
+        ));
     }
     normals
 }

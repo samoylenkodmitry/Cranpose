@@ -5,7 +5,9 @@
 // wet orange stroke dragged over the dry paint, its letters painted again
 // in dark blue.
 
-use cranpose_core::{mutableStateOf, remember, CompositionLocalProvider, MutableState, State};
+use cranpose_core::{
+    derivedStateOf, mutableStateOf, remember, CompositionLocalProvider, MutableState, State,
+};
 use cranpose_services::local_uri_handler;
 use cranpose_ui::{
     composable, local_text_selection_colors, rememberMutableInteractionSource,
@@ -132,12 +134,11 @@ pub(super) fn PaintSection(size: Size, scroll: ScrollState, (top, next): (f32, f
             button: look(&hovered, &pressed),
         }
     };
+    let swing =
+        derivedStateOf(move || ((scroll.value() - top) / size.height.max(1.0)).clamp(0.0, 1.0));
     let stage = lamp.follow_pointer(Modifier::empty().required_size(size), size);
     Box(
-        lit(stage, u, move || {
-            let swing = (scroll.value() - top) / size.height.max(1.0);
-            lamp.place(swing, size.width / u)
-        }),
+        lit(stage, u, move || lamp.place(swing.get(), size.width / u)),
         BoxSpec::default(),
         move || {
             let first = blocks.top(setting, size.height);

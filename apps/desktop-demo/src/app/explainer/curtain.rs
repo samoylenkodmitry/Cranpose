@@ -265,7 +265,7 @@ fn Silk(
 ) {
     let cloth = remember(move || Rc::new(RefCell::new(Cloth::new(hang)))).with(Rc::clone);
     let first = Rc::clone(&cloth);
-    let mesh = rememberMutableStateOf(move || Arc::new(first.borrow().mesh()));
+    let mesh = rememberMutableStateOf(move || Arc::new(first.borrow_mut().mesh()));
     Ticking(moving, move |seconds| {
         let air = Air {
             breeze: BREEZE,

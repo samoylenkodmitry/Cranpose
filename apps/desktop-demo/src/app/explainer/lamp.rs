@@ -29,7 +29,7 @@ use super::{
     room::Room,
     skirting::Skirting,
     stage::StageIn,
-    walk::{unit, Walk},
+    walk::{rememberWalk, unit, Walk},
 };
 
 pub(super) const LAMP_PAGES: f32 = 1.9;
@@ -47,7 +47,7 @@ const HANDLE: Color = Color(1.0, 0.8, 0.4, 1.0);
 
 #[composable(no_skip)]
 pub(super) fn LampSection(size: Size, scroll: ScrollState, top: f32, moving: bool) {
-    let walk = Walk::new(scroll, top, size.height, LAMP_PAGES);
+    let walk = rememberWalk(scroll, top, size.height, LAMP_PAGES);
     Box(
         Modifier::empty()
             .required_size(Size::new(size.width, size.height * LAMP_PAGES))

@@ -28,7 +28,7 @@ use super::{
     point_back::PointBack,
     sheet_layout::{SheetLayout, EDIT_LINE},
     sweep::Sweep,
-    walk::{ease_softly, Walk},
+    walk::{ease_softly, rememberWalk, Walk},
 };
 use crate::app::ticking::Ticking;
 
@@ -49,11 +49,7 @@ const WINDOW_LIGHT: Light = Light {
 // The section, `top` pixels down the article that `scroll` scrolls.
 #[composable(no_skip)]
 pub(super) fn HowSection(size: Size, scroll: ScrollState, top: f32, moving: bool) {
-    let walk = Walk {
-        scroll,
-        top,
-        travel: size.height * (HOW_PAGES - 1.0),
-    };
+    let walk = rememberWalk(scroll, top, size.height, HOW_PAGES);
     Box(
         Modifier::empty()
             .required_size(Size::new(size.width, size.height * HOW_PAGES))
