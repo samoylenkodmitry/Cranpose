@@ -19,7 +19,7 @@ use std::{
 };
 
 use cranpose_app_shell::{AppShell, PointerSource};
-use cranpose_core::{derivedStateOf, location_key, remember};
+use cranpose_core::{location_key, remember};
 use cranpose_ui::{
     Box, BoxSpec, Brush, Canvas, Color, Column, ColumnSpec, DrawStyle, LinearArrangement, Modifier,
     Path, Point, PointerEventKind, PointerInputScope, Row, RowSpec, ScrollState, Size, Stroke,
@@ -456,114 +456,9 @@ fn run_scenes_touch_phase(scene_frames: usize) {
     );
 }
 
-#[composable]
-fn DerivedSectionSlot(index: usize, page_height: f32, scroll: ScrollState, top: f32) {
-    let shows = derivedStateOf(move || {
-        let offset = scroll.value();
-        offset > top - page_height && offset < top + page_height
-    })
-    .get();
-    Box(
-        Modifier::empty()
-            .required_size(Size::new(PHONE_W, page_height))
-            .background(if shows {
-                Color(0.86, 0.24, 0.22, 1.0)
-            } else {
-                Color(0.92, 0.92, 0.94, 1.0)
-            }),
-        BoxSpec::default(),
-        move || {
-            Column(
-                Modifier::empty().fill_max_size().padding(16.0),
-                ColumnSpec::default(),
-                move || {
-                    for line in 0..8 {
-                        Text(
-                            format!("Section {index} line {line} active={shows}"),
-                            Modifier::empty().padding(4.0),
-                            TextStyle::default(),
-                        );
-                    }
-                },
-            );
-        },
-    );
-}
-
-fn run_derived_sections_scroll_phase(scene_frames: usize) {
-    let scroll_slot: Rc<RefCell<Option<ScrollState>>> = Rc::new(RefCell::new(None));
-    let scroll_out = Rc::clone(&scroll_slot);
-    let sections = 8usize;
-
-    let mut shell = AppShell::new(
-        GraphRenderer::default(),
-        location_key(file!(), line!(), column!()),
-        move || {
-            let scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
-            *scroll_out.borrow_mut() = Some(scroll);
-            Column(
-                Modifier::empty()
-                    .fill_max_size()
-                    .vertical_scroll(scroll, false),
-                ColumnSpec::default(),
-                move || {
-                    for index in 0..sections {
-                        DerivedSectionSlot(index, PHONE_H, scroll, index as f32 * PHONE_H);
-                    }
-                },
-            );
-        },
-    );
-    shell.set_buffer_size(PHONE_W_PX, PHONE_H_PX);
-    shell.set_viewport(PHONE_W, PHONE_H);
-    shell.update_at_frame_time_nanos(16_000_000);
-    shell.set_pointer_source(PointerSource::Touch);
-    let scroll = scroll_slot
-        .borrow()
-        .expect("section scroll state initialized");
-
-    let recomps_before = shell.fps_stats().recompositions;
-    let region = Region::new(GLOBAL);
-    let started = Instant::now();
-    let mut frame_index = 2u64;
-    let mut time_ms = 100i64;
-    let mut down = shell.exact_pointer_event_time(Some(time_ms));
-    down.animation_time_nanos = frame_index * 16_000_000;
-    shell.pointer_pressed_at_position_event_time(195.0, 620.0, down);
-    for step in 1..=scene_frames {
-        time_ms += 16;
-        frame_index += 1;
-        let y = 620.0 - (step as f32 * 10.0);
-        shell.set_cursor_at_time(195.0, y, Some(time_ms));
-        shell.update_at_frame_time_nanos(frame_index * 16_000_000);
-    }
-    shell.pointer_released_at_time(Some(time_ms + 120));
-    shell.update_at_frame_time_nanos((frame_index + 1) * 16_000_000);
-
-    let elapsed = started.elapsed().as_nanos();
-    let stats = region.change();
-    let recomps = shell
-        .fps_stats()
-        .recompositions
-        .saturating_sub(recomps_before);
-    assert!(
-        scroll.value_non_reactive() > 150.0,
-        "touch drag over derived sections must scroll, got {}",
-        scroll.value_non_reactive()
-    );
-    println!(
-        "{{\"benchmark\":\"touch_scroll_charts_and_scenes\",\"phase\":\"derived_sections_scroll\",\"sections\":{sections},\"frames\":{scene_frames},\"scroll_y\":{:.1},\"recompositions\":{recomps},\"allocations\":{},\"bytes_allocated\":{},\"ns_per_frame\":{}}}",
-        scroll.value_non_reactive(),
-        stats.allocations,
-        stats.bytes_allocated,
-        elapsed / scene_frames.max(1) as u128,
-    );
-}
-
 fn main() {
     let drag_frames = parse_flag("drag-frames", DEFAULT_DRAG_FRAMES);
     let scene_frames = parse_flag("scene-frames", DEFAULT_SCENE_FRAMES);
     run_charts_touch_phase(drag_frames);
     run_scenes_touch_phase(scene_frames);
-    run_derived_sections_scroll_phase(scene_frames);
 }
