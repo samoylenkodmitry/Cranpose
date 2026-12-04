@@ -583,6 +583,7 @@ impl ScenePass {
     pub(crate) fn end_frame(&mut self) {
         self.meshes.end_frame();
         self.scratch_vertices.end_frame();
+        self.solid.end_frame();
         self.volumes.retain(|kept| kept.source.strong_count() > 0);
         self.shaded.retain(|kept| kept.source.strong_count() > 0);
         self.shadow_map_idle += 1;
