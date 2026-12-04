@@ -68,7 +68,6 @@ struct Stream {
     queue: FrameQueue<Ready>,
     pair: StereoPair<VideoFrame>,
     held: Option<ReadyFrames>,
-    prev_held: Option<(ReadyFrames, StreamedViews)>,
     eyes: [Option<EyeTarget>; 2],
     space_warp_eyes: [Option<SpaceWarpEye>; 2],
     space_warp_params: Option<SpaceWarp>,
@@ -202,7 +201,6 @@ impl StreamLayers {
                     queue: FrameQueue::new(),
                     pair: StereoPair::default(),
                     held: None,
-                    prev_held: None,
                     eyes: [None, None],
                     space_warp_eyes: [None, None],
                     space_warp_params: None,
@@ -423,9 +421,7 @@ fn draw_frame(
             depth_format,
         };
         draw_space_warp_eyes(&mut ctx, stream, &frames, &views, &unwarps, sw)?;
-        stream.prev_held = stream.held.take().zip(stream.views);
     } else {
-        stream.prev_held = None;
         stream.space_warp_params = None;
     }
     stream.views = Some(views);
@@ -532,7 +528,9 @@ fn draw_space_warp_eyes(
     else {
         return Err("SpaceWarp image with no target".into());
     };
-    let prev = stream.prev_held.as_ref().filter(|_| !sw.skip_frame);
+    let prev = (!sw.skip_frame)
+        .then(|| stream.held.as_ref().zip(stream.views.as_ref()))
+        .flatten();
     let effective = run_motion_pass(ctx, prev, frames, views, [target_l, target_r], unwarps, sw)?;
     sw_l.release()?;
     sw_r.release()?;
@@ -564,7 +562,7 @@ fn motion_pass_for<'a>(
 
 fn run_motion_pass(
     ctx: &mut SpaceWarpCtx<'_>,
-    prev: Option<&(ReadyFrames, StreamedViews)>,
+    prev: Option<(&ReadyFrames, &StreamedViews)>,
     frames: &ReadyFrames,
     views: &StreamedViews,
     targets: [&MotionTarget; 2],
