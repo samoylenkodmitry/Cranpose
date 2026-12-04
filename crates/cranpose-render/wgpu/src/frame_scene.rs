@@ -207,7 +207,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             )
         };
         let surface = if draws_nothing(&child.content) && child.mesh.iter().all(shaded) {
-            self.solid_surface([u8::MAX; 4])
+            self.solid_white_surface()
         } else {
             let shown = DeviceRect::from_logical(owner.scene.rect, pass.scale);
             let solid = (child.effect.is_none()
@@ -224,8 +224,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     )
                 })
                 .flatten();
-            if let Some(rgba) = solid {
-                self.solid_surface(rgba)
+            if let Some(surface) = solid.and_then(|rgba| self.try_solid_surface(rgba)) {
+                surface
             } else {
                 let Some(surface) =
                     self.render_child_surface(pass, child, child.z_index, None, shown)?
@@ -248,29 +248,28 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         Ok(())
     }
 
-    // One cached 1x1 texel of `rgba`, which every texture coordinate of the mesh reads.
-    fn solid_surface(&mut self, rgba: [u8; 4]) -> SurfaceRender {
+    // One cached 1x1 white texel for shaded meshes whose node draws nothing.
+    fn solid_white_surface(&mut self) -> SurfaceRender {
         let renderer = &*self.renderer;
-        let texture = renderer
+        let (texture, stats) = renderer
             .scene_pass
             .solid
-            .texture(&renderer.device, &renderer.queue, rgba);
-        SurfaceRender {
-            source: CompositeSource {
-                texture,
-                content: SourceContent::Transient,
-            },
-            rect: DeviceRect {
-                x: 0.0,
-                y: 0.0,
-                width: 1.0,
-                height: 1.0,
-            },
-            scale: 1.0,
-            grid_dest: None,
-            region: None,
-            pixels: RetainedPixels::Final,
-        }
+            .white(&renderer.device, &renderer.queue);
+        renderer.frame_stats.record_command_stats(stats);
+        solid_texel_render(texture)
+    }
+
+    // One cached 1x1 texel of `rgba`, or `None` when the cache already holds
+    // its bound of colours used in this frame.
+    fn try_solid_surface(&mut self, rgba: [u8; 4]) -> Option<SurfaceRender> {
+        let renderer = &*self.renderer;
+        let (texture, stats) =
+            renderer
+                .scene_pass
+                .solid
+                .solid(&renderer.device, &renderer.queue, rgba)?;
+        renderer.frame_stats.record_command_stats(stats);
+        Some(solid_texel_render(texture))
     }
 
     /// Draws the held surfaces before `event`, unless it is another surface
@@ -971,4 +970,23 @@ fn encode_scene_step(
         (device, backdrop),
     );
     true
+}
+
+fn solid_texel_render(texture: Rc<OffscreenTarget>) -> SurfaceRender {
+    SurfaceRender {
+        source: CompositeSource {
+            texture,
+            content: SourceContent::Transient,
+        },
+        rect: DeviceRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+        },
+        scale: 1.0,
+        grid_dest: None,
+        region: None,
+        pixels: RetainedPixels::Final,
+    }
 }

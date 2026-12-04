@@ -267,3 +267,206 @@ fn animating_mesh_reuses_cached_2d_surface_until_content_changes() {
         "updated mesh content frame must match a cold render byte for byte"
     );
 }
+
+struct SolidGridHarness {
+    shell: AppShell<cranpose_render_wgpu::WgpuRenderer>,
+    turn: Rc<RefCell<Option<MutableState<f32>>>>,
+}
+
+fn solid_grid_shell(
+    renderer: cranpose_render_wgpu::WgpuRenderer,
+    colors: usize,
+) -> SolidGridHarness {
+    let turn_cell: Rc<RefCell<Option<MutableState<f32>>>> = Rc::new(RefCell::new(None));
+    let turn_for_app = Rc::clone(&turn_cell);
+    let mut shell = AppShell::new(
+        renderer,
+        location_key(file!(), line!(), column!()),
+        move || {
+            let turn = rememberMutableStateOf(|| 0.1f32);
+            *turn_for_app.borrow_mut() = Some(turn);
+            let plane = remember(|| Arc::new(Mesh::plane())).with(Arc::clone);
+            Box(scene_modifier(), BoxSpec::default(), move || {
+                for index in 0..colors {
+                    let plane = Arc::clone(&plane);
+                    let fill = Color(
+                        ((index * 7 + 13) % 251) as f32 / 255.0,
+                        ((index * 17 + 41) % 251) as f32 / 255.0,
+                        ((index * 29 + 73) % 251) as f32 / 255.0,
+                        1.0,
+                    );
+                    let offset_x = (index as f32 % 6.0 - 2.5) * 20.0;
+                    let offset_y = ((index / 6) as f32 - 2.5) * 20.0;
+                    Box(
+                        Modifier::empty()
+                            .size_points(18.0, 18.0)
+                            .mesh_surface(move || MeshSurface {
+                                mesh: Arc::clone(&plane),
+                                transform: Mat4::translation(Vec3::new(-0.5, -0.5, 0.0))
+                                    .then(&Mat4::scaling(Vec3::new(18.0, 18.0, 1.0)))
+                                    .then(&Mat4::rotation_y(turn.value()))
+                                    .then(&Mat4::translation(Vec3::new(
+                                        offset_x,
+                                        offset_y,
+                                        index as f32 * 0.5,
+                                    ))),
+                                material: Material::Lit,
+                                casts_shadow: false,
+                                solid: true,
+                            })
+                            .background(fill),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                }
+            });
+        },
+    );
+    shell.set_viewport(WIDTH as f32, HEIGHT as f32);
+    shell.set_buffer_size(WIDTH, HEIGHT);
+    shell.update();
+    SolidGridHarness {
+        shell,
+        turn: turn_cell,
+    }
+}
+
+#[test]
+fn solid_texel_cache_overflow_falls_back_to_surface_cache_without_thrashing() {
+    let (_lock, renderer) = support::headless_renderer_parts().expect("headless renderer");
+    let SolidGridHarness {
+        mut shell,
+        turn: turn_cell,
+    } = solid_grid_shell(renderer, 33);
+
+    let _warmup = shell
+        .renderer()
+        .capture_frame(WIDTH, HEIGHT)
+        .expect("warmup capture");
+    let warmup_stats = shell.renderer().last_frame_stats().expect("warmup stats");
+    assert_eq!(
+        warmup_stats.isolated_layer_renders, 1,
+        "the 33rd solid colour past the 32-texel bound must fall back to one cached surface render"
+    );
+
+    let turn = turn_cell.borrow().expect("turn state");
+    let mut steady = Vec::new();
+    for step in 1..=3 {
+        turn.set(0.1 + step as f32 * 0.08);
+        shell.update();
+        let _frame = shell
+            .renderer()
+            .capture_frame(WIDTH, HEIGHT)
+            .expect("steady capture");
+        let stats = shell.renderer().last_frame_stats().expect("steady stats");
+        assert_eq!(
+            stats.isolated_layer_renders, 0,
+            "steady frame {step} with 33 solid colours must not re-render any surface"
+        );
+        assert!(
+            stats.layer_cache_hits >= 1,
+            "steady frame {step} must serve the 33rd colour from the surface cache"
+        );
+        assert_eq!(
+            stats.offscreen_news, 0,
+            "steady frame {step} must create zero new textures"
+        );
+        steady.push(stats);
+    }
+
+    assert_eq!(
+        steady[0].upload_writes, steady[1].upload_writes,
+        "steady frames must not upload new solid texels"
+    );
+    assert_eq!(
+        steady[1].upload_writes, steady[2].upload_writes,
+        "steady frames must keep upload counts flat"
+    );
+    assert!(
+        warmup_stats.upload_writes >= steady[0].upload_writes + 32,
+        "warmup frame must record all 32 new solid texel upload writes (warmup={}, steady={})",
+        warmup_stats.upload_writes,
+        steady[0].upload_writes,
+    );
+    assert!(
+        warmup_stats.upload_bytes >= steady[0].upload_bytes + 32 * 4,
+        "warmup frame must record all 32 solid texel upload bytes (warmup={}, steady={})",
+        warmup_stats.upload_bytes,
+        steady[0].upload_bytes,
+    );
+}
+
+#[test]
+fn animated_solid_texel_upload_records_frame_upload_bytes() {
+    let (_lock, renderer) = support::headless_renderer_parts().expect("headless renderer");
+    let color_cell: Rc<RefCell<Option<MutableState<Color>>>> = Rc::new(RefCell::new(None));
+    let color_for_app = Rc::clone(&color_cell);
+    let turn_cell: Rc<RefCell<Option<MutableState<f32>>>> = Rc::new(RefCell::new(None));
+    let turn_for_app = Rc::clone(&turn_cell);
+    let mut shell = AppShell::new(
+        renderer,
+        location_key(file!(), line!(), column!()),
+        move || {
+            let color = rememberMutableStateOf(|| Color(0.2, 0.4, 0.6, 1.0));
+            let turn = rememberMutableStateOf(|| 0.1f32);
+            *color_for_app.borrow_mut() = Some(color);
+            *turn_for_app.borrow_mut() = Some(turn);
+            let plane = remember(|| Arc::new(Mesh::plane())).with(Arc::clone);
+            Box(scene_modifier(), BoxSpec::default(), move || {
+                let plane = Arc::clone(&plane);
+                Box(
+                    Modifier::empty()
+                        .size_points(PANEL_SIZE, PANEL_SIZE)
+                        .mesh_surface(move || MeshSurface {
+                            mesh: Arc::clone(&plane),
+                            transform: plane_transform(turn.value()),
+                            material: Material::Lit,
+                            casts_shadow: false,
+                            solid: true,
+                        })
+                        .background(color.value()),
+                    BoxSpec::default(),
+                    || {},
+                );
+            });
+        },
+    );
+    shell.set_viewport(WIDTH as f32, HEIGHT as f32);
+    shell.set_buffer_size(WIDTH, HEIGHT);
+    shell.update();
+    let _ = shell
+        .renderer()
+        .capture_frame(WIDTH, HEIGHT)
+        .expect("warmup");
+
+    let turn = turn_cell.borrow().expect("turn");
+    let color = color_cell.borrow().expect("color");
+
+    turn.set(0.2);
+    shell.update();
+    let _ = shell
+        .renderer()
+        .capture_frame(WIDTH, HEIGHT)
+        .expect("steady");
+    let steady_stats = shell.renderer().last_frame_stats().expect("steady stats");
+
+    turn.set(0.3);
+    color.set(Color(0.8, 0.3, 0.2, 1.0));
+    shell.update();
+    let _ = shell
+        .renderer()
+        .capture_frame(WIDTH, HEIGHT)
+        .expect("animated");
+    let animated_stats = shell.renderer().last_frame_stats().expect("animated stats");
+
+    assert_eq!(
+        animated_stats.upload_writes,
+        steady_stats.upload_writes + 1,
+        "a new animated solid colour must record one texel upload write"
+    );
+    assert_eq!(
+        animated_stats.upload_bytes,
+        steady_stats.upload_bytes + 4,
+        "a new animated solid colour must record four uploaded RGBA bytes"
+    );
+}
