@@ -86,24 +86,42 @@ pub(super) fn kept_shader_index<const N: usize>(
 // does not build.
 pub(crate) struct ShaderPipeline {
     resource: LazyGpuResource<Option<wgpu::RenderPipeline>>,
-    // Whether its build is queued, so it is queued once.
-    queued: Cell<bool>,
+    // Whether its warm-up build is queued, so warm-ups queue once.
+    warmed: Cell<bool>,
 }
 
 impl ShaderPipeline {
     fn new(label: &'static str) -> Self {
         Self {
             resource: LazyGpuResource::new(label),
-            queued: Cell::new(false),
+            warmed: Cell::new(false),
         }
     }
 
-    // The pipeline once built and ready to draw without blocking, or `None`
-    // while it has not finished building.
-    pub(crate) fn ready(&self) -> Option<&Option<wgpu::RenderPipeline>> {
+    pub(super) fn resource(&self) -> &LazyGpuResource<Option<wgpu::RenderPipeline>> {
+        &self.resource
+    }
+
+    pub(super) fn mark_warmed(&self) -> bool {
+        self.warmed.replace(true)
+    }
+
+    // Queues `job` on the warm-up lane ahead of visibility unless already
+    // built or queued.
+    pub(crate) fn warm<J>(
+        &self,
+        compiler: &PipelineCompiler,
+        backend: wgpu::Backend,
+        job: impl FnOnce() -> J,
+    ) where
+        J: FnOnce() -> Option<wgpu::RenderPipeline> + CompilerSend + 'static,
+    {
+        if !compiler.takes_warm_ups() || self.resource.get().is_some() || self.warmed.replace(true)
+        {
+            return;
+        }
         self.resource
-            .get()
-            .filter(|built| built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
+            .queue(compiler, CompileLane::WarmUp, backend, job());
     }
 
     // The pipeline once built, or `None` while it compiles: a missing one
@@ -117,18 +135,18 @@ impl ShaderPipeline {
     where
         J: FnOnce() -> Option<wgpu::RenderPipeline> + CompilerSend + 'static,
     {
-        if self.resource.get().is_some() {
-            return self.ready();
+        let waits = compiler.is_active() || backend != wgpu::Backend::Gl;
+        if let Some(built) = self.resource.get() {
+            return (!waits || built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
+                .then_some(built);
         }
         if !compiler.is_active() {
             let built = self.resource.for_draw(recorder, backend, job());
-            return built
-                .as_ref()
-                .is_none_or(wgpu::RenderPipeline::await_ready)
+            return (!waits || built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
                 .then_some(built);
         }
         self.resource.touch_demand(compiler);
-        if !self.queued.replace(true) {
+        if self.resource.try_queue_demand() {
             self.resource
                 .queue(compiler, CompileLane::Demanded, backend, job());
         }

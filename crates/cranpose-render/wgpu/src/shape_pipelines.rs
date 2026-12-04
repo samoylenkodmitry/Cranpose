@@ -370,7 +370,7 @@ impl<B: KeyedBuild> Slots<B> {
                 }
             });
         }
-        Some(Pending(value))
+        Some(Pending::untracked(value))
     }
 
     /// Builds `key`'s value here unless a job already built it, or waits
@@ -388,7 +388,7 @@ impl<B: KeyedBuild> Slots<B> {
     pub(crate) fn pending(&self, key: ShapePipelineKey) -> Option<Pending<B::Output>> {
         self.entries
             .get(&key)
-            .map(|entry| Pending(Arc::clone(&entry.value)))
+            .map(|entry| Pending::untracked(Arc::clone(&entry.value)))
     }
 
     pub(crate) fn want(&mut self, key: ShapePipelineKey) {

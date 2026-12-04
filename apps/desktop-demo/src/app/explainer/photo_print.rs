@@ -54,17 +54,21 @@ pub(super) fn bent_copy(figure: &Figure, node: Size, progress: f32) -> MeshSurfa
         figure.bend,
         wires,
     ]);
-    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
     MeshSurface {
         mesh: Arc::new(mesh),
         transform: world_to_scene(node),
         material: Material::Shaded(Shaded {
-            shader: Arc::clone(SHADER.get_or_init(|| Arc::from(PRINT_WGSL))),
+            shader: shader(),
             params,
         }),
         casts_shadow: show > 0.5,
         solid: true,
     }
+}
+
+pub(super) fn shader() -> Arc<str> {
+    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
+    Arc::clone(SHADER.get_or_init(|| Arc::from(PRINT_WGSL)))
 }
 
 // "bent copy", written in the print's bottom border, posed by `pose`, in a

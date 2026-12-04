@@ -358,6 +358,7 @@ web-sys = { version = "0.3", optional = true, features = [
     "Performance",
     # Lazy list items composed between frames (`web_idle_prefetch`)
     "IdleDeadline",
+    "IdleRequestOptions",
     "MouseEvent",
     "EventTarget",
     "Touch",

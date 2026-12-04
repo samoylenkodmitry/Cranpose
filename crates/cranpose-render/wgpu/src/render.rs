@@ -604,8 +604,8 @@ pub(crate) struct GpuRenderer {
     // Whether the pipeline cache file holds the last launch's first screen.
     #[cfg(not(target_arch = "wasm32"))]
     first_screen_recorded: bool,
-    // How many requested shader warm-ups this renderer has queued.
-    shader_warm_ups_queued: usize,
+    // How many requested shader and scene warm-ups this renderer has queued.
+    warm_up_cursors: scene_pipelines::WarmUpCursors,
     // The scene update of the frame drawn last.
     drawn_scene_update: Option<SceneVersion>,
 }
@@ -863,7 +863,7 @@ impl GpuRenderer {
             history: FrameHistory::default(),
             #[cfg(not(target_arch = "wasm32"))]
             first_screen_recorded: records.shapes.iter().any(|shape| shape.first_screen),
-            shader_warm_ups_queued: 0,
+            warm_up_cursors: scene_pipelines::WarmUpCursors::default(),
             drawn_scene_update: None,
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -952,17 +952,6 @@ impl GpuRenderer {
         self.pipelines
             .shape_pipelines
             .warm(ShapePipelineKey::SOLID_RECT);
-    }
-
-    /// Queues the shader warm-ups requested since the last call, each at the
-    /// target it draws to (`cranpose_ui_graphics::request_shader_warm_ups`).
-    fn warm_requested_shaders(&mut self) {
-        let requested = cranpose_ui_graphics::shader_warm_ups_after(self.shader_warm_ups_queued);
-        if requested.is_empty() {
-            return;
-        }
-        self.shader_warm_ups_queued += requested.len();
-        self.effect_renderer.warm_shaders(&requested);
     }
 
     /// Queues every pipeline recent launches of another build drew with:

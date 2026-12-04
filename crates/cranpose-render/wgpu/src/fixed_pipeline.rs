@@ -15,11 +15,8 @@ use crate::{
 /// shares.
 pub(crate) struct FixedPipeline {
     resource: LazyGpuResource<wgpu::RenderPipeline>,
-    // Whether its build is queued on any lane, so warm-ups queue once.
+    // Whether its build is queued on a warm-up lane, so warm-ups queue once.
     queued: Cell<bool>,
-    // Whether its build has been queued on a demand/stand-in lane, so a
-    // warm-up still promotes ahead of heavy shaders when a frame needs it.
-    demanded: Cell<bool>,
     /// Whether the loaded driver cache holds it: a draw builds it in its
     /// frame as a cache hit.
     cached: Cell<bool>,
@@ -42,7 +39,6 @@ impl FixedPipeline {
         Self {
             resource: LazyGpuResource::new(label),
             queued: Cell::new(false),
-            demanded: Cell::new(false),
             cached: Cell::new(false),
             drawn: Cell::new(false),
         }
@@ -79,24 +75,16 @@ impl FixedPipeline {
         if !self.drawn.replace(true) {
             recorder.note_fixed(self.resource.label(), recorder.in_first_screen());
         }
+        let waits = compiler.is_active() || backend != wgpu::Backend::Gl;
         if let Some(pipeline) = self.resource.get() {
-            return pipeline.await_ready().then_some(pipeline);
+            return (!waits || pipeline.await_ready()).then_some(pipeline);
         }
         if self.cached.get() || !compiler.is_active() {
             let pipeline = self.resource.for_draw(recorder, backend, || job()());
-            return pipeline.await_ready().then_some(pipeline);
+            return (!waits || pipeline.await_ready()).then_some(pipeline);
         }
         self.queue(compiler, CompileLane::Demanded, backend, job());
         None
-    }
-
-    // The pipeline once built, drawn at least once, and ready without stalling.
-    pub(crate) fn ready(&self) -> Option<&wgpu::RenderPipeline> {
-        self.drawn
-            .get()
-            .then(|| self.resource.get())
-            .flatten()
-            .filter(|pipeline| pipeline.await_ready())
     }
 
     /// The pipeline when it is built and ready to draw without stalling.
@@ -121,7 +109,7 @@ impl FixedPipeline {
         }
         let should_queue = if demands_priority(lane) {
             self.queued.set(true);
-            !self.demanded.replace(true)
+            self.resource.try_queue_demand()
         } else {
             !self.queued.replace(true)
         };
@@ -150,7 +138,8 @@ impl FixedPipeline {
             return None;
         }
         let already = if demands_priority(lane) {
-            self.demanded.get()
+            self.resource.touch_demand(compiler);
+            self.resource.is_demand_queued()
         } else {
             self.queued.get()
         };
@@ -172,7 +161,8 @@ impl FixedPipeline {
         J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
     {
         if let Some(pipeline) = self.resource.get() {
-            return pipeline.await_ready();
+            return (!compiler.is_active() && backend == wgpu::Backend::Gl)
+                || pipeline.await_ready();
         }
         if self.cached.get() {
             return true;

@@ -121,6 +121,29 @@ impl Renderer for WgpuRenderer {
             && renderer.pipelines.shape_pipelines.build_next_wanted()
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn has_pending_builds(&self) -> bool {
+        let PresentBackend::Sync(sync) = &self.backend else {
+            return false;
+        };
+        sync.renderer
+            .pipelines
+            .compiler
+            .has_pending_moving_builds(&sync.renderer.device)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn step_moving_builds(&mut self) -> bool {
+        let PresentBackend::Sync(sync) = &mut self.backend else {
+            return false;
+        };
+        let renderer = &mut sync.renderer;
+        renderer
+            .pipelines
+            .compiler
+            .step_moving_builds(&renderer.device, &renderer.queue)
+    }
+
     fn set_inspector_overlay(&mut self, overlay: Option<OverlayLayer>) {
         self.frontend.inspector_overlay = overlay;
         self.frontend.refresh_dev_overlay();

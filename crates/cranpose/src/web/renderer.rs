@@ -158,6 +158,14 @@ impl Renderer for WebRenderer {
         delegate_renderer!(self, r => r.build_while_idle())
     }
 
+    fn has_pending_builds(&self) -> bool {
+        delegate_renderer!(self, r => r.has_pending_builds())
+    }
+
+    fn step_moving_builds(&mut self) -> bool {
+        delegate_renderer!(self, r => r.step_moving_builds())
+    }
+
     fn needs_frame_warmup(&self) -> bool {
         delegate_renderer!(self, r => r.needs_frame_warmup())
     }

@@ -3,7 +3,7 @@ use std::sync::{Arc, OnceLock};
 use web_time::Instant;
 
 use crate::{
-    pipeline_compiler::{CompileLane, CompilerSend, CompilerSync, DemandStamp, PipelineCompiler},
+    pipeline_compiler::{CompileLane, CompilerSend, CompilerSync, DemandSlot, PipelineCompiler},
     pipeline_recorder::PipelineRecorder,
 };
 
@@ -14,7 +14,7 @@ use crate::{
 pub(crate) struct LazyGpuResource<T> {
     label: &'static str,
     value: Arc<OnceLock<T>>,
-    demand: DemandStamp,
+    demand: DemandSlot,
 }
 
 impl<T> Clone for LazyGpuResource<T> {
@@ -32,12 +32,20 @@ impl<T> LazyGpuResource<T> {
         Self {
             label,
             value: Arc::new(OnceLock::new()),
-            demand: DemandStamp::default(),
+            demand: DemandSlot::default(),
         }
     }
 
     pub(crate) fn touch_demand(&self, compiler: &PipelineCompiler) {
         self.demand.touch(compiler.current_frame());
+    }
+
+    pub(crate) fn try_queue_demand(&self) -> bool {
+        self.demand.try_queue()
+    }
+
+    pub(crate) fn is_demand_queued(&self) -> bool {
+        self.demand.is_queued()
     }
 
     pub(crate) fn get_or_init(&self, backend: wgpu::Backend, create: impl FnOnce() -> T) -> &T {
@@ -61,7 +69,10 @@ impl<T> LazyGpuResource<T> {
     /// The resource while it is still being built, for whoever waits for it
     /// to land.
     pub(crate) fn pending(&self) -> Pending<T> {
-        Pending(Arc::clone(&self.value))
+        Pending {
+            value: Arc::clone(&self.value),
+            demand: self.demand.clone(),
+        }
     }
 
     pub(crate) fn for_draw(
@@ -83,12 +94,22 @@ impl<T> LazyGpuResource<T> {
 
 /// A resource a compiler thread or a later frame builds, which a caller
 /// waits for without blocking on it.
-pub(crate) struct Pending<T>(pub(crate) Arc<OnceLock<T>>);
+pub(crate) struct Pending<T> {
+    pub(crate) value: Arc<OnceLock<T>>,
+    pub(crate) demand: DemandSlot,
+}
 
 impl<T> Pending<T> {
+    pub(crate) fn untracked(value: Arc<OnceLock<T>>) -> Self {
+        Self {
+            value,
+            demand: DemandSlot::default(),
+        }
+    }
+
     /// Whether the resource is built.
     pub(crate) fn landed(&self) -> bool {
-        self.0.get().is_some()
+        self.value.get().is_some()
     }
 }
 

@@ -95,27 +95,6 @@ fn a_shader_is_asked_its_position_independence_once() {
     assert_eq!(builds(&cache), (1, 0), "one module, made once");
 }
 
-#[test]
-fn active_compiler_does_not_parse_shader_facts_synchronously_before_build() {
-    let (_lock, device, _queue) = crate::frame_graph::upload_test_device();
-    let compiler = PipelineCompiler::spawn(wgpu::Backend::Metal);
-    let mut cache = cache(&device, compiler);
-    let shader = RuntimeShader::new(&valid_shader());
-    assert!(
-        !cache.position_independent(&shader),
-        "uncompiled shader falls back to conservative position-dependent default"
-    );
-    assert!(
-        cache.sizes_input(&shader),
-        "uncompiled shader falls back to conservative sized input default"
-    );
-    assert_eq!(
-        builds(&cache),
-        (0, 0),
-        "reading facts under an active compiler must not compile synchronously"
-    );
-}
-
 /// Whether `shader` draws now; when it does not, it asks for its pipeline.
 fn ready(cache: &mut ShaderPipelineCache, shader: &RuntimeShader) -> bool {
     cache.ready_to_draw(shader, shader.draw_specialization(0))

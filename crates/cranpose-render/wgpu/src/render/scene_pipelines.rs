@@ -3,22 +3,45 @@
 
 use std::sync::Arc;
 
-use cranpose_ui_graphics::space::Multisample;
+use cranpose_ui_graphics::{
+    SceneWarmUp,
+    space::{Light, Multisample},
+};
 
 use super::GpuRenderer;
 use crate::{
     fixed_pipeline::{FixedPipeline, FixedPipelineJob},
-    pipeline_compiler::CompilerSend,
+    pipeline_compiler::{CompileLane, CompilerSend},
     scene_pass::{
         SAMPLES, ScenePipeline, ScenePipelineParts, ShadedVariant, SoftShadowMode, VolumeVariant,
     },
 };
+
+#[derive(Default)]
+pub(super) struct WarmUpCursors {
+    shaders: usize,
+    scenes: usize,
+}
 
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "scene pipelines in their file"
 )]
 impl GpuRenderer {
+    // Queues the shader and scene warm-ups requested since the last call.
+    pub(super) fn warm_requested_shaders(&mut self) {
+        let scene_requested =
+            cranpose_ui_graphics::scene_warm_ups_after(self.warm_up_cursors.scenes);
+        if !scene_requested.is_empty() {
+            self.warm_up_cursors.scenes += scene_requested.len();
+            self.warm_scene_requests(&scene_requested);
+        }
+        let requested = cranpose_ui_graphics::shader_warm_ups_after(self.warm_up_cursors.shaders);
+        if !requested.is_empty() {
+            self.warm_up_cursors.shaders += requested.len();
+            self.effect_renderer.warm_shaders(&requested);
+        }
+    }
     // Hands `visit` every scene pipeline with the job that builds it.
     pub(super) fn for_each_scene_pipeline(
         &self,
@@ -34,38 +57,129 @@ impl GpuRenderer {
     }
 
     // A scene pipeline for a scene's pass of `samples`, or `None` while it
-    // compiles: the draws it takes are left out, and the frame after it
-    // lands draws them. Uses the paced handle on WebGL2 and serialized WebGPU
-    // so heavy scene pipelines compile off active touch drags.
+    // compiles on background threads: the draws it takes are left out, and the
+    // frame after it lands draws them. On single-threaded WebGL2, builds
+    // synchronously if not yet warmed so visible frames never drop or change.
     pub(crate) fn scene_surface_pipeline(
         &self,
         kind: ScenePipeline,
         samples: Multisample,
     ) -> Option<&wgpu::RenderPipeline> {
-        let pipeline = self.scene_pass.pipeline(kind, samples);
-        if let Some(ready) = pipeline.ready() {
-            return Some(ready);
-        }
+        self.pipelines.ready_or_left_out(
+            &self.frame_stats,
+            self.scene_pass.pipeline(kind, samples),
+            crate::pending_pipelines::PendingKind::Other,
+            || self.scene_surface_pipeline_job(kind, samples),
+        )
+    }
+
+    // Queues requested scene fixed pipelines and app shaders on `CompileLane::WarmUp`
+    // ahead of visibility so they compile and link outside frame execution.
+    pub(crate) fn warm_scene_requests(&mut self, requests: &[SceneWarmUp]) {
         let compiler = self
             .pipelines
             .compiler
             .paced(self.pipelines.adapter_backend, &self.device);
-        let ready = pipeline.when_ready(
-            &self.pipelines.recorder,
-            &compiler,
-            self.pipelines.adapter_backend,
-            || self.scene_surface_pipeline_job(kind, samples),
-        );
-        if ready.is_none() {
-            self.pipelines.note_placeholder(
-                &self.frame_stats,
-                crate::pending_pipelines::PendingPipeline::fixed(
-                    pipeline,
-                    crate::pending_pipelines::PendingKind::Other,
-                ),
-            );
+        if !compiler.takes_warm_ups() {
+            return;
         }
-        ready
+        let backend = self.pipelines.adapter_backend;
+        for request in requests {
+            match request {
+                SceneWarmUp::Stage { light, multisample } => {
+                    self.warm_stage_pipelines(&compiler, backend, *light, *multisample);
+                }
+                SceneWarmUp::Shaded {
+                    shader,
+                    light,
+                    multisample,
+                    solid,
+                } => {
+                    let index = self.scene_pass.note_shaded(shader);
+                    if let Some(kept) = self.scene_pass.shaded_at(index) {
+                        if *solid && light.is_some_and(|l| l.shadows && l.size > 0.0) {
+                            let (format, backend) = self.scene_target();
+                            crate::scene_pass::warm_solid_soft_shaded(
+                                &compiler,
+                                &self.device,
+                                self.pipelines.pipeline_cache.clone(),
+                                (format, backend, *multisample),
+                                (self.scene_pipeline_parts(), kept),
+                            );
+                        } else {
+                            let variant = shaded_warm_variant(*light);
+                            kept.pipeline(variant as usize, *multisample).warm(
+                                &compiler,
+                                backend,
+                                || {
+                                    crate::scene_pass::shaded_pipeline_job(
+                                        &self.device,
+                                        self.pipelines.pipeline_cache.clone(),
+                                        self.scene_target(),
+                                        (variant, *multisample),
+                                        (self.scene_pipeline_parts(), kept),
+                                    )
+                                },
+                            );
+                        }
+                    }
+                }
+                SceneWarmUp::Volume {
+                    shader,
+                    multisample,
+                } => {
+                    self.scene_pass.note_volume(shader);
+                    if let Some(kept) = self.scene_pass.volume(shader) {
+                        kept.pipeline(VolumeVariant::Color as usize, *multisample)
+                            .warm(&compiler, backend, || {
+                                crate::scene_pass::volume_pipeline_job(
+                                    &self.device,
+                                    self.pipelines.pipeline_cache.clone(),
+                                    self.scene_target(),
+                                    (VolumeVariant::Color, *multisample),
+                                    (self.scene_pipeline_parts(), kept),
+                                )
+                            });
+                    }
+                }
+            }
+        }
+    }
+
+    fn warm_stage_pipelines(
+        &self,
+        compiler: &crate::pipeline_compiler::PipelineCompiler,
+        backend: wgpu::Backend,
+        light: Option<Light>,
+        samples: Multisample,
+    ) {
+        let queue_fixed = |kind: ScenePipeline, ms: Multisample| {
+            self.scene_pass.pipeline(kind, ms).queue(
+                compiler,
+                CompileLane::WarmUp,
+                backend,
+                self.scene_surface_pipeline_job(kind, ms),
+            );
+        };
+        match light {
+            Some(light) if light.shadows && light.size > 0.0 => {
+                queue_fixed(ScenePipeline::Shadow, Multisample::Off);
+                queue_fixed(ScenePipeline::OpaqueDepth, Multisample::Off);
+                if samples != Multisample::Off {
+                    queue_fixed(ScenePipeline::OpaqueDepth, samples);
+                }
+                queue_fixed(ScenePipeline::SoftShadowMask, Multisample::Off);
+                queue_fixed(ScenePipeline::ShadowedSoftMasked, samples);
+                queue_fixed(ScenePipeline::ShadowedSoft, samples);
+            }
+            Some(light) if light.shadows => {
+                queue_fixed(ScenePipeline::Shadow, Multisample::Off);
+                queue_fixed(ScenePipeline::Shadowed, samples);
+            }
+            _ => {
+                queue_fixed(ScenePipeline::Plain, samples);
+            }
+        }
     }
 
     // The pipeline of `variant` and `samples` of a volume shader a frame
@@ -199,5 +313,13 @@ impl GpuRenderer {
             (self.pipelines.composition_format, kind, samples),
             self.scene_pipeline_parts(),
         )
+    }
+}
+
+fn shaded_warm_variant(light: Option<Light>) -> ShadedVariant {
+    match light {
+        Some(light) if light.shadows && light.size > 0.0 => ShadedVariant::ShadowedSoft,
+        Some(light) if light.shadows => ShadedVariant::Shadowed,
+        _ => ShadedVariant::Plain,
     }
 }

@@ -382,11 +382,6 @@ impl RendererPipelines {
         self.recorder.first_screen_records(self.adapter_backend)
     }
 
-    pub(crate) fn app_shader_compiler_active(&self) -> bool {
-        self.compiler
-            .is_paced_active(self.adapter_backend, &self.device)
-    }
-
     /// One of an app shader's pipelines once built; `None` while `job`
     /// builds it, which the frame notes, or when the shader does not build.
     pub(super) fn app_shader_pipeline<'p, J>(
@@ -398,11 +393,8 @@ impl RendererPipelines {
     where
         J: FnOnce() -> Option<wgpu::RenderPipeline> + CompilerSend + 'static,
     {
-        if let Some(built) = pipeline.ready() {
-            return built.as_ref();
-        }
-        let compiler = self.compiler.paced(self.adapter_backend, &self.device);
-        let ready = pipeline.when_ready((&self.recorder, &compiler, self.adapter_backend), job);
+        let ready =
+            pipeline.when_ready((&self.recorder, &self.compiler, self.adapter_backend), job);
         match ready {
             Some(built) => built.as_ref(),
             None => {
@@ -800,6 +792,10 @@ impl RendererPipelines {
         deps: &[PendingPipeline],
         pixels: u64,
     ) {
+        let frame = self.compiler.current_frame();
+        for dep in deps {
+            dep.touch_demand(frame);
+        }
         self.stand_ins.note_many(deps);
         stats
             .kept_stand_in_pixels

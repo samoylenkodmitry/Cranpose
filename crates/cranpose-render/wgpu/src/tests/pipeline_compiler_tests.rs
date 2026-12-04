@@ -450,60 +450,8 @@ fn single_worker_role_prioritizes_demanded_over_warm_up_without_spread() {
     };
     push(CompileLane::WarmUp, "warm", &mut queues);
     push(CompileLane::Demanded, "demanded", &mut queues);
-    while let Some(job) = queues.next(super::WorkerRole::Single, false) {
+    while let (Some((job, _)), _) = queues.next(super::WorkerRole::Single, 0) {
         job();
     }
     assert_eq!(*order.lock().unwrap(), vec!["demanded", "warm"]);
-}
-
-#[test]
-fn demanded_queue_prefers_most_recently_demanded_job() {
-    let mut queues = super::Queues::default();
-    let order = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let stale = super::DemandStamp::default();
-    let active = super::DemandStamp::default();
-    stale.touch(1);
-    active.touch(1);
-
-    let log_stale = Arc::clone(&order);
-    queues.push_with_demand(
-        CompileLane::Demanded,
-        Box::new(move || log_stale.lock().unwrap().push("stale")),
-        Some(stale),
-    );
-    let log_active = Arc::clone(&order);
-    queues.push_with_demand(
-        CompileLane::Demanded,
-        Box::new(move || log_active.lock().unwrap().push("active")),
-        Some(active.clone()),
-    );
-
-    // Next frame only the active pipeline is still visible on screen.
-    active.touch(2);
-    assert!(queues.has_current_demand(2));
-
-    let first = queues
-        .next(super::WorkerRole::DemandedOnly, false)
-        .expect("active job runs first");
-    first();
-    assert!(!queues.has_current_demand(2));
-
-    // A still or idle drain still finishes scrolled-away demanded jobs.
-    while let Some(job) = queues.next(super::WorkerRole::Single, false) {
-        job();
-    }
-    assert_eq!(*order.lock().unwrap(), vec!["active", "stale"]);
-}
-
-#[test]
-fn reset_moving_clears_wait_across_touch_drags() {
-    let landing = PacedLanding::default();
-    for _ in 0..MOVING_FRAMES_PER_BUILD - 1 {
-        assert!(!landing.waited_out(true));
-    }
-    landing.reset_moving();
-    for _ in 1..MOVING_FRAMES_PER_BUILD {
-        assert!(!landing.waited_out(true));
-    }
-    assert!(landing.waited_out(true));
 }

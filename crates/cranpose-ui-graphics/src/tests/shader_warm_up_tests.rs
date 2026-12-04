@@ -1,5 +1,13 @@
-use super::{request_shader_warm_ups, shader_warm_ups_after};
-use crate::RuntimeShader;
+use std::sync::Arc;
+
+use super::{
+    SceneWarmUp, request_scene_warm_ups, request_shader_warm_ups, scene_warm_ups_after,
+    shader_warm_ups_after,
+};
+use crate::{
+    RuntimeShader,
+    space::{Light, Multisample, Vec3},
+};
 
 fn warm_up(tag: &str) -> RuntimeShader {
     RuntimeShader::new(&format!("// shader_warm_up_tests {tag}"))
@@ -51,4 +59,43 @@ fn a_renderer_reads_only_the_requests_it_has_not_queued() {
     );
     let everything = shader_warm_ups_after(0).len();
     assert!(shader_warm_ups_after(everything).is_empty());
+}
+
+#[test]
+fn scene_warm_up_requests_are_deduplicated_and_read_by_cursor() {
+    let soft = Some(Light {
+        direction: Vec3::new(0.4, 0.5, 0.7),
+        ambient: 0.5,
+        shadows: true,
+        size: 0.45,
+    });
+    let stage = SceneWarmUp::Stage {
+        light: soft,
+        multisample: Multisample::X4,
+    };
+    let shader: Arc<str> = Arc::from("// scene_warm_up_tests shader");
+    let shaded = SceneWarmUp::Shaded {
+        shader: Arc::clone(&shader),
+        light: soft,
+        multisample: Multisample::X4,
+        solid: true,
+    };
+    let volume = SceneWarmUp::Volume {
+        shader: Arc::from("// scene_warm_up_tests volume"),
+        multisample: Multisample::X4,
+    };
+    let before = scene_warm_ups_after(0).len();
+    request_scene_warm_ups([stage.clone(), shaded.clone(), stage.clone()]);
+    request_scene_warm_ups([shaded.clone()]);
+    let first_batch = scene_warm_ups_after(before);
+    assert!(first_batch.contains(&stage));
+    assert!(first_batch.contains(&shaded));
+    assert_eq!(first_batch.iter().filter(|r| **r == shaded).count(), 1);
+
+    let after_first = scene_warm_ups_after(0).len();
+    request_scene_warm_ups([volume.clone()]);
+    let second_batch = scene_warm_ups_after(after_first);
+    assert!(second_batch.contains(&volume));
+    assert!(!second_batch.contains(&shaded));
+    assert!(scene_warm_ups_after(scene_warm_ups_after(0).len()).is_empty());
 }
