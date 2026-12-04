@@ -228,35 +228,66 @@ impl Mat4 {
 
     /// This matrix followed by `next`: `next * self`.
     pub fn then(&self, next: &Self) -> Self {
-        let (a, b) = (next.rows, self.rows);
-        Self::from_rows(std::array::from_fn(|row| {
-            std::array::from_fn(|column| (0..4).map(|k| a[row][k] * b[k][column]).sum())
-        }))
+        if self.is_identity() {
+            return *next;
+        }
+        if next.is_identity() {
+            return *self;
+        }
+        let mut rows = [[0.0; 4]; 4];
+        for (dst, &row) in rows.iter_mut().zip(&next.rows) {
+            *dst = mul_row(row, &self.rows);
+        }
+        Self::from_rows(rows)
+    }
+
+    #[inline(never)]
+    fn is_identity(&self) -> bool {
+        *self == Self::IDENTITY
+    }
+
+    #[expect(clippy::float_cmp, reason = "exact affine bottom row check")]
+    pub(super) fn is_affine(&self) -> bool {
+        self.rows[3] == [0.0, 0.0, 0.0, 1.0]
+    }
+
+    pub(super) fn product_row(&self, next: &Self, row: usize) -> [f32; 4] {
+        mul_row(next.rows[row], &self.rows)
     }
 
     /// Maps `point`, dividing by the resulting w.
+    #[inline(never)]
     pub fn transform_point(&self, point: Vec3) -> Vec3 {
         let [x, y, z, w] = self.transform_homogeneous(point);
         if w == 1.0 || w == 0.0 {
             Vec3::new(x, y, z)
         } else {
-            Vec3::new(x / w, y / w, z / w)
+            let inv = 1.0 / w;
+            Vec3::new(x * inv, y * inv, z * inv)
         }
     }
 
     /// Maps `point` and returns all four coordinates of the result, before
     /// any division by w.
     pub fn transform_homogeneous(&self, point: Vec3) -> [f32; 4] {
-        self.rows
-            .map(|row| row[0] * point.x + row[1] * point.y + row[2] * point.z + row[3])
+        let r = self.rows;
+        [
+            r[0][0] * point.x + r[0][1] * point.y + r[0][2] * point.z + r[0][3],
+            r[1][0] * point.x + r[1][1] * point.y + r[1][2] * point.z + r[1][3],
+            r[2][0] * point.x + r[2][1] * point.y + r[2][2] * point.z + r[2][3],
+            r[3][0] * point.x + r[3][1] * point.y + r[3][2] * point.z + r[3][3],
+        ]
     }
 
     /// Maps a direction: the translation does not apply.
+    #[inline(never)]
     pub fn transform_vector(&self, vector: Vec3) -> Vec3 {
-        let [x, y, z, _] = self
-            .rows
-            .map(|row| row[0] * vector.x + row[1] * vector.y + row[2] * vector.z);
-        Vec3::new(x, y, z)
+        let r = self.rows;
+        Vec3::new(
+            r[0][0] * vector.x + r[0][1] * vector.y + r[0][2] * vector.z,
+            r[1][0] * vector.x + r[1][1] * vector.y + r[1][2] * vector.z,
+            r[2][0] * vector.x + r[2][1] * vector.y + r[2][2] * vector.z,
+        )
     }
 
     /// How long the map makes a unit length, averaged over the three axes:
@@ -271,48 +302,56 @@ impl Mat4 {
 
     /// The transpose.
     pub fn transpose(&self) -> Self {
-        Self::from_rows(std::array::from_fn(|row| {
-            std::array::from_fn(|column| self.rows[column][row])
-        }))
+        let m = self.rows;
+        Self::from_rows([
+            [m[0][0], m[1][0], m[2][0], m[3][0]],
+            [m[0][1], m[1][1], m[2][1], m[3][1]],
+            [m[0][2], m[1][2], m[2][2], m[3][2]],
+            [m[0][3], m[1][3], m[2][3], m[3][3]],
+        ])
     }
 
     /// The inverse, or `None` when the matrix flattens space.
     pub fn inverse(&self) -> Option<Self> {
+        const PAIRS: [(usize, usize); 6] = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
+        const COLS: [[usize; 3]; 4] = [[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]];
+        const DETS: [[usize; 3]; 4] = [[5, 4, 3], [5, 2, 1], [4, 2, 0], [3, 1, 0]];
         let m = self.rows;
-        let cofactor = |row: usize, column: usize| {
-            let pick = |skip: usize| -> [usize; 3] {
-                let mut picked = [0; 3];
-                let mut next = 0;
-                for index in 0..4 {
-                    if index != skip {
-                        picked[next] = index;
-                        next += 1;
-                    }
-                }
-                picked
-            };
-            let [r0, r1, r2] = pick(row);
-            let [c0, c1, c2] = pick(column);
-            let minor = m[r0][c0] * (m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1])
-                - m[r0][c1] * (m[r1][c0] * m[r2][c2] - m[r1][c2] * m[r2][c0])
-                + m[r0][c2] * (m[r1][c0] * m[r2][c1] - m[r1][c1] * m[r2][c0]);
-            if (row + column).is_multiple_of(2) {
-                minor
-            } else {
-                -minor
-            }
-        };
-        let cofactors: [[f32; 4]; 4] =
-            std::array::from_fn(|row| std::array::from_fn(|column| cofactor(row, column)));
-        let determinant: f32 = (0..4)
-            .map(|column| m[0][column] * cofactors[0][column])
-            .sum();
+        let det2 = |a: [f32; 4], b: [f32; 4]| PAIRS.map(|(i, j)| a[i] * b[j] - b[i] * a[j]);
+        let s = det2(m[0], m[1]);
+        let c = det2(m[2], m[3]);
+        let determinant =
+            s[0] * c[5] - s[1] * c[4] + s[2] * c[3] + s[3] * c[2] - s[4] * c[1] + s[5] * c[0];
         if !determinant.is_normal() {
             return None;
         }
         let scale = 1.0 / determinant;
-        Some(Self::from_rows(std::array::from_fn(|row| {
-            std::array::from_fn(|column| cofactors[column][row] * scale)
-        })))
+        let mut out = [[0.0; 4]; 4];
+        for row in 0..4 {
+            let [c0, c1, c2] = COLS[row];
+            let [d0, d1, d2] = DETS[row];
+            let row_scale = if row & 1 == 0 { scale } else { -scale };
+            for col in 0..4 {
+                let src = m[col ^ 1];
+                let d = if col < 2 { &c } else { &s };
+                let value = src[c0] * d[d0] - src[c1] * d[d1] + src[c2] * d[d2];
+                out[row][col] = if col & 1 == 0 {
+                    value * row_scale
+                } else {
+                    -value * row_scale
+                };
+            }
+        }
+        Some(Self::from_rows(out))
     }
+}
+
+#[inline(never)]
+fn mul_row(r: [f32; 4], b: &[[f32; 4]; 4]) -> [f32; 4] {
+    [
+        r[0] * b[0][0] + r[1] * b[1][0] + r[2] * b[2][0] + r[3] * b[3][0],
+        r[0] * b[0][1] + r[1] * b[1][1] + r[2] * b[2][1] + r[3] * b[3][1],
+        r[0] * b[0][2] + r[1] * b[1][2] + r[2] * b[2][2] + r[3] * b[3][2],
+        r[0] * b[0][3] + r[1] * b[1][3] + r[2] * b[2][3] + r[3] * b[3][3],
+    ]
 }

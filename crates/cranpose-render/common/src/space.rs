@@ -194,7 +194,7 @@ fn walk<'a>(
             continue;
         }
         let to_parent = child.transform_to_parent();
-        let child_frame = embed(to_parent).then(frame);
+        let child_frame = embed_then(to_parent, frame);
         let child_host = host.map(|(surface, to_content)| (surface, to_parent.then(to_content)));
         match child.graphics_layer().space.as_deref() {
             Some(LayerSpace::Scene(scene)) => {
@@ -216,7 +216,7 @@ fn walk<'a>(
                         walk(
                             walker,
                             child,
-                            &embed(to_content).then(&to_scene),
+                            &embed_then(to_content, &to_scene),
                             (cell, Some((index, to_content))),
                         );
                     }
@@ -670,6 +670,28 @@ impl SpaceTree<'_> {
 
 fn plane(normal: Vec3, point: Vec3, margin: f32) -> [f32; 4] {
     [normal.x, normal.y, normal.z, -normal.dot(point) - margin]
+}
+
+// `embed(transform).then(frame)` without a full 4x4 product for identity
+// and pure 2D translation transforms, which dominate UI trees.
+#[inline(never)]
+#[expect(
+    clippy::float_cmp,
+    reason = "exact 2D translation check skips 4x4 matrix multiply"
+)]
+fn embed_then(transform: ProjectiveTransform, frame: &Mat4) -> Mat4 {
+    let [[a, b, c], [d, e, f], [g, h, i]] = transform.matrix();
+    if a == 1.0 && b == 0.0 && d == 0.0 && e == 1.0 && g == 0.0 && h == 0.0 && i == 1.0 {
+        if c == 0.0 && f == 0.0 {
+            return *frame;
+        }
+        let mut rows = frame.rows();
+        for row in &mut rows {
+            row[3] += row[0] * c + row[1] * f;
+        }
+        return Mat4::from_rows(rows);
+    }
+    embed(transform).then(frame)
 }
 
 /// A plane map of the frame's plane z = 0 as a 3D map: z stays and

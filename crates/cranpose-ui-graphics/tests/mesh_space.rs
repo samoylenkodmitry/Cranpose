@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use cranpose_ui_graphics::{
     Point, Size,
-    space::{Camera, Mat4, Material, Mesh, MeshError, MeshSurface, ObjErrorKind, Vec3},
+    space::{
+        Camera, Light, Mat4, Material, Mesh, MeshError, MeshSurface, ObjErrorKind, TextureEdges,
+        Vec3,
+    },
 };
 
 const VIEWPORT: Size = Size {
@@ -378,4 +381,142 @@ fn mesh_cast_handles_flat_planes_bounds_rejects_and_interior_origins() {
     let center = plane.point_at([0.5, 0.5]).expect("center on plane");
     assert!((center - Vec3::new(0.5, 0.5, 0.0)).length() < 1e-4);
     assert!(plane.point_at([1.2, 0.5]).is_none());
+}
+
+fn curved_grid_mesh(cols: u16, rows: u16, wave_amp: f32) -> Mesh {
+    let count = usize::from(cols) * usize::from(rows);
+    let mut positions = Vec::with_capacity(count);
+    let mut uvs = Vec::with_capacity(count);
+    let max_r = f32::from(rows - 1);
+    let max_c = f32::from(cols - 1);
+    for r in 0..rows {
+        let v = f32::from(r) / max_r;
+        for c in 0..cols {
+            let u = f32::from(c) / max_c;
+            let z = wave_amp * (u * std::f32::consts::PI).sin() * (v * std::f32::consts::PI).sin();
+            positions.push([u * 100.0, v * 80.0, z]);
+            uvs.push([u, v]);
+        }
+    }
+    let mut indices = Vec::with_capacity(usize::from(cols - 1) * usize::from(rows - 1) * 6);
+    for r in 0..rows - 1 {
+        for c in 0..cols - 1 {
+            let tl = u32::from(r) * u32::from(cols) + u32::from(c);
+            let bl = u32::from(r + 1) * u32::from(cols) + u32::from(c);
+            indices.extend([tl, tl + 1, bl, bl, tl + 1, bl + 1]);
+        }
+    }
+    Mesh::new(positions, uvs, None, indices)
+        .expect("grid mesh")
+        .with_texture_edges(TextureEdges::Outline)
+}
+
+#[test]
+fn mesh_with_vertices_shares_indices_and_recomputes_bounds_and_plane() {
+    let base = curved_grid_mesh(12, 10, 12.0);
+    assert_eq!(
+        base.with_vertices(vec![[0.0, 0.0, 0.0]], None).err(),
+        Some(MeshError::AttributeCountMismatch)
+    );
+    assert_eq!(
+        base.with_vertices(base.positions().to_vec(), Some(vec![[0.0, 0.0, 1.0]]))
+            .err(),
+        Some(MeshError::AttributeCountMismatch)
+    );
+
+    let shifted: Vec<[f32; 3]> = base
+        .positions()
+        .iter()
+        .map(|&[x, y, z]| [x + 15.0, y - 5.0, z * 2.0 - 4.0])
+        .collect();
+    let derived = base
+        .with_vertices(shifted.clone(), None)
+        .expect("matching vertex count succeeds");
+    let fresh = Mesh::new(shifted, base.uvs().to_vec(), None, base.indices().to_vec())
+        .expect("fresh mesh")
+        .with_texture_edges(TextureEdges::Outline);
+
+    assert_ne!(base.id(), derived.id());
+    assert_eq!(base.indices_id(), derived.indices_id());
+    assert_ne!(base.indices_id(), fresh.indices_id());
+    assert_eq!(derived.texture_edges(), TextureEdges::Outline);
+    assert_eq!(derived.uvs(), base.uvs());
+    assert_eq!(derived.indices(), base.indices());
+    assert_eq!(derived.bounds(), fresh.bounds());
+    assert_eq!(derived.texture_plane(), fresh.texture_plane());
+    assert_eq!(derived.point_at([0.5, 0.5]), fresh.point_at([0.5, 0.5]));
+}
+
+#[test]
+fn bounds_in_and_mat4_inverse_match_corners_and_shadow_projection() {
+    let affine = Mat4::scaling(Vec3::new(2.0, 3.0, 0.5))
+        .then(&Mat4::rotation_x(0.4))
+        .then(&Mat4::rotation_y(-0.7))
+        .then(&Mat4::translation(Vec3::new(12.0, -34.0, 56.0)));
+    let assert_near_identity = |mat: Mat4| {
+        for (r, row) in mat.rows().iter().enumerate() {
+            for (c, &value) in row.iter().enumerate() {
+                let expected = if r == c { 1.0 } else { 0.0 };
+                assert!(
+                    (value - expected).abs() < 1e-4,
+                    "row {r} col {c}: {value} != {expected}"
+                );
+            }
+        }
+    };
+    let inv = affine.inverse().expect("affine matrix inverts");
+    assert_near_identity(affine.then(&inv));
+    let projective = Mat4::from_rows([
+        [1.5, 0.1, 0.0, 4.0],
+        [-0.2, 2.0, 0.3, -2.0],
+        [0.0, 0.1, 1.2, 3.0],
+        [0.01, -0.02, 0.03, 1.0],
+    ]);
+    let proj_inv = projective.inverse().expect("projective matrix inverts");
+    assert_near_identity(projective.then(&proj_inv));
+    let singular = Mat4::scaling(Vec3::new(1.0, 0.0, 1.0));
+    assert!(singular.inverse().is_none());
+
+    let mesh = curved_grid_mesh(8, 8, 10.0);
+    let (mlo, mhi) = mesh.bounds();
+    for mat in [affine, projective] {
+        let (lo, hi) = mesh.bounds_in(&mat);
+        let mut ref_lo = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+        let mut ref_hi = -ref_lo;
+        for corner in 0..8 {
+            let p = mat.transform_point(Vec3::new(
+                if corner & 1 == 0 { mlo.x } else { mhi.x },
+                if corner & 2 == 0 { mlo.y } else { mhi.y },
+                if corner & 4 == 0 { mlo.z } else { mhi.z },
+            ));
+            ref_lo = ref_lo.min(p);
+            ref_hi = ref_hi.max(p);
+        }
+        assert!((lo - ref_lo).length() < 1e-3, "{lo:?} != {ref_lo:?}");
+        assert!((hi - ref_hi).length() < 1e-3, "{hi:?} != {ref_hi:?}");
+    }
+
+    let surface = MeshSurface {
+        mesh: Arc::new(mesh),
+        transform: Mat4::translation(Vec3::new(-50.0, -40.0, 150.0)),
+        material: Material::Lit,
+        casts_shadow: true,
+        solid: true,
+    };
+    let light = Light {
+        direction: Vec3::new(0.2, 0.4, 0.9),
+        ambient: 0.3,
+        shadows: true,
+        size: 0.02,
+    };
+    let proj = light
+        .shadow_projection([&surface], [&surface], (&camera(), VIEWPORT))
+        .expect("visible receiver casts a shadow projection");
+    let mid = surface
+        .transform
+        .transform_point(surface.mesh.point_at([0.5, 0.5]).expect("grid middle"));
+    let clip = proj.transform_point(mid);
+    assert!((-1.0..=1.0).contains(&clip.x));
+    assert!((-1.0..=1.0).contains(&clip.y));
+    assert!((0.0..=1.0).contains(&clip.z));
 }

@@ -229,14 +229,14 @@ fn seen_receivers<'a>(
         |(low, high, nearest, farthest), surface| {
             let (surface_low, surface_high) =
                 surface.mesh.bounds_in(&surface.transform.then(light));
-            let (seen_low, seen_high) = surface
+            let (seen_low_z, seen_high_z) = surface
                 .mesh
-                .bounds_in(&surface.transform.then(&camera.view));
+                .z_range_in_product(&surface.transform, &camera.view);
             (
                 low.min(surface_low),
                 high.max(surface_high),
-                nearest.min(seen_low.z),
-                farthest.max(seen_high.z),
+                nearest.min(seen_low_z),
+                farthest.max(seen_high_z),
             )
         },
     );
@@ -244,6 +244,11 @@ fn seen_receivers<'a>(
     if !farthest.is_finite() || farthest < near {
         return None;
     }
+    let inverse = camera.view.inverse()?;
+    let origin = inverse.transform_point(Vec3::ZERO);
+    let half_w = size.width * 0.5;
+    let half_h = size.height * 0.5;
+    let inv_focal = 1.0 / camera.focal_length;
     let mut view = (empty, -empty);
     for (x, y) in [
         (0.0, 0.0),
@@ -251,9 +256,10 @@ fn seen_receivers<'a>(
         (0.0, size.height),
         (size.width, size.height),
     ] {
-        let ray = camera.ray(Point::new(x, y), size)?;
+        let through = Vec3::new((x - half_w) * inv_focal, (y - half_h) * inv_focal, 1.0);
+        let direction = inverse.transform_vector(through);
         for depth in [near, farthest] {
-            let corner = light.transform_point(ray.origin + ray.direction * depth);
+            let corner = light.transform_point(origin + direction * depth);
             view = (view.0.min(corner), view.1.max(corner));
         }
     }

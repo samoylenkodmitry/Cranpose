@@ -5,10 +5,7 @@
 //! Glass draws after them from a copy of what they left, and glow after it,
 //! added onto the page.
 
-use std::{
-    cell::OnceCell,
-    sync::{Arc, Weak},
-};
+use std::{cell::OnceCell, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use cranpose_ui_graphics::space::{
@@ -27,6 +24,7 @@ use crate::{
 };
 
 mod app_shader;
+mod mesh_buffers;
 mod shadow_map;
 mod solid_texels;
 mod uniforms;
@@ -34,6 +32,8 @@ mod variants;
 
 use app_shader::kept_shader;
 pub(crate) use app_shader::{AppShader, ShadedShader, ShaderPipeline, VolumeShader};
+pub(crate) use mesh_buffers::SceneMeshBuffers;
+use mesh_buffers::{KeptMesh, SceneVertex, kept_mesh_buffers};
 pub(crate) use shadow_map::ShadowMap;
 use shadow_map::{
     ShadowSamplers, create_shadow_map, depth_texture, shadow_group, shadow_map_entry,
@@ -58,8 +58,6 @@ fn sample_slot(samples: Multisample) -> usize {
     }
 }
 
-/// The meshes whose buffers stay on the GPU between frames.
-const KEPT_MESHES: usize = 64;
 /// The depth and stencil a scene's pass draws against: the stencil counts
 /// how many portal windows deep each pixel shows.
 pub const SCENE_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
@@ -68,14 +66,6 @@ const SHADOW_MAP_SIZE: u32 = 1024;
 /// How far toward the light a point is taken, in the shadow map's depth,
 /// so a caster does not shadow itself where it is drawn.
 const SHADOW_DEPTH_BIAS: f32 = 0.003;
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct SceneVertex {
-    position: [f32; 3],
-    normal: [f32; 3],
-    uv: [f32; 2],
-}
 
 /// The block `mesh_surface.wgsl` reads for one surface.
 #[repr(C)]
@@ -121,24 +111,6 @@ pub(crate) struct SceneShadedUniforms {
     eye: [f32; 4],
     light: [f32; 4],
     params: [[f32; 4]; Shaded::PARAMS / 4],
-}
-
-/// One mesh's vertices and indices on the GPU.
-#[derive(Clone)]
-pub(crate) struct SceneMeshBuffers {
-    pub(crate) vertices: wgpu::Buffer,
-    pub(crate) indices: wgpu::Buffer,
-    pub(crate) index_count: u32,
-}
-
-/// The buffers of a mesh a recent frame drew, and the mesh while anyone
-/// still holds it. A mesh nobody holds is never drawn again, so its buffers
-/// take the next mesh that fits them: a shape that changes every frame
-/// keeps writing into the same buffers.
-struct KeptMesh {
-    id: u64,
-    mesh: Weak<Mesh>,
-    buffers: SceneMeshBuffers,
 }
 
 /// What the scene pipelines are built and bound from, made when a scene
@@ -593,66 +565,6 @@ impl ScenePass {
     }
 }
 
-/// The buffers of `mesh` among `meshes`, staged through `recorder` the
-/// first time a frame draws it (see [`ScenePass::mesh_buffers`]).
-fn kept_mesh_buffers(
-    meshes: &mut IdlePool<KeptMesh>,
-    scratch_vertices: &mut FrameScratch<SceneVertex>,
-    (device, recorder): (&wgpu::Device, &mut impl FrameCommandRecorder),
-    mesh: &Arc<Mesh>,
-) -> (SceneMeshBuffers, FrameCommandStats) {
-    let id = mesh.id();
-    let mut stats = FrameCommandStats::default();
-    let buffers = match meshes.take(|kept| kept.id == id) {
-        Some(kept) => kept.buffers,
-        None => {
-            fill_scene_vertices(mesh, scratch_vertices);
-            let vertices: &[u8] = bytemuck::cast_slice(scratch_vertices);
-            let indices: &[u8] = bytemuck::cast_slice(mesh.indices());
-            let freed = meshes.take(|kept| {
-                kept.mesh.strong_count() == 0
-                    && kept.buffers.vertices.size() >= vertices.len() as u64
-                    && kept.buffers.indices.size() >= indices.len() as u64
-            });
-            let (vertex_buffer, index_buffer) = match freed {
-                Some(kept) => (kept.buffers.vertices, kept.buffers.indices),
-                None => (
-                    mesh_buffer(
-                        device,
-                        "Scene Mesh Vertices",
-                        wgpu::BufferUsages::VERTEX,
-                        vertices,
-                    ),
-                    mesh_buffer(
-                        device,
-                        "Scene Mesh Indices",
-                        wgpu::BufferUsages::INDEX,
-                        indices,
-                    ),
-                ),
-            };
-            stats += recorder.stage_buffer_copy(device, &vertex_buffer, 0, vertices);
-            stats += recorder.stage_buffer_copy(device, &index_buffer, 0, indices);
-            SceneMeshBuffers {
-                vertices: vertex_buffer,
-                indices: index_buffer,
-                index_count: mesh.indices().len() as u32,
-            }
-        }
-    };
-    meshes.put(
-        KeptMesh {
-            id,
-            mesh: Arc::downgrade(mesh),
-            buffers: buffers.clone(),
-        },
-        KEPT_MESHES,
-        u64::MAX,
-        |_| 0,
-    );
-    (buffers, stats)
-}
-
 fn pipeline_parts(
     device: &wgpu::Device,
     backend: wgpu::Backend,
@@ -737,38 +649,6 @@ fn pipeline_parts(
         volume_layout,
         shaded_layout,
     }
-}
-
-/// `mesh`'s vertices as the pipelines read them.
-fn fill_scene_vertices(mesh: &Mesh, out: &mut FrameScratch<SceneVertex>) {
-    out.clear();
-    out.extend(
-        mesh.positions()
-            .iter()
-            .zip(mesh.normals())
-            .zip(mesh.uvs())
-            .map(|((&position, &normal), &uv)| SceneVertex {
-                position,
-                normal,
-                uv,
-            }),
-    );
-}
-
-/// A buffer of `usage` with room for `bytes` and, rounded up to a power of
-/// two, for the next shape of a mesh that changes.
-fn mesh_buffer(
-    device: &wgpu::Device,
-    label: &'static str,
-    usage: wgpu::BufferUsages,
-    bytes: &[u8],
-) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: (bytes.len() as u64).next_power_of_two().max(256),
-        usage: usage | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
 }
 
 // The build of one scene pipeline for targets of `format` and `samples`.
