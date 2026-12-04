@@ -184,13 +184,17 @@ fn place_inline(
 }
 
 // The flags of the leaf of the node of `data` under `context`: whether it
-// lies in a motion context.
+// lies in a motion context and whether it starts one itself.
 fn leaf_flags(data: &SnapshotNodeData<'_>, context: LowerContext) -> RecordFlags {
-    if context.inherited.motion_context_animated || data.modifier_slices.motion_context_animated() {
-        RecordFlags::MOTION_ANIMATED
-    } else {
-        RecordFlags::default()
+    let own = data.modifier_slices.motion_context_animated();
+    let mut flags = RecordFlags::default();
+    if own {
+        flags = flags.with(RecordFlags::OWN_MOTION_ANIMATED);
     }
+    if context.inherited.motion_context_animated || own {
+        flags = flags.with(RecordFlags::MOTION_ANIMATED);
+    }
+    flags
 }
 
 // Whether the content just written into `record` draws in its parent's
@@ -365,7 +369,9 @@ fn fold_leaf_layer(
         return;
     }
     let origin = layer.origin_in_parent();
-    let animated = layer.motion_context_animated();
+    let motion = layer
+        .flags()
+        .only(RecordFlags::MOTION_ANIMATED | RecordFlags::OWN_MOTION_ANIMATED);
     store.set_kind(record, RecordKind::Leaf, Some(node_id));
     store.set_placement(
         record,
@@ -375,13 +381,6 @@ fn fold_leaf_layer(
             origin.y + parent_content_offset.y,
         )),
     );
-    store.write_flags(
-        record,
-        if animated {
-            RecordFlags::MOTION_ANIMATED
-        } else {
-            RecordFlags::default()
-        },
-    );
+    store.write_flags(record, motion);
     store.note_content_change(record);
 }

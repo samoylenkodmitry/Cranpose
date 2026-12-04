@@ -37,6 +37,7 @@ pub(crate) struct LayerHead<'a> {
     pub(crate) transform_to_parent: ProjectiveTransform,
     pub(crate) content_offset: Point,
     pub(crate) motion_context_animated: bool,
+    pub(crate) own_motion_context_animated: bool,
     pub(crate) translated_content_context: bool,
     pub(crate) translated_content_offset: Point,
     pub(crate) origin_in_parent: Point,
@@ -67,6 +68,7 @@ impl SceneStore {
             transform_to_parent,
             content_offset,
             motion_context_animated,
+            own_motion_context_animated,
             translated_content_context,
             translated_content_offset,
             origin_in_parent,
@@ -111,6 +113,10 @@ impl SceneStore {
         );
         let flags = flag_if(clip_to_bounds, RecordFlags::CLIP_TO_BOUNDS)
             | flag_if(motion_context_animated, RecordFlags::MOTION_ANIMATED)
+            | flag_if(
+                own_motion_context_animated,
+                RecordFlags::OWN_MOTION_ANIMATED,
+            )
             | flag_if(translated_content_context, RecordFlags::TRANSLATED_CONTENT)
             | flag_if(after_children, RecordFlags::AFTER_CHILDREN)
             | flag_if(has_origin_sinks, RecordFlags::ORIGIN_SINKS);

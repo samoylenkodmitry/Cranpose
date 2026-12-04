@@ -23,7 +23,7 @@ use super::{
 use crate::{
     NodeUpdate,
     graph::graphics_layers_read_alike,
-    scene_store::{Item, LayerRef, RecordKind, SceneStore, TranslatedWrite},
+    scene_store::{Item, LayerRef, MotionState, RecordKind, SceneStore, TranslatedWrite},
 };
 
 pub(super) fn translate_tracking_hits(
@@ -138,8 +138,6 @@ pub(super) fn translated_container(
     }
     let translated_content_context = modifier_slices.translated_content_context();
     if (modifier_slices.has_outer_wrapper() && wrapping == Wrapping::Bare)
-        || (inherited.motion_context_animated || modifier_slices.motion_context_animated())
-            != layer.motion_context_animated()
         || translated_content_context != layer.translated_content_context()
     {
         return None;
@@ -154,8 +152,19 @@ pub(super) fn translated_container(
     if !graphics_layers_read_alike(store.graphics_layer(container), current.as_deref()) {
         return None;
     }
+    let own_motion = if modifier_slices.motion_context_animated() {
+        MotionState::Animated
+    } else {
+        MotionState::Settled
+    };
+    let inherited_motion = if inherited.motion_context_animated {
+        MotionState::Animated
+    } else {
+        MotionState::Settled
+    };
+    store.set_motion_context(container, own_motion, inherited_motion);
     let (local_bounds, node_bounds) = layer_and_node_bounds(modifier_slices, layout_state.size());
-    let resized = local_bounds != layer.local_bounds();
+    let resized = local_bounds != store.layer(container).local_bounds();
     let mut changed = false;
     if resized {
         let shaped = shaped_graphics_layer(modifier_slices, local_bounds);

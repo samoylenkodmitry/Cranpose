@@ -101,6 +101,7 @@ impl SceneStore {
         }
         if reflagged {
             self.stale(index);
+            self.note_property_change(id);
         }
         if let Some(parent) = self.tree[index].parent
             && (moved || reflagged)
