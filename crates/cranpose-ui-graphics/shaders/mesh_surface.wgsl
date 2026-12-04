@@ -14,8 +14,22 @@ struct VertexOutput {
     @location(3) light_position: vec3<f32>,
 }
 
+// Separate from `VertexOutput` so `@invariant` stays on the vertex output:
+// GLSL ES 3.00 rejects `invariant gl_FragCoord;` in fragment shaders.
+struct FragmentInput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) scene_position: vec3<f32>,
+    @location(3) light_position: vec3<f32>,
+}
+
 struct OpaqueDepthOutput {
     @invariant @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+struct OpaqueDepthInput {
     @location(0) uv: vec2<f32>,
 }
 
@@ -46,7 +60,7 @@ fn mesh_surface_vs(input: VertexInput) -> VertexOutput {
 }
 
 // How strongly the light falls on the viewer-facing side of the surface.
-fn surface_reach(input: VertexOutput) -> f32 {
+fn surface_reach(input: FragmentInput) -> f32 {
     if (mesh.params.y <= 0.5) {
         return 1.0;
     }
@@ -59,7 +73,7 @@ fn surface_reach(input: VertexOutput) -> f32 {
 // How bright the surface is where the light reaches it by `visibility`, from
 // 0 in full shadow to 1. The side the viewer sees takes the light that falls
 // on that side.
-fn shade(input: VertexOutput, visibility: f32) -> f32 {
+fn shade(input: FragmentInput, visibility: f32) -> f32 {
     if ((mesh.light.w < 0.0) | (mesh.params.y > 1.5)) {
         return 1.0;
     }
@@ -71,7 +85,7 @@ fn shaded(color: vec4<f32>, shade: f32) -> vec4<f32> {
 }
 
 @fragment
-fn mesh_surface_fs(input: VertexOutput) -> @location(0) vec4<f32> {
+fn mesh_surface_fs(input: FragmentInput) -> @location(0) vec4<f32> {
     let color = content_color(input.uv) * outline_coverage(input.uv);
     if (color.a < 1.0 / 255.0) {
         discard;
@@ -82,7 +96,7 @@ fn mesh_surface_fs(input: VertexOutput) -> @location(0) vec4<f32> {
 // A surface in a portal's space, which shows only beyond its window's
 // plane.
 @fragment
-fn mesh_portal_surface_fs(input: VertexOutput) -> @location(0) vec4<f32> {
+fn mesh_portal_surface_fs(input: FragmentInput) -> @location(0) vec4<f32> {
     let coverage = outline_coverage(input.uv);
     if (before_window(input.scene_position)) {
         discard;
@@ -108,7 +122,7 @@ fn mesh_window_far_fs() -> FarDepth {
 }
 
 @fragment
-fn mesh_surface_shadowed_fs(input: VertexOutput) -> @location(0) vec4<f32> {
+fn mesh_surface_shadowed_fs(input: FragmentInput) -> @location(0) vec4<f32> {
     let color = content_color(input.uv) * outline_coverage(input.uv);
     if (color.a < 1.0 / 255.0) {
         discard;
@@ -125,7 +139,7 @@ fn mesh_surface_shadowed_fs(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn mesh_surface_shadowed_soft_fs(input: VertexOutput) -> @location(0) vec4<f32> {
+fn mesh_surface_shadowed_soft_fs(input: FragmentInput) -> @location(0) vec4<f32> {
     if ((mesh.light.w < 0.0) | (mesh.params.y > 1.5)) {
         let color = content_color(input.uv) * outline_coverage(input.uv);
         if (color.a < 1.0 / 255.0) {
@@ -174,13 +188,13 @@ fn bent_pixel(pixel: vec2<f32>, position: vec3<f32>, normal: vec3<f32>, eta: f32
 }
 
 @fragment
-fn mesh_glass_fs(input: VertexOutput) -> @location(0) vec4<f32> {
+fn mesh_glass_fs(input: FragmentInput) -> @location(0) vec4<f32> {
     return glass_color(input);
 }
 
 // Glass in a portal's space, beyond its window's plane.
 @fragment
-fn mesh_portal_glass_fs(input: VertexOutput) -> @location(0) vec4<f32> {
+fn mesh_portal_glass_fs(input: FragmentInput) -> @location(0) vec4<f32> {
     if (before_window(input.scene_position)) {
         discard;
     }
@@ -189,7 +203,7 @@ fn mesh_portal_glass_fs(input: VertexOutput) -> @location(0) vec4<f32> {
 
 // The glass's colour: the page behind it bent through it, its reflection
 // and its content over them.
-fn glass_color(input: VertexOutput) -> vec4<f32> {
+fn glass_color(input: FragmentInput) -> vec4<f32> {
     let toward_eye = normalize(mesh.eye.xyz - input.scene_position);
     var normal = normalize(input.normal);
     if (dot(normal, toward_eye) < 0.0) {
@@ -220,7 +234,7 @@ fn glass_color(input: VertexOutput) -> vec4<f32> {
 // Writes the depth of a surface that is not glass, for the pass that draws
 // glass after the copy it reads.
 @fragment
-fn mesh_depth_fs(input: VertexOutput) {
+fn mesh_depth_fs(input: FragmentInput) {
     if (content_color(input.uv).a < 1.0 / 255.0) {
         discard;
     }
@@ -238,7 +252,7 @@ fn mesh_opaque_depth_vs(input: VertexInput) -> OpaqueDepthOutput {
 // occluded surfaces while translucent pixels and antialiased outlines still
 // blend over what lies behind.
 @fragment
-fn mesh_opaque_depth_fs(input: OpaqueDepthOutput) {
+fn mesh_opaque_depth_fs(input: OpaqueDepthInput) {
     let coverage = outline_coverage(input.uv);
     if ((content_color(input.uv).a < 254.5 / 255.0) | (coverage < 0.999)) {
         discard;
@@ -248,7 +262,7 @@ fn mesh_opaque_depth_fs(input: OpaqueDepthOutput) {
 // The depth of a surface in a portal's space that is not glass, beyond its
 // window's plane.
 @fragment
-fn mesh_portal_depth_fs(input: VertexOutput) {
+fn mesh_portal_depth_fs(input: FragmentInput) {
     if (before_window(input.scene_position) | (content_color(input.uv).a < 1.0 / 255.0)) {
         discard;
     }
