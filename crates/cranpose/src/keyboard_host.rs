@@ -436,6 +436,9 @@ impl<W: KeyboardWindow> Host<W> {
         {
             return Ok(true);
         }
+        if target.config.width != size.0 || target.config.height != size.1 {
+            self.view.shell().renderer().release_idle_memory(false);
+        }
         target.config.width = size.0;
         target.config.height = size.1;
         target.surface.configure(&self.gpu.device, &target.config);

@@ -14,7 +14,7 @@ use std::{
     ffi::{CString, c_char, c_int, c_void},
     num::NonZeroU32,
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use cranpose_render_wgpu::FreshFillLimit;
@@ -38,12 +38,15 @@ use objc2_ui_kit::{
     UIViewController,
 };
 
+use super::input_method_uikit::{
+    ProxyCursor, adjust_proxy_cursor, delete_surrounding_proxy, dispatch_special_key,
+    effective_backing_scale, field_line_mode,
+};
 use crate::{
     AppSettings, GpuContext, LaunchError,
     keyboard_host::{FrameRequest, KeyboardState, KeyboardWindow, TouchPhase},
     uikit_editor_info::{TextTraits, editor_info},
 };
-
 #[link(name = "Foundation", kind = "framework")]
 unsafe extern "C" {
     fn NSExtensionMain(argc: c_int, argv: *const *const c_char) -> c_int;
@@ -65,15 +68,15 @@ pub(crate) enum KeyboardSurfaceError {
 impl KeyboardWindow for KeyboardLayer {
     type Error = KeyboardSurfaceError;
 
-    // iOS ends a keyboard extension past about 177 MB. On an iPhone 17 Pro Max
-    // each cold Metal shader compile + fresh fill holds driver scratch memory
-    // for ~1.5-2 s. Pacing to 1 slot per 1.6 s guarantees Metal never stacks
-    // multiple cold compiles/fills inside the Jetsam window while a tight idle
-    // floor prevents tall 3x backdrops from double-stacking across switches.
+    // iOS ends a keyboard extension past ~177 MB (and as low as ~113 MB under
+    // heavy host apps). Pacing to 4 slots per 1.6 s gives full-board backdrops
+    // a dedicated span (pixel-weighted to 4 slots) while letting cold key
+    // bakes finish in ~16 s; a 24 MB idle floor keeps the active page warm
+    // across hide/show so reshows avoid copy-frame spikes.
     const FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFillLimit {
-        fills: NonZeroU32::new(1).unwrap(),
+        fills: NonZeroU32::new(4).unwrap(),
         span: Duration::from_millis(1600),
-        idle_bytes: 6 * 1024 * 1024,
+        idle_bytes: 24 * 1024 * 1024,
     });
 
     fn same(&self, other: &Self) -> bool {
@@ -107,7 +110,16 @@ impl KeyboardWindow for KeyboardLayer {
         // Each image comes back with the frame it presented, so a frame draws
         // only what changed since.
         surface.keep_presented_images(true);
-        let config = super::event_loop::ios_surface_config(&surface, &gpu.adapter, width, height)?;
+        // Double-buffer the extension swapchain (`maximumDrawableCount = 2`):
+        // a Tall 3x board image is ~7.3 MB, so avoiding a third drawable cuts
+        // permanent swapchain GPU memory by a full frame (~7.3 MB).
+        let config = super::event_loop::ios_surface_config_with_latency(
+            &surface,
+            &gpu.adapter,
+            width,
+            height,
+            1,
+        )?;
         surface.configure(&gpu.device, &config);
         Ok((surface, config))
     }
@@ -128,6 +140,12 @@ impl KeyboardWindow for KeyboardLayer {
     }
 }
 
+// Maximum time to skip UIKit's transient pre-self-sizing default height
+// (~224 pt) while waiting for our `allowsSelfSizing` height constraint to
+// land; if a host genuinely clamps height, we draw after this window.
+const HEIGHT_SETTLE_GRACE: Duration = Duration::from_millis(160);
+const HEIGHT_SETTLE_TOLERANCE_PT: f64 = 16.0;
+
 // The controller on screen and what it shows the board with.
 pub(crate) struct KeyboardSession {
     controller: Weak<KeyboardController>,
@@ -138,6 +156,10 @@ pub(crate) struct KeyboardSession {
     document: Option<Retained<NSUUID>>,
     // True only while the view controller is appeared with a live host link.
     appeared: bool,
+    // Grace window while waiting for UIInputView self-sizing to apply `height`.
+    settle_deadline: Option<Instant>,
+    settle_gen: u64,
+    settle_timer_gen: u64,
     cursor_nav: crate::cursor_move::CursorNavigator,
 }
 
@@ -278,15 +300,22 @@ impl KeyboardView {
         if self.window().is_none() {
             return;
         }
-        let scale = self.contentScaleFactor();
         let bounds = self.bounds();
-        let pixels = |points: f64| (points * scale).round().max(0.0) as u32;
         // UIKit lays the view out at the whole screen before the board's
         // height constraint takes hold; a frame drawn then lays out and
         // draws the board at the screen's size, only to draw it again.
-        if bounds.size.height >= main_screen(self.mtm()).bounds().size.height {
+        let screen = main_screen(self.mtm());
+        if bounds.size.height >= screen.bounds().size.height {
             return;
         }
+        if self.should_defer_transient_height(bounds.size.height) {
+            return;
+        }
+        let scale = effective_backing_scale(bounds.size.width, bounds.size.height, screen.scale());
+        if (self.contentScaleFactor() - scale).abs() > 0.01 {
+            self.setContentScaleFactor(scale);
+        }
+        let pixels = |points: f64| (points * scale).round().max(0.0) as u32;
         let size = (pixels(bounds.size.width), pixels(bounds.size.height));
         let Ok(layer) = self.layer().downcast::<CAMetalLayer>() else {
             log::error!("the keyboard's view has no CAMetalLayer");
@@ -302,6 +331,56 @@ impl KeyboardView {
             Ok(()) => wake(),
             Err(error) => log::error!("the keyboard cannot draw: {error}"),
         }
+    }
+
+    // Defers UIKit's transient ~224 pt pre-self-sizing layout pass for up to
+    // `HEIGHT_SETTLE_GRACE` so Tall boards do not allocate a throwaway
+    // swapchain or trigger a cache-miss shader compile before the requested
+    // height constraint lands.
+    fn should_defer_transient_height(&self, height: f64) -> bool {
+        let mut schedule: Option<(Duration, u64)> = None;
+        let deferred = with_session(|session| {
+            if !std::ptr::eq(&*session.view, self) {
+                return false;
+            }
+            let Some(deadline) = session.settle_deadline else {
+                return false;
+            };
+            let Some(target_height) = session.height.as_ref().map(|c| c.constant()) else {
+                return false;
+            };
+            let now = Instant::now();
+            if (height - target_height).abs() <= HEIGHT_SETTLE_TOLERANCE_PT || now >= deadline {
+                session.settle_deadline = None;
+                return false;
+            }
+            let epoch = session.settle_gen;
+            if session.settle_timer_gen != epoch {
+                session.settle_timer_gen = epoch;
+                schedule = Some((deadline.saturating_duration_since(now), epoch));
+            }
+            true
+        })
+        .unwrap_or(false);
+        if let Some((wait, epoch)) = schedule
+            && let Ok(when) = DispatchTime::try_from(wait)
+        {
+            let _ = DispatchQueue::main().after(when, move || {
+                let view = with_session(|session| {
+                    if session.settle_gen == epoch && session.settle_deadline.is_some() {
+                        session.settle_deadline = None;
+                        Some(session.view.clone())
+                    } else {
+                        None
+                    }
+                })
+                .flatten();
+                if let Some(view) = view {
+                    view.surface_changed();
+                }
+            });
+        }
+        deferred
     }
 
     fn touch(&self, touches: &NSSet<UITouch>, phase: TouchPhase) {
@@ -373,6 +452,9 @@ define_class!(
                     height: None,
                     document: None,
                     appeared: false,
+                    settle_deadline: Some(Instant::now() + HEIGHT_SETTLE_GRACE),
+                    settle_gen: 1,
+                    settle_timer_gen: 0,
                     cursor_nav: crate::cursor_move::CursorNavigator::default(),
                 });
                 had_previous
@@ -389,6 +471,8 @@ define_class!(
             with_own_session(self, |session| {
                 session.document = None;
                 session.appeared = false;
+                session.settle_deadline = Some(Instant::now() + HEIGHT_SETTLE_GRACE);
+                session.settle_gen = session.settle_gen.wrapping_add(1);
                 session.cursor_nav.reset_session();
                 // The board's view left the root when the board hid.
                 if session.view.superview().is_none()
@@ -448,6 +532,7 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), viewWillDisappear: animated] };
             let own = with_own_session(self, |session| {
                 session.appeared = false;
+                session.settle_deadline = None;
                 if let Some(link) = session.link.take() {
                     link.invalidate();
                 }
@@ -658,36 +743,6 @@ fn with_proxy(f: impl FnOnce(&ProtocolObject<dyn UITextDocumentProxy>)) {
     }
 }
 
-struct ProxyCursor<'a>(&'a ProtocolObject<dyn UITextDocumentProxy>);
-
-impl crate::cursor_move::TextProxyCursor for ProxyCursor<'_> {
-    fn before(&self) -> String {
-        self.0
-            .documentContextBeforeInput()
-            .map_or_default(|s| s.to_string())
-    }
-
-    fn after(&self) -> String {
-        self.0
-            .documentContextAfterInput()
-            .map_or_default(|s| s.to_string())
-    }
-
-    fn selection(&self) -> crate::cursor_move::CursorSelection {
-        if self.0.selectedText().is_some_and(|s| !s.is_empty()) {
-            crate::cursor_move::CursorSelection::Range
-        } else {
-            crate::cursor_move::CursorSelection::Caret
-        }
-    }
-
-    fn adjust(&self, offset_utf16: isize) {
-        if offset_utf16 != 0 {
-            self.0.adjustTextPositionByCharacterOffset(offset_utf16);
-        }
-    }
-}
-
 fn schedule_flight_timeout(flight_id: u64) {
     if let Ok(when) = DispatchTime::try_from(crate::cursor_move::XPC_SYNC_TIMEOUT) {
         let _ = DispatchQueue::main().after(when, move || {
@@ -713,19 +768,8 @@ fn schedule_flight_timeout(flight_id: u64) {
     }
 }
 
-fn reset_cursor_navigation() {
+pub(super) fn reset_cursor_navigation() {
     with_session(|session| session.cursor_nav.reset_navigation());
-}
-
-fn field_line_mode(
-    proxy: &ProtocolObject<dyn UITextDocumentProxy>,
-) -> crate::cursor_move::FieldLineMode {
-    // UIKeyboardType: URL(3), NumberPad(4), PhonePad(5), NamePhonePad(6),
-    // EmailAddress(7), DecimalPad(8), WebSearch(10).
-    match proxy.keyboardType().0 {
-        3..=8 | 10 => crate::cursor_move::FieldLineMode::SingleLineHint,
-        _ => crate::cursor_move::FieldLineMode::Multiline,
-    }
 }
 
 pub(crate) fn commit_text(text: &str) {
@@ -774,49 +818,15 @@ pub(crate) fn selected_text() -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-// The proxy deletes one character before the cursor at a time; the
-// characters after it are deleted from past their end.
 pub(crate) fn delete_surrounding_text(before: usize, after: usize) {
     reset_cursor_navigation();
-    with_proxy(|proxy| {
-        if after > 0 {
-            let after_text = proxy
-                .documentContextAfterInput()
-                .map_or_default(|s| s.to_string());
-            let delta = crate::cursor_move::clamp_cursor_offset_utf16(
-                "",
-                &after_text,
-                crate::cursor_move::CursorSelection::Caret,
-                i32::try_from(after).unwrap_or(i32::MAX),
-            );
-            if delta > 0 {
-                proxy.adjustTextPositionByCharacterOffset(delta);
-            }
-        }
-        for _ in 0..before + after {
-            proxy.deleteBackward();
-        }
-    });
+    with_proxy(|proxy| delete_surrounding_proxy(proxy, before, after));
 }
 
-fn adjust_cursor(compute: impl FnOnce(&str, &str, crate::cursor_move::CursorSelection) -> isize) {
-    with_proxy(|proxy| {
-        let before = proxy
-            .documentContextBeforeInput()
-            .map_or_default(|s| s.to_string());
-        let after = proxy
-            .documentContextAfterInput()
-            .map_or_default(|s| s.to_string());
-        let selection = if proxy.selectedText().is_some_and(|s| !s.is_empty()) {
-            crate::cursor_move::CursorSelection::Range
-        } else {
-            crate::cursor_move::CursorSelection::Caret
-        };
-        let delta = compute(&before, &after, selection);
-        if delta != 0 {
-            proxy.adjustTextPositionByCharacterOffset(delta);
-        }
-    });
+pub(super) fn adjust_cursor(
+    compute: impl FnOnce(&str, &str, crate::cursor_move::CursorSelection) -> isize,
+) {
+    with_proxy(|proxy| adjust_proxy_cursor(proxy, compute));
 }
 
 fn run_cursor_step(
@@ -884,31 +894,7 @@ pub(crate) fn send_special_key(
     key: crate::input_method::SpecialKey,
     modifiers: crate::input_method::KeyModifiers,
 ) {
-    use crate::input_method::SpecialKey;
-    match key {
-        SpecialKey::Escape => commit_text("\x1b"),
-        SpecialKey::Tab => commit_text(if modifiers.shift { "\x1b[Z" } else { "\t" }),
-        SpecialKey::ForwardDelete => delete_surrounding_text(0, 1),
-        SpecialKey::ArrowLeft => move_cursor(-1),
-        SpecialKey::ArrowRight => move_cursor(1),
-        SpecialKey::ArrowUp => move_cursor_lines(-1),
-        SpecialKey::ArrowDown => move_cursor_lines(1),
-        SpecialKey::Home => {
-            reset_cursor_navigation();
-            adjust_cursor(|before, _, _| crate::cursor_move::line_home_offset_utf16(before));
-        }
-        SpecialKey::End => {
-            reset_cursor_navigation();
-            adjust_cursor(|_, after, _| crate::cursor_move::line_end_offset_utf16(after));
-        }
-        SpecialKey::PageUp => move_cursor_lines(-8),
-        SpecialKey::PageDown => move_cursor_lines(8),
-        other => {
-            if let Some(seq) = crate::cursor_move::special_key_sequence(other, modifiers) {
-                commit_text(&seq);
-            }
-        }
-    }
+    dispatch_special_key(key, modifiers);
 }
 
 pub(crate) fn send_modified_char(ch: char, modifiers: crate::input_method::KeyModifiers) {

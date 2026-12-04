@@ -519,6 +519,30 @@ impl ShaderPipelineCache {
         false
     }
 
+    // Whether `shader`'s pipeline (or its shared stand-in) is already queued
+    // on the background compiler, so asking to draw it does not start a new
+    // compile.
+    pub(crate) fn is_queued(
+        &self,
+        shader: &RuntimeShader,
+        specialization: DrawSpecialization<'_>,
+    ) -> bool {
+        if !self.compiler.is_active() {
+            return false;
+        }
+        let key = self.key(shader, specialization);
+        if self.pipelines.contains_key(&key) {
+            return true;
+        }
+        if specialization.exact()
+            && key != key.general()
+            && let Some(index) = self.stand_in_for(key, specialization)
+        {
+            return self.pipelines.contains_key(&self.stand_ins[index].key);
+        }
+        false
+    }
+
     /// Whether drawing `shader` now finds a pipeline built: its
     /// own or a first screen's stand-in. When neither is, its own is asked
     /// for, unless a stand-in covers it.
