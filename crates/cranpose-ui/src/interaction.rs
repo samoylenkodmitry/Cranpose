@@ -8,17 +8,17 @@ use std::{
 
 use cranpose_core::{
     OwnedMutableState, RuntimeCell, RuntimeHandle, State, collections::map::HashSet,
-    current_runtime_handle, internal::FrameCallbackRegistration, remember, with_current_composer,
+    current_runtime_handle, remember, with_current_composer,
 };
 use cranpose_foundation::{
     DRAG_THRESHOLD, DelegatableNode, InvalidationKind, ModifierNode, ModifierNodeContext,
     ModifierNodeElement, NodeCapabilities, NodeState, PointerId, PointerInputNode,
-    TAP_INDICATION_DELAY_NANOS,
 };
 
 use crate::{
     composable,
     modifier::{Modifier, Point, PointerEvent, PointerEventKind, inspector_metadata},
+    tap_delay::TapDelay,
 };
 
 /// Records the press and hover interactions of the nodes bound to it, and exposes them as state.
@@ -398,56 +398,44 @@ impl PressPhase {
 #[derive(Default)]
 struct PressState {
     phase: PressPhase,
-    delay_started_nanos: Option<u64>,
-    delay_timer: Option<FrameCallbackRegistration>,
+    delay: TapDelay,
 }
 
 impl PressState {
     fn take_phase(&mut self) -> PressPhase {
-        self.delay_timer.take();
-        self.delay_started_nanos = None;
+        self.delay.cancel();
         std::mem::take(&mut self.phase)
     }
 }
 
-fn watch_press_delay(
+fn schedule_press_delay(
     source: MutableInteractionSource,
     state: &Rc<RefCell<PressState>>,
+    event: &PointerEvent,
     runtime: &RuntimeHandle,
 ) {
     let weak = Rc::downgrade(state);
-    let next = runtime.clone();
-    let registration = runtime.frame_clock().with_frame_nanos(move |frame_nanos| {
+    state.borrow_mut().delay.start(event, runtime, move || {
         let Some(state) = weak.upgrade() else {
             return;
         };
         let ready = {
             let mut inner = state.borrow_mut();
-            inner.delay_timer.take();
+            inner.delay.cancel();
             let PressPhase::Pending {
                 pointer, position, ..
             } = inner.phase
             else {
-                inner.delay_started_nanos = None;
                 return;
             };
-            let started = inner.delay_started_nanos.unwrap_or(frame_nanos);
-            inner.delay_started_nanos = Some(started);
-            if frame_nanos.saturating_sub(started) < TAP_INDICATION_DELAY_NANOS {
-                None
-            } else {
-                inner.delay_started_nanos = None;
-                Some((pointer, position))
-            }
+            (pointer, position)
         };
-        let Some((pointer, position)) = ready else {
-            watch_press_delay(source, &state, &next);
-            return;
+        let press = source.press(ready.1);
+        state.borrow_mut().phase = PressPhase::Pressed {
+            pointer: ready.0,
+            press,
         };
-        let press = source.press(position);
-        state.borrow_mut().phase = PressPhase::Pressed { pointer, press };
     });
-    state.borrow_mut().delay_timer = Some(registration);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -483,20 +471,19 @@ impl InteractionTracker for PressTracker {
                 if !matches!(state.borrow().phase, PressPhase::Idle) {
                     return;
                 }
-                if event.in_scrollable_container()
+                if TapDelay::should_delay(event)
                     && let Some(runtime) = current_runtime_handle()
                 {
                     {
                         let mut inner = state.borrow_mut();
-                        inner.delay_timer.take();
-                        inner.delay_started_nanos = None;
+                        inner.delay.cancel();
                         inner.phase = PressPhase::Pending {
                             pointer: event.id,
                             position: event.position,
                             travel_origin: event.travelled_to(),
                         };
                     }
-                    watch_press_delay(source, state, &runtime);
+                    schedule_press_delay(source, state, event, &runtime);
                 } else {
                     let press = source.press(event.position);
                     state.borrow_mut().phase = PressPhase::Pressed {

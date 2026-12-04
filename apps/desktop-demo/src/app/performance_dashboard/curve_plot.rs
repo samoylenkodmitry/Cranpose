@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use cranpose_animation::{animateFloatAsState, animateValueAsState};
 use cranpose_core::{key, MutableState};
+use cranpose_foundation::DRAG_THRESHOLD;
 use cranpose_ui::{
     composable, text::FontWeight, Alignment, Box, BoxSpec, Brush, Color, Column, ColumnSpec,
     DrawScope, DrawStyle, LinearArrangement, Modifier, Path, Point, PointerEventKind,
@@ -222,8 +223,68 @@ fn draw_hover(
     }
 }
 
-// Reads the curves at the pointer as it moves over the chart, and names the
-// curve it holds in `focus` while no bars are picked.
+enum ChartHoverStep {
+    Keep,
+    Update(Option<ChartHover>),
+}
+
+fn step_touch_chart_pointer(
+    event: &cranpose_ui::PointerEvent,
+    touch_down: &mut Option<Point>,
+    read: impl FnOnce() -> Option<ChartHover>,
+) -> ChartHoverStep {
+    match event.kind {
+        PointerEventKind::Down => {
+            *touch_down = Some(event.position);
+            ChartHoverStep::Keep
+        }
+        PointerEventKind::Move => {
+            if touch_down.is_some_and(|at| (event.position - at).distance() > DRAG_THRESHOLD) {
+                *touch_down = None;
+                ChartHoverStep::Update(None)
+            } else {
+                ChartHoverStep::Keep
+            }
+        }
+        PointerEventKind::Up => {
+            let within = touch_down
+                .take()
+                .is_some_and(|at| (event.position - at).distance() <= DRAG_THRESHOLD);
+            if !event.is_consumed() && within {
+                ChartHoverStep::Update(read())
+            } else {
+                ChartHoverStep::Keep
+            }
+        }
+        PointerEventKind::Exit | PointerEventKind::Cancel => {
+            *touch_down = None;
+            ChartHoverStep::Update(None)
+        }
+        _ => ChartHoverStep::Keep,
+    }
+}
+
+fn step_chart_pointer(
+    event: &cranpose_ui::PointerEvent,
+    touch_down: &mut Option<Point>,
+    read: impl FnOnce() -> Option<ChartHover>,
+) -> ChartHoverStep {
+    if !event.source.supports_hover() {
+        return step_touch_chart_pointer(event, touch_down, read);
+    }
+    match event.kind {
+        PointerEventKind::Enter | PointerEventKind::Move | PointerEventKind::Down => {
+            ChartHoverStep::Update(read())
+        }
+        PointerEventKind::Exit | PointerEventKind::Cancel => ChartHoverStep::Update(None),
+        _ => ChartHoverStep::Keep,
+    }
+}
+
+// Reads the curves at a hover-capable pointer as it moves over the chart, or on
+// an unconsumed touch tap, and names the held curve in `focus` while no bars
+// are picked. Touch drags leave hover untouched so vertical scrolling starts no
+// tooltip or fade wave.
 fn chart_pointer(
     modifier: Modifier,
     focus: Focus,
@@ -233,22 +294,25 @@ fn chart_pointer(
     modifier.pointer_input((), move |scope: PointerInputScope| async move {
         scope
             .await_pointer_event_scope(|events| async move {
+                let mut touch_down: Option<Point> = None;
                 loop {
                     let event = events.await_pointer_event().await;
                     let (plotted, view) = latest.get_non_reactive();
-                    let reached = match event.kind {
-                        PointerEventKind::Enter
-                        | PointerEventKind::Move
-                        | PointerEventKind::Down => {
-                            let held = hover.get_non_reactive().and_then(|at| at.subject);
-                            view.read(&plotted, event.position, events.size(), held)
-                        }
-                        PointerEventKind::Exit => None,
-                        _ => continue,
+                    let read = || {
+                        let held = hover.get_non_reactive().and_then(|at| at.subject);
+                        view.read(&plotted, event.position, events.size(), held)
                     };
-                    hover.set(reached);
-                    if !view.picking {
-                        focus.hovered.set(reached.and_then(|at| at.subject));
+                    let ChartHoverStep::Update(reached) =
+                        step_chart_pointer(&event, &mut touch_down, read)
+                    else {
+                        continue;
+                    };
+                    if hover.get_non_reactive() != reached {
+                        hover.set(reached);
+                    }
+                    let next_hovered = reached.and_then(|at| at.subject);
+                    if !view.picking && focus.hovered.get_non_reactive() != next_hovered {
+                        focus.hovered.set(next_hovered);
                     }
                 }
             })

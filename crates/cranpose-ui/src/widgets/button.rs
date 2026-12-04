@@ -36,15 +36,17 @@ where
     F: FnMut() + 'static,
 {
     let on_click_rc: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(on_click));
-    let modifier = if let Some(interaction_source) = spec.interaction_source {
-        modifier.press_interaction_source(interaction_source)
-    } else {
-        modifier
-    };
-
-    modifier.clickable(move |_point| {
+    let on_click = move |_point| {
         (on_click_rc.borrow_mut())();
-    })
+    };
+    match spec.interaction_source {
+        Some(interaction_source) => modifier.clickable_with_source(
+            interaction_source,
+            crate::indication::current_indication(),
+            on_click,
+        ),
+        None => modifier.clickable(on_click),
+    }
 }
 
 /// Calls `on_click` after a click and places content inside a button container.

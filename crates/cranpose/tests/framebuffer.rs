@@ -800,7 +800,9 @@ fn mouse_click_and_button_routing_reach_content() {
     assert!(framebuffer.mouse_button_released(PointerButton::Primary));
     assert_eq!(clicks.get(), 1);
     assert!(framebuffer.tick(16_666_667));
-    assert_eq!(center(&mut framebuffer), [0, 255, 0, 255]);
+    // The mouse still hovers the clickable box, laying the default 10%-black
+    // hover indication over GREEN ([0, 255, 0, 255] -> [0, 229, 0, 255]).
+    assert_eq!(center(&mut framebuffer), [0, 229, 0, 255]);
 
     assert!(framebuffer.mouse_button_pressed(PointerButton::Secondary));
     assert!(framebuffer.mouse_button_released(PointerButton::Secondary));

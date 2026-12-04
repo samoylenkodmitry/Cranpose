@@ -895,22 +895,26 @@ fn clickable_and_press_source_inside_scroll_delay_indication_by_tap_delay() {
 
     // Inside a scrollable container, a drag past slop before TAP_INDICATION_DELAY_NANOS
     // scrolls without emitting any PressInteraction.
-    shell.pointer_pressed_at_position(100.0, 100.0);
+    let down_at = |shell: &AppShell<TestRenderer>, nanos: u64| {
+        let mut time = shell.exact_pointer_event_time(i64::try_from(nanos / 1_000_000).ok());
+        time.animation_time_nanos = nanos;
+        time
+    };
+    shell.pointer_pressed_at_position_event_time(100.0, 100.0, down_at(&shell, 100_000_000));
     assert!(
         !inside_pressed.get(),
         "press inside a scrollable container must wait for TapIndicationDelay"
     );
     assert_eq!(inside_last.get(), None);
-    shell.update_at_frame_time_nanos(100_000_000);
     shell.update_at_frame_time_nanos(148_000_000);
     assert!(
         !inside_pressed.get(),
         "press must stay hidden before TapIndicationDelay expires"
     );
     for step in 1..=5 {
-        shell.set_cursor_at_time(100.0, 100.0 - step as f32 * 10.0, Some(100 + step * 16));
+        shell.set_cursor_at_time(100.0, 100.0 - step as f32 * 10.0, Some(150 + step * 16));
     }
-    shell.pointer_released_at_position_time(100.0, 50.0, Some(200));
+    shell.pointer_released_at_position_time(100.0, 50.0, Some(240));
     shell.update_at_frame_time_nanos(300_000_000);
     assert!(scroll.value_non_reactive() > 30.0, "drag must scroll");
     assert_eq!(inside_clicks.get(), 0, "scroll must not click");
@@ -929,31 +933,146 @@ fn clickable_and_press_source_inside_scroll_delay_indication_by_tap_delay() {
     );
     shell.update_at_frame_time_nanos(316_000_000);
 
-    // Holding still past TAP_INDICATION_DELAY_NANOS shows the press, and releasing clicks.
-    shell.pointer_pressed_at_position(100.0, 100.0);
-    shell.update_at_frame_time_nanos(400_000_000);
-    assert!(!inside_pressed.get(), "still pending on anchor frame");
+    // Holding still past Down + TAP_INDICATION_DELAY_NANOS shows the press, and releasing clicks.
+    shell.pointer_pressed_at_position_event_time(100.0, 100.0, down_at(&shell, 400_000_000));
     shell.update_at_frame_time_nanos(400_000_000 + TAP_INDICATION_DELAY_NANOS / 2);
     assert!(!inside_pressed.get(), "still pending halfway through delay");
     shell.update_at_frame_time_nanos(400_000_000 + TAP_INDICATION_DELAY_NANOS);
     assert!(
         inside_pressed.get(),
-        "press must show once TapIndicationDelay elapses"
+        "press must show once TapIndicationDelay elapses from Down"
     );
     shell.pointer_released_at_position_time(100.0, 100.0, Some(520));
     assert_eq!(inside_clicks.get(), 1);
     assert!(!inside_pressed.get());
 
-    // A quick tap shorter than TAP_INDICATION_DELAY_NANOS still clicks and emits press+release.
-    shell.pointer_pressed_at_position(100.0, 100.0);
+    // A late first frame (150 ms after Down) shows the press on that first frame.
+    shell.pointer_pressed_at_position_event_time(100.0, 100.0, down_at(&shell, 600_000_000));
     assert!(!inside_pressed.get());
-    shell.pointer_released_at_position_time(100.0, 100.0, Some(540));
+    shell.update_at_frame_time_nanos(600_000_000 + TAP_INDICATION_DELAY_NANOS + 50_000_000);
+    assert!(
+        inside_pressed.get(),
+        "late first frame past Down + TapIndicationDelay must emit press immediately"
+    );
+    shell.pointer_released_at_position_time(100.0, 100.0, Some(770));
     assert_eq!(inside_clicks.get(), 2);
+    assert!(!inside_pressed.get());
+
+    // A quick tap shorter than TAP_INDICATION_DELAY_NANOS still clicks and emits press+release.
+    shell.pointer_pressed_at_position_event_time(100.0, 100.0, down_at(&shell, 800_000_000));
+    assert!(!inside_pressed.get());
+    shell.pointer_released_at_position_time(100.0, 100.0, Some(820));
+    assert_eq!(inside_clicks.get(), 3);
     assert!(!inside_pressed.get());
     assert!(matches!(
         inside_last.get(),
         Some(Interaction::Press(PressInteraction::Release(_)))
     ));
+}
+
+#[cranpose_ui::composable]
+fn button_strip(modifier: Modifier, source: MutableInteractionSource) {
+    cranpose_ui::Button(
+        modifier.size(Size::new(300.0, 60.0)),
+        cranpose_ui::ButtonSpec::new().interaction_source(source),
+        || {},
+        || {},
+    );
+}
+
+#[test]
+fn scroll_without_gestures_does_not_delay_child_press_and_button_uses_shared_delay() {
+    let slots: Rc<RefCell<[Option<MutableInteractionSource>; 3]>> =
+        Rc::new(RefCell::new([None, None, None]));
+    let out = Rc::clone(&slots);
+
+    let mut shell = AppShell::new(
+        TestRenderer::default(),
+        location_key(file!(), line!(), column!()),
+        move || {
+            let v_scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
+            let h_scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
+            let s_scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
+            let sources = [
+                rememberMutableInteractionSource(),
+                rememberMutableInteractionSource(),
+                rememberMutableInteractionSource(),
+            ];
+            *out.borrow_mut() = sources.map(Some);
+            Column(
+                Modifier::empty().fill_max_size(),
+                ColumnSpec::default(),
+                move || {
+                    Column(
+                        Modifier::empty()
+                            .size(Size::new(300.0, 60.0))
+                            .vertical_scroll_without_gestures(v_scroll, false),
+                        ColumnSpec::default(),
+                        move || button_strip(Modifier::empty(), sources[0]),
+                    );
+                    cranpose_ui::Row(
+                        Modifier::empty()
+                            .size(Size::new(300.0, 60.0))
+                            .horizontal_scroll_without_gestures(h_scroll, false),
+                        cranpose_ui::RowSpec::default(),
+                        move || button_strip(Modifier::empty(), sources[1]),
+                    );
+                    Column(
+                        Modifier::empty()
+                            .size(Size::new(300.0, 60.0))
+                            .vertical_scroll(s_scroll, false),
+                        ColumnSpec::default(),
+                        move || button_strip(Modifier::empty(), sources[2]),
+                    );
+                },
+            );
+        },
+    );
+    shell.set_viewport(320.0, 240.0);
+    shell.set_buffer_size(320, 240);
+    shell.update_at_frame_time_nanos(16_000_000);
+
+    let [v_pressed, h_pressed, s_pressed] = slots
+        .borrow()
+        .map(|slot| slot.unwrap().collectIsPressedAsState());
+
+    shell.set_pointer_source(PointerSource::Touch);
+    shell.pointer_pressed_at_position(100.0, 30.0);
+    assert!(
+        v_pressed.get(),
+        "vertical_scroll_without_gestures must not delay child press"
+    );
+    shell.pointer_released();
+
+    shell.pointer_pressed_at_position(100.0, 90.0);
+    assert!(
+        h_pressed.get(),
+        "horizontal_scroll_without_gestures must not delay child press"
+    );
+    shell.pointer_released();
+
+    let mut down = shell.exact_pointer_event_time(Some(100));
+    down.animation_time_nanos = 100_000_000;
+    shell.pointer_pressed_at_position_event_time(100.0, 150.0, down);
+    assert!(
+        !s_pressed.get(),
+        "Button inside vertical_scroll must delay touch press"
+    );
+    shell.update_at_frame_time_nanos(250_000_000);
+    assert!(
+        s_pressed.get(),
+        "Button with interaction_source must emit press on late first frame at Down + 150 ms"
+    );
+    shell.pointer_released();
+    assert!(!s_pressed.get());
+
+    shell.set_pointer_source(PointerSource::Mouse);
+    shell.pointer_pressed_at_position(100.0, 150.0);
+    assert!(
+        s_pressed.get(),
+        "mouse press on a Button inside vertical_scroll must show immediately"
+    );
+    shell.pointer_released();
 }
 
 #[test]

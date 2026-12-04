@@ -1,7 +1,10 @@
 use std::rc::Rc;
 
 use super::{Modifier, Point, SemanticsConfiguration, inspector_metadata};
-use crate::{Indication, indication::current_indication, modifier_nodes::ClickableElement};
+use crate::{
+    Indication, MutableInteractionSource, indication::current_indication,
+    modifier_nodes::ClickableElement,
+};
 
 impl Modifier {
     /// Make the component clickable.
@@ -27,6 +30,22 @@ impl Modifier {
         handler: impl Fn(Point) + 'static,
     ) -> Self {
         let element = ClickableElement::with_handler(Rc::new(handler)).indication(indication);
+        self.clickable_with_element(element)
+    }
+
+    pub(crate) fn clickable_with_source(
+        self,
+        interaction_source: MutableInteractionSource,
+        indication: Indication,
+        handler: impl Fn(Point) + 'static,
+    ) -> Self {
+        let element = ClickableElement::with_handler(Rc::new(handler))
+            .indication(indication)
+            .interaction_source(interaction_source);
+        self.clickable_with_element(element)
+    }
+
+    fn clickable_with_element(self, element: ClickableElement) -> Self {
         let modifier = Self::with_element(element).with_inspector_metadata(inspector_metadata(
             "clickable",
             |info| {
@@ -57,9 +76,9 @@ impl Modifier {
     }
 }
 
-/// What every control a pointer presses also gets: a reader's click, and a
-/// focus target with the keyboard ring, so Tab reaches it and Enter presses
-/// it.
+// What every control a pointer presses also gets: a reader's click, and a
+// focus target with the keyboard ring, so Tab reaches it and Enter presses
+// it.
 fn pressable(modifier: Modifier) -> Modifier {
     modifier
         .then(

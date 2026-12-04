@@ -37,6 +37,20 @@ impl FrameClock {
         self.with_frame_nanos_kind(FrameCallbackKind::Transient, callback)
     }
 
+    /// Runs `callback` once on the first frame whose monotonic animation timestamp reaches
+    /// `due_nanos`. Dropping or cancelling the returned registration before it runs cancels the
+    /// callback without per-frame re-registration.
+    pub fn at_frame_nanos(
+        &self,
+        due_nanos: u64,
+        callback: impl FnOnce(u64) + 'static,
+    ) -> FrameCallbackRegistration {
+        match self.runtime.register_frame_callback_at(due_nanos, callback) {
+            Some(id) => FrameCallbackRegistration::new(self.runtime.clone(), id),
+            None => FrameCallbackRegistration::inactive(self.runtime.clone()),
+        }
+    }
+
     /// Runs `callback` once on the next frame with the frame time in nanoseconds, for a long-lived
     /// loop that registers again after every frame. The callback does not count as animation work
     /// for `RuntimeHandle::has_transient_frame_callbacks`.
