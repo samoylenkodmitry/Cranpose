@@ -72,34 +72,40 @@ void main() {
     vec2 prev_view = vec2(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
     vec2 delta_view = vec2(0.0);
     if (prev_view.x > 0.02 && prev_view.x < 0.98 && prev_view.y > 0.02 && prev_view.y < 0.98) {
-        float sxx = 0.02;
-        float syy = 0.02;
-        float sxy = 0.0;
-        float sxt = 0.0;
-        float syt = 0.0;
-        for (int dy = -1; dy <= 1; dy++) {
-            for (int dx = -1; dx <= 1; dx++) {
-                vec2 off = vec2(float(dx), float(dy)) * flow_step;
-                vec2 cv = curr_view + off;
-                vec2 pv = prev_view + off;
-                float ic = sw_luma(texture(curr_pic, map_uv(cv)).rgb);
-                float ip = sw_luma(texture(prev_pic, map_uv(pv)).rgb);
-                float ix = 0.5 * (
-                    sw_luma(texture(prev_pic, map_uv(pv + vec2(flow_step.x, 0.0))).rgb) -
-                    sw_luma(texture(prev_pic, map_uv(pv - vec2(flow_step.x, 0.0))).rgb)
-                );
-                float iy = 0.5 * (
-                    sw_luma(texture(prev_pic, map_uv(pv + vec2(0.0, flow_step.y))).rgb) -
-                    sw_luma(texture(prev_pic, map_uv(pv - vec2(0.0, flow_step.y))).rgb)
-                );
-                float b = ip - ic;
-                sxx += ix * ix;
-                syy += iy * iy;
-                sxy += ix * iy;
-                sxt += ix * b;
-                syt += iy * b;
-            }
-        }
+        vec2 dx = vec2(flow_step.x, 0.0);
+        vec2 dy = vec2(0.0, flow_step.y);
+        float c0 = sw_luma(texture(curr_pic, map_uv(curr_view)).rgb);
+        float cl = sw_luma(texture(curr_pic, map_uv(curr_view - dx)).rgb);
+        float cr = sw_luma(texture(curr_pic, map_uv(curr_view + dx)).rgb);
+        float cu = sw_luma(texture(curr_pic, map_uv(curr_view - dy)).rgb);
+        float cd = sw_luma(texture(curr_pic, map_uv(curr_view + dy)).rgb);
+
+        float p00 = sw_luma(texture(prev_pic, map_uv(prev_view)).rgb);
+        float pl0 = sw_luma(texture(prev_pic, map_uv(prev_view - dx)).rgb);
+        float pr0 = sw_luma(texture(prev_pic, map_uv(prev_view + dx)).rgb);
+        float p0u = sw_luma(texture(prev_pic, map_uv(prev_view - dy)).rgb);
+        float p0d = sw_luma(texture(prev_pic, map_uv(prev_view + dy)).rgb);
+        float plu = sw_luma(texture(prev_pic, map_uv(prev_view - dx - dy)).rgb);
+        float pru = sw_luma(texture(prev_pic, map_uv(prev_view + dx - dy)).rgb);
+        float pld = sw_luma(texture(prev_pic, map_uv(prev_view - dx + dy)).rgb);
+        float prd = sw_luma(texture(prev_pic, map_uv(prev_view + dx + dy)).rgb);
+        float pl2 = sw_luma(texture(prev_pic, map_uv(prev_view - 2.0 * dx)).rgb);
+        float pr2 = sw_luma(texture(prev_pic, map_uv(prev_view + 2.0 * dx)).rgb);
+        float pu2 = sw_luma(texture(prev_pic, map_uv(prev_view - 2.0 * dy)).rgb);
+        float pd2 = sw_luma(texture(prev_pic, map_uv(prev_view + 2.0 * dy)).rgb);
+
+        float ix0 = 0.5 * (pr0 - pl0), iy0 = 0.5 * (p0d - p0u), b0 = p00 - c0;
+        float ixl = 0.5 * (p00 - pl2), iyl = 0.5 * (pld - plu), bl = pl0 - cl;
+        float ixr = 0.5 * (pr2 - p00), iyr = 0.5 * (prd - pru), br = pr0 - cr;
+        float ixu = 0.5 * (pru - plu), iyu = 0.5 * (p00 - pu2), bu = p0u - cu;
+        float ixd = 0.5 * (prd - pld), iyd = 0.5 * (pd2 - p00), bd = p0d - cd;
+
+        float sxx = 0.02 + ix0 * ix0 + ixl * ixl + ixr * ixr + ixu * ixu + ixd * ixd;
+        float syy = 0.02 + iy0 * iy0 + iyl * iyl + iyr * iyr + iyu * iyu + iyd * iyd;
+        float sxy = ix0 * iy0 + ixl * iyl + ixr * iyr + ixu * iyu + ixd * iyd;
+        float sxt = ix0 * b0 + ixl * bl + ixr * br + ixu * bu + ixd * bd;
+        float syt = iy0 * b0 + iyl * bl + iyr * br + iyu * bu + iyd * bd;
+
         float det = sxx * syy - sxy * sxy;
         if (det > 1e-5) {
             vec2 step_px = vec2(syy * sxt - sxy * syt, sxx * syt - sxy * sxt) / det;
