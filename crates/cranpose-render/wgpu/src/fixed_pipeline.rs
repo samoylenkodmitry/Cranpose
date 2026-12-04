@@ -11,10 +11,17 @@ use crate::{
     pipeline_recorder::PipelineRecorder,
 };
 
+/// One fixed render pipeline, named by a label no other fixed pipeline
+/// shares.
 pub(crate) struct FixedPipeline {
     resource: LazyGpuResource<wgpu::RenderPipeline>,
-    // Whether the loaded driver cache holds it: a draw builds it in its frame
-    // as a cache hit.
+    // Whether its build is queued on any lane, so warm-ups queue once.
+    queued: Cell<bool>,
+    // Whether its build has been queued on a demand/stand-in lane, so a
+    // warm-up still promotes ahead of heavy shaders when a frame needs it.
+    demanded: Cell<bool>,
+    /// Whether the loaded driver cache holds it: a draw builds it in its
+    /// frame as a cache hit.
     cached: Cell<bool>,
     drawn: Cell<bool>,
 }
@@ -22,14 +29,11 @@ pub(crate) struct FixedPipeline {
 fn demands_priority(lane: CompileLane) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        matches!(
-            lane,
-            CompileLane::StandIn | CompileLane::Required | CompileLane::Demanded
-        )
+        matches!(lane, CompileLane::StandIn | CompileLane::Demanded)
     }
     #[cfg(target_arch = "wasm32")]
     {
-        matches!(lane, CompileLane::Required | CompileLane::Demanded)
+        matches!(lane, CompileLane::Demanded)
     }
 }
 
@@ -37,6 +41,8 @@ impl FixedPipeline {
     pub(crate) fn new(label: &'static str) -> Self {
         Self {
             resource: LazyGpuResource::new(label),
+            queued: Cell::new(false),
+            demanded: Cell::new(false),
             cached: Cell::new(false),
             drawn: Cell::new(false),
         }
@@ -56,6 +62,10 @@ impl FixedPipeline {
         self.resource.for_draw(recorder, backend, create)
     }
 
+    /// The pipeline for a draw, or `None` while it compiles: a missing one
+    /// is queued on the demand lane, and the draw is left out until it
+    /// lands. It is built here when the loaded driver cache holds it or
+    /// nothing else can build it. The first draw is noted with `recorder`.
     pub(crate) fn when_ready<J>(
         &self,
         recorder: &PipelineRecorder,
@@ -69,26 +79,24 @@ impl FixedPipeline {
         if !self.drawn.replace(true) {
             recorder.note_fixed(self.resource.label(), recorder.in_first_screen());
         }
-        let waits = compiler.is_active() || backend != wgpu::Backend::Gl;
         if let Some(pipeline) = self.resource.get() {
-            return (!waits || pipeline.await_ready()).then_some(pipeline);
+            return pipeline.await_ready().then_some(pipeline);
         }
         if self.cached.get() || !compiler.is_active() {
             let pipeline = self.resource.for_draw(recorder, backend, || job()());
-            return (!waits || pipeline.await_ready()).then_some(pipeline);
+            return pipeline.await_ready().then_some(pipeline);
         }
-        self.resource
-            .queue_lazy(compiler, CompileLane::Required, backend, job);
+        self.queue(compiler, CompileLane::Demanded, backend, job());
         None
     }
 
-    // The pipeline when it is built and ready to draw without stalling.
+    /// The pipeline when it is built and ready to draw without stalling.
     pub(crate) fn built(&self) -> Option<&wgpu::RenderPipeline> {
         self.resource.get().filter(|pipeline| pipeline.is_ready())
     }
 
-    // Queues the build on `lane` unless it is already built or queued at equal
-    // or higher priority.
+    /// Queues the build on `lane` unless it is already built or queued at
+    /// equal or higher priority.
     pub(crate) fn queue(
         &self,
         compiler: &PipelineCompiler,
@@ -96,16 +104,26 @@ impl FixedPipeline {
         backend: wgpu::Backend,
         create: impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
     ) {
-        if !demands_priority(lane) && self.resource.is_demand_queued() {
+        if self.resource.get().is_some() {
             return;
         }
-        self.resource.queue(compiler, lane, backend, create);
+        let should_queue = if demands_priority(lane) {
+            self.queued.set(true);
+            !self.demanded.replace(true)
+        } else {
+            !self.queued.replace(true)
+        };
+        if should_queue {
+            self.resource.queue(compiler, lane, backend, create);
+        }
     }
 
-    // Builds the pipeline, which `job` makes, on `lane` ahead of its first
-    // draw unless it is built, queued or in the loaded driver cache, or the
-    // compiler builds nothing ahead (see `PipelineCompiler::builds_ahead`).
-    // Returns the pending handle while it is still to land.
+    /// Builds the pipeline, which `job` makes, on `lane` ahead of its first
+    /// draw unless it is built, queued or in the loaded driver cache, or the
+    /// compiler builds nothing ahead (see [`PipelineCompiler::builds_ahead`]).
+    /// A pass asks for every pipeline it is about to draw with, so the
+    /// missing ones compile side by side. The pipeline while it is still to
+    /// land, for a caller that waits for it.
     pub(crate) fn prefetch<J>(
         &self,
         lane: CompileLane,
@@ -119,18 +137,21 @@ impl FixedPipeline {
         if !compiler.builds_ahead() || self.resource.get().is_some() || self.cached.get() {
             return None;
         }
-        if !demands_priority(lane) && self.resource.is_demand_queued() {
-            return Some(self.resource.pending());
+        let already = if demands_priority(lane) {
+            self.demanded.get()
+        } else {
+            self.queued.get()
+        };
+        if !already {
+            self.queue(compiler, lane, backend, job());
         }
-        self.resource.queue_lazy(compiler, lane, backend, job);
         Some(self.resource.pending())
     }
 
-    // Whether the pipeline is built; when it is not, its build, which `job`
-    // makes, is queued on the demand lane.
+    /// Whether the pipeline is built; when it is not, its build, which
+    /// `job` makes, is queued on the demand lane.
     pub(crate) fn ready_or_queue<J>(
         &self,
-        lane: CompileLane,
         compiler: &PipelineCompiler,
         backend: wgpu::Backend,
         job: impl FnOnce() -> J,
@@ -139,14 +160,13 @@ impl FixedPipeline {
         J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
     {
         if let Some(pipeline) = self.resource.get() {
-            return (!compiler.is_active() && backend == wgpu::Backend::Gl)
-                || pipeline.await_ready();
+            return pipeline.await_ready();
         }
         if self.cached.get() {
             return true;
         }
         if compiler.is_active() {
-            self.resource.queue_lazy(compiler, lane, backend, job);
+            self.queue(compiler, CompileLane::Demanded, backend, job());
             return false;
         }
         #[cfg(target_arch = "wasm32")]

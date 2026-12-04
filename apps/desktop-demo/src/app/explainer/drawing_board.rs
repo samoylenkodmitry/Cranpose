@@ -162,19 +162,15 @@ pub(super) fn flat_copy(figure: &Figure, node: Size, progress: f32) -> MeshSurfa
         finder,
         plan.margin + (40.0 + (12.0 - 40.0) * close_in) * u,
     ]);
+    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
     MeshSurface {
         mesh: Arc::new(mesh),
         transform: world_to_scene(node),
         material: Material::Shaded(Shaded {
-            shader: shader(),
+            shader: Arc::clone(SHADER.get_or_init(|| Arc::from(FACE_WGSL))),
             params,
         }),
         casts_shadow: false,
         solid: true,
     }
-}
-
-pub(super) fn shader() -> Arc<str> {
-    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
-    Arc::clone(SHADER.get_or_init(|| Arc::from(FACE_WGSL)))
 }

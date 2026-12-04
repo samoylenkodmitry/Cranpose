@@ -51,8 +51,6 @@ pub(crate) struct GpuRendererInit {
     pub(crate) renderer_epoch: u64,
     pub(crate) pipeline_compilation: crate::pipeline_compiler::PipelineCompilation,
     pub(crate) device_errors: Arc<crate::device_error_sentry::DeviceErrorSentry>,
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) pending_build_work: crate::PendingBuildWork,
 }
 
 impl GpuTarget {
@@ -80,7 +78,6 @@ impl GpuTarget {
         pipeline_compilation: crate::pipeline_compiler::PipelineCompilation,
         on_device_lost: Option<crate::DeviceLostHandler>,
         atlas_viewport: AtlasViewportConfig,
-        #[cfg(target_arch = "wasm32")] pending_build_work: crate::PendingBuildWork,
     ) -> GpuRendererInit {
         let pipeline_compilation = if crate::host_gl::on_host_gl_context(&self.device) {
             crate::pipeline_compiler::PipelineCompilation::Inline
@@ -96,8 +93,6 @@ impl GpuTarget {
             atlas_viewport,
             renderer_epoch,
             pipeline_compilation,
-            #[cfg(target_arch = "wasm32")]
-            pending_build_work,
         }
     }
 }

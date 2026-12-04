@@ -1161,6 +1161,7 @@ impl EffectRenderer {
     /// Queues on the warm-up lane the composites most screens with layers
     /// draw with: blits of either sampling and the projective blit of whole
     /// texels, without a depth buffer.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn warm_composites(&self, device: &wgpu::Device) {
         for sampling in [false, true] {
             let variant = CompositeVariant::new(sampling, PassDepth::Off);
@@ -1219,6 +1220,25 @@ impl EffectRenderer {
                 resource,
                 crate::pending_pipelines::PendingKind::Other,
             ));
+    }
+
+    pub(crate) fn clear_skipped_pending(&self) {
+        self.skipped.pending.borrow_mut().clear();
+    }
+
+    pub(crate) fn skipped_pending_len(&self) -> usize {
+        self.skipped.pending.borrow().len()
+    }
+
+    pub(crate) fn extend_skipped_pending_since(
+        &self,
+        start: usize,
+        out: &mut smallvec::SmallVec<[crate::pending_pipelines::PendingPipeline; 2]>,
+    ) {
+        let pending = self.skipped.pending.borrow();
+        if let Some(slice) = pending.get(start..) {
+            out.extend(slice.iter().cloned());
+        }
     }
 
     /// Whether a composite was left out since the last call because its
@@ -2507,12 +2527,7 @@ impl EffectRenderer {
         let (blit, _, _) = self.blit_pipeline_target(draw.blend_mode, draw.variant);
         let job = || self.blit_pipeline_job(device, draw.blend_mode, draw.variant);
         let own = matches!(draw.blend_mode, BlendMode::Src | BlendMode::DstOut)
-            || blit.ready_or_queue(
-                CompileLane::Required,
-                &self.compiler,
-                self.adapter_backend,
-                job,
-            );
+            || blit.ready_or_queue(&self.compiler, self.adapter_backend, job);
         (!own).then(|| {
             (
                 draw.texture_bind_group,
@@ -2536,12 +2551,7 @@ impl EffectRenderer {
         let (pipeline, _, _) = self.projective_pipeline_target(draw.blend_mode, draw.variant);
         let job = || self.projective_pipeline_job(device, draw.blend_mode, draw.variant);
         let own = matches!(draw.blend_mode, BlendMode::Src | BlendMode::DstOut)
-            || pipeline.ready_or_queue(
-                CompileLane::Required,
-                &self.compiler,
-                self.adapter_backend,
-                job,
-            );
+            || pipeline.ready_or_queue(&self.compiler, self.adapter_backend, job);
         (!own).then(|| {
             (
                 draw.texture_bind_group,

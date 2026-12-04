@@ -2,7 +2,7 @@
 // scene's camera shows the plane z = 0 at its own size, as a flat page
 // shows it, so a composable laid on that plane lands where layout put it.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use cranpose_core::remember;
 use cranpose_ui::{
@@ -22,12 +22,6 @@ pub(super) const STAGE_LIGHT: Light = Light {
     shadows: true,
     size: 0.45,
 };
-
-// Shares one `Arc<str>` for a section's WGSL source across its material
-// builder and ahead-of-visibility warm-up requests.
-pub(super) fn shared_shader(cell: &OnceLock<Arc<str>>, source: &str) -> Arc<str> {
-    Arc::clone(cell.get_or_init(|| Arc::from(source)))
-}
 
 // The camera that shows the plane z = 0 over `size`, from in front.
 pub(super) fn stage_camera(size: Size) -> Camera {

@@ -1,20 +1,15 @@
+use std::collections::VecDeque;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{
     Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
-    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::{self, Receiver, Sender},
 };
-
-mod queues;
-#[cfg(target_arch = "wasm32")]
-use queues::MAX_QUEUED_WARM_UPS;
-pub(crate) use queues::{DemandSlot, QueuedDemand, QueuedWarmUp};
-use queues::{Job, Queues, WorkerRole};
 
 use crate::frame_packet::SceneMotion;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-static JOBS_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+static JOBS_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[doc(hidden)]
@@ -165,6 +160,11 @@ fn warm_up_threads(backend: wgpu::Backend) -> usize {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+type Job = Box<dyn FnOnce() + Send + 'static>;
+#[cfg(target_arch = "wasm32")]
+type Job = Box<dyn FnOnce()>;
+
 /// What a value crossing to the compiler threads must be: `Send` where
 /// those threads exist, nothing on the web, where wgpu handles are single-threaded
 /// and the compiler runs nothing.
@@ -197,9 +197,6 @@ pub(crate) enum CompileLane {
     // hold the first frame.
     #[cfg(not(target_arch = "wasm32"))]
     StandIn,
-    /// A pipeline required before the visible frame can present (3D scene
-    /// pipelines on all platforms, and base 2D/composite pipelines on WebGL2).
-    Required,
     /// A frame drew without this pipeline, with a stand-in, a placeholder or
     /// fallback triangles, or left its draw out, until it is ready.
     Demanded,
@@ -227,28 +224,8 @@ pub(crate) struct PipelineCompiler {
     #[cfg(not(target_arch = "wasm32"))]
     workers: Option<Arc<Workers>>,
     #[cfg(target_arch = "wasm32")]
-    frame: std::rc::Rc<std::cell::Cell<u64>>,
-    #[cfg(target_arch = "wasm32")]
-    required_jobs: std::rc::Rc<std::cell::Cell<usize>>,
-    #[cfg(target_arch = "wasm32")]
-    demanded_jobs: std::rc::Rc<std::cell::Cell<usize>>,
-    #[cfg(target_arch = "wasm32")]
-    warm_up_jobs: std::rc::Rc<std::cell::Cell<usize>>,
-    #[cfg(target_arch = "wasm32")]
-    last_motion: std::rc::Rc<std::cell::Cell<SceneMotion>>,
-    #[cfg(target_arch = "wasm32")]
-    unread_link: std::rc::Rc<std::cell::Cell<bool>>,
-    #[cfg(target_arch = "wasm32")]
-    unread_link_was_demanded: std::rc::Rc<std::cell::Cell<bool>>,
-    #[cfg(target_arch = "wasm32")]
-    holding_frame: std::rc::Rc<std::cell::Cell<bool>>,
-    #[cfg(target_arch = "wasm32")]
-    has_wanted_shapes: std::rc::Rc<std::cell::Cell<bool>>,
-    #[cfg(target_arch = "wasm32")]
-    pending_work: PendingBuildWork,
-    #[cfg(target_arch = "wasm32")]
     first_frame: std::rc::Rc<FirstFrame>,
-    // On WebGL, the builds paced outside frames (see `paced`), and on
+    // On WebGL, the builds that link one a frame (see `paced`), and on
     // WebGPU the warm-ups built in idle periods, shared by every handle, and
     // how this handle builds.
     #[cfg(target_arch = "wasm32")]
@@ -270,18 +247,80 @@ pub(crate) struct PipelineCompiler {
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod web_pacing;
+#[cfg(test)]
+pub(crate) use web_pacing::MOVING_FRAMES_PER_BUILD;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) use web_pacing::PacedLanding;
 #[cfg(target_arch = "wasm32")]
-pub use web_pacing::PendingBuildWork;
-#[cfg(target_arch = "wasm32")]
 use web_pacing::{BackgroundWarmUps, FirstFrame, WebBuilds};
-#[cfg(target_arch = "wasm32")]
-pub(crate) use web_pacing::{FrameHold, ShapeWant, has_build_budget};
-#[cfg(test)]
-pub(crate) use web_pacing::{
-    MOVING_FOLLOWUP_FRAMES, MOVING_FRAMES_PER_ASYNC_BUILD, MOVING_FRAMES_PER_BUILD,
-};
+
+/// The jobs waiting for a compiler thread, or on WebGL for a frame's end, per lane.
+#[derive(Default)]
+struct Queues {
+    #[cfg(not(target_arch = "wasm32"))]
+    stand_ins: VecDeque<Job>,
+    // The stand-ins queued or building.
+    #[cfg(not(target_arch = "wasm32"))]
+    stand_ins_pending: usize,
+    demanded: VecDeque<Job>,
+    warm_up: VecDeque<Job>,
+    /// Set by the last handle: the threads start nothing more.
+    #[cfg(not(target_arch = "wasm32"))]
+    closed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WorkerRole {
+    // Only demanded pipelines (never warm-ups).
+    DemandedOnly,
+    // Warm-ups, plus demanded pipelines when `spread` is enabled.
+    #[cfg(not(target_arch = "wasm32"))]
+    WarmUp,
+    // Sole background compiler thread: demanded first (regardless of `spread`),
+    // then warm-ups.
+    Single,
+}
+
+impl Queues {
+    fn push(&mut self, lane: CompileLane, job: Job) {
+        match lane {
+            #[cfg(not(target_arch = "wasm32"))]
+            CompileLane::StandIn => self.stand_ins.push_back(job),
+            CompileLane::Demanded => self.demanded.push_back(job),
+            CompileLane::WarmUp | CompileLane::Later => self.warm_up.push_back(job),
+        }
+    }
+
+    // The next job a worker with `role` starts; a warm-up thread takes demanded
+    // jobs only when `spread`.
+    fn next(
+        &mut self,
+        role: WorkerRole,
+        #[cfg_attr(
+            target_arch = "wasm32",
+            expect(unused_variables, reason = "wasm pacing never splits warm-up workers")
+        )]
+        spread: bool,
+    ) -> Option<Job> {
+        match role {
+            WorkerRole::DemandedOnly => self.demanded.pop_front(),
+            #[cfg(not(target_arch = "wasm32"))]
+            WorkerRole::WarmUp => {
+                let demanded = spread.then(|| self.demanded.pop_front()).flatten();
+                demanded.or_else(|| self.warm_up.pop_front())
+            }
+            WorkerRole::Single => self
+                .demanded
+                .pop_front()
+                .or_else(|| self.warm_up.pop_front()),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn is_empty(&self) -> bool {
+        self.demanded.is_empty() && self.warm_up.is_empty()
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
@@ -291,11 +330,6 @@ struct Pool {
     /// Whether the warm-up threads take demanded jobs; set outside the
     /// lock, read under it.
     spread: AtomicBool,
-    // Monotonic frame counter advanced only when demanded jobs are pending.
-    active_frame: AtomicU64,
-    // Mirror of `queues.demanded.len()` so `end_frame` skips atomic increments
-    // and locks when nothing is pending.
-    demanded_pending: AtomicUsize,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -315,7 +349,7 @@ impl Pool {
 
     // Waits for the next job a worker with `role` starts; `None` once the pool
     // is closed.
-    fn take(&self, role: WorkerRole, landing: &Landing) -> Option<Job> {
+    fn take(&self, role: WorkerRole) -> Option<Job> {
         let mut queues = self.queues();
         loop {
             if queues.closed {
@@ -324,24 +358,10 @@ impl Pool {
             if let Some(job) = queues.stand_ins.pop_front() {
                 return Some(job);
             }
-            if queues.stand_ins_pending == 0 {
-                let active_frame = self.active_frame.load(Ordering::Relaxed);
-                let effective = match role {
-                    WorkerRole::WarmUp if self.spread.load(Ordering::Acquire) => WorkerRole::Single,
-                    role => role,
-                };
-                let (next, dropped) = queues.next(effective, active_frame);
-                self.demanded_pending.store(
-                    queues.required.len() + queues.demanded.len(),
-                    Ordering::Relaxed,
-                );
-                if dropped > 0 {
-                    landing.queued.fetch_sub(dropped as u64, Ordering::AcqRel);
-                    note_jobs_skipped(dropped);
-                }
-                if let Some((job, _)) = next {
-                    return Some(job);
-                }
+            if queues.stand_ins_pending == 0
+                && let Some(job) = queues.next(role, self.spread.load(Ordering::Acquire))
+            {
+                return Some(job);
             }
             queues = self
                 .queued
@@ -369,7 +389,6 @@ struct Workers {
     /// The jobs on [`CompileLane::Later`] the drawing frame holds. Behind a
     /// mutex only so the handle is `Sync`; only the drawing thread takes it.
     later: Mutex<Vec<Job>>,
-    later_pending: AtomicBool,
     /// Each thread says here that it has ended. Behind a mutex only so the
     /// handle is `Sync`; the last handle reads it without locking.
     finished: Mutex<Receiver<()>>,
@@ -383,15 +402,12 @@ impl Drop for Workers {
         let (skipped_queued, skipped) = {
             let mut queues = self.pool.queues();
             queues.closed = true;
-            let skipped_queued = queues.stand_ins.len()
-                + queues.required.len()
-                + queues.demanded.len()
-                + queues.warm_up.len();
+            let skipped_queued =
+                queues.stand_ins.len() + queues.demanded.len() + queues.warm_up.len();
             (
                 skipped_queued,
                 (
                     std::mem::take(&mut queues.stand_ins),
-                    std::mem::take(&mut queues.required),
                     std::mem::take(&mut queues.demanded),
                     std::mem::take(&mut queues.warm_up),
                     std::mem::take(self.later.get_mut().unwrap_or_else(PoisonError::into_inner)),
@@ -434,7 +450,7 @@ fn spawn_thread(
         .name(name.into())
         .spawn(move || {
             crate::render::mark_thread_off_frame();
-            while let Some(job) = pool.take(role, &landing) {
+            while let Some(job) = pool.take(role) {
                 let _in_flight = FinishInFlight;
                 crate::apple_pool::drain_after(job);
                 landing.after_build();
@@ -466,29 +482,6 @@ impl PipelineCompiler {
         }
     }
 
-    pub(crate) fn for_renderer(
-        compilation: PipelineCompilation,
-        backend: wgpu::Backend,
-        #[cfg_attr(
-            not(target_arch = "wasm32"),
-            expect(unused_variables, reason = "only web paces against device capability")
-        )]
-        device: &wgpu::Device,
-        #[cfg(target_arch = "wasm32")] pending_work: PendingBuildWork,
-    ) -> Self {
-        let compiler = Self::for_compilation(compilation, backend);
-        #[cfg(target_arch = "wasm32")]
-        let compiler = {
-            let compiler = compiler.with_pending_work(pending_work);
-            if backend == wgpu::Backend::Gl {
-                compiler.paced(backend, device)
-            } else {
-                compiler
-            }
-        };
-        compiler
-    }
-
     /// A compiler that runs nothing: every resource compiles where it is
     /// first needed.
     pub(crate) fn inactive() -> Self {
@@ -511,7 +504,6 @@ impl PipelineCompiler {
             let mut workers = Workers {
                 pool: Arc::default(),
                 later: Mutex::default(),
-                later_pending: AtomicBool::new(false),
                 finished: Mutex::new(finished),
                 threads: 0,
                 landing: Arc::default(),
@@ -618,18 +610,6 @@ impl PipelineCompiler {
     // on the demo's tab bar created ten glass pipelines, which compiled in
     // 1.9-2.9 s, and the lens flew without its glass meanwhile. Elsewhere it
     // is this compiler.
-    #[cfg(target_arch = "wasm32")]
-    fn paced_web_builds(backend: wgpu::Backend, device: &wgpu::Device) -> WebBuilds {
-        match backend {
-            wgpu::Backend::Gl => WebBuilds::Paced,
-            wgpu::Backend::BrowserWebGpu if device.serializes_background_compiles() => {
-                WebBuilds::Paced
-            }
-            wgpu::Backend::BrowserWebGpu => WebBuilds::WarmsInBackground,
-            _ => WebBuilds::AtFirstUse,
-        }
-    }
-
     #[cfg_attr(
         not(target_arch = "wasm32"),
         expect(unused_variables, reason = "native builds compile on threads")
@@ -637,7 +617,14 @@ impl PipelineCompiler {
     pub(crate) fn paced(&self, backend: wgpu::Backend, device: &wgpu::Device) -> Self {
         #[cfg(target_arch = "wasm32")]
         {
-            let builds = Self::paced_web_builds(backend, device);
+            let builds = match backend {
+                wgpu::Backend::Gl => WebBuilds::Paced,
+                wgpu::Backend::BrowserWebGpu if device.serializes_background_compiles() => {
+                    WebBuilds::Paced
+                }
+                wgpu::Backend::BrowserWebGpu => WebBuilds::WarmsInBackground,
+                _ => WebBuilds::AtFirstUse,
+            };
             if builds != WebBuilds::AtFirstUse {
                 return Self {
                     builds,
@@ -662,14 +649,6 @@ impl PipelineCompiler {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn with_pending_work(self, pending_work: PendingBuildWork) -> Self {
-        Self {
-            pending_work,
-            ..self
-        }
-    }
-
     // On WebGPU, queues `make`, which makes a warm-up's shader module, to
     // run in the page's idle periods ahead of the warm-ups.
     #[cfg(target_arch = "wasm32")]
@@ -679,7 +658,6 @@ impl PipelineCompiler {
                 .modules
                 .borrow_mut()
                 .push_back(Box::new(make));
-            self.refresh_pending_work(None);
         }
     }
 
@@ -698,23 +676,9 @@ impl PipelineCompiler {
         self.first_frame.drawing.set(true);
     }
 
-    pub(crate) fn current_frame(&self) -> u64 {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.workers
-                .as_ref()
-                .map_or(1, |w| w.pool.active_frame.load(Ordering::Relaxed) + 1)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.frame.get().wrapping_add(1)
-        }
-    }
-
-    // Ends the drawing frame: on native threads flushes `CompileLane::Later`
-    // behind warm-ups; on the web records `scene_motion` without running any
-    // compiles or link reads inside frame execution. Does zero atomic writes or
-    // queue scans when nothing is pending.
+    /// Ends the drawing frame: queues the jobs it held on [`CompileLane::Later`] behind the
+    /// warm-ups, or on the web runs the jobs a first frame held, and on paced web backends the
+    /// next one waiting as the frame's `scene_motion` allows (see [`Self::paced`]).
     #[cfg_attr(
         not(target_arch = "wasm32"),
         expect(unused_variables, reason = "threads build ahead whatever the frame")
@@ -722,36 +686,18 @@ impl PipelineCompiler {
     pub(crate) fn end_frame(&self, scene_motion: SceneMotion, device: &wgpu::Device) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(workers) = self.workers.as_ref() {
-            if workers.pool.demanded_pending.load(Ordering::Relaxed) > 0 {
-                workers.pool.active_frame.fetch_add(1, Ordering::Relaxed);
-            }
-            if !workers.later_pending.load(Ordering::Acquire)
-                || !workers.later_pending.swap(false, Ordering::AcqRel)
-            {
-                return;
-            }
             let mut later = workers.later.lock().unwrap_or_else(PoisonError::into_inner);
             if later.is_empty() {
                 return;
             }
-            let active_frame = workers.pool.active_frame.load(Ordering::Relaxed);
-            let mut queues = workers.pool.queues();
-            let mut queued = 0_usize;
-            let mut dropped = 0_usize;
-            for job in later.drain(..) {
-                dropped += queues.push_with_demand(CompileLane::WarmUp, job, None, active_frame);
-                queued += 1;
-            }
-            drop(queues);
+            let count = later.len();
+            workers
+                .landing
+                .queued
+                .fetch_add(count as u64, Ordering::AcqRel);
+            note_jobs_queued(count);
+            workers.pool.queues().warm_up.extend(later.drain(..));
             drop(later);
-            let net = queued.saturating_sub(dropped);
-            if net > 0 {
-                workers
-                    .landing
-                    .queued
-                    .fetch_add(net as u64, Ordering::AcqRel);
-                note_jobs_queued(net);
-            }
             workers.pool.queued.notify_all();
         }
         #[cfg(target_arch = "wasm32")]
@@ -801,58 +747,6 @@ impl PipelineCompiler {
     /// has shown whole yet. An inactive compiler drops it, and the
     /// caller compiles at first use as before.
     pub(crate) fn enqueue(&self, lane: CompileLane, job: impl FnOnce() + CompilerSend + 'static) {
-        self.enqueue_with_demand(lane, None, job);
-    }
-
-    pub(crate) fn promote_required(&self, slot: &DemandSlot) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(workers) = self.workers.as_ref() {
-            let active_frame = workers.pool.active_frame.load(Ordering::Relaxed);
-            let mut queues = workers.pool.queues();
-            if queues.promote_to_required(slot, active_frame) {
-                workers.pool.demanded_pending.store(
-                    queues.required.len() + queues.demanded.len(),
-                    Ordering::Relaxed,
-                );
-                drop(queues);
-                workers.pool.queued.notify_all();
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        if self.builds == WebBuilds::Paced {
-            let active_frame = self.frame.get();
-            let mut queues = self.paced.borrow_mut();
-            if queues.promote_to_required(slot, active_frame) {
-                self.required_jobs.set(queues.required.len());
-                self.demanded_jobs.set(queues.demanded.len());
-                drop(queues);
-                self.refresh_pending_work(None);
-            }
-        }
-    }
-
-    pub(crate) fn enqueue_required(
-        &self,
-        demand: QueuedDemand,
-        job: impl FnOnce() + CompilerSend + 'static,
-    ) {
-        self.enqueue_with_demand(CompileLane::Required, Some(demand), job);
-    }
-
-    pub(crate) fn enqueue_demanded(
-        &self,
-        demand: QueuedDemand,
-        job: impl FnOnce() + CompilerSend + 'static,
-    ) {
-        self.enqueue_with_demand(CompileLane::Demanded, Some(demand), job);
-    }
-
-    fn enqueue_with_demand(
-        &self,
-        lane: CompileLane,
-        demand: Option<QueuedDemand>,
-        job: impl FnOnce() + CompilerSend + 'static,
-    ) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(workers) = self.workers.as_ref() {
             if lane == CompileLane::Later {
@@ -861,9 +755,10 @@ impl PipelineCompiler {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(Box::new(job));
-                workers.later_pending.store(true, Ordering::Release);
                 return;
             }
+            workers.landing.queued.fetch_add(1, Ordering::AcqRel);
+            note_jobs_queued(1);
             let job: Job = if lane == CompileLane::StandIn {
                 let landed = StandInLanded(Arc::clone(&workers.pool));
                 Box::new(move || {
@@ -873,58 +768,29 @@ impl PipelineCompiler {
             } else {
                 Box::new(job)
             };
-            let active_frame = workers.pool.active_frame.load(Ordering::Relaxed);
             let mut queues = workers.pool.queues();
             if lane == CompileLane::StandIn {
                 queues.stand_ins_pending += 1;
             }
-            let dropped = queues.push_with_demand(lane, job, demand, active_frame);
-            workers.pool.demanded_pending.store(
-                queues.required.len() + queues.demanded.len(),
-                Ordering::Relaxed,
-            );
+            queues.push(lane, job);
             drop(queues);
-            if dropped == 0 {
-                workers.landing.queued.fetch_add(1, Ordering::AcqRel);
-                note_jobs_queued(1);
-            } else if dropped > 1 {
-                let excess = dropped - 1;
-                workers
-                    .landing
-                    .queued
-                    .fetch_sub(excess as u64, Ordering::AcqRel);
-                note_jobs_skipped(excess);
-            }
             // A warm-up wakes every thread: the one taking only demanded
             // jobs may be the one woken, and it would leave the job queued.
             workers.pool.queued.notify_all();
         }
         #[cfg(target_arch = "wasm32")]
         match self.builds {
-            WebBuilds::Paced => {
-                let active_frame = self.frame.get();
-                let mut queues = self.paced.borrow_mut();
-                queues.push_with_demand(lane, Box::new(job), demand, active_frame);
-                self.required_jobs.set(queues.required.len());
-                self.demanded_jobs.set(queues.demanded.len());
-                self.warm_up_jobs.set(queues.warm_up.len());
-                drop(queues);
-                self.refresh_pending_work(None);
-            }
+            WebBuilds::Paced => self.paced.borrow_mut().push(lane, Box::new(job)),
             _ if self.first_frame.drawing.get() => {
                 self.first_frame.held.borrow_mut().push(Box::new(job));
-                self.refresh_pending_work(None);
             }
             WebBuilds::WarmsInBackground if lane == CompileLane::WarmUp => {
-                let mut jobs = self.background_warm_ups.jobs.borrow_mut();
-                if jobs.len() >= MAX_QUEUED_WARM_UPS {
-                    drop(jobs.pop_front());
-                }
-                jobs.push_back(Box::new(job));
-                drop(jobs);
-                self.refresh_pending_work(None);
+                self.background_warm_ups
+                    .jobs
+                    .borrow_mut()
+                    .push_back(Box::new(job));
             }
-            WebBuilds::WarmsInBackground | WebBuilds::AtFirstUse => drop((lane, demand, job)),
+            WebBuilds::WarmsInBackground | WebBuilds::AtFirstUse => drop((lane, job)),
         }
     }
 }

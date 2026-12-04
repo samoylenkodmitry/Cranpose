@@ -66,11 +66,12 @@ pub(super) fn Cord(
                     along[print_words],
                     along[board_words],
                 ]);
+                static SHADER: OnceLock<Arc<str>> = OnceLock::new();
                 MeshSurface {
                     mesh: Arc::new(mesh),
                     transform: world_to_scene(node),
                     material: Material::Shaded(Shaded {
-                        shader: shader(),
+                        shader: Arc::clone(SHADER.get_or_init(|| Arc::from(CORD_WGSL))),
                         params,
                     }),
                     casts_shadow: true,
@@ -293,9 +294,4 @@ fn tube(points: &[Vec3], radius: f32) -> (Mesh, Vec<f32>) {
     )
     .expect("a whole tube");
     (mesh, along)
-}
-
-pub(super) fn shader() -> Arc<str> {
-    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
-    Arc::clone(SHADER.get_or_init(|| Arc::from(CORD_WGSL)))
 }

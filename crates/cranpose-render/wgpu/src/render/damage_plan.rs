@@ -615,9 +615,6 @@ impl GpuRenderer {
         stand_ins_at_start: crate::frame::StandInMark,
     ) -> Option<HeldWindow> {
         let plan = plan?;
-        if self.pipelines.is_holding_frame() {
-            return None;
-        }
         if plan.keeps_stand_ins() {
             self.pipelines.await_landing_over_stand_ins();
         }

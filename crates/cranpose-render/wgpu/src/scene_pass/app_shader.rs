@@ -1,7 +1,10 @@
 // The pipelines of the app shaders a scene draws with: volumes' and shaded
 // surfaces'.
 
-use std::sync::{Arc, Weak};
+use std::{
+    cell::Cell,
+    sync::{Arc, Weak},
+};
 
 use cranpose_ui_graphics::space::Multisample;
 
@@ -83,39 +86,21 @@ pub(super) fn kept_shader_index<const N: usize>(
 // does not build.
 pub(crate) struct ShaderPipeline {
     resource: LazyGpuResource<Option<wgpu::RenderPipeline>>,
+    // Whether its build is queued, so it is queued once.
+    queued: Cell<bool>,
 }
 
 impl ShaderPipeline {
     fn new(label: &'static str) -> Self {
         Self {
             resource: LazyGpuResource::new(label),
+            queued: Cell::new(false),
         }
     }
 
-    pub(super) fn resource(&self) -> &LazyGpuResource<Option<wgpu::RenderPipeline>> {
-        &self.resource
-    }
-
-    // Queues `job` on the warm-up lane ahead of visibility unless already
-    // built or queued.
-    pub(crate) fn warm<J>(
-        &self,
-        compiler: &PipelineCompiler,
-        backend: wgpu::Backend,
-        job: impl FnOnce() -> J,
-    ) where
-        J: FnOnce() -> Option<wgpu::RenderPipeline> + CompilerSend + 'static,
-    {
-        if !compiler.takes_warm_ups() || self.resource.is_demand_queued() {
-            return;
-        }
-        self.resource
-            .queue_lazy(compiler, CompileLane::WarmUp, backend, job);
-    }
-
-    // The pipeline once built and linked, or `None` while it compiles: a
-    // missing one is queued on the demand lane, and built here only when no
-    // compiler manages builds (inline tests or parallel WebGPU).
+    // The pipeline once built, or `None` while it compiles: a missing one
+    // is queued on the demand lane, and built here when nothing else can
+    // build it.
     pub(crate) fn when_ready<J>(
         &self,
         (recorder, compiler, backend): (&PipelineRecorder, &PipelineCompiler, wgpu::Backend),
@@ -125,18 +110,22 @@ impl ShaderPipeline {
         J: FnOnce() -> Option<wgpu::RenderPipeline> + CompilerSend + 'static,
     {
         if let Some(built) = self.resource.get() {
-            let ready = (!compiler.is_active() && backend == wgpu::Backend::Gl)
-                || built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready);
-            return ready.then_some(built);
+            return built
+                .as_ref()
+                .is_none_or(wgpu::RenderPipeline::await_ready)
+                .then_some(built);
         }
         if !compiler.is_active() {
             let built = self.resource.for_draw(recorder, backend, job());
-            let ready = backend == wgpu::Backend::Gl
-                || built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready);
-            return ready.then_some(built);
+            return built
+                .as_ref()
+                .is_none_or(wgpu::RenderPipeline::await_ready)
+                .then_some(built);
         }
-        self.resource
-            .queue_lazy(compiler, CompileLane::Required, backend, job);
+        if !self.queued.replace(true) {
+            self.resource
+                .queue(compiler, CompileLane::Demanded, backend, job());
+        }
         None
     }
 

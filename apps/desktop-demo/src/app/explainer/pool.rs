@@ -371,16 +371,12 @@ fn params(
     params
 }
 
-pub(super) fn shader() -> Arc<str> {
-    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
-    Arc::clone(
-        SHADER.get_or_init(|| Arc::from(format!("{NOISE_WGSL}{}{POOL_WGSL}", Swell::new().wgsl()))),
-    )
-}
-
 fn pool_material(params: [f32; Shaded::PARAMS]) -> Material {
+    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
+    let shader =
+        SHADER.get_or_init(|| Arc::from(format!("{NOISE_WGSL}{}{POOL_WGSL}", Swell::new().wgsl())));
     Material::Shaded(Shaded {
-        shader: shader(),
+        shader: Arc::clone(shader),
         params,
     })
 }

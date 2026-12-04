@@ -126,11 +126,10 @@ impl FramePacket {
 
 // How a frame's scene moved since the frame before, which on WebGL decides
 // whether a paced build runs at its end (see `PipelineCompiler::paced`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SceneMotion {
     // The frame draws the scene update the frame before drew, with no
     // pointer held.
-    #[default]
     Still,
     // The scene changed, with no pointer held.
     Moving,

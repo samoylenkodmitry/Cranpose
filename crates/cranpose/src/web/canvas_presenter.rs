@@ -131,10 +131,6 @@ impl CanvasPresenter {
                     ) {
                         log::error!("render failed: {err:?}");
                     }
-                    if wgpu_renderer.is_holding_frame() {
-                        self.dirty.set(true);
-                        return false;
-                    }
                     if self.landing.end_frame(&self.redraw, &self.draw_now) {
                         wgpu_renderer.hide_drawn_frame(&surface_view(&output, config.format));
                     }

@@ -13,10 +13,7 @@ use cranpose_ui::{
     TextSelectionColors,
 };
 
-use super::{
-    lettering::{headline, text},
-    stage::shared_shader,
-};
+use super::lettering::{headline, text};
 
 // The paper as the content shows it; the shader lays its tooth on it.
 const PAPER: Color = Color(0.97, 0.95, 0.91, 1.0);
@@ -28,11 +25,6 @@ const MARKER: Color = Color(1.0, 0.45, 0.40, 1.0);
 // How thick the board is.
 const THICKNESS: f32 = 5.0;
 const PAPER_WGSL: &str = cranpose_ui::include_wgsl!("noise.wgsl", "paper.wgsl");
-
-pub(super) fn paper_shader() -> Arc<str> {
-    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
-    shared_shader(&SHADER, PAPER_WGSL)
-}
 
 // A card `card` big whose face stands `depth` deep, printed in `ink`,
 // moved `slide()` across from where it is laid out.
@@ -117,13 +109,14 @@ pub(super) fn WidgetCard(
 
 // Cotton card stock `card` big, printed in `ink`.
 fn paper(card: Size, ink: Color) -> Material {
+    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
     let mut params = [0.0; Shaded::PARAMS];
     params[..2].copy_from_slice(&[card.width, card.height]);
     for (first, color) in [(4, PAPER), (8, ink), (12, MARKER)] {
         params[first..first + 3].copy_from_slice(&[color.0, color.1, color.2]);
     }
     Material::Shaded(Shaded {
-        shader: paper_shader(),
+        shader: Arc::clone(SHADER.get_or_init(|| Arc::from(PAPER_WGSL))),
         params,
     })
 }

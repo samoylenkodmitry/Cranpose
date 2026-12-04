@@ -83,13 +83,6 @@ impl ShadowSurfaces {
         self.interim_entries > 0
     }
 
-    pub(super) fn clear(&mut self) {
-        self.cache.clear();
-        self.owners.clear();
-        self.bytes = 0;
-        self.interim_entries = 0;
-    }
-
     pub(super) fn get(
         &mut self,
         key: &ShadowSurfaceCacheKey,

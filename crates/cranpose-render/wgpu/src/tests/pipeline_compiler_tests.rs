@@ -2,10 +2,7 @@ use std::sync::{Arc, atomic::Ordering, mpsc};
 
 use web_time::{Duration, Instant};
 
-use super::{
-    CompileLane, MOVING_FOLLOWUP_FRAMES, MOVING_FRAMES_PER_ASYNC_BUILD, MOVING_FRAMES_PER_BUILD,
-    PacedLanding, PipelineCompiler,
-};
+use super::{CompileLane, MOVING_FRAMES_PER_BUILD, PacedLanding, PipelineCompiler};
 use crate::present_runtime::PresentStatus;
 
 /// Both lanes run every job off the calling thread. Each starts its jobs in
@@ -425,55 +422,22 @@ fn a_paced_build_lands_over_frames_that_submit_nothing() {
     assert!(landing.may_build());
 }
 
-// A paced build waits for a frame whose scene stands still, and an animated
-// scene whose clock never stops gets its first demanded build after
-// `MOVING_FRAMES_PER_BUILD` frames, follow-up builds every
-// `MOVING_FOLLOWUP_FRAMES`, and resets to the initial wait after idle or held
-// input. Parallel GL and serialized WebGPU use `MOVING_FRAMES_PER_ASYNC_BUILD`.
+// A paced build waits for a frame whose scene stands still, and the demo's
+// glass tiles tab, whose clock never stops, drew its glass's stand-in for
+// good: a demanded build runs after a bounded number of moving frames, and
+// moving frames with nothing demanded count nothing toward the next one.
 #[test]
 fn a_moving_scene_gets_its_demanded_builds_after_a_bounded_wait() {
     let landing = PacedLanding::default();
     for _ in 0..2 * MOVING_FRAMES_PER_BUILD {
-        landing.reset_moving();
-        assert!(!landing.is_moving_due());
-        assert!(!landing.take_moving_turn());
+        assert!(!landing.waited_out(false));
     }
     for _ in 1..MOVING_FRAMES_PER_BUILD {
-        landing.note_moving_frame();
-        assert!(!landing.is_moving_due());
-        assert!(!landing.take_moving_turn());
+        assert!(!landing.waited_out(true));
     }
-    landing.note_moving_frame();
-    assert!(landing.is_moving_due());
-    assert!(landing.take_moving_turn());
-    assert!(!landing.is_moving_due());
-
-    for _ in 1..MOVING_FOLLOWUP_FRAMES {
-        landing.note_moving_frame();
-        assert!(!landing.is_moving_due());
-    }
-    landing.note_moving_frame();
-    assert!(landing.is_moving_due());
-    assert!(landing.take_moving_turn());
-
-    landing.reset_moving();
-    for _ in 1..MOVING_FRAMES_PER_BUILD {
-        landing.note_moving_frame();
-        assert!(!landing.is_moving_due());
-    }
-    landing.note_moving_frame();
-    assert!(landing.take_moving_turn());
-
-    landing.reset_moving();
-    for _ in 1..MOVING_FRAMES_PER_ASYNC_BUILD {
-        landing.note_moving_frame();
-        assert!(!landing.is_async_moving_due());
-        assert!(!landing.take_async_moving_turn());
-    }
-    landing.note_moving_frame();
-    assert!(landing.is_async_moving_due());
-    assert!(landing.take_async_moving_turn());
-    assert!(!landing.is_async_moving_due());
+    assert!(landing.waited_out(true));
+    landing.built();
+    assert!(!landing.waited_out(true));
 }
 
 #[test]
@@ -486,7 +450,7 @@ fn single_worker_role_prioritizes_demanded_over_warm_up_without_spread() {
     };
     push(CompileLane::WarmUp, "warm", &mut queues);
     push(CompileLane::Demanded, "demanded", &mut queues);
-    while let (Some((job, _)), _) = queues.next(super::WorkerRole::Single, 0) {
+    while let Some(job) = queues.next(super::WorkerRole::Single, false) {
         job();
     }
     assert_eq!(*order.lock().unwrap(), vec!["demanded", "warm"]);

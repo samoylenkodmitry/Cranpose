@@ -76,19 +76,15 @@ pub(super) fn chocolate_layer(pour: Pour, melting: Melting, density: f32) -> Gra
     }
 }
 
-pub(super) fn poured_shader() -> Arc<str> {
-    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
-    Arc::clone(SHADER.get_or_init(|| Arc::from(AS_DRAWN_WGSL)))
-}
-
 pub(super) fn poured() -> Material {
+    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
     Material::Shaded(Shaded {
-        shader: poured_shader(),
+        shader: Arc::clone(SHADER.get_or_init(|| Arc::from(AS_DRAWN_WGSL))),
         params: [0.0; Shaded::PARAMS],
     })
 }
 
-pub(super) fn source() -> Arc<str> {
+fn source() -> Arc<str> {
     static SOURCE: OnceLock<Arc<str>> = OnceLock::new();
     Arc::clone(
         SOURCE.get_or_init(|| Arc::from(format!("{RUNTIME_SHADER_PRELUDE_WGSL}{CHOCOLATE_WGSL}"))),
