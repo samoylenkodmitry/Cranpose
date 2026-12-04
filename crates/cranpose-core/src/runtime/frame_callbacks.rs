@@ -81,6 +81,11 @@ impl FrameCallbackQueues {
 
     // Scans waiting deadlines once and extracts due entries in place into
     // `due_deadlines` in strict registration order with zero heap allocations.
+    // Kept out of line so frames without scheduled deadlines do not carry the
+    // `extract_if` machinery in `AppShell::update_with_frame_time` (pinned in
+    // IRAM on ESP32).
+    #[cold]
+    #[inline(never)]
     fn promote_due_deadlines(&mut self, next_frame_id: FrameCallbackId, frame_time_nanos: u64) {
         for item in self.deadlines.extract_if(.., |item| {
             item.entry.id < next_frame_id && item.due_nanos <= frame_time_nanos
@@ -186,7 +191,9 @@ impl RuntimeInner {
         let next_frame_id = self.next_frame_callback_id.get();
         let runs_callbacks = {
             let mut queues = self.frame_callbacks.borrow_mut();
-            queues.promote_due_deadlines(next_frame_id, frame_time_nanos);
+            if !queues.deadlines.is_empty() {
+                queues.promote_due_deadlines(next_frame_id, frame_time_nanos);
+            }
             queues.has_run_callbacks(next_frame_id)
         };
         let drain = || {

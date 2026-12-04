@@ -310,7 +310,7 @@ pub(crate) use draw_child::push_draw_primitive;
 use draw_child::render_draw_child;
 pub(crate) use in_place::{Changed, InPlaceUpdate, PushRoot, UpdatedReach};
 use layer_shadow::push_layer_shadow;
-use space::{push_seen_surfaces, seen_surfaces};
+use space::{push_seen_surfaces, spaced_layer};
 
 // What the window's shadow light comes from: the root's size in device
 // pixels and the scale. A walk works the light out only for a layer that
@@ -863,19 +863,8 @@ fn layer_space<'a>(
     if layer.graphics_layer().space.is_none() {
         return (None, in_space);
     }
-    if cranpose_render_common::space::scene_of(layer).is_some()
-        && visual_clip.is_some_and(|clip| {
-            transform
-                .bounds_for_rect(layer.local_bounds())
-                .intersect(clip)
-                .is_none()
-        })
-    {
-        return (None, true);
-    }
-    let seen = seen_surfaces(layer, transform);
-    let in_space = in_space || seen.is_some();
-    (seen, in_space)
+    let (seen, opens_scene) = spaced_layer(layer, transform, visual_clip);
+    (seen, in_space || opens_scene)
 }
 
 fn drawn_by_its_scene(layer: LayerRef<'_>, in_space: bool) -> bool {
