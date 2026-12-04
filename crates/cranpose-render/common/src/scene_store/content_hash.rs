@@ -13,15 +13,27 @@ use crate::{
     raster_cache::LayerRasterCacheHashes,
 };
 
+#[derive(Clone, Copy)]
+enum MotionHash {
+    Included,
+    Ignored,
+}
+
 pub(super) fn raster_cache_hashes(layer: LayerRef<'_>) -> LayerRasterCacheHashes {
     LayerRasterCacheHashes {
-        target_content: finish_hash(|state| hash_content(layer, state, true)),
+        target_content: finish_hash(|state| {
+            hash_content(layer, state, true, MotionHash::Included);
+        }),
         effect: hash_optional_render_effect(layer.effect()),
     }
 }
 
+pub(super) fn translated_target_content_hash(layer: LayerRef<'_>) -> u64 {
+    finish_hash(|state| hash_content(layer, state, true, MotionHash::Ignored))
+}
+
 pub(super) fn motion_source_content_hash(layer: LayerRef<'_>) -> u64 {
-    finish_hash(|state| hash_content(layer, state, false))
+    finish_hash(|state| hash_content(layer, state, false, MotionHash::Included))
 }
 
 // A hash of what an own draw of a record draws; `None` for a child.
@@ -37,7 +49,12 @@ pub(super) fn own_draw_print(item: ItemRef<'_>) -> Option<u64> {
     Some(print)
 }
 
-fn hash_content<H: Hasher>(layer: LayerRef<'_>, state: &mut H, with_translated_offset: bool) {
+fn hash_content<H: Hasher>(
+    layer: LayerRef<'_>,
+    state: &mut H,
+    with_translated_offset: bool,
+    motion: MotionHash,
+) {
     layer.local_bounds().render_hash().hash(state);
     let translated = layer.translated_content_context();
     translated.hash(state);
@@ -45,18 +62,26 @@ fn hash_content<H: Hasher>(layer: LayerRef<'_>, state: &mut H, with_translated_o
     let local_layer = local_content_layer_for(layer.graphics_layer());
     hash_f32_bits(local_layer.alpha, state);
     hash_optional_color_filter(local_layer.color_filter.as_ref(), state);
-    layer.motion_context_animated().hash(state);
+    if matches!(motion, MotionHash::Included) {
+        layer.motion_context_animated().hash(state);
+    }
     if with_translated_offset && translated {
         hash_point(layer.translated_content_offset(), state);
     }
     hash_items(
         layer,
         translated.then(|| layer.translated_content_offset()),
+        motion,
         state,
     );
 }
 
-fn hash_items<H: Hasher>(layer: LayerRef<'_>, translated_offset: Option<Point>, state: &mut H) {
+fn hash_items<H: Hasher>(
+    layer: LayerRef<'_>,
+    translated_offset: Option<Point>,
+    motion: MotionHash,
+    state: &mut H,
+) {
     layer.item_count().hash(state);
     for item in layer.items() {
         match item {
@@ -78,7 +103,7 @@ fn hash_items<H: Hasher>(layer: LayerRef<'_>, translated_offset: Option<Point>, 
             }
             ItemRef::Layer(child) => {
                 3u8.hash(state);
-                hash_child_layer(child, translated_offset, state);
+                hash_child_layer(child, translated_offset, motion, state);
             }
             ItemRef::Leaf(leaf) => {
                 4u8.hash(state);
@@ -86,8 +111,10 @@ fn hash_items<H: Hasher>(layer: LayerRef<'_>, translated_offset: Option<Point>, 
                 let origin = leaf.origin();
                 hash_point(Point::new(origin.x - offset.x, origin.y - offset.y), state);
                 leaf.node_rect().render_hash().hash(state);
-                leaf.motion_context_animated().hash(state);
-                hash_items(leaf, None, state);
+                if matches!(motion, MotionHash::Included) {
+                    leaf.motion_context_animated().hash(state);
+                }
+                hash_items(leaf, None, motion, state);
             }
         }
     }
@@ -96,6 +123,7 @@ fn hash_items<H: Hasher>(layer: LayerRef<'_>, translated_offset: Option<Point>, 
 fn hash_child_layer<H: Hasher>(
     layer: LayerRef<'_>,
     parent_translated_offset: Option<Point>,
+    motion: MotionHash,
     state: &mut H,
 ) {
     let transform = match parent_translated_offset {
@@ -108,7 +136,11 @@ fn hash_child_layer<H: Hasher>(
     layer.translated_content_context().hash(state);
     hash_optional_rect(layer.shadow_clip(), state);
     hash_child_composite(layer.graphics_layer(), state);
-    layer.target_content_hash().hash(state);
+    let content_hash = match motion {
+        MotionHash::Included => layer.target_content_hash(),
+        MotionHash::Ignored => layer.translated_target_content_hash(),
+    };
+    content_hash.hash(state);
 }
 
 fn finish_hash(write: impl FnOnce(&mut FxHasher)) -> u64 {

@@ -4,8 +4,8 @@ use cranpose_app_shell::AppShell;
 use cranpose_core::{location_key, remember};
 use cranpose_foundation::lazy::{LazyItems, LazyListScope, LazyListState, rememberLazyListState};
 use cranpose_ui::{
-    Color, CompositingStrategy, GraphicsLayer, LinearArrangement, Modifier, RenderEffect,
-    RuntimeShader, ScrollState, TextStyle, composable,
+    Color, CompositingStrategy, GraphicsLayer, ImageBitmap, LinearArrangement, Modifier,
+    RenderEffect, RuntimeShader, ScrollState, TextStyle, composable,
     widgets::{Box, BoxSpec, Column, ColumnSpec, LazyColumn, LazyColumnSpec, Spacer, Text},
 };
 use cranpose_ui_graphics::RUNTIME_SHADER_PRELUDE_WGSL;
@@ -154,6 +154,7 @@ fn offscreen_shader_layer(source: &Arc<str>, uniform: Option<f32>) -> GraphicsLa
 
 fn nested_offscreen_shader_shell(
     renderer: cranpose_render_wgpu::WgpuRenderer,
+    initial_scroll: f32,
 ) -> (
     AppShell<cranpose_render_wgpu::WgpuRenderer>,
     Rc<RefCell<Option<ScrollState>>>,
@@ -177,7 +178,7 @@ fn nested_offscreen_shader_shell(
     let scroll_for_app = Rc::clone(&scroll_cell);
     let root_key = location_key(file!(), line!(), column!());
     let mut shell = AppShell::new(renderer, root_key, move || {
-        let scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
+        let scroll = remember(|| ScrollState::new(initial_scroll)).with(|state| *state);
         *scroll_for_app.borrow_mut() = Some(scroll);
         let bake_source = Arc::clone(&bake_source);
         let light_source = Arc::clone(&light_source);
@@ -226,53 +227,200 @@ fn nested_offscreen_shader_shell(
 
 #[test]
 fn starting_a_scroll_keeps_cached_offscreen_shader_surfaces() {
-    let (_lock, renderer) = support::headless_renderer_parts().expect("headless renderer");
-    let (mut shell, scroll_cell) = nested_offscreen_shader_shell(renderer);
+    let (scroll, first_scroll_frame) = {
+        let (_lock, renderer) = support::headless_renderer_parts().expect("headless renderer");
+        let (mut shell, scroll_cell) = nested_offscreen_shader_shell(renderer, 0.0);
 
-    // First frame renders and caches the outer offscreen surface (holding the baked child).
+        // First frame renders and caches the outer offscreen surface (holding the baked child).
+        shell
+            .renderer()
+            .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+            .expect("initial capture should succeed");
+        // Second frame at rest reuses the cached surface.
+        let settled_frame = shell
+            .renderer()
+            .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+            .expect("settled capture should succeed");
+        let settled = shell
+            .renderer()
+            .last_frame_stats()
+            .expect("settled frame stats");
+        assert_eq!(
+            settled.isolated_layer_renders, 0,
+            "settled frame must reuse the cached offscreen source"
+        );
+
+        // Begin scrolling via pointer input so ScrollMotionContext flips active.
+        shell.set_cursor(FRAME_WIDTH as f32 * 0.5, FRAME_HEIGHT as f32 * 0.75);
+        shell.pointer_pressed();
+        shell.set_cursor(FRAME_WIDTH as f32 * 0.5, FRAME_HEIGHT as f32 * 0.55);
+        shell.update();
+        let scroll = scroll_cell.borrow().expect("scroll state captured").value();
+        assert!(
+            scroll > 0.0,
+            "drag should scroll the column, got scroll={scroll}"
+        );
+
+        let first_scroll_frame = shell
+            .renderer()
+            .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+            .expect("first scroll frame capture should succeed");
+        assert_ne!(
+            settled_frame.pixels, first_scroll_frame.pixels,
+            "starting the scroll must move and update the presented pixels"
+        );
+        let first_scroll = shell
+            .renderer()
+            .last_frame_stats()
+            .expect("first scroll frame stats");
+        assert_eq!(
+            first_scroll.isolated_layer_renders, 0,
+            "starting a scroll must not re-render cached offscreen shader layers"
+        );
+        assert!(
+            first_scroll.layer_cache_hits > 0,
+            "starting a scroll must hit the cached offscreen surface"
+        );
+        (scroll, first_scroll_frame)
+    };
+
+    // Cold render at the exact same scroll offset must match pixel by pixel.
+    let (_lock, renderer) = support::headless_renderer_parts().expect("headless renderer");
+    let (mut cold_shell, _) = nested_offscreen_shader_shell(renderer, scroll);
+    let cold_scroll_frame = cold_shell
+        .renderer()
+        .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+        .expect("cold scroll capture should succeed");
+    assert_eq!(
+        first_scroll_frame.pixels, cold_scroll_frame.pixels,
+        "cached first scroll frame must match a cold render at the same scroll offset pixel by pixel"
+    );
+}
+
+fn checker_bitmap(side: u32) -> ImageBitmap {
+    let pixel = |x, y| {
+        let shade = if (x + y) % 2 == 0 { 245 } else { 25 };
+        [shade, shade, shade, 255]
+    };
+    let pixels = (0..side)
+        .flat_map(|y| (0..side).flat_map(move |x| pixel(x, y)))
+        .collect();
+    ImageBitmap::from_rgba8(side, side, pixels).expect("checker image")
+}
+
+fn fractional_offscreen_scroll_shell(
+    renderer: cranpose_render_wgpu::WgpuRenderer,
+) -> (
+    AppShell<cranpose_render_wgpu::WgpuRenderer>,
+    Rc<RefCell<Option<ScrollState>>>,
+) {
+    let image = checker_bitmap(24);
+    let scroll_cell: Rc<RefCell<Option<ScrollState>>> = Rc::new(RefCell::new(None));
+    let scroll_for_app = Rc::clone(&scroll_cell);
+    let root_key = location_key(file!(), line!(), column!());
+    let mut shell = AppShell::new(renderer, root_key, move || {
+        let scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
+        *scroll_for_app.borrow_mut() = Some(scroll);
+        let image = image.clone();
+        Column(
+            Modifier::empty()
+                .size_points(FRAME_WIDTH as f32, FRAME_HEIGHT as f32)
+                .vertical_scroll(scroll, false),
+            ColumnSpec::default(),
+            move || {
+                let image = image.clone();
+                Box(
+                    Modifier::empty()
+                        .size_points(FRAME_WIDTH as f32, 240.0)
+                        .graphics_layer_block(|layer| {
+                            layer.compositing_strategy = CompositingStrategy::Offscreen;
+                        })
+                        .background(Color(0.92, 0.94, 0.98, 1.0)),
+                    BoxSpec::default(),
+                    move || {
+                        let image = image.clone();
+                        Text(
+                            "Fractional sample".to_string(),
+                            Modifier::empty()
+                                .size_points(220.0, 48.0)
+                                .graphics_layer_block(|layer| {
+                                    layer.translation_x = 10.5;
+                                    layer.translation_y = 80.5;
+                                })
+                                .draw_behind(move |scope| {
+                                    scope.draw_image(image.clone());
+                                }),
+                            TextStyle::default(),
+                        );
+                    },
+                );
+                Spacer(Modifier::empty().height(FRAME_HEIGHT as f32 * 2.0));
+            },
+        );
+    });
+    shell.set_viewport(FRAME_WIDTH as f32, FRAME_HEIGHT as f32);
+    shell.set_buffer_size(FRAME_WIDTH, FRAME_HEIGHT);
+    shell.update();
+    (shell, scroll_cell)
+}
+
+#[test]
+fn fractional_offscreen_image_and_text_keep_pixels_when_scroll_starts() {
+    let (_lock, renderer) = support::headless_renderer_parts().expect("headless renderer");
+    let (mut shell, scroll_cell) = fractional_offscreen_scroll_shell(renderer);
+
     shell
         .renderer()
         .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
         .expect("initial capture should succeed");
-    // Second frame at rest reuses the cached surface.
-    shell
+    let before = shell
         .renderer()
         .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
         .expect("settled capture should succeed");
-    let settled = shell
-        .renderer()
-        .last_frame_stats()
-        .expect("settled frame stats");
-    assert_eq!(
-        settled.isolated_layer_renders, 0,
-        "settled frame must reuse the cached offscreen source"
-    );
 
-    // Begin scrolling via pointer input so ScrollMotionContext flips active.
-    shell.set_cursor(FRAME_WIDTH as f32 * 0.5, FRAME_HEIGHT as f32 * 0.75);
+    // Drag by an exact integer distance past touch slop so the offscreen child shifts cleanly.
+    shell.set_cursor(FRAME_WIDTH as f32 * 0.5, 300.0);
     shell.pointer_pressed();
-    shell.set_cursor(FRAME_WIDTH as f32 * 0.5, FRAME_HEIGHT as f32 * 0.55);
+    shell.set_cursor(FRAME_WIDTH as f32 * 0.5, 250.0);
     shell.update();
-    let scroll = scroll_cell.borrow().expect("scroll state captured").value();
+    let scroll = scroll_cell.borrow().expect("scroll state").value();
     assert!(
-        scroll > 0.0,
-        "drag should scroll the column, got scroll={scroll}"
+        scroll > 0.0 && (scroll - scroll.round()).abs() < 1e-3,
+        "drag must scroll by a positive whole pixel amount, got {scroll}"
     );
+    let shift = scroll.round() as u32;
 
-    shell
+    let during = shell
         .renderer()
         .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
-        .expect("first scroll frame capture should succeed");
-    let first_scroll = shell
+        .expect("scroll capture should succeed");
+    let stats = shell
         .renderer()
         .last_frame_stats()
-        .expect("first scroll frame stats");
+        .expect("scroll frame stats");
     assert_eq!(
-        first_scroll.isolated_layer_renders, 0,
-        "starting a scroll must not re-render cached offscreen shader layers"
+        stats.isolated_layer_renders, 0,
+        "starting a scroll must reuse the cached offscreen child in wgpu"
     );
     assert!(
-        first_scroll.layer_cache_hits > 0,
-        "starting a scroll must hit the cached offscreen surface"
+        stats.layer_cache_hits > 0,
+        "starting a scroll must hit layer_cache for the offscreen child in wgpu"
+    );
+
+    let stride = (FRAME_WIDTH * 4) as usize;
+    let before_strip = &before.pixels[60 * stride..170 * stride];
+    let during_strip =
+        &during.pixels[(60 - shift) as usize * stride..(170 - shift) as usize * stride];
+    assert!(
+        before_strip
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| *pixel != [235, 240, 250, 255]),
+        "cropped strip must contain the fractional image and text"
+    );
+    assert_eq!(
+        before_strip, during_strip,
+        "wgpu keeps translated snapping inside offscreen children before and during a scroll"
     );
 }

@@ -493,6 +493,19 @@ impl<'a> LayerRef<'a> {
         self.raster_cache_hashes().target_content
     }
 
+    /// Hash of everything the record draws into its target under a translated
+    /// content context that ignores `motion_context_animated` throughout the
+    /// subtree.
+    pub fn translated_target_content_hash(self) -> u64 {
+        let index = self.id.index();
+        let subtree_rev = self.store.tree[index].subtree_rev;
+        self.store
+            .hashes
+            .translated_content(index, subtree_rev, || {
+                super::content_hash::translated_target_content_hash(self)
+            })
+    }
+
     /// Hash of the record's content like [`Self::target_content_hash`],
     /// without the translated content offset, so it stays equal while the
     /// content only moves.

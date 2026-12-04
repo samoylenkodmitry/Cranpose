@@ -78,9 +78,8 @@ fn node_layer_head<'a>(
             context.inherited.parent_content_offset,
         ),
         content_offset: frame.content_offset,
-        motion_context_animated: context
-            .inherited
-            .motion_animated(translated_content_context, slices),
+        motion_context_animated: context.inherited.motion_context_animated
+            || slices.motion_context_animated(),
         translated_content_context,
         translated_content_offset: if translated_content_context {
             frame.translated_content_offset

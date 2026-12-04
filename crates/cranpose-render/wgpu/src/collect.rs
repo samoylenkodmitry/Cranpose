@@ -515,13 +515,17 @@ fn light_in_layer(layer: LayerRef<'_>, context: &WalkContext<'_>) -> ShadowLight
 /// `update` and in the one before gets a key of this update alone instead
 /// of a hash of its content: the content is new, so the cache treats it as
 /// it treats content that changes, without the hashing.
-fn content_key(layer: LayerRef<'_>, update: SceneUpdate) -> u64 {
+fn content_key(layer: LayerRef<'_>, translated: bool, update: SceneUpdate) -> u64 {
     const CHURN_SALT: u64 = 0x6a09_e667_f3bc_c909;
     if layer.content_churns(update) {
         let number = u64::from(update.since(SceneUpdate::default()));
         return number.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ CHURN_SALT;
     }
-    layer.target_content_hash()
+    if translated {
+        layer.translated_target_content_hash()
+    } else {
+        layer.target_content_hash()
+    }
 }
 
 // The content of the layer of `visit`, walked under `settings` from the
@@ -569,7 +573,8 @@ fn push_isolated_child(
     let visit = Visit::of(layer);
     let graphics = visit.graphics;
     let local_layer = local_content_layer_for(graphics);
-    let content_hash = content_key(layer, context.settings.update);
+    let translated = context.translated || layer.translated_content_context();
+    let content_hash = content_key(layer, translated, context.settings.update);
     let nominal_scale = layer_uniform_scale(graphics);
     let retained_scale = if layer.cache_policy().keeps_pixels() {
         motion.retained_scale(layer.node_id(), nominal_scale, content_hash)
@@ -594,7 +599,6 @@ fn push_isolated_child(
         in_space: context.settings.in_space || !mesh.is_empty(),
         shown,
     };
-    let translated = context.translated || layer.translated_content_context();
     let (content, has_pixel_sensitive_subtree) = surface_content(
         &visit,
         motion,
