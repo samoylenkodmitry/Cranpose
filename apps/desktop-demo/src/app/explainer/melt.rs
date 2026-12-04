@@ -29,7 +29,7 @@ use super::{
     roots::Ink,
     sag::Sheet,
     stage::{SceneStage, STAGE_LIGHT},
-    walk::{unit, Walk},
+    walk::{rememberWalk, unit, Walk},
 };
 
 pub(super) const MELT_PAGES: f32 = 2.5;
@@ -46,7 +46,7 @@ const CAP_HEIGHT: f32 = 0.7;
 
 #[composable(no_skip)]
 pub(super) fn MeltSection(size: Size, scroll: ScrollState, top: f32, moving: bool) {
-    let walk = Walk::new(scroll, top, size.height, MELT_PAGES);
+    let walk = rememberWalk(scroll, top, size.height, MELT_PAGES);
     Box(
         Modifier::empty()
             .required_size(Size::new(size.width, size.height * MELT_PAGES))

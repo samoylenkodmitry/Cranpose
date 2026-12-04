@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use cranpose_core::{key, remember, CompositionLocalProvider};
+use cranpose_core::{derivedStateOf, key, remember, CompositionLocalProvider, State};
 use cranpose_ui::{
     composable, local_text_selection_colors,
     space::{Mat4, Material, Mesh, MeshSurface, Shaded, Vec3},
@@ -195,6 +195,9 @@ pub(super) fn StampsSection(size: Size, scroll: ScrollState, top: f32) {
     let layout = SheetLayout::new(size);
     let open = local_active_tab().current();
     let stamp = layout.stamp.size;
+    let height = size.height;
+    let entered =
+        derivedStateOf(move || ((scroll.value() - top + height) / height.max(1.0)).clamp(0.0, 1.0));
     key((stamp.width.to_bits(), stamp.height.to_bits()), move || {
         let curls = remember(move || Rc::new(CurlMeshes::new(stamp))).with(Rc::clone);
         SceneStage(size, Some(STAGE_LIGHT), move || {
@@ -208,9 +211,7 @@ pub(super) fn StampsSection(size: Size, scroll: ScrollState, top: f32) {
                             .iter()
                             .find(|(at, _)| *at == index)
                             .map_or(0.0, |(_, lift)| *lift),
-                        arriving: Rc::new(move || {
-                            arrival(scroll, (top, size.height), (index, layout))
-                        }),
+                        arriving: Rc::new(move || arrival(entered, (index, layout))),
                     });
                     Stamp(
                         tab,
@@ -225,14 +226,9 @@ pub(super) fn StampsSection(size: Size, scroll: ScrollState, top: f32) {
 }
 
 // The lift stamp `index` still has from settling onto the sheet while the
-// section, `top` down a page `height` tall, comes in: from the top left to
-// the bottom right, one after another.
-fn arrival(
-    scroll: ScrollState,
-    (top, height): (f32, f32),
-    (index, layout): (usize, SheetLayout),
-) -> f32 {
-    let entered = ((scroll.value() - top + height) / height.max(1.0)).clamp(0.0, 1.0);
+// section comes in: from the top left to the bottom right, one after another.
+fn arrival(entered: State<f32>, (index, layout): (usize, SheetLayout)) -> f32 {
+    let entered = entered.get();
     let progress = ((entered - 0.45) / 0.55).clamp(0.0, 1.0);
     let across = (index % layout.columns) as f32 / (layout.columns - 1) as f32;
     let down = (index / layout.columns) as f32 / (layout.rows - 1) as f32;

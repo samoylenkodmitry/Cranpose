@@ -71,15 +71,14 @@ pub(super) struct Sheet {
     size: Size,
     depth: f32,
     made: Option<(Sag, Arc<Mesh>)>,
-    uvs: Vec<[f32; 2]>,
+    template: Mesh,
     normals: Vec<[f32; 3]>,
-    indices: Vec<u32>,
 }
 
 impl Sheet {
     pub(super) fn new(size: Size, depth: f32) -> Self {
         let (columns, rows) = (SHEET_COLUMNS + 1, SHEET_ROWS + 1);
-        let uvs = (0..rows)
+        let uvs: Vec<[f32; 2]> = (0..rows)
             .flat_map(|row| {
                 (0..columns).map(move |column| {
                     [
@@ -89,13 +88,22 @@ impl Sheet {
                 })
             })
             .collect();
+        let normals = vec![[0.0, 0.0, -1.0]; columns * rows];
+        let positions = vec![[0.0, 0.0, depth]; columns * rows];
+        let template = Mesh::new(
+            positions,
+            uvs,
+            Some(normals.clone()),
+            grid_mesh::quads(columns, rows),
+        )
+        .expect("a grid of two or more points each way makes whole triangles")
+        .with_texture_edges(TextureEdges::Outline);
         Self {
             size,
             depth,
             made: None,
-            uvs,
-            normals: vec![[0.0, 0.0, -1.0]; columns * rows],
-            indices: grid_mesh::quads(columns, rows),
+            template,
+            normals,
         }
     }
 
@@ -106,7 +114,8 @@ impl Sheet {
             }
         }
         let positions = self
-            .uvs
+            .template
+            .uvs()
             .iter()
             .map(|&[u, v]| {
                 let point = Point::new(u * self.size.width, v * self.size.height);
@@ -114,14 +123,9 @@ impl Sheet {
             })
             .collect();
         let mesh = Arc::new(
-            Mesh::new(
-                positions,
-                self.uvs.clone(),
-                Some(self.normals.clone()),
-                self.indices.clone(),
-            )
-            .expect("a grid of two or more points each way makes whole triangles")
-            .with_texture_edges(TextureEdges::Outline),
+            self.template
+                .with_vertices(positions, Some(self.normals.clone()))
+                .expect("vertex count matches the template mesh"),
         );
         self.made = Some((sag, Arc::clone(&mesh)));
         mesh
