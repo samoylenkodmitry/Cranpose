@@ -413,7 +413,6 @@ struct PersistSignal {
 }
 
 /// Why a watcher woke, with the build count at that moment.
-#[derive(Debug, PartialEq, Eq)]
 enum Wake {
     /// Builds past the written count paused for the quiet period.
     Quiet(u64),

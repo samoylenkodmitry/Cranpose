@@ -40,7 +40,8 @@ pub struct GpuPassTimingEntry {
 /// frames contribute neither time nor passes to this report.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GpuPassTimingReport {
-    /// Frames whose complete, valid timestamps have been read back into this window.
+    /// Submitted frames accounted in this window, including frames whose passes
+    /// were untimed (such as clear-only frames rendered straight to a surface).
     pub frames: u32,
     /// Frames rejected because their timestamps were incomplete or invalid.
     pub invalid_frames: u32,
@@ -76,8 +77,16 @@ struct ReadbackSlot {
     newest_tick: Cell<Option<u64>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameSlot {
+    Idle,
+    Untimed,
+    Recording(usize),
+    Dropped,
+}
+
 pub(crate) struct PassTimer {
-    recording_slot: Cell<Option<usize>>,
+    frame_slot: Cell<FrameSlot>,
     resolve_buffer: wgpu::Buffer,
     period_ns: f32,
     cursor: Cell<u32>,
@@ -131,7 +140,7 @@ impl PassTimer {
             })
             .collect();
         Some(Self {
-            recording_slot: Cell::new(None),
+            frame_slot: Cell::new(FrameSlot::Idle),
             resolve_buffer,
             period_ns: queue.get_timestamp_period(),
             cursor: Cell::new(0),
@@ -148,47 +157,52 @@ impl PassTimer {
     }
 
     pub(crate) fn query_set(&self) -> &wgpu::QuerySet {
-        &self.slots[self
-            .recording_slot
-            .get()
-            .expect("timed pass has a query slot")]
-        .query_set
+        let FrameSlot::Recording(slot_index) = self.frame_slot.get() else {
+            unreachable!("timed pass has a query slot");
+        };
+        &self.slots[slot_index].query_set
+    }
+
+    pub(crate) fn note_untimed_pass(&self) {
+        if self.frame_slot.get() == FrameSlot::Idle {
+            self.frame_slot.set(FrameSlot::Untimed);
+        }
     }
 
     pub(crate) fn begin_pass(&self, label: &str) -> Option<(u32, u32)> {
-        let begin = self.cursor.get();
-        if begin == 0 {
-            let Some(slot_index) = self
-                .slots
-                .iter()
-                .position(|slot| slot.state.load(Ordering::Acquire) == SLOT_FREE)
-            else {
-                self.dropped_frames.set(self.dropped_frames.get() + 1);
-                self.cursor.set(QUERY_CAPACITY);
-                return None;
-            };
-            self.recording_slot.set(Some(slot_index));
-            self.slots[slot_index]
-                .state
-                .store(SLOT_RECORDING, Ordering::Release);
-            self.slots[slot_index].incomplete.set(false);
-        }
-        if begin + 2 > QUERY_CAPACITY {
-            if let Some(slot_index) = self.recording_slot.get() {
-                self.dropped_passes.set(self.dropped_passes.get() + 1);
-                self.slots[slot_index].incomplete.set(true);
+        let slot_index = match self.frame_slot.get() {
+            FrameSlot::Idle | FrameSlot::Untimed => {
+                let Some(slot_index) = self
+                    .slots
+                    .iter()
+                    .position(|slot| slot.state.load(Ordering::Acquire) == SLOT_FREE)
+                else {
+                    self.dropped_frames.set(self.dropped_frames.get() + 1);
+                    self.frame_slot.set(FrameSlot::Dropped);
+                    return None;
+                };
+                self.frame_slot.set(FrameSlot::Recording(slot_index));
+                self.slots[slot_index]
+                    .state
+                    .store(SLOT_RECORDING, Ordering::Release);
+                self.slots[slot_index].incomplete.set(false);
+                slot_index
             }
+            FrameSlot::Recording(slot_index) => slot_index,
+            FrameSlot::Dropped => return None,
+        };
+        let begin = self.cursor.get();
+        if begin + 2 > QUERY_CAPACITY {
+            self.dropped_passes.set(self.dropped_passes.get() + 1);
+            self.slots[slot_index].incomplete.set(true);
             return None;
         }
         self.cursor.set(begin + 2);
         let label_id = self.intern(label);
-        self.slots[self
-            .recording_slot
-            .get()
-            .expect("timed pass has a query slot")]
-        .passes
-        .borrow_mut()
-        .push((label_id, begin));
+        self.slots[slot_index]
+            .passes
+            .borrow_mut()
+            .push((label_id, begin));
         Some((begin, begin + 1))
     }
 
@@ -284,13 +298,19 @@ impl PassTimer {
     }
 
     pub(crate) fn frame_submitted(&self, queue: &wgpu::Queue) {
-        let Some(slot_index) = self.recording_slot.get() else {
-            return;
-        };
-        let slot = &self.slots[slot_index];
-        slot.state.store(SLOT_PENDING, Ordering::Release);
-        let state = Arc::clone(&slot.state);
-        queue.on_submitted_work_done(move || state.store(SLOT_READY, Ordering::Release));
+        match self.frame_slot.get() {
+            FrameSlot::Recording(slot_index) => {
+                let slot = &self.slots[slot_index];
+                slot.state.store(SLOT_PENDING, Ordering::Release);
+                let state = Arc::clone(&slot.state);
+                queue.on_submitted_work_done(move || state.store(SLOT_READY, Ordering::Release));
+            }
+            FrameSlot::Untimed => {
+                self.frame_slot.set(FrameSlot::Idle);
+                self.frames_harvested.set(self.frames_harvested.get() + 1);
+            }
+            FrameSlot::Idle | FrameSlot::Dropped => {}
+        }
     }
 
     fn has_completed_queries(&self) -> bool {
@@ -344,7 +364,7 @@ impl PassTimer {
     }
 
     fn finish_frame(&self) {
-        if let Some(slot_index) = self.recording_slot.take() {
+        if let FrameSlot::Recording(slot_index) = self.frame_slot.replace(FrameSlot::Idle) {
             let slot = &self.slots[slot_index];
             if slot.state.load(Ordering::Acquire) == SLOT_RECORDING {
                 slot.passes.borrow_mut().clear();
@@ -450,10 +470,14 @@ pub(crate) fn begin_timed_render_pass<'encoder>(
 // not sample stage-boundary timestamps on a pass with zero draws, which would
 // leave the query slot untaken and reject the entire frame's GPU timings.
 pub(crate) fn record_empty_render_pass(
+    pass_timer: Option<&PassTimer>,
     encoder: &mut wgpu::CommandEncoder,
     descriptor: &wgpu::RenderPassDescriptor<'_>,
 ) {
     crate::frame_graph::note_render_pass(descriptor);
+    if let Some(timer) = pass_timer {
+        timer.note_untimed_pass();
+    }
     drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         timestamp_writes: None,
         ..descriptor.clone()
