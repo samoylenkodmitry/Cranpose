@@ -87,13 +87,8 @@ pub(crate) fn ExplainerTab() {
                     move || {
                         let mut top = 0.0;
                         for section in SECTIONS {
-                            let height = section.pages() * size.height;
-                            let shows = derivedStateOf(move || {
-                                let offset = scroll.value();
-                                offset > top - size.height && offset < top + height
-                            });
-                            SectionAt(section, size, (scroll, top), shows.get());
-                            top += height;
+                            SectionAt(section, size, scroll, top);
+                            top += section.pages() * size.height;
                         }
                     },
                 );
@@ -103,11 +98,20 @@ pub(crate) fn ExplainerTab() {
     });
 }
 
-#[composable(no_skip)]
-fn SectionAt(section: Section, size: Size, (scroll, top): (ScrollState, f32), shows: bool) {
+#[composable]
+fn SectionAt(section: Section, size: Size, scroll: ScrollState, top: f32) {
+    let height = section.pages() * size.height;
+    let shows = match section {
+        Section::Paint | Section::Stamps => false,
+        _ => derivedStateOf(move || {
+            let offset = scroll.value();
+            offset > top - size.height && offset < top + height
+        })
+        .get(),
+    };
     match section {
         Section::Paint => {
-            PaintSection(size, scroll, (top, top + section.pages() * size.height));
+            PaintSection(size, scroll, (top, top + height));
         }
         Section::Stamps => StampsSection(size, scroll, top),
         Section::Silk => SilkSection(size, scroll, top, shows),

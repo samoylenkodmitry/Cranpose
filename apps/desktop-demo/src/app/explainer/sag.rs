@@ -72,7 +72,9 @@ pub(super) struct Sheet {
     depth: f32,
     made: Option<(Sag, Arc<Mesh>)>,
     template: Mesh,
-    normals: Vec<[f32; 3]>,
+    // Recent meshes held so once the scene drops an older sag frame its
+    // position and normal buffers can be reclaimed without allocating again.
+    recycled: Vec<Arc<Mesh>>,
 }
 
 impl Sheet {
@@ -93,7 +95,7 @@ impl Sheet {
         let template = Mesh::new(
             positions,
             uvs,
-            Some(normals.clone()),
+            Some(normals),
             grid_mesh::quads(columns, rows),
         )
         .expect("a grid of two or more points each way makes whole triangles")
@@ -103,7 +105,7 @@ impl Sheet {
             depth,
             made: None,
             template,
-            normals,
+            recycled: Vec::with_capacity(3),
         }
     }
 
@@ -113,20 +115,27 @@ impl Sheet {
                 return Arc::clone(mesh);
             }
         }
-        let positions = self
-            .template
-            .uvs()
-            .iter()
-            .map(|&[u, v]| {
-                let point = Point::new(u * self.size.width, v * self.size.height);
-                [point.x, point.y + sag.at(point), self.depth]
-            })
-            .collect();
+        // Release the previous `made` ref first so an unreferenced mesh can be reclaimed.
+        self.made = None;
+        let vertex_count = self.template.uvs().len();
+        let (mut positions, normals) = grid_mesh::reclaim_vertices(&mut self.recycled)
+            .unwrap_or_else(|| {
+                (
+                    Vec::with_capacity(vertex_count),
+                    vec![[0.0, 0.0, -1.0]; vertex_count],
+                )
+            });
+        positions.clear();
+        positions.extend(self.template.uvs().iter().map(|&[u, v]| {
+            let point = Point::new(u * self.size.width, v * self.size.height);
+            [point.x, point.y + sag.at(point), self.depth]
+        }));
         let mesh = Arc::new(
             self.template
-                .with_vertices(positions, Some(self.normals.clone()))
+                .with_vertices(positions, Some(normals))
                 .expect("vertex count matches the template mesh"),
         );
+        grid_mesh::retain_mesh(&mut self.recycled, &mesh);
         self.made = Some((sag, Arc::clone(&mesh)));
         mesh
     }

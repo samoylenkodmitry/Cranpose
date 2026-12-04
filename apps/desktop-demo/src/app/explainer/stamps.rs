@@ -196,8 +196,10 @@ pub(super) fn StampsSection(size: Size, scroll: ScrollState, top: f32) {
     let open = local_active_tab().current();
     let stamp = layout.stamp.size;
     let height = size.height;
-    let entered =
-        derivedStateOf(move || ((scroll.value() - top + height) / height.max(1.0)).clamp(0.0, 1.0));
+    let progress = derivedStateOf(move || {
+        let entered = ((scroll.value() - top + height) / height.max(1.0)).clamp(0.0, 1.0);
+        ((entered - 0.45) / 0.55).clamp(0.0, 1.0)
+    });
     key((stamp.width.to_bits(), stamp.height.to_bits()), move || {
         let curls = remember(move || Rc::new(CurlMeshes::new(stamp))).with(Rc::clone);
         SceneStage(size, Some(STAGE_LIGHT), move || {
@@ -211,7 +213,7 @@ pub(super) fn StampsSection(size: Size, scroll: ScrollState, top: f32) {
                             .iter()
                             .find(|(at, _)| *at == index)
                             .map_or(0.0, |(_, lift)| *lift),
-                        arriving: Rc::new(move || arrival(entered, (index, layout))),
+                        arriving: Rc::new(move || arrival(progress, (index, layout))),
                     });
                     Stamp(
                         tab,
@@ -227,9 +229,8 @@ pub(super) fn StampsSection(size: Size, scroll: ScrollState, top: f32) {
 
 // The lift stamp `index` still has from settling onto the sheet while the
 // section comes in: from the top left to the bottom right, one after another.
-fn arrival(entered: State<f32>, (index, layout): (usize, SheetLayout)) -> f32 {
-    let entered = entered.get();
-    let progress = ((entered - 0.45) / 0.55).clamp(0.0, 1.0);
+fn arrival(progress: State<f32>, (index, layout): (usize, SheetLayout)) -> f32 {
+    let progress = progress.get();
     let across = (index % layout.columns) as f32 / (layout.columns - 1) as f32;
     let down = (index / layout.columns) as f32 / (layout.rows - 1) as f32;
     let delay = (across + down) * 0.5 * 0.6;

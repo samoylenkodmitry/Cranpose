@@ -3,6 +3,8 @@
 // dynamics, smoothed with a cubic B-spline into the finer mesh that is drawn
 // and that the pointer is cast against.
 
+use std::sync::Arc;
+
 use cranpose_ui::{
     space::{Mesh, TextureEdges, Vec3},
     Size,
@@ -107,11 +109,14 @@ pub(super) struct Cloth {
     time: f32,
     across: Vec<Vec3>,
     template: Mesh,
+    // Recent meshes held so once the scene drops an older frame its position
+    // and normal buffers can be reclaimed without allocating again.
+    recycled: Vec<Arc<Mesh>>,
 }
 
 impl Cloth {
     pub(super) fn new(hang: ClothHang) -> Self {
-        let (columns, rows) = (hang.columns.max(2), hang.rows.max(2));
+        let (columns, rows) = (hang.columns.max(3), hang.rows.max(2));
         let hang = ClothHang {
             columns,
             rows,
@@ -165,6 +170,7 @@ impl Cloth {
             time: 0.0,
             across: Vec::with_capacity(fine_columns * rows),
             template,
+            recycled: Vec::with_capacity(3),
         }
     }
 
@@ -222,15 +228,27 @@ impl Cloth {
 
     // The cloth as it hangs now, smoothed into a finer mesh whose texture
     // coordinates lay the content on it flat.
-    pub(super) fn mesh(&mut self) -> Mesh {
+    pub(super) fn mesh(&mut self) -> Arc<Mesh> {
         let (columns, rows) = (self.hang.columns, self.hang.rows);
         let (fine_columns, fine_rows) = fine_size(columns, rows);
+        let fine_count = fine_columns * fine_rows;
         smooth_rows(&self.positions, columns, rows, &mut self.across);
-        let positions = smooth_columns(&self.across, fine_columns, rows);
-        let normals = grid_normals(&positions, fine_columns, fine_rows);
-        self.template
-            .with_vertices(positions, Some(normals))
-            .expect("fine grid matches template vertex count")
+        let (mut positions, mut normals) = grid_mesh::reclaim_vertices(&mut self.recycled)
+            .unwrap_or_else(|| {
+                (
+                    Vec::with_capacity(fine_count),
+                    Vec::with_capacity(fine_count),
+                )
+            });
+        smooth_columns(&self.across, fine_columns, rows, &mut positions);
+        grid_normals(&positions, fine_columns, fine_rows, &mut normals);
+        let mesh = Arc::new(
+            self.template
+                .with_vertices(positions, Some(normals))
+                .expect("fine grid matches template vertex count"),
+        );
+        grid_mesh::retain_mesh(&mut self.recycled, &mesh);
+        mesh
     }
 }
 
@@ -394,43 +412,10 @@ fn solve_last_row(r0: &mut [Vec3], rest_x: f32) {
     r0[last_pair + 1] = p1;
 }
 
-fn solve_narrow_grid(positions: &mut [Vec3], columns: usize, rows: usize, rest: GridRest) {
-    for row in 1..rows {
-        let base = row * columns;
-        for col in 0..columns {
-            let a = base + col;
-            if col + 1 < columns {
-                let (l, r) = positions.split_at_mut(a + 1);
-                relax_free(&mut l[a], &mut r[0], rest.x, HALF_STRETCH);
-            }
-            if row + 1 < rows {
-                let (l, r) = positions.split_at_mut(a + columns);
-                relax_free(&mut l[a], &mut r[0], rest.y, HALF_STRETCH);
-            }
-            if col + 1 < columns && row + 1 < rows {
-                let (l, r) = positions.split_at_mut(a + columns);
-                relax_free(&mut l[a], &mut r[1], rest.diagonal, HALF_SHEAR);
-                relax_free(&mut l[a + 1], &mut r[0], rest.diagonal, HALF_SHEAR);
-            }
-            if row + 2 < rows {
-                let (l, r) = positions.split_at_mut(a + 2 * columns);
-                relax_free(&mut l[a], &mut r[0], rest.y * 2.0, HALF_BEND);
-            }
-        }
-    }
-}
-
 // Solves every free-free distance constraint (rows 1..rows) in the exact
 // row-major order while keeping the moving window of particles in registers
-// without an indirect link table.
+// without an indirect link table. `Cloth::new` ensures `columns >= 3` and `rows >= 2`.
 fn solve_free_grid(positions: &mut [Vec3], columns: usize, rows: usize, rest: GridRest) {
-    if rows < 2 {
-        return;
-    }
-    if columns < 3 {
-        solve_narrow_grid(positions, columns, rows, rest);
-        return;
-    }
     for row in 1..rows.saturating_sub(2) {
         let base = row * columns;
         let (r0, tail) = positions[base..base + 3 * columns].split_at_mut(columns);
@@ -597,11 +582,12 @@ fn smooth_rows(coarse: &[Vec3], columns: usize, rows: usize, out: &mut Vec<Vec3>
 }
 
 // Uniform cubic B-spline refinement with `SMOOTHING == 2` along columns,
-// written sequentially row-by-row for cache locality.
-fn smooth_columns(across: &[Vec3], fine_columns: usize, rows: usize) -> Vec<[f32; 3]> {
+// written sequentially row-by-row for cache locality into `out`.
+fn smooth_columns(across: &[Vec3], fine_columns: usize, rows: usize, out: &mut Vec<[f32; 3]>) {
     let fine_rows = (rows - 1) * SMOOTHING + 1;
     let last = rows - 1;
-    let mut out = Vec::with_capacity(fine_columns * fine_rows);
+    out.clear();
+    out.reserve(fine_columns * fine_rows);
     let row_slice = |r: usize| &across[r * fine_columns..(r + 1) * fine_columns];
 
     let row0 = row_slice(0);
@@ -647,7 +633,6 @@ fn smooth_columns(across: &[Vec3], fine_columns: usize, rows: usize) -> Vec<[f32
             }
         }
     }
-    out
 }
 
 #[inline]
@@ -672,8 +657,9 @@ fn normal_from_tangents(a0: [f32; 3], a1: [f32; 3], d0: [f32; 3], d1: [f32; 3]) 
 
 // Each point's normal from its neighbours across and down the grid, facing
 // the viewer, who looks along +z.
-fn grid_normals(positions: &[[f32; 3]], columns: usize, rows: usize) -> Vec<[f32; 3]> {
-    let mut normals = Vec::with_capacity(positions.len());
+fn grid_normals(positions: &[[f32; 3]], columns: usize, rows: usize, normals: &mut Vec<[f32; 3]>) {
+    normals.clear();
+    normals.reserve(positions.len());
     for row in 0..rows {
         let prev_row = &positions[row.saturating_sub(1) * columns..];
         let curr_row = &positions[row * columns..(row + 1) * columns];
@@ -700,5 +686,4 @@ fn grid_normals(positions: &[[f32; 3]], columns: usize, rows: usize) -> Vec<[f32
             next_row[last],
         ));
     }
-    normals
 }

@@ -202,6 +202,12 @@ impl Mesh {
         })
     }
 
+    /// Consumes the mesh and returns its vertex position and normal buffers so
+    /// a deforming mesh can refill them without allocating on later frames.
+    pub fn into_vertices(self) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+        (self.positions, self.normals)
+    }
+
     /// The unit square from `(0, 0, 0)` to `(1, 1, 0)`, facing the viewer,
     /// with the texture coordinate equal to the position. Scaled by a
     /// composable's size it shows the composable as it is laid out.
@@ -456,14 +462,12 @@ impl Mesh {
     #[inline(never)]
     pub fn bounds_in(&self, transform: &Mat4) -> (Vec3, Vec3) {
         let (mesh_low, mesh_high) = self.bounds();
-        if transform.is_affine() && mesh_low.x.is_finite() {
-            let center = (mesh_low + mesh_high) * 0.5;
-            let extent = (mesh_high - mesh_low) * 0.5;
+        if transform.is_affine() && finite_bounds(mesh_low, mesh_high) {
             let rows = transform.rows();
             let mut lo = [0.0; 3];
             let mut hi = [0.0; 3];
             for axis in 0..3 {
-                (lo[axis], hi[axis]) = affine_row_range(rows[axis], center, extent);
+                (lo[axis], hi[axis]) = affine_row_range(rows[axis], mesh_low, mesh_high);
             }
             return (Vec3::from_array(lo), Vec3::from_array(hi));
         }
@@ -484,10 +488,8 @@ impl Mesh {
     pub(super) fn z_range_in_product(&self, first: &Mat4, second: &Mat4) -> (f32, f32) {
         if first.is_affine() && second.is_affine() {
             let (mesh_low, mesh_high) = self.bounds();
-            if mesh_low.x.is_finite() {
-                let center = (mesh_low + mesh_high) * 0.5;
-                let extent = (mesh_high - mesh_low) * 0.5;
-                return affine_row_range(first.product_row(second, 2), center, extent);
+            if finite_bounds(mesh_low, mesh_high) {
+                return affine_row_range(first.product_row(second, 2), mesh_low, mesh_high);
             }
         }
         let (low, high) = self.bounds_in(&first.then(second));
@@ -622,11 +624,35 @@ fn uv_span(a: f32, b: f32, c: f32) -> (f32, f32) {
     (lo - pad, hi + pad)
 }
 
+fn finite_bounds(low: Vec3, high: Vec3) -> bool {
+    low.x.is_finite()
+        && low.y.is_finite()
+        && low.z.is_finite()
+        && high.x.is_finite()
+        && high.y.is_finite()
+        && high.z.is_finite()
+}
+
 #[inline(never)]
-fn affine_row_range(row: [f32; 4], center: Vec3, extent: Vec3) -> (f32, f32) {
-    let mid = row[0] * center.x + row[1] * center.y + row[2] * center.z + row[3];
-    let radius = row[0].abs() * extent.x + row[1].abs() * extent.y + row[2].abs() * extent.z;
-    (mid - radius, mid + radius)
+fn affine_row_range(row: [f32; 4], low: Vec3, high: Vec3) -> (f32, f32) {
+    let (lx, hx) = if row[0] >= 0.0 {
+        (low.x, high.x)
+    } else {
+        (high.x, low.x)
+    };
+    let (ly, hy) = if row[1] >= 0.0 {
+        (low.y, high.y)
+    } else {
+        (high.y, low.y)
+    };
+    let (lz, hz) = if row[2] >= 0.0 {
+        (low.z, high.z)
+    } else {
+        (high.z, low.z)
+    };
+    let lo = row[0] * lx + row[1] * ly + row[2] * lz + row[3];
+    let hi = row[0] * hx + row[1] * hy + row[2] * hz + row[3];
+    (lo, hi)
 }
 
 fn flat_texture_plane(hits: &[Option<Vec3>; 8]) -> Option<TexturePlane> {
