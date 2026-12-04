@@ -50,6 +50,16 @@ struct ShadedVaryings {
     @location(3) light_position: vec3<f32>,
 }
 
+// Separate from `ShadedVaryings` so `@invariant` stays on the vertex output:
+// GLSL ES 3.00 rejects `invariant gl_FragCoord;` in fragment shaders.
+struct ShadedFragmentInput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) position: vec3<f32>,
+    @location(2) normal: vec3<f32>,
+    @location(3) light_position: vec3<f32>,
+}
+
 @group(3) @binding(0) var<uniform> shaded: ShadedUniforms;
 
 fn shaded_param(index: u32) -> f32 {
@@ -70,7 +80,7 @@ fn mesh_shaded_vs(input: VertexInput) -> ShadedVaryings {
 
 // The point the app's shader colours: `color` of the content and
 // `visibility` of the light reach it.
-fn shaded_surface(input: ShadedVaryings, color: vec4<f32>, visibility: f32) -> ShadedSurface {
+fn shaded_surface(input: ShadedFragmentInput, color: vec4<f32>, visibility: f32) -> ShadedSurface {
     var surface: ShadedSurface;
     surface.color = color;
     surface.uv = input.uv;
@@ -87,7 +97,7 @@ fn shaded_surface(input: ShadedVaryings, color: vec4<f32>, visibility: f32) -> S
 }
 
 @fragment
-fn mesh_shaded_fs(input: ShadedVaryings) -> @location(0) vec4<f32> {
+fn mesh_shaded_fs(input: ShadedFragmentInput) -> @location(0) vec4<f32> {
     let coverage = outline_coverage(input.uv);
     let color = content_color(input.uv);
     if (color.a < 1.0 / 255.0) {
@@ -97,7 +107,7 @@ fn mesh_shaded_fs(input: ShadedVaryings) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn mesh_shaded_shadowed_fs(input: ShadedVaryings) -> @location(0) vec4<f32> {
+fn mesh_shaded_shadowed_fs(input: ShadedFragmentInput) -> @location(0) vec4<f32> {
     let coverage = outline_coverage(input.uv);
     let color = content_color(input.uv);
     if (color.a < 1.0 / 255.0) {
@@ -111,7 +121,7 @@ fn mesh_shaded_shadowed_fs(input: ShadedVaryings) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn mesh_shaded_shadowed_soft_fs(input: ShadedVaryings) -> @location(0) vec4<f32> {
+fn mesh_shaded_shadowed_soft_fs(input: ShadedFragmentInput) -> @location(0) vec4<f32> {
     let depth_slope = receiver_plane_depth_bias(input.light_position);
     let coverage = outline_coverage(input.uv);
     let color = content_color(input.uv);
@@ -125,7 +135,7 @@ fn mesh_shaded_shadowed_soft_fs(input: ShadedVaryings) -> @location(0) vec4<f32>
 // A shaded surface in a portal's space, which shows only beyond its
 // window's plane.
 @fragment
-fn mesh_shaded_portal_fs(input: ShadedVaryings) -> @location(0) vec4<f32> {
+fn mesh_shaded_portal_fs(input: ShadedFragmentInput) -> @location(0) vec4<f32> {
     let coverage = outline_coverage(input.uv);
     let scene_position = (mesh.scene_from_model * vec4<f32>(input.position, 1.0)).xyz;
     let color = content_color(input.uv);

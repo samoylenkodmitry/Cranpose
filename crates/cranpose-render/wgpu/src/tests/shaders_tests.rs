@@ -455,3 +455,65 @@ fn liquid_glass_validates_for_webgl_with_every_feature_off() {
     )
     .unwrap();
 }
+
+#[test]
+fn mesh_shaders_keep_invariant_on_vertex_outputs_and_off_gles_fragment_inputs() {
+    let constants = naga::back::PipelineConstants::default();
+    let surface = ParsedShader::new(wgsl::MESH_SURFACE_WGSL).expect("mesh_surface parses");
+    for entry in ["mesh_surface_vs", "mesh_opaque_depth_vs"] {
+        let glsl = surface
+            .lower_to_gles(entry, ShaderStage::Vertex, &constants)
+            .unwrap_or_else(|error| panic!("{entry}: {error}"));
+        assert!(
+            glsl.contains("invariant gl_Position;"),
+            "{entry} must keep gl_Position invariant for equal-depth prepass:\n{glsl}"
+        );
+    }
+    for entry in [
+        "mesh_surface_fs",
+        "mesh_portal_surface_fs",
+        "mesh_surface_shadowed_fs",
+        "mesh_surface_shadowed_soft_fs",
+        "mesh_glass_fs",
+        "mesh_portal_glass_fs",
+        "mesh_depth_fs",
+        "mesh_opaque_depth_fs",
+        "mesh_portal_depth_fs",
+        "mesh_shadow_fs",
+    ] {
+        let glsl = surface
+            .lower_to_gles(entry, ShaderStage::Fragment, &constants)
+            .unwrap_or_else(|error| panic!("{entry}: {error}"));
+        assert!(
+            !glsl.contains("invariant "),
+            "GLSL ES 3.00 rejects `invariant` in fragment stage `{entry}`:\n{glsl}"
+        );
+    }
+
+    let shaded_source = format!(
+        "{}\nfn shade(surface: ShadedSurface) -> vec4<f32> {{ return surface.color; }}\n",
+        wgsl::MESH_SHADED_PRELUDE_WGSL
+    );
+    let shaded = ParsedShader::new(&shaded_source).expect("mesh_shaded parses");
+    let shaded_vs = shaded
+        .lower_to_gles("mesh_shaded_vs", ShaderStage::Vertex, &constants)
+        .expect("mesh_shaded_vs lowers to GLES");
+    assert!(
+        shaded_vs.contains("invariant gl_Position;"),
+        "mesh_shaded_vs must keep gl_Position invariant for equal-depth prepass:\n{shaded_vs}"
+    );
+    for entry in [
+        "mesh_shaded_fs",
+        "mesh_shaded_shadowed_fs",
+        "mesh_shaded_shadowed_soft_fs",
+        "mesh_shaded_portal_fs",
+    ] {
+        let glsl = shaded
+            .lower_to_gles(entry, ShaderStage::Fragment, &constants)
+            .unwrap_or_else(|error| panic!("{entry}: {error}"));
+        assert!(
+            !glsl.contains("invariant "),
+            "GLSL ES 3.00 rejects `invariant` in fragment stage `{entry}`:\n{glsl}"
+        );
+    }
+}
