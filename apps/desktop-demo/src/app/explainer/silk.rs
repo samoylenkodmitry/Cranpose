@@ -189,7 +189,7 @@ fn DrawnWords(u: f32, scale: (f32, f32), walk: Walk) {
 }
 
 // The halftone shader's source, made once.
-fn halftone_source() -> Arc<str> {
+pub(super) fn halftone_source() -> Arc<str> {
     static SOURCE: OnceLock<Arc<str>> = OnceLock::new();
     Arc::clone(SOURCE.get_or_init(|| {
         Arc::from(format!(

@@ -1,6 +1,7 @@
 // Web pacing for pipeline builds: WebGL program links (both non-parallel and
 // `KHR_parallel_shader_compile`), serialized WebGPU builds (WebKit / Safari),
-// and idle warm-ups on parallel WebGPU.
+// and idle warm-ups on parallel WebGPU. Every paced compile and link check
+// runs outside frame execution (`build_while_idle` / `step_moving_builds`).
 
 #[cfg(target_arch = "wasm32")]
 use std::collections::VecDeque;
@@ -10,7 +11,7 @@ use std::sync::{
 };
 
 #[cfg(target_arch = "wasm32")]
-use super::{Job, PipelineCompiler, WorkerRole};
+use super::{Job, MAX_QUEUED_WARM_UPS, PipelineCompiler, WorkerRole};
 #[cfg(target_arch = "wasm32")]
 use crate::frame_packet::SceneMotion;
 
@@ -18,11 +19,10 @@ use crate::frame_packet::SceneMotion;
 #[cfg(target_arch = "wasm32")]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum WebBuilds {
-    // At their first use, or at the end of a frame that has not shown whole
-    // yet.
+    // At their first use, or held until after the first frame.
     #[default]
     AtFirstUse,
-    // One at a time between frames (WebGL and serialized WebGPU).
+    // One at a time outside frames (WebGL and serialized WebGPU).
     Paced,
     // On parallel WebGPU, as at first use, and its warm-ups in the page's idle
     // periods once the browser compiles pipelines in the background.
@@ -42,7 +42,7 @@ pub(super) struct BackgroundWarmUps {
 }
 
 // On WebGL without parallel compile, whether the browser's GPU process is
-// still on the frame that ran the last paced build, whether the next submit
+// still on the work that ran the last paced build, whether the next submit
 // watches for it, and the moving frames a demanded build has waited since the
 // last build.
 #[derive(Default)]
@@ -88,8 +88,53 @@ impl PacedLanding {
         self.steady_moving.set(false);
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn moving_target(&self) -> u32 {
+        if self.steady_moving.get() {
+            MOVING_FOLLOWUP_FRAMES
+        } else {
+            MOVING_FRAMES_PER_BUILD
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn note_moving_frame(&self) {
+        self.moving_frames
+            .set(self.moving_frames.get().saturating_add(1));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn is_moving_due(&self) -> bool {
+        self.moving_frames.get() >= self.moving_target()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn is_async_moving_due(&self) -> bool {
+        self.moving_frames.get() >= MOVING_FRAMES_PER_ASYNC_BUILD
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn take_moving_turn(&self) -> bool {
+        if !self.is_moving_due() {
+            return false;
+        }
+        self.steady_moving.set(true);
+        self.moving_frames.set(0);
+        true
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn take_async_moving_turn(&self) -> bool {
+        if !self.is_async_moving_due() {
+            return false;
+        }
+        self.moving_frames.set(0);
+        true
+    }
+
     // Notes the end of a frame whose scene moved: whether `demanded` builds
     // have waited long enough without a still frame for the next build to run.
+    #[cfg(test)]
     pub(crate) fn waited_out(&self, demanded: bool) -> bool {
         if !demanded {
             self.reset_moving();
@@ -100,31 +145,18 @@ impl PacedLanding {
         } else {
             MOVING_FRAMES_PER_BUILD
         };
-        let ready = self.waited_out_after(true, target);
-        if ready {
-            self.steady_moving.set(true);
-        }
-        ready
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn waited_out_async(&self, demanded: bool) -> bool {
-        self.waited_out_after(demanded, MOVING_FRAMES_PER_ASYNC_BUILD)
-    }
-
-    fn waited_out_after(&self, demanded: bool, every: u32) -> bool {
-        let frames = if demanded {
-            self.moving_frames.get() + 1
-        } else {
-            0
-        };
+        let frames = self.moving_frames.get().saturating_add(1);
         self.moving_frames.set(frames);
-        frames >= every
+        if frames >= target {
+            self.steady_moving.set(true);
+            true
+        } else {
+            false
+        }
     }
 
-    // A build run while the page draws no frames: an empty submit places the
-    // fence that tells when the GPU process has linked it, which no frame's
-    // submit does now.
+    // A build run outside frame execution: an empty submit places the fence
+    // that tells when the GPU process has linked it, without blocking any frame.
     pub(crate) fn built_between_frames(&self, queue: &wgpu::Queue) {
         self.built();
         crate::frame_graph::submit_nothing::submit_nothing(queue);
@@ -145,7 +177,7 @@ impl PacedLanding {
     }
 
     // Called after a submit: once the GPU has done the work submitted so far,
-    // a later submit's maintenance lets the next build run.
+    // a later poll or submit lets the next build or link read run.
     pub(crate) fn watch(&self, queue: &wgpu::Queue) {
         if self.watch.replace(false) {
             let in_flight = Arc::clone(&self.in_flight);
@@ -156,8 +188,8 @@ impl PacedLanding {
     }
 }
 
-/// On the web, the frame drawn while none has shown whole yet, and the builds
-/// it holds back to its end.
+// On the web, the frame drawn while none has shown whole yet, and the builds
+// it holds back to its end.
 #[cfg(target_arch = "wasm32")]
 #[derive(Default)]
 pub(super) struct FirstFrame {
@@ -171,129 +203,210 @@ pub(super) struct FirstFrame {
     reason = "web pacing separated from thread-pool compiler"
 )]
 impl PipelineCompiler {
-    pub(super) fn end_frame_web(
-        &self,
-        scene_motion: SceneMotion,
-        device: &wgpu::Device,
-        ended_frame: u64,
-    ) {
+    // Records frame-end motion without running compiles or reading GL links
+    // inside `encode_frame`. Costs a single cell check when nothing is pending.
+    pub(super) fn end_frame_web(&self, scene_motion: SceneMotion, _device: &wgpu::Device) {
         if self.first_frame.drawing.replace(false) {
             let held = std::mem::take(&mut *self.first_frame.held.borrow_mut());
-            for job in held {
-                job();
-            }
-        }
-        if device.serializes_background_compiles() {
-            if self.paced_async_in_flight.get() && !device.compiles_in_background() {
-                self.paced_async_in_flight.set(false);
-                self.note_landing();
-            }
-            if !device.compiles_in_background()
-                && let Some(job) = self.next_async_paced(
-                    scene_motion,
-                    ended_frame,
-                    self.background_warm_ups.compiling_in_background.get(),
-                )
-            {
-                job();
-                self.paced_landing.reset_moving();
-                if device.compiles_in_background() {
-                    self.paced_async_in_flight.set(true);
-                } else {
-                    self.note_landing();
+            if !held.is_empty() {
+                let mut jobs = self.background_warm_ups.jobs.borrow_mut();
+                for job in held {
+                    if jobs.len() >= MAX_QUEUED_WARM_UPS {
+                        drop(jobs.pop_front());
+                    }
+                    jobs.push_back(job);
                 }
             }
+        }
+        let demanded = self.demanded_jobs.get();
+        if demanded == 0 && self.warm_up_jobs.get() == 0 && !self.unread_link.get() {
             return;
         }
-        if device.has_parallel_shader_compile() {
-            let links = device.read_program_links();
-            if links.read > 0 {
-                self.note_landing();
-            }
-            if links.linking < MAX_PARALLEL_GL_LINKS
-                && let Some(job) = self.next_async_paced(scene_motion, ended_frame, true)
-            {
-                job();
-                self.paced_landing.reset_moving();
-            }
-            return;
+        self.last_motion.set(scene_motion);
+        if demanded > 0 {
+            self.frame.set(self.frame.get().wrapping_add(1));
         }
-        let role = match scene_motion {
-            SceneMotion::Still => {
-                self.paced_landing.reset_moving();
-                Some(WorkerRole::Single)
-            }
+        match scene_motion {
+            SceneMotion::Still | SceneMotion::Held => self.paced_landing.reset_moving(),
             SceneMotion::Moving => {
-                let demanded = self.paced.borrow().has_current_demand(ended_frame);
-                self.paced_landing
-                    .waited_out(demanded)
-                    .then_some(WorkerRole::DemandedOnly)
+                if demanded > 0 {
+                    self.paced_landing.note_moving_frame();
+                } else {
+                    self.paced_landing.reset_moving();
+                }
             }
-            SceneMotion::Held => {
-                self.paced_landing.reset_moving();
-                None
-            }
-        };
-        let paced = role
-            .filter(|_| self.paced_landing.may_build())
-            .and_then(|role| self.paced.borrow_mut().next(role, true));
-        if let Some(job) = paced {
-            job();
-            self.paced_landing.built();
-            self.note_landing();
         }
     }
 
-    fn next_async_paced(
-        &self,
-        scene_motion: SceneMotion,
-        ended_frame: u64,
-        allow_warm_ups: bool,
-    ) -> Option<Job> {
-        let role = match scene_motion {
-            SceneMotion::Still => {
-                self.paced_landing.reset_moving();
-                Some(if allow_warm_ups {
-                    WorkerRole::Single
-                } else {
-                    WorkerRole::DemandedOnly
-                })
+    // Fast check called after every frame to decide whether `IdleWork` needs a
+    // post-frame turn on a moving scene. Costs only cell reads when idle.
+    pub(crate) fn has_pending_moving_builds(&self, device: &wgpu::Device) -> bool {
+        if self.last_motion.get() == SceneMotion::Held {
+            return false;
+        }
+        if self.unread_link.get()
+            || self.paced_async_in_flight.get()
+            || !self.paced_landing.may_build()
+        {
+            return true;
+        }
+        if self.demanded_jobs.get() == 0 {
+            return false;
+        }
+        if device.serializes_background_compiles() || device.has_parallel_shader_compile() {
+            self.paced_landing.is_async_moving_due()
+        } else {
+            self.paced_landing.is_moving_due()
+        }
+    }
+
+    fn pop_web(&self, role: WorkerRole) -> Option<(Job, bool)> {
+        let active_frame = self.frame.get();
+        let mut queues = self.paced.borrow_mut();
+        let (next, _) = queues.next(role, active_frame);
+        self.demanded_jobs.set(queues.demanded.len());
+        self.warm_up_jobs.set(queues.warm_up.len());
+        next
+    }
+
+    fn prune_stale_web(&self) {
+        if self.demanded_jobs.get() == 0 {
+            return;
+        }
+        let active_frame = self.frame.get();
+        let mut queues = self.paced.borrow_mut();
+        queues.prune_stale(active_frame);
+        self.demanded_jobs.set(queues.demanded.len());
+    }
+
+    fn has_queued_paced(&self) -> bool {
+        self.demanded_jobs.get() > 0 || self.warm_up_jobs.get() > 0
+    }
+
+    // Completes a non-parallel WebGL program link outside frame execution.
+    // Returns `Some(true)` if a demanded link landed, `Some(false)` if a
+    // warm-up or empty link finished, and `None` if no link was unread.
+    fn finish_non_parallel_link(&self, device: &wgpu::Device) -> Option<bool> {
+        if !self.unread_link.get() {
+            return None;
+        }
+        let links = device.read_program_links();
+        self.unread_link.set(false);
+        let was_demanded = self.unread_link_was_demanded.replace(false);
+        let landed_demanded = links.read > 0 && was_demanded;
+        if landed_demanded {
+            self.note_landing();
+        }
+        Some(landed_demanded)
+    }
+
+    // Advances paced builds and link completion reads outside frame execution
+    // after a moving frame has presented.
+    pub(crate) fn step_moving_builds(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+        if self.last_motion.get() == SceneMotion::Held {
+            self.paced_landing.reset_moving();
+            return false;
+        }
+        if device.serializes_background_compiles() {
+            return self.step_moving_serialized_webgpu(device);
+        }
+        if device.has_parallel_shader_compile() {
+            return self.step_moving_parallel_gl(device);
+        }
+        drop(device.poll(wgpu::PollType::Poll));
+        if !self.paced_landing.may_build() {
+            return true;
+        }
+        self.prune_stale_web();
+        if self.finish_non_parallel_link(device).is_some() {
+            return self.has_pending_moving_builds(device);
+        }
+        if self.demanded_jobs.get() == 0 {
+            self.paced_landing.reset_moving();
+            return false;
+        }
+        if self.paced_landing.take_moving_turn()
+            && let Some((job, is_demanded)) = self.pop_web(WorkerRole::DemandedOnly)
+        {
+            job();
+            self.paced_landing.built_between_frames(queue);
+            self.unread_link.set(true);
+            self.unread_link_was_demanded.set(is_demanded);
+            return true;
+        }
+        false
+    }
+
+    fn step_moving_serialized_webgpu(&self, device: &wgpu::Device) -> bool {
+        if device.compiles_in_background() {
+            return true;
+        }
+        if self.paced_async_in_flight.replace(false) {
+            self.note_landing();
+            return self.demanded_jobs.get() > 0;
+        }
+        self.prune_stale_web();
+        if self.demanded_jobs.get() == 0 {
+            self.paced_landing.reset_moving();
+            return false;
+        }
+        if self.paced_landing.take_async_moving_turn()
+            && let Some((job, _)) = self.pop_web(WorkerRole::DemandedOnly)
+        {
+            job();
+            if device.compiles_in_background() {
+                self.paced_async_in_flight.set(true);
+                return true;
             }
-            SceneMotion::Moving => {
-                let demanded = self.paced.borrow().has_current_demand(ended_frame);
-                self.paced_landing
-                    .waited_out_async(demanded)
-                    .then_some(WorkerRole::DemandedOnly)
-            }
-            SceneMotion::Held => {
-                self.paced_landing.reset_moving();
-                None
-            }
-        };
-        role.and_then(|role| self.paced.borrow_mut().next(role, true))
+            self.note_landing();
+        }
+        self.demanded_jobs.get() > 0
+    }
+
+    fn step_moving_parallel_gl(&self, device: &wgpu::Device) -> bool {
+        let links = device.read_program_links();
+        if links.read > 0 {
+            self.note_landing();
+        }
+        self.prune_stale_web();
+        if self.demanded_jobs.get() == 0 {
+            self.paced_landing.reset_moving();
+            return links.linking > 0;
+        }
+        if links.linking < MAX_PARALLEL_GL_LINKS
+            && self.paced_landing.take_async_moving_turn()
+            && let Some((job, _)) = self.pop_web(WorkerRole::DemandedOnly)
+        {
+            job();
+            return true;
+        }
+        links.linking > 0 || self.demanded_jobs.get() > 0
     }
 
     // While the page draws no frames: advances paced builds and link reads
     // one step at a time, and on parallel WebGPU runs idle warm-ups.
     // Returns whether a build, a link read or a warm-up still waits.
     pub(crate) fn build_while_idle(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+        self.paced_landing.reset_moving();
         if device.serializes_background_compiles() {
             return self.build_while_idle_serialized_webgpu(device);
         }
         if device.has_parallel_shader_compile() {
             return self.build_while_idle_parallel_gl(device);
         }
-        let _ = device.poll(wgpu::PollType::Poll);
+        drop(device.poll(wgpu::PollType::Poll));
         if !self.paced_landing.may_build() {
             return true;
         }
-        if device.read_program_links().read > 0 {
-            self.note_landing();
-            return !self.paced.borrow().is_empty();
+        self.prune_stale_web();
+        if self.finish_non_parallel_link(device) == Some(true) {
+            return self.has_queued_paced();
         }
-        if let Some(job) = self.paced.borrow_mut().next(WorkerRole::Single, true) {
+        if let Some((job, is_demanded)) = self.pop_web(WorkerRole::Single) {
             job();
             self.paced_landing.built_between_frames(queue);
+            self.unread_link.set(true);
+            self.unread_link_was_demanded.set(is_demanded);
             return true;
         }
         self.build_while_idle_background_warm_ups(device)
@@ -305,14 +418,14 @@ impl PipelineCompiler {
         }
         if self.paced_async_in_flight.replace(false) {
             self.note_landing();
-            return !self.paced.borrow().is_empty();
+            return self.has_queued_paced();
         }
         let role = if self.background_warm_ups.compiling_in_background.get() {
             WorkerRole::Single
         } else {
             WorkerRole::DemandedOnly
         };
-        let Some(job) = self.paced.borrow_mut().next(role, true) else {
+        let Some((job, _)) = self.pop_web(role) else {
             return false;
         };
         job();
@@ -321,17 +434,17 @@ impl PipelineCompiler {
             return true;
         }
         self.note_landing();
-        !self.paced.borrow().is_empty()
+        self.has_queued_paced()
     }
 
     fn build_while_idle_parallel_gl(&self, device: &wgpu::Device) -> bool {
         let links = device.read_program_links();
         if links.read > 0 {
             self.note_landing();
-            return links.linking > 0 || !self.paced.borrow().is_empty();
+            return links.linking > 0 || self.has_queued_paced();
         }
         if links.linking < MAX_PARALLEL_GL_LINKS
-            && let Some(job) = self.paced.borrow_mut().next(WorkerRole::Single, true)
+            && let Some((job, _)) = self.pop_web(WorkerRole::Single)
         {
             job();
             return true;

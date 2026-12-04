@@ -258,12 +258,16 @@ fn Ground(size: Size) {
     );
 }
 
-fn marigold(size: Size) -> Material {
+pub(super) fn marigold_shader() -> Arc<str> {
     static SHADER: OnceLock<Arc<str>> = OnceLock::new();
+    Arc::clone(SHADER.get_or_init(|| Arc::from(MARIGOLD_WGSL)))
+}
+
+fn marigold(size: Size) -> Material {
     let mut params = [0.0; Shaded::PARAMS];
     params[..2].copy_from_slice(&[size.width, size.height]);
     Material::Shaded(Shaded {
-        shader: Arc::clone(SHADER.get_or_init(|| Arc::from(MARIGOLD_WGSL))),
+        shader: marigold_shader(),
         params,
     })
 }

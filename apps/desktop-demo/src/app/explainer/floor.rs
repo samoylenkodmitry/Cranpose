@@ -48,8 +48,12 @@ pub(super) fn floor_mesh(size: Size, line: f32) -> Mesh {
     .expect("two whole triangles")
 }
 
-fn concrete(room: Room, openings: Openings) -> Material {
+pub(super) fn shader() -> Arc<str> {
     static SHADER: OnceLock<Arc<str>> = OnceLock::new();
+    Arc::clone(SHADER.get_or_init(|| Arc::from(FLOOR_WGSL)))
+}
+
+fn concrete(room: Room, openings: Openings) -> Material {
     let lamp = room.lamp();
     let colour = room.lamp_colour();
     let mut params = [0.0; Shaded::PARAMS];
@@ -71,7 +75,7 @@ fn concrete(room: Room, openings: Openings) -> Material {
         room.ahead().y,
     ]);
     Material::Shaded(Shaded {
-        shader: Arc::clone(SHADER.get_or_init(|| Arc::from(FLOOR_WGSL))),
+        shader: shader(),
         params,
     })
 }

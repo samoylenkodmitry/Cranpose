@@ -17,6 +17,7 @@ use crate::{
     fill_budget::Deferral,
     fixed_pipeline::FixedPipeline,
     lazy_resource::{LazyGpuResource, Pending},
+    pipeline_compiler::DemandSlot,
     render::ShapePipelineKey,
     scene::CompositorScene,
 };
@@ -129,10 +130,12 @@ pub(crate) enum PendingKind {
 pub(crate) enum PendingPipeline {
     Pipeline {
         slot: Arc<OnceLock<wgpu::RenderPipeline>>,
+        demand: DemandSlot,
         kind: PendingKind,
     },
     Optional {
         slot: Arc<OnceLock<Option<wgpu::RenderPipeline>>>,
+        demand: DemandSlot,
         kind: PendingKind,
     },
     // Left out by `FillBudget`; retried once the deferral fires.
@@ -144,29 +147,35 @@ pub(crate) enum PendingPipeline {
 
 impl PendingPipeline {
     pub(crate) fn fixed(pipeline: &FixedPipeline, kind: PendingKind) -> Self {
+        let pending = pipeline.pending();
         Self::Pipeline {
-            slot: pipeline.pending().0,
+            slot: pending.value,
+            demand: pending.demand,
             kind,
         }
     }
 
     pub(crate) fn optional(slot: &LazyGpuResource<Option<wgpu::RenderPipeline>>) -> Self {
+        let pending = slot.pending();
         Self::Optional {
-            slot: slot.pending().0,
+            slot: pending.value,
+            demand: pending.demand,
             kind: PendingKind::Other,
         }
     }
 
     pub(crate) fn optional_pending(pending: Pending<Option<wgpu::RenderPipeline>>) -> Self {
         Self::Optional {
-            slot: pending.0,
+            slot: pending.value,
+            demand: pending.demand,
             kind: PendingKind::Other,
         }
     }
 
     pub(crate) fn shape(key: ShapePipelineKey, pending: Pending<wgpu::RenderPipeline>) -> Self {
         Self::Pipeline {
-            slot: pending.0,
+            slot: pending.value,
+            demand: pending.demand,
             kind: PendingKind::Shape(key),
         }
     }
@@ -185,24 +194,47 @@ impl PendingPipeline {
                 Self::Pipeline {
                     slot: a,
                     kind: kind_a,
+                    ..
                 },
                 Self::Pipeline {
                     slot: b,
                     kind: kind_b,
+                    ..
                 },
             ) => kind_a == kind_b && Arc::ptr_eq(a, b),
             (
                 Self::Optional {
                     slot: a,
                     kind: kind_a,
+                    ..
                 },
                 Self::Optional {
                     slot: b,
                     kind: kind_b,
+                    ..
                 },
             ) => kind_a == kind_b && Arc::ptr_eq(a, b),
             (Self::DeferredFill, Self::DeferredFill) | (Self::AnyLanding, Self::AnyLanding) => true,
             _ => false,
+        }
+    }
+
+    pub(crate) fn touch_demand(&self, frame: u64) {
+        match self {
+            Self::Pipeline { demand, .. } | Self::Optional { demand, .. } => {
+                if demand.is_queued() {
+                    demand.touch(frame);
+                }
+            }
+            Self::DeferredFill | Self::AnyLanding => {}
+        }
+    }
+
+    pub(crate) fn was_dropped(&self) -> bool {
+        match self {
+            Self::Pipeline { slot, demand, .. } => slot.get().is_none() && demand.was_dropped(),
+            Self::Optional { slot, demand, .. } => slot.get().is_none() && demand.was_dropped(),
+            Self::DeferredFill | Self::AnyLanding => false,
         }
     }
 
@@ -270,6 +302,10 @@ impl RetainedPixels {
 
     pub(crate) fn is_interim(&self) -> bool {
         !self.is_final()
+    }
+
+    pub(crate) fn has_dropped_demand(&self) -> bool {
+        self.deps().iter().any(PendingPipeline::was_dropped)
     }
 
     pub(crate) fn deps(&self) -> &[PendingPipeline] {

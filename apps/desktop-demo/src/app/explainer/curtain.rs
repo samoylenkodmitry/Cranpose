@@ -291,22 +291,39 @@ fn Silk(
     );
 }
 
+pub(super) fn brass_shader() -> Arc<str> {
+    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
+    Arc::clone(
+        SHADER.get_or_init(|| Arc::from(cranpose_ui::include_wgsl!("studio.wgsl", "brass.wgsl"))),
+    )
+}
+
 fn brass() -> Material {
     static MATERIAL: OnceLock<Material> = OnceLock::new();
     MATERIAL
         .get_or_init(|| {
             Material::Shaded(Shaded {
-                shader: Arc::from(cranpose_ui::include_wgsl!("studio.wgsl", "brass.wgsl")),
+                shader: brass_shader(),
                 params: [0.0; Shaded::PARAMS],
             })
         })
         .clone()
 }
 
+pub(super) fn silk_shader() -> Arc<str> {
+    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
+    Arc::clone(SHADER.get_or_init(|| {
+        Arc::from(cranpose_ui::include_wgsl!(
+            "studio.wgsl",
+            "noise.wgsl",
+            "silk.wgsl"
+        ))
+    }))
+}
+
 // Red silk with gold leaf, its `content` printed on it soaked in as far as
 // `soak` says.
 fn silk(soak: f32, content: Size) -> Material {
-    static SHADER: OnceLock<Arc<str>> = OnceLock::new();
     let mut params = [0.0; Shaded::PARAMS];
     params[..SILK_LIGHT.len()].copy_from_slice(&SILK_LIGHT);
     params[3] = soak;
@@ -314,15 +331,8 @@ fn silk(soak: f32, content: Size) -> Material {
     for (first, color) in [(4, LEAF_GOLD), (8, SILK_RED)] {
         params[first..first + 3].copy_from_slice(&[color.0, color.1, color.2]);
     }
-    let shader = SHADER.get_or_init(|| {
-        Arc::from(cranpose_ui::include_wgsl!(
-            "studio.wgsl",
-            "noise.wgsl",
-            "silk.wgsl"
-        ))
-    });
     Material::Shaded(Shaded {
-        shader: Arc::clone(shader),
+        shader: silk_shader(),
         params,
     })
 }

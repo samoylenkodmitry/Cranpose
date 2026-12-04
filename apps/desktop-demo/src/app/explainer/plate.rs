@@ -126,7 +126,7 @@ fn plate_layer(room: Room, (cuts, density): (Cuts, f32)) -> GraphicsLayer {
     }
 }
 
-fn source() -> Arc<str> {
+pub(super) fn source() -> Arc<str> {
     static SOURCE: OnceLock<Arc<str>> = OnceLock::new();
     Arc::clone(
         SOURCE.get_or_init(|| Arc::from(format!("{RUNTIME_SHADER_PRELUDE_WGSL}{PLATE_WGSL}"))),

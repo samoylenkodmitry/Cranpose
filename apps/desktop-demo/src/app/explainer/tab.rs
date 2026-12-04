@@ -2,23 +2,32 @@
 // from live composables. A section is one or more window heights tall; a
 // section's scene runs only while some of it shows.
 
+use std::sync::Once;
+
 use cranpose_core::{derivedStateOf, remember};
 use cranpose_ui::{
-    composable, Alignment, Box, BoxSpec, BoxWithConstraints, BoxWithConstraintsScope, Brush,
-    Button, ButtonSpec, Canvas, Color, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row,
-    RowSpec, ScrollState, Size, Stroke, StrokeCap, Text, VerticalAlignment,
+    composable, request_scene_warm_ups, request_shader_warm_ups, space::Multisample, Alignment,
+    Box, BoxSpec, BoxWithConstraints, BoxWithConstraintsScope, Brush, Button, ButtonSpec, Canvas,
+    Color, Column, ColumnSpec, LinearArrangement, Modifier, Point, Row, RowSpec, RuntimeShader,
+    SceneWarmUp, ScrollState, Size, Stroke, StrokeCap, Text, VerticalAlignment,
 };
 
 use super::{
+    card, chocolate, cord, curtain, drawing_board, floor,
     how::{HowSection, HOW_PAGES},
     lamp::{LampSection, LAMP_PAGES},
     lettering::strong,
     melt::{MeltSection, MELT_PAGES},
-    page::{PageSection, PAGE_PAGES},
+    page::{self, PageSection, PAGE_PAGES},
     paint::{PaintSection, PAINT_PAGES},
-    pool::{PoolSection, POOL_PAGES},
-    silk::{SilkSection, SILK_PAGES},
-    stamps::{StampsSection, STAMPS_PAGES},
+    photo_print, plaster, plate,
+    pool::{self, PoolSection, POOL_PAGES},
+    silk::{self, SilkSection, SILK_PAGES},
+    skirting,
+    stage::STAGE_LIGHT,
+    stamp,
+    stamps::{self, StampsSection, STAMPS_PAGES},
+    sweep,
 };
 
 // The sections, top to bottom.
@@ -62,8 +71,54 @@ const SECTIONS: [Section; 8] = [
 ];
 const PILL: Color = Color(0.07, 0.08, 0.16, 0.92);
 
+// Requests scene and effect pipelines for sections below the title page in
+// scroll order so they compile and link outside frames before scrolling in.
+fn warm_sections_ahead() {
+    static WARM_UP: Once = Once::new();
+    WARM_UP.call_once(|| {
+        let soft = Some(STAGE_LIGHT);
+        let stage = |light| SceneWarmUp::Stage {
+            light,
+            multisample: Multisample::X4,
+        };
+        let shaded = |shader, light, solid| SceneWarmUp::Shaded {
+            shader,
+            light,
+            multisample: Multisample::X4,
+            solid,
+        };
+        request_scene_warm_ups([
+            stage(None),
+            shaded(stamps::marigold_shader(), None, true),
+            shaded(stamp::paper_shader(), None, true),
+            stage(soft),
+            shaded(card::paper_shader(), soft, true),
+            shaded(curtain::brass_shader(), soft, true),
+            shaded(curtain::silk_shader(), soft, true),
+            shaded(stamps::marigold_shader(), soft, true),
+            shaded(stamp::paper_shader(), soft, true),
+            shaded(sweep::shader(), soft, true),
+            shaded(drawing_board::shader(), soft, true),
+            shaded(photo_print::shader(), soft, true),
+            shaded(cord::shader(), soft, false),
+            shaded(plaster::shader(), None, true),
+            shaded(chocolate::poured_shader(), None, false),
+            shaded(floor::shader(), None, true),
+            shaded(skirting::shader(), None, true),
+            shaded(pool::shader(), None, true),
+            shaded(page::cotton_shader(), soft, true),
+        ]);
+        request_shader_warm_ups([
+            RuntimeShader::from_shared_source(silk::halftone_source()),
+            RuntimeShader::from_shared_source(chocolate::source()),
+            RuntimeShader::from_shared_source(plate::source()),
+        ]);
+    });
+}
+
 #[composable]
 pub(crate) fn ExplainerTab() {
+    warm_sections_ahead();
     let scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
     BoxWithConstraints(Modifier::empty().fill_max_size(), move |scope| {
         let constraints = scope.constraints();

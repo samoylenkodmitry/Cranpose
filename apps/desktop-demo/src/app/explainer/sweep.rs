@@ -86,8 +86,12 @@ fn sweep_mesh(plan: &Plan) -> Mesh {
 }
 
 // The paper lit for a camera that has pulled back `pull` of the way.
-fn lit_paper(plan: &Plan, pull: f32) -> Material {
+pub(super) fn shader() -> Arc<str> {
     static SHADER: OnceLock<Arc<str>> = OnceLock::new();
+    Arc::clone(SHADER.get_or_init(|| Arc::from(SWEEP_WGSL)))
+}
+
+fn lit_paper(plan: &Plan, pull: f32) -> Material {
     let u = plan.u;
     let (pool_x, pool_z) = plan.light_pool(pull);
     let [cos, sin, shift_y, shift_z, eye_distance] = plan.camera_numbers(pull);
@@ -107,7 +111,7 @@ fn lit_paper(plan: &Plan, pull: f32) -> Material {
         plan.caption_right + (400.0 - 150.0 * pull) * u,
     ]);
     Material::Shaded(Shaded {
-        shader: Arc::clone(SHADER.get_or_init(|| Arc::from(SWEEP_WGSL))),
+        shader: shader(),
         params,
     })
 }

@@ -78,10 +78,14 @@ impl GpuRenderer {
     }
 
     // Reads a cached layer and propagates any pending pipelines its interim
-    // pixels still wait on into this frame.
+    // pixels still wait on into this frame. Drops an interim hit whose demanded
+    // job was evicted while off screen so this frame re-queues it.
     pub(crate) fn cached_layer(&mut self, key: &LayerRasterCacheKey) -> Option<Retained> {
         let retained = self.layer_cache.get(key)?;
         if retained.pixels.is_interim() {
+            if retained.pixels.has_dropped_demand() {
+                return None;
+            }
             self.pipelines.note_interim_read(
                 &self.frame_stats,
                 retained.pixels.deps(),

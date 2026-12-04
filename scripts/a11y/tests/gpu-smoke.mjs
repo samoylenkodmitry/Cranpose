@@ -11,6 +11,7 @@
 //   default page must look as it does on WebGPU, where Chrome offers that.
 // On both, a press where the page shows a button must reach that button.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ENABLE_MIRROR } from "../cdp.mjs";
@@ -311,6 +312,328 @@ async function liquidPlaceholdersWhileCompiling() {
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
+// Pre-document probe that emulates a non-parallel WebGL2 driver (like Chrome
+// on Huawei Mate 20 X without `KHR_parallel_shader_compile`) and records
+// every `linkProgram` and `getProgramParameter(LINK_STATUS)` with its rAF
+// frame number and whether it executed inside a `requestAnimationFrame` turn.
+const NON_PARALLEL_GL_PROBE = `(() => {
+    const probe = {
+        rafCount: 0,
+        inRaf: 0,
+        links: [],
+        linkReads: [],
+        mark() {
+            return {
+                raf: this.rafCount,
+                links: this.links.length,
+                linkReads: this.linkReads.length,
+            };
+        },
+    };
+    window.__glProbe = probe;
+    const shaderSources = new WeakMap();
+    const progShaders = new WeakMap();
+    const origRaf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = function(cb) {
+        return origRaf(function(ts) {
+            probe.rafCount++;
+            probe.inRaf++;
+            try { return cb(ts); }
+            finally { probe.inRaf--; }
+        });
+    };
+    const proto = WebGL2RenderingContext.prototype;
+    const origGetExt = proto.getExtension;
+    proto.getExtension = function(name) {
+        if (name === "KHR_parallel_shader_compile") return null;
+        return origGetExt.call(this, name);
+    };
+    const origSource = proto.shaderSource;
+    proto.shaderSource = function(shader, src) {
+        shaderSources.set(shader, String(src));
+        return origSource.call(this, shader, src);
+    };
+    const origAttach = proto.attachShader;
+    proto.attachShader = function(program, shader) {
+        let list = progShaders.get(program);
+        if (!list) { list = []; progShaders.set(program, list); }
+        list.push(shader);
+        return origAttach.call(this, program, shader);
+    };
+    const isSceneOrEffect = (program) => {
+        const list = progShaders.get(program) || [];
+        return list.some((sh) => {
+            const src = shaderSources.get(sh) || "";
+            return src.includes("normal_x") || src.includes("effect_fs") || src.includes("sunlight") || src.includes("silk");
+        });
+    };
+    const isPacedEffect = (program) => {
+        const list = progShaders.get(program) || [];
+        return list.some((sh) => {
+            const src = shaderSources.get(sh) || "";
+            return /blur|glass|refract|dispersion|effect_fs/i.test(src);
+        });
+    };
+    const origLink = proto.linkProgram;
+    proto.linkProgram = function(program) {
+        probe.links.push({
+            raf: probe.rafCount,
+            inRaf: probe.inRaf > 0,
+            sceneOrEffect: isSceneOrEffect(program),
+            pacedEffect: isPacedEffect(program),
+            ms: performance.now(),
+        });
+        return origLink.call(this, program);
+    };
+    const origGetParam = proto.getProgramParameter;
+    proto.getProgramParameter = function(program, pname) {
+        if (pname === 0x8B82) {
+            probe.linkReads.push({
+                raf: probe.rafCount,
+                inRaf: probe.inRaf > 0,
+                pacedEffect: isPacedEffect(program),
+                ms: performance.now(),
+            });
+        }
+        return origGetParam.call(this, program, pname);
+    };
+})();`;
+
+async function withNonParallelGlProbe(fn) {
+    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: NON_PARALLEL_GL_PROBE,
+    });
+    try {
+        return await fn();
+    } finally {
+        await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+        await leave();
+    }
+}
+
+async function screenshotHash() {
+    const { data } = await cdp.send("Page.captureScreenshot", {
+        format: "png",
+        clip: { x: 0, y: 44, width: WIDTH, height: HEIGHT - 44, scale: 0.25 },
+    });
+    return createHash("sha256").update(Buffer.from(data, "base64")).digest("hex");
+}
+
+async function openImmediate(query, pageBackend) {
+    const page = new URL(url);
+    page.search = query;
+    page.searchParams.set("backend", pageBackend);
+    await cdp.send("Page.navigate", { url: page.href });
+    await cdp.until(`location.href === ${JSON.stringify(page.href)}
+        && window.__cranposeAppState?.phase === 'running'`);
+}
+
+// On non-parallel WebGL2, Explainer warms upcoming scene pipelines strictly
+// outside rAF while Paint stands still, scrolls onto Stamps with zero in-rAF
+// links/status checks, and keeps cold and ready frame hashes identical even
+// when scrolling immediately before warm-ups complete (#1947).
+async function explainerWarmUpAndFrameIdentity() {
+    const start = cdp.logs.length;
+    const errors = [];
+    let summary = "";
+    await withNonParallelGlProbe(async () => {
+        // 1. Warmed path: let Paint stand still so scene warm-ups finish outside rAF.
+        await openImmediate("tab=explainer", "gl");
+        let lastLinks = -1;
+        let stableTicks = 0;
+        const warmDeadline = Date.now() + 12000;
+        while (Date.now() < warmDeadline) {
+            const count = await cdp.evaluate("window.__glProbe.links.filter(e => !e.inRaf).length");
+            if (count >= 8 && count === lastLinks) {
+                if (++stableTicks >= 3) break;
+            } else {
+                lastLinks = count;
+                stableTicks = 0;
+            }
+            await pause(200);
+        }
+        const beforeScroll = await cdp.evaluate("window.__glProbe.mark()");
+        const paintColors = await distinctColors("webgl-explainer-paint.png");
+        if (paintColors < 200) {
+            errors.push(`Explainer Paint drew only ${paintColors} colors (oil shaders stayed pending)`);
+        }
+        const warmedOutside = await cdp.evaluate("window.__glProbe.links.filter(e => !e.inRaf).length");
+        if (warmedOutside < 15) {
+            errors.push(`Explainer warmed only ${warmedOutside} programs outside rAF while still on Paint`);
+        }
+        // Wheel in the page margin so the pointer does not hover a stamp and trigger a peel animation.
+        await cdp.send("Input.dispatchMouseEvent", {
+            type: "mouseWheel", x: 12, y: 80, deltaX: 0, deltaY: HEIGHT,
+        });
+        await pause(220);
+        const warmedColdHash = await screenshotHash();
+        const warmedColors = await distinctColors("webgl-explainer-warmed.png");
+        await pause(1000);
+        const warmedReadyHash = await screenshotHash();
+        const afterScroll = await cdp.evaluate(`({
+            sceneLinksInRaf: window.__glProbe.links.slice(${beforeScroll.links}).filter(e => e.inRaf && e.sceneOrEffect).length,
+            linksInRaf: window.__glProbe.links.slice(${beforeScroll.links}).filter(e => e.inRaf).length,
+        })`);
+        if (warmedColors < MIN_COLORS) errors.push(`warmed Stamps drew only ${warmedColors} colors`);
+        if (warmedColdHash !== warmedReadyHash) {
+            errors.push("warmed Explainer changed pixels across the scroll compile window");
+        }
+        if (afterScroll.sceneLinksInRaf > 0) {
+            errors.push(`warmed Explainer scroll ran ${afterScroll.sceneLinksInRaf} scene/effect linkProgram calls inside rAF`);
+        }
+
+        // Scroll a second viewport onto Silk: every 2D and 3D pipeline is warm,
+        // so zero linkProgram and zero LINK_STATUS checks may run inside rAF.
+        const beforeSilk = await cdp.evaluate("window.__glProbe.mark()");
+        await cdp.send("Input.dispatchMouseEvent", {
+            type: "mouseWheel", x: 12, y: 80, deltaX: 0, deltaY: HEIGHT,
+        });
+        await pause(300);
+        const afterSilk = await cdp.evaluate(`({
+            linksInRaf: window.__glProbe.links.slice(${beforeSilk.links}).filter(e => e.inRaf).length,
+            readsInRaf: window.__glProbe.linkReads.slice(${beforeSilk.linkReads}).filter(e => e.inRaf).length,
+        })`);
+        if (afterSilk.linksInRaf > 0 || afterSilk.readsInRaf > 0) {
+            errors.push(`warmed Silk scroll ran inside rAF (links=${afterSilk.linksInRaf}, reads=${afterSilk.readsInRaf})`);
+        }
+
+        // 2. Cold immediate scroll path: scroll before idle warm-ups complete
+        // and verify visible frames still match the ready frame identically.
+        await leave();
+        await openImmediate("tab=explainer", "gl");
+        await cdp.send("Input.dispatchMouseEvent", {
+            type: "mouseWheel", x: 12, y: 80, deltaX: 0, deltaY: HEIGHT,
+        });
+        await pause(220);
+        const coldHash = await screenshotHash();
+        await pause(1200);
+        const readyHash = await screenshotHash();
+        if (coldHash !== readyHash) {
+            errors.push("cold Explainer frame differed from ready frame across the compile window");
+        }
+        if (coldHash !== warmedReadyHash) {
+            errors.push("cold Explainer frame differed from warmed ready frame");
+        }
+        summary = `warmedOutside=${warmedOutside} stampsSceneInRaf=${afterScroll.sceneLinksInRaf} silkInRaf=${afterSilk.linksInRaf}/${afterSilk.readsInRaf} hashesEqual=${coldHash === readyHash && coldHash === warmedReadyHash}`;
+    });
+    errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
+    results.push({ page: "(webgl-explainer-identity)", errors, console: cdp.logs.slice(start) });
+    console.log(`${errors.length ? "FAIL" : "ok  "} (webgl-explainer-identity) ${summary}`);
+    for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
+}
+
+// On non-parallel WebGL2, verifies every pacing state through public browser
+// events: Held suppresses links, Moving waits ~20 frames for the first demanded
+// link then ~6 frames for the follow-up (all strictly outside rAF), and
+// switching away from a shader-heavy tab drops stale demanded jobs.
+async function webglPacingStates() {
+    const start = cdp.logs.length;
+    const errors = [];
+    let summary = "";
+    await withNonParallelGlProbe(async () => {
+        // 1. Held suppression + Moving 20-frame initial wait + 6-frame follow-up.
+        await openImmediate("tab=glass-tiles", "gl");
+        await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchStart",
+            touchPoints: [{ x: 40, y: 360, radiusX: 10, radiusY: 10, force: 1, id: 1 }],
+        });
+        await pause(120);
+        const heldMark = await cdp.evaluate("window.__glProbe.mark()");
+        await pause(650);
+        const heldLinks = await cdp.evaluate(`window.__glProbe.links.slice(${heldMark.links}).length`);
+        if (heldLinks > 0) {
+            errors.push(`Held touch ran ${heldLinks} linkProgram calls on glass-tiles`);
+        }
+
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        const releaseMark = await cdp.evaluate("window.__glProbe.mark()");
+        await cdp.until(`window.__glProbe.links.slice(${releaseMark.links}).filter(e => e.pacedEffect).length >= 2`, 8000);
+        await pause(250);
+        const moving = await cdp.evaluate(`(() => {
+            const links = window.__glProbe.links.slice(${releaseMark.links}).filter(e => e.pacedEffect);
+            const reads = window.__glProbe.linkReads.slice(${releaseMark.linkReads}).filter(e => e.pacedEffect);
+            return {
+                firstDelta: links[0] ? links[0].raf - ${releaseMark.raf} : -1,
+                secondDelta: links[1] ? links[1].raf - links[0].raf : -1,
+                linksInRaf: links.filter(e => e.inRaf).length,
+                readsInRaf: reads.filter(e => e.inRaf).length,
+                totalLinks: links.length,
+            };
+        })()`);
+        if (moving.firstDelta < 18) {
+            errors.push(`first Moving demanded link waited only ${moving.firstDelta} frames (expected ~20)`);
+        }
+        if (moving.secondDelta < 5 || moving.secondDelta >= 18) {
+            errors.push(`follow-up Moving demanded link waited ${moving.secondDelta} frames (expected ~6)`);
+        }
+        if (moving.linksInRaf > 0 || moving.readsInRaf > 0) {
+            errors.push(`Moving paced builds ran inside rAF (links=${moving.linksInRaf}, reads=${moving.readsInRaf})`);
+        }
+
+        // 2. Stale demanded jobs drop when switching away before they compile,
+        // and re-entering the tab cleanly re-queues and compiles them.
+        await leave();
+        await openImmediate("tab=counter", "gl");
+        await cdp.until(ENABLE_MIRROR);
+        // Wait for startup warm-ups on Counter App to settle so only the
+        // visited tab's demanded jobs remain to measure.
+        let prevLinks = -1;
+        let quiet = 0;
+        const settleEnd = Date.now() + 10000;
+        while (Date.now() < settleEnd) {
+            const n = await cdp.evaluate("window.__glProbe.links.length");
+            if (n === prevLinks) {
+                if (++quiet >= 3) break;
+            } else {
+                prevLinks = n;
+                quiet = 0;
+            }
+            await pause(200);
+        }
+        const clickTab = async label => {
+            const expr = `[...document.querySelectorAll('[data-cranpose-node]')].find(n => (n.getAttribute('aria-label') || n.textContent || '').trim() === ${JSON.stringify(label)})`;
+            await cdp.until(`!!(${expr})`);
+            await cdp.evaluate(`(${expr}).click()`);
+        };
+        const nextTwoFrames = () =>
+            cdp.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
+        const onCounter = `!!document.querySelector('[data-cranpose-node][aria-label="Increment"]')`;
+        await cdp.until(onCounter);
+        await clickTab("Glass Tiles");
+        await cdp.until(`!(${onCounter})`);
+        await nextTwoFrames();
+        await clickTab("Counter App");
+        await cdp.until(onCounter);
+        await nextTwoFrames();
+        const staleMark = await cdp.evaluate("window.__glProbe.mark()");
+        await pause(1000);
+        const staleAfter = await cdp.evaluate(`({
+            links: window.__glProbe.links.slice(${staleMark.links}).filter(e => e.pacedEffect).length,
+            inRaf: window.__glProbe.links.slice(${staleMark.links}).filter(e => e.inRaf).length,
+        })`);
+        if (staleAfter.links > 0) {
+            errors.push(`switching back from Glass Tiles to Counter App still compiled ${staleAfter.links} stale demanded shaders`);
+        }
+        if (staleAfter.inRaf > 0) {
+            errors.push(`stale-drop check ran ${staleAfter.inRaf} links inside rAF`);
+        }
+        // Re-enter Glass Tiles and confirm dropped demanded shaders re-queue and compile.
+        const reenterMark = await cdp.evaluate("window.__glProbe.mark()");
+        await clickTab("Glass Tiles");
+        await cdp.until(`!(${onCounter})`);
+        await cdp.until(`window.__glProbe.links.slice(${reenterMark.links}).filter(e => e.pacedEffect).length >= 2`, 8000);
+        const reentered = await cdp.evaluate(`window.__glProbe.links.slice(${reenterMark.links}).filter(e => e.pacedEffect).length`);
+        if (reentered < 2) {
+            errors.push(`re-entering Glass Tiles after stale drop compiled only ${reentered} paced shaders`);
+        }
+        summary = `held=${heldLinks} moving=${moving.firstDelta}/${moving.secondDelta}f inRaf=${moving.linksInRaf}/${moving.readsInRaf} staleAfter=${staleAfter.links} reentered=${reentered}`;
+    });
+    errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
+    results.push({ page: "(webgl-pacing-states)", errors, console: cdp.logs.slice(start) });
+    console.log(`${errors.length ? "FAIL" : "ok  "} (webgl-pacing-states) ${summary}`);
+    for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
+}
+
 // Prints each distinct error once in full, with the pages that showed it.
 function printErrors() {
     const pages = new Map();
@@ -345,7 +668,11 @@ try {
     for (const [index, query] of pages.entries()) await visit(query, index + 1);
     await pressCounts();
     if (backend === "webgpu") await liquidPlaceholdersWhileCompiling();
-    if (backend === "gl") await sameAsWebGpu();
+    if (backend === "gl") {
+        await sameAsWebGpu();
+        await explainerWarmUpAndFrameIdentity();
+        await webglPacingStates();
+    }
     await deviceLoss();
     const failed = results.filter(result => result.errors.length);
     printErrors();
