@@ -90,6 +90,15 @@ impl FixedPipeline {
         None
     }
 
+    // The pipeline once built, drawn at least once, and ready without stalling.
+    pub(crate) fn ready(&self) -> Option<&wgpu::RenderPipeline> {
+        self.drawn
+            .get()
+            .then(|| self.resource.get())
+            .flatten()
+            .filter(|pipeline| pipeline.await_ready())
+    }
+
     /// The pipeline when it is built and ready to draw without stalling.
     pub(crate) fn built(&self) -> Option<&wgpu::RenderPipeline> {
         self.resource.get().filter(|pipeline| pipeline.is_ready())
@@ -106,6 +115,9 @@ impl FixedPipeline {
     ) {
         if self.resource.get().is_some() {
             return;
+        }
+        if lane == CompileLane::Demanded {
+            self.resource.touch_demand(compiler);
         }
         let should_queue = if demands_priority(lane) {
             self.queued.set(true);

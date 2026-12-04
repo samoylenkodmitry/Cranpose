@@ -487,7 +487,7 @@ pub(super) fn prepare_shadow_resources(
     mode: ShadowMode,
     page_size: (u32, u32),
 ) -> Option<ResolvedShadow> {
-    let compiler_active = renderer.pipelines.compiler.is_active();
+    let compiler_active = renderer.pipelines.app_shader_compiler_active();
     let needs_lit_opaque =
         draws.iter().any(|draw| draw.phase == ScenePhase::Opaque) || compiler_active;
     if mode == ShadowMode::Hard {

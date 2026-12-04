@@ -98,6 +98,14 @@ impl ShaderPipeline {
         }
     }
 
+    // The pipeline once built and ready to draw without blocking, or `None`
+    // while it has not finished building.
+    pub(crate) fn ready(&self) -> Option<&Option<wgpu::RenderPipeline>> {
+        self.resource
+            .get()
+            .filter(|built| built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
+    }
+
     // The pipeline once built, or `None` while it compiles: a missing one
     // is queued on the demand lane, and built here when nothing else can
     // build it.
@@ -109,11 +117,8 @@ impl ShaderPipeline {
     where
         J: FnOnce() -> Option<wgpu::RenderPipeline> + CompilerSend + 'static,
     {
-        if let Some(built) = self.resource.get() {
-            return built
-                .as_ref()
-                .is_none_or(wgpu::RenderPipeline::await_ready)
-                .then_some(built);
+        if self.resource.get().is_some() {
+            return self.ready();
         }
         if !compiler.is_active() {
             let built = self.resource.for_draw(recorder, backend, job());
@@ -122,6 +127,7 @@ impl ShaderPipeline {
                 .is_none_or(wgpu::RenderPipeline::await_ready)
                 .then_some(built);
         }
+        self.resource.touch_demand(compiler);
         if !self.queued.replace(true) {
             self.resource
                 .queue(compiler, CompileLane::Demanded, backend, job());

@@ -3,7 +3,7 @@ use std::sync::{Arc, OnceLock};
 use web_time::Instant;
 
 use crate::{
-    pipeline_compiler::{CompileLane, CompilerSend, CompilerSync, PipelineCompiler},
+    pipeline_compiler::{CompileLane, CompilerSend, CompilerSync, DemandStamp, PipelineCompiler},
     pipeline_recorder::PipelineRecorder,
 };
 
@@ -14,6 +14,7 @@ use crate::{
 pub(crate) struct LazyGpuResource<T> {
     label: &'static str,
     value: Arc<OnceLock<T>>,
+    demand: DemandStamp,
 }
 
 impl<T> Clone for LazyGpuResource<T> {
@@ -21,6 +22,7 @@ impl<T> Clone for LazyGpuResource<T> {
         Self {
             label: self.label,
             value: Arc::clone(&self.value),
+            demand: self.demand.clone(),
         }
     }
 }
@@ -30,7 +32,12 @@ impl<T> LazyGpuResource<T> {
         Self {
             label,
             value: Arc::new(OnceLock::new()),
+            demand: DemandStamp::default(),
         }
+    }
+
+    pub(crate) fn touch_demand(&self, compiler: &PipelineCompiler) {
+        self.demand.touch(compiler.current_frame());
     }
 
     pub(crate) fn get_or_init(&self, backend: wgpu::Backend, create: impl FnOnce() -> T) -> &T {
@@ -95,9 +102,16 @@ impl<T: CompilerSend + CompilerSync + 'static> LazyGpuResource<T> {
         create: impl FnOnce() -> T + CompilerSend + 'static,
     ) {
         let resource = self.clone();
-        compiler.enqueue(lane, move || {
-            resource.get_or_init(backend, create);
-        });
+        if lane == CompileLane::Demanded {
+            self.touch_demand(compiler);
+            compiler.enqueue_demanded(self.demand.clone(), move || {
+                resource.get_or_init(backend, create);
+            });
+        } else {
+            compiler.enqueue(lane, move || {
+                resource.get_or_init(backend, create);
+            });
+        }
     }
 }
 
