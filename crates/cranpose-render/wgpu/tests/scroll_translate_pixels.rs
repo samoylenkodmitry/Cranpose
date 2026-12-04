@@ -388,7 +388,12 @@ fn fractional_offscreen_image_and_text_keep_pixels_when_scroll_starts() {
         scroll > 0.0 && (scroll - scroll.round()).abs() < 1e-3,
         "drag must scroll by a positive whole pixel amount, got {scroll}"
     );
-    let shift = scroll.round() as u32;
+    let shift = (0u16..=1024)
+        .find(|&n| (f32::from(n) - scroll.round()).abs() < 0.5)
+        .map_or_else(
+            || panic!("expected whole pixel shift in 0..=1024, got {scroll}"),
+            u32::from,
+        );
 
     let during = shell
         .renderer()
