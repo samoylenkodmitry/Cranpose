@@ -472,6 +472,7 @@ fn set_half_scissor(
     true
 }
 
+#[derive(Clone, Copy)]
 struct SoftShadowDemand {
     lit_opaque: bool,
     direct: bool,
