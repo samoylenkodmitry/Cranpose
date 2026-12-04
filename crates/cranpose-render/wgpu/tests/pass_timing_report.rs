@@ -148,3 +148,59 @@ fn a_rendered_scene_attributes_gpu_time_to_its_pass_labels() {
         "a frame with real draws must cost measurable GPU time; got {report:?}"
     );
 }
+
+#[composable]
+fn ClearOnlyScene() {}
+
+#[test]
+fn a_clear_only_direct_surface_frame_is_counted_without_timed_passes() {
+    if !adapter_can_time_passes() {
+        eprintln!("adapter lacks TIMESTAMP_QUERY; skipping clear-only pass-timing test");
+        return;
+    }
+    let (_lock, _toggle, renderer) = support::headless_renderer_parts_configured(
+        support::device::Pipelines::Inline,
+        support::GpuPassTimingGuard::set,
+    )
+    .expect("headless renderer");
+    let device = renderer.try_device().expect("device").clone();
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+        | wgpu::TextureUsages::COPY_SRC
+        | wgpu::TextureUsages::COPY_DST;
+    let (surface_tex, surface_view) = support::render_target(
+        &device,
+        FRAME_WIDTH,
+        FRAME_HEIGHT,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        usage,
+    );
+
+    let root_key = location_key(file!(), line!(), column!());
+    let mut shell = AppShell::new(renderer, root_key, ClearOnlyScene);
+    shell.set_viewport(FRAME_WIDTH as f32, FRAME_HEIGHT as f32);
+    shell.set_buffer_size(FRAME_WIDTH, FRAME_HEIGHT);
+    shell.update();
+
+    const CLEAR_FRAMES: u32 = 8;
+    for _ in 0..CLEAR_FRAMES {
+        shell.update();
+        shell
+            .renderer()
+            .render_cleared_image_for_tests(&surface_tex, &surface_view)
+            .expect("clear-only direct-surface render should succeed");
+    }
+
+    let report = shell.renderer().gpu_pass_timings();
+    assert_eq!(
+        report.frames, CLEAR_FRAMES,
+        "clear-only direct-surface frames must still be counted: {report:?}"
+    );
+    assert_eq!(report.invalid_frames, 0, "{report:?}");
+    assert_eq!(report.dropped_frames, 0, "{report:?}");
+    assert_eq!(report.dropped_passes, 0, "{report:?}");
+    assert!(
+        report.entries.is_empty(),
+        "clear-only direct-surface passes stay untimed and skip output conversion: {report:?}"
+    );
+    assert_eq!(report.span_ms, 0.0, "{report:?}");
+}

@@ -207,6 +207,113 @@ fn dropping_a_renderer_stops_writing_its_previous_pipeline_cache() {
     );
 }
 
+#[test]
+fn cache_file_is_written_after_the_quiet_period_and_not_before() {
+    const QUIET_PERIOD: Duration = Duration::from_millis(500);
+    let _lock = support::gpu_test_lock();
+    let files = CacheFiles::new();
+    let cache = files.select("quiet-period.bin");
+    let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    assert!(
+        !cache.exists(),
+        "an idle renderer must not write a cache file before any pipeline builds"
+    );
+
+    // Warm the shared shape shader and output converter first so the measured
+    // frame compiles a single new shape pipeline cleanly inside the quiet period.
+    renderer.scene_mut().describe(&white_square());
+    renderer.capture_frame(16, 16).expect("warm-up frame");
+    wait_for_cache(&cache);
+    fs::remove_file(&cache).expect("remove warm-up cache before timed build");
+
+    let built_before = pipelines_created();
+    renderer.scene_mut().describe(&squares());
+    renderer.capture_frame(16, 16).expect("second frame");
+    assert!(
+        pipelines_created() > built_before,
+        "second frame must compile a new shape pipeline"
+    );
+    assert!(
+        !cache.exists(),
+        "cache file must not be written before the {QUIET_PERIOD:?} quiet period elapses"
+    );
+
+    let before_last_build = Instant::now();
+    let built_before_last = pipelines_created();
+    renderer.scene_mut().describe(&gradient_round_rect());
+    renderer.capture_frame(16, 16).expect("third frame");
+    assert!(
+        pipelines_created() > built_before_last,
+        "third frame must compile another shape pipeline inside the quiet period"
+    );
+    assert!(
+        !cache.exists(),
+        "a build inside the quiet period must keep the cache file unwritten"
+    );
+
+    wait_for_cache(&cache);
+    let elapsed = before_last_build.elapsed();
+    assert!(
+        elapsed >= QUIET_PERIOD,
+        "cache file appeared after {elapsed:?}, before the {QUIET_PERIOD:?} quiet period"
+    );
+
+    drop(renderer);
+    let mut relaunch =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    assert!(
+        relaunch.first_screen_recorded(),
+        "the persisted cache file must record the built pipelines"
+    );
+    wait_for_warm_ups();
+    let waits = first_frame_waits(&mut relaunch);
+    drop(relaunch);
+    assert_eq!(
+        waits, 0,
+        "relaunch from the post-quiet cache must prepare the newly built shape pipeline"
+    );
+}
+
+fn gradient_round_rect() -> LayerNode {
+    support::layer_node(
+        None,
+        16.0,
+        16.0,
+        vec![support::draw_node(
+            DrawPrimitive::RoundRect {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 16.0,
+                    height: 16.0,
+                },
+                brush: Brush::linear_gradient(vec![Color::WHITE, Color::BLACK]),
+                radii: CornerRadii::uniform(4.0),
+                stroke: None,
+            },
+            None,
+        )],
+    )
+}
+
+#[test]
+fn dropping_an_idle_renderer_writes_no_cache_file_and_stops_promptly() {
+    let _lock = support::gpu_test_lock();
+    let files = CacheFiles::new();
+    let cache = files.select("idle-shutdown.bin");
+    let renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    let before_drop = Instant::now();
+    drop(renderer);
+    assert!(
+        !cache.exists(),
+        "an idle renderer with no builds must not write a cache file"
+    );
+    assert!(
+        before_drop.elapsed() < Duration::from_secs(5),
+        "dropping an idle renderer must wake its watcher without waiting"
+    );
+}
+
 /// A white square beside a stroked rounded one, so a frame draws with more
 /// than one shape pipeline, one of them not among those a launch with no
 /// record builds for every screen.

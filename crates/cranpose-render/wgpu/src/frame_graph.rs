@@ -1007,7 +1007,7 @@ impl FrameCommandRecorder for PassContext<'_> {
             let bucket = fence_profile::bucket_label(descriptor);
             fence_profile::split(self.device, self.encoder, Some(&bucket));
         }
-        pass_timing::record_empty_render_pass(self.encoder, descriptor);
+        pass_timing::record_empty_render_pass(self.pass_timer, self.encoder, descriptor);
     }
 
     fn begin_compute_pass(&mut self, label: &'static str) -> wgpu::ComputePass<'_> {
@@ -1235,7 +1235,7 @@ impl FrameCommandRecorder for WgpuFrameEncoder<'_> {
     }
 
     fn record_empty_render_pass(&mut self, descriptor: &wgpu::RenderPassDescriptor<'_>) {
-        pass_timing::record_empty_render_pass(&mut self.encoder, descriptor);
+        pass_timing::record_empty_render_pass(self.pass_timer, &mut self.encoder, descriptor);
     }
 
     fn begin_compute_pass(&mut self, label: &'static str) -> wgpu::ComputePass<'_> {
