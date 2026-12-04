@@ -408,6 +408,21 @@ pub(crate) fn headless_renderer_parts_with_display_format(
     Ok((lock, renderer))
 }
 
+pub(crate) struct GpuPassTimingGuard;
+
+impl GpuPassTimingGuard {
+    pub(crate) fn set() -> Self {
+        cranpose_core::debug_toggles::set_debug_toggle("CRANPOSE_GPU_PASS_TIMING", Some("1"));
+        Self
+    }
+}
+
+impl Drop for GpuPassTimingGuard {
+    fn drop(&mut self) {
+        cranpose_core::debug_toggles::set_debug_toggle("CRANPOSE_GPU_PASS_TIMING", None);
+    }
+}
+
 pub(crate) fn headless_renderer_parts_configured<T>(
     pipelines: device::Pipelines,
     configure: impl FnOnce() -> T,

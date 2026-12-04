@@ -63,21 +63,6 @@ fn adapter_can_time_passes() -> bool {
     adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY)
 }
 
-struct TimingToggle;
-
-impl TimingToggle {
-    fn set() -> Self {
-        cranpose_core::debug_toggles::set_debug_toggle("CRANPOSE_GPU_PASS_TIMING", Some("1"));
-        Self
-    }
-}
-
-impl Drop for TimingToggle {
-    fn drop(&mut self) {
-        cranpose_core::debug_toggles::set_debug_toggle("CRANPOSE_GPU_PASS_TIMING", None);
-    }
-}
-
 #[test]
 fn the_report_stays_empty_until_the_toggle_arms_timing() {
     let (_lock, renderer) = support::headless_renderer_parts().expect("headless renderer");
@@ -99,7 +84,7 @@ fn timed_report(
         return None;
     }
     let (_lock, _toggle, renderer) =
-        support::headless_renderer_parts_configured(pipelines, TimingToggle::set)
+        support::headless_renderer_parts_configured(pipelines, support::GpuPassTimingGuard::set)
             .expect("headless renderer");
     let mut harness = Harness::new(renderer);
     (0..32).map(|_| harness.frame()).last()

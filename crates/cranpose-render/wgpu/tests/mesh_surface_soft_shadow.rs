@@ -536,28 +536,29 @@ fn opaque_edge_at_wrapped_depth_does_not_bleed_back_wall_shadow() {
 
 #[test]
 fn translucent_only_soft_scene_skips_half_mask_pass_and_keeps_shadow() {
-    let _lock = support::gpu_test_lock();
-    let Ok(adapter) = support::device::headless_adapter(wgpu::Backends::all()) else {
-        return;
+    let can_time = {
+        let _lock = support::gpu_test_lock();
+        let Ok(adapter) = support::device::headless_adapter(wgpu::Backends::all()) else {
+            return;
+        };
+        adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY)
     };
-    let can_time = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-    drop(_lock);
 
     SCENE.with(|slot| slot.set(TiltedScene::TranslucentOnly));
     LIGHT_KIND.with(|slot| slot.set(LightKind::Soft));
-    cranpose_core::debug_toggles::set_debug_toggle("CRANPOSE_GPU_PASS_TIMING", Some("1"));
-    let Some((_lock, mut shell)) = support::app_shell_for(
-        SoftShadowBiasScene,
-        FRAME_WIDTH,
-        FRAME_HEIGHT,
-        wgpu::TextureFormat::Rgba8Unorm,
-        |_| {},
+    let Ok((_lock, _toggle, renderer)) = support::headless_renderer_parts_configured(
+        support::device::Pipelines::Inline,
+        support::GpuPassTimingGuard::set,
     ) else {
-        cranpose_core::debug_toggles::set_debug_toggle("CRANPOSE_GPU_PASS_TIMING", None);
         return;
     };
+    let root_key = cranpose_core::location_key(file!(), line!(), column!());
+    let mut shell = cranpose_app_shell::AppShell::new(renderer, root_key, SoftShadowBiasScene);
+    shell.set_viewport(FRAME_WIDTH as f32, FRAME_HEIGHT as f32);
+    shell.set_buffer_size(FRAME_WIDTH, FRAME_HEIGHT);
+    shell.update();
     let mut frame = support::warm_shell_frame(&mut shell, FRAME_WIDTH, FRAME_HEIGHT).0;
-    for _ in 0..8 {
+    for _ in 0..16 {
         shell.update();
         frame = shell
             .renderer()
@@ -565,7 +566,6 @@ fn translucent_only_soft_scene_skips_half_mask_pass_and_keeps_shadow() {
             .expect("capture translucent-only soft scene");
     }
     let report = shell.renderer().gpu_pass_timings();
-    cranpose_core::debug_toggles::set_debug_toggle("CRANPOSE_GPU_PASS_TIMING", None);
 
     let lit = pixel(&frame, 320, 80);
     let mut darkest_drop = 0u8;
@@ -581,7 +581,11 @@ fn translucent_only_soft_scene_skips_half_mask_pass_and_keeps_shadow() {
         darkest_drop > 25,
         "translucent-only soft scene must still render soft shadow: lit={lit:?} darkest_drop={darkest_drop}"
     );
-    if can_time && report.frames > 0 {
+    if can_time {
+        assert!(
+            report.frames > 0,
+            "adapters with TIMESTAMP_QUERY must record timed frames: {report:?}"
+        );
         let mask_passes = report
             .entries
             .iter()
