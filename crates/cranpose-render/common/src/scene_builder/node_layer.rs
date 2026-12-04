@@ -46,25 +46,6 @@ impl LowerContext {
             parent_abs: ancestors.parent_abs.resolve(store).copied(),
         }
     }
-
-    fn for_children(
-        self,
-        slices: &ModifierNodeSlices,
-        content_offset: Point,
-        parent_abs: Option<AbsOrigin>,
-    ) -> Self {
-        let inherited = self.inherited;
-        Self {
-            inherited: Inherited {
-                motion_context_animated: inherited.motion_context_animated
-                    || slices.motion_context_animated(),
-                translated_content_context: inherited.translated_content_context
-                    || slices.translated_content_context(),
-                parent_content_offset: content_offset,
-            },
-            parent_abs,
-        }
-    }
 }
 
 struct NodeFrame {
@@ -97,8 +78,9 @@ fn node_layer_head<'a>(
             context.inherited.parent_content_offset,
         ),
         content_offset: frame.content_offset,
-        motion_context_animated: context.inherited.motion_context_animated
-            || slices.motion_context_animated(),
+        motion_context_animated: context
+            .inherited
+            .motion_animated(translated_content_context, slices),
         translated_content_context,
         translated_content_offset: if translated_content_context {
             frame.translated_content_offset
@@ -473,7 +455,6 @@ pub(super) fn with_node_layer<R>(
     );
     geometry.publish(slices, size);
     let content_offset = layout_state.content_offset();
-    let child_context = context.for_children(slices, content_offset, geometry.child_abs().copied());
     let head = node_layer_head(
         node_id,
         slices,
@@ -487,6 +468,15 @@ pub(super) fn with_node_layer<R>(
         graphics_layer,
         context,
     );
+    let child_context = LowerContext {
+        inherited: Inherited {
+            motion_context_animated: head.motion_context_animated,
+            translated_content_context: context.inherited.translated_content_context
+                || head.translated_content_context,
+            parent_content_offset: content_offset,
+        },
+        parent_abs: geometry.child_abs().copied(),
+    };
     write(&head, child_context)
 }
 

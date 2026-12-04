@@ -136,10 +136,11 @@ pub(super) fn translated_container(
     if !layout_state.is_placed() {
         return None;
     }
+    let translated_content_context = modifier_slices.translated_content_context();
     if (modifier_slices.has_outer_wrapper() && wrapping == Wrapping::Bare)
-        || (inherited.motion_context_animated || modifier_slices.motion_context_animated())
+        || inherited.motion_animated(translated_content_context, modifier_slices)
             != layer.motion_context_animated()
-        || modifier_slices.translated_content_context() != layer.translated_content_context()
+        || translated_content_context != layer.translated_content_context()
     {
         return None;
     }

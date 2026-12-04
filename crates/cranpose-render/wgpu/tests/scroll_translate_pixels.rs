@@ -1,12 +1,14 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use cranpose_app_shell::AppShell;
-use cranpose_core::location_key;
+use cranpose_core::{location_key, remember};
 use cranpose_foundation::lazy::{LazyItems, LazyListScope, LazyListState, rememberLazyListState};
 use cranpose_ui::{
-    Color, LinearArrangement, Modifier, TextStyle, composable,
-    widgets::{Box, BoxSpec, LazyColumn, LazyColumnSpec, Text},
+    Color, CompositingStrategy, GraphicsLayer, LinearArrangement, Modifier, RenderEffect,
+    RuntimeShader, ScrollState, TextStyle, composable,
+    widgets::{Box, BoxSpec, Column, ColumnSpec, LazyColumn, LazyColumnSpec, Spacer, Text},
 };
+use cranpose_ui_graphics::RUNTIME_SHADER_PRELUDE_WGSL;
 
 use crate::support;
 
@@ -135,5 +137,142 @@ fn a_scrolled_frame_moves_its_pixels_by_the_consumed_delta() {
         (moved - expected).abs() <= 1,
         "the presented pixels must move with the scroll: blue row top \
          {before_top} -> {after_top} (moved {moved}px, consumed {expected}px)"
+    );
+}
+
+fn offscreen_shader_layer(source: &Arc<str>, uniform: Option<f32>) -> GraphicsLayer {
+    let mut shader = RuntimeShader::from_shared_source(Arc::clone(source));
+    if let Some(value) = uniform {
+        shader.set_float4(0, value, 0.0, 0.0, 0.0);
+    }
+    GraphicsLayer {
+        render_effect: Some(RenderEffect::runtime_shader(shader)),
+        compositing_strategy: CompositingStrategy::Offscreen,
+        ..GraphicsLayer::default()
+    }
+}
+
+fn nested_offscreen_shader_shell(
+    renderer: cranpose_render_wgpu::WgpuRenderer,
+) -> (
+    AppShell<cranpose_render_wgpu::WgpuRenderer>,
+    Rc<RefCell<Option<ScrollState>>>,
+) {
+    let bake_source: Arc<str> = Arc::from(format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+             let sample = textureSample(input_texture, input_sampler, input.uv);
+             return vec4<f32>(sample.rgb * vec3<f32>(0.9, 0.95, 1.0), sample.a);
+         }}"
+    ));
+    let light_source: Arc<str> = Arc::from(format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+             let sample = textureSample(input_texture, input_sampler, input.uv);
+             let lift = 0.8 + 0.2 * clamp(u[0].x, 0.0, 1.0);
+             return vec4<f32>(sample.rgb * lift, sample.a);
+         }}"
+    ));
+    let scroll_cell: Rc<RefCell<Option<ScrollState>>> = Rc::new(RefCell::new(None));
+    let scroll_for_app = Rc::clone(&scroll_cell);
+    let root_key = location_key(file!(), line!(), column!());
+    let mut shell = AppShell::new(renderer, root_key, move || {
+        let scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
+        *scroll_for_app.borrow_mut() = Some(scroll);
+        let bake_source = Arc::clone(&bake_source);
+        let light_source = Arc::clone(&light_source);
+        Column(
+            Modifier::empty()
+                .size_points(FRAME_WIDTH as f32, FRAME_HEIGHT as f32)
+                .vertical_scroll(scroll, false),
+            ColumnSpec::default(),
+            move || {
+                let bake_source = Arc::clone(&bake_source);
+                let light_source = Arc::clone(&light_source);
+                Box(
+                    Modifier::empty()
+                        .size_points(FRAME_WIDTH as f32, FRAME_HEIGHT as f32)
+                        .graphics_layer(move || {
+                            offscreen_shader_layer(&light_source, Some(scroll.value() / 100.0))
+                        }),
+                    BoxSpec::default(),
+                    move || {
+                        let bake_source = Arc::clone(&bake_source);
+                        Box(
+                            Modifier::empty()
+                                .size_points(FRAME_WIDTH as f32, FRAME_HEIGHT as f32)
+                                .graphics_layer(move || offscreen_shader_layer(&bake_source, None))
+                                .background(Color(0.15, 0.25, 0.65, 1.0)),
+                            BoxSpec::default(),
+                            || {
+                                Text(
+                                    "Painted page".to_string(),
+                                    Modifier::empty(),
+                                    TextStyle::default(),
+                                );
+                            },
+                        );
+                    },
+                );
+                Spacer(Modifier::empty().height(FRAME_HEIGHT as f32 * 2.0));
+            },
+        );
+    });
+    shell.set_viewport(FRAME_WIDTH as f32, FRAME_HEIGHT as f32);
+    shell.set_buffer_size(FRAME_WIDTH, FRAME_HEIGHT);
+    shell.update();
+    (shell, scroll_cell)
+}
+
+#[test]
+fn starting_a_scroll_keeps_cached_offscreen_shader_surfaces() {
+    let (_lock, renderer) = support::headless_renderer_parts().expect("headless renderer");
+    let (mut shell, scroll_cell) = nested_offscreen_shader_shell(renderer);
+
+    // First frame renders and caches the outer offscreen surface (holding the baked child).
+    shell
+        .renderer()
+        .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+        .expect("initial capture should succeed");
+    // Second frame at rest reuses the cached surface.
+    shell
+        .renderer()
+        .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+        .expect("settled capture should succeed");
+    let settled = shell
+        .renderer()
+        .last_frame_stats()
+        .expect("settled frame stats");
+    assert_eq!(
+        settled.isolated_layer_renders, 0,
+        "settled frame must reuse the cached offscreen source"
+    );
+
+    // Begin scrolling via pointer input so ScrollMotionContext flips active.
+    shell.set_cursor(FRAME_WIDTH as f32 * 0.5, FRAME_HEIGHT as f32 * 0.75);
+    shell.pointer_pressed();
+    shell.set_cursor(FRAME_WIDTH as f32 * 0.5, FRAME_HEIGHT as f32 * 0.55);
+    shell.update();
+    let scroll = scroll_cell.borrow().expect("scroll state captured").value();
+    assert!(
+        scroll > 0.0,
+        "drag should scroll the column, got scroll={scroll}"
+    );
+
+    shell
+        .renderer()
+        .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+        .expect("first scroll frame capture should succeed");
+    let first_scroll = shell
+        .renderer()
+        .last_frame_stats()
+        .expect("first scroll frame stats");
+    assert_eq!(
+        first_scroll.isolated_layer_renders, 0,
+        "starting a scroll must not re-render cached offscreen shader layers"
+    );
+    assert!(
+        first_scroll.layer_cache_hits > 0,
+        "starting a scroll must hit the cached offscreen surface"
     );
 }
