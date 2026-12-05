@@ -362,16 +362,17 @@ impl TargetState {
         let was_stale = std::mem::take(&mut self.stale);
         self.unknown_before = was_stale || prev_setting != Some(setting);
         self.setting = Some(setting);
-        let mut reset = if was_stale {
+        let reset = if was_stale {
             ShownReset::Clear
         } else {
             ShownReset::Keep
         };
+        self.shown_chunks.begin(prev_setting, setting, reset);
         match store.changes_since(read) {
             // The records went or were replaced: all the root drew before
             // and draws now changes.
             JournalRead::Lost => {
-                reset = ShownReset::Clear;
+                self.shown_chunks.clear();
                 self.lost_root = Some(
                     self.last_root
                         .and_then(|root| self.shown(root))
@@ -383,28 +384,22 @@ impl TargetState {
                     .expect("target damage buffer is uniquely owned")
                     .rects_mut()
                     .run();
-                if self.shown_chunks.is_empty() {
+                let mut track_chunks = !self.shown_chunks.is_empty();
+                if !(self.whole || self.unknown_before) || track_chunks {
                     for entry in entries {
-                        if self.whole || self.unknown_before {
-                            break;
-                        }
-                        self.note(store, entry, &mut run);
-                    }
-                } else {
-                    for entry in entries {
-                        if entry.event.leaves() {
+                        if track_chunks && entry.event.leaves() {
                             self.shown_chunks.remove(entry.record);
+                            track_chunks = !self.shown_chunks.is_empty();
                         }
                         if !(self.whole || self.unknown_before) {
                             self.note(store, entry, &mut run);
-                        } else if self.shown_chunks.is_empty() {
+                        } else if !track_chunks {
                             break;
                         }
                     }
                 }
             }
         }
-        self.shown_chunks.begin(prev_setting, setting, reset);
         self.damage = Some(buf);
     }
 
@@ -737,7 +732,6 @@ impl TargetState {
         self.write_damage(setting, root, damage, pool);
     }
 
-    #[cold]
     #[inline(never)]
     fn finish_shown_chunks(
         &mut self,
@@ -746,9 +740,7 @@ impl TargetState {
         setting: TargetSetting,
     ) {
         if !self.shown_chunks.is_empty() {
-            for shown in shown {
-                self.shown_chunks.remove(shown.record);
-            }
+            self.shown_chunks.remove_written(shown);
         }
         let recorded = if shown.is_empty() {
             ShownRecorded::No

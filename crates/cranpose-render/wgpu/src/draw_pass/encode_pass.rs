@@ -90,7 +90,6 @@ impl GpuRenderer {
             return Ok(false);
         }
         let mut scratch = self.take_pass_scratch();
-        let stand_ins_before = self.stand_in_mark();
         let (depth, depth_keys) = self.pass_depth(segments);
         let mut prep = PassPrep::new(
             recorder,
@@ -165,11 +164,7 @@ impl GpuRenderer {
                 };
                 recorder.record_pass();
                 if !scratch.pending_retained.is_empty() {
-                    self.finish_pending_retained(
-                        &mut scratch,
-                        draw_result.is_ok(),
-                        stand_ins_before,
-                    );
+                    self.finish_pending_retained(&mut scratch, draw_result.is_ok());
                 }
                 draw_result.map(|()| true)
             }
@@ -298,18 +293,40 @@ impl GpuRenderer {
         self.pass_scratch = scratch;
     }
 
+    fn retained_draw_stand_ins(&self) -> (u32, u32, u64) {
+        (
+            self.frame_stats.placeholder_draws.get(),
+            self.frame_stats.shape_pipeline_fallback_draws.get(),
+            self.pipelines.stand_ins.drawn(),
+        )
+    }
+
+    fn track_pending_stand_in<T>(
+        &self,
+        source: RetainedSource,
+        pending: &[PendingRetained],
+        draw: impl FnOnce() -> T,
+    ) -> T {
+        let entry = match source {
+            RetainedSource::Pending(index) => pending.get(index),
+            RetainedSource::Cached(_) => None,
+        };
+        let before = entry.map(|_| self.retained_draw_stand_ins());
+        let result = draw();
+        if let (Some(entry), Some(before)) = (entry, before)
+            && self.retained_draw_stand_ins() != before
+        {
+            entry.drew_stand_in.set(true);
+        }
+        result
+    }
+
     #[cold]
     #[inline(never)]
-    fn finish_pending_retained(
-        &mut self,
-        scratch: &mut PassScratch,
-        drawn_ok: bool,
-        stand_ins_before: crate::frame::StandInMark,
-    ) {
-        if drawn_ok && !self.frame_stats.drew_stand_in() && self.stand_in_mark() == stand_ins_before
-        {
+    fn finish_pending_retained(&mut self, scratch: &mut PassScratch, drawn_ok: bool) {
+        if drawn_ok && !self.depth_gate.stayed_closed() {
             for pending in scratch.pending_retained.drain(..) {
-                if pending.cacheable {
+                if pending.cacheable && !pending.drew_stand_in.get() {
                     self.retained_chunks.insert(pending.key, pending.chunk);
                 }
             }
@@ -485,14 +502,16 @@ impl GpuRenderer {
         let chunk = self
             .resolve_retained(batch.source, pending_retained)
             .ok_or_else(|| "retained glyph batch missing chunk".to_string())?;
-        self.draw_retained_glyphs(
-            pass,
-            chunk,
-            batch.draws.clone(),
-            batch.uniform_slot,
-            batch.scissor,
-            frame,
-        )
+        self.track_pending_stand_in(batch.source, pending_retained, || {
+            self.draw_retained_glyphs(
+                pass,
+                chunk,
+                batch.draws.clone(),
+                batch.uniform_slot,
+                batch.scissor,
+                frame,
+            )
+        })
     }
 
     // Draws a layer's batch: its composite, through a runtime shader or
@@ -652,6 +671,8 @@ impl GpuRenderer {
             stage,
             meshes,
         };
-        self.draw_retained_shapes(pass, chunk, (batch.subchunk, &arena[draws]), calls)
+        self.track_pending_stand_in(batch.source, pending_retained, || {
+            self.draw_retained_shapes(pass, chunk, (batch.subchunk, &arena[draws]), calls)
+        })
     }
 }

@@ -2420,7 +2420,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         };
         let beneath = Beneath::over(load_op);
         self.render_layer(root, page.clone(), root_scale, load_op, &beneath)?;
-        if let Some(overlay) = overlay {
+        if let Some(overlay) = overlay.filter(|_| !self.renderer.retained_miss) {
             let beneath = Beneath::over(wgpu::LoadOp::Load);
             self.render_layer(
                 overlay,

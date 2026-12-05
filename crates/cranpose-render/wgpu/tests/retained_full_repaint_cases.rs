@@ -16,19 +16,19 @@ use cranpose_ui_graphics::{Brush, ImageBitmap, Rect};
 
 use crate::support;
 
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub(super) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const FRAME: Duration = Duration::from_nanos(16_666_667);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
+pub(super) enum Mode {
     Full,
     SwapchainSeed,
     SwapchainKept,
 }
 
-struct CaseHarness<S: Copy + 'static> {
-    shell: AppShell<WgpuRenderer>,
-    state: S,
+pub(super) struct CaseHarness<S: Copy + 'static> {
+    pub(super) shell: AppShell<WgpuRenderer>,
+    pub(super) state: S,
     device: wgpu::Device,
     queue: wgpu::Queue,
     texture: wgpu::Texture,
@@ -38,7 +38,7 @@ struct CaseHarness<S: Copy + 'static> {
 }
 
 impl<S: Copy + 'static> CaseHarness<S> {
-    fn new(
+    pub(super) fn new(
         renderer: WgpuRenderer,
         (width, height): (u32, u32),
         init: impl Fn() -> S + 'static,
@@ -83,7 +83,7 @@ impl<S: Copy + 'static> CaseHarness<S> {
         }
     }
 
-    fn step(&mut self, mode: Mode) -> (Vec<u8>, RenderStatsSnapshot) {
+    pub(super) fn step(&mut self, mode: Mode) -> (Vec<u8>, RenderStatsSnapshot) {
         self.shell.update_after_exact_interval(FRAME);
         match mode {
             Mode::Full => {
@@ -115,7 +115,7 @@ impl<S: Copy + 'static> CaseHarness<S> {
     }
 }
 
-fn cold_renderer(pipelines: support::device::Pipelines) -> WgpuRenderer {
+pub(super) fn cold_renderer(pipelines: support::device::Pipelines) -> WgpuRenderer {
     let device = support::device::HeadlessDevice::request(
         wgpu::Backends::all(),
         wgpu::Limits::default(),
@@ -127,7 +127,7 @@ fn cold_renderer(pipelines: support::device::Pipelines) -> WgpuRenderer {
     renderer
 }
 
-fn cold_pixels<S: Copy + 'static>(
+pub(super) fn cold_pixels<S: Copy + 'static>(
     size: (u32, u32),
     init: impl Fn() -> S + 'static,
     body: impl Fn(S) + 'static,
@@ -144,7 +144,13 @@ fn cold_pixels<S: Copy + 'static>(
 }
 
 #[composable]
-fn solid_tile_block(rows: usize, cols: usize, tile: (f32, f32), color: Color, label_prefix: char) {
+pub(super) fn solid_tile_block(
+    rows: usize,
+    cols: usize,
+    tile: (f32, f32),
+    color: Color,
+    label_prefix: char,
+) {
     Column(Modifier::empty(), ColumnSpec::default(), move || {
         for r in 0..rows {
             Row(Modifier::empty(), RowSpec::default(), move || {

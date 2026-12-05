@@ -233,13 +233,31 @@ pub(crate) enum ShownRecorded {
 // Tracks which retained chunks currently have exact `TargetState::shown`
 // entries in `TargetState::shown`, and the `(viewport, root_scale)` they were
 // recorded at, so resizes keep valid `Shown` entries without re-walking them.
+const SHOWN_CHUNK_MASK_WORDS: usize = 8;
+
 #[derive(Default)]
 pub(crate) struct ShownChunks {
     setting: Option<((u32, u32), f32)>,
+    slot_mask: [u64; SHOWN_CHUNK_MASK_WORDS],
     chunks: HashMap<RecordRef, RetainedChunkKey>,
 }
 
 impl ShownChunks {
+    #[inline]
+    fn slot_bit(record: RecordRef) -> (usize, u64) {
+        let index = record.id.index();
+        (
+            (index >> 6) & (SHOWN_CHUNK_MASK_WORDS - 1),
+            1u64 << (index & 63),
+        )
+    }
+
+    #[inline]
+    fn may_hold(&self, record: RecordRef) -> bool {
+        let (word, bit) = Self::slot_bit(record);
+        (self.slot_mask[word] & bit) != 0
+    }
+
     pub(crate) fn begin(
         &mut self,
         prev: Option<TargetSetting>,
@@ -266,7 +284,26 @@ impl ShownChunks {
 
     #[inline]
     pub(crate) fn remove(&mut self, record: RecordRef) {
+        if self.may_hold(record) {
+            self.remove_present(record);
+        }
+    }
+
+    pub(crate) fn remove_written(&mut self, shown: &[crate::collect::ShownRecord]) {
+        for record in shown {
+            if self.may_hold(record.record) {
+                self.remove_present(record.record);
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn remove_present(&mut self, record: RecordRef) {
         self.chunks.remove(&record);
+        if self.chunks.is_empty() {
+            self.slot_mask = [0; SHOWN_CHUNK_MASK_WORDS];
+        }
     }
 
     pub(crate) fn finish(
@@ -277,6 +314,8 @@ impl ShownChunks {
     ) {
         if recorded == ShownRecorded::Yes {
             for span in spans {
+                let (word, bit) = Self::slot_bit(span.first_record);
+                self.slot_mask[word] |= bit;
                 self.chunks.insert(span.first_record, span.key);
             }
         }
@@ -285,6 +324,7 @@ impl ShownChunks {
 
     pub(crate) fn clear(&mut self) {
         self.setting = None;
+        self.slot_mask = [0; SHOWN_CHUNK_MASK_WORDS];
         self.chunks.clear();
     }
 
@@ -299,7 +339,7 @@ impl ShownChunks {
         bounds: Rect,
         setting: TargetSetting,
     ) -> bool {
-        if self.chunks.get(&first) != Some(&key) {
+        if !self.may_hold(first) || self.chunks.get(&first) != Some(&key) {
             return false;
         }
         let Some((old_vp, old_scale)) = self.setting else {

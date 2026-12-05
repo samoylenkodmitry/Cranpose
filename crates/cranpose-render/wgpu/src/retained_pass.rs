@@ -10,24 +10,19 @@ pub(crate) use catalog::{
     RetainedChunkRef, RetainedKeyBuilder, RetainedSpan, ShownChunks, ShownRecorded, ShownReset,
 };
 use cranpose_core::collections::map::{Entry, HashMap};
-use cranpose_ui_graphics::{
-    BrushRecord, GradientStopRecord, RecordLane, ShapeRecordBody, ShapeRecordCurve,
-};
+use cranpose_ui_graphics::{BrushRecord, GradientStopRecord, ShapeRecordBody, ShapeRecordCurve};
 
 use crate::{
     ablation::Ablation,
     draw_pass::{RunCalls, TrackedPass},
     frame_graph::{FrameCommandStats, TEST_READBACK, UploadMode, align_u64_to, write_mapped},
     render::{
-        GlyphInstance, GlyphQuads, GpuRenderer, PassDepth, PassFrame, RunTier, SegmentClip,
-        ShapePipelineKey, ShapeTurns, TargetRect, ViewportSnap, ViewportUniformParams,
-        bounded_scissor, clip_scissor, text_raster_geometry_for_draw,
+        GlyphInstance, GlyphQuads, GpuRenderer, PassDepth, PassFrame, TargetRect, bounded_scissor,
     },
     run_store::{
         ArenaBinding, BRUSH_CHUNK, EmptyRunTables, PLACEMENT_CHUNK, PlacementData, RunBufferMode,
         RunDrawCall, STOP_CHUNK,
     },
-    scene::{CompositorScene, DrawOp, DrawOpKind},
 };
 
 const GLYPH_QUAD_CORNERS: u32 = 4;
@@ -252,6 +247,10 @@ impl RetainedPassCache {
         }
         chunk.last_used_epoch = epoch;
         Some(chunk)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
     }
 
     pub(crate) fn lookup(&self, key: RetainedChunkKey) -> Option<&RetainedChunk> {
@@ -597,16 +596,6 @@ impl FrameScope {
     }
 }
 
-pub(crate) struct SpanReadyContext<'a> {
-    pub(crate) scene: &'a CompositorScene,
-    pub(crate) ops: &'a [DrawOp],
-    pub(crate) scale: f32,
-    pub(crate) viewport: &'a ViewportUniformParams,
-    pub(crate) turns: ShapeTurns,
-    pub(crate) snap: ViewportSnap,
-    pub(crate) depth: PassDepth,
-}
-
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "retained chunk drawing lives in retained_pass"
@@ -624,8 +613,8 @@ impl GpuRenderer {
 
     pub(crate) fn retained_ready(&self) -> bool {
         !self.depth_gate.stayed_closed()
-            && !self.frame_stats.drew_stand_in()
-            && !self.pipelines.drew_placeholder.get()
+            && (!self.retained_chunks.is_empty()
+                || (!self.frame_stats.drew_stand_in() && !self.pipelines.drew_placeholder.get()))
     }
 
     pub(crate) fn retained_defers_pipelines(&self) -> bool {
@@ -643,79 +632,6 @@ impl GpuRenderer {
                 .glyph_atlas_pipeline_resource(depth, GlyphQuads::Plain)
                 .built()
                 .is_some()
-    }
-
-    pub(crate) fn retained_span_pipelines_ready(
-        &self,
-        ctx: SpanReadyContext<'_>,
-        clip_scissor: &mut clip_scissor::Last,
-    ) -> bool {
-        if !self.retained_ready() {
-            return false;
-        }
-        if !self.retained_defers_pipelines() {
-            return true;
-        }
-        let ablation = self.ablation.shape;
-        let plain_ready = self.retained_glyph_quads_ready(ctx.depth, GlyphQuads::Plain);
-        let aligned_ready =
-            plain_ready || self.retained_glyph_quads_ready(ctx.depth, GlyphQuads::Aligned);
-        for op in ctx.ops {
-            match op.kind {
-                DrawOpKind::Run(index) => {
-                    let draw = &ctx.scene.runs[index];
-                    let placement = &draw.placement;
-                    let paint_clip = clip_scissor.arena(placement, ctx.scale, ctx.viewport);
-                    let segment_clip = SegmentClip::of(placement, paint_clip.is_some());
-                    for segment in draw.segment_records() {
-                        if segment.lane != RecordLane::Shapes {
-                            continue;
-                        }
-                        let key = ShapePipelineKey::of_run(
-                            segment,
-                            placement,
-                            RunTier::Arena,
-                            ablation,
-                            ctx.turns,
-                            (ctx.depth, segment_clip),
-                            ctx.snap,
-                        );
-                        if !self.pipelines.shape_pipelines.is_exact_ready(key) {
-                            return false;
-                        }
-                        if ctx.depth.is_on()
-                            && segment.occluders
-                            && let Some(interior) = key.interior()
-                            && !self.pipelines.shape_pipelines.is_exact_ready(interior)
-                        {
-                            return false;
-                        }
-                    }
-                }
-                DrawOpKind::Text(index) => {
-                    if plain_ready {
-                        continue;
-                    }
-                    if !aligned_ready {
-                        return false;
-                    }
-                    let text = &ctx.scene.texts[index];
-                    let Some((_, raster_rect, clip, _, _)) =
-                        text_raster_geometry_for_draw(text, ctx.scale)
-                    else {
-                        continue;
-                    };
-                    if clip.is_some()
-                        || raster_rect.x.fract() != 0.0
-                        || raster_rect.y.fract() != 0.0
-                    {
-                        return false;
-                    }
-                }
-                _ => return false,
-            }
-        }
-        true
     }
 
     pub(crate) fn end_retained_frame(

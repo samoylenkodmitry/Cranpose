@@ -350,6 +350,11 @@ impl GlyphInstances {
         }
     }
 
+    pub(crate) fn discard_held(&mut self) {
+        self.behind.clear();
+        self.parked.clear();
+    }
+
     pub(crate) fn clear(&mut self) {
         self.plain.clear();
         self.turned.clear();
