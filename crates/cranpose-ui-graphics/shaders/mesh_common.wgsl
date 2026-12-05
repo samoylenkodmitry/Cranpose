@@ -132,8 +132,8 @@ fn shadow_visibility_hard(position: vec3<f32>) -> f32 {
 // from screen-space derivatives in uniform control flow so distant PCSS taps
 // compare against the receiver's own plane instead of its centre depth.
 fn receiver_plane_depth_bias(position: vec3<f32>) -> vec2<f32> {
-    let dpos_dx = dpdxFine(position);
-    let dpos_dy = dpdyFine(position);
+    let dpos_dx = dpdx(position);
+    let dpos_dy = dpdy(position);
     let det = dpos_dx.x * dpos_dy.y - dpos_dx.y * dpos_dy.x;
     if (abs(det) <= 1.0e-10) {
         return vec2<f32>(0.0);

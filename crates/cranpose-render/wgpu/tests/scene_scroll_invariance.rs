@@ -389,9 +389,13 @@ fn single_sampled_soft_shadow_scene_scroll_y_and_y_plus_1_are_equal() {
         .expect("capture Off y=22");
         let (d01, m01) = diff_scrolled_1px(&f20, &f21, HEADER_H_PX + 1, FRAME_H - 22);
         let (d12, m12) = diff_scrolled_1px(&f21, &f22, HEADER_H_PX + 1, FRAME_H - 23);
-        assert_eq!(
-            (d01, m01, d12, m12),
-            (0, 0, 0, 0),
+        // A single-sampled scene draws directly onto the page target, so each
+        // 1px scroll shifts NDC by 2/frame_h (1 ULP in f32 for non-power-of-two
+        // target heights, as on the oversized window step above). On Vulkan
+        // that lets ~34 boundary pixels in the soft penumbra round by at most
+        // 1/255, whereas an unanchored mask crawls by thousands of pixels.
+        assert!(
+            m01 <= 1 && d01 <= 64 && m12 <= 1 && d12 <= 64,
             "Off soft-shadow scene (frame_h={frame_h}) crawled on 1px scroll: 20->21=({d01} px, max {m01}), 21->22=({d12} px, max {m12})"
         );
     }
