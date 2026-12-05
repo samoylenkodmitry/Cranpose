@@ -770,56 +770,10 @@ mod quiet_clock {
 #[cfg(feature = "test-support")]
 pub use quiet_clock::QuietClock;
 
-// Precompiled bytecode and its deduplicated GPU shader module handle.
-#[derive(Clone)]
-pub(crate) struct PrecompiledJob {
-    pub(crate) precompiled: Arc<cranpose_ui_graphics::PrecompiledShader>,
-    pub(crate) module: crate::lazy_resource::LazyGpuResource<Option<wgpu::ShaderModule>>,
-}
+pub use crate::precompiled_shaders::register_prebuilt_metal_archive;
+#[cfg(feature = "test-support")]
+pub use crate::precompiled_shaders::{clear_prebuilt_metal_archives, prebuilt_metal_archive_stats};
 
-impl PrecompiledJob {
-    pub(crate) fn module(
-        &self,
-        device: &wgpu::Device,
-        backend: wgpu::Backend,
-    ) -> Option<&wgpu::ShaderModule> {
-        self.module
-            .get_or_init(backend, || {
-                create_passthrough_shader_module(device, backend, &self.precompiled)
-            })
-            .as_ref()
-    }
-}
-
-// Returns a cache key for `precompiled`'s backend-specific bytecode, or `None`
-// when `device` / `backend` cannot load it via `PASSTHROUGH_SHADERS`.
-pub(crate) fn passthrough_module_key(
-    device: &wgpu::Device,
-    backend: wgpu::Backend,
-    precompiled: &cranpose_ui_graphics::PrecompiledShader,
-) -> Option<u64> {
-    if !device
-        .features()
-        .contains(wgpu::Features::PASSTHROUGH_SHADERS)
-    {
-        return None;
-    }
-    let has_blob = match backend {
-        wgpu::Backend::Metal => precompiled
-            .metallib
-            .as_deref()
-            .is_some_and(|b| !b.is_empty()),
-        wgpu::Backend::Vulkan => precompiled
-            .spirv
-            .as_deref()
-            .is_some_and(|b| b.len() >= 20 && b.len().is_multiple_of(4)),
-        _ => false,
-    };
-    has_blob.then_some(precompiled.library_hash)
-}
-
-// Loads a build-time precompiled `.metallib` or SPIR-V module directly through
-// `PASSTHROUGH_SHADERS`, skipping runtime WGSL parsing and Naga validation.
 pub(crate) fn create_passthrough_shader_module(
     device: &wgpu::Device,
     backend: wgpu::Backend,
@@ -873,6 +827,51 @@ pub(crate) fn create_passthrough_shader_module(
         std::thread::current().name().unwrap_or("unnamed thread"),
     );
     Some(module)
+}
+
+pub(crate) fn has_prebuilt_metal_pipeline(
+    device: &wgpu::Device,
+    backend: wgpu::Backend,
+    shader: &cranpose_ui_graphics::RuntimeShader,
+) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        if backend != wgpu::Backend::Metal
+            || !shader
+                .precompiled()
+                .is_some_and(|pre| pre.metallib.is_some() && pre.metal_binary_archive)
+        {
+            return false;
+        }
+        // SAFETY: `device` is an active wgpu Metal device and the HAL guard is
+        // only read synchronously within this call.
+        #[expect(unsafe_code, reason = "read-only query on the active Metal HAL device")]
+        let hal = unsafe { device.as_hal::<wgpu::hal::api::Metal>() };
+        hal.is_some_and(|dev| wgpu::hal::metal::has_active_prebuilt_binary_archive(&dev))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        let _ = (device, backend, shader);
+        false
+    }
+}
+
+/// Returns the active Metal GPU architecture name (for example `"applegpu_g17g"`).
+#[cfg(feature = "test-support")]
+pub fn metal_gpu_architecture(device: &wgpu::Device) -> Option<String> {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        // SAFETY: `device` is an active wgpu Metal device and the HAL guard is
+        // only read synchronously within this call.
+        #[expect(unsafe_code, reason = "read-only query on the active Metal HAL device")]
+        let hal = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }?;
+        wgpu::hal::metal::device_gpu_architecture(&hal)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        let _ = device;
+        None
+    }
 }
 
 #[cfg(test)]

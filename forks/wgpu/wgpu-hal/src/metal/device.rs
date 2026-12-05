@@ -46,6 +46,136 @@ type DeviceResult<T> = Result<T, crate::DeviceError>;
 /// require workarounds gated on this flag.
 const IS_WATCHOS_ILP32: bool = cfg!(target_pointer_width = "32");
 
+struct PrebuiltArchiveEntry {
+    path: std::path::PathBuf,
+    target_archs: Vec<alloc::string::String>,
+}
+
+static PREBUILT_ARCHIVES: Mutex<Vec<PrebuiltArchiveEntry>> = Mutex::new(Vec::new());
+static PREBUILT_ARCHIVE_HITS: AtomicU64 = AtomicU64::new(0);
+static PREBUILT_ARCHIVE_MISSES: AtomicU64 = AtomicU64::new(0);
+static PREBUILT_ARCHIVE_LOAD_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Registers a read-only offline-compiled `MTLBinaryArchive` file (for example
+/// produced by `xcrun metal-tt -pack-reflections`) so Metal devices attach it
+/// directly via `MTLBinaryArchiveDescriptor::setUrl` with zero heap copies.
+///
+/// When `target_archs` is non-empty, the archive is loaded only when the active
+/// `MTLDevice`'s GPU architecture name (e.g. `"applegpu_g18p"`) is listed.
+pub fn register_prebuilt_binary_archive_path(path: std::path::PathBuf, target_archs: &[&str]) {
+    let mut reg = PREBUILT_ARCHIVES.lock();
+    if reg.iter().any(|entry| entry.path == path) {
+        return;
+    }
+    reg.push(PrebuiltArchiveEntry {
+        path,
+        target_archs: target_archs.iter().map(|s| (*s).to_owned()).collect(),
+    });
+    PREBUILT_ARCHIVE_LOAD_FAILED.store(false, Ordering::Release);
+}
+
+/// Clears registered prebuilt binary archives and resets hit/miss counters.
+pub fn clear_prebuilt_binary_archives() {
+    PREBUILT_ARCHIVES.lock().clear();
+    PREBUILT_ARCHIVE_HITS.store(0, Ordering::Relaxed);
+    PREBUILT_ARCHIVE_MISSES.store(0, Ordering::Relaxed);
+    PREBUILT_ARCHIVE_LOAD_FAILED.store(false, Ordering::Release);
+}
+
+/// Returns `(hits, misses)` observed for passthrough shaders when at least one
+/// prebuilt `MTLBinaryArchive` is attached.
+pub fn prebuilt_binary_archive_stats() -> (u64, u64) {
+    (
+        PREBUILT_ARCHIVE_HITS.load(Ordering::Relaxed),
+        PREBUILT_ARCHIVE_MISSES.load(Ordering::Relaxed),
+    )
+}
+
+/// Returns the active Metal GPU architecture name (for example `"applegpu_g17g"`
+/// or `"applegpu_g18p"`) on macOS 13+ / iOS 16+.
+pub fn device_gpu_architecture(device: &super::Device) -> Option<alloc::string::String> {
+    if !available!(macos = 13.0, ios = 16.0, tvos = 16.0, visionos = 1.0) {
+        return None;
+    }
+    autoreleasepool(|_| {
+        let name = device.shared.device.architecture().name().to_string();
+        (!name.is_empty()).then_some(name)
+    })
+}
+
+fn matching_prebuilt_archive_paths(gpu_arch: Option<&str>) -> Vec<std::path::PathBuf> {
+    let reg = PREBUILT_ARCHIVES.lock();
+    reg.iter()
+        .filter(|entry| {
+            entry.path.is_file()
+                && (entry.target_archs.is_empty()
+                    || gpu_arch.is_some_and(|arch| entry.target_archs.iter().any(|a| a == arch)))
+        })
+        .map(|entry| entry.path.clone())
+        .collect()
+}
+
+/// Returns whether at least one registered prebuilt `MTLBinaryArchive` covers
+/// `device`'s GPU architecture and has not been invalidated by an OS/driver miss.
+pub fn has_active_prebuilt_binary_archive(device: &super::Device) -> bool {
+    if !available!(macos = 11.0, ios = 14.0, tvos = 14.0, visionos = 1.0) {
+        return false;
+    }
+    if PREBUILT_ARCHIVE_LOAD_FAILED.load(Ordering::Acquire) {
+        return false;
+    }
+    if PREBUILT_ARCHIVE_MISSES.load(Ordering::Relaxed) > 0
+        && PREBUILT_ARCHIVE_HITS.load(Ordering::Relaxed) == 0
+    {
+        return false;
+    }
+    let gpu_arch = device_gpu_architecture(device);
+    !matching_prebuilt_archive_paths(gpu_arch.as_deref()).is_empty()
+}
+
+fn load_prebuilt_binary_archives(
+    device: &super::Device,
+) -> Vec<Retained<ProtocolObject<dyn MTLBinaryArchive>>> {
+    let gpu_arch = device_gpu_architecture(device);
+    let paths = matching_prebuilt_archive_paths(gpu_arch.as_deref());
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let mut loaded = Vec::with_capacity(paths.len());
+    for path in &paths {
+        let url = NSURL::fileURLWithPath_isDirectory(
+            &NSString::from_str(&path.to_string_lossy()),
+            false,
+        );
+        let desc = MTLBinaryArchiveDescriptor::new();
+        desc.setUrl(Some(&url));
+        match device
+            .shared
+            .device
+            .newBinaryArchiveWithDescriptor_error(&desc)
+        {
+            Ok(archive) => {
+                log::info!(
+                    "Loaded prebuilt Metal binary archive {} for {}",
+                    path.display(),
+                    gpu_arch.as_deref().unwrap_or("unknown-arch"),
+                );
+                loaded.push(archive);
+            }
+            Err(err) => {
+                log::warn!(
+                    "Prebuilt Metal binary archive {} failed to load: {err}",
+                    path.display()
+                );
+            }
+        }
+    }
+    if loaded.is_empty() {
+        PREBUILT_ARCHIVE_LOAD_FAILED.store(true, Ordering::Release);
+    }
+    loaded
+}
+
 fn metal_archive_temp_path(kind: &str) -> std::path::PathBuf {
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
     let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -1789,15 +1919,28 @@ impl crate::Device for super::Device {
                 };
             }
 
-            // Create the pipeline from descriptor, consulting and updating
-            // `MTLBinaryArchive` when a pipeline cache is provided.
+            // Create the pipeline from descriptor, consulting read-only prebuilt
+            // `MTLBinaryArchive`s and the writable pipeline cache archive.
+            let is_passthrough = matches!(
+                desc.fragment_stage.as_ref().map(|s| &s.module.source),
+                Some(ShaderModuleSource::Passthrough(_))
+            );
             let raw = match descriptor {
                 MetalGenericRenderPipelineDescriptor::Standard(d) => {
                     if fs_info.is_some() && desc.color_targets.iter().any(Option::is_some) {
-                        if let Some((cache, archive)) =
-                            desc.cache.and_then(|c| c.raw.as_ref().map(|a| (c, a)))
+                        if let Some(cache) = desc
+                            .cache
+                            .filter(|c| c.raw.is_some() || !c.prebuilt.is_empty())
                         {
-                            let archives = NSArray::from_slice(&[archive.as_ref()]);
+                            let mut archive_refs: Vec<&ProtocolObject<dyn MTLBinaryArchive>> =
+                                Vec::with_capacity(cache.prebuilt.len() + 1);
+                            for prebuilt in &cache.prebuilt {
+                                archive_refs.push(prebuilt.as_ref());
+                            }
+                            if let Some(writable) = cache.raw.as_ref() {
+                                archive_refs.push(writable.as_ref());
+                            }
+                            let archives = NSArray::from_slice(&archive_refs);
                             d.setBinaryArchives(Some(&archives));
                             let hit = {
                                 let _guard = cache.lock.read();
@@ -1810,37 +1953,62 @@ impl crate::Device for super::Device {
                                     )
                             };
                             match hit {
-                                Ok(hit) => Ok(hit),
+                                Ok(hit) => {
+                                    if is_passthrough && !cache.prebuilt.is_empty() {
+                                        PREBUILT_ARCHIVE_HITS.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                    Ok(hit)
+                                }
                                 Err(_) => {
-                                    // Compile once directly into the binary archive, then
+                                    if is_passthrough && !cache.prebuilt.is_empty() {
+                                        let prev = PREBUILT_ARCHIVE_MISSES
+                                            .fetch_add(1, Ordering::Relaxed);
+                                        if prev == 0
+                                            && PREBUILT_ARCHIVE_HITS.load(Ordering::Relaxed) == 0
+                                        {
+                                            log::warn!(
+                                                "Prebuilt Metal binary archive missed passthrough \
+                                                 shader; falling back to writable pipeline cache"
+                                            );
+                                        }
+                                    }
+                                    // Compile once directly into the writable binary archive, then
                                     // instantiate from it via FailOnBinaryArchiveMiss to avoid
                                     // compiling every cache miss twice.
                                     d.setBinaryArchives(None);
-                                    let added = {
-                                        let _guard = cache.lock.read();
-                                        archive
-                                            .addRenderPipelineFunctionsWithDescriptor_error(&d)
-                                            .is_ok()
-                                    };
-                                    if added {
-                                        cache.dirty.store(true, Ordering::Release);
-                                        d.setBinaryArchives(Some(&archives));
-                                        let from_archive = {
+                                    if let Some(writable) = cache.raw.as_ref() {
+                                        let added = {
                                             let _guard = cache.lock.read();
-                                            self.shared
-                                                .device
-                                                .newRenderPipelineStateWithDescriptor_options_reflection_error(
-                                                    &d,
-                                                    MTLPipelineOption::FailOnBinaryArchiveMiss,
-                                                    None,
-                                                )
+                                            writable
+                                                .addRenderPipelineFunctionsWithDescriptor_error(&d)
+                                                .is_ok()
                                         };
-                                        from_archive.or_else(|_| {
-                                            d.setBinaryArchives(None);
+                                        if added {
+                                            cache.dirty.store(true, Ordering::Release);
+                                            let writable_only =
+                                                NSArray::from_slice(&[writable.as_ref()]);
+                                            d.setBinaryArchives(Some(&writable_only));
+                                            let from_archive = {
+                                                let _guard = cache.lock.read();
+                                                self.shared
+                                                    .device
+                                                    .newRenderPipelineStateWithDescriptor_options_reflection_error(
+                                                        &d,
+                                                        MTLPipelineOption::FailOnBinaryArchiveMiss,
+                                                        None,
+                                                    )
+                                            };
+                                            from_archive.or_else(|_| {
+                                                d.setBinaryArchives(None);
+                                                self.shared
+                                                    .device
+                                                    .newRenderPipelineStateWithDescriptor_error(&d)
+                                            })
+                                        } else {
                                             self.shared
                                                 .device
                                                 .newRenderPipelineStateWithDescriptor_error(&d)
-                                        })
+                                        }
                                     } else {
                                         self.shared
                                             .device
@@ -2082,6 +2250,7 @@ impl crate::Device for super::Device {
         if !available!(macos = 11.0, ios = 14.0, tvos = 14.0, visionos = 1.0) {
             return Ok(super::PipelineCache {
                 raw: None,
+                prebuilt: Vec::new(),
                 lock: RwLock::new(()),
                 dirty: AtomicBool::new(false),
                 cached_bytes: Mutex::new(None),
@@ -2089,6 +2258,7 @@ impl crate::Device for super::Device {
             });
         }
         autoreleasepool(|_| {
+            let prebuilt = load_prebuilt_binary_archives(self);
             let mut loaded_bytes = None;
             let mut backing_file = None;
             let raw = if let Some(data) = desc.data.filter(|d| !d.is_empty()) {
@@ -2138,6 +2308,7 @@ impl crate::Device for super::Device {
             };
             Ok(super::PipelineCache {
                 raw,
+                prebuilt,
                 lock: RwLock::new(()),
                 dirty: AtomicBool::new(false),
                 cached_bytes: Mutex::new(loaded_bytes),

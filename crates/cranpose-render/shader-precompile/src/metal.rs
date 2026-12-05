@@ -18,7 +18,7 @@ pub(crate) enum AppleSdk {
 }
 
 impl AppleSdk {
-    fn sdk_name(self) -> &'static str {
+    pub(crate) fn sdk_name(self) -> &'static str {
         match self {
             Self::Ios => "iphoneos",
             Self::IosSimulator => "iphonesimulator",

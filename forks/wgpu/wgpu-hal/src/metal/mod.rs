@@ -20,6 +20,11 @@ end of the VS buffer table.
         See https://github.com/gpuweb/gpuweb/issues/1069 for minimum spec.
         TODO: Eventually all deprecated features should be abstracted and use new api when available."
 )]
+pub use device::{
+    clear_prebuilt_binary_archives, device_gpu_architecture, has_active_prebuilt_binary_archive,
+    prebuilt_binary_archive_stats, register_prebuilt_binary_archive_path,
+};
+
 mod adapter;
 mod command;
 mod conv;
@@ -1412,6 +1417,7 @@ unsafe impl Sync for CommandBuffer {}
 
 pub struct PipelineCache {
     raw: Option<Retained<ProtocolObject<dyn MTLBinaryArchive>>>,
+    prebuilt: Vec<Retained<ProtocolObject<dyn MTLBinaryArchive>>>,
     lock: RwLock<()>,
     dirty: atomic::AtomicBool,
     cached_bytes: Mutex<Option<Vec<u8>>>,
@@ -1420,6 +1426,7 @@ pub struct PipelineCache {
 
 impl Drop for PipelineCache {
     fn drop(&mut self) {
+        self.prebuilt.clear();
         self.raw = None;
         if let Some(path) = self.backing_file.take() {
             let _ = std::fs::remove_file(path);
@@ -1431,6 +1438,7 @@ impl fmt::Debug for PipelineCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PipelineCache")
             .field("active", &self.raw.is_some())
+            .field("prebuilt_count", &self.prebuilt.len())
             .finish()
     }
 }

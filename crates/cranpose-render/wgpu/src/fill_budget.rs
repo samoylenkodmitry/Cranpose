@@ -16,6 +16,9 @@ const MOST_PIXELS: u64 = 1 << 23;
 // fill slot under a fresh fill limit, capped at `limit.fills`, so a full-board
 // background or large wheel is paced according to its GPU/readback footprint.
 const PIXELS_PER_FILL_SLOT: u64 = 256 * 1024;
+// Maximum uncached shader compiles queued within one span, even when the host
+// allows more warm/prebuilt offscreen fills per span.
+const MAX_COLD_COMPILES_PER_SPAN: u32 = 4;
 
 // How many fill slots an offscreen layer of `pixels` pixels occupies under `limit`.
 fn fill_slots(limit: FreshFillLimit, pixels: u64) -> u32 {
@@ -165,13 +168,14 @@ impl FillBudget {
         let now = Instant::now();
         Self::prune_queue(&mut self.fresh, limit.span, now);
         Self::prune_queue(&mut self.compiles, limit.span, now);
+        let compile_cap = limit.fills.get().min(MAX_COLD_COMPILES_PER_SPAN);
         let fresh_used = u32::try_from(self.fresh.len()).unwrap_or(u32::MAX);
         let compile_used = u32::try_from(self.compiles.len()).unwrap_or(u32::MAX);
         let used = fresh_used.saturating_add(compile_used);
-        let slots = fill_slots(limit, pixels);
+        let slots = fill_slots(limit, pixels).min(compile_cap);
         let full = self.waiting_for_span
-            || used >= limit.fills.get()
-            || (used > 0 && used.saturating_add(slots) > limit.fills.get());
+            || used >= compile_cap
+            || (used > 0 && used.saturating_add(slots) > compile_cap);
         if !full {
             return None;
         }
@@ -203,8 +207,9 @@ impl FillBudget {
         if let Some(limit) = self.limit {
             let now = Instant::now();
             Self::prune_queue(&mut self.compiles, limit.span, now);
+            let compile_cap = limit.fills.get().min(MAX_COLD_COMPILES_PER_SPAN);
             if self.compiles.is_empty() {
-                for _ in 0..limit.fills.get() {
+                for _ in 0..compile_cap {
                     self.compiles.push_back(now);
                 }
             }

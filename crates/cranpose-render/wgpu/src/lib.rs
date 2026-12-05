@@ -60,12 +60,13 @@ mod output_conversion;
 mod pending_pipelines;
 mod pipeline;
 mod pipeline_compiler;
-/// The file in which the driver's compiled pipelines, and a record of the pipelines the first
-/// screen drew with, are kept between launches.
+/// The file holding compiled pipelines and first-screen records between launches.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pipeline_disk_cache;
 mod pipeline_recorder;
 mod pipeline_records;
+#[cfg(not(target_arch = "wasm32"))]
+mod precompiled_shaders;
 #[cfg(not(target_arch = "wasm32"))]
 mod present_handle;
 #[cfg(not(target_arch = "wasm32"))]

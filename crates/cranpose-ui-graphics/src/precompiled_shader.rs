@@ -21,6 +21,11 @@ pub struct PrecompiledShader {
     /// Stable hash of the shared library payload so multiple entry points in one
     /// `.metallib` reuse a single GPU `MTLLibrary` module.
     pub library_hash: u64,
+    /// True when build-time tooling also translated this shader's pipeline into
+    /// a native Apple GPU `MTLBinaryArchive` (`metal-tt`), allowing instant
+    /// synchronous pipeline creation when the archive is registered for the
+    /// active GPU.
+    pub metal_binary_archive: bool,
     /// Build-time verified independence of `@builtin(position)` in the fragment stage.
     pub position_independent: bool,
     /// Build-time verified flag for whether the shader queries `textureDimensions` of its input.

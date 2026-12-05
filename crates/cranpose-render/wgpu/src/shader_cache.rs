@@ -76,31 +76,23 @@ struct ShaderSource {
 }
 
 impl ShaderSource {
-    fn new(text: &str) -> Self {
-        Self {
-            text: Arc::from(text),
-            precompiled: None,
-            module: LazyGpuResource::new(MODULE_LABEL),
-            facts: None,
-            #[cfg(target_arch = "wasm32")]
-            module_ahead: false,
-        }
-    }
-
-    fn from_shader(shader: &RuntimeShader) -> Self {
-        let precompiled = shader.precompiled().cloned();
+    fn from_parts(text: &str, precompiled: Option<Arc<PrecompiledShader>>) -> Self {
         let facts = precompiled.as_ref().map(|pre| ModuleFacts {
             position_independent: pre.position_independent,
             sizes_input: pre.sizes_input,
         });
         Self {
-            text: Arc::from(shader.source()),
+            text: Arc::from(text),
             precompiled,
             module: LazyGpuResource::new(MODULE_LABEL),
             facts,
             #[cfg(target_arch = "wasm32")]
             module_ahead: false,
         }
+    }
+
+    fn from_shader(shader: &RuntimeShader) -> Self {
+        Self::from_parts(shader.source(), shader.precompiled().cloned())
     }
 }
 
@@ -152,7 +144,8 @@ struct PipelineJob {
     source: Arc<str>,
     key: PipelineKey,
     module: LazyGpuResource<Option<RuntimeShaderModule>>,
-    precompiled: Option<crate::pipeline_disk_cache::PrecompiledJob>,
+    #[cfg(not(target_arch = "wasm32"))]
+    precompiled: Option<crate::precompiled_shaders::PrecompiledJob>,
     constants: Vec<(&'static str, f64)>,
 }
 
@@ -163,6 +156,7 @@ impl PipelineJob {
             source,
             key,
             module,
+            #[cfg(not(target_arch = "wasm32"))]
             precompiled,
             constants,
         } = self;
@@ -178,25 +172,21 @@ impl PipelineJob {
             blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             write_mask: wgpu::ColorWrites::ALL,
         };
+        #[cfg(not(target_arch = "wasm32"))]
         if constants.is_empty()
             && let Some(pre) = precompiled
-            && let Some(raw_module) = pre.module(&factory.device, factory.backend)
+            && let Some(pipeline) = pre.build_pipeline(
+                &factory.device,
+                factory.pipeline_cache.as_ref(),
+                &factory.layout,
+                factory.backend,
+                &label,
+                color.clone(),
+            )
         {
             #[cfg(test)]
             factory.counters.pipelines.fetch_add(1, Relaxed);
-            return Some(crate::shared_shader::create_fullscreen_strip_pipeline(
-                &factory.device,
-                factory.pipeline_cache.as_ref(),
-                &label,
-                "RuntimeShader Effect Pipeline",
-                &factory.layout,
-                crate::shared_shader::StripStages {
-                    vertex: (raw_module, pre.precompiled.vertex_entry.as_ref()),
-                    fragment: (raw_module, pre.precompiled.fragment_entry.as_ref()),
-                    constants: &[],
-                },
-                (color, None),
-            ));
+            return Some(pipeline);
         }
         if source.is_empty() {
             return None;
@@ -232,6 +222,7 @@ pub(crate) struct ShaderPipelineCache {
     factory: PipelineFactory,
     compiler: PipelineCompiler,
     sources: FxHashMap<u64, ShaderSource>,
+    #[cfg(not(target_arch = "wasm32"))]
     precompiled_modules: FxHashMap<u64, LazyGpuResource<Option<wgpu::ShaderModule>>>,
     pipelines: FxHashMap<PipelineKey, LazyGpuResource<Option<wgpu::RenderPipeline>>>,
     /// Pipelines a frame has asked for, queued on the demanded lane even
@@ -286,6 +277,7 @@ impl ShaderPipelineCache {
             },
             compiler,
             sources: FxHashMap::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             precompiled_modules: FxHashMap::default(),
             pipelines: FxHashMap::default(),
             demanded: FxHashSet::default(),
@@ -390,30 +382,22 @@ impl ShaderPipelineCache {
                 source.precompiled.clone(),
             )
         };
-        let precompiled = if constants.is_empty()
-            && let Some(pre) = precompiled_ref
-            && let Some(lib_key) = crate::pipeline_disk_cache::passthrough_module_key(
-                &self.factory.device,
-                self.factory.backend,
-                &pre,
-            ) {
-            let shared = self
-                .precompiled_modules
-                .entry(lib_key)
-                .or_insert_with(|| LazyGpuResource::new("runtime-shader precompiled"))
-                .clone();
-            Some(crate::pipeline_disk_cache::PrecompiledJob {
-                precompiled: pre,
-                module: shared,
-            })
-        } else {
-            None
-        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let precompiled = crate::precompiled_shaders::prepare_job(
+            &self.factory.device,
+            self.factory.backend,
+            &mut self.precompiled_modules,
+            precompiled_ref,
+            &constants,
+        );
+        #[cfg(target_arch = "wasm32")]
+        let _ = precompiled_ref;
         PipelineJob {
             factory: self.factory.clone(),
             source: text,
             key,
             module,
+            #[cfg(not(target_arch = "wasm32"))]
             precompiled,
             constants,
         }
@@ -584,7 +568,7 @@ impl ShaderPipelineCache {
             }
             return true;
         }
-        if self.ready(key) || self.cached(key) {
+        if self.ready(key) || self.cached_or_prebuilt(shader, key) {
             return true;
         }
         if specialization.exact()
@@ -653,7 +637,7 @@ impl ShaderPipelineCache {
             return (!built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
                 .then(|| PendingPipeline::optional(slot));
         }
-        if self.cached(key) {
+        if self.cached_or_prebuilt(shader, key) {
             return None;
         }
         if specialization.exact()
@@ -676,8 +660,23 @@ impl ShaderPipelineCache {
         self.missing_to_draw(shader, specialization).is_none()
     }
 
-    /// Whether the loaded driver cache holds `key`, so its draw builds it as
-    /// a cache hit.
+    fn cached_or_prebuilt(&self, shader: &RuntimeShader, key: PipelineKey) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if key.overrides == 0
+            && key.forced == 0
+            && crate::pipeline_disk_cache::has_prebuilt_metal_pipeline(
+                &self.factory.device,
+                self.factory.backend,
+                shader,
+            )
+        {
+            return true;
+        }
+        let _ = shader;
+        self.cached(key)
+    }
+
+    // Whether the loaded driver cache holds `key`.
     fn cached(&self, key: PipelineKey) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         return key.forced == 0 && self.cached.contains(&key.identity());
@@ -724,7 +723,7 @@ impl ShaderPipelineCache {
             || key == key.general()
             || !self.compiler.is_active()
             || !specialization.exact()
-            || self.cached(key)
+            || self.cached_or_prebuilt(shader, key)
         {
             return (key, own_fit, None);
         }
@@ -916,7 +915,7 @@ impl ShaderPipelineCache {
             };
             self.sources
                 .entry(recorded.0.source)
-                .or_insert_with(|| ShaderSource::new(text));
+                .or_insert_with(|| ShaderSource::from_parts(text, None));
             decoded.push(recorded);
         }
         decoded

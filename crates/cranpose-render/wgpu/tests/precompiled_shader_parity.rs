@@ -198,3 +198,124 @@ fn precompiled_shader_persists_into_pipeline_cache_and_reloads_cleanly() {
 
     assert_eq!(first_pixels, second_pixels);
 }
+
+#[cfg(target_os = "macos")]
+fn reference_metal_arch_and_pixels(
+    width: u32,
+    height: u32,
+    wgsl: &str,
+) -> Option<(String, Vec<u8>)> {
+    use cranpose_render_wgpu::pipeline_disk_cache::metal_gpu_architecture;
+
+    let mut ref_renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    let device = ref_renderer.try_device()?;
+    if !device
+        .features()
+        .contains(wgpu::Features::PIPELINE_CACHE | wgpu::Features::PASSTHROUGH_SHADERS)
+    {
+        return None;
+    }
+    let arch = metal_gpu_architecture(device)?;
+    let mut wgsl_shader = RuntimeShader::new(wgsl);
+    wgsl_shader.set_float(0, 0.9);
+    let pixels = support::capture_graph(
+        &mut ref_renderer,
+        &parity_scene(wgsl_shader, width, height),
+        width,
+        height,
+    )
+    .pixels;
+    Some((arch, pixels))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn offline_metal_binary_archive_hits_on_cold_start_without_placeholder() {
+    use std::ffi::OsStr;
+
+    use cranpose_core::debug_toggles::{debug_toggle_os, set_debug_toggle_os};
+    use cranpose_render_wgpu::pipeline_disk_cache::{
+        clear_prebuilt_metal_archives, prebuilt_metal_archive_stats,
+        register_prebuilt_metal_archive,
+    };
+
+    let _lock = support::gpu_test_lock();
+    let (width, height) = (40_u32, 28_u32);
+    let wgsl = format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}\n\
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{\n\
+             let s = textureSample(input_texture, input_sampler, input.uv);\n\
+             return vec4<f32>(input.uv.x * u[0].x, input.uv.y * 0.5 + 0.25, s.b, 1.0);\n\
+         }}\n"
+    );
+    let Some((gpu_arch, wgsl_pixels)) = reference_metal_arch_and_pixels(width, height, &wgsl)
+    else {
+        return;
+    };
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("unix clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "cranpose_offline_metal_archive_{}_{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let cache_path = dir.join("cold-pipeline-cache.bin");
+
+    let mut bundle = RuntimeShaderBundle::new("offline_native_test")
+        .with_target(PrecompileTarget::MacOsMetal)
+        .with_apple_gpu_archs(&[gpu_arch.as_str()]);
+    bundle.add("native", &wgsl);
+    let compiled = bundle
+        .compile_in_memory_bundle(&dir)
+        .expect("compile metallib + offline metal-tt binary archive");
+    let archive_path = compiled
+        .binary_archive
+        .expect("metal-tt must produce a native binary archive on macOS");
+    let (_, hash, pre) = compiled.shaders[0].clone();
+    assert!(pre.metal_binary_archive);
+
+    let prev_file = debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE");
+    let prev_enabled = debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE");
+    set_debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE", Some(OsStr::new("1")));
+    set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", Some(cache_path.as_os_str()));
+    clear_prebuilt_metal_archives();
+    register_prebuilt_metal_archive(archive_path, &[gpu_arch.as_str()]);
+
+    let (cold_pixels, awaited_pipelines, stats) = {
+        use cranpose_render_common::Renderer as _;
+
+        let mut cold_renderer = support::LockedRenderer::beside_locked_compiling_in_background()
+            .expect("cold background-compiling renderer");
+        let mut shader = RuntimeShader::from_precompiled(hash, pre);
+        shader.set_float(0, 0.9);
+        let frame = support::capture_graph(
+            &mut cold_renderer,
+            &parity_scene(shader, width, height),
+            width,
+            height,
+        );
+        (
+            frame.pixels,
+            cold_renderer.awaits_pipelines(),
+            prebuilt_metal_archive_stats(),
+        )
+    };
+
+    clear_prebuilt_metal_archives();
+    set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", prev_file.as_deref());
+    set_debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE", prev_enabled.as_deref());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(
+        !awaited_pipelines,
+        "offline native Metal binary archive must render Frame 0 without queueing a compile"
+    );
+    assert!(
+        stats.0 >= 1 && stats.1 == 0,
+        "expected >= 1 FailOnBinaryArchiveMiss hit and 0 misses from offline archive, got {stats:?}"
+    );
+    assert_eq!(wgsl_pixels, cold_pixels);
+}

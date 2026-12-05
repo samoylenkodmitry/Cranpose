@@ -1696,7 +1696,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-shader-precompile"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "cranpose-shader-passes",
  "cranpose-ui-graphics",

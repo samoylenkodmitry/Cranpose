@@ -1,6 +1,7 @@
 #![deny(missing_docs)]
-//! Build-time WGSL to `.metallib` (Apple Metal) and SPIR-V (Vulkan)
-//! precompiler for Cranpose [`cranpose_ui_graphics::RuntimeShader`] modules.
+//! Build-time WGSL to `.metallib` (Apple Metal), offline native Apple GPU
+//! `MTLBinaryArchive` (`metal-tt`), and SPIR-V (Vulkan) precompiler for
+//! Cranpose [`cranpose_ui_graphics::RuntimeShader`] modules.
 //!
 //! Call [`RuntimeShaderBundle`] from an application's `build.rs` to validate
 //! WGSL shaders offline, extract static analysis facts (`position_independent`,
@@ -9,6 +10,7 @@
 
 mod analyze;
 mod metal;
+mod metal_archive;
 mod spirv;
 
 use std::{
@@ -19,6 +21,27 @@ use std::{
 
 use analyze::analyze_runtime_shader;
 use metal::AppleSdk;
+use metal_archive::BinaryArchiveOutput;
+
+/// Default iOS Apple Silicon GPU architectures for offline `metal-tt` native
+/// binary archive precompilation (iPhone 13 through iPhone 17 generations).
+pub const DEFAULT_IOS_GPU_ARCHS: &[&str] = &[
+    "applegpu_g14p",
+    "applegpu_g15p",
+    "applegpu_g16p",
+    "applegpu_g17p",
+    "applegpu_g18p",
+];
+
+/// Default macOS Apple Silicon GPU architectures for offline `metal-tt` native
+/// binary archive precompilation (M1 through M5 generations).
+pub const DEFAULT_MACOS_GPU_ARCHS: &[&str] = &[
+    "applegpu_g13g",
+    "applegpu_g14g",
+    "applegpu_g15g",
+    "applegpu_g16g",
+    "applegpu_g17g",
+];
 
 /// Target shader bytecode format selected for a [`RuntimeShaderBundle`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,13 +69,31 @@ pub struct PrecompileReport {
     pub target: PrecompileTarget,
     /// Number of runtime shaders processed.
     pub shader_count: usize,
+    /// Optional offline native Apple GPU binary archive (`<name>.binary.metallib`).
+    pub binary_archive: Option<PathBuf>,
+    /// Apple GPU architectures compiled into [`Self::binary_archive`].
+    pub binary_archive_archs: Vec<String>,
+}
+
+/// Result of [`RuntimeShaderBundle::compile_in_memory_bundle`].
+#[derive(Clone, Debug)]
+pub struct CompiledBundle {
+    /// Precompiled `(name, source_hash, PrecompiledShader)` tuples.
+    pub shaders: Vec<(String, u64, cranpose_ui_graphics::PrecompiledShader)>,
+    /// Optional offline native Apple GPU binary archive file on disk.
+    pub binary_archive: Option<PathBuf>,
+    /// Apple GPU architectures compiled into [`Self::binary_archive`].
+    pub binary_archive_archs: Vec<String>,
 }
 
 /// Collects WGSL `RuntimeShader` sources in a `build.rs` and compiles them into
-/// target-native bytecode (`.metallib` on Apple, `.spv` on Vulkan).
+/// target-native bytecode (`.metallib` + optional offline `metal-tt` binary
+/// archive on Apple, `.spv` on Vulkan).
 pub struct RuntimeShaderBundle {
     name: String,
     target: PrecompileTarget,
+    apple_gpu_archs: Vec<String>,
+    binary_archive_out_dir: Option<PathBuf>,
     shaders: Vec<(String, String)>,
 }
 
@@ -62,6 +103,8 @@ impl RuntimeShaderBundle {
         Self {
             name: name.into(),
             target: PrecompileTarget::Auto,
+            apple_gpu_archs: Vec::new(),
+            binary_archive_out_dir: None,
             shaders: Vec::new(),
         }
     }
@@ -69,6 +112,27 @@ impl RuntimeShaderBundle {
     /// Overrides automatic target detection.
     pub fn with_target(mut self, target: PrecompileTarget) -> Self {
         self.target = target;
+        self
+    }
+
+    /// Requests offline `metal-tt` native GPU machine-code precompilation for
+    /// the listed Apple GPU architectures (for example [`DEFAULT_IOS_GPU_ARCHS`]
+    /// or `&["applegpu_g18p"]`).
+    pub fn with_apple_gpu_archs(mut self, archs: &[&str]) -> Self {
+        self.apple_gpu_archs = archs
+            .iter()
+            .map(|arch| arch.trim())
+            .filter(|arch| !arch.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        self
+    }
+
+    /// Copies the generated `<name>.binary.metallib` archive into `dir` so
+    /// packaging scripts can bundle it inside an `.app` or `.appex` without
+    /// searching Cargo's hashed `OUT_DIR`.
+    pub fn with_binary_archive_out_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.binary_archive_out_dir = Some(dir.into());
         self
     }
 
@@ -85,6 +149,12 @@ impl RuntimeShaderBundle {
         &self,
         cache_dir: &Path,
     ) -> Result<Vec<(String, u64, cranpose_ui_graphics::PrecompiledShader)>, String> {
+        Ok(self.compile_in_memory_bundle(cache_dir)?.shaders)
+    }
+
+    /// Validates, precompiles into `cache_dir`, and returns both in-memory
+    /// shaders and any offline native Apple GPU binary archive produced.
+    pub fn compile_in_memory_bundle(&self, cache_dir: &Path) -> Result<CompiledBundle, String> {
         fs::create_dir_all(cache_dir)
             .map_err(|err| format!("create `{}` failed: {err}", cache_dir.display()))?;
         let analyzed: Vec<_> = self
@@ -93,19 +163,41 @@ impl RuntimeShaderBundle {
             .map(|(name, wgsl)| analyze_runtime_shader(name, wgsl))
             .collect::<Result<Vec<_>, String>>()?;
         if analyzed.is_empty() {
-            return Ok(Vec::new());
+            return Ok(CompiledBundle {
+                shaders: Vec::new(),
+                binary_archive: None,
+                binary_archive_archs: Vec::new(),
+            });
         }
         match resolve_target(self.target) {
             PrecompileTarget::IosMetal if metal::toolchain_available(AppleSdk::Ios) => {
-                compile_in_memory_apple(AppleSdk::Ios, &self.name, cache_dir, &analyzed)
+                compile_in_memory_apple(
+                    AppleSdk::Ios,
+                    &self.name,
+                    cache_dir,
+                    &analyzed,
+                    &self.apple_gpu_archs,
+                )
             }
             PrecompileTarget::MacOsMetal if metal::toolchain_available(AppleSdk::MacOs) => {
-                compile_in_memory_apple(AppleSdk::MacOs, &self.name, cache_dir, &analyzed)
+                compile_in_memory_apple(
+                    AppleSdk::MacOs,
+                    &self.name,
+                    cache_dir,
+                    &analyzed,
+                    &self.apple_gpu_archs,
+                )
             }
-            PrecompileTarget::VulkanSpirV => {
-                compile_in_memory_spirv(&self.name, cache_dir, &analyzed)
-            }
-            _ => Ok(compile_in_memory_wgsl_only(&analyzed)),
+            PrecompileTarget::VulkanSpirV => Ok(CompiledBundle {
+                shaders: compile_in_memory_spirv(&self.name, cache_dir, &analyzed)?,
+                binary_archive: None,
+                binary_archive_archs: Vec::new(),
+            }),
+            _ => Ok(CompiledBundle {
+                shaders: compile_in_memory_wgsl_only(&analyzed),
+                binary_archive: None,
+                binary_archive_archs: Vec::new(),
+            }),
         }
     }
 
@@ -129,8 +221,8 @@ impl RuntimeShaderBundle {
 
         let resolved = resolve_target(self.target);
         let generated_rs = out_dir.join(format!("{}.rs", self.name));
-        let (effective, code) = if analyzed.is_empty() {
-            (PrecompileTarget::WgslOnly, emit_empty_rs())
+        let (effective, code, archive) = if analyzed.is_empty() {
+            (PrecompileTarget::WgslOnly, emit_empty_rs(), None)
         } else {
             match resolved {
                 PrecompileTarget::IosMetal => emit_apple(
@@ -139,6 +231,7 @@ impl RuntimeShaderBundle {
                     &self.name,
                     out_dir,
                     &analyzed,
+                    &self.apple_gpu_archs,
                 )?,
                 PrecompileTarget::IosSimulatorMetal => emit_apple(
                     AppleSdk::IosSimulator,
@@ -146,6 +239,7 @@ impl RuntimeShaderBundle {
                     &self.name,
                     out_dir,
                     &analyzed,
+                    &[],
                 )?,
                 PrecompileTarget::MacOsMetal => emit_apple(
                     AppleSdk::MacOs,
@@ -153,18 +247,34 @@ impl RuntimeShaderBundle {
                     &self.name,
                     out_dir,
                     &analyzed,
+                    &self.apple_gpu_archs,
                 )?,
                 PrecompileTarget::VulkanSpirV => {
                     let entries = spirv::compile_spirv_bundle(&self.name, out_dir, &analyzed)?;
                     (
                         PrecompileTarget::VulkanSpirV,
                         emit_spirv_rs(&analyzed, &entries),
+                        None,
                     )
                 }
-                PrecompileTarget::WgslOnly | PrecompileTarget::Auto => {
-                    (PrecompileTarget::WgslOnly, emit_wgsl_only_rs(&analyzed))
-                }
+                PrecompileTarget::WgslOnly | PrecompileTarget::Auto => (
+                    PrecompileTarget::WgslOnly,
+                    emit_wgsl_only_rs(&analyzed),
+                    None,
+                ),
             }
+        };
+
+        let (binary_archive, binary_archive_archs) = match archive {
+            Some(built) => {
+                let final_path = stage_binary_archive(
+                    &self.name,
+                    &built.path,
+                    self.binary_archive_out_dir.as_deref(),
+                )?;
+                (Some(final_path), built.archs)
+            }
+            None => (None, Vec::new()),
         };
 
         fs::write(&generated_rs, code)
@@ -173,8 +283,37 @@ impl RuntimeShaderBundle {
             generated_rs,
             target: effective,
             shader_count: analyzed.len(),
+            binary_archive,
+            binary_archive_archs,
         })
     }
+}
+
+fn binary_archive_filename(bundle_name: &str) -> String {
+    format!("{bundle_name}.binary.metallib")
+}
+
+fn stage_binary_archive(
+    bundle_name: &str,
+    built_path: &Path,
+    out_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let Some(dir) = out_dir else {
+        return Ok(built_path.to_path_buf());
+    };
+    fs::create_dir_all(dir).map_err(|err| format!("create `{}` failed: {err}", dir.display()))?;
+    let dest = dir.join(binary_archive_filename(bundle_name));
+    let tmp = dir.join(format!("{bundle_name}.binary.metallib.tmp"));
+    let _ = fs::remove_file(&tmp);
+    fs::copy(built_path, &tmp).map_err(|err| {
+        format!(
+            "copy `{}` to `{}` failed: {err}",
+            built_path.display(),
+            tmp.display()
+        )
+    })?;
+    fs::rename(&tmp, &dest).map_err(|err| format!("rename `{}` failed: {err}", dest.display()))?;
+    Ok(dest)
 }
 
 fn compile_in_memory_apple(
@@ -182,12 +321,16 @@ fn compile_in_memory_apple(
     bundle_name: &str,
     cache_dir: &Path,
     analyzed: &[analyze::AnalyzedShader],
-) -> Result<Vec<(String, u64, cranpose_ui_graphics::PrecompiledShader)>, String> {
+    apple_gpu_archs: &[String],
+) -> Result<CompiledBundle, String> {
     use std::borrow::Cow;
 
     let lib = metal::compile_metallib(sdk, bundle_name, cache_dir, analyzed)?;
+    let archive =
+        metal_archive::compile_binary_archive(sdk, bundle_name, cache_dir, &lib, apple_gpu_archs)?;
+    let has_binary_archive = archive.is_some();
     let bytes = fs::read(&lib.path).map_err(|err| format!("read metallib: {err}"))?;
-    Ok(analyzed
+    let shaders = analyzed
         .iter()
         .zip(lib.fragment_entries)
         .map(|(shader, frag)| {
@@ -200,12 +343,22 @@ fn compile_in_memory_apple(
                     metallib: Some(Cow::Owned(bytes.clone())),
                     spirv: None,
                     library_hash: lib.library_hash,
+                    metal_binary_archive: has_binary_archive,
                     position_independent: shader.position_independent,
                     sizes_input: shader.sizes_input,
                 },
             )
         })
-        .collect())
+        .collect();
+    let (binary_archive, binary_archive_archs) = match archive {
+        Some(built) => (Some(built.path), built.archs),
+        None => (None, Vec::new()),
+    };
+    Ok(CompiledBundle {
+        shaders,
+        binary_archive,
+        binary_archive_archs,
+    })
 }
 
 fn compile_in_memory_spirv(
@@ -230,6 +383,7 @@ fn compile_in_memory_spirv(
                     metallib: None,
                     spirv: Some(Cow::Owned(bytes)),
                     library_hash: entry.library_hash,
+                    metal_binary_archive: false,
                     position_independent: shader.position_independent,
                     sizes_input: shader.sizes_input,
                 },
@@ -255,6 +409,7 @@ fn compile_in_memory_wgsl_only(
                     metallib: None,
                     spirv: None,
                     library_hash: 0,
+                    metal_binary_archive: false,
                     position_independent: shader.position_independent,
                     sizes_input: shader.sizes_input,
                 },
@@ -288,22 +443,45 @@ fn emit_apple(
     bundle_name: &str,
     out_dir: &Path,
     analyzed: &[analyze::AnalyzedShader],
-) -> Result<(PrecompileTarget, String), String> {
+    apple_gpu_archs: &[String],
+) -> Result<(PrecompileTarget, String, Option<BinaryArchiveOutput>), String> {
     if !metal::toolchain_available(sdk) {
-        return Ok((PrecompileTarget::WgslOnly, emit_wgsl_only_rs(analyzed)));
+        return Ok((
+            PrecompileTarget::WgslOnly,
+            emit_wgsl_only_rs(analyzed),
+            None,
+        ));
     }
     let lib = metal::compile_metallib(sdk, bundle_name, out_dir, analyzed)?;
-    Ok((target, emit_metallib_rs(analyzed, &lib)))
+    let archive =
+        metal_archive::compile_binary_archive(sdk, bundle_name, out_dir, &lib, apple_gpu_archs)?;
+    let code = emit_metallib_rs(bundle_name, analyzed, &lib, archive.as_ref());
+    Ok((target, code, archive))
+}
+
+fn emit_no_archive_consts(out: &mut String) {
+    out.push_str(
+        "#[allow(dead_code)]\n\
+         pub const BINARY_ARCHIVE_FILE: Option<&str> = None;\n\
+         #[allow(dead_code)]\n\
+         pub const BINARY_ARCHIVE_ARCHS: &[&str] = &[];\n",
+    );
 }
 
 fn emit_empty_rs() -> String {
-    "#[allow(dead_code)]\n\
-     pub fn precompiled(_name: &str) -> Option<(u64, cranpose_ui_graphics::PrecompiledShader)> { None }\n"
-        .to_owned()
+    let mut out = String::new();
+    emit_no_archive_consts(&mut out);
+    out.push_str(
+        "#[allow(dead_code)]\n\
+         pub fn precompiled(_name: &str) -> Option<(u64, cranpose_ui_graphics::PrecompiledShader)> { None }\n",
+    );
+    out
 }
 
 fn emit_wgsl_only_rs(analyzed: &[analyze::AnalyzedShader]) -> String {
-    let mut out = String::from(
+    let mut out = String::new();
+    emit_no_archive_consts(&mut out);
+    out.push_str(
         "#[allow(dead_code)]\n\
          pub fn precompiled(name: &str) -> Option<(u64, cranpose_ui_graphics::PrecompiledShader)> {\n\
          \x20   match name {\n",
@@ -317,6 +495,7 @@ fn emit_wgsl_only_rs(analyzed: &[analyze::AnalyzedShader]) -> String {
              \x20           metallib: None,\n\
              \x20           spirv: None,\n\
              \x20           library_hash: 0,\n\
+             \x20           metal_binary_archive: false,\n\
              \x20           position_independent: {},\n\
              \x20           sizes_input: {},\n\
              \x20       }})),",
@@ -327,13 +506,34 @@ fn emit_wgsl_only_rs(analyzed: &[analyze::AnalyzedShader]) -> String {
     out
 }
 
-fn emit_metallib_rs(analyzed: &[analyze::AnalyzedShader], lib: &metal::MetalLibOutput) -> String {
+fn emit_metallib_rs(
+    bundle_name: &str,
+    analyzed: &[analyze::AnalyzedShader],
+    lib: &metal::MetalLibOutput,
+    archive: Option<&BinaryArchiveOutput>,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
         "const METALLIB: &[u8] = include_bytes!({:?});",
         lib.path.to_string_lossy()
     );
+    match archive {
+        Some(built) => {
+            let filename = binary_archive_filename(bundle_name);
+            let _ = writeln!(
+                out,
+                "#[allow(dead_code)]\npub const BINARY_ARCHIVE_FILE: Option<&str> = Some({filename:?});"
+            );
+            let _ = writeln!(
+                out,
+                "#[allow(dead_code)]\npub const BINARY_ARCHIVE_ARCHS: &[&str] = &{:?};",
+                built.archs
+            );
+        }
+        None => emit_no_archive_consts(&mut out),
+    }
+    let has_binary_archive = archive.is_some();
     out.push_str(
         "#[allow(dead_code)]\n\
          pub fn precompiled(name: &str) -> Option<(u64, cranpose_ui_graphics::PrecompiledShader)> {\n\
@@ -348,6 +548,7 @@ fn emit_metallib_rs(analyzed: &[analyze::AnalyzedShader], lib: &metal::MetalLibO
              \x20           metallib: Some(std::borrow::Cow::Borrowed(METALLIB)),\n\
              \x20           spirv: None,\n\
              \x20           library_hash: 0x{:016x}u64,\n\
+             \x20           metal_binary_archive: {},\n\
              \x20           position_independent: {},\n\
              \x20           sizes_input: {},\n\
              \x20       }})),",
@@ -356,6 +557,7 @@ fn emit_metallib_rs(analyzed: &[analyze::AnalyzedShader], lib: &metal::MetalLibO
             lib.vertex_entry,
             frag,
             lib.library_hash,
+            has_binary_archive,
             shader.position_independent,
             shader.sizes_input,
         );
@@ -365,7 +567,9 @@ fn emit_metallib_rs(analyzed: &[analyze::AnalyzedShader], lib: &metal::MetalLibO
 }
 
 fn emit_spirv_rs(analyzed: &[analyze::AnalyzedShader], entries: &[spirv::SpirvEntry]) -> String {
-    let mut out = String::from(
+    let mut out = String::new();
+    emit_no_archive_consts(&mut out);
+    out.push_str(
         "#[allow(dead_code)]\n\
          pub fn precompiled(name: &str) -> Option<(u64, cranpose_ui_graphics::PrecompiledShader)> {\n\
          \x20   match name {\n",
@@ -379,6 +583,7 @@ fn emit_spirv_rs(analyzed: &[analyze::AnalyzedShader], entries: &[spirv::SpirvEn
              \x20           metallib: None,\n\
              \x20           spirv: Some(std::borrow::Cow::Borrowed(include_bytes!({:?}))),\n\
              \x20           library_hash: 0x{:016x}u64,\n\
+             \x20           metal_binary_archive: false,\n\
              \x20           position_independent: {},\n\
              \x20           sizes_input: {},\n\
              \x20       }})),",
