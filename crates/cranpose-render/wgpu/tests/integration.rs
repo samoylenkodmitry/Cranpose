@@ -102,6 +102,7 @@ mod record_path_goldens;
 mod recorded_paths;
 mod render_contract;
 mod retained_full_repaint;
+mod retained_full_repaint_cases;
 mod rotate_scale_pixels;
 mod rotated_grid_relayout;
 mod rotating_record_upload;

@@ -24,7 +24,7 @@ use crate::{
     },
     retained_pass::{
         RetainedArenaSubchunk, RetainedChunk, RetainedChunkKey, RetainedChunkRef,
-        RetainedGlyphDraw, RetainedSpan, RetainedStep, retarget_draw_depth, upload_retained_glyphs,
+        RetainedGlyphDraw, RetainedSpan, RetainedStep, SpanReadyContext, upload_retained_glyphs,
     },
     scene::{DrawOp, DrawOpKind, RunDraw},
 };
@@ -81,7 +81,10 @@ fn span_ops_eligible(
             let draw = &segment.scene.runs[index];
             !renderer.run_is_stored(draw) && (!trig_fill || !run_has_arcs(draw))
         }
-        DrawOpKind::Text(_) => true,
+        DrawOpKind::Text(index) => {
+            let text = &segment.scene.texts[index].text;
+            text.static_motion() && !text.gradient()
+        }
         _ => false,
     })
 }
@@ -214,13 +217,10 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             .retained_chunks
             .lookup(key)
             .expect("retained chunk stays resident for the pass");
+        debug_assert_eq!(chunk.compiled_depth, self.depth);
         for draw in &chunk.subchunks[subchunk].draws {
-            let adjusted = retarget_draw_depth(draw, self.depth);
-            self.pipelines.add(adjusted.key);
-            if let Some(keys) = self.depth_keys.as_mut() {
-                keys.add(retarget_draw_depth(draw, PassDepth::On).key);
-            }
-            self.arena_draws.push(adjusted);
+            self.pipelines.add(draw.key);
+            self.arena_draws.push(draw.clone());
         }
         starts[subchunk] = Some(start);
         start
@@ -292,6 +292,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             || run.segment.offset != [0.0, 0.0]
             || run.slot.is_some()
             || self.mixed_turns
+            || self.depth_keys.is_some()
             || renderer.ablation.text
         {
             scratch.retained_miss = true;
@@ -367,7 +368,20 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
         let span_ops = &run.segment.ops[op_range.clone()];
-        if !span_ops_eligible(renderer, run.segment, span_ops) {
+        let ready = span_ops_eligible(renderer, run.segment, span_ops)
+            && renderer.retained_span_pipelines_ready(
+                SpanReadyContext {
+                    scene: run.segment.scene,
+                    ops: span_ops,
+                    scale: run.segment.scale,
+                    viewport: &run.viewport,
+                    turns: run.turns,
+                    snap: run.snap,
+                    depth: self.depth,
+                },
+                &mut self.clip_scissor,
+            );
+        if !ready {
             return self.prepare_plain_slice(
                 renderer,
                 run.segment,

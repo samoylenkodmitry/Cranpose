@@ -210,6 +210,10 @@ impl RetainedCatalog {
     pub(crate) fn lookup(&self, key: RetainedChunkKey) -> Option<bool> {
         self.entries.get(&key).copied()
     }
+
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.entries.capacity() * size_of::<(RetainedChunkKey, bool)>()
+    }
 }
 
 // Whether `ShownChunks` keeps or discards its recorded entries at frame start.
@@ -261,7 +265,7 @@ impl ShownChunks {
     }
 
     #[inline]
-    pub(crate) fn note_written(&mut self, record: RecordRef) {
+    pub(crate) fn remove(&mut self, record: RecordRef) {
         self.chunks.remove(&record);
     }
 
@@ -282,6 +286,10 @@ impl ShownChunks {
     pub(crate) fn clear(&mut self) {
         self.setting = None;
         self.chunks.clear();
+    }
+
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.chunks.capacity() * size_of::<(RecordRef, RetainedChunkKey)>()
     }
 
     pub(crate) fn valid_for(

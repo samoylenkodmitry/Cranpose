@@ -709,7 +709,7 @@ impl RendererPipelines {
         )
     }
 
-    pub(super) fn glyph_atlas_pipeline_resource(
+    pub(crate) fn glyph_atlas_pipeline_resource(
         &self,
         depth: PassDepth,
         quads: GlyphQuads,

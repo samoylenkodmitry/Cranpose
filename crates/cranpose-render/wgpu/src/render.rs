@@ -22,8 +22,8 @@ use crate::{
     fixed_pipeline::{FixedPipeline, FixedPipelineJob},
     frame::{FrameExecutor, Held, ImageContent, Repaint, StageSideScratch},
     frame_graph::{
-        BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy,
-        UploadAllocatorSpec, UploadMode, WgpuFrameGraph, WgpuFrameGraphExecutor,
+        BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, UploadAllocatorSpec,
+        UploadMode, WgpuFrameGraph, WgpuFrameGraphExecutor,
     },
     frame_packet::{CancelReason, FramePacket, FrameSceneStorage, PresentOutcome, RenderReturns},
     geometry::{anchored_device_rect, canonicalize_device_coordinate, snap_delta_for_anchor},
@@ -1572,6 +1572,7 @@ impl GpuRenderer {
                     } else {
                         None
                     };
+                let result = if self.retained_miss { Ok(()) } else { result };
                 (result, execution)
             };
             let after_execute = Instant::now();
@@ -1633,6 +1634,9 @@ impl GpuRenderer {
                 instant_ms(after_build, after_execute),
             );
         }
+        if self.retained_miss {
+            return (Ok(()), false);
+        }
         match execution {
             Ok(execution) => {
                 if execution.stats.pass_count > 0 {
@@ -1664,45 +1668,7 @@ impl GpuRenderer {
             wgpu::LoadOp::Clear(draw.clear),
             draw.repaint,
         )?;
-        match output {
-            OutputStep::None => {}
-            OutputStep::Convert {
-                view: output_view,
-                bind_group,
-                mode,
-            } => {
-                match mode {
-                    OutputMode::Display => &self.output_converter,
-                    OutputMode::Screenshot => &self.screenshot_converter,
-                }
-                .encode(
-                    &self.device,
-                    recorder,
-                    output_view,
-                    bind_group,
-                    self.pipelines.adapter_backend,
-                    &self.pipelines.recorder,
-                );
-                recorder.record_pass();
-            }
-            OutputStep::Copy { from, to } => {
-                recorder.copy_texture_region(TextureRegionCopy {
-                    source: from,
-                    source_origin: [0, 0],
-                    dest: to,
-                    dest_origin: [0, 0],
-                    size: [to.width, to.height],
-                });
-                // The image takes the copy even when the frame drew nothing.
-                recorder.record_pass();
-            }
-        }
-        self.stage_frame_uploads(recorder);
-        self.depth_gate.end_frame();
-        self.pipelines.end_frame(scene_motion);
-        self.viewport_uniforms.uploads.finish_frame();
-        self.run_store.finish_frame();
-        Ok(())
+        self.finish_encoded_frame(recorder, output, scene_motion)
     }
 
     pub(crate) fn stage_frame_uploads(&mut self, recorder: &mut impl FrameCommandRecorder) {

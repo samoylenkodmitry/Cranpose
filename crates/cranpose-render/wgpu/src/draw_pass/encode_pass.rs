@@ -86,6 +86,9 @@ impl GpuRenderer {
         load_op: wgpu::LoadOp<wgpu::Color>,
         label: &'static str,
     ) -> Result<bool, String> {
+        if self.retained_miss {
+            return Ok(false);
+        }
         let mut scratch = self.take_pass_scratch();
         let stand_ins_before = self.stand_in_mark();
         let (depth, depth_keys) = self.pass_depth(segments);
@@ -283,6 +286,9 @@ impl GpuRenderer {
         prep: PassPrep<'_, '_, C>,
         mut scratch: PassScratch,
     ) {
+        if let Some(open) = prep.chunk {
+            self.run_store.discard_open_arena(open);
+        }
         self.retained_miss = true;
         scratch.arena_draws = prep.arena_draws;
         scratch.meshes = prep.meshes;
