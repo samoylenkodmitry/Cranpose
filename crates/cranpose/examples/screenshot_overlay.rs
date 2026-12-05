@@ -24,11 +24,11 @@ use cranpose_services::{
     take_screen_capture_screenshot,
 };
 use cranpose_ui::{
-    Box, BoxSpec, Color, FocusRequester, ImageBitmap, Key, KeyEventType, Modifier, Modifiers, Text,
+    Box, BoxSpec, Color, FocusRequester, ImageBitmap, KeyEventType, Modifier, Modifiers, Text,
     TextStyle, composable,
 };
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Shot {
     screen: Screen,
     caption: String,
@@ -47,7 +47,7 @@ fn main() {
             });
             GlobalShortcut(
                 KeyShortcut::new(
-                    Key::Two,
+                    cranpose_ui::Key::Two,
                     Modifiers {
                         ctrl: true,
                         shift: true,
@@ -148,7 +148,8 @@ fn Overlay(shot_now: Shot, shot: MutableState<Option<Shot>>) {
             .fill_max_size()
             .background(Color::rgba(1.0, 1.0, 1.0, 0.7))
             .on_key_event(move |event| {
-                let close = event.key() == Key::Escape && event.type_() == KeyEventType::KeyDown;
+                let close = event.key() == cranpose_ui::Key::Escape
+                    && event.type_() == KeyEventType::KeyDown;
                 if close {
                     shot.set(None);
                 }
