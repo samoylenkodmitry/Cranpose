@@ -27,11 +27,14 @@ struct MeshUniforms {
     // 2 for one that emits its colour, which neither light nor shadow
     // changes; z = 1 for a sheet whose outline is its texture's edge.
     params: vec4<f32>,
-    // x = one shadow map texel in texture coordinates; y = the depth bias.
+    // x = one shadow map texel in texture coordinates; y = the depth bias;
+    // zw = the scene's floored top-left origin in target pixels, so noise keys
+    // to scene-local pixels across scroll.
     shadow: vec4<f32>,
     // xy = how wide a penumbra is, in shadow map coordinates along each
-    // axis, a unit of shadow map depth behind its caster; z > 0 for a light
-    // of some size, whose shadows soften away from their casters.
+    // axis, a unit of shadow map depth behind its caster; zw = the full-res
+    // pixel offset of the half-resolution shadow mask from the target origin
+    // (0 or -1 per axis, locking mask texels to scene-local 2x2 blocks).
     shadow_soft: vec4<f32>,
     // x = one over the glass's refractive index; y = how far a ray travels
     // inside it, in scene units; zw = the page's size in pixels.
@@ -207,7 +210,7 @@ fn shadow_visibility_soft_pair(
 }
 
 fn shadow_visibility_soft(position: vec3<f32>, pixel: vec2<f32>, depth_slope: vec2<f32>) -> f32 {
-    return shadow_visibility_soft_pair(position, pixel, depth_slope).x;
+    return shadow_visibility_soft_pair(position, pixel - mesh.shadow.zw, depth_slope).x;
 }
 
 // Unwrapped normalized log-depth in [0.01, 1.0]; 0.0 is reserved for cleared mask texels.
@@ -229,9 +232,8 @@ fn shadow_visibility_half(
     clip_z: f32,
     depth_slope: vec2<f32>,
 ) -> f32 {
-    let full_dims = max(mesh.glass.zw, vec2<f32>(1.0));
     let mask_dims = vec2<i32>(textureDimensions(shadow_mask));
-    let tc = pixel * (vec2<f32>(mask_dims) / full_dims) - vec2<f32>(0.5);
+    let tc = (pixel - mesh.shadow_soft.zw) * 0.5 - vec2<f32>(0.5);
     let p0 = vec2<i32>(floor(tc));
     let f = tc - vec2<f32>(p0);
     let lim = mask_dims - vec2<i32>(1);

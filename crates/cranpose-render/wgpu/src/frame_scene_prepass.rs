@@ -10,10 +10,37 @@ use super::{
     portals::PreparedWindows,
 };
 use crate::{
+    collect::SceneDraw,
     frame_graph::FrameCommandRecorder,
     render::GpuRenderer,
-    scene_pass::{ScenePipeline, ShadedVariant, ShadowMap, SoftShadowMode},
+    scene_pass::{
+        ScenePage, ScenePipeline, ShadedVariant, ShadowMap, SoftShadowMode, soft_mask_shift,
+    },
 };
+
+// Half-resolution shadow mask dimensions and optional shifted `ScenePage` so
+// the mask's 2x2 grid stays aligned with scene-local pixels across scroll.
+pub(super) fn soft_mask_layout(
+    scene: &SceneDraw,
+    page: ScenePage,
+    samples: Multisample,
+    mode: ShadowMode,
+) -> ((u32, u32), Option<ScenePage>) {
+    let mask_size = if samples == Multisample::Off {
+        ((page.size.0 + 2).div_ceil(2), (page.size.1 + 2).div_ceil(2))
+    } else {
+        (page.size.0.div_ceil(2), page.size.1.div_ceil(2))
+    };
+    let shift = soft_mask_shift(scene, page);
+    let mask_page = (mode == ShadowMode::Soft)
+        .then_some(ScenePage {
+            scale: page.scale,
+            offset: [page.offset[0] + shift[0], page.offset[1] + shift[1]],
+            size: (mask_size.0 * 2, mask_size.1 * 2),
+        })
+        .filter(|&mp| mp != page);
+    (mask_size, mask_page)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ShadowMode {
@@ -459,10 +486,13 @@ fn set_half_scissor(
     if sc.2 == 0 || sc.3 == 0 {
         return false;
     }
-    let x = (sc.0 / 2).min(hw.saturating_sub(1));
-    let y = (sc.1 / 2).min(hh.saturating_sub(1));
-    let right = (sc.0 + sc.2).div_ceil(2).min(hw);
-    let bottom = (sc.1 + sc.3).div_ceil(2).min(hh);
+    // Pad by one mask texel on left/top and two on right/bottom to cover both
+    // any odd-origin half-texel shift and the 2x2 bilinear neighborhood at
+    // every visible full-res edge pixel across scroll.
+    let x = (sc.0 / 2).saturating_sub(1).min(hw.saturating_sub(1));
+    let y = (sc.1 / 2).saturating_sub(1).min(hh.saturating_sub(1));
+    let right = ((sc.0 + sc.2).div_ceil(2) + 2).min(hw);
+    let bottom = ((sc.1 + sc.3).div_ceil(2) + 2).min(hh);
     let w = right.saturating_sub(x).min(hw.saturating_sub(x));
     let h = bottom.saturating_sub(y).min(hh.saturating_sub(y));
     if w == 0 || h == 0 {
@@ -485,7 +515,7 @@ pub(super) fn prepare_shadow_resources(
     draws: &[PreparedSurface<'_>],
     samples: Multisample,
     mode: ShadowMode,
-    page_size: (u32, u32),
+    mask_size: (u32, u32),
 ) -> Option<ResolvedShadow> {
     let compiler_active = renderer.pipelines.compiler.is_active();
     let needs_lit_opaque =
@@ -525,14 +555,14 @@ pub(super) fn prepare_shadow_resources(
         lit_opaque: needs_lit_opaque,
         direct: has_direct,
     };
-    prepare_masked_soft_shadow(renderer, samples, demand, page_size)
+    prepare_masked_soft_shadow(renderer, samples, demand, mask_size)
 }
 
 fn prepare_masked_soft_shadow(
     renderer: &mut GpuRenderer,
     samples: Multisample,
     demand: SoftShadowDemand,
-    page_size: (u32, u32),
+    mask_size: (u32, u32),
 ) -> Option<ResolvedShadow> {
     // Request every required masked soft-shadow pipeline without short-circuiting
     // so background compilation builds them in parallel on the first frame.
@@ -556,7 +586,6 @@ fn prepare_masked_soft_shadow(
     if !(masked_ready && direct_ready && depth_samples && depth_off && mask_off) {
         return None;
     }
-    let mask_size = (page_size.0.div_ceil(2), page_size.1.div_ceil(2));
     renderer
         .scene_pass
         .ensure_half_shadow_mask(
@@ -699,7 +728,7 @@ fn encode_half_shadow_mask<C: FrameCommandRecorder>(
     mask_pass.set_pipeline(depth_pipe);
     for draw in opaque_prepass_draws(draws, soft_plans) {
         if set_half_scissor(&mut mask_pass, draw.scissor, half_mask.size) {
-            draw.bind(&mut mask_pass, (device, effects), None);
+            draw.bind_mask(&mut mask_pass, (device, effects));
             mask_pass.draw_indexed(0..draw.buffers.index_count, 0, 0..1);
         }
     }
@@ -708,7 +737,7 @@ fn encode_half_shadow_mask<C: FrameCommandRecorder>(
         if plan.writes_opaque_depth()
             && set_half_scissor(&mut mask_pass, draw.scissor, half_mask.size)
         {
-            draw.bind(&mut mask_pass, (device, effects), None);
+            draw.bind_mask(&mut mask_pass, (device, effects));
             mask_pass.draw_indexed(0..draw.buffers.index_count, 0, 0..1);
         }
     }

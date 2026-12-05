@@ -43,8 +43,8 @@ use shadow_map::{
 use solid_texels::SolidTexels;
 pub(crate) use uniforms::{
     scene_scissor, scene_shaded_uniform_spec, scene_surface_uniform_spec,
-    scene_volume_uniform_spec, shaded_uniforms, surface_page_bounds, surface_uniforms, view_depth,
-    volume_uniforms,
+    scene_volume_uniform_spec, shaded_uniforms, soft_mask_shift, surface_page_bounds,
+    surface_uniforms, view_depth, volume_uniforms,
 };
 pub(crate) use variants::{ShadedVariant, SoftShadowMode, VolumeVariant};
 
@@ -440,7 +440,7 @@ impl Stencil {
 
 /// Where a scene's 3D pass draws: a page's pixels per logical pixel, the
 /// device offset its origin sits at, and its size in pixels.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct ScenePage {
     pub(crate) scale: f32,
     pub(crate) offset: [f32; 2],

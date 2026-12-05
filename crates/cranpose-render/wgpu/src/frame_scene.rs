@@ -45,9 +45,9 @@ use self::{
         HostDepth, ResolvedShadow, ShadowMode, SoftSurfacePlan, StepShadow, colour_pass_steps,
         draw_opaque_prepass, draw_opaque_shaded_soft, draw_translucent_soft,
         encode_masked_scene_steps, phase_draws, plan_soft_surfaces, prepare_pass_shadow_groups,
-        prepare_shadow_resources, shadow_steps, step_is_empty, step_may_draw,
+        prepare_shadow_resources, shadow_steps, soft_mask_layout, step_is_empty, step_may_draw,
     },
-    target::{SceneTarget, glass_backdrop, source_region},
+    target::{SceneTarget, glass_backdrop, intersect_scissor, source_region},
 };
 
 /// The surfaces of a scene that draw together, in the order the phases
@@ -348,8 +348,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             size: (pass.page.texture.width, pass.page.texture.height),
         };
         let page = target.page;
+        let visible = target.visible_rect();
         let light_projection = shadow_projection(&scene, meshes);
-        let backdrop = glass_backdrop(meshes, page);
+        let backdrop = glass_backdrop(meshes, page, full_page);
         let backdrop_region = backdrop.map_or([0.0; 4], |rect| {
             [
                 rect.x - page.offset[0],
@@ -365,15 +366,23 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             } else {
                 ShadowMode::Hard
             };
+        let (mask_size, mask_page) = soft_mask_layout(&scene, page, target.samples, shadow_mode);
+        let view = SceneView {
+            page,
+            visible,
+            mask_page,
+            eye,
+            light_projection,
+            backdrop_region,
+        };
         let mut draws = Vec::with_capacity(meshes.len());
         for held in meshes {
-            let shown = (page, eye, light_projection, backdrop_region);
-            if let Some(draw) = self.prepare_surface(held, shown) {
+            if let Some(draw) = self.prepare_surface(held, view) {
                 draws.push(draw);
             }
         }
         let shadow_kind = if light_projection.is_some() {
-            self.draw_shadow_map(&draws, target.samples, shadow_mode, page.size)
+            self.draw_shadow_map(&draws, target.samples, shadow_mode, mask_size)
         } else {
             None
         };
@@ -383,7 +392,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             HostDepth::None
         };
         let (step_shadow, opaque, shaded) = shadow_steps(shadow_kind, host_depth);
-        let windows = self.prepare_windows(&draws, (&scene, page, eye));
+        let windows = self.prepare_windows(&draws, (&scene, page, visible, eye));
         let Some(backdrop) = backdrop else {
             let steps = colour_pass_steps(opaque, shaded, PortalPass::Colour { glow: true });
             let drawn = self.encode_steps(
@@ -464,102 +473,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         Ok(())
     }
 
-    // Leaves the host's depth for a scene of several samples, which the pass of the samples cannot
-    // store: one wgpu depth attachment holds one sample count, and a depth of four samples per
-    // pixel costs four times the bandwidth to store and read back. A second pass with one sample
-    // draws the surfaces again with the depth pipelines, so each pixel holds the depth of its
-    // centre. The pass draws only the steps that the colour pass drew, so the depth never shows
-    // what the picture does not. `drawn` is `None` where the scene did not average into the page
-    // whole: the host's depth then holds the far plane, as the clear leaves it. A host with no
-    // depth, and a scene of one sample, which stores its depth in its own pass, run nothing.
-    fn write_host_depth(
-        &mut self,
-        (pass, target, page): (&mut LayerPass<'_>, &SceneTarget, ScenePage),
-        (steps, drawn): (&[(StepPipeline, ScenePhase)], Option<u8>),
-        draws: &[PreparedSurface<'_>],
-    ) {
-        if target.samples == Multisample::Off {
-            return;
-        }
-        if !self.renderer.depth_targets.has_host(page.size) {
-            return;
-        }
-        let mut depth_steps = [(
-            StepPipeline::Fixed(ScenePipeline::Depth),
-            ScenePhase::Opaque,
-        ); 5];
-        let mut count = 0;
-        let mut has_opaque = false;
-        let mut has_shaded = false;
-        for (index, &(kind, phase)) in steps.iter().enumerate() {
-            if !drawn.is_some_and(|mask| mask & (1 << index) != 0) {
-                continue;
-            }
-            match kind {
-                StepPipeline::Fixed(
-                    ScenePipeline::Plain
-                    | ScenePipeline::Shadowed
-                    | ScenePipeline::ShadowedSoft
-                    | ScenePipeline::ShadowedSoftMasked,
-                ) if !has_opaque => {
-                    has_opaque = true;
-                    depth_steps[count] = (StepPipeline::Fixed(ScenePipeline::Depth), phase);
-                    count += 1;
-                }
-                StepPipeline::Shaded(variant) if !variant.adds() && !has_shaded => {
-                    has_shaded = true;
-                    depth_steps[count] = (StepPipeline::Fixed(ScenePipeline::Depth), phase);
-                    count += 1;
-                }
-                StepPipeline::TranslucentSoft => {
-                    if !has_opaque {
-                        has_opaque = true;
-                        depth_steps[count] = (
-                            StepPipeline::Fixed(ScenePipeline::Depth),
-                            ScenePhase::Opaque,
-                        );
-                        count += 1;
-                    }
-                    if !has_shaded {
-                        has_shaded = true;
-                        depth_steps[count] = (
-                            StepPipeline::Fixed(ScenePipeline::Depth),
-                            ScenePhase::Shaded,
-                        );
-                        count += 1;
-                    }
-                }
-                StepPipeline::Volumes(_) => {
-                    depth_steps[count] = (StepPipeline::Volumes(VolumeVariant::Depth), phase);
-                    count += 1;
-                }
-                _ => {}
-            }
-        }
-        if count == 0 {
-            self.renderer
-                .depth_targets
-                .clear_host(self.recorder, page.size);
-            return;
-        }
-        let Some(depth) = self.host_depth_target(page) else {
-            return;
-        };
-        let ran = self.encode_steps(
-            (pass, &depth, StepShadow::None),
-            &depth_steps[..count],
-            (draws, None, None),
-        );
-        if ran.is_none() {
-            self.renderer
-                .depth_targets
-                .clear_host(self.recorder, page.size);
-        }
-    }
-
     // Draws, in one pass into `target`, each step's surfaces with the
-    /// step's pipeline; a step whose pipeline still compiles is left out,
-    /// and one without surfaces asks for no pipeline.
+    // step's pipeline; a step whose pipeline still compiles is left out,
+    // and one without surfaces asks for no pipeline.
     fn encode_steps(
         &mut self,
         (pass, target, shadow): (&mut LayerPass<'_>, &SceneTarget, StepShadow),
@@ -644,9 +560,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         draws: &[PreparedSurface<'_>],
         samples: Multisample,
         mode: ShadowMode,
-        page_size: (u32, u32),
+        mask_size: (u32, u32),
     ) -> Option<ResolvedShadow> {
-        let resolved = prepare_shadow_resources(self.renderer, draws, samples, mode, page_size)?;
+        let resolved = prepare_shadow_resources(self.renderer, draws, samples, mode, mask_size)?;
         let renderer = &*self.renderer;
         let (Some(pipeline), Some(map)) = (
             renderer.scene_surface_pipeline(ScenePipeline::Shadow, Multisample::Off),
@@ -692,57 +608,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn prepare_surface<'m>(
         &mut self,
         held: &'m PendingMesh,
-        (page, eye, light_projection, backdrop_region): (ScenePage, Vec3, Option<Mat4>, [f32; 4]),
+        view: SceneView,
     ) -> Option<PreparedSurface<'m>> {
         let scene = &held.mesh.scene;
         let surface = &held.mesh.surface;
         let phase = ScenePhase::of(&held.mesh);
-        let scissor = scene_scissor(scene, held.clip, page)?;
-        let layout = self.renderer.scene_uniform_layout();
+        let scissor = intersect_scissor(scene_scissor(scene, held.clip, view.page)?, view.visible)?;
         let space = space_shading(&held.mesh);
-        let uniform = match &surface.material {
-            Material::Volume(volume) => {
-                let uniforms = volume_uniforms(
-                    scene,
-                    (&surface.transform, &surface.mesh, volume),
-                    (held.alpha, source_region(&held.surface, held.mesh.content)),
-                    (page, eye, space),
-                )?;
-                self.recorder.upload_uniform(
-                    UploadAllocatorId::SceneVolume,
-                    scene_volume_uniform_spec(),
-                    &self.renderer.device,
-                    layout,
-                    bytemuck::bytes_of(&uniforms),
-                )
-            }
-            material => {
-                let uniforms = surface_uniforms(
-                    scene,
-                    &SurfaceShading {
-                        transform: surface.transform,
-                        material,
-                        edges: surface.mesh.texture_edges(),
-                        alpha: held.alpha,
-                        source_region: source_region(&held.surface, held.mesh.content),
-                        light_projection: light_projection.filter(|_| held.mesh.seen == 0),
-                        backdrop_region,
-                        space,
-                    },
-                    (page, eye),
-                )?;
-                self.recorder.upload_uniform(
-                    UploadAllocatorId::SceneSurface,
-                    scene_surface_uniform_spec(),
-                    &self.renderer.device,
-                    layout,
-                    bytemuck::bytes_of(&uniforms),
-                )
-            }
-        };
+        let (uniform, mask_uniform) = self.upload_surface_uniforms(held, phase, space, view)?;
+        let layout = self.renderer.scene_uniform_layout();
         let shaded = match &surface.material {
             Material::Shaded(shaded) | Material::ShadedGlow(shaded) => {
-                let values = shaded_uniforms((&surface.transform, shaded), (eye, space))?;
+                let values = shaded_uniforms((&surface.transform, shaded), (view.eye, space))?;
                 Some(self.recorder.upload_uniform(
                     UploadAllocatorId::SceneShaded,
                     scene_shaded_uniform_spec(),
@@ -774,11 +651,88 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             phase,
             buffers,
             uniform,
+            mask_uniform,
             shaded,
             shaded_index,
             scissor,
         })
     }
+
+    fn upload_surface_uniforms(
+        &mut self,
+        held: &PendingMesh,
+        phase: ScenePhase,
+        space: SpaceShading,
+        view: SceneView,
+    ) -> Option<(
+        crate::frame_graph::UniformUpload,
+        Option<crate::frame_graph::UniformUpload>,
+    )> {
+        let scene = &held.mesh.scene;
+        let surface = &held.mesh.surface;
+        let layout = self.renderer.scene_uniform_layout();
+        let mut mask_uniform = None;
+        let uniform = match &surface.material {
+            Material::Volume(volume) => {
+                let uniforms = volume_uniforms(
+                    scene,
+                    (&surface.transform, &surface.mesh, volume),
+                    (held.alpha, source_region(&held.surface, held.mesh.content)),
+                    (view.page, view.eye, space),
+                )?;
+                self.recorder.upload_uniform(
+                    UploadAllocatorId::SceneVolume,
+                    scene_volume_uniform_spec(),
+                    &self.renderer.device,
+                    layout,
+                    bytemuck::bytes_of(&uniforms),
+                )
+            }
+            material => {
+                let shading = SurfaceShading {
+                    transform: surface.transform,
+                    material,
+                    edges: surface.mesh.texture_edges(),
+                    alpha: held.alpha,
+                    source_region: source_region(&held.surface, held.mesh.content),
+                    light_projection: view.light_projection.filter(|_| held.mesh.seen == 0),
+                    backdrop_region: view.backdrop_region,
+                    space,
+                };
+                let uniforms = surface_uniforms(scene, &shading, (view.page, view.eye))?;
+                if let Some(mp) = view.mask_page
+                    && matches!(phase, ScenePhase::Opaque | ScenePhase::Shaded)
+                    && let Some(mask_u) = surface_uniforms(scene, &shading, (mp, view.eye))
+                {
+                    mask_uniform = Some(self.recorder.upload_uniform(
+                        UploadAllocatorId::SceneSurface,
+                        scene_surface_uniform_spec(),
+                        &self.renderer.device,
+                        layout,
+                        bytemuck::bytes_of(&mask_u),
+                    ));
+                }
+                self.recorder.upload_uniform(
+                    UploadAllocatorId::SceneSurface,
+                    scene_surface_uniform_spec(),
+                    &self.renderer.device,
+                    layout,
+                    bytemuck::bytes_of(&uniforms),
+                )
+            }
+        };
+        Some((uniform, mask_uniform))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SceneView {
+    page: ScenePage,
+    visible: (u32, u32, u32, u32),
+    mask_page: Option<ScenePage>,
+    eye: Vec3,
+    light_projection: Option<Mat4>,
+    backdrop_region: [f32; 4],
 }
 
 struct PreparedSurface<'m> {
@@ -786,6 +740,7 @@ struct PreparedSurface<'m> {
     phase: ScenePhase,
     buffers: SceneMeshBuffers,
     uniform: crate::frame_graph::UniformUpload,
+    mask_uniform: Option<crate::frame_graph::UniformUpload>,
     /// For a shaded surface, the values its shader reads.
     shaded: Option<crate::frame_graph::UniformUpload>,
     // Index into `ScenePass::shaded` noted for this frame.
@@ -830,6 +785,20 @@ impl PreparedSurface<'_> {
         if let Some(values) = &self.shaded {
             pass.set_bind_group(3, &values.bind_group, &[values.offset]);
         }
+    }
+
+    fn bind_mask(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        (device, effects): (&wgpu::Device, &crate::effect_renderer::EffectRenderer),
+    ) {
+        let texture = self.texture((device, effects));
+        let uniform = self.mask_uniform.as_ref().unwrap_or(&self.uniform);
+        pass.set_bind_group(0, texture, &[]);
+        pass.set_bind_group(3, texture, &[]);
+        pass.set_bind_group(1, &uniform.bind_group, &[uniform.offset]);
+        pass.set_vertex_buffer(0, self.buffers.vertices.slice(..));
+        pass.set_index_buffer(self.buffers.indices.slice(..), wgpu::IndexFormat::Uint32);
     }
 
     /// Binds the surface's texture, uniforms and mesh, and the copy of the
