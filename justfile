@@ -1130,7 +1130,7 @@ robot-accessibility-linux binary output:
 # navigation that restores a covered screen.
 robot-runtime-linux: _disk-guard
     cargo build --locked --profile ci -p desktop-app --features robot-app --example robot
-    for runner in robot_desktop_menus robot_window_menu_bar robot_secure_unicode_input robot_navigation_restoration; do \
+    for runner in robot_desktop_menus robot_application_presence robot_window_menu_bar robot_secure_unicode_input robot_navigation_restoration; do \
         dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" target/ci/examples/robot "$runner" || exit 1; \
     done
 
@@ -1139,7 +1139,7 @@ robot-runtime-linux: _disk-guard
 # navigation that restores a covered screen, and recovery from a lost GPU
 # device.
 robot-runtime-macos binary:
-    for runner in robot_desktop_menus robot_window_menu_bar robot_secure_unicode_input robot_navigation_restoration robot_gpu_device_loss; do \
+    for runner in robot_desktop_menus robot_application_presence robot_window_menu_bar robot_secure_unicode_input robot_navigation_restoration robot_gpu_device_loss; do \
         {{quote(binary)}} "$runner" || exit 1; \
     done
 

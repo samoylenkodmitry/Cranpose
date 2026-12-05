@@ -8,6 +8,7 @@ pub(crate) mod apple_pool;
 pub(crate) mod bundled_assets;
 pub(crate) mod cursor;
 pub(crate) mod event_loop;
+mod event_loop_builder;
 mod frame_wake;
 pub(crate) mod host_surface;
 pub(crate) mod incoming;
