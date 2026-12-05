@@ -1085,3 +1085,8 @@ required-features = ["watchos"]
 name = "localization"
 path = "examples/localization.rs"
 required-features = ["desktop", "renderer-wgpu", "localization"]
+
+[[example]]
+name = "screenshot_overlay"
+path = "examples/screenshot_overlay.rs"
+required-features = ["desktop", "renderer-wgpu", "global-shortcuts", "screen-capture-desktop"]
