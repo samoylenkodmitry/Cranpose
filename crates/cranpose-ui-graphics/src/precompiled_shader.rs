@@ -18,6 +18,9 @@ pub struct PrecompiledShader {
     pub metallib: Option<Cow<'static, [u8]>>,
     /// Precompiled Vulkan SPIR-V bytecode (little-endian 32-bit words).
     pub spirv: Option<Cow<'static, [u8]>>,
+    /// Pre-folded, compacted WGSL source for WebGPU targets (dead branches and
+    /// unused helpers already pruned from specialized override constants).
+    pub wgsl: Option<Cow<'static, str>>,
     /// Stable hash of the shared library payload so multiple entry points in one
     /// `.metallib` reuse a single GPU `MTLLibrary` module.
     pub library_hash: u64,

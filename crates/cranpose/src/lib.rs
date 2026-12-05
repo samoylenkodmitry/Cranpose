@@ -592,32 +592,31 @@ pub fn set_ios_app_group(group_id: &str) {
 ///
 /// Registered variants take priority over Cranpose's built-in framework
 /// bytecode, allowing apps that compile framework shaders (such as Liquid
-/// Glass) into an offline `metal-tt` binary archive to render them
-/// synchronously on Frame 0. On web targets this is a no-op.
+/// Glass) into an offline `metal-tt` binary archive — or WebGPU pre-folded WGSL
+/// bundles — to use them automatically.
 pub fn register_precompiled_shader_variant(
     source_hash: u64,
     overrides_hash: u64,
     precompiled: PrecompiledShader,
 ) {
-    #[cfg(all(feature = "renderer-wgpu", not(target_arch = "wasm32")))]
-    cranpose_render_wgpu::pipeline_disk_cache::register_precompiled_shader_variant(
+    #[cfg(feature = "renderer-wgpu")]
+    cranpose_render_wgpu::precompiled_shaders::register_precompiled_shader_variant(
         source_hash,
         overrides_hash,
         precompiled,
     );
-    #[cfg(not(all(feature = "renderer-wgpu", not(target_arch = "wasm32"))))]
+    #[cfg(not(feature = "renderer-wgpu"))]
     let _ = (source_hash, overrides_hash, precompiled);
 }
 
 /// Registers a batch of precompiled runtime shader variants produced by
 /// `cranpose-shader-precompile`'s generated `precompiled_variants()` helper.
-/// On web targets this is a no-op.
 pub fn register_precompiled_shader_variants(
     variants: impl IntoIterator<Item = (u64, u64, PrecompiledShader)>,
 ) {
-    #[cfg(all(feature = "renderer-wgpu", not(target_arch = "wasm32")))]
-    cranpose_render_wgpu::pipeline_disk_cache::register_precompiled_shader_variants(variants);
-    #[cfg(not(all(feature = "renderer-wgpu", not(target_arch = "wasm32"))))]
+    #[cfg(feature = "renderer-wgpu")]
+    cranpose_render_wgpu::precompiled_shaders::register_precompiled_shader_variants(variants);
+    #[cfg(not(feature = "renderer-wgpu"))]
     let _ = variants;
 }
 

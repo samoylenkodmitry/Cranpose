@@ -138,6 +138,39 @@ impl GpuRenderer {
             || self.warmup_due_in() == Some(Duration::ZERO)
     }
 
+    // Builds ahead of the first frame the shapes, fixed pipelines, and
+    // built-in runtime shaders named by the recorded first screen nearest
+    // `viewport` (on WebGPU via `createRenderPipelineAsync`).
+    pub(crate) fn build_first_screen(&mut self, records: &[u8], viewport: (u32, u32)) {
+        let records = crate::pipeline_records::decode_first_screen(
+            records,
+            self.pipelines.adapter_backend,
+            viewport,
+        );
+        for shape in &records.shapes {
+            if let Some(key) = super::ShapePipelineKey::from_bits(shape.entry) {
+                self.pipelines.shape_pipelines.build_ahead(key);
+            }
+        }
+        self.for_each_fixed_pipeline(&mut |pipeline, job| {
+            if records
+                .fixed
+                .iter()
+                .any(|fixed| fixed.entry == pipeline.label())
+            {
+                pipeline.build_ahead(
+                    &self.pipelines.recorder,
+                    self.pipelines.adapter_backend,
+                    job(),
+                );
+            }
+        });
+        self.effect_renderer.shader_cache.build_first_screen_ahead(
+            records.shaders.iter().map(|shader| &shader.entry),
+            crate::effect_renderer::framework_shader_sources(),
+        );
+    }
+
     // How long until a fill the fresh fill limit held back may be drawn.
     pub(crate) fn warmup_due_in(&self) -> Option<Duration> {
         let due = self.layer_cache.fills.due()?;

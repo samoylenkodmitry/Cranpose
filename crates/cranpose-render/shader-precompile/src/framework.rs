@@ -41,18 +41,11 @@ fn push_glass_preset(
     push_unique(bundle, seen, name, LIQUID_GLASS_WGSL, shader.overrides());
 }
 
-fn add_liquid_glass_presets(bundle: &mut RuntimeShaderBundle, seen: &mut FxHashSet<(u64, u64)>) {
-    // Unspecialized general Liquid Glass fallback (`overrides_hash == 0`).
-    push_unique(bundle, seen, "liquid_glass_general", LIQUID_GLASS_WGSL, &[]);
-
-    // Shared non-folded Liquid Glass pipeline (default on iOS, macOS, Desktop):
-    // covers virtually all standard glass surfaces without a popover tail.
-    push_glass_preset(bundle, seen, "liquid_glass_shared", false, |_| {});
-    push_glass_preset(bundle, seen, "liquid_glass_popover", false, |shader| {
-        shader.set_float(GLASS_TAIL_UNIFORM, 12.0);
-    });
-
-    // Core folded Liquid Glass presets (Android default and >= 1080p draws):
+fn add_folded_liquid_glass_presets(
+    bundle: &mut RuntimeShaderBundle,
+    seen: &mut FxHashSet<(u64, u64)>,
+) {
+    // Core folded Liquid Glass presets (Android/mobile-web default and >= 1080p draws):
     push_glass_preset(bundle, seen, "liquid_glass_default_folded", true, |_| {});
     push_glass_preset(
         bundle,
@@ -87,6 +80,25 @@ fn add_liquid_glass_presets(bundle: &mut RuntimeShaderBundle, seen: &mut FxHashS
             shader.set_float(112, 1.0);
         },
     );
+}
+
+fn add_liquid_glass_presets(bundle: &mut RuntimeShaderBundle, seen: &mut FxHashSet<(u64, u64)>) {
+    // Unspecialized general Liquid Glass fallback (`overrides_hash == 0`).
+    push_unique(bundle, seen, "liquid_glass_general", LIQUID_GLASS_WGSL, &[]);
+
+    // Shared non-folded Liquid Glass pipeline (default on iOS, macOS, Desktop):
+    // covers virtually all standard glass surfaces without a popover tail.
+    push_glass_preset(bundle, seen, "liquid_glass_shared", false, |_| {});
+    push_glass_preset(bundle, seen, "liquid_glass_popover", false, |shader| {
+        shader.set_float(GLASS_TAIL_UNIFORM, 12.0);
+    });
+
+    add_folded_liquid_glass_presets(bundle, seen);
+}
+
+pub(crate) fn add_framework_webgpu_folded_shaders(bundle: &mut RuntimeShaderBundle) {
+    let mut seen = FxHashSet::default();
+    add_folded_liquid_glass_presets(bundle, &mut seen);
 }
 
 pub(crate) fn add_framework_runtime_shaders(bundle: &mut RuntimeShaderBundle) {

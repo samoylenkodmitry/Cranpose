@@ -79,3 +79,60 @@ fn framework_runtime_shaders_compile_to_spirv_and_metallib() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn framework_webgpu_folded_wgsl_shrinks_liquid_glass_presets() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("unix clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "cranpose_framework_web_wgsl_test_{}_{stamp}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut web_bundle =
+        RuntimeShaderBundle::new("framework_web_wgsl").with_target(PrecompileTarget::WebWgsl);
+    web_bundle.add(
+        "liquid_glass_general",
+        cranpose_ui_graphics::LIQUID_GLASS_WGSL,
+    );
+    web_bundle.add_framework_webgpu_folded_shaders();
+    let web = web_bundle
+        .compile_in_memory_bundle(&dir)
+        .expect("framework folded Liquid Glass presets must compile to WebWgsl");
+    let raw_glass_len = cranpose_ui_graphics::LIQUID_GLASS_WGSL.len();
+    let emitted_general_len = web
+        .variants
+        .iter()
+        .find(|(n, _, _, _)| n == "liquid_glass_general")
+        .and_then(|(_, _, _, pre)| pre.wgsl.as_deref())
+        .map_or(0, str::len);
+    for (name, _, overrides, pre) in &web.variants {
+        let wgsl = pre
+            .wgsl
+            .as_deref()
+            .unwrap_or_else(|| panic!("missing folded WGSL for `{name}`"));
+        if name != "liquid_glass_general" {
+            assert_ne!(*overrides, 0);
+            assert!(
+                wgsl.len() < raw_glass_len && wgsl.len() < emitted_general_len,
+                "folded WebGPU WGSL for `{name}` ({} B) must shrink below raw ({raw_glass_len} B) and emitted general ({emitted_general_len} B)",
+                wgsl.len()
+            );
+        }
+    }
+    let default_web_len = web
+        .variants
+        .iter()
+        .find(|(n, _, _, _)| n == "liquid_glass_default_folded")
+        .and_then(|(_, _, _, pre)| pre.wgsl.as_deref())
+        .map_or(usize::MAX, str::len);
+    assert!(
+        default_web_len * 100 < emitted_general_len * 55,
+        "folded default Liquid Glass WebGPU WGSL ({default_web_len} B) must be under 55% of general ({emitted_general_len} B)"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

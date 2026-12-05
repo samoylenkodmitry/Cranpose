@@ -284,7 +284,7 @@ fn offline_metal_binary_archive_hits_on_cold_start_without_placeholder() {
     clear_prebuilt_metal_archives();
     register_prebuilt_metal_archive(archive_path, &[gpu_arch.as_str()]);
 
-    let (cold_pixels, awaited_pipelines, stats) = {
+    let (cold_pixels, awaited_pipelines, hits, misses) = {
         use cranpose_render_common::Renderer as _;
 
         let mut cold_renderer = support::LockedRenderer::beside_locked_compiling_in_background()
@@ -297,11 +297,8 @@ fn offline_metal_binary_archive_hits_on_cold_start_without_placeholder() {
             width,
             height,
         );
-        (
-            frame.pixels,
-            cold_renderer.awaits_pipelines(),
-            prebuilt_metal_archive_stats(),
-        )
+        let (hits, misses) = prebuilt_metal_archive_stats();
+        (frame.pixels, cold_renderer.awaits_pipelines(), hits, misses)
     };
 
     clear_prebuilt_metal_archives();
@@ -314,8 +311,8 @@ fn offline_metal_binary_archive_hits_on_cold_start_without_placeholder() {
         "offline native Metal binary archive must render Frame 0 without queueing a compile"
     );
     assert!(
-        stats.0 >= 1 && stats.1 == 0,
-        "expected >= 1 FailOnBinaryArchiveMiss hit and 0 misses from offline archive, got {stats:?}"
+        hits >= 1 && misses == 0,
+        "expected >= 1 FailOnBinaryArchiveMiss hit and 0 misses from offline archive, got ({hits}, {misses})"
     );
     assert_eq!(wgsl_pixels, cold_pixels);
 }
@@ -711,4 +708,83 @@ fn offline_metal_binary_archive_hits_for_specialized_liquid_glass() {
     );
     assert_eq!(ref_shared, cold_shared);
     assert_eq!(ref_folded, cold_folded);
+}
+
+#[test]
+fn precompiled_webgpu_folded_wgsl_matches_runtime_wgsl_pixels() {
+    use std::ffi::OsStr;
+
+    use cranpose_core::debug_toggles::{debug_toggle_os, set_debug_toggle_os};
+
+    let _lock = support::gpu_test_lock();
+    let (width, height) = (64_u32, 48_u32);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("unix clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "cranpose_web_wgsl_parity_{}_{stamp}",
+        std::process::id()
+    ));
+    let mut bundle =
+        RuntimeShaderBundle::new("web_wgsl_parity").with_target(PrecompileTarget::WebWgsl);
+    bundle.add_framework_webgpu_folded_shaders();
+    let compiled = bundle
+        .compile_in_memory_bundle(&dir)
+        .expect("emit pre-folded WebGPU WGSL");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let reference_shader = liquid_glass_test_shader(true, width, height);
+    let (_, _, _, folded_pre) = compiled
+        .variants
+        .iter()
+        .find(|(_, source_hash, overrides_hash, _)| {
+            *source_hash == reference_shader.source_hash()
+                && *overrides_hash == reference_shader.overrides_hash()
+        })
+        .expect("folded default Liquid Glass preset must exist in WebWgsl bundle");
+    let folded_wgsl = folded_pre
+        .wgsl
+        .as_deref()
+        .expect("WebWgsl variant must include folded WGSL text");
+
+    // Build an unspecialized RuntimeShader from the emitted compact WGSL (no
+    // override constants), mirroring what WebGPU passes to `createShaderModule`.
+    let mut web_shader = RuntimeShader::new(folded_wgsl);
+    for (idx, &val) in reference_shader.uniforms().iter().enumerate() {
+        if val != 0.0 {
+            web_shader.set_float(idx, val);
+        }
+    }
+    web_shader.set_position_independent(true);
+
+    let prev_no_fold = debug_toggle_os("CRANPOSE_NO_SHADER_FOLD");
+    set_debug_toggle_os("CRANPOSE_NO_SHADER_FOLD", Some(OsStr::new("1")));
+    let ref_pixels = {
+        let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+        support::capture_graph(
+            &mut renderer,
+            &liquid_glass_scene(reference_shader, width, height),
+            width,
+            height,
+        )
+        .pixels
+    };
+    set_debug_toggle_os("CRANPOSE_NO_SHADER_FOLD", prev_no_fold.as_deref());
+
+    let web_pixels = {
+        let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+        support::capture_graph(
+            &mut renderer,
+            &liquid_glass_scene(web_shader, width, height),
+            width,
+            height,
+        )
+        .pixels
+    };
+
+    assert_eq!(
+        ref_pixels, web_pixels,
+        "pre-folded WebGPU WGSL must render byte-identical pixels to original LIQUID_GLASS_WGSL"
+    );
 }

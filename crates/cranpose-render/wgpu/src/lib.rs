@@ -65,8 +65,8 @@ mod pipeline_compiler;
 pub mod pipeline_disk_cache;
 mod pipeline_recorder;
 mod pipeline_records;
-#[cfg(not(target_arch = "wasm32"))]
-mod precompiled_shaders;
+/// Registration of build-time precompiled runtime shader variants.
+pub mod precompiled_shaders;
 #[cfg(not(target_arch = "wasm32"))]
 mod present_handle;
 #[cfg(not(target_arch = "wasm32"))]

@@ -25,6 +25,13 @@ pub use device::{
     prebuilt_binary_archive_stats, register_prebuilt_binary_archive_path,
 };
 
+/// Label marker on a Metal passthrough `ShaderModule` indicating that its
+/// pipelines were offline-compiled into a registered prebuilt
+/// `MTLBinaryArchive` (`metal-tt`). Only modules carrying this label consult
+/// prebuilt archives and update prebuilt hit/miss invalidation state, so
+/// non-archived AIR `.metallib` shaders never poison prebuilt archives.
+pub const PREBUILT_ARCHIVE_SHADER_LABEL: &str = "RuntimeShader Precompiled MetalLib (Archive)";
+
 mod adapter;
 mod command;
 mod conv;
@@ -1131,6 +1138,7 @@ pub enum ShaderModuleSource {
 pub struct PassthroughShader {
     pub library: Retained<ProtocolObject<dyn MTLLibrary>>,
     pub num_workgroups: HashMap<String, (u32, u32, u32)>,
+    pub expects_prebuilt_archive: bool,
 }
 
 #[cfg(send_sync)]

@@ -1,29 +1,25 @@
 // Runtime loading of build-time precompiled shader bytecode (`.metallib` /
-// SPIR-V) via `PASSTHROUGH_SHADERS`, built-in framework runtime shader lookup,
-// app-registered specialized variant overrides, and offline-compiled Apple
-// `MTLBinaryArchive` registration.
+// SPIR-V via `PASSTHROUGH_SHADERS` on native targets, pre-folded compact WGSL
+// on WebGPU), built-in framework runtime shader lookup, app-registered
+// specialized variant overrides, and offline-compiled Apple `MTLBinaryArchive`
+// registration.
 
-use std::{
-    path::PathBuf,
-    sync::{Arc, OnceLock, PoisonError, RwLock},
-};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use cranpose_ui_graphics::{FxHashMap, PrecompiledShader};
 
 use crate::lazy_resource::LazyGpuResource;
 
-#[cfg(not(target_arch = "wasm32"))]
 mod framework_runtime_shaders {
     include!(concat!(env!("OUT_DIR"), "/framework_runtime_shaders.rs"));
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 type RegisteredVariantMap = FxHashMap<(u64, u64), Arc<PrecompiledShader>>;
 
-#[cfg(not(target_arch = "wasm32"))]
 static REGISTERED_VARIANTS: OnceLock<RwLock<RegisteredVariantMap>> = OnceLock::new();
 
-#[cfg(not(target_arch = "wasm32"))]
 fn registered_variants() -> &'static RwLock<RegisteredVariantMap> {
     REGISTERED_VARIANTS.get_or_init(|| RwLock::new(FxHashMap::default()))
 }
@@ -32,10 +28,9 @@ fn registered_variants() -> &'static RwLock<RegisteredVariantMap> {
 /// `(source_hash, overrides_hash)`.
 ///
 /// Registered entries take priority over built-in framework bytecode so
-/// applications shipping offline `metal-tt` native binary archives can supply
-/// archive-backed specialized variants (such as Liquid Glass presets) for
-/// synchronous Frame 0 rendering.
-#[cfg(not(target_arch = "wasm32"))]
+/// applications shipping offline `metal-tt` native binary archives (or custom
+/// WebGPU pre-folded WGSL bundles) can supply specialized variants (such as
+/// Liquid Glass presets).
 pub fn register_precompiled_shader_variant(
     source_hash: u64,
     overrides_hash: u64,
@@ -49,7 +44,6 @@ pub fn register_precompiled_shader_variant(
 
 /// Registers a batch of precompiled runtime shader variants produced by
 /// `cranpose-shader-precompile`'s generated `precompiled_variants()` helper.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn register_precompiled_shader_variants(
     variants: impl IntoIterator<Item = (u64, u64, PrecompiledShader)>,
 ) {
@@ -62,7 +56,7 @@ pub fn register_precompiled_shader_variants(
 }
 
 /// Clears app-registered precompiled shader variants.
-#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[cfg(feature = "test-support")]
 pub fn clear_registered_precompiled_shader_variants() {
     let mut map = registered_variants()
         .write()
@@ -70,7 +64,6 @@ pub fn clear_registered_precompiled_shader_variants() {
     map.clear();
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn lookup_precompiled(
     source_hash: u64,
     overrides_hash: u64,
@@ -95,14 +88,12 @@ pub(crate) fn lookup_precompiled(
     framework_runtime_shaders::precompiled_variant(source_hash, overrides_hash).map(Arc::new)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub(crate) struct PrecompiledJob {
     pub(crate) precompiled: Arc<PrecompiledShader>,
     pub(crate) module: LazyGpuResource<Option<wgpu::ShaderModule>>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl PrecompiledJob {
     pub(crate) fn module(
         &self,
@@ -111,11 +102,25 @@ impl PrecompiledJob {
     ) -> Option<&wgpu::ShaderModule> {
         self.module
             .get_or_init(backend, || {
-                crate::pipeline_disk_cache::create_passthrough_shader_module(
-                    device,
-                    backend,
-                    &self.precompiled,
-                )
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    crate::pipeline_disk_cache::create_passthrough_shader_module(
+                        device,
+                        backend,
+                        &self.precompiled,
+                    )
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    if backend != wgpu::Backend::BrowserWebGpu {
+                        return None;
+                    }
+                    let wgsl = self.precompiled.wgsl.as_deref().filter(|w| !w.is_empty())?;
+                    Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("RuntimeShader Pre-Folded WGSL"),
+                        source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(wgsl)),
+                    }))
+                }
             })
             .as_ref()
     }
@@ -146,7 +151,6 @@ impl PrecompiledJob {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn prepare_job(
     device: &wgpu::Device,
     backend: wgpu::Backend,
@@ -158,7 +162,7 @@ pub(crate) fn prepare_job(
         return None;
     }
     let pre = lookup_precompiled(source_hash, overrides_hash, precompiled)?;
-    let lib_key = passthrough_module_key(device, backend, &pre)?;
+    let lib_key = precompiled_module_key(device, backend, &pre)?;
     let shared = modules
         .entry(lib_key)
         .or_insert_with(|| LazyGpuResource::new("runtime-shader precompiled"))
@@ -169,30 +173,39 @@ pub(crate) fn prepare_job(
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn passthrough_module_key(
+fn precompiled_module_key(
     device: &wgpu::Device,
     backend: wgpu::Backend,
     precompiled: &PrecompiledShader,
 ) -> Option<u64> {
-    if !device
-        .features()
-        .contains(wgpu::Features::PASSTHROUGH_SHADERS)
+    #[cfg(target_arch = "wasm32")]
     {
-        return None;
+        let _ = device;
+        let has_wgsl = backend == wgpu::Backend::BrowserWebGpu
+            && precompiled.wgsl.as_deref().is_some_and(|w| !w.is_empty());
+        has_wgsl.then_some(precompiled.library_hash)
     }
-    let has_blob = match backend {
-        wgpu::Backend::Metal => precompiled
-            .metallib
-            .as_deref()
-            .is_some_and(|b| !b.is_empty()),
-        wgpu::Backend::Vulkan => precompiled
-            .spirv
-            .as_deref()
-            .is_some_and(|b| b.len() >= 20 && b.len().is_multiple_of(4)),
-        _ => false,
-    };
-    has_blob.then_some(precompiled.library_hash)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if !device
+            .features()
+            .contains(wgpu::Features::PASSTHROUGH_SHADERS)
+        {
+            return None;
+        }
+        let has_blob = match backend {
+            wgpu::Backend::Metal => precompiled
+                .metallib
+                .as_deref()
+                .is_some_and(|b| !b.is_empty()),
+            wgpu::Backend::Vulkan => precompiled
+                .spirv
+                .as_deref()
+                .is_some_and(|b| b.len() >= 20 && b.len().is_multiple_of(4)),
+            _ => false,
+        };
+        has_blob.then_some(precompiled.library_hash ^ u64::from(precompiled.metal_binary_archive))
+    }
 }
 
 /// Registers a read-only offline-compiled Metal binary archive file (for

@@ -13,6 +13,7 @@ mod framework;
 mod metal;
 mod metal_archive;
 mod spirv;
+mod wgsl;
 
 use std::{
     fmt::Write as _,
@@ -58,6 +59,9 @@ pub enum PrecompileTarget {
     MacOsMetal,
     /// Vulkan SPIR-V bytecode (optimized with `spirv-opt` when available).
     VulkanSpirV,
+    /// Pre-folded, compacted WGSL for WebGPU (dead branches and unused helpers
+    /// pruned at build time so browser Tint/WHLSL compilers do less work).
+    WebWgsl,
     /// Emit static analysis facts only (no backend bytecode; uses WGSL at runtime).
     WgslOnly,
 }
@@ -194,6 +198,13 @@ impl RuntimeShaderBundle {
         self
     }
 
+    /// Adds only the folded specialized Liquid Glass presets whose dead-code
+    /// folding substantially shrinks WGSL for WebGPU targets.
+    pub fn add_framework_webgpu_folded_shaders(&mut self) -> &mut Self {
+        framework::add_framework_webgpu_folded_shaders(self);
+        self
+    }
+
     fn analyze_all(&self) -> Result<Vec<analyze::AnalyzedShader>, String> {
         self.shaders
             .iter()
@@ -254,6 +265,10 @@ impl RuntimeShaderBundle {
                 let variants = compile_in_memory_spirv(&self.name, cache_dir, &analyzed)?;
                 Ok(compiled_bundle_from_variants(variants, None, Vec::new()))
             }
+            PrecompileTarget::WebWgsl => {
+                let variants = compile_in_memory_web_wgsl(&self.name, cache_dir, &analyzed)?;
+                Ok(compiled_bundle_from_variants(variants, None, Vec::new()))
+            }
             _ => {
                 let variants = compile_in_memory_wgsl_only(&analyzed);
                 Ok(compiled_bundle_from_variants(variants, None, Vec::new()))
@@ -274,53 +289,12 @@ impl RuntimeShaderBundle {
         fs::create_dir_all(out_dir)
             .map_err(|err| format!("create `{}` failed: {err}", out_dir.display()))?;
         let analyzed = self.analyze_all()?;
-
-        let resolved = resolve_target(self.target);
         let generated_rs = out_dir.join(format!("{}.rs", self.name));
         let (effective, code, archive) = if analyzed.is_empty() {
             (PrecompileTarget::WgslOnly, emit_empty_rs(), None)
         } else {
-            match resolved {
-                PrecompileTarget::IosMetal => emit_apple(
-                    AppleSdk::Ios,
-                    PrecompileTarget::IosMetal,
-                    &self.name,
-                    out_dir,
-                    &analyzed,
-                    &self.apple_gpu_archs,
-                )?,
-                PrecompileTarget::IosSimulatorMetal => emit_apple(
-                    AppleSdk::IosSimulator,
-                    PrecompileTarget::IosSimulatorMetal,
-                    &self.name,
-                    out_dir,
-                    &analyzed,
-                    &[],
-                )?,
-                PrecompileTarget::MacOsMetal => emit_apple(
-                    AppleSdk::MacOs,
-                    PrecompileTarget::MacOsMetal,
-                    &self.name,
-                    out_dir,
-                    &analyzed,
-                    &self.apple_gpu_archs,
-                )?,
-                PrecompileTarget::VulkanSpirV => {
-                    let entries = spirv::compile_spirv_bundle(&self.name, out_dir, &analyzed)?;
-                    (
-                        PrecompileTarget::VulkanSpirV,
-                        emit_spirv_rs(&analyzed, &entries),
-                        None,
-                    )
-                }
-                PrecompileTarget::WgslOnly | PrecompileTarget::Auto => (
-                    PrecompileTarget::WgslOnly,
-                    emit_wgsl_only_rs(&analyzed),
-                    None,
-                ),
-            }
+            self.emit_target(resolve_target(self.target), out_dir, &analyzed)?
         };
-
         let (binary_archive, binary_archive_archs) = match archive {
             Some(built) => {
                 let final_path = stage_binary_archive(
@@ -332,7 +306,6 @@ impl RuntimeShaderBundle {
             }
             None => (None, Vec::new()),
         };
-
         fs::write(&generated_rs, code)
             .map_err(|err| format!("write `{}` failed: {err}", generated_rs.display()))?;
         Ok(PrecompileReport {
@@ -342,6 +315,61 @@ impl RuntimeShaderBundle {
             binary_archive,
             binary_archive_archs,
         })
+    }
+
+    fn emit_target(
+        &self,
+        resolved: PrecompileTarget,
+        out_dir: &Path,
+        analyzed: &[analyze::AnalyzedShader],
+    ) -> Result<(PrecompileTarget, String, Option<BinaryArchiveOutput>), String> {
+        match resolved {
+            PrecompileTarget::IosMetal => emit_apple(
+                AppleSdk::Ios,
+                PrecompileTarget::IosMetal,
+                &self.name,
+                out_dir,
+                analyzed,
+                &self.apple_gpu_archs,
+            ),
+            PrecompileTarget::IosSimulatorMetal => emit_apple(
+                AppleSdk::IosSimulator,
+                PrecompileTarget::IosSimulatorMetal,
+                &self.name,
+                out_dir,
+                analyzed,
+                &[],
+            ),
+            PrecompileTarget::MacOsMetal => emit_apple(
+                AppleSdk::MacOs,
+                PrecompileTarget::MacOsMetal,
+                &self.name,
+                out_dir,
+                analyzed,
+                &self.apple_gpu_archs,
+            ),
+            PrecompileTarget::VulkanSpirV => {
+                let entries = spirv::compile_spirv_bundle(&self.name, out_dir, analyzed)?;
+                Ok((
+                    PrecompileTarget::VulkanSpirV,
+                    emit_spirv_rs(analyzed, &entries),
+                    None,
+                ))
+            }
+            PrecompileTarget::WebWgsl => {
+                let entries = wgsl::compile_web_wgsl_bundle(&self.name, out_dir, analyzed)?;
+                Ok((
+                    PrecompileTarget::WebWgsl,
+                    emit_web_wgsl_rs(analyzed, &entries),
+                    None,
+                ))
+            }
+            PrecompileTarget::WgslOnly | PrecompileTarget::Auto => Ok((
+                PrecompileTarget::WgslOnly,
+                emit_wgsl_only_rs(analyzed),
+                None,
+            )),
+        }
     }
 }
 
@@ -416,6 +444,7 @@ fn compile_in_memory_apple(
                     fragment_entry: Cow::Owned(frag),
                     metallib: Some(Cow::Owned(bytes.clone())),
                     spirv: None,
+                    wgsl: None,
                     library_hash: lib.library_hash,
                     metal_binary_archive: has_binary_archive,
                     position_independent: shader.position_independent,
@@ -457,6 +486,41 @@ fn compile_in_memory_spirv(
                     fragment_entry: Cow::Borrowed("effect_fs"),
                     metallib: None,
                     spirv: Some(Cow::Owned(bytes)),
+                    wgsl: None,
+                    library_hash: entry.library_hash,
+                    metal_binary_archive: false,
+                    position_independent: shader.position_independent,
+                    sizes_input: shader.sizes_input,
+                },
+            ))
+        })
+        .collect()
+}
+
+fn compile_in_memory_web_wgsl(
+    bundle_name: &str,
+    cache_dir: &Path,
+    analyzed: &[analyze::AnalyzedShader],
+) -> Result<Vec<(String, u64, u64, cranpose_ui_graphics::PrecompiledShader)>, String> {
+    use std::borrow::Cow;
+
+    let entries = wgsl::compile_web_wgsl_bundle(bundle_name, cache_dir, analyzed)?;
+    analyzed
+        .iter()
+        .zip(entries)
+        .map(|(shader, entry)| {
+            let text =
+                fs::read_to_string(&entry.path).map_err(|err| format!("read wgsl: {err}"))?;
+            Ok((
+                shader.name.clone(),
+                shader.source_hash,
+                shader.overrides_hash,
+                cranpose_ui_graphics::PrecompiledShader {
+                    vertex_entry: Cow::Borrowed("fullscreen_vs"),
+                    fragment_entry: Cow::Borrowed("effect_fs"),
+                    metallib: None,
+                    spirv: None,
+                    wgsl: Some(Cow::Owned(text)),
                     library_hash: entry.library_hash,
                     metal_binary_archive: false,
                     position_independent: shader.position_independent,
@@ -484,6 +548,7 @@ fn compile_in_memory_wgsl_only(
                     fragment_entry: Cow::Borrowed("effect_fs"),
                     metallib: None,
                     spirv: None,
+                    wgsl: None,
                     library_hash: 0,
                     metal_binary_archive: false,
                     position_independent: shader.position_independent,
@@ -613,49 +678,71 @@ fn emit_lookup_fns(out: &mut String, entries: &[GeneratedEntry]) {
     out.push_str("    ]\n}\n");
 }
 
-fn format_precompiled_expr(
-    vertex_entry: &str,
-    fragment_entry: &str,
-    metallib_expr: &str,
-    spirv_expr: &str,
+struct PrecompiledExpr<'a> {
+    vertex_entry: &'a str,
+    fragment_entry: &'a str,
+    metallib: &'a str,
+    spirv: &'a str,
+    wgsl: &'a str,
     library_hash: u64,
     metal_binary_archive: bool,
+}
+
+fn format_precompiled_expr(
+    fields: &PrecompiledExpr<'_>,
     shader: &analyze::AnalyzedShader,
 ) -> String {
     format!(
         "cranpose_ui_graphics::PrecompiledShader {{\n\
-         \x20           vertex_entry: std::borrow::Cow::Borrowed({vertex_entry:?}),\n\
-         \x20           fragment_entry: std::borrow::Cow::Borrowed({fragment_entry:?}),\n\
-         \x20           metallib: {metallib_expr},\n\
-         \x20           spirv: {spirv_expr},\n\
-         \x20           library_hash: 0x{library_hash:016x}u64,\n\
-         \x20           metal_binary_archive: {metal_binary_archive},\n\
+         \x20           vertex_entry: std::borrow::Cow::Borrowed({:?}),\n\
+         \x20           fragment_entry: std::borrow::Cow::Borrowed({:?}),\n\
+         \x20           metallib: {},\n\
+         \x20           spirv: {},\n\
+         \x20           wgsl: {},\n\
+         \x20           library_hash: 0x{:016x}u64,\n\
+         \x20           metal_binary_archive: {},\n\
          \x20           position_independent: {},\n\
          \x20           sizes_input: {},\n\
          \x20       }}",
-        shader.position_independent, shader.sizes_input
+        fields.vertex_entry,
+        fields.fragment_entry,
+        fields.metallib,
+        fields.spirv,
+        fields.wgsl,
+        fields.library_hash,
+        fields.metal_binary_archive,
+        shader.position_independent,
+        shader.sizes_input,
     )
+}
+
+fn generated_entry(
+    shader: &analyze::AnalyzedShader,
+    fields: &PrecompiledExpr<'_>,
+) -> GeneratedEntry {
+    GeneratedEntry {
+        name: shader.name.clone(),
+        source_hash: shader.source_hash,
+        overrides_hash: shader.overrides_hash,
+        expr: format_precompiled_expr(fields, shader),
+    }
 }
 
 fn emit_wgsl_only_rs(analyzed: &[analyze::AnalyzedShader]) -> String {
     let mut out = String::new();
     emit_no_archive_consts(&mut out);
+    let fields = PrecompiledExpr {
+        vertex_entry: "fullscreen_vs",
+        fragment_entry: "effect_fs",
+        metallib: "None",
+        spirv: "None",
+        wgsl: "None",
+        library_hash: 0,
+        metal_binary_archive: false,
+    };
     let entries: Vec<GeneratedEntry> = analyzed
         .iter()
-        .map(|shader| GeneratedEntry {
-            name: shader.name.clone(),
-            source_hash: shader.source_hash,
-            overrides_hash: shader.overrides_hash,
-            expr: format_precompiled_expr(
-                "fullscreen_vs",
-                "effect_fs",
-                "None",
-                "None",
-                0,
-                false,
-                shader,
-            ),
-        })
+        .map(|shader| generated_entry(shader, &fields))
         .collect();
     emit_lookup_fns(&mut out, &entries);
     out
@@ -692,52 +779,82 @@ fn emit_metallib_rs(
     let entries: Vec<GeneratedEntry> = analyzed
         .iter()
         .zip(&lib.fragment_entries)
-        .map(|(shader, frag)| GeneratedEntry {
-            name: shader.name.clone(),
-            source_hash: shader.source_hash,
-            overrides_hash: shader.overrides_hash,
-            expr: format_precompiled_expr(
-                &lib.vertex_entry,
-                frag,
-                "Some(std::borrow::Cow::Borrowed(METALLIB))",
-                "None",
-                lib.library_hash,
-                has_binary_archive,
-                shader,
-            ),
+        .map(|(shader, frag)| {
+            let fields = PrecompiledExpr {
+                vertex_entry: &lib.vertex_entry,
+                fragment_entry: frag,
+                metallib: "Some(std::borrow::Cow::Borrowed(METALLIB))",
+                spirv: "None",
+                wgsl: "None",
+                library_hash: lib.library_hash,
+                metal_binary_archive: has_binary_archive,
+            };
+            generated_entry(shader, &fields)
         })
         .collect();
     emit_lookup_fns(&mut out, &entries);
     out
 }
 
-fn emit_spirv_rs(analyzed: &[analyze::AnalyzedShader], entries: &[spirv::SpirvEntry]) -> String {
+enum PayloadField {
+    SpirV,
+    WebWgsl,
+}
+
+fn emit_per_shader_rs(
+    analyzed: &[analyze::AnalyzedShader],
+    files: &[(&Path, u64)],
+    payload: PayloadField,
+) -> String {
     let mut out = String::new();
     emit_no_archive_consts(&mut out);
+    let include_macro = match payload {
+        PayloadField::SpirV => "include_bytes!",
+        PayloadField::WebWgsl => "include_str!",
+    };
     let generated: Vec<GeneratedEntry> = analyzed
         .iter()
-        .zip(entries)
-        .map(|(shader, entry)| {
-            let spirv_expr = format!(
-                "Some(std::borrow::Cow::Borrowed(include_bytes!({:?})))",
-                entry.path.to_string_lossy()
+        .zip(files)
+        .map(|(shader, &(path, library_hash))| {
+            let expr = format!(
+                "Some(std::borrow::Cow::Borrowed({include_macro}({:?})))",
+                path.to_string_lossy()
             );
-            GeneratedEntry {
-                name: shader.name.clone(),
-                source_hash: shader.source_hash,
-                overrides_hash: shader.overrides_hash,
-                expr: format_precompiled_expr(
-                    "fullscreen_vs",
-                    "effect_fs",
-                    "None",
-                    &spirv_expr,
-                    entry.library_hash,
-                    false,
-                    shader,
-                ),
-            }
+            let (spirv, wgsl) = match payload {
+                PayloadField::SpirV => (expr.as_str(), "None"),
+                PayloadField::WebWgsl => ("None", expr.as_str()),
+            };
+            let fields = PrecompiledExpr {
+                vertex_entry: "fullscreen_vs",
+                fragment_entry: "effect_fs",
+                metallib: "None",
+                spirv,
+                wgsl,
+                library_hash,
+                metal_binary_archive: false,
+            };
+            generated_entry(shader, &fields)
         })
         .collect();
     emit_lookup_fns(&mut out, &generated);
     out
+}
+
+fn emit_spirv_rs(analyzed: &[analyze::AnalyzedShader], entries: &[spirv::SpirvEntry]) -> String {
+    let files: Vec<(&Path, u64)> = entries
+        .iter()
+        .map(|e| (e.path.as_path(), e.library_hash))
+        .collect();
+    emit_per_shader_rs(analyzed, &files, PayloadField::SpirV)
+}
+
+fn emit_web_wgsl_rs(
+    analyzed: &[analyze::AnalyzedShader],
+    entries: &[wgsl::WebWgslEntry],
+) -> String {
+    let files: Vec<(&Path, u64)> = entries
+        .iter()
+        .map(|e| (e.path.as_path(), e.library_hash))
+        .collect();
+    emit_per_shader_rs(analyzed, &files, PayloadField::WebWgsl)
 }

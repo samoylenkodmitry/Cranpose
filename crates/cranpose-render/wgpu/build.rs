@@ -1,12 +1,13 @@
 //! On the web with the `gl-templates` feature, writes
-//! `OUT_DIR/gl_templates.rs`: the GLSL templates of each built-in shader
-//! module (`cranpose_gl_templates`), which a WebGL device builds pipelines
-//! from instead of running naga on the page.
+//! `OUT_DIR/gl_templates.rs`: the GLSL templates of each built-in fixed and
+//! runtime shader module (`cranpose_gl_templates`), which a WebGL device builds
+//! pipelines from instead of running naga on the page.
 //!
-//! On native targets, precompiles Cranpose's built-in framework runtime shaders
-//! (including Liquid Glass and Liquid widget shaders) into target-native
-//! `.metallib` (Apple) or optimized SPIR-V (Vulkan) at
-//! `OUT_DIR/framework_runtime_shaders.rs`.
+//! Writes `OUT_DIR/framework_runtime_shaders.rs`:
+//! - On native targets: `.metallib` (Apple) or optimized SPIR-V (Vulkan) for
+//!   all built-in framework runtime shaders (including Liquid Glass).
+//! - On web (`wasm32`): pre-folded, compacted WGSL for specialized Liquid Glass
+//!   presets so WebGPU compilers parse and optimize far less code.
 
 #![allow(
     clippy::disallowed_methods,
@@ -20,25 +21,29 @@ fn main() {
     if is_wasm && let Err(error) = templates::write() {
         println!("cargo::error={error}");
     }
-    if !is_wasm {
-        let mut bundle =
-            cranpose_shader_precompile::RuntimeShaderBundle::new("framework_runtime_shaders");
+    let mut bundle =
+        cranpose_shader_precompile::RuntimeShaderBundle::new("framework_runtime_shaders");
+    if is_wasm {
+        bundle = bundle.with_target(cranpose_shader_precompile::PrecompileTarget::WebWgsl);
+        bundle.add_framework_webgpu_folded_shaders();
+    } else {
         bundle.add_framework_runtime_shaders();
-        if let Err(error) = bundle.build() {
-            println!("cargo::error=precompile framework runtime shaders failed: {error}");
-        }
+    }
+    if let Err(error) = bundle.build() {
+        println!("cargo::error=precompile framework runtime shaders failed: {error}");
     }
 }
 
 #[cfg(feature = "gl-templates")]
 mod templates {
-    use cranpose_ui_graphics::framework_shaders::MODULES;
+    use cranpose_ui_graphics::framework_shaders::{MODULES, RUNTIME_MODULES};
 
     pub(super) fn write() -> Result<(), String> {
         let out = std::env::var_os("OUT_DIR").ok_or("OUT_DIR unset")?;
         let modules = MODULES
-            .iter()
-            .map(|&(name, wgsl)| {
+            .into_iter()
+            .chain(RUNTIME_MODULES)
+            .map(|(name, wgsl)| {
                 cranpose_gl_templates::module_templates(wgsl)
                     .map(|templates| (name, templates))
                     .map_err(|error| format!("{name}: {error}"))

@@ -9,9 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use web_time::{Duration, Instant};
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::pipeline_records::ShaderPipelineRecord;
-use crate::pipeline_records::{Recorded, RecordedPipelines};
+use crate::pipeline_records::{Recorded, RecordedPipelines, ShaderPipelineRecord};
 
 /// How long after a renderer's first frame its draws are its first screen's.
 pub(crate) const FIRST_SCREEN_SPAN: Duration = Duration::from_secs(2);
@@ -127,7 +125,6 @@ impl PipelineRecorder {
     }
 
     /// Notes a runtime shader pipeline drawn with.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn note_shader(&self, record: ShaderPipelineRecord, first_screen: bool) {
         note(&mut self.drawn().shaders, record, first_screen);
     }
@@ -207,7 +204,6 @@ fn note<T: PartialEq>(records: &mut Vec<Recorded<T>>, entry: T, first_screen: bo
     note_change();
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn shader_record(
     source: u64,
     overrides: u64,

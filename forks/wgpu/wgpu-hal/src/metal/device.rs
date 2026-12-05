@@ -1462,10 +1462,14 @@ impl crate::Device for super::Device {
                     file,
                 )
                 .map_err(|e| crate::ShaderError::Compilation(format!("Metallib: {e:?}")))?;
+                let expects_prebuilt_archive = desc
+                    .label
+                    .is_some_and(|label| label == super::PREBUILT_ARCHIVE_SHADER_LABEL);
                 Ok(super::ShaderModule {
                     source: ShaderModuleSource::Passthrough(PassthroughShader {
                         library,
                         num_workgroups,
+                        expects_prebuilt_archive,
                     }),
                     // This goes unused for passthrough shaders
                     runtime_checks: wgt::ShaderRuntimeChecks::unchecked(),
@@ -1486,6 +1490,7 @@ impl crate::Device for super::Device {
                     source: ShaderModuleSource::Passthrough(PassthroughShader {
                         library,
                         num_workgroups,
+                        expects_prebuilt_archive: false,
                     }),
                     runtime_checks: desc.runtime_checks,
                 })
@@ -1920,22 +1925,25 @@ impl crate::Device for super::Device {
             }
 
             // Create the pipeline from descriptor, consulting read-only prebuilt
-            // `MTLBinaryArchive`s and the writable pipeline cache archive.
-            let is_passthrough = matches!(
+            // `MTLBinaryArchive`s (for shaders compiled into one) and the
+            // writable pipeline cache archive.
+            let expects_prebuilt = matches!(
                 desc.fragment_stage.as_ref().map(|s| &s.module.source),
-                Some(ShaderModuleSource::Passthrough(_))
+                Some(ShaderModuleSource::Passthrough(p)) if p.expects_prebuilt_archive
             );
             let raw = match descriptor {
                 MetalGenericRenderPipelineDescriptor::Standard(d) => {
                     if fs_info.is_some() && desc.color_targets.iter().any(Option::is_some) {
                         if let Some(cache) = desc
                             .cache
-                            .filter(|c| c.raw.is_some() || !c.prebuilt.is_empty())
+                            .filter(|c| c.raw.is_some() || (expects_prebuilt && !c.prebuilt.is_empty()))
                         {
                             let mut archive_refs: Vec<&ProtocolObject<dyn MTLBinaryArchive>> =
                                 Vec::with_capacity(cache.prebuilt.len() + 1);
-                            for prebuilt in &cache.prebuilt {
-                                archive_refs.push(prebuilt.as_ref());
+                            if expects_prebuilt {
+                                for prebuilt in &cache.prebuilt {
+                                    archive_refs.push(prebuilt.as_ref());
+                                }
                             }
                             if let Some(writable) = cache.raw.as_ref() {
                                 archive_refs.push(writable.as_ref());
@@ -1954,13 +1962,13 @@ impl crate::Device for super::Device {
                             };
                             match hit {
                                 Ok(hit) => {
-                                    if is_passthrough && !cache.prebuilt.is_empty() {
+                                    if expects_prebuilt && !cache.prebuilt.is_empty() {
                                         PREBUILT_ARCHIVE_HITS.fetch_add(1, Ordering::Relaxed);
                                     }
                                     Ok(hit)
                                 }
                                 Err(_) => {
-                                    if is_passthrough && !cache.prebuilt.is_empty() {
+                                    if expects_prebuilt && !cache.prebuilt.is_empty() {
                                         let prev = PREBUILT_ARCHIVE_MISSES
                                             .fetch_add(1, Ordering::Relaxed);
                                         if prev == 0

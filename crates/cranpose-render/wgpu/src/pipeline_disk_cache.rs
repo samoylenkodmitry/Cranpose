@@ -889,8 +889,16 @@ pub(crate) fn create_passthrough_shader_module(
     let desc = match backend {
         wgpu::Backend::Metal => {
             let bytes = precompiled.metallib.as_deref().filter(|b| !b.is_empty())?;
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            let label = if precompiled.metal_binary_archive {
+                wgpu::hal::metal::PREBUILT_ARCHIVE_SHADER_LABEL
+            } else {
+                "RuntimeShader Precompiled MetalLib"
+            };
+            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+            let label = "RuntimeShader Precompiled MetalLib";
             wgpu::ShaderModuleDescriptorPassthrough {
-                label: Some("RuntimeShader Precompiled MetalLib"),
+                label: Some(label),
                 metallib: Some(Cow::Borrowed(bytes)),
                 ..Default::default()
             }

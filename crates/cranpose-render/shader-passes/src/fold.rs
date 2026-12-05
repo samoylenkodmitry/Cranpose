@@ -22,6 +22,7 @@ pub(crate) enum Value {
     Bool(bool),
     U32(u32),
     I32(i32),
+    F32(f32),
 }
 
 impl Value {
@@ -31,6 +32,7 @@ impl Value {
             Self::Bool(value) => Literal::Bool(value),
             Self::U32(value) => Literal::U32(value),
             Self::I32(value) => Literal::I32(value),
+            Self::F32(value) => Literal::F32(value),
         }
     }
 
@@ -39,6 +41,7 @@ impl Value {
             Literal::Bool(value) => Some(Self::Bool(value)),
             Literal::U32(value) => Some(Self::U32(value)),
             Literal::I32(value) => Some(Self::I32(value)),
+            Literal::F32(value) if value.is_finite() => Some(Self::F32(value)),
             _ => None,
         }
     }
@@ -47,7 +50,7 @@ impl Value {
         match self {
             Self::U32(value) => Some(i64::from(value)),
             Self::I32(value) => Some(i64::from(value)),
-            Self::Bool(_) => None,
+            Self::Bool(_) | Self::F32(_) => None,
         }
     }
 
@@ -57,6 +60,7 @@ impl Value {
             Self::U32(_) => Self::U32(number as u32),
             Self::I32(_) => Self::I32(number as i32),
             Self::Bool(_) => Self::Bool(number != 0),
+            Self::F32(_) => Self::F32(number as f32),
         }
     }
 }
@@ -108,6 +112,28 @@ fn arithmetic(op: Op, a: i64, b: i64) -> Option<i64> {
     }
 }
 
+fn compare_f32(op: Op, a: f32, b: f32) -> Option<bool> {
+    match op {
+        Op::Equal => Some(a == b),
+        Op::NotEqual => Some(a != b),
+        Op::Less => Some(a < b),
+        Op::LessEqual => Some(a <= b),
+        Op::Greater => Some(a > b),
+        Op::GreaterEqual => Some(a >= b),
+        _ => None,
+    }
+}
+
+fn arithmetic_f32(op: Op, a: f32, b: f32) -> Option<f32> {
+    let value = match op {
+        Op::Add => a + b,
+        Op::Subtract => a - b,
+        Op::Multiply => a * b,
+        _ => return None,
+    };
+    value.is_finite().then_some(value)
+}
+
 fn binary(op: Op, left: Option<Value>, right: Option<Value>) -> Option<Value> {
     if let Some(value) = decisive(op, left, right) {
         return Some(value);
@@ -115,6 +141,11 @@ fn binary(op: Op, left: Option<Value>, right: Option<Value>) -> Option<Value> {
     let (left, right) = (left?, right?);
     if let (Value::Bool(a), Value::Bool(b)) = (left, right) {
         return logical(op, a, b).map(Value::Bool);
+    }
+    if let (Value::F32(a), Value::F32(b)) = (left, right) {
+        return compare_f32(op, a, b)
+            .map(Value::Bool)
+            .or_else(|| arithmetic_f32(op, a, b).map(Value::F32));
     }
     let (a, b) = (left.int()?, right.int()?);
     compare(op, a, b)
@@ -124,6 +155,14 @@ fn binary(op: Op, left: Option<Value>, right: Option<Value>) -> Option<Value> {
 
 fn extreme(fun: MathFunction, a: Option<Value>, b: Option<Value>) -> Option<Value> {
     let (a, b) = (a?, b?);
+    if let (Value::F32(x), Value::F32(y)) = (a, b) {
+        let out = if fun == MathFunction::Max {
+            x.max(y)
+        } else {
+            x.min(y)
+        };
+        return out.is_finite().then_some(Value::F32(out));
+    }
     let (x, y) = (a.int()?, b.int()?);
     Some(a.like(if fun == MathFunction::Max {
         x.max(y)
@@ -132,7 +171,34 @@ fn extreme(fun: MathFunction, a: Option<Value>, b: Option<Value>) -> Option<Valu
     }))
 }
 
+fn clamp_value(a: Option<Value>, lo: Option<Value>, hi: Option<Value>) -> Option<Value> {
+    match (a?, lo?, hi?) {
+        (Value::F32(x), Value::F32(min), Value::F32(max)) if min <= max => {
+            let out = x.clamp(min, max);
+            out.is_finite().then_some(Value::F32(out))
+        }
+        (a, lo, hi) => {
+            let (x, min, max) = (a.int()?, lo.int()?, hi.int()?);
+            (min <= max).then(|| a.like(x.clamp(min, max)))
+        }
+    }
+}
+
 fn cast(value: Value, kind: ScalarKind) -> Option<Value> {
+    if let Value::F32(v) = value {
+        return match kind {
+            ScalarKind::Uint if v >= 0.0 && v.fract() == 0.0 && v <= u32::MAX as f32 => {
+                Some(Value::U32(v as u32))
+            }
+            ScalarKind::Sint
+                if v.fract() == 0.0 && v >= i32::MIN as f32 && v <= i32::MAX as f32 =>
+            {
+                Some(Value::I32(v as i32))
+            }
+            ScalarKind::Float => Some(Value::F32(v)),
+            _ => None,
+        };
+    }
     let number = match value {
         Value::Bool(value) => i64::from(value),
         other => other.int()?,
@@ -141,57 +207,290 @@ fn cast(value: Value, kind: ScalarKind) -> Option<Value> {
         ScalarKind::Uint => Some(Value::U32(number as u32)),
         ScalarKind::Sint => Some(Value::I32(number as i32)),
         ScalarKind::Bool => Some(Value::Bool(number != 0)),
+        ScalarKind::Float => {
+            let floated = number as f32;
+            (floated as i64 == number).then_some(Value::F32(floated))
+        }
         _ => None,
     }
+}
+
+type CallSite<'a> = (Handle<Function>, &'a [Handle<Expression>]);
+
+// Collects `Call` statements inside `block` indexed by their `result` handle.
+fn collect_calls<'a>(block: &'a Block, out: &mut [Option<CallSite<'a>>]) {
+    for statement in block {
+        match statement {
+            Statement::Call {
+                function,
+                arguments,
+                result: Some(result),
+            } => {
+                if let Some(slot) = out.get_mut(result.index()) {
+                    *slot = Some((*function, arguments.as_slice()));
+                }
+            }
+            Statement::Block(inner) => collect_calls(inner, out),
+            Statement::If { accept, reject, .. } => {
+                collect_calls(accept, out);
+                collect_calls(reject, out);
+            }
+            Statement::Loop {
+                body, continuing, ..
+            } => {
+                collect_calls(body, out);
+                collect_calls(continuing, out);
+            }
+            Statement::Switch { cases, .. } => {
+                for case in cases {
+                    collect_calls(&case.body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+// The return expression of a pure single-return helper whose body consists
+// solely of `Emit` statements, pure nested `Call`s, and a trailing `Return`.
+fn pure_return_expr(function: &Function) -> Option<Handle<Expression>> {
+    let mut returned = None;
+    for statement in &function.body {
+        match *statement {
+            Statement::Emit(_)
+            | Statement::Call {
+                result: Some(_), ..
+            } => {}
+            Statement::Return { value: Some(expr) } => {
+                returned = Some(expr);
+                break;
+            }
+            _ => return None,
+        }
+    }
+    returned
+}
+
+#[derive(Clone, Copy)]
+enum LocalWrite {
+    None,
+    Once(Handle<Expression>),
+    Multiple,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteScope {
+    Unconditional,
+    Conditional,
+}
+
+fn record_local_writes(
+    function: &Function,
+    block: &Block,
+    scope: WriteScope,
+    writes: &mut [LocalWrite],
+) {
+    for statement in block {
+        match statement {
+            Statement::Store { pointer, value } => {
+                if let Expression::LocalVariable(local) = function.expressions[*pointer] {
+                    let slot = &mut writes[local.index()];
+                    *slot = match (*slot, scope) {
+                        (LocalWrite::None, WriteScope::Unconditional) => LocalWrite::Once(*value),
+                        _ => LocalWrite::Multiple,
+                    };
+                }
+            }
+            Statement::Call { arguments, .. } => {
+                for &arg in arguments {
+                    if let Expression::LocalVariable(local) = function.expressions[arg] {
+                        writes[local.index()] = LocalWrite::Multiple;
+                    }
+                }
+            }
+            Statement::Block(inner) => record_local_writes(function, inner, scope, writes),
+            Statement::If { accept, reject, .. } => {
+                record_local_writes(function, accept, WriteScope::Conditional, writes);
+                record_local_writes(function, reject, WriteScope::Conditional, writes);
+            }
+            Statement::Loop {
+                body, continuing, ..
+            } => {
+                record_local_writes(function, body, WriteScope::Conditional, writes);
+                record_local_writes(function, continuing, WriteScope::Conditional, writes);
+            }
+            Statement::Switch { cases, .. } => {
+                for case in cases {
+                    record_local_writes(function, &case.body, WriteScope::Conditional, writes);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+struct EvalContext<'a> {
+    module: &'a Module,
+    callees: &'a naga::Arena<Function>,
+    function: &'a Function,
+    args: &'a [Option<Value>],
+    calls: &'a [Option<CallSite<'a>>],
+    local_writes: &'a [LocalWrite],
+    depth: u8,
+}
+
+fn eval_load(
+    ctx: &EvalContext<'_>,
+    values: &[Option<Value>],
+    handle: Handle<Expression>,
+    pointer: Handle<Expression>,
+) -> Option<Value> {
+    let Expression::LocalVariable(local) = ctx.function.expressions[pointer] else {
+        return None;
+    };
+    match ctx.local_writes[local.index()] {
+        LocalWrite::Once(stored)
+            if ctx.function.local_variables[local].init.is_none()
+                && stored.index() < handle.index() =>
+        {
+            values[stored.index()]
+        }
+        LocalWrite::None => ctx.function.local_variables[local]
+            .init
+            .filter(|init| init.index() < handle.index())
+            .and_then(|init| values[init.index()]),
+        _ => None,
+    }
+}
+
+fn eval_unary(op: UnaryOperator, operand: Option<Value>) -> Option<Value> {
+    match (op, operand) {
+        (UnaryOperator::LogicalNot, Some(Value::Bool(v))) => Some(Value::Bool(!v)),
+        (UnaryOperator::Negate, Some(Value::F32(v))) => Some(Value::F32(-v)),
+        (UnaryOperator::Negate, Some(Value::I32(v))) => v.checked_neg().map(Value::I32),
+        _ => None,
+    }
+}
+
+fn eval_math(
+    fun: MathFunction,
+    values: &[Option<Value>],
+    arg: Handle<Expression>,
+    arg1: Option<Handle<Expression>>,
+    arg2: Option<Handle<Expression>>,
+) -> Option<Value> {
+    match (fun, arg1, arg2) {
+        (MathFunction::Max | MathFunction::Min, Some(arg1), _) => {
+            extreme(fun, values[arg.index()], values[arg1.index()])
+        }
+        (MathFunction::Clamp, Some(lo), Some(hi)) => {
+            clamp_value(values[arg.index()], values[lo.index()], values[hi.index()])
+        }
+        _ => None,
+    }
+}
+
+fn eval_call(
+    ctx: &EvalContext<'_>,
+    values: &[Option<Value>],
+    handle: Handle<Expression>,
+) -> Option<Value> {
+    if ctx.depth == 0 {
+        return None;
+    }
+    let (callee_handle, call_args) = ctx.calls[handle.index()]?;
+    let callee = ctx.callees.try_get(callee_handle).ok()?;
+    let ret = pure_return_expr(callee)?;
+    let eval_args: Vec<Option<Value>> = call_args.iter().map(|&arg| values[arg.index()]).collect();
+    let callee_values =
+        decided_with_callees(ctx.module, ctx.callees, callee, &eval_args, ctx.depth - 1);
+    callee_values[ret.index()]
+}
+
+fn eval_expression(
+    ctx: &EvalContext<'_>,
+    values: &[Option<Value>],
+    handle: Handle<Expression>,
+    expression: &Expression,
+) -> Option<Value> {
+    match *expression {
+        Expression::Literal(ref literal) => Value::of(literal),
+        Expression::FunctionArgument(index) => ctx.args.get(index as usize).copied().flatten(),
+        Expression::Constant(constant) => {
+            match ctx.module.global_expressions[ctx.module.constants[constant].init] {
+                Expression::Literal(ref literal) => Value::of(literal),
+                _ => None,
+            }
+        }
+        Expression::Load { pointer } => eval_load(ctx, values, handle, pointer),
+        Expression::Unary { op, expr } => eval_unary(op, values[expr.index()]),
+        Expression::Binary { op, left, right } => {
+            binary(op, values[left.index()], values[right.index()])
+        }
+        Expression::Select {
+            condition,
+            accept,
+            reject,
+        } => match values[condition.index()] {
+            Some(Value::Bool(true)) => values[accept.index()],
+            Some(Value::Bool(false)) => values[reject.index()],
+            _ => None,
+        },
+        Expression::As {
+            expr,
+            kind,
+            convert: Some(_),
+        } => values[expr.index()].and_then(|value| cast(value, kind)),
+        Expression::Math {
+            fun,
+            arg,
+            arg1,
+            arg2,
+            ..
+        } => eval_math(fun, values, arg, arg1, arg2),
+        Expression::CallResult(_) => eval_call(ctx, values, handle),
+        _ => None,
+    }
+}
+
+fn decided_with_callees(
+    module: &Module,
+    callees: &naga::Arena<Function>,
+    function: &Function,
+    args: &[Option<Value>],
+    depth: u8,
+) -> Vec<Option<Value>> {
+    let mut calls = vec![None; function.expressions.len()];
+    if depth > 0 {
+        collect_calls(&function.body, &mut calls);
+    }
+    let mut local_writes = vec![LocalWrite::None; function.local_variables.len()];
+    record_local_writes(
+        function,
+        &function.body,
+        WriteScope::Unconditional,
+        &mut local_writes,
+    );
+    let ctx = EvalContext {
+        module,
+        callees,
+        function,
+        args,
+        calls: &calls,
+        local_writes: &local_writes,
+        depth,
+    };
+    let mut values: Vec<Option<Value>> = Vec::with_capacity(function.expressions.len());
+    for (handle, expression) in function.expressions.iter() {
+        values.push(eval_expression(&ctx, &values, handle, expression));
+    }
+    values
 }
 
 /// The value of each of `function`'s expressions that constants decide,
 /// by handle: an expression refers only to earlier ones.
 pub(crate) fn decided(module: &Module, function: &Function) -> Vec<Option<Value>> {
-    let mut values: Vec<Option<Value>> = Vec::with_capacity(function.expressions.len());
-    for (_, expression) in function.expressions.iter() {
-        let value = |handle: Handle<Expression>| values[handle.index()];
-        let decided = match *expression {
-            Expression::Literal(ref literal) => Value::of(literal),
-            Expression::Constant(constant) => {
-                match module.global_expressions[module.constants[constant].init] {
-                    Expression::Literal(ref literal) => Value::of(literal),
-                    _ => None,
-                }
-            }
-            Expression::Unary {
-                op: UnaryOperator::LogicalNot,
-                expr,
-            } => match value(expr) {
-                Some(Value::Bool(value)) => Some(Value::Bool(!value)),
-                _ => None,
-            },
-            Expression::Binary { op, left, right } => binary(op, value(left), value(right)),
-            Expression::Select {
-                condition,
-                accept,
-                reject,
-            } => match value(condition) {
-                Some(Value::Bool(true)) => value(accept),
-                Some(Value::Bool(false)) => value(reject),
-                _ => None,
-            },
-            Expression::As {
-                expr,
-                kind,
-                convert: Some(_),
-            } => value(expr).and_then(|value| cast(value, kind)),
-            Expression::Math {
-                fun: fun @ (MathFunction::Max | MathFunction::Min),
-                arg,
-                arg1: Some(arg1),
-                ..
-            } => extreme(fun, value(arg), value(arg1)),
-            _ => None,
-        };
-        values.push(decided);
-    }
-    values
+    decided_with_callees(module, &module.functions, function, &[], 4)
 }
 
 /// Whether nothing after `statement` in its block runs.
@@ -205,7 +504,7 @@ fn ends(statement: &Statement) -> bool {
 
 /// `block` with each branch its constants decide replaced by the side it
 /// takes, and nothing after a statement that leaves it.
-fn fold_block(block: Block, values: &[Option<Value>]) -> Block {
+fn fold_block(block: Block, values: &[Option<Value>], changed: &mut bool) -> Block {
     let mut folded = Block::with_capacity(block.len());
     for (statement, span) in block.span_into_iter() {
         let statement = match statement {
@@ -215,7 +514,8 @@ fn fold_block(block: Block, values: &[Option<Value>]) -> Block {
                 reject,
             } => match values[condition.index()] {
                 Some(Value::Bool(taken)) => {
-                    let kept = fold_block(if taken { accept } else { reject }, values);
+                    *changed = true;
+                    let kept = fold_block(if taken { accept } else { reject }, values, changed);
                     if kept.is_empty() {
                         continue;
                     }
@@ -223,18 +523,18 @@ fn fold_block(block: Block, values: &[Option<Value>]) -> Block {
                 }
                 _ => Statement::If {
                     condition,
-                    accept: fold_block(accept, values),
-                    reject: fold_block(reject, values),
+                    accept: fold_block(accept, values, changed),
+                    reject: fold_block(reject, values, changed),
                 },
             },
-            Statement::Block(inner) => Statement::Block(fold_block(inner, values)),
+            Statement::Block(inner) => Statement::Block(fold_block(inner, values, changed)),
             Statement::Loop {
                 body,
                 continuing,
                 break_if,
             } => Statement::Loop {
-                body: fold_block(body, values),
-                continuing: fold_block(continuing, values),
+                body: fold_block(body, values, changed),
+                continuing: fold_block(continuing, values, changed),
                 break_if,
             },
             Statement::Switch { selector, cases } => Statement::Switch {
@@ -242,7 +542,7 @@ fn fold_block(block: Block, values: &[Option<Value>]) -> Block {
                 cases: cases
                     .into_iter()
                     .map(|case| naga::SwitchCase {
-                        body: fold_block(case.body, values),
+                        body: fold_block(case.body, values, changed),
                         ..case
                     })
                     .collect(),
@@ -308,10 +608,18 @@ fn evaluated_in_place(expression: &Expression) -> bool {
     )
 }
 
-fn fold_function(module: &Module, function: &mut Function) {
-    let values = decided(module, function);
-    let body = std::mem::take(&mut function.body);
-    function.body = fold_block(body, &values);
+fn fold_function(module: &Module, callees: &naga::Arena<Function>, function: &mut Function) {
+    // Run up to 3 rounds so branches pruned in round 1 expose single-store
+    // locals (for example short-circuit `&&`/`||` temporaries) in round 2.
+    for _ in 0..3 {
+        let values = decided_with_callees(module, callees, function, &[], 4);
+        let body = std::mem::take(&mut function.body);
+        let mut changed = false;
+        function.body = fold_block(body, &values, &mut changed);
+        if !changed {
+            break;
+        }
+    }
     let mut evaluated = vec![false; function.expressions.len()];
     mark_evaluated(&function.body, &mut evaluated);
     // A name of an expression no branch left evaluates names nothing.
@@ -324,16 +632,17 @@ fn fold_function(module: &Module, function: &mut Function) {
 /// Folds `module`, whose overrides are constants already. Compaction then
 /// drops what no entry point reaches any more.
 pub fn fold(module: &mut Module) {
-    // Folding reads only the module's constants: its functions and entry
-    // points step out of it meanwhile.
+    // Snapshot the functions so pure single-return callees remain readable
+    // while each function's body is folded in place.
+    let callees = module.functions.clone();
     let mut functions = std::mem::take(&mut module.functions);
     for (_, function) in functions.iter_mut() {
-        fold_function(module, function);
+        fold_function(module, &callees, function);
     }
     module.functions = functions;
     let mut entry_points = std::mem::take(&mut module.entry_points);
     for entry_point in &mut entry_points {
-        fold_function(module, &mut entry_point.function);
+        fold_function(module, &module.functions, &mut entry_point.function);
     }
     module.entry_points = entry_points;
 }

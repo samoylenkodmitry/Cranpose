@@ -83,6 +83,25 @@ pub const MODULES: [(&str, &str); 10] = [
 /// RuntimeShader source for GPU text brush effects (gradient/stroked text).
 pub static GPU_TEXT_BRUSH_EFFECT_WGSL: &str = runtime_shader_wgsl!("gpu_text_brush_effect.wgsl");
 
+/// Each built-in runtime shader module, by stable name: used on WebGL to
+/// precompile build-time GLSL templates and exact first-screen GLSL without
+/// running naga on the page.
+pub const RUNTIME_MODULES: [(&str, &str); 10] = [
+    ("LIQUID_GLASS", crate::LIQUID_GLASS_WGSL),
+    ("GRADIENT_BLUR", crate::GRADIENT_BLUR_WGSL),
+    ("GRADIENT_CUT_MASK", crate::GRADIENT_CUT_MASK_WGSL),
+    ("ROUNDED_ALPHA_MASK", crate::ROUNDED_ALPHA_MASK_WGSL),
+    ("GRADIENT_FADE_DST_OUT", crate::GRADIENT_FADE_DST_OUT_WGSL),
+    ("LIQUID_VIBRANCY", crate::LIQUID_VIBRANCY_WGSL),
+    ("LIQUID_TAB_LIGHTING", crate::LIQUID_TAB_LIGHTING_WGSL),
+    ("LIQUID_CONTROL_CONTENT", crate::LIQUID_CONTROL_CONTENT_WGSL),
+    (
+        "LIQUID_FLOATING_LIGHTING",
+        crate::LIQUID_FLOATING_LIGHTING_WGSL,
+    ),
+    ("GPU_TEXT_BRUSH_EFFECT", GPU_TEXT_BRUSH_EFFECT_WGSL),
+];
+
 /// Changes whenever any framework WGSL file does, and with nothing else, so a
 /// cache of what a driver compiled from these shaders can tell its blob was
 /// filled by other ones.

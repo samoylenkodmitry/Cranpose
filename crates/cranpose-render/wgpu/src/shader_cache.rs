@@ -5,17 +5,17 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use cranpose_ui_graphics::runtime_shader_overrides_hash;
 use cranpose_ui_graphics::{
     DrawSpecialization, FxHashMap, FxHashSet, PrecompiledShader, RuntimeShader,
+    runtime_shader_source_hash,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use cranpose_ui_graphics::{runtime_shader_overrides_hash, runtime_shader_source_hash};
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::pipeline_records::ShaderPipelineRecord;
 use crate::{
     lazy_resource::LazyGpuResource,
     pipeline_compiler::{CompileLane, PipelineCompiler},
+    pipeline_records::ShaderPipelineRecord,
 };
 
 pub(crate) fn shader_specialization_enabled() -> bool {
@@ -144,7 +144,6 @@ struct PipelineJob {
     source: Arc<str>,
     key: PipelineKey,
     module: LazyGpuResource<Option<RuntimeShaderModule>>,
-    #[cfg(not(target_arch = "wasm32"))]
     precompiled: Option<crate::precompiled_shaders::PrecompiledJob>,
     #[cfg(not(target_arch = "wasm32"))]
     warm_recorder: Option<crate::pipeline_recorder::PipelineRecorder>,
@@ -158,7 +157,6 @@ impl PipelineJob {
             source,
             key,
             module,
-            #[cfg(not(target_arch = "wasm32"))]
             precompiled,
             #[cfg(not(target_arch = "wasm32"))]
             warm_recorder,
@@ -177,7 +175,6 @@ impl PipelineJob {
             write_mask: wgpu::ColorWrites::ALL,
         };
         let pipeline = {
-            #[cfg(not(target_arch = "wasm32"))]
             let prebuilt = precompiled.and_then(|pre| {
                 pre.build_pipeline(
                     &factory.device,
@@ -188,8 +185,6 @@ impl PipelineJob {
                     color.clone(),
                 )
             });
-            #[cfg(target_arch = "wasm32")]
-            let prebuilt: Option<wgpu::RenderPipeline> = None;
             match prebuilt {
                 Some(pipeline) => pipeline,
                 None => {
@@ -231,7 +226,6 @@ pub(crate) struct ShaderPipelineCache {
     factory: PipelineFactory,
     compiler: PipelineCompiler,
     sources: FxHashMap<u64, ShaderSource>,
-    #[cfg(not(target_arch = "wasm32"))]
     precompiled_modules: FxHashMap<u64, LazyGpuResource<Option<wgpu::ShaderModule>>>,
     pipelines: FxHashMap<PipelineKey, LazyGpuResource<Option<wgpu::RenderPipeline>>>,
     /// Pipelines a frame has asked for, queued on the demanded lane even
@@ -248,7 +242,6 @@ pub(crate) struct ShaderPipelineCache {
     /// is drawn.
     after_first_frame: Vec<(PipelineKey, Vec<(&'static str, f64)>)>,
     /// The pipelines draws asked for, each noted once for the next launches.
-    #[cfg(not(target_arch = "wasm32"))]
     noted: FxHashSet<PipelineKey>,
     /// The pipelines this build's launches drew, which the loaded driver
     /// cache holds: a draw builds one in its frame as a cache hit.
@@ -286,7 +279,6 @@ impl ShaderPipelineCache {
             },
             compiler,
             sources: FxHashMap::default(),
-            #[cfg(not(target_arch = "wasm32"))]
             precompiled_modules: FxHashMap::default(),
             pipelines: FxHashMap::default(),
             demanded: FxHashSet::default(),
@@ -295,7 +287,6 @@ impl ShaderPipelineCache {
             modules_out: Vec::new(),
             stand_ins: Vec::new(),
             after_first_frame: Vec::new(),
-            #[cfg(not(target_arch = "wasm32"))]
             noted: FxHashSet::default(),
             #[cfg(not(target_arch = "wasm32"))]
             cached: FxHashSet::default(),
@@ -375,7 +366,6 @@ impl ShaderPipelineCache {
                 source.precompiled.clone(),
             )
         };
-        #[cfg(not(target_arch = "wasm32"))]
         let precompiled = crate::precompiled_shaders::prepare_job(
             &self.factory.device,
             self.factory.backend,
@@ -383,14 +373,11 @@ impl ShaderPipelineCache {
             (key.source, key.overrides, key.forced),
             precompiled_ref.as_ref(),
         );
-        #[cfg(target_arch = "wasm32")]
-        let _ = precompiled_ref;
         PipelineJob {
             factory: self.factory.clone(),
             source: text,
             key,
             module,
-            #[cfg(not(target_arch = "wasm32"))]
             precompiled,
             #[cfg(not(target_arch = "wasm32"))]
             warm_recorder: None,
@@ -411,17 +398,9 @@ impl ShaderPipelineCache {
 
     fn facts(&mut self, shader: &RuntimeShader) -> ModuleFacts {
         let hash = shader.source_hash();
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(pre) =
             crate::precompiled_shaders::lookup_precompiled(hash, 0, shader.precompiled())
         {
-            return ModuleFacts {
-                position_independent: pre.position_independent,
-                sizes_input: pre.sizes_input,
-            };
-        }
-        #[cfg(target_arch = "wasm32")]
-        if let Some(pre) = shader.precompiled() {
             return ModuleFacts {
                 position_independent: pre.position_independent,
                 sizes_input: pre.sizes_input,
@@ -553,7 +532,6 @@ impl ShaderPipelineCache {
         specialization: DrawSpecialization<'_>,
     ) -> Option<(&wgpu::RenderPipeline, ShaderPipelineFit)> {
         let key = self.key(shader, specialization);
-        #[cfg(not(target_arch = "wasm32"))]
         self.note_drawn(specialization, key);
         let (build, fit, stand_in) = self.choose(shader, specialization, key);
         if !self.ready(build) {
@@ -775,7 +753,6 @@ impl ShaderPipelineCache {
             .for_draw(&self.recorder, backend, || job.build());
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn note_drawn(&mut self, specialization: DrawSpecialization<'_>, key: PipelineKey) {
         if key.forced != 0 || !self.noted.insert(key) {
             return;
@@ -787,6 +764,23 @@ impl ShaderPipelineCache {
             specialization.overrides(),
         );
         self.recorder.note_shader(record, first_screen);
+    }
+
+    // Builds recorded first-screen framework shader pipelines ahead of Frame 0
+    // (on WebGPU via `createRenderPipelineAsync`, on WebGL via GLSL templates).
+    pub(crate) fn build_first_screen_ahead<'a>(
+        &mut self,
+        records: impl IntoIterator<Item = &'a ShaderPipelineRecord>,
+        sources: impl IntoIterator<Item = &'static str>,
+    ) {
+        for (key, constants) in self.decode_recorded_sources(records, sources) {
+            if self.pipelines.contains_key(&key) {
+                continue;
+            }
+            let job = self.source_job(key, constants);
+            self.slot(key)
+                .for_draw(&self.recorder, self.factory.backend, || job.build());
+        }
     }
 
     /// Queues on the warm-up lane every pipeline `records` names whose shader
@@ -897,15 +891,24 @@ impl ShaderPipelineCache {
         }
     }
 
-    /// The pipelines `records` names whose shader source is one of
-    /// `sources`, with the overrides each compiled with.
     #[cfg(not(target_arch = "wasm32"))]
     fn decode_records<'a>(
         &mut self,
         records: impl IntoIterator<Item = &'a ShaderPipelineRecord>,
         sources: impl IntoIterator<Item = &'static str>,
     ) -> Vec<(PipelineKey, Vec<(&'static str, f64)>)> {
-        if !self.compiler.is_active() || self.forced_hash != 0 {
+        if !self.compiler.is_active() {
+            return Vec::new();
+        }
+        self.decode_recorded_sources(records, sources)
+    }
+
+    fn decode_recorded_sources<'a>(
+        &mut self,
+        records: impl IntoIterator<Item = &'a ShaderPipelineRecord>,
+        sources: impl IntoIterator<Item = &'static str>,
+    ) -> Vec<(PipelineKey, Vec<(&'static str, f64)>)> {
+        if self.forced_hash != 0 {
             return Vec::new();
         }
         let sources: smallvec::SmallVec<[(u64, &'static str); 8]> = sources
