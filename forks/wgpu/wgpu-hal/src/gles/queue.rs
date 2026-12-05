@@ -736,152 +736,37 @@ impl super::Queue {
                     target,
                     ref copy,
                 } = **op;
-                let [src_x, src_y] = [copy.src_base.origin.x, copy.src_base.origin.y].map(|v| v as i32);
-                let [dst_x, dst_y] = [copy.dst_base.origin.x, copy.dst_base.origin.y].map(|v| v as i32);
-                let [width, height] = [copy.size.width, copy.size.height].map(|v| v as i32);
                 // The default framebuffer is the canvas, read from its back
-                // buffer, which holds the frame drawn so far. On a multisampled
-                // canvas (`antialias: true`), `copyTexSubImage2D` is invalid and
-                // `blitFramebuffer` requires identical source and destination bounds.
+                // buffer, which holds the frame drawn so far.
                 unsafe { gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None) };
-                unsafe { gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.copy_fbo)) };
-                // A blit is clipped by the scissor test; a copy is not.
-                unsafe { gl.disable(glow::SCISSOR_TEST) };
-                if src_x == dst_x && src_y == dst_y {
-                    if is_layered_target(target) {
-                        unsafe {
-                            gl.framebuffer_texture_layer(
-                                glow::DRAW_FRAMEBUFFER,
-                                glow::COLOR_ATTACHMENT0,
-                                Some(texture),
-                                copy.dst_base.mip_level as i32,
-                                get_z_offset(target, &copy.dst_base) as i32,
-                            )
-                        };
-                    } else {
-                        unsafe {
-                            gl.framebuffer_texture_2d(
-                                glow::DRAW_FRAMEBUFFER,
-                                glow::COLOR_ATTACHMENT0,
-                                get_2d_target(target, copy.dst_base.array_layer),
-                                Some(texture),
-                                copy.dst_base.mip_level as i32,
-                            )
-                        };
-                    }
+                unsafe { gl.bind_texture(target, Some(texture)) };
+                if is_layered_target(target) {
                     unsafe {
-                        gl.blit_framebuffer(
-                            src_x,
-                            src_y,
-                            src_x + width,
-                            src_y + height,
-                            dst_x,
-                            dst_y,
-                            dst_x + width,
-                            dst_y + height,
-                            glow::COLOR_BUFFER_BIT,
-                            glow::NEAREST,
-                        );
-                        gl.framebuffer_texture_2d(
-                            glow::DRAW_FRAMEBUFFER,
-                            glow::COLOR_ATTACHMENT0,
-                            glow::TEXTURE_2D,
-                            None,
-                            0,
-                        );
-                        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
-                    }
-                } else {
-                    let req_w = (src_x + width).max(1) as u32;
-                    let req_h = (src_y + height).max(1) as u32;
-                    let mut slot = self.canvas_resolve_rbo.lock();
-                    let rbo = match *slot {
-                        Some((rbo, w, h)) if w >= req_w && h >= req_h => rbo,
-                        existing => {
-                            let rbo = match existing {
-                                Some((rbo, _, _)) => rbo,
-                                None => unsafe { gl.create_renderbuffer() }
-                                    .expect("canvas resolve renderbuffer"),
-                            };
-                            let (new_w, new_h) = match existing {
-                                Some((_, w, h)) => (w.max(req_w), h.max(req_h)),
-                                None => (req_w, req_h),
-                            };
-                            unsafe {
-                                gl.bind_renderbuffer(glow::RENDERBUFFER, Some(rbo));
-                                gl.renderbuffer_storage(
-                                    glow::RENDERBUFFER,
-                                    glow::RGBA8,
-                                    new_w as i32,
-                                    new_h as i32,
-                                );
-                                gl.bind_renderbuffer(glow::RENDERBUFFER, None);
-                            }
-                            *slot = Some((rbo, new_w, new_h));
-                            rbo
-                        }
+                        gl.copy_tex_sub_image_3d(
+                            target,
+                            copy.dst_base.mip_level as i32,
+                            copy.dst_base.origin.x as i32,
+                            copy.dst_base.origin.y as i32,
+                            get_z_offset(target, &copy.dst_base) as i32,
+                            copy.src_base.origin.x as i32,
+                            copy.src_base.origin.y as i32,
+                            copy.size.width as i32,
+                            copy.size.height as i32,
+                        )
                     };
-                    drop(slot);
+                } else {
                     unsafe {
-                        gl.framebuffer_renderbuffer(
-                            glow::DRAW_FRAMEBUFFER,
-                            glow::COLOR_ATTACHMENT0,
-                            glow::RENDERBUFFER,
-                            Some(rbo),
-                        );
-                        gl.blit_framebuffer(
-                            src_x,
-                            src_y,
-                            src_x + width,
-                            src_y + height,
-                            src_x,
-                            src_y,
-                            src_x + width,
-                            src_y + height,
-                            glow::COLOR_BUFFER_BIT,
-                            glow::NEAREST,
-                        );
-                        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.copy_fbo));
-                        gl.bind_texture(target, Some(texture));
-                    }
-                    if is_layered_target(target) {
-                        unsafe {
-                            gl.copy_tex_sub_image_3d(
-                                target,
-                                copy.dst_base.mip_level as i32,
-                                dst_x,
-                                dst_y,
-                                get_z_offset(target, &copy.dst_base) as i32,
-                                src_x,
-                                src_y,
-                                width,
-                                height,
-                            )
-                        };
-                    } else {
-                        unsafe {
-                            gl.copy_tex_sub_image_2d(
-                                get_2d_target(target, copy.dst_base.array_layer),
-                                copy.dst_base.mip_level as i32,
-                                dst_x,
-                                dst_y,
-                                src_x,
-                                src_y,
-                                width,
-                                height,
-                            )
-                        };
-                    }
-                    unsafe {
-                        gl.framebuffer_renderbuffer(
-                            glow::READ_FRAMEBUFFER,
-                            glow::COLOR_ATTACHMENT0,
-                            glow::RENDERBUFFER,
-                            None,
-                        );
-                        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
-                        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
-                    }
+                        gl.copy_tex_sub_image_2d(
+                            get_2d_target(target, copy.dst_base.array_layer),
+                            copy.dst_base.mip_level as i32,
+                            copy.dst_base.origin.x as i32,
+                            copy.dst_base.origin.y as i32,
+                            copy.src_base.origin.x as i32,
+                            copy.src_base.origin.y as i32,
+                            copy.size.width as i32,
+                            copy.size.height as i32,
+                        )
+                    };
                 }
             }
             C::CopyTextureToCanvas(ref op) => {

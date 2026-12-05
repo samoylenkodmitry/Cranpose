@@ -572,10 +572,6 @@ const PLACEMENT_ROUNDING_CUT: u32 = 32u;
 // A band's slack beyond its ring, in device pixels, so every pixel the
 // fragment stage anti-aliases lies inside the strip.
 const BAND_MARGIN: f32 = 0.5 + 1.0 / 16.0;
-// Quad/strip edge margin in device pixels: `BAND_MARGIN` on single-sampled
-// targets, widened on multisampled surfaces so all subsamples of pixels with
-// nonzero analytic coverage stay inside the quad.
-override SHAPE_EDGE_MARGIN: f32 = BAND_MARGIN;
 const BAND_ANGULAR_PAD: f32 = 0.001;
 const BAND_MAX_STEP: f32 = 1.5707963267948966;
 const INFINITE_GRADIENT_POINT: f32 = 1.0e30;
@@ -844,11 +840,11 @@ fn shape_output(
             0.0,
         );
         // The bands test discards outside `rect`: every pixel with nonzero
-        // coverage lies within `SHAPE_EDGE_MARGIN` of the slice's corners.
-        let low = vec2<f32>(frame.sides.x - SHAPE_EDGE_MARGIN, min(frame.top.x, frame.top.y) - SHAPE_EDGE_MARGIN);
+        // coverage lies within `BAND_MARGIN` of the slice's corners.
+        let low = vec2<f32>(frame.sides.x - BAND_MARGIN, min(frame.top.x, frame.top.y) - BAND_MARGIN);
         let high = vec2<f32>(
-            frame.sides.y + SHAPE_EDGE_MARGIN,
-            max(frame.bottom.x, frame.bottom.y) + SHAPE_EDGE_MARGIN,
+            frame.sides.y + BAND_MARGIN,
+            max(frame.bottom.x, frame.bottom.y) + BAND_MARGIN,
         );
         output.rect = vec4<f32>(low, high - low);
     } else if (DRAWS_SEGMENTS & (kind == RECORD_KIND_LINE)) {
@@ -871,7 +867,7 @@ fn shape_output(
         if (cap == STROKE_CAP_ROUND) {
             reach = vec2<f32>(line.half_width);
         }
-        reach += vec2<f32>(SHAPE_EDGE_MARGIN);
+        reach += vec2<f32>(BAND_MARGIN);
         let start = line.center - line.direction * line.half_length;
         let end = line.center + line.direction * line.half_length;
         let low = min(start, end) - reach;
@@ -1025,7 +1021,7 @@ fn record_vertex(record: ShapeRecord, local: u32) -> VertexOutput {
     } else {
         past = local >= 4u;
         let uv = vec2<f32>(f32(local >> 1u), f32(local & 1u));
-        let margin = select(0.0, SHAPE_EDGE_MARGIN, placement_turned() & !past);
+        let margin = select(0.0, BAND_MARGIN, placement_turned() & !past);
         position = select(
             geometry.rect.xy - margin + uv * (geometry.rect.zw + 2.0 * margin),
             geometry.rect.xy + geometry.rect.zw,
@@ -1358,8 +1354,8 @@ fn line_frame(record: ShapeRecord) -> LineFrame {
 // in its high bit and the left side in its low one.
 fn line_corner(line: LineFrame, cap: u32, local: u32) -> vec2<f32> {
     let cap_reach = select(line.half_width, 0.0, cap == STROKE_CAP_BUTT);
-    let reach = line.half_length + cap_reach + SHAPE_EDGE_MARGIN;
-    let side = line.half_width + SHAPE_EDGE_MARGIN;
+    let reach = line.half_length + cap_reach + BAND_MARGIN;
+    let side = line.half_width + BAND_MARGIN;
     let along = select(-reach, reach, (local >> 1u) == 1u);
     let across = select(-side, side, (local & 1u) == 1u);
     let normal = vec2<f32>(-line.direction.y, line.direction.x);
@@ -1435,22 +1431,22 @@ fn trapezoid_corner(
     local: u32,
 ) -> vec2<f32> {
     let right = (local >> 1u) == 1u;
-    let pad_l = select(0.0, SHAPE_EDGE_MARGIN, turned | ((open & 1u) != 0u));
-    let pad_r = select(0.0, SHAPE_EDGE_MARGIN, turned | ((open & 2u) != 0u));
+    let pad_l = select(0.0, BAND_MARGIN, turned | ((open & 1u) != 0u));
+    let pad_r = select(0.0, BAND_MARGIN, turned | ((open & 2u) != 0u));
     let x = select(frame.sides.x - pad_l, frame.sides.y + pad_r, right);
     let width = max(frame.sides.y - frame.sides.x, TRAPEZOID_MIN_WIDTH);
     let inv_width = 1.0 / width;
     let rise = vec2<f32>(frame.top.y - frame.top.x, frame.bottom.y - frame.bottom.x);
-    let reach = SHAPE_EDGE_MARGIN * lengths * inv_width;
+    let reach = BAND_MARGIN * lengths * inv_width;
     let along_l = -pad_l * inv_width;
     let along_r = 1.0 + pad_r * inv_width;
     let top_l = frame.top.x + rise.x * along_l - reach.x;
     let top_r = frame.top.x + rise.x * along_r - reach.x;
-    let top_box = min(frame.top.x, frame.top.y) - SHAPE_EDGE_MARGIN;
+    let top_box = min(frame.top.x, frame.top.y) - BAND_MARGIN;
     let top = select(select(top_l, top_r, right), top_box, (top_l + top_r) * 0.5 < top_box);
     let bot_l = frame.bottom.x + rise.y * along_l + reach.y;
     let bot_r = frame.bottom.x + rise.y * along_r + reach.y;
-    let bot_box = max(frame.bottom.x, frame.bottom.y) + SHAPE_EDGE_MARGIN;
+    let bot_box = max(frame.bottom.x, frame.bottom.y) + BAND_MARGIN;
     let bottom = select(select(bot_l, bot_r, right), bot_box, (bot_l + bot_r) * 0.5 > bot_box);
     return vec2<f32>(x, select(min(top, bottom), max(top, bottom), (local & 1u) == 1u));
 }
@@ -1517,7 +1513,7 @@ fn band_position(
     let inner = record.arc_geometry.z * scale;
     let outer = record.arc_geometry.w * scale;
     let mid = (outer + inner) * 0.5;
-    let margin = SHAPE_EDGE_MARGIN;
+    let margin = BAND_MARGIN;
     let ring_half = max((outer - inner) * 0.5, 0.0) + margin;
     if (segments == 1u) {
         let half_width = mid * trig.z + ring_half;

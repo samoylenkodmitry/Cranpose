@@ -1171,7 +1171,6 @@ impl crate::Adapter for super::Adapter {
                 draw_buffer_count: AtomicU8::new(1),
                 current_index_buffer: Mutex::new(None),
                 gl_state: Mutex::new(Default::default()),
-                canvas_resolve_rbo: Mutex::new(None),
             },
         })
     }
