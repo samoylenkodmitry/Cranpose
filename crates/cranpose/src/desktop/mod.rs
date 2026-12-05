@@ -35,6 +35,7 @@ pub(crate) mod macos_window;
 ))]
 pub(crate) mod menus;
 pub(crate) mod power;
+mod screens;
 mod text_input;
 mod window_level;
 #[cfg(target_os = "windows")]

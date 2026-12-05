@@ -1157,7 +1157,7 @@ impl App {
                     let window = Arc::clone(&native.window);
                     self.native_windows.insert(window_id, native);
                     self.integration
-                        .window_opened(id, &*window, app, &self.event_proxy);
+                        .window_opened(id, &window, app, &self.event_proxy);
                     self.hand_held_press_to_new_window(app, window_id);
                 }
                 Err(error) => {
@@ -3316,17 +3316,12 @@ fn logical_monitor_rects(event_loop: &dyn ActiveEventLoop) -> Vec<DesktopRect> {
 }
 
 fn logical_monitor_rect(monitor: &winit::monitor::MonitorHandle) -> Option<DesktopRect> {
-    let position = monitor.position()?;
-    let scale_factor = monitor.scale_factor() as f32;
-    if scale_factor <= 0.0 {
-        return None;
-    }
-    let size = monitor.current_video_mode()?.size();
+    let screen = super::screens::screen(monitor)?;
     Some(DesktopRect {
-        x: position.x as f32 / scale_factor,
-        y: position.y as f32 / scale_factor,
-        width: size.width as f32 / scale_factor,
-        height: size.height as f32 / scale_factor,
+        x: screen.x,
+        y: screen.y,
+        width: screen.width,
+        height: screen.height,
     })
 }
 
@@ -4773,7 +4768,7 @@ impl ApplicationHandler for App {
         self.app = Some(app);
         self.accessibility = Some(accessibility);
         self.platform = Some(platform);
-        if let (Some(window), Some(app)) = (self.window.as_deref(), self.app.as_mut()) {
+        if let (Some(window), Some(app)) = (self.window.as_ref(), self.app.as_mut()) {
             self.integration.window_opened(
                 crate::DesktopWindowId::Primary,
                 window,
