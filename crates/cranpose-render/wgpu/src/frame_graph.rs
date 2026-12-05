@@ -8,7 +8,10 @@ pub(crate) mod texture_copies;
 use std::fmt;
 
 use buffer_uploads::{BeforePassWriter, BufferUploads};
-pub(crate) use mapped_pool::{MapRequests, MappedBuffers, MappedPool, take_largest_fitting};
+pub(crate) use mapped_pool::{
+    MapRequests, MappedBuffers, MappedPool, UploadGeneration, mapped_open_capacity,
+    ring_outlives_frame, take_largest_fitting,
+};
 use pass_timing::{GpuPassTimingReport, PassTimer};
 use texture_copies::encode_texture_region_copy;
 pub(crate) use texture_copies::{TextureCopyStats, TextureRegionCopy, copy_compatible};
@@ -1550,22 +1553,6 @@ pub(crate) fn place_upload(
     }
 }
 
-struct UploadGeneration {
-    buffer: wgpu::Buffer,
-    capacity: u64,
-    /// The end of the generation's uploads so far.
-    cursor: u64,
-    /// Where the generation's bytes start in a staged ring's staging.
-    staged_at: usize,
-    bind_groups: [Option<wgpu::BindGroup>; UploadAllocatorId::COUNT],
-}
-
-impl MappedBuffers for UploadGeneration {
-    fn mapped_buffers(&self) -> &[wgpu::Buffer] {
-        std::slice::from_ref(&self.buffer)
-    }
-}
-
 /// How a frame's uploads reach the GPU: written by the CPU into buffers it
 /// keeps mapped, on devices that read their vertex and uniform buffers
 /// from host memory at full speed, or written into device buffers
@@ -1672,6 +1659,7 @@ struct UploadRing {
     /// What a mapped ring makes a new buffer at: the last frame's bytes
     /// with room to grow.
     frame_need: u64,
+    recent: RecentPeak,
     /// The frame's writes so far, reported when the frame is staged.
     written: FrameCommandStats,
 }
@@ -1703,6 +1691,7 @@ impl UploadRing {
             requests: MapRequests::default(),
             last_total: 0,
             frame_need: MIN_UPLOAD_BUFFER_BYTES,
+            recent: RecentPeak::default(),
             written: FrameCommandStats::default(),
         }
     }
@@ -1795,7 +1784,11 @@ impl UploadRing {
                 generation.staged_at = staged_at;
                 generation
             }
-            None => self.create(device, span.max(self.frame_need), staged_at),
+            None => {
+                let size =
+                    mapped_open_capacity(self.generations.len(), span, capacity, self.frame_need);
+                self.create(device, size, staged_at)
+            }
         }
     }
 
@@ -1871,16 +1864,18 @@ impl UploadRing {
             .sum();
         match &mut self.chunks {
             Some(chunks) => {
-                for generation in self.generations.drain(..) {
-                    generation.buffer.unmap();
-                    if ring_outlives_frame(generation.capacity, staged, UploadMode::Mapped) {
-                        chunks.recycle(generation, &mut self.requests);
-                    }
-                }
                 if staged > 0 {
+                    self.recent.reach(staged);
+                    self.recent.end_frame();
                     self.last_total = staged;
                     self.frame_need = align_u64_to(staged + staged / 4, MIN_UPLOAD_BUFFER_BYTES);
                 }
+                mapped_pool::recycle_ring(
+                    &mut self.generations,
+                    self.recent.value(),
+                    chunks,
+                    &mut self.requests,
+                );
             }
             None => {
                 let keep = self.generations.len().saturating_sub(1);
@@ -2022,12 +2017,6 @@ fn write_before_passes(
         upload_writes: u32::from(!bytes.is_empty()),
         ..FrameCommandStats::default()
     }
-}
-
-fn ring_outlives_frame(capacity: u64, staged: u64, mode: UploadMode) -> bool {
-    staged == 0
-        || capacity <= MIN_UPLOAD_BUFFER_BYTES
-        || staged.saturating_mul(mode.shrink_factor()) >= capacity
 }
 
 #[derive(Default)]

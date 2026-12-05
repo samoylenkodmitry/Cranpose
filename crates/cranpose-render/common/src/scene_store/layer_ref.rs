@@ -85,6 +85,29 @@ impl RecordChanges {
         (self.store, self.record, self.placed, self.parent_placed)
             == (other.store, other.record, other.placed, other.parent_placed)
     }
+
+    /// Whether the record's subtree or its placement changed during `update`.
+    #[inline]
+    pub fn changed_in(self, update: SceneUpdate) -> bool {
+        self.subtree == update || self.placed == update || self.parent_placed == update
+    }
+
+    /// Whether the record's own placement or its parent's content offset
+    /// changed during `update`.
+    #[inline]
+    pub fn placed_in(self, update: SceneUpdate) -> bool {
+        self.placed == update || self.parent_placed == update
+    }
+
+    /// Whether a descendant changed during `update` while the record's own
+    /// content and placement stayed unchanged.
+    #[inline]
+    pub fn descendant_only_changed_in(self, update: SceneUpdate) -> bool {
+        self.subtree == update
+            && self.own != update
+            && self.placed != update
+            && self.parent_placed != update
+    }
 }
 
 impl<'a> LayerRef<'a> {
@@ -276,6 +299,13 @@ impl<'a> LayerRef<'a> {
         self.flags().contains(RecordFlags::CLIP_TO_BOUNDS)
     }
 
+    /// Whether the record's own content, properties, or placement changed in
+    /// an update after the one that created it.
+    #[inline]
+    pub fn was_mutated(self) -> bool {
+        self.flags().contains(RecordFlags::MUTATED)
+    }
+
     /// Pointer handling of the node.
     #[inline]
     pub fn hit_test(self) -> Option<&'a HitTestNode> {
@@ -300,6 +330,21 @@ impl<'a> LayerRef<'a> {
     #[inline]
     pub fn has_space(self) -> bool {
         super::facts::has_space(self)
+    }
+
+    /// Whether the record and every record beneath it draw flat in place with
+    /// no graphics layer, transform, isolation or motion context, and the
+    /// saturating count of draw items in the subtree.
+    #[inline]
+    pub fn flat_retainable_items(self) -> (bool, u16) {
+        super::facts::flat_retainable_items(self)
+    }
+
+    /// Cached draw item count of the record's subtree when child facts are
+    /// already computed, or `None` without walking the subtree.
+    #[inline]
+    pub fn cached_subtree_items(self) -> Option<u16> {
+        super::facts::cached_subtree_items(self)
     }
 
     /// What the record's own draws hold that decides how a renderer snaps

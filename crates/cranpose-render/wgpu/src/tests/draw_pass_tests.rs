@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, Point, ShapeRecorder};
 
-use super::{held_draws::held_cells, *};
+use super::{held_draws::held_cells, op_items::merge_items, *};
 use crate::{
     scene::{CompositorScene, Placement, ShadowDraw},
     scissor::target_rects_overlap,

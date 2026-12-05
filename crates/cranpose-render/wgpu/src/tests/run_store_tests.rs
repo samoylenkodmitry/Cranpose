@@ -77,7 +77,7 @@ fn arena_draws(runs: &[(RunDraw, crate::render::ShapePipelineKey)]) -> Vec<RunDr
             run,
             0..records,
             (1.0, SegmentTransform::IDENTITY, [0.0; 2], 0),
-            &mut |_| *key,
+            |_| *key,
             &mut wanted,
         );
         assert_eq!(taken, records, "the chunk takes every record of the run");
@@ -479,7 +479,7 @@ fn arena_wants(
         run,
         window,
         (1.0, SegmentTransform::IDENTITY, [0.0; 2], 0),
-        &mut |segment| arena_key(segment),
+        arena_key,
         &mut wanted,
     );
     (taken, wanted.drain().collect())

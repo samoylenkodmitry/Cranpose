@@ -205,6 +205,9 @@ impl SceneStore {
         if let Some(parent) = self.tree[index].parent {
             self.stale(parent.index());
         }
+        if transform.is_some() != entry.is_some() {
+            super::facts::forget_children(self, index);
+        }
         match (transform, entry) {
             (None, Some(old)) => {
                 self.tree[index].transform = None;

@@ -176,5 +176,9 @@ path = "tests/integration.rs"
 name = "explainer_scroll"
 harness = false
 
+[[bench]]
+name = "wall_full_repaint"
+harness = false
+
 [build-dependencies]
 pulldown-cmark = { version = "0.13.6", default-features = false }

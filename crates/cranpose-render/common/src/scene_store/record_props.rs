@@ -169,7 +169,7 @@ impl SceneStore {
                 flags.without(RecordFlags::HAS_GRAPHICS_LAYER)
             };
         }
-        if space_changed {
+        if space_changed || slot_update.is_some() {
             super::facts::forget_children(self, index);
         }
         if stale {
@@ -210,8 +210,13 @@ impl SceneStore {
             Some(entry) => &mut self.props[entry.index()],
             None => fresh.insert(LayerProps::default()),
         };
-        let inputs =
-            |props: &LayerProps| (super::facts::props_inputs(props), props.hit_test.is_some());
+        let inputs = |props: &LayerProps| {
+            (
+                super::facts::props_inputs(props),
+                props.hit_test.is_some(),
+                super::facts::isolation_active(props.isolation),
+            )
+        };
         let before = inputs(props);
         edit(props);
         let after = inputs(props);
@@ -233,7 +238,7 @@ impl SceneStore {
             return;
         }
         self.sync_props_flags(index);
-        if before.1 != after.1 {
+        if before.1 != after.1 || before.2 != after.2 {
             super::facts::forget_children(self, index);
         }
         if before.0 != after.0 {

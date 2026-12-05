@@ -44,6 +44,7 @@ impl SceneStore {
         }
         self.tree[index].flags = updated;
         if effective.is_animated() != current.contains(RecordFlags::MOTION_ANIMATED) {
+            super::facts::forget_children(self, index);
             self.note_property_change(id);
             self.propagate_inherited_motion(id, effective);
         }
@@ -71,6 +72,7 @@ impl SceneStore {
             }
             self.tree[index].flags =
                 with_motion_flag(current, RecordFlags::MOTION_ANIMATED, effective);
+            super::facts::forget_children(self, index);
             self.note_property_change(child);
             self.propagate_inherited_motion(child, effective);
         }

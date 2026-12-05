@@ -34,14 +34,23 @@ mod desktop_window;
 
 use desktop_window::{DesktopWindow, FRAME, arg, arg_or};
 
+#[derive(Clone, Copy)]
+struct PresentOptions {
+    images: u32,
+    force_full_repaint: bool,
+    print_stats: bool,
+}
+
 struct PresentSurface {
     images: Vec<(wgpu::Texture, wgpu::TextureView)>,
     presented: usize,
+    force_full_repaint: bool,
+    print_stats: bool,
 }
 
 impl PresentSurface {
-    fn new(renderer: &mut WgpuRenderer, size: (u32, u32), count: u32) -> Self {
-        let count = count.max(1) as usize;
+    fn new(renderer: &mut WgpuRenderer, size: (u32, u32), options: PresentOptions) -> Self {
+        let count = options.images.max(1) as usize;
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::from_env().unwrap_or_else(wgpu::Backends::all);
         let instance = wgpu::Instance::new(descriptor);
@@ -99,20 +108,61 @@ impl PresentSurface {
         Self {
             images,
             presented: 0,
+            force_full_repaint: options.force_full_repaint,
+            print_stats: options.print_stats,
         }
     }
 
     fn frame(&mut self, shell: &mut AppShell<WgpuRenderer>) {
+        let t0 = std::time::Instant::now();
         shell.update_after_exact_interval(FRAME);
+        let update_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let count = self.images.len();
         let index = self.presented % count;
-        let kept = self.presented >= count;
+        let kept = !self.force_full_repaint && self.presented >= count;
+        let frame_idx = self.presented;
         self.presented += 1;
         let (texture, view) = &self.images[index];
+        let t1 = std::time::Instant::now();
         shell
             .renderer()
             .render_swapchain_image_for_tests(texture, view, index as u32, count as u32, kept)
             .expect("swapchain frame renders");
+        let render_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        if self.print_stats
+            && let Some(s) = shell.renderer().last_frame_stats()
+        {
+            eprintln!(
+                "frame={frame_idx} kept={kept} update_ms={update_ms:.2} render_ms={render_ms:.2} \
+                 uploads={:.2}MB writes={} draws={} passes={} shape_passes={} shape_verts={} \
+                 text_passes={} glyph_atlas_hit={} glyph_atlas_miss={} runs_collected={} \
+                 text_exact={} text_shifted={} layer_hit={} layer_miss={} \
+                 breaks=first:{} kind:{} pipe:{} bg:{} scis:{} uni:{} buf:{} unch:{} untrk:{}",
+                s.upload_bytes as f64 / (1024.0 * 1024.0),
+                s.upload_writes,
+                s.draw_calls,
+                s.pass_count,
+                s.shape_passes,
+                s.shape_vertices,
+                s.text_passes,
+                s.text_glyph_atlas_hits,
+                s.text_glyph_atlas_misses,
+                s.text_glyph_runs_collected,
+                s.text_item_exact_hits,
+                s.text_item_shifted_hits,
+                s.layer_cache_hits,
+                s.layer_cache_misses,
+                s.batch_breaks.first,
+                s.batch_breaks.kind,
+                s.batch_breaks.pipeline,
+                s.batch_breaks.bind_group,
+                s.batch_breaks.scissor,
+                s.batch_breaks.uniform,
+                s.batch_breaks.buffers,
+                s.batch_breaks.unchanged,
+                s.batch_breaks.untracked,
+            );
+        }
     }
 }
 
@@ -132,11 +182,11 @@ fn frames_arg(name: &str) -> usize {
 #[inline(never)]
 fn start(
     window: DesktopWindow,
-    present_images: u32,
+    options: PresentOptions,
 ) -> (AppShell<WgpuRenderer>, Option<PresentSurface>) {
-    if present_images > 0 {
+    if options.images > 0 {
         let mut renderer = DesktopWindow::new_renderer();
-        let mut surface = PresentSurface::new(&mut renderer, window.size, present_images);
+        let mut surface = PresentSurface::new(&mut renderer, window.size, options);
         let mut shell = window.new_shell(renderer);
         surface.frame(&mut shell);
         (shell, Some(surface))
@@ -168,6 +218,8 @@ fn main() {
     let frames = frames_arg("frames");
     let density: f32 = arg_or("density", 2.0);
     let present_images: u32 = arg_or("present-images", 0);
+    let force_full_repaint = std::env::args().any(|a| a == "--force-full-repaint");
+    let print_stats = std::env::args().any(|a| a == "--print-stats");
     set_platform_launch_args(Arc::new(launch_args_from_command_line(
         std::env::args().skip(1),
         false,
@@ -175,7 +227,12 @@ fn main() {
     let window = DesktopWindow::new(density);
     begin("start");
     let region = Region::new(GLOBAL);
-    let (mut shell, mut surface) = start(window, present_images);
+    let options = PresentOptions {
+        images: present_images,
+        force_full_repaint,
+        print_stats,
+    };
+    let (mut shell, mut surface) = start(window, options);
     let started = region.change();
     begin("warmup");
     let nodes = shell.debug_runtime_leak_stats().applier_stats.nodes_len;

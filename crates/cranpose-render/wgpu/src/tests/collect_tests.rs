@@ -24,7 +24,7 @@ fn collect_layer(
     collect_root(
         layer,
         (store.update(), None),
-        None,
+        (None, None),
         motion,
         capacity,
         root_scale,
@@ -129,7 +129,7 @@ fn phase_draw(x: f32, phase: PrimitivePhase, recorded: bool) -> RenderNode {
     }
 }
 
-fn walk_settings() -> WalkSettings {
+fn walk_settings() -> WalkSettings<'static> {
     WalkSettings {
         raster_scale: RasterScale::Exact(1.0),
         light: ShadowLight::for_window(100.0, 100.0, 1.0, 1.0),
@@ -137,6 +137,7 @@ fn walk_settings() -> WalkSettings {
         update: SceneUpdate::default(),
         in_space: false,
         shown: None,
+        retained: None,
     }
 }
 
@@ -238,8 +239,14 @@ fn rigid_snap_distinguishes_own_draws_from_descendant_text() {
             ..LayerNode::default()
         });
         let layer = store.root_layer().expect("the store holds the layer");
-        assert_eq!(content_needs_rigid_snap(layer, false), stationary);
-        assert_eq!(content_needs_rigid_snap(layer, true), translated);
+        assert_eq!(
+            content_needs_rigid_snap(layer, ContentMotion::Still),
+            stationary
+        );
+        assert_eq!(
+            content_needs_rigid_snap(layer, ContentMotion::Translated),
+            translated
+        );
     }
 }
 

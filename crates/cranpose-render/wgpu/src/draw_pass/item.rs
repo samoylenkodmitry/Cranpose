@@ -1,7 +1,10 @@
 use cranpose_ui_graphics::Rect;
 
 use super::{FirstRun, ResolvedComposite};
-use crate::scene::{RRectShadowDraw, RunDraw, TextDraw};
+use crate::{
+    retained_pass::RetainedChunkRef,
+    scene::{RRectShadowDraw, RunDraw, TextDraw},
+};
 
 pub(super) enum Item<'a> {
     /// A run, the window of its records the segment draws, and its draw
@@ -13,4 +16,5 @@ pub(super) enum Item<'a> {
     Text(&'a TextDraw, (Rect, f32)),
     RRectShadow(&'a RRectShadowDraw),
     Composite(&'a ResolvedComposite),
+    RetainedChunk(&'a RetainedChunkRef),
 }

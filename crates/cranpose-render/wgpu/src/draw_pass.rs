@@ -50,6 +50,7 @@ mod interiors_first;
 mod mixed_turns;
 mod pass_buffers;
 mod pass_scratch;
+mod retained;
 mod segment_run;
 mod shape_reach;
 mod target_space;
@@ -87,34 +88,16 @@ struct PassPrep<'a, 's, C> {
     overlay_images: Option<ViewportUniformParams>,
     /// The pass-order index the next shape batch's records start at.
     depth_seq: u32,
-    /// What the open chunk and held glyphs draw with. Consecutive segments
-    /// that bind the same keep adding to them: layers drawn in place carry
-    /// their turns in their records and glyphs, not in what they bind.
+    // What the open chunk and held glyphs draw with.
     open: Option<SegmentBinding>,
-    /// Every run draw of the pass, arena chunks' and stored runs', which
-    /// their batches draw ranges of.
     arena_draws: Vec<RunDrawCall>,
-    /// The fallback triangles of the run draws whose pipelines compile.
     meshes: crate::mesh_fallback::PassMeshes,
-    /// The shape pipelines the pass's run draws take, prepared once its
-    /// batches are made.
     pipelines: PipelineDemand,
-    /// While the depth gate holds back a pre-pass the pass takes, the shape
-    /// pipelines its run draws would have taken with it.
     depth_keys: Option<PipelineDemand>,
-    /// Where the open chunk's draws start in `arena_draws`.
     chunk_start: usize,
-    /// The pass-order index of the open chunk's first record.
     chunk_base: u32,
-    /// The uniform slot the open chunk's batches bind, once one is pushed.
     chunk_slot: Option<usize>,
-    /// The scissor the unturned clip of the records appended since the
-    /// chunk's last cut puts on their paint: a run clipped otherwise cuts
-    /// the chunk first.
     chunk_clip: Option<TargetRect>,
-    /// The scissor every draw of the open chunk takes, its interiors' too:
-    /// its binding's, or the slot of a member whose run may reach past it.
-    /// A run that takes another closes the chunk first.
     chunk_scissor: Option<TargetRect>,
     clip_scissor: crate::render::clip_scissor::Last,
 }
@@ -192,8 +175,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         }
     }
 
-    /// The open binding when it binds `bound` under `scissor`, else a fresh
-    /// one, once what the open one holds is drawn.
+    // The open binding when it binds `bound` under `scissor`, else a fresh one.
     fn bind(
         &mut self,
         (renderer, scratch): (&mut GpuRenderer, &mut PassScratch),
@@ -220,6 +202,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         }
     }
 
+    #[inline(never)]
     fn segment(
         &mut self,
         renderer: &mut GpuRenderer,
@@ -236,14 +219,15 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             ..viewport
         };
         let binding = self.bind((renderer, scratch), bound, segment.scissor);
-        let run = SegmentRun {
-            segment,
-            viewport,
-            binding,
-            shift: [0.0; 2],
-            slot: None,
-        };
+        let turns = crate::render::ShapeTurns::of(viewport.transform, self.mixed_turns);
+        let run = SegmentRun::new(segment, viewport, binding, ([0.0; 2], None), turns);
         let viewport_rect = segment_viewport_rect(self.target, segment);
+        if !segment.scene.retained_spans.is_empty()
+            && !self.mixed_turns
+            && retained::can_use_retained_spans(segment, renderer.ablation)
+        {
+            return self.segment_retained_spans(renderer, segment, &run, viewport_rect, scratch);
+        }
         let mut items = merge_items(
             segment,
             viewport_rect,
@@ -255,6 +239,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     }
 
     // Draws side-by-side atlas members in lockstep under one shared binding.
+    #[inline(never)]
     fn members(
         &mut self,
         renderer: &mut GpuRenderer,
@@ -269,6 +254,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             ..self.viewport_of(first)
         };
         let binding = self.bind((renderer, scratch), bound, None);
+        let turns = crate::render::ShapeTurns::of(SegmentTransform::IDENTITY, self.mixed_turns);
         let ops = members
             .iter()
             .map(|member| member.ops.len())
@@ -279,13 +265,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 let Some(op) = segment.ops.get(op_index) else {
                     continue;
                 };
-                let run = SegmentRun {
-                    segment,
-                    viewport: self.viewport_of(segment),
-                    binding,
-                    shift: [-segment.offset[0], -segment.offset[1]],
-                    slot: segment.scissor,
-                };
+                let run = SegmentRun::member(segment, self.viewport_of(segment), binding, turns);
                 let window = (op_index == 0)
                     .then(|| segment.first_run_window.clone())
                     .flatten();
@@ -307,7 +287,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         Ok(())
     }
 
-    /// Batches `items`, drawn as `run` places them.
+    #[inline]
     fn items(
         &mut self,
         renderer: &mut GpuRenderer,
@@ -336,6 +316,12 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 Item::Composite(composite) => {
                     let held = self.draw_held(renderer, run.binding, scratch);
                     self.composite_item(renderer, (composite, held), run, scratch)?;
+                }
+                Item::RetainedChunk(chunk_ref) => {
+                    self.replay_retained_chunk(renderer, chunk_ref, run, scratch)?;
+                    if scratch.retained_miss {
+                        return Ok(());
+                    }
                 }
             }
             items.next();
@@ -496,8 +482,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let paint_start = self.arena_draws.len();
         renderer.cut_arena(open, &mut self.arena_draws);
         let end = self.arena_draws.len();
-        self.mesh_arena(renderer, binding, paint_start..end);
         if end > paint_start {
+            self.mesh_arena(renderer, binding, paint_start..end);
             let uniform_slot = self.chunk_uniform_slot(renderer, binding);
             self.batches.push(Batch::Arena {
                 chunk: open,
@@ -706,12 +692,9 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         });
     }
 
-    /// How an arena run's clip applies: the scissor its paint takes, how its
-    /// pipeline tests the clip, and the scissor its chunk takes. A rect clip
-    /// becomes the paint's scissor, and the shader tests what a scissor
-    /// cannot. A member's rect clip goes to the shader instead, so the clips
-    /// of members leave their records one batch, and a member's run that
-    /// may reach past its slot takes a chunk scissored to the slot.
+    // How an arena run's clip applies: rect clips become paint scissors and
+    // shader tests handle the rest. Members test rect clips in-shader to stay
+    // in one batch, scissoring to their slot.
     fn arena_clip(&mut self, reach: &mut RunReach<'_, 's, '_>) -> ArenaClip {
         let (draw, run) = (reach.draw, reach.run);
         let clip = self
@@ -837,7 +820,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let at = ArenaPlacement {
             space: run.space(),
             shift: run.shift,
-            mixed_turns: self.mixed_turns,
+            turns: run.turns,
+            snap: run.snap,
             depth: self.depth,
         };
         while from < total {

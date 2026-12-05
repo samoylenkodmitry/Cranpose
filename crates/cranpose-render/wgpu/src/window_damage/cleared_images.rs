@@ -150,8 +150,16 @@ impl WholeBudget {
             return false;
         }
         for op in &layer.scene.draw_ops {
-            if let DrawOpKind::Run(index) = op.kind {
-                let extra = (layer.scene.runs[index].record_count() as usize).saturating_sub(1);
+            let extra = match op.kind {
+                DrawOpKind::Run(index) => {
+                    (layer.scene.runs[index].record_count() as usize).saturating_sub(1)
+                }
+                DrawOpKind::RetainedChunk(index) => {
+                    (layer.scene.retained_chunks[index].item_count as usize).saturating_sub(1)
+                }
+                _ => 0,
+            };
+            if extra > 0 {
                 self.items = self.items.saturating_add(extra);
                 if self.items >= COPY_ITEMS {
                     return false;

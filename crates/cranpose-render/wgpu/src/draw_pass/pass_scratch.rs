@@ -1,4 +1,8 @@
-use super::{HeldDraws, SegmentRun};
+use super::{
+    HeldDraws, SegmentRun,
+    batch::{RetainedGlyphsBatch, RetainedShapesBatch},
+    retained::{PendingRetained, span_held::SpanHeldDraws},
+};
 use crate::{
     instant_triangles::InstantTriangles, rrect_shadow::ShadowInstance, run_store::RunDrawCall,
     shape_pipelines::PipelineDemand,
@@ -19,6 +23,11 @@ pub(crate) struct PassScratch {
     pub(super) instant: InstantTriangles,
     // The ops of each part of a page drawn in several parts.
     pub(crate) window_cut: super::WindowCut,
+    pub(super) pending_retained: Vec<PendingRetained>,
+    pub(super) retained_shapes: Vec<RetainedShapesBatch>,
+    pub(super) retained_glyphs: Vec<RetainedGlyphsBatch>,
+    pub(super) span_held: Option<Box<SpanHeldDraws>>,
+    pub(super) retained_miss: bool,
 }
 
 /// Where the image draws an item appends start in a pass's scratch.
@@ -42,6 +51,10 @@ impl PassScratch {
         self.glyph_cmds.clear();
         self.shadow_instances.clear();
         self.instant.clear();
+        self.pending_retained.clear();
+        self.retained_shapes.clear();
+        self.retained_glyphs.clear();
+        self.retained_miss = false;
         self
     }
 

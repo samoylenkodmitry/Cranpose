@@ -37,7 +37,6 @@ mod host_gl;
 pub use first_screen_glsl::{
     FirstScreenGlslError, first_screen_stages, list_first_screen_stages, use_first_screen_glsl,
 };
-/// The GLSL templates of the built-in shader modules, which `build.rs` wrote.
 #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
 mod gl_templates {
     include!(concat!(env!("OUT_DIR"), "/gl_templates.rs"));
@@ -78,6 +77,7 @@ mod present_thread;
 mod rc_slice_pool;
 mod record_columns;
 mod render;
+mod retained_pass;
 mod rrect_shadow;
 mod run_geometry;
 mod run_store;

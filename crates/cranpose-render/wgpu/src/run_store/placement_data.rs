@@ -62,6 +62,29 @@ impl PlacementData {
         }
     }
 
+    pub(crate) fn plain_zero(root_scale: f32, depth_skip: u32) -> Self {
+        Self {
+            offset: [0.0, 0.0],
+            root_scale,
+            flags: 0,
+            clip: [0.0; 4],
+            dither_origin: [0.0, 0.0],
+            alpha: 1.0,
+            clip_radius: 0.0,
+            color_matrix: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            color_offset: [0.0; 4],
+            transform: [1.0, 0.0, 0.0, 1.0],
+            translation: [0.0; 2],
+            depth_skip: depth_skip as f32,
+            depth_reserved: 0.0,
+        }
+    }
+
     pub(crate) fn of(
         placement: &Placement,
         root_scale: f32,

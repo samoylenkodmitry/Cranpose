@@ -542,13 +542,13 @@ pub(crate) struct GlyphDrawCmd {
 }
 
 /// One draw of a glyph batch: a stretch of shared quads, or a retained run.
-pub(super) struct GlyphDraw<'a> {
-    pub(super) atlas: &'a Rc<wgpu::BindGroup>,
-    pub(super) scissor: Option<(u32, u32, u32, u32)>,
-    pub(super) step: GlyphDrawStep<'a>,
+pub(crate) struct GlyphDraw<'a> {
+    pub(crate) atlas: &'a Rc<wgpu::BindGroup>,
+    pub(crate) scissor: Option<(u32, u32, u32, u32)>,
+    pub(crate) step: GlyphDrawStep<'a>,
 }
 
-pub(super) enum GlyphDrawStep<'a> {
+pub(crate) enum GlyphDrawStep<'a> {
     /// A stretch of the shared instances of one kind.
     Shared(std::ops::Range<u32>, GlyphQuads),
     Retained {
@@ -573,7 +573,7 @@ impl GlyphDrawStep<'_> {
 /// The draws a batch's glyph commands take: consecutive shared commands with
 /// one atlas and one scissor whose quads follow each other in the frame's
 /// shared buffer draw as one.
-pub(super) struct GlyphDraws<'a> {
+pub(crate) struct GlyphDraws<'a> {
     cmds: &'a [GlyphDrawCmd],
 }
 

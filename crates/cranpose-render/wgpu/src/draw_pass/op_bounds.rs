@@ -23,6 +23,7 @@ pub(crate) fn op_draw_bounds(
         DrawOpKind::RRectShadow(index) => {
             rrect_shadow_bounds(&scene.rrect_shadows[index], root_scale)
         }
+        DrawOpKind::RetainedChunk(index) => Some(scene.retained_chunks[index].bounds),
         DrawOpKind::Shadow(index) => {
             let shadow = &scene.shadow_draws[index];
             if shadow.requires_surface() {
