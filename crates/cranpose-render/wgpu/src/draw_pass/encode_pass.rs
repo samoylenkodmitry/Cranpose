@@ -1,5 +1,6 @@
 use super::{
-    Batch, PassPrep, PassScratch, PassSegment, PassTarget, RunCalls, SegmentLayout, TrackedPass,
+    Batch, PassPrep, PassScratch, PassSegment, PassTarget, RunCalls, SegmentLayout, TargetSamples,
+    TrackedPass,
     batch::{PassCmds, group_glyph_batches, stage_scissor},
     interiors_first::takes_depth,
     mixed_turns::turns_mixed,
@@ -82,7 +83,11 @@ impl GpuRenderer {
         label: &'static str,
     ) -> Result<bool, String> {
         let mut scratch = self.take_pass_scratch();
-        let (depth, depth_keys) = self.pass_depth(segments);
+        let (depth, depth_keys) = if target.samples == TargetSamples::Multi {
+            (PassDepth::Off, None)
+        } else {
+            self.pass_depth(segments)
+        };
         let mut prep = PassPrep::new(
             recorder,
             (target, layout, load_op),

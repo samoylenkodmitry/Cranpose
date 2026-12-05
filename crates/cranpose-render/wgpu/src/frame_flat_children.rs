@@ -174,11 +174,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             transform: SegmentTransform::IDENTITY,
             scale: plan.surface_scale,
         };
-        let target = PassTarget {
-            view: &texture.view,
-            width: texture.width,
-            height: texture.height,
-        };
+        let target = PassTarget::of(&texture);
         self.renderer.encode_pass(
             self.recorder,
             target,
@@ -314,11 +310,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     })
                 })
                 .collect();
-            let target = PassTarget {
-                view: &atlas.view,
-                width: atlas.width,
-                height: atlas.height,
-            };
+            let target = PassTarget::of(atlas);
             let viewport = self
                 .renderer
                 .surface_atlases

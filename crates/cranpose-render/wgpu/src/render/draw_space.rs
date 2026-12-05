@@ -1,4 +1,5 @@
 use super::{PassDepth, ViewportUniformParams};
+use crate::draw_pass::TargetSamples;
 
 // The space a draw lands in: the viewport uniforms it draws under and the
 // scale from its scene's logical space to device pixels.
@@ -23,11 +24,13 @@ impl DrawSpace {
 
 // How a segment's runs land in the run arena: its draw space, the shift
 // into its binding's space, whether its pass mixes flat and turned
-// segments, and whether the pass draws with the depth buffer.
+// segments, whether the pass draws with the depth buffer, and whether the
+// target attachment is multisampled.
 #[derive(Clone, Copy)]
 pub(crate) struct ArenaPlacement {
     pub(crate) space: DrawSpace,
     pub(crate) shift: [f32; 2],
     pub(crate) mixed_turns: bool,
     pub(crate) depth: PassDepth,
+    pub(crate) samples: TargetSamples,
 }

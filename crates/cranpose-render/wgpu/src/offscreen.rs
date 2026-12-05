@@ -1,6 +1,8 @@
 use std::cell::OnceCell;
 
-use crate::{gpu_stats::FrameStats, idle_pool::IdlePool};
+use cranpose_ui_graphics::space::Multisample;
+
+use crate::{direct_surface::multisample_samples, gpu_stats::FrameStats, idle_pool::IdlePool};
 
 /// Bytes one pixel of a composition target holds: every renderer composites
 /// in an 8-bit format.
@@ -67,6 +69,8 @@ pub(crate) struct OffscreenTarget {
     cached_bind_group: OnceCell<wgpu::BindGroup>,
     // the size of a transparent input the target stands in for as one texel
     stands_for: Option<(u32, u32)>,
+    // real hardware sample count backed by this target (`1` when single-sampled)
+    samples: u32,
 }
 
 impl OffscreenTarget {
@@ -105,6 +109,7 @@ impl OffscreenTarget {
             bytes_per_pixel: crate::frame_graph::texture_format_bytes_per_pixel(format),
             cached_bind_group: OnceCell::new(),
             stands_for: None,
+            samples: 1,
         }
     }
 
@@ -129,6 +134,7 @@ impl OffscreenTarget {
             bytes_per_pixel: self.bytes_per_pixel,
             cached_bind_group: OnceCell::new(),
             stands_for: Some(texels),
+            samples: self.samples,
         }
     }
 
@@ -164,12 +170,25 @@ impl OffscreenTarget {
         })
     }
 
-    /// Wraps a swapchain image as the frame's root target so the scene
-    /// renders into it directly, with no composition copy behind it.
-    pub(crate) fn from_surface(texture: wgpu::Texture, view: wgpu::TextureView) -> Self {
+    pub(crate) fn is_multisampled(&self) -> bool {
+        self.samples > 1
+    }
+
+    pub(crate) fn matches_scene_multisample(&self, multisample: Multisample) -> bool {
+        self.samples == multisample_samples(multisample)
+    }
+
+    // Wraps a swapchain image as the frame's root target so the scene
+    // renders into it directly, with no composition copy behind it.
+    pub(crate) fn from_surface(
+        texture: wgpu::Texture,
+        view: wgpu::TextureView,
+        surface_samples: u32,
+    ) -> Self {
         let width = texture.width();
         let height = texture.height();
         let format = texture.format().remove_srgb_suffix();
+        let samples = surface_samples.max(texture.sample_count()).max(1);
         Self {
             view,
             width,
@@ -177,6 +196,7 @@ impl OffscreenTarget {
             bytes_per_pixel: crate::frame_graph::texture_format_bytes_per_pixel(format),
             cached_bind_group: OnceCell::new(),
             stands_for: None,
+            samples,
         }
     }
 }

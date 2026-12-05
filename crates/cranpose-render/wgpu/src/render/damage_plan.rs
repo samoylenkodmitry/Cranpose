@@ -3,8 +3,9 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use super::{FrameOutput, FrameRoot, GpuRenderer, OutputMode, surface_is_direct_root};
+use super::{CompositionTarget, FrameOutput, FrameRoot, GpuRenderer, OutputMode, OutputStep};
 use crate::{
+    direct_surface::{DirectSurfaceCheck, HostDepthState, frame_uses_direct_surface},
     frame::{
         ClearedImages, Damage, DamageRects, DamageRectsPool, FrameDamages, FrameWindow, Held,
         ImageContent, OwnSake, OwnedRects, PresentedImage, Repaint, Since, StandInPixels,
@@ -397,14 +398,24 @@ impl GpuRenderer {
         }
         if let (OutputMode::Display, Some(view), Some(texture)) =
             (output.mode, output.view, output.texture)
-            && surface_is_direct_root(
+            && frame_uses_direct_surface(DirectSurfaceCheck {
                 texture,
-                self.pipelines.composition_format,
+                surface_samples: self.pipelines.surface_samples,
+                composition_format: self.pipelines.composition_format,
                 viewport,
-                packet.reads_page(),
-            )
+                packet,
+                host_depth: if self.depth_targets.has_host(viewport) {
+                    HostDepthState::Present
+                } else {
+                    HostDepthState::Absent
+                },
+            })
         {
-            let image = Rc::new(OffscreenTarget::from_surface(texture.clone(), view.clone()));
+            let image = Rc::new(OffscreenTarget::from_surface(
+                texture.clone(),
+                view.clone(),
+                self.pipelines.surface_samples,
+            ));
             if self.damage.cleared.copied {
                 if self.copy_serves(output.image) {
                     return FrameRoot::Composition {
@@ -527,8 +538,14 @@ impl GpuRenderer {
                 let keeper = Keeper::Composition { image: None };
                 Some(FrameDamagePlan::new(damage, keeper, held))
             }
-            FrameRoot::Surface { keep, .. } => {
-                let plan = self.damage.straight_damage(&frame, image)?;
+            FrameRoot::Surface {
+                image: target,
+                keep,
+            } => {
+                let mut plan = self.damage.straight_damage(&frame, image)?;
+                if target.is_multisampled() {
+                    plan = plan.whole(&mut self.damage.pool);
+                }
                 if let Keeper::Cleared { keeping: true, .. } = plan.keeper {
                     *keep = Some(self.take_composition_target(viewport.0, viewport.1));
                 }
@@ -667,6 +684,72 @@ impl GpuRenderer {
                 .cleared
                 .take_back(&mut composition.kept, &mut self.damage.pool),
             None => self.damage.cleared.copied = false,
+        }
+    }
+}
+
+impl FrameRoot {
+    pub(super) fn target(&self) -> &Rc<OffscreenTarget> {
+        match self {
+            Self::Surface { image, .. } => image,
+            Self::Composition { composition, .. } => &composition.target,
+        }
+    }
+
+    // What the frame ends with between its root and the presentable image.
+    pub(super) fn output<'a>(
+        &'a self,
+        output_view: Option<&'a wgpu::TextureView>,
+        screenshot_bind_group: Option<&'a wgpu::BindGroup>,
+    ) -> OutputStep<'a> {
+        match self {
+            Self::Surface { keep: None, .. } => OutputStep::None,
+            Self::Surface {
+                image,
+                keep: Some(keep),
+            } => OutputStep::Copy {
+                from: image,
+                to: &keep.target,
+            },
+            Self::Composition {
+                composition,
+                cleared: Some(image),
+            } if image.is_multisampled() => OutputStep::Convert {
+                view: &image.view,
+                bind_group: &composition.output_bind_group,
+                mode: OutputMode::Display,
+            },
+            Self::Composition {
+                composition,
+                cleared: Some(image),
+            } => OutputStep::Copy {
+                from: &composition.target,
+                to: image,
+            },
+            Self::Composition {
+                composition,
+                cleared: None,
+            } => output_view.map_or(OutputStep::None, |view| match screenshot_bind_group {
+                Some(bind_group) => OutputStep::Convert {
+                    view,
+                    bind_group,
+                    mode: OutputMode::Screenshot,
+                },
+                None => OutputStep::Convert {
+                    view,
+                    bind_group: &composition.output_bind_group,
+                    mode: OutputMode::Display,
+                },
+            }),
+        }
+    }
+
+    // The composition target the frame drew into or copied into, which
+    // the renderer keeps for the next frame.
+    pub(super) fn into_composition(self) -> Option<CompositionTarget> {
+        match self {
+            Self::Surface { keep, .. } => keep,
+            Self::Composition { composition, .. } => Some(composition),
         }
     }
 }

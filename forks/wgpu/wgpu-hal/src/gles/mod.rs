@@ -302,6 +302,10 @@ struct AdapterShared {
     /// Programs whose link no command read yet: while any, a submission
     /// reads the links of the programs it uses before its commands.
     unread_links: AtomicUsize,
+    /// Pending program links completed outside [`Device::read_program_links`]
+    /// (for example during `queue.submit` or `render_pipeline_is_ready`) so the
+    /// next `read_program_links` still reports their landing.
+    completed_links: AtomicUsize,
     es: bool,
 
     /// Result of `gl.get_parameter_i32(glow::MAX_SAMPLES)`.
@@ -328,6 +332,7 @@ impl fmt::Debug for AdapterShared {
             next_shader_id,
             program_cache: _,
             unread_links,
+            completed_links,
             es,
             max_msaa_samples,
             max_viewport_dims,
@@ -341,6 +346,7 @@ impl fmt::Debug for AdapterShared {
             .field("shading_language_version", shading_language_version)
             .field("next_shader_id", next_shader_id)
             .field("unread_links", unread_links)
+            .field("completed_links", completed_links)
             .field("es", es)
             .field("max_msaa_samples", max_msaa_samples)
             .field("max_viewport_dims", max_viewport_dims)
@@ -357,6 +363,8 @@ pub struct Adapter {
 pub struct Device {
     shared: Arc<AdapterShared>,
     main_vao: glow::VertexArray,
+    #[cfg(webgl)]
+    default_framebuffer_samples: u32,
     #[cfg(all(native, feature = "renderdoc"))]
     render_doc: crate::auxil::renderdoc::RenderDoc,
     counters: Arc<wgt::HalCounters>,
@@ -393,11 +401,19 @@ pub struct Queue {
     /// The state each submitted command buffer's commands set, kept here so
     /// its lists keep their storage from one command buffer to the next.
     gl_state: Mutex<gl_state::GlState>,
+    /// Sample count of the default framebuffer (`0` or `1` when single-sampled).
+    default_framebuffer_samples: u32,
+    /// Single-sampled RGBA8 renderbuffer used to resolve sub-rectangles of a
+    /// multisampled default framebuffer before copying them at a shifted offset.
+    canvas_resolve_rbo: Mutex<Option<(glow::Renderbuffer, u32, u32)>>,
 }
 
 impl Drop for Queue {
     fn drop(&mut self) {
         let gl = &self.shared.context.lock();
+        if let Some((rbo, _, _)) = self.canvas_resolve_rbo.lock().take() {
+            unsafe { gl.delete_renderbuffer(rbo) };
+        }
         unsafe { gl.delete_framebuffer(self.draw_fbo) };
         unsafe { gl.delete_framebuffer(self.copy_fbo) };
         unsafe { gl.delete_buffer(self.zero_buffer) };

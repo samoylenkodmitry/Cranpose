@@ -27,6 +27,7 @@ mod mineswapper_lazy_list_regression;
 mod modifier_showcase_layout_tests;
 mod modifier_showcase_rendering_tests;
 mod modifier_showcase_tests;
+mod multisampled_surface_parity;
 mod music;
 mod performance_dashboard;
 mod pixels_web_parity;

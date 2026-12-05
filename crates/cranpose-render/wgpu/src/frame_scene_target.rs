@@ -27,17 +27,19 @@ use cranpose_ui_graphics::{
 
 use super::{
     super::{
-        DeviceRect, FrameExecutor, LayerPass, SurfaceRender, composite_z, draw_op_z,
-        filtered_ops_in_range, is_transparent_clear,
+        CompositeSource, DeviceRect, FrameExecutor, LayerPass, SurfaceRender, composite_z,
+        draw_op_z, filtered_ops_in_range, is_transparent_clear,
     },
     PendingMesh,
 };
 use crate::{
     collect::SceneDraw,
+    direct_surface::{DirectSceneCheck, HostDepthState, scene_uses_direct_page},
     draw_pass::{ResolvedComposite, ResolvedCompositeKind, SourceContent},
     effect_renderer::CompositeSampleMode,
     frame_graph::FrameCommandRecorder,
     offscreen::OffscreenTarget,
+    pending_pipelines::RetainedPixels,
     scene_pass::{ScenePage, scene_scissor},
 };
 
@@ -45,6 +47,7 @@ use crate::{
 // shaders see it, and the samples they take.
 pub(super) struct SceneTarget {
     pub(super) page: ScenePage,
+    pub(super) viewport_origin: (u32, u32),
     pub(super) samples: Multisample,
     depth: wgpu::TextureView,
     // Whether the passes leave their depth in `depth`, which a host reads after the frame
@@ -74,6 +77,23 @@ enum SceneColour {
 }
 
 impl SceneTarget {
+    // Sub-rect viewport when a cropped scene draws directly into the full page.
+    pub(super) fn viewport(&self) -> Option<(u32, u32, u32, u32)> {
+        match &self.colour {
+            SceneColour::Page(tex)
+                if self.viewport_origin != (0, 0) || self.page.size != (tex.width, tex.height) =>
+            {
+                Some((
+                    self.viewport_origin.0,
+                    self.viewport_origin.1,
+                    self.page.size.0,
+                    self.page.size.1,
+                ))
+            }
+            _ => None,
+        }
+    }
+
     // The z below which a capture of the page sees what the scene's passes
     // have drawn, for a scene whose first surface lies at `z`.
     pub(super) fn drawn_below(&self, z: usize) -> usize {
@@ -188,6 +208,7 @@ impl LayerPass<'_> {
             size,
         };
         scene.multisample != Multisample::Off
+            && !texture.is_multisampled()
             && !glass
             && self.page.window.is_none()
             && is_transparent_clear(self.load_op)
@@ -222,6 +243,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         &mut self,
         pass: &LayerPass<'_>,
         scene: &SceneDraw,
+        meshes: &[PendingMesh],
         (z, into_page): (usize, bool),
     ) -> Option<SceneTarget> {
         let texture = &pass.page.texture;
@@ -231,11 +253,44 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             size: (texture.width, texture.height),
         };
         let renderer = &mut *self.renderer;
+        let host_depth = if renderer.depth_targets.has_host(page.size) {
+            HostDepthState::Present
+        } else {
+            HostDepthState::Absent
+        };
+        let direct_page = scene_uses_direct_page(
+            DirectSceneCheck {
+                target: texture,
+                scene,
+                page_window: pass.page.window.as_ref(),
+                prior_scene: pass.prior_scene,
+                host_depth,
+            },
+            meshes.iter().map(|held| &held.mesh.surface.material),
+        );
+        // A multisampled default framebuffer (WebGL2 `antialias: true`) whose
+        // sample count matches the scene resolves on-tile without an offscreen
+        // MSAA store and blit; pipelines target the canvas with sample_count 1.
+        // Crop to the same scene sub-rect as `Sampled` so the half-resolution
+        // soft-shadow mask grid and IGN tap turns match offscreen captures.
+        if direct_page {
+            let cropped = cropped_scene_page(scene, page, pass.scale)?;
+            let (depth, keeps_depth) = renderer.depth_targets.scene(&renderer.device, page.size);
+            return Some(SceneTarget {
+                page: cropped.page,
+                viewport_origin: cropped.origin,
+                samples: Multisample::Off,
+                depth,
+                keeps_depth,
+                colour: SceneColour::Page(Rc::clone(texture)),
+            });
+        }
         let samples = scene.multisample;
         if samples == Multisample::Off {
             let (depth, keeps_depth) = renderer.depth_targets.scene(&renderer.device, page.size);
             return Some(SceneTarget {
                 page,
+                viewport_origin: (0, 0),
                 samples,
                 depth,
                 keeps_depth,
@@ -249,6 +304,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 .scene(&renderer.device, (page.size, format, samples));
             return Some(SceneTarget {
                 page,
+                viewport_origin: (0, 0),
                 samples,
                 depth,
                 keeps_depth: false,
@@ -258,42 +314,21 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 },
             });
         }
-        let (left, top, width, height) = scene_scissor(scene, None, page)?;
-        // A pixel more than the scene's size holds it at any offset.
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "an extent and the scale are lengths, and the page's size clamps what the saturating cast gives"
-        )]
-        let fit = |extent: f32, page: u32| ((extent * pass.scale).ceil() as u32 + 1).min(page);
-        let size = (
-            fit(scene.rect.width, page.size.0),
-            fit(scene.rect.height, page.size.1),
-        );
-        let origin = (
-            left.min(page.size.0 - size.0),
-            top.min(page.size.1 - size.1),
-        );
+        let cropped = cropped_scene_page(scene, page, pass.scale)?;
         let format = renderer.pipelines.composition_format;
         let (view, depth) = renderer
             .sampled_targets
-            .scene(&renderer.device, (size, format, samples));
+            .scene(&renderer.device, (cropped.page.size, format, samples));
         Some(SceneTarget {
-            page: ScenePage {
-                scale: page.scale,
-                offset: [
-                    page.offset[0] + origin.0 as f32,
-                    page.offset[1] + origin.1 as f32,
-                ],
-                size,
-            },
+            page: cropped.page,
+            viewport_origin: (0, 0),
             samples,
             depth,
             keeps_depth: false,
             colour: SceneColour::Sampled {
                 view,
                 z,
-                shown: (left - origin.0, top - origin.1, width, height),
+                shown: cropped.shown,
             },
         })
     }
@@ -325,12 +360,77 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .placeholder(&renderer.device, page.size, format);
         Some(SceneTarget {
             page,
+            viewport_origin: (0, 0),
             samples: Multisample::Off,
             depth,
             keeps_depth: true,
             colour: SceneColour::Placeholder(colour),
         })
     }
+
+    // One cached 1x1 white texel for shaded meshes whose node draws nothing.
+    pub(super) fn solid_white_surface(&mut self) -> SurfaceRender {
+        let renderer = &*self.renderer;
+        let (texture, stats) = renderer
+            .scene_pass
+            .solid
+            .white(&renderer.device, &renderer.queue);
+        renderer.frame_stats.record_command_stats(stats);
+        solid_texel_render(texture)
+    }
+
+    // One cached 1x1 texel of `rgba`, or `None` when the cache already holds
+    // its bound of colours used in this frame.
+    pub(super) fn try_solid_surface(&mut self, rgba: [u8; 4]) -> Option<SurfaceRender> {
+        let renderer = &*self.renderer;
+        let (texture, stats) =
+            renderer
+                .scene_pass
+                .solid
+                .solid(&renderer.device, &renderer.queue, rgba)?;
+        renderer.frame_stats.record_command_stats(stats);
+        Some(solid_texel_render(texture))
+    }
+}
+
+struct CroppedScene {
+    page: ScenePage,
+    origin: (u32, u32),
+    shown: (u32, u32, u32, u32),
+}
+
+// Crops a multisampled scene to its visible page sub-rect, returning the
+// cropped page, its origin within `page`, and the visible region within it.
+fn cropped_scene_page(scene: &SceneDraw, page: ScenePage, scale: f32) -> Option<CroppedScene> {
+    let (left, top, width, height) = scene_scissor(scene, None, page)?;
+    // A pixel more than the scene's size holds it at any offset.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "an extent and the scale are lengths, and the page's size clamps what the saturating cast gives"
+    )]
+    let fit = |extent: f32, page: u32| ((extent * scale).ceil() as u32 + 1).min(page);
+    let size = (
+        fit(scene.rect.width, page.size.0),
+        fit(scene.rect.height, page.size.1),
+    );
+    let origin = (
+        left.min(page.size.0 - size.0),
+        top.min(page.size.1 - size.1),
+    );
+    let cropped = ScenePage {
+        scale: page.scale,
+        offset: [
+            page.offset[0] + origin.0 as f32,
+            page.offset[1] + origin.1 as f32,
+        ],
+        size,
+    };
+    Some(CroppedScene {
+        page: cropped,
+        origin,
+        shown: (left - origin.0, top - origin.1, width, height),
+    })
 }
 
 // The device pixels a scene's glass reads behind it: the pixels each glass
@@ -384,4 +484,23 @@ pub(super) fn source_region(surface: &SurfaceRender, content: Rect) -> [f32; 4] 
         content.width * surface.scale,
         content.height * surface.scale,
     ]
+}
+
+pub(super) fn solid_texel_render(texture: Rc<OffscreenTarget>) -> SurfaceRender {
+    SurfaceRender {
+        source: CompositeSource {
+            texture,
+            content: SourceContent::Transient,
+        },
+        rect: DeviceRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+        },
+        scale: 1.0,
+        grid_dest: None,
+        region: None,
+        pixels: RetainedPixels::Final,
+    }
 }

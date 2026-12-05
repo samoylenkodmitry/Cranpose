@@ -12,6 +12,7 @@ mod collect;
 mod cpu_allocation_stats;
 mod depth_gate;
 mod device_error_sentry;
+mod direct_surface;
 mod draw_pass;
 mod effect_renderer;
 mod fast_cores;
@@ -237,18 +238,6 @@ impl WgpuRenderer {
     /// so the host can open another device and hand it over.
     pub fn set_device_lost_handler(&mut self, handler: DeviceLostHandler) {
         self.on_device_lost = Some(handler);
-    }
-
-    /// Bounds layer-surface atlas viewports on later `init_gpu` calls to at
-    /// most `max_viewport_dims`, intersected with the device's own limits.
-    pub fn set_max_viewport_dims(&mut self, max_viewport_dims: Option<[u32; 2]>) {
-        self.atlas_viewport.max_viewport_dims = max_viewport_dims;
-    }
-
-    /// Chooses whether layer-surface atlas passes on later `init_gpu` calls
-    /// may set a viewport larger than the atlas attachment.
-    pub fn set_atlas_viewport_bounds(&mut self, bounds: Option<AtlasViewportBounds>) {
-        self.atlas_viewport.bounds = bounds;
     }
 
     fn sync_gpu_renderer(&self) -> Option<&GpuRenderer> {

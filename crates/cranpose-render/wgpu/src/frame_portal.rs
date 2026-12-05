@@ -59,7 +59,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     pub(super) fn prepare_windows(
         &mut self,
         draws: &[PreparedSurface<'_>],
-        (scene, page, eye): (&crate::collect::SceneDraw, ScenePage, Vec3),
+        (scene, page, viewport_origin, samples, eye): (
+            &crate::collect::SceneDraw,
+            ScenePage,
+            (u32, u32),
+            Multisample,
+            Vec3,
+        ),
     ) -> Option<PreparedWindows> {
         // A doorway draws when a surface lies behind it, or behind one seen
         // through it; the eye sees parents before what lies behind them.
@@ -86,9 +92,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 continue;
             };
             let opening = door.opening.translate(scene.rect.x, scene.rect.y);
-            let Some(scissor) = scene_scissor(scene, Some(opening), page) else {
+            let Some((sx, sy, sw, sh)) = scene_scissor(scene, Some(opening), page) else {
                 continue;
             };
+            let scissor = (sx + viewport_origin.0, sy + viewport_origin.1, sw, sh);
             let lifted =
                 Mat4::translation(Vec3::new(0.0, 0.0, -WINDOW_LIFT * door.away)).then(&door.quad);
             let Some(uniforms) = surface_uniforms(
@@ -105,6 +112,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         light: None,
                         clip: [0.0; 4],
                     },
+                    viewport_origin,
                 },
                 (page, eye),
             ) else {
@@ -122,7 +130,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         Some(PreparedWindows {
             buffers,
             windows,
-            samples: scene.multisample,
+            samples,
         })
     }
 

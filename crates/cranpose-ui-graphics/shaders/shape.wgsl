@@ -572,6 +572,14 @@ const PLACEMENT_ROUNDING_CUT: u32 = 32u;
 // A band's slack beyond its ring, in device pixels, so every pixel the
 // fragment stage anti-aliases lies inside the strip.
 const BAND_MARGIN: f32 = 0.5 + 1.0 / 16.0;
+// Quad/strip edge margin on multisampled targets: covers `BAND_MARGIN` plus
+// the farthest corner subsample (`0.5 * sqrt(2) ~= 0.71 px`) so every
+// subsample of a pixel with nonzero analytic coverage stays inside the quad.
+const MSAA_EDGE_MARGIN: f32 = 1.375;
+override SHAPE_MULTISAMPLED: bool = false;
+fn shape_edge_margin() -> f32 {
+    return select(BAND_MARGIN, MSAA_EDGE_MARGIN, SHAPE_MULTISAMPLED);
+}
 const BAND_ANGULAR_PAD: f32 = 0.001;
 const BAND_MAX_STEP: f32 = 1.5707963267948966;
 const INFINITE_GRADIENT_POINT: f32 = 1.0e30;
@@ -1003,7 +1011,7 @@ fn record_vertex(record: ShapeRecord, local: u32) -> VertexOutput {
         let last = min(local, segments * 2u + 1u);
         position = band_position(record, geometry.trig, last >> 1u, last & 1u, segments);
         past = local >= segments * 2u + 2u;
-    } else if ((record.flags & RECORD_FRAMED) != 0u) {
+    } else if (!SHAPE_MULTISAMPLED & ((record.flags & RECORD_FRAMED) != 0u)) {
         // Boundary b of the strip sits at corner b & 3, clockwise from the
         // top left: vertex 2b on the hidden part, 2b + 1 on the rect. The
         // fragment stage shades the rect as ever, so each pixel that the
@@ -1021,7 +1029,7 @@ fn record_vertex(record: ShapeRecord, local: u32) -> VertexOutput {
     } else {
         past = local >= 4u;
         let uv = vec2<f32>(f32(local >> 1u), f32(local & 1u));
-        let margin = select(0.0, BAND_MARGIN, placement_turned() & !past);
+        let margin = select(0.0, shape_edge_margin(), (placement_turned() | SHAPE_MULTISAMPLED) & !past);
         position = select(
             geometry.rect.xy - margin + uv * (geometry.rect.zw + 2.0 * margin),
             geometry.rect.xy + geometry.rect.zw,
@@ -1354,8 +1362,9 @@ fn line_frame(record: ShapeRecord) -> LineFrame {
 // in its high bit and the left side in its low one.
 fn line_corner(line: LineFrame, cap: u32, local: u32) -> vec2<f32> {
     let cap_reach = select(line.half_width, 0.0, cap == STROKE_CAP_BUTT);
-    let reach = line.half_length + cap_reach + BAND_MARGIN;
-    let side = line.half_width + BAND_MARGIN;
+    let margin = shape_edge_margin();
+    let reach = line.half_length + cap_reach + margin;
+    let side = line.half_width + margin;
     let along = select(-reach, reach, (local >> 1u) == 1u);
     let across = select(-side, side, (local & 1u) == 1u);
     let normal = vec2<f32>(-line.direction.y, line.direction.x);
@@ -1431,22 +1440,23 @@ fn trapezoid_corner(
     local: u32,
 ) -> vec2<f32> {
     let right = (local >> 1u) == 1u;
-    let pad_l = select(0.0, BAND_MARGIN, turned | ((open & 1u) != 0u));
-    let pad_r = select(0.0, BAND_MARGIN, turned | ((open & 2u) != 0u));
+    let margin = shape_edge_margin();
+    let pad_l = select(0.0, margin, turned | SHAPE_MULTISAMPLED | ((open & 1u) != 0u));
+    let pad_r = select(0.0, margin, turned | SHAPE_MULTISAMPLED | ((open & 2u) != 0u));
     let x = select(frame.sides.x - pad_l, frame.sides.y + pad_r, right);
     let width = max(frame.sides.y - frame.sides.x, TRAPEZOID_MIN_WIDTH);
     let inv_width = 1.0 / width;
     let rise = vec2<f32>(frame.top.y - frame.top.x, frame.bottom.y - frame.bottom.x);
-    let reach = BAND_MARGIN * lengths * inv_width;
+    let reach = margin * lengths * inv_width;
     let along_l = -pad_l * inv_width;
     let along_r = 1.0 + pad_r * inv_width;
     let top_l = frame.top.x + rise.x * along_l - reach.x;
     let top_r = frame.top.x + rise.x * along_r - reach.x;
-    let top_box = min(frame.top.x, frame.top.y) - BAND_MARGIN;
+    let top_box = min(frame.top.x, frame.top.y) - margin;
     let top = select(select(top_l, top_r, right), top_box, (top_l + top_r) * 0.5 < top_box);
     let bot_l = frame.bottom.x + rise.y * along_l + reach.y;
     let bot_r = frame.bottom.x + rise.y * along_r + reach.y;
-    let bot_box = max(frame.bottom.x, frame.bottom.y) + BAND_MARGIN;
+    let bot_box = max(frame.bottom.x, frame.bottom.y) + margin;
     let bottom = select(select(bot_l, bot_r, right), bot_box, (bot_l + bot_r) * 0.5 > bot_box);
     return vec2<f32>(x, select(min(top, bottom), max(top, bottom), (local & 1u) == 1u));
 }
@@ -1476,7 +1486,7 @@ fn trapezoid_edge_distance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, extent: f32
 fn trapezoid_coverage(p: vec2<f32>, edges: vec4<f32>, bottom: vec4<f32>, open: u32, turned: bool) -> f32 {
     let shared_left = (open & 1u) == 0u;
     let shared_right = (open & 2u) == 0u;
-    if (turned & ((shared_left & (p.x < edges.x)) | (shared_right & (p.x >= edges.y)))) {
+    if ((turned | SHAPE_MULTISAMPLED) & ((shared_left & (p.x < edges.x)) | (shared_right & (p.x >= edges.y)))) {
         return 0.0;
     }
     let below_top = trapezoid_edge_distance(p, edges.xz, edges.yw, bottom.z, 1.0);
@@ -1513,7 +1523,7 @@ fn band_position(
     let inner = record.arc_geometry.z * scale;
     let outer = record.arc_geometry.w * scale;
     let mid = (outer + inner) * 0.5;
-    let margin = BAND_MARGIN;
+    let margin = shape_edge_margin();
     let ring_half = max((outer - inner) * 0.5, 0.0) + margin;
     if (segments == 1u) {
         let half_width = mid * trig.z + ring_half;
@@ -1969,9 +1979,26 @@ fn shape_record_coverage(rect_pos: vec2<f32>, turned: bool) -> f32 {
         return 1.0;
     }
 
-    if (SHAPE_BANDS & !turned) {
-        if (rect_pos.x < frag.rect.x || rect_pos.x > frag.rect.x + frag.rect.z ||
-            rect_pos.y < frag.rect.y || rect_pos.y > frag.rect.y + frag.rect.w) {
+    if ((SHAPE_BANDS | SHAPE_MULTISAMPLED) & !turned) {
+        // Unturned quad shapes are unpadded on single-sampled targets, where
+        // rasterization uses the top-left fill rule `[left, right) x [top, bottom)`.
+        // Padded multisampled quads apply the same half-open bounds so half-integer
+        // right/bottom edges match single-sampled captures pixel for pixel.
+        let exclusive_far = SHAPE_MULTISAMPLED
+            & (!DRAWS_ARCS | (shape_kind != SHAPE_KIND_ARC))
+            & (!DRAWS_LINES | (shape_kind != SHAPE_KIND_LINE));
+        let past_right = select(
+            rect_pos.x > frag.rect.x + frag.rect.z,
+            rect_pos.x >= frag.rect.x + frag.rect.z,
+            exclusive_far,
+        );
+        let past_bottom = select(
+            rect_pos.y > frag.rect.y + frag.rect.w,
+            rect_pos.y >= frag.rect.y + frag.rect.w,
+            exclusive_far,
+        );
+        if (rect_pos.x < frag.rect.x || past_right ||
+            rect_pos.y < frag.rect.y || past_bottom) {
             discard;
         }
     }
@@ -2113,7 +2140,10 @@ fn slice_coverage(fragment_position: vec2<f32>, edges: vec4<f32>, bottom: vec4<f
         return 1.0;
     }
     let open = select(0u, 1u, bottom.z < 0.0) | select(0u, 2u, bottom.w < 0.0);
-    if ((open == 0u) & (p.y >= max(edges.z, edges.w) + 0.5) & (p.y <= min(bottom.x, bottom.y) - 0.5)) {
+    if ((open == 0u)
+        & (!SHAPE_MULTISAMPLED | ((p.x >= edges.x) & (p.x < edges.y)))
+        & (p.y >= max(edges.z, edges.w) + 0.5)
+        & (p.y <= min(bottom.x, bottom.y) - 0.5)) {
         return 1.0;
     }
     let coverage = trapezoid_coverage(p, edges, vec4<f32>(bottom.xy, abs(bottom.zw)), open, false);

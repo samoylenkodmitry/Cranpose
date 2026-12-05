@@ -36,11 +36,12 @@ pub enum AtlasViewportBounds {
     WithinTarget,
 }
 
-// Viewport limits configured on `WgpuRenderer` before `init_gpu`.
+// Surface and atlas configuration set on `WgpuRenderer` before `init_gpu`.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct AtlasViewportConfig {
     pub(crate) max_viewport_dims: Option<[u32; 2]>,
     pub(crate) bounds: Option<AtlasViewportBounds>,
+    pub(crate) surface_samples: Option<u32>,
 }
 
 // What a `GpuRenderer` is built from. It crosses to the present thread
@@ -51,6 +52,7 @@ pub(crate) struct GpuRendererInit {
     pub(crate) renderer_epoch: u64,
     pub(crate) pipeline_compilation: crate::pipeline_compiler::PipelineCompilation,
     pub(crate) device_errors: Arc<crate::device_error_sentry::DeviceErrorSentry>,
+    pub(crate) surface_samples: u32,
 }
 
 impl GpuTarget {
@@ -84,6 +86,10 @@ impl GpuTarget {
         } else {
             pipeline_compilation
         };
+        let surface_samples = atlas_viewport
+            .surface_samples
+            .unwrap_or_else(|| crate::host_gl::default_framebuffer_samples(&self.device))
+            .max(1);
         GpuRendererInit {
             device_errors: crate::device_error_sentry::DeviceErrorSentry::watching(
                 &self.device,
@@ -93,7 +99,33 @@ impl GpuTarget {
             atlas_viewport,
             renderer_epoch,
             pipeline_compilation,
+            surface_samples,
         }
+    }
+}
+
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "pre-init target configuration belongs alongside GpuTarget"
+)]
+impl crate::WgpuRenderer {
+    /// Bounds layer-surface atlas viewports on later `init_gpu` calls to at
+    /// most `max_viewport_dims`, intersected with the device's own limits.
+    pub fn set_max_viewport_dims(&mut self, max_viewport_dims: Option<[u32; 2]>) {
+        self.atlas_viewport.max_viewport_dims = max_viewport_dims;
+    }
+
+    /// Chooses whether layer-surface atlas passes on later `init_gpu` calls
+    /// may set a viewport larger than the atlas attachment.
+    pub fn set_atlas_viewport_bounds(&mut self, bounds: Option<AtlasViewportBounds>) {
+        self.atlas_viewport.bounds = bounds;
+    }
+
+    /// Sets the sample count of the presentable surface for later `init_gpu`
+    /// calls; `None` queries the backend's default framebuffer (`1` outside
+    /// WebGL2).
+    pub fn set_surface_samples(&mut self, samples: Option<u32>) {
+        self.atlas_viewport.surface_samples = samples;
     }
 }
 

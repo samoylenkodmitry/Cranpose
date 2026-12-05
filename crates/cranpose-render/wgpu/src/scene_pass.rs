@@ -464,6 +464,8 @@ pub(crate) struct SurfaceShading<'m> {
     pub(crate) backdrop_region: [f32; 4],
     /// The light and the window of the space the surface is in.
     pub(crate) space: SpaceShading,
+    // Viewport origin within the render attachment for cropped direct-page scenes.
+    pub(crate) viewport_origin: (u32, u32),
 }
 
 /// The light on a space's surfaces, in the scene, and for a portal's space

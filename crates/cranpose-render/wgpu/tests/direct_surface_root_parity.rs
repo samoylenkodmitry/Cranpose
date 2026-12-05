@@ -188,3 +188,48 @@ fn a_frame_whose_backdrop_reads_the_page_composes_beside_an_image_it_cannot_samp
         "the unsampled image takes the output conversion pass"
     );
 }
+
+#[test]
+fn multisampled_cleared_surface_converts_instead_of_blitting_into_samples() {
+    for samples in [2u32, 4, 8] {
+        let Some((_lock, mut shell)) = support::app_shell_for(
+            PlainCardsPage,
+            FRAME_WIDTH,
+            FRAME_HEIGHT,
+            wgpu::TextureFormat::Rgba8Unorm,
+            |renderer| renderer.set_surface_samples(Some(samples)),
+        ) else {
+            return;
+        };
+        let captured = shell
+            .renderer()
+            .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
+            .expect("capture should succeed");
+        let device = shell.renderer().try_device().expect("device").clone();
+        let queue = shell
+            .renderer()
+            .try_queue_for_tests()
+            .expect("queue")
+            .clone();
+        let (texture, view) = support::render_target(
+            &device,
+            FRAME_WIDTH,
+            FRAME_HEIGHT,
+            wgpu::TextureFormat::Rgba8Unorm,
+            SAMPLED,
+        );
+        for _ in 0..3 {
+            shell
+                .renderer()
+                .render_cleared_image_for_tests(&texture, &view)
+                .expect("cleared multisampled render should succeed");
+        }
+        assert_eq!(shell.renderer().device_error_count_for_tests(), 0);
+        support::assert_same_bytes(
+            &format!("cleared {samples}x surface vs captured"),
+            FRAME_WIDTH,
+            &read_texture(&device, &queue, &texture),
+            &captured.pixels,
+        );
+    }
+}

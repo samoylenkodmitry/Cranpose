@@ -240,11 +240,7 @@ impl GpuRenderer {
             self.shadow_transient(frame, "Shadow Source", width, height)
         };
         let offset = [bounds.x, bounds.y];
-        let target = PassTarget {
-            view: &source.view,
-            width,
-            height,
-        };
+        let target = PassTarget::single_sampled(&source.view, width, height);
         let scene = shadow_scene(
             shadow.shapes.as_ref(),
             &shadow.texts,

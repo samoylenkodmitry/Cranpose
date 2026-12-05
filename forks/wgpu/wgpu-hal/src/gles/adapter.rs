@@ -992,6 +992,7 @@ impl super::Adapter {
                     shading_language_version,
                     next_shader_id: Default::default(),
                     unread_links: Default::default(),
+                    completed_links: Default::default(),
                     program_cache: Default::default(),
                     es: es_ver.is_some(),
                     max_msaa_samples: max_samples,
@@ -1150,10 +1151,20 @@ impl crate::Adapter for super::Adapter {
             None
         };
 
+        #[cfg(webgl)]
+        let default_framebuffer_samples = unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.get_parameter_i32(glow::SAMPLES).max(0) as u32
+        };
+        #[cfg(not(webgl))]
+        let default_framebuffer_samples = 0;
+
         Ok(crate::OpenDevice {
             device: super::Device {
                 shared: Arc::clone(&self.shared),
                 main_vao,
+                #[cfg(webgl)]
+                default_framebuffer_samples,
                 #[cfg(all(native, feature = "renderdoc"))]
                 render_doc: Default::default(),
                 counters: Default::default(),
@@ -1171,6 +1182,8 @@ impl crate::Adapter for super::Adapter {
                 draw_buffer_count: AtomicU8::new(1),
                 current_index_buffer: Mutex::new(None),
                 gl_state: Mutex::new(Default::default()),
+                default_framebuffer_samples,
+                canvas_resolve_rbo: Mutex::new(None),
             },
         })
     }

@@ -49,6 +49,7 @@ fn key(segment: RecordSegment) -> ShapePipelineKey {
         variant: variant(segment, false),
         turns: ShapeTurns::None,
         depth: ShapeDepth::Off,
+        multisampled: false,
     }
 }
 
@@ -129,7 +130,11 @@ fn vertex_shading_requires_an_aligned_placement_and_viewport_without_turns() {
                     RunTier::Arena,
                     ShapeAblation::default(),
                     turns,
-                    (PassDepth::Off, SegmentClip::Untested),
+                    (
+                        PassDepth::Off,
+                        SegmentClip::Untested,
+                        crate::draw_pass::TargetSamples::Single,
+                    ),
                     viewport,
                 );
                 let vertex = snapped && offset[0].fract() == 0.0 && turns == ShapeTurns::None;

@@ -207,7 +207,7 @@ fn shadow_visibility_soft_pair(
 }
 
 fn shadow_visibility_soft(position: vec3<f32>, pixel: vec2<f32>, depth_slope: vec2<f32>) -> f32 {
-    return shadow_visibility_soft_pair(position, pixel, depth_slope).x;
+    return shadow_visibility_soft_pair(position, pixel - mesh.shadow.zw, depth_slope).x;
 }
 
 // Unwrapped normalized log-depth in [0.01, 1.0]; 0.0 is reserved for cleared mask texels.
@@ -229,9 +229,10 @@ fn shadow_visibility_half(
     clip_z: f32,
     depth_slope: vec2<f32>,
 ) -> f32 {
+    let local_pixel = pixel - mesh.shadow.zw;
     let full_dims = max(mesh.glass.zw, vec2<f32>(1.0));
     let mask_dims = vec2<i32>(textureDimensions(shadow_mask));
-    let tc = pixel * (vec2<f32>(mask_dims) / full_dims) - vec2<f32>(0.5);
+    let tc = local_pixel * (vec2<f32>(mask_dims) / full_dims) - vec2<f32>(0.5);
     let p0 = vec2<i32>(floor(tc));
     let f = tc - vec2<f32>(p0);
     let lim = mask_dims - vec2<i32>(1);
@@ -248,7 +249,7 @@ fn shadow_visibility_half(
         v += t.r * (wx * wy);
     }
     if (bad | ((v > 0.002) & (v < 0.06))) {
-        return shadow_visibility_soft(light_position, pixel, depth_slope);
+        return shadow_visibility_soft_pair(light_position, local_pixel, depth_slope).x;
     }
     return v;
 }

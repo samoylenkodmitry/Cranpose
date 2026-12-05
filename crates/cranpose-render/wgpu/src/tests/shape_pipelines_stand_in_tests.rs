@@ -41,6 +41,7 @@ fn fill(tier: RunTier, gradient: bool) -> ShapePipelineKey {
         ),
         turns: ShapeTurns::None,
         depth: ShapeDepth::Off,
+        multisampled: false,
     }
 }
 

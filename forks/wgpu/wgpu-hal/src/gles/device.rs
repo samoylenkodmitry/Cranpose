@@ -187,8 +187,12 @@ impl super::Device {
     /// linking on background threads are left unread instead of blocking the
     /// caller, and counted in [`crate::ProgramLinks::linking`].
     pub fn read_program_links(&self) -> crate::ProgramLinks {
+        let mut progress = crate::ProgramLinks {
+            read: self.shared.completed_links.swap(0, Ordering::AcqRel),
+            linking: 0,
+        };
         if self.shared.unread_links.load(Ordering::Relaxed) == 0 {
-            return crate::ProgramLinks::default();
+            return progress;
         }
         let mode = if self.has_parallel_shader_compile() {
             LinkReadMode::NonBlocking
@@ -196,7 +200,6 @@ impl super::Device {
             LinkReadMode::Blocking
         };
         let gl = &self.shared.context.lock();
-        let mut progress = crate::ProgramLinks::default();
         for program in self.shared.program_cache.lock().values().flatten() {
             // SAFETY: the context is current while `gl` holds its lock.
             match unsafe { program.try_read_link(gl, &self.shared.unread_links, mode) } {
@@ -224,12 +227,15 @@ impl super::Device {
         }
         let gl = &self.shared.context.lock();
         // SAFETY: the context is current while `gl` holds its lock.
-        unsafe {
+        let status = unsafe {
             pipeline
                 .inner
                 .try_read_link(gl, &self.shared.unread_links, LinkReadMode::NonBlocking)
-                != LinkStatus::Linking
+        };
+        if status == LinkStatus::JustFinished {
+            self.shared.completed_links.fetch_add(1, Ordering::AcqRel);
         }
+        status != LinkStatus::Linking
     }
 
     /// Result of `gl.get_parameter_i32_slice(glow::MAX_VIEWPORT_DIMS, ...)`,
@@ -914,11 +920,13 @@ impl super::PipelineInner {
         &self,
         gl: &glow::Context,
         unread: &AtomicUsize,
+        completed: &AtomicUsize,
     ) -> MutexGuard<'_, super::ProgramLink> {
         let mut link = self.link.lock();
         if let Some(pending) = link.pending.take() {
             unread.fetch_sub(1, Ordering::Relaxed);
             link.linked = Some(Arc::new(unsafe { pending.finish(gl, self.program) }));
+            completed.fetch_add(1, Ordering::AcqRel);
         }
         link
     }
@@ -928,8 +936,9 @@ impl super::PipelineInner {
         &self,
         gl: &glow::Context,
         unread: &AtomicUsize,
+        completed: &AtomicUsize,
     ) -> Arc<super::LinkedProgram> {
-        unsafe { self.read_link(gl, unread) }
+        unsafe { self.read_link(gl, unread, completed) }
             .linked
             .clone()
             .unwrap_or_default()

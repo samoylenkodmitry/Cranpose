@@ -454,15 +454,18 @@ pub(super) fn draw_translucent_soft(
 fn set_half_scissor(
     pass: &mut wgpu::RenderPass<'_>,
     sc: (u32, u32, u32, u32),
+    origin: (u32, u32),
     (hw, hh): (u32, u32),
 ) -> bool {
     if sc.2 == 0 || sc.3 == 0 {
         return false;
     }
-    let x = (sc.0 / 2).min(hw.saturating_sub(1));
-    let y = (sc.1 / 2).min(hh.saturating_sub(1));
-    let right = (sc.0 + sc.2).div_ceil(2).min(hw);
-    let bottom = (sc.1 + sc.3).div_ceil(2).min(hh);
+    let sx = sc.0.saturating_sub(origin.0);
+    let sy = sc.1.saturating_sub(origin.1);
+    let x = (sx / 2).min(hw.saturating_sub(1));
+    let y = (sy / 2).min(hh.saturating_sub(1));
+    let right = (sx + sc.2).div_ceil(2).min(hw);
+    let bottom = (sy + sc.3).div_ceil(2).min(hh);
     let w = right.saturating_sub(x).min(hw.saturating_sub(x));
     let h = bottom.saturating_sub(y).min(hh.saturating_sub(y));
     if w == 0 || h == 0 {
@@ -572,7 +575,7 @@ fn prepare_masked_soft_shadow(
 pub(super) fn prepare_pass_shadow_groups<'r, C: FrameCommandRecorder>(
     recorder: &mut C,
     renderer: &'r GpuRenderer,
-    shadow: StepShadow,
+    (shadow, viewport_origin): (StepShadow, (u32, u32)),
     draws: &[PreparedSurface<'_>],
     soft_plans: &[SoftSurfacePlan<'_>],
 ) -> (&'r wgpu::BindGroup, Option<&'r wgpu::BindGroup>) {
@@ -580,7 +583,14 @@ pub(super) fn prepare_pass_shadow_groups<'r, C: FrameCommandRecorder>(
         (Some(mask_size), Some(map))
             if soft_plans.iter().any(|plan| plan.writes_opaque_depth()) =>
         {
-            encode_half_shadow_mask(recorder, renderer, map, mask_size, draws, soft_plans);
+            encode_half_shadow_mask(
+                recorder,
+                renderer,
+                map,
+                (mask_size, viewport_origin),
+                draws,
+                soft_plans,
+            );
             map.half_mask(mask_size).map(|mask| &mask.scene_group)
         }
         _ => None,
@@ -651,7 +661,7 @@ fn encode_half_shadow_mask<C: FrameCommandRecorder>(
     recorder: &mut C,
     renderer: &GpuRenderer,
     map: &ShadowMap,
-    mask_size: (u32, u32),
+    (mask_size, viewport_origin): ((u32, u32), (u32, u32)),
     draws: &[PreparedSurface<'_>],
     soft_plans: &[SoftSurfacePlan<'_>],
 ) {
@@ -696,20 +706,22 @@ fn encode_half_shadow_mask<C: FrameCommandRecorder>(
         ..Default::default()
     });
     mask_pass.set_bind_group(2, &map.group, &[]);
-    mask_pass.set_pipeline(depth_pipe);
-    for draw in opaque_prepass_draws(draws, soft_plans) {
-        if set_half_scissor(&mut mask_pass, draw.scissor, half_mask.size) {
-            draw.bind(&mut mask_pass, (device, effects), None);
-            mask_pass.draw_indexed(0..draw.buffers.index_count, 0, 0..1);
+    let draw_stage = |mask_pass: &mut wgpu::RenderPass<'_>,
+                      pipeline: &wgpu::RenderPipeline,
+                      items: &mut dyn Iterator<Item = &PreparedSurface<'_>>| {
+        mask_pass.set_pipeline(pipeline);
+        for draw in items {
+            if set_half_scissor(mask_pass, draw.scissor, viewport_origin, half_mask.size) {
+                draw.bind(mask_pass, (device, effects), None);
+                mask_pass.draw_indexed(0..draw.buffers.index_count, 0, 0..1);
+            }
         }
-    }
-    mask_pass.set_pipeline(mask_pipe);
-    for (draw, plan) in draws.iter().zip(soft_plans.iter().copied()) {
-        if plan.writes_opaque_depth()
-            && set_half_scissor(&mut mask_pass, draw.scissor, half_mask.size)
-        {
-            draw.bind(&mut mask_pass, (device, effects), None);
-            mask_pass.draw_indexed(0..draw.buffers.index_count, 0, 0..1);
-        }
-    }
+    };
+    let mut prepass_items = opaque_prepass_draws(draws, soft_plans);
+    draw_stage(&mut mask_pass, depth_pipe, &mut prepass_items);
+    let mut mask_items = draws
+        .iter()
+        .zip(soft_plans.iter().copied())
+        .filter_map(|(draw, plan)| plan.writes_opaque_depth().then_some(draw));
+    draw_stage(&mut mask_pass, mask_pipe, &mut mask_items);
 }

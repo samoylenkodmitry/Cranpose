@@ -340,6 +340,19 @@ jobs:
           path: ${{ runner.temp }}/webgl-smoke
           retention-days: 3
 
+      - name: Check antialiased WebGL2 default framebuffer parity
+        id: webgl_msaa
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        run: just web-webgl-msaa-check "$RUNNER_TEMP/web-demo" "$RUNNER_TEMP/webgl-msaa"
+
+      - name: Keep the WebGL2 MSAA parity screenshots and report
+        if: ${{ failure() && steps.webgl_msaa.conclusion == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: webgl-msaa
+          path: ${{ runner.temp }}/webgl-msaa
+          retention-days: 3
+
       - name: Play the Music tab of the web demo
         id: music
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}

@@ -25,3 +25,20 @@ pub(crate) fn on_host_gl_context(device: &wgpu::Device) -> bool {
 pub(crate) fn on_host_gl_context(_device: &wgpu::Device) -> bool {
     false
 }
+
+// Actual sample count backed by the WebGL2 canvas default framebuffer (`1` when single-sampled).
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub(crate) fn default_framebuffer_samples(device: &wgpu::Device) -> u32 {
+    #[expect(
+        unsafe_code,
+        reason = "wgpu hands out its GL device only through as_hal"
+    )]
+    // SAFETY: the WebGL2 device is only asked for its cached default framebuffer sample count.
+    let device = unsafe { device.as_hal::<wgpu::hal::api::Gles>() };
+    device.map_or(1, |device| device.default_framebuffer_samples().max(1))
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub(crate) fn default_framebuffer_samples(_device: &wgpu::Device) -> u32 {
+    1
+}

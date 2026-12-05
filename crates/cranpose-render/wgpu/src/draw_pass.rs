@@ -39,7 +39,7 @@ use op_items::{OpItems, Texts, merge_items, segment_viewport_rect};
 mod op_bounds;
 pub(crate) use op_bounds::{op_draw_bounds, op_is_visible_in_rect};
 mod pass_target;
-pub(crate) use pass_target::PassTarget;
+pub(crate) use pass_target::{PassTarget, TargetSamples};
 mod pass_segment;
 use pass_segment::joins_members;
 pub(crate) use pass_segment::{FirstRun, PassSegment, SegmentLayout};
@@ -790,7 +790,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 draw,
                 (space, &mut self.clip_scissor),
                 &window,
-                (self.depth, self.depth_keys.as_mut()),
+                (self.depth, self.target.samples, self.depth_keys.as_mut()),
                 (&mut self.arena_draws, &mut self.pipelines),
             );
             renderer.mesh_store_run(
@@ -833,12 +833,12 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             self.cut_paint(renderer, run.binding, open);
         }
         self.chunk_clip = clip.paint;
-        let segment_clip = clip.tested;
         let at = ArenaPlacement {
             space: run.space(),
             shift: run.shift,
             mixed_turns: self.mixed_turns,
             depth: self.depth,
+            samples: self.target.samples,
         };
         while from < total {
             if self
@@ -856,7 +856,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 draw,
                 from..total,
                 (at, self.depth_seq - self.chunk_base),
-                segment_clip,
+                clip.tested,
                 (&mut self.pipelines, self.depth_keys.as_mut()),
             );
             if taken == 0 {

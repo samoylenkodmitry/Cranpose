@@ -38,6 +38,7 @@ fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
         renderer_epoch: 0,
         pipeline_compilation: crate::PipelineCompilation::Inline,
         device_errors,
+        surface_samples: 1,
     });
     (lock, renderer)
 }
@@ -695,11 +696,7 @@ fn draw_scenes(renderer: &mut GpuRenderer, scenes: &[&CompositorScene]) -> (Vec<
             };
             renderer.encode_pass(
                 recorder,
-                PassTarget {
-                    view: &view,
-                    width: 128,
-                    height: 32,
-                },
+                PassTarget::single_sampled(&view, 128, 32),
                 (segments, SegmentLayout::Stacked),
                 load,
                 "Batched text test",

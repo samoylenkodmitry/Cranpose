@@ -400,11 +400,7 @@ impl Page {
     }
 
     fn pass_target(&self) -> PassTarget<'_> {
-        PassTarget {
-            view: &self.texture.view,
-            width: self.texture.width,
-            height: self.texture.height,
-        }
+        PassTarget::of(&self.texture)
     }
 
     fn rect(&self) -> DeviceRect {
@@ -497,9 +493,9 @@ struct LayerPass<'a> {
     resolved: Vec<Option<Resolved>>,
     in_place_allowed: bool,
     in_place: Vec<usize>,
-    /// The mesh surfaces of a scene rendered and waiting for the scene's
-    /// pass.
+    // Mesh surfaces waiting for their scene pass, and whether a scene already drew here.
     meshes: Vec<scene_surfaces::PendingMesh>,
+    prior_scene: crate::direct_surface::PriorScene,
 }
 
 const LAYER_PASS_LABELS: [&str; 6] = [
@@ -2654,6 +2650,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             in_place_allowed: !layer.contains_backdrop() && scene.effect_layers.is_empty(),
             in_place: Vec::new(),
             meshes: Vec::new(),
+            prior_scene: crate::direct_surface::PriorScene::None,
         };
         let window = pass.window();
         let capture_bounds = pass.capture_bounds();
@@ -3777,11 +3774,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             .iter()
             .map(|region| pass.ops_below(region.z))
             .collect();
-        let target = PassTarget {
-            view: &texture.view,
-            width: texture.width,
-            height: texture.height,
-        };
+        let target = PassTarget::of(texture);
         let own_segments: Vec<Option<PassSegment<'_>>> = regions
             .iter()
             .zip(&fixups)
@@ -3931,11 +3924,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             transform: SegmentTransform::IDENTITY,
             scale,
         };
-        let target = PassTarget {
-            view: &texture.view,
-            width,
-            height,
-        };
+        let target = PassTarget::single_sampled(&texture.view, width, height);
         self.renderer.encode_pass(
             self.recorder,
             target,

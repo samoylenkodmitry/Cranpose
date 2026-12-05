@@ -103,6 +103,7 @@ pub(crate) struct RendererPipelines {
     pub(super) device: Arc<wgpu::Device>,
     pub(crate) composition_format: wgpu::TextureFormat,
     pub(crate) adapter_backend: wgpu::Backend,
+    pub(crate) surface_samples: u32,
     pub(crate) pipeline_cache: Option<wgpu::PipelineCache>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) _pipeline_cache_watcher: Option<crate::pipeline_disk_cache::PersistWatcher>,

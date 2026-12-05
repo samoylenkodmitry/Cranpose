@@ -15,15 +15,13 @@ use cranpose_ui_graphics::{
 };
 
 use super::{
-    CompositeSource, DeviceRect, Event, FrameExecutor, LayerPass, SurfacePlan, SurfaceRender,
-    composites_nothing, draws_nothing,
+    DeviceRect, Event, FrameExecutor, LayerPass, SurfacePlan, SurfaceRender, composites_nothing,
+    draws_nothing,
 };
 use crate::{
     collect::{ChildLayer, MeshChild, SceneDraw},
-    draw_pass::SourceContent,
     frame_graph::{FrameCommandRecorder, UploadAllocatorId},
     offscreen::OffscreenTarget,
-    pending_pipelines::RetainedPixels,
     scene_pass::{
         SceneMeshBuffers, ScenePage, ScenePipeline, ShadedVariant, SoftShadowMode, SpaceShading,
         SurfaceShading, VolumeVariant, scene_scissor, scene_shaded_uniform_spec,
@@ -250,30 +248,6 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         Ok(())
     }
 
-    // One cached 1x1 white texel for shaded meshes whose node draws nothing.
-    fn solid_white_surface(&mut self) -> SurfaceRender {
-        let renderer = &*self.renderer;
-        let (texture, stats) = renderer
-            .scene_pass
-            .solid
-            .white(&renderer.device, &renderer.queue);
-        renderer.frame_stats.record_command_stats(stats);
-        solid_texel_render(texture)
-    }
-
-    // One cached 1x1 texel of `rgba`, or `None` when the cache already holds
-    // its bound of colours used in this frame.
-    fn try_solid_surface(&mut self, rgba: [u8; 4]) -> Option<SurfaceRender> {
-        let renderer = &*self.renderer;
-        let (texture, stats) =
-            renderer
-                .scene_pass
-                .solid
-                .solid(&renderer.device, &renderer.queue, rgba)?;
-        renderer.frame_stats.record_command_stats(stats);
-        Some(solid_texel_render(texture))
-    }
-
     /// Draws the held surfaces before `event`, unless it is another surface
     /// of their scene.
     pub(super) fn end_scene_before(
@@ -315,6 +289,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let mut meshes = std::mem::take(&mut pass.meshes);
         meshes.sort_by(|a, b| b.depth.total_cmp(&a.depth));
         let drew = self.encode_scene_pass(pass, &meshes, (first_z, into_page))?;
+        if drew {
+            pass.prior_scene = crate::direct_surface::PriorScene::Drawn;
+        }
         if into_page {
             if drew {
                 pass.load_op = None;
@@ -339,7 +316,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return Ok(false);
         };
         let scene = Arc::clone(&first.mesh.scene);
-        let Some(target) = self.scene_target(pass, &scene, (first_z, into_page)) else {
+        let Some(target) = self.scene_target(pass, &scene, meshes, (first_z, into_page)) else {
             return Ok(false);
         };
         let full_page = ScenePage {
@@ -367,7 +344,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             };
         let mut draws = Vec::with_capacity(meshes.len());
         for held in meshes {
-            let shown = (page, eye, light_projection, backdrop_region);
+            let shown = (
+                page,
+                target.viewport_origin,
+                eye,
+                light_projection,
+                backdrop_region,
+            );
             if let Some(draw) = self.prepare_surface(held, shown) {
                 draws.push(draw);
             }
@@ -383,7 +366,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             HostDepth::None
         };
         let (step_shadow, opaque, shaded) = shadow_steps(shadow_kind, host_depth);
-        let windows = self.prepare_windows(&draws, (&scene, page, eye));
+        let windows = self.prepare_windows(
+            &draws,
+            (&scene, page, target.viewport_origin, target.samples, eye),
+        );
         let Some(backdrop) = backdrop else {
             let steps = colour_pass_steps(opaque, shaded, PortalPass::Colour { glow: true });
             let drawn = self.encode_steps(
@@ -592,8 +578,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         } else {
             Vec::new()
         };
-        let (base_shadow_group, mask_group) =
-            prepare_pass_shadow_groups(self.recorder, renderer, shadow, draws, &soft_plans);
+        let (base_shadow_group, mask_group) = prepare_pass_shadow_groups(
+            self.recorder,
+            renderer,
+            (shadow, target.viewport_origin),
+            draws,
+            &soft_plans,
+        );
         let effects = &renderer.effect_renderer;
         let device = &renderer.device;
         let backdrop = backdrop.map(|texture| {
@@ -607,6 +598,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let mut render_pass = self
             .recorder
             .begin_scene_pass("Scene Surfaces", colour, depth);
+        if let Some((x, y, width, height)) = target.viewport() {
+            render_pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
+        }
         render_pass.set_bind_group(2, base_shadow_group, &[]);
         if let Some(mask_group) = mask_group {
             drew = encode_masked_scene_steps(
@@ -692,12 +686,19 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn prepare_surface<'m>(
         &mut self,
         held: &'m PendingMesh,
-        (page, eye, light_projection, backdrop_region): (ScenePage, Vec3, Option<Mat4>, [f32; 4]),
+        (page, viewport_origin, eye, light_projection, backdrop_region): (
+            ScenePage,
+            (u32, u32),
+            Vec3,
+            Option<Mat4>,
+            [f32; 4],
+        ),
     ) -> Option<PreparedSurface<'m>> {
         let scene = &held.mesh.scene;
         let surface = &held.mesh.surface;
         let phase = ScenePhase::of(&held.mesh);
-        let scissor = scene_scissor(scene, held.clip, page)?;
+        let (sx, sy, sw, sh) = scene_scissor(scene, held.clip, page)?;
+        let scissor = (sx + viewport_origin.0, sy + viewport_origin.1, sw, sh);
         let layout = self.renderer.scene_uniform_layout();
         let space = space_shading(&held.mesh);
         let uniform = match &surface.material {
@@ -728,6 +729,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                         light_projection: light_projection.filter(|_| held.mesh.seen == 0),
                         backdrop_region,
                         space,
+                        viewport_origin,
                     },
                     (page, eye),
                 )?;
@@ -974,23 +976,4 @@ fn encode_scene_step(
         (device, backdrop),
     );
     true
-}
-
-fn solid_texel_render(texture: Rc<OffscreenTarget>) -> SurfaceRender {
-    SurfaceRender {
-        source: CompositeSource {
-            texture,
-            content: SourceContent::Transient,
-        },
-        rect: DeviceRect {
-            x: 0.0,
-            y: 0.0,
-            width: 1.0,
-            height: 1.0,
-        },
-        scale: 1.0,
-        grid_dest: None,
-        region: None,
-        pixels: RetainedPixels::Final,
-    }
 }

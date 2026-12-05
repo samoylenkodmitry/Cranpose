@@ -45,6 +45,7 @@ fn arena_key(segment: &RecordSegment) -> crate::render::ShapePipelineKey {
         ),
         turns: crate::render::ShapeTurns::None,
         depth: crate::render::ShapeDepth::Off,
+        multisampled: false,
     }
 }
 

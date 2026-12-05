@@ -8,3 +8,4 @@ pub mod pressed_state_repro;
 pub mod scroll_repro;
 pub mod surface_prefix_repro;
 pub mod text_wrap_repro;
+pub mod webgl_msaa_parity;

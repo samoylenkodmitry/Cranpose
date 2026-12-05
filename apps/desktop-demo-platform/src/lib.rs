@@ -108,8 +108,11 @@ pub async fn run_app(
     log::info!("Initializing Cranpose app");
 
     let accessibility_robot = initial_tab.as_deref() == Some("accessibility_robot");
+    let webgl_msaa_case = initial_tab
+        .as_deref()
+        .and_then(desktop_demo::test_screens::webgl_msaa_parity::WebglMsaaCase::from_tab_name);
     let mut launcher = create_app();
-    let startup = if accessibility_robot {
+    let startup = if accessibility_robot || webgl_msaa_case.is_some() {
         launcher = launcher
             .with_fps_counter(false)
             .with_frame_pacing_controls(false);
@@ -173,10 +176,15 @@ pub async fn run_app(
     };
 
     launcher
-        .run_web("cranpose-canvas", move || match startup {
-            Some(startup) => desktop_demo::app::combined_app_with_startup(startup),
-            None => {
-                desktop_demo::test_screens::accessibility_robot::AccessibilityRobotScreen();
+        .run_web("cranpose-canvas", move || {
+            match (startup, webgl_msaa_case) {
+                (Some(startup), _) => desktop_demo::app::combined_app_with_startup(startup),
+                (None, Some(case)) => {
+                    desktop_demo::test_screens::webgl_msaa_parity::WebglMsaaParityScreen(case);
+                }
+                (None, None) => {
+                    desktop_demo::test_screens::accessibility_robot::AccessibilityRobotScreen();
+                }
             }
         })
         .await

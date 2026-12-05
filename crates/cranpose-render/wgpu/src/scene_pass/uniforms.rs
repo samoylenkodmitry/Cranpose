@@ -158,7 +158,12 @@ pub(crate) fn surface_uniforms(
             f32::from(u8::from(surface.edges == TextureEdges::Outline)),
             0.0,
         ],
-        shadow: [1.0 / SHADOW_MAP_SIZE as f32, SHADOW_DEPTH_BIAS, 0.0, 0.0],
+        shadow: [
+            1.0 / SHADOW_MAP_SIZE as f32,
+            SHADOW_DEPTH_BIAS,
+            surface.viewport_origin.0 as f32,
+            surface.viewport_origin.1 as f32,
+        ],
         shadow_soft: penumbra_scale(scene, surface.light_projection),
         glass: [
             glass.map_or(1.0, |glass| 1.0 / glass.index.max(1.0)),

@@ -1042,6 +1042,11 @@ web-webgpu-smoke site output:
 web-webgl-smoke site output:
     python3 scripts/a11y/web_robot.py --check webgl --site {{quote(site)}} --output {{quote(output)}}
 
+# Pixel parity for the antialiased WebGL2 default framebuffer against
+# single-sampled WebGL2 and CPU output across 2D, 3D, glass, and copies.
+web-webgl-msaa-check site output:
+    python3 scripts/a11y/web_robot.py --check webgl-msaa --site {{quote(site)}} --output {{quote(output)}}
+
 # Press Play on the Music tab of a packaged web demo in headless Chrome, muted,
 # and check the page schedules the piece through Web Audio.
 web-music-check site output:
@@ -1091,6 +1096,7 @@ web-backends: web
     apps/desktop-demo/package-web.sh "$run/site"
     just web-webgpu-smoke "$run/site" "$run/webgpu"
     just web-webgl-smoke "$run/site" "$run/webgl"
+    just web-webgl-msaa-check "$run/site" "$run/webgl-msaa"
     just web-music-check "$run/site" "$run/music"
     just web-touch-scroll-check "$run/site" "$run/touch-scroll"
     just web-boot-check "$run/site" "$run/boot"

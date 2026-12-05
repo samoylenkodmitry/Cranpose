@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     ablation::ShapeAblation,
+    draw_pass::TargetSamples,
     geometry::SegmentTransform,
     record_columns::record_vertex_layouts,
     run_store::RunBufferMode,
@@ -332,6 +333,7 @@ pub(crate) struct ShapePipelineKey {
     pub(crate) variant: ShapeVariant,
     pub(crate) turns: ShapeTurns,
     pub(crate) depth: ShapeDepth,
+    pub(crate) multisampled: bool,
 }
 
 /// Packs a key's fields into a number, low bit first.
@@ -384,7 +386,7 @@ impl KeyReader {
 }
 
 impl ShapePipelineKey {
-    pub(crate) const DISK_LAYOUT: [u8; 8] = *b"CPKEY003";
+    pub(crate) const DISK_LAYOUT: [u8; 8] = *b"CPKEY004";
 
     pub(crate) fn may_draw_segment(&self, segment: &RecordSegment) -> bool {
         if supported_blend_mode(segment.blend) != self.blend_mode {
@@ -423,6 +425,7 @@ impl ShapePipelineKey {
         },
         turns: ShapeTurns::None,
         depth: ShapeDepth::Off,
+        multisampled: false,
     };
 
     /// The key as a number a later launch reads back with
@@ -463,6 +466,7 @@ impl ShapePipelineKey {
             },
             2,
         );
+        bits.put(u64::from(self.multisampled), 1);
         bits.bits
     }
 
@@ -504,6 +508,7 @@ impl ShapePipelineKey {
             2 => ShapeDepth::Interior,
             _ => return None,
         };
+        let multisampled = bits.take_flag();
         (bits.0 == 0).then_some(Self {
             blend_mode,
             tier,
@@ -518,6 +523,7 @@ impl ShapePipelineKey {
             },
             turns,
             depth,
+            multisampled,
         })
     }
 
@@ -529,6 +535,7 @@ impl ShapePipelineKey {
             variant: ShapeVariant::GENERAL,
             turns: ShapeTurns::None,
             depth: ShapeDepth::Off,
+            multisampled: false,
         }
     }
 
@@ -541,6 +548,7 @@ impl ShapePipelineKey {
     /// and draws of different variants lay their interiors down together.
     pub(crate) fn interior(self) -> Option<Self> {
         (self.depth == ShapeDepth::Tested
+            && !self.multisampled
             && self.blend_mode == BlendMode::SrcOver
             && !self.variant.ablation.material
             && !self.variant.ablation.fill)
@@ -588,6 +596,7 @@ impl ShapePipelineKey {
             variant,
             turns,
             depth,
+            multisampled,
             ..
         } = self;
         let constants = [
@@ -611,6 +620,7 @@ impl ShapePipelineKey {
             ("SHAPE_TRIG_FILLED", f64::from(u8::from(mode.trig_fill))),
             ("SHAPE_FLAT", f64::from(u8::from(variant.ablation.material))),
             ("SHAPE_DISCARD", f64::from(u8::from(variant.ablation.fill))),
+            ("SHAPE_MULTISAMPLED", f64::from(u8::from(multisampled))),
         ];
         let (vertex_entry, fragment_entry) = if depth == ShapeDepth::Interior {
             ("vs_record_interior", "fs_interior")
@@ -624,16 +634,16 @@ impl ShapePipelineKey {
         }
     }
 
-    /// The pipeline `segment` of a run at `placement` draws with. `clipped`
-    /// says the variant tests the run's clip: a turned run's, since an
-    /// unturned one's clip is its paint's scissor (see [`super::clip_scissor`]).
+    // The pipeline `segment` of a run at `placement` draws with. `clipped`
+    // says the variant tests the run's clip: a turned run's, since an
+    // unturned one's clip is its paint's scissor (see [`super::clip_scissor`]).
     pub(crate) fn of_run(
         segment: &RecordSegment,
         placement: &crate::scene::Placement,
         tier: RunTier,
         ablation: ShapeAblation,
         turns: ShapeTurns,
-        (depth, clip): (PassDepth, SegmentClip),
+        (depth, clip, samples): (PassDepth, SegmentClip, TargetSamples),
         viewport: ViewportUniformParams,
     ) -> Self {
         let blend_mode = supported_blend_mode(segment.blend);
@@ -664,15 +674,16 @@ impl ShapePipelineKey {
             } else {
                 ShapeDepth::Off
             },
+            multisampled: samples == TargetSamples::Multi,
         }
     }
 }
 
-/// The entry points and pipeline constants of the shape program a key names.
+// The entry points and pipeline constants of the shape program a key names.
 pub(crate) struct ShapeProgram {
     pub(crate) vertex_entry: &'static str,
     pub(crate) fragment_entry: &'static str,
-    pub(crate) constants: [(&'static str, f64); 14],
+    pub(crate) constants: [(&'static str, f64); 15],
 }
 
 pub(crate) fn create_shape_pipeline(
@@ -689,6 +700,7 @@ pub(crate) fn create_shape_pipeline(
         variant,
         turns,
         depth,
+        multisampled: _,
     } = key;
     let ShapeProgram {
         vertex_entry,
