@@ -3,6 +3,8 @@
 //! a tray icon, a native menu or another platform integration the shell does
 //! not provide attaches without forking the shell.
 
+use std::sync::Arc;
+
 use cranpose_app_shell::AppShell;
 use cranpose_render_wgpu::WgpuRenderer;
 use raw_window_handle::{
@@ -151,10 +153,16 @@ impl Integration {
     pub(crate) fn window_opened(
         &mut self,
         id: DesktopWindowId,
-        window: &dyn winit::window::Window,
+        window: &Arc<dyn winit::window::Window>,
         app: &mut AppShell<WgpuRenderer>,
         proxy: &EventLoopProxy,
     ) {
+        // The displays are read through the primary window, which lives as
+        // long as the app.
+        if id == DesktopWindowId::Primary {
+            super::screens::register(Arc::clone(window));
+        }
+        let window = window.as_ref();
         #[cfg(all(
             feature = "media-backend",
             any(target_os = "linux", target_os = "macos", target_os = "windows")
