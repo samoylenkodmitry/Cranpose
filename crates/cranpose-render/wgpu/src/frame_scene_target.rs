@@ -445,7 +445,7 @@ pub(super) fn intersect_scissor(
     let top = y.max(by);
     let right = x.saturating_add(width).min(bx.saturating_add(bwidth));
     let bottom = y.saturating_add(height).min(by.saturating_add(bheight));
-    (right > left && bottom > top).then_some((left, top, right - left, bottom - top))
+    (right > left && bottom > top).then(|| (left, top, right - left, bottom - top))
 }
 
 // Anchors an offscreen multisampled target to the scene's own pixel grid so
