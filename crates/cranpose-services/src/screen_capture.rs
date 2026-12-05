@@ -239,13 +239,6 @@ pub fn publish_screen_capture_event(event: ScreenCaptureEvent) {
     ) {
         *state_slot().lock().unwrap_or_else(PoisonError::into_inner) = ScreenCaptureState::Idle;
     }
-    let mut queue = event_queue().lock().unwrap_or_else(PoisonError::into_inner);
-    if queue.len() >= MAX_PENDING_EVENTS {
-        queue.remove(0);
-    }
-    queue.push(event.clone());
-    drop(queue);
-    SCREEN_CAPTURE_CHANGES.fetch_add(1, Ordering::AcqRel);
     for (_, sender) in SCREEN_CAPTURE_SUBSCRIBERS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -253,6 +246,13 @@ pub fn publish_screen_capture_event(event: ScreenCaptureEvent) {
     {
         sender.send(event.clone());
     }
+    let mut queue = event_queue().lock().unwrap_or_else(PoisonError::into_inner);
+    if queue.len() >= MAX_PENDING_EVENTS {
+        queue.remove(0);
+    }
+    queue.push(event);
+    drop(queue);
+    SCREEN_CAPTURE_CHANGES.fetch_add(1, Ordering::AcqRel);
 }
 
 /// Remembers a stream of the [`ScreenCaptureEvent`]s published while the
