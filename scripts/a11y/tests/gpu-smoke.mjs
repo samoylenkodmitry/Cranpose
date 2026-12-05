@@ -320,17 +320,18 @@ async function explainerScrollInvariant() {
     const scrollH = 800;
     const clockHook = `(() => {
         window.__vTime = 1000.0;
-        window.__stepTicks = 30;
+        window.__clockFrozen = false;
+        window.__appFrames = 0;
         const origRaf = window.requestAnimationFrame.bind(window);
+        window.__origRaf = origRaf;
         Performance.prototype.now = function() { return window.__vTime; };
         try { Object.defineProperty(performance, "now", { value: () => window.__vTime, configurable: true }); } catch {}
         Date.now = () => Math.round(1764900000000 + window.__vTime);
         window.requestAnimationFrame = (cb) => origRaf(() => {
-            if (window.__stepTicks > 0) {
-                window.__vTime += 16.0;
-                window.__stepTicks--;
-            }
-            return cb(window.__vTime);
+            if (!window.__clockFrozen) window.__vTime += 16.0;
+            const out = cb(window.__vTime);
+            window.__appFrames++;
+            return out;
         });
     })();`;
     const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: clockHook });
@@ -340,6 +341,7 @@ async function explainerScrollInvariant() {
         deviceScaleFactor: 1,
         mobile: false,
     });
+    const waitPresent = () => cdp.evaluate("new Promise(r => window.__origRaf(() => window.__origRaf(r)))");
     const capture = async () => {
         const { data } = await cdp.send("Page.captureScreenshot", {
             format: "png",
@@ -357,6 +359,28 @@ async function explainerScrollInvariant() {
             return btoa(bin);
         })()`);
         return Buffer.from(b64, "base64");
+    };
+    const cropStats = (buf, y0, ch) => {
+        const colors = new Set();
+        let nonFlat = 0;
+        for (let y = y0; y < y0 + ch; y++) {
+            for (let x = 0; x < scrollW; x++) {
+                const i = (y * scrollW + x) * 4;
+                if (colors.size < MIN_COLORS) {
+                    colors.add((buf[i] << 16) | (buf[i + 1] << 8) | buf[i + 2]);
+                }
+                if (y > y0) {
+                    const up = ((y - 1) * scrollW + x) * 4;
+                    const dy = Math.max(
+                        Math.abs(buf[i] - buf[up]),
+                        Math.abs(buf[i + 1] - buf[up + 1]),
+                        Math.abs(buf[i + 2] - buf[up + 2]),
+                    );
+                    if (dy > 8) nonFlat++;
+                }
+            }
+        }
+        return { colors: colors.size, nonFlat };
     };
     const diffShift = (a, b, y0, ch) => {
         let diff = 0, maxD = 0;
@@ -380,11 +404,12 @@ async function explainerScrollInvariant() {
     };
     try {
         await open("tab=explainer", backend);
-        await pause(900);
-        await cdp.evaluate("window.__stepTicks = 0;");
-        await pause(250);
+        await cdp.until("window.__appFrames >= 3", FIRST_DRAW_WAIT_MS);
+        await pause(400);
+        await cdp.evaluate("window.__clockFrozen = true;");
+        await waitPresent();
         const init = await capture();
-        let headerH = 95;
+        let headerH = -1;
         for (let y = 45; y < 140; y++) {
             const i = (y * scrollW + 8) * 4;
             if (init[i] + init[i + 1] + init[i + 2] > 180) {
@@ -392,12 +417,20 @@ async function explainerScrollInvariant() {
                 break;
             }
         }
+        if (headerH < 0) {
+            errors.push("explainer header was not rendered before scroll checks");
+            headerH = 95;
+        }
         const stageH = scrollH - headerH;
         let curY = 0;
         const scrollTo = async target => {
             let rem = Math.round(target) - curY;
+            let before = await cdp.evaluate("window.__appFrames");
             while (rem !== 0) {
                 const step = Math.sign(rem) * Math.min(Math.abs(rem), 120);
+                if (Math.abs(rem) === Math.abs(step)) {
+                    before = await cdp.evaluate("window.__appFrames");
+                }
                 await cdp.send("Input.dispatchMouseEvent", {
                     type: "mouseWheel",
                     x: 4,
@@ -406,11 +439,11 @@ async function explainerScrollInvariant() {
                     deltaY: step,
                 });
                 rem -= step;
-                await pause(12);
+                if (rem !== 0) await pause(12);
             }
             curY = Math.round(target);
-            await cdp.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
-            await pause(250);
+            await cdp.until(`window.__appFrames > ${before}`, FIRST_DRAW_WAIT_MS);
+            await waitPresent();
         };
         const cases = [
             { name: "stamps", y: Math.round(1.0 * stageH) + 20, y0: headerH + 4, ch: stageH - 96 },
@@ -422,13 +455,17 @@ async function explainerScrollInvariant() {
             { name: "page", y: Math.round(12.6 * stageH) - 21, y0: headerH + 26, ch: stageH - 102 },
         ];
         for (const section of cases) {
+            await cdp.evaluate("window.__clockFrozen = false;");
             await scrollTo(section.y);
-            await pause(600);
-            await cdp.evaluate("window.__stepTicks = 5;");
-            await pause(500);
-            await cdp.evaluate("window.__stepTicks = 0;");
-            await pause(250);
+            await pause(400);
+            await cdp.evaluate("window.__clockFrozen = true;");
+            await waitPresent();
             const img0 = await capture();
+            const stats = cropStats(img0, section.y0, section.ch);
+            if (stats.colors < MIN_COLORS || stats.nonFlat < 500) {
+                errors.push(`${section.name} did not render visible content (colors=${stats.colors}, nonFlat=${stats.nonFlat})`);
+                continue;
+            }
             await scrollTo(section.y + 1);
             const img1 = await capture();
             const { diff, maxD } = diffShift(img0, img1, section.y0, section.ch);
@@ -444,6 +481,106 @@ async function explainerScrollInvariant() {
     errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
     results.push({ page: "(explainer-scroll)", errors, console: cdp.logs.slice(start) });
     console.log(`${errors.length ? "FAIL" : "ok  "} (explainer-scroll)`);
+    for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
+}
+
+// Verifies that cached layers waiting on a parallel WebGL2 link redraw once
+// Queue::submit or render_pipeline_is_ready finishes that link before
+// Device::read_program_links runs.
+async function backroomsParallelLinkLanding() {
+    const start = cdp.logs.length;
+    const errors = [];
+    const hasParallel = await cdp.evaluate(`(() => {
+        const gl = new OffscreenCanvas(1, 1).getContext("webgl2");
+        return Boolean(gl && gl.getExtension("KHR_parallel_shader_compile"));
+    })()`);
+    if (!hasParallel) {
+        console.log("skip (backrooms-parallel-links) no KHR_parallel_shader_compile");
+        return;
+    }
+    const viewW = 1280;
+    const viewH = 800;
+    const linkHook = `(() => {
+        const COMPLETION_STATUS_KHR = 0x91B1;
+        const LINK_STATUS = 0x8B82;
+        window.__deferredLinks = 0;
+        const origGetContext = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function(type, opts) {
+            const ctx = origGetContext.call(this, type, opts);
+            if (ctx && type === "webgl2" && !ctx.__parallelLinkHooked) {
+                ctx.__parallelLinkHooked = true;
+                ctx.getExtension("KHR_parallel_shader_compile");
+                const linkedAt = new WeakMap();
+                let gpuSyncedAt = 0;
+                const origLink = ctx.linkProgram.bind(ctx);
+                ctx.linkProgram = function(program) {
+                    linkedAt.set(program, performance.now());
+                    return origLink(program);
+                };
+                const origGetPP = ctx.getProgramParameter.bind(ctx);
+                ctx.getProgramParameter = function(program, pname) {
+                    if (pname === LINK_STATUS) {
+                        gpuSyncedAt = performance.now();
+                        return origGetPP(program, pname);
+                    }
+                    if (pname === COMPLETION_STATUS_KHR) {
+                        const t0 = linkedAt.get(program) ?? 0;
+                        if (gpuSyncedAt >= t0 || performance.now() - t0 >= 150) {
+                            return origGetPP(program, pname);
+                        }
+                        window.__deferredLinks++;
+                        return false;
+                    }
+                    return origGetPP(program, pname);
+                };
+            }
+            return ctx;
+        };
+    })();`;
+    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: linkHook });
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: viewW,
+        height: viewH,
+        deviceScaleFactor: 1,
+        mobile: false,
+    });
+    let redPixels = 0;
+    let deferredLinks = 0;
+    try {
+        await open("tab=backrooms", backend);
+        await pause(SETTLE_MS);
+        deferredLinks = await cdp.evaluate("window.__deferredLinks || 0");
+        const { data } = await cdp.send("Page.captureScreenshot", {
+            format: "png",
+            clip: { x: 0, y: 0, width: viewW, height: viewH, scale: 1 },
+        });
+        redPixels = await cdp.evaluate(`(async () => {
+            const img = new Image();
+            img.src = 'data:image/png;base64,${data}';
+            await img.decode();
+            const ctx = new OffscreenCanvas(${viewW}, ${viewH}).getContext('2d');
+            ctx.drawImage(img, 0, 0);
+            const bytes = ctx.getImageData(0, 360, 120, 220).data;
+            let count = 0;
+            for (let i = 0; i < bytes.length; i += 4) {
+                if (bytes[i] - bytes[i + 1] > 25) count++;
+            }
+            return count;
+        })()`);
+        if (deferredLinks === 0) {
+            errors.push("parallel link hook intercepted no COMPLETION_STATUS_KHR checks");
+        }
+        if (redPixels < 1000) {
+            errors.push(`Backrooms Room 1 left-wall text stayed missing after parallel link (${redPixels} red px, expected >= 1000)`);
+        }
+        await leave();
+    } finally {
+        await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+        await cdp.send("Emulation.clearDeviceMetricsOverride");
+    }
+    errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
+    results.push({ page: "(backrooms-parallel-links)", errors, console: cdp.logs.slice(start) });
+    console.log(`${errors.length ? "FAIL" : "ok  "} (backrooms-parallel-links) deferred=${deferredLinks} redPx=${redPixels}`);
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
@@ -482,7 +619,10 @@ try {
     await pressCounts();
     await explainerScrollInvariant();
     if (backend === "webgpu") await liquidPlaceholdersWhileCompiling();
-    if (backend === "gl") await sameAsWebGpu();
+    if (backend === "gl") {
+        await sameAsWebGpu();
+        await backroomsParallelLinkLanding();
+    }
     await deviceLoss();
     const failed = results.filter(result => result.errors.length);
     printErrors();

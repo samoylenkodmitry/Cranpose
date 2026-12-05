@@ -182,28 +182,32 @@ fn bind_varying(
 }
 
 impl super::Device {
-    /// Reads the link of every program whose link no submission read yet.
+    /// Reads the link of every program whose link no submission read yet, and
+    /// includes links finished since the previous call (by
+    /// `render_pipeline_is_ready` or `Queue::submit`).
     /// When the context supports `KHR_parallel_shader_compile`, programs still
     /// linking on background threads are left unread instead of blocking the
     /// caller, and counted in [`crate::ProgramLinks::linking`].
     pub fn read_program_links(&self) -> crate::ProgramLinks {
-        if self.shared.unread_links.load(Ordering::Relaxed) == 0 {
-            return crate::ProgramLinks::default();
-        }
-        let mode = if self.has_parallel_shader_compile() {
-            LinkReadMode::NonBlocking
-        } else {
-            LinkReadMode::Blocking
-        };
-        let gl = &self.shared.context.lock();
         let mut progress = crate::ProgramLinks::default();
-        for program in self.shared.program_cache.lock().values().flatten() {
-            // SAFETY: the context is current while `gl` holds its lock.
-            match unsafe { program.try_read_link(gl, &self.shared.unread_links, mode) } {
-                LinkStatus::Ready => {}
-                LinkStatus::Linking => progress.linking += 1,
-                LinkStatus::JustFinished => progress.read += 1,
+        if self.shared.unread_links.load(Ordering::Acquire) != 0 {
+            let mode = if self.has_parallel_shader_compile() {
+                LinkReadMode::NonBlocking
+            } else {
+                LinkReadMode::Blocking
+            };
+            let gl = &self.shared.context.lock();
+            for program in self.shared.program_cache.lock().values().flatten() {
+                // SAFETY: the context is current while `gl` holds its lock.
+                match unsafe { program.try_read_link(gl, &self.shared.unread_links, None, mode) } {
+                    LinkStatus::Ready => {}
+                    LinkStatus::Linking => progress.linking += 1,
+                    LinkStatus::JustFinished => progress.read += 1,
+                }
             }
+        }
+        if self.shared.completed_links.load(Ordering::Acquire) != 0 {
+            progress.read += self.shared.completed_links.swap(0, Ordering::AcqRel);
         }
         progress
     }
@@ -224,12 +228,15 @@ impl super::Device {
         }
         let gl = &self.shared.context.lock();
         // SAFETY: the context is current while `gl` holds its lock.
-        unsafe {
-            pipeline
-                .inner
-                .try_read_link(gl, &self.shared.unread_links, LinkReadMode::NonBlocking)
-                != LinkStatus::Linking
-        }
+        let status = unsafe {
+            pipeline.inner.try_read_link(
+                gl,
+                &self.shared.unread_links,
+                Some(&self.shared.completed_links),
+                LinkReadMode::NonBlocking,
+            )
+        };
+        status != LinkStatus::Linking
     }
 
     /// Result of `gl.get_parameter_i32_slice(glow::MAX_VIEWPORT_DIMS, ...)`,
@@ -627,7 +634,7 @@ impl super::Device {
                     )
                 };
                 if created.is_ok() {
-                    self.shared.unread_links.fetch_add(1, Ordering::Relaxed);
+                    self.shared.unread_links.fetch_add(1, Ordering::Release);
                 }
                 created
             })
@@ -884,11 +891,14 @@ impl super::PipelineInner {
     /// Attempts to read the program's link once. Under
     /// [`LinkReadMode::NonBlocking`], checks `COMPLETION_STATUS_KHR` first and
     /// returns [`LinkStatus::Linking`] without blocking if the driver is still
-    /// linking in the background.
+    /// linking in the background. When `completed` is provided, records the
+    /// finished link before decrementing `unread` so `Device::read_program_links`
+    /// observes it even if `unread` reaches zero.
     pub(super) unsafe fn try_read_link(
         &self,
         gl: &glow::Context,
         unread: &AtomicUsize,
+        completed: Option<&AtomicUsize>,
         mode: LinkReadMode,
     ) -> LinkStatus {
         let mut link = self.link.lock();
@@ -901,24 +911,31 @@ impl super::PipelineInner {
             return LinkStatus::Linking;
         }
         if let Some(pending) = link.pending.take() {
-            unread.fetch_sub(1, Ordering::Relaxed);
             link.linked = Some(Arc::new(unsafe { pending.finish(gl, self.program) }));
+            if let Some(completed) = completed {
+                completed.fetch_add(1, Ordering::Release);
+            }
+            unread.fetch_sub(1, Ordering::Release);
             return LinkStatus::JustFinished;
         }
         LinkStatus::Ready
     }
 
     /// Reads the program's link once, when a submission first uses it.
-    /// `unread` counts the programs whose link no command read yet.
+    /// `unread` counts the programs whose link no command read yet, and
+    /// `completed` counts newly finished links not yet reported to
+    /// `Device::read_program_links`.
     pub(super) unsafe fn read_link(
         &self,
         gl: &glow::Context,
         unread: &AtomicUsize,
+        completed: &AtomicUsize,
     ) -> MutexGuard<'_, super::ProgramLink> {
         let mut link = self.link.lock();
         if let Some(pending) = link.pending.take() {
-            unread.fetch_sub(1, Ordering::Relaxed);
             link.linked = Some(Arc::new(unsafe { pending.finish(gl, self.program) }));
+            completed.fetch_add(1, Ordering::Release);
+            unread.fetch_sub(1, Ordering::Release);
         }
         link
     }
@@ -928,8 +945,9 @@ impl super::PipelineInner {
         &self,
         gl: &glow::Context,
         unread: &AtomicUsize,
+        completed: &AtomicUsize,
     ) -> Arc<super::LinkedProgram> {
-        unsafe { self.read_link(gl, unread) }
+        unsafe { self.read_link(gl, unread, completed) }
             .linked
             .clone()
             .unwrap_or_default()

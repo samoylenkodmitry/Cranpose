@@ -1645,7 +1645,9 @@ impl crate::Queue for super::Queue {
         if unread > 0 {
             for command in command_buffers.iter().flat_map(|cmd_buf| cmd_buf.commands.iter()) {
                 if let C::SetProgram(ref inner) = *command {
-                    drop(unsafe { inner.read_link(gl, &shared.unread_links) });
+                    drop(unsafe {
+                        inner.read_link(gl, &shared.unread_links, &shared.completed_links)
+                    });
                 }
             }
             // The first read waited for the GPU process to run everything
@@ -1665,7 +1667,14 @@ impl crate::Queue for super::Queue {
                     super::device::LinkReadMode::Blocking
                 };
                 for program in shared.program_cache.lock().values().flatten() {
-                    let _ = unsafe { program.try_read_link(gl, &shared.unread_links, mode) };
+                    let _ = unsafe {
+                        program.try_read_link(
+                            gl,
+                            &shared.unread_links,
+                            Some(&shared.completed_links),
+                            mode,
+                        )
+                    };
                 }
             }
         }
@@ -1697,7 +1706,9 @@ impl crate::Queue for super::Queue {
             let mut program = None;
             for command in cmd_buf.commands.iter() {
                 if let C::SetProgram(ref inner) = *command {
-                    program = Some(unsafe { inner.linked(gl, &shared.unread_links) });
+                    program = Some(unsafe {
+                        inner.linked(gl, &shared.unread_links, &shared.completed_links)
+                    });
                 }
                 let first_instance = program
                     .as_deref()
