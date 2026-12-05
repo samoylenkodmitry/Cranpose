@@ -156,6 +156,9 @@ jobs:
       - name: An accessory app that runs on with no window
         if: ${{ !cancelled() }}
         run: target/ci/examples/robot.exe robot_application_presence
+      - name: A global shortcut held and given back
+        if: ${{ !cancelled() }}
+        run: target/ci/examples/robot.exe robot_global_shortcut
       - name: Secure and Unicode text input
         if: ${{ !cancelled() }}
         run: target/ci/examples/robot.exe robot_secure_unicode_input
