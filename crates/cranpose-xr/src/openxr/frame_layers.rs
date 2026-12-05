@@ -12,7 +12,7 @@ use openxr as xr;
 use super::{
     cylinder_layers::CylinderLayer,
     graphics::Api,
-    session::{ProjectionLayer, QuadLayer, RawProjection},
+    session::{ProjectionLayer, QuadLayer, RawProjection, RowOrigin},
     tracked_spaces::LocatedSpace,
 };
 use crate::volume_plan::{STAGES, Stage, VolumePlan, tests_depth, writes_depth};
@@ -116,7 +116,7 @@ pub(crate) struct Counts {
     pub(crate) sharpened: usize,
 }
 
-// The structs that the `next` pointer of a quad or a cylinder names, by what the layer is.
+// The structs that the `next` pointer of a layer names, by what the layer is.
 #[derive(Clone, Copy)]
 pub(crate) struct Chains {
     // For a layer that the frame draws without a depth test
@@ -249,9 +249,10 @@ impl FrameLayers {
     }
 
     // The pointers to the layers' structs, with `bottom` first, for the call that ends the frame.
-    // `chains` are the structs that every flat and curved layer names: the layout that says its
-    // image starts with the top row and the depth test. A layer that asks the compositor for its
-    // filters names its own settings before them. The pointers go stale when the list changes.
+    // `chains` are the structs that flat, curved, and top-down projection layers name: the layout
+    // that says their image starts with the top row and the depth test. A layer that asks the
+    // compositor for its filters names its own settings before them. The pointers go stale when
+    // the list changes.
     pub(crate) fn headers(
         &mut self,
         bottom: Option<&xr::CompositionLayerBase<'_, Api>>,
@@ -284,6 +285,7 @@ impl FrameLayers {
                         views,
                         depths,
                         space_warp,
+                        origin,
                     } = &mut self.projections[*index];
                     for ((view, depth), sw) in views
                         .iter_mut()
@@ -304,6 +306,8 @@ impl FrameLayers {
                     layer.views = views.as_ptr();
                     layer.next = if *depth == Depth::Written {
                         chains.written
+                    } else if *origin == RowOrigin::TopDown {
+                        chains.plain
                     } else {
                         ptr::null()
                     };

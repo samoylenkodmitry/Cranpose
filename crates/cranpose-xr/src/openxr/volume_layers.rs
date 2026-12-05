@@ -16,7 +16,7 @@ use openxr as xr;
 use super::{
     graphics::{Api, Graphics, SwapchainFormat},
     handle_layers,
-    session::{Alpha, EyeDepth, ProjectionEye, ProjectionLayer, XrSession},
+    session::{Alpha, EyeDepth, ProjectionEye, ProjectionLayer, RowOrigin, XrSession},
 };
 use crate::{
     Pose, RenderViewpoint,
@@ -415,6 +415,7 @@ impl VolumeLayers {
         Some(ProjectionLayer {
             eyes: [eye(0), eye(1)],
             alpha: Alpha::Premultiplied,
+            origin: RowOrigin::BottomUp,
         })
     }
 

@@ -19,14 +19,16 @@ use crate::{
     openxr::{
         external_texture::{ExternalTexture, Pass, Target},
         graphics::{Api, Graphics},
-        session::{Alpha, EyeSpaceWarp, ProjectionEye, ProjectionLayer, XrSession},
+        session::{Alpha, EyeSpaceWarp, ProjectionEye, ProjectionLayer, RowOrigin, XrSession},
         space_warp_pass::{
             DEPTH_FORMATS, MOTION_VECTOR_FORMAT, MotionPass, MotionTarget, SpaceWarpPass,
         },
         stream_costs::Costs,
     },
     space::Space,
-    space_warp::reprojection_homography,
+    space_warp::{
+        REFERENCE_PLANE_DEPTH, gl_depth_for_distance, ndc_z_scale, reprojection_homography,
+    },
     stereo_pair::{EyeSide, StereoPair},
     stream_source::{StreamFrames, StreamSource},
 };
@@ -174,6 +176,10 @@ impl StreamLayers {
                         log::error!("cranpose xr: the streamed scene {id} ends: {error}");
                         stream.failed = true;
                     }
+                } else if let Some(params) = &mut stream.space_warp_params {
+                    // No new frame arrived this tick: mark frame-skip so the compositor does not
+                    // extrapolate a repeated picture with stale motion vectors.
+                    params.skip_frame = true;
                 }
             } else {
                 stream.queue.clear();
@@ -264,6 +270,7 @@ impl Stream {
         };
         (left.shown && right.shown).then(|| ProjectionLayer {
             alpha: Alpha::Ignored,
+            origin: RowOrigin::BottomUp,
             eyes: [
                 projection_eye(left, &views.left, sw[0]),
                 projection_eye(right, &views.right, sw[1]),
@@ -496,6 +503,10 @@ struct SpaceWarpCtx<'a> {
     depth_format: u32,
 }
 
+// Maximum display-time gap between consecutive frames for valid SpaceWarp extrapolation.
+// Covers 36/40/45/60 Hz half-rate cadences while catching dropped-frame jumps at 60 Hz (33.3 ms).
+const MAX_SPACE_WARP_GAP: Duration = Duration::from_millis(30);
+
 fn draw_space_warp_eyes(
     ctx: &mut SpaceWarpCtx<'_>,
     stream: &mut Stream,
@@ -528,7 +539,15 @@ fn draw_space_warp_eyes(
     else {
         return Err("SpaceWarp image with no target".into());
     };
-    let prev = (!sw.skip_frame)
+    let discontinuous = stream.views.as_ref().is_some_and(|prev_views| {
+        match (prev_views.target_display_time, views.target_display_time) {
+            (Some(prev_t), Some(curr_t)) => {
+                curr_t <= prev_t || curr_t.saturating_sub(prev_t) > MAX_SPACE_WARP_GAP
+            }
+            _ => false,
+        }
+    });
+    let prev = (!sw.skip_frame && !discontinuous)
         .then(|| stream.held.as_ref().zip(stream.views.as_ref()))
         .flatten();
     let effective = run_motion_pass(ctx, prev, frames, views, [target_l, target_r], unwarps, sw)?;
@@ -545,6 +564,7 @@ fn motion_pass_for<'a>(
     view: &StreamedView,
     prev_view: &StreamedView,
     unwarp: Option<&'a FoveatedUnwarp>,
+    sw: SpaceWarp,
 ) -> MotionPass<'a> {
     MotionPass {
         target,
@@ -556,7 +576,15 @@ fn motion_pass_for<'a>(
             view.rect.height,
         ],
         unwarp,
-        reproj: reprojection_homography(&prev_view.pose, &prev_view.fov, &view.pose, &view.fov),
+        reproj: reprojection_homography(
+            &prev_view.pose,
+            &prev_view.fov,
+            &view.pose,
+            &view.fov,
+            REFERENCE_PLANE_DEPTH,
+        ),
+        depth_gl: gl_depth_for_distance(REFERENCE_PLANE_DEPTH, sw.near_z, sw.far_z),
+        depth_z_scale: ndc_z_scale(REFERENCE_PLANE_DEPTH, sw.near_z, sw.far_z),
     }
 }
 
@@ -582,6 +610,7 @@ fn run_motion_pass(
                 &views.left,
                 &prev_views.left,
                 unwarps[0].as_ref(),
+                sw,
             );
             let right = motion_pass_for(
                 targets[1],
@@ -590,6 +619,7 @@ fn run_motion_pass(
                 &views.right,
                 &prev_views.right,
                 unwarps[1].as_ref(),
+                sw,
             );
             ctx.pass_runner.draw(
                 ctx.importer,
@@ -611,6 +641,7 @@ fn run_motion_pass(
                 &views.left,
                 &prev_views.left,
                 unwarps[0].as_ref(),
+                sw,
             );
             ctx.pass_runner.draw(
                 ctx.importer,
@@ -626,6 +657,7 @@ fn run_motion_pass(
                 &views.right,
                 &prev_views.right,
                 unwarps[1].as_ref(),
+                sw,
             );
             ctx.pass_runner.draw(
                 ctx.importer,
@@ -637,8 +669,9 @@ fn run_motion_pass(
             Ok(sw)
         }
         _ => {
-            SpaceWarpPass::clear(ctx.importer, targets[0], ctx.mv_size);
-            SpaceWarpPass::clear(ctx.importer, targets[1], ctx.mv_size);
+            let depth_gl = gl_depth_for_distance(REFERENCE_PLANE_DEPTH, sw.near_z, sw.far_z);
+            SpaceWarpPass::clear(ctx.importer, targets[0], ctx.mv_size, depth_gl);
+            SpaceWarpPass::clear(ctx.importer, targets[1], ctx.mv_size, depth_gl);
             Ok(SpaceWarp {
                 skip_frame: true,
                 ..sw
