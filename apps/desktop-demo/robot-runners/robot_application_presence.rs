@@ -1,16 +1,18 @@
 // An application without a Dock icon keeps running with no window left to
-// show: hiding all of its content from the tray menu leaves it running, and
-// the tray menu brings the content back. A regular application ends there.
+// show: closing its only window from the tray menu leaves it running, and the
+// tray menu opens the window again. A regular application ends there.
 
 use std::{
     process::ExitCode,
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use cranpose::{ApplicationPresence, MenuEntry, MenuItem, Tray, TraySpec};
+use cranpose::{
+    ApplicationPresence, MenuEntry, MenuItem, Tray, TraySpec, WindowConfig, WindowModifierExt,
+};
 use cranpose_core::{mutableStateOf, remember};
 use cranpose_testing::{find_in_semantics, find_text_exact};
-use cranpose_ui::{ImageBitmap, Modifier, Text, TextStyle};
+use cranpose_ui::{Box, BoxSpec, ImageBitmap, Modifier, Text, TextStyle};
 
 use crate::{robot_exit, robot_launch, text_input_robot_helpers};
 
@@ -48,12 +50,12 @@ pub(crate) fn main() -> ExitCode {
             if find_in_semantics(&robot, |element| find_text_exact(element, "shown 0 times"))
                 .is_some()
             {
-                robot_exit::fail(&robot, "the content stayed after Hide");
+                robot_exit::fail(&robot, "the window stayed after Hide");
             }
             println!("PASS: the app runs on with no window left to show");
             choose(&robot, "Show");
             wait_for_text(&robot, "shown 1 times");
-            println!("PASS: the tray menu brings the content back");
+            println!("PASS: the tray menu opens the window again");
             DRIVEN_TO_THE_END.store(true, Ordering::Relaxed);
             let _ = robot.exit();
         })
@@ -61,10 +63,16 @@ pub(crate) fn main() -> ExitCode {
             let shown = remember(|| mutableStateOf(true)).with(|state| *state);
             let times = remember(|| mutableStateOf(0u32)).with(|state| *state);
             if shown.get() {
-                Text(
-                    format!("shown {} times", times.get()),
-                    Modifier::empty(),
-                    TextStyle::default(),
+                Box(
+                    Modifier::empty().window(WindowConfig::new("Presence", 300.0, 120.0)),
+                    BoxSpec::default(),
+                    move || {
+                        Text(
+                            format!("shown {} times", times.get()),
+                            Modifier::empty(),
+                            TextStyle::default(),
+                        );
+                    },
                 );
             }
             match ImageBitmap::from_rgba8(2, 2, vec![255; 16]) {
