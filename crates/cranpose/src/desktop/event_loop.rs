@@ -1023,13 +1023,13 @@ impl App {
         // A frame wake the loop has not taken up by now holds no later one back.
         self.wakes.loop_waits();
         #[cfg(target_os = "macos")]
-        self.application_menu
-            .install_when_due(self.app.is_some() && !self.primary_visible());
+        self.application_menu.install_when_due(
+            !self.settings.headless && self.app.is_some() && !self.primary_visible(),
+        );
         #[cfg(feature = "robot")]
         self.serve_robot_device_losses(event_loop);
         self.recover_lost_device(event_loop);
-        // The menu bar follows the application menu, which waits for the
-        // first presented frame.
+        // The menu bar follows the application menu, which waits for the first frame.
         #[cfg(all(
             feature = "desktop-menus",
             any(
