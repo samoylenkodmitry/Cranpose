@@ -13,7 +13,7 @@ use crate::{
     StreamCounts, StreamedView, StreamedViews,
     openxr::{
         graphics::Api,
-        session::{Alpha, ProjectionEye, ProjectionLayer, XrSession},
+        session::{Alpha, ProjectionEye, ProjectionLayer, RowOrigin, XrSession},
         surface_swapchain,
     },
     stream_source::{StreamFrames, StreamSource},
@@ -127,6 +127,7 @@ impl DirectState {
         };
         Some(ProjectionLayer {
             alpha: Alpha::Ignored,
+            origin: RowOrigin::TopDown,
             eyes,
         })
     }
