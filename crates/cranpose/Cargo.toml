@@ -324,6 +324,9 @@ webview = ["dep:wry", "dep:gtk"]
 # A tray icon on macOS, Windows and Linux and a native menu bar on macOS
 # (`Tray`, `MenuBar`). Linux trays go over D-Bus, without GTK.
 desktop-menus = ["desktop-shell", "dep:tray-icon", "dep:muda"]
+# Key combinations that reach the app while another app has the keyboard
+# focus (`GlobalShortcut`), on macOS, Windows and X11.
+global-shortcuts = ["desktop-menus", "dep:global-hotkey"]
 
 [dependencies]
 cranpose-app-shell = { workspace = true }
@@ -993,12 +996,14 @@ wry = { version = "0.57", default-features = false, features = ["os-webview", "x
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tray-icon = { version = "0.26.1", default-features = false, optional = true }
 muda = { version = "0.21.2", default-features = false, optional = true }
+global-hotkey = { version = "0.11", default-features = false, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { version = "0.18.2", optional = true }
 # The tray as a StatusNotifierItem over D-Bus (`ksni`): no GTK main loop.
 tray-icon = { version = "0.26.1", default-features = false, features = ["ksni"], optional = true }
 muda = { version = "0.21.2", default-features = false, features = ["snapshot"], optional = true }
+global-hotkey = { version = "0.11", default-features = false, optional = true }
 
 [dev-dependencies]
 cranpose-animation.workspace = true

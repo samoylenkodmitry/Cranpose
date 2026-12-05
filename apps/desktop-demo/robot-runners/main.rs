@@ -100,6 +100,7 @@ runners! {
     robot_glass_feed_wheel,
     robot_glass_physical_depth,
     robot_glass_tiles,
+    robot_global_shortcut,
     robot_gpu_device_loss,
     robot_gradient_tab_switch,
     robot_hacker_news_back_drag_scroll,

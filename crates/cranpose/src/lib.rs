@@ -629,6 +629,28 @@ pub use desktop::integration::{
     DesktopIntegration, DesktopIntegrationContext, DesktopWaker, DesktopWindow, DesktopWindowId,
 };
 #[cfg(all(
+    feature = "global-shortcuts",
+    feature = "renderer-wgpu",
+    any(
+        target_os = "macos",
+        target_os = "windows",
+        all(target_os = "linux", not(target_arch = "wasm32"))
+    )
+))]
+pub use desktop::menus::GlobalShortcut;
+#[cfg(all(
+    feature = "global-shortcuts",
+    feature = "robot",
+    feature = "renderer-wgpu",
+    any(
+        target_os = "macos",
+        target_os = "windows",
+        all(target_os = "linux", not(target_arch = "wasm32"))
+    )
+))]
+#[doc(hidden)]
+pub use desktop::menus::robot_press_global_shortcut;
+#[cfg(all(
     feature = "desktop-menus",
     feature = "renderer-wgpu",
     any(
