@@ -52,6 +52,7 @@ runners! {
     robot_advance_frame_bug,
     robot_android_resume,
     robot_animation_showcase,
+    robot_application_presence,
     robot_async_pause,
     robot_async_progress_after_animations,
     robot_async_tab_bug,
