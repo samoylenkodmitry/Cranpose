@@ -141,10 +141,10 @@ impl Host {
             self.app.poll_events(Some(RESUME_POLL), |event| {
                 destroyed |= self.take(&event);
             });
-            self.leave_input_unhandled();
             if destroyed {
                 return false;
             }
+            self.leave_input_unhandled();
             if self.resumed.get() && self.app.native_window().is_some() {
                 return true;
             }
@@ -225,7 +225,9 @@ impl Host {
         self.app.poll_events(Some(timeout), |event| {
             destroyed |= self.take(&event);
         });
-        self.leave_input_unhandled();
+        if !destroyed {
+            self.leave_input_unhandled();
+        }
         destroyed
     }
 

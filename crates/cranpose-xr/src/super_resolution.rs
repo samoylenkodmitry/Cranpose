@@ -1,11 +1,11 @@
-//! Single-pass Snapdragon Game Super Resolution (SGSR) upscaling for streamed VR scenes.
+//! Single-pass contrast-adaptive upscaling and sharpening for streamed VR scenes.
 //!
 //! A streamed headset picture can be encoded below the headset's native eye resolution to stay
-//! within the host encoder's frame budget, then reconstructed to the full eye swapchain in one GPU
-//! fragment pass on the headset. The pass estimates local edge orientation from a 5-tap
-//! neighborhood, applies a directional fast-Lanczos2 kernel aligned with the edge tangent, boosts
-//! edge contrast proportionally to [`SuperResolution::sharpness`], and clamps the result to the
-//! local luminance range so high-contrast text never rings or halos.
+//! within the host encoder's frame budget, then upscaled and sharpened into the full eye swapchain
+//! in one GPU fragment pass on the headset. The pass samples a 5-tap bilinear cross, gates out
+//! flat noise below the compression floor, boosts edge contrast proportionally to
+//! [`SuperResolution::sharpness`], and clamps each channel to the local neighbor range so
+//! high-contrast edges tighten smoothly without staircasing, ringing, or halos.
 
 /// Default edge sharpening strength for [`SuperResolution::new`].
 pub const DEFAULT_SHARPNESS: f32 = 0.75;
@@ -13,18 +13,18 @@ pub const DEFAULT_SHARPNESS: f32 = 0.75;
 // Maximum accepted sharpness; higher values only clip against the anti-ringing bounds.
 const MAX_SHARPNESS: f32 = 2.0;
 
-// Luminance gradient below which pixels are treated as flat so compression noise is never amplified.
+// Contrast below which pixels are treated as flat so compression noise is never amplified.
 #[cfg(test)]
-const EDGE_THRESHOLD: f32 = 4.0 / 255.0;
+const NOISE_FLOOR: f32 = 4.0 / 255.0;
 
-/// Single-pass Snapdragon Game Super Resolution (SGSR) upscaling and edge-directed sharpening
-/// applied to a [`StreamedView`](crate::StreamedView) on the headset GPU.
+/// Single-pass upscaling and contrast-adaptive sharpening applied to a
+/// [`StreamedView`](crate::StreamedView) on the headset GPU.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SuperResolution {
     /// Target eye image size in pixels submitted to the OpenXR compositor. Must be non-zero.
     pub output_size: (u32, u32),
-    /// Edge sharpening strength in `[0.0, 2.0]`. `0.0` performs edge-directed Lanczos
-    /// reconstruction without extra contrast boost; [`DEFAULT_SHARPNESS`] is a balanced default.
+    /// Edge sharpening strength in `[0.0, 2.0]`. `0.0` performs plain bilinear upscaling without
+    /// sharpening; [`DEFAULT_SHARPNESS`] is a balanced default.
     pub sharpness: f32,
 }
 
@@ -63,66 +63,40 @@ impl SuperResolution {
     }
 }
 
-// Fast polynomial approximation of the Lanczos-2 kernel over squared distance `x in [0, 4]`
-// (`fastLanczos2` from Qualcomm SGSR v1).
+// Smooth Hermite interpolation matching GLSL `smoothstep(edge0, edge1, x)`.
 #[cfg(test)]
-pub(crate) fn fast_lanczos2(x: f32) -> f32 {
-    let wa = x - 4.0;
-    let wb = x * wa - wa;
-    wb * wa * wa
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 // Reference CPU evaluation matching the GLSL `sgsr_sample` shader in `openxr/external_texture.rs`:
-// given center color `c`, its four diagonal neighbor colors `[nw, ne, sw, se]`, sub-texel offset
-// `frac_offset` in `[-0.5, 0.5]^2`, and `sharpness`, returns the reconstructed sRGB color.
+// given bilinear center sample `center`, its four 1-texel cardinal neighbors `[top, left, right, bottom]`,
+// and `sharpness`, returns the contrast-adapted sRGB color.
 #[cfg(test)]
-pub(crate) fn reconstruct_pixel(
-    c: [f32; 3],
+pub(crate) fn sharpen_pixel(
+    center: [f32; 3],
     neighbors: [[f32; 3]; 4],
-    frac_offset: [f32; 2],
     sharpness: f32,
 ) -> [f32; 3] {
-    let luma = |rgb: [f32; 3]| 0.25 * rgb[0] + 0.5 * rgb[1] + 0.25 * rgb[2];
-    let l_c = luma(c);
-    let [l_nw, l_ne, l_sw, l_se] = neighbors.map(luma);
-    let dx = (l_ne - l_sw) + (l_se - l_nw);
-    let dy = (l_ne - l_sw) - (l_se - l_nw);
-    let edge = (dx * dx + dy * dy).sqrt();
-    let edge_factor = ((edge - EDGE_THRESHOLD) / (EDGE_THRESHOLD * 3.0)).clamp(0.0, 1.0);
-    if edge_factor <= 0.0 {
-        return c;
+    let [b, d, f, h] = neighbors;
+    let mut mn = [0.0f32; 3];
+    let mut mx = [0.0f32; 3];
+    let mut max_contrast = 0.0f32;
+    for i in 0..3 {
+        mn[i] = center[i].min(b[i].min(d[i]).min(f[i].min(h[i])));
+        mx[i] = center[i].max(b[i].max(d[i]).max(f[i].max(h[i])));
+        max_contrast = max_contrast.max(mx[i] - mn[i]);
     }
-    let inv_edge = 1.0 / edge.max(1e-4);
-    let (nx, ny) = (dx * inv_edge, dy * inv_edge);
-    let (tx, ty) = (-ny, nx);
-    let [fx, fy] = frac_offset;
-    let corners = [(-0.5f32, -0.5f32), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)];
-    let l_n = [l_nw, l_ne, l_sw, l_se];
-    let normal_scale = 1.0 + sharpness * 0.65;
-    let w_c = fast_lanczos2(((fx * fx + fy * fy) * (1.0 + sharpness * 0.5)).min(4.0));
-    let mut sum_w = w_c;
-    let mut sum_l = w_c * l_c;
-    for (&(px, py), &ln) in corners.iter().zip(l_n.iter()) {
-        let (rx, ry) = (px - fx, py - fy);
-        let d_t = rx * tx + ry * ty;
-        let d_n = rx * nx + ry * ny;
-        let dist2 = (d_t * d_t * 0.75 + d_n * d_n * normal_scale).min(4.0);
-        let w = fast_lanczos2(dist2);
-        sum_w += w;
-        sum_l += w * ln;
+    let gate = smoothstep(NOISE_FLOOR, NOISE_FLOOR * 3.0, max_contrast);
+    let adapt = 1.0 - 0.35 * max_contrast;
+    let gain = 0.65 * sharpness.clamp(0.0, MAX_SHARPNESS) * gate * adapt;
+    let mut out = [0.0f32; 3];
+    for i in 0..3 {
+        let avg = 0.25 * (b[i] + d[i] + f[i] + h[i]);
+        out[i] = (center[i] + (center[i] - avg) * gain).clamp(mn[i], mx[i]);
     }
-    let l_dir = sum_l / sum_w.max(1e-4);
-    let l_avg = 0.25 * (l_nw + l_ne + l_sw + l_se);
-    let l_boost = l_dir + (l_c - l_avg) * (0.35 * sharpness * edge_factor);
-    let l_min = l_c.min(l_nw.min(l_ne).min(l_sw.min(l_se)));
-    let l_max = l_c.max(l_nw.max(l_ne).max(l_sw.max(l_se)));
-    let l_out = l_c + (l_boost.clamp(l_min, l_max) - l_c) * edge_factor;
-    let delta = l_out - l_c;
-    [
-        (c[0] + delta).clamp(0.0, 1.0),
-        (c[1] + delta).clamp(0.0, 1.0),
-        (c[2] + delta).clamp(0.0, 1.0),
-    ]
+    out
 }
 
 #[cfg(test)]
