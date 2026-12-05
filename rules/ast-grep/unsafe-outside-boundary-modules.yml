@@ -125,6 +125,7 @@ ignores:
   - crates/cranpose/src/apple/device_auth.rs
   - crates/cranpose/src/apple/device_motion.rs
   - crates/cranpose/src/apple/network.rs
+  - crates/cranpose/src/apple/screen_capture.rs
   - crates/cranpose/src/apple/now_playing.rs
   - crates/cranpose/src/android/media_session.rs
   - crates/cranpose/src/android/player_extractor.rs

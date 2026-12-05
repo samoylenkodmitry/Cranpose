@@ -327,6 +327,20 @@ desktop-menus = ["desktop-shell", "dep:tray-icon", "dep:muda"]
 # Key combinations that reach the app while another app has the keyboard
 # focus (`GlobalShortcut`), on macOS, Windows and X11.
 global-shortcuts = ["desktop-menus", "dep:global-hotkey"]
+# Screenshots of a display on macOS through ScreenCaptureKit
+# (`cranpose_services::screen_capture`). Off by default: an application that
+# takes none should not load ScreenCaptureKit. With it the application needs
+# macOS 12.3 to start and macOS 14 for screenshots; from 12.3 to 13 the
+# service reports that it is unsupported. The person grants Screen Recording
+# in System Settings the first time the application asks.
+screen-capture-desktop = [
+    "dep:objc2",
+    "dep:block2",
+    "dep:objc2-app-kit",
+    "objc2-app-kit/objc2-core-graphics",
+    "dep:objc2-core-graphics",
+    "dep:objc2-screen-capture-kit",
+]
 
 [dependencies]
 cranpose-app-shell = { workspace = true }
@@ -701,6 +715,8 @@ wgpu = { workspace = true, optional = true, features = [
     "parking_lot",
     "metal",
 ] }
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "block2", "libc", "objc2-core-graphics", "SCShareableContent", "SCStream", "SCScreenshotManager"], optional = true }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGDirectDisplay", "CGImage"], optional = true }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 wgpu = { workspace = true, optional = true, features = [
@@ -1069,3 +1085,8 @@ required-features = ["watchos"]
 name = "localization"
 path = "examples/localization.rs"
 required-features = ["desktop", "renderer-wgpu", "localization"]
+
+[[example]]
+name = "screenshot_overlay"
+path = "examples/screenshot_overlay.rs"
+required-features = ["desktop", "renderer-wgpu", "global-shortcuts", "screen-capture-desktop"]

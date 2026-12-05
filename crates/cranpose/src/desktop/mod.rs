@@ -34,6 +34,7 @@ pub(crate) mod macos_window;
     )
 ))]
 pub(crate) mod menus;
+mod platform_services;
 pub(crate) mod power;
 mod screens;
 mod text_input;
