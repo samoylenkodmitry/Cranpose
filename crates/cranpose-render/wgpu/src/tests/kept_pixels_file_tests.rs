@@ -140,7 +140,7 @@ fn streaming_replace_preserves_multi_chunk_entries_and_flush_timeout_succeeds() 
             .map(|i| ((i.wrapping_mul(31).wrapping_add(key as usize)) & 0xff) as u8)
             .collect(),
     };
-    let expected = make_pattern(7).bytes.clone();
+    let expected = make_pattern(7).bytes;
     {
         let writer =
             Writer::spawn_with_limit(path.clone(), 1, TEST_LIMIT).expect("the writer thread");
@@ -167,4 +167,47 @@ fn streaming_replace_preserves_multi_chunk_entries_and_flush_timeout_succeeds() 
         assert_eq!(actual, expected, "streaming copy must preserve every byte");
     }
     std::fs::remove_file(&path).expect("remove temporary kept-pixels file");
+}
+
+#[test]
+fn ckp2_blob_codec_round_trips_caps_budget_expires_old_and_handles_truncation() {
+    let make = |key: u64, last: u32, size: u32| Drawn {
+        head: Head {
+            key,
+            format: 42,
+            width: 4,
+            height: size / 16,
+            last,
+            len: size,
+        },
+        bytes: vec![(key & 0xff) as u8; size as usize],
+    };
+    let mut entries = HashMap::default();
+    entries.insert(1, make(1, 40, 64));
+    entries.insert(2, make(2, 40, 64));
+    entries.insert(3, make(3, 1, 64));
+    let mut used = HashSet::default();
+    used.insert(1);
+
+    // Budget of 96 B holds one 64 B entry (prioritizing `used` key 1);
+    // launch 50 expires key 3 (age 49 >= KEPT_LAUNCHES).
+    let blob = encode_blob(50, 96, &entries, &used);
+    let (launch, decoded) = decode_blob(&blob).expect("valid CKP2 blob");
+    assert_eq!(launch, 50);
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[&1].head.last, 50);
+    assert_eq!(decoded[&1].bytes, vec![1u8; 64]);
+
+    // Larger budget keeps both active entries and still drops expired key 3.
+    let blob_full = encode_blob(50, 1024, &entries, &used);
+    let (_, decoded_full) = decode_blob(&blob_full).expect("valid CKP2 full blob");
+    assert!(decoded_full.contains_key(&1));
+    assert!(decoded_full.contains_key(&2));
+    assert!(!decoded_full.contains_key(&3));
+
+    // Wrong magic / version is rejected; truncated tail drops only the torn entry.
+    assert!(decode_blob(b"NOPE123456789012").is_none());
+    let truncated = &blob_full[..blob_full.len() - 5];
+    let (_, partial) = decode_blob(truncated).expect("header + intact prefix stay readable");
+    assert_eq!(partial.len(), 1);
 }

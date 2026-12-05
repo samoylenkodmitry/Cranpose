@@ -21,6 +21,27 @@ impl WgpuRenderer {
             self.frontend.forget_held();
         }
     }
+
+    /// Loads previously persisted `CKP2` kept-pixel outputs (for example from
+    /// browser IndexedDB) ahead of Frame 0 so offscreen shader layers upload
+    /// their pixels without recompiling or re-running their shaders.
+    #[cfg(target_arch = "wasm32")]
+    pub fn load_kept_pixels(&mut self, bytes: &[u8]) {
+        if let PresentBackend::Sync(sync) = &mut self.backend {
+            sync.renderer.layer_cache.disk.load_blob(bytes);
+        }
+    }
+
+    /// Exports an updated `CKP2` kept-pixel snapshot once newly read-back
+    /// offscreen shader outputs have settled, for persisting into browser
+    /// storage.
+    #[cfg(target_arch = "wasm32")]
+    pub fn take_kept_pixels_snapshot(&mut self) -> Option<Vec<u8>> {
+        let PresentBackend::Sync(sync) = &mut self.backend else {
+            return None;
+        };
+        sync.renderer.layer_cache.disk.take_snapshot()
+    }
 }
 
 impl Renderer for WgpuRenderer {

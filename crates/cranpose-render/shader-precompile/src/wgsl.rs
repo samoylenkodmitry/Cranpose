@@ -67,16 +67,29 @@ fn emit_one_wgsl(shader: &AnalyzedShader, cache_dir: &Path) -> Result<WebWgslEnt
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WebWgslSelection {
+    All,
+    SpecializedOnly,
+}
+
 pub(crate) fn compile_web_wgsl_bundle(
     bundle_name: &str,
     out_dir: &Path,
     shaders: &[AnalyzedShader],
-) -> Result<Vec<WebWgslEntry>, String> {
+    selection: WebWgslSelection,
+) -> Result<Vec<Option<WebWgslEntry>>, String> {
     let cache_dir = out_dir.join(format!("{bundle_name}_wgsl_cache"));
     fs::create_dir_all(&cache_dir)
         .map_err(|err| format!("create `{}` failed: {err}", cache_dir.display()))?;
     shaders
         .iter()
-        .map(|shader| emit_one_wgsl(shader, &cache_dir))
+        .map(|shader| {
+            if selection == WebWgslSelection::SpecializedOnly && shader.overrides_hash == 0 {
+                Ok(None)
+            } else {
+                emit_one_wgsl(shader, &cache_dir).map(Some)
+            }
+        })
         .collect()
 }

@@ -20,8 +20,8 @@ mod frame;
 mod geometry;
 mod idle_pool;
 mod kept_pixels;
-#[cfg(not(target_arch = "wasm32"))]
 mod kept_pixels_file;
+pub use kept_pixels_file::kept_pixels_build_key;
 mod layer_cache;
 mod renderer_impl;
 pub use fast_cores::pin_current_thread_to_fast_cores;

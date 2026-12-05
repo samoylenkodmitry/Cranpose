@@ -486,7 +486,7 @@ impl ShaderPipelineCache {
         let job = self.job(shader, specialization, key);
         #[cfg(target_arch = "wasm32")]
         if lane == CompileLane::WarmUp {
-            self.make_module_ahead(key.source);
+            self.make_module_ahead(key.source, job.precompiled.clone());
         }
         #[cfg(not(target_arch = "wasm32"))]
         if lane == CompileLane::WarmUp && key.forced == 0 {
@@ -497,21 +497,31 @@ impl ShaderPipelineCache {
     }
 
     // On WebGPU, makes a warm-up's shader module in the page's idle periods
-    // ahead of the warm-ups' compiles, which run one at a time: a module is
-    // page-thread work (naga, for an app's own shader) and no compile in the
-    // browser. A Galaxy Tab S7+ made one in the first frame of a tap 4 s
-    // after the Liquid UI tab opened, its warm-up still waiting.
+    // ahead of the warm-ups' compiles, which run one at a time.
     #[cfg(target_arch = "wasm32")]
-    fn make_module_ahead(&mut self, source_hash: u64) {
+    fn make_module_ahead(
+        &mut self,
+        source_hash: u64,
+        precompiled: Option<crate::precompiled_shaders::PrecompiledJob>,
+    ) {
+        if let Some(pre) = precompiled {
+            let (device, backend) = (self.factory.device.clone(), self.factory.backend);
+            self.compiler.make_module_ahead(move || {
+                let _ = pre.module(&device, backend);
+            });
+            return;
+        }
         let Some(source) = self.sources.get_mut(&source_hash) else {
             return;
         };
         if std::mem::replace(&mut source.module_ahead, true) {
             return;
         }
-        let factory = self.factory.clone();
-        let text = Arc::clone(&source.text);
-        let module = source.module.clone();
+        let (factory, text, module) = (
+            self.factory.clone(),
+            Arc::clone(&source.text),
+            source.module.clone(),
+        );
         self.compiler.make_module_ahead(move || {
             module.get_or_init(factory.backend, || factory.module(&text, source_hash));
         });
@@ -797,17 +807,9 @@ impl ShaderPipelineCache {
         }
     }
 
-    /// [`Self::warm_recorded`] for the pipelines the last launch drew its
-    /// first screen with, behind a stand-in per shader source and draw part
-    /// that several of them share. A stand-in folds only the
-    /// overrides all of those share. Every override of the framework's own
-    /// shaders is an exact fold on its own, so any subset of a material's
-    /// folds draws that material's bytes (for an arbitrary shader, an exact
-    /// set says nothing of its subsets: only `sources`, the framework's own,
-    /// get stand-ins). A stand-in compiles in about the time of one of them. The pipelines a stand-in covers wait for
-    /// [`Self::queue_after_first_frame`]: a Mali driver compiles largely one
-    /// pipeline at a time, so compiled beside the first frame they would hold
-    /// the pipelines it draws with.
+    /// [`Self::warm_recorded`] for first-screen pipelines behind a shared
+    /// stand-in per source when multiple materials share exact folds. Pipelines
+    /// covered by a stand-in wait for [`Self::queue_after_first_frame`].
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn warm_first_screen<'a>(
         &mut self,

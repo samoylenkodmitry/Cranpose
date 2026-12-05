@@ -242,7 +242,7 @@ impl RuntimeShaderBundle {
                 binary_archive_archs: Vec::new(),
             });
         }
-        match resolve_target(self.target) {
+        match resolve_target(self.target, &analyzed) {
             PrecompileTarget::IosMetal if metal::toolchain_available(AppleSdk::Ios) => {
                 compile_in_memory_apple(
                     AppleSdk::Ios,
@@ -266,7 +266,9 @@ impl RuntimeShaderBundle {
                 Ok(compiled_bundle_from_variants(variants, None, Vec::new()))
             }
             PrecompileTarget::WebWgsl => {
-                let variants = compile_in_memory_web_wgsl(&self.name, cache_dir, &analyzed)?;
+                let selection = web_wgsl_selection(self.target);
+                let variants =
+                    compile_in_memory_web_wgsl(&self.name, cache_dir, &analyzed, selection)?;
                 Ok(compiled_bundle_from_variants(variants, None, Vec::new()))
             }
             _ => {
@@ -293,7 +295,7 @@ impl RuntimeShaderBundle {
         let (effective, code, archive) = if analyzed.is_empty() {
             (PrecompileTarget::WgslOnly, emit_empty_rs(), None)
         } else {
-            self.emit_target(resolve_target(self.target), out_dir, &analyzed)?
+            self.emit_target(resolve_target(self.target, &analyzed), out_dir, &analyzed)?
         };
         let (binary_archive, binary_archive_archs) = match archive {
             Some(built) => {
@@ -357,7 +359,9 @@ impl RuntimeShaderBundle {
                 ))
             }
             PrecompileTarget::WebWgsl => {
-                let entries = wgsl::compile_web_wgsl_bundle(&self.name, out_dir, analyzed)?;
+                let selection = web_wgsl_selection(self.target);
+                let entries =
+                    wgsl::compile_web_wgsl_bundle(&self.name, out_dir, analyzed, selection)?;
                 Ok((
                     PrecompileTarget::WebWgsl,
                     emit_web_wgsl_rs(analyzed, &entries),
@@ -497,20 +501,35 @@ fn compile_in_memory_spirv(
         .collect()
 }
 
+fn web_wgsl_selection(requested: PrecompileTarget) -> wgsl::WebWgslSelection {
+    if requested == PrecompileTarget::Auto {
+        wgsl::WebWgslSelection::SpecializedOnly
+    } else {
+        wgsl::WebWgslSelection::All
+    }
+}
+
 fn compile_in_memory_web_wgsl(
     bundle_name: &str,
     cache_dir: &Path,
     analyzed: &[analyze::AnalyzedShader],
+    selection: wgsl::WebWgslSelection,
 ) -> Result<Vec<(String, u64, u64, cranpose_ui_graphics::PrecompiledShader)>, String> {
     use std::borrow::Cow;
 
-    let entries = wgsl::compile_web_wgsl_bundle(bundle_name, cache_dir, analyzed)?;
+    let entries = wgsl::compile_web_wgsl_bundle(bundle_name, cache_dir, analyzed, selection)?;
     analyzed
         .iter()
         .zip(entries)
         .map(|(shader, entry)| {
-            let text =
-                fs::read_to_string(&entry.path).map_err(|err| format!("read wgsl: {err}"))?;
+            let (wgsl, library_hash) = match entry {
+                Some(entry) => {
+                    let text = fs::read_to_string(&entry.path)
+                        .map_err(|err| format!("read wgsl: {err}"))?;
+                    (Some(Cow::Owned(text)), entry.library_hash)
+                }
+                None => (None, 0),
+            };
             Ok((
                 shader.name.clone(),
                 shader.source_hash,
@@ -520,8 +539,8 @@ fn compile_in_memory_web_wgsl(
                     fragment_entry: Cow::Borrowed("effect_fs"),
                     metallib: None,
                     spirv: None,
-                    wgsl: Some(Cow::Owned(text)),
-                    library_hash: entry.library_hash,
+                    wgsl,
+                    library_hash,
                     metal_binary_archive: false,
                     position_independent: shader.position_independent,
                     sizes_input: shader.sizes_input,
@@ -559,7 +578,10 @@ fn compile_in_memory_wgsl_only(
         .collect()
 }
 
-fn resolve_target(requested: PrecompileTarget) -> PrecompileTarget {
+fn resolve_target(
+    requested: PrecompileTarget,
+    analyzed: &[analyze::AnalyzedShader],
+) -> PrecompileTarget {
     if requested != PrecompileTarget::Auto {
         return requested;
     }
@@ -567,7 +589,11 @@ fn resolve_target(requested: PrecompileTarget) -> PrecompileTarget {
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     if target_arch == "wasm32" {
-        return PrecompileTarget::WgslOnly;
+        return if analyzed.iter().any(|shader| shader.overrides_hash != 0) {
+            PrecompileTarget::WebWgsl
+        } else {
+            PrecompileTarget::WgslOnly
+        };
     }
     match (target_os.as_str(), target_env.as_str()) {
         ("ios", "sim") => PrecompileTarget::IosSimulatorMetal,
@@ -796,6 +822,7 @@ fn emit_metallib_rs(
     out
 }
 
+#[derive(Clone, Copy)]
 enum PayloadField {
     SpirV,
     WebWgsl,
@@ -803,7 +830,7 @@ enum PayloadField {
 
 fn emit_per_shader_rs(
     analyzed: &[analyze::AnalyzedShader],
-    files: &[(&Path, u64)],
+    files: &[Option<(&Path, u64)>],
     payload: PayloadField,
 ) -> String {
     let mut out = String::new();
@@ -815,14 +842,17 @@ fn emit_per_shader_rs(
     let generated: Vec<GeneratedEntry> = analyzed
         .iter()
         .zip(files)
-        .map(|(shader, &(path, library_hash))| {
-            let expr = format!(
-                "Some(std::borrow::Cow::Borrowed({include_macro}({:?})))",
-                path.to_string_lossy()
-            );
-            let (spirv, wgsl) = match payload {
-                PayloadField::SpirV => (expr.as_str(), "None"),
-                PayloadField::WebWgsl => ("None", expr.as_str()),
+        .map(|(shader, file)| {
+            let expr = file.map(|(path, _)| {
+                format!(
+                    "Some(std::borrow::Cow::Borrowed({include_macro}({:?})))",
+                    path.to_string_lossy()
+                )
+            });
+            let (spirv, wgsl) = match (payload, expr.as_deref()) {
+                (PayloadField::SpirV, Some(expr)) => (expr, "None"),
+                (PayloadField::WebWgsl, Some(expr)) => ("None", expr),
+                (_, None) => ("None", "None"),
             };
             let fields = PrecompiledExpr {
                 vertex_entry: "fullscreen_vs",
@@ -830,7 +860,7 @@ fn emit_per_shader_rs(
                 metallib: "None",
                 spirv,
                 wgsl,
-                library_hash,
+                library_hash: file.map_or(0, |(_, hash)| hash),
                 metal_binary_archive: false,
             };
             generated_entry(shader, &fields)
@@ -841,20 +871,65 @@ fn emit_per_shader_rs(
 }
 
 fn emit_spirv_rs(analyzed: &[analyze::AnalyzedShader], entries: &[spirv::SpirvEntry]) -> String {
-    let files: Vec<(&Path, u64)> = entries
+    let files: Vec<Option<(&Path, u64)>> = entries
         .iter()
-        .map(|e| (e.path.as_path(), e.library_hash))
+        .map(|e| Some((e.path.as_path(), e.library_hash)))
         .collect();
     emit_per_shader_rs(analyzed, &files, PayloadField::SpirV)
 }
 
 fn emit_web_wgsl_rs(
     analyzed: &[analyze::AnalyzedShader],
-    entries: &[wgsl::WebWgslEntry],
+    entries: &[Option<wgsl::WebWgslEntry>],
 ) -> String {
-    let files: Vec<(&Path, u64)> = entries
+    let files: Vec<Option<(&Path, u64)>> = entries
         .iter()
-        .map(|e| (e.path.as_path(), e.library_hash))
+        .map(|entry| entry.as_ref().map(|e| (e.path.as_path(), e.library_hash)))
         .collect();
     emit_per_shader_rs(analyzed, &files, PayloadField::WebWgsl)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn web_wgsl_auto_mode_folds_specialized_variants_without_duplicating_plain_shaders() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("unix clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "cranpose_web_auto_wgsl_{}_{stamp}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let mut bundle = RuntimeShaderBundle::new("mixed_web");
+        bundle.add("plain_glass", cranpose_ui_graphics::LIQUID_GLASS_WGSL);
+        bundle.add_framework_webgpu_folded_shaders();
+        let analyzed = bundle.analyze_all().expect("analyze mixed bundle");
+        let variants = compile_in_memory_web_wgsl(
+            "mixed_web",
+            &dir,
+            &analyzed,
+            wgsl::WebWgslSelection::SpecializedOnly,
+        )
+        .expect("auto web wgsl compile");
+        assert!(
+            variants[0].3.wgsl.is_none(),
+            "zero-override shader must not duplicate raw WGSL under Auto"
+        );
+        for (name, _, overrides, pre) in &variants[1..] {
+            assert_ne!(*overrides, 0);
+            let folded = pre
+                .wgsl
+                .as_deref()
+                .unwrap_or_else(|| panic!("specialized variant `{name}` must emit folded WGSL"));
+            assert!(folded.len() < cranpose_ui_graphics::LIQUID_GLASS_WGSL.len());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
