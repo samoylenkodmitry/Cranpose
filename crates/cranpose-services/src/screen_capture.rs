@@ -62,7 +62,7 @@ pub struct ScreenCaptureConfig {
     pub bitrate_bps: u32,
     /// Whether the platform should capture playback audio when supported.
     pub capture_audio: bool,
-    /// The display to capture, one of [`crate::screens`]; `None` captures
+    /// The display to capture, one of [`crate::screens()`]; `None` captures
     /// the main display. Android has one display and ignores it.
     pub screen: Option<ScreenId>,
 }
