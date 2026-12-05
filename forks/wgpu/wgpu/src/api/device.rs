@@ -11,7 +11,7 @@ use crate::*;
 /// Progress of reading pending GL program links.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProgramLinks {
-    /// Programs whose link finished and was read by this call.
+    /// Programs whose link finished since the previous read.
     pub read: usize,
     /// Programs still linking on background threads.
     pub linking: usize,
@@ -212,7 +212,8 @@ impl Device {
     }
 
     /// Reads the link of every program this GL `Device` built that no
-    /// submission has drawn with yet. When the GL context supports
+    /// submission has drawn with yet, and counts links finished since the
+    /// previous call. When the GL context supports
     /// `KHR_parallel_shader_compile`, programs still linking on background
     /// threads are left unread without blocking and counted in
     /// [`ProgramLinks::linking`]. Returns empty counts on other backends.

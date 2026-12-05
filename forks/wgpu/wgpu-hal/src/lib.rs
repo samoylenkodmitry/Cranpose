@@ -270,7 +270,7 @@ pub use glsl_template::{GlslBlock, GlslMacro, GlslMacroKind, GlslTemplate, GlslT
 /// Progress of reading pending GL program links.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProgramLinks {
-    /// Programs whose link finished and was read by this call.
+    /// Programs whose link finished since the previous read.
     pub read: usize,
     /// Programs still linking on background threads.
     pub linking: usize,

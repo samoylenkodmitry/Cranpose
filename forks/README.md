@@ -248,6 +248,11 @@ the last one, and the first frame that draws with them reads none. In
 Chrome on the Mate a tab bar's first tap read 22 such links in its frame,
 113 ms of a 262 ms frame.
 
+`AdapterShared::completed_links` counts links finished by `Queue::submit` or
+`Device::render_pipeline_is_ready`. `read_program_links` drains this counter
+into `ProgramLinks::read`. Interim layers waiting on a parallel link still see
+the landing after `unread_links` hits zero.
+
 ### GL programs skip the bindings a link already sets
 
 Where shaders cannot name their bindings, the device binds each uniform

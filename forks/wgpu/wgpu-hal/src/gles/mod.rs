@@ -302,6 +302,10 @@ struct AdapterShared {
     /// Programs whose link no command read yet: while any, a submission
     /// reads the links of the programs it uses before its commands.
     unread_links: AtomicUsize,
+    /// Links completed outside `Device::read_program_links` (by
+    /// `render_pipeline_is_ready` or `Queue::submit`) and not yet reported to
+    /// the next `read_program_links` call.
+    completed_links: AtomicUsize,
     es: bool,
 
     /// Result of `gl.get_parameter_i32(glow::MAX_SAMPLES)`.
@@ -328,6 +332,7 @@ impl fmt::Debug for AdapterShared {
             next_shader_id,
             program_cache: _,
             unread_links,
+            completed_links,
             es,
             max_msaa_samples,
             max_viewport_dims,
@@ -341,6 +346,7 @@ impl fmt::Debug for AdapterShared {
             .field("shading_language_version", shading_language_version)
             .field("next_shader_id", next_shader_id)
             .field("unread_links", unread_links)
+            .field("completed_links", completed_links)
             .field("es", es)
             .field("max_msaa_samples", max_msaa_samples)
             .field("max_viewport_dims", max_viewport_dims)
