@@ -1,16 +1,23 @@
+use std::path::PathBuf;
+
 use cranpose_shader_precompile::{PrecompileTarget, RuntimeShaderBundle};
 
-#[test]
-fn framework_runtime_shaders_compile_to_spirv_and_metallib() {
+fn framework_test_dir(tag: &str) -> PathBuf {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("unix clock")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "cranpose_framework_precompile_test_{}_{stamp}",
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "cranpose_framework_{tag}_{}_{stamp}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+#[test]
+fn framework_runtime_shaders_compile_to_spirv_and_metallib() {
+    let dir = framework_test_dir("precompile_test");
 
     let mut spv_bundle =
         RuntimeShaderBundle::new("framework_spv").with_target(PrecompileTarget::VulkanSpirV);
@@ -82,15 +89,7 @@ fn framework_runtime_shaders_compile_to_spirv_and_metallib() {
 
 #[test]
 fn framework_webgpu_folded_wgsl_shrinks_liquid_glass_presets() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("unix clock")
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "cranpose_framework_web_wgsl_test_{}_{stamp}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = framework_test_dir("web_wgsl_test");
 
     let mut web_bundle =
         RuntimeShaderBundle::new("framework_web_wgsl").with_target(PrecompileTarget::WebWgsl);

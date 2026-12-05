@@ -6,6 +6,19 @@ use cranpose_ui_graphics::{
 
 use crate::{shared_test_support, support};
 
+fn parity_test_dir(tag: &str) -> std::path::PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("unix clock")
+        .as_nanos();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../target/test-output")
+        .join(format!("cranpose_{tag}_{}_{stamp}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create test output dir");
+    dir
+}
+
 fn parity_scene(shader: RuntimeShader, width: u32, height: u32) -> LayerNode {
     let rect = Rect {
         x: 0.0,
@@ -62,11 +75,7 @@ fn precompiled_metallib_and_spirv_render_identical_pixels_to_wgsl() {
              return vec4<f32>(s.r, helper(input.uv.y) * u[0].x, s.b, 1.0);\n\
          }}\n"
     );
-    let tmp = std::env::temp_dir().join(format!(
-        "cranpose_precompiled_parity_{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = parity_test_dir("precompiled_parity");
     let mut bundle = RuntimeShaderBundle::new("parity_test").with_target(target);
     bundle.add("a", &wgsl_a).add("b", &wgsl_b);
     let compiled = bundle.compile_in_memory(&tmp).expect("precompile bundle");
@@ -112,15 +121,7 @@ fn precompiled_shader_persists_into_pipeline_cache_and_reloads_cleanly() {
 
     let _lock = support::gpu_test_lock();
     let (width, height) = (32_u32, 24_u32);
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("unix clock")
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "cranpose_precompiled_cache_{}_{stamp}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = parity_test_dir("precompiled_cache");
     let cache_path = dir.join("pipeline-cache.bin");
 
     let prev_file = debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE");
@@ -253,15 +254,7 @@ fn offline_metal_binary_archive_hits_on_cold_start_without_placeholder() {
         return;
     };
 
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("unix clock")
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "cranpose_offline_metal_archive_{}_{stamp}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = parity_test_dir("offline_metal_archive");
     let cache_path = dir.join("cold-pipeline-cache.bin");
 
     let mut bundle = RuntimeShaderBundle::new("offline_native_test")
@@ -385,15 +378,7 @@ fn offline_metal_binary_archive_fills_offscreen_grid_on_frame_zero() {
              return vec4<f32>(0.1, u[0].x, 0.9, 1.0);\n\
          }}\n"
     );
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("unix clock")
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "cranpose_offline_grid_{}_{stamp}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = parity_test_dir("offline_grid");
     let mut bundle = RuntimeShaderBundle::new("offline_grid_test")
         .with_target(PrecompileTarget::MacOsMetal)
         .with_apple_gpu_archs(&[gpu_arch.as_str()]);
@@ -628,15 +613,7 @@ fn offline_metal_binary_archive_hits_for_specialized_liquid_glass() {
         return;
     };
 
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("unix clock")
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "cranpose_liquid_glass_metal_tt_{}_{stamp}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let dir = parity_test_dir("liquid_glass_metal_tt");
     let cache_path = dir.join("cold-glass-cache.bin");
 
     let mut bundle = RuntimeShaderBundle::new("framework_glass_offline")
@@ -718,14 +695,7 @@ fn precompiled_webgpu_folded_wgsl_matches_runtime_wgsl_pixels() {
 
     let _lock = support::gpu_test_lock();
     let (width, height) = (64_u32, 48_u32);
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("unix clock")
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "cranpose_web_wgsl_parity_{}_{stamp}",
-        std::process::id()
-    ));
+    let dir = parity_test_dir("web_wgsl_parity");
     let mut bundle =
         RuntimeShaderBundle::new("web_wgsl_parity").with_target(PrecompileTarget::WebWgsl);
     bundle.add_framework_webgpu_folded_shaders();

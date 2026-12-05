@@ -4,7 +4,7 @@ use cranpose_shader_precompile::{PrecompileTarget, RuntimeShaderBundle};
 use cranpose_ui_graphics::RUNTIME_SHADER_PRELUDE_WGSL;
 
 fn temp_out_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "cranpose_shader_precompile_{tag}_{}",
         std::process::id()
     ));

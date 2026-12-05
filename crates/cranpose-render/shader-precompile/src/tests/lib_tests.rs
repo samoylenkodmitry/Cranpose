@@ -6,7 +6,13 @@ fn web_wgsl_auto_mode_folds_specialized_variants_without_duplicating_plain_shade
         .duration_since(std::time::UNIX_EPOCH)
         .expect("unix clock")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
+    let workspace_target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target");
+    let base = if workspace_target.is_dir() {
+        workspace_target.join("test-output")
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-output")
+    };
+    let dir = base.join(format!(
         "cranpose_web_auto_wgsl_{}_{stamp}",
         std::process::id()
     ));
