@@ -60,7 +60,7 @@ fn main() {
             if let Ok(icon) = ImageBitmap::from_rgba8(2, 2, vec![255; 16]) {
                 Tray(TraySpec::new(icon, "Screenshot overlay").menu(vec![
                     MenuEntry::Item(MenuItem::new("Capture", take)),
-                    MenuEntry::Item(MenuItem::new("Quit", cranpose_services::exit_app)),
+                    MenuEntry::Item(MenuItem::new("Quit", exit_app)),
                 ]));
             }
             if let Some(shot_now) = shot.get() {
@@ -76,7 +76,7 @@ fn capture(target: MutableState<Option<Screen>>) {
     let Some(screen) = all
         .iter()
         .find(|screen| screen.x == 0.0 && screen.y == 0.0)
-        .or(all.first())
+        .or_else(|| all.first())
         .copied()
     else {
         log::warn!("no display to capture");
