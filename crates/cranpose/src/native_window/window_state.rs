@@ -5,10 +5,10 @@ use cranpose_ui::{Point, Size, composable};
 /// the window has a frame on the screen.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WindowState {
-    position: MutableState<Option<Point>>,
-    size: MutableState<Size>,
-    frame: MutableState<Size>,
-    presented: MutableState<bool>,
+    pub(super) position: MutableState<Option<Point>>,
+    pub(super) size: MutableState<Size>,
+    pub(super) frame: MutableState<Size>,
+    pub(super) presented: MutableState<bool>,
 }
 
 impl WindowState {

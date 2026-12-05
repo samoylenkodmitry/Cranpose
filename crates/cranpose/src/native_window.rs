@@ -20,8 +20,10 @@ use std::{fmt, rc::Rc};
 use cranpose_core::collections::map::HashMap;
 use cranpose_ui::{Modifier, PointerEventKind, PointerInputScope, Size};
 
+mod window_level;
 mod window_state;
 
+pub use window_level::WindowLevel;
 pub use window_state::{WindowState, rememberWindowState, rememberWindowStateAt};
 
 #[cfg(all(
@@ -99,7 +101,7 @@ pub(crate) struct NativeWindowOptions {
     pub shadow: bool,
     pub resizable: bool,
     pub visible: bool,
-    pub always_on_top: bool,
+    pub level: WindowLevel,
     pub min_width: Option<f32>,
     pub min_height: Option<f32>,
     pub max_width: Option<f32>,
@@ -134,7 +136,7 @@ impl NativeWindowOptions {
             shadow: true,
             resizable: true,
             visible: true,
-            always_on_top: false,
+            level: WindowLevel::Normal,
             min_width: None,
             min_height: None,
             max_width: None,
@@ -185,8 +187,8 @@ impl NativeWindowOptions {
         self
     }
 
-    pub(crate) fn with_always_on_top(mut self, always_on_top: bool) -> Self {
-        self.always_on_top = always_on_top;
+    pub(crate) fn with_level(mut self, level: WindowLevel) -> Self {
+        self.level = level;
         self
     }
 
@@ -359,7 +361,18 @@ impl WindowConfig {
 
     /// Sets whether the window should be kept above normal windows.
     pub fn with_always_on_top(mut self, always_on_top: bool) -> Self {
-        self.options = self.options.with_always_on_top(always_on_top);
+        self.options = self.options.with_level(if always_on_top {
+            WindowLevel::AlwaysOnTop
+        } else {
+            WindowLevel::Normal
+        });
+        self
+    }
+
+    /// Sets where the window stacks among the windows on the screen. See
+    /// [`WindowLevel`].
+    pub fn with_level(mut self, level: WindowLevel) -> Self {
+        self.options = self.options.with_level(level);
         self
     }
 

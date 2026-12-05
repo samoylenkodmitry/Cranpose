@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use cranpose_core::MutableState;
+use cranpose_ui::{Point, composable};
+
 use super::*;
 
 fn with_request_test_registry<R>(f: impl FnOnce(&Rc<NativeWindowRegistry>) -> R) -> R {

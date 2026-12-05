@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use cranpose_ui::Point;
+
 use super::*;
 
 struct OwnedWindowState {
@@ -64,7 +66,7 @@ fn option_builders_update_specific_fields() {
     assert!(options.transparent);
     assert!(!options.resizable);
     assert!(!options.visible);
-    assert!(options.always_on_top);
+    assert_eq!(options.level, WindowLevel::AlwaysOnTop);
     assert_eq!(options.min_width, Some(5.0));
     assert_eq!(options.min_height, Some(6.0));
     assert_eq!(options.max_width, Some(50.0));
@@ -179,7 +181,7 @@ fn window_config_collects_window_settings_and_callbacks() {
     );
     assert!(!options.resizable);
     assert!(!options.visible);
-    assert!(options.always_on_top);
+    assert_eq!(options.level, WindowLevel::AlwaysOnTop);
     assert_eq!(options.focus, WindowFocus::Always);
     assert_eq!(options.min_width, Some(20.0));
     assert_eq!(options.min_height, Some(10.0));

@@ -17,7 +17,7 @@ use winit::{
     event::{ButtonSource, ElementState, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
     icon::{Icon, RgbaIcon},
-    window::{ResizeDirection, Window, WindowAttributes, WindowId as WinitWindowId, WindowLevel},
+    window::{ResizeDirection, Window, WindowAttributes, WindowId as WinitWindowId},
 };
 
 #[cfg(all(
@@ -25,7 +25,7 @@ use winit::{
     not(target_arch = "wasm32"),
     feature = "desktop-x11"
 ))]
-use super::x11_window_client::X11WindowClient;
+use super::x11_window_client::{X11WindowClient, native_window_x11_id};
 use super::{
     frame_wake::{FrameWakes, window_frame_waker},
     input::{app_modifiers, dispatch_keyboard_input},
@@ -1131,6 +1131,7 @@ impl App {
             );
             match Self::create_native_window_shell(
                 event_loop,
+                &self.native_window_platform_probe,
                 request,
                 self.settings.headless,
                 anything_focused,
@@ -1540,6 +1541,7 @@ impl App {
 
     fn create_native_window_shell(
         event_loop: &dyn ActiveEventLoop,
+        platform_probe: &NativeWindowPlatformProbe,
         request: NativeWindowRequest,
         headless: bool,
         anything_focused: bool,
@@ -1558,6 +1560,7 @@ impl App {
             .create_window(attributes)
             .map_err(LaunchError::WindowCreate)?
             .into();
+        super::window_level::apply_on_creation(platform_probe, &window, options.level);
         trace_native_window_timing!(
             "{} create_window {}ms",
             options.title,
@@ -1700,6 +1703,9 @@ impl App {
     ) -> bool {
         let mut resized = false;
         Self::apply_native_window_appearance(app, native, options);
+        if native.options.level != options.level {
+            super::window_level::apply(platform_probe, &native.window, options.level);
+        }
         resized |=
             Self::apply_native_window_geometry(platform_probe, app, native, options, headless);
         native.options = options.clone();
@@ -1725,11 +1731,6 @@ impl App {
         }
         if native.options.shadow != options.shadow {
             set_native_window_shadow(&native.window, options.shadow);
-        }
-        if native.options.always_on_top != options.always_on_top {
-            native
-                .window
-                .set_window_level(native_window_level(options.always_on_top));
         }
     }
 
@@ -3470,7 +3471,7 @@ fn native_window_attributes(
         .with_transparent(options.transparent)
         .with_resizable(options.resizable)
         .with_visible(!headless && options.visible)
-        .with_window_level(native_window_level(options.always_on_top));
+        .with_window_level(super::window_level::winit_level(options.level));
     attributes = with_application_icon(attributes, window_icon);
     attributes = with_native_window_shadow(attributes, options.shadow);
     if let (Some(width), Some(height)) = (options.min_width, options.min_height) {
@@ -3577,14 +3578,6 @@ fn transparent_alpha_mode(
     .into_iter()
     .find(|wanted| offered.contains(wanted))
     .or_else(|| offered.first().copied())
-}
-
-fn native_window_level(always_on_top: bool) -> WindowLevel {
-    if always_on_top {
-        WindowLevel::AlwaysOnTop
-    } else {
-        WindowLevel::Normal
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -3950,21 +3943,6 @@ fn native_window_global_pointer_state(
     _platform_probe: &NativeWindowPlatformProbe,
 ) -> Option<NativeWindowPointerState> {
     None
-}
-
-#[cfg(all(
-    target_os = "linux",
-    not(target_arch = "wasm32"),
-    feature = "desktop-x11"
-))]
-fn native_window_x11_id(window: &Arc<dyn Window>) -> Option<u32> {
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    match window.window_handle().ok()?.as_raw() {
-        RawWindowHandle::Xlib(handle) => Some(handle.window as u32),
-        RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
-        _ => None,
-    }
 }
 
 #[cfg(all(
