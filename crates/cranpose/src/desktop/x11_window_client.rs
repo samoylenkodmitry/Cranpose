@@ -143,6 +143,7 @@ impl X11WindowClient {
         use x11rb::{
             connection::Connection,
             protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, PropMode},
+            wrapper::ConnectionExt as _,
         };
 
         let atom = |name: &[u8]| {
