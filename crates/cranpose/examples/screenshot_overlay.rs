@@ -14,10 +14,11 @@
 //!     --features desktop,renderer-wgpu,global-shortcuts,screen-capture-desktop
 //! ```
 
-use cranpose::{
-    AppLauncher, ApplicationPresence, GlobalShortcut, KeyShortcut, MenuEntry, MenuItem, Tray,
-    TraySpec, WindowConfig, WindowFocus, WindowLevel, WindowModifierExt,
-};
+#[expect(
+    clippy::wildcard_imports,
+    reason = "the composable macro names its runtime helpers at the root of the crate it expands in"
+)]
+use cranpose::*;
 use cranpose_core::{CollectEvents, MutableState, SideEffect, mutableStateOf, remember};
 use cranpose_services::{
     Screen, ScreenCaptureConfig, ScreenCaptureEvent, rememberScreenCaptureEvents, screens,
@@ -25,7 +26,7 @@ use cranpose_services::{
 };
 use cranpose_ui::{
     Box, BoxSpec, Color, FocusRequester, ImageBitmap, KeyEventType, Modifier, Modifiers, Text,
-    TextStyle, composable,
+    TextStyle,
 };
 
 #[derive(Clone, PartialEq)]
