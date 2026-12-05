@@ -22,7 +22,7 @@ use web_time::Instant;
 
 /// How long the receiver builds pipelines: Android ends a background
 /// broadcast after a minute.
-const PREPARE_TIMEOUT: Duration = Duration::from_secs(45);
+const PREPARE_TIMEOUT: Duration = Duration::from_secs(50);
 
 /// Whether the app launched in this process: its own first frames then
 /// build what is left, and the receiver's builds would only hold them, since

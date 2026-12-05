@@ -12,10 +12,11 @@ use web_time::{Duration, Instant};
 const PACE: Duration = Duration::from_millis(24);
 // The most pixels a frame fills past its first output.
 const MOST_PIXELS: u64 = 1 << 23;
-// Initial per-frame pixel budget when offline-compiled native Metal binary
-// archives are active: pipelines instantiate in ~0.4 ms with zero compiler
-// overhead, so a full screen's offscreen shader layers can batch into Frame 0
-// without blinking in across multiple placeholder frames.
+// Initial per-frame pixel budget when compiled native shader pipelines are
+// already cached (offline Metal binary archive, loaded driver pipeline cache,
+// or completed requested warm-ups), so a full screen's offscreen shader layers
+// can batch into Frame 0 without blinking in across multiple placeholder frames.
+#[cfg(not(target_arch = "wasm32"))]
 const PREBUILT_INITIAL_PIXELS: u64 = 4 * 1024 * 1024;
 // Each 256k-pixel slice (~1 MB RGBA) of a fresh offscreen fill counts as one
 // fill slot under a fresh fill limit, capped at `limit.fills`, so a full-board
@@ -105,6 +106,7 @@ impl FillBudget {
         self.deferred_next_frame = false;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn enable_prebuilt_budget(&mut self) {
         if self.pixels < PREBUILT_INITIAL_PIXELS {
             self.pixels = PREBUILT_INITIAL_PIXELS;

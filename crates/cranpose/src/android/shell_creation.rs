@@ -5,14 +5,15 @@ use cranpose_render_wgpu::{FreshFillLimit, WgpuRenderer};
 
 use super::event_loop::{GpuResources, ShellInputs, android_platform_env};
 
-// Paces cold Pass-0 offscreen fills to 1 per Vulkan submit on Android GPUs
-// (e.g. Adreno 650) so heavy ray-marched offscreen layers never combine into a
-// >3 s KGSL hardware watchdog hang (`errno 35` / device lost). Warm disk-cached
-// starts upload straight from `.pixels` with 0 fresh fills.
+// Allows a full screen of cached or warmed offscreen shader layers to batch
+// into a single atlas pass on Android GPUs without frame-by-frame popping,
+// while `FillBudget::compile_deferral` caps cold uncompiled shader builds at
+// 4 per span so heavy ray-marched compiles never stall the Vulkan driver or
+// trip Adreno's KGSL watchdog.
 pub(super) const ANDROID_FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFillLimit {
-    fills: NonZeroU32::new(1).unwrap(),
-    span: Duration::from_millis(16),
-    idle_bytes: 24 * 1024 * 1024,
+    fills: NonZeroU32::new(128).unwrap(),
+    span: Duration::from_millis(200),
+    idle_bytes: 48 * 1024 * 1024,
 });
 
 pub(super) fn create<F: FnMut() + 'static>(

@@ -25,11 +25,19 @@ public final class CranposePipelines extends BroadcastReceiver {
         }
         Context app = context.getApplicationContext();
         String dataDir = app.getFilesDir().getAbsolutePath();
+        boolean started;
+        try {
+            started = CranposeProcess.start(app);
+        } catch (UnsatisfiedLinkError error) {
+            android.util.Log.w(
+                    "cranpose", "could not prepare pipelines after an update", error);
+            return;
+        }
         PendingResult pending = goAsync();
         new Thread(
                         () -> {
                             try {
-                                if (!CranposeProcess.start(app)) {
+                                if (!started) {
                                     CranposeActivity.loadNativeLibrary(
                                             app, new ComponentName(app, CranposeActivity.class));
                                 }

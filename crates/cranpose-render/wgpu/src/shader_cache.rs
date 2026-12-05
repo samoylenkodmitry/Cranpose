@@ -146,6 +146,8 @@ struct PipelineJob {
     module: LazyGpuResource<Option<RuntimeShaderModule>>,
     #[cfg(not(target_arch = "wasm32"))]
     precompiled: Option<crate::precompiled_shaders::PrecompiledJob>,
+    #[cfg(not(target_arch = "wasm32"))]
+    warm_recorder: Option<crate::pipeline_recorder::PipelineRecorder>,
     constants: Vec<(&'static str, f64)>,
 }
 
@@ -158,6 +160,8 @@ impl PipelineJob {
             module,
             #[cfg(not(target_arch = "wasm32"))]
             precompiled,
+            #[cfg(not(target_arch = "wasm32"))]
+            warm_recorder,
             constants,
         } = self;
         let label = format!(
@@ -172,43 +176,56 @@ impl PipelineJob {
             blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             write_mask: wgpu::ColorWrites::ALL,
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        if constants.is_empty()
-            && let Some(pre) = precompiled
-            && let Some(pipeline) = pre.build_pipeline(
-                &factory.device,
-                factory.pipeline_cache.as_ref(),
-                &factory.layout,
-                factory.backend,
-                &label,
-                color.clone(),
-            )
-        {
-            #[cfg(test)]
-            factory.counters.pipelines.fetch_add(1, Relaxed);
-            return Some(pipeline);
-        }
-        if source.is_empty() {
-            return None;
-        }
-        let module = module
-            .get_or_init(factory.backend, || factory.module(&source, key.source))
-            .as_ref()?;
+        let pipeline = {
+            #[cfg(not(target_arch = "wasm32"))]
+            let prebuilt = if constants.is_empty() {
+                precompiled.and_then(|pre| {
+                    pre.build_pipeline(
+                        &factory.device,
+                        factory.pipeline_cache.as_ref(),
+                        &factory.layout,
+                        factory.backend,
+                        &label,
+                        color.clone(),
+                    )
+                })
+            } else {
+                None
+            };
+            #[cfg(target_arch = "wasm32")]
+            let prebuilt: Option<wgpu::RenderPipeline> = None;
+            match prebuilt {
+                Some(pipeline) => pipeline,
+                None => {
+                    if source.is_empty() {
+                        return None;
+                    }
+                    let module = module
+                        .get_or_init(factory.backend, || factory.module(&source, key.source))
+                        .as_ref()?;
+                    crate::shared_shader::create_fullscreen_strip_pipeline(
+                        &factory.device,
+                        factory.pipeline_cache.as_ref(),
+                        &label,
+                        "RuntimeShader Effect Pipeline",
+                        &factory.layout,
+                        crate::shared_shader::StripStages {
+                            vertex: (&module.module, crate::render::FULLSCREEN_VS),
+                            fragment: (&module.module, "effect_fs"),
+                            constants: &constants,
+                        },
+                        (color, None),
+                    )
+                }
+            }
+        };
         #[cfg(test)]
         factory.counters.pipelines.fetch_add(1, Relaxed);
-        Some(crate::shared_shader::create_fullscreen_strip_pipeline(
-            &factory.device,
-            factory.pipeline_cache.as_ref(),
-            &label,
-            "RuntimeShader Effect Pipeline",
-            &factory.layout,
-            crate::shared_shader::StripStages {
-                vertex: (&module.module, crate::render::FULLSCREEN_VS),
-                fragment: (&module.module, "effect_fs"),
-                constants: &constants,
-            },
-            (color, None),
-        ))
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(recorder) = warm_recorder {
+            recorder.note_warmed_shader(key.source, key.overrides, &constants);
+        }
+        Some(pipeline)
     }
 }
 
@@ -310,22 +327,6 @@ impl ShaderPipelineCache {
         self.forced = forced;
     }
 
-    fn force_declared_flags(
-        forced: &[&'static str],
-        source: &str,
-        constants: &mut Vec<(&'static str, f64)>,
-    ) {
-        for flag in forced {
-            if !source.contains(&format!("override {flag}:")) {
-                continue;
-            }
-            match constants.iter_mut().find(|(name, _)| name == flag) {
-                Some(constant) => constant.1 = 1.0,
-                None => constants.push((flag, 1.0)),
-            }
-        }
-    }
-
     fn key(&self, shader: &RuntimeShader, specialization: DrawSpecialization<'_>) -> PipelineKey {
         PipelineKey {
             source: shader.source_hash(),
@@ -375,7 +376,7 @@ impl ShaderPipelineCache {
         self.note_module_out(key.source);
         let (text, module, precompiled_ref) = {
             let source = &self.sources[&key.source];
-            Self::force_declared_flags(&self.forced, &source.text, &mut constants);
+            validation::force_declared_flags(&self.forced, &source.text, &mut constants);
             (
                 Arc::clone(&source.text),
                 source.module.clone(),
@@ -399,6 +400,8 @@ impl ShaderPipelineCache {
             module,
             #[cfg(not(target_arch = "wasm32"))]
             precompiled,
+            #[cfg(not(target_arch = "wasm32"))]
+            warm_recorder: None,
             constants,
         }
     }
@@ -496,10 +499,17 @@ impl ShaderPipelineCache {
         if queued && !first_demand {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut job = self.job(shader, specialization, key);
+        #[cfg(target_arch = "wasm32")]
         let job = self.job(shader, specialization, key);
         #[cfg(target_arch = "wasm32")]
         if lane == CompileLane::WarmUp {
             self.make_module_ahead(key.source);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if lane == CompileLane::WarmUp && key.forced == 0 {
+            job.warm_recorder = Some(self.recorder.clone());
         }
         self.slot(key)
             .queue(&self.compiler, lane, self.factory.backend, || job.build());
@@ -662,18 +672,19 @@ impl ShaderPipelineCache {
 
     fn cached_or_prebuilt(&self, shader: &RuntimeShader, key: PipelineKey) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if key.overrides == 0
+        let prebuilt = key.overrides == 0
             && key.forced == 0
             && crate::pipeline_disk_cache::has_prebuilt_metal_pipeline(
                 &self.factory.device,
                 self.factory.backend,
                 shader,
-            )
-        {
-            return true;
-        }
-        let _ = shader;
-        self.cached(key)
+            );
+        #[cfg(target_arch = "wasm32")]
+        let prebuilt = {
+            let _ = shader;
+            false
+        };
+        prebuilt || self.cached(key)
     }
 
     // Whether the loaded driver cache holds `key`.
@@ -762,27 +773,17 @@ impl ShaderPipelineCache {
             .for_draw(&self.recorder, backend, || job.build());
     }
 
-    /// Notes `key`'s first draw for the next launches, as the first screen's
-    /// while that comes up.
     #[cfg(not(target_arch = "wasm32"))]
     fn note_drawn(&mut self, specialization: DrawSpecialization<'_>, key: PipelineKey) {
         if key.forced != 0 || !self.noted.insert(key) {
             return;
         }
         let first_screen = self.recorder.in_first_screen();
-        let record = ShaderPipelineRecord {
-            source: key.source,
-            overrides: key.overrides,
-            constants: if key.overrides == 0 {
-                Vec::new()
-            } else {
-                specialization
-                    .overrides()
-                    .iter()
-                    .map(|&(name, value)| (name.to_owned(), value))
-                    .collect()
-            },
-        };
+        let record = crate::pipeline_recorder::shader_record(
+            key.source,
+            key.overrides,
+            specialization.overrides(),
+        );
         self.recorder.note_shader(record, first_screen);
     }
 
@@ -849,7 +850,7 @@ impl ShaderPipelineCache {
             }
             stand_in.key.overrides =
                 runtime_shader_overrides_hash(stand_in.constants.iter().copied());
-            self.queue_warm_up(stand_in.key, stand_in.constants.clone());
+            self.queue_warm_up_with(stand_in.key, stand_in.constants.clone(), None);
             self.stand_ins.push(stand_in);
         }
         for (key, constants) in recorded {
@@ -882,7 +883,11 @@ impl ShaderPipelineCache {
         );
     }
 
-    /// Queues the recorded pipelines a stand-in drew the first frame for.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn has_cached_shaders(&self) -> bool {
+        !self.cached.is_empty()
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn queue_after_first_frame(&mut self) {
         for (key, constants) in std::mem::take(&mut self.after_first_frame) {
@@ -910,23 +915,39 @@ impl ShaderPipelineCache {
             let Some(&(_, text)) = sources.iter().find(|(hash, _)| *hash == record.source) else {
                 continue;
             };
-            let Some(recorded) = recorded_key(record, text) else {
+            let Some(constants) = validation::recorded_constants(record, text) else {
                 continue;
             };
+            let key = PipelineKey {
+                source: record.source,
+                overrides: record.overrides,
+                forced: 0,
+            };
             self.sources
-                .entry(recorded.0.source)
+                .entry(key.source)
                 .or_insert_with(|| ShaderSource::from_parts(text, None));
-            decoded.push(recorded);
+            decoded.push((key, constants));
         }
         decoded
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn queue_warm_up(&mut self, key: PipelineKey, constants: Vec<(&'static str, f64)>) {
+        self.queue_warm_up_with(key, constants, Some(self.recorder.clone()));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn queue_warm_up_with(
+        &mut self,
+        key: PipelineKey,
+        constants: Vec<(&'static str, f64)>,
+        warm_recorder: Option<crate::pipeline_recorder::PipelineRecorder>,
+    ) {
         if self.pipelines.contains_key(&key) {
             return;
         }
-        let job = self.source_job(key, constants);
+        let mut job = self.source_job(key, constants);
+        job.warm_recorder = warm_recorder;
         self.slot(key).queue(
             &self.compiler,
             CompileLane::WarmUp,
@@ -935,8 +956,6 @@ impl ShaderPipelineCache {
         );
     }
 
-    /// The stand-in that draws `key` with the bytes of its own pipeline:
-    /// same source and part, its overrides among the draw's.
     fn stand_in_for(
         &self,
         key: PipelineKey,
@@ -953,38 +972,9 @@ impl ShaderPipelineCache {
     }
 }
 
-/// Whether `overrides` fix `name` to the same value.
-fn holds(overrides: &[(&'static str, f64)], (name, value): (&'static str, f64)) -> bool {
-    overrides
-        .iter()
-        .any(|&(own, fixed)| own == name && fixed.to_bits() == value.to_bits())
-}
-
-/// A pipeline several recorded materials share, see
-/// [`ShaderPipelineCache::warm_first_screen`].
 struct StandIn {
     key: PipelineKey,
     constants: Vec<(&'static str, f64)>,
-}
-
-/// The key `record` names and the overrides it compiled with, spelled as
-/// `text` declares them, or `None` when `text` no longer declares one.
-#[cfg(not(target_arch = "wasm32"))]
-fn recorded_key(
-    record: &ShaderPipelineRecord,
-    text: &'static str,
-) -> Option<(PipelineKey, Vec<(&'static str, f64)>)> {
-    let constants = record
-        .constants
-        .iter()
-        .map(|(name, value)| Some((validation::declared_override(text, name)?, *value)))
-        .collect::<Option<Vec<_>>>()?;
-    let key = PipelineKey {
-        source: record.source,
-        overrides: record.overrides,
-        forced: 0,
-    };
-    Some((key, constants))
 }
 
 mod validation;
@@ -993,7 +983,7 @@ use validation::validate_runtime_shader_source;
 pub(crate) use validation::{
     BuiltAppShader, create_shaded_shader_module, create_volume_shader_module,
 };
-use validation::{ModuleFacts, RuntimeShaderModule, create_runtime_shader_module};
+use validation::{ModuleFacts, RuntimeShaderModule, create_runtime_shader_module, holds};
 
 #[cfg(test)]
 #[path = "tests/shader_cache_tests.rs"]

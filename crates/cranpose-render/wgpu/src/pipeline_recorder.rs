@@ -26,6 +26,10 @@ pub(crate) struct PipelineRecorder {
 #[derive(Default)]
 struct RecorderState {
     drawn: Mutex<Drawn>,
+    #[cfg(not(target_arch = "wasm32"))]
+    warmed_shaders: Mutex<Vec<ShaderPipelineRecord>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    has_warmed_shaders: AtomicBool,
     first_screen: Mutex<FirstScreen>,
     #[cfg(not(target_arch = "wasm32"))]
     frame_drawn: AtomicBool,
@@ -128,6 +132,40 @@ impl PipelineRecorder {
         note(&mut self.drawn().shaders, record, first_screen);
     }
 
+    // Notes a runtime shader pipeline whose background warm-up finished
+    // compiling into the driver cache, so future launches trust it as a cache
+    // hit even before a frame draws with it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn note_warmed_shader(
+        &self,
+        source: u64,
+        overrides: u64,
+        constants: &[(&'static str, f64)],
+    ) {
+        let record = shader_record(source, overrides, constants);
+        let mut warmed = self.warmed_shaders();
+        if warmed.contains(&record) {
+            return;
+        }
+        warmed.push(record);
+        self.state.has_warmed_shaders.store(true, Ordering::Release);
+        drop(warmed);
+        note_change();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn warmed_shaders(&self) -> MutexGuard<'_, Vec<ShaderPipelineRecord>> {
+        self.state
+            .warmed_shaders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn has_warmed_shaders(&self) -> bool {
+        self.state.has_warmed_shaders.load(Ordering::Acquire)
+    }
+
     /// Notes a fixed pipeline drawn with, by its label.
     pub(crate) fn note_fixed(&self, label: &'static str, first_screen: bool) {
         note(&mut self.drawn().fixed, label, first_screen);
@@ -167,6 +205,26 @@ fn note<T: PartialEq>(records: &mut Vec<Recorded<T>>, entry: T, first_screen: bo
         }),
     }
     note_change();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn shader_record(
+    source: u64,
+    overrides: u64,
+    constants: &[(&'static str, f64)],
+) -> ShaderPipelineRecord {
+    ShaderPipelineRecord {
+        source,
+        overrides,
+        constants: if overrides == 0 {
+            Vec::new()
+        } else {
+            constants
+                .iter()
+                .map(|&(name, value)| (name.to_owned(), value))
+                .collect()
+        },
+    }
 }
 
 /// Tells the cache file's watcher the records changed; the web keeps no file.

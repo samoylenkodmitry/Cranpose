@@ -1379,3 +1379,164 @@ fn cyclic_page_switch_past_idle_eviction_uploads_from_same_launch_disk_cache() {
     drop(renderer);
     assert_eq!(after - before, 0, "cyclic return compiled new pipelines");
 }
+
+fn warm_up_grid_shader() -> cranpose_ui_graphics::RuntimeShader {
+    let mut shader = cranpose_ui_graphics::RuntimeShader::new(&format!(
+        "{}\n// prepared-warm-up-grid\n@fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{\n    return vec4<f32>(0.2, u[0].x, 0.8, 1.0);\n}}",
+        cranpose_ui_graphics::RUNTIME_SHADER_PRELUDE_WGSL,
+    ));
+    shader.set_position_independent(true);
+    shader.set_placeholder(Some(cranpose_ui_graphics::ShaderPlaceholder {
+        color: Color(1.0, 0.0, 0.0, 1.0),
+        shape: None,
+    }));
+    shader
+}
+
+// Preparing requested shader warm-ups without drawing any frame (as Android's
+// `MY_PACKAGE_REPLACED` receiver does) persists those shader records alongside
+// the compiled pipeline cache, so a later launch trusts them and renders an
+// entire offscreen shader grid on Frame 0 with zero placeholders.
+#[test]
+fn prepared_shader_warm_ups_persist_records_and_fill_offscreen_grid_on_frame_zero() {
+    const PHASE: &str = "WARM_UP_GRID_PHASE";
+    if let Ok(phase) = std::env::var(PHASE) {
+        let _lock = support::gpu_test_lock();
+        let cache = PathBuf::from(std::env::var_os(CACHE_FILE).expect("cache file"));
+        let shader = warm_up_grid_shader();
+        match phase.as_str() {
+            "prepare" => {
+                cranpose_ui_graphics::request_shader_warm_ups([shader.clone()]);
+                let mut preparing =
+                    support::LockedRenderer::compiling_in_background_beside_locked()
+                        .expect("GPU required");
+                assert!(
+                    preparing.prepare_recorded_pipelines(Duration::from_secs(30), &|| false),
+                    "requested shader warm-up must finish"
+                );
+                drop(preparing);
+                wait_for_cache(&cache);
+                let bytes = fs::read(&cache).expect("read prepared cache");
+                let hash_bytes = shader.source_hash().to_le_bytes();
+                assert!(
+                    bytes.windows(8).any(|w| w == hash_bytes),
+                    "prepared cache file must record the warmed shader's source hash"
+                );
+            }
+            "relaunch" => {
+                let page = crate::offscreen_shader_layers::page(
+                    &shader,
+                    cranpose_ui_graphics::CompositingStrategy::Offscreen,
+                    0.4,
+                );
+                let expected = {
+                    let mut reference =
+                        support::LockedRenderer::beside_locked().expect("reference renderer");
+                    support::capture_graph_settled(
+                        &mut reference,
+                        &crate::offscreen_shader_layers::page(
+                            &shader,
+                            cranpose_ui_graphics::CompositingStrategy::Auto,
+                            0.4,
+                        ),
+                        96,
+                        96,
+                    )
+                };
+                let mut relaunch = support::LockedRenderer::compiling_in_background_beside_locked()
+                    .expect("GPU required");
+                let has_pipeline_cache = relaunch
+                    .try_device()
+                    .expect("GPU initialized")
+                    .features()
+                    .contains(wgpu::Features::PIPELINE_CACHE);
+                if !has_pipeline_cache {
+                    cranpose_ui_graphics::request_shader_warm_ups([shader]);
+                    relaunch.prepare_recorded_pipelines(Duration::from_secs(30), &|| false);
+                }
+                relaunch.set_fresh_fill_limit(Some(cranpose_render_wgpu::FreshFillLimit {
+                    fills: std::num::NonZeroU32::new(64).expect("non-zero"),
+                    span: Duration::from_millis(200),
+                    idle_bytes: 48 * 1024 * 1024,
+                }));
+                support::capture_graph_settled(&mut relaunch, &white_square(), 16, 16);
+                wait_for_warm_ups();
+                let frame = support::capture_graph(&mut relaunch, &page, 96, 96);
+                let stats = relaunch.last_frame_stats().expect("frame statistics");
+                drop(relaunch);
+                assert_eq!(
+                    stats.placeholder_draws, 0,
+                    "prepared shader warm-ups must render the full offscreen grid on Frame 0 (pipeline_cache={has_pipeline_cache}): {stats:?}"
+                );
+                support::assert_same_bytes(
+                    "prepared warm-up grid",
+                    96,
+                    &frame.pixels,
+                    &expected.pixels,
+                );
+            }
+            _ => panic!("unknown phase: {phase}"),
+        }
+        return;
+    }
+
+    let _lock = support::gpu_test_lock();
+    let files = CacheFiles::new();
+    let cache = files.select("prepared-warm-ups.bin");
+    for phase in ["prepare", "relaunch"] {
+        cache_process(
+            "pipeline_cache_lifecycle::prepared_shader_warm_ups_persist_records_and_fill_offscreen_grid_on_frame_zero",
+            &cache,
+            &[(PHASE, OsStr::new(phase))],
+        );
+    }
+}
+
+// After an update discards the prior build's compiled driver blob, persisting
+// this build's cache must NOT carry over uncompiled runtime shader records
+// from the older build (otherwise the next launch would falsely trust them as
+// cache hits and compile them synchronously on the present thread).
+#[test]
+fn an_updated_build_drops_uncompiled_runtime_shader_records() {
+    let _lock = support::gpu_test_lock();
+    let files = CacheFiles::new();
+    let cache = files.select("updated-uncompiled-shaders.bin");
+    let old_shader = warm_up_grid_shader();
+    let old_page = crate::offscreen_shader_layers::page(
+        &old_shader,
+        cranpose_ui_graphics::CompositingStrategy::Offscreen,
+        0.25,
+    );
+
+    let mut previous =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    draw_kept_settled(&mut previous, &old_page);
+    drop(previous);
+    wait_for_cache(&cache);
+
+    let mut old_build = fs::read(&cache).expect("read old build cache");
+    let old_hash = old_shader.source_hash().to_le_bytes();
+    assert!(
+        old_build.windows(8).any(|w| w == old_hash),
+        "old build must record its runtime shader"
+    );
+    old_build[0] ^= 0xff;
+    fs::write(&cache, &old_build).expect("write updated build marker");
+
+    // New build draws only a plain white square and never compiles `old_shader`.
+    let mut updated =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    support::capture_graph_settled(&mut updated, &white_square(), 16, 16);
+    drop(updated);
+    wait_until(
+        "updated build did not rewrite cache under its own build key",
+        &cache,
+        |bytes| bytes.first().copied() != Some(old_build[0]),
+    );
+
+    let rewritten = fs::read(&cache).expect("read rewritten cache");
+    assert!(
+        !rewritten.windows(8).any(|w| w == old_hash),
+        "updated build must not carry uncompiled runtime shader records from the prior build"
+    );
+}

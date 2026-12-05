@@ -482,3 +482,37 @@ fn accesses_local(
     }
     true
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn recorded_constants(
+    record: &crate::pipeline_records::ShaderPipelineRecord,
+    text: &'static str,
+) -> Option<Vec<(&'static str, f64)>> {
+    record
+        .constants
+        .iter()
+        .map(|(name, value)| Some((declared_override(text, name)?, *value)))
+        .collect()
+}
+
+pub(super) fn holds(overrides: &[(&'static str, f64)], (name, value): (&'static str, f64)) -> bool {
+    overrides
+        .iter()
+        .any(|&(own, fixed)| own == name && fixed.to_bits() == value.to_bits())
+}
+
+pub(super) fn force_declared_flags(
+    forced: &[&'static str],
+    source: &str,
+    constants: &mut Vec<(&'static str, f64)>,
+) {
+    for flag in forced {
+        if !source.contains(&format!("override {flag}:")) {
+            continue;
+        }
+        match constants.iter_mut().find(|(name, _)| name == flag) {
+            Some(constant) => constant.1 = 1.0,
+            None => constants.push((flag, 1.0)),
+        }
+    }
+}

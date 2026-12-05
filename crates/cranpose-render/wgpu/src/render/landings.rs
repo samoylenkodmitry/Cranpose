@@ -25,7 +25,7 @@ impl GpuRenderer {
         self.layer_cache.fills.begin_frame();
         self.layer_cache.fills.set_limit(limit);
         #[cfg(not(target_arch = "wasm32"))]
-        if crate::pipeline_disk_cache::prebuilt_metal_archive_active(&self.device) {
+        if self.has_warm_shader_cache() {
             self.layer_cache.fills.enable_prebuilt_budget();
         }
         self.layer_cache.set_limit_budget(limit);
@@ -39,6 +39,16 @@ impl GpuRenderer {
             self.drop_kept_drawing(landing.deferred);
         }
         self.stand_in_mark()
+    }
+
+    // Whether compiled runtime shader pipelines are already available without
+    // cold compilation (offline Metal binary archive, loaded driver cache with
+    // recorded shaders, or completed requested warm-ups in this session).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_warm_shader_cache(&self) -> bool {
+        self.effect_renderer.shader_cache.has_cached_shaders()
+            || crate::pipeline_disk_cache::prebuilt_metal_archive_active(&self.device)
+            || (self.pipelines.recorder.has_warmed_shaders() && !self.pipelines.compiling())
     }
 
     /// Counts the landing of pipelines the browser compiled in the

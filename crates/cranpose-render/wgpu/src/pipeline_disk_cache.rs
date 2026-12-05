@@ -197,6 +197,7 @@ impl Contents<'_> {
     /// The records, the last first screen's shapes among them.
     fn into_records(self) -> PipelineRecords {
         let mut records = self.records;
+        records.from_other_build = !self.this_build;
         records.shapes.splice(
             0..0,
             self.first_screen.map(|key| Recorded {
@@ -316,16 +317,21 @@ pub(crate) fn persist(
         .and_then(wgpu::PipelineCache::get_data)
         .unwrap_or_default();
     let existing = std::fs::read(path).ok();
-    // A launch closed before its first frame keeps the last launch's records.
+    // A launch closed before its first frame keeps the last launch's shapes
+    // and fixed pipelines, while merging any runtime shaders whose background
+    // warm-up finished (for example Android `MY_PACKAGE_REPLACED` preparation).
+    let warmed = recorder.warmed_shaders();
     let (bytes, key_count) = if recorder.frame_drawn() {
         let drawn = recorder.drawn();
         let shapes = recent(
             drawn.shapes.iter().copied(),
             previous.shapes.iter().copied(),
         );
+        let session_shaders = session_with_warmed(&drawn.shaders, &warmed);
+        let carried_previous = (!previous.from_other_build).then_some(previous.shaders.as_slice());
         let shaders = recent(
-            drawn.shaders.iter().map(Recorded::as_ref),
-            previous.shaders.iter().map(Recorded::as_ref),
+            session_shaders.iter().copied(),
+            carried_previous.into_iter().flatten().map(Recorded::as_ref),
         );
         let fixed = recent(
             drawn.fixed.iter().copied(),
@@ -337,17 +343,23 @@ pub(crate) fn persist(
         let count = shapes.clone().count() + shaders.clone().count() + fixed.clone().count();
         (file_bytes(shapes, shaders, fixed, &blob), count)
     } else {
+        let shaders = if previous.from_other_build {
+            warmed_after_update(&previous.shaders, &warmed)
+        } else {
+            previous_with_warmed(&previous.shaders, &warmed)
+        };
+        let count = previous.shapes.len() + shaders.len() + previous.fixed.len();
         (
             file_bytes(
                 previous.shapes.iter().copied(),
-                previous.shaders.iter().map(Recorded::as_ref),
+                shaders.into_iter(),
                 previous
                     .fixed
                     .iter()
                     .map(|label| label.as_ref().map(String::as_str)),
                 &blob,
             ),
-            previous.shapes.len() + previous.shaders.len() + previous.fixed.len(),
+            count,
         )
     };
     let Some(bytes) = bytes else {
@@ -371,7 +383,87 @@ pub(crate) fn persist(
 /// with it.
 const RECORDED_LAUNCHES: u8 = 4;
 /// The most pipelines of each kind the file records.
-const MAX_RECORDS: usize = 128;
+const MAX_RECORDS: usize = 256;
+
+// Drawn shaders for this launch followed by warmed shaders that did not draw
+// yet, without duplicating entries already drawn.
+fn session_with_warmed<'a>(
+    drawn: &'a [Recorded<ShaderPipelineRecord>],
+    warmed: &'a [ShaderPipelineRecord],
+) -> Vec<Recorded<&'a ShaderPipelineRecord>> {
+    let mut combined: Vec<Recorded<&'a ShaderPipelineRecord>> =
+        drawn.iter().map(Recorded::as_ref).collect();
+    for entry in warmed {
+        if !drawn.iter().any(|record| record.entry == *entry) {
+            combined.push(Recorded {
+                entry,
+                age: 0,
+                first_screen: false,
+            });
+        }
+    }
+    combined
+}
+
+// Previous launch's recorded shaders preserved verbatim (refreshing age for
+// re-warmed entries) plus any newly warmed shaders from a no-frame session.
+fn previous_with_warmed<'a>(
+    previous: &'a [Recorded<ShaderPipelineRecord>],
+    warmed: &'a [ShaderPipelineRecord],
+) -> Vec<Recorded<&'a ShaderPipelineRecord>> {
+    let mut combined: Vec<Recorded<&'a ShaderPipelineRecord>> = previous
+        .iter()
+        .map(|record| {
+            let age = if warmed.iter().any(|entry| *entry == record.entry) {
+                0
+            } else {
+                record.age
+            };
+            Recorded {
+                entry: &record.entry,
+                age,
+                first_screen: record.first_screen,
+            }
+        })
+        .collect();
+    for entry in warmed {
+        if combined.len() >= MAX_RECORDS {
+            break;
+        }
+        if !previous.iter().any(|record| record.entry == *entry) {
+            combined.push(Recorded {
+                entry,
+                age: 0,
+                first_screen: false,
+            });
+        }
+    }
+    combined.truncate(MAX_RECORDS);
+    combined
+}
+
+// After an update discarded the prior build's driver blob, emit only shaders
+// compiled into this build's cache (preserving `first_screen` flags from
+// `previous`) so uncompiled old shaders are never trusted as cache hits.
+fn warmed_after_update<'a>(
+    previous: &'a [Recorded<ShaderPipelineRecord>],
+    warmed: &'a [ShaderPipelineRecord],
+) -> Vec<Recorded<&'a ShaderPipelineRecord>> {
+    warmed
+        .iter()
+        .take(MAX_RECORDS)
+        .map(|entry| {
+            let first_screen = previous
+                .iter()
+                .any(|record| record.entry == *entry && record.first_screen);
+            Recorded {
+                entry,
+                age: 0,
+                first_screen,
+            }
+        })
+        .collect()
+}
 
 /// This launch's pipelines, then those of the previous launches it did not
 /// draw with, a launch older: each while it is younger than
