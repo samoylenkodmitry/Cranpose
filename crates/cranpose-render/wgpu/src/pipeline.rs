@@ -615,7 +615,7 @@ fn emit_text_style_draws<S: TextStyleDrawSink>(
         font_size,
         ..
     } = node;
-    let (_, font_size) = (*node_id, *font_size);
+    let (node_id, font_size) = (*node_id, *font_size);
     let text_scale = layer_uniform_scale(content_layer);
     let transformed_text_rect = apply_layer_to_rect(text_rect, rect, content_layer);
     // A box or a line of the text, in layout pixels, filled with `brush`
@@ -665,7 +665,7 @@ fn emit_text_style_draws<S: TextStyleDrawSink>(
         let shadow_text = Arc::clone(text_for_gpu_mask(Arc::clone(render_text)).render_string());
         sink.push_shadow_text(
             TextDraw {
-                node_id: NodeId(usize::MAX),
+                node_id,
                 rect: apply_layer_to_rect(shadow_rect, rect, content_layer),
                 snap_anchor: None,
                 text: DrawnText::of_laid_out(shadow_text, &shadow_text_style, layout),

@@ -888,6 +888,11 @@ impl CompositorScene {
 
     pub(crate) fn push_shadow_draw(&mut self, mut draw: ShadowDraw) {
         self.flush_loose();
+        if !draw.requires_surface() {
+            for text in &mut draw.texts {
+                text.node_id = NodeId(usize::MAX);
+            }
+        }
         let z_index = self.next_z;
         self.next_z += 1;
         let index = self.shadow_draws.len();
