@@ -8,6 +8,13 @@ pub const DEFAULT_NEAR_Z: f32 = 0.1;
 /// Default far clip distance in meters reported to `XR_FB_space_warp`.
 pub const DEFAULT_FAR_Z: f32 = 100.0;
 
+// Reference distance in meters where camera reprojection matches the written depth plane.
+#[allow(
+    dead_code,
+    reason = "used by the Android OpenXR SpaceWarp pass and tests"
+)]
+pub(crate) const REFERENCE_PLANE_DEPTH: f32 = 2.0;
+
 /// Per-frame parameters for OpenXR Application SpaceWarp (`XR_FB_space_warp`).
 ///
 /// When attached to [`StreamedViews::space_warp`](crate::StreamedViews::space_warp) on a headset
@@ -93,40 +100,79 @@ impl SpaceWarp {
     }
 }
 
-// Column-major 3x3 homography mapping current-frame OpenGL ES NDC `[x, y, 1]` to previous-frame
-// homogeneous clip coordinates `[x_prev, y_prev, w_prev]` for pure rotational camera motion.
-#[cfg_attr(
-    not(any(test, all(headset, target_os = "android"))),
-    expect(dead_code, reason = "only the Android OpenXR SpaceWarp pass calls it")
+// OpenGL ES hyperbolic depth in `[0, 1]` matching eye-space distance `distance` along `-Z`.
+#[allow(
+    dead_code,
+    reason = "used by the Android OpenXR SpaceWarp pass and tests"
+)]
+pub(crate) fn gl_depth_for_distance(distance: f32, near_z: f32, far_z: f32) -> f32 {
+    let d = distance.clamp(near_z, far_z);
+    ((far_z / (far_z - near_z)) * (1.0 - near_z / d)).clamp(0.0, 1.0)
+}
+
+// Scale mapping `(1 / (d_prev / d) - 1)` to OpenGL NDC Z delta `curr_ndc_z - prev_ndc_z`.
+#[allow(
+    dead_code,
+    reason = "used by the Android OpenXR SpaceWarp pass and tests"
+)]
+pub(crate) fn ndc_z_scale(distance: f32, near_z: f32, far_z: f32) -> f32 {
+    let d = distance.clamp(near_z, far_z);
+    (2.0 * far_z * near_z) / (d * (far_z - near_z))
+}
+
+// Column-major 3x3 homography mapping current-frame OpenGL ES NDC `[x, y, 1]` on the reference
+// plane at distance `plane_depth` along `-Z` to previous-frame homogeneous clip coordinates
+// `[x_prev, y_prev, w_prev]`, where `w_prev = d_prev / plane_depth`.
+#[allow(
+    dead_code,
+    reason = "used by the Android OpenXR SpaceWarp pass and tests"
 )]
 pub(crate) fn reprojection_homography(
     prev_pose: &Pose,
     prev_fov: &FieldOfView,
     curr_pose: &Pose,
     curr_fov: &FieldOfView,
+    plane_depth: f32,
 ) -> [f32; 9] {
     let [px, py, pz, pw] = prev_pose.orientation;
     let [cx, cy, cz, cw] = curr_pose.orientation;
+    let q_prev_inv = [-px, -py, -pz, pw];
     // Relative rotation `conj(q_prev) * q_curr` transforming current eye rays into previous eye space.
-    let q_rel = quat_mul([-px, -py, -pz, pw], [cx, cy, cz, cw]);
+    let q_rel = quat_mul(q_prev_inv, [cx, cy, cz, cw]);
     let rot = quat_to_mat3(q_rel);
     let k_curr = fov_unproject(curr_fov);
     let p_prev = fov_project(prev_fov);
-    let rk = mat3_mul(rot, k_curr);
+    let mut rk = mat3_mul(rot, k_curr);
+    let d = plane_depth.max(1e-3);
+    let dp = [
+        curr_pose.position[0] - prev_pose.position[0],
+        curr_pose.position[1] - prev_pose.position[1],
+        curr_pose.position[2] - prev_pose.position[2],
+    ];
+    let t_rel = mat3_vec(quat_to_mat3(q_prev_inv), dp);
+    rk[6] += t_rel[0] / d;
+    rk[7] += t_rel[1] / d;
+    rk[8] += t_rel[2] / d;
     mat3_mul(p_prev, rk)
 }
 
 #[cfg(test)]
 pub(crate) fn reproject_ndc(homography: &[f32; 9], ndc: [f32; 2]) -> [f32; 2] {
+    let (xy, _) = reproject_ndc_and_w(homography, ndc);
+    xy
+}
+
+#[cfg(test)]
+pub(crate) fn reproject_ndc_and_w(homography: &[f32; 9], ndc: [f32; 2]) -> ([f32; 2], f32) {
     let x = homography[0] * ndc[0] + homography[3] * ndc[1] + homography[6];
     let y = homography[1] * ndc[0] + homography[4] * ndc[1] + homography[7];
     let w = (homography[2] * ndc[0] + homography[5] * ndc[1] + homography[8]).max(1e-5);
-    [x / w, y / w]
+    ([x / w, y / w], w)
 }
 
-#[cfg_attr(
-    not(any(test, all(headset, target_os = "android"))),
-    expect(dead_code, reason = "only the Android OpenXR SpaceWarp pass calls it")
+#[allow(
+    dead_code,
+    reason = "used by the Android OpenXR SpaceWarp pass and tests"
 )]
 fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [
@@ -137,9 +183,9 @@ fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-#[cfg_attr(
-    not(any(test, all(headset, target_os = "android"))),
-    expect(dead_code, reason = "only the Android OpenXR SpaceWarp pass calls it")
+#[allow(
+    dead_code,
+    reason = "used by the Android OpenXR SpaceWarp pass and tests"
 )]
 fn quat_to_mat3([x, y, z, w]: [f32; 4]) -> [f32; 9] {
     let (xx, yy, zz) = (x * x, y * y, z * z);
@@ -159,9 +205,21 @@ fn quat_to_mat3([x, y, z, w]: [f32; 4]) -> [f32; 9] {
     ]
 }
 
-#[cfg_attr(
-    not(any(test, all(headset, target_os = "android"))),
-    expect(dead_code, reason = "only the Android OpenXR SpaceWarp pass calls it")
+#[allow(
+    dead_code,
+    reason = "used by the Android OpenXR SpaceWarp pass and tests"
+)]
+fn mat3_vec(m: [f32; 9], v: [f32; 3]) -> [f32; 3] {
+    [
+        m[0] * v[0] + m[3] * v[1] + m[6] * v[2],
+        m[1] * v[0] + m[4] * v[1] + m[7] * v[2],
+        m[2] * v[0] + m[5] * v[1] + m[8] * v[2],
+    ]
+}
+
+#[allow(
+    dead_code,
+    reason = "used by the Android OpenXR SpaceWarp pass and tests"
 )]
 fn fov_unproject(fov: &FieldOfView) -> [f32; 9] {
     let (l, r) = (fov.angle_left.tan(), fov.angle_right.tan());
@@ -172,9 +230,9 @@ fn fov_unproject(fov: &FieldOfView) -> [f32; 9] {
     [sx, 0.0, 0.0, 0.0, sy, 0.0, cx, cy, -1.0]
 }
 
-#[cfg_attr(
-    not(any(test, all(headset, target_os = "android"))),
-    expect(dead_code, reason = "only the Android OpenXR SpaceWarp pass calls it")
+#[allow(
+    dead_code,
+    reason = "used by the Android OpenXR SpaceWarp pass and tests"
 )]
 fn fov_project(fov: &FieldOfView) -> [f32; 9] {
     let (l, r) = (fov.angle_left.tan(), fov.angle_right.tan());
@@ -196,9 +254,9 @@ fn fov_project(fov: &FieldOfView) -> [f32; 9] {
     ]
 }
 
-#[cfg_attr(
-    not(any(test, all(headset, target_os = "android"))),
-    expect(dead_code, reason = "only the Android OpenXR SpaceWarp pass calls it")
+#[allow(
+    dead_code,
+    reason = "used by the Android OpenXR SpaceWarp pass and tests"
 )]
 fn mat3_mul(a: [f32; 9], b: [f32; 9]) -> [f32; 9] {
     let mut out = [0.0; 9];
