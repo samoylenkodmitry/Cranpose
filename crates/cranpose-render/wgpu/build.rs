@@ -2,6 +2,11 @@
 //! `OUT_DIR/gl_templates.rs`: the GLSL templates of each built-in shader
 //! module (`cranpose_gl_templates`), which a WebGL device builds pipelines
 //! from instead of running naga on the page.
+//!
+//! On native targets, precompiles Cranpose's built-in framework runtime shaders
+//! (including Liquid Glass and Liquid widget shaders) into target-native
+//! `.metallib` (Apple) or optimized SPIR-V (Vulkan) at
+//! `OUT_DIR/framework_runtime_shaders.rs`.
 
 #![allow(
     clippy::disallowed_methods,
@@ -10,11 +15,18 @@
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
+    let is_wasm = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "wasm32");
     #[cfg(feature = "gl-templates")]
-    if std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "wasm32")
-        && let Err(error) = templates::write()
-    {
+    if is_wasm && let Err(error) = templates::write() {
         println!("cargo::error={error}");
+    }
+    if !is_wasm {
+        let mut bundle =
+            cranpose_shader_precompile::RuntimeShaderBundle::new("framework_runtime_shaders");
+        bundle.add_framework_runtime_shaders();
+        if let Err(error) = bundle.build() {
+            println!("cargo::error=precompile framework runtime shaders failed: {error}");
+        }
     }
 }
 

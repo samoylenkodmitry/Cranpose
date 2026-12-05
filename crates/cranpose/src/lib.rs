@@ -587,6 +587,40 @@ pub fn set_ios_app_group(group_id: &str) {
     let _ = group_id;
 }
 
+/// Registers a single build-time precompiled runtime shader variant keyed by
+/// `(source_hash, overrides_hash)`.
+///
+/// Registered variants take priority over Cranpose's built-in framework
+/// bytecode, allowing apps that compile framework shaders (such as Liquid
+/// Glass) into an offline `metal-tt` binary archive to render them
+/// synchronously on Frame 0. On web targets this is a no-op.
+pub fn register_precompiled_shader_variant(
+    source_hash: u64,
+    overrides_hash: u64,
+    precompiled: PrecompiledShader,
+) {
+    #[cfg(all(feature = "renderer-wgpu", not(target_arch = "wasm32")))]
+    cranpose_render_wgpu::pipeline_disk_cache::register_precompiled_shader_variant(
+        source_hash,
+        overrides_hash,
+        precompiled,
+    );
+    #[cfg(not(all(feature = "renderer-wgpu", not(target_arch = "wasm32"))))]
+    let _ = (source_hash, overrides_hash, precompiled);
+}
+
+/// Registers a batch of precompiled runtime shader variants produced by
+/// `cranpose-shader-precompile`'s generated `precompiled_variants()` helper.
+/// On web targets this is a no-op.
+pub fn register_precompiled_shader_variants(
+    variants: impl IntoIterator<Item = (u64, u64, PrecompiledShader)>,
+) {
+    #[cfg(all(feature = "renderer-wgpu", not(target_arch = "wasm32")))]
+    cranpose_render_wgpu::pipeline_disk_cache::register_precompiled_shader_variants(variants);
+    #[cfg(not(all(feature = "renderer-wgpu", not(target_arch = "wasm32"))))]
+    let _ = variants;
+}
+
 /// Registers an offline-compiled Apple Metal binary archive file at `path`
 /// (for example produced by `cranpose-shader-precompile` via `metal-tt`) so
 /// Metal devices memory-map it alongside the writable disk cache.

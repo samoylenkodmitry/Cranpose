@@ -32,41 +32,85 @@ fn find_spirv_opt() -> Option<PathBuf> {
     None
 }
 
+const SAFE_OPT_PASSES: &[&str] = &[
+    "--target-env=vulkan1.0",
+    "--strip-debug",
+    "--eliminate-dead-functions",
+    "--eliminate-dead-branches",
+    "--eliminate-dead-code-aggressive",
+    "--eliminate-local-single-block",
+    "--eliminate-local-single-store",
+    "--convert-local-access-chains",
+    "--ssa-rewrite",
+    "--ccp",
+    "--redundancy-elimination",
+    "--combine-access-chains",
+    "--simplify-instructions",
+    "--eliminate-dead-branches",
+    "--eliminate-dead-code-aggressive",
+    "--eliminate-dead-const",
+];
+
+const INLINE_SPECIALIZED_OPT_PASSES: &[&str] = &[
+    "--target-env=vulkan1.0",
+    "--strip-debug",
+    "--inline-entry-points-exhaustive",
+    "--eliminate-dead-functions",
+    "--convert-local-access-chains",
+    "--eliminate-local-single-block",
+    "--eliminate-local-single-store",
+    "--ssa-rewrite",
+    "--ccp",
+    "--simplify-instructions",
+    "--eliminate-dead-branches",
+    "--eliminate-dead-code-aggressive",
+    "--ccp",
+    "--simplify-instructions",
+    "--eliminate-dead-branches",
+    "--redundancy-elimination",
+    "--combine-access-chains",
+    "--eliminate-dead-code-aggressive",
+    "--eliminate-dead-const",
+];
+
+fn run_spirv_opt(tool: &Path, passes: &[&str], input: &Path, output: &Path) -> bool {
+    Command::new(tool)
+        .args(passes)
+        .arg(input)
+        .arg("-o")
+        .arg(output)
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
 fn finalize_spv(
     spirv_opt: Option<&Path>,
+    specialized: bool,
     tmp_raw: &Path,
     tmp_out: &Path,
     spv_path: &Path,
 ) -> Result<(), String> {
     if let Some(tool) = spirv_opt {
         // Run targeted dead-code, SSA, and algebraic simplification passes
-        // while deliberately omitting `inline-entry-points-exhaustive`,
-        // `loop-unroll`, and `private-to-local` (which bloat complex shaders
-        // 5-10x and push `var<private>` lookup tables back onto mobile GPU
-        // function stacks).
-        let status = Command::new(tool)
-            .args([
-                "--target-env=vulkan1.0",
-                "--strip-debug",
-                "--eliminate-dead-functions",
-                "--eliminate-dead-branches",
-                "--eliminate-dead-code-aggressive",
-                "--eliminate-local-single-block",
-                "--eliminate-local-single-store",
-                "--convert-local-access-chains",
-                "--ssa-rewrite",
-                "--ccp",
-                "--redundancy-elimination",
-                "--combine-access-chains",
-                "--simplify-instructions",
-                "--eliminate-dead-code-aggressive",
-                "--eliminate-dead-constants",
-            ])
-            .arg(tmp_raw)
-            .arg("-o")
-            .arg(tmp_out)
-            .output();
-        if status.is_ok_and(|out| out.status.success()) {
+        // while omitting exhaustive inlining on unspecialized shaders (which
+        // can bloat ray-marching loops). For specialized override variants,
+        // try inlining so tiny override wrappers fold into dead branches, and
+        // keep the inlined result only when it strictly shrinks the module.
+        if run_spirv_opt(tool, SAFE_OPT_PASSES, tmp_raw, tmp_out) {
+            if specialized {
+                let tmp_inlined = tmp_out.with_extension("inlined.spv");
+                let keep_inlined =
+                    run_spirv_opt(tool, INLINE_SPECIALIZED_OPT_PASSES, tmp_out, &tmp_inlined)
+                        && fs::metadata(&tmp_inlined).map_or(u64::MAX, |m| m.len())
+                            < fs::metadata(tmp_out).map_or(0, |m| m.len());
+                if keep_inlined {
+                    let _ = fs::remove_file(tmp_raw);
+                    let _ = fs::remove_file(tmp_out);
+                    return fs::rename(&tmp_inlined, spv_path)
+                        .map_err(|err| format!("rename `{}` failed: {err}", spv_path.display()));
+                }
+                let _ = fs::remove_file(&tmp_inlined);
+            }
             let _ = fs::remove_file(tmp_raw);
             return fs::rename(tmp_out, spv_path)
                 .map_err(|err| format!("rename `{}` failed: {err}", spv_path.display()));
@@ -87,7 +131,13 @@ fn compile_one_spv(
     } else {
         "raw"
     };
-    let key = fnv1a_bytes(format!("spv10:{opt_tag}:{:016x}", shader.source_hash).as_bytes());
+    let key = fnv1a_bytes(
+        format!(
+            "spv13:{opt_tag}:{:016x}:{:016x}",
+            shader.source_hash, shader.overrides_hash
+        )
+        .as_bytes(),
+    );
     let spv_path = cache_dir.join(format!("s_{key:016x}.spv"));
     if !spv_path.exists() {
         // Match wgpu-hal's Vulkan writer flags (`FORCE_POINT_SIZE` only, no
@@ -117,7 +167,13 @@ fn compile_one_spv(
         let tmp_out = cache_dir.join(format!("s_{key:016x}.spv.tmp"));
         fs::write(&tmp_raw, &raw_bytes)
             .map_err(|err| format!("write `{}` failed: {err}", tmp_raw.display()))?;
-        finalize_spv(spirv_opt, &tmp_raw, &tmp_out, &spv_path)?;
+        finalize_spv(
+            spirv_opt,
+            shader.overrides_hash != 0,
+            &tmp_raw,
+            &tmp_out,
+            &spv_path,
+        )?;
     }
     let final_bytes = fs::read(&spv_path)
         .map_err(|err| format!("read `{}` failed: {err}", spv_path.display()))?;

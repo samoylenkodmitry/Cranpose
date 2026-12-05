@@ -158,6 +158,7 @@ khronos-egl = { version = "6", features = ["dynamic"] }
 
 [build-dependencies]
 cranpose-gl-templates = { workspace = true, optional = true }
+cranpose-shader-precompile = { workspace = true }
 cranpose-ui-graphics = { workspace = true, optional = true }
 
 [dev-dependencies]

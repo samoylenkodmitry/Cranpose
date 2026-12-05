@@ -414,7 +414,7 @@ fn previous_with_warmed<'a>(
     let mut combined: Vec<Recorded<&'a ShaderPipelineRecord>> = previous
         .iter()
         .map(|record| {
-            let age = if warmed.iter().any(|entry| *entry == record.entry) {
+            let age = if warmed.contains(&record.entry) {
                 0
             } else {
                 record.age
@@ -862,9 +862,15 @@ mod quiet_clock {
 #[cfg(feature = "test-support")]
 pub use quiet_clock::QuietClock;
 
-pub use crate::precompiled_shaders::register_prebuilt_metal_archive;
 #[cfg(feature = "test-support")]
-pub use crate::precompiled_shaders::{clear_prebuilt_metal_archives, prebuilt_metal_archive_stats};
+pub use crate::precompiled_shaders::{
+    clear_prebuilt_metal_archives, clear_registered_precompiled_shader_variants,
+    prebuilt_metal_archive_stats,
+};
+pub use crate::precompiled_shaders::{
+    register_prebuilt_metal_archive, register_precompiled_shader_variant,
+    register_precompiled_shader_variants,
+};
 
 pub(crate) fn create_passthrough_shader_module(
     device: &wgpu::Device,
@@ -941,11 +947,18 @@ pub(crate) fn has_prebuilt_metal_pipeline(
     device: &wgpu::Device,
     backend: wgpu::Backend,
     shader: &cranpose_ui_graphics::RuntimeShader,
+    overrides_hash: u64,
+    forced_hash: u64,
 ) -> bool {
-    backend == wgpu::Backend::Metal
-        && shader
-            .precompiled()
-            .is_some_and(|pre| pre.metallib.is_some() && pre.metal_binary_archive)
+    if backend != wgpu::Backend::Metal || forced_hash != 0 {
+        return false;
+    }
+    crate::precompiled_shaders::lookup_precompiled(
+        shader.source_hash(),
+        overrides_hash,
+        shader.precompiled(),
+    )
+    .is_some_and(|pre| pre.metallib.is_some() && pre.metal_binary_archive)
         && prebuilt_metal_archive_active(device)
 }
 

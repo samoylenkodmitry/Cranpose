@@ -9,6 +9,7 @@
 //! module in `OUT_DIR` whose helpers return precompiled `RuntimeShader`s.
 
 mod analyze;
+mod framework;
 mod metal;
 mod metal_archive;
 mod spirv;
@@ -20,6 +21,7 @@ use std::{
 };
 
 use analyze::analyze_runtime_shader;
+use cranpose_ui_graphics::FxHashSet;
 use metal::AppleSdk;
 use metal_archive::BinaryArchiveOutput;
 
@@ -80,10 +82,19 @@ pub struct PrecompileReport {
 pub struct CompiledBundle {
     /// Precompiled `(name, source_hash, PrecompiledShader)` tuples.
     pub shaders: Vec<(String, u64, cranpose_ui_graphics::PrecompiledShader)>,
+    /// Precompiled `(name, source_hash, overrides_hash, PrecompiledShader)` tuples,
+    /// including specialized override variants.
+    pub variants: Vec<(String, u64, u64, cranpose_ui_graphics::PrecompiledShader)>,
     /// Optional offline native Apple GPU binary archive file on disk.
     pub binary_archive: Option<PathBuf>,
     /// Apple GPU architectures compiled into [`Self::binary_archive`].
     pub binary_archive_archs: Vec<String>,
+}
+
+struct ShaderInput {
+    name: String,
+    wgsl: String,
+    constants: Vec<(String, f64)>,
 }
 
 /// Collects WGSL `RuntimeShader` sources in a `build.rs` and compiles them into
@@ -94,7 +105,7 @@ pub struct RuntimeShaderBundle {
     target: PrecompileTarget,
     apple_gpu_archs: Vec<String>,
     binary_archive_out_dir: Option<PathBuf>,
-    shaders: Vec<(String, String)>,
+    shaders: Vec<ShaderInput>,
 }
 
 impl RuntimeShaderBundle {
@@ -139,8 +150,62 @@ impl RuntimeShaderBundle {
     /// Adds a named WGSL `RuntimeShader` module (which must include
     /// `fullscreen_vs` and `effect_fs`, e.g. via `RUNTIME_SHADER_PRELUDE_WGSL`).
     pub fn add(&mut self, name: impl Into<String>, wgsl: impl Into<String>) -> &mut Self {
-        self.shaders.push((name.into(), wgsl.into()));
+        self.add_specialized(name, wgsl, &[])
+    }
+
+    /// Adds a named WGSL `RuntimeShader` module specialized with pipeline
+    /// `override` constants.
+    ///
+    /// Overrides are folded and compacted at build time so dead branches and
+    /// unused helpers are removed before emitting SPIR-V, `.metallib`, or
+    /// offline `metal-tt` native GPU archives.
+    pub fn add_specialized(
+        &mut self,
+        name: impl Into<String>,
+        wgsl: impl Into<String>,
+        constants: &[(&str, f64)],
+    ) -> &mut Self {
+        self.shaders.push(ShaderInput {
+            name: name.into(),
+            wgsl: wgsl.into(),
+            constants: constants
+                .iter()
+                .map(|&(key, value)| (key.to_owned(), value))
+                .collect(),
+        });
         self
+    }
+
+    /// Adds a pre-configured [`cranpose_ui_graphics::RuntimeShader`] (its WGSL
+    /// source and active override constants) to the bundle.
+    pub fn add_runtime_shader(
+        &mut self,
+        name: impl Into<String>,
+        shader: &cranpose_ui_graphics::RuntimeShader,
+    ) -> &mut Self {
+        self.add_specialized(name, shader.source(), shader.overrides())
+    }
+
+    /// Adds Cranpose's built-in framework runtime shaders and their canonical
+    /// specialized variants, including Liquid Glass, vibrancy, control content,
+    /// tab lighting, floating lighting, gradient masks/blur, and GPU text brush.
+    pub fn add_framework_runtime_shaders(&mut self) -> &mut Self {
+        framework::add_framework_runtime_shaders(self);
+        self
+    }
+
+    fn analyze_all(&self) -> Result<Vec<analyze::AnalyzedShader>, String> {
+        self.shaders
+            .iter()
+            .map(|input| {
+                let constants: Vec<(&str, f64)> = input
+                    .constants
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), *v))
+                    .collect();
+                analyze_runtime_shader(&input.name, &input.wgsl, &constants)
+            })
+            .collect()
     }
 
     /// Validates, precompiles into `cache_dir`, and returns in-memory
@@ -157,14 +222,11 @@ impl RuntimeShaderBundle {
     pub fn compile_in_memory_bundle(&self, cache_dir: &Path) -> Result<CompiledBundle, String> {
         fs::create_dir_all(cache_dir)
             .map_err(|err| format!("create `{}` failed: {err}", cache_dir.display()))?;
-        let analyzed: Vec<_> = self
-            .shaders
-            .iter()
-            .map(|(name, wgsl)| analyze_runtime_shader(name, wgsl))
-            .collect::<Result<Vec<_>, String>>()?;
+        let analyzed = self.analyze_all()?;
         if analyzed.is_empty() {
             return Ok(CompiledBundle {
                 shaders: Vec::new(),
+                variants: Vec::new(),
                 binary_archive: None,
                 binary_archive_archs: Vec::new(),
             });
@@ -188,16 +250,14 @@ impl RuntimeShaderBundle {
                     &self.apple_gpu_archs,
                 )
             }
-            PrecompileTarget::VulkanSpirV => Ok(CompiledBundle {
-                shaders: compile_in_memory_spirv(&self.name, cache_dir, &analyzed)?,
-                binary_archive: None,
-                binary_archive_archs: Vec::new(),
-            }),
-            _ => Ok(CompiledBundle {
-                shaders: compile_in_memory_wgsl_only(&analyzed),
-                binary_archive: None,
-                binary_archive_archs: Vec::new(),
-            }),
+            PrecompileTarget::VulkanSpirV => {
+                let variants = compile_in_memory_spirv(&self.name, cache_dir, &analyzed)?;
+                Ok(compiled_bundle_from_variants(variants, None, Vec::new()))
+            }
+            _ => {
+                let variants = compile_in_memory_wgsl_only(&analyzed);
+                Ok(compiled_bundle_from_variants(variants, None, Vec::new()))
+            }
         }
     }
 
@@ -213,11 +273,7 @@ impl RuntimeShaderBundle {
     pub fn build_into(&self, out_dir: &Path) -> Result<PrecompileReport, String> {
         fs::create_dir_all(out_dir)
             .map_err(|err| format!("create `{}` failed: {err}", out_dir.display()))?;
-        let analyzed: Vec<_> = self
-            .shaders
-            .iter()
-            .map(|(name, wgsl)| analyze_runtime_shader(name, wgsl))
-            .collect::<Result<Vec<_>, String>>()?;
+        let analyzed = self.analyze_all()?;
 
         let resolved = resolve_target(self.target);
         let generated_rs = out_dir.join(format!("{}.rs", self.name));
@@ -316,6 +372,23 @@ fn stage_binary_archive(
     Ok(dest)
 }
 
+fn compiled_bundle_from_variants(
+    variants: Vec<(String, u64, u64, cranpose_ui_graphics::PrecompiledShader)>,
+    binary_archive: Option<PathBuf>,
+    binary_archive_archs: Vec<String>,
+) -> CompiledBundle {
+    let shaders = variants
+        .iter()
+        .map(|(name, source_hash, _, pre)| (name.clone(), *source_hash, pre.clone()))
+        .collect();
+    CompiledBundle {
+        shaders,
+        variants,
+        binary_archive,
+        binary_archive_archs,
+    }
+}
+
 fn compile_in_memory_apple(
     sdk: AppleSdk,
     bundle_name: &str,
@@ -330,13 +403,14 @@ fn compile_in_memory_apple(
         metal_archive::compile_binary_archive(sdk, bundle_name, cache_dir, &lib, apple_gpu_archs)?;
     let has_binary_archive = archive.is_some();
     let bytes = fs::read(&lib.path).map_err(|err| format!("read metallib: {err}"))?;
-    let shaders = analyzed
+    let variants = analyzed
         .iter()
         .zip(lib.fragment_entries)
         .map(|(shader, frag)| {
             (
                 shader.name.clone(),
                 shader.source_hash,
+                shader.overrides_hash,
                 cranpose_ui_graphics::PrecompiledShader {
                     vertex_entry: Cow::Owned(lib.vertex_entry.clone()),
                     fragment_entry: Cow::Owned(frag),
@@ -354,18 +428,18 @@ fn compile_in_memory_apple(
         Some(built) => (Some(built.path), built.archs),
         None => (None, Vec::new()),
     };
-    Ok(CompiledBundle {
-        shaders,
+    Ok(compiled_bundle_from_variants(
+        variants,
         binary_archive,
         binary_archive_archs,
-    })
+    ))
 }
 
 fn compile_in_memory_spirv(
     bundle_name: &str,
     cache_dir: &Path,
     analyzed: &[analyze::AnalyzedShader],
-) -> Result<Vec<(String, u64, cranpose_ui_graphics::PrecompiledShader)>, String> {
+) -> Result<Vec<(String, u64, u64, cranpose_ui_graphics::PrecompiledShader)>, String> {
     use std::borrow::Cow;
 
     let entries = spirv::compile_spirv_bundle(bundle_name, cache_dir, analyzed)?;
@@ -377,6 +451,7 @@ fn compile_in_memory_spirv(
             Ok((
                 shader.name.clone(),
                 shader.source_hash,
+                shader.overrides_hash,
                 cranpose_ui_graphics::PrecompiledShader {
                     vertex_entry: Cow::Borrowed("fullscreen_vs"),
                     fragment_entry: Cow::Borrowed("effect_fs"),
@@ -394,7 +469,7 @@ fn compile_in_memory_spirv(
 
 fn compile_in_memory_wgsl_only(
     analyzed: &[analyze::AnalyzedShader],
-) -> Vec<(String, u64, cranpose_ui_graphics::PrecompiledShader)> {
+) -> Vec<(String, u64, u64, cranpose_ui_graphics::PrecompiledShader)> {
     use std::borrow::Cow;
 
     analyzed
@@ -403,6 +478,7 @@ fn compile_in_memory_wgsl_only(
             (
                 shader.name.clone(),
                 shader.source_hash,
+                shader.overrides_hash,
                 cranpose_ui_graphics::PrecompiledShader {
                     vertex_entry: Cow::Borrowed("fullscreen_vs"),
                     fragment_entry: Cow::Borrowed("effect_fs"),
@@ -461,9 +537,9 @@ fn emit_apple(
 
 fn emit_no_archive_consts(out: &mut String) {
     out.push_str(
-        "#[allow(dead_code)]\n\
+        "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
          pub const BINARY_ARCHIVE_FILE: Option<&str> = None;\n\
-         #[allow(dead_code)]\n\
+         #[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
          pub const BINARY_ARCHIVE_ARCHS: &[&str] = &[];\n",
     );
 }
@@ -472,37 +548,116 @@ fn emit_empty_rs() -> String {
     let mut out = String::new();
     emit_no_archive_consts(&mut out);
     out.push_str(
-        "#[allow(dead_code)]\n\
-         pub fn precompiled(_name: &str) -> Option<(u64, cranpose_ui_graphics::PrecompiledShader)> { None }\n",
+        "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
+         pub fn precompiled(_name: &str) -> Option<(u64, cranpose_ui_graphics::PrecompiledShader)> { None }\n\
+         #[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
+         pub fn precompiled_variant(_source_hash: u64, _overrides_hash: u64) -> Option<cranpose_ui_graphics::PrecompiledShader> { None }\n\
+         #[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
+         pub fn precompiled_variants() -> Vec<(u64, u64, cranpose_ui_graphics::PrecompiledShader)> { Vec::new() }\n",
     );
     out
+}
+
+struct GeneratedEntry {
+    name: String,
+    source_hash: u64,
+    overrides_hash: u64,
+    expr: String,
+}
+
+fn emit_lookup_fns(out: &mut String, entries: &[GeneratedEntry]) {
+    out.push_str(
+        "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
+         pub fn precompiled(name: &str) -> Option<(u64, cranpose_ui_graphics::PrecompiledShader)> {\n\
+         \x20   match name {\n",
+    );
+    for entry in entries {
+        let _ = writeln!(
+            out,
+            "        {:?} => Some((0x{:016x}u64, {})),",
+            entry.name, entry.source_hash, entry.expr
+        );
+    }
+    out.push_str(
+        "        _ => None,\n    }\n}\n\
+         #[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
+         pub fn precompiled_variant(source_hash: u64, overrides_hash: u64) -> Option<cranpose_ui_graphics::PrecompiledShader> {\n\
+         \x20   match (source_hash, overrides_hash) {\n",
+    );
+    let mut seen = FxHashSet::default();
+    for entry in entries {
+        if seen.insert((entry.source_hash, entry.overrides_hash)) {
+            let _ = writeln!(
+                out,
+                "        (0x{:016x}u64, 0x{:016x}u64) => Some({}),",
+                entry.source_hash, entry.overrides_hash, entry.expr
+            );
+        }
+    }
+    out.push_str(
+        "        _ => None,\n    }\n}\n\
+         #[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
+         pub fn precompiled_variants() -> Vec<(u64, u64, cranpose_ui_graphics::PrecompiledShader)> {\n\
+         \x20   vec![\n",
+    );
+    let mut emitted = FxHashSet::default();
+    for entry in entries {
+        if emitted.insert((entry.source_hash, entry.overrides_hash)) {
+            let _ = writeln!(
+                out,
+                "        (0x{:016x}u64, 0x{:016x}u64, {}),",
+                entry.source_hash, entry.overrides_hash, entry.expr
+            );
+        }
+    }
+    out.push_str("    ]\n}\n");
+}
+
+fn format_precompiled_expr(
+    vertex_entry: &str,
+    fragment_entry: &str,
+    metallib_expr: &str,
+    spirv_expr: &str,
+    library_hash: u64,
+    metal_binary_archive: bool,
+    shader: &analyze::AnalyzedShader,
+) -> String {
+    format!(
+        "cranpose_ui_graphics::PrecompiledShader {{\n\
+         \x20           vertex_entry: std::borrow::Cow::Borrowed({vertex_entry:?}),\n\
+         \x20           fragment_entry: std::borrow::Cow::Borrowed({fragment_entry:?}),\n\
+         \x20           metallib: {metallib_expr},\n\
+         \x20           spirv: {spirv_expr},\n\
+         \x20           library_hash: 0x{library_hash:016x}u64,\n\
+         \x20           metal_binary_archive: {metal_binary_archive},\n\
+         \x20           position_independent: {},\n\
+         \x20           sizes_input: {},\n\
+         \x20       }}",
+        shader.position_independent, shader.sizes_input
+    )
 }
 
 fn emit_wgsl_only_rs(analyzed: &[analyze::AnalyzedShader]) -> String {
     let mut out = String::new();
     emit_no_archive_consts(&mut out);
-    out.push_str(
-        "#[allow(dead_code)]\n\
-         pub fn precompiled(name: &str) -> Option<(u64, cranpose_ui_graphics::PrecompiledShader)> {\n\
-         \x20   match name {\n",
-    );
-    for shader in analyzed {
-        let _ = writeln!(
-            out,
-            "        {:?} => Some((0x{:016x}u64, cranpose_ui_graphics::PrecompiledShader {{\n\
-             \x20           vertex_entry: std::borrow::Cow::Borrowed(\"fullscreen_vs\"),\n\
-             \x20           fragment_entry: std::borrow::Cow::Borrowed(\"effect_fs\"),\n\
-             \x20           metallib: None,\n\
-             \x20           spirv: None,\n\
-             \x20           library_hash: 0,\n\
-             \x20           metal_binary_archive: false,\n\
-             \x20           position_independent: {},\n\
-             \x20           sizes_input: {},\n\
-             \x20       }})),",
-            shader.name, shader.source_hash, shader.position_independent, shader.sizes_input,
-        );
-    }
-    out.push_str("        _ => None,\n    }\n}\n");
+    let entries: Vec<GeneratedEntry> = analyzed
+        .iter()
+        .map(|shader| GeneratedEntry {
+            name: shader.name.clone(),
+            source_hash: shader.source_hash,
+            overrides_hash: shader.overrides_hash,
+            expr: format_precompiled_expr(
+                "fullscreen_vs",
+                "effect_fs",
+                "None",
+                "None",
+                0,
+                false,
+                shader,
+            ),
+        })
+        .collect();
+    emit_lookup_fns(&mut out, &entries);
     out
 }
 
@@ -523,78 +678,66 @@ fn emit_metallib_rs(
             let filename = binary_archive_filename(bundle_name);
             let _ = writeln!(
                 out,
-                "#[allow(dead_code)]\npub const BINARY_ARCHIVE_FILE: Option<&str> = Some({filename:?});"
+                "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\npub const BINARY_ARCHIVE_FILE: Option<&str> = Some({filename:?});"
             );
             let _ = writeln!(
                 out,
-                "#[allow(dead_code)]\npub const BINARY_ARCHIVE_ARCHS: &[&str] = &{:?};",
+                "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\npub const BINARY_ARCHIVE_ARCHS: &[&str] = &{:?};",
                 built.archs
             );
         }
         None => emit_no_archive_consts(&mut out),
     }
     let has_binary_archive = archive.is_some();
-    out.push_str(
-        "#[allow(dead_code)]\n\
-         pub fn precompiled(name: &str) -> Option<(u64, cranpose_ui_graphics::PrecompiledShader)> {\n\
-         \x20   match name {\n",
-    );
-    for (shader, frag) in analyzed.iter().zip(&lib.fragment_entries) {
-        let _ = writeln!(
-            out,
-            "        {:?} => Some((0x{:016x}u64, cranpose_ui_graphics::PrecompiledShader {{\n\
-             \x20           vertex_entry: std::borrow::Cow::Borrowed({:?}),\n\
-             \x20           fragment_entry: std::borrow::Cow::Borrowed({:?}),\n\
-             \x20           metallib: Some(std::borrow::Cow::Borrowed(METALLIB)),\n\
-             \x20           spirv: None,\n\
-             \x20           library_hash: 0x{:016x}u64,\n\
-             \x20           metal_binary_archive: {},\n\
-             \x20           position_independent: {},\n\
-             \x20           sizes_input: {},\n\
-             \x20       }})),",
-            shader.name,
-            shader.source_hash,
-            lib.vertex_entry,
-            frag,
-            lib.library_hash,
-            has_binary_archive,
-            shader.position_independent,
-            shader.sizes_input,
-        );
-    }
-    out.push_str("        _ => None,\n    }\n}\n");
+    let entries: Vec<GeneratedEntry> = analyzed
+        .iter()
+        .zip(&lib.fragment_entries)
+        .map(|(shader, frag)| GeneratedEntry {
+            name: shader.name.clone(),
+            source_hash: shader.source_hash,
+            overrides_hash: shader.overrides_hash,
+            expr: format_precompiled_expr(
+                &lib.vertex_entry,
+                frag,
+                "Some(std::borrow::Cow::Borrowed(METALLIB))",
+                "None",
+                lib.library_hash,
+                has_binary_archive,
+                shader,
+            ),
+        })
+        .collect();
+    emit_lookup_fns(&mut out, &entries);
     out
 }
 
 fn emit_spirv_rs(analyzed: &[analyze::AnalyzedShader], entries: &[spirv::SpirvEntry]) -> String {
     let mut out = String::new();
     emit_no_archive_consts(&mut out);
-    out.push_str(
-        "#[allow(dead_code)]\n\
-         pub fn precompiled(name: &str) -> Option<(u64, cranpose_ui_graphics::PrecompiledShader)> {\n\
-         \x20   match name {\n",
-    );
-    for (shader, entry) in analyzed.iter().zip(entries) {
-        let _ = writeln!(
-            out,
-            "        {:?} => Some((0x{:016x}u64, cranpose_ui_graphics::PrecompiledShader {{\n\
-             \x20           vertex_entry: std::borrow::Cow::Borrowed(\"fullscreen_vs\"),\n\
-             \x20           fragment_entry: std::borrow::Cow::Borrowed(\"effect_fs\"),\n\
-             \x20           metallib: None,\n\
-             \x20           spirv: Some(std::borrow::Cow::Borrowed(include_bytes!({:?}))),\n\
-             \x20           library_hash: 0x{:016x}u64,\n\
-             \x20           metal_binary_archive: false,\n\
-             \x20           position_independent: {},\n\
-             \x20           sizes_input: {},\n\
-             \x20       }})),",
-            shader.name,
-            shader.source_hash,
-            entry.path.to_string_lossy(),
-            entry.library_hash,
-            shader.position_independent,
-            shader.sizes_input,
-        );
-    }
-    out.push_str("        _ => None,\n    }\n}\n");
+    let generated: Vec<GeneratedEntry> = analyzed
+        .iter()
+        .zip(entries)
+        .map(|(shader, entry)| {
+            let spirv_expr = format!(
+                "Some(std::borrow::Cow::Borrowed(include_bytes!({:?})))",
+                entry.path.to_string_lossy()
+            );
+            GeneratedEntry {
+                name: shader.name.clone(),
+                source_hash: shader.source_hash,
+                overrides_hash: shader.overrides_hash,
+                expr: format_precompiled_expr(
+                    "fullscreen_vs",
+                    "effect_fs",
+                    "None",
+                    &spirv_expr,
+                    entry.library_hash,
+                    false,
+                    shader,
+                ),
+            }
+        })
+        .collect();
+    emit_lookup_fns(&mut out, &generated);
     out
 }

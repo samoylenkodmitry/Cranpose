@@ -1,12 +1,99 @@
 // Runtime loading of build-time precompiled shader bytecode (`.metallib` /
-// SPIR-V) via `PASSTHROUGH_SHADERS` and offline-compiled Apple `MTLBinaryArchive`
-// registration.
+// SPIR-V) via `PASSTHROUGH_SHADERS`, built-in framework runtime shader lookup,
+// app-registered specialized variant overrides, and offline-compiled Apple
+// `MTLBinaryArchive` registration.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock, PoisonError, RwLock},
+};
 
 use cranpose_ui_graphics::{FxHashMap, PrecompiledShader};
 
 use crate::lazy_resource::LazyGpuResource;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod framework_runtime_shaders {
+    include!(concat!(env!("OUT_DIR"), "/framework_runtime_shaders.rs"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type RegisteredVariantMap = FxHashMap<(u64, u64), Arc<PrecompiledShader>>;
+
+#[cfg(not(target_arch = "wasm32"))]
+static REGISTERED_VARIANTS: OnceLock<RwLock<RegisteredVariantMap>> = OnceLock::new();
+
+#[cfg(not(target_arch = "wasm32"))]
+fn registered_variants() -> &'static RwLock<RegisteredVariantMap> {
+    REGISTERED_VARIANTS.get_or_init(|| RwLock::new(FxHashMap::default()))
+}
+
+/// Registers a precompiled runtime shader variant keyed by
+/// `(source_hash, overrides_hash)`.
+///
+/// Registered entries take priority over built-in framework bytecode so
+/// applications shipping offline `metal-tt` native binary archives can supply
+/// archive-backed specialized variants (such as Liquid Glass presets) for
+/// synchronous Frame 0 rendering.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn register_precompiled_shader_variant(
+    source_hash: u64,
+    overrides_hash: u64,
+    precompiled: PrecompiledShader,
+) {
+    let mut map = registered_variants()
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    map.insert((source_hash, overrides_hash), Arc::new(precompiled));
+}
+
+/// Registers a batch of precompiled runtime shader variants produced by
+/// `cranpose-shader-precompile`'s generated `precompiled_variants()` helper.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn register_precompiled_shader_variants(
+    variants: impl IntoIterator<Item = (u64, u64, PrecompiledShader)>,
+) {
+    let mut map = registered_variants()
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    for (source_hash, overrides_hash, precompiled) in variants {
+        map.insert((source_hash, overrides_hash), Arc::new(precompiled));
+    }
+}
+
+/// Clears app-registered precompiled shader variants.
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+pub fn clear_registered_precompiled_shader_variants() {
+    let mut map = registered_variants()
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    map.clear();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn lookup_precompiled(
+    source_hash: u64,
+    overrides_hash: u64,
+    shader_attached: Option<&Arc<PrecompiledShader>>,
+) -> Option<Arc<PrecompiledShader>> {
+    if overrides_hash == 0
+        && let Some(pre) = shader_attached
+    {
+        return Some(Arc::clone(pre));
+    }
+    if overrides_hash != 0 && cranpose_core::DIAGNOSTICS.no_shader_fold.equals("1") {
+        return None;
+    }
+    if let Some(pre) = registered_variants()
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&(source_hash, overrides_hash))
+        .cloned()
+    {
+        return Some(pre);
+    }
+    framework_runtime_shaders::precompiled_variant(source_hash, overrides_hash).map(Arc::new)
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
@@ -64,13 +151,13 @@ pub(crate) fn prepare_job(
     device: &wgpu::Device,
     backend: wgpu::Backend,
     modules: &mut FxHashMap<u64, LazyGpuResource<Option<wgpu::ShaderModule>>>,
-    precompiled: Option<Arc<PrecompiledShader>>,
-    constants: &[(&'static str, f64)],
+    (source_hash, overrides_hash, forced_hash): (u64, u64, u64),
+    precompiled: Option<&Arc<PrecompiledShader>>,
 ) -> Option<PrecompiledJob> {
-    if !constants.is_empty() {
+    if forced_hash != 0 {
         return None;
     }
-    let pre = precompiled?;
+    let pre = lookup_precompiled(source_hash, overrides_hash, precompiled)?;
     let lib_key = passthrough_module_key(device, backend, &pre)?;
     let shared = modules
         .entry(lib_key)

@@ -178,20 +178,16 @@ impl PipelineJob {
         };
         let pipeline = {
             #[cfg(not(target_arch = "wasm32"))]
-            let prebuilt = if constants.is_empty() {
-                precompiled.and_then(|pre| {
-                    pre.build_pipeline(
-                        &factory.device,
-                        factory.pipeline_cache.as_ref(),
-                        &factory.layout,
-                        factory.backend,
-                        &label,
-                        color.clone(),
-                    )
-                })
-            } else {
-                None
-            };
+            let prebuilt = precompiled.and_then(|pre| {
+                pre.build_pipeline(
+                    &factory.device,
+                    factory.pipeline_cache.as_ref(),
+                    &factory.layout,
+                    factory.backend,
+                    &label,
+                    color.clone(),
+                )
+            });
             #[cfg(target_arch = "wasm32")]
             let prebuilt: Option<wgpu::RenderPipeline> = None;
             match prebuilt {
@@ -203,18 +199,14 @@ impl PipelineJob {
                     let module = module
                         .get_or_init(factory.backend, || factory.module(&source, key.source))
                         .as_ref()?;
-                    crate::shared_shader::create_fullscreen_strip_pipeline(
+                    validation::build_wgsl_pipeline(
                         &factory.device,
                         factory.pipeline_cache.as_ref(),
-                        &label,
-                        "RuntimeShader Effect Pipeline",
                         &factory.layout,
-                        crate::shared_shader::StripStages {
-                            vertex: (&module.module, crate::render::FULLSCREEN_VS),
-                            fragment: (&module.module, "effect_fs"),
-                            constants: &constants,
-                        },
-                        (color, None),
+                        &label,
+                        module,
+                        &constants,
+                        color,
                     )
                 }
             }
@@ -388,8 +380,8 @@ impl ShaderPipelineCache {
             &self.factory.device,
             self.factory.backend,
             &mut self.precompiled_modules,
-            precompiled_ref,
-            &constants,
+            (key.source, key.overrides, key.forced),
+            precompiled_ref.as_ref(),
         );
         #[cfg(target_arch = "wasm32")]
         let _ = precompiled_ref;
@@ -418,13 +410,23 @@ impl ShaderPipelineCache {
     }
 
     fn facts(&mut self, shader: &RuntimeShader) -> ModuleFacts {
+        let hash = shader.source_hash();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pre) =
+            crate::precompiled_shaders::lookup_precompiled(hash, 0, shader.precompiled())
+        {
+            return ModuleFacts {
+                position_independent: pre.position_independent,
+                sizes_input: pre.sizes_input,
+            };
+        }
+        #[cfg(target_arch = "wasm32")]
         if let Some(pre) = shader.precompiled() {
             return ModuleFacts {
                 position_independent: pre.position_independent,
                 sizes_input: pre.sizes_input,
             };
         }
-        let hash = shader.source_hash();
         let source = self
             .sources
             .entry(hash)
@@ -672,13 +674,13 @@ impl ShaderPipelineCache {
 
     fn cached_or_prebuilt(&self, shader: &RuntimeShader, key: PipelineKey) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        let prebuilt = key.overrides == 0
-            && key.forced == 0
-            && crate::pipeline_disk_cache::has_prebuilt_metal_pipeline(
-                &self.factory.device,
-                self.factory.backend,
-                shader,
-            );
+        let prebuilt = crate::pipeline_disk_cache::has_prebuilt_metal_pipeline(
+            &self.factory.device,
+            self.factory.backend,
+            shader,
+            key.overrides,
+            key.forced,
+        );
         #[cfg(target_arch = "wasm32")]
         let prebuilt = {
             let _ = shader;

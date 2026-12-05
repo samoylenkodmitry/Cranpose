@@ -24,6 +24,8 @@ pub(super) struct ModuleFacts {
 pub(super) struct RuntimeShaderModule {
     pub(super) module: wgpu::ShaderModule,
     pub(super) facts: ModuleFacts,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) parsed: Option<(naga::Module, naga::valid::ModuleInfo)>,
 }
 
 pub(super) fn create_runtime_shader_module(
@@ -42,7 +44,7 @@ pub(super) fn create_runtime_shader_module(
             facts: ModuleFacts::UNKNOWN,
         });
     }
-    let (parsed, facts) = match validate_runtime_shader_source(source, backend) {
+    let (parsed, info, facts) = match validate_runtime_shader_with_info(source, backend) {
         Ok(validated) => validated,
         Err(err) => {
             log::warn!(
@@ -51,13 +53,122 @@ pub(super) fn create_runtime_shader_module(
             return None;
         }
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let kept_parsed = (!parsed.overrides.is_empty()).then(|| (parsed.clone(), info));
+    #[cfg(target_arch = "wasm32")]
+    let _ = info;
     Some(RuntimeShaderModule {
         module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("RuntimeShader Effect"),
             source: validated_source(source, parsed),
         }),
         facts,
+        #[cfg(not(target_arch = "wasm32"))]
+        parsed: kept_parsed,
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fold_runtime_stage(
+    device: &wgpu::Device,
+    parsed: &(naga::Module, naga::valid::ModuleInfo),
+    stage: ShaderStage,
+    entry: &str,
+    constants: &[(&str, f64)],
+) -> Option<wgpu::ShaderModule> {
+    use std::borrow::Cow;
+
+    let pipeline_constants: naga::back::PipelineConstants = constants
+        .iter()
+        .map(|&(name, value)| (name.to_owned(), value))
+        .collect();
+    let (specialized, _) = naga::back::pipeline_constants::process_overrides(
+        &parsed.0,
+        &parsed.1,
+        Some((stage, entry)),
+        &pipeline_constants,
+    )
+    .ok()?;
+    let mut folded = specialized.into_owned();
+    cranpose_shader_passes::fold(&mut folded);
+    if !cranpose_core::DIAGNOSTICS.no_shader_flatten.equals("1") {
+        let mut flat = folded.clone();
+        if cranpose_shader_passes::flatten(&mut flat).is_ok() {
+            naga::compact::compact(&mut flat, naga::compact::KeepUnused::No);
+            let mut validator = naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            );
+            if validator.validate(&flat).is_ok() {
+                return Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("RuntimeShader Effect Folded"),
+                    source: wgpu::ShaderSource::Naga(Cow::Owned(flat)),
+                }));
+            }
+        }
+    }
+    naga::compact::compact(&mut folded, naga::compact::KeepUnused::No);
+    Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("RuntimeShader Effect Folded"),
+        source: wgpu::ShaderSource::Naga(Cow::Owned(folded)),
+    }))
+}
+
+pub(super) fn build_wgsl_pipeline(
+    device: &wgpu::Device,
+    pipeline_cache: Option<&wgpu::PipelineCache>,
+    layout: &wgpu::PipelineLayout,
+    label: &str,
+    module: &RuntimeShaderModule,
+    constants: &[(&'static str, f64)],
+    color: wgpu::ColorTargetState,
+) -> wgpu::RenderPipeline {
+    #[cfg(not(target_arch = "wasm32"))]
+    if !constants.is_empty()
+        && !cranpose_core::DIAGNOSTICS.no_shader_fold.equals("1")
+        && let Some(parsed) = module.parsed.as_ref()
+        && let Some((vertex, fragment)) = fold_runtime_stage(
+            device,
+            parsed,
+            ShaderStage::Vertex,
+            crate::render::FULLSCREEN_VS,
+            constants,
+        )
+        .zip(fold_runtime_stage(
+            device,
+            parsed,
+            ShaderStage::Fragment,
+            "effect_fs",
+            constants,
+        ))
+    {
+        return crate::shared_shader::create_fullscreen_strip_pipeline(
+            device,
+            pipeline_cache,
+            label,
+            "RuntimeShader Effect Pipeline",
+            layout,
+            crate::shared_shader::StripStages {
+                vertex: (&vertex, crate::render::FULLSCREEN_VS),
+                fragment: (&fragment, "effect_fs"),
+                constants: &[],
+            },
+            (color, None),
+        );
+    }
+    crate::shared_shader::create_fullscreen_strip_pipeline(
+        device,
+        pipeline_cache,
+        label,
+        "RuntimeShader Effect Pipeline",
+        layout,
+        crate::shared_shader::StripStages {
+            vertex: (&module.module, crate::render::FULLSCREEN_VS),
+            fragment: (&module.module, "effect_fs"),
+            constants,
+        },
+        (color, None),
+    )
 }
 
 impl ModuleFacts {
@@ -68,12 +179,11 @@ impl ModuleFacts {
     };
 }
 
-// The parsed `source` and what it tells of the shader, once it holds the
-// entry points a runtime shader needs and validates for `backend`.
-pub(super) fn validate_runtime_shader_source(
+// The parsed `source`, its validation info, and what it tells of the shader.
+fn validate_runtime_shader_with_info(
     source: &str,
     backend: wgpu::Backend,
-) -> Result<(naga::Module, ModuleFacts), String> {
+) -> Result<(naga::Module, naga::valid::ModuleInfo, ModuleFacts), String> {
     let (module, module_info, fragment) =
         validate_shader_source(source, backend, ("fullscreen_vs", "effect_fs"))?;
     let facts = ModuleFacts {
@@ -84,6 +194,17 @@ pub(super) fn validate_runtime_shader_source(
         ),
         sizes_input: cranpose_shader_passes::queries_input_size(&module),
     };
+    Ok((module, module_info, facts))
+}
+
+// The parsed `source` and what it tells of the shader, once it holds the
+// entry points a runtime shader needs and validates for `backend`.
+#[cfg(test)]
+pub(super) fn validate_runtime_shader_source(
+    source: &str,
+    backend: wgpu::Backend,
+) -> Result<(naga::Module, ModuleFacts), String> {
+    let (module, _, facts) = validate_runtime_shader_with_info(source, backend)?;
     Ok((module, facts))
 }
 

@@ -450,3 +450,265 @@ fn offline_metal_binary_archive_fills_offscreen_grid_on_frame_zero() {
         "switching materials must not wait on any background pipeline compile"
     );
 }
+
+fn liquid_glass_test_shader(folds: bool, width: u32, height: u32) -> RuntimeShader {
+    use cranpose_ui_graphics::{
+        GLASS_ACTIVITY_UNIFORM, GLASS_EFFECT_DENSITY_UNIFORM, GLASS_MENISCUS_ABSORPTION_UNIFORM,
+        GLASS_REFRACTION_CURVE_UNIFORM, GLASS_TRANSMISSION_REFRACTION_UNIFORM, LIQUID_GLASS_WGSL,
+        specialize_liquid_glass_with_folds,
+    };
+
+    let (w, h) = (width as f32, height as f32);
+    let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
+    shader.set_float2(0, w, h);
+    shader.set_float2(2, w * 0.5, h * 0.5);
+    shader.set_float2(4, w - 8.0, h - 8.0);
+    shader.set_float(6, 12.0);
+    shader.set_float(9, 0.34);
+    shader.set_float(GLASS_REFRACTION_CURVE_UNIFORM, 0.25);
+    shader.set_float(11, 0.7);
+    shader.set_float4(14, 0.9, 0.95, 1.0, 0.16);
+    shader.set_float(18, 1.1);
+    shader.set_float(20, 0.05);
+    shader.set_float(21, 0.5);
+    shader.set_float(24, 1.0);
+    shader.set_float(GLASS_TRANSMISSION_REFRACTION_UNIFORM, 1.0);
+    shader.set_float(GLASS_EFFECT_DENSITY_UNIFORM, 1.0);
+    shader.set_float(GLASS_MENISCUS_ABSORPTION_UNIFORM, 1.0);
+    shader.set_float(GLASS_ACTIVITY_UNIFORM, 1.0);
+    shader.set_position_independent(true);
+    specialize_liquid_glass_with_folds(&mut shader, folds);
+    shader
+}
+
+fn liquid_glass_backdrop(effect: Option<RenderEffect>, width: u32, height: u32) -> LayerNode {
+    let full = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: width as f32,
+        height: height as f32,
+    };
+    let half = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: (width / 2) as f32,
+        height: height as f32,
+    };
+    let right = Rect {
+        x: (width / 2) as f32,
+        y: 0.0,
+        width: (width / 2) as f32,
+        height: height as f32,
+    };
+    let child = shared_test_support::layer_node(
+        full,
+        ProjectiveTransform::identity(),
+        GraphicsLayer {
+            render_effect: effect,
+            ..Default::default()
+        },
+        vec![
+            support::solid_rect(half, Color::from_rgba_u8(210, 80, 48, 255)),
+            support::solid_rect(right, Color::from_rgba_u8(36, 128, 214, 255)),
+        ],
+    );
+    support::page_graph(width, height, vec![RenderNode::Layer(Box::new(child))])
+}
+
+fn liquid_glass_scene(shader: RuntimeShader, width: u32, height: u32) -> LayerNode {
+    liquid_glass_backdrop(Some(RenderEffect::runtime_shader(shader)), width, height)
+}
+
+#[test]
+fn precompiled_specialized_liquid_glass_matches_wgsl_pixels() {
+    use std::ffi::OsStr;
+
+    use cranpose_core::debug_toggles::{debug_toggle_os, set_debug_toggle_os};
+
+    let _lock = support::gpu_test_lock();
+    let (width, height) = (64_u32, 48_u32);
+    let prev_no_fold = debug_toggle_os("CRANPOSE_NO_SHADER_FOLD");
+
+    for folds in [false, true] {
+        let shader = liquid_glass_test_shader(folds, width, height);
+        assert_ne!(
+            shader.overrides_hash(),
+            0,
+            "specialized Liquid Glass must carry non-empty overrides (folds={folds})"
+        );
+        let scene = liquid_glass_scene(shader, width, height);
+
+        // Built-in framework precompiled variant (default path).
+        set_debug_toggle_os("CRANPOSE_NO_SHADER_FOLD", None);
+        let precompiled_pixels = {
+            let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+            support::capture_graph(&mut renderer, &scene, width, height).pixels
+        };
+
+        // Pure runtime WGSL reference (bypasses precompiled folded variants and runtime folding).
+        set_debug_toggle_os("CRANPOSE_NO_SHADER_FOLD", Some(OsStr::new("1")));
+        let wgsl_pixels = {
+            let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+            support::capture_graph(&mut renderer, &scene, width, height).pixels
+        };
+
+        assert_eq!(
+            wgsl_pixels, precompiled_pixels,
+            "precompiled Liquid Glass (folds={folds}) must match runtime WGSL pixels identically"
+        );
+    }
+
+    set_debug_toggle_os("CRANPOSE_NO_SHADER_FOLD", prev_no_fold.as_deref());
+}
+
+#[cfg(target_os = "macos")]
+fn probe_metal_archive_arch() -> Option<String> {
+    use cranpose_render_wgpu::pipeline_disk_cache::metal_gpu_architecture;
+
+    let probe = support::LockedRenderer::beside_locked().expect("GPU required");
+    let device = probe.try_device()?;
+    if !device
+        .features()
+        .contains(wgpu::Features::PIPELINE_CACHE | wgpu::Features::PASSTHROUGH_SHADERS)
+    {
+        return None;
+    }
+    metal_gpu_architecture(device)
+}
+
+#[cfg(target_os = "macos")]
+fn capture_cold_liquid_glass_pair(
+    width: u32,
+    height: u32,
+    shared_scene: &LayerNode,
+    folded_scene: &LayerNode,
+) -> (Vec<u8>, Vec<u8>, bool, bool, u32, (u64, u64)) {
+    use cranpose_render_common::Renderer as _;
+    use cranpose_render_wgpu::pipeline_disk_cache::prebuilt_metal_archive_stats;
+
+    let plain_backdrop = liquid_glass_backdrop(None, width, height);
+    let mut cold_renderer = support::LockedRenderer::beside_locked_compiling_in_background()
+        .expect("cold background-compiling renderer");
+    // Settle the plain two-rect backdrop's shape pipeline first so
+    // `awaits_pipelines()` isolates the Liquid Glass shaders themselves.
+    support::capture_graph_settled(&mut cold_renderer, &plain_backdrop, width, height);
+    let f0 = support::capture_graph(&mut cold_renderer, shared_scene, width, height);
+    let awaits_shared = cold_renderer.awaits_pipelines();
+    let p0 = cold_renderer
+        .last_frame_stats()
+        .expect("frame stats")
+        .placeholder_draws;
+    let f1 = support::capture_graph(&mut cold_renderer, folded_scene, width, height);
+    let awaits_folded = cold_renderer.awaits_pipelines();
+    let p1 = cold_renderer
+        .last_frame_stats()
+        .expect("frame stats")
+        .placeholder_draws;
+    (
+        f0.pixels,
+        f1.pixels,
+        awaits_shared,
+        awaits_folded,
+        p0 + p1,
+        prebuilt_metal_archive_stats(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn offline_metal_binary_archive_hits_for_specialized_liquid_glass() {
+    use std::ffi::OsStr;
+
+    use cranpose_core::debug_toggles::{debug_toggle_os, set_debug_toggle_os};
+    use cranpose_render_wgpu::pipeline_disk_cache::{
+        clear_prebuilt_metal_archives, clear_registered_precompiled_shader_variants,
+        register_prebuilt_metal_archive, register_precompiled_shader_variants,
+    };
+
+    let _lock = support::gpu_test_lock();
+    let (width, height) = (64_u32, 48_u32);
+    let Some(gpu_arch) = probe_metal_archive_arch() else {
+        return;
+    };
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("unix clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "cranpose_liquid_glass_metal_tt_{}_{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let cache_path = dir.join("cold-glass-cache.bin");
+
+    let mut bundle = RuntimeShaderBundle::new("framework_glass_offline")
+        .with_target(PrecompileTarget::MacOsMetal)
+        .with_apple_gpu_archs(&[gpu_arch.as_str()]);
+    bundle.add_framework_runtime_shaders();
+    let compiled = bundle
+        .compile_in_memory_bundle(&dir)
+        .expect("compile framework runtime shaders + offline metal-tt binary archive");
+    let archive_path = compiled
+        .binary_archive
+        .expect("metal-tt must produce a binary archive for framework runtime shaders");
+
+    let shared_scene = liquid_glass_scene(
+        liquid_glass_test_shader(false, width, height),
+        width,
+        height,
+    );
+    let folded_scene =
+        liquid_glass_scene(liquid_glass_test_shader(true, width, height), width, height);
+
+    let prev_file = debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE");
+    let prev_enabled = debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE");
+    let prev_no_fold = debug_toggle_os("CRANPOSE_NO_SHADER_FOLD");
+
+    set_debug_toggle_os("CRANPOSE_NO_SHADER_FOLD", Some(OsStr::new("1")));
+    let (ref_shared, ref_folded) = {
+        let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+        (
+            support::capture_graph(&mut renderer, &shared_scene, width, height).pixels,
+            support::capture_graph(&mut renderer, &folded_scene, width, height).pixels,
+        )
+    };
+
+    set_debug_toggle_os("CRANPOSE_NO_SHADER_FOLD", None);
+    set_debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE", Some(OsStr::new("1")));
+    set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", Some(cache_path.as_os_str()));
+    clear_prebuilt_metal_archives();
+    clear_registered_precompiled_shader_variants();
+    register_prebuilt_metal_archive(archive_path, &[gpu_arch.as_str()]);
+    register_precompiled_shader_variants(
+        compiled
+            .variants
+            .into_iter()
+            .map(|(_, source_hash, overrides_hash, pre)| (source_hash, overrides_hash, pre)),
+    );
+
+    let (cold_shared, cold_folded, awaits_shared, awaits_folded, placeholders, stats) =
+        capture_cold_liquid_glass_pair(width, height, &shared_scene, &folded_scene);
+
+    clear_registered_precompiled_shader_variants();
+    clear_prebuilt_metal_archives();
+    set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", prev_file.as_deref());
+    set_debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE", prev_enabled.as_deref());
+    set_debug_toggle_os("CRANPOSE_NO_SHADER_FOLD", prev_no_fold.as_deref());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(
+        !awaits_shared && !awaits_folded,
+        "offline metal-tt archive must render specialized Liquid Glass on Frame 0 without queueing a compile (awaits_shared={awaits_shared}, awaits_folded={awaits_folded}, placeholders={placeholders}, stats={stats:?})"
+    );
+    assert_eq!(
+        placeholders, 0,
+        "offline metal-tt archive must draw 0 placeholders for Liquid Glass"
+    );
+    assert!(
+        stats.0 >= 2 && stats.1 == 0,
+        "expected >= 2 FailOnBinaryArchiveMiss hits and 0 misses for Liquid Glass, got {stats:?}"
+    );
+    assert_eq!(ref_shared, cold_shared);
+    assert_eq!(ref_folded, cold_folded);
+}
