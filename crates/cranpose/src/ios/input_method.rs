@@ -70,13 +70,13 @@ impl KeyboardWindow for KeyboardLayer {
 
     // iOS ends a keyboard extension past ~177 MB (and as low as ~113 MB under
     // heavy host apps). Cold shader compiles remain strictly capped at 4 per
-    // span inside `FillBudget::compile_deferral`, while allowing 16 warm or
-    // prebuilt offscreen fill slots per 250 ms lets an entire material switch
-    // (backdrop plus donor keys) complete in one frame without stalling on
-    // placeholders; a 48 MB idle floor keeps recent pages/materials warm.
+    // span inside `FillBudget::compile_deferral`, while allowing 128 warm or
+    // prebuilt offscreen fill slots per 200 ms lets rapid back-to-back material
+    // switches (each ~45 layers batched into a shared atlas pass) land on Frame
+    // 0 with zero blinking waves; a 48 MB idle floor keeps recent materials warm.
     const FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFillLimit {
-        fills: NonZeroU32::new(16).unwrap(),
-        span: Duration::from_millis(250),
+        fills: NonZeroU32::new(128).unwrap(),
+        span: Duration::from_millis(200),
         idle_bytes: 48 * 1024 * 1024,
     });
 

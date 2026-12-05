@@ -319,3 +319,134 @@ fn offline_metal_binary_archive_hits_on_cold_start_without_placeholder() {
     );
     assert_eq!(wgsl_pixels, cold_pixels);
 }
+
+#[cfg(target_os = "macos")]
+fn offscreen_grid_scene(mut base: RuntimeShader, size: u32, cell: u32, offset: f32) -> LayerNode {
+    use cranpose_render_common::graph::CachePolicy;
+    use cranpose_ui_graphics::{CompositingStrategy, ShaderPlaceholder};
+
+    base.set_position_independent(true);
+    base.set_placeholder(Some(ShaderPlaceholder {
+        color: Color(1.0, 0.0, 0.0, 1.0),
+        shape: None,
+    }));
+    let children = (0..16_u32)
+        .map(|idx| {
+            let mut s = base.clone();
+            s.set_float4(0, offset + (idx as f32 + 0.5) / 32.0, 0.0, 0.0, 0.0);
+            let mut node = shared_test_support::layer_node(
+                Rect::from_size(cranpose_ui_graphics::Size::new(cell as f32, cell as f32)),
+                ProjectiveTransform::translation(
+                    ((idx % 4) * cell) as f32,
+                    ((idx / 4) * cell) as f32,
+                ),
+                GraphicsLayer {
+                    render_effect: Some(RenderEffect::runtime_shader(s)),
+                    compositing_strategy: CompositingStrategy::Offscreen,
+                    ..Default::default()
+                },
+                Vec::new(),
+            );
+            node.isolation.explicit_offscreen = true;
+            node.cache_policy = CachePolicy::Offscreen;
+            RenderNode::Layer(Box::new(node))
+        })
+        .collect();
+    support::page_graph(size, size, children)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn offline_metal_binary_archive_fills_offscreen_grid_on_frame_zero() {
+    use cranpose_render_common::Renderer as _;
+    use cranpose_render_wgpu::pipeline_disk_cache::{
+        clear_prebuilt_metal_archives, metal_gpu_architecture, register_prebuilt_metal_archive,
+    };
+
+    let _lock = support::gpu_test_lock();
+    let (size, cell) = (96_u32, 24_u32);
+    let gpu_arch = {
+        let probe = support::LockedRenderer::beside_locked().expect("GPU required");
+        let Some(device) = probe.try_device() else {
+            return;
+        };
+        if !device
+            .features()
+            .contains(wgpu::Features::PIPELINE_CACHE | wgpu::Features::PASSTHROUGH_SHADERS)
+        {
+            return;
+        }
+        let Some(arch) = metal_gpu_architecture(device) else {
+            return;
+        };
+        arch
+    };
+
+    let wgsl = format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}\n\
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{\n\
+             return vec4<f32>(0.1, u[0].x, 0.9, 1.0);\n\
+         }}\n"
+    );
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("unix clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "cranpose_offline_grid_{}_{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let mut bundle = RuntimeShaderBundle::new("offline_grid_test")
+        .with_target(PrecompileTarget::MacOsMetal)
+        .with_apple_gpu_archs(&[gpu_arch.as_str()]);
+    bundle.add("grid", &wgsl);
+    let compiled = bundle.compile_in_memory_bundle(&dir).expect("precompile");
+    let archive_path = compiled.binary_archive.expect("offline binary archive");
+    let (_, hash, pre) = compiled.shaders[0].clone();
+    let shader = RuntimeShader::from_precompiled(hash, pre);
+    let grid_a = offscreen_grid_scene(shader.clone(), size, cell, 0.0);
+    let grid_b = offscreen_grid_scene(shader, size, cell, 0.5);
+
+    clear_prebuilt_metal_archives();
+    register_prebuilt_metal_archive(archive_path, &[gpu_arch.as_str()]);
+    let (cold_fills, switch_fills, switch_placeholders, switch_awaits) = {
+        let mut renderer = support::LockedRenderer::beside_locked_compiling_in_background()
+            .expect("cold background-compiling renderer");
+        support::capture_graph(&mut renderer, &grid_a, size, size);
+        let cold_fills = renderer
+            .last_frame_stats()
+            .expect("stats")
+            .layer_cache_misses;
+        support::capture_graph_settled(&mut renderer, &grid_a, size, size);
+        // Simulate an idle gap before switching to a brand-new 16-cell material.
+        std::thread::sleep(std::time::Duration::from_millis(35));
+        support::capture_graph(&mut renderer, &grid_b, size, size);
+        let stats = renderer.last_frame_stats().expect("stats");
+        (
+            cold_fills,
+            stats.layer_cache_misses,
+            stats.placeholder_draws,
+            renderer.awaits_pipelines(),
+        )
+    };
+    clear_prebuilt_metal_archives();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        cold_fills, 16,
+        "cold Frame 0 must fill all 16 prebuilt offscreen shaders at once"
+    );
+    assert_eq!(
+        switch_fills, 16,
+        "switching to a new material after an idle gap must fill all 16 shaders on Frame 0"
+    );
+    assert_eq!(
+        switch_placeholders, 0,
+        "switching materials with offline Metal archive must draw 0 placeholders"
+    );
+    assert!(
+        !switch_awaits,
+        "switching materials must not wait on any background pipeline compile"
+    );
+}

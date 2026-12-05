@@ -12,6 +12,11 @@ use web_time::{Duration, Instant};
 const PACE: Duration = Duration::from_millis(24);
 // The most pixels a frame fills past its first output.
 const MOST_PIXELS: u64 = 1 << 23;
+// Initial per-frame pixel budget when offline-compiled native Metal binary
+// archives are active: pipelines instantiate in ~0.4 ms with zero compiler
+// overhead, so a full screen's offscreen shader layers can batch into Frame 0
+// without blinking in across multiple placeholder frames.
+const PREBUILT_INITIAL_PIXELS: u64 = 4 * 1024 * 1024;
 // Each 256k-pixel slice (~1 MB RGBA) of a fresh offscreen fill counts as one
 // fill slot under a fresh fill limit, capped at `limit.fills`, so a full-board
 // background or large wheel is paced according to its GPU/readback footprint.
@@ -67,7 +72,15 @@ pub(crate) struct FillBudget {
     pixels: u64,
     // the pixels this frame filled
     spent: u64,
-    // when the last frame ended, and the pixels it filled
+    // when the current frame started
+    frame_started: Option<Instant>,
+    // whether this frame deferred a fill to the immediately following frame
+    deferred_next_frame: bool,
+    // whether the previous frame ended with an unheld NextFrame deferral, so
+    // the interval to this frame reflects GPU backpressure rather than idle
+    // user time or a FreshFillLimit hold
+    prev_deferred_next_frame: bool,
+    // when the last fill frame ended, and the pixels it filled
     last: Option<(Instant, u64)>,
     limit: Option<FreshFillLimit>,
     // when the fills the limit counts were drawn, oldest first
@@ -87,6 +100,17 @@ pub(crate) struct FillBudget {
 }
 
 impl FillBudget {
+    pub(crate) fn begin_frame(&mut self) {
+        self.frame_started = Some(Instant::now());
+        self.deferred_next_frame = false;
+    }
+
+    pub(crate) fn enable_prebuilt_budget(&mut self) {
+        if self.pixels < PREBUILT_INITIAL_PIXELS {
+            self.pixels = PREBUILT_INITIAL_PIXELS;
+        }
+    }
+
     pub(crate) fn set_limit(&mut self, limit: Option<FreshFillLimit>) {
         if self.limit != limit {
             self.limit = limit;
@@ -137,7 +161,11 @@ impl FillBudget {
                 return Some(Deferral::Held);
             }
         }
-        (self.spent > 0 && self.spent + pixels > self.pixels).then_some(Deferral::NextFrame)
+        if self.spent > 0 && self.spent + pixels > self.pixels {
+            self.deferred_next_frame = true;
+            return Some(Deferral::NextFrame);
+        }
+        None
     }
 
     // Whether an output of `pixels` fits after `extra_fills` / `extra_pixels`
@@ -230,20 +258,32 @@ impl FillBudget {
         self.due
     }
 
-    // Ends a frame. After a frame that filled, a frame that kept its pace
-    // lets the next fill twice that much, and a long one half of it.
+    // Ends a frame. A frame that filled and kept its pace lets the next fill
+    // twice that much, while a slow fill halves the budget. Idle gaps between
+    // frames and FreshFillLimit holds are never mistaken for slow GPU fills.
     pub(crate) fn end_frame(&mut self) {
         let now = Instant::now();
-        if let Some((ended, filled)) = self.last
-            && filled > 0
-        {
-            self.pixels = if now.duration_since(ended) <= PACE {
-                (self.pixels.max(filled) * 2).min(MOST_PIXELS)
+        if self.spent > 0 {
+            let elapsed = if self.prev_deferred_next_frame
+                && let Some((ended, _)) = self.last
+            {
+                now.duration_since(ended)
             } else {
-                filled / 2
+                self.frame_started
+                    .map_or(Duration::ZERO, |started| now.duration_since(started))
             };
+            self.pixels = if elapsed <= PACE {
+                (self.pixels.max(self.spent) * 2).min(MOST_PIXELS)
+            } else {
+                self.spent / 2
+            };
+            self.last = Some((now, self.spent));
+        } else {
+            self.last = None;
         }
-        self.last = Some((now, self.spent));
+        self.prev_deferred_next_frame = self.deferred_next_frame && self.held.is_none();
+        self.deferred_next_frame = false;
+        self.frame_started = None;
         self.spent = 0;
         self.waiting_for_span = false;
         self.due = self.held.take();

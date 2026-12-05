@@ -64,3 +64,30 @@ fn disk_upload_holds_cold_compiles_for_span_without_blocking_fills() {
     budget.end_frame();
     assert!(budget.due().is_some());
 }
+
+#[test]
+fn idle_gap_between_frames_does_not_collapse_pixel_budget() {
+    let mut budget = FillBudget::default();
+    budget.enable_prebuilt_budget();
+    budget.begin_frame();
+    budget.spend(25_000);
+    budget.end_frame();
+
+    std::thread::sleep(PACE + Duration::from_millis(10));
+
+    // A quick idle frame after pausing must keep the pixel budget intact, and
+    // a new burst of 40 keys + backdrop must all be admitted on Frame 0.
+    budget.begin_frame();
+    budget.end_frame();
+
+    budget.begin_frame();
+    let mut planned = 0_u64;
+    for px in std::iter::once(1_200_000_u64).chain(std::iter::repeat_n(24_000_u64, 40)) {
+        assert!(
+            budget.can_admit(0, planned, px),
+            "expected full board admitted after idle gap at planned={planned}"
+        );
+        planned += px;
+    }
+    budget.end_frame();
+}

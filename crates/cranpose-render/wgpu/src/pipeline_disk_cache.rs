@@ -829,20 +829,9 @@ pub(crate) fn create_passthrough_shader_module(
     Some(module)
 }
 
-pub(crate) fn has_prebuilt_metal_pipeline(
-    device: &wgpu::Device,
-    backend: wgpu::Backend,
-    shader: &cranpose_ui_graphics::RuntimeShader,
-) -> bool {
+pub(crate) fn prebuilt_metal_archive_active(device: &wgpu::Device) -> bool {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        if backend != wgpu::Backend::Metal
-            || !shader
-                .precompiled()
-                .is_some_and(|pre| pre.metallib.is_some() && pre.metal_binary_archive)
-        {
-            return false;
-        }
         // SAFETY: `device` is an active wgpu Metal device and the HAL guard is
         // only read synchronously within this call.
         #[expect(unsafe_code, reason = "read-only query on the active Metal HAL device")]
@@ -851,9 +840,21 @@ pub(crate) fn has_prebuilt_metal_pipeline(
     }
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
-        let _ = (device, backend, shader);
+        let _ = device;
         false
     }
+}
+
+pub(crate) fn has_prebuilt_metal_pipeline(
+    device: &wgpu::Device,
+    backend: wgpu::Backend,
+    shader: &cranpose_ui_graphics::RuntimeShader,
+) -> bool {
+    backend == wgpu::Backend::Metal
+        && shader
+            .precompiled()
+            .is_some_and(|pre| pre.metallib.is_some() && pre.metal_binary_archive)
+        && prebuilt_metal_archive_active(device)
 }
 
 /// Returns the active Metal GPU architecture name (for example `"applegpu_g17g"`).
