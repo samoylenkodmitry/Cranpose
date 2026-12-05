@@ -51,7 +51,6 @@ pub(crate) struct GpuRendererInit {
     pub(crate) renderer_epoch: u64,
     pub(crate) pipeline_compilation: crate::pipeline_compiler::PipelineCompilation,
     pub(crate) device_errors: Arc<crate::device_error_sentry::DeviceErrorSentry>,
-    pub(crate) surface_multisample: cranpose_ui_graphics::space::Multisample,
 }
 
 impl GpuTarget {
@@ -85,7 +84,6 @@ impl GpuTarget {
         } else {
             pipeline_compilation
         };
-        let surface_multisample = crate::host_gl::default_framebuffer_multisample(&self.device);
         GpuRendererInit {
             device_errors: crate::device_error_sentry::DeviceErrorSentry::watching(
                 &self.device,
@@ -95,7 +93,6 @@ impl GpuTarget {
             atlas_viewport,
             renderer_epoch,
             pipeline_compilation,
-            surface_multisample,
         }
     }
 }

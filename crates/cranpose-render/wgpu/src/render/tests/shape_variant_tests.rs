@@ -160,7 +160,7 @@ fn a_depth_pass_draws_with_the_programs_a_pass_without_one_compiled() {
         trig_fill: false,
     };
     let program = |key: ShapePipelineKey| {
-        let program = key.program(mode, cranpose_ui_graphics::space::Multisample::Off);
+        let program = key.program(mode);
         (
             program.vertex_entry,
             program.fragment_entry,
@@ -262,27 +262,22 @@ fn every_shape_program_lowers_to_webgl_with_its_decided_branches_removed() {
     }
     let mut lowered = HashSet::default();
     for key in keys {
-        for surface_multisample in [
-            cranpose_ui_graphics::space::Multisample::Off,
-            cranpose_ui_graphics::space::Multisample::X4,
+        let program = key.program(webgl);
+        let constants = naga::back::PipelineConstants::from_iter(
+            program
+                .constants
+                .iter()
+                .map(|&(name, value)| (name.to_string(), value)),
+        );
+        for (entry, stage) in [
+            (program.vertex_entry, naga::ShaderStage::Vertex),
+            (program.fragment_entry, naga::ShaderStage::Fragment),
         ] {
-            let program = key.program(webgl, surface_multisample);
-            let constants = naga::back::PipelineConstants::from_iter(
-                program
-                    .constants
-                    .iter()
-                    .map(|&(name, value)| (name.to_string(), value)),
-            );
-            for (entry, stage) in [
-                (program.vertex_entry, naga::ShaderStage::Vertex),
-                (program.fragment_entry, naga::ShaderStage::Fragment),
-            ] {
-                let bits = program.constants.map(|(_, value)| value.to_bits());
-                if lowered.insert((entry, bits)) {
-                    shader
-                        .lower_to_gles(entry, stage, &constants)
-                        .unwrap_or_else(|error| panic!("{entry} for {key:?}: {error}"));
-                }
+            let bits = program.constants.map(|(_, value)| value.to_bits());
+            if lowered.insert((entry, bits)) {
+                shader
+                    .lower_to_gles(entry, stage, &constants)
+                    .unwrap_or_else(|error| panic!("{entry} for {key:?}: {error}"));
             }
         }
     }

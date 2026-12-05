@@ -1,7 +1,5 @@
 use std::cell::OnceCell;
 
-use cranpose_ui_graphics::space::Multisample;
-
 use crate::{gpu_stats::FrameStats, idle_pool::IdlePool};
 
 /// Bytes one pixel of a composition target holds: every renderer composites
@@ -69,8 +67,6 @@ pub(crate) struct OffscreenTarget {
     cached_bind_group: OnceCell<wgpu::BindGroup>,
     // the size of a transparent input the target stands in for as one texel
     stands_for: Option<(u32, u32)>,
-    // multisampling built into a direct surface target (WebGL2 antialias canvas)
-    surface_multisample: Multisample,
 }
 
 impl OffscreenTarget {
@@ -109,7 +105,6 @@ impl OffscreenTarget {
             bytes_per_pixel: crate::frame_graph::texture_format_bytes_per_pixel(format),
             cached_bind_group: OnceCell::new(),
             stands_for: None,
-            surface_multisample: Multisample::Off,
         }
     }
 
@@ -134,7 +129,6 @@ impl OffscreenTarget {
             bytes_per_pixel: self.bytes_per_pixel,
             cached_bind_group: OnceCell::new(),
             stands_for: Some(texels),
-            surface_multisample: self.surface_multisample,
         }
     }
 
@@ -170,17 +164,9 @@ impl OffscreenTarget {
         })
     }
 
-    pub(crate) fn surface_multisample(&self) -> Multisample {
-        self.surface_multisample
-    }
-
-    // Wraps a swapchain image as the frame's root target so the scene
-    // renders into it directly, with no composition copy behind it.
-    pub(crate) fn from_surface(
-        texture: wgpu::Texture,
-        view: wgpu::TextureView,
-        surface_multisample: Multisample,
-    ) -> Self {
+    /// Wraps a swapchain image as the frame's root target so the scene
+    /// renders into it directly, with no composition copy behind it.
+    pub(crate) fn from_surface(texture: wgpu::Texture, view: wgpu::TextureView) -> Self {
         let width = texture.width();
         let height = texture.height();
         let format = texture.format().remove_srgb_suffix();
@@ -191,7 +177,6 @@ impl OffscreenTarget {
             bytes_per_pixel: crate::frame_graph::texture_format_bytes_per_pixel(format),
             cached_bind_group: OnceCell::new(),
             stands_for: None,
-            surface_multisample,
         }
     }
 }
