@@ -666,6 +666,8 @@ impl GpuRenderer {
         if let Some(composition) = frame_root.into_composition() {
             self.composition_target = Some(composition);
         }
+        self.flush_deferred_offscreen_releases(&mut submit.executor);
+        self.pass_scratch.glyph_instances.end_frame();
         returns.target = None;
         returns.held = None;
         returns.outcome = crate::frame_packet::PresentOutcome::Cancelled(CancelReason::NeedsWhole);

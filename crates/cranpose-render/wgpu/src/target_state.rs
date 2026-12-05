@@ -383,11 +383,24 @@ impl TargetState {
                     .expect("target damage buffer is uniquely owned")
                     .rects_mut()
                     .run();
-                for entry in entries {
-                    if self.whole || self.unknown_before {
-                        break;
+                if self.shown_chunks.is_empty() {
+                    for entry in entries {
+                        if self.whole || self.unknown_before {
+                            break;
+                        }
+                        self.note(store, entry, &mut run);
                     }
-                    self.note(store, entry, &mut run);
+                } else {
+                    for entry in entries {
+                        if entry.event.leaves() {
+                            self.shown_chunks.remove(entry.record);
+                        }
+                        if !(self.whole || self.unknown_before) {
+                            self.note(store, entry, &mut run);
+                        } else if self.shown_chunks.is_empty() {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -561,6 +574,10 @@ impl TargetState {
         self.setting
     }
 
+    pub(crate) fn retained_metadata_bytes(&self) -> usize {
+        self.shown_chunks.heap_bytes()
+    }
+
     pub(crate) fn shown_valid_for_chunk(
         &self,
         first: RecordRef,
@@ -730,7 +747,7 @@ impl TargetState {
     ) {
         if !self.shown_chunks.is_empty() {
             for shown in shown {
-                self.shown_chunks.note_written(shown.record);
+                self.shown_chunks.remove(shown.record);
             }
         }
         let recorded = if shown.is_empty() {

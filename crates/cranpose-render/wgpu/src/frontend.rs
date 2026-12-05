@@ -774,6 +774,9 @@ impl RendererFrontend {
         stats.scene_graph_heap_bytes = self.scene.store().heap_bytes();
         stats.scene_hits = self.scene.hit_storage();
         stats.producer_damage_allocations = self.damage_pool.allocations();
+        stats.retained_metadata_bytes = self.target.retained_metadata_bytes()
+            + self.overlay_target.retained_metadata_bytes()
+            + self.retained_catalog.heap_bytes();
     }
 
     pub(crate) fn apply_returns(&mut self, returns: RenderReturns) {

@@ -173,6 +173,11 @@ impl BufferUploads {
 
     pub(crate) fn reset(&mut self) {
         self.before_passes = None;
+        #[cfg(any(target_arch = "wasm32", test))]
+        {
+            self.queued.bytes.clear();
+            self.queued.copies.clear();
+        }
         self.finish();
         self.recall();
         if self.frame_bytes.saturating_mul(SHRINK_FACTOR) < self.retained_workload {

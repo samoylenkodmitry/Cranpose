@@ -95,6 +95,18 @@ impl FixedPipeline {
         self.resource.get().filter(|pipeline| pipeline.is_ready())
     }
 
+    // Whether drawing with this pipeline now will use the real pipeline without
+    // queuing a deferred compile or waiting on async browser creation.
+    pub(crate) fn is_ready_now(&self, compiler: &PipelineCompiler, backend: wgpu::Backend) -> bool {
+        if let Some(pipeline) = self.resource.get() {
+            return pipeline.is_ready();
+        }
+        if self.cached.get() {
+            return true;
+        }
+        !compiler.is_active() && backend != wgpu::Backend::BrowserWebGpu
+    }
+
     /// Queues the build on `lane` unless it is already built or queued at
     /// equal or higher priority.
     pub(crate) fn queue(

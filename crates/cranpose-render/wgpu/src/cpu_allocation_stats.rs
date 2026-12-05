@@ -19,4 +19,5 @@ pub struct DebugCpuAllocationStats {
     pub layer_cache_bytes: u64,
     pub producer_damage_allocations: u64,
     pub render_damage_allocations: u64,
+    pub retained_metadata_bytes: usize,
 }

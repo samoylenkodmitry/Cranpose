@@ -250,6 +250,19 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         }
     }
 
+    pub(crate) fn stands_in(&self) -> bool {
+        self.stands_in
+    }
+
+    pub(crate) fn is_exact_ready(&self, key: ShapePipelineKey) -> bool {
+        if !self.draws_when_ready && !self.stands_in {
+            return true;
+        }
+        self.slots
+            .get(key)
+            .is_some_and(|pipeline| !self.stands_in || B::landed(pipeline))
+    }
+
     pub(crate) fn pending(&self, key: ShapePipelineKey) -> Option<Pending<B::Output>> {
         self.slots.pending(key)
     }
