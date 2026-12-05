@@ -1,4 +1,4 @@
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
 
 use cranpose_core::{NodeId, SceneUpdate};
 use cranpose_render_common::{
@@ -30,6 +30,7 @@ mod layer_motion;
 mod layer_scene_recycler;
 mod push_content;
 mod raster_scale;
+mod retained;
 mod rigid_snap;
 mod rounded_clip_corners;
 mod shown;
@@ -40,7 +41,12 @@ pub(crate) use layer_scene_recycler::LayerSceneRecycler;
 use push_content::{assign_shadow_anchor, push_content};
 pub(crate) use push_content::{assign_snap_anchor_since, scene_counts};
 use raster_scale::RasterScale;
-use rigid_snap::{layer_has_pixel_sensitive_subtree, rigid_snap_anchor};
+use retained::try_collect_retained;
+pub(crate) use retained::{RetainedCollect, RetainedSkip};
+use rigid_snap::{
+    ContentMotion, boundary_anchor, content_needs_rigid_snap, layer_has_pixel_sensitive_subtree,
+    rigid_snap_anchor,
+};
 use rounded_clip_corners::{
     content_admits_rounded_clip, content_takes_rounded_clip, rounded_clip_for_layer,
 };
@@ -179,7 +185,7 @@ struct WalkContext<'s> {
     rounding: Option<ClipRounding>,
     snap_anchor: Option<SnapAnchor>,
     translated: bool,
-    settings: &'s WalkSettings,
+    settings: &'s WalkSettings<'s>,
     // What a window's walk leaves out of the subtree; `None` when it walks
     // all of it.
     cull: Option<&'s Cull<'s>>,
@@ -188,7 +194,7 @@ struct WalkContext<'s> {
 /// What one walk keeps for every layer it collects in place. An isolated
 /// layer's content is walked with settings of its own.
 #[derive(Clone, Copy)]
-struct WalkSettings {
+struct WalkSettings<'s> {
     raster_scale: RasterScale,
     /// The window's shadow light, in the coordinates this walk collects in.
     light: ShadowLight,
@@ -207,6 +213,7 @@ struct WalkSettings {
     // each record in place: a window's walk of its root does, and so does
     // the walk of a surface's content the surface composites in place.
     shown: Option<ShownSpace>,
+    retained: Option<RetainedCollect<'s>>,
 }
 
 pub(crate) fn direct_translation(transform: ProjectiveTransform) -> Option<Point> {
@@ -396,7 +403,7 @@ fn rounding_within(layer_clip: Option<Rect>, context: &WalkContext<'_>) -> Optio
 pub(crate) fn collect_root(
     root: LayerRef<'_>,
     (update, shown): (SceneUpdate, Option<&mut Vec<ShownRecord>>),
-    cull: Option<&Cull<'_>>,
+    (cull, retained): (Option<&Cull<'_>>, Option<RetainedCollect<'_>>),
     motion: &mut LayerMotion,
     capacity: SceneCapacityHint,
     root_scale: f32,
@@ -420,6 +427,7 @@ pub(crate) fn collect_root(
         update,
         in_space: false,
         shown: shown_space,
+        retained,
     };
     let context = WalkContext {
         offset: Point::default(),
@@ -448,7 +456,7 @@ pub(crate) fn collect_overlay(
     collect_root(
         root,
         (root.store().update(), shown),
-        None,
+        (None, None),
         &mut LayerMotion::default(),
         SceneCapacityHint::default(),
         root_scale,
@@ -535,7 +543,7 @@ fn content_key(layer: LayerRef<'_>, translated: bool, update: SceneUpdate) -> u6
 fn surface_content(
     visit: &Visit<'_>,
     motion: &mut LayerMotion,
-    (settings, translated): (&WalkSettings, bool),
+    (settings, translated): (&WalkSettings<'_>, bool),
     shown: &mut Vec<ShownRecord>,
     recycler: &mut LayerSceneRecycler,
 ) -> (Box<LayerScene>, bool) {
@@ -606,6 +614,7 @@ fn push_isolated_child(
         update: context.settings.update,
         in_space: context.settings.in_space || !mesh.is_empty(),
         shown,
+        retained: None,
     };
     let (content, has_pixel_sensitive_subtree) = surface_content(
         &visit,
@@ -683,10 +692,16 @@ fn collect_into(
     let rounding = rounding_within(layer_clip, context);
     let translated = context.translated || layer.translated_content_context();
     let allow_rigid_snap = translated || !layer.motion_context_animated();
-    let boundary_anchor = boundary_anchor(layer, context, (layer_bounds, &local_layer));
+    let boundary_anchor = boundary_anchor(
+        layer,
+        ContentMotion::from(context.translated),
+        layer_bounds,
+        &local_layer,
+    );
     let translated_anchor = context.snap_anchor.or(boundary_anchor);
+    let motion_kind = ContentMotion::from(translated);
     let layer_anchor = translated_anchor.or_else(|| {
-        (allow_rigid_snap && content_needs_rigid_snap(layer, translated))
+        (allow_rigid_snap && content_needs_rigid_snap(layer, motion_kind))
             .then(|| rigid_snap_anchor(layer_bounds, &local_layer))
             .flatten()
     });
@@ -716,6 +731,18 @@ fn collect_into(
         return collect_space_children(layer, motion, (&child_context, &content), out, recycler);
     }
     let content_offset = layer.content_offset();
+    if context.settings.retained.is_some()
+        && try_collect_retained(
+            layer,
+            content_offset,
+            (context, &child_context, &content, translated),
+            motion,
+            out,
+            recycler,
+        )
+    {
+        return false;
+    }
     let mut has_pixel_sensitive_subtree =
         context.settings.wants_pixel_sensitive && layer.own_draw_facts().pixel_sensitive;
     for child in layer.items() {
@@ -731,26 +758,6 @@ fn collect_into(
         };
     }
     has_pixel_sensitive_subtree
-}
-
-/// The anchor a layer that starts moving its content as one translated
-/// block, outside any such block, snaps that content to; `None` for any
-/// other layer. The local layer is read only for such a layer.
-fn boundary_anchor(
-    layer: LayerRef<'_>,
-    context: &WalkContext<'_>,
-    (layer_bounds, local_layer): (Rect, &Cow<'_, GraphicsLayer>),
-) -> Option<SnapAnchor> {
-    if context.translated || !layer.translated_content_context() {
-        return None;
-    }
-    rigid_snap_anchor(
-        layer_bounds.translate(
-            layer.translated_content_offset().x,
-            layer.translated_content_offset().y,
-        ),
-        local_layer,
-    )
 }
 
 fn collect_child(
@@ -829,6 +836,7 @@ fn collect_child(
         visual_clip,
         rounding,
         snap_anchor: child_anchor,
+        settings: context.settings,
         cull,
         ..*context
     };
@@ -876,7 +884,7 @@ fn collect_inline(
         .or_else(|| translated.then(rigid).flatten());
     let anchor = inherited.or_else(|| {
         ((translated || !inline.motion_context_animated())
-            && content_needs_rigid_snap(inline, translated))
+            && content_needs_rigid_snap(inline, ContentMotion::from(translated)))
         .then(rigid)
         .flatten()
     });
@@ -973,11 +981,6 @@ fn collect_isolated_child(
     };
     record_drawn(child, context, drawn, out);
     direct_translation(child.transform_to_parent()).is_some() && has_pixel_sensitive_subtree
-}
-
-fn content_needs_rigid_snap(layer: LayerRef<'_>, translated: bool) -> bool {
-    let facts = layer.own_draw_facts();
-    facts.pixel_sensitive || (translated && facts.drawn)
 }
 
 #[cfg(test)]

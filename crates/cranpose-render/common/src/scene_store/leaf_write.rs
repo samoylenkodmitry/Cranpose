@@ -133,7 +133,14 @@ impl SceneStore {
             return false;
         }
         self.tree[index].flags = flags;
-        if flags.only(RecordFlags::ORIGIN_SINKS) != current.only(RecordFlags::ORIGIN_SINKS) {
+        #[cfg(feature = "window-damage")]
+        let watched = RecordFlags::ORIGIN_SINKS
+            | RecordFlags::MOTION_ANIMATED
+            | RecordFlags::TRANSLATED_CONTENT
+            | RecordFlags::CASTS_SHADOW;
+        #[cfg(not(feature = "window-damage"))]
+        let watched = RecordFlags::ORIGIN_SINKS;
+        if flags.only(watched) != current.only(watched) {
             super::facts::forget_children(self, index);
         }
         true
@@ -146,10 +153,29 @@ impl SceneStore {
         let placement = [origin_in_parent.x, origin_in_parent.y];
         let placed = !same_pair(self.geo[index].placement, placement);
         self.geo[index].placement = placement;
-        let transformed = self.tree[index].transform.take();
-        if let Some(entry) = transformed {
-            self.transforms.remove(entry.index());
+        #[cfg(feature = "window-damage")]
+        {
+            if let Some(entry) = self.tree[index].transform.take() {
+                self.drop_leaf_transform(index, entry.index());
+                return true;
+            }
+            placed
         }
-        placed || transformed.is_some()
+        #[cfg(not(feature = "window-damage"))]
+        {
+            let transformed = self.tree[index].transform.take();
+            if let Some(entry) = transformed {
+                self.transforms.remove(entry.index());
+            }
+            placed || transformed.is_some()
+        }
+    }
+
+    #[cfg(feature = "window-damage")]
+    #[cold]
+    #[inline(never)]
+    fn drop_leaf_transform(&mut self, index: usize, transform_index: usize) {
+        self.transforms.remove(transform_index);
+        super::facts::forget_children(self, index);
     }
 }

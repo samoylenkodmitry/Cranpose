@@ -1,5 +1,5 @@
 use super::PassSegment;
-use crate::render::{DrawSpace, TargetRect, ViewportUniformParams};
+use crate::render::{DrawSpace, ShapeTurns, TargetRect, ViewportSnap, ViewportUniformParams};
 
 /// One segment's viewport, turn included, and what its shapes and glyphs
 /// bind while its items are batched.
@@ -14,6 +14,8 @@ pub(super) struct SegmentRun<'s, 'a> {
     /// A member's scissor, which its binding leaves to each draw that may
     /// reach past it.
     pub(super) slot: Option<TargetRect>,
+    pub(super) turns: ShapeTurns,
+    pub(super) snap: ViewportSnap,
 }
 
 /// How an arena run's clip applies: see [`PassPrep::arena_clip`].
@@ -23,7 +25,50 @@ pub(super) struct ArenaClip {
     pub(super) chunk: Option<TargetRect>,
 }
 
-impl SegmentRun<'_, '_> {
+impl<'s, 'a> SegmentRun<'s, 'a> {
+    pub(super) fn new(
+        segment: &'a PassSegment<'s>,
+        viewport: ViewportUniformParams,
+        binding: SegmentBinding,
+        (shift, slot): ([f32; 2], Option<TargetRect>),
+        turns: ShapeTurns,
+    ) -> Self {
+        Self {
+            segment,
+            viewport,
+            binding,
+            shift,
+            slot,
+            turns,
+            snap: ViewportSnap::of(viewport.offset),
+        }
+    }
+
+    pub(super) fn member(
+        segment: &'a PassSegment<'s>,
+        viewport: ViewportUniformParams,
+        binding: SegmentBinding,
+        turns: ShapeTurns,
+    ) -> Self {
+        debug_assert!(
+            segment.transform.is_identity(),
+            "member segments are untransformed"
+        );
+        debug_assert!(
+            segment.offset.iter().all(|value| value.fract() == 0.0),
+            "member offsets are whole pixels"
+        );
+        Self {
+            segment,
+            viewport,
+            binding,
+            shift: [-segment.offset[0], -segment.offset[1]],
+            slot: segment.scissor,
+            turns,
+            snap: ViewportSnap::Whole,
+        }
+    }
+
     pub(super) fn space(&self) -> DrawSpace {
         DrawSpace {
             viewport: self.viewport,

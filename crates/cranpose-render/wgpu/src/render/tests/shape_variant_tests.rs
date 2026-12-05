@@ -3,7 +3,9 @@ use cranpose_ui_graphics::{
     BRUSH_KIND_LINEAR, BlendMode, FRAGMENT_KIND_FILL, RecordLane, RecordSegment,
 };
 
-use super::{RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ShapeVariant};
+use super::{
+    RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ShapeVariant, ViewportSnap,
+};
 use crate::{ablation::ShapeAblation, render::PassDepth};
 
 fn fill_segment(gradient: bool, vertex_gradient: bool, interiors: bool) -> RecordSegment {
@@ -130,7 +132,7 @@ fn vertex_shading_requires_an_aligned_placement_and_viewport_without_turns() {
                     ShapeAblation::default(),
                     turns,
                     (PassDepth::Off, SegmentClip::Untested),
-                    viewport,
+                    ViewportSnap::of(viewport.offset),
                 );
                 let vertex = snapped && offset[0].fract() == 0.0 && turns == ShapeTurns::None;
                 assert_eq!(key.variant.solid, vertex, "{snapped} {offset:?} {turns:?}");

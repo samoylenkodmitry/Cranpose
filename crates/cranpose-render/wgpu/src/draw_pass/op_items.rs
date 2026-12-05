@@ -163,6 +163,9 @@ fn op_item<'a>(
         }
         DrawOpKind::Image(index) => Some(Item::Image(index)),
         DrawOpKind::RRectShadow(index) => Some(Item::RRectShadow(&scene.rrect_shadows[index])),
+        DrawOpKind::RetainedChunk(index) => {
+            Some(Item::RetainedChunk(&scene.retained_chunks[index]))
+        }
     };
     item.map_or(OpItem::Nothing, OpItem::Draw)
 }

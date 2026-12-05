@@ -663,7 +663,11 @@ impl SceneStore {
         if old == items {
             return false;
         }
-        if !super::facts::same_children(old, items) {
+        #[cfg(feature = "window-damage")]
+        let forget_children = old.len() != items.len() || !super::facts::same_children(old, items);
+        #[cfg(not(feature = "window-damage"))]
+        let forget_children = !super::facts::same_children(old, items);
+        if forget_children {
             super::facts::forget_children(self, index);
         }
         super::facts::forget_own(self, index);
@@ -855,7 +859,11 @@ impl SceneStore {
     pub(crate) fn drop_items(&mut self, id: RecordId) {
         let index = id.index();
         let span = self.tree[index].items;
-        if !super::facts::same_children(self.items.span(span), &[]) {
+        #[cfg(feature = "window-damage")]
+        let had_children = span.len() != 0;
+        #[cfg(not(feature = "window-damage"))]
+        let had_children = !super::facts::same_children(self.items.span(span), &[]);
+        if had_children {
             super::facts::forget_children(self, index);
         }
         for position in 0..span.len() {
@@ -882,6 +890,10 @@ impl SceneStore {
         super::facts::forget_own(self, index);
         self.touch(index);
         let tree = &mut self.tree[index];
+        #[cfg(feature = "window-damage")]
+        if tree.content_rev != update {
+            tree.flags = tree.flags.with(RecordFlags::MUTATED);
+        }
         tree.content_rev = update;
         let raise = tree.subtree_rev != update;
         self.note_content_run(index);
@@ -901,6 +913,10 @@ impl SceneStore {
         }
         self.touch(index);
         let tree = &mut self.tree[index];
+        #[cfg(feature = "window-damage")]
+        if tree.content_rev != update {
+            tree.flags = tree.flags.with(RecordFlags::MUTATED);
+        }
         tree.content_rev = update;
         tree.subtree_rev = update;
         let parent = tree.parent;
@@ -913,6 +929,10 @@ impl SceneStore {
     pub(super) fn moved(&mut self, index: usize) {
         if self.tree[index].place_rev != self.update {
             self.touch(index);
+            #[cfg(feature = "window-damage")]
+            {
+                self.tree[index].flags = self.tree[index].flags.with(RecordFlags::MUTATED);
+            }
             self.tree[index].place_rev = self.update;
             self.log(
                 RecordEvent::Moved,

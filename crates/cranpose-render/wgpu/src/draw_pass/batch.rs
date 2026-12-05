@@ -5,9 +5,33 @@ use crate::{
     effect_renderer::{PreparedCompositeDraw, PreparedProjectiveComposite, PreparedShaderDraw},
     instant_triangles::InstantDraw,
     render::{PassDepth, RunStage, StoreRunBatch, TargetRect},
+    retained_pass::RetainedChunkKey,
     run_store::RunDrawCall,
     scissor::intersect_target_rects,
 };
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum RetainedSource {
+    Cached(RetainedChunkKey),
+    Pending(usize),
+}
+
+pub(super) struct RetainedShapesBatch {
+    pub(super) source: RetainedSource,
+    pub(super) subchunk: usize,
+    pub(super) uniform_slot: usize,
+    pub(super) draws: std::ops::Range<usize>,
+    pub(super) interiors: Option<std::ops::Range<usize>>,
+    pub(super) scissor: Option<(u32, u32, u32, u32)>,
+    pub(super) clip: Option<(u32, u32, u32, u32)>,
+}
+
+pub(super) struct RetainedGlyphsBatch {
+    pub(super) source: RetainedSource,
+    pub(super) draws: std::ops::Range<usize>,
+    pub(super) uniform_slot: usize,
+    pub(super) scissor: Option<(u32, u32, u32, u32)>,
+}
 
 pub(super) enum Batch<'a> {
     StoreRun {
@@ -46,14 +70,18 @@ pub(super) enum Batch<'a> {
     Shader(PreparedShaderDraw<'a>),
     Projective(PreparedProjectiveComposite<'a>),
     Instant(InstantDraw<'a>),
+    RetainedShapes(u32),
+    RetainedGlyphs(u32),
 }
 
 impl Batch<'_> {
     pub(super) fn kind(&self) -> DrawKind {
         match self {
-            Self::StoreRun { .. } | Self::Arena { .. } => DrawKind::Shapes,
+            Self::StoreRun { .. } | Self::Arena { .. } | Self::RetainedShapes(_) => {
+                DrawKind::Shapes
+            }
             Self::Images { .. } => DrawKind::Images,
-            Self::Glyphs { .. } => DrawKind::Glyphs,
+            Self::Glyphs { .. } | Self::RetainedGlyphs(_) => DrawKind::Glyphs,
             Self::Shadows { .. } => DrawKind::Shadows,
             Self::Composite(_) | Self::Shader(_) | Self::Projective(_) => DrawKind::Layers,
             Self::Instant(_) => DrawKind::StandIns,
@@ -96,6 +124,21 @@ pub(super) struct PassCmds<'a> {
     /// The pass's fallback triangles: the index range of each of `arena`'s
     /// draws that takes one, and the chunks the indices count in.
     pub(super) meshes: &'a crate::mesh_fallback::PassMeshes,
+    pub(super) retained_shapes: &'a [RetainedShapesBatch],
+    pub(super) retained_glyphs: &'a [RetainedGlyphsBatch],
+}
+
+impl<'a> PassCmds<'a> {
+    pub(super) fn from_scratch(scratch: &'a PassScratch) -> Self {
+        Self {
+            images: &scratch.images.cmds,
+            glyphs: &scratch.glyph_cmds,
+            arena: &scratch.arena_draws,
+            meshes: &scratch.meshes,
+            retained_shapes: &scratch.retained_shapes,
+            retained_glyphs: &scratch.retained_glyphs,
+        }
+    }
 }
 
 /// Draws each glyph batch's retained runs after its shared quads, and its

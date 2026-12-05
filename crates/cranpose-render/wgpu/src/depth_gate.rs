@@ -18,6 +18,8 @@ pub(crate) struct DepthGate {
     awaited: Vec<Pending<wgpu::RenderPipeline>>,
     /// Whether a pass of the frame drew without the pre-pass it takes.
     waited: bool,
+    // Whether the last ended frame waited on the gate and it stayed closed.
+    stayed_closed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +45,7 @@ impl DepthGate {
             state,
             awaited: Vec::new(),
             waited: false,
+            stayed_closed: false,
         }
     }
 
@@ -53,6 +56,10 @@ impl DepthGate {
 
     pub(crate) fn is_open(&self) -> bool {
         self.state == GateState::Open
+    }
+
+    pub(crate) fn stayed_closed(&self) -> bool {
+        self.stayed_closed
     }
 
     /// The pipelines awaited so far this frame, for a pass drawn without its
@@ -74,6 +81,7 @@ impl DepthGate {
         if self.waited && self.awaited.iter().all(Pending::landed) {
             self.state = GateState::Open;
         }
+        self.stayed_closed = self.waited && self.state == GateState::Closed;
         self.awaited.clear();
         self.waited = false;
     }

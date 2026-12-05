@@ -139,3 +139,48 @@ pub(crate) fn take_largest_fitting<T>(
         .map(|(slot, _)| slot)?;
     Some(free.swap_remove(largest))
 }
+
+pub(crate) fn ring_outlives_frame(capacity: u64, staged: u64, mode: super::UploadMode) -> bool {
+    staged == 0
+        || capacity <= super::MIN_UPLOAD_BUFFER_BYTES
+        || staged.saturating_mul(mode.shrink_factor()) >= capacity
+}
+
+pub(crate) fn mapped_open_capacity(
+    generations: usize,
+    span: u64,
+    capacity: u64,
+    frame_need: u64,
+) -> u64 {
+    (if generations == 0 { span } else { capacity }).max(frame_need)
+}
+
+pub(crate) struct UploadGeneration {
+    pub(super) buffer: wgpu::Buffer,
+    pub(super) capacity: u64,
+    // The end of the generation's uploads so far.
+    pub(super) cursor: u64,
+    // Where the generation's bytes start in a staged ring's staging.
+    pub(super) staged_at: usize,
+    pub(super) bind_groups: [Option<wgpu::BindGroup>; super::UploadAllocatorId::COUNT],
+}
+
+impl MappedBuffers for UploadGeneration {
+    fn mapped_buffers(&self) -> &[wgpu::Buffer] {
+        std::slice::from_ref(&self.buffer)
+    }
+}
+
+pub(crate) fn recycle_ring(
+    generations: &mut Vec<UploadGeneration>,
+    keep: u64,
+    chunks: &mut MappedPool<UploadGeneration>,
+    requests: &mut MapRequests,
+) {
+    for generation in generations.drain(..) {
+        generation.buffer.unmap();
+        if ring_outlives_frame(generation.capacity, keep, super::UploadMode::Mapped) {
+            chunks.recycle(generation, requests);
+        }
+    }
+}

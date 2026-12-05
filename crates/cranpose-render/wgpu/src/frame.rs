@@ -4650,6 +4650,7 @@ pub(crate) fn scene_bounds(layer: &LayerScene, scale: f32) -> Option<Rect> {
             DrawOpKind::RRectShadow(index) => {
                 crate::rrect_shadow::rrect_shadow_bounds(&scene.rrect_shadows[index], scale)
             }
+            DrawOpKind::RetainedChunk(index) => Some(scene.retained_chunks[index].bounds),
             DrawOpKind::Shadow(index) => {
                 let shadow = &scene.shadow_draws[index];
                 let mut shadow_bounds = None;
@@ -4660,17 +4661,14 @@ pub(crate) fn scene_bounds(layer: &LayerScene, scale: f32) -> Option<Rect> {
                     shadow_bounds = union_rect(shadow_bounds, Some(text.rect));
                 }
                 shadow_bounds.and_then(|rect| {
-                    let margin =
-                        cranpose_render_common::geometry::blur_reach(shadow.blur_radius, scale);
-                    clipped(
-                        Rect {
-                            x: rect.x - margin,
-                            y: rect.y - margin,
-                            width: rect.width + margin * 2.0,
-                            height: rect.height + margin * 2.0,
-                        },
-                        shadow.clip,
-                    )
+                    let m = cranpose_render_common::geometry::blur_reach(shadow.blur_radius, scale);
+                    let grown = Rect {
+                        x: rect.x - m,
+                        y: rect.y - m,
+                        width: rect.width + m * 2.0,
+                        height: rect.height + m * 2.0,
+                    };
+                    clipped(grown, shadow.clip)
                 })
             }
         };

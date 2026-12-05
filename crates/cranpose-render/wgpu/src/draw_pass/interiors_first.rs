@@ -29,6 +29,17 @@ pub(super) fn takes_depth(segments: &[PassSegment<'_>]) -> bool {
 /// Whether a run `segment` draws holds an opaque fill with an interior worth
 /// laying down ahead of the paint.
 fn segment_has_occluders(segment: &PassSegment<'_>) -> bool {
+    if !segment.scene.retained_chunks.is_empty()
+        && segment.ops.iter().any(|op| {
+            matches!(
+                op.kind,
+                DrawOpKind::RetainedChunk(index)
+                    if segment.scene.retained_chunks[index].has_occluders
+            )
+        })
+    {
+        return true;
+    }
     segment
         .ops
         .iter()

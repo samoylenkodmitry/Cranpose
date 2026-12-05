@@ -27,8 +27,11 @@ impl GpuRenderer {
     // command reached, and kept outputs no draw filled.
     pub(super) fn drop_unsubmitted_frame(&mut self) {
         self.layer_cache.disk.forget_unsubmitted();
-        self.run_store.invalidate_uploads();
-        self.text.glyph_gpu_run_cache.clear();
-        self.text.glyph_run_arena = GlyphRunArena::new(self.copy_free);
+        if !self.retained_miss {
+            self.run_store.invalidate_uploads();
+            self.retained_chunks.invalidate();
+            self.text.glyph_gpu_run_cache.clear();
+            self.text.glyph_run_arena = GlyphRunArena::new(self.copy_free);
+        }
     }
 }

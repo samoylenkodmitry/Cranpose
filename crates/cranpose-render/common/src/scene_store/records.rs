@@ -82,6 +82,10 @@ impl RecordFlags {
     // The record's own node runs an active motion context, independent of
     // what its ancestors inherit.
     pub(crate) const OWN_MOTION_ANIMATED: Self = Self(1 << 13);
+    // The record's own content, properties, or placement changed in an update
+    // after the one that created it.
+    #[cfg(feature = "window-damage")]
+    pub(crate) const MUTATED: Self = Self(1 << 14);
     // The flags that follow a redraw through its update, which the update's
     // end clears.
     #[cfg(feature = "window-damage")]
@@ -95,7 +99,12 @@ impl RecordFlags {
             | Self::REACH_STALE.0
             | Self::REDRAWN_WITHIN.0
             | Self::INSERTED.0
-            | Self::REDRAW_PENDING.0,
+            | Self::REDRAW_PENDING.0
+            | if cfg!(feature = "window-damage") {
+                1 << 14
+            } else {
+                0
+            },
     );
 
     /// Whether every flag of `other` is set.

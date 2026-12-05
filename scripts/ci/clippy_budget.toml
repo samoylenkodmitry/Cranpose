@@ -17,7 +17,7 @@
 "clippy::ref_option" = 16
 "clippy::significant_drop_tightening" = 194
 "clippy::string_slice" = 219
-"clippy::too_many_lines" = 87
+"clippy::too_many_lines" = 86
 "clippy::trivially_copy_pass_by_ref" = 29
 "clippy::unused_result_ok" = 31
 "clippy::wildcard_imports" = 33

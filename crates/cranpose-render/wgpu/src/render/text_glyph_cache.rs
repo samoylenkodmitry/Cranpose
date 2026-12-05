@@ -248,7 +248,7 @@ impl GlyphRunQuads<'_> {
     }
 }
 
-pub(super) struct CachedGpuTextGlyphRun {
+pub(crate) struct CachedGpuTextGlyphRun {
     pub(super) span: GlyphRunSpan,
     pub(super) atlas_generation: u64,
     /// The frame the run last drew in; a run idle for

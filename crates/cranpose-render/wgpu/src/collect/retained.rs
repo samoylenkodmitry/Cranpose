@@ -1,0 +1,470 @@
+// Retained flat-subtree grouping during an uncullled collect walk: consecutive
+// flat retainable siblings whose combined draw items fall in
+// `MIN_CHUNK_ITEMS..=MAX_CHUNK_ITEMS` and stay strictly inside the viewport
+// either skip straight to a cached GPU chunk or emit a `RetainedSpan` for
+// `encode_pass` to compile and cache in place.
+
+use cranpose_core::RecordRef;
+use cranpose_render_common::{
+    primitive_emit::resolve_clip,
+    scene_store::{ItemRef, LayerRef, Reach},
+};
+use cranpose_ui_graphics::{Point, Rect};
+
+use super::{
+    LayerMotion, LayerScene, LayerSceneRecycler, WalkContext, WalkSettings, collect_child,
+    collect_inline, push_content,
+};
+use crate::{
+    retained_pass::{RetainedCatalog, RetainedChunkRef, RetainedKeyBuilder, RetainedSpan},
+    scene::ContentContext,
+    target_state::{TargetSetting, TargetState},
+};
+
+const MIN_CHUNK_ITEMS: u32 = 128;
+const MAX_CHUNK_ITEMS: u32 = 16_384;
+const VIEWPORT_EDGE_MARGIN_PX: f32 = 1.0;
+
+// Power-of-two sibling grid stride chosen from a member's draw item count so
+// every intact block holds at least `MIN_CHUNK_ITEMS` items and mutations stay
+// confined to their own aligned block without shifting later chunk boundaries.
+fn block_stride(member_items: u32) -> usize {
+    if member_items >= 512 {
+        usize::MAX
+    } else if member_items <= 8 {
+        128
+    } else if member_items <= 32 {
+        16
+    } else {
+        4
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RetainedSkip {
+    Allow,
+    Recompile,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RetainedCollect<'a> {
+    pub(crate) catalog: &'a RetainedCatalog,
+    pub(crate) shown: Option<&'a TargetState>,
+    pub(crate) viewport: (u32, u32),
+    pub(crate) root_scale: f32,
+    pub(crate) setting: Option<TargetSetting>,
+    pub(crate) allow_skip: RetainedSkip,
+}
+
+#[inline]
+pub(super) fn try_collect_retained(
+    layer: LayerRef<'_>,
+    content_offset: Point,
+    (context, child_context, content, translated): (
+        &WalkContext<'_>,
+        &WalkContext<'_>,
+        &ContentContext<'_>,
+        bool,
+    ),
+    motion: &mut LayerMotion,
+    out: &mut LayerScene,
+    recycler: &mut LayerSceneRecycler,
+) -> bool {
+    let Some(retained) = context.settings.retained else {
+        return false;
+    };
+    if context.cull.is_some()
+        || context.rounding.is_some()
+        || context.settings.wants_pixel_sensitive
+        || translated
+        || layer.item_count() == 0
+        || layer
+            .cached_subtree_items()
+            .is_some_and(|count| u32::from(count) < MIN_CHUNK_ITEMS)
+    {
+        return false;
+    }
+    collect_retained_items(
+        layer,
+        content_offset,
+        (child_context, content, retained),
+        motion,
+        out,
+        recycler,
+    );
+    true
+}
+
+struct RetainedGroup {
+    end: usize,
+    items: u32,
+    bounds: Rect,
+    first_record: RecordRef,
+    key: Option<crate::retained_pass::RetainedChunkKey>,
+}
+
+fn build_group_key(
+    layer: LayerRef<'_>,
+    range: std::ops::Range<usize>,
+    content_offset: Point,
+    (child_context, retained): (&WalkContext<'_>, RetainedCollect<'_>),
+) -> Option<crate::retained_pass::RetainedChunkKey> {
+    let mut key_builder = RetainedKeyBuilder::new(
+        layer.store().id(),
+        retained.root_scale,
+        child_context.offset,
+        child_context.visual_clip,
+        child_context.snap_anchor,
+        content_offset,
+        u8::from(child_context.translated),
+    );
+    for pos in range {
+        let item = layer.item(pos)?;
+        let (child, is_leaf) = match item {
+            ItemRef::Layer(child) => (child, false),
+            ItemRef::Leaf(child) => (child, true),
+            _ => return None,
+        };
+        key_builder.push_member(
+            child.changes(),
+            child.origin(),
+            child.content_offset(),
+            u8::from(is_leaf),
+        );
+    }
+    key_builder.finish()
+}
+
+fn scan_retained_group(
+    layer: LayerRef<'_>,
+    index: usize,
+    (content_offset, layer_mutated): (Point, bool),
+    (first_child, first_items, first_bounds): (LayerRef<'_>, u32, Rect),
+    (child_context, retained): (&WalkContext<'_>, RetainedCollect<'_>),
+) -> RetainedGroup {
+    let first_record = first_child.store().record_ref(first_child.id());
+    let stride = block_stride(first_items);
+    let current_update = child_context.settings.update;
+    let first_fresh = first_child.changes().changed_in(current_update);
+    let total = layer.item_count();
+    let mut items = first_items;
+    let mut bounds = first_bounds;
+    let mut end = index + 1;
+    while end < total {
+        if stride != usize::MAX && end.is_multiple_of(stride) {
+            break;
+        }
+        let Some(next_item) = layer.item(end) else {
+            break;
+        };
+        let Some((next_child, next_items, next_bounds)) =
+            eligible_member(next_item, layer_mutated, child_context, retained)
+        else {
+            break;
+        };
+        if block_stride(next_items) != stride
+            || next_child.changes().changed_in(current_update) != first_fresh
+            || items.saturating_add(next_items) > MAX_CHUNK_ITEMS
+        {
+            break;
+        }
+        items += next_items;
+        bounds = bounds.union(next_bounds);
+        end += 1;
+    }
+    let partial_grid = stride != usize::MAX
+        && layer.changes().changed_in(current_update)
+        && (end - index) > 1
+        && !(index.is_multiple_of(stride) && (end.is_multiple_of(stride) || end == total));
+    let key = (!partial_grid && items >= MIN_CHUNK_ITEMS)
+        .then(|| build_group_key(layer, index..end, content_offset, (child_context, retained)));
+    RetainedGroup {
+        end,
+        items,
+        bounds,
+        first_record,
+        key: key.flatten(),
+    }
+}
+
+fn collect_range(
+    layer: LayerRef<'_>,
+    range: std::ops::Range<usize>,
+    content_offset: Point,
+    (context, content): (&WalkContext<'_>, &ContentContext<'_>),
+    motion: &mut LayerMotion,
+    out: &mut LayerScene,
+    recycler: &mut LayerSceneRecycler,
+) {
+    for pos in range {
+        if let Some(member) = layer.item(pos) {
+            collect_one(
+                member,
+                content_offset,
+                (context, content),
+                motion,
+                out,
+                recycler,
+            );
+        }
+    }
+}
+
+fn emit_retained_span(
+    layer: LayerRef<'_>,
+    range: std::ops::Range<usize>,
+    content_offset: Point,
+    (key, first_record): (crate::retained_pass::RetainedChunkKey, RecordRef),
+    (child_context, content): (&WalkContext<'_>, &ContentContext<'_>),
+    (motion, out, recycler): (&mut LayerMotion, &mut LayerScene, &mut LayerSceneRecycler),
+) {
+    out.scene.flush_loose();
+    let op_start = out.scene.draw_ops.len();
+    let before = NonFlatCounts::of(out);
+    let span_settings = WalkSettings {
+        retained: None,
+        ..*child_context.settings
+    };
+    let span_context = WalkContext {
+        settings: &span_settings,
+        ..*child_context
+    };
+    collect_range(
+        layer,
+        range,
+        content_offset,
+        (&span_context, content),
+        motion,
+        out,
+        recycler,
+    );
+    out.scene.flush_loose();
+    let op_end = out.scene.draw_ops.len();
+    if op_end > op_start && before == NonFlatCounts::of(out) {
+        out.scene.retained_spans.push(RetainedSpan {
+            key,
+            op_start,
+            op_end,
+            first_record,
+        });
+    }
+}
+
+#[inline(never)]
+fn collect_retained_items(
+    layer: LayerRef<'_>,
+    content_offset: Point,
+    (child_context, content, retained): (
+        &WalkContext<'_>,
+        &ContentContext<'_>,
+        RetainedCollect<'_>,
+    ),
+    motion: &mut LayerMotion,
+    out: &mut LayerScene,
+    recycler: &mut LayerSceneRecycler,
+) {
+    let total = layer.item_count();
+    let layer_mutated = layer.was_mutated();
+    let plain_settings = WalkSettings {
+        retained: None,
+        ..*child_context.settings
+    };
+    let plain_context = WalkContext {
+        settings: &plain_settings,
+        ..*child_context
+    };
+    let mut index = 0;
+    while index < total {
+        let Some(item) = layer.item(index) else {
+            break;
+        };
+        let Some(first) = eligible_member(item, layer_mutated, child_context, retained) else {
+            let item_context = match item {
+                ItemRef::Layer(child)
+                    if child.item_count() == 0
+                        || (child.was_mutated()
+                            && child.changes().placed_in(child_context.settings.update))
+                        || child
+                            .cached_subtree_items()
+                            .is_some_and(|count| u32::from(count) < MIN_CHUNK_ITEMS) =>
+                {
+                    &plain_context
+                }
+                _ => child_context,
+            };
+            collect_one(
+                item,
+                content_offset,
+                (item_context, content),
+                motion,
+                out,
+                recycler,
+            );
+            index += 1;
+            continue;
+        };
+        let group = scan_retained_group(
+            layer,
+            index,
+            (content_offset, layer_mutated),
+            first,
+            (child_context, retained),
+        );
+        let Some(key) = group.key else {
+            collect_range(
+                layer,
+                index..group.end,
+                content_offset,
+                (&plain_context, content),
+                motion,
+                out,
+                recycler,
+            );
+            index = group.end;
+            continue;
+        };
+        if let Some(has_occluders) = can_skip_chunk(
+            group.first_record,
+            key,
+            group.bounds,
+            child_context,
+            retained,
+        ) {
+            out.scene.push_retained_chunk(RetainedChunkRef {
+                key,
+                bounds: group.bounds,
+                has_occluders,
+                item_count: group.items,
+            });
+            index = group.end;
+            continue;
+        }
+        emit_retained_span(
+            layer,
+            index..group.end,
+            content_offset,
+            (key, group.first_record),
+            (child_context, content),
+            (motion, out, recycler),
+        );
+        index = group.end;
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct NonFlatCounts {
+    children: usize,
+    images: usize,
+    shadows: usize,
+    rrect_shadows: usize,
+    effects: usize,
+    backdrops: usize,
+}
+
+impl NonFlatCounts {
+    fn of(out: &LayerScene) -> Self {
+        Self {
+            children: out.children.len(),
+            images: out.scene.images.len(),
+            shadows: out.scene.shadow_draws.len(),
+            rrect_shadows: out.scene.rrect_shadows.len(),
+            effects: out.scene.effect_layers.len(),
+            backdrops: out.scene.backdrop_layers.len(),
+        }
+    }
+}
+
+fn collect_one(
+    item: ItemRef<'_>,
+    content_offset: Point,
+    (child_context, content): (&WalkContext<'_>, &ContentContext<'_>),
+    motion: &mut LayerMotion,
+    out: &mut LayerScene,
+    recycler: &mut LayerSceneRecycler,
+) {
+    match item {
+        ItemRef::Layer(child_layer) => {
+            collect_child(child_layer, motion, child_context, out, recycler);
+        }
+        ItemRef::Leaf(inline) => {
+            collect_inline(inline, content_offset, child_context, out);
+        }
+        ItemRef::Draw(_) | ItemRef::Text(_) | ItemRef::Run(_) | ItemRef::Shape(_) => {
+            push_content(out, item, content);
+        }
+    }
+}
+
+#[inline]
+fn eligible_member<'a>(
+    item: ItemRef<'a>,
+    layer_mutated: bool,
+    context: &WalkContext<'_>,
+    retained: RetainedCollect<'_>,
+) -> Option<(LayerRef<'a>, u32, Rect)> {
+    let (child, is_leaf) = match item {
+        ItemRef::Layer(child) => (child, false),
+        ItemRef::Leaf(child) => (child, true),
+        ItemRef::Draw(_) | ItemRef::Text(_) | ItemRef::Run(_) | ItemRef::Shape(_) => return None,
+    };
+    let update = context.settings.update;
+    let changes = child.changes();
+    if changes.changed_in(update)
+        && (child.was_mutated()
+            || layer_mutated
+            || (!is_leaf && changes.descendant_only_changed_in(update)))
+    {
+        return None;
+    }
+    let (flat, sub_items) = child.flat_retainable_items();
+    let sub_items = u32::from(sub_items);
+    if !flat || sub_items == 0 || sub_items > MAX_CHUNK_ITEMS {
+        return None;
+    }
+    let extent = child.extent();
+    if extent.caster.is_some() {
+        return None;
+    }
+    let Reach::Finite(local) = extent.reach else {
+        return None;
+    };
+    let translated = local.translate(context.offset.x, context.offset.y);
+    let bounds = resolve_clip(context.visual_clip, Some(translated))?;
+    if bounds.width <= 0.0 || bounds.height <= 0.0 {
+        return None;
+    }
+    if !bounds_within_viewport(bounds, retained.viewport, retained.root_scale) {
+        return None;
+    }
+    Some((child, sub_items, bounds))
+}
+
+fn bounds_within_viewport(bounds: Rect, viewport: (u32, u32), root_scale: f32) -> bool {
+    if !root_scale.is_finite() || root_scale <= 0.0 {
+        return false;
+    }
+    let right = (bounds.x + bounds.width) * root_scale + VIEWPORT_EDGE_MARGIN_PX;
+    let bottom = (bounds.y + bounds.height) * root_scale + VIEWPORT_EDGE_MARGIN_PX;
+    bounds.x >= 0.0 && bounds.y >= 0.0 && right <= viewport.0 as f32 && bottom <= viewport.1 as f32
+}
+
+fn can_skip_chunk(
+    first_record: RecordRef,
+    key: crate::retained_pass::RetainedChunkKey,
+    bounds: Rect,
+    context: &WalkContext<'_>,
+    retained: RetainedCollect<'_>,
+) -> Option<bool> {
+    if retained.allow_skip != RetainedSkip::Allow {
+        return None;
+    }
+    let has_occluders = retained.catalog.lookup(key)?;
+    if context.settings.shown.is_some() {
+        let target = retained.shown?;
+        let setting = retained.setting?;
+        if !target.shown_valid_for_chunk(first_record, key, bounds, setting) {
+            return None;
+        }
+    }
+    Some(has_occluders)
+}

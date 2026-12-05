@@ -219,6 +219,9 @@ pub(crate) struct RenderReturns {
     // the producer's pool so steady frames never allocate.
     pub(crate) recycled_damage: Option<Arc<OwnedRects>>,
     pub(crate) recycled_culled: Option<Arc<OwnedRects>>,
+    pub(crate) retained_catalog: Option<crate::retained_pass::RetainedCatalogUpdate>,
+    pub(crate) retained_recompile: bool,
+    pub(crate) retained_ready: Option<bool>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) timings: PresentTimings,
 }
@@ -241,4 +244,5 @@ const _: () = {
     assert_send::<CancelReason>();
     assert_send::<PresentOutcome>();
     assert_send::<PresentTimings>();
+    assert_send::<crate::retained_pass::RetainedCatalogUpdate>();
 };

@@ -479,6 +479,7 @@ pub(crate) enum DrawOpKind {
     Text(usize),
     Shadow(usize),
     RRectShadow(usize),
+    RetainedChunk(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -571,6 +572,8 @@ pub(crate) struct CompositorScene {
     shadow_recorders: Vec<Arc<ShapeRecorder>>,
     pub rrect_shadows: Vec<RRectShadowDraw>,
     pub draw_ops: Vec<DrawOp>,
+    pub retained_chunks: Vec<crate::retained_pass::RetainedChunkRef>,
+    pub retained_spans: Vec<crate::retained_pass::RetainedSpan>,
     pub effect_layers: Vec<EffectLayer>,
     pub backdrop_layers: Vec<BackdropLayer>,
     pub next_z: usize,
@@ -604,6 +607,8 @@ pub(crate) struct SceneBuffers {
     shadow_recorders: Vec<Arc<ShapeRecorder>>,
     rrect_shadows: Vec<RRectShadowDraw>,
     draw_ops: Vec<DrawOp>,
+    retained_chunks: Vec<crate::retained_pass::RetainedChunkRef>,
+    retained_spans: Vec<crate::retained_pass::RetainedSpan>,
     effect_layers: Vec<EffectLayer>,
     backdrop_layers: Vec<BackdropLayer>,
 }
@@ -628,6 +633,8 @@ impl SceneBuffers {
         self.shadow_recorders.trim_growth_slack();
         self.rrect_shadows.trim_growth_slack();
         self.draw_ops.trim_growth_slack();
+        self.retained_chunks.trim_growth_slack();
+        self.retained_spans.trim_growth_slack();
         self.effect_layers.trim_growth_slack();
         self.backdrop_layers.trim_growth_slack();
     }
@@ -657,6 +664,8 @@ impl Drop for CompositorScene {
                 shadow_recorders: std::mem::take(&mut self.shadow_recorders),
                 rrect_shadows: std::mem::take(&mut self.rrect_shadows),
                 draw_ops: std::mem::take(&mut self.draw_ops),
+                retained_chunks: std::mem::take(&mut self.retained_chunks),
+                retained_spans: std::mem::take(&mut self.retained_spans),
                 effect_layers: std::mem::take(&mut self.effect_layers),
                 backdrop_layers: std::mem::take(&mut self.backdrop_layers),
             });
@@ -685,6 +694,8 @@ impl CompositorScene {
                 shadow_recorders: buffers.shadow_recorders,
                 rrect_shadows: buffers.rrect_shadows,
                 draw_ops: buffers.draw_ops,
+                retained_chunks: buffers.retained_chunks,
+                retained_spans: buffers.retained_spans,
                 effect_layers: buffers.effect_layers,
                 backdrop_layers: buffers.backdrop_layers,
                 next_z: 0,
@@ -703,6 +714,8 @@ impl CompositorScene {
             shadow_recorders: Vec::new(),
             rrect_shadows: Vec::with_capacity(hint.rrect_shadows),
             draw_ops: Vec::with_capacity(hint.draw_ops),
+            retained_chunks: Vec::new(),
+            retained_spans: Vec::new(),
             effect_layers: Vec::with_capacity(hint.effect_layers),
             backdrop_layers: Vec::with_capacity(hint.backdrop_layers),
             next_z: 0,
@@ -749,6 +762,8 @@ impl CompositorScene {
         self.shadow_draws.trim_growth_slack();
         self.rrect_shadows.trim_growth_slack();
         self.draw_ops.trim_growth_slack();
+        self.retained_chunks.trim_growth_slack();
+        self.retained_spans.trim_growth_slack();
         self.effect_layers.trim_growth_slack();
         self.backdrop_layers.trim_growth_slack();
     }
@@ -801,6 +816,8 @@ impl CompositorScene {
         }
         self.rrect_shadows.clear();
         self.draw_ops.clear();
+        self.retained_chunks.clear();
+        self.retained_spans.clear();
         self.effect_layers.clear();
         self.backdrop_layers.clear();
         self.next_z = 0;
@@ -926,6 +943,18 @@ impl CompositorScene {
         layer.z_index = self.next_z;
         self.next_z += 1;
         self.backdrop_layers.push(layer);
+    }
+
+    pub(crate) fn push_retained_chunk(&mut self, chunk: crate::retained_pass::RetainedChunkRef) {
+        self.flush_loose();
+        let z_index = self.next_z;
+        self.next_z += 1;
+        let index = self.retained_chunks.len();
+        self.retained_chunks.push(chunk);
+        self.draw_ops.push(DrawOp {
+            z_index,
+            kind: DrawOpKind::RetainedChunk(index),
+        });
     }
 }
 

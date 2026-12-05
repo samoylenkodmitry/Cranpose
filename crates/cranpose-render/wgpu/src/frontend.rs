@@ -11,7 +11,8 @@ use web_time::Instant;
 
 use crate::{
     collect::{
-        LayerMotion, LayerScene, LayerSceneRecycler, ShownRecord, collect_overlay, collect_root,
+        LayerMotion, LayerScene, LayerSceneRecycler, RetainedCollect, RetainedSkip, ShownRecord,
+        collect_overlay, collect_root,
     },
     fill_budget::FreshFillLimit,
     frame::{
@@ -22,6 +23,7 @@ use crate::{
         RenderReturns,
     },
     render::{frame_clear_color, instant_ms, should_log_wgpu_render_stage},
+    retained_pass::RetainedCatalog,
     scene::{Scene, SceneCapacityHint},
     target_state::{Prediction, TargetSetting, TargetState},
     window_packets::{PacketDraws, WindowPackets},
@@ -91,9 +93,20 @@ pub(crate) struct RendererFrontend {
     // a frame draws the stand-ins of the frame its target holds again only
     // once the count moved. `None` while no renderer counts them.
     pub(crate) landings: Option<u64>,
+    retained_catalog: RetainedCatalog,
+    recompile_retained_next: bool,
+    retained_ready: bool,
 }
 
 impl RendererFrontend {
+    pub(crate) fn reset_retained(
+        &mut self,
+        compilation: crate::pipeline_compiler::PipelineCompilation,
+    ) {
+        self.retained_catalog.clear();
+        self.recompile_retained_next = false;
+        self.retained_ready = compilation == crate::pipeline_compiler::PipelineCompilation::Inline;
+    }
     pub(crate) fn refresh_dev_overlay(&mut self) {
         self.recycle_kept_packet();
         if self.fps_overlay.is_none() && self.inspector_overlay.is_none() {
@@ -170,6 +183,9 @@ impl RendererFrontend {
             surface_epoch: 0,
             backdrops: false,
             landings: None,
+            retained_catalog: RetainedCatalog::default(),
+            recompile_retained_next: false,
+            retained_ready: true,
         }
     }
 
@@ -380,35 +396,29 @@ impl RendererFrontend {
         {
             Self::drop_cull(&mut self.damage_pool, cull);
         }
-        let store = self.scene.store();
-        let root_layer = store.root_layer().expect("the scene has a root");
-        let recycler = &mut self.scene_recyclers[self.returned_scenes];
         let overlay_backdrops = overlay.is_some_and(LayerScene::contains_backdrop);
         // Whether the walk records how it draws each record: only the first
-        // walk of a window frame that records does. A later walk takes in
-        // every record the first took. The records it adds did not change
-        // since the target kept their areas.
-        let mut records = window && self.target.records();
+        // walk of a window frame whose target needs updated `Shown` entries
+        // does. A still full-repaint retry keeps its `Shown` table intact.
+        let mut records = window && self.target.needs_shown();
+        let allow_skip = if std::mem::take(&mut self.recompile_retained_next) {
+            RetainedSkip::Recompile
+        } else {
+            RetainedSkip::Allow
+        };
         // Whether a walk of the frame ran before this one.
         let mut again = false;
         let mut repaint = DamageRects::default();
         let root = loop {
-            let culled = cull
-                .as_deref()
-                .map(|region| self.target.cull(store, region));
-            let shown = records.then_some(&mut self.root_shown);
-            let mut root = collect_root(
-                root_layer,
-                (store.update(), shown),
-                culled.as_ref(),
-                &mut self.layer_motion,
-                self.root_scene_capacity,
-                root_scale,
-                recycler,
+            let mut root = self.walk_root_layer(
+                (viewport, root_scale),
+                (window, records, allow_skip),
+                cull.as_deref(),
             );
             if !window {
                 break root;
             }
+            let store = self.scene.store();
             if !again {
                 self.target.end(
                     store,
@@ -423,9 +433,6 @@ impl RendererFrontend {
                     self.root_shown = std::mem::take(&mut root.shown);
                 }
             } else if root.contains_backdrop() {
-                // The end widened the damage by the captures of the first
-                // walk's backdrops alone. The captures of the later walk's
-                // backdrops widen it again.
                 self.target
                     .end_again(&root, &mut damage.damage, &mut self.damage_pool);
                 damage
@@ -447,7 +454,7 @@ impl RendererFrontend {
             if repainted && region.covers(&repaint) {
                 break root;
             }
-            recycler.recycle(root);
+            self.scene_recyclers[self.returned_scenes].recycle(root);
             if repainted && !again {
                 Self::grow_cull(region, &repaint);
             } else {
@@ -461,6 +468,51 @@ impl RendererFrontend {
             self.backdrops = window && (overlay_backdrops || root.contains_backdrop());
         }
         root
+    }
+
+    fn walk_root_layer(
+        &mut self,
+        (viewport, root_scale): ((u32, u32), f32),
+        (window, records, allow_skip): (bool, bool, RetainedSkip),
+        cull: Option<&OwnedRects>,
+    ) -> Box<LayerScene> {
+        let store = self.scene.store();
+        let root_layer = store.root_layer().expect("the scene has a root");
+        let recycler = &mut self.scene_recyclers[self.returned_scenes];
+        let shown = records.then_some(&mut self.root_shown);
+        match cull {
+            Some(region) => {
+                let culled = self.target.cull(store, region);
+                collect_root(
+                    root_layer,
+                    (store.update(), shown),
+                    (Some(&culled), None),
+                    &mut self.layer_motion,
+                    self.root_scene_capacity,
+                    root_scale,
+                    recycler,
+                )
+            }
+            None => {
+                let retained = (window && self.retained_ready).then(|| RetainedCollect {
+                    catalog: &self.retained_catalog,
+                    shown: Some(&self.target),
+                    viewport,
+                    root_scale,
+                    setting: self.target.current_setting(),
+                    allow_skip,
+                });
+                collect_root(
+                    root_layer,
+                    (store.update(), shown),
+                    (None, retained),
+                    &mut self.layer_motion,
+                    self.root_scene_capacity,
+                    root_scale,
+                    recycler,
+                )
+            }
+        }
     }
 
     fn grow_cull(region: &mut Arc<OwnedRects>, repaint: &DamageRects) {
@@ -736,6 +788,15 @@ impl RendererFrontend {
         }
         if let Some(buf) = returns.recycled_culled {
             self.damage_pool.give(buf);
+        }
+        if let Some(update) = returns.retained_catalog {
+            self.retained_catalog.apply(update);
+        }
+        if returns.retained_recompile {
+            self.recompile_retained_next = true;
+        }
+        if let Some(ready) = returns.retained_ready {
+            self.retained_ready = ready;
         }
         if returns.outcome == PresentOutcome::Cancelled(CancelReason::NeedsWhole) {
             self.uncull_next = true;

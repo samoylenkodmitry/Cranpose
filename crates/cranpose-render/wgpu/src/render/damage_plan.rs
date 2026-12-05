@@ -653,6 +653,29 @@ impl GpuRenderer {
         plan.keep(held, keepers)
     }
 
+    pub(super) fn abort_retained_miss(
+        &mut self,
+        plan: Option<FrameDamagePlan>,
+        frame_root: FrameRoot,
+        submit: &mut super::FrameSubmit,
+        returns: &mut RenderReturns,
+    ) {
+        if let Some(plan) = plan {
+            plan.recycle(&mut self.damage.pool);
+        }
+        if let Some(composition) = frame_root.into_composition() {
+            self.composition_target = Some(composition);
+        }
+        returns.target = None;
+        returns.held = None;
+        returns.outcome = crate::frame_packet::PresentOutcome::Cancelled(CancelReason::NeedsWhole);
+        returns.retained_recompile = true;
+        returns.retained_catalog = self.retained_chunks.take_catalog_update();
+        self.retained_miss = false;
+        submit.executor.reset_upload_allocators();
+        self.close_frame_stats(submit);
+    }
+
     /// Lets go of the copy of the last frame the renderer keeps for a
     /// surface whose images come cleared, as a WebGPU canvas's do: for a
     /// runtime whose app holds still, so the copy's window of memory goes.
