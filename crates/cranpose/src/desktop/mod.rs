@@ -42,6 +42,7 @@ pub(crate) mod windows_cursor;
 pub(crate) mod windows_menu;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_network;
+mod x11_window_client;
 
 pub use event_loop::*;
 
