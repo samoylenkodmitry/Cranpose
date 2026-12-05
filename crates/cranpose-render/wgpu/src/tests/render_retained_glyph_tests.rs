@@ -38,6 +38,7 @@ fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
         renderer_epoch: 0,
         pipeline_compilation: crate::PipelineCompilation::Inline,
         device_errors,
+        surface_multisample: cranpose_ui_graphics::space::Multisample::Off,
     });
     (lock, renderer)
 }

@@ -423,64 +423,6 @@ enum OutputStep<'a> {
     },
 }
 
-impl FrameRoot {
-    fn target(&self) -> &Rc<OffscreenTarget> {
-        match self {
-            Self::Surface { image, .. } => image,
-            Self::Composition { composition, .. } => &composition.target,
-        }
-    }
-
-    /// What the frame ends with between its root and the presentable image.
-    fn output<'a>(
-        &'a self,
-        output_view: Option<&'a wgpu::TextureView>,
-        screenshot_bind_group: Option<&'a wgpu::BindGroup>,
-    ) -> OutputStep<'a> {
-        match self {
-            Self::Surface { keep: None, .. } => OutputStep::None,
-            Self::Surface {
-                image,
-                keep: Some(keep),
-            } => OutputStep::Copy {
-                from: image,
-                to: &keep.target,
-            },
-            Self::Composition {
-                composition,
-                cleared: Some(image),
-            } => OutputStep::Copy {
-                from: &composition.target,
-                to: image,
-            },
-            Self::Composition {
-                composition,
-                cleared: None,
-            } => output_view.map_or(OutputStep::None, |view| match screenshot_bind_group {
-                Some(bind_group) => OutputStep::Convert {
-                    view,
-                    bind_group,
-                    mode: OutputMode::Screenshot,
-                },
-                None => OutputStep::Convert {
-                    view,
-                    bind_group: &composition.output_bind_group,
-                    mode: OutputMode::Display,
-                },
-            }),
-        }
-    }
-
-    /// The composition target the frame drew into or copied into, which
-    /// the renderer keeps for the next frame.
-    fn into_composition(self) -> Option<CompositionTarget> {
-        match self {
-            Self::Surface { keep, .. } => keep,
-            Self::Composition { composition, .. } => Some(composition),
-        }
-    }
-}
-
 /// What a presentable image must allow to be the frame's root target:
 /// rendering, and the copies a capture and the opaque-prefix cache take of
 /// the page and put back.
@@ -630,11 +572,6 @@ impl GpuRenderer {
         let (device, queue) = (init.target.device, init.target.queue);
         let (adapter_backend, adapter_downlevel) =
             (init.target.adapter_backend, init.target.adapter_downlevel);
-        let (renderer_epoch, pipeline_compilation, device_errors) = (
-            init.renderer_epoch,
-            init.pipeline_compilation,
-            init.device_errors,
-        );
         let copy_free = UploadMode::copy_free(&device, adapter_backend);
         let mut run_store = RunStore::new(
             &device,
@@ -720,7 +657,7 @@ impl GpuRenderer {
 
         let effects_started = Instant::now();
         let pipeline_compiler =
-            PipelineCompiler::for_compilation(pipeline_compilation, adapter_backend);
+            PipelineCompiler::for_compilation(init.pipeline_compilation, adapter_backend);
         let depth_gate = crate::depth_gate::DepthGate::new(
             crate::draw_pass::lays_interiors_first(adapter_backend),
             pipeline_compiler.is_active(),
@@ -764,6 +701,7 @@ impl GpuRenderer {
                 format: composition_format,
                 shader: shape_shader,
                 mode: run_store.mode(),
+                surface_multisample: init.surface_multisample,
             },
             adapter_backend,
             &pipeline_compiler,
@@ -779,8 +717,8 @@ impl GpuRenderer {
 
         let mut renderer = Self {
             queue,
-            device_errors,
-            renderer_epoch,
+            device_errors: init.device_errors,
+            renderer_epoch: init.renderer_epoch,
             #[cfg(not(target_arch = "wasm32"))]
             display_format,
             composition_target: None,
@@ -790,6 +728,7 @@ impl GpuRenderer {
                 device: Arc::clone(&device),
                 composition_format,
                 adapter_backend,
+                surface_multisample: init.surface_multisample,
                 pipeline_cache,
                 #[cfg(not(target_arch = "wasm32"))]
                 _pipeline_cache_watcher: pipeline_cache_watcher,

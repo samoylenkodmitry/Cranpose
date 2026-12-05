@@ -188,6 +188,7 @@ impl LayerPass<'_> {
             size,
         };
         scene.multisample != Multisample::Off
+            && scene.multisample != texture.surface_multisample()
             && !glass
             && self.page.window.is_none()
             && is_transparent_clear(self.load_op)
@@ -231,7 +232,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             size: (texture.width, texture.height),
         };
         let renderer = &mut *self.renderer;
-        let samples = scene.multisample;
+        // A WebGL2 canvas created with `antialias: true` already provides 4x MSAA
+        // on-tile; drawing into it directly avoids an offscreen 4x store and blit.
+        let samples = if scene.multisample == texture.surface_multisample() {
+            Multisample::Off
+        } else {
+            scene.multisample
+        };
         if samples == Multisample::Off {
             let (depth, keeps_depth) = renderer.depth_targets.scene(&renderer.device, page.size);
             return Some(SceneTarget {

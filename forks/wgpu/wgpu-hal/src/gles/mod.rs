@@ -393,11 +393,17 @@ pub struct Queue {
     /// The state each submitted command buffer's commands set, kept here so
     /// its lists keep their storage from one command buffer to the next.
     gl_state: Mutex<gl_state::GlState>,
+    /// Single-sampled RGBA8 renderbuffer used to resolve sub-rectangles of a
+    /// multisampled default framebuffer before copying them at a shifted offset.
+    canvas_resolve_rbo: Mutex<Option<(glow::Renderbuffer, u32, u32)>>,
 }
 
 impl Drop for Queue {
     fn drop(&mut self) {
         let gl = &self.shared.context.lock();
+        if let Some((rbo, _, _)) = self.canvas_resolve_rbo.lock().take() {
+            unsafe { gl.delete_renderbuffer(rbo) };
+        }
         unsafe { gl.delete_framebuffer(self.draw_fbo) };
         unsafe { gl.delete_framebuffer(self.copy_fbo) };
         unsafe { gl.delete_buffer(self.zero_buffer) };

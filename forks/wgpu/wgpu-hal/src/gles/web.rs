@@ -174,11 +174,13 @@ impl Instance {
         })
     }
 
-    /// The canvas's own buffers, which frames draw into, need no
-    /// multisampling, and depth and stencil for the passes that use them.
+    /// The canvas's own buffers, which frames draw into, request hardware
+    /// antialiasing so multisampled 3D scenes can resolve on-tile on mobile
+    /// GPUs without an offscreen 4x store and blit, plus depth and stencil
+    /// for the passes that use them.
     fn create_context_options() -> js_sys::Object {
         let context_options = js_sys::Object::new();
-        for (option, value) in [("antialias", false), ("depth", true), ("stencil", true)] {
+        for (option, value) in [("antialias", true), ("depth", true), ("stencil", true)] {
             js_sys::Reflect::set(&context_options, &option.into(), &JsValue::from_bool(value))
                 .expect("Cannot create context options");
         }
@@ -292,6 +294,16 @@ impl super::Device {
     /// Returns the underlying WebGL2 `AdapterContext`.
     pub fn context(&self) -> &AdapterContext {
         &self.shared.context
+    }
+
+    /// Sample count of the canvas default framebuffer (`0` or `1` when single-sampled).
+    pub fn default_framebuffer_samples(&self) -> u32 {
+        use glow::HasContext as _;
+        let gl = self.shared.context.lock();
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.get_parameter_i32(glow::SAMPLES).max(0) as u32
+        }
     }
 }
 
