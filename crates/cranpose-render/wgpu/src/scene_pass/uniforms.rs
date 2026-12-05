@@ -181,6 +181,26 @@ pub(crate) fn surface_uniforms(
     })
 }
 
+impl SceneSurfaceUniforms {
+    // Reprojects already-computed surface uniforms onto `page` (such as a
+    // shifted half-resolution shadow-mask page) without redoing the transform
+    // inverse, lighting, or penumbra math.
+    pub(crate) fn for_page(&self, scene: &SceneDraw, transform: &Mat4, page: ScenePage) -> Self {
+        let clip_from_scene = clip_from_scene(scene, page);
+        let shift = soft_mask_shift(scene, page);
+        let mut next = *self;
+        next.clip_from_model = transform.then(&clip_from_scene).transpose().rows();
+        next.clip_from_scene = clip_from_scene.transpose().rows();
+        next.shadow[2] = (scene.rect.x * page.scale - page.offset[0]).floor();
+        next.shadow[3] = (scene.rect.y * page.scale - page.offset[1]).floor();
+        next.shadow_soft[2] = shift[0];
+        next.shadow_soft[3] = shift[1];
+        next.glass[2] = page.size.0 as f32;
+        next.glass[3] = page.size.1 as f32;
+        next
+    }
+}
+
 // Full-res pixel offset (0 or -1 per axis) from `page` to the half-resolution
 // shadow mask's `mask_page` so the mask's 2x2 grid stays locked to scene-local pixels.
 pub(crate) fn soft_mask_shift(scene: &SceneDraw, page: ScenePage) -> [f32; 2] {

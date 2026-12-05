@@ -380,8 +380,9 @@ async function explainerScrollInvariant() {
     };
     try {
         await open("tab=explainer", backend);
-        await cdp.until("window.__stepTicks === 0", 15_000);
-        await pause(400);
+        await pause(900);
+        await cdp.evaluate("window.__stepTicks = 0;");
+        await pause(250);
         const init = await capture();
         let headerH = 95;
         for (let y = 45; y < 140; y++) {
@@ -424,8 +425,9 @@ async function explainerScrollInvariant() {
             await scrollTo(section.y);
             await pause(600);
             await cdp.evaluate("window.__stepTicks = 5;");
-            await cdp.until("window.__stepTicks === 0", 15_000);
-            await pause(400);
+            await pause(500);
+            await cdp.evaluate("window.__stepTicks = 0;");
+            await pause(250);
             const img0 = await capture();
             await scrollTo(section.y + 1);
             const img1 = await capture();

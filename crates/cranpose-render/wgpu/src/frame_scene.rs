@@ -46,6 +46,7 @@ use self::{
         draw_opaque_prepass, draw_opaque_shaded_soft, draw_translucent_soft,
         encode_masked_scene_steps, phase_draws, plan_soft_surfaces, prepare_pass_shadow_groups,
         prepare_shadow_resources, shadow_steps, soft_mask_layout, step_is_empty, step_may_draw,
+        writes_soft_mask,
     },
     target::{SceneTarget, glass_backdrop, intersect_scissor, source_region},
 };
@@ -614,8 +615,23 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let surface = &held.mesh.surface;
         let phase = ScenePhase::of(&held.mesh);
         let scissor = intersect_scissor(scene_scissor(scene, held.clip, view.page)?, view.visible)?;
+        // Note shaded/volume shaders before uniform upload so mask eligibility
+        // can reuse the shader slot and skip mask uploads for translucent draws.
+        let shaded_index = match &surface.material {
+            Material::Volume(volume) => {
+                self.renderer.scene_pass.note_volume(&volume.shader);
+                None
+            }
+            Material::Shaded(shaded) | Material::ShadedGlow(shaded) => {
+                Some(self.renderer.scene_pass.note_shaded(&shaded.shader))
+            }
+            _ => None,
+        };
+        let mask_page = view
+            .mask_page
+            .filter(|_| writes_soft_mask(self.renderer, phase, held.alpha, shaded_index));
         let space = space_shading(&held.mesh);
-        let (uniform, mask_uniform) = self.upload_surface_uniforms(held, phase, space, view)?;
+        let (uniform, mask_uniform) = self.upload_surface_uniforms(held, mask_page, space, view)?;
         let layout = self.renderer.scene_uniform_layout();
         let shaded = match &surface.material {
             Material::Shaded(shaded) | Material::ShadedGlow(shaded) => {
@@ -627,17 +643,6 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     layout,
                     bytemuck::bytes_of(&values),
                 ))
-            }
-            _ => None,
-        };
-        // The pipelines of an app's shader stay while frames draw with it.
-        let shaded_index = match &surface.material {
-            Material::Volume(volume) => {
-                self.renderer.scene_pass.note_volume(&volume.shader);
-                None
-            }
-            Material::Shaded(shaded) | Material::ShadedGlow(shaded) => {
-                Some(self.renderer.scene_pass.note_shaded(&shaded.shader))
             }
             _ => None,
         };
@@ -661,7 +666,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn upload_surface_uniforms(
         &mut self,
         held: &PendingMesh,
-        phase: ScenePhase,
+        mask_page: Option<ScenePage>,
         space: SpaceShading,
         view: SceneView,
     ) -> Option<(
@@ -700,10 +705,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     space,
                 };
                 let uniforms = surface_uniforms(scene, &shading, (view.page, view.eye))?;
-                if let Some(mp) = view.mask_page
-                    && matches!(phase, ScenePhase::Opaque | ScenePhase::Shaded)
-                    && let Some(mask_u) = surface_uniforms(scene, &shading, (mp, view.eye))
-                {
+                if let Some(mp) = mask_page {
+                    let mask_u = uniforms.for_page(scene, &surface.transform, mp);
                     mask_uniform = Some(self.recorder.upload_uniform(
                         UploadAllocatorId::SceneSurface,
                         scene_surface_uniform_spec(),

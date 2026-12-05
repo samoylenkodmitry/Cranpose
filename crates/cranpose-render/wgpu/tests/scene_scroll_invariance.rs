@@ -1,6 +1,11 @@
-use std::{cell::Cell, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
-use cranpose_core::remember;
+use cranpose_app_shell::AppShell;
+use cranpose_core::{MutableState, location_key, mutableStateOf, remember};
 use cranpose_macros::composable;
 use cranpose_render_wgpu::CapturedFrame;
 use cranpose_ui::{
@@ -142,8 +147,7 @@ fn SceneSurfaces(case: Case, stage: Size, plane: Arc<Mesh>, sphere: Arc<Mesh>) {
 }
 
 #[composable]
-fn Scrolled3dScene() {
-    let case = CASE.with(Cell::get);
+fn ScrolledSceneLayout(case: Case) {
     let plane = remember(|| Arc::new(Mesh::plane())).with(Arc::clone);
     let sphere = remember(|| Arc::new(Mesh::sphere(24, 14))).with(Arc::clone);
     let stage = Size::new(FRAME_W as f32, case.scene_height);
@@ -191,6 +195,11 @@ fn Scrolled3dScene() {
             );
         },
     );
+}
+
+#[composable]
+fn Scrolled3dScene() {
+    ScrolledSceneLayout(CASE.with(Cell::get));
 }
 
 fn capture_case(case: Case) -> Option<CapturedFrame> {
@@ -384,6 +393,143 @@ fn single_sampled_soft_shadow_scene_scroll_y_and_y_plus_1_are_equal() {
             (d01, m01, d12, m12),
             (0, 0, 0, 0),
             "Off soft-shadow scene (frame_h={frame_h}) crawled on 1px scroll: 20->21=({d01} px, max {m01}), 21->22=({d12} px, max {m12})"
+        );
+    }
+}
+
+#[composable]
+fn ScrolledOffScreenPortalScene() {
+    let plane = remember(|| Arc::new(Mesh::plane())).with(Arc::clone);
+    let sphere = remember(|| Arc::new(Mesh::sphere(16, 10))).with(Arc::clone);
+    let stage = Size::new(FRAME_W as f32, FRAME_H as f32);
+    // Scene extends 140px above the top of the page (no parent clip_to_bounds),
+    // so its anchored offscreen target keeps the top 140px rows while `visible`
+    // starts at y=140. The doorway sits in those off-screen top rows (y=10..50).
+    Box(
+        Modifier::empty()
+            .required_size(stage)
+            .graphics_layer(|| GraphicsLayer {
+                translation_y: -140.0,
+                ..GraphicsLayer::default()
+            })
+            .scene3d(|| Scene3d {
+                camera: scene_camera(FRAME_H as f32),
+                light: None,
+                eye: None,
+                multisample: Multisample::X4,
+            }),
+        BoxSpec::default(),
+        move || {
+            let wall_mesh = Arc::clone(&plane);
+            let ball_mesh = Arc::clone(&sphere);
+            Box(
+                Modifier::empty()
+                    .required_size(stage)
+                    .mesh_surface(move || MeshSurface {
+                        mesh: Arc::clone(&wall_mesh),
+                        transform: Mat4::scaling(Vec3::new(stage.width, stage.height, 1.0)),
+                        material: Material::Unlit,
+                        casts_shadow: false,
+                        solid: true,
+                    })
+                    .background(Color(0.20, 0.35, 0.75, 1.0)),
+                BoxSpec::default(),
+                move || {
+                    let ball_mesh = Arc::clone(&ball_mesh);
+                    Box(
+                        Modifier::empty()
+                            .absolute_offset(100.0, 10.0)
+                            .required_size(Size::new(80.0, 40.0))
+                            .scene3d(|| Scene3d::new(scene_camera(40.0))),
+                        BoxSpec::default(),
+                        move || {
+                            let ball_mesh = Arc::clone(&ball_mesh);
+                            Box(
+                                Modifier::empty()
+                                    .required_size(Size::new(40.0, 40.0))
+                                    .mesh_surface(move || MeshSurface {
+                                        mesh: Arc::clone(&ball_mesh),
+                                        transform: Mat4::scaling(Vec3::new(16.0, 16.0, 16.0))
+                                            .then(&Mat4::translation(Vec3::new(40.0, 20.0, 40.0))),
+                                        material: Material::Unlit,
+                                        casts_shadow: false,
+                                        solid: true,
+                                    })
+                                    .background(Color(0.95, 0.15, 0.15, 1.0)),
+                                BoxSpec::default(),
+                                || {},
+                            );
+                        },
+                    );
+                },
+            );
+        },
+    );
+}
+
+#[test]
+fn portal_scrolled_fully_off_screen_renders_without_panicking() {
+    let Some((_lock, mut shell)) = support::app_shell_for(
+        ScrolledOffScreenPortalScene,
+        FRAME_W,
+        FRAME_H,
+        wgpu::TextureFormat::Rgba8Unorm,
+        |_| {},
+    ) else {
+        return;
+    };
+    let (frame, _) = support::warm_shell_frame(&mut shell, FRAME_W, FRAME_H);
+    // Visible lower half of the blue wall shows at the top of the page.
+    let i = ((20 * FRAME_W + FRAME_W / 2) * 4) as usize;
+    let rgb = &frame.pixels[i..i + 3];
+    assert!(
+        rgb[2] > 150 && rgb[0] < 90,
+        "expected visible blue wall after clipping off-screen portal, got {rgb:?}"
+    );
+}
+
+#[test]
+fn single_shell_scrolling_across_offsets_matches_1px_shift() {
+    let Ok((_lock, renderer)) = support::headless_renderer_parts() else {
+        return;
+    };
+    let scroll_state: Rc<RefCell<Option<MutableState<f32>>>> = Rc::new(RefCell::new(None));
+    let scroll_for_app = Rc::clone(&scroll_state);
+    let root_key = location_key(file!(), line!(), column!());
+    let mut shell = AppShell::new(renderer, root_key, move || {
+        let scroll = remember(|| mutableStateOf(0.0_f32)).with(|s| *s);
+        *scroll_for_app.borrow_mut() = Some(scroll);
+        ScrolledSceneLayout(Case {
+            frame_h: FRAME_H,
+            scroll_y: scroll.value(),
+            scene_height: STAGE_H,
+            multisample: Multisample::X4,
+            shaded: true,
+            glass: false,
+        });
+    });
+    shell.set_viewport(FRAME_W as f32, FRAME_H as f32);
+    shell.set_buffer_size(FRAME_W, FRAME_H);
+    drop(support::warm_shell_frame(&mut shell, FRAME_W, FRAME_H));
+
+    let capture_at = |shell: &mut AppShell<cranpose_render_wgpu::WgpuRenderer>, y: f32| {
+        let state = scroll_state.borrow().expect("scroll state initialized");
+        shell.debug_enter_app_context(|| state.set(y));
+        shell.update();
+        shell
+            .renderer()
+            .capture_frame(FRAME_W, FRAME_H)
+            .expect("capture single-shell frame")
+    };
+
+    for (y0, y1) in [(0, 1), (1, 2), (19, 20), (20, 21), (21, 22)] {
+        let f0 = capture_at(&mut shell, y0 as f32);
+        let f1 = capture_at(&mut shell, y1 as f32);
+        let (diff, max_diff) = diff_scrolled_1px(&f0, &f1, HEADER_H_PX + 1, FRAME_H - y1 - 2);
+        assert_eq!(
+            (diff, max_diff),
+            (0, 0),
+            "single shell crawled across scroll {y0}->{y1}: {diff} px (max {max_diff})"
         );
     }
 }

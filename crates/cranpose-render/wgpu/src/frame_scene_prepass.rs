@@ -229,18 +229,22 @@ enum SoftMaskRole {
     DirectOnly,
 }
 
-fn classify_soft_surface(renderer: &GpuRenderer, draw: &PreparedSurface<'_>) -> SoftMaskRole {
-    if !matches!(draw.phase, ScenePhase::Opaque | ScenePhase::Shaded) {
+fn soft_mask_role(
+    renderer: &GpuRenderer,
+    phase: ScenePhase,
+    alpha: f32,
+    shaded_index: Option<usize>,
+) -> SoftMaskRole {
+    if !matches!(phase, ScenePhase::Opaque | ScenePhase::Shaded) {
         return SoftMaskRole::Skip;
     }
-    if draw.held.alpha < 1.0 {
+    if alpha < 1.0 {
         return SoftMaskRole::DirectOnly;
     }
-    match draw.phase {
+    match phase {
         ScenePhase::Opaque => SoftMaskRole::MaskEligible,
         ScenePhase::Shaded => {
-            let lowers_alpha = draw
-                .shaded_index
+            let lowers_alpha = shaded_index
                 .and_then(|index| renderer.scene_pass.shaded_at(index))
                 .is_some_and(|kept| kept.alpha_preserved() == Some(false));
             if lowers_alpha {
@@ -251,6 +255,19 @@ fn classify_soft_surface(renderer: &GpuRenderer, draw: &PreparedSurface<'_>) -> 
         }
         _ => SoftMaskRole::Skip,
     }
+}
+
+pub(super) fn writes_soft_mask(
+    renderer: &GpuRenderer,
+    phase: ScenePhase,
+    alpha: f32,
+    shaded_index: Option<usize>,
+) -> bool {
+    soft_mask_role(renderer, phase, alpha, shaded_index) == SoftMaskRole::MaskEligible
+}
+
+fn classify_soft_surface(renderer: &GpuRenderer, draw: &PreparedSurface<'_>) -> SoftMaskRole {
+    soft_mask_role(renderer, draw.phase, draw.held.alpha, draw.shaded_index)
 }
 
 // Front-to-back iterator of surfaces whose opaque interior depth is written
