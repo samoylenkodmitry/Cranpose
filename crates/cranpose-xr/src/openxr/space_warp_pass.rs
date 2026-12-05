@@ -44,6 +44,8 @@ uniform samplerExternalOES curr_pic;
 uniform samplerExternalOES prev_pic;
 uniform mat3 reproj;
 uniform vec2 flow_step;
+uniform float depth_gl;
+uniform float depth_z_scale;
 in vec2 ndc;
 out vec4 motion_out;
 float sw_luma(vec3 rgb) {
@@ -67,54 +69,68 @@ vec2 map_uv(vec2 view_uv) {
 const FRAGMENT_SW_MAIN: &str = r"
 void main() {
     vec3 h = reproj * vec3(ndc, 1.0);
-    vec2 prev_ndc = h.xy / max(h.z, 1e-4);
+    float prev_w = max(h.z, 1e-4);
+    vec2 prev_ndc = h.xy / prev_w;
+    float dz_ndc = clamp(depth_z_scale * (1.0 / prev_w - 1.0), -0.5, 0.5);
     vec2 curr_view = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     vec2 prev_view = vec2(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
     vec2 delta_view = vec2(0.0);
     if (prev_view.x > 0.02 && prev_view.x < 0.98 && prev_view.y > 0.02 && prev_view.y < 0.98) {
-        vec2 dx = vec2(flow_step.x, 0.0);
-        vec2 dy = vec2(0.0, flow_step.y);
         float c0 = sw_luma(texture(curr_pic, map_uv(curr_view)).rgb);
-        float cl = sw_luma(texture(curr_pic, map_uv(curr_view - dx)).rgb);
-        float cr = sw_luma(texture(curr_pic, map_uv(curr_view + dx)).rgb);
-        float cu = sw_luma(texture(curr_pic, map_uv(curr_view - dy)).rgb);
-        float cd = sw_luma(texture(curr_pic, map_uv(curr_view + dy)).rgb);
+        float p_base = sw_luma(texture(prev_pic, map_uv(prev_view)).rgb);
+        for (int iter = 0; iter < 2; ++iter) {
+            vec2 step_uv = (iter == 0) ? (3.0 * flow_step) : flow_step;
+            vec2 pv = clamp(prev_view - delta_view, vec2(0.01), vec2(0.99));
+            vec2 dx = vec2(step_uv.x, 0.0);
+            vec2 dy = vec2(0.0, step_uv.y);
+            float cl = sw_luma(texture(curr_pic, map_uv(curr_view - dx)).rgb);
+            float cr = sw_luma(texture(curr_pic, map_uv(curr_view + dx)).rgb);
+            float cu = sw_luma(texture(curr_pic, map_uv(curr_view - dy)).rgb);
+            float cd = sw_luma(texture(curr_pic, map_uv(curr_view + dy)).rgb);
 
-        float p00 = sw_luma(texture(prev_pic, map_uv(prev_view)).rgb);
-        float pl0 = sw_luma(texture(prev_pic, map_uv(prev_view - dx)).rgb);
-        float pr0 = sw_luma(texture(prev_pic, map_uv(prev_view + dx)).rgb);
-        float p0u = sw_luma(texture(prev_pic, map_uv(prev_view - dy)).rgb);
-        float p0d = sw_luma(texture(prev_pic, map_uv(prev_view + dy)).rgb);
-        float plu = sw_luma(texture(prev_pic, map_uv(prev_view - dx - dy)).rgb);
-        float pru = sw_luma(texture(prev_pic, map_uv(prev_view + dx - dy)).rgb);
-        float pld = sw_luma(texture(prev_pic, map_uv(prev_view - dx + dy)).rgb);
-        float prd = sw_luma(texture(prev_pic, map_uv(prev_view + dx + dy)).rgb);
-        float pl2 = sw_luma(texture(prev_pic, map_uv(prev_view - 2.0 * dx)).rgb);
-        float pr2 = sw_luma(texture(prev_pic, map_uv(prev_view + 2.0 * dx)).rgb);
-        float pu2 = sw_luma(texture(prev_pic, map_uv(prev_view - 2.0 * dy)).rgb);
-        float pd2 = sw_luma(texture(prev_pic, map_uv(prev_view + 2.0 * dy)).rgb);
+            float p00 = sw_luma(texture(prev_pic, map_uv(pv)).rgb);
+            float pl0 = sw_luma(texture(prev_pic, map_uv(pv - dx)).rgb);
+            float pr0 = sw_luma(texture(prev_pic, map_uv(pv + dx)).rgb);
+            float p0u = sw_luma(texture(prev_pic, map_uv(pv - dy)).rgb);
+            float p0d = sw_luma(texture(prev_pic, map_uv(pv + dy)).rgb);
+            float plu = sw_luma(texture(prev_pic, map_uv(pv - dx - dy)).rgb);
+            float pru = sw_luma(texture(prev_pic, map_uv(pv + dx - dy)).rgb);
+            float pld = sw_luma(texture(prev_pic, map_uv(pv - dx + dy)).rgb);
+            float prd = sw_luma(texture(prev_pic, map_uv(pv + dx + dy)).rgb);
+            float pl2 = sw_luma(texture(prev_pic, map_uv(pv - 2.0 * dx)).rgb);
+            float pr2 = sw_luma(texture(prev_pic, map_uv(pv + 2.0 * dx)).rgb);
+            float pu2 = sw_luma(texture(prev_pic, map_uv(pv - 2.0 * dy)).rgb);
+            float pd2 = sw_luma(texture(prev_pic, map_uv(pv + 2.0 * dy)).rgb);
 
-        float ix0 = 0.5 * (pr0 - pl0), iy0 = 0.5 * (p0d - p0u), b0 = p00 - c0;
-        float ixl = 0.5 * (p00 - pl2), iyl = 0.5 * (pld - plu), bl = pl0 - cl;
-        float ixr = 0.5 * (pr2 - p00), iyr = 0.5 * (prd - pru), br = pr0 - cr;
-        float ixu = 0.5 * (pru - plu), iyu = 0.5 * (p00 - pu2), bu = p0u - cu;
-        float ixd = 0.5 * (prd - pld), iyd = 0.5 * (pd2 - p00), bd = p0d - cd;
+            float ix0 = 0.5 * (pr0 - pl0), iy0 = 0.5 * (p0d - p0u), b0 = p00 - c0;
+            float ixl = 0.5 * (p00 - pl2), iyl = 0.5 * (pld - plu), bl = pl0 - cl;
+            float ixr = 0.5 * (pr2 - p00), iyr = 0.5 * (prd - pru), br = pr0 - cr;
+            float ixu = 0.5 * (pru - plu), iyu = 0.5 * (p00 - pu2), bu = p0u - cu;
+            float ixd = 0.5 * (prd - pld), iyd = 0.5 * (pd2 - p00), bd = p0d - cd;
 
-        float sxx = 0.02 + ix0 * ix0 + ixl * ixl + ixr * ixr + ixu * ixu + ixd * ixd;
-        float syy = 0.02 + iy0 * iy0 + iyl * iyl + iyr * iyr + iyu * iyu + iyd * iyd;
-        float sxy = ix0 * iy0 + ixl * iyl + ixr * iyr + ixu * iyu + ixd * iyd;
-        float sxt = ix0 * b0 + ixl * bl + ixr * br + ixu * bu + ixd * bd;
-        float syt = iy0 * b0 + iyl * bl + iyr * br + iyu * bu + iyd * bd;
+            float sxx = 0.02 + ix0 * ix0 + ixl * ixl + ixr * ixr + ixu * ixu + ixd * ixd;
+            float syy = 0.02 + iy0 * iy0 + iyl * iyl + iyr * iyr + iyu * iyu + iyd * iyd;
+            float sxy = ix0 * iy0 + ixl * iyl + ixr * iyr + ixu * iyu + ixd * iyd;
+            float sxt = ix0 * b0 + ixl * bl + ixr * br + ixu * bu + ixd * bd;
+            float syt = iy0 * b0 + iyl * bl + iyr * br + iyu * bu + iyd * bd;
 
-        float det = sxx * syy - sxy * sxy;
-        if (det > 1e-5) {
-            vec2 step_px = vec2(syy * sxt - sxy * syt, sxx * syt - sxy * sxt) / det;
-            delta_view = clamp(step_px * flow_step, vec2(-0.08), vec2(0.08));
+            float det = sxx * syy - sxy * sxy;
+            if (det > 1e-5) {
+                vec2 step_px = vec2(syy * sxt - sxy * syt, sxx * syt - sxy * sxt) / det;
+                vec2 inc = clamp(step_px, vec2(-1.5), vec2(1.5)) * step_uv;
+                delta_view = clamp(delta_view + inc, vec2(-0.10), vec2(0.10));
+            }
+        }
+        float p_warped = sw_luma(texture(prev_pic, map_uv(clamp(prev_view - delta_view, vec2(0.01), vec2(0.99)))).rgb);
+        float err_base = abs(p_base - c0);
+        float err_warped = abs(p_warped - c0);
+        if (err_warped > err_base + 0.01) {
+            delta_view = vec2(0.0);
         }
     }
     vec2 delta_ndc = vec2(2.0 * delta_view.x, -2.0 * delta_view.y);
-    motion_out = vec4((ndc - prev_ndc) + delta_ndc, 0.0, 0.0);
-    gl_FragDepth = 0.99;
+    motion_out = vec4((ndc - prev_ndc) + delta_ndc, dz_ndc, 0.0);
+    gl_FragDepth = depth_gl;
 }
 ";
 
@@ -128,6 +144,8 @@ pub(super) struct MotionPass<'a> {
     pub(super) part: [u32; 4],
     pub(super) unwarp: Option<&'a FoveatedUnwarp>,
     pub(super) reproj: [f32; 9],
+    pub(super) depth_gl: f32,
+    pub(super) depth_z_scale: f32,
 }
 
 struct MotionShader {
@@ -136,6 +154,8 @@ struct MotionShader {
     prev_pic: Option<glow::UniformLocation>,
     reproj: Option<glow::UniformLocation>,
     flow_step: Option<glow::UniformLocation>,
+    depth_gl: Option<glow::UniformLocation>,
+    depth_z_scale: Option<glow::UniformLocation>,
     part: Option<glow::UniformLocation>,
     unwarp: Option<glow::UniformLocation>,
     mirror: Option<glow::UniformLocation>,
@@ -190,8 +210,13 @@ impl SpaceWarpPass {
         unsafe { importer.gl().delete_framebuffer(target.0) };
     }
 
-    // Clears motion vectors to zero and depth to 0.99 when no previous frame is available yet.
-    pub(super) fn clear(importer: &ExternalTexture, target: &MotionTarget, size: (u32, u32)) {
+    // Clears motion vectors to zero and depth to `depth_gl` when no previous frame is available yet.
+    pub(super) fn clear(
+        importer: &ExternalTexture,
+        target: &MotionTarget,
+        size: (u32, u32),
+        depth_gl: f32,
+    ) {
         let gl = importer.gl();
         // SAFETY: the context is current and `target` is complete.
         unsafe {
@@ -201,7 +226,7 @@ impl SpaceWarpPass {
             gl.color_mask(true, true, true, true);
             gl.depth_mask(true);
             gl.clear_color(0.0, 0.0, 0.0, 0.0);
-            gl.clear_depth_f32(0.99);
+            gl.clear_depth_f32(depth_gl);
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
         }
@@ -269,6 +294,8 @@ impl SpaceWarpPass {
                         2.0 / pass.size.0.max(1) as f32,
                         2.0 / pass.size.1.max(1) as f32,
                     );
+                    gl.uniform_1_f32(shader.depth_gl.as_ref(), pass.depth_gl);
+                    gl.uniform_1_f32(shader.depth_z_scale.as_ref(), pass.depth_z_scale);
                     gl.uniform_4_f32_slice(shader.part.as_ref(), &part);
                     if let Some(unwarp) = pass.unwarp {
                         gl.uniform_4_f32_slice(shader.unwarp.as_ref(), &unwarp.axes());
@@ -350,6 +377,8 @@ impl MotionShader {
                 prev_pic: loc("prev_pic"),
                 reproj: loc("reproj"),
                 flow_step: loc("flow_step"),
+                depth_gl: loc("depth_gl"),
+                depth_z_scale: loc("depth_z_scale"),
                 part: loc("part"),
                 unwarp: loc("unwarp"),
                 mirror: loc("mirror"),

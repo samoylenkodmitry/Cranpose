@@ -289,7 +289,10 @@ pub(crate) enum Alpha {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RowOrigin {
     BottomUp,
-    #[allow(dead_code)] // Constructed only by Android direct surface projection layers
+    #[allow(
+        dead_code,
+        reason = "constructed only by Android direct surface projection layers"
+    )]
     TopDown,
 }
 
