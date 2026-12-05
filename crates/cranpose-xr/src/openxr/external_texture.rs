@@ -110,64 +110,31 @@ void main() {
 }
 ";
 
-// Shared Snapdragon Game Super Resolution (SGSR v1) 5-tap edge-directed reconstruction and
-// adaptive sharpening over `samplerExternalOES`. Clamps every tap inside `clamp_bounds` so
-// side-by-side stereo eyes never bleed across their boundary.
+// Shared single-pass 5-tap contrast-adaptive sharpening over `samplerExternalOES`.
+// Clamps every tap inside `clamp_bounds` so side-by-side stereo eyes never bleed across their
+// boundary, and clamps output to the local min/max to prevent ringing or halos.
 const FRAGMENT_SGSR_COMMON: &str = r"
 uniform vec4 clamp_bounds;
-uniform vec4 tex_info;
+uniform vec2 inv_tex_size;
 uniform float sharpness;
-float fast_lanczos2(float x) {
-    float wa = x - 4.0;
-    float wb = x * wa - wa;
-    wa *= wa;
-    return wb * wa;
-}
-float sgsr_luma(vec3 rgb) {
-    return 0.25 * rgb.r + 0.5 * rgb.g + 0.25 * rgb.b;
-}
 vec3 sgsr_sample(vec2 pos) {
     vec2 lo = clamp_bounds.xy;
     vec2 hi = clamp_bounds.zw;
-    vec2 inv_size = tex_info.xy;
-    vec2 buf_size = tex_info.zw;
-    vec3 c = texture(picture, clamp(pos, lo, hi)).rgb;
-    float l_c = sgsr_luma(c);
-    float l_nw = sgsr_luma(texture(picture, clamp(pos + vec2(-inv_size.x, -inv_size.y), lo, hi)).rgb);
-    float l_ne = sgsr_luma(texture(picture, clamp(pos + vec2( inv_size.x, -inv_size.y), lo, hi)).rgb);
-    float l_sw = sgsr_luma(texture(picture, clamp(pos + vec2(-inv_size.x,  inv_size.y), lo, hi)).rgb);
-    float l_se = sgsr_luma(texture(picture, clamp(pos + vec2( inv_size.x,  inv_size.y), lo, hi)).rgb);
-    vec2 delta = vec2(
-        (l_ne - l_sw) + (l_se - l_nw),
-        (l_ne - l_sw) - (l_se - l_nw)
-    );
-    float edge = length(delta);
-    const float EDGE_THRESHOLD = 4.0 / 255.0;
-    float edge_factor = clamp((edge - EDGE_THRESHOLD) / (EDGE_THRESHOLD * 3.0), 0.0, 1.0);
-    if (edge_factor <= 0.0) {
-        return c;
-    }
-    vec2 n = delta / max(edge, 1e-4);
-    vec2 t = vec2(-n.y, n.x);
-    vec2 f = fract(pos * buf_size - 0.5) - 0.5;
-    float n_scale = 1.0 + sharpness * 0.65;
-    float w_c = fast_lanczos2(min(dot(f, f) * (1.0 + sharpness * 0.5), 4.0));
-    vec2 r0 = vec2(-0.5, -0.5) - f;
-    vec2 r1 = vec2( 0.5, -0.5) - f;
-    vec2 r2 = vec2(-0.5,  0.5) - f;
-    vec2 r3 = vec2( 0.5,  0.5) - f;
-    float w0 = fast_lanczos2(min(pow(dot(r0, t), 2.0) * 0.75 + pow(dot(r0, n), 2.0) * n_scale, 4.0));
-    float w1 = fast_lanczos2(min(pow(dot(r1, t), 2.0) * 0.75 + pow(dot(r1, n), 2.0) * n_scale, 4.0));
-    float w2 = fast_lanczos2(min(pow(dot(r2, t), 2.0) * 0.75 + pow(dot(r2, n), 2.0) * n_scale, 4.0));
-    float w3 = fast_lanczos2(min(pow(dot(r3, t), 2.0) * 0.75 + pow(dot(r3, n), 2.0) * n_scale, 4.0));
-    float sum_w = max(w_c + w0 + w1 + w2 + w3, 1e-4);
-    float l_dir = (w_c * l_c + w0 * l_nw + w1 * l_ne + w2 * l_sw + w3 * l_se) / sum_w;
-    float l_avg = 0.25 * (l_nw + l_ne + l_sw + l_se);
-    float l_boost = l_dir + (l_c - l_avg) * (0.35 * sharpness * edge_factor);
-    float l_min = min(l_c, min(min(l_nw, l_ne), min(l_sw, l_se)));
-    float l_max = max(l_c, max(max(l_nw, l_ne), max(l_sw, l_se)));
-    float l_out = mix(l_c, clamp(l_boost, l_min, l_max), edge_factor);
-    return clamp(c + vec3(l_out - l_c), 0.0, 1.0);
+    vec3 e = texture(picture, clamp(pos, lo, hi)).rgb;
+    vec3 b = texture(picture, clamp(pos + vec2(0.0, -inv_tex_size.y), lo, hi)).rgb;
+    vec3 d = texture(picture, clamp(pos + vec2(-inv_tex_size.x, 0.0), lo, hi)).rgb;
+    vec3 f = texture(picture, clamp(pos + vec2( inv_tex_size.x, 0.0), lo, hi)).rgb;
+    vec3 h = texture(picture, clamp(pos + vec2(0.0,  inv_tex_size.y), lo, hi)).rgb;
+    vec3 mn = min(e, min(min(b, d), min(f, h)));
+    vec3 mx = max(e, max(max(b, d), max(f, h)));
+    vec3 contrast = mx - mn;
+    float max_contrast = max(contrast.r, max(contrast.g, contrast.b));
+    const float NOISE_FLOOR = 4.0 / 255.0;
+    float gate = smoothstep(NOISE_FLOOR, NOISE_FLOOR * 3.0, max_contrast);
+    float adapt = 1.0 - 0.35 * max_contrast;
+    vec3 avg = 0.25 * (b + d + f + h);
+    float gain = 0.65 * clamp(sharpness, 0.0, 2.0) * gate * adapt;
+    return clamp(e + (e - avg) * gain, mn, mx);
 }
 ";
 
@@ -229,7 +196,7 @@ struct Shader {
     mirror: Option<glow::UniformLocation>,
     // The uniforms of SGSR, which only SGSR programs have
     clamp_bounds: Option<glow::UniformLocation>,
-    tex_info: Option<glow::UniformLocation>,
+    inv_tex_size: Option<glow::UniformLocation>,
     sharpness: Option<glow::UniformLocation>,
 }
 
@@ -690,16 +657,14 @@ unsafe fn bind_sgsr_uniforms(
         part[0] + part[2] - half_x,
         part[1] + part[3] - half_y,
     ];
-    let info = [
-        1.0 / buffer_width,
-        1.0 / buffer_height,
-        buffer_width,
-        buffer_height,
-    ];
     // SAFETY: the caller has the context current and `shader` is already bound.
     unsafe {
         gl.uniform_4_f32_slice(shader.clamp_bounds.as_ref(), &bounds);
-        gl.uniform_4_f32_slice(shader.tex_info.as_ref(), &info);
+        gl.uniform_2_f32(
+            shader.inv_tex_size.as_ref(),
+            1.0 / buffer_width,
+            1.0 / buffer_height,
+        );
         gl.uniform_1_f32(shader.sharpness.as_ref(), sharpness);
     }
 }
@@ -727,7 +692,7 @@ impl Shader {
                 unwarp: location("unwarp"),
                 mirror: location("mirror"),
                 clamp_bounds: location("clamp_bounds"),
-                tex_info: location("tex_info"),
+                inv_tex_size: location("inv_tex_size"),
                 sharpness: location("sharpness"),
             })
         }
