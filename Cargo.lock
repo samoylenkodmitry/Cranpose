@@ -1618,6 +1618,7 @@ dependencies = [
  "cranpose-render-common",
  "cranpose-render-wgpu",
  "cranpose-shader-passes",
+ "cranpose-shader-precompile",
  "cranpose-text",
  "cranpose-ui",
  "cranpose-ui-graphics",
@@ -1690,6 +1691,15 @@ dependencies = [
 name = "cranpose-shader-passes"
 version = "0.31.0"
 dependencies = [
+ "naga",
+]
+
+[[package]]
+name = "cranpose-shader-precompile"
+version = "0.30.0"
+dependencies = [
+ "cranpose-shader-passes",
+ "cranpose-ui-graphics",
  "naga",
 ]
 

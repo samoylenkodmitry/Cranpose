@@ -1,5 +1,17 @@
 use naga::ShaderStage;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn declared_override(text: &'static str, name: &str) -> Option<&'static str> {
+    const OVERRIDE: &str = "override ";
+    text.match_indices(OVERRIDE).find_map(|(at, _)| {
+        let declared = &text[at + OVERRIDE.len()..];
+        declared
+            .strip_prefix(name)?
+            .starts_with(':')
+            .then(|| &declared[..name.len()])
+    })
+}
+
 // What a runtime shader's module tells of the shader.
 #[derive(Clone, Copy)]
 pub(super) struct ModuleFacts {
@@ -7,6 +19,45 @@ pub(super) struct ModuleFacts {
     pub(super) position_independent: bool,
     // it asks `textureDimensions` of its input texture
     pub(super) sizes_input: bool,
+}
+
+pub(super) struct RuntimeShaderModule {
+    pub(super) module: wgpu::ShaderModule,
+    pub(super) facts: ModuleFacts,
+}
+
+pub(super) fn create_runtime_shader_module(
+    device: &wgpu::Device,
+    source: &str,
+    source_hash: u64,
+    backend: wgpu::Backend,
+) -> Option<RuntimeShaderModule> {
+    #[cfg(target_arch = "wasm32")]
+    if crate::effect_renderer::framework_shader_sources().any(|wgsl| wgsl == source) {
+        return Some(RuntimeShaderModule {
+            module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("RuntimeShader Effect"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            }),
+            facts: ModuleFacts::UNKNOWN,
+        });
+    }
+    let (parsed, facts) = match validate_runtime_shader_source(source, backend) {
+        Ok(validated) => validated,
+        Err(err) => {
+            log::warn!(
+                "Disabling RuntimeShader (hash={source_hash}): {err}. Falling back to pass-through."
+            );
+            return None;
+        }
+    };
+    Some(RuntimeShaderModule {
+        module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("RuntimeShader Effect"),
+            source: validated_source(source, parsed),
+        }),
+        facts,
+    })
 }
 
 impl ModuleFacts {
@@ -26,38 +77,14 @@ pub(super) fn validate_runtime_shader_source(
     let (module, module_info, fragment) =
         validate_shader_source(source, backend, ("fullscreen_vs", "effect_fs"))?;
     let facts = ModuleFacts {
-        position_independent: fragment_position_independent(&module, &module_info, fragment),
-        sizes_input: sizes_input(&module),
+        position_independent: cranpose_shader_passes::fragment_position_independent(
+            &module,
+            &module_info,
+            fragment,
+        ),
+        sizes_input: cranpose_shader_passes::queries_input_size(&module),
     };
     Ok((module, facts))
-}
-
-// Whether any function of `module` asks the size of the input texture,
-// group 0 binding 0. Sampling a transparent input gives zero at any size:
-// its size is all a shader can tell of it. A texture handed to a function
-// as an argument may be the input.
-fn sizes_input(module: &naga::Module) -> bool {
-    let input = module.global_variables.iter().find_map(|(handle, global)| {
-        let binding = global.binding.as_ref()?;
-        (binding.group == 0 && binding.binding == 0).then_some(handle)
-    });
-    let functions = module.functions.iter().map(|(_, function)| function);
-    let entry_points = module.entry_points.iter().map(|entry| &entry.function);
-    functions.chain(entry_points).any(|function| {
-        function.expressions.iter().any(|(_, expression)| {
-            let naga::Expression::ImageQuery {
-                image,
-                query: naga::ImageQuery::Size { .. },
-            } = expression
-            else {
-                return false;
-            };
-            match function.expressions[*image] {
-                naga::Expression::GlobalVariable(global) => Some(global) == input,
-                _ => true,
-            }
-        })
-    })
 }
 
 /// The parsed `source`, what validation learned of it and the index of its
@@ -98,47 +125,6 @@ pub(super) fn validate_shader_source(
         validate_glsl_portability(&module, &module_info, fragment, ShaderStage::Fragment)?;
     }
     Ok((module, module_info, fragment_index))
-}
-
-fn is_position(binding: &Option<naga::Binding>) -> bool {
-    matches!(
-        binding,
-        Some(naga::Binding::BuiltIn(naga::BuiltIn::Position { .. }))
-    )
-}
-
-fn fragment_position_independent(
-    module: &naga::Module,
-    info: &naga::valid::ModuleInfo,
-    fragment: usize,
-) -> bool {
-    let function = &module.entry_points[fragment].function;
-    let info = info.get_entry_point(fragment);
-    function.expressions.iter().all(|(handle, expression)| {
-        let naga::Expression::FunctionArgument(index) = expression else {
-            return true;
-        };
-        let argument = &function.arguments[*index as usize];
-        if is_position(&argument.binding) {
-            return info[handle].ref_count == 0;
-        }
-        let naga::TypeInner::Struct { members, .. } = &module.types[argument.ty].inner else {
-            return true;
-        };
-        if !members.iter().any(|member| is_position(&member.binding)) {
-            return true;
-        }
-        let safe_uses = function
-            .expressions
-            .iter()
-            .filter(|(_, expression)| {
-                matches!(expression,
-                naga::Expression::AccessIndex { base, index }
-                    if *base == handle && !is_position(&members[*index as usize].binding))
-            })
-            .count();
-        safe_uses == info[handle].ref_count
-    })
 }
 
 #[cfg(any(test, feature = "backend-gles", target_arch = "wasm32"))]

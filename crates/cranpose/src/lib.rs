@@ -573,6 +573,20 @@ pub(crate) mod platform_env;
 ))]
 mod pipeline_cache_file;
 
+/// Names the Apple App Group shared between an iOS host application and its
+/// app extensions (such as a keyboard extension).
+///
+/// Call this before launching the host or keyboard so Cranpose stores its
+/// Metal binary archive and kept shader pixel cache inside the shared group
+/// container instead of each process's isolated sandbox. On non-iOS targets
+/// this is a no-op.
+pub fn set_ios_app_group(group_id: &str) {
+    #[cfg(all(feature = "ios", target_os = "ios"))]
+    pipeline_cache_file::set_ios_app_group(group_id);
+    #[cfg(not(all(feature = "ios", target_os = "ios")))]
+    let _ = group_id;
+}
+
 #[cfg(any(
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
     feature = "embed"

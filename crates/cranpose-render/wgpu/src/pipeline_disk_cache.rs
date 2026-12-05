@@ -770,6 +770,111 @@ mod quiet_clock {
 #[cfg(feature = "test-support")]
 pub use quiet_clock::QuietClock;
 
+// Precompiled bytecode and its deduplicated GPU shader module handle.
+#[derive(Clone)]
+pub(crate) struct PrecompiledJob {
+    pub(crate) precompiled: Arc<cranpose_ui_graphics::PrecompiledShader>,
+    pub(crate) module: crate::lazy_resource::LazyGpuResource<Option<wgpu::ShaderModule>>,
+}
+
+impl PrecompiledJob {
+    pub(crate) fn module(
+        &self,
+        device: &wgpu::Device,
+        backend: wgpu::Backend,
+    ) -> Option<&wgpu::ShaderModule> {
+        self.module
+            .get_or_init(backend, || {
+                create_passthrough_shader_module(device, backend, &self.precompiled)
+            })
+            .as_ref()
+    }
+}
+
+// Returns a cache key for `precompiled`'s backend-specific bytecode, or `None`
+// when `device` / `backend` cannot load it via `PASSTHROUGH_SHADERS`.
+pub(crate) fn passthrough_module_key(
+    device: &wgpu::Device,
+    backend: wgpu::Backend,
+    precompiled: &cranpose_ui_graphics::PrecompiledShader,
+) -> Option<u64> {
+    if !device
+        .features()
+        .contains(wgpu::Features::PASSTHROUGH_SHADERS)
+    {
+        return None;
+    }
+    let has_blob = match backend {
+        wgpu::Backend::Metal => precompiled
+            .metallib
+            .as_deref()
+            .is_some_and(|b| !b.is_empty()),
+        wgpu::Backend::Vulkan => precompiled
+            .spirv
+            .as_deref()
+            .is_some_and(|b| b.len() >= 20 && b.len().is_multiple_of(4)),
+        _ => false,
+    };
+    has_blob.then_some(precompiled.library_hash)
+}
+
+// Loads a build-time precompiled `.metallib` or SPIR-V module directly through
+// `PASSTHROUGH_SHADERS`, skipping runtime WGSL parsing and Naga validation.
+pub(crate) fn create_passthrough_shader_module(
+    device: &wgpu::Device,
+    backend: wgpu::Backend,
+    precompiled: &cranpose_ui_graphics::PrecompiledShader,
+) -> Option<wgpu::ShaderModule> {
+    use std::borrow::Cow;
+
+    if !device
+        .features()
+        .contains(wgpu::Features::PASSTHROUGH_SHADERS)
+    {
+        return None;
+    }
+    let started = Instant::now();
+    let desc = match backend {
+        wgpu::Backend::Metal => {
+            let bytes = precompiled.metallib.as_deref().filter(|b| !b.is_empty())?;
+            wgpu::ShaderModuleDescriptorPassthrough {
+                label: Some("RuntimeShader Precompiled MetalLib"),
+                metallib: Some(Cow::Borrowed(bytes)),
+                ..Default::default()
+            }
+        }
+        wgpu::Backend::Vulkan => {
+            let bytes = precompiled
+                .spirv
+                .as_deref()
+                .filter(|b| b.len() >= 20 && b.len().is_multiple_of(4))?;
+            let words: Vec<u32> = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&chunk| u32::from_le_bytes(chunk))
+                .collect();
+            wgpu::ShaderModuleDescriptorPassthrough {
+                label: Some("RuntimeShader Precompiled SPIR-V"),
+                spirv: Some(Cow::Owned(words)),
+                ..Default::default()
+            }
+        }
+        _ => return None,
+    };
+    // SAFETY: `precompiled` bytecode was generated and validated at build time
+    // against Cranpose's fixed RuntimeShader bind group layout.
+    #[expect(unsafe_code, reason = "wgpu passthrough loads precompiled bytecode")]
+    let module = unsafe { device.create_shader_module_passthrough(desc) };
+    log::info!(
+        "[module-precompiled] {:x} {:.1}ms on {}",
+        precompiled.library_hash,
+        started.elapsed().as_secs_f64() * 1000.0,
+        std::thread::current().name().unwrap_or("unnamed thread"),
+    );
+    Some(module)
+}
+
 #[cfg(test)]
 #[path = "tests/pipeline_disk_cache_tests.rs"]
 mod tests;

@@ -4,8 +4,10 @@
 //! variables. The renderer runs them on each native pipeline's stages, and
 //! the web build on the stages a WebGL page's first screen compiles.
 
+mod facts;
 mod flatten;
 mod fold;
 
+pub use facts::{fragment_position_independent, queries_input_size};
 pub use flatten::{Unsupported, flatten};
 pub use fold::fold;

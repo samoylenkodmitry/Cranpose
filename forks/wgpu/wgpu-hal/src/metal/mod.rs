@@ -47,7 +47,8 @@ use objc2::{
 use objc2_foundation::ns_string;
 use objc2_metal::{
     MTLAccelerationStructure, MTLAccelerationStructureCommandEncoder, MTLArgumentBuffersTier,
-    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandQueue,
+    MTLBinaryArchive, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus,
+    MTLCommandQueue,
     MTLComputeCommandEncoder, MTLComputePipelineState, MTLCounterSampleBuffer, MTLCullMode,
     MTLDepthClipMode, MTLDepthStencilState, MTLDevice, MTLDrawable, MTLIndexType,
     MTLLanguageVersion, MTLLibrary, MTLPrimitiveType, MTLReadWriteTextureTier,
@@ -1409,10 +1410,34 @@ impl crate::DynCommandBuffer for CommandBuffer {}
 unsafe impl Send for CommandBuffer {}
 unsafe impl Sync for CommandBuffer {}
 
-#[derive(Debug)]
-pub struct PipelineCache;
+pub struct PipelineCache {
+    raw: Option<Retained<ProtocolObject<dyn MTLBinaryArchive>>>,
+    lock: Mutex<()>,
+    dirty: atomic::AtomicBool,
+    loaded_bytes: Option<Vec<u8>>,
+    backing_file: Option<std::path::PathBuf>,
+}
+
+impl Drop for PipelineCache {
+    fn drop(&mut self) {
+        self.raw = None;
+        if let Some(path) = self.backing_file.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+impl fmt::Debug for PipelineCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PipelineCache")
+            .field("active", &self.raw.is_some())
+            .finish()
+    }
+}
 
 impl crate::DynPipelineCache for PipelineCache {}
+unsafe impl Send for PipelineCache {}
+unsafe impl Sync for PipelineCache {}
 
 #[derive(Debug)]
 pub struct AccelerationStructure {

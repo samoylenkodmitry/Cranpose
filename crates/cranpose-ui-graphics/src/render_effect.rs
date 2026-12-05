@@ -82,6 +82,7 @@ pub struct RuntimeShader {
     preserves_transparency: bool,
     domains: Option<Box<ShaderDomains>>,
     placeholder: Option<ShaderPlaceholder>,
+    precompiled: Option<Arc<crate::PrecompiledShader>>,
 }
 
 /// What a renderer draws in place of a shader's effect while the shader's
@@ -386,7 +387,26 @@ impl RuntimeShader {
             preserves_transparency: false,
             domains: None,
             placeholder: None,
+            precompiled: None,
         }
+    }
+
+    /// Creates a shader backed purely by build-time precompiled bytecode under
+    /// a deterministic `source_hash` (with empty WGSL fallback text).
+    pub fn from_precompiled(source_hash: u64, precompiled: crate::PrecompiledShader) -> Self {
+        Self::with_source(Arc::from(""), source_hash).with_precompiled(precompiled)
+    }
+
+    /// Attaches build-time precompiled bytecode and static analysis facts.
+    pub fn with_precompiled(mut self, precompiled: crate::PrecompiledShader) -> Self {
+        self.position_independent |= precompiled.position_independent;
+        self.precompiled = Some(Arc::new(precompiled));
+        self
+    }
+
+    /// Precompiled backend bytecode and facts attached to this shader, if any.
+    pub fn precompiled(&self) -> Option<&Arc<crate::PrecompiledShader>> {
+        self.precompiled.as_ref()
     }
 
     fn specialization(&self) -> &ShaderSpecialization {

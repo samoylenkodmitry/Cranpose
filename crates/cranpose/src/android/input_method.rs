@@ -49,6 +49,13 @@ impl KeyboardWindow for AndroidWindow {
     }
 
     fn device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), AndroidSurfaceError> {
+        // Align the IME's Vulkan pipeline cache path with the main activity and
+        // `CranposePipelines` (`MY_PACKAGE_REPLACED`) so compiled pipelines are
+        // shared across the activity, update receiver, and keyboard service.
+        if let Ok(directories) = cranpose_services::application_directories() {
+            super::keep_pipeline_cache_in(&directories.data);
+            super::name_pipeline_cache_file(&adapter.get_info());
+        }
         Ok(super::device::request_device(adapter)?)
     }
 

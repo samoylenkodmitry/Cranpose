@@ -61,8 +61,8 @@ impl Stages<'_> {
 // override constants both read.
 #[derive(Clone, Copy)]
 pub(crate) struct StripStages<'a> {
-    pub(crate) vertex: (&'a wgpu::ShaderModule, &'static str),
-    pub(crate) fragment: (&'a wgpu::ShaderModule, &'static str),
+    pub(crate) vertex: (&'a wgpu::ShaderModule, &'a str),
+    pub(crate) fragment: (&'a wgpu::ShaderModule, &'a str),
     pub(crate) constants: &'a [(&'a str, f64)],
 }
 

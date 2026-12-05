@@ -29,8 +29,10 @@ public final class CranposePipelines extends BroadcastReceiver {
         new Thread(
                         () -> {
                             try {
-                                CranposeActivity.loadNativeLibrary(
-                                        app, new ComponentName(app, CranposeActivity.class));
+                                if (!CranposeProcess.start(app)) {
+                                    CranposeActivity.loadNativeLibrary(
+                                            app, new ComponentName(app, CranposeActivity.class));
+                                }
                                 nativePrepareAfterUpdate(dataDir);
                             } catch (UnsatisfiedLinkError error) {
                                 android.util.Log.w(

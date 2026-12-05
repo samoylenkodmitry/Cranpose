@@ -5,7 +5,9 @@ use std::{
     sync::Arc,
 };
 
-use cranpose_ui_graphics::{DrawSpecialization, FxHashMap, FxHashSet, RuntimeShader};
+use cranpose_ui_graphics::{
+    DrawSpecialization, FxHashMap, FxHashSet, PrecompiledShader, RuntimeShader,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use cranpose_ui_graphics::{runtime_shader_overrides_hash, runtime_shader_source_hash};
 
@@ -66,14 +68,9 @@ impl PipelineKey {
 
 struct ShaderSource {
     text: Arc<str>,
-    // The module the source's builds share. Where pipelines let their
-    // modules go, the cache lets it go at the end of the frame that made
-    // it. The jobs queued with it keep it until they are done.
+    precompiled: Option<Arc<PrecompiledShader>>,
     module: LazyGpuResource<Option<RuntimeShaderModule>>,
-    // What the module tells of the shader, once a draw asked or the module
-    // went: the module goes, the facts stay.
     facts: Option<ModuleFacts>,
-    // Whether a warm-up asked for the module to be made ahead of it.
     #[cfg(target_arch = "wasm32")]
     module_ahead: bool,
 }
@@ -82,8 +79,25 @@ impl ShaderSource {
     fn new(text: &str) -> Self {
         Self {
             text: Arc::from(text),
+            precompiled: None,
             module: LazyGpuResource::new(MODULE_LABEL),
             facts: None,
+            #[cfg(target_arch = "wasm32")]
+            module_ahead: false,
+        }
+    }
+
+    fn from_shader(shader: &RuntimeShader) -> Self {
+        let precompiled = shader.precompiled().cloned();
+        let facts = precompiled.as_ref().map(|pre| ModuleFacts {
+            position_independent: pre.position_independent,
+            sizes_input: pre.sizes_input,
+        });
+        Self {
+            text: Arc::from(shader.source()),
+            precompiled,
+            module: LazyGpuResource::new(MODULE_LABEL),
+            facts,
             #[cfg(target_arch = "wasm32")]
             module_ahead: false,
         }
@@ -97,11 +111,6 @@ const MODULE_LABEL: &str = "runtime-shader module";
 // naga IR for nothing, a megabyte or more for a large shader.
 fn pipelines_drop_modules(backend: wgpu::Backend) -> bool {
     matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Metal)
-}
-
-struct RuntimeShaderModule {
-    module: wgpu::ShaderModule,
-    facts: ModuleFacts,
 }
 
 #[derive(Clone)]
@@ -143,6 +152,7 @@ struct PipelineJob {
     source: Arc<str>,
     key: PipelineKey,
     module: LazyGpuResource<Option<RuntimeShaderModule>>,
+    precompiled: Option<crate::pipeline_disk_cache::PrecompiledJob>,
     constants: Vec<(&'static str, f64)>,
 }
 
@@ -153,8 +163,44 @@ impl PipelineJob {
             source,
             key,
             module,
+            precompiled,
             constants,
         } = self;
+        let label = format!(
+            "runtime-shader source={:016x} overrides={:016x} forced={:016x} constants={}",
+            key.source,
+            key.overrides,
+            key.forced,
+            constants.len(),
+        );
+        let color = wgpu::ColorTargetState {
+            format: factory.format,
+            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        };
+        if constants.is_empty()
+            && let Some(pre) = precompiled
+            && let Some(raw_module) = pre.module(&factory.device, factory.backend)
+        {
+            #[cfg(test)]
+            factory.counters.pipelines.fetch_add(1, Relaxed);
+            return Some(crate::shared_shader::create_fullscreen_strip_pipeline(
+                &factory.device,
+                factory.pipeline_cache.as_ref(),
+                &label,
+                "RuntimeShader Effect Pipeline",
+                &factory.layout,
+                crate::shared_shader::StripStages {
+                    vertex: (raw_module, pre.precompiled.vertex_entry.as_ref()),
+                    fragment: (raw_module, pre.precompiled.fragment_entry.as_ref()),
+                    constants: &[],
+                },
+                (color, None),
+            ));
+        }
+        if source.is_empty() {
+            return None;
+        }
         let module = module
             .get_or_init(factory.backend, || factory.module(&source, key.source))
             .as_ref()?;
@@ -163,14 +209,7 @@ impl PipelineJob {
         Some(crate::shared_shader::create_fullscreen_strip_pipeline(
             &factory.device,
             factory.pipeline_cache.as_ref(),
-            &format!(
-                "runtime-shader source={:016x} \
-                 overrides={:016x} forced={:016x} constants={}",
-                key.source,
-                key.overrides,
-                key.forced,
-                constants.len(),
-            ),
+            &label,
             "RuntimeShader Effect Pipeline",
             &factory.layout,
             crate::shared_shader::StripStages {
@@ -178,14 +217,7 @@ impl PipelineJob {
                 fragment: (&module.module, "effect_fs"),
                 constants: &constants,
             },
-            (
-                wgpu::ColorTargetState {
-                    format: factory.format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                },
-                None,
-            ),
+            (color, None),
         ))
     }
 }
@@ -200,6 +232,7 @@ pub(crate) struct ShaderPipelineCache {
     factory: PipelineFactory,
     compiler: PipelineCompiler,
     sources: FxHashMap<u64, ShaderSource>,
+    precompiled_modules: FxHashMap<u64, LazyGpuResource<Option<wgpu::ShaderModule>>>,
     pipelines: FxHashMap<PipelineKey, LazyGpuResource<Option<wgpu::RenderPipeline>>>,
     /// Pipelines a frame has asked for, queued on the demanded lane even
     /// when a warm-up of theirs already waits on the other.
@@ -253,6 +286,7 @@ impl ShaderPipelineCache {
             },
             compiler,
             sources: FxHashMap::default(),
+            precompiled_modules: FxHashMap::default(),
             pipelines: FxHashMap::default(),
             demanded: FxHashSet::default(),
             forced: Vec::new(),
@@ -318,9 +352,19 @@ impl ShaderPipelineCache {
         specialization: DrawSpecialization<'_>,
         key: PipelineKey,
     ) -> PipelineJob {
-        self.sources
+        let entry = self
+            .sources
             .entry(key.source)
-            .or_insert_with(|| ShaderSource::new(shader.source()));
+            .or_insert_with(|| ShaderSource::from_shader(shader));
+        if entry.precompiled.is_none()
+            && let Some(pre) = shader.precompiled()
+        {
+            entry.precompiled = Some(Arc::clone(pre));
+            entry.facts.get_or_insert(ModuleFacts {
+                position_independent: pre.position_independent,
+                sizes_input: pre.sizes_input,
+            });
+        }
         let constants = if key.overrides == 0 {
             Vec::new()
         } else {
@@ -329,21 +373,48 @@ impl ShaderPipelineCache {
         self.source_job(key, constants)
     }
 
-    /// The job building `key` from its registered source with `constants`,
-    /// the overrides the key's hash names.
+    // The job building `key` from its registered source with `constants`,
+    // the overrides the key's hash names.
     fn source_job(
         &mut self,
         key: PipelineKey,
         mut constants: Vec<(&'static str, f64)>,
     ) -> PipelineJob {
         self.note_module_out(key.source);
-        let source = &self.sources[&key.source];
-        Self::force_declared_flags(&self.forced, &source.text, &mut constants);
+        let (text, module, precompiled_ref) = {
+            let source = &self.sources[&key.source];
+            Self::force_declared_flags(&self.forced, &source.text, &mut constants);
+            (
+                Arc::clone(&source.text),
+                source.module.clone(),
+                source.precompiled.clone(),
+            )
+        };
+        let precompiled = if constants.is_empty()
+            && let Some(pre) = precompiled_ref
+            && let Some(lib_key) = crate::pipeline_disk_cache::passthrough_module_key(
+                &self.factory.device,
+                self.factory.backend,
+                &pre,
+            ) {
+            let shared = self
+                .precompiled_modules
+                .entry(lib_key)
+                .or_insert_with(|| LazyGpuResource::new("runtime-shader precompiled"))
+                .clone();
+            Some(crate::pipeline_disk_cache::PrecompiledJob {
+                precompiled: pre,
+                module: shared,
+            })
+        } else {
+            None
+        };
         PipelineJob {
             factory: self.factory.clone(),
-            source: Arc::clone(&source.text),
+            source: text,
             key,
-            module: source.module.clone(),
+            module,
+            precompiled,
             constants,
         }
     }
@@ -360,11 +431,17 @@ impl ShaderPipelineCache {
     }
 
     fn facts(&mut self, shader: &RuntimeShader) -> ModuleFacts {
+        if let Some(pre) = shader.precompiled() {
+            return ModuleFacts {
+                position_independent: pre.position_independent,
+                sizes_input: pre.sizes_input,
+            };
+        }
         let hash = shader.source_hash();
         let source = self
             .sources
             .entry(hash)
-            .or_insert_with(|| ShaderSource::new(shader.source()));
+            .or_insert_with(|| ShaderSource::from_shader(shader));
         if let Some(known) = source.facts {
             return known;
         }
@@ -901,7 +978,7 @@ fn recorded_key(
     let constants = record
         .constants
         .iter()
-        .map(|(name, value)| Some((declared_override(text, name)?, *value)))
+        .map(|(name, value)| Some((validation::declared_override(text, name)?, *value)))
         .collect::<Option<Vec<_>>>()?;
     let key = PipelineKey {
         source: record.source,
@@ -911,63 +988,13 @@ fn recorded_key(
     Some((key, constants))
 }
 
-/// `name` as the `override` declaration in `text` spells it.
-#[cfg(not(target_arch = "wasm32"))]
-fn declared_override(text: &'static str, name: &str) -> Option<&'static str> {
-    const OVERRIDE: &str = "override ";
-    text.match_indices(OVERRIDE).find_map(|(at, _)| {
-        let declared = &text[at + OVERRIDE.len()..];
-        declared
-            .strip_prefix(name)?
-            .starts_with(':')
-            .then(|| &declared[..name.len()])
-    })
-}
-
-fn create_runtime_shader_module(
-    device: &wgpu::Device,
-    source: &str,
-    source_hash: u64,
-    backend: wgpu::Backend,
-) -> Option<RuntimeShaderModule> {
-    // The framework's own shaders take no validation on the page: their tests
-    // validate them for every backend, and the page's naga took ~100 ms of a
-    // Galaxy Tab S7+'s first glass on WebGPU, where the browser parses the
-    // WGSL again itself. Each one declares its position independence where it
-    // is built, so the analysis is not needed for them either.
-    #[cfg(target_arch = "wasm32")]
-    if crate::effect_renderer::framework_shader_sources().any(|wgsl| wgsl == source) {
-        return Some(RuntimeShaderModule {
-            module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("RuntimeShader Effect"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            }),
-            facts: ModuleFacts::UNKNOWN,
-        });
-    }
-    let (parsed, facts) = match validate_runtime_shader_source(source, backend) {
-        Ok(validated) => validated,
-        Err(err) => {
-            log::warn!(
-                "Disabling RuntimeShader (hash={source_hash}): {err}. Falling back to pass-through."
-            );
-            return None;
-        }
-    };
-    Some(RuntimeShaderModule {
-        module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("RuntimeShader Effect"),
-            source: validated_source(source, parsed),
-        }),
-        facts,
-    })
-}
-
 mod validation;
+#[cfg(test)]
+use validation::validate_runtime_shader_source;
 pub(crate) use validation::{
     BuiltAppShader, create_shaded_shader_module, create_volume_shader_module,
 };
-use validation::{ModuleFacts, validate_runtime_shader_source, validated_source};
+use validation::{ModuleFacts, RuntimeShaderModule, create_runtime_shader_module};
 
 #[cfg(test)]
 #[path = "tests/shader_cache_tests.rs"]

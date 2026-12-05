@@ -1228,6 +1228,10 @@ impl super::CapabilitiesQuery {
         features.set(F::TEXTURE_COMPRESSION_ETC2, self.format_eac_etc);
 
         features.set(F::DEPTH_CLIP_CONTROL, self.supports_depth_clip_control);
+        features.set(
+            F::PIPELINE_CACHE,
+            available!(macos = 11.0, ios = 14.0, tvos = 14.0, visionos = 1.0),
+        );
         features.set(F::PRIMITIVE_INDEX, self.supports_shader_primitive_index);
 
         features.set(

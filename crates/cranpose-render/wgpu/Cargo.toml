@@ -44,6 +44,7 @@ test-support = []
 
 [dependencies]
 cranpose-render-common = { workspace = true, features = ["window-damage"] }
+cranpose-shader-passes = { workspace = true }
 cranpose-ui-graphics = { workspace = true }
 cranpose-ui = { workspace = true }
 cranpose-text = { workspace = true }
@@ -54,10 +55,6 @@ naga = { version = "30.0.2", features = ["wgsl-in"] }
 thiserror = "2.0.21"
 web-time = { workspace = true }
 smallvec = "1.16.5"
-
-# Native pipelines take their stages specialized, folded and flattened.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-cranpose-shader-passes = { workspace = true }
 
 # Every target takes Cranpose's fork of wgpu (`wgpu` in the workspace,
 # forks/README.md), whose library is also `wgpu`, with its backends.
@@ -183,6 +180,7 @@ stats_alloc = "0.1.10"
 # `gles_lowering` tests run on every host.
 wgpu-hal = { package = "cranpose-wgpu-hal", path = "../../../forks/wgpu/wgpu-hal" }
 cranpose-foundation = { workspace = true }
+cranpose-shader-precompile = { workspace = true }
 # The tests count the shader modules a device holds.
 wgpu = { workspace = true, features = ["counters"] }
 

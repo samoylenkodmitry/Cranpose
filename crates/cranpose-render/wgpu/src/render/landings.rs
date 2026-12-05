@@ -112,6 +112,7 @@ impl GpuRenderer {
         if let Some(records) = self.pipelines.recent_after_update.take() {
             self.warm_recent(&records);
         }
+        self.warm_requested_shaders();
         self.pipelines.compiling()
     }
 

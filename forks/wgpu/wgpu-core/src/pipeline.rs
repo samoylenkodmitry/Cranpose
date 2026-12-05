@@ -106,7 +106,9 @@ impl ShaderModule {
             }
             ShaderMetaData::Passthrough(ref interface) => {
                 if let Some(ep) = entry_point {
-                    if interface.entry_point_names.contains(ep) {
+                    if interface.entry_point_names.is_empty()
+                        || interface.entry_point_names.contains(ep)
+                    {
                         Ok(ep.to_owned())
                     } else {
                         Err(validation::StageError::MissingEntryPoint(ep.to_owned()))
