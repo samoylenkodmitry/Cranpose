@@ -282,11 +282,29 @@ pub(crate) enum Alpha {
     Premultiplied,
 }
 
+// Which row of a projection layer's swapchain images holds the top of the picture.
+// OpenGL-rendered layers (`ExternalTexture` with `FLIP_ROWS`, wgpu projection volumes) write
+// bottom-up so the runtime needs no flip; Android surface swapchains produced by MediaCodec
+// write top-down and need `XR_FB_composition_layer_image_layout` (`VERTICAL_FLIP`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowOrigin {
+    BottomUp,
+    #[cfg_attr(
+        not(target_os = "android"),
+        expect(
+            dead_code,
+            reason = "only Android direct surface projection layers carry top-down pictures"
+        )
+    )]
+    TopDown,
+}
+
 // A layer that shows the pictures that were rendered for both eyes, from the head poses that
 // they were rendered for. The compositor moves them to the head's newer pose.
 pub(crate) struct ProjectionLayer<'a> {
     pub(crate) eyes: [ProjectionEye<'a>; 2],
     pub(crate) alpha: Alpha,
+    pub(crate) origin: RowOrigin,
 }
 
 // The structs of a projection layer's views and of their depth, which the layer's `views` pointer
@@ -296,6 +314,7 @@ pub(crate) struct RawProjection {
     pub(crate) views: [xr::sys::CompositionLayerProjectionView; 2],
     pub(crate) depths: [Option<xr::sys::CompositionLayerDepthInfoKHR>; 2],
     pub(crate) space_warp: [Option<xr::sys::CompositionLayerSpaceWarpInfoFB>; 2],
+    pub(crate) origin: RowOrigin,
 }
 
 impl ProjectionLayer<'_> {
@@ -319,6 +338,7 @@ impl ProjectionLayer<'_> {
             views: self.eyes.each_ref().map(ProjectionEye::to_raw),
             depths: self.eyes.each_ref().map(ProjectionEye::depth_to_raw),
             space_warp: self.eyes.each_ref().map(ProjectionEye::space_warp_to_raw),
+            origin: self.origin,
         }
     }
 }

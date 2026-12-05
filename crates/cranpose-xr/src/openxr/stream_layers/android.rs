@@ -19,7 +19,7 @@ use crate::{
     openxr::{
         external_texture::{ExternalTexture, Pass, Target},
         graphics::{Api, Graphics},
-        session::{Alpha, EyeSpaceWarp, ProjectionEye, ProjectionLayer, XrSession},
+        session::{Alpha, EyeSpaceWarp, ProjectionEye, ProjectionLayer, RowOrigin, XrSession},
         space_warp_pass::{
             DEPTH_FORMATS, MOTION_VECTOR_FORMAT, MotionPass, MotionTarget, SpaceWarpPass,
         },
@@ -264,6 +264,7 @@ impl Stream {
         };
         (left.shown && right.shown).then(|| ProjectionLayer {
             alpha: Alpha::Ignored,
+            origin: RowOrigin::BottomUp,
             eyes: [
                 projection_eye(left, &views.left, sw[0]),
                 projection_eye(right, &views.right, sw[1]),
