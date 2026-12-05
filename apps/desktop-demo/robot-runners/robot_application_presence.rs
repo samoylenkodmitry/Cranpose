@@ -23,6 +23,8 @@ use crate::{robot_exit, robot_launch};
 static DRIVEN_TO_THE_END: AtomicBool = AtomicBool::new(false);
 // How many times the window has presented a frame after being opened.
 static OPENED: AtomicU32 = AtomicU32::new(0);
+// Whether the composition declares the window.
+static DECLARED: AtomicBool = AtomicBool::new(false);
 
 fn choose(robot: &cranpose::Robot, label: &str) {
     if let Err(error) = robot.choose_tray_menu_item(&[label]) {
@@ -49,6 +51,13 @@ pub(crate) fn main() -> ExitCode {
             robot_exit::arm_timeout(60);
             wait_until_opened(&robot, 1);
             choose(&robot, "Hide");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while DECLARED.load(Ordering::Relaxed) {
+                if Instant::now() > deadline {
+                    robot_exit::fail(&robot, "Hide never took the window away");
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
             for _ in 0..3 {
                 if let Err(error) = robot.wait_for_idle() {
                     robot_exit::fail(&robot, &format!("the app ended with no window: {error}"));
@@ -64,7 +73,9 @@ pub(crate) fn main() -> ExitCode {
         .try_run(|| {
             let shown = remember(|| mutableStateOf(true)).with(|state| *state);
             let times = remember(|| mutableStateOf(1u32)).with(|state| *state);
-            if shown.get() {
+            let declared = shown.get();
+            SideEffect(move || DECLARED.store(declared, Ordering::Relaxed));
+            if declared {
                 let state = rememberWindowState(300.0, 120.0);
                 let presented = state.presented();
                 let opened = times.get();
