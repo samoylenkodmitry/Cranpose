@@ -79,7 +79,7 @@ void main() {
         float c0 = sw_luma(texture(curr_pic, map_uv(curr_view)).rgb);
         float p_base = sw_luma(texture(prev_pic, map_uv(prev_view)).rgb);
         for (int iter = 0; iter < 2; ++iter) {
-            vec2 step_uv = (iter == 0) ? (3.0 * flow_step) : flow_step;
+            vec2 step_uv = (iter == 0) ? (4.0 * flow_step) : flow_step;
             vec2 pv = clamp(prev_view - delta_view, vec2(0.01), vec2(0.99));
             vec2 dx = vec2(step_uv.x, 0.0);
             vec2 dy = vec2(0.0, step_uv.y);
@@ -108,8 +108,8 @@ void main() {
             float ixu = 0.5 * (pru - plu), iyu = 0.5 * (p00 - pu2), bu = p0u - cu;
             float ixd = 0.5 * (prd - pld), iyd = 0.5 * (pd2 - p00), bd = p0d - cd;
 
-            float sxx = 0.02 + ix0 * ix0 + ixl * ixl + ixr * ixr + ixu * ixu + ixd * ixd;
-            float syy = 0.02 + iy0 * iy0 + iyl * iyl + iyr * iyr + iyu * iyu + iyd * iyd;
+            float sxx = 0.004 + ix0 * ix0 + ixl * ixl + ixr * ixr + ixu * ixu + ixd * ixd;
+            float syy = 0.004 + iy0 * iy0 + iyl * iyl + iyr * iyr + iyu * iyu + iyd * iyd;
             float sxy = ix0 * iy0 + ixl * iyl + ixr * iyr + ixu * iyu + ixd * iyd;
             float sxt = ix0 * b0 + ixl * bl + ixr * br + ixu * bu + ixd * bd;
             float syt = iy0 * b0 + iyl * bl + iyr * br + iyu * bu + iyd * bd;
@@ -117,14 +117,14 @@ void main() {
             float det = sxx * syy - sxy * sxy;
             if (det > 1e-5) {
                 vec2 step_px = vec2(syy * sxt - sxy * syt, sxx * syt - sxy * sxt) / det;
-                vec2 inc = clamp(step_px, vec2(-1.5), vec2(1.5)) * step_uv;
-                delta_view = clamp(delta_view + inc, vec2(-0.10), vec2(0.10));
+                vec2 inc = clamp(step_px, vec2(-2.0), vec2(2.0)) * step_uv;
+                delta_view = clamp(delta_view + inc, vec2(-0.15), vec2(0.15));
             }
         }
         float p_warped = sw_luma(texture(prev_pic, map_uv(clamp(prev_view - delta_view, vec2(0.01), vec2(0.99)))).rgb);
         float err_base = abs(p_base - c0);
         float err_warped = abs(p_warped - c0);
-        if (err_warped > err_base + 0.01) {
+        if (err_warped > err_base + 0.005) {
             delta_view = vec2(0.0);
         }
     }
