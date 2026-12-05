@@ -14,7 +14,7 @@ use crate::{
     },
     native_window::{
         NativeWindowEvents, NativeWindowOptions, NativeWindowPositionOrigin, NativeWindowRequest,
-        NativeWindowRootHandle, WindowFocus, WindowState,
+        NativeWindowRootHandle, WindowFocus, WindowLevel, WindowState,
     },
 };
 
@@ -106,7 +106,7 @@ pub(crate) fn window_spec(surface: SurfaceId, options: &NativeWindowOptions) -> 
         (options.decorations, WINDOW_DECORATED),
         (options.transparent, WINDOW_TRANSPARENT),
         (options.resizable, WINDOW_RESIZABLE),
-        (options.always_on_top, WINDOW_ALWAYS_ON_TOP),
+        (options.level != WindowLevel::Normal, WINDOW_ALWAYS_ON_TOP),
         (options.shadow, WINDOW_SHADOW),
         (options.focus != WindowFocus::Never, WINDOW_TAKES_FOCUS),
     ]

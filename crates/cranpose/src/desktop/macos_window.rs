@@ -2,7 +2,10 @@
 #![expect(unsafe_code, reason = "Objective-C messages to AppKit")]
 
 use objc2::rc::Retained;
-use objc2_app_kit::{NSView, NSWindow, NSWindowAnimationBehavior};
+use objc2_app_kit::{
+    NSScreenSaverWindowLevel, NSView, NSWindow, NSWindowAnimationBehavior,
+    NSWindowCollectionBehavior,
+};
 use objc2_quartz_core::CATransaction;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
@@ -78,4 +81,25 @@ fn set_visible_without_open_animation(ns_window: &NSWindow, window: &dyn Window)
     ns_window.setAnimationBehavior(NSWindowAnimationBehavior::None);
     window.set_visible(true);
     ns_window.setAnimationBehavior(behavior);
+}
+
+// Gives `window` what winit leaves out of `level`: an overlay goes above
+// every other window, the menu bar and the Dock included, on every space
+// and over full-screen spaces, out of the window cycle. Any other level
+// keeps the default collection behavior at the level winit gave it.
+pub(crate) fn set_level(window: &dyn Window, level: crate::WindowLevel) {
+    let Some(ns_window) = ns_window(window) else {
+        return;
+    };
+    if level == crate::WindowLevel::Overlay {
+        ns_window.setLevel(NSScreenSaverWindowLevel);
+        ns_window.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+    } else {
+        ns_window.setCollectionBehavior(NSWindowCollectionBehavior::Default);
+    }
 }
