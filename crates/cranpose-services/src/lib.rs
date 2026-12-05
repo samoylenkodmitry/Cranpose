@@ -355,9 +355,10 @@ pub use retain::retain;
 pub use screen_capture::{
     ScreenCapture, ScreenCaptureConfig, ScreenCaptureError, ScreenCaptureEvent, ScreenCaptureKind,
     ScreenCaptureRef, ScreenCaptureState, clear_platform_screen_capture,
-    drain_screen_capture_events, publish_screen_capture_event, screen_capture_changes,
-    screen_capture_state, screen_capture_supported, set_platform_screen_capture,
-    start_screen_capture_recording, stop_screen_capture_recording, take_screen_capture_screenshot,
+    drain_screen_capture_events, publish_screen_capture_event, rememberScreenCaptureEvents,
+    screen_capture_changes, screen_capture_state, screen_capture_supported,
+    set_platform_screen_capture, start_screen_capture_recording, stop_screen_capture_recording,
+    take_screen_capture_screenshot,
 };
 pub use screens::{
     Screen, ScreenId, Screens, clear_platform_screens, screens, set_platform_screens,

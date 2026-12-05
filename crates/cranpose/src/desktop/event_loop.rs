@@ -5384,22 +5384,7 @@ pub fn try_run(
     let surface_wake = event_proxy.clone();
     super::host_surface::install(move || surface_wake.wake_up());
 
-    #[cfg(feature = "media-backend")]
-    super::media::register();
-
-    #[cfg(all(feature = "camera-desktop", target_os = "macos"))]
-    crate::apple::camera::register();
-
-    super::power::register();
-
-    #[cfg(target_os = "macos")]
-    crate::apple::network::register();
-    #[cfg(target_os = "linux")]
-    crate::linux_network::register();
-    #[cfg(target_os = "windows")]
-    super::windows_network::register();
-
-    super::bundled_assets::register();
+    super::platform_services::register();
 
     cranpose_services::set_platform_app_updater(Arc::new(
         cranpose_services::GitHubAppUpdater::new(),

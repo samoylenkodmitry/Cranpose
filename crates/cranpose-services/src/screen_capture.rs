@@ -3,19 +3,23 @@
 //!
 //! Platforms: Android uses `MediaProjection` backed by a foreground service of
 //! type `mediaProjection` in builds whose build script declares
-//! `cranpose_capabilities::Use::screen_capture()`. Every other platform reports
-//! unsupported (`screen_capture_supported()` is `false`) until a platform
-//! backend is registered with [`set_platform_screen_capture`].
+//! `cranpose_capabilities::Use::screen_capture()`. macOS 14 and later take
+//! screenshots through ScreenCaptureKit in builds with `cranpose`'s
+//! `screen-capture-desktop` feature, and leave the application's own windows
+//! out; macOS records no video yet. Every other platform reports unsupported
+//! (`screen_capture_supported()` is `false`) until a platform backend is
+//! registered with [`set_platform_screen_capture`].
 
 use std::{
     mem,
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
+use cranpose_core::{EventSender, EventStream};
 use portable_atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
-use crate::registry::ServiceRegistry;
+use crate::{registry::ServiceRegistry, screens::ScreenId};
 
 // Maximum number of unread capture events retained in the inbox.
 const MAX_PENDING_EVENTS: usize = 32;
@@ -58,6 +62,9 @@ pub struct ScreenCaptureConfig {
     pub bitrate_bps: u32,
     /// Whether the platform should capture playback audio when supported.
     pub capture_audio: bool,
+    /// The display to capture, one of [`crate::screens`]; `None` captures
+    /// the main display. Android has one display and ignores it.
+    pub screen: Option<ScreenId>,
 }
 
 impl Default for ScreenCaptureConfig {
@@ -68,6 +75,7 @@ impl Default for ScreenCaptureConfig {
             fps: 60,
             bitrate_bps: 12_000_000,
             capture_audio: true,
+            screen: None,
         }
     }
 }
@@ -137,6 +145,9 @@ static PLATFORM_SCREEN_CAPTURE: ServiceRegistry<dyn ScreenCapture> = ServiceRegi
 static SCREEN_CAPTURE_STATE: OnceLock<Mutex<ScreenCaptureState>> = OnceLock::new();
 static SCREEN_CAPTURE_EVENTS: OnceLock<Mutex<Vec<ScreenCaptureEvent>>> = OnceLock::new();
 static SCREEN_CAPTURE_CHANGES: AtomicU64 = AtomicU64::new(0);
+static SCREEN_CAPTURE_SUBSCRIBERS: Mutex<Vec<(u64, EventSender<ScreenCaptureEvent>)>> =
+    Mutex::new(Vec::new());
+static NEXT_SUBSCRIBER: AtomicU64 = AtomicU64::new(0);
 
 fn state_slot() -> &'static Mutex<ScreenCaptureState> {
     SCREEN_CAPTURE_STATE.get_or_init(|| Mutex::new(ScreenCaptureState::Idle))
@@ -232,7 +243,43 @@ pub fn publish_screen_capture_event(event: ScreenCaptureEvent) {
     if queue.len() >= MAX_PENDING_EVENTS {
         queue.remove(0);
     }
-    queue.push(event);
+    queue.push(event.clone());
     drop(queue);
     SCREEN_CAPTURE_CHANGES.fetch_add(1, Ordering::AcqRel);
+    for (_, sender) in SCREEN_CAPTURE_SUBSCRIBERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+    {
+        sender.send(event.clone());
+    }
+}
+
+/// Remembers a stream of the [`ScreenCaptureEvent`]s published while the
+/// calling composable is in the composition. A screenshot finishes on the
+/// platform's own thread; the stream hands its event to the composition and
+/// wakes an application that has gone idle. Collect it with
+/// [`cranpose_core::CollectEvents`].
+#[expect(non_snake_case, reason = "names follow Compose's casing")]
+#[track_caller]
+pub fn rememberScreenCaptureEvents() -> EventStream<ScreenCaptureEvent> {
+    cranpose_core::rememberEventStream((), |sender| {
+        let id = NEXT_SUBSCRIBER.fetch_add(1, Ordering::Relaxed);
+        SCREEN_CAPTURE_SUBSCRIBERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((id, sender));
+        Subscription(id)
+    })
+}
+
+struct Subscription(u64);
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        SCREEN_CAPTURE_SUBSCRIBERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(id, _)| *id != self.0);
+    }
 }
