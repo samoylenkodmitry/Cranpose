@@ -95,4 +95,7 @@ pub(crate) const WORKSPACE_DUPLICATE_DEBT: &[DuplicateDebt] = &[
     },
 ];
 
-pub(crate) const ALL_FEATURES_EXTRA_DUPLICATE_DEBT: &[DuplicateDebt] = &[];
+pub(crate) const ALL_FEATURES_EXTRA_DUPLICATE_DEBT: &[DuplicateDebt] = &[DuplicateDebt {
+    family: "windows-sys",
+    reason: "global-hotkey 0.11.0 (latest), behind cranpose's global-shortcuts feature, holds windows-sys ^0.59 while the workspace is on 0.61",
+}];
