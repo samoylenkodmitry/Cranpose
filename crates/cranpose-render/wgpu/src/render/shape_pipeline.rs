@@ -6,8 +6,8 @@ use cranpose_ui_graphics::{
 };
 
 use super::{
-    DEPTH_FORMAT, PassDepth, ViewportUniformParams, blend_state_for_mode,
-    create_render_pipeline_logged, supported_blend_mode,
+    DEPTH_FORMAT, PassDepth, blend_state_for_mode, create_render_pipeline_logged,
+    supported_blend_mode,
 };
 use crate::{
     ablation::ShapeAblation,
@@ -161,6 +161,10 @@ impl ShapeVariant {
     // flat values and the fragment position alone: a solid brush, undithered.
     pub(crate) fn shades_flat(self) -> bool {
         self.solid && !self.dither
+    }
+
+    pub(crate) fn is_solid(self) -> bool {
+        self.solid
     }
 
     /// The vertex and fragment entry points of this variant, for records
@@ -624,9 +628,7 @@ impl ShapePipelineKey {
         }
     }
 
-    /// The pipeline `segment` of a run at `placement` draws with. `clipped`
-    /// says the variant tests the run's clip: a turned run's, since an
-    /// unturned one's clip is its paint's scissor (see [`super::clip_scissor`]).
+    // The pipeline `segment` of a run at `placement` draws with.
     pub(crate) fn of_run(
         segment: &RecordSegment,
         placement: &crate::scene::Placement,
@@ -634,7 +636,7 @@ impl ShapePipelineKey {
         ablation: ShapeAblation,
         turns: ShapeTurns,
         (depth, clip): (PassDepth, SegmentClip),
-        viewport: ViewportUniformParams,
+        snap: ViewportSnap,
     ) -> Self {
         let blend_mode = supported_blend_mode(segment.blend);
         let laid = depth.is_on()
@@ -655,7 +657,7 @@ impl ShapePipelineKey {
                     turns == ShapeTurns::None,
                     turns == ShapeTurns::None
                         && placement.snap_anchor.is_some()
-                        && viewport.offset.iter().all(|value| value.fract() == 0.0),
+                        && snap == ViewportSnap::Whole,
                 ),
             ),
             turns,
@@ -664,6 +666,22 @@ impl ShapePipelineKey {
             } else {
                 ShapeDepth::Off
             },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ViewportSnap {
+    Whole,
+    Fractional,
+}
+
+impl ViewportSnap {
+    pub(crate) fn of(offset: [f32; 2]) -> Self {
+        if offset.iter().all(|value| value.fract() == 0.0) {
+            Self::Whole
+        } else {
+            Self::Fractional
         }
     }
 }

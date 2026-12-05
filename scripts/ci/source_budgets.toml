@@ -4,7 +4,7 @@
 
 [counts]
 too_many_arguments = 9
-private_docs = 11672
+private_docs = 11584
 for_test_fns = 38
 cranpose_env_names = 76
 source_text_checks = 324
@@ -54,14 +54,14 @@ limit = 1000
 "crates/cranpose-macros/src/branch_groups.rs" = 1193
 "crates/cranpose-render/gl-templates/src/generate.rs" = 1343
 "crates/cranpose-render/shader-passes/src/flatten.rs" = 1726
-"crates/cranpose-render/wgpu/src/draw_pass.rs" = 1200
+"crates/cranpose-render/wgpu/src/draw_pass.rs" = 1183
 "crates/cranpose-render/wgpu/src/effect_renderer.rs" = 2723
-"crates/cranpose-render/wgpu/src/frame.rs" = 4739
-"crates/cranpose-render/wgpu/src/frame_graph.rs" = 2279
+"crates/cranpose-render/wgpu/src/frame.rs" = 4737
+"crates/cranpose-render/wgpu/src/frame_graph.rs" = 2268
 "crates/cranpose-render/wgpu/src/mesh_fallback.rs" = 1189
 "crates/cranpose-render/wgpu/src/pipeline.rs" = 1092
-"crates/cranpose-render/wgpu/src/render.rs" = 2500
-"crates/cranpose-render/wgpu/src/run_store.rs" = 1386
+"crates/cranpose-render/wgpu/src/render.rs" = 2474
+"crates/cranpose-render/wgpu/src/run_store.rs" = 1351
 "crates/cranpose-services/src/http.rs" = 1348
 "crates/cranpose-testing/src/robot_helpers.rs" = 1430
 "crates/cranpose-ui-graphics/src/geometry.rs" = 1860

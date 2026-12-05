@@ -462,12 +462,20 @@ impl RendererPipelines {
     pub(crate) fn prefetch_glyph_pipelines(
         &self,
         cmds: &[GlyphDrawCmd],
+        depth_lane: (PassDepth, CompileLane),
+        awaited: &mut impl FnMut(Pending<wgpu::RenderPipeline>),
+    ) {
+        self.prefetch_glyph_quads(cmds.iter().map(GlyphDrawCmd::quads), depth_lane, awaited);
+    }
+
+    pub(crate) fn prefetch_glyph_quads(
+        &self,
+        quads: impl Iterator<Item = GlyphQuads>,
         (depth, lane): (PassDepth, CompileLane),
         awaited: &mut impl FnMut(Pending<wgpu::RenderPipeline>),
     ) {
         let mut last = None;
-        for cmd in cmds {
-            let quads = cmd.quads();
+        for quads in quads {
             if last.replace(quads) == Some(quads) {
                 continue;
             }
@@ -540,8 +548,8 @@ impl RendererPipelines {
         None
     }
 
-    // When a pass with a depth buffer or not draws its shadows through the
-    // instant pipeline, returns the pending shadow pipeline it stands in for.
+    // Returns the pending shadow pipeline when shadows draw through the instant stand-in.
+    #[inline]
     pub(crate) fn shadows_stand_in(&self, depth: PassDepth) -> Option<PendingPipeline> {
         let pipeline = &self.rrect_shadow_pipeline[depth.index()];
         let stand_in = self.instant_stand_in(depth).is_some()
@@ -594,9 +602,9 @@ impl RendererPipelines {
         }
     }
 
-    /// The glyph pipeline for a pass with a depth buffer or not, drawing
-    /// `quads`, or `None` while it compiles.
-    pub(super) fn glyph_atlas_pipeline(
+    // The glyph pipeline for `depth` and `quads`, or `None` while compiling.
+    #[inline]
+    pub(crate) fn glyph_atlas_pipeline(
         &self,
         stats: &FrameStats,
         depth: PassDepth,

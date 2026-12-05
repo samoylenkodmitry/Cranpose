@@ -6,15 +6,17 @@
 
 use std::sync::Arc;
 
+mod pixel_box;
+
 use cranpose_core::{RecordId, RecordRef, collections::growth_slack::GrowthSlack};
 use cranpose_render_common::{
     scene_store::{
-        BLUR_PIXEL_SLACK, JournalEntry, JournalRead, Reach, RecordEvent, RecordEvents, SceneStore,
-        SceneVersion,
+        JournalEntry, JournalRead, Reach, RecordEvent, RecordEvents, SceneStore, SceneVersion,
     },
     space::scene_of,
 };
 use cranpose_ui_graphics::{Point, Rect};
+use pixel_box::{PixelBox, PixelGrid};
 
 use crate::{
     collect::{LayerScene, ShownArea},
@@ -22,93 +24,12 @@ use crate::{
         Capture, Damage, DamageRects, DamageRectsPool, DamageRun, DeviceRect, OwnSake, OwnedRects,
         SharedRects, collect_captures, widen,
     },
+    retained_pass::{RetainedChunkKey, ShownChunks, ShownRecorded, ShownReset},
 };
-
-// The pixels a record's area takes in a target, whole pixels from the
-// first to past the last.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PixelBox {
-    x0: u16,
-    y0: u16,
-    x1: u16,
-    y1: u16,
-}
-
-// The pixels of a target that logical rects take: `scale` pixels a unit, a
-// `margin` of pixels past a rect all around, in a window `width` by `height`
-// pixels, clamped to 65,535.
-#[derive(Clone, Copy)]
-struct PixelGrid {
-    scale: f32,
-    margin: f32,
-    width: f32,
-    height: f32,
-}
-
-impl PixelGrid {
-    // The grid of `setting`: a pixel past a rect for filtering and
-    // snapping, and under a scale of one the blur pixels a reach leaves out.
-    fn of(setting: TargetSetting) -> Self {
-        let scale = setting.root_scale;
-        let (width, height) = setting.viewport;
-        let most = |pixels: u32| pixels.min(u32::from(u16::MAX)) as f32;
-        Self {
-            scale,
-            margin: 2.0 + BLUR_PIXEL_SLACK * (1.0 - scale).max(0.0),
-            width: most(width),
-            height: most(height),
-        }
-    }
-}
-
-impl PixelBox {
-    // The pixels of `grid` that `rect`, in logical units, may touch; `None`
-    // when it touches none.
-    fn of(rect: Rect, grid: PixelGrid) -> Option<Self> {
-        let PixelGrid {
-            scale,
-            margin,
-            width,
-            height,
-        } = grid;
-        let x0 = pixel((rect.x * scale - margin).floor(), width);
-        let y0 = pixel((rect.y * scale - margin).floor(), height);
-        let x1 = pixel(((rect.x + rect.width) * scale + margin).ceil(), width);
-        let y1 = pixel(((rect.y + rect.height) * scale + margin).ceil(), height);
-        (x0 < x1 && y0 < y1).then_some(Self { x0, y0, x1, y1 })
-    }
-
-    fn intersect(self, other: Self) -> Option<Self> {
-        let x0 = self.x0.max(other.x0);
-        let y0 = self.y0.max(other.y0);
-        let x1 = self.x1.min(other.x1);
-        let y1 = self.y1.min(other.y1);
-        (x0 < x1 && y0 < y1).then_some(Self { x0, y0, x1, y1 })
-    }
-
-    fn rect(self) -> DeviceRect {
-        DeviceRect {
-            x: f32::from(self.x0),
-            y: f32::from(self.y0),
-            width: f32::from(self.x1 - self.x0),
-            height: f32::from(self.y1 - self.y0),
-        }
-    }
-}
 
 // The area `rect` takes in the pixels of `grid`, placed at `origin`.
 fn area_at(rect: Rect, origin: Point, grid: PixelGrid) -> Area {
     PixelBox::of(rect.translate(origin.x, origin.y), grid).map_or(Area::Hidden, Area::Drawn)
-}
-
-// The pixel `value` lies at in a window `most` pixels long, clamped to it.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the value is clamped to 0..=most, and most is at most 65,535"
-)]
-fn pixel(value: f32, most: f32) -> u16 {
-    value.clamp(0.0, most) as u16
 }
 
 // How the target drew a record's subtree.
@@ -386,6 +307,7 @@ pub(crate) struct TargetState {
     // When the records' changes since the frame before are lost, the area
     // the frame before drew the root in.
     lost_root: Option<Area>,
+    shown_chunks: ShownChunks,
 }
 
 impl TargetState {
@@ -436,12 +358,20 @@ impl TargetState {
         let mut buf = self.take_cleared_damage(pool);
         self.whole = false;
         self.lost_root = None;
-        self.unknown_before = std::mem::take(&mut self.stale) || self.setting != Some(setting);
+        let prev_setting = self.setting;
+        let was_stale = std::mem::take(&mut self.stale);
+        self.unknown_before = was_stale || prev_setting != Some(setting);
         self.setting = Some(setting);
+        let mut reset = if was_stale {
+            ShownReset::Clear
+        } else {
+            ShownReset::Keep
+        };
         match store.changes_since(read) {
             // The records went or were replaced: all the root drew before
             // and draws now changes.
             JournalRead::Lost => {
+                reset = ShownReset::Clear;
                 self.lost_root = Some(
                     self.last_root
                         .and_then(|root| self.shown(root))
@@ -461,6 +391,7 @@ impl TargetState {
                 }
             }
         }
+        self.shown_chunks.begin(prev_setting, setting, reset);
         self.damage = Some(buf);
     }
 
@@ -612,10 +543,34 @@ impl TargetState {
         }
     }
 
-    /// Whether the frame records how it draws each record: a frame skipped
-    /// while frames keep changing most of the window does not.
+    // Whether the frame records how it draws each record: a frame skipped
+    // while frames keep changing most of the window does not.
     pub(crate) fn records(&self) -> bool {
         self.recording
+    }
+
+    // Whether the walk must emit `ShownRecord`s to update `self.shown`: false
+    // on a recording frame with identical setting and no scene changes since
+    // the previous recorded walk (e.g. a full-repaint retry of a still frame).
+    pub(crate) fn needs_shown(&self) -> bool {
+        self.recording
+            && (self.unknown_before || self.lost_root.is_some() || !self.changed.is_empty())
+    }
+
+    pub(crate) fn current_setting(&self) -> Option<TargetSetting> {
+        self.setting
+    }
+
+    pub(crate) fn shown_valid_for_chunk(
+        &self,
+        first: RecordRef,
+        key: RetainedChunkKey,
+        bounds: Rect,
+        setting: TargetSetting,
+    ) -> bool {
+        !self.needs_shown()
+            || (self.lost_root.is_none()
+                && self.shown_chunks.valid_for(first, key, bounds, setting))
     }
 
     /// Ends the frame whose collect drew `root`: keeps how it drew each
@@ -684,6 +639,7 @@ impl TargetState {
             self.changed = Vec::new();
             self.path = Vec::new();
             self.captures = Vec::new();
+            self.shown_chunks.clear();
         }
     }
 
@@ -719,6 +675,10 @@ impl TargetState {
                 own,
                 origin: shown.origin,
             };
+        }
+        let spans = root.map_or(&[][..], |root| &root.scene.retained_spans);
+        if !self.shown_chunks.is_empty() || !spans.is_empty() {
+            self.finish_shown_chunks(shown, spans, setting);
         }
         // By row arrays doubled to take a record; the room past a quarter
         // of their rows goes back.
@@ -758,6 +718,27 @@ impl TargetState {
         }
         self.damage = Some(buf);
         self.write_damage(setting, root, damage, pool);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_shown_chunks(
+        &mut self,
+        shown: &[crate::collect::ShownRecord],
+        spans: &[crate::retained_pass::RetainedSpan],
+        setting: TargetSetting,
+    ) {
+        if !self.shown_chunks.is_empty() {
+            for shown in shown {
+                self.shown_chunks.note_written(shown.record);
+            }
+        }
+        let recorded = if shown.is_empty() {
+            ShownRecorded::No
+        } else {
+            ShownRecorded::Yes
+        };
+        self.shown_chunks.finish(spans, setting, recorded);
     }
 
     // Writes into `damage` the frame's damage again for `root`, a later walk

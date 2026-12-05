@@ -7,7 +7,7 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use cranpose_render_common::{graph::quad_bounds, scene_store::SceneVersion};
+use cranpose_render_common::scene_store::SceneVersion;
 use cranpose_ui_graphics::{BlendMode, ImageSampling, Rect};
 use web_time::Instant;
 
@@ -26,9 +26,7 @@ use crate::{
         UploadAllocatorSpec, UploadMode, WgpuFrameGraph, WgpuFrameGraphExecutor,
     },
     frame_packet::{CancelReason, FramePacket, FrameSceneStorage, PresentOutcome, RenderReturns},
-    geometry::{
-        anchored_device_rect, canonicalize_device_coordinate, snap_delta_for_anchor, translate_quad,
-    },
+    geometry::{anchored_device_rect, canonicalize_device_coordinate, snap_delta_for_anchor},
     gpu_stats::{self, gpu_stats_enabled},
     layer_cache::LayerCache,
     lazy_resource::Pending,
@@ -248,49 +246,6 @@ fn text_raster_geometry_at(
         text_scale,
         static_text_motion,
     )
-}
-
-fn expand_rect(rect: Rect, margin_x: f32, margin_y: f32) -> Rect {
-    Rect {
-        x: rect.x - margin_x,
-        y: rect.y - margin_y,
-        width: rect.width + margin_x * 2.0,
-        height: rect.height + margin_y * 2.0,
-    }
-}
-
-fn draw_rect_is_visible_in_viewport(
-    rect: Rect,
-    clip: Option<Rect>,
-    viewport: ViewportUniformParams,
-    root_scale: f32,
-) -> bool {
-    if !root_scale.is_finite() || root_scale <= 0.0 {
-        return false;
-    }
-    rect_is_visible_in_rect(rect, clip, viewport.scene_rect(root_scale))
-}
-
-fn rect_is_visible_in_rect(rect: Rect, clip: Option<Rect>, viewport_rect: Rect) -> bool {
-    let visible_rect = match clip {
-        Some(clip) => clip.intersect(viewport_rect),
-        None => Some(viewport_rect),
-    };
-    visible_rect.is_some_and(|visible| rect.intersect(visible).is_some())
-}
-
-fn snapped_quad_bounds(quad: [[f32; 2]; 4], anchor: Option<SnapAnchor>, root_scale: f32) -> Rect {
-    let snap_delta = anchor.map_or_default(|anchor| snap_delta_for_anchor(anchor, root_scale));
-    quad_bounds(translate_quad(quad, snap_delta))
-}
-
-/// The logical rect a draw may touch: its snapped bounds within its clip,
-/// `None` when the clip leaves nothing.
-pub(crate) fn clipped_bounds(rect: Rect, clip: Option<Rect>) -> Option<Rect> {
-    match clip {
-        Some(clip) => rect.intersect(clip),
-        None => Some(rect),
-    }
 }
 
 pub(crate) fn text_draw_bounds(text: &TextDraw, root_scale: f32) -> Option<Rect> {
@@ -577,9 +532,11 @@ pub(crate) struct GpuRenderer {
     pub(crate) scene_pass: crate::scene_pass::ScenePass,
     pub(crate) depth_gate: crate::depth_gate::DepthGate,
     pub(crate) surface_atlases: crate::frame::SurfaceAtlases,
-    text: TextResources,
+    pub(crate) text: TextResources,
     pub(crate) viewport_uniforms: ViewportUniforms,
     pub(crate) run_store: RunStore,
+    pub(crate) retained_chunks: crate::retained_pass::RetainedPassCache,
+    pub(crate) retained_miss: bool,
     images: ImageTextures,
     /// How run tables and retained glyph runs reach the GPU, and whether
     /// kept layer surfaces stay in their atlas: see [`UploadMode::copy_free`].
@@ -620,6 +577,22 @@ pub fn frame_clear_color(transparent: bool) -> wgpu::Color {
     }
 }
 
+fn create_viewport_uniform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Viewport Uniform Bind Group Layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: wgpu::BufferSize::new(size_of::<Uniforms>() as u64),
+            },
+            count: None,
+        }],
+    })
+}
+
 #[expect(clippy::multiple_inherent_impl, reason = "draw passes in draw_pass")]
 impl GpuRenderer {
     pub(crate) fn new(init: crate::gpu_target::GpuRendererInit) -> Self {
@@ -636,20 +609,7 @@ impl GpuRenderer {
             RunBufferMode::for_device(&device, adapter_downlevel),
             copy_free,
         );
-        let uniform_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Viewport Uniform Bind Group Layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: wgpu::BufferSize::new(size_of::<Uniforms>() as u64),
-                    },
-                    count: None,
-                }],
-            });
+        let uniform_bind_group_layout = create_viewport_uniform_layout(&device);
         let image_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Image Texture Bind Group Layout"),
@@ -827,6 +787,8 @@ impl GpuRenderer {
             text: TextResources::new(text_glyph_atlas, copy_free),
             viewport_uniforms: ViewportUniforms::default(),
             run_store,
+            retained_chunks: crate::retained_pass::RetainedPassCache::default(),
+            retained_miss: false,
             images: ImageTextures::new(),
             copy_free,
             pass_scratch: crate::draw_pass::PassScratch::default(),
@@ -1241,14 +1203,7 @@ impl GpuRenderer {
         let render_start = Instant::now();
         #[cfg(not(target_arch = "wasm32"))]
         let builds_before = thread_builds();
-        self.warm_requested_shaders();
-        self.pipelines.shape_pipelines.begin_frame();
-        self.pipelines.recorder.begin_frame((width, height));
-        let stand_ins_at_start = self.begin_kept_frame(&packet);
-        self.viewport_uniforms.begin_frame();
-        self.run_store.begin_frame(gpu_stats_enabled());
-        self.text.begin_text_glyph_run_frame();
-        self.pass_scratch.begin_frame();
+        let stand_ins_at_start = self.begin_frame_state((width, height), &packet);
 
         let mut frame_root = self.frame_root(output, (width, height), &packet, surface_epoch);
         let plan = self.damage_of(
@@ -1265,6 +1220,7 @@ impl GpuRenderer {
         returns.target = plan.as_ref().map(|plan| plan.drawn(&packet));
         count_damage(plan.as_ref(), (width, height), &self.frame_stats);
         let repaint = plan.as_ref().map_or(&Repaint::Whole, |plan| &plan.repaint);
+        let scope = crate::retained_pass::FrameScope::of(repaint);
         let root = frame_root.target();
         let screenshot_bind_group = output_view.and_then(|_| {
             matches!(output_mode, OutputMode::Screenshot).then(|| {
@@ -1274,6 +1230,10 @@ impl GpuRenderer {
         });
         let output = frame_root.output(output_view, screenshot_bind_group.as_ref());
         let submitted = self.render_graph(submit, root, packet, repaint, returns, output);
+        if self.retained_miss {
+            self.abort_retained_miss(plan, frame_root, submit, returns);
+            return Ok(());
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.effect_renderer
             .compiler()
@@ -1292,6 +1252,7 @@ impl GpuRenderer {
         self.effect_renderer
             .merge_and_reset_debug_counters(&self.frame_stats);
         returns.held = self.keep_window(plan, &submitted, stand_ins_at_start);
+        self.end_retained_frame(scope, returns);
         let result = submitted.map(drop);
         submit.executor.reset_upload_allocators();
         self.close_frame_stats(submit);
@@ -1307,6 +1268,23 @@ impl GpuRenderer {
             returns.outcome = PresentOutcome::Presented;
         }
         result
+    }
+
+    fn begin_frame_state(
+        &mut self,
+        viewport: (u32, u32),
+        packet: &FramePacket,
+    ) -> crate::frame::StandInMark {
+        self.warm_requested_shaders();
+        self.pipelines.shape_pipelines.begin_frame();
+        self.pipelines.recorder.begin_frame(viewport);
+        let stand_ins_at_start = self.begin_kept_frame(packet);
+        self.viewport_uniforms.begin_frame();
+        self.run_store.begin_frame(gpu_stats_enabled());
+        self.text.begin_text_glyph_run_frame();
+        self.begin_retained_frame();
+        self.pass_scratch.begin_frame();
+        stand_ins_at_start
     }
 
     // Notes the sizes of the caches and pools the frame left.
@@ -1758,6 +1736,7 @@ impl GpuRenderer {
         let placement = &run.placement;
         let ablation = self.ablation.shape;
         let turns = ShapeTurns::of(viewport.transform, false);
+        let snap = ViewportSnap::of(viewport.offset);
         let scissor = clip_scissors.stored(placement, root_scale, &viewport);
         let clip = SegmentClip::of(placement, scissor.is_some());
         let start = draws.len();
@@ -1773,7 +1752,7 @@ impl GpuRenderer {
                         ablation,
                         turns,
                         (depth, clip),
-                        viewport,
+                        snap,
                     )
                 };
                 if let Some(keys) = depth_keys.as_deref_mut() {
@@ -1840,13 +1819,9 @@ impl GpuRenderer {
         self.run_store.arena_accepts(chunk, run)
     }
 
-    /// Appends `window` of `run`'s records to the open arena chunk, their
-    /// placement under `turn`, moved by `shift` and `depth_skip` places on (see
-    /// [`PlacementData::of`]), keyed for a pass whose flat and turned
-    /// records alternate often when `mixed_turns`, and the pipelines they
-    /// draw with to `pipelines`. `clip` says how its variant tests its clip:
-    /// an unturned run leaves a rect clip to its paint's scissor, never a
-    /// rounded one.
+    // Appends `window` of `run`'s records to the open arena chunk under `turn`,
+    // `shift`, and `depth_skip`, recording needed pipelines in `pipelines`.
+    // `clip` selects shader vs scissor clip testing (rounded clips stay in-shader).
     pub(crate) fn append_arena_run(
         &mut self,
         chunk: usize,
@@ -1858,15 +1833,14 @@ impl GpuRenderer {
     ) -> u32 {
         let placement = &run.placement;
         let ablation = self.ablation.shape;
-        let (viewport, depth) = (at.space.viewport, at.depth);
+        let (viewport, depth, turns, snap) = (at.space.viewport, at.depth, at.turns, at.snap);
         let turn = viewport.transform;
-        let turns = ShapeTurns::of(turn, at.mixed_turns);
         self.run_store.append_arena(
             chunk,
             run,
             window,
             (at.space.scale, turn, at.shift, depth_skip),
-            &mut |segment| {
+            |segment| {
                 let key = |depth| {
                     ShapePipelineKey::of_run(
                         segment,
@@ -1875,7 +1849,7 @@ impl GpuRenderer {
                         ablation,
                         turns,
                         (depth, clip),
-                        viewport,
+                        snap,
                     )
                 };
                 if let Some(keys) = depth_keys.as_deref_mut() {
@@ -2402,8 +2376,8 @@ mod glyph_draws;
 mod pipeline_builds;
 mod stage_telemetry;
 pub(crate) use glyph_draws::{
-    GlyphDrawCmd, GlyphInstance, GlyphInstances, TurnedGlyphs, defer_retained_glyph_runs,
-    group_glyph_kinds,
+    GlyphDrawCmd, GlyphDrawStep, GlyphDraws, GlyphInstance, GlyphInstances, GlyphQuads,
+    TurnedGlyphs, defer_retained_glyph_runs, group_glyph_kinds,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use pipeline_builds::mark_thread_off_frame;
@@ -2412,7 +2386,7 @@ use pipeline_builds::thread_builds;
 pub(crate) use pipeline_builds::{build_pipeline_logged, create_render_pipeline_logged};
 pub use pipeline_builds::{pipelines_created, pipelines_created_off_frame};
 pub(crate) use stage_telemetry::{instant_ms, should_log_wgpu_render_stage};
-use text_resources::TextResources;
+pub(crate) use text_resources::TextResources;
 pub(crate) mod admission_gate;
 mod glyph_atlas;
 mod landings;
@@ -2428,7 +2402,8 @@ mod draw_space;
 mod interior_run_draws;
 pub(crate) use interior_run_draws::interior_run_draws;
 mod image_draws;
-pub(crate) use draw_space::{ArenaPlacement, DrawSpace};
+pub(crate) use draw_space::{ArenaPlacement, DrawSpace, clipped_bounds};
+use draw_space::{draw_rect_is_visible_in_viewport, expand_rect, snapped_quad_bounds};
 mod image_textures;
 use image_textures::ImageTextures;
 mod text_glyph_cache;
@@ -2465,9 +2440,8 @@ use glyph_atlas::{
     TextGlyphAtlas, create_glyph_atlas_pipeline, glyph_atlas_uv_rect,
 };
 use glyph_draws::{
-    GLYPH_QUAD_CORNERS, GlyphDrawStep, GlyphDraws, GlyphExtent, GlyphKind, GlyphQuads, TurnedGlyph,
-    for_each_visible_glyph, glyph_cut_edges, glyph_instance_spec, glyph_rect_aligned,
-    shared_glyph_clip, turned_glyph_spec,
+    GLYPH_QUAD_CORNERS, GlyphExtent, GlyphKind, TurnedGlyph, for_each_visible_glyph,
+    glyph_cut_edges, glyph_instance_spec, glyph_rect_aligned, shared_glyph_clip, turned_glyph_spec,
 };
 use image_draws::{
     ImageBindGroups, ImageBinding, ImageUvRect, ImageVariant, create_image_pipeline,
@@ -2477,7 +2451,7 @@ use image_draws::{
 pub(crate) use shape_pipeline::ShapeVariant;
 use shape_pipeline::shape_shader_code;
 pub(crate) use shape_pipeline::{
-    LINE_KINDS, RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns,
+    LINE_KINDS, RunTier, SegmentClip, ShapeDepth, ShapePipelineKey, ShapeTurns, ViewportSnap,
     create_shape_pipeline,
 };
 use text_glyph_cache::{

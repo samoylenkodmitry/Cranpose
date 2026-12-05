@@ -41,3 +41,45 @@ fn child_is_pixel_sensitive(child: LayerRef<'_>) -> bool {
         }
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ContentMotion {
+    Still,
+    Translated,
+}
+
+impl From<bool> for ContentMotion {
+    fn from(translated: bool) -> Self {
+        if translated {
+            Self::Translated
+        } else {
+            Self::Still
+        }
+    }
+}
+
+pub(super) fn content_needs_rigid_snap(layer: LayerRef<'_>, motion: ContentMotion) -> bool {
+    let facts = layer.own_draw_facts();
+    facts.pixel_sensitive || (motion == ContentMotion::Translated && facts.drawn)
+}
+
+// The anchor a layer that starts moving its content as one translated
+// block, outside any such block, snaps that content to; `None` for any
+// other layer. The local layer is read only for such a layer.
+pub(super) fn boundary_anchor(
+    layer: LayerRef<'_>,
+    motion: ContentMotion,
+    layer_bounds: Rect,
+    local_layer: &GraphicsLayer,
+) -> Option<SnapAnchor> {
+    if motion == ContentMotion::Translated || !layer.translated_content_context() {
+        return None;
+    }
+    rigid_snap_anchor(
+        layer_bounds.translate(
+            layer.translated_content_offset().x,
+            layer.translated_content_offset().y,
+        ),
+        local_layer,
+    )
+}

@@ -1,5 +1,6 @@
 use cranpose_ui_graphics::{
     BrushRecord, GradientStopRecord, RecordTables, ShapeRecordBody, ShapeRecordCurve,
+    band_class_segments,
 };
 
 use super::{
@@ -24,6 +25,7 @@ pub(crate) struct ArenaStaging {
     pub(super) brushes: Vec<BrushRecord>,
     pub(super) stops: Vec<GradientStopRecord>,
     pub(super) placements: Vec<PlacementData>,
+    pub(super) plain_placement: Option<(u32, u32, u32)>,
     pub(super) brush_map: Vec<u32>,
     painted: Vec<GradientStopRecord>,
     pub(super) draws: Vec<RunDrawCall>,
@@ -40,6 +42,7 @@ impl ArenaStaging {
         self.brushes.clear();
         self.stops.clear();
         self.placements.clear();
+        self.plain_placement = None;
         self.draws.clear();
         self.fill = ShapeFill::default();
         self.cut.open();
@@ -79,8 +82,10 @@ impl ArenaStaging {
     }
 
     // Adds a draw of the records just laid under `placement`, then cuts what
-    // they hide of the fills laid before them.
-    pub(super) fn push_draw(
+    // they hide of the fills laid before them. Monomorphized by `FOLD` so the
+    // hot non-retained path keeps a single caller and stays inlined.
+    #[inline]
+    pub(super) fn push_draw<const FOLD: bool>(
         &mut self,
         segment: &DrawnSegment,
         placement: u32,
@@ -90,8 +95,8 @@ impl ArenaStaging {
             && last.absorb(segment)
         {
             if fill_tracking == FillTracking::On {
-                self.fill.vertices +=
-                    joined_vertices(last.band_class, segment.band_class, &segment.records);
+                let band_class = last.band_class;
+                self.record_joined_vertices(band_class, segment);
             }
         } else {
             self.draws.push(RunDrawCall::new(segment));
@@ -109,6 +114,87 @@ impl ArenaStaging {
                 (segment, first),
                 fill,
             );
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_joined_vertices(&mut self, band_class: u8, segment: &DrawnSegment) {
+        self.fill.vertices += joined_vertices(band_class, segment.band_class, &segment.records);
+    }
+
+    #[inline]
+    pub(super) fn prepare_placement<const FOLD: bool>(
+        &mut self,
+        run: &crate::scene::RunDraw,
+        (root_scale, turn, shift, skip): (f32, crate::geometry::SegmentTransform, [f32; 2], u32),
+    ) -> (u32, bool) {
+        let folded = FOLD && super::retained::can_fold_plain_run(run, turn, shift);
+        if folded {
+            return (self.plain_zero_placement(root_scale, skip), true);
+        }
+        let idx = self.placements.len() as u32;
+        let placement = PlacementData::of(&run.placement, root_scale, turn, shift);
+        self.placements.push(placement.with_depth_skip(skip));
+        let brushes = run.tables().brushes();
+        if !brushes.is_empty() {
+            self.brush_map.clear();
+            self.brush_map.resize(brushes.len(), u32::MAX);
+        }
+        (idx, false)
+    }
+
+    #[inline]
+    pub(super) fn extend_plain(
+        &mut self,
+        tables: &RecordTables,
+        range: std::ops::Range<usize>,
+        placement_index: u32,
+    ) {
+        self.bodies
+            .extend(
+                tables.shapes.bodies()[range.clone()]
+                    .iter()
+                    .map(|&body| ShapeRecordBody {
+                        placement: placement_index,
+                        ..body
+                    }),
+            );
+        self.curves
+            .extend_from_slice(&tables.shapes.curves()[range]);
+    }
+
+    #[cold]
+    pub(super) fn extend_folded(
+        &mut self,
+        tables: &RecordTables,
+        range: std::ops::Range<usize>,
+        (offset, root_scale, band_class): (cranpose_ui_graphics::Point, f32, u8),
+        (storage, fill_tracking, placement_index): (bool, FillTracking, u32),
+    ) {
+        let (ox, oy) = (offset.x, offset.y);
+        self.bodies
+            .extend(
+                tables.shapes.bodies()[range.clone()]
+                    .iter()
+                    .map(|&body| ShapeRecordBody {
+                        rect: [ox, oy, body.rect[2], body.rect[3]],
+                        placement: placement_index,
+                        ..body
+                    }),
+            );
+        self.curves
+            .extend_from_slice(&tables.shapes.curves()[range.clone()]);
+        if fill_tracking == FillTracking::On {
+            let class_segments = storage.then(|| band_class_segments(band_class));
+            for index in range {
+                self.fill.add_record(
+                    &tables.shapes.get(index).expect("recorded shape index"),
+                    offset,
+                    root_scale,
+                    class_segments,
+                );
+            }
         }
     }
 
@@ -149,5 +235,20 @@ impl ArenaStaging {
         let index = self.brushes.len() as u32;
         self.brush_map[source] = index;
         Some(index)
+    }
+
+    pub(super) fn plain_zero_placement(&mut self, root_scale: f32, skip: u32) -> u32 {
+        let scale_bits = root_scale.to_bits();
+        if let Some((s, k, idx)) = self.plain_placement
+            && s == scale_bits
+            && k == skip
+        {
+            return idx;
+        }
+        let idx = u32::try_from(self.placements.len()).expect("placement index fits u32");
+        self.placements
+            .push(PlacementData::plain_zero(root_scale, skip));
+        self.plain_placement = Some((scale_bits, skip, idx));
+        idx
     }
 }

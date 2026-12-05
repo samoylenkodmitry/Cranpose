@@ -150,6 +150,23 @@ pub(crate) fn hash_capture_ops<H: Hasher>(
                     hash_shadow(shadow, window, scale, state);
                 }
             }
+            DrawOpKind::RetainedChunk(index) => {
+                let chunk = &scene.retained_chunks[index];
+                if window.touches_logical(chunk.bounds, OP_MARGIN, scale) {
+                    6u8.hash(state);
+                    chunk.key.hash(state);
+                    hash_device_tuple(
+                        (
+                            chunk.bounds.x * scale,
+                            chunk.bounds.y * scale,
+                            chunk.bounds.width * scale,
+                            chunk.bounds.height * scale,
+                        ),
+                        window,
+                        state,
+                    );
+                }
+            }
         }
     }
 }

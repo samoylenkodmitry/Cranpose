@@ -702,6 +702,11 @@ bench-touch-scroll *args:
 bench-explainer-scroll *args:
     cargo bench -p desktop-app --bench explainer_scroll -- {{args}}
 
+# Full repaint and resize upload/draw budget on the real still wall at tier 20 (#2192).
+# Nightly runs it.
+bench-wall-full-repaint *args:
+    cargo bench -p desktop-app --bench wall_full_repaint -- {{args}}
+
 # Video playback steady-frame 0-allocation and 100-swipe vertical feed memory gate.
 test-player-memory:
     cargo test --locked --profile ci -p cranpose --features desktop,renderer-wgpu,video --test player_memory -- --nocapture

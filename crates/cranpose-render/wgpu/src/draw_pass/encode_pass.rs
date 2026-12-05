@@ -1,9 +1,13 @@
 use super::{
     Batch, PassPrep, PassScratch, PassSegment, PassTarget, RunCalls, SegmentLayout, TrackedPass,
-    batch::{PassCmds, group_glyph_batches, stage_scissor},
+    batch::{
+        PassCmds, RetainedGlyphsBatch, RetainedShapesBatch, RetainedSource, group_glyph_batches,
+        stage_scissor,
+    },
     interiors_first::takes_depth,
     mixed_turns::turns_mixed,
     pass_buffers::PassBuffers,
+    retained::PendingRetained,
     tracked_pass::DrawKind,
 };
 use crate::{
@@ -11,6 +15,7 @@ use crate::{
     lazy_resource::Pending,
     pipeline_compiler::CompileLane,
     render::{GpuRenderer, ImageSlot, PassDepth, PassFrame, RunStage},
+    retained_pass::RetainedChunk,
     run_store::RunDrawCall,
     shape_pipelines::PipelineDemand,
 };
@@ -82,6 +87,7 @@ impl GpuRenderer {
         label: &'static str,
     ) -> Result<bool, String> {
         let mut scratch = self.take_pass_scratch();
+        let stand_ins_before = self.stand_in_mark();
         let (depth, depth_keys) = self.pass_depth(segments);
         let mut prep = PassPrep::new(
             recorder,
@@ -91,6 +97,10 @@ impl GpuRenderer {
             &mut scratch,
         );
         let prepared = prep.segments(self, segments, &mut scratch);
+        if scratch.retained_miss {
+            self.abort_pass_retained_miss(prep, scratch);
+            return Ok(false);
+        }
         prep.finish(self, &mut scratch);
         let mut parts = self.draw_parts();
         parts.text.flush_glyph_uploads(&mut parts.upload);
@@ -145,16 +155,19 @@ impl GpuRenderer {
                         &mut TrackedPass::new(&mut pass, frame.size, viewport_bounds),
                         frame,
                         &batches,
-                        PassCmds {
-                            images: &scratch.images.cmds,
-                            glyphs: &scratch.glyph_cmds,
-                            arena: &scratch.arena_draws,
-                            meshes: &scratch.meshes,
-                        },
+                        PassCmds::from_scratch(&scratch),
                         &buffers,
+                        &scratch.pending_retained,
                     )
                 };
                 recorder.record_pass();
+                if !scratch.pending_retained.is_empty() {
+                    self.finish_pending_retained(
+                        &mut scratch,
+                        draw_result.is_ok(),
+                        stand_ins_before,
+                    );
+                }
                 draw_result.map(|()| true)
             }
         };
@@ -211,6 +224,12 @@ impl GpuRenderer {
                     depth_lane,
                     awaited,
                 ),
+                Batch::RetainedGlyphs(index) => self.prefetch_retained_glyphs(
+                    &scratch.retained_glyphs[*index as usize],
+                    &scratch.pending_retained,
+                    depth_lane,
+                    awaited,
+                ),
                 Batch::Shadows { .. } => {
                     self.pipelines.prefetch_shadow_pipeline(depth_lane, awaited);
                 }
@@ -228,6 +247,7 @@ impl GpuRenderer {
                 ),
                 Batch::StoreRun { .. }
                 | Batch::Arena { .. }
+                | Batch::RetainedShapes(_)
                 | Batch::Shader(_)
                 | Batch::Instant(_) => {}
             }
@@ -256,6 +276,99 @@ impl GpuRenderer {
         self.depth_gate.waited_for(awaited);
     }
 
+    #[cold]
+    #[inline(never)]
+    fn abort_pass_retained_miss<C: FrameCommandRecorder>(
+        &mut self,
+        prep: PassPrep<'_, '_, C>,
+        mut scratch: PassScratch,
+    ) {
+        self.retained_miss = true;
+        scratch.arena_draws = prep.arena_draws;
+        scratch.meshes = prep.meshes;
+        scratch.pipelines = prep.pipelines;
+        scratch.held = prep.held;
+        drop(prep.batches);
+        self.pass_scratch = scratch;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_pending_retained(
+        &mut self,
+        scratch: &mut PassScratch,
+        drawn_ok: bool,
+        stand_ins_before: crate::frame::StandInMark,
+    ) {
+        if drawn_ok && !self.frame_stats.drew_stand_in() && self.stand_in_mark() == stand_ins_before
+        {
+            for pending in scratch.pending_retained.drain(..) {
+                if pending.cacheable {
+                    self.retained_chunks.insert(pending.key, pending.chunk);
+                }
+            }
+        } else {
+            scratch.pending_retained.clear();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn prefetch_retained_glyphs(
+        &self,
+        batch: &RetainedGlyphsBatch,
+        pending: &[PendingRetained],
+        depth_lane: (PassDepth, CompileLane),
+        awaited: &mut impl FnMut(Pending<wgpu::RenderPipeline>),
+    ) {
+        if let Some(chunk) = self.resolve_retained(batch.source, pending) {
+            self.pipelines.prefetch_glyph_quads(
+                chunk.glyph_draws[batch.draws.clone()]
+                    .iter()
+                    .map(|draw| draw.quads),
+                depth_lane,
+                awaited,
+            );
+        }
+    }
+
+    fn resolve_retained<'r>(
+        &'r self,
+        source: RetainedSource,
+        pending: &'r [PendingRetained],
+    ) -> Option<&'r RetainedChunk> {
+        match source {
+            RetainedSource::Cached(key) => self.retained_chunks.lookup(key),
+            RetainedSource::Pending(index) => pending.get(index).map(|entry| &entry.chunk),
+        }
+    }
+
+    #[inline]
+    fn draw_interiors_prepass(
+        &mut self,
+        pass: &mut TrackedPass<'_, '_>,
+        frame: PassFrame,
+        batches: &[Batch<'_>],
+        cmds: PassCmds<'_>,
+        pending_retained: &[PendingRetained],
+    ) -> Result<(), String> {
+        if !frame.depth.is_on() {
+            return Ok(());
+        }
+        pass.begin_kind(DrawKind::Shapes);
+        for batch in batches.iter().rev() {
+            self.draw_shape_batch(
+                pass,
+                batch,
+                (cmds.arena, cmds.retained_shapes, pending_retained),
+                None,
+                frame,
+                RunStage::Interiors,
+            )?;
+        }
+        Ok(())
+    }
+
     fn draw_batches(
         &mut self,
         pass: &mut TrackedPass<'_, '_>,
@@ -263,19 +376,22 @@ impl GpuRenderer {
         batches: &[Batch<'_>],
         cmds: PassCmds<'_>,
         buffers: &PassBuffers,
+        pending_retained: &[PendingRetained],
     ) -> Result<(), String> {
-        if frame.depth.is_on() {
-            pass.begin_kind(DrawKind::Shapes);
-            for batch in batches.iter().rev() {
-                self.draw_shape_batch(pass, batch, cmds.arena, None, frame, RunStage::Interiors)?;
-            }
-        }
+        self.draw_interiors_prepass(pass, frame, batches, cmds, pending_retained)?;
         let meshes = buffers.run_meshes(cmds.meshes);
         for batch in batches {
             pass.begin_kind(batch.kind());
             match batch {
-                Batch::StoreRun { .. } | Batch::Arena { .. } => {
-                    self.draw_shape_batch(pass, batch, cmds.arena, meshes, frame, RunStage::Paint)?;
+                Batch::StoreRun { .. } | Batch::Arena { .. } | Batch::RetainedShapes(_) => {
+                    self.draw_shape_batch(
+                        pass,
+                        batch,
+                        (cmds.arena, cmds.retained_shapes, pending_retained),
+                        meshes,
+                        frame,
+                        RunStage::Paint,
+                    )?;
                 }
                 Batch::Images {
                     cmds: range,
@@ -311,6 +427,14 @@ impl GpuRenderer {
                         frame,
                     )?;
                 }
+                Batch::RetainedGlyphs(index) => {
+                    self.draw_retained_glyphs_batch(
+                        pass,
+                        &cmds.retained_glyphs[*index as usize],
+                        pending_retained,
+                        frame,
+                    )?;
+                }
                 Batch::Shadows {
                     instances,
                     uniform_slot,
@@ -332,13 +456,37 @@ impl GpuRenderer {
                 Batch::Composite(_)
                 | Batch::Shader(_)
                 | Batch::Projective(_)
-                | Batch::Instant(_) => self.draw_layer(pass, frame, batch, buffers)?,
+                | Batch::Instant(_) => {
+                    self.draw_layer(pass, frame, batch, buffers)?;
+                }
             }
         }
         if let Some(breaks) = pass.breaks() {
             self.frame_stats.add_batch_breaks(breaks);
         }
         Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn draw_retained_glyphs_batch(
+        &self,
+        pass: &mut TrackedPass<'_, '_>,
+        batch: &RetainedGlyphsBatch,
+        pending_retained: &[PendingRetained],
+        frame: PassFrame,
+    ) -> Result<(), String> {
+        let chunk = self
+            .resolve_retained(batch.source, pending_retained)
+            .ok_or_else(|| "retained glyph batch missing chunk".to_string())?;
+        self.draw_retained_glyphs(
+            pass,
+            chunk,
+            batch.draws.clone(),
+            batch.uniform_slot,
+            batch.scissor,
+            frame,
+        )
     }
 
     // Draws a layer's batch: its composite, through a runtime shader or
@@ -409,7 +557,11 @@ impl GpuRenderer {
         &self,
         pass: &mut TrackedPass<'_, '_>,
         batch: &Batch<'_>,
-        arena: &[RunDrawCall],
+        (arena, retained_shapes, pending_retained): (
+            &[RunDrawCall],
+            &[RetainedShapesBatch],
+            &[PendingRetained],
+        ),
         meshes: Option<crate::mesh_fallback::RunMeshes<'_>>,
         frame: PassFrame,
         stage: RunStage,
@@ -452,7 +604,48 @@ impl GpuRenderer {
                 };
                 self.draw_arena(pass, *chunk, calls)
             }
+            Batch::RetainedShapes(index) => self.draw_retained_shapes_batch(
+                pass,
+                &retained_shapes[*index as usize],
+                (arena, pending_retained),
+                meshes,
+                (frame, stage),
+            ),
             _ => Ok(()),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn draw_retained_shapes_batch(
+        &self,
+        pass: &mut TrackedPass<'_, '_>,
+        batch: &RetainedShapesBatch,
+        (arena, pending_retained): (&[RunDrawCall], &[PendingRetained]),
+        meshes: Option<(crate::mesh_fallback::RunMeshes<'_>, PassDepth)>,
+        (frame, stage): (PassFrame, RunStage),
+    ) -> Result<(), String> {
+        let draws = match stage {
+            RunStage::Paint => batch.draws.clone(),
+            RunStage::Interiors => match &batch.interiors {
+                Some(interiors) => interiors.clone(),
+                None => return Ok(()),
+            },
+        };
+        let Some(scissor) = stage_scissor(frame.scissor(batch.scissor), batch.clip, stage) else {
+            return Ok(());
+        };
+        let chunk = self
+            .resolve_retained(batch.source, pending_retained)
+            .ok_or_else(|| "retained shape batch missing chunk".to_string())?;
+        let meshes = meshes.map(|(meshes, depth)| (meshes.of(draws.clone()), depth));
+        let calls = RunCalls {
+            uniform_slot: batch.uniform_slot,
+            draws: &arena[draws.clone()],
+            scissor,
+            stage,
+            meshes,
+        };
+        self.draw_retained_shapes(pass, chunk, (batch.subchunk, &arena[draws]), calls)
     }
 }

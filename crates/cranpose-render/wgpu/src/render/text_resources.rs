@@ -1,6 +1,3 @@
-//! The renderer's text state: the caches from laid-out text to pixels, the
-//! glyph atlas and the scratch the text draws reuse.
-
 use std::{
     cell::Cell,
     hash::{Hash, Hasher},
@@ -96,6 +93,10 @@ impl TextResources {
         stats
             .text_item_paint_slots
             .set(self.item_cache.paint_slots());
+    }
+
+    pub(crate) fn glyph_atlas_generation(&self) -> u64 {
+        self.glyph_atlas.generation()
     }
 
     /// Opens a frame for text runs: runs no frame drew for
@@ -492,10 +493,6 @@ impl TextResources {
         (kind, extent, whole_uncut)
     }
 
-    /// The viewport a retained glyph run draws under: its vertices sit at
-    /// its raster rect's origin, so an untransformed target moves its offset
-    /// back by that origin, and a transformed one adds the origin to each
-    /// vertex before its transform, as the shared path's vertices hold it.
     pub(super) fn retained_glyph_viewport(
         viewport: ViewportUniformParams,
         source_raster_rect: Rect,
@@ -554,12 +551,6 @@ impl TextResources {
         true
     }
 
-    /// Appends the glyph atlas draws of `text_draw`, whose logical geometry
-    /// `logical` the caller found drawing into a rect `viewport` shows.
-    /// `false` when the text cannot draw from the atlas (animated motion, or
-    /// a run the atlas cannot hold): nothing was appended, and the caller
-    /// draws the text as a rasterized image instead.
-    #[inline]
     pub(crate) fn append_text_glyph_draws(
         &mut self,
         (text_draw, logical): (&TextDraw, (Rect, f32)),
@@ -628,6 +619,31 @@ impl TextResources {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn append_retained_text_glyph_draws(
+        &mut self,
+        text_and_logical: (&TextDraw, (Rect, f32)),
+        viewport: ViewportUniformParams,
+        root_scale: f32,
+        glyph_instances: &mut GlyphInstances,
+        glyph_cmds: &mut Vec<GlyphDrawCmd>,
+        upload: &mut FrameUploads<'_>,
+    ) -> bool {
+        if !text_and_logical.0.text.static_motion() {
+            return false;
+        }
+        self.item_cache.sync_atlas(self.glyph_atlas.generation());
+        self.append_text_glyph_draws_miss(
+            text_and_logical,
+            viewport,
+            root_scale,
+            glyph_instances,
+            glyph_cmds,
+            upload,
+        )
+    }
+
     #[inline(never)]
     fn append_text_glyph_draws_miss(
         &mut self,
@@ -679,9 +695,6 @@ impl TextResources {
         drew
     }
 
-    /// Appends the draws of a text's run: its retained quads when it has
-    /// them, else its visible quads into the frame's shared glyphs. `false`
-    /// when the atlas cannot hold its glyphs.
     fn append_text_glyph_run(
         &mut self,
         draw: TextGlyphRunDraw<'_>,
@@ -946,10 +959,6 @@ impl TextResources {
         TextImageCacheKey(state.finish())
     }
 
-    /// The key of a static text's glyph run. A run places its glyphs from
-    /// the text's origin and aligns its lines within the text block, so the
-    /// size of the rect it draws in does not change it: only an empty rect,
-    /// which draws nothing, does.
     fn text_glyph_run_cache_key(
         text_draw: &TextDraw,
         raster_rect: Rect,
@@ -962,9 +971,6 @@ impl TextResources {
     }
 }
 
-// Hands `evicted` the entries of `cache` no frame drew for more than
-// `idle_frames` before `frame`: the least recently used first, which is the
-// order they were last drawn in.
 fn evict_idle<K: Clone + Eq + Hash, V>(
     cache: &mut BoundedLruCache<K, V>,
     frame: u64,
@@ -981,8 +987,6 @@ fn evict_idle<K: Clone + Eq + Hash, V>(
     }
 }
 
-// Keeps the glyph and atlas entry slices of `run`, which the cache let go
-// of, for the next runs of their lengths.
 fn keep_slices(
     run: CachedTextGlyphRun,
     scratch: &mut RunGlyphScratch,

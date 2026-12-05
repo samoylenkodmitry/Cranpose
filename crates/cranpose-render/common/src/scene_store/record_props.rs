@@ -169,7 +169,11 @@ impl SceneStore {
                 flags.without(RecordFlags::HAS_GRAPHICS_LAYER)
             };
         }
-        if space_changed {
+        #[cfg(feature = "window-damage")]
+        let forget_children = space_changed || slot_update.is_some();
+        #[cfg(not(feature = "window-damage"))]
+        let forget_children = space_changed;
+        if forget_children {
             super::facts::forget_children(self, index);
         }
         if stale {
@@ -210,6 +214,15 @@ impl SceneStore {
             Some(entry) => &mut self.props[entry.index()],
             None => fresh.insert(LayerProps::default()),
         };
+        #[cfg(feature = "window-damage")]
+        let inputs = |props: &LayerProps| {
+            (
+                super::facts::props_inputs(props),
+                props.hit_test.is_some(),
+                super::facts::isolation_active(props.isolation),
+            )
+        };
+        #[cfg(not(feature = "window-damage"))]
         let inputs =
             |props: &LayerProps| (super::facts::props_inputs(props), props.hit_test.is_some());
         let before = inputs(props);
@@ -233,7 +246,11 @@ impl SceneStore {
             return;
         }
         self.sync_props_flags(index);
-        if before.1 != after.1 {
+        #[cfg(feature = "window-damage")]
+        let children_changed = before.1 != after.1 || before.2 != after.2;
+        #[cfg(not(feature = "window-damage"))]
+        let children_changed = before.1 != after.1;
+        if children_changed {
             super::facts::forget_children(self, index);
         }
         if before.0 != after.0 {
