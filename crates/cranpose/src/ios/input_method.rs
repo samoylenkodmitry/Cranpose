@@ -950,14 +950,14 @@ pub(crate) fn open_url(url: &str) -> bool {
             let is_app =
                 app_class.is_some_and(|cls| unsafe { msg_send![&*current, isKindOfClass: cls] });
             if is_app {
-                let _: () = unsafe {
-                    msg_send![
+                unsafe {
+                    let (): () = msg_send![
                         &*current,
                         openURL: &*ns_url,
                         options: &*options,
                         completionHandler: std::ptr::null::<objc2::runtime::AnyObject>()
-                    ]
-                };
+                    ];
+                }
                 return true;
             }
             if scene_fallback.is_none() {
@@ -967,14 +967,14 @@ pub(crate) fn open_url(url: &str) -> bool {
         responder = current.nextResponder();
     }
     if let Some(scene) = scene_fallback {
-        let _: () = unsafe {
-            msg_send![
+        unsafe {
+            let (): () = msg_send![
                 &*scene,
                 openURL: &*ns_url,
                 options: std::ptr::null::<objc2::runtime::AnyObject>(),
                 completionHandler: std::ptr::null::<objc2::runtime::AnyObject>()
-            ]
-        };
+            ];
+        }
         return true;
     }
     false
