@@ -1412,9 +1412,9 @@ unsafe impl Sync for CommandBuffer {}
 
 pub struct PipelineCache {
     raw: Option<Retained<ProtocolObject<dyn MTLBinaryArchive>>>,
-    lock: Mutex<()>,
+    lock: RwLock<()>,
     dirty: atomic::AtomicBool,
-    loaded_bytes: Option<Vec<u8>>,
+    cached_bytes: Mutex<Option<Vec<u8>>>,
     backing_file: Option<std::path::PathBuf>,
 }
 

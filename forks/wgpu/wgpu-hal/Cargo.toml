@@ -425,6 +425,8 @@ features = [
     "std",
     "NSArray",
     "NSError",
+    "NSFileManager",
+    "NSPathUtilities",
     "NSProcessInfo",
     "NSRange",
     "NSString",

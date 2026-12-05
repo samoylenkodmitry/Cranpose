@@ -69,14 +69,14 @@ impl KeyboardWindow for KeyboardLayer {
     type Error = KeyboardSurfaceError;
 
     // iOS ends a keyboard extension past ~177 MB (and as low as ~113 MB under
-    // heavy host apps). Pacing to 4 slots per 1.6 s gives full-board backdrops
-    // a dedicated span (pixel-weighted to 4 slots) while letting cold key
-    // bakes finish in ~16 s; a 24 MB idle floor keeps the active page warm
-    // across hide/show so reshows avoid copy-frame spikes.
+    // heavy host apps). With precompiled `.metallib` shaders and a persistent
+    // `MTLBinaryArchive`, pacing to 8 slots per 500 ms lets a full-board
+    // backdrop plus keys finish within ~1 s without spiking transient memory,
+    // while a 32 MB idle floor keeps active pages/materials warm in GPU RAM.
     const FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFillLimit {
-        fills: NonZeroU32::new(4).unwrap(),
-        span: Duration::from_millis(1600),
-        idle_bytes: 24 * 1024 * 1024,
+        fills: NonZeroU32::new(8).unwrap(),
+        span: Duration::from_millis(500),
+        idle_bytes: 32 * 1024 * 1024,
     });
 
     fn same(&self, other: &Self) -> bool {

@@ -103,3 +103,98 @@ fn precompiled_metallib_and_spirv_render_identical_pixels_to_wgsl() {
         );
     }
 }
+
+#[test]
+fn precompiled_shader_persists_into_pipeline_cache_and_reloads_cleanly() {
+    use std::ffi::OsStr;
+
+    use cranpose_core::debug_toggles::{debug_toggle_os, set_debug_toggle_os};
+
+    let _lock = support::gpu_test_lock();
+    let (width, height) = (32_u32, 24_u32);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("unix clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "cranpose_precompiled_cache_{}_{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let cache_path = dir.join("pipeline-cache.bin");
+
+    let prev_file = debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE");
+    let prev_enabled = debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE");
+    set_debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE", Some(OsStr::new("1")));
+    set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", Some(cache_path.as_os_str()));
+
+    let target = if cfg!(target_os = "macos") {
+        PrecompileTarget::MacOsMetal
+    } else {
+        PrecompileTarget::VulkanSpirV
+    };
+    let wgsl = format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}\n\
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{\n\
+             return vec4<f32>(input.uv.x * u[0].x, input.uv.y, 0.4, 1.0);\n\
+         }}\n"
+    );
+    let mut bundle = RuntimeShaderBundle::new("cache_roundtrip").with_target(target);
+    bundle.add("only", &wgsl);
+    let compiled = bundle.compile_in_memory(&dir).expect("precompile");
+    let (_, hash, pre) = compiled[0].clone();
+
+    let first_pixels = {
+        let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+        let supports_both = renderer.try_device().is_some_and(|d| {
+            d.features().contains(wgpu::Features::PIPELINE_CACHE)
+                && d.features().contains(wgpu::Features::PASSTHROUGH_SHADERS)
+        });
+        if !supports_both {
+            set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", prev_file.as_deref());
+            set_debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE", prev_enabled.as_deref());
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let mut shader = RuntimeShader::from_precompiled(hash, pre.clone());
+        shader.set_float(0, 0.8);
+        support::capture_graph(
+            &mut renderer,
+            &parity_scene(shader, width, height),
+            width,
+            height,
+        )
+        .pixels
+    };
+
+    let saved = std::fs::read(&cache_path).expect("pipeline-cache.bin persisted on drop");
+    assert!(
+        saved.len() > 2048,
+        "expected non-empty binary pipeline cache blob, got only {} B",
+        saved.len()
+    );
+    #[cfg(target_os = "macos")]
+    assert!(
+        saved.windows(4).any(|w| w == b"MTLB"),
+        "expected serialized MTLBinaryArchive (MTLB) inside pipeline-cache.bin"
+    );
+
+    let second_pixels = {
+        let mut renderer = support::LockedRenderer::beside_locked().expect("second GPU renderer");
+        let mut shader = RuntimeShader::from_precompiled(hash, pre);
+        shader.set_float(0, 0.8);
+        support::capture_graph(
+            &mut renderer,
+            &parity_scene(shader, width, height),
+            width,
+            height,
+        )
+        .pixels
+    };
+
+    set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", prev_file.as_deref());
+    set_debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE", prev_enabled.as_deref());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(first_pixels, second_pixels);
+}

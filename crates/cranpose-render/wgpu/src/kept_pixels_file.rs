@@ -30,14 +30,14 @@ const HEADER_BYTES: usize = 4 + 8 + 4;
 const HEAD_BYTES: usize = 8 + 8 + 4 + 4 + 4 + 4;
 // How many launches an output stays on disk after the last that used it.
 #[cfg(target_os = "ios")]
-const KEPT_LAUNCHES: u32 = 8;
+const KEPT_LAUNCHES: u32 = 24;
 #[cfg(not(target_os = "ios"))]
 const KEPT_LAUNCHES: u32 = 32;
-// The most bytes of pixels the file keeps: iOS keyboard extensions run under a
-// tight Jetsam + watchdog budget so a smaller file compacts quickly without
-// stalling main-thread flushes or spiking flash I/O.
+// The most bytes of pixels the file keeps: the in-RAM index is only 32 B per
+// entry and compaction streams in 64 KB chunks, so a 160 MB disk budget on iOS
+// keeps multi-theme/material sets warm without extra memory pressure.
 #[cfg(target_os = "ios")]
-const MOST_BYTES: u64 = 48 << 20;
+const MOST_BYTES: u64 = 160 << 20;
 #[cfg(not(target_os = "ios"))]
 const MOST_BYTES: u64 = 192 << 20;
 // Streaming copy chunk size during replacement so 7 MB 3x scene textures never
