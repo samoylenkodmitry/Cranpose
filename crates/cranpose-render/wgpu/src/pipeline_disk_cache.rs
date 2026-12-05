@@ -320,47 +320,50 @@ pub(crate) fn persist(
     // A launch closed before its first frame keeps the last launch's shapes
     // and fixed pipelines, while merging any runtime shaders whose background
     // warm-up finished (for example Android `MY_PACKAGE_REPLACED` preparation).
-    let warmed = recorder.warmed_shaders();
-    let (bytes, key_count) = if recorder.frame_drawn() {
-        let drawn = recorder.drawn();
-        let shapes = recent(
-            drawn.shapes.iter().copied(),
-            previous.shapes.iter().copied(),
-        );
-        let session_shaders = session_with_warmed(&drawn.shaders, &warmed);
-        let carried_previous = (!previous.from_other_build).then_some(previous.shaders.as_slice());
-        let shaders = recent(
-            session_shaders.iter().copied(),
-            carried_previous.into_iter().flatten().map(Recorded::as_ref),
-        );
-        let fixed = recent(
-            drawn.fixed.iter().copied(),
-            previous
-                .fixed
-                .iter()
-                .map(|label| label.as_ref().map(String::as_str)),
-        );
-        let count = shapes.clone().count() + shaders.clone().count() + fixed.clone().count();
-        (file_bytes(shapes, shaders, fixed, &blob), count)
-    } else {
-        let shaders = if previous.from_other_build {
-            warmed_after_update(&previous.shaders, &warmed)
-        } else {
-            previous_with_warmed(&previous.shaders, &warmed)
-        };
-        let count = previous.shapes.len() + shaders.len() + previous.fixed.len();
-        (
-            file_bytes(
+    let (bytes, key_count) = {
+        let warmed = recorder.warmed_shaders().clone();
+        if recorder.frame_drawn() {
+            let drawn = recorder.drawn();
+            let shapes = recent(
+                drawn.shapes.iter().copied(),
                 previous.shapes.iter().copied(),
-                shaders.into_iter(),
+            );
+            let session_shaders = session_with_warmed(&drawn.shaders, &warmed);
+            let carried_previous =
+                (!previous.from_other_build).then_some(previous.shaders.as_slice());
+            let shaders = recent(
+                session_shaders.iter().copied(),
+                carried_previous.into_iter().flatten().map(Recorded::as_ref),
+            );
+            let fixed = recent(
+                drawn.fixed.iter().copied(),
                 previous
                     .fixed
                     .iter()
                     .map(|label| label.as_ref().map(String::as_str)),
-                &blob,
-            ),
-            count,
-        )
+            );
+            let count = shapes.clone().count() + shaders.clone().count() + fixed.clone().count();
+            (file_bytes(shapes, shaders, fixed, &blob), count)
+        } else {
+            let shaders = if previous.from_other_build {
+                warmed_after_update(&previous.shaders, &warmed)
+            } else {
+                previous_with_warmed(&previous.shaders, &warmed)
+            };
+            let count = previous.shapes.len() + shaders.len() + previous.fixed.len();
+            (
+                file_bytes(
+                    previous.shapes.iter().copied(),
+                    shaders.into_iter(),
+                    previous
+                        .fixed
+                        .iter()
+                        .map(|label| label.as_ref().map(String::as_str)),
+                    &blob,
+                ),
+                count,
+            )
+        }
     };
     let Some(bytes) = bytes else {
         return;

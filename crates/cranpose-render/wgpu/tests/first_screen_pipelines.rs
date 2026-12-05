@@ -232,6 +232,10 @@ fn a_launch_given_first_screen_records_builds_builtin_runtime_shaders_ahead() {
     };
     let glass = liquid_glass_screen();
     let drawn = support::capture_graph(&mut earlier, &glass, WIDTH, HEIGHT);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test waits out real FIRST_SCREEN_ENDED window"
+    )]
     std::thread::sleep(FIRST_SCREEN_ENDED);
     let records = earlier
         .first_screen_pipelines()
@@ -247,8 +251,10 @@ fn a_launch_given_first_screen_records_builds_builtin_runtime_shaders_ahead() {
     );
     let built_before = pipelines_created();
     let frame = support::capture_graph(&mut later, &glass, WIDTH, HEIGHT);
+    let built_after = pipelines_created();
+    drop(later);
     assert_eq!(
-        pipelines_created() - built_before,
+        built_after - built_before,
         0,
         "first-screen runtime shader pipelines (Liquid Glass) must be built ahead of Frame 0"
     );

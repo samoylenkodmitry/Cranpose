@@ -46,7 +46,7 @@ fn memory_store_loads_ckp2_blob_checks_format_and_gates_snapshots() {
                 width: 8,
                 height: 4,
                 last: 0,
-                len: WEB_MOST_BYTES as u32,
+                len: u32::try_from(WEB_MOST_BYTES).expect("budget fits u32"),
             },
             bytes: Vec::new(),
         },

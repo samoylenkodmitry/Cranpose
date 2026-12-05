@@ -1398,6 +1398,10 @@ fn warm_up_grid_shader() -> cranpose_ui_graphics::RuntimeShader {
 // the compiled pipeline cache, so a later launch trusts them and renders an
 // entire offscreen shader grid on Frame 0 with zero placeholders.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "subprocess test reads phase and cache path from environment"
+)]
 fn prepared_shader_warm_ups_persist_records_and_fill_offscreen_grid_on_frame_zero() {
     const PHASE: &str = "WARM_UP_GRID_PHASE";
     if let Ok(phase) = std::env::var(PHASE) {
@@ -1510,6 +1514,7 @@ fn an_updated_build_drops_uncompiled_runtime_shader_records() {
 
     let mut previous =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    support::capture_graph_settled(&mut previous, &old_page, 96, 96);
     draw_kept_settled(&mut previous, &old_page);
     drop(previous);
     wait_for_cache(&cache);

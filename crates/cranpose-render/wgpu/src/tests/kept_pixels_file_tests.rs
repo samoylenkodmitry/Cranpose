@@ -126,19 +126,25 @@ fn streaming_replace_preserves_multi_chunk_entries_and_flush_timeout_succeeds() 
     std::fs::create_dir_all(&dir).expect("the test output folder");
     let path = dir.join(format!("{}_stream.pixels", std::process::id()));
     drop(std::fs::remove_file(&path));
-    let payload_len = (COPY_CHUNK_BYTES * 3 + 1234) as u32;
-    let make_pattern = |key: u64| Drawn {
-        head: Head {
-            key,
-            format: 0,
-            width: 256,
-            height: payload_len / 256,
-            last: 1,
-            len: payload_len,
-        },
-        bytes: (0..payload_len as usize)
-            .map(|i| ((i.wrapping_mul(31).wrapping_add(key as usize)) & 0xff) as u8)
-            .collect(),
+    let payload_len = u32::try_from(COPY_CHUNK_BYTES * 3 + 1234).expect("payload fits u32");
+    let make_pattern = |key: u64| {
+        let key_usize = usize::try_from(key).expect("small test key");
+        Drawn {
+            head: Head {
+                key,
+                format: 0,
+                width: 256,
+                height: payload_len / 256,
+                last: 1,
+                len: payload_len,
+            },
+            bytes: (0..payload_len as usize)
+                .map(|i| {
+                    u8::try_from(i.wrapping_mul(31).wrapping_add(key_usize) & 0xff)
+                        .expect("masked byte fits u8")
+                })
+                .collect(),
+        }
     };
     let expected = make_pattern(7).bytes;
     {

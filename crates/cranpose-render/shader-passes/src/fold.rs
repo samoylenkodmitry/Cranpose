@@ -112,6 +112,10 @@ fn arithmetic(op: Op, a: i64, b: i64) -> Option<i64> {
     }
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "exact WGSL f32 equality during constant folding"
+)]
 fn compare_f32(op: Op, a: f32, b: f32) -> Option<bool> {
     match op {
         Op::Equal => Some(a == b),
@@ -187,9 +191,18 @@ fn clamp_value(a: Option<Value>, lo: Option<Value>, hi: Option<Value>) -> Option
 fn cast(value: Value, kind: ScalarKind) -> Option<Value> {
     if let Value::F32(v) = value {
         return match kind {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "non-negative integral f32 within u32 range checked by guard"
+            )]
             ScalarKind::Uint if v >= 0.0 && v.fract() == 0.0 && v <= u32::MAX as f32 => {
                 Some(Value::U32(v as u32))
             }
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "integral f32 within i32 range checked by guard"
+            )]
             ScalarKind::Sint
                 if v.fract() == 0.0 && v >= i32::MIN as f32 && v <= i32::MAX as f32 =>
             {
@@ -207,6 +220,10 @@ fn cast(value: Value, kind: ScalarKind) -> Option<Value> {
         ScalarKind::Uint => Some(Value::U32(number as u32)),
         ScalarKind::Sint => Some(Value::I32(number as i32)),
         ScalarKind::Bool => Some(Value::Bool(number != 0)),
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "round-trip check verifies f32 represents integer without loss"
+        )]
         ScalarKind::Float => {
             let floated = number as f32;
             (floated as i64 == number).then_some(Value::F32(floated))

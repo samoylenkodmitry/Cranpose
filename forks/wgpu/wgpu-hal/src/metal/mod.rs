@@ -20,6 +20,14 @@ end of the VS buffer table.
         See https://github.com/gpuweb/gpuweb/issues/1069 for minimum spec.
         TODO: Eventually all deprecated features should be abstracted and use new api when available."
 )]
+mod adapter;
+mod command;
+mod conv;
+mod device;
+mod library_from_metallib;
+mod surface;
+mod time;
+
 pub use device::{
     clear_prebuilt_binary_archives, device_gpu_architecture, has_active_prebuilt_binary_archive,
     prebuilt_binary_archive_stats, register_prebuilt_binary_archive_path,
@@ -31,14 +39,6 @@ pub use device::{
 /// prebuilt archives and update prebuilt hit/miss invalidation state, so
 /// non-archived AIR `.metallib` shaders never poison prebuilt archives.
 pub const PREBUILT_ARCHIVE_SHADER_LABEL: &str = "RuntimeShader Precompiled MetalLib (Archive)";
-
-mod adapter;
-mod command;
-mod conv;
-mod device;
-mod library_from_metallib;
-mod surface;
-mod time;
 
 use alloc::{
     string::{String, ToString as _},

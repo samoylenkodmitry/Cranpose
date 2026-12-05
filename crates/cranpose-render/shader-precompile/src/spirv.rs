@@ -15,6 +15,10 @@ pub(crate) struct SpirvEntry {
     pub(crate) library_hash: u64,
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "build-script crate reads optional SPIRV_OPT tool path"
+)]
 fn find_spirv_opt() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("SPIRV_OPT")
         && !path.is_empty()
@@ -104,18 +108,18 @@ fn finalize_spv(
                         && fs::metadata(&tmp_inlined).map_or(u64::MAX, |m| m.len())
                             < fs::metadata(tmp_out).map_or(0, |m| m.len());
                 if keep_inlined {
-                    let _ = fs::remove_file(tmp_raw);
-                    let _ = fs::remove_file(tmp_out);
+                    drop(fs::remove_file(tmp_raw));
+                    drop(fs::remove_file(tmp_out));
                     return fs::rename(&tmp_inlined, spv_path)
                         .map_err(|err| format!("rename `{}` failed: {err}", spv_path.display()));
                 }
-                let _ = fs::remove_file(&tmp_inlined);
+                drop(fs::remove_file(&tmp_inlined));
             }
-            let _ = fs::remove_file(tmp_raw);
+            drop(fs::remove_file(tmp_raw));
             return fs::rename(tmp_out, spv_path)
                 .map_err(|err| format!("rename `{}` failed: {err}", spv_path.display()));
         }
-        let _ = fs::remove_file(tmp_out);
+        drop(fs::remove_file(tmp_out));
     }
     fs::rename(tmp_raw, spv_path)
         .map_err(|err| format!("rename `{}` failed: {err}", spv_path.display()))

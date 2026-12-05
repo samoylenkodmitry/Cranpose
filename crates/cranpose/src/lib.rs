@@ -584,7 +584,7 @@ pub fn set_ios_app_group(group_id: &str) {
     #[cfg(all(feature = "ios", target_os = "ios"))]
     pipeline_cache_file::set_ios_app_group(group_id);
     #[cfg(not(all(feature = "ios", target_os = "ios")))]
-    let _ = group_id;
+    let _: &str = group_id;
 }
 
 /// Registers a single build-time precompiled runtime shader variant keyed by

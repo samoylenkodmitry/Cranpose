@@ -174,7 +174,7 @@ impl KeptMemory {
             );
         }
         if !self.reading.is_empty() {
-            let _ = device.poll(wgpu::PollType::Poll);
+            drop(device.poll(wgpu::PollType::Poll));
             self.collect_finished();
         }
     }

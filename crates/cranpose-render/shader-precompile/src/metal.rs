@@ -32,6 +32,52 @@ impl AppleSdk {
             Self::MacOs => "-std=macos-metal2.4",
         }
     }
+
+    fn min_os_flag(self) -> &'static str {
+        match self {
+            Self::Ios => "-mios-version-min=15.0",
+            Self::IosSimulator => "-mios-simulator-version-min=15.0",
+            Self::MacOs => "-mmacosx-version-min=12.0",
+        }
+    }
+}
+
+pub(crate) fn xcrun_cmd(sdk: AppleSdk) -> Command {
+    let mut cmd = Command::new("xcrun");
+    // Strip ambient Apple deployment target / SDK variables so cross-compiling
+    // (for example building `iphonesimulator` under `MACOSX_DEPLOYMENT_TARGET`)
+    // never stamps the wrong target triple into AIR bitcode.
+    for var in [
+        "SDKROOT",
+        "MACOSX_DEPLOYMENT_TARGET",
+        "IPHONEOS_DEPLOYMENT_TARGET",
+        "TVOS_DEPLOYMENT_TARGET",
+        "WATCHOS_DEPLOYMENT_TARGET",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd.args(["-sdk", sdk.sdk_name()]);
+    cmd
+}
+
+pub(crate) fn format_cmd_failure(label: &str, output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut detail = String::new();
+    if !stderr.trim().is_empty() {
+        detail.push_str(stderr.trim());
+    }
+    if !stdout.trim().is_empty() {
+        if !detail.is_empty() {
+            detail.push('\n');
+        }
+        detail.push_str(stdout.trim());
+    }
+    if detail.is_empty() {
+        format!("{label} failed ({})", output.status)
+    } else {
+        format!("{label} failed ({}):\n{detail}", output.status)
+    }
 }
 
 pub(crate) struct MetalLibOutput {
@@ -42,12 +88,12 @@ pub(crate) struct MetalLibOutput {
 }
 
 pub(crate) fn toolchain_available(sdk: AppleSdk) -> bool {
-    Command::new("xcrun")
-        .args(["-sdk", sdk.sdk_name(), "--find", "metal"])
+    xcrun_cmd(sdk)
+        .args(["--find", "metal"])
         .output()
         .is_ok_and(|out| out.status.success())
-        && Command::new("xcrun")
-            .args(["-sdk", sdk.sdk_name(), "--find", "metallib"])
+        && xcrun_cmd(sdk)
+            .args(["--find", "metallib"])
             .output()
             .is_ok_and(|out| out.status.success())
 }
@@ -190,13 +236,15 @@ fn isolate_helpers(msl: &str, stage: ShaderStage, namespace_name: &str) -> Strin
         ShaderStage::Fragment => "\nfragment ",
         _ => return msl.to_owned(),
     };
-    let Some(entry_rel) = msl[header_end..].rfind(stage_marker) else {
+    let Some((header, rest)) = msl.split_at_checked(header_end) else {
         return msl.to_owned();
     };
-    let entry_start = header_end + entry_rel;
-    let header = &msl[..header_end];
-    let helpers = &msl[header_end..entry_start];
-    let entry = &msl[entry_start..];
+    let Some((helpers, entry)) = rest
+        .rfind(stage_marker)
+        .and_then(|idx| rest.split_at_checked(idx))
+    else {
+        return msl.to_owned();
+    };
     format!(
         "{header}\nnamespace {namespace_name} {{\n{helpers}\n}}\nusing namespace {namespace_name};\n{entry}"
     )
@@ -208,8 +256,15 @@ fn compile_air_cached(
     tag: &str,
     msl_source: &str,
 ) -> Result<PathBuf, String> {
-    let key =
-        fnv1a_bytes(format!("{}:{}:{msl_source}", sdk.sdk_name(), sdk.metal_std()).as_bytes());
+    let key = fnv1a_bytes(
+        format!(
+            "{}:{}:{}:{msl_source}",
+            sdk.sdk_name(),
+            sdk.metal_std(),
+            sdk.min_os_flag()
+        )
+        .as_bytes(),
+    );
     let air_path = cache_dir.join(format!("{tag}_{key:016x}.air"));
     if air_path.exists() {
         return Ok(air_path);
@@ -218,14 +273,13 @@ fn compile_air_cached(
     let tmp_air = cache_dir.join(format!("{tag}_{key:016x}.air.tmp"));
     fs::write(&metal_path, msl_source)
         .map_err(|err| format!("write `{}` failed: {err}", metal_path.display()))?;
-    let output = Command::new("xcrun")
+    let output = xcrun_cmd(sdk)
         .args([
-            "-sdk",
-            sdk.sdk_name(),
             "metal",
             "-c",
             "-O2",
             sdk.metal_std(),
+            sdk.min_os_flag(),
             "-fpreserve-invariance",
         ])
         .arg(&metal_path)
@@ -233,12 +287,12 @@ fn compile_air_cached(
         .arg(&tmp_air)
         .output()
         .map_err(|err| format!("failed to spawn `xcrun metal`: {err}"))?;
-    let _ = fs::remove_file(&metal_path);
+    drop(fs::remove_file(&metal_path));
     if !output.status.success() {
-        let _ = fs::remove_file(&tmp_air);
-        return Err(format!(
-            "`xcrun metal` failed for `{tag}`:\n{}",
-            String::from_utf8_lossy(&output.stderr)
+        drop(fs::remove_file(&tmp_air));
+        return Err(format_cmd_failure(
+            &format!("`xcrun metal` for `{tag}`"),
+            &output,
         ));
     }
     fs::rename(&tmp_air, &air_path)
@@ -304,8 +358,8 @@ fn link_metallib(
     let lib_path = out_dir.join(format!("{bundle_name}_{link_hash:016x}.metallib"));
     if !lib_path.exists() {
         let tmp_lib = out_dir.join(format!("{bundle_name}_{link_hash:016x}.metallib.tmp"));
-        let mut cmd = Command::new("xcrun");
-        cmd.args(["-sdk", sdk.sdk_name(), "metallib"]);
+        let mut cmd = xcrun_cmd(sdk);
+        cmd.arg("metallib");
         for input in link_inputs {
             cmd.arg(input);
         }
@@ -314,11 +368,8 @@ fn link_metallib(
             .output()
             .map_err(|err| format!("failed to spawn `xcrun metallib`: {err}"))?;
         if !output.status.success() {
-            let _ = fs::remove_file(&tmp_lib);
-            return Err(format!(
-                "`xcrun metallib` failed:\n{}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
+            drop(fs::remove_file(&tmp_lib));
+            return Err(format_cmd_failure("`xcrun metallib`", &output));
         }
         fs::rename(&tmp_lib, &lib_path)
             .map_err(|err| format!("rename `{}` failed: {err}", lib_path.display()))?;
