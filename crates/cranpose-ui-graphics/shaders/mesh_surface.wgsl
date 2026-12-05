@@ -162,7 +162,11 @@ fn mesh_surface_soft_shadow_mask_fs(input: FragmentInput) -> @location(0) vec4<f
     if ((color.a < 254.5 / 255.0) | (coverage < 0.999)) {
         discard;
     }
-    let sample = shadow_visibility_soft_pair(input.light_position, input.clip_position.xy, depth_slope);
+    let sample = shadow_visibility_soft_pair(
+        input.light_position,
+        input.clip_position.xy - mesh.shadow.zw * 0.5,
+        depth_slope,
+    );
     return pack_mask_out(sample.x, input.clip_position.z, sample.y);
 }
 

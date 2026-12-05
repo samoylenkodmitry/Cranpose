@@ -14,7 +14,7 @@
 use cranpose_render_common::space::DOORWAY_NEAR;
 use cranpose_ui_graphics::space::{Mat4, Material, Multisample, TextureEdges, Vec3};
 
-use super::{FrameExecutor, PreparedSurface, ScenePhase};
+use super::{FrameExecutor, PreparedSurface, ScenePhase, target::intersect_scissor};
 use crate::{
     frame_graph::{FrameCommandRecorder, UniformUpload, UploadAllocatorId},
     render::GpuRenderer,
@@ -59,7 +59,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     pub(super) fn prepare_windows(
         &mut self,
         draws: &[PreparedSurface<'_>],
-        (scene, page, eye): (&crate::collect::SceneDraw, ScenePage, Vec3),
+        (scene, page, visible, eye): (
+            &crate::collect::SceneDraw,
+            ScenePage,
+            (u32, u32, u32, u32),
+            Vec3,
+        ),
     ) -> Option<PreparedWindows> {
         // A doorway draws when a surface lies behind it, or behind one seen
         // through it; the eye sees parents before what lies behind them.
@@ -86,7 +91,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 continue;
             };
             let opening = door.opening.translate(scene.rect.x, scene.rect.y);
-            let Some(scissor) = scene_scissor(scene, Some(opening), page) else {
+            let Some(scissor) = scene_scissor(scene, Some(opening), page)
+                .and_then(|rect| intersect_scissor(rect, visible))
+            else {
                 continue;
             };
             let lifted =
@@ -319,7 +326,7 @@ fn draw_space(
             }
             _ => (fixed, false),
         };
-        let Some((x, y, width, height)) = within(draw.scissor, window.scissor) else {
+        let Some((x, y, width, height)) = intersect_scissor(draw.scissor, window.scissor) else {
             continue;
         };
         pass.set_pipeline(pipeline);
@@ -330,17 +337,6 @@ fn draw_space(
         }
         pass.draw_indexed(0..draw.buffers.index_count, 0, 0..1);
     }
-}
-
-/// The part of scissor `rect` inside scissor `bounds`; `None` when none.
-fn within(
-    (x, y, width, height): (u32, u32, u32, u32),
-    (bx, by, bwidth, bheight): (u32, u32, u32, u32),
-) -> Option<(u32, u32, u32, u32)> {
-    let (left, top) = (x.max(bx), y.max(by));
-    let right = (x + width).min(bx + bwidth);
-    let bottom = (y + height).min(by + bheight);
-    (right > left && bottom > top).then_some((left, top, right - left, bottom - top))
 }
 
 impl PreparedWindow {

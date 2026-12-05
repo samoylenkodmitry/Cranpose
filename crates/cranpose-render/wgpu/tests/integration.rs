@@ -111,6 +111,7 @@ mod scaled_glass_child_mask;
 mod scene_budgets;
 mod scene_depth;
 mod scene_recycler;
+mod scene_scroll_invariance;
 mod scroll_content_growth;
 mod scroll_translate_pixels;
 mod shader_warm_ups;

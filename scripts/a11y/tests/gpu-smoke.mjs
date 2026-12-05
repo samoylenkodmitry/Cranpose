@@ -311,6 +311,140 @@ async function liquidPlaceholdersWhileCompiling() {
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
+// Scrolls every 3D Explainer section by 1 px with a frozen virtual clock and
+// checks that y and y + 1 match pixel-for-pixel after the 1 px shift.
+async function explainerScrollInvariant() {
+    const start = cdp.logs.length;
+    const errors = [];
+    const scrollW = 700;
+    const scrollH = 800;
+    const clockHook = `(() => {
+        window.__vTime = 1000.0;
+        window.__stepTicks = 30;
+        const origRaf = window.requestAnimationFrame.bind(window);
+        Performance.prototype.now = function() { return window.__vTime; };
+        try { Object.defineProperty(performance, "now", { value: () => window.__vTime, configurable: true }); } catch {}
+        Date.now = () => Math.round(1764900000000 + window.__vTime);
+        window.requestAnimationFrame = (cb) => origRaf(() => {
+            if (window.__stepTicks > 0) {
+                window.__vTime += 16.0;
+                window.__stepTicks--;
+            }
+            return cb(window.__vTime);
+        });
+    })();`;
+    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: clockHook });
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: scrollW,
+        height: scrollH,
+        deviceScaleFactor: 1,
+        mobile: false,
+    });
+    const capture = async () => {
+        const { data } = await cdp.send("Page.captureScreenshot", {
+            format: "png",
+            clip: { x: 0, y: 0, width: scrollW, height: scrollH, scale: 1 },
+        });
+        const b64 = await cdp.evaluate(`(async () => {
+            const img = new Image();
+            img.src = 'data:image/png;base64,${data}';
+            await img.decode();
+            const ctx = new OffscreenCanvas(${scrollW}, ${scrollH}).getContext('2d');
+            ctx.drawImage(img, 0, 0);
+            const bytes = ctx.getImageData(0, 0, ${scrollW}, ${scrollH}).data;
+            let bin = "";
+            for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+            return btoa(bin);
+        })()`);
+        return Buffer.from(b64, "base64");
+    };
+    const diffShift = (a, b, y0, ch) => {
+        let diff = 0, maxD = 0;
+        for (let y = y0; y < y0 + ch; y++) {
+            const yb = y - 1;
+            for (let x = 0; x < scrollW; x++) {
+                const ia = (y * scrollW + x) * 4;
+                const ib = (yb * scrollW + x) * 4;
+                const d = Math.max(
+                    Math.abs(a[ia] - b[ib]),
+                    Math.abs(a[ia + 1] - b[ib + 1]),
+                    Math.abs(a[ia + 2] - b[ib + 2]),
+                );
+                if (d > 0) {
+                    diff++;
+                    if (d > maxD) maxD = d;
+                }
+            }
+        }
+        return { diff, maxD };
+    };
+    try {
+        await open("tab=explainer", backend);
+        await cdp.until("window.__stepTicks === 0", 15_000);
+        await pause(400);
+        const init = await capture();
+        let headerH = 95;
+        for (let y = 45; y < 140; y++) {
+            const i = (y * scrollW + 8) * 4;
+            if (init[i] + init[i + 1] + init[i + 2] > 180) {
+                headerH = y;
+                break;
+            }
+        }
+        const stageH = scrollH - headerH;
+        let curY = 0;
+        const scrollTo = async target => {
+            let rem = Math.round(target) - curY;
+            while (rem !== 0) {
+                const step = Math.sign(rem) * Math.min(Math.abs(rem), 120);
+                await cdp.send("Input.dispatchMouseEvent", {
+                    type: "mouseWheel",
+                    x: 4,
+                    y: 400,
+                    deltaX: 0,
+                    deltaY: step,
+                });
+                rem -= step;
+                await pause(12);
+            }
+            curY = Math.round(target);
+            await cdp.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
+            await pause(250);
+        };
+        const cases = [
+            { name: "stamps", y: Math.round(1.0 * stageH) + 20, y0: headerH + 4, ch: stageH - 96 },
+            { name: "silk", y: Math.round(3.6 * stageH) + 20, y0: headerH + 4, ch: stageH - 96 },
+            { name: "how", y: Math.round(6.2 * stageH) + 20, y0: headerH + 4, ch: stageH - 96 },
+            { name: "melt", y: Math.round(8.7 * stageH) + 20, y0: headerH + 4, ch: stageH - 96 },
+            { name: "lamp", y: Math.round(10.6 * stageH) + 20, y0: headerH + 4, ch: stageH - 96 },
+            { name: "pool", y: Math.round(11.6 * stageH) + 20, y0: headerH + 4, ch: stageH - 96 },
+            { name: "page", y: Math.round(12.6 * stageH) - 21, y0: headerH + 26, ch: stageH - 102 },
+        ];
+        for (const section of cases) {
+            await scrollTo(section.y);
+            await pause(600);
+            await cdp.evaluate("window.__stepTicks = 5;");
+            await cdp.until("window.__stepTicks === 0", 15_000);
+            await pause(400);
+            const img0 = await capture();
+            await scrollTo(section.y + 1);
+            const img1 = await capture();
+            const { diff, maxD } = diffShift(img0, img1, section.y0, section.ch);
+            if (diff > 0) {
+                errors.push(`${section.name} crawled on 1 px scroll: ${diff} px differ (max ${maxD})`);
+            }
+        }
+        await leave();
+    } finally {
+        await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+        await cdp.send("Emulation.clearDeviceMetricsOverride");
+    }
+    errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
+    results.push({ page: "(explainer-scroll)", errors, console: cdp.logs.slice(start) });
+    console.log(`${errors.length ? "FAIL" : "ok  "} (explainer-scroll)`);
+    for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
+}
+
 // Prints each distinct error once in full, with the pages that showed it.
 function printErrors() {
     const pages = new Map();
@@ -344,6 +478,7 @@ try {
     assert.ok(pages, "the default page did not start, so the demo's page list is unknown");
     for (const [index, query] of pages.entries()) await visit(query, index + 1);
     await pressCounts();
+    await explainerScrollInvariant();
     if (backend === "webgpu") await liquidPlaceholdersWhileCompiling();
     if (backend === "gl") await sameAsWebGpu();
     await deviceLoss();

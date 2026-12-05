@@ -158,8 +158,17 @@ pub(crate) fn surface_uniforms(
             f32::from(u8::from(surface.edges == TextureEdges::Outline)),
             0.0,
         ],
-        shadow: [1.0 / SHADOW_MAP_SIZE as f32, SHADOW_DEPTH_BIAS, 0.0, 0.0],
-        shadow_soft: penumbra_scale(scene, surface.light_projection),
+        shadow: [
+            1.0 / SHADOW_MAP_SIZE as f32,
+            SHADOW_DEPTH_BIAS,
+            (scene.rect.x * page.scale - page.offset[0]).floor(),
+            (scene.rect.y * page.scale - page.offset[1]).floor(),
+        ],
+        shadow_soft: {
+            let penumbra = penumbra_scale(scene, surface.light_projection);
+            let shift = soft_mask_shift(scene, page);
+            [penumbra[0], penumbra[1], shift[0], shift[1]]
+        },
         glass: [
             glass.map_or(1.0, |glass| 1.0 / glass.index.max(1.0)),
             glass.map_or(0.0, |glass| glass.thickness.max(0.0)),
@@ -172,16 +181,33 @@ pub(crate) fn surface_uniforms(
     })
 }
 
+// Full-res pixel offset (0 or -1 per axis) from `page` to the half-resolution
+// shadow mask's `mask_page` so the mask's 2x2 grid stays locked to scene-local pixels.
+pub(crate) fn soft_mask_shift(scene: &SceneDraw, page: ScenePage) -> [f32; 2] {
+    let axis = |coord: f32, offset: f32| {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "floored device pixel coordinates fit comfortably in i64"
+        )]
+        let origin = (coord * page.scale - offset).floor() as i64;
+        if origin.rem_euclid(2) != 0 { -1.0 } else { 0.0 }
+    };
+    [
+        axis(scene.rect.x, page.offset[0]),
+        axis(scene.rect.y, page.offset[1]),
+    ]
+}
+
 /// How wide a penumbra of the scene's light opens, in shadow map
 /// coordinates along each axis, a unit of shadow map depth behind its
 /// caster: the light's spread over the map's depth range, measured in the
 /// map's width and height. Zero for a light of no size.
-fn penumbra_scale(scene: &SceneDraw, light_projection: Option<Mat4>) -> [f32; 4] {
+fn penumbra_scale(scene: &SceneDraw, light_projection: Option<Mat4>) -> [f32; 2] {
     let (Some(light), Some(projection)) = (scene.light, light_projection) else {
-        return [0.0; 4];
+        return [0.0; 2];
     };
     if light.size <= 0.0 {
-        return [0.0; 4];
+        return [0.0; 2];
     }
     // The projection's rows scale x and y by 2 over the map's width and
     // height, and depth by 1 over its depth range.
@@ -192,8 +218,6 @@ fn penumbra_scale(scene: &SceneDraw, light_projection: Option<Mat4>) -> [f32; 4]
     [
         spread * length(rows[0]) * 0.5 / depth,
         spread * length(rows[1]) * 0.5 / depth,
-        1.0,
-        0.0,
     ]
 }
 
