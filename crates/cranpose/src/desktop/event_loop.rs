@@ -480,7 +480,7 @@ struct App {
     primary_redraw_pending: bool,
     primary_surface_dirty: bool,
     #[cfg(target_os = "macos")]
-    application_menu: ApplicationMenu,
+    application_menu: super::macos_menu::ApplicationMenu,
     integration: super::integration::Integration,
     /// The tray icon and menu bar built for the composition.
     #[cfg(all(
@@ -577,7 +577,7 @@ impl App {
             primary_redraw_pending: false,
             primary_surface_dirty: false,
             #[cfg(target_os = "macos")]
-            application_menu: ApplicationMenu::Owed,
+            application_menu: super::macos_menu::ApplicationMenu::Owed,
             integration,
             #[cfg(all(
                 feature = "desktop-menus",
@@ -1023,12 +1023,13 @@ impl App {
         // A frame wake the loop has not taken up by now holds no later one back.
         self.wakes.loop_waits();
         #[cfg(target_os = "macos")]
-        self.application_menu.install_when_due();
+        self.application_menu.install_when_due(
+            !self.settings.headless && self.app.is_some() && !self.primary_visible(),
+        );
         #[cfg(feature = "robot")]
         self.serve_robot_device_losses(event_loop);
         self.recover_lost_device(event_loop);
-        // The menu bar follows the application menu, which waits for the
-        // first presented frame.
+        // The menu bar follows the application menu, which waits for the first frame.
         #[cfg(all(
             feature = "desktop-menus",
             any(
@@ -1055,7 +1056,7 @@ impl App {
 
     #[cfg(all(feature = "desktop-menus", target_os = "macos"))]
     fn application_menu_installed(&self) -> bool {
-        self.application_menu == ApplicationMenu::Installed
+        self.application_menu == super::macos_menu::ApplicationMenu::Installed
     }
 
     #[cfg(all(feature = "desktop-menus", not(target_os = "macos")))]
@@ -1156,7 +1157,7 @@ impl App {
                     let window = Arc::clone(&native.window);
                     self.native_windows.insert(window_id, native);
                     self.integration
-                        .window_opened(id, &*window, app, &self.event_proxy);
+                        .window_opened(id, &window, app, &self.event_proxy);
                     self.hand_held_press_to_new_window(app, window_id);
                 }
                 Err(error) => {
@@ -3315,17 +3316,12 @@ fn logical_monitor_rects(event_loop: &dyn ActiveEventLoop) -> Vec<DesktopRect> {
 }
 
 fn logical_monitor_rect(monitor: &winit::monitor::MonitorHandle) -> Option<DesktopRect> {
-    let position = monitor.position()?;
-    let scale_factor = monitor.scale_factor() as f32;
-    if scale_factor <= 0.0 {
-        return None;
-    }
-    let size = monitor.current_video_mode()?.size();
+    let screen = super::screens::screen(monitor)?;
     Some(DesktopRect {
-        x: position.x as f32 / scale_factor,
-        y: position.y as f32 / scale_factor,
-        width: size.width as f32 / scale_factor,
-        height: size.height as f32 / scale_factor,
+        x: screen.x,
+        y: screen.y,
+        width: screen.width,
+        height: screen.height,
     })
 }
 
@@ -4772,7 +4768,7 @@ impl ApplicationHandler for App {
         self.app = Some(app);
         self.accessibility = Some(accessibility);
         self.platform = Some(platform);
-        if let (Some(window), Some(app)) = (self.window.as_deref(), self.app.as_mut()) {
+        if let (Some(window), Some(app)) = (self.window.as_ref(), self.app.as_mut()) {
             self.integration.window_opened(
                 crate::DesktopWindowId::Primary,
                 window,
@@ -5355,37 +5351,6 @@ fn request_primary_device(
         memory_hints: wgpu::MemoryHints::default(),
         trace: wgpu::Trace::Off,
     }))
-}
-
-/// The application menu the launch leaves for after the primary window's
-/// first presented frame (`macos_menu`).
-#[cfg(target_os = "macos")]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ApplicationMenu {
-    /// The first frame is not presented yet.
-    Owed,
-    /// The first frame is presented. The menu waits for `about_to_wait`,
-    /// which winit calls after AppKit has committed the pass's window changes
-    /// to the window server: built in the pass that showed the window, it
-    /// held the window off the screen for 12 ms more on an Apple M5.
-    Due,
-    Installed,
-}
-
-#[cfg(target_os = "macos")]
-impl ApplicationMenu {
-    fn frame_presented(&mut self) {
-        if *self == Self::Owed {
-            *self = Self::Due;
-        }
-    }
-
-    fn install_when_due(&mut self) {
-        if *self == Self::Due {
-            super::macos_menu::install_application_menu();
-            *self = Self::Installed;
-        }
-    }
 }
 
 /// Runs a desktop Compose application with wgpu rendering.

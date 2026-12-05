@@ -61,7 +61,7 @@ web = [
     "cranpose/web",
 ]
 # Enable real app robot testing
-robot-app = ["logging", "cranpose-ui/test-helpers", "cranpose/desktop-menus"]
+robot-app = ["logging", "cranpose-ui/test-helpers", "cranpose/desktop-menus", "cranpose/global-shortcuts"]
 # Enable env_logger (adds ~600KB from regex)
 logging = ["dep:env_logger"]
 

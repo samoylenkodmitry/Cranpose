@@ -98,3 +98,37 @@ fn item(
         NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), title, action, key)
     }
 }
+
+/// The application menu the launch leaves for after the primary window's
+/// first presented frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ApplicationMenu {
+    /// The first frame is not presented yet.
+    Owed,
+    /// The first frame is presented. The menu waits for `about_to_wait`,
+    /// which winit calls after AppKit has committed the pass's window changes
+    /// to the window server: built in the pass that showed the window, it
+    /// held the window off the screen for 12 ms more on an Apple M5.
+    Due,
+    Installed,
+}
+
+impl ApplicationMenu {
+    pub(super) fn frame_presented(&mut self) {
+        if *self == Self::Owed {
+            *self = Self::Due;
+        }
+    }
+
+    // A primary window that shows nothing presents no first frame: the menu
+    // and the tray are due once a composition has left it `empty`.
+    pub(super) fn install_when_due(&mut self, empty: bool) {
+        if empty {
+            self.frame_presented();
+        }
+        if *self == Self::Due {
+            install_application_menu();
+            *self = Self::Installed;
+        }
+    }
+}

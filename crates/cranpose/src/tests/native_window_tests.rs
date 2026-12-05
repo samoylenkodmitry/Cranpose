@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use cranpose_ui::Point;
+use cranpose_ui::{Point, Size};
 
 use super::*;
 

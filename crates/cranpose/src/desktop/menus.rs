@@ -16,12 +16,19 @@ use std::{
     sync::{Mutex, Once, PoisonError},
 };
 
+#[cfg(feature = "global-shortcuts")]
+mod global_shortcut;
 mod window_menu_bar;
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{DisposableEffect, SideEffect, remember};
 use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_ui::{ImageBitmap, Key, Modifiers, composable};
+#[cfg(feature = "global-shortcuts")]
+pub use global_shortcut::GlobalShortcut;
+#[cfg(all(feature = "global-shortcuts", feature = "robot"))]
+#[doc(hidden)]
+pub use global_shortcut::robot_press_global_shortcut;
 use muda::{
     CheckMenuItem, IsMenuItem, MenuId, PredefinedMenuItem, Submenu,
     accelerator::{Accelerator, CMD_OR_CTRL, Code, Modifiers as AcceleratorModifiers},
@@ -261,6 +268,8 @@ pub(crate) struct MenuRequests {
     tray: Option<(u64, TraySpec)>,
     menu_bar: Option<(u64, Vec<Menu>)>,
     revision: u64,
+    #[cfg(feature = "global-shortcuts")]
+    shortcuts: global_shortcut::GlobalShortcuts,
     /// Counts the menu bar's changes for the bar drawn in the window, which
     /// composes again when it moves.
     drawn_bar: Option<cranpose_core::MutableState<u64>>,
@@ -414,6 +423,8 @@ fn same_entries(a: &[MenuEntry], b: &[MenuEntry]) -> bool {
 enum NativeEvent {
     Menu(MenuId),
     TrayAction,
+    #[cfg(feature = "global-shortcuts")]
+    Shortcut(u32),
 }
 
 /// Events the platform reported, from any thread.
@@ -474,7 +485,17 @@ impl NativeMenus {
                     queue(NativeEvent::TrayAction);
                 }
             }));
+            #[cfg(feature = "global-shortcuts")]
+            global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(
+                |event: global_hotkey::GlobalHotKeyEvent| {
+                    if event.state() == global_hotkey::HotKeyState::Pressed {
+                        queue(NativeEvent::Shortcut(event.id()));
+                    }
+                },
+            ));
         });
+        #[cfg(feature = "global-shortcuts")]
+        with_requests(|requests| requests.shortcuts.register());
         let revision = with_requests(|requests| requests.revision);
         if (revision != self.built_revision || self.stale) && menu_bar_due {
             self.build(window);
@@ -495,6 +516,8 @@ impl NativeMenus {
     ) {
         let callback: Option<Rc<dyn Fn()>> = with_requests(|requests| match &event {
             NativeEvent::TrayAction => requests.tray.as_ref()?.1.on_action.clone(),
+            #[cfg(feature = "global-shortcuts")]
+            NativeEvent::Shortcut(id) => requests.shortcuts.callback(*id),
             NativeEvent::Menu(id) => match requests.entry(id.as_ref())? {
                 MenuEntry::Item(item) => Some(Rc::clone(&item.on_click)),
                 MenuEntry::Check(item) => {
@@ -712,7 +735,13 @@ fn item_refs(items: &[Box<dyn IsMenuItem>]) -> Vec<&dyn IsMenuItem> {
 /// The native accelerator of `shortcut`, or `None` for a key a menu cannot
 /// take.
 fn accelerator(shortcut: KeyShortcut) -> Option<Accelerator> {
-    let modifiers = shortcut.modifiers;
+    Some(Accelerator::new(
+        accelerator_modifiers(shortcut.modifiers),
+        key_code(shortcut.key)?,
+    ))
+}
+
+fn accelerator_modifiers(modifiers: Modifiers) -> AcceleratorModifiers {
     let mut native = AcceleratorModifiers::empty();
     for (held, flag) in [
         (modifiers.ctrl, CMD_OR_CTRL),
@@ -724,7 +753,7 @@ fn accelerator(shortcut: KeyShortcut) -> Option<Accelerator> {
             native |= flag;
         }
     }
-    Some(Accelerator::new(native, key_code(shortcut.key)?))
+    native
 }
 
 /// The native key of each key a menu shortcut can take.

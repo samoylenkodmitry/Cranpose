@@ -64,6 +64,7 @@ pub mod purchases;
 mod registry;
 mod retain;
 pub mod screen_capture;
+pub mod screens;
 pub mod share_sheet;
 #[cfg(feature = "storage-space")]
 pub mod storage;
@@ -357,6 +358,9 @@ pub use screen_capture::{
     drain_screen_capture_events, publish_screen_capture_event, screen_capture_changes,
     screen_capture_state, screen_capture_supported, set_platform_screen_capture,
     start_screen_capture_recording, stop_screen_capture_recording, take_screen_capture_screenshot,
+};
+pub use screens::{
+    Screen, ScreenId, Screens, clear_platform_screens, screens, set_platform_screens,
 };
 pub use share_sheet::{
     ProvideShareSheet, ShareContent, ShareError, ShareSheet, ShareSheetRef,
