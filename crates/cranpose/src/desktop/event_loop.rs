@@ -17,12 +17,19 @@ use winit::{
     event::{ButtonSource, ElementState, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
     icon::{Icon, RgbaIcon},
-    window::{ResizeDirection, Window, WindowAttributes, WindowId as WinitWindowId, WindowLevel},
+    window::{ResizeDirection, Window, WindowAttributes, WindowId as WinitWindowId},
 };
 
+#[cfg(all(
+    target_os = "linux",
+    not(target_arch = "wasm32"),
+    feature = "desktop-x11"
+))]
+use super::x11_window_client::{X11WindowClient, native_window_x11_id};
 use super::{
     frame_wake::{FrameWakes, window_frame_waker},
     input::{app_modifiers, dispatch_keyboard_input},
+    x11_window_client::NativeWindowPlatformProbe,
 };
 use crate::{
     app_launcher::{AppSettings, LaunchError},
@@ -1124,6 +1131,7 @@ impl App {
             );
             match Self::create_native_window_shell(
                 event_loop,
+                &self.native_window_platform_probe,
                 request,
                 self.settings.headless,
                 anything_focused,
@@ -1533,6 +1541,7 @@ impl App {
 
     fn create_native_window_shell(
         event_loop: &dyn ActiveEventLoop,
+        platform_probe: &NativeWindowPlatformProbe,
         request: NativeWindowRequest,
         headless: bool,
         anything_focused: bool,
@@ -1551,6 +1560,7 @@ impl App {
             .create_window(attributes)
             .map_err(LaunchError::WindowCreate)?
             .into();
+        super::window_level::apply_on_creation(platform_probe, &window, options.level);
         trace_native_window_timing!(
             "{} create_window {}ms",
             options.title,
@@ -1693,6 +1703,9 @@ impl App {
     ) -> bool {
         let mut resized = false;
         Self::apply_native_window_appearance(app, native, options);
+        if native.options.level != options.level {
+            super::window_level::apply(platform_probe, &native.window, options.level);
+        }
         resized |=
             Self::apply_native_window_geometry(platform_probe, app, native, options, headless);
         native.options = options.clone();
@@ -1718,11 +1731,6 @@ impl App {
         }
         if native.options.shadow != options.shadow {
             set_native_window_shadow(&native.window, options.shadow);
-        }
-        if native.options.always_on_top != options.always_on_top {
-            native
-                .window
-                .set_window_level(native_window_level(options.always_on_top));
         }
     }
 
@@ -3463,7 +3471,7 @@ fn native_window_attributes(
         .with_transparent(options.transparent)
         .with_resizable(options.resizable)
         .with_visible(!headless && options.visible)
-        .with_window_level(native_window_level(options.always_on_top));
+        .with_window_level(super::window_level::winit_level(options.level));
     attributes = with_application_icon(attributes, window_icon);
     attributes = with_native_window_shadow(attributes, options.shadow);
     if let (Some(width), Some(height)) = (options.min_width, options.min_height) {
@@ -3570,14 +3578,6 @@ fn transparent_alpha_mode(
     .into_iter()
     .find(|wanted| offered.contains(wanted))
     .or_else(|| offered.first().copied())
-}
-
-fn native_window_level(always_on_top: bool) -> WindowLevel {
-    if always_on_top {
-        WindowLevel::AlwaysOnTop
-    } else {
-        WindowLevel::Normal
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -3767,9 +3767,9 @@ fn physical_surface_rect_contains_pointer(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct NativeWindowPointerState {
-    position: PhysicalPosition<f64>,
-    primary_down: bool,
+pub(super) struct NativeWindowPointerState {
+    pub(super) position: PhysicalPosition<f64>,
+    pub(super) primary_down: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -3926,130 +3926,6 @@ fn primary_pointer_gesture_poll_action(
     not(target_arch = "wasm32"),
     feature = "desktop-x11"
 ))]
-struct X11WindowClient {
-    connection: x11rb::rust_connection::RustConnection,
-    root: u32,
-}
-
-#[cfg(all(
-    target_os = "linux",
-    not(target_arch = "wasm32"),
-    feature = "desktop-x11"
-))]
-enum X11WindowClientState {
-    Available(Box<X11WindowClient>),
-    Unavailable,
-}
-
-#[cfg(all(
-    target_os = "linux",
-    not(target_arch = "wasm32"),
-    feature = "desktop-x11"
-))]
-#[derive(Default)]
-struct NativeWindowPlatformProbe {
-    x11_window_client: RefCell<Option<X11WindowClientState>>,
-}
-
-#[cfg(not(all(
-    target_os = "linux",
-    not(target_arch = "wasm32"),
-    feature = "desktop-x11"
-)))]
-#[derive(Default)]
-struct NativeWindowPlatformProbe {}
-
-#[cfg(all(
-    target_os = "linux",
-    not(target_arch = "wasm32"),
-    feature = "desktop-x11"
-))]
-impl NativeWindowPlatformProbe {
-    fn probe_x11_window_client<R>(&self, f: impl FnOnce(&X11WindowClient) -> R) -> Option<R> {
-        if self.x11_window_client.borrow().is_none() {
-            *self.x11_window_client.borrow_mut() =
-                Some(X11WindowClient::connect().map(Box::new).map_or(
-                    X11WindowClientState::Unavailable,
-                    X11WindowClientState::Available,
-                ));
-        }
-
-        match self.x11_window_client.borrow().as_ref()? {
-            X11WindowClientState::Available(client) => Some(f(client)),
-            X11WindowClientState::Unavailable => None,
-        }
-    }
-}
-
-#[cfg(all(
-    target_os = "linux",
-    not(target_arch = "wasm32"),
-    feature = "desktop-x11"
-))]
-impl X11WindowClient {
-    fn connect() -> Option<Self> {
-        use x11rb::connection::Connection;
-
-        let (connection, screen_num) = x11rb::connect(None).ok()?;
-        let root = connection.setup().roots.get(screen_num)?.root;
-        Some(Self { connection, root })
-    }
-
-    fn pointer_state(&self) -> Option<NativeWindowPointerState> {
-        use x11rb::protocol::xproto::{ConnectionExt, KeyButMask};
-
-        let reply = self
-            .connection
-            .query_pointer(self.root)
-            .ok()?
-            .reply()
-            .ok()?;
-        let mask = u16::from(reply.mask);
-        Some(NativeWindowPointerState {
-            position: PhysicalPosition::new(reply.root_x as f64, reply.root_y as f64),
-            primary_down: mask & u16::from(KeyButMask::BUTTON1) != 0,
-        })
-    }
-
-    fn configure_windows(&self, windows: &[(u32, PhysicalPosition<i32>)]) -> Option<()> {
-        use x11rb::{
-            connection::Connection,
-            protocol::xproto::{ConfigureWindowAux, ConnectionExt},
-        };
-
-        for (window, position) in windows {
-            self.connection
-                .configure_window(
-                    *window,
-                    &ConfigureWindowAux::new().x(position.x).y(position.y),
-                )
-                .ok()?;
-        }
-        self.connection.flush().ok()?;
-        Some(())
-    }
-
-    fn window_surface_position(&self, window: u32) -> Option<PhysicalPosition<i32>> {
-        use x11rb::protocol::xproto::ConnectionExt;
-
-        let reply = self
-            .connection
-            .translate_coordinates(window, self.root, 0, 0)
-            .ok()?
-            .reply()
-            .ok()?;
-        Some(PhysicalPosition::new(
-            reply.dst_x as i32,
-            reply.dst_y as i32,
-        ))
-    }
-}
-
-#[cfg(all(
-    target_os = "linux",
-    not(target_arch = "wasm32"),
-    feature = "desktop-x11"
-))]
 fn native_window_global_pointer_state(
     platform_probe: &NativeWindowPlatformProbe,
 ) -> Option<NativeWindowPointerState> {
@@ -4067,21 +3943,6 @@ fn native_window_global_pointer_state(
     _platform_probe: &NativeWindowPlatformProbe,
 ) -> Option<NativeWindowPointerState> {
     None
-}
-
-#[cfg(all(
-    target_os = "linux",
-    not(target_arch = "wasm32"),
-    feature = "desktop-x11"
-))]
-fn native_window_x11_id(window: &Arc<dyn Window>) -> Option<u32> {
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    match window.window_handle().ok()?.as_raw() {
-        RawWindowHandle::Xlib(handle) => Some(handle.window as u32),
-        RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
-        _ => None,
-    }
 }
 
 #[cfg(all(

@@ -36,6 +36,19 @@ fn a_borderless_floating_window_carries_its_shape_flags() {
 }
 
 #[test]
+fn an_overlay_window_stays_on_top_in_a_host_that_has_no_overlay_level() {
+    let overlay = window_spec(
+        4,
+        &options(WindowConfig::borderless("Shot", 90.0, 90.0).with_level(WindowLevel::Overlay)),
+    );
+    assert!(overlay.flags & WINDOW_ALWAYS_ON_TOP != 0);
+    let lowered = WindowConfig::borderless("Shot", 90.0, 90.0)
+        .with_level(WindowLevel::Overlay)
+        .with_always_on_top(false);
+    assert!(window_spec(4, &options(lowered)).flags & WINDOW_ALWAYS_ON_TOP == 0);
+}
+
+#[test]
 fn only_windows_and_overlays_are_transparent_when_asked() {
     assert!(!SurfaceKind::Primary.transparent());
     let overlay: Rc<dyn WindowRootDescriptor> = Rc::new(HostOverlayRoot::new("editor"));

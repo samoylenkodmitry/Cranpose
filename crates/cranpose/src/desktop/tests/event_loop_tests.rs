@@ -182,7 +182,7 @@ fn window_options() -> NativeWindowOptions {
         shadow: true,
         resizable: true,
         visible: true,
-        always_on_top: false,
+        level: crate::WindowLevel::Normal,
         min_width: None,
         min_height: None,
         max_width: None,

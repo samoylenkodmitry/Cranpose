@@ -36,12 +36,14 @@ pub(crate) mod macos_window;
 pub(crate) mod menus;
 pub(crate) mod power;
 mod text_input;
+mod window_level;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_cursor;
 #[cfg(all(feature = "desktop-menus", target_os = "windows"))]
 pub(crate) mod windows_menu;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_network;
+mod x11_window_client;
 
 pub use event_loop::*;
 

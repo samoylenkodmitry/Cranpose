@@ -273,7 +273,7 @@ pub use host_environment::{host_density, system_font_directory};
 #[doc(hidden)]
 pub use jni as __android_jni;
 pub use native_window::{
-    WindowConfig, WindowFocus, WindowModifierExt, WindowResizeDirection, WindowState,
+    WindowConfig, WindowFocus, WindowLevel, WindowModifierExt, WindowResizeDirection, WindowState,
     rememberWindowState, rememberWindowStateAt,
 };
 pub use window_local::LocalWindowState;
@@ -540,8 +540,8 @@ pub mod prelude {
     };
     pub use crate::{
         AndroidOverlayWindowOptions, AppFonts, AppLauncher, AppSettings, WebView, WebViewEvent,
-        WindowConfig, WindowModifierExt, WindowResizeDirection, WindowState, composition_api::*,
-        rememberWindowState, rememberWindowStateAt,
+        WindowConfig, WindowLevel, WindowModifierExt, WindowResizeDirection, WindowState,
+        composition_api::*, rememberWindowState, rememberWindowStateAt,
     };
     #[cfg(all(
         feature = "desktop-menus",
