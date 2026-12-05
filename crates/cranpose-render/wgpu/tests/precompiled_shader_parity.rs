@@ -14,7 +14,7 @@ fn parity_test_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../target/test-output")
         .join(format!("cranpose_{tag}_{}_{stamp}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(std::fs::remove_dir_all(&dir));
     std::fs::create_dir_all(&dir).expect("create test output dir");
     dir
 }
@@ -44,16 +44,6 @@ fn parity_scene(shader: RuntimeShader, width: u32, height: u32) -> LayerNode {
 #[test]
 fn precompiled_metallib_and_spirv_render_identical_pixels_to_wgsl() {
     let (width, height) = (40_u32, 28_u32);
-    let mut renderer = support::headless_renderer().expect("GPU required for shader parity test");
-    let Some(device) = renderer.try_device() else {
-        return;
-    };
-    if !device
-        .features()
-        .contains(wgpu::Features::PASSTHROUGH_SHADERS)
-    {
-        return;
-    }
     let target = if cfg!(target_os = "macos") {
         PrecompileTarget::MacOsMetal
     } else {
@@ -79,22 +69,39 @@ fn precompiled_metallib_and_spirv_render_identical_pixels_to_wgsl() {
     let mut bundle = RuntimeShaderBundle::new("parity_test").with_target(target);
     bundle.add("a", &wgsl_a).add("b", &wgsl_b);
     let compiled = bundle.compile_in_memory(&tmp).expect("precompile bundle");
-    let _ = std::fs::remove_dir_all(&tmp);
+    drop(std::fs::remove_dir_all(&tmp));
     assert_eq!(compiled.len(), 2);
 
-    for (wgsl, (_, hash, pre)) in [
-        (&wgsl_a, compiled[0].clone()),
-        (&wgsl_b, compiled[1].clone()),
-    ] {
-        let mut wgsl_shader = RuntimeShader::new(wgsl);
-        wgsl_shader.set_float(0, 0.75);
-        let wgsl_frame = support::capture_graph(
-            &mut renderer,
-            &parity_scene(wgsl_shader, width, height),
-            width,
-            height,
-        );
+    let wgsl_frames: Vec<Vec<u8>> = {
+        let mut renderer =
+            support::headless_renderer().expect("GPU required for shader parity test");
+        let supports = renderer
+            .try_device()
+            .is_some_and(|d| d.features().contains(wgpu::Features::PASSTHROUGH_SHADERS));
+        if !supports {
+            drop(renderer);
+            return;
+        }
+        let frames = [&wgsl_a, &wgsl_b]
+            .into_iter()
+            .map(|wgsl| {
+                let mut wgsl_shader = RuntimeShader::new(wgsl);
+                wgsl_shader.set_float(0, 0.75);
+                support::capture_graph(
+                    &mut renderer,
+                    &parity_scene(wgsl_shader, width, height),
+                    width,
+                    height,
+                )
+                .pixels
+            })
+            .collect();
+        drop(renderer);
+        frames
+    };
 
+    let _lock = support::gpu_test_lock();
+    for (wgsl_pixels, (_, hash, pre)) in wgsl_frames.into_iter().zip(compiled) {
         let mut pre_renderer = support::LockedRenderer::beside_locked()
             .expect("second GPU renderer for precompiled parity test");
         let mut pre_shader = RuntimeShader::from_precompiled(hash, pre);
@@ -105,9 +112,10 @@ fn precompiled_metallib_and_spirv_render_identical_pixels_to_wgsl() {
             width,
             height,
         );
+        drop(pre_renderer);
 
         assert_eq!(
-            wgsl_frame.pixels, pre_frame.pixels,
+            wgsl_pixels, pre_frame.pixels,
             "precompiled bytecode must match runtime WGSL pixels identically"
         );
     }
@@ -152,9 +160,10 @@ fn precompiled_shader_persists_into_pipeline_cache_and_reloads_cleanly() {
                 && d.features().contains(wgpu::Features::PASSTHROUGH_SHADERS)
         });
         if !supports_both {
+            drop(renderer);
             set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", prev_file.as_deref());
             set_debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE", prev_enabled.as_deref());
-            let _ = std::fs::remove_dir_all(&dir);
+            drop(std::fs::remove_dir_all(&dir));
             return;
         }
         let mut shader = RuntimeShader::from_precompiled(hash, pre.clone());
@@ -195,7 +204,7 @@ fn precompiled_shader_persists_into_pipeline_cache_and_reloads_cleanly() {
 
     set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", prev_file.as_deref());
     set_debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE", prev_enabled.as_deref());
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(std::fs::remove_dir_all(&dir));
 
     assert_eq!(first_pixels, second_pixels);
 }
@@ -209,14 +218,17 @@ fn reference_metal_arch_and_pixels(
     use cranpose_render_wgpu::pipeline_disk_cache::metal_gpu_architecture;
 
     let mut ref_renderer = support::LockedRenderer::beside_locked().expect("GPU required");
-    let device = ref_renderer.try_device()?;
-    if !device
-        .features()
-        .contains(wgpu::Features::PIPELINE_CACHE | wgpu::Features::PASSTHROUGH_SHADERS)
-    {
+    let arch = ref_renderer
+        .try_device()
+        .filter(|d| {
+            d.features()
+                .contains(wgpu::Features::PIPELINE_CACHE | wgpu::Features::PASSTHROUGH_SHADERS)
+        })
+        .and_then(metal_gpu_architecture);
+    let Some(arch) = arch else {
+        drop(ref_renderer);
         return None;
-    }
-    let arch = metal_gpu_architecture(device)?;
+    };
     let mut wgsl_shader = RuntimeShader::new(wgsl);
     wgsl_shader.set_float(0, 0.9);
     let pixels = support::capture_graph(
@@ -226,6 +238,7 @@ fn reference_metal_arch_and_pixels(
         height,
     )
     .pixels;
+    drop(ref_renderer);
     Some((arch, pixels))
 }
 
@@ -297,7 +310,7 @@ fn offline_metal_binary_archive_hits_on_cold_start_without_placeholder() {
     clear_prebuilt_metal_archives();
     set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", prev_file.as_deref());
     set_debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE", prev_enabled.as_deref());
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(std::fs::remove_dir_all(&dir));
 
     assert!(
         !awaited_pipelines,
@@ -350,26 +363,13 @@ fn offscreen_grid_scene(mut base: RuntimeShader, size: u32, cell: u32, offset: f
 fn offline_metal_binary_archive_fills_offscreen_grid_on_frame_zero() {
     use cranpose_render_common::Renderer as _;
     use cranpose_render_wgpu::pipeline_disk_cache::{
-        clear_prebuilt_metal_archives, metal_gpu_architecture, register_prebuilt_metal_archive,
+        clear_prebuilt_metal_archives, register_prebuilt_metal_archive,
     };
 
     let _lock = support::gpu_test_lock();
     let (size, cell) = (96_u32, 24_u32);
-    let gpu_arch = {
-        let probe = support::LockedRenderer::beside_locked().expect("GPU required");
-        let Some(device) = probe.try_device() else {
-            return;
-        };
-        if !device
-            .features()
-            .contains(wgpu::Features::PIPELINE_CACHE | wgpu::Features::PASSTHROUGH_SHADERS)
-        {
-            return;
-        }
-        let Some(arch) = metal_gpu_architecture(device) else {
-            return;
-        };
-        arch
+    let Some(gpu_arch) = probe_metal_archive_arch() else {
+        return;
     };
 
     let wgsl = format!(
@@ -402,6 +402,10 @@ fn offline_metal_binary_archive_fills_offscreen_grid_on_frame_zero() {
             .layer_cache_misses;
         support::capture_graph_settled(&mut renderer, &grid_a, size, size);
         // Simulate an idle gap before switching to a brand-new 16-cell material.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test simulates real idle gap between frames"
+        )]
         std::thread::sleep(std::time::Duration::from_millis(35));
         support::capture_graph(&mut renderer, &grid_b, size, size);
         let stats = renderer.last_frame_stats().expect("stats");
@@ -413,7 +417,7 @@ fn offline_metal_binary_archive_fills_offscreen_grid_on_frame_zero() {
         )
     };
     clear_prebuilt_metal_archives();
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(std::fs::remove_dir_all(&dir));
 
     assert_eq!(
         cold_fills, 16,
@@ -548,14 +552,15 @@ fn probe_metal_archive_arch() -> Option<String> {
     use cranpose_render_wgpu::pipeline_disk_cache::metal_gpu_architecture;
 
     let probe = support::LockedRenderer::beside_locked().expect("GPU required");
-    let device = probe.try_device()?;
-    if !device
-        .features()
-        .contains(wgpu::Features::PIPELINE_CACHE | wgpu::Features::PASSTHROUGH_SHADERS)
-    {
-        return None;
-    }
-    metal_gpu_architecture(device)
+    let arch = probe
+        .try_device()
+        .filter(|d| {
+            d.features()
+                .contains(wgpu::Features::PIPELINE_CACHE | wgpu::Features::PASSTHROUGH_SHADERS)
+        })
+        .and_then(metal_gpu_architecture);
+    drop(probe);
+    arch
 }
 
 #[cfg(target_os = "macos")]
@@ -586,6 +591,7 @@ fn capture_cold_liquid_glass_pair(
         .last_frame_stats()
         .expect("frame stats")
         .placeholder_draws;
+    drop(cold_renderer);
     (
         f0.pixels,
         f1.pixels,
@@ -669,7 +675,7 @@ fn offline_metal_binary_archive_hits_for_specialized_liquid_glass() {
     set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", prev_file.as_deref());
     set_debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE", prev_enabled.as_deref());
     set_debug_toggle_os("CRANPOSE_NO_SHADER_FOLD", prev_no_fold.as_deref());
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(std::fs::remove_dir_all(&dir));
 
     assert!(
         !awaits_shared && !awaits_folded,
@@ -702,7 +708,7 @@ fn precompiled_webgpu_folded_wgsl_matches_runtime_wgsl_pixels() {
     let compiled = bundle
         .compile_in_memory_bundle(&dir)
         .expect("emit pre-folded WebGPU WGSL");
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(std::fs::remove_dir_all(&dir));
 
     let reference_shader = liquid_glass_test_shader(true, width, height);
     let (_, _, _, folded_pre) = compiled

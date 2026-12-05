@@ -16,7 +16,6 @@ mod spirv;
 mod wgsl;
 
 use std::{
-    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
 };
@@ -252,6 +251,17 @@ impl RuntimeShaderBundle {
                     &self.apple_gpu_archs,
                 )
             }
+            PrecompileTarget::IosSimulatorMetal
+                if metal::toolchain_available(AppleSdk::IosSimulator) =>
+            {
+                compile_in_memory_apple(
+                    AppleSdk::IosSimulator,
+                    &self.name,
+                    cache_dir,
+                    &analyzed,
+                    &[],
+                )
+            }
             PrecompileTarget::MacOsMetal if metal::toolchain_available(AppleSdk::MacOs) => {
                 compile_in_memory_apple(
                     AppleSdk::MacOs,
@@ -279,6 +289,10 @@ impl RuntimeShaderBundle {
     }
 
     /// Validates, precompiles, and writes `$OUT_DIR/<name>.rs`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "build-script crate reads Cargo OUT_DIR"
+    )]
     pub fn build(&self) -> Result<PrecompileReport, String> {
         let out_dir = std::env::var("OUT_DIR")
             .map(PathBuf::from)
@@ -392,7 +406,7 @@ fn stage_binary_archive(
     fs::create_dir_all(dir).map_err(|err| format!("create `{}` failed: {err}", dir.display()))?;
     let dest = dir.join(binary_archive_filename(bundle_name));
     let tmp = dir.join(format!("{bundle_name}.binary.metallib.tmp"));
-    let _ = fs::remove_file(&tmp);
+    drop(fs::remove_file(&tmp));
     fs::copy(built_path, &tmp).map_err(|err| {
         format!(
             "copy `{}` to `{}` failed: {err}",
@@ -578,6 +592,10 @@ fn compile_in_memory_wgsl_only(
         .collect()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "build-script crate reads Cargo target cfg environment variables"
+)]
 fn resolve_target(
     requested: PrecompileTarget,
     analyzed: &[analyze::AnalyzedShader],
@@ -658,50 +676,41 @@ struct GeneratedEntry {
 
 fn emit_lookup_fns(out: &mut String, entries: &[GeneratedEntry]) {
     out.push_str(
-        "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
-         pub fn precompiled(name: &str) -> Option<(u64, cranpose_ui_graphics::PrecompiledShader)> {\n\
-         \x20   match name {\n",
-    );
-    for entry in entries {
-        let _ = writeln!(
-            out,
-            "        {:?} => Some((0x{:016x}u64, {})),",
-            entry.name, entry.source_hash, entry.expr
-        );
-    }
-    out.push_str(
-        "        _ => None,\n    }\n}\n\
-         #[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
-         pub fn precompiled_variant(source_hash: u64, overrides_hash: u64) -> Option<cranpose_ui_graphics::PrecompiledShader> {\n\
-         \x20   match (source_hash, overrides_hash) {\n",
+        "const ENTRIES: &[(&str, u64, u64, cranpose_ui_graphics::PrecompiledShader)] = &[\n",
     );
     let mut seen = FxHashSet::default();
-    for entry in entries {
+    let mut unique_indices = Vec::with_capacity(entries.len());
+    for (idx, entry) in entries.iter().enumerate() {
+        out.push_str(&format!(
+            "    ({:?}, 0x{:016x}u64, 0x{:016x}u64, {}),\n",
+            entry.name, entry.source_hash, entry.overrides_hash, entry.expr
+        ));
         if seen.insert((entry.source_hash, entry.overrides_hash)) {
-            let _ = writeln!(
-                out,
-                "        (0x{:016x}u64, 0x{:016x}u64) => Some({}),",
-                entry.source_hash, entry.overrides_hash, entry.expr
-            );
+            unique_indices.push(idx);
         }
+    }
+    out.push_str("];\nconst UNIQUE_VARIANTS: &[usize] = &[");
+    for idx in unique_indices {
+        out.push_str(&format!("{idx}, "));
     }
     out.push_str(
-        "        _ => None,\n    }\n}\n\
+        "];\n\
+         #[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
+         pub fn precompiled(name: &str) -> Option<(u64, cranpose_ui_graphics::PrecompiledShader)> {\n\
+         \x20   ENTRIES.iter().find(|e| e.0 == name).map(|e| (e.1, e.3.clone()))\n\
+         }\n\
+         #[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
+         pub fn precompiled_variant(source_hash: u64, overrides_hash: u64) -> Option<cranpose_ui_graphics::PrecompiledShader> {\n\
+         \x20   ENTRIES.iter().find(|e| e.1 == source_hash && e.2 == overrides_hash).map(|e| e.3.clone())\n\
+         }\n\
          #[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
          pub fn precompiled_variants() -> Vec<(u64, u64, cranpose_ui_graphics::PrecompiledShader)> {\n\
-         \x20   vec![\n",
+         \x20   UNIQUE_VARIANTS.iter().map(|&idx| {\n\
+         \x20       let (_, source_hash, overrides_hash, ref precompiled) = ENTRIES[idx];\n\
+         \x20       (source_hash, overrides_hash, precompiled.clone())\n\
+         \x20   }).collect()\n\
+         }\n",
     );
-    let mut emitted = FxHashSet::default();
-    for entry in entries {
-        if emitted.insert((entry.source_hash, entry.overrides_hash)) {
-            let _ = writeln!(
-                out,
-                "        (0x{:016x}u64, 0x{:016x}u64, {}),",
-                entry.source_hash, entry.overrides_hash, entry.expr
-            );
-        }
-    }
-    out.push_str("    ]\n}\n");
 }
 
 struct PrecompiledExpr<'a> {
@@ -781,23 +790,20 @@ fn emit_metallib_rs(
     archive: Option<&BinaryArchiveOutput>,
 ) -> String {
     let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "const METALLIB: &[u8] = include_bytes!({:?});",
+    out.push_str(&format!(
+        "const METALLIB: &[u8] = include_bytes!({:?});\n",
         lib.path.to_string_lossy()
-    );
+    ));
     match archive {
         Some(built) => {
             let filename = binary_archive_filename(bundle_name);
-            let _ = writeln!(
-                out,
-                "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\npub const BINARY_ARCHIVE_FILE: Option<&str> = Some({filename:?});"
-            );
-            let _ = writeln!(
-                out,
-                "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\npub const BINARY_ARCHIVE_ARCHS: &[&str] = &{:?};",
+            out.push_str(&format!(
+                "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\npub const BINARY_ARCHIVE_FILE: Option<&str> = Some({filename:?});\n"
+            ));
+            out.push_str(&format!(
+                "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\npub const BINARY_ARCHIVE_ARCHS: &[&str] = &{:?};\n",
                 built.archs
-            );
+            ));
         }
         None => emit_no_archive_consts(&mut out),
     }

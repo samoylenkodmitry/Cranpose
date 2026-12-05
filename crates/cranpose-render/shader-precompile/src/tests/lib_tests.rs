@@ -16,7 +16,7 @@ fn web_wgsl_auto_mode_folds_specialized_variants_without_duplicating_plain_shade
         "cranpose_web_auto_wgsl_{}_{stamp}",
         std::process::id()
     ));
-    let _ = fs::remove_dir_all(&dir);
+    drop(fs::remove_dir_all(&dir));
     fs::create_dir_all(&dir).expect("create temp dir");
 
     let mut bundle = RuntimeShaderBundle::new("mixed_web");
@@ -43,5 +43,5 @@ fn web_wgsl_auto_mode_folds_specialized_variants_without_duplicating_plain_shade
         assert!(folded.len() < cranpose_ui_graphics::LIQUID_GLASS_WGSL.len());
     }
 
-    let _ = fs::remove_dir_all(&dir);
+    drop(fs::remove_dir_all(&dir));
 }

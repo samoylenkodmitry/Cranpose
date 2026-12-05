@@ -73,6 +73,10 @@ fn idle_gap_between_frames_does_not_collapse_pixel_budget() {
     budget.spend(25_000);
     budget.end_frame();
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test waits past real idle-gap pace threshold"
+    )]
     std::thread::sleep(PACE + Duration::from_millis(10));
 
     // A quick idle frame after pausing must keep the pixel budget intact, and

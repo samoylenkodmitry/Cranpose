@@ -5,15 +5,13 @@
 // for Cranpose's `RuntimeShader` fullscreen pipeline state.
 
 use std::{
-    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use crate::{
     analyze::fnv1a_bytes,
-    metal::{AppleSdk, MetalLibOutput},
+    metal::{AppleSdk, MetalLibOutput, format_cmd_failure, xcrun_cmd},
 };
 
 pub(crate) struct BinaryArchiveOutput {
@@ -25,22 +23,19 @@ pub(crate) fn translator_available(sdk: AppleSdk) -> bool {
     if sdk == AppleSdk::IosSimulator {
         return false;
     }
-    Command::new("xcrun")
-        .args(["-sdk", sdk.sdk_name(), "--find", "metal-tt"])
+    xcrun_cmd(sdk)
+        .args(["--find", "metal-tt"])
         .output()
         .is_ok_and(|out| out.status.success())
 }
 
 fn sdk_version(sdk: AppleSdk) -> Result<String, String> {
-    let output = Command::new("xcrun")
-        .args(["-sdk", sdk.sdk_name(), "--show-sdk-version"])
+    let output = xcrun_cmd(sdk)
+        .arg("--show-sdk-version")
         .output()
         .map_err(|err| format!("failed to spawn `xcrun --show-sdk-version`: {err}"))?;
     if !output.status.success() {
-        return Err(format!(
-            "`xcrun --show-sdk-version` failed:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
+        return Err(format_cmd_failure("`xcrun --show-sdk-version`", &output));
     }
     let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if version.is_empty() {
@@ -55,15 +50,8 @@ fn available_gpu_archs(sdk: AppleSdk, sdk_ver: &str) -> Vec<String> {
         AppleSdk::MacOs => "macos",
         AppleSdk::IosSimulator => return Vec::new(),
     };
-    let Ok(output) = Command::new("xcrun")
-        .args([
-            "-sdk",
-            sdk.sdk_name(),
-            "applegpu-nt",
-            "-available-archs",
-            os_name,
-            sdk_ver,
-        ])
+    let Ok(output) = xcrun_cmd(sdk)
+        .args(["applegpu-nt", "-available-archs", os_name, sdk_ver])
         .output()
     else {
         return Vec::new();
@@ -100,22 +88,20 @@ fn json_escape(value: &str) -> String {
 fn build_pipeline_script(lib: &MetalLibOutput) -> String {
     let lib_path = json_escape(&lib.path.to_string_lossy());
     let mut out = String::with_capacity(512 + lib.fragment_entries.len() * 640);
-    let _ = write!(
-        out,
+    out.push_str(&format!(
         "{{\
         \"version\":{{\"major\":0,\"minor\":3,\"sub_minor\":0}},\
         \"generator\":\"MetalFramework\",\
         \"libraries\":{{\"paths\":[{{\"label\":\"lib\",\"path\":{lib_path}}}]}},\
         \"pipelines\":{{\"render_pipelines\":["
-    );
+    ));
     for (idx, frag) in lib.fragment_entries.iter().enumerate() {
         if idx > 0 {
             out.push(',');
         }
         let vs = json_escape(&format!("alias:lib#{}", lib.vertex_entry));
         let fs = json_escape(&format!("alias:lib#{frag}"));
-        let _ = write!(
-            out,
+        out.push_str(&format!(
             "{{\
             \"vertex_function\":{vs},\
             \"fragment_function\":{fs},\
@@ -151,7 +137,7 @@ fn build_pipeline_script(lib: &MetalLibOutput) -> String {
             \"support_adding_vertex_binary_functions\":false,\
             \"support_adding_fragment_binary_functions\":false\
             }}"
-        );
+        ));
     }
     out.push_str("]}}");
     out
@@ -182,8 +168,8 @@ fn run_metal_tt(
         AppleSdk::MacOs => "-macos-version-min",
         AppleSdk::IosSimulator => return Err("iOS simulator has no metal-tt target".to_owned()),
     };
-    let mut cmd = Command::new("xcrun");
-    cmd.args(["-sdk", sdk.sdk_name(), "metal-tt"]);
+    let mut cmd = xcrun_cmd(sdk);
+    cmd.arg("metal-tt");
     for arch in archs {
         cmd.arg("-arch").arg(arch);
     }
@@ -201,9 +187,9 @@ fn run_metal_tt(
         .output()
         .map_err(|err| format!("failed to spawn `xcrun metal-tt`: {err}"))?;
     if !output.status.success() {
-        return Err(format!(
-            "`xcrun metal-tt` failed for `{bundle_name}` ({archs:?}):\n{}",
-            String::from_utf8_lossy(&output.stderr)
+        return Err(format_cmd_failure(
+            &format!("`xcrun metal-tt` for `{bundle_name}` ({archs:?})"),
+            &output,
         ));
     }
     Ok(())
@@ -247,9 +233,9 @@ pub(crate) fn compile_binary_archive(
             &script_path,
             &tmp_archive,
         );
-        let _ = fs::remove_file(&script_path);
+        drop(fs::remove_file(&script_path));
         if let Err(err) = translated {
-            let _ = fs::remove_file(&tmp_archive);
+            drop(fs::remove_file(&tmp_archive));
             return Err(err);
         }
         fs::rename(&tmp_archive, &archive_path)

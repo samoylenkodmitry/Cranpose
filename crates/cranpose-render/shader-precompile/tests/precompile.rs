@@ -8,7 +8,7 @@ fn temp_out_dir(tag: &str) -> PathBuf {
         "cranpose_shader_precompile_{tag}_{}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(std::fs::remove_dir_all(&dir));
     std::fs::create_dir_all(&dir).expect("create temp out dir");
     dir
 }
@@ -46,7 +46,7 @@ fn precompiles_vulkan_spirv_bundle_with_static_facts() {
     let generated = std::fs::read_to_string(&report.generated_rs).expect("read generated rs");
     assert!(generated.contains("spirv: Some("));
     assert!(generated.contains("position_independent: true"));
-    let _ = std::fs::remove_dir_all(&out);
+    drop(std::fs::remove_dir_all(&out));
 }
 
 #[cfg(target_os = "macos")]
@@ -63,5 +63,5 @@ fn precompiles_shared_metallib_with_duplicate_helper_names() {
     assert!(generated.contains("const METALLIB: &[u8] = include_bytes!"));
     assert!(generated.contains("cranpose_fs0"));
     assert!(generated.contains("cranpose_fs1"));
-    let _ = std::fs::remove_dir_all(&out);
+    drop(std::fs::remove_dir_all(&out));
 }

@@ -11,7 +11,7 @@ fn framework_test_dir(tag: &str) -> PathBuf {
         "cranpose_framework_{tag}_{}_{stamp}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(std::fs::remove_dir_all(&dir));
     dir
 }
 
@@ -69,22 +69,44 @@ fn framework_runtime_shaders_compile_to_spirv_and_metallib() {
 
     #[cfg(target_os = "macos")]
     {
-        let mut metal_bundle =
-            RuntimeShaderBundle::new("framework_metal").with_target(PrecompileTarget::MacOsMetal);
-        metal_bundle.add_framework_runtime_shaders();
-        let metal = metal_bundle
-            .compile_in_memory_bundle(&dir.join("metal"))
-            .expect("framework runtime shaders must compile to MetalLib");
-        let metallib_bytes = metal
-            .variants
-            .first()
-            .and_then(|(_, _, _, pre)| pre.metallib.as_deref())
-            .map_or(0, <[u8]>::len);
-        assert!(metallib_bytes > 1024, "non-empty framework .metallib");
-        assert_eq!(metal.variants.len(), spv.variants.len());
+        for (name, sdk, target) in [
+            ("framework_metal", "macosx", PrecompileTarget::MacOsMetal),
+            (
+                "framework_ios_sim",
+                "iphonesimulator",
+                PrecompileTarget::IosSimulatorMetal,
+            ),
+            ("framework_ios", "iphoneos", PrecompileTarget::IosMetal),
+        ] {
+            if sdk != "macosx"
+                && !std::process::Command::new("xcrun")
+                    .args(["-sdk", sdk, "--find", "metal"])
+                    .output()
+                    .is_ok_and(|out| out.status.success())
+            {
+                continue;
+            }
+            let mut metal_bundle = RuntimeShaderBundle::new(name).with_target(target);
+            metal_bundle.add_framework_runtime_shaders();
+            let metal = metal_bundle
+                .compile_in_memory_bundle(&dir.join(name))
+                .unwrap_or_else(|err| {
+                    panic!("framework runtime shaders must compile for {name}: {err}")
+                });
+            let metallib_bytes = metal
+                .variants
+                .first()
+                .and_then(|(_, _, _, pre)| pre.metallib.as_deref())
+                .map_or(0, <[u8]>::len);
+            assert!(
+                metallib_bytes > 1024,
+                "non-empty framework .metallib for {name}"
+            );
+            assert_eq!(metal.variants.len(), spv.variants.len());
+        }
     }
 
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(std::fs::remove_dir_all(&dir));
 }
 
 #[test]
@@ -133,5 +155,5 @@ fn framework_webgpu_folded_wgsl_shrinks_liquid_glass_presets() {
         "folded default Liquid Glass WebGPU WGSL ({default_web_len} B) must be under 55% of general ({emitted_general_len} B)"
     );
 
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(std::fs::remove_dir_all(&dir));
 }
