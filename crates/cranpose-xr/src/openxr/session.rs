@@ -289,13 +289,7 @@ pub(crate) enum Alpha {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RowOrigin {
     BottomUp,
-    #[cfg_attr(
-        not(target_os = "android"),
-        expect(
-            dead_code,
-            reason = "only Android direct surface projection layers carry top-down pictures"
-        )
-    )]
+    #[allow(dead_code)] // Constructed only by Android direct surface projection layers
     TopDown,
 }
 
