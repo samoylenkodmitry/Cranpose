@@ -265290,6 +265290,155 @@
    }
   },
   {
+   "file": "runs/2026-12-05-esp32-37f992ee5-ES3C35P.json",
+   "kind": "esp32",
+   "started_at": "2026-12-05T10:09:13+00:00",
+   "device": "ES3C35P",
+   "main": "37f992ee5c40336180d09e8f3b1939edd39c1141",
+   "release": null,
+   "subjects": [
+    {
+     "name": "cranpose",
+     "label": "Cranpose 37f992ee5",
+     "source": "apps/esp32-demo/src/main.rs"
+    },
+    {
+     "name": "lvgl",
+     "label": "LVGL 9.3.0",
+     "source": "benchmarks/esp32/lvgl-app/main/main.c"
+    },
+    {
+     "name": "slint",
+     "label": "Slint 1.18.1",
+     "source": "benchmarks/esp32/slint-app/ui/dashboard.slint"
+    }
+   ],
+   "duration_s": null,
+   "protocol": {
+    "run_s": 5,
+    "starts": [
+     "first",
+     "second"
+    ],
+    "panel_hz": 59.9
+   },
+   "scenarios": {
+    "demo": {
+     "legs": 4,
+     "app_bytes": {
+      "cranpose": 3292096,
+      "lvgl": 534256
+     },
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "cranpose": {
+         "fps": 56.6,
+         "shown_fps": 56.486,
+         "frame_period_ms": 16.667,
+         "first_frame_s": 0.285
+        },
+        "lvgl": {
+         "fps": 59.0,
+         "shown_fps": 56.474,
+         "frame_period_ms": 16.0,
+         "first_frame_s": 0.286
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      },
+      "second": {
+       "summary": {
+        "cranpose": {
+         "fps": 56.0,
+         "shown_fps": 55.92,
+         "frame_period_ms": 16.667,
+         "first_frame_s": 0.332
+        },
+        "lvgl": {
+         "fps": 57.6,
+         "shown_fps": 55.875,
+         "frame_period_ms": 16.0,
+         "first_frame_s": 0.336
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      }
+     }
+    },
+    "dashboard": {
+     "legs": 6,
+     "app_bytes": {
+      "cranpose": 3738000,
+      "lvgl": 580768,
+      "slint": 1279792
+     },
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "cranpose": {
+         "fps": 39.2,
+         "shown_fps": 39.2,
+         "frame_period_ms": 16.667,
+         "first_frame_s": 0.34
+        },
+        "lvgl": {
+         "fps": 32.2,
+         "shown_fps": 32.2,
+         "frame_period_ms": 16.0,
+         "first_frame_s": 0.462
+        },
+        "slint": {
+         "fps": 12.8,
+         "shown_fps": 12.8,
+         "frame_period_ms": 16.667,
+         "first_frame_s": 0.418
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      },
+      "second": {
+       "summary": {
+        "cranpose": {
+         "fps": 38.8,
+         "shown_fps": 38.8,
+         "frame_period_ms": 16.667,
+         "first_frame_s": 0.387
+        },
+        "lvgl": {
+         "fps": 31.6,
+         "shown_fps": 31.6,
+         "frame_period_ms": 16.0,
+         "first_frame_s": 0.512
+        },
+        "slint": {
+         "fps": 12.4,
+         "shown_fps": 12.4,
+         "frame_period_ms": 16.667,
+         "first_frame_s": 0.467
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      }
+     }
+    }
+   }
+  },
+  {
    "file": "runs/2026-12-05-frameworks-37f992ee5-MiTV-AYFR0.json",
    "kind": "frameworks",
    "started_at": "2026-12-05T10:09:35+00:00",
