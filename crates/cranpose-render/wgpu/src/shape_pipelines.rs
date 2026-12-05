@@ -4,6 +4,7 @@ use std::sync::{
 };
 
 use cranpose_core::collections::map::HashMap;
+use cranpose_ui_graphics::space::Multisample;
 use smallvec::SmallVec;
 
 use crate::{
@@ -21,6 +22,7 @@ pub(crate) struct ShapePipelineFactory {
     pub(crate) format: wgpu::TextureFormat,
     pub(crate) shader: SharedShader,
     pub(crate) mode: RunBufferMode,
+    pub(crate) surface_multisample: Multisample,
 }
 
 /// Builds the value a key names, on whichever thread asks.
@@ -61,6 +63,7 @@ impl KeyedBuild for ShapePipelineFactory {
             &self.shader,
             key,
             self.mode,
+            self.surface_multisample,
         )
     }
 }

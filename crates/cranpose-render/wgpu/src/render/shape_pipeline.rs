@@ -1,9 +1,13 @@
 use std::{borrow::Cow, hash::Hash};
 
 use cranpose_ui_graphics::{
-    BlendMode, FRAGMENT_KIND_ARC, FRAGMENT_KIND_FILL, FRAGMENT_KIND_LINE, FRAGMENT_KIND_STROKE,
-    FRAGMENT_KIND_TRAPEZOID, RecordSegment,
+    BAND_MARGIN, BlendMode, FRAGMENT_KIND_ARC, FRAGMENT_KIND_FILL, FRAGMENT_KIND_LINE,
+    FRAGMENT_KIND_STROKE, FRAGMENT_KIND_TRAPEZOID, RecordSegment, space::Multisample,
 };
+
+// Margin on multisampled surfaces: 0.5 + 0.5 * sqrt(2) ~= 1.21 px so every
+// subsample of a pixel with nonzero analytic AA coverage lies inside the quad.
+const MSAA_EDGE_MARGIN: f64 = 1.25;
 
 use super::{
     DEPTH_FORMAT, PassDepth, ViewportUniformParams, blend_state_for_mode,
@@ -582,7 +586,11 @@ impl ShapePipelineKey {
         }
     }
 
-    pub(crate) fn program(self, mode: RunBufferMode) -> ShapeProgram {
+    pub(crate) fn program(
+        self,
+        mode: RunBufferMode,
+        surface_multisample: Multisample,
+    ) -> ShapeProgram {
         let Self {
             tier,
             variant,
@@ -590,6 +598,11 @@ impl ShapePipelineKey {
             depth,
             ..
         } = self;
+        let edge_margin = if surface_multisample != Multisample::Off {
+            MSAA_EDGE_MARGIN
+        } else {
+            f64::from(BAND_MARGIN)
+        };
         let constants = [
             ("SHAPE_KIND_FIXED", variant.kind().map_or(-1.0, f64::from)),
             ("SHAPE_KINDS", f64::from(variant.kinds)),
@@ -611,6 +624,7 @@ impl ShapePipelineKey {
             ("SHAPE_TRIG_FILLED", f64::from(u8::from(mode.trig_fill))),
             ("SHAPE_FLAT", f64::from(u8::from(variant.ablation.material))),
             ("SHAPE_DISCARD", f64::from(u8::from(variant.ablation.fill))),
+            ("SHAPE_EDGE_MARGIN", edge_margin),
         ];
         let (vertex_entry, fragment_entry) = if depth == ShapeDepth::Interior {
             ("vs_record_interior", "fs_interior")
@@ -672,7 +686,7 @@ impl ShapePipelineKey {
 pub(crate) struct ShapeProgram {
     pub(crate) vertex_entry: &'static str,
     pub(crate) fragment_entry: &'static str,
-    pub(crate) constants: [(&'static str, f64); 14],
+    pub(crate) constants: [(&'static str, f64); 15],
 }
 
 pub(crate) fn create_shape_pipeline(
@@ -682,6 +696,7 @@ pub(crate) fn create_shape_pipeline(
     shader: &SharedShader,
     key: ShapePipelineKey,
     mode: RunBufferMode,
+    surface_multisample: Multisample,
 ) -> wgpu::RenderPipeline {
     let ShapePipelineKey {
         blend_mode,
@@ -694,7 +709,7 @@ pub(crate) fn create_shape_pipeline(
         vertex_entry,
         fragment_entry,
         constants,
-    } = key.program(mode);
+    } = key.program(mode, surface_multisample);
     let blend = (depth != ShapeDepth::Interior).then(|| blend_state_for_mode(blend_mode));
     let instance_layout = record_vertex_layouts().map(Some);
     let stages = shader.stages((vertex_entry, fragment_entry), &constants);
