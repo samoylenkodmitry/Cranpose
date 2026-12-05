@@ -246,7 +246,7 @@ pub use android_host_window::{
 pub use app_launcher::LaunchError;
 pub use app_launcher::{
     AndroidGpuBackend, AndroidOverlayWindowOptions, AppFonts, AppLauncher, AppSettings,
-    CustomCursorSize, DefaultFont, LauncherFonts,
+    ApplicationPresence, CustomCursorSize, DefaultFont, LauncherFonts,
 };
 #[cfg(feature = "localized-arabic")]
 pub use cranpose_fonts::ARABIC as ARABIC_FONT_PACK;

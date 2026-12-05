@@ -153,6 +153,9 @@ jobs:
       - name: Menu bar items chosen through the native Windows menu
         if: ${{ !cancelled() }}
         run: target/ci/examples/robot.exe robot_desktop_menus
+      - name: An accessory app that runs on with no window
+        if: ${{ !cancelled() }}
+        run: target/ci/examples/robot.exe robot_application_presence
       - name: Secure and Unicode text input
         if: ${{ !cancelled() }}
         run: target/ci/examples/robot.exe robot_secure_unicode_input

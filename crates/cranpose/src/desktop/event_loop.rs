@@ -15,7 +15,7 @@ use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position},
     event::{ButtonSource, ElementState, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
     icon::{Icon, RgbaIcon},
     window::{ResizeDirection, Window, WindowAttributes, WindowId as WinitWindowId, WindowLevel},
 };
@@ -1351,7 +1351,10 @@ impl App {
     }
 
     fn no_window_left_to_show(&self) -> bool {
-        if self.primary_visible() || self.settings.headless {
+        if self.primary_visible()
+            || self.settings.headless
+            || self.settings.presence == crate::ApplicationPresence::Accessory
+        {
             return false;
         }
         if self
@@ -5524,36 +5527,6 @@ impl ApplicationMenu {
     }
 }
 
-fn build_event_loop() -> Result<EventLoop, winit::error::EventLoopError> {
-    #[cfg(all(target_os = "linux", feature = "desktop-x11"))]
-    if std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty()) {
-        use winit::platform::x11::EventLoopBuilderExtX11;
-
-        match EventLoop::builder().with_x11().build() {
-            Ok(event_loop) => return Ok(event_loop),
-            Err(error) => log::warn!("cranpose: the X display is unavailable: {error}"),
-        }
-    }
-    // winit's menu is installed after the first frame (`macos_menu`).
-    #[cfg(target_os = "macos")]
-    {
-        use winit::platform::macos::EventLoopBuilderExtMacOS;
-        EventLoop::builder().with_default_menu(false).build()
-    }
-    #[cfg(all(target_os = "windows", feature = "desktop-menus"))]
-    {
-        use winit::platform::windows::EventLoopBuilderExtWindows;
-        EventLoop::builder()
-            .with_msg_hook(super::windows_menu::translate_shortcut)
-            .build()
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        all(target_os = "windows", feature = "desktop-menus")
-    )))]
-    EventLoop::builder().build()
-}
-
 /// Runs a desktop Compose application with wgpu rendering.
 ///
 /// Called by `AppLauncher::run_desktop()`. This is the framework-level
@@ -5573,7 +5546,8 @@ pub fn try_run(
     crate::application_id::register(settings.application_id.as_deref());
 
     let gpu_start = GpuStart::open(settings.gpu_requirements);
-    let event_loop = build_event_loop().map_err(LaunchError::EventLoopCreate)?;
+    let event_loop = super::event_loop_builder::build_event_loop(settings.presence)
+        .map_err(LaunchError::EventLoopCreate)?;
     let event_proxy = event_loop.create_proxy();
     // Held while the event loop runs: the application keeps its delegate
     // weakly.

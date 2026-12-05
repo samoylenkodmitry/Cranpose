@@ -18,6 +18,8 @@ use cranpose_ui::{
 
 mod android_gpu_backend;
 mod android_overlay_window_options;
+mod application_presence;
+mod custom_cursor_size;
 #[cfg(all(
     feature = "renderer-wgpu",
     any(feature = "desktop-shell", feature = "ios")
@@ -27,6 +29,8 @@ mod launcher_fonts;
 
 pub use android_gpu_backend::AndroidGpuBackend;
 pub use android_overlay_window_options::AndroidOverlayWindowOptions;
+pub use application_presence::ApplicationPresence;
+pub use custom_cursor_size::CustomCursorSize;
 #[cfg(all(
     feature = "renderer-wgpu",
     any(feature = "desktop-shell", all(feature = "ios", target_os = "ios"))
@@ -50,27 +54,6 @@ mod window_icon_settings_tests;
 #[cfg(test)]
 #[path = "tests/custom_cursor_size_settings.rs"]
 mod custom_cursor_size_settings_tests;
-
-/// How big an app's own cursor images appear when the person has enlarged the
-/// system pointer.
-///
-/// Platforms disagree here. macOS enlarges every cursor by its accessibility
-/// pointer size, an app's own images included, and so do browsers on it, which
-/// hand a CSS cursor image to the system. Windows, X11 and Wayland enlarge
-/// only their own cursors and show an app's image at its pixel size. Cranpose
-/// evens this out on every platform, desktop and web: a custom cursor image is
-/// taken as drawn one pixel to a logical point, and appears at the size chosen
-/// here. Standard cursors follow the system whichever is chosen.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CustomCursorSize {
-    /// Custom cursors grow with the system pointer, as the standard ones do.
-    /// The default: the person enlarged the pointer to see it.
-    #[default]
-    FollowSystem,
-    /// Custom cursors keep the size they were drawn at, every pixel of the
-    /// image intact, however the system pointer is set.
-    AsDrawn,
-}
 
 /// Configuration for application settings.
 pub struct AppSettings {
@@ -130,6 +113,9 @@ pub struct AppSettings {
     /// page then draws such a cursor itself, since a browser leaves the size
     /// of a CSS cursor to the system.
     pub custom_cursor_size: CustomCursorSize,
+    /// Desktop only: whether the application shows in the Dock and ends
+    /// with its last window. See [`ApplicationPresence`].
+    pub presence: ApplicationPresence,
     /// Fonts loaded for text rendering (ordered: primary first, fallbacks last).
     pub fonts: Option<&'static [&'static [u8]]>,
     /// App-supplied font families, already read and parsed.
@@ -220,6 +206,7 @@ impl Default for AppSettings {
             web_fill_viewport: false,
             web_accessibility_on_start: false,
             custom_cursor_size: CustomCursorSize::FollowSystem,
+            presence: ApplicationPresence::Regular,
             fonts: None,
             font_registry: FontRegistry::new(),
             android_system_fonts: false,
@@ -588,6 +575,13 @@ impl<Fonts: LauncherFonts> AppLauncher<Fonts> {
     /// person has enlarged the system pointer. See [`CustomCursorSize`].
     pub fn with_custom_cursor_size(mut self, size: CustomCursorSize) -> Self {
         self.settings.custom_cursor_size = size;
+        self
+    }
+
+    /// Desktop only: how the application shows itself while it runs. See
+    /// [`ApplicationPresence`].
+    pub fn with_presence(mut self, presence: ApplicationPresence) -> Self {
+        self.settings.presence = presence;
         self
     }
 
