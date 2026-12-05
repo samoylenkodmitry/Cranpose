@@ -1,0 +1,216 @@
+use std::cell::Cell;
+
+use cranpose_ui_graphics::{FRAGMENT_KIND_ARC, RecordLane};
+
+use super::span_held::SpanHeldDraws;
+use crate::{
+    draw_pass::{PassScratch, PassSegment, SegmentRun},
+    render::{
+        GlyphQuads, GpuRenderer, PassDepth, RunTier, SegmentClip, ShapePipelineKey, clip_scissor,
+    },
+    retained_pass::{
+        RetainedArenaSubchunk, RetainedChunk, RetainedChunkKey, RetainedGlyphDraw, RetainedSpan,
+        RetainedStep,
+    },
+    scene::{CompositorScene, DrawOp, DrawOpKind, RunDraw},
+};
+
+pub(super) fn locate_span_in_segment(
+    segment: &PassSegment<'_>,
+    span: &RetainedSpan,
+    op_cursor: usize,
+    comp_cursor: usize,
+) -> Option<(usize, usize, usize)> {
+    let first_op = segment.scene.draw_ops.get(span.op_start)?;
+    let last_op = segment.scene.draw_ops.get(span.op_end.saturating_sub(1))?;
+    let (z_start, z_end) = (first_op.z_index, last_op.z_index);
+    let ops = segment.ops;
+    let start = op_cursor + ops[op_cursor..].partition_point(|op| op.z_index < z_start);
+    if start >= ops.len() || ops[start].z_index != z_start {
+        return None;
+    }
+    let end = start + (span.op_end - span.op_start);
+    if end > ops.len() || ops[end - 1].z_index != z_end {
+        return None;
+    }
+    if start == 0 && segment.first_run_window.is_some() {
+        return None;
+    }
+    let composites = segment.composites;
+    let comp_before =
+        comp_cursor + composites[comp_cursor..].partition_point(|c| c.z_index < z_start);
+    if composites
+        .get(comp_before)
+        .is_some_and(|c| c.z_index <= z_end)
+    {
+        return None;
+    }
+    Some((start, end, comp_before))
+}
+
+pub(super) fn span_op_eligible(
+    renderer: &GpuRenderer,
+    scene: &CompositorScene,
+    op: &DrawOp,
+) -> bool {
+    match op.kind {
+        DrawOpKind::Run(index) => !renderer.run_is_stored(&scene.runs[index]),
+        DrawOpKind::Text(index) => {
+            let text = &scene.texts[index].text;
+            text.static_motion() && !text.gradient()
+        }
+        _ => false,
+    }
+}
+
+fn first_run_ready(
+    renderer: &GpuRenderer,
+    draw: &RunDraw,
+    run: &SegmentRun<'_, '_>,
+    depth: PassDepth,
+    clip_scissor: &mut clip_scissor::Last,
+) -> bool {
+    let trig_fill = renderer.run_store.mode().trig_fill;
+    let check_pipelines = renderer.retained_defers_pipelines();
+    if renderer.run_is_stored(draw) {
+        return false;
+    }
+    if !check_pipelines && !trig_fill {
+        return true;
+    }
+    let placement = &draw.placement;
+    let paint_clip = clip_scissor.arena(placement, run.segment.scale, &run.viewport);
+    let segment_clip = SegmentClip::of(placement, paint_clip.is_some());
+    let ablation = renderer.ablation.shape;
+    let shapes = &renderer.pipelines.shape_pipelines;
+    for segment in draw.segment_records() {
+        if segment.lane != RecordLane::Shapes {
+            continue;
+        }
+        if trig_fill && segment.kinds & (1 << FRAGMENT_KIND_ARC) != 0 {
+            return false;
+        }
+        if !check_pipelines {
+            continue;
+        }
+        let key = ShapePipelineKey::of_run(
+            segment,
+            placement,
+            RunTier::Arena,
+            ablation,
+            run.turns,
+            (depth, segment_clip),
+            run.snap,
+        );
+        if !shapes.is_exact_ready(key) {
+            return false;
+        }
+        if depth.is_on()
+            && segment.occluders
+            && key
+                .interior()
+                .is_some_and(|interior| !shapes.is_exact_ready(interior))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+// Cheap O(1) check on a span's first op before flushing the open frame arena,
+// so unready spans fall back to the plain arena without splitting batches.
+pub(super) fn first_op_ready(
+    renderer: &GpuRenderer,
+    first: &DrawOp,
+    run: &SegmentRun<'_, '_>,
+    depth: PassDepth,
+    clip_scissor: &mut clip_scissor::Last,
+) -> bool {
+    match first.kind {
+        DrawOpKind::Run(index) => first_run_ready(
+            renderer,
+            &run.segment.scene.runs[index],
+            run,
+            depth,
+            clip_scissor,
+        ),
+        DrawOpKind::Text(index) => {
+            let text = &run.segment.scene.texts[index].text;
+            if !text.static_motion() || text.gradient() {
+                return false;
+            }
+            !renderer.retained_defers_pipelines()
+                || renderer.retained_glyph_quads_ready(depth, GlyphQuads::Plain)
+                || renderer.retained_glyph_quads_ready(depth, GlyphQuads::Aligned)
+        }
+        _ => false,
+    }
+}
+
+// A newly compiled retained chunk awaiting promotion into `GpuRenderer::retained_chunks`
+// once `encode_pass` confirms its own draws ran without stand-ins or fallbacks.
+pub(in crate::draw_pass) struct PendingRetained {
+    pub(in crate::draw_pass) key: RetainedChunkKey,
+    pub(in crate::draw_pass) chunk: RetainedChunk,
+    pub(in crate::draw_pass) cacheable: bool,
+    pub(in crate::draw_pass) drew_stand_in: Cell<bool>,
+}
+
+// PassPrep and PassScratch lengths recorded at span start so an unready or
+// ineligible span rolls back cleanly before any GPU upload.
+#[derive(Clone, Copy)]
+pub(super) struct SpanMark {
+    pub(super) batches: usize,
+    pub(super) arena_draws: usize,
+    pub(super) held_runs: usize,
+    pub(super) retained_shapes: usize,
+    pub(super) retained_glyphs: usize,
+    pub(super) plain_glyphs: usize,
+    pub(super) turned_glyphs: usize,
+    pub(super) glyph_cmds: usize,
+    pub(super) depth_seq: u32,
+}
+
+pub(super) struct SpanCompiler {
+    pub(super) pending_index: usize,
+    pub(super) mark: SpanMark,
+    pub(super) atlas_gen_before: u64,
+    pub(super) check_pipelines: bool,
+    pub(super) plain_glyph_ready: bool,
+    pub(super) aligned_glyph_ready: bool,
+    pub(super) subchunks: Vec<RetainedArenaSubchunk>,
+    pub(super) steps: Vec<RetainedStep>,
+    pub(super) glyph_draws: Vec<RetainedGlyphDraw>,
+    pub(super) aborted: bool,
+    pub(super) held: Box<SpanHeldDraws>,
+}
+
+impl SpanCompiler {
+    pub(super) fn start(
+        renderer: &GpuRenderer,
+        depth: PassDepth,
+        mark: SpanMark,
+        scratch: &mut PassScratch,
+    ) -> Self {
+        let mut held = scratch.span_held.take().unwrap_or_default();
+        held.clear();
+        let check_pipelines = renderer.retained_defers_pipelines();
+        let plain_glyph_ready =
+            !check_pipelines || renderer.retained_glyph_quads_ready(depth, GlyphQuads::Plain);
+        let aligned_glyph_ready =
+            plain_glyph_ready || renderer.retained_glyph_quads_ready(depth, GlyphQuads::Aligned);
+        Self {
+            pending_index: scratch.pending_retained.len(),
+            mark,
+            atlas_gen_before: renderer.glyph_atlas_generation(),
+            check_pipelines,
+            plain_glyph_ready,
+            aligned_glyph_ready,
+            subchunks: Vec::new(),
+            steps: Vec::new(),
+            glyph_draws: Vec::new(),
+            aborted: false,
+            held,
+        }
+    }
+}

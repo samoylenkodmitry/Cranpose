@@ -1,12 +1,16 @@
 // Compilation and replay of retained flat-subtree chunks inside `PassPrep`.
 
+mod span_compiler;
 pub(super) mod span_held;
 
-use std::ops::Range;
+use std::{cell::Cell, ops::Range};
 
-use cranpose_ui_graphics::{FRAGMENT_KIND_ARC, RecordLane, Rect};
+use cranpose_ui_graphics::Rect;
 use smallvec::SmallVec;
-use span_held::SpanHeldDraws;
+pub(super) use span_compiler::PendingRetained;
+use span_compiler::{
+    SpanCompiler, SpanMark, first_op_ready, locate_span_in_segment, span_op_eligible,
+};
 
 use super::{
     Batch, FirstRun, GlyphLane, Item, OpItems, PassPrep, PassScratch, PassSegment, SegmentBinding,
@@ -19,75 +23,15 @@ use super::{
 use crate::{
     frame_graph::FrameCommandRecorder,
     render::{
-        GlyphDrawStep, GlyphDraws, GlyphQuads, GpuRenderer, PassDepth, RunTier, SegmentClip,
-        ShapePipelineKey, ViewportUniformParams,
+        GlyphDrawStep, GlyphDraws, GlyphQuads, GpuRenderer, RunTier, SegmentClip, ShapePipelineKey,
+        ViewportUniformParams,
     },
     retained_pass::{
-        RetainedArenaSubchunk, RetainedChunk, RetainedChunkKey, RetainedChunkRef,
-        RetainedGlyphDraw, RetainedSpan, RetainedStep, SpanReadyContext, upload_retained_glyphs,
+        RetainedChunk, RetainedChunkKey, RetainedChunkRef, RetainedGlyphDraw, RetainedSpan,
+        RetainedStep, upload_retained_glyphs,
     },
-    scene::{DrawOp, DrawOpKind, RunDraw},
+    scene::RunDraw,
 };
-
-// A newly compiled retained chunk awaiting promotion into `GpuRenderer::retained_chunks`
-// once `encode_pass` confirms the pass drew without stand-ins or fallbacks.
-pub(super) struct PendingRetained {
-    pub(super) key: RetainedChunkKey,
-    pub(super) chunk: RetainedChunk,
-    pub(super) cacheable: bool,
-}
-
-fn locate_span_in_segment(
-    segment: &PassSegment<'_>,
-    span: &RetainedSpan,
-    op_cursor: usize,
-    comp_cursor: usize,
-) -> Option<(usize, usize, usize)> {
-    let first_op = segment.scene.draw_ops.get(span.op_start)?;
-    let last_op = segment.scene.draw_ops.get(span.op_end.saturating_sub(1))?;
-    let (z_start, z_end) = (first_op.z_index, last_op.z_index);
-    let ops = segment.ops;
-    let start = op_cursor + ops[op_cursor..].partition_point(|op| op.z_index < z_start);
-    if start >= ops.len() || ops[start].z_index != z_start {
-        return None;
-    }
-    let end = start + (span.op_end - span.op_start);
-    if end > ops.len() || ops[end - 1].z_index != z_end {
-        return None;
-    }
-    if start == 0 && segment.first_run_window.is_some() {
-        return None;
-    }
-    let composites = segment.composites;
-    let comp_before =
-        comp_cursor + composites[comp_cursor..].partition_point(|c| c.z_index < z_start);
-    if composites
-        .get(comp_before)
-        .is_some_and(|c| c.z_index <= z_end)
-    {
-        return None;
-    }
-    Some((start, end, comp_before))
-}
-
-fn span_ops_eligible(
-    renderer: &GpuRenderer,
-    segment: &PassSegment<'_>,
-    span_ops: &[DrawOp],
-) -> bool {
-    let trig_fill = renderer.run_store.mode().trig_fill;
-    span_ops.iter().all(|op| match op.kind {
-        DrawOpKind::Run(index) => {
-            let draw = &segment.scene.runs[index];
-            !renderer.run_is_stored(draw) && (!trig_fill || !run_has_arcs(draw))
-        }
-        DrawOpKind::Text(index) => {
-            let text = &segment.scene.texts[index].text;
-            text.static_motion() && !text.gradient()
-        }
-        _ => false,
-    })
-}
 
 // Distinct iterator wrapper so cold retained fallback calls to `PassPrep::items`
 // keep the hot `PassPrep::segment` instantiation single-caller and inlined.
@@ -368,20 +312,12 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
         let span_ops = &run.segment.ops[op_range.clone()];
-        let ready = span_ops_eligible(renderer, run.segment, span_ops)
-            && renderer.retained_span_pipelines_ready(
-                SpanReadyContext {
-                    scene: run.segment.scene,
-                    ops: span_ops,
-                    scale: run.segment.scale,
-                    viewport: &run.viewport,
-                    turns: run.turns,
-                    snap: run.snap,
-                    depth: self.depth,
-                },
-                &mut self.clip_scissor,
-            );
-        if !ready {
+        let Some(first) = span_ops.first() else {
+            return Ok(());
+        };
+        if renderer.depth_gate.stayed_closed()
+            || !first_op_ready(renderer, first, run, self.depth, &mut self.clip_scissor)
+        {
             return self.prepare_plain_slice(
                 renderer,
                 run.segment,
@@ -392,8 +328,13 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             );
         }
         self.flush(renderer, run.binding, scratch);
-        let mut compiler = SpanCompiler::start(renderer, self.depth_seq, scratch);
+        let mark = self.capture_span_mark(scratch);
+        let mut compiler = SpanCompiler::start(renderer, self.depth, mark, scratch);
         for op in span_ops {
+            if !span_op_eligible(renderer, run.segment.scene, op) {
+                compiler.aborted = true;
+                break;
+            }
             let mut items = OpItems::of(
                 run.segment.scene,
                 op,
@@ -420,13 +361,76 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                             scratch,
                         )?;
                     }
-                    _ => compiler.cacheable = false,
+                    _ => compiler.aborted = true,
+                }
+                if compiler.aborted {
+                    break;
                 }
             }
+            if compiler.aborted {
+                break;
+            }
         }
-        self.span_flush(renderer, run.binding, &mut compiler, scratch);
-        self.finish_compiled_span(renderer, span.key, compiler, scratch);
+        if !compiler.aborted {
+            self.span_flush(renderer, run.binding, &mut compiler, scratch);
+        }
+        let atlas_gen_after = renderer.glyph_atlas_generation();
+        if compiler.aborted
+            || (!compiler.glyph_draws.is_empty() && atlas_gen_after != compiler.atlas_gen_before)
+        {
+            self.abort_compiled_span(renderer, compiler, scratch);
+            return self.prepare_plain_slice(
+                renderer,
+                run.segment,
+                (op_range, 0..0),
+                run,
+                viewport_rect,
+                scratch,
+            );
+        }
+        self.finish_compiled_span(renderer, span.key, atlas_gen_after, compiler, scratch);
         Ok(())
+    }
+
+    #[cold]
+    fn capture_span_mark(&self, scratch: &PassScratch) -> SpanMark {
+        SpanMark {
+            batches: self.batches.len(),
+            arena_draws: self.arena_draws.len(),
+            held_runs: self.held_runs.len(),
+            retained_shapes: scratch.retained_shapes.len(),
+            retained_glyphs: scratch.retained_glyphs.len(),
+            plain_glyphs: scratch.glyph_instances.plain.len(),
+            turned_glyphs: scratch.glyph_instances.turned.len(),
+            glyph_cmds: scratch.glyph_cmds.len(),
+            depth_seq: self.depth_seq,
+        }
+    }
+
+    #[cold]
+    fn abort_compiled_span(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        compiler: SpanCompiler,
+        scratch: &mut PassScratch,
+    ) {
+        if let Some(open) = self.chunk.take() {
+            renderer.run_store.discard_open_arena(open);
+        }
+        let mark = compiler.mark;
+        self.batches.truncate(mark.batches);
+        self.arena_draws.truncate(mark.arena_draws);
+        self.held_runs.truncate(mark.held_runs);
+        self.depth_seq = mark.depth_seq;
+        self.chunk_clip = None;
+        self.chunk_scissor = None;
+        scratch.retained_shapes.truncate(mark.retained_shapes);
+        scratch.retained_glyphs.truncate(mark.retained_glyphs);
+        scratch.glyph_instances.plain.truncate(mark.plain_glyphs);
+        scratch.glyph_instances.turned.truncate(mark.turned_glyphs);
+        scratch.glyph_instances.discard_held();
+        scratch.glyph_cmds.truncate(mark.glyph_cmds);
+        scratch.span_held = Some(compiler.held);
     }
 
     #[cold]
@@ -434,18 +438,11 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         &self,
         renderer: &mut GpuRenderer,
         key: RetainedChunkKey,
-        mut compiler: SpanCompiler,
+        atlas_gen_after: u64,
+        compiler: SpanCompiler,
         scratch: &mut PassScratch,
     ) {
-        let atlas_gen_after = renderer.glyph_atlas_generation();
-        if (!compiler.glyph_draws.is_empty() && atlas_gen_after != compiler.atlas_gen_before)
-            || scratch.images.cmds.len() > compiler.image_cmd_start
-            || scratch.glyph_instances.turned.len() > compiler.turned_start
-            || compiler.fallback_glyphs
-        {
-            compiler.cacheable = false;
-        }
-        let plain_slice = &scratch.glyph_instances.plain[compiler.plain_start..];
+        let plain_slice = &scratch.glyph_instances.plain[compiler.mark.plain_glyphs..];
         let glyph_pixels =
             if !compiler.glyph_draws.is_empty() && crate::gpu_stats::gpu_stats_enabled() {
                 let pixels: f64 = plain_slice
@@ -463,11 +460,12 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             renderer.frame_stats.record_command_stats(stats);
             (buffer, bytes)
         });
-        if !compiler.fallback_glyphs {
-            scratch.glyph_instances.plain.truncate(compiler.plain_start);
-            scratch.glyph_cmds.truncate(compiler.glyph_cmd_start);
-        }
-        let depth_span = self.depth_seq.saturating_sub(compiler.span_depth_base);
+        scratch
+            .glyph_instances
+            .plain
+            .truncate(compiler.mark.plain_glyphs);
+        scratch.glyph_cmds.truncate(compiler.mark.glyph_cmds);
+        let depth_span = self.depth_seq.saturating_sub(compiler.mark.depth_seq);
         let chunk = RetainedChunk::new(
             compiler.subchunks,
             glyph_buffer,
@@ -479,7 +477,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         scratch.pending_retained.push(PendingRetained {
             key,
             chunk,
-            cacheable: compiler.cacheable,
+            cacheable: true,
+            drew_stand_in: Cell::new(false),
         });
         scratch.span_held = Some(compiler.held);
     }
@@ -509,11 +508,17 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             }
             ShapeLane::Flush => {
                 self.span_draw_held(renderer, run.binding, compiler, scratch);
+                if compiler.aborted {
+                    return;
+                }
             }
         }
         let (snapped, window) = FirstRun::split(window);
         if let Some(color) = snapped {
             self.span_append_run(renderer, (draw, 0..1), run, (compiler, scratch));
+            if compiler.aborted {
+                return;
+            }
             renderer.run_store.recolor_last_arena_body(color);
             if draw.record_count() <= 1 {
                 return;
@@ -539,6 +544,9 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let segment_clip = SegmentClip::of(&draw.placement, paint_clip.is_some());
         if self.chunk.is_some() && run.binding.scissor != self.chunk_scissor {
             self.span_close_chunk(renderer, run.binding, compiler, scratch);
+            if compiler.aborted {
+                return;
+            }
         }
         self.chunk_scissor = run.binding.scissor;
         if let Some(open) = self.chunk
@@ -558,13 +566,15 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 .is_some_and(|open| !renderer.arena_accepts(open, draw))
             {
                 self.span_close_chunk(renderer, run.binding, compiler, scratch);
+                if compiler.aborted {
+                    return;
+                }
             }
             let open = match self.chunk {
                 Some(open) => open,
                 None => self.open_chunk(renderer),
             };
             let depth_skip = self.depth_seq - self.chunk_base;
-            let mut depth_keys = self.depth_keys.as_mut();
             let taken = crate::run_store::append_retained_arena(
                 &mut renderer.run_store,
                 open,
@@ -572,30 +582,28 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 from..total,
                 (space.scale, turn, run.shift, depth_skip),
                 |segment| {
-                    let key = |d| {
-                        ShapePipelineKey::of_run(
-                            segment,
-                            placement,
-                            RunTier::Arena,
-                            ablation,
-                            turns,
-                            (d, segment_clip),
-                            snap,
-                        )
-                    };
-                    if let Some(keys) = depth_keys.as_deref_mut() {
-                        keys.add(key(PassDepth::On));
-                    }
-                    key(depth)
+                    ShapePipelineKey::of_run(
+                        segment,
+                        placement,
+                        RunTier::Arena,
+                        ablation,
+                        turns,
+                        (depth, segment_clip),
+                        snap,
+                    )
                 },
                 &mut self.pipelines,
             );
             if taken == 0 {
                 self.span_close_chunk(renderer, run.binding, compiler, scratch);
+                if compiler.aborted {
+                    return;
+                }
                 continue;
             }
             if renderer.run_store.staging_has_arcs() && renderer.run_store.mode().trig_fill {
-                compiler.cacheable = false;
+                compiler.aborted = true;
+                return;
             }
             from += taken;
         }
@@ -643,6 +651,9 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                     GlyphLane::Flush => {
                         scratch.glyph_instances.park(&mut scratch.glyph_cmds, at);
                         self.span_draw_held(renderer, run.binding, compiler, scratch);
+                        if compiler.aborted {
+                            return Ok(());
+                        }
                         held = scratch.glyph_instances.unpark(&mut scratch.glyph_cmds);
                     }
                 }
@@ -653,20 +664,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             }
             return Ok(());
         }
-        compiler.cacheable = false;
-        self.span_flush(renderer, run.binding, compiler, scratch);
-        let mark = scratch.image_mark();
-        let mut parts = renderer.draw_parts();
-        let images = (&mut scratch.images, parts.images);
-        parts
-            .text
-            .append_text_image_draw_cmds(text, run.space(), images, &mut parts.upload)?;
-        self.push_images(
-            renderer,
-            (run.binding, run.image_viewport()),
-            mark.cmds..scratch.images.cmds.len(),
-            (cranpose_ui_graphics::BlendMode::SrcOver, None),
-        );
+        compiler.aborted = true;
         Ok(())
     }
 
@@ -692,7 +690,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 paint: rel_paint,
                 interiors: None,
                 clip: self.chunk_clip,
-                rel_depth: self.chunk_base.saturating_sub(compiler.span_depth_base),
+                rel_depth: self.chunk_base.saturating_sub(compiler.mark.depth_seq),
             });
             let idx = u32::try_from(scratch.retained_shapes.len())
                 .expect("retained shape batches fit u32");
@@ -730,6 +728,24 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             renderer.run_store.discard_open_arena(open);
             return;
         }
+        if compiler.check_pipelines {
+            let shapes = &renderer.pipelines.shape_pipelines;
+            let depth_on = self.depth.is_on();
+            let ready = self.arena_draws[self.chunk_start..end].iter().all(|draw| {
+                shapes.is_exact_ready(draw.key)
+                    && (!depth_on
+                        || !draw.occluders
+                        || draw
+                            .key
+                            .interior()
+                            .is_none_or(|interior| shapes.is_exact_ready(interior)))
+            });
+            if !ready {
+                renderer.run_store.discard_open_arena(open);
+                compiler.aborted = true;
+                return;
+            }
+        }
         let subchunk_draws = self.arena_draws[self.chunk_start..end].to_vec();
         let Some(subchunk) = renderer.finish_retained_subchunk(open, subchunk_draws) else {
             return;
@@ -737,7 +753,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let subchunk_index = compiler.subchunks.len();
         compiler.subchunks.push(subchunk);
         let uniform_slot = self.chunk_uniform_slot(renderer, binding);
-        let rel_depth = self.chunk_base.saturating_sub(compiler.span_depth_base);
+        let rel_depth = self.chunk_base.saturating_sub(compiler.mark.depth_seq);
         if self.depth.is_on() {
             self.depth_seq = self.depth_seq.saturating_add(records);
         }
@@ -780,6 +796,9 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let behind = held.behind;
         if let Some(cmds) = held.glyphs {
             self.span_push_glyphs(renderer, binding, cmds, Some(base), compiler, scratch);
+            if compiler.aborted {
+                return;
+            }
         }
         if behind {
             self.span_draw_behind(renderer, binding, compiler, scratch);
@@ -799,6 +818,9 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             let (snapped, window) = FirstRun::split(held.window);
             if let Some(color) = snapped {
                 self.span_append_run(renderer, (held.draw, 0..1), &held.run, (compiler, scratch));
+                if compiler.aborted {
+                    break;
+                }
                 renderer.run_store.recolor_last_arena_body(color);
             }
             if held.draw.record_count() > window.start {
@@ -808,9 +830,15 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                     &held.run,
                     (compiler, scratch),
                 );
+                if compiler.aborted {
+                    break;
+                }
             }
         }
         self.held_runs = runs;
+        if compiler.aborted {
+            return;
+        }
         let base = self.chunk.map(|open| {
             self.span_cut_paint(renderer, binding, open, compiler, scratch);
             self.depth_seq.saturating_add(renderer.open_arena_records())
@@ -833,17 +861,114 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     ) {
         if self.chunk.is_some() && compiler.held.has_behind() {
             self.span_draw_held(renderer, binding, compiler, scratch);
+            if compiler.aborted {
+                return;
+            }
         }
-        self.span_close_chunk(renderer, binding, compiler, scratch);
         let held = compiler.held.take();
         let behind = held.behind;
-        if let Some(cmds) = held.glyphs {
-            self.span_push_glyphs(renderer, binding, cmds, None, compiler, scratch);
+        let glyphs = held
+            .glyphs
+            .map(|cmds| self.span_collect_glyphs(cmds, compiler, scratch));
+        if compiler.aborted {
+            return;
+        }
+        self.span_close_chunk(renderer, binding, compiler, scratch);
+        if compiler.aborted {
+            return;
+        }
+        if let Some(draws) = glyphs
+            && !draws.is_empty()
+        {
+            self.span_emit_glyphs(renderer, binding, draws, None, compiler, scratch);
         }
         if behind {
             self.span_draw_behind(renderer, binding, compiler, scratch);
+            if compiler.aborted {
+                return;
+            }
             self.span_close_chunk(renderer, binding, compiler, scratch);
         }
+    }
+
+    #[cold]
+    fn span_collect_glyphs(
+        &self,
+        cmds: Range<usize>,
+        compiler: &mut SpanCompiler,
+        scratch: &PassScratch,
+    ) -> Range<usize> {
+        let all_plain = scratch.glyph_cmds[cmds.clone()]
+            .iter()
+            .all(crate::render::GlyphDrawCmd::takes_shared_plain);
+        if !all_plain {
+            compiler.aborted = true;
+            return 0..0;
+        }
+        let draw_start = compiler.glyph_draws.len();
+        let plain_base =
+            u32::try_from(compiler.mark.plain_glyphs).expect("plain glyph base fits u32");
+        for draw in GlyphDraws::new(&scratch.glyph_cmds[cmds]) {
+            if let GlyphDrawStep::Shared(
+                instances,
+                quads @ (GlyphQuads::Plain | GlyphQuads::Aligned),
+            ) = draw.step
+            {
+                if compiler.check_pipelines
+                    && !match quads {
+                        GlyphQuads::Plain => compiler.plain_glyph_ready,
+                        GlyphQuads::Aligned => compiler.aligned_glyph_ready,
+                        GlyphQuads::Turned => false,
+                    }
+                {
+                    compiler.aborted = true;
+                    return 0..0;
+                }
+                compiler.glyph_draws.push(RetainedGlyphDraw {
+                    atlas: std::rc::Rc::clone(draw.atlas),
+                    instances: (instances.start - plain_base)..(instances.end - plain_base),
+                    quads,
+                    scissor: draw.scissor,
+                });
+            }
+        }
+        draw_start..compiler.glyph_draws.len()
+    }
+
+    #[cold]
+    fn span_emit_glyphs(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        binding: SegmentBinding,
+        draws: Range<usize>,
+        base: Option<u32>,
+        compiler: &mut SpanCompiler,
+        scratch: &mut PassScratch,
+    ) {
+        let place = if self.depth.is_on() {
+            base.unwrap_or_else(|| self.next_place())
+        } else {
+            0
+        };
+        let uniform_slot = self.retained_slot(renderer, binding, place);
+        let rel_depth = if self.depth.is_on() {
+            place.saturating_sub(compiler.mark.depth_seq)
+        } else {
+            0
+        };
+        compiler.steps.push(RetainedStep::Glyphs {
+            draws: draws.clone(),
+            rel_depth,
+        });
+        let idx =
+            u32::try_from(scratch.retained_glyphs.len()).expect("retained glyph batches fit u32");
+        scratch.retained_glyphs.push(RetainedGlyphsBatch {
+            source: RetainedSource::Pending(compiler.pending_index),
+            draws,
+            uniform_slot,
+            scissor: binding.scissor,
+        });
+        self.batches.push(Batch::RetainedGlyphs(idx));
     }
 
     #[cold]
@@ -856,103 +981,10 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         compiler: &mut SpanCompiler,
         scratch: &mut PassScratch,
     ) {
-        let all_plain = !compiler.fallback_glyphs
-            && scratch.glyph_cmds[cmds.clone()]
-                .iter()
-                .all(crate::render::GlyphDrawCmd::takes_shared_plain);
-        if !all_plain {
-            compiler.cacheable = false;
-            compiler.fallback_glyphs = true;
-            self.push_glyphs(renderer, binding, cmds, base);
+        let draws = self.span_collect_glyphs(cmds, compiler, scratch);
+        if compiler.aborted || draws.is_empty() {
             return;
         }
-        let draw_start = compiler.glyph_draws.len();
-        let plain_base = u32::try_from(compiler.plain_start).expect("plain glyph base fits u32");
-        for draw in GlyphDraws::new(&scratch.glyph_cmds[cmds]) {
-            if let GlyphDrawStep::Shared(
-                instances,
-                quads @ (GlyphQuads::Plain | GlyphQuads::Aligned),
-            ) = draw.step
-            {
-                compiler.glyph_draws.push(RetainedGlyphDraw {
-                    atlas: std::rc::Rc::clone(draw.atlas),
-                    instances: (instances.start - plain_base)..(instances.end - plain_base),
-                    quads,
-                    scissor: draw.scissor,
-                });
-            }
-        }
-        let draw_end = compiler.glyph_draws.len();
-        if draw_start == draw_end {
-            return;
-        }
-        let place = if self.depth.is_on() {
-            base.unwrap_or_else(|| self.next_place())
-        } else {
-            0
-        };
-        let uniform_slot = self.retained_slot(renderer, binding, place);
-        let rel_depth = if self.depth.is_on() {
-            place.saturating_sub(compiler.span_depth_base)
-        } else {
-            0
-        };
-        compiler.steps.push(RetainedStep::Glyphs {
-            draws: draw_start..draw_end,
-            rel_depth,
-        });
-        let idx =
-            u32::try_from(scratch.retained_glyphs.len()).expect("retained glyph batches fit u32");
-        scratch.retained_glyphs.push(RetainedGlyphsBatch {
-            source: RetainedSource::Pending(compiler.pending_index),
-            draws: draw_start..draw_end,
-            uniform_slot,
-            scissor: binding.scissor,
-        });
-        self.batches.push(Batch::RetainedGlyphs(idx));
+        self.span_emit_glyphs(renderer, binding, draws, base, compiler, scratch);
     }
-}
-
-struct SpanCompiler {
-    pending_index: usize,
-    span_depth_base: u32,
-    atlas_gen_before: u64,
-    plain_start: usize,
-    turned_start: usize,
-    glyph_cmd_start: usize,
-    image_cmd_start: usize,
-    subchunks: Vec<RetainedArenaSubchunk>,
-    steps: Vec<RetainedStep>,
-    glyph_draws: Vec<RetainedGlyphDraw>,
-    cacheable: bool,
-    fallback_glyphs: bool,
-    held: Box<SpanHeldDraws>,
-}
-
-impl SpanCompiler {
-    fn start(renderer: &GpuRenderer, span_depth_base: u32, scratch: &mut PassScratch) -> Self {
-        let mut held = scratch.span_held.take().unwrap_or_default();
-        held.clear();
-        Self {
-            pending_index: scratch.pending_retained.len(),
-            span_depth_base,
-            atlas_gen_before: renderer.glyph_atlas_generation(),
-            plain_start: scratch.glyph_instances.plain.len(),
-            turned_start: scratch.glyph_instances.turned.len(),
-            glyph_cmd_start: scratch.glyph_cmds.len(),
-            image_cmd_start: scratch.images.cmds.len(),
-            subchunks: Vec::new(),
-            steps: Vec::new(),
-            glyph_draws: Vec::new(),
-            cacheable: true,
-            fallback_glyphs: false,
-            held,
-        }
-    }
-}
-
-fn run_has_arcs(run: &RunDraw) -> bool {
-    run.segment_records().any(|segment| {
-        segment.lane == RecordLane::Shapes && segment.kinds & (1 << FRAGMENT_KIND_ARC) != 0
-    })
 }

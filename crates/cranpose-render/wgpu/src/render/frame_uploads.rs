@@ -38,10 +38,9 @@ impl GpuRenderer {
         scene_motion: SceneMotion,
     ) -> Result<(), String> {
         if self.retained_miss {
-            if recorder.recorded_pass_count() > 0 {
-                self.layer_cache.clear_for_memory_pressure();
-                self.window_fill = None;
-            }
+            self.layer_cache.clear_for_memory_pressure();
+            self.shadow_surfaces.clear();
+            self.window_fill = None;
             return Err(String::new());
         }
         match output {
