@@ -17,6 +17,7 @@ use crate::{
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_BYTES: u64 = 96 * 1024 * 1024;
+const CONSTRAINED_IDLE_FRAMES: u64 = 4;
 
 #[derive(Clone)]
 pub(crate) enum RetainedContent {
@@ -179,8 +180,9 @@ pub(crate) struct LayerCache {
     sparse: Vec<usize>,
     max_bytes: u64,
     // The bytes idle rasters stay within: one no frame read for
-    // [`IDLE_FRAMES`] leaves only while the cache holds more.
+    // `idle_frames` leaves only while the cache holds more.
     idle_floor: u64,
+    idle_frames: u64,
     frame: u64,
     // Reads of entries that may hold a stand-in: a layer drawn from one
     // holds it too.
@@ -203,6 +205,7 @@ impl LayerCache {
             sparse: Vec::new(),
             max_bytes,
             idle_floor: 0,
+            idle_frames: IDLE_FRAMES,
             frame: 0,
             interim_reads: 0,
             interim_entries: 0,
@@ -276,8 +279,68 @@ impl LayerCache {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn set_idle_floor(&mut self, bytes: u64) {
         self.idle_floor = bytes;
+    }
+
+    // Tightens capacity and idle eviction when a memory-constrained host sets a
+    // FreshFillLimit so theme switches drop old GPU textures within a few frames.
+    pub(crate) fn set_limit_budget(&mut self, limit: Option<crate::FreshFillLimit>) {
+        match limit {
+            Some(limit) => {
+                self.idle_floor = limit.idle_bytes;
+                self.max_bytes = limit
+                    .idle_bytes
+                    .saturating_mul(4)
+                    .clamp(16 * 1024 * 1024, MAX_BYTES);
+                self.idle_frames = CONSTRAINED_IDLE_FRAMES;
+                while self.ledger.bytes > self.max_bytes {
+                    let Some((_, evicted)) = self.entries.pop_lru() else {
+                        break;
+                    };
+                    self.release(evicted.retained);
+                }
+            }
+            None => {
+                self.idle_floor = 0;
+                self.max_bytes = MAX_BYTES;
+                self.idle_frames = IDLE_FRAMES;
+            }
+        }
+    }
+
+    // Evicts cached rasters not read on the latest frame, trims constrained
+    // hosts down to `idle_floor`, and drops retired textures.
+    pub(crate) fn evict_unused(&mut self) {
+        let active_frame = self.frame.saturating_sub(1);
+        let stale: Vec<LayerRasterCacheKey> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.used < active_frame)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in stale {
+            self.remove(&key);
+        }
+        if self.idle_floor > 0 {
+            while self.ledger.bytes > self.idle_floor {
+                let Some((_, evicted)) = self.entries.pop_lru() else {
+                    break;
+                };
+                self.release(evicted.retained);
+            }
+        }
+        self.retired.clear();
+    }
+
+    // Drops all cached offscreen rasters on platform memory pressure; entries
+    // saved to `.pixels` upload back on the next show without shader compiles.
+    pub(crate) fn clear_for_memory_pressure(&mut self) {
+        while let Some((_, evicted)) = self.entries.pop_lru() {
+            self.release(evicted.retained);
+        }
+        self.retired.clear();
     }
 
     /// Ends a frame, releasing the rasters no frame has read for
@@ -286,7 +349,7 @@ impl LayerCache {
         self.fills.end_frame();
         self.disk.end_frame();
         self.frame += 1;
-        let oldest_kept = self.frame.saturating_sub(IDLE_FRAMES);
+        let oldest_kept = self.frame.saturating_sub(self.idle_frames);
         while self.ledger.bytes > self.idle_floor
             && self
                 .entries

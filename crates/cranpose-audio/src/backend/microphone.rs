@@ -156,14 +156,19 @@ fn open_platform(
         return super::aaudio::open_microphone(recorder, preset);
     }
 
-    #[cfg(all(feature = "avaudio", target_os = "watchos"))]
+    #[cfg(all(feature = "avaudio", any(target_os = "ios", target_os = "watchos")))]
     {
         return super::avaudio_microphone::open(recorder, preset);
     }
 
     #[cfg(all(
         feature = "cpal-backend",
-        not(any(target_os = "android", target_arch = "wasm32"))
+        not(any(
+            target_os = "android",
+            target_os = "ios",
+            target_os = "watchos",
+            target_arch = "wasm32"
+        ))
     ))]
     {
         return super::cpal_microphone::open(recorder, preset);
@@ -176,10 +181,15 @@ fn open_platform(
 
     #[cfg(not(any(
         all(feature = "aaudio", target_os = "android"),
-        all(feature = "avaudio", target_os = "watchos"),
+        all(feature = "avaudio", any(target_os = "ios", target_os = "watchos")),
         all(
             feature = "cpal-backend",
-            not(any(target_os = "android", target_arch = "wasm32"))
+            not(any(
+                target_os = "android",
+                target_os = "ios",
+                target_os = "watchos",
+                target_arch = "wasm32"
+            ))
         ),
         all(feature = "web-audio", target_arch = "wasm32")
     )))]

@@ -22,9 +22,13 @@ impl GpuRenderer {
     // awaited pipelines have landed are dropped.
     pub(super) fn begin_kept_frame(&mut self, packet: &FramePacket) -> StandInMark {
         let limit = packet.fresh_fill_limit;
+        self.layer_cache.fills.begin_frame();
         self.layer_cache.fills.set_limit(limit);
-        self.layer_cache
-            .set_idle_floor(limit.map_or(0, |limit| limit.idle_bytes));
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.has_warm_shader_cache() {
+            self.layer_cache.fills.enable_prebuilt_budget();
+        }
+        self.layer_cache.set_limit_budget(limit);
         self.pipelines.drew_placeholder.set(false);
         self.pipelines.stand_ins.clear_frame_log();
         self.effect_renderer.clear_skipped_pending();
@@ -35,6 +39,16 @@ impl GpuRenderer {
             self.drop_kept_drawing(landing.deferred);
         }
         self.stand_in_mark()
+    }
+
+    // Whether compiled runtime shader pipelines are already available without
+    // cold compilation (offline Metal binary archive, loaded driver cache with
+    // recorded shaders, or completed requested warm-ups in this session).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_warm_shader_cache(&self) -> bool {
+        self.effect_renderer.shader_cache.has_cached_shaders()
+            || crate::pipeline_disk_cache::prebuilt_metal_archive_active(&self.device)
+            || (self.pipelines.recorder.has_warmed_shaders() && !self.pipelines.compiling())
     }
 
     /// Counts the landing of pipelines the browser compiled in the
@@ -113,6 +127,7 @@ impl GpuRenderer {
         if let Some(records) = self.pipelines.recent_after_update.take() {
             self.warm_recent(&records);
         }
+        self.warm_requested_shaders();
         self.pipelines.compiling()
     }
 
@@ -121,6 +136,39 @@ impl GpuRenderer {
             || self.pipelines.placeholder_awaits_frame()
             || self.layer_cache.disk.awaits_frame()
             || self.warmup_due_in() == Some(Duration::ZERO)
+    }
+
+    // Builds ahead of the first frame the shapes, fixed pipelines, and
+    // built-in runtime shaders named by the recorded first screen nearest
+    // `viewport` (on WebGPU via `createRenderPipelineAsync`).
+    pub(crate) fn build_first_screen(&mut self, records: &[u8], viewport: (u32, u32)) {
+        let records = crate::pipeline_records::decode_first_screen(
+            records,
+            self.pipelines.adapter_backend,
+            viewport,
+        );
+        for shape in &records.shapes {
+            if let Some(key) = super::ShapePipelineKey::from_bits(shape.entry) {
+                self.pipelines.shape_pipelines.build_ahead(key);
+            }
+        }
+        self.for_each_fixed_pipeline(&mut |pipeline, job| {
+            if records
+                .fixed
+                .iter()
+                .any(|fixed| fixed.entry == pipeline.label())
+            {
+                pipeline.build_ahead(
+                    &self.pipelines.recorder,
+                    self.pipelines.adapter_backend,
+                    job(),
+                );
+            }
+        });
+        self.effect_renderer.shader_cache.build_first_screen_ahead(
+            records.shaders.iter().map(|shader| &shader.entry),
+            crate::effect_renderer::framework_shader_sources(),
+        );
     }
 
     // How long until a fill the fresh fill limit held back may be drawn.

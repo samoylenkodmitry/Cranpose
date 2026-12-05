@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.87"
 name = "cranpose-wgpu-hal"
-version = "30.0.29"
+version = "30.0.30"
 authors = ["gfx-rs developers"]
 build = "build.rs"
 autolib = false
@@ -423,10 +423,14 @@ default-features = false
 version = "0.3.2"
 features = [
     "std",
+    "NSArray",
     "NSError",
+    "NSFileManager",
+    "NSPathUtilities",
     "NSProcessInfo",
     "NSRange",
     "NSString",
+    "NSURL",
 ]
 optional = true
 default-features = false
@@ -443,6 +447,7 @@ features = [
     "std",
     "block2",
     "MTLAllocation",
+    "MTLBinaryArchive",
     "MTLBlitCommandEncoder",
     "MTLBlitPass",
     "MTLBuffer",

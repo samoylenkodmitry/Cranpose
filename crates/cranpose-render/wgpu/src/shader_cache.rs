@@ -5,15 +5,17 @@ use std::{
     sync::Arc,
 };
 
-use cranpose_ui_graphics::{DrawSpecialization, FxHashMap, FxHashSet, RuntimeShader};
 #[cfg(not(target_arch = "wasm32"))]
-use cranpose_ui_graphics::{runtime_shader_overrides_hash, runtime_shader_source_hash};
+use cranpose_ui_graphics::runtime_shader_overrides_hash;
+use cranpose_ui_graphics::{
+    DrawSpecialization, FxHashMap, FxHashSet, PrecompiledShader, RuntimeShader,
+    runtime_shader_source_hash,
+};
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::pipeline_records::ShaderPipelineRecord;
 use crate::{
     lazy_resource::LazyGpuResource,
     pipeline_compiler::{CompileLane, PipelineCompiler},
+    pipeline_records::ShaderPipelineRecord,
 };
 
 pub(crate) fn shader_specialization_enabled() -> bool {
@@ -66,27 +68,31 @@ impl PipelineKey {
 
 struct ShaderSource {
     text: Arc<str>,
-    // The module the source's builds share. Where pipelines let their
-    // modules go, the cache lets it go at the end of the frame that made
-    // it. The jobs queued with it keep it until they are done.
+    precompiled: Option<Arc<PrecompiledShader>>,
     module: LazyGpuResource<Option<RuntimeShaderModule>>,
-    // What the module tells of the shader, once a draw asked or the module
-    // went: the module goes, the facts stay.
     facts: Option<ModuleFacts>,
-    // Whether a warm-up asked for the module to be made ahead of it.
     #[cfg(target_arch = "wasm32")]
     module_ahead: bool,
 }
 
 impl ShaderSource {
-    fn new(text: &str) -> Self {
+    fn from_parts(text: &str, precompiled: Option<Arc<PrecompiledShader>>) -> Self {
+        let facts = precompiled.as_ref().map(|pre| ModuleFacts {
+            position_independent: pre.position_independent,
+            sizes_input: pre.sizes_input,
+        });
         Self {
             text: Arc::from(text),
+            precompiled,
             module: LazyGpuResource::new(MODULE_LABEL),
-            facts: None,
+            facts,
             #[cfg(target_arch = "wasm32")]
             module_ahead: false,
         }
+    }
+
+    fn from_shader(shader: &RuntimeShader) -> Self {
+        Self::from_parts(shader.source(), shader.precompiled().cloned())
     }
 }
 
@@ -97,11 +103,6 @@ const MODULE_LABEL: &str = "runtime-shader module";
 // naga IR for nothing, a megabyte or more for a large shader.
 fn pipelines_drop_modules(backend: wgpu::Backend) -> bool {
     matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Metal)
-}
-
-struct RuntimeShaderModule {
-    module: wgpu::ShaderModule,
-    facts: ModuleFacts,
 }
 
 #[derive(Clone)]
@@ -143,6 +144,9 @@ struct PipelineJob {
     source: Arc<str>,
     key: PipelineKey,
     module: LazyGpuResource<Option<RuntimeShaderModule>>,
+    precompiled: Option<crate::precompiled_shaders::PrecompiledJob>,
+    #[cfg(not(target_arch = "wasm32"))]
+    warm_recorder: Option<crate::pipeline_recorder::PipelineRecorder>,
     constants: Vec<(&'static str, f64)>,
 }
 
@@ -153,40 +157,62 @@ impl PipelineJob {
             source,
             key,
             module,
+            precompiled,
+            #[cfg(not(target_arch = "wasm32"))]
+            warm_recorder,
             constants,
         } = self;
-        let module = module
-            .get_or_init(factory.backend, || factory.module(&source, key.source))
-            .as_ref()?;
+        let label = format!(
+            "runtime-shader source={:016x} overrides={:016x} forced={:016x} constants={}",
+            key.source,
+            key.overrides,
+            key.forced,
+            constants.len(),
+        );
+        let color = wgpu::ColorTargetState {
+            format: factory.format,
+            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        };
+        let pipeline = {
+            let prebuilt = precompiled.and_then(|pre| {
+                pre.build_pipeline(
+                    &factory.device,
+                    factory.pipeline_cache.as_ref(),
+                    &factory.layout,
+                    factory.backend,
+                    &label,
+                    color.clone(),
+                )
+            });
+            match prebuilt {
+                Some(pipeline) => pipeline,
+                None => {
+                    if source.is_empty() {
+                        return None;
+                    }
+                    let module = module
+                        .get_or_init(factory.backend, || factory.module(&source, key.source))
+                        .as_ref()?;
+                    validation::build_wgsl_pipeline(
+                        &factory.device,
+                        factory.pipeline_cache.as_ref(),
+                        &factory.layout,
+                        &label,
+                        module,
+                        &constants,
+                        color,
+                    )
+                }
+            }
+        };
         #[cfg(test)]
         factory.counters.pipelines.fetch_add(1, Relaxed);
-        Some(crate::shared_shader::create_fullscreen_strip_pipeline(
-            &factory.device,
-            factory.pipeline_cache.as_ref(),
-            &format!(
-                "runtime-shader source={:016x} \
-                 overrides={:016x} forced={:016x} constants={}",
-                key.source,
-                key.overrides,
-                key.forced,
-                constants.len(),
-            ),
-            "RuntimeShader Effect Pipeline",
-            &factory.layout,
-            crate::shared_shader::StripStages {
-                vertex: (&module.module, crate::render::FULLSCREEN_VS),
-                fragment: (&module.module, "effect_fs"),
-                constants: &constants,
-            },
-            (
-                wgpu::ColorTargetState {
-                    format: factory.format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                },
-                None,
-            ),
-        ))
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(recorder) = warm_recorder {
+            recorder.note_warmed_shader(key.source, key.overrides, &constants);
+        }
+        Some(pipeline)
     }
 }
 
@@ -200,6 +226,7 @@ pub(crate) struct ShaderPipelineCache {
     factory: PipelineFactory,
     compiler: PipelineCompiler,
     sources: FxHashMap<u64, ShaderSource>,
+    precompiled_modules: FxHashMap<u64, LazyGpuResource<Option<wgpu::ShaderModule>>>,
     pipelines: FxHashMap<PipelineKey, LazyGpuResource<Option<wgpu::RenderPipeline>>>,
     /// Pipelines a frame has asked for, queued on the demanded lane even
     /// when a warm-up of theirs already waits on the other.
@@ -215,7 +242,6 @@ pub(crate) struct ShaderPipelineCache {
     /// is drawn.
     after_first_frame: Vec<(PipelineKey, Vec<(&'static str, f64)>)>,
     /// The pipelines draws asked for, each noted once for the next launches.
-    #[cfg(not(target_arch = "wasm32"))]
     noted: FxHashSet<PipelineKey>,
     /// The pipelines this build's launches drew, which the loaded driver
     /// cache holds: a draw builds one in its frame as a cache hit.
@@ -253,6 +279,7 @@ impl ShaderPipelineCache {
             },
             compiler,
             sources: FxHashMap::default(),
+            precompiled_modules: FxHashMap::default(),
             pipelines: FxHashMap::default(),
             demanded: FxHashSet::default(),
             forced: Vec::new(),
@@ -260,7 +287,6 @@ impl ShaderPipelineCache {
             modules_out: Vec::new(),
             stand_ins: Vec::new(),
             after_first_frame: Vec::new(),
-            #[cfg(not(target_arch = "wasm32"))]
             noted: FxHashSet::default(),
             #[cfg(not(target_arch = "wasm32"))]
             cached: FxHashSet::default(),
@@ -284,22 +310,6 @@ impl ShaderPipelineCache {
         self.forced = forced;
     }
 
-    fn force_declared_flags(
-        forced: &[&'static str],
-        source: &str,
-        constants: &mut Vec<(&'static str, f64)>,
-    ) {
-        for flag in forced {
-            if !source.contains(&format!("override {flag}:")) {
-                continue;
-            }
-            match constants.iter_mut().find(|(name, _)| name == flag) {
-                Some(constant) => constant.1 = 1.0,
-                None => constants.push((flag, 1.0)),
-            }
-        }
-    }
-
     fn key(&self, shader: &RuntimeShader, specialization: DrawSpecialization<'_>) -> PipelineKey {
         PipelineKey {
             source: shader.source_hash(),
@@ -318,9 +328,19 @@ impl ShaderPipelineCache {
         specialization: DrawSpecialization<'_>,
         key: PipelineKey,
     ) -> PipelineJob {
-        self.sources
+        let entry = self
+            .sources
             .entry(key.source)
-            .or_insert_with(|| ShaderSource::new(shader.source()));
+            .or_insert_with(|| ShaderSource::from_shader(shader));
+        if entry.precompiled.is_none()
+            && let Some(pre) = shader.precompiled()
+        {
+            entry.precompiled = Some(Arc::clone(pre));
+            entry.facts.get_or_insert(ModuleFacts {
+                position_independent: pre.position_independent,
+                sizes_input: pre.sizes_input,
+            });
+        }
         let constants = if key.overrides == 0 {
             Vec::new()
         } else {
@@ -329,21 +349,38 @@ impl ShaderPipelineCache {
         self.source_job(key, constants)
     }
 
-    /// The job building `key` from its registered source with `constants`,
-    /// the overrides the key's hash names.
+    // The job building `key` from its registered source with `constants`,
+    // the overrides the key's hash names.
     fn source_job(
         &mut self,
         key: PipelineKey,
         mut constants: Vec<(&'static str, f64)>,
     ) -> PipelineJob {
         self.note_module_out(key.source);
-        let source = &self.sources[&key.source];
-        Self::force_declared_flags(&self.forced, &source.text, &mut constants);
+        let (text, module, precompiled_ref) = {
+            let source = &self.sources[&key.source];
+            validation::force_declared_flags(&self.forced, &source.text, &mut constants);
+            (
+                Arc::clone(&source.text),
+                source.module.clone(),
+                source.precompiled.clone(),
+            )
+        };
+        let precompiled = crate::precompiled_shaders::prepare_job(
+            &self.factory.device,
+            self.factory.backend,
+            &mut self.precompiled_modules,
+            (key.source, key.overrides, key.forced),
+            precompiled_ref.as_ref(),
+        );
         PipelineJob {
             factory: self.factory.clone(),
-            source: Arc::clone(&source.text),
+            source: text,
             key,
-            module: source.module.clone(),
+            module,
+            precompiled,
+            #[cfg(not(target_arch = "wasm32"))]
+            warm_recorder: None,
             constants,
         }
     }
@@ -361,10 +398,18 @@ impl ShaderPipelineCache {
 
     fn facts(&mut self, shader: &RuntimeShader) -> ModuleFacts {
         let hash = shader.source_hash();
+        if let Some(pre) =
+            crate::precompiled_shaders::lookup_precompiled(hash, 0, shader.precompiled())
+        {
+            return ModuleFacts {
+                position_independent: pre.position_independent,
+                sizes_input: pre.sizes_input,
+            };
+        }
         let source = self
             .sources
             .entry(hash)
-            .or_insert_with(|| ShaderSource::new(shader.source()));
+            .or_insert_with(|| ShaderSource::from_shader(shader));
         if let Some(known) = source.facts {
             return known;
         }
@@ -435,31 +480,48 @@ impl ShaderPipelineCache {
         if queued && !first_demand {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut job = self.job(shader, specialization, key);
+        #[cfg(target_arch = "wasm32")]
         let job = self.job(shader, specialization, key);
         #[cfg(target_arch = "wasm32")]
         if lane == CompileLane::WarmUp {
-            self.make_module_ahead(key.source);
+            self.make_module_ahead(key.source, job.precompiled.clone());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if lane == CompileLane::WarmUp && key.forced == 0 {
+            job.warm_recorder = Some(self.recorder.clone());
         }
         self.slot(key)
             .queue(&self.compiler, lane, self.factory.backend, || job.build());
     }
 
     // On WebGPU, makes a warm-up's shader module in the page's idle periods
-    // ahead of the warm-ups' compiles, which run one at a time: a module is
-    // page-thread work (naga, for an app's own shader) and no compile in the
-    // browser. A Galaxy Tab S7+ made one in the first frame of a tap 4 s
-    // after the Liquid UI tab opened, its warm-up still waiting.
+    // ahead of the warm-ups' compiles, which run one at a time.
     #[cfg(target_arch = "wasm32")]
-    fn make_module_ahead(&mut self, source_hash: u64) {
+    fn make_module_ahead(
+        &mut self,
+        source_hash: u64,
+        precompiled: Option<crate::precompiled_shaders::PrecompiledJob>,
+    ) {
+        if let Some(pre) = precompiled {
+            let (device, backend) = (self.factory.device.clone(), self.factory.backend);
+            self.compiler.make_module_ahead(move || {
+                let _ = pre.module(&device, backend);
+            });
+            return;
+        }
         let Some(source) = self.sources.get_mut(&source_hash) else {
             return;
         };
         if std::mem::replace(&mut source.module_ahead, true) {
             return;
         }
-        let factory = self.factory.clone();
-        let text = Arc::clone(&source.text);
-        let module = source.module.clone();
+        let (factory, text, module) = (
+            self.factory.clone(),
+            Arc::clone(&source.text),
+            source.module.clone(),
+        );
         self.compiler.make_module_ahead(move || {
             module.get_or_init(factory.backend, || factory.module(&text, source_hash));
         });
@@ -480,7 +542,6 @@ impl ShaderPipelineCache {
         specialization: DrawSpecialization<'_>,
     ) -> Option<(&wgpu::RenderPipeline, ShaderPipelineFit)> {
         let key = self.key(shader, specialization);
-        #[cfg(not(target_arch = "wasm32"))]
         self.note_drawn(specialization, key);
         let (build, fit, stand_in) = self.choose(shader, specialization, key);
         if !self.ready(build) {
@@ -507,7 +568,7 @@ impl ShaderPipelineCache {
             }
             return true;
         }
-        if self.ready(key) || self.cached(key) {
+        if self.ready(key) || self.cached_or_prebuilt(shader, key) {
             return true;
         }
         if specialization.exact()
@@ -515,6 +576,30 @@ impl ShaderPipelineCache {
             && let Some(index) = self.stand_in_for(key, specialization)
         {
             return self.ready(self.stand_ins[index].key);
+        }
+        false
+    }
+
+    // Whether `shader`'s pipeline (or its shared stand-in) is already queued
+    // on the background compiler, so asking to draw it does not start a new
+    // compile.
+    pub(crate) fn is_queued(
+        &self,
+        shader: &RuntimeShader,
+        specialization: DrawSpecialization<'_>,
+    ) -> bool {
+        if !self.compiler.is_active() {
+            return false;
+        }
+        let key = self.key(shader, specialization);
+        if self.pipelines.contains_key(&key) {
+            return true;
+        }
+        if specialization.exact()
+            && key != key.general()
+            && let Some(index) = self.stand_in_for(key, specialization)
+        {
+            return self.pipelines.contains_key(&self.stand_ins[index].key);
         }
         false
     }
@@ -552,7 +637,7 @@ impl ShaderPipelineCache {
             return (!built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
                 .then(|| PendingPipeline::optional(slot));
         }
-        if self.cached(key) {
+        if self.cached_or_prebuilt(shader, key) {
             return None;
         }
         if specialization.exact()
@@ -575,8 +660,24 @@ impl ShaderPipelineCache {
         self.missing_to_draw(shader, specialization).is_none()
     }
 
-    /// Whether the loaded driver cache holds `key`, so its draw builds it as
-    /// a cache hit.
+    fn cached_or_prebuilt(&self, shader: &RuntimeShader, key: PipelineKey) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let prebuilt = crate::pipeline_disk_cache::has_prebuilt_metal_pipeline(
+            &self.factory.device,
+            self.factory.backend,
+            shader,
+            key.overrides,
+            key.forced,
+        );
+        #[cfg(target_arch = "wasm32")]
+        let prebuilt = {
+            let _ = shader;
+            false
+        };
+        prebuilt || self.cached(key)
+    }
+
+    // Whether the loaded driver cache holds `key`.
     fn cached(&self, key: PipelineKey) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         return key.forced == 0 && self.cached.contains(&key.identity());
@@ -623,7 +724,7 @@ impl ShaderPipelineCache {
             || key == key.general()
             || !self.compiler.is_active()
             || !specialization.exact()
-            || self.cached(key)
+            || self.cached_or_prebuilt(shader, key)
         {
             return (key, own_fit, None);
         }
@@ -662,28 +763,34 @@ impl ShaderPipelineCache {
             .for_draw(&self.recorder, backend, || job.build());
     }
 
-    /// Notes `key`'s first draw for the next launches, as the first screen's
-    /// while that comes up.
-    #[cfg(not(target_arch = "wasm32"))]
     fn note_drawn(&mut self, specialization: DrawSpecialization<'_>, key: PipelineKey) {
         if key.forced != 0 || !self.noted.insert(key) {
             return;
         }
         let first_screen = self.recorder.in_first_screen();
-        let record = ShaderPipelineRecord {
-            source: key.source,
-            overrides: key.overrides,
-            constants: if key.overrides == 0 {
-                Vec::new()
-            } else {
-                specialization
-                    .overrides()
-                    .iter()
-                    .map(|&(name, value)| (name.to_owned(), value))
-                    .collect()
-            },
-        };
+        let record = crate::pipeline_recorder::shader_record(
+            key.source,
+            key.overrides,
+            specialization.overrides(),
+        );
         self.recorder.note_shader(record, first_screen);
+    }
+
+    // Builds recorded first-screen framework shader pipelines ahead of Frame 0
+    // (on WebGPU via `createRenderPipelineAsync`, on WebGL via GLSL templates).
+    pub(crate) fn build_first_screen_ahead<'a>(
+        &mut self,
+        records: impl IntoIterator<Item = &'a ShaderPipelineRecord>,
+        sources: impl IntoIterator<Item = &'static str>,
+    ) {
+        for (key, constants) in self.decode_recorded_sources(records, sources) {
+            if self.pipelines.contains_key(&key) {
+                continue;
+            }
+            let job = self.source_job(key, constants);
+            self.slot(key)
+                .for_draw(&self.recorder, self.factory.backend, || job.build());
+        }
     }
 
     /// Queues on the warm-up lane every pipeline `records` names whose shader
@@ -700,17 +807,9 @@ impl ShaderPipelineCache {
         }
     }
 
-    /// [`Self::warm_recorded`] for the pipelines the last launch drew its
-    /// first screen with, behind a stand-in per shader source and draw part
-    /// that several of them share. A stand-in folds only the
-    /// overrides all of those share. Every override of the framework's own
-    /// shaders is an exact fold on its own, so any subset of a material's
-    /// folds draws that material's bytes (for an arbitrary shader, an exact
-    /// set says nothing of its subsets: only `sources`, the framework's own,
-    /// get stand-ins). A stand-in compiles in about the time of one of them. The pipelines a stand-in covers wait for
-    /// [`Self::queue_after_first_frame`]: a Mali driver compiles largely one
-    /// pipeline at a time, so compiled beside the first frame they would hold
-    /// the pipelines it draws with.
+    /// [`Self::warm_recorded`] for first-screen pipelines behind a shared
+    /// stand-in per source when multiple materials share exact folds. Pipelines
+    /// covered by a stand-in wait for [`Self::queue_after_first_frame`].
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn warm_first_screen<'a>(
         &mut self,
@@ -749,7 +848,7 @@ impl ShaderPipelineCache {
             }
             stand_in.key.overrides =
                 runtime_shader_overrides_hash(stand_in.constants.iter().copied());
-            self.queue_warm_up(stand_in.key, stand_in.constants.clone());
+            self.queue_warm_up_with(stand_in.key, stand_in.constants.clone(), None);
             self.stand_ins.push(stand_in);
         }
         for (key, constants) in recorded {
@@ -782,7 +881,11 @@ impl ShaderPipelineCache {
         );
     }
 
-    /// Queues the recorded pipelines a stand-in drew the first frame for.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn has_cached_shaders(&self) -> bool {
+        !self.cached.is_empty()
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn queue_after_first_frame(&mut self) {
         for (key, constants) in std::mem::take(&mut self.after_first_frame) {
@@ -790,15 +893,24 @@ impl ShaderPipelineCache {
         }
     }
 
-    /// The pipelines `records` names whose shader source is one of
-    /// `sources`, with the overrides each compiled with.
     #[cfg(not(target_arch = "wasm32"))]
     fn decode_records<'a>(
         &mut self,
         records: impl IntoIterator<Item = &'a ShaderPipelineRecord>,
         sources: impl IntoIterator<Item = &'static str>,
     ) -> Vec<(PipelineKey, Vec<(&'static str, f64)>)> {
-        if !self.compiler.is_active() || self.forced_hash != 0 {
+        if !self.compiler.is_active() {
+            return Vec::new();
+        }
+        self.decode_recorded_sources(records, sources)
+    }
+
+    fn decode_recorded_sources<'a>(
+        &mut self,
+        records: impl IntoIterator<Item = &'a ShaderPipelineRecord>,
+        sources: impl IntoIterator<Item = &'static str>,
+    ) -> Vec<(PipelineKey, Vec<(&'static str, f64)>)> {
+        if self.forced_hash != 0 {
             return Vec::new();
         }
         let sources: smallvec::SmallVec<[(u64, &'static str); 8]> = sources
@@ -810,23 +922,39 @@ impl ShaderPipelineCache {
             let Some(&(_, text)) = sources.iter().find(|(hash, _)| *hash == record.source) else {
                 continue;
             };
-            let Some(recorded) = recorded_key(record, text) else {
+            let Some(constants) = validation::recorded_constants(record, text) else {
                 continue;
             };
+            let key = PipelineKey {
+                source: record.source,
+                overrides: record.overrides,
+                forced: 0,
+            };
             self.sources
-                .entry(recorded.0.source)
-                .or_insert_with(|| ShaderSource::new(text));
-            decoded.push(recorded);
+                .entry(key.source)
+                .or_insert_with(|| ShaderSource::from_parts(text, None));
+            decoded.push((key, constants));
         }
         decoded
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn queue_warm_up(&mut self, key: PipelineKey, constants: Vec<(&'static str, f64)>) {
+        self.queue_warm_up_with(key, constants, Some(self.recorder.clone()));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn queue_warm_up_with(
+        &mut self,
+        key: PipelineKey,
+        constants: Vec<(&'static str, f64)>,
+        warm_recorder: Option<crate::pipeline_recorder::PipelineRecorder>,
+    ) {
         if self.pipelines.contains_key(&key) {
             return;
         }
-        let job = self.source_job(key, constants);
+        let mut job = self.source_job(key, constants);
+        job.warm_recorder = warm_recorder;
         self.slot(key).queue(
             &self.compiler,
             CompileLane::WarmUp,
@@ -835,8 +963,6 @@ impl ShaderPipelineCache {
         );
     }
 
-    /// The stand-in that draws `key` with the bytes of its own pipeline:
-    /// same source and part, its overrides among the draw's.
     fn stand_in_for(
         &self,
         key: PipelineKey,
@@ -853,97 +979,18 @@ impl ShaderPipelineCache {
     }
 }
 
-/// Whether `overrides` fix `name` to the same value.
-fn holds(overrides: &[(&'static str, f64)], (name, value): (&'static str, f64)) -> bool {
-    overrides
-        .iter()
-        .any(|&(own, fixed)| own == name && fixed.to_bits() == value.to_bits())
-}
-
-/// A pipeline several recorded materials share, see
-/// [`ShaderPipelineCache::warm_first_screen`].
 struct StandIn {
     key: PipelineKey,
     constants: Vec<(&'static str, f64)>,
 }
 
-/// The key `record` names and the overrides it compiled with, spelled as
-/// `text` declares them, or `None` when `text` no longer declares one.
-#[cfg(not(target_arch = "wasm32"))]
-fn recorded_key(
-    record: &ShaderPipelineRecord,
-    text: &'static str,
-) -> Option<(PipelineKey, Vec<(&'static str, f64)>)> {
-    let constants = record
-        .constants
-        .iter()
-        .map(|(name, value)| Some((declared_override(text, name)?, *value)))
-        .collect::<Option<Vec<_>>>()?;
-    let key = PipelineKey {
-        source: record.source,
-        overrides: record.overrides,
-        forced: 0,
-    };
-    Some((key, constants))
-}
-
-/// `name` as the `override` declaration in `text` spells it.
-#[cfg(not(target_arch = "wasm32"))]
-fn declared_override(text: &'static str, name: &str) -> Option<&'static str> {
-    const OVERRIDE: &str = "override ";
-    text.match_indices(OVERRIDE).find_map(|(at, _)| {
-        let declared = &text[at + OVERRIDE.len()..];
-        declared
-            .strip_prefix(name)?
-            .starts_with(':')
-            .then(|| &declared[..name.len()])
-    })
-}
-
-fn create_runtime_shader_module(
-    device: &wgpu::Device,
-    source: &str,
-    source_hash: u64,
-    backend: wgpu::Backend,
-) -> Option<RuntimeShaderModule> {
-    // The framework's own shaders take no validation on the page: their tests
-    // validate them for every backend, and the page's naga took ~100 ms of a
-    // Galaxy Tab S7+'s first glass on WebGPU, where the browser parses the
-    // WGSL again itself. Each one declares its position independence where it
-    // is built, so the analysis is not needed for them either.
-    #[cfg(target_arch = "wasm32")]
-    if crate::effect_renderer::framework_shader_sources().any(|wgsl| wgsl == source) {
-        return Some(RuntimeShaderModule {
-            module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("RuntimeShader Effect"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            }),
-            facts: ModuleFacts::UNKNOWN,
-        });
-    }
-    let (parsed, facts) = match validate_runtime_shader_source(source, backend) {
-        Ok(validated) => validated,
-        Err(err) => {
-            log::warn!(
-                "Disabling RuntimeShader (hash={source_hash}): {err}. Falling back to pass-through."
-            );
-            return None;
-        }
-    };
-    Some(RuntimeShaderModule {
-        module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("RuntimeShader Effect"),
-            source: validated_source(source, parsed),
-        }),
-        facts,
-    })
-}
-
 mod validation;
+#[cfg(test)]
+use validation::validate_runtime_shader_source;
 pub(crate) use validation::{
     BuiltAppShader, create_shaded_shader_module, create_volume_shader_module,
 };
-use validation::{ModuleFacts, validate_runtime_shader_source, validated_source};
+use validation::{ModuleFacts, RuntimeShaderModule, create_runtime_shader_module, holds};
 
 #[cfg(test)]
 #[path = "tests/shader_cache_tests.rs"]

@@ -105,6 +105,11 @@ pub(crate) struct PipelineLanding {
     // Whether this is a recording run whose first screen is still to be
     // left in `RECORDED`.
     recording: Cell<bool>,
+    // Whether this launch already persisted its first-screen pipelines to
+    // browser IndexedDB for faster reloads.
+    saved_first_screen: Cell<bool>,
+    // Whether the one-shot post-first-screen persistence timer was scheduled.
+    save_timer_armed: Cell<bool>,
     // Whether pipelines left out of a frame landed since the last frame.
     landed: Rc<Cell<bool>>,
 }
@@ -123,19 +128,40 @@ impl PipelineLanding {
             target: RefCell::new(target),
             stage: Rc::new(RefCell::new(Stage::Shown)),
             recording: Cell::new(recording),
+            saved_first_screen: Cell::new(false),
+            save_timer_armed: Cell::new(false),
             landed: Rc::default(),
         }
     }
 
-    // Installs the first renderer and builds the recorded first screen's
-    // pipelines, which the browser compiles beside the page's start.
+    // Installs the first renderer, restores browser-cached kept pixels and
+    // first-screen records from IndexedDB, and starts compiling the first
+    // screen's pipelines beside the page's start.
     pub(crate) async fn start(&self, renderer: &mut WgpuRenderer) {
         self.install(renderer);
-        let surface_size = self.target.borrow().surface_size;
-        if self.target.borrow().backend == wgpu::Backend::Gl {
+        let (backend, surface_size) = {
+            let target = self.target.borrow();
+            (target.backend, target.surface_size)
+        };
+        let cached = if self.recording.get() {
+            None
+        } else {
+            Some(super::gpu_cache::load(backend).await)
+        };
+        if let Some(bytes) = cached
+            .as_ref()
+            .and_then(|blobs| blobs.kept_pixels.as_deref())
+        {
+            renderer.load_kept_pixels(bytes);
+        }
+        let records = cached
+            .as_ref()
+            .and_then(|blobs| blobs.first_screen.as_deref())
+            .unwrap_or(FIRST_SCREEN_PIPELINES);
+        if backend == wgpu::Backend::Gl {
             #[cfg(cranpose_first_screen_glsl)]
             super::first_screen_glsl::take().await;
-            renderer.build_first_screen_pipelines(FIRST_SCREEN_PIPELINES, surface_size);
+            renderer.build_first_screen_pipelines(records, surface_size);
             return;
         }
         if !self
@@ -148,10 +174,10 @@ impl PipelineLanding {
         }
         *self.stage.borrow_mut() = Stage::Cold;
         renderer.begin_first_frame();
-        if FIRST_SCREEN_PIPELINES.is_empty() {
+        if records.is_empty() {
             return;
         }
-        renderer.build_first_screen_pipelines(FIRST_SCREEN_PIPELINES, surface_size);
+        renderer.build_first_screen_pipelines(records, surface_size);
         // Chrome sends WebGPU calls to its GPU process at a microtask
         // checkpoint: yielding once lets it compile them while the page
         // composes its first screen.
@@ -225,15 +251,21 @@ impl PipelineLanding {
         }
     }
 
-    // In a recording run, leaves the first screen's pipelines in `RECORDED`
-    // and its WebGL stages in `RECORDED_STAGES` once the first screen ended.
+    // Persists the first screen's pipelines once it settles: into JS globals
+    // during a recording run, or into browser IndexedDB for faster reloads.
     fn leave_recorded(&self, renderer: &WgpuRenderer) {
-        if !self.recording.get() {
+        if !self.recording.get() && self.saved_first_screen.get() {
             return;
         }
         let Some(records) = renderer.first_screen_pipelines() else {
             return;
         };
+        if !self.recording.get() {
+            self.saved_first_screen.set(true);
+            let backend = self.target.borrow().backend;
+            super::gpu_cache::save_first_screen(backend, &records);
+            return;
+        }
         self.recording.set(false);
         let global = js_sys::global();
         // Left before the pipelines, which the recording run waits for.
@@ -249,6 +281,53 @@ impl PipelineLanding {
                 "[pipeline-records] the first screen's pipelines could not be left in {RECORDED}"
             );
         }
+    }
+
+    // Persists any newly settled first-screen pipeline records and offscreen
+    // shader pixel outputs into browser IndexedDB so reloads start warm.
+    pub(crate) fn persist_caches(&self, renderer: &mut WgpuRenderer) {
+        self.leave_recorded(renderer);
+        if self.recording.get() {
+            return;
+        }
+        if let Some(snapshot) = renderer.take_kept_pixels_snapshot() {
+            let backend = self.target.borrow().backend;
+            super::gpu_cache::save_kept_pixels(backend, &snapshot);
+        }
+    }
+
+    // Arms one delayed persistence pass after the 2 s first-screen window so a
+    // still page with no further user input still saves its records to IndexedDB.
+    pub(crate) fn schedule_quiet_cache_save(
+        self: &Rc<Self>,
+        app: &std::rc::Weak<RefCell<cranpose_app_shell::AppShell<super::renderer::WebRenderer>>>,
+    ) {
+        if self.recording.get()
+            || self.saved_first_screen.get()
+            || self.save_timer_armed.replace(true)
+        {
+            return;
+        }
+        let Some(window) = super::frame_host::window() else {
+            return;
+        };
+        let landing = Rc::clone(self);
+        let app = std::rc::Weak::clone(app);
+        let callback = wasm_bindgen::closure::Closure::once_into_js(move || {
+            let Some(app) = app.upgrade() else {
+                return;
+            };
+            let Ok(mut app_mut) = app.try_borrow_mut() else {
+                return;
+            };
+            if let Some(renderer) = app_mut.renderer().as_wgpu() {
+                landing.persist_caches(renderer);
+            }
+        });
+        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+            wasm_bindgen::JsCast::unchecked_ref(&callback),
+            2_500,
+        );
     }
 
     // Ends the frame just drawn, before its image presents. Returns whether

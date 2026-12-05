@@ -45,6 +45,11 @@ pub(crate) struct RecordedPipelines<F> {
     pub(crate) shapes: Vec<Recorded<u64>>,
     pub(crate) shaders: Vec<Recorded<ShaderPipelineRecord>>,
     pub(crate) fixed: Vec<Recorded<F>>,
+    // True when loaded from another build's cache file whose compiled driver
+    // blob was discarded, so uncompiled shader records are not re-emitted as
+    // trusted hits under this build's cache key.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) from_other_build: bool,
 }
 
 /// The recorded pipelines besides the last first screen's shapes, which the
@@ -221,6 +226,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(PipelineRecords, &[u8])> {
             shapes,
             shaders,
             fixed,
+            #[cfg(not(target_arch = "wasm32"))]
+            from_other_build: false,
         },
         reader.0,
     ))

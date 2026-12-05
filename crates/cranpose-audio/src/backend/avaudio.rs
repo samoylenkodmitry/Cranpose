@@ -56,13 +56,17 @@ fn start(
     mtm: MainThreadMarker,
 ) -> Result<(MainThreadBound<Device>, f64), AudioError> {
     // SAFETY: the shared session is valid for the life of the process, and the
-    // category constant is AVFAudio's own.
+    // category constant is AVFAudio's own. Activating the session ensures iOS
+    // reports a non-zero output hardware sample rate even inside app extensions.
     unsafe {
         let session = AVAudioSession::sharedInstance();
         if let Some(ambient) = AVAudioSessionCategoryAmbient
             && let Err(error) = session.setCategory_error(ambient)
         {
             log::warn!("failed to put the audio session in the ambient category: {error}");
+        }
+        if let Err(error) = session.setActive_error(true) {
+            log::warn!("failed to activate the audio session: {error}");
         }
     }
 

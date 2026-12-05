@@ -148,9 +148,10 @@ pub use cranpose_ui_graphics::{
     BlurredEdgeTreatment, ColorFilter, CursorIcon, CustomPointerIcon, DashPathEffect, Dp,
     DrawScope, DrawSpecialization, DrawStyle, DrawTextStyle, DrawTransform, ExternalTexture,
     ImageBitmap, ImageBitmapError, ImagePixelFormat, ImageSampling, MemoryHeadroom, Path,
-    PlaceholderShape, PointerIcon, PointerIconError, RuntimeShaderUniformError, ShaderPlaceholder,
-    Stroke, StrokeCap, StrokeJoin, SubstrateSpec, TextMeasurement, TextVerticalAlign, TileMode,
-    WindowCoordinates, glass_material_folds_enabled, set_glass_material_folds,
+    PlaceholderShape, PointerIcon, PointerIconError, PrecompiledShader, RuntimeShaderUniformError,
+    ShaderPlaceholder, Stroke, StrokeCap, StrokeJoin, SubstrateSpec, TextMeasurement,
+    TextVerticalAlign, TileMode, WindowCoordinates, glass_material_folds_enabled,
+    set_glass_material_folds,
 };
 pub use cranpose_ui_layout::{
     AlignmentLines, Axis, IntrinsicSize, LayoutModifierMeasureResult, Measurement,

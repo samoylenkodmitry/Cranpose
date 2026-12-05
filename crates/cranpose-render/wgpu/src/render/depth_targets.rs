@@ -185,6 +185,12 @@ impl DepthTargets {
         self.interior.end_frame();
         self.placeholders.end_frame();
     }
+
+    pub(super) fn clear(&mut self) {
+        self.interior.clear();
+        self.scene.clear();
+        self.placeholders.clear();
+    }
 }
 
 fn clear_scene_depth_descriptor(depth: &wgpu::TextureView) -> wgpu::RenderPassDescriptor<'_> {

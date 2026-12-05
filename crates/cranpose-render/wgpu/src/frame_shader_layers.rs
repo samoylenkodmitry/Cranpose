@@ -17,12 +17,11 @@ use super::{
 };
 use crate::{
     effect_renderer::{EffectReads, RoundedCompositeMask},
-    fill_budget::{CompileDeferral, Deferral},
     frame_graph::FrameCommandRecorder,
     kept_pixels::disk_key,
     layer_cache::Retained,
     offscreen::OffscreenTarget,
-    pending_pipelines::{PendingPipeline, RetainedPixels},
+    pending_pipelines::RetainedPixels,
     render::transparent_sources::TransparentInput,
 };
 
@@ -165,32 +164,29 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         {
             return true;
         }
-        if let Some(deferral) = self
+        let already_queued = self
             .renderer
-            .layer_cache
-            .fills
-            .compile_deferral(shader.source_hash(), budget_pixels)
+            .effect_renderer
+            .shader_cache
+            .is_queued(shader, specialization);
+        if !already_queued
+            && let Some(deferral) = self
+                .renderer
+                .layer_cache
+                .fills
+                .compile_deferral(budget_pixels)
         {
             let stats = &self.renderer.frame_stats;
-            match deferral {
-                CompileDeferral::Held => {
-                    self.renderer
-                        .pipelines
-                        .note_deferred_fill(stats, Deferral::Held);
-                }
-                CompileDeferral::InFlight => {
-                    self.renderer
-                        .pipelines
-                        .note_placeholder(stats, PendingPipeline::any_landing());
-                }
-            }
+            self.renderer.pipelines.note_deferred_fill(stats, deferral);
             return false;
         }
         if !self.effect_draws_now(effect, layer_pixel_rect, source_size) {
-            self.renderer
-                .layer_cache
-                .fills
-                .note_compiling(shader.source_hash(), budget_pixels);
+            if !already_queued {
+                self.renderer
+                    .layer_cache
+                    .fills
+                    .note_compiling(budget_pixels);
+            }
             return false;
         }
         true
@@ -281,6 +277,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             let kept = Rc::new(self.renderer.acquire_retained_surface(width, height));
             let cache = &mut self.renderer.layer_cache;
             if let Some(stats) = cache.disk.upload(&self.renderer.queue, stored_key, &kept) {
+                cache.fills.note_disk_upload();
                 self.renderer
                     .frame_stats
                     .record_layer_cache_miss(&key, width, height);

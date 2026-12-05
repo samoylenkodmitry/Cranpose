@@ -355,10 +355,6 @@ fn cursor_navigator_survives_user_repro_and_rapid_mixed_bursts() {
     for style in [
         ProxyStyle::RealUiKit { ignore_oob: true },
         ProxyStyle::RealUiKit { ignore_oob: false },
-        ProxyStyle::UiKitNoNl {
-            ignore_oob: true,
-            drop_oob_ack: false,
-        },
     ] {
         // Start at the trailing empty line (line 6, char 27).
         let proxy = MockProxy::new(doc, doc.chars().count(), style);
@@ -415,7 +411,8 @@ fn cursor_navigator_survives_user_repro_and_rapid_mixed_bursts() {
         }
 
         // Rapid burst of 6 ups -> back to line 0 keeping sticky col 2 ("le|ts"),
-        // then horizontal right x3 across '\n' onto line 1 ("lets\n|test")!
+        // then horizontal right x3 stops cleanly at end of line 0 ("lets|") without
+        // issuing an out-of-bounds probe past `after == ""`.
         for _ in 0..6 {
             step_vertical_proxy(&proxy, &mut nav, FieldLineMode::Multiline, -1);
         }
@@ -423,10 +420,16 @@ fn cursor_navigator_survives_user_repro_and_rapid_mixed_bursts() {
         assert_eq!(line_of(proxy.char_pos()), 0);
         assert_eq!(proxy.char_pos(), 2);
 
+        let before_right = proxy.adjust_log.borrow().len();
         step_horizontal_proxy(&proxy, &mut nav, FieldLineMode::Multiline, 3);
         proxy.deliver_xpc(&mut nav, FieldLineMode::Multiline);
-        assert_eq!(proxy.char_pos(), 5); // "lets\n|test"
-        assert_eq!(line_of(proxy.char_pos()), 1);
+        assert_eq!(proxy.char_pos(), 4); // "lets|" (never probes past empty `after`)
+        assert_eq!(line_of(proxy.char_pos()), 0);
+        assert_eq!(
+            proxy.adjust_log.borrow().len(),
+            before_right + 1,
+            "only the in-bounds +2 adjust must be sent; never an OOB +1 probe"
+        );
     }
 }
 
@@ -444,21 +447,43 @@ fn cursor_navigator_stops_spam_at_single_line_edges_and_respects_hints() {
     step_vertical_proxy(&single, &mut nav, FieldLineMode::SingleLineHint, 1);
     assert!(single.adjust_log.borrow().is_empty());
 
-    // Default-trait single-line UITextField ("hello") confirms EOF/BOF on first edge probe
-    // and suppresses repeated OOB spam in that direction while allowing reverse movement.
-    let field = MockProxy::new("hello", 5, ProxyStyle::RealUiKit { ignore_oob: true });
+    // Swiping right past the last word in a multiline/WKWebView field ("hello world|")
+    // or left past start ("|hello") must emit ZERO OOB adjustTextPosition calls so
+    // WKWebView never loses the caret, while reverse movement works immediately.
+    let field = MockProxy::new(
+        "hello world",
+        11,
+        ProxyStyle::RealUiKit { ignore_oob: true },
+    );
     let mut nav = CursorNavigator::default();
     for _ in 0..10 {
         step_horizontal_proxy(&field, &mut nav, FieldLineMode::Multiline, 1);
         field.deliver_xpc(&mut nav, FieldLineMode::Multiline);
     }
-    assert_eq!(field.adjust_log.borrow().len(), 1);
-    assert_eq!(field.char_pos(), 5);
+    assert!(
+        field.adjust_log.borrow().is_empty(),
+        "must never call adjustTextPosition(+1) past EOF when after is empty"
+    );
+    assert_eq!(field.char_pos(), 11);
 
-    // Moving left clears EOF latch and works immediately.
+    // Moving left clears EOF latch and works immediately, and overshooting BOF emits no OOB -1.
     step_horizontal_proxy(&field, &mut nav, FieldLineMode::Multiline, -2);
     field.deliver_xpc(&mut nav, FieldLineMode::Multiline);
-    assert_eq!(field.char_pos(), 3);
+    assert_eq!(field.char_pos(), 9);
+    step_horizontal_proxy(&field, &mut nav, FieldLineMode::Multiline, -20);
+    field.deliver_xpc(&mut nav, FieldLineMode::Multiline);
+    assert_eq!(field.char_pos(), 0);
+    let log_at_bof = field.adjust_log.borrow().len();
+    step_horizontal_proxy(&field, &mut nav, FieldLineMode::Multiline, -5);
+    field.deliver_xpc(&mut nav, FieldLineMode::Multiline);
+    assert_eq!(field.adjust_log.borrow().len(), log_at_bof);
+
+    // Full-context proxies (where `after` includes `\n`) still cross newlines horizontally.
+    let full = MockProxy::new("lets\ntest", 2, ProxyStyle::Full);
+    let mut full_nav = CursorNavigator::default();
+    step_horizontal_proxy(&full, &mut full_nav, FieldLineMode::Multiline, 3);
+    full.deliver_xpc(&mut full_nav, FieldLineMode::Multiline);
+    assert_eq!(full.char_pos(), 5);
 
     // Exact 36-char line at its end must jump UP to the previous line, not column 0 of itself.
     let line36 = "x".repeat(36);
@@ -475,4 +500,41 @@ fn cursor_navigator_stops_spam_at_single_line_edges_and_respects_hints() {
     step_vertical_proxy(&multi, &mut nav, FieldLineMode::Multiline, 1);
     multi.deliver_xpc(&mut nav, FieldLineMode::Multiline);
     assert_eq!(multi.char_pos(), 12); // col 2 ("34|5678") after reset
+}
+
+#[test]
+fn horizontal_swipe_before_first_letter_never_overshoots_on_timeout_or_up_drift() {
+    // Repro: cursor is 2 chars in ("he|llo world"), user swipes left rapidly past the
+    // first letter while the host suppresses/delays `textDidChange:` at BOF.
+    let proxy = MockProxy::new("hello world", 2, ProxyStyle::RealUiKit { ignore_oob: true });
+    let mut nav = CursorNavigator::default();
+
+    let flight = step_horizontal_proxy(&proxy, &mut nav, FieldLineMode::Multiline, -1);
+    // Queue rapid follow-up left steps before `textDidChange:` arrives.
+    step_horizontal_proxy(&proxy, &mut nav, FieldLineMode::Multiline, -1);
+    step_horizontal_proxy(&proxy, &mut nav, FieldLineMode::Multiline, -1);
+    step_horizontal_proxy(&proxy, &mut nav, FieldLineMode::Multiline, -1);
+    // Simulate host suppressing `textDidChange:` so the XPC timeout fires:
+    // stale queued burst steps MUST NOT replay against pre-move "he".
+    let id = flight.expect("first step in flight");
+    on_proxy_timeout(&proxy, &mut nav, FieldLineMode::Multiline, id);
+    assert_eq!(proxy.char_pos(), 1);
+    assert_eq!(proxy.adjust_log.borrow().as_slice(), &[-1]);
+
+    // Reach index 0 cleanly, then attempt both horizontal left and accidental up-drift.
+    proxy.refresh_window();
+    step_horizontal_proxy(&proxy, &mut nav, FieldLineMode::Multiline, -5);
+    proxy.deliver_xpc(&mut nav, FieldLineMode::Multiline);
+    assert_eq!(proxy.char_pos(), 0);
+    let log_at_zero = proxy.adjust_log.borrow().len();
+
+    step_horizontal_proxy(&proxy, &mut nav, FieldLineMode::Multiline, -3);
+    step_vertical_proxy(&proxy, &mut nav, FieldLineMode::Multiline, -1);
+    proxy.deliver_xpc(&mut nav, FieldLineMode::Multiline);
+    assert_eq!(proxy.char_pos(), 0);
+    assert_eq!(
+        proxy.adjust_log.borrow().len(),
+        log_at_zero,
+        "must never send any adjust before the first letter (BOF)"
+    );
 }

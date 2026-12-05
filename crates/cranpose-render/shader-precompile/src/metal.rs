@@ -1,0 +1,376 @@
+// Build-time Naga WGSL -> MSL -> AIR -> single `.metallib` compiler for Apple targets.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use naga::{ResourceBinding, ShaderStage, back::msl};
+
+use crate::analyze::{AnalyzedShader, fnv1a_bytes};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AppleSdk {
+    Ios,
+    IosSimulator,
+    MacOs,
+}
+
+impl AppleSdk {
+    pub(crate) fn sdk_name(self) -> &'static str {
+        match self {
+            Self::Ios => "iphoneos",
+            Self::IosSimulator => "iphonesimulator",
+            Self::MacOs => "macosx",
+        }
+    }
+
+    fn metal_std(self) -> &'static str {
+        match self {
+            Self::Ios | Self::IosSimulator => "-std=ios-metal2.4",
+            Self::MacOs => "-std=macos-metal2.4",
+        }
+    }
+}
+
+pub(crate) struct MetalLibOutput {
+    pub(crate) path: PathBuf,
+    pub(crate) library_hash: u64,
+    pub(crate) vertex_entry: String,
+    pub(crate) fragment_entries: Vec<String>,
+}
+
+pub(crate) fn toolchain_available(sdk: AppleSdk) -> bool {
+    Command::new("xcrun")
+        .args(["-sdk", sdk.sdk_name(), "--find", "metal"])
+        .output()
+        .is_ok_and(|out| out.status.success())
+        && Command::new("xcrun")
+            .args(["-sdk", sdk.sdk_name(), "--find", "metallib"])
+            .output()
+            .is_ok_and(|out| out.status.success())
+}
+
+fn build_msl_options(stage: ShaderStage, exported_entry: &str) -> msl::Options {
+    let mut resources = msl::BindingMap::default();
+    resources.insert(
+        ResourceBinding {
+            group: 1,
+            binding: 0,
+        },
+        msl::BindTarget {
+            buffer: Some(0),
+            ..Default::default()
+        },
+    );
+    let mut sizes_buffer = None;
+    if stage == ShaderStage::Fragment {
+        resources.insert(
+            ResourceBinding {
+                group: 0,
+                binding: 0,
+            },
+            msl::BindTarget {
+                texture: Some(0),
+                ..Default::default()
+            },
+        );
+        resources.insert(
+            ResourceBinding {
+                group: 0,
+                binding: 1,
+            },
+            msl::BindTarget {
+                sampler: Some(msl::BindSamplerTarget::Resource(0)),
+                ..Default::default()
+            },
+        );
+    } else {
+        sizes_buffer = Some(1);
+    }
+
+    let mut per_entry_point_map = msl::EntryPointResourceMap::default();
+    per_entry_point_map.insert(
+        exported_entry.to_owned(),
+        msl::EntryPointResources {
+            resources,
+            immediates_buffer: None,
+            sizes_buffer,
+        },
+    );
+
+    msl::Options {
+        lang_version: (2, 4),
+        per_entry_point_map,
+        inline_samplers: Default::default(),
+        spirv_cross_compatibility: false,
+        fake_missing_bindings: false,
+        bounds_check_policies: naga::proc::BoundsCheckPolicies {
+            index: naga::proc::BoundsCheckPolicy::Restrict,
+            buffer: naga::proc::BoundsCheckPolicy::Restrict,
+            image_load: naga::proc::BoundsCheckPolicy::Restrict,
+            binding_array: naga::proc::BoundsCheckPolicy::Unchecked,
+        },
+        zero_initialize_workgroup_memory: true,
+        force_loop_bounding: false,
+        task_dispatch_limits: None,
+        mesh_shader_primitive_indices_clamp: false,
+        emit_int_div_checks: false,
+        ray_query_initialization_tracking: false,
+    }
+}
+
+// Emits MSL for one stage using Cranpose's fixed RuntimeShader Effect Pipeline
+// Layout (group 0: texture(0) + sampler(0), group 1: uniform buffer(0)).
+fn emit_msl_stage(
+    shader: &AnalyzedShader,
+    stage: ShaderStage,
+    original_entry: &str,
+    exported_entry: &str,
+    namespace_name: &str,
+) -> Result<(String, String), String> {
+    let mut module = shader.module.clone();
+    let Some(ep) = module
+        .entry_points
+        .iter_mut()
+        .find(|ep| ep.stage == stage && ep.name == original_entry)
+    else {
+        return Err(format!(
+            "`{}` missing entry point `{original_entry}`",
+            shader.name
+        ));
+    };
+    exported_entry.clone_into(&mut ep.name);
+
+    let mut validator = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    );
+    let info = validator
+        .validate(&module)
+        .map_err(|err| format!("MSL re-validation failed for `{}`: {err}", shader.name))?;
+
+    let options = build_msl_options(stage, exported_entry);
+    let pipeline_options = msl::PipelineOptions {
+        entry_point: Some((stage, exported_entry.to_owned())),
+        allow_and_force_point_size: false,
+        vertex_pulling_transform: true,
+        vertex_buffer_mappings: Vec::new(),
+        binding_array_length_map: Default::default(),
+    };
+    let (raw_msl, translation) = msl::write_string(&module, &info, &options, &pipeline_options)
+        .map_err(|err| format!("MSL codegen failed for `{}`: {err}", shader.name))?;
+    let translated_entry = translation
+        .entry_point_names
+        .first()
+        .ok_or_else(|| format!("MSL output missing entry point for `{}`", shader.name))?
+        .as_ref()
+        .map_err(|err| {
+            format!(
+                "MSL entry point translation failed for `{}`: {err}",
+                shader.name
+            )
+        })?
+        .clone();
+    Ok((
+        isolate_helpers(&raw_msl, stage, namespace_name),
+        translated_entry,
+    ))
+}
+
+// Wraps non-entry helper definitions in a unique namespace so `metallib` can
+// link dozens of shaders that share helper names without symbol collisions.
+fn isolate_helpers(msl: &str, stage: ShaderStage, namespace_name: &str) -> String {
+    let header_end = msl
+        .find("using metal::uint;\n")
+        .map_or(0, |idx| idx + "using metal::uint;\n".len());
+    let stage_marker = match stage {
+        ShaderStage::Vertex => "\nvertex ",
+        ShaderStage::Fragment => "\nfragment ",
+        _ => return msl.to_owned(),
+    };
+    let Some(entry_rel) = msl[header_end..].rfind(stage_marker) else {
+        return msl.to_owned();
+    };
+    let entry_start = header_end + entry_rel;
+    let header = &msl[..header_end];
+    let helpers = &msl[header_end..entry_start];
+    let entry = &msl[entry_start..];
+    format!(
+        "{header}\nnamespace {namespace_name} {{\n{helpers}\n}}\nusing namespace {namespace_name};\n{entry}"
+    )
+}
+
+fn compile_air_cached(
+    sdk: AppleSdk,
+    cache_dir: &Path,
+    tag: &str,
+    msl_source: &str,
+) -> Result<PathBuf, String> {
+    let key =
+        fnv1a_bytes(format!("{}:{}:{msl_source}", sdk.sdk_name(), sdk.metal_std()).as_bytes());
+    let air_path = cache_dir.join(format!("{tag}_{key:016x}.air"));
+    if air_path.exists() {
+        return Ok(air_path);
+    }
+    let metal_path = cache_dir.join(format!("{tag}_{key:016x}.metal"));
+    let tmp_air = cache_dir.join(format!("{tag}_{key:016x}.air.tmp"));
+    fs::write(&metal_path, msl_source)
+        .map_err(|err| format!("write `{}` failed: {err}", metal_path.display()))?;
+    let output = Command::new("xcrun")
+        .args([
+            "-sdk",
+            sdk.sdk_name(),
+            "metal",
+            "-c",
+            "-O2",
+            sdk.metal_std(),
+            "-fpreserve-invariance",
+        ])
+        .arg(&metal_path)
+        .arg("-o")
+        .arg(&tmp_air)
+        .output()
+        .map_err(|err| format!("failed to spawn `xcrun metal`: {err}"))?;
+    let _ = fs::remove_file(&metal_path);
+    if !output.status.success() {
+        let _ = fs::remove_file(&tmp_air);
+        return Err(format!(
+            "`xcrun metal` failed for `{tag}`:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    fs::rename(&tmp_air, &air_path)
+        .map_err(|err| format!("rename `{}` failed: {err}", air_path.display()))?;
+    Ok(air_path)
+}
+
+fn compile_fragments_parallel(
+    sdk: AppleSdk,
+    cache_dir: &Path,
+    jobs: &[(usize, String, String)],
+) -> Result<Vec<PathBuf>, String> {
+    let workers = std::thread::available_parallelism()
+        .map_or(2, std::num::NonZero::get)
+        .clamp(1, jobs.len().max(1));
+    let chunk_size = jobs.len().div_ceil(workers);
+    let results: Vec<Result<Vec<(usize, PathBuf)>, String>> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in jobs.chunks(chunk_size) {
+            handles.push(scope.spawn(move || {
+                let mut built = Vec::with_capacity(chunk.len());
+                for (idx, entry, msl) in chunk {
+                    let air = compile_air_cached(sdk, cache_dir, entry, msl)?;
+                    built.push((*idx, air));
+                }
+                Ok(built)
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .map_err(|_| "metal compiler thread panicked".to_owned())?
+            })
+            .collect()
+    });
+    let mut air_paths: Vec<Option<PathBuf>> = vec![None; jobs.len()];
+    for batch in results {
+        for (idx, path) in batch? {
+            air_paths[idx] = Some(path);
+        }
+    }
+    air_paths
+        .into_iter()
+        .map(|path| path.ok_or_else(|| "missing compiled AIR file".to_owned()))
+        .collect()
+}
+
+fn link_metallib(
+    sdk: AppleSdk,
+    bundle_name: &str,
+    out_dir: &Path,
+    link_inputs: &[PathBuf],
+) -> Result<(PathBuf, u64), String> {
+    let mut manifest_key = String::new();
+    for path in link_inputs {
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            manifest_key.push_str(name);
+            manifest_key.push('\n');
+        }
+    }
+    let link_hash = fnv1a_bytes(manifest_key.as_bytes());
+    let lib_path = out_dir.join(format!("{bundle_name}_{link_hash:016x}.metallib"));
+    if !lib_path.exists() {
+        let tmp_lib = out_dir.join(format!("{bundle_name}_{link_hash:016x}.metallib.tmp"));
+        let mut cmd = Command::new("xcrun");
+        cmd.args(["-sdk", sdk.sdk_name(), "metallib"]);
+        for input in link_inputs {
+            cmd.arg(input);
+        }
+        cmd.arg("-o").arg(&tmp_lib);
+        let output = cmd
+            .output()
+            .map_err(|err| format!("failed to spawn `xcrun metallib`: {err}"))?;
+        if !output.status.success() {
+            let _ = fs::remove_file(&tmp_lib);
+            return Err(format!(
+                "`xcrun metallib` failed:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        fs::rename(&tmp_lib, &lib_path)
+            .map_err(|err| format!("rename `{}` failed: {err}", lib_path.display()))?;
+    }
+    let bytes = fs::read(&lib_path)
+        .map_err(|err| format!("read `{}` failed: {err}", lib_path.display()))?;
+    Ok((lib_path, fnv1a_bytes(&bytes)))
+}
+
+pub(crate) fn compile_metallib(
+    sdk: AppleSdk,
+    bundle_name: &str,
+    out_dir: &Path,
+    shaders: &[AnalyzedShader],
+) -> Result<MetalLibOutput, String> {
+    let cache_dir = out_dir.join(format!("{bundle_name}_metal_cache"));
+    fs::create_dir_all(&cache_dir)
+        .map_err(|err| format!("create `{}` failed: {err}", cache_dir.display()))?;
+
+    let (vs_msl, vertex_entry) = emit_msl_stage(
+        &shaders[0],
+        ShaderStage::Vertex,
+        "fullscreen_vs",
+        "cranpose_fullscreen_vs",
+        "cp_vs",
+    )?;
+    let vs_air = compile_air_cached(sdk, &cache_dir, "vs", &vs_msl)?;
+
+    let mut fragment_entries = Vec::with_capacity(shaders.len());
+    let mut jobs = Vec::with_capacity(shaders.len());
+    for (idx, shader) in shaders.iter().enumerate() {
+        let requested = format!("cranpose_fs{idx}");
+        let (msl, translated) = emit_msl_stage(
+            shader,
+            ShaderStage::Fragment,
+            "effect_fs",
+            &requested,
+            &format!("cp_fs{idx}"),
+        )?;
+        fragment_entries.push(translated.clone());
+        jobs.push((idx, translated, msl));
+    }
+
+    let mut link_inputs = Vec::with_capacity(shaders.len() + 1);
+    link_inputs.push(vs_air);
+    link_inputs.extend(compile_fragments_parallel(sdk, &cache_dir, &jobs)?);
+
+    let (path, library_hash) = link_metallib(sdk, bundle_name, out_dir, &link_inputs)?;
+    Ok(MetalLibOutput {
+        path,
+        library_hash,
+        vertex_entry,
+        fragment_entries,
+    })
+}

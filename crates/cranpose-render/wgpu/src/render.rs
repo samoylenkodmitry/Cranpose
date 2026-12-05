@@ -987,35 +987,6 @@ impl GpuRenderer {
         });
     }
 
-    /// Builds here, ahead of the first frame, the pipelines named by the
-    /// first screens in `records` that this renderer's backend drew (see
-    /// [`crate::WgpuRenderer::build_first_screen_pipelines`]).
-    pub(crate) fn build_first_screen(&mut self, records: &[u8], viewport: (u32, u32)) {
-        let records = crate::pipeline_records::decode_first_screen(
-            records,
-            self.pipelines.adapter_backend,
-            viewport,
-        );
-        for shape in &records.shapes {
-            if let Some(key) = ShapePipelineKey::from_bits(shape.entry) {
-                self.pipelines.shape_pipelines.build_ahead(key);
-            }
-        }
-        self.for_each_fixed_pipeline(&mut |pipeline, job| {
-            if records
-                .fixed
-                .iter()
-                .any(|fixed| fixed.entry == pipeline.label())
-            {
-                pipeline.build_ahead(
-                    &self.pipelines.recorder,
-                    self.pipelines.adapter_backend,
-                    job(),
-                );
-            }
-        });
-    }
-
     /// See [`crate::WgpuRenderer::first_screen_recorded`].
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn first_screen_recorded(&self) -> bool {

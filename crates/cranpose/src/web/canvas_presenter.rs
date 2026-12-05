@@ -32,6 +32,7 @@ pub(crate) struct CanvasPresenter {
     dirty: Rc<Cell<bool>>,
     request_frame: Rc<dyn Fn()>,
     landing: Rc<PipelineLanding>,
+    app: std::rc::Weak<RefCell<AppShell<WebRenderer>>>,
     // Asks for a frame that draws again.
     redraw: Rc<dyn Fn()>,
     // Draws the app's current frame at once, outside an animation frame:
@@ -61,19 +62,22 @@ impl CanvasPresenter {
         Rc::new_cyclic(|presenter: &std::rc::Weak<Self>| {
             let presenter = std::rc::Weak::clone(presenter);
             let request_redraw = Rc::clone(&redraw);
-            let draw_now: Rc<dyn Fn()> =
+            let draw_now: Rc<dyn Fn()> = {
+                let app = std::rc::Weak::clone(&app);
                 Rc::new(move || match (presenter.upgrade(), app.upgrade()) {
                     (Some(presenter), Some(app)) if app.try_borrow_mut().is_ok() => {
                         presenter.present(&app, web_time::Instant::now());
                     }
                     _ => request_redraw(),
-                });
+                })
+            };
             Self {
                 surface,
                 config,
                 dirty,
                 request_frame,
                 landing,
+                app,
                 redraw,
                 draw_now,
             }
@@ -134,6 +138,8 @@ impl CanvasPresenter {
                     if self.landing.end_frame(&self.redraw, &self.draw_now) {
                         wgpu_renderer.hide_drawn_frame(&surface_view(&output, config.format));
                     }
+                    self.landing.persist_caches(wgpu_renderer);
+                    self.landing.schedule_quiet_cache_save(&self.app);
                     wgpu_renderer.present(output);
                     app_mut.record_presented_frame(started_at, web_time::Instant::now());
                 }

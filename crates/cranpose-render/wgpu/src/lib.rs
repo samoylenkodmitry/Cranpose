@@ -20,8 +20,8 @@ mod frame;
 mod geometry;
 mod idle_pool;
 mod kept_pixels;
-#[cfg(not(target_arch = "wasm32"))]
 mod kept_pixels_file;
+pub use kept_pixels_file::kept_pixels_build_key;
 mod layer_cache;
 mod renderer_impl;
 pub use fast_cores::pin_current_thread_to_fast_cores;
@@ -60,12 +60,13 @@ mod output_conversion;
 mod pending_pipelines;
 mod pipeline;
 mod pipeline_compiler;
-/// The file in which the driver's compiled pipelines, and a record of the pipelines the first
-/// screen drew with, are kept between launches.
+/// The file holding compiled pipelines and first-screen records between launches.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pipeline_disk_cache;
 mod pipeline_recorder;
 mod pipeline_records;
+/// Registration of build-time precompiled runtime shader variants.
+pub mod precompiled_shaders;
 #[cfg(not(target_arch = "wasm32"))]
 mod present_handle;
 #[cfg(not(target_arch = "wasm32"))]

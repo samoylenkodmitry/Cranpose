@@ -20,6 +20,18 @@ end of the VS buffer table.
         See https://github.com/gpuweb/gpuweb/issues/1069 for minimum spec.
         TODO: Eventually all deprecated features should be abstracted and use new api when available."
 )]
+pub use device::{
+    clear_prebuilt_binary_archives, device_gpu_architecture, has_active_prebuilt_binary_archive,
+    prebuilt_binary_archive_stats, register_prebuilt_binary_archive_path,
+};
+
+/// Label marker on a Metal passthrough `ShaderModule` indicating that its
+/// pipelines were offline-compiled into a registered prebuilt
+/// `MTLBinaryArchive` (`metal-tt`). Only modules carrying this label consult
+/// prebuilt archives and update prebuilt hit/miss invalidation state, so
+/// non-archived AIR `.metallib` shaders never poison prebuilt archives.
+pub const PREBUILT_ARCHIVE_SHADER_LABEL: &str = "RuntimeShader Precompiled MetalLib (Archive)";
+
 mod adapter;
 mod command;
 mod conv;
@@ -47,7 +59,8 @@ use objc2::{
 use objc2_foundation::ns_string;
 use objc2_metal::{
     MTLAccelerationStructure, MTLAccelerationStructureCommandEncoder, MTLArgumentBuffersTier,
-    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandQueue,
+    MTLBinaryArchive, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus,
+    MTLCommandQueue,
     MTLComputeCommandEncoder, MTLComputePipelineState, MTLCounterSampleBuffer, MTLCullMode,
     MTLDepthClipMode, MTLDepthStencilState, MTLDevice, MTLDrawable, MTLIndexType,
     MTLLanguageVersion, MTLLibrary, MTLPrimitiveType, MTLReadWriteTextureTier,
@@ -1125,6 +1138,7 @@ pub enum ShaderModuleSource {
 pub struct PassthroughShader {
     pub library: Retained<ProtocolObject<dyn MTLLibrary>>,
     pub num_workgroups: HashMap<String, (u32, u32, u32)>,
+    pub expects_prebuilt_archive: bool,
 }
 
 #[cfg(send_sync)]
@@ -1409,10 +1423,37 @@ impl crate::DynCommandBuffer for CommandBuffer {}
 unsafe impl Send for CommandBuffer {}
 unsafe impl Sync for CommandBuffer {}
 
-#[derive(Debug)]
-pub struct PipelineCache;
+pub struct PipelineCache {
+    raw: Option<Retained<ProtocolObject<dyn MTLBinaryArchive>>>,
+    prebuilt: Vec<Retained<ProtocolObject<dyn MTLBinaryArchive>>>,
+    lock: RwLock<()>,
+    dirty: atomic::AtomicBool,
+    cached_bytes: Mutex<Option<Vec<u8>>>,
+    backing_file: Option<std::path::PathBuf>,
+}
+
+impl Drop for PipelineCache {
+    fn drop(&mut self) {
+        self.prebuilt.clear();
+        self.raw = None;
+        if let Some(path) = self.backing_file.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+impl fmt::Debug for PipelineCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PipelineCache")
+            .field("active", &self.raw.is_some())
+            .field("prebuilt_count", &self.prebuilt.len())
+            .finish()
+    }
+}
 
 impl crate::DynPipelineCache for PipelineCache {}
+unsafe impl Send for PipelineCache {}
+unsafe impl Sync for PipelineCache {}
 
 #[derive(Debug)]
 pub struct AccelerationStructure {

@@ -119,3 +119,95 @@ fn writer_publishes_readable_offsets_for_replaced_and_appended_batches() {
     drop(writer);
     std::fs::remove_file(&path).expect("remove temporary kept-pixels file");
 }
+
+#[test]
+fn streaming_replace_preserves_multi_chunk_entries_and_flush_timeout_succeeds() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/test-output/kept-pixels");
+    std::fs::create_dir_all(&dir).expect("the test output folder");
+    let path = dir.join(format!("{}_stream.pixels", std::process::id()));
+    drop(std::fs::remove_file(&path));
+    let payload_len = (COPY_CHUNK_BYTES * 3 + 1234) as u32;
+    let make_pattern = |key: u64| Drawn {
+        head: Head {
+            key,
+            format: 0,
+            width: 256,
+            height: payload_len / 256,
+            last: 1,
+            len: payload_len,
+        },
+        bytes: (0..payload_len as usize)
+            .map(|i| ((i.wrapping_mul(31).wrapping_add(key as usize)) & 0xff) as u8)
+            .collect(),
+    };
+    let expected = make_pattern(7).bytes;
+    {
+        let writer =
+            Writer::spawn_with_limit(path.clone(), 1, TEST_LIMIT).expect("the writer thread");
+        let mut used = HashSet::default();
+        used.insert(7);
+        assert!(writer.send(vec![make_pattern(7)], used));
+        assert!(writer.flush_timeout(Duration::from_secs(5)));
+    }
+    {
+        let writer =
+            Writer::spawn_with_limit(path.clone(), 2, TEST_LIMIT).expect("the writer thread");
+        let mut used = HashSet::default();
+        used.insert(7);
+        used.insert(9);
+        assert!(writer.send(vec![make_pattern(9)], used));
+        assert!(writer.flush_timeout(Duration::from_secs(5)));
+        let Some(Published::Replaced { mut file, index }) = writer.try_recv_published() else {
+            panic!("second launch first write must replace and carry over earlier entry");
+        };
+        let entry = index.get(&7).copied().expect("carried-over key 7");
+        let mut actual = vec![0u8; payload_len as usize];
+        file.seek(SeekFrom::Start(entry.offset)).expect("seek");
+        file.read_exact(&mut actual).expect("read");
+        assert_eq!(actual, expected, "streaming copy must preserve every byte");
+    }
+    std::fs::remove_file(&path).expect("remove temporary kept-pixels file");
+}
+
+#[test]
+fn ckp2_blob_codec_round_trips_caps_budget_expires_old_and_handles_truncation() {
+    let make = |key: u64, last: u32, size: u32| Drawn {
+        head: Head {
+            key,
+            format: 42,
+            width: 4,
+            height: size / 16,
+            last,
+            len: size,
+        },
+        bytes: vec![(key & 0xff) as u8; size as usize],
+    };
+    let mut entries = HashMap::default();
+    entries.insert(1, make(1, 40, 64));
+    entries.insert(2, make(2, 40, 64));
+    entries.insert(3, make(3, 1, 64));
+    let mut used = HashSet::default();
+    used.insert(1);
+
+    // Budget of 96 B holds one 64 B entry (prioritizing `used` key 1);
+    // launch 50 expires key 3 (age 49 >= KEPT_LAUNCHES).
+    let blob = encode_blob(50, 96, &entries, &used);
+    let (launch, decoded) = decode_blob(&blob).expect("valid CKP2 blob");
+    assert_eq!(launch, 50);
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[&1].head.last, 50);
+    assert_eq!(decoded[&1].bytes, vec![1u8; 64]);
+
+    // Larger budget keeps both active entries and still drops expired key 3.
+    let blob_full = encode_blob(50, 1024, &entries, &used);
+    let (_, decoded_full) = decode_blob(&blob_full).expect("valid CKP2 full blob");
+    assert!(decoded_full.contains_key(&1));
+    assert!(decoded_full.contains_key(&2));
+    assert!(!decoded_full.contains_key(&3));
+
+    // Wrong magic / version is rejected; truncated tail drops only the torn entry.
+    assert!(decode_blob(b"NOPE123456789012").is_none());
+    let truncated = &blob_full[..blob_full.len() - 5];
+    let (_, partial) = decode_blob(truncated).expect("header + intact prefix stay readable");
+    assert_eq!(partial.len(), 1);
+}

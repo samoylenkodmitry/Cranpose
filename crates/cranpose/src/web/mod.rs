@@ -38,6 +38,8 @@ mod first_screen_glsl;
 pub(crate) mod floating_window;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod frame_host;
+#[cfg(all(target_arch = "wasm32", feature = "renderer-wgpu"))]
+mod gpu_cache;
 #[cfg(target_arch = "wasm32")]
 mod heap;
 #[cfg(target_arch = "wasm32")]

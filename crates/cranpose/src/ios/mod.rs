@@ -38,6 +38,8 @@ pub(crate) mod image_picker;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod input_method;
 #[cfg(feature = "renderer-wgpu")]
+mod input_method_uikit;
+#[cfg(feature = "renderer-wgpu")]
 pub(crate) mod keyboard;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod media;

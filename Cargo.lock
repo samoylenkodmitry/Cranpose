@@ -1621,6 +1621,7 @@ dependencies = [
  "cranpose-render-common",
  "cranpose-render-wgpu",
  "cranpose-shader-passes",
+ "cranpose-shader-precompile",
  "cranpose-text",
  "cranpose-ui",
  "cranpose-ui-graphics",
@@ -1693,6 +1694,15 @@ dependencies = [
 name = "cranpose-shader-passes"
 version = "0.31.0"
 dependencies = [
+ "naga",
+]
+
+[[package]]
+name = "cranpose-shader-precompile"
+version = "0.31.0"
+dependencies = [
+ "cranpose-shader-passes",
+ "cranpose-ui-graphics",
  "naga",
 ]
 
@@ -1797,7 +1807,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu"
-version = "30.0.37"
+version = "30.0.38"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
@@ -1825,7 +1835,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core"
-version = "30.0.33"
+version = "30.0.34"
 dependencies = [
  "arrayvec",
  "bit-set 0.10.0",
@@ -1886,7 +1896,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-hal"
-version = "30.0.29"
+version = "30.0.30"
 dependencies = [
  "android_system_properties",
  "arrayvec",

@@ -12,10 +12,19 @@ use web_time::{Duration, Instant};
 const PACE: Duration = Duration::from_millis(24);
 // The most pixels a frame fills past its first output.
 const MOST_PIXELS: u64 = 1 << 23;
+// Initial per-frame pixel budget when compiled native shader pipelines are
+// already cached (offline Metal binary archive, loaded driver pipeline cache,
+// or completed requested warm-ups), so a full screen's offscreen shader layers
+// can batch into Frame 0 without blinking in across multiple placeholder frames.
+#[cfg(not(target_arch = "wasm32"))]
+const PREBUILT_INITIAL_PIXELS: u64 = 4 * 1024 * 1024;
 // Each 256k-pixel slice (~1 MB RGBA) of a fresh offscreen fill counts as one
 // fill slot under a fresh fill limit, capped at `limit.fills`, so a full-board
 // background or large wheel is paced according to its GPU/readback footprint.
 const PIXELS_PER_FILL_SLOT: u64 = 256 * 1024;
+// Maximum uncached shader compiles queued within one span, even when the host
+// allows more warm/prebuilt offscreen fills per span.
+const MAX_COLD_COMPILES_PER_SPAN: u32 = 4;
 
 // How many fill slots an offscreen layer of `pixels` pixels occupies under `limit`.
 fn fill_slots(limit: FreshFillLimit, pixels: u64) -> u32 {
@@ -23,15 +32,6 @@ fn fill_slots(limit: FreshFillLimit, pixels: u64) -> u32 {
     u32::try_from(slices)
         .unwrap_or(u32::MAX)
         .min(limit.fills.get())
-}
-
-// Why an unready shader compile is held back under a fresh fill limit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CompileDeferral {
-    // Earlier fresh fills occupy this span; the frame waits for the span timer.
-    Held,
-    // Compiles already in flight occupy the remaining slots; their landing wakes us.
-    InFlight,
 }
 
 /// The most outputs of shader layers that a renderer draws afresh into its
@@ -73,51 +73,77 @@ pub(crate) struct FillBudget {
     pixels: u64,
     // the pixels this frame filled
     spent: u64,
-    // when the last frame ended, and the pixels it filled
+    // when the current frame started
+    frame_started: Option<Instant>,
+    // whether this frame deferred a fill to the immediately following frame
+    deferred_next_frame: bool,
+    // whether the previous frame ended with an unheld NextFrame deferral, so
+    // the interval to this frame reflects GPU backpressure rather than idle
+    // user time or a FreshFillLimit hold
+    prev_deferred_next_frame: bool,
+    // when the last fill frame ended, and the pixels it filled
     last: Option<(Instant, u64)>,
     limit: Option<FreshFillLimit>,
     // when the fills the limit counts were drawn, oldest first
     fresh: VecDeque<Instant>,
+    // when background shader compiles started under `limit`, oldest first;
+    // held across frames for `limit.span` so drivers that retain compiler
+    // scratch for ~1.5-2 s (Metal on iOS) never stack bursts of live shader
+    // compiles across consecutive frames.
+    compiles: VecDeque<Instant>,
     // when a fill this frame held back for the limit may be drawn
     held: Option<Instant>,
     // `held` of the last frame
     due: Option<Instant>,
-    // unready shader compile slots already claimed this frame while `limit`
-    // is set, capped so cold starts never compile past `fills`
-    compiling: u32,
-    // distinct shader source hashes already counted in `compiling` this frame
-    compiling_shaders: Vec<u64>,
     // an earlier layer in this frame waited for the current span to free
     // slots, so smaller layers later in the frame do not starve it
     waiting_for_span: bool,
 }
 
 impl FillBudget {
+    pub(crate) fn begin_frame(&mut self) {
+        self.frame_started = Some(Instant::now());
+        self.deferred_next_frame = false;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn enable_prebuilt_budget(&mut self) {
+        if self.pixels < PREBUILT_INITIAL_PIXELS {
+            self.pixels = PREBUILT_INITIAL_PIXELS;
+        }
+    }
+
     pub(crate) fn set_limit(&mut self, limit: Option<FreshFillLimit>) {
         if self.limit != limit {
             self.limit = limit;
             self.fresh.clear();
-            self.compiling = 0;
-            self.compiling_shaders.clear();
+            self.compiles.clear();
             self.waiting_for_span = false;
         }
     }
 
-    fn prune_fresh(&mut self, limit: FreshFillLimit, now: Instant) {
-        while self
-            .fresh
+    fn prune_queue(queue: &mut VecDeque<Instant>, span: Duration, now: Instant) {
+        while queue
             .front()
-            .is_some_and(|&drawn| now.duration_since(drawn) >= limit.span)
+            .is_some_and(|&at| now.duration_since(at) >= span)
         {
-            self.fresh.pop_front();
+            queue.pop_front();
+        }
+    }
+
+    fn prune_fresh(&mut self, limit: FreshFillLimit, now: Instant) {
+        Self::prune_queue(&mut self.fresh, limit.span, now);
+    }
+
+    fn hold_until(&mut self, oldest: Option<Instant>, span: Duration) {
+        if let Some(oldest) = oldest {
+            let at = oldest + span;
+            self.held = Some(self.held.map_or(at, |held| held.min(at)));
         }
     }
 
     fn hold_until_oldest(&mut self, limit: FreshFillLimit) {
-        if let Some(&oldest) = self.fresh.front() {
-            let at = oldest + limit.span;
-            self.held = Some(self.held.map_or(at, |held| held.min(at)));
-        }
+        self.hold_until(self.fresh.front().copied(), limit.span);
     }
 
     // The later frame that fills an output of `pixels` pixels, `None`
@@ -137,7 +163,11 @@ impl FillBudget {
                 return Some(Deferral::Held);
             }
         }
-        (self.spent > 0 && self.spent + pixels > self.pixels).then_some(Deferral::NextFrame)
+        if self.spent > 0 && self.spent + pixels > self.pixels {
+            self.deferred_next_frame = true;
+            return Some(Deferral::NextFrame);
+        }
+        None
     }
 
     // Whether an output of `pixels` fits after `extra_fills` / `extra_pixels`
@@ -161,47 +191,58 @@ impl FillBudget {
         spent == 0 || spent.saturating_add(pixels) <= self.pixels
     }
 
-    // Whether queueing an unready shader of `source_hash` and `pixels` pixels
-    // must wait for this span's fresh fills or for compiles already in flight.
-    pub(crate) fn compile_deferral(
-        &mut self,
-        source_hash: u64,
-        pixels: u64,
-    ) -> Option<CompileDeferral> {
+    // Whether queueing a new shader compile of `pixels` pixels must wait for
+    // the current span's fresh fills and recent compiles to drain.
+    pub(crate) fn compile_deferral(&mut self, pixels: u64) -> Option<Deferral> {
         let limit = self.limit?;
-        if self.compiling_shaders.contains(&source_hash) {
-            return Some(CompileDeferral::InFlight);
-        }
         let now = Instant::now();
-        self.prune_fresh(limit, now);
+        Self::prune_queue(&mut self.fresh, limit.span, now);
+        Self::prune_queue(&mut self.compiles, limit.span, now);
+        let compile_cap = limit.fills.get().min(MAX_COLD_COMPILES_PER_SPAN);
         let fresh_used = u32::try_from(self.fresh.len()).unwrap_or(u32::MAX);
-        let used = fresh_used.saturating_add(self.compiling);
-        let slots = fill_slots(limit, pixels);
+        let compile_used = u32::try_from(self.compiles.len()).unwrap_or(u32::MAX);
+        let used = fresh_used.saturating_add(compile_used);
+        let slots = fill_slots(limit, pixels).min(compile_cap);
         let full = self.waiting_for_span
-            || used >= limit.fills.get()
-            || (used > 0 && used.saturating_add(slots) > limit.fills.get());
+            || used >= compile_cap
+            || (used > 0 && used.saturating_add(slots) > compile_cap);
         if !full {
             return None;
         }
-        if !self.fresh.is_empty() && (self.compiling == 0 || fresh_used >= limit.fills.get()) {
-            self.waiting_for_span = true;
-            self.hold_until_oldest(limit);
-            Some(CompileDeferral::Held)
-        } else {
-            Some(CompileDeferral::InFlight)
+        self.waiting_for_span = true;
+        let oldest = match (self.fresh.front().copied(), self.compiles.front().copied()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        self.hold_until(oldest, limit.span);
+        Some(Deferral::Held)
+    }
+
+    // Records a newly queued shader compile across `limit.span` so consecutive
+    // frames pace unready live and offscreen shaders within the driver's
+    // compile-scratch release window.
+    pub(crate) fn note_compiling(&mut self, pixels: u64) {
+        if let Some(limit) = self.limit {
+            let now = Instant::now();
+            for _ in 0..fill_slots(limit, pixels) {
+                self.compiles.push_back(now);
+            }
         }
     }
 
-    // Counts an unready shader queued for compilation this frame so cold
-    // starts pace compiles alongside fills without double-counting shared
-    // shader sources.
-    pub(crate) fn note_compiling(&mut self, source_hash: u64, pixels: u64) {
-        if let Some(limit) = self.limit
-            && !self.compiling_shaders.contains(&source_hash)
-        {
-            self.compiling_shaders.push(source_hash);
-            let slots = fill_slots(limit, pixels);
-            self.compiling = self.compiling.saturating_add(slots);
+    // Notes that this frame uploaded cached pixels from disk so cold shader
+    // compiles wait out the driver's copy-frame memory window instead of
+    // stacking on top of Frame 0 texture upload memory.
+    pub(crate) fn note_disk_upload(&mut self) {
+        if let Some(limit) = self.limit {
+            let now = Instant::now();
+            Self::prune_queue(&mut self.compiles, limit.span, now);
+            let compile_cap = limit.fills.get().min(MAX_COLD_COMPILES_PER_SPAN);
+            if self.compiles.is_empty() {
+                for _ in 0..compile_cap {
+                    self.compiles.push_back(now);
+                }
+            }
         }
     }
     pub(crate) fn spend(&mut self, pixels: u64) {
@@ -219,23 +260,33 @@ impl FillBudget {
         self.due
     }
 
-    // Ends a frame. After a frame that filled, a frame that kept its pace
-    // lets the next fill twice that much, and a long one half of it.
+    // Ends a frame. A frame that filled and kept its pace lets the next fill
+    // twice that much, while a slow fill halves the budget. Idle gaps between
+    // frames and FreshFillLimit holds are never mistaken for slow GPU fills.
     pub(crate) fn end_frame(&mut self) {
         let now = Instant::now();
-        if let Some((ended, filled)) = self.last
-            && filled > 0
-        {
-            self.pixels = if now.duration_since(ended) <= PACE {
-                (self.pixels.max(filled) * 2).min(MOST_PIXELS)
+        if self.spent > 0 {
+            let elapsed = if self.prev_deferred_next_frame
+                && let Some((ended, _)) = self.last
+            {
+                now.duration_since(ended)
             } else {
-                filled / 2
+                self.frame_started
+                    .map_or(Duration::ZERO, |started| now.duration_since(started))
             };
+            self.pixels = if elapsed <= PACE {
+                (self.pixels.max(self.spent) * 2).min(MOST_PIXELS)
+            } else {
+                self.spent / 2
+            };
+            self.last = Some((now, self.spent));
+        } else {
+            self.last = None;
         }
-        self.last = Some((now, self.spent));
+        self.prev_deferred_next_frame = self.deferred_next_frame && self.held.is_none();
+        self.deferred_next_frame = false;
+        self.frame_started = None;
         self.spent = 0;
-        self.compiling = 0;
-        self.compiling_shaders.clear();
         self.waiting_for_span = false;
         self.due = self.held.take();
     }

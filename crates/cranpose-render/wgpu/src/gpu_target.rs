@@ -107,6 +107,7 @@ impl GpuTarget {
 /// valid on adapters without them.
 pub fn optional_device_features(adapter: &wgpu::Adapter) -> wgpu::Features {
     let mut wanted = wgpu::Features::PIPELINE_CACHE
+        | wgpu::Features::PASSTHROUGH_SHADERS
         | wgpu::Features::TIMESTAMP_QUERY
         | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
         | wgpu::Features::TEXTURE_FORMAT_NV12

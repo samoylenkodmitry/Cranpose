@@ -6,12 +6,12 @@
 // height, the last launch that used it, its length and its pixels. A later
 // entry under a key replaces an earlier one.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
     cmp::Reverse,
     ffi::OsStr,
     fs::{File, OpenOptions},
-    hash::{Hash, Hasher},
-    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    io::{BufReader, BufWriter, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
         Mutex, PoisonError,
@@ -20,25 +20,47 @@ use std::{
     },
     thread::JoinHandle,
 };
+use std::{
+    hash::{Hash, Hasher},
+    io::{Read, Write},
+};
 
 use cranpose_core::collections::map::{HashMap, HashSet};
 use cranpose_ui_graphics::FxHasher;
+#[cfg(not(target_arch = "wasm32"))]
 use web_time::{Duration, Instant};
 
 const MAGIC: &[u8; 4] = b"CKP2";
 const HEADER_BYTES: usize = 4 + 8 + 4;
 const HEAD_BYTES: usize = 8 + 8 + 4 + 4 + 4 + 4;
 // How many launches an output stays on disk after the last that used it.
+#[cfg(target_os = "ios")]
+const KEPT_LAUNCHES: u32 = 24;
+#[cfg(not(target_os = "ios"))]
 const KEPT_LAUNCHES: u32 = 32;
-// The most bytes of pixels the file keeps: holds multiple themes, day/night,
-// and orientations at 3x scale on disk without resident RAM cost.
+// Browser IndexedDB pixel budget so web caches stay well inside mobile quotas.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) const WEB_MOST_BYTES: u64 = 32 << 20;
+// The most bytes of pixels the file keeps: the in-RAM index is only 32 B per
+// entry and compaction streams in 64 KB chunks, so a 160 MB disk budget on iOS
+// keeps multi-theme/material sets warm without extra memory pressure.
+#[cfg(all(not(target_arch = "wasm32"), target_os = "ios"))]
+const MOST_BYTES: u64 = 160 << 20;
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
 const MOST_BYTES: u64 = 192 << 20;
+// Streaming copy chunk size during replacement so 7 MB 3x scene textures never
+// allocate a multi-megabyte heap Vec on the background writer thread.
+#[cfg(not(target_arch = "wasm32"))]
+const COPY_CHUNK_BYTES: usize = 64 * 1024;
 // How long drawn outputs pause before the file takes them, and the longest a
 // steady stream of draws waits before flushing so same-launch evictions hit disk.
+#[cfg(not(target_arch = "wasm32"))]
 const QUIET: Duration = Duration::from_millis(350);
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_BATCH_WAIT: Duration = Duration::from_millis(700);
 
 // Only one writer reads and writes a file at a time.
+#[cfg(not(target_arch = "wasm32"))]
 static WRITING: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy)]
@@ -52,6 +74,7 @@ pub(crate) struct Head {
 }
 
 // An entry of the file and where its pixels start.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 pub(crate) struct Indexed {
     pub(crate) head: Head,
@@ -63,6 +86,7 @@ pub(crate) struct Drawn {
     pub(crate) bytes: Vec<u8>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum Message {
     Batch {
         drawn: Vec<Drawn>,
@@ -74,6 +98,7 @@ enum Message {
 }
 
 // What a completed write made readable on disk during this launch.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum Published {
     Replaced {
         file: File,
@@ -83,6 +108,7 @@ pub(crate) enum Published {
 }
 
 // The thread that writes what a launch draws into its file.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Writer {
     messages: Option<mpsc::Sender<Message>>,
     published: mpsc::Receiver<Published>,
@@ -99,8 +125,78 @@ fn file_key() -> u64 {
     hasher.finish()
 }
 
+/// Identifies the current build's framework shaders and cache layout so web
+/// hosts can version browser-stored first-screen pipelines and kept pixels.
+pub fn kept_pixels_build_key() -> u64 {
+    file_key()
+}
+
+// Decodes a complete `CKP2` pixel-cache blob stored in browser persistence.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn decode_blob(bytes: &[u8]) -> Option<(u32, HashMap<u64, Drawn>)> {
+    let mut cursor = std::io::Cursor::new(bytes);
+    let launch = read_header(&mut cursor)?;
+    let mut entries = HashMap::default();
+    while let Some(head) = read_head(&mut cursor) {
+        let pos = usize::try_from(cursor.position()).ok()?;
+        let len = head.len as usize;
+        let end = pos.checked_add(len)?;
+        let Some(slice) = bytes.get(pos..end) else {
+            break;
+        };
+        entries.insert(
+            head.key,
+            Drawn {
+                head,
+                bytes: slice.to_vec(),
+            },
+        );
+        cursor.set_position(end as u64);
+    }
+    Some((launch, entries))
+}
+
+// Encodes `entries` into a `CKP2` blob bounded by `most_bytes`, keeping the
+// most recently used outputs within `KEPT_LAUNCHES`.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn encode_blob(
+    launch: u32,
+    most_bytes: u64,
+    entries: &HashMap<u64, Drawn>,
+    used: &HashSet<u64>,
+) -> Vec<u8> {
+    let mut ordered: Vec<(Head, &[u8])> = entries
+        .values()
+        .map(|entry| {
+            let mut head = entry.head;
+            if used.contains(&head.key) {
+                head.last = launch;
+            }
+            (head, entry.bytes.as_slice())
+        })
+        .filter(|(head, _)| launch.wrapping_sub(head.last) < KEPT_LAUNCHES)
+        .collect();
+    ordered.sort_unstable_by_key(|(head, _)| (launch.wrapping_sub(head.last), head.key));
+    let mut out = Vec::with_capacity(HEADER_BYTES);
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&file_key().to_le_bytes());
+    out.extend_from_slice(&launch.to_le_bytes());
+    let mut total = 0_u64;
+    for (head, bytes) in ordered {
+        let len = u64::from(head.len);
+        if total + len > most_bytes {
+            continue;
+        }
+        if write_entry(&mut out, head, bytes).is_ok() {
+            total += len;
+        }
+    }
+    out
+}
+
 // The launch that wrote `file` and where the last entry under each key
 // lies, or none when its layout or version differ.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_index(file: File) -> Option<(u32, File, HashMap<u64, Indexed>)> {
     let end = file.metadata().ok()?.len();
     let mut reader = BufReader::new(file);
@@ -146,16 +242,39 @@ fn read_head(reader: &mut impl Read) -> Option<Head> {
     })
 }
 
-fn write_entry(writer: &mut impl Write, head: Head, bytes: &[u8]) -> std::io::Result<()> {
+fn write_entry_head(writer: &mut impl Write, head: Head) -> std::io::Result<()> {
     writer.write_all(&head.key.to_le_bytes())?;
     writer.write_all(&head.format.to_le_bytes())?;
     writer.write_all(&head.width.to_le_bytes())?;
     writer.write_all(&head.height.to_le_bytes())?;
     writer.write_all(&head.last.to_le_bytes())?;
-    writer.write_all(&head.len.to_le_bytes())?;
+    writer.write_all(&head.len.to_le_bytes())
+}
+
+fn write_entry(writer: &mut impl Write, head: Head, bytes: &[u8]) -> std::io::Result<()> {
+    write_entry_head(writer, head)?;
     writer.write_all(bytes)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn copy_entry_streaming(
+    src: &mut File,
+    dst: &mut impl Write,
+    head: Head,
+    buf: &mut [u8],
+) -> std::io::Result<()> {
+    write_entry_head(dst, head)?;
+    let mut remaining = head.len as usize;
+    while remaining > 0 {
+        let step = remaining.min(buf.len());
+        src.read_exact(&mut buf[..step])?;
+        dst.write_all(&buf[..step])?;
+        remaining -= step;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Writer {
     // A thread that writes `launch`'s outputs into the file at `path`.
     pub(crate) fn spawn(path: PathBuf, launch: u32) -> Option<Self> {
@@ -198,6 +317,7 @@ impl Writer {
     }
 
     // Waits until every batch sent so far is flushed and published.
+    #[cfg(any(not(target_os = "ios"), test))]
     pub(crate) fn flush(&self) {
         let Some(messages) = &self.messages else {
             return;
@@ -207,8 +327,23 @@ impl Writer {
             let _flushed = ack_rx.recv();
         }
     }
+
+    // Waits up to `timeout` for pending batches to flush, returning whether
+    // the writer completed before the deadline.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn flush_timeout(&self, timeout: Duration) -> bool {
+        let Some(messages) = &self.messages else {
+            return true;
+        };
+        let (ack_tx, ack_rx) = mpsc::channel();
+        if messages.send(Message::Flush(ack_tx)).is_err() {
+            return true;
+        }
+        ack_rx.recv_timeout(timeout).is_ok()
+    }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Writer {
     // Writes what is left at once and waits for it, so the next launch
     // finds it.
@@ -222,6 +357,7 @@ impl Drop for Writer {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn write_batch(
     path: &Path,
     launch: u32,
@@ -264,6 +400,7 @@ fn write_batch(
 // launch's first write replaces the file with its outputs and the kept ones; a
 // later write adds its outputs at the file's end while they fit, and replaces
 // the file again when they do not, so older outputs make room for them.
+#[cfg(not(target_arch = "wasm32"))]
 fn run(
     path: &Path,
     launch: u32,
@@ -327,6 +464,7 @@ fn run(
 }
 
 // What a write put into the file.
+#[cfg(not(target_arch = "wasm32"))]
 struct Written {
     // the drawn outputs it took
     outputs: usize,
@@ -334,10 +472,12 @@ struct Written {
     total: u64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 // A sibling staging path unique to this process and call, so concurrent
 // atomic writes to `path` never collide before rename.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn unique_temp_path(path: &Path) -> PathBuf {
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
@@ -345,6 +485,7 @@ pub(crate) fn unique_temp_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{name}.{pid}.{seq}.tmp"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn write_replacement_file(
     tmp: &Path,
     path: &Path,
@@ -363,16 +504,14 @@ fn write_replacement_file(
     let mut index: HashMap<u64, Indexed> = written_entries.into_iter().collect();
     let mut total = written.total;
     if let Some((_, mut earlier, earlier_index)) = File::open(path).ok().and_then(read_index) {
-        let mut bytes = Vec::new();
+        let mut chunk = vec![0u8; COPY_CHUNK_BYTES];
         for Indexed { head, offset: src } in kept_order(earlier_index, &fresh, used, launch) {
             let len = u64::from(head.len);
             if total + len > most_bytes {
                 continue;
             }
-            bytes.resize(head.len as usize, 0);
             earlier.seek(SeekFrom::Start(src))?;
-            earlier.read_exact(&mut bytes)?;
-            write_entry(&mut writer, head, &bytes)?;
+            copy_entry_streaming(&mut earlier, &mut writer, head, &mut chunk)?;
             offset += HEAD_BYTES as u64;
             index.insert(head.key, Indexed { head, offset });
             offset += len;
@@ -397,6 +536,7 @@ fn write_replacement_file(
 // Replaces the file with `drawn` and with the outputs it kept that this
 // launch `used` or drew, or that a recent launch used, the most recent
 // first while they fit.
+#[cfg(not(target_arch = "wasm32"))]
 fn replace(
     path: &Path,
     launch: u32,
@@ -417,6 +557,7 @@ fn replace(
 
 // The entries of the file that `launch` keeps beside its `fresh` outputs:
 // those a recent launch used, the most recent first.
+#[cfg(not(target_arch = "wasm32"))]
 fn kept_order(
     index: HashMap<u64, Indexed>,
     fresh: &HashSet<u64>,
@@ -444,6 +585,7 @@ fn kept_order(
 }
 
 // Adds `drawn` at the end of the file, which holds `total` bytes of pixels.
+#[cfg(not(target_arch = "wasm32"))]
 fn append(
     path: &Path,
     total: u64,
@@ -458,6 +600,7 @@ fn append(
     Ok((written, appended))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn write_drawn(
     writer: &mut BufWriter<File>,
     mut total: u64,

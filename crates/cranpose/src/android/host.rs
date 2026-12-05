@@ -351,6 +351,15 @@ pub(crate) fn install_process(context: &'static AndroidContext) {
     crate::pipeline_cache_file::publish();
 }
 
+// The app's unscoped internal files directory (`Context.getFilesDir()`),
+// matching `AndroidApp::internal_data_path` and `CranposePipelines`.
+pub(crate) fn internal_data_path() -> Option<PathBuf> {
+    PROCESS_HOST
+        .get()
+        .and_then(|host| host.directories.as_ref())
+        .map(|dirs| dirs.data.clone())
+}
+
 /// Gives the process host the activity `app` runs.
 pub(crate) fn install_activity(app: android_activity::AndroidApp) {
     let Some(process) = PROCESS_HOST.get() else {

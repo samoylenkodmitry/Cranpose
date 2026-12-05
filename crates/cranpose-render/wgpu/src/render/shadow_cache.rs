@@ -83,6 +83,13 @@ impl ShadowSurfaces {
         self.interim_entries > 0
     }
 
+    pub(super) fn clear(&mut self) {
+        self.cache.clear();
+        self.owners.clear();
+        self.bytes = 0;
+        self.interim_entries = 0;
+    }
+
     pub(super) fn get(
         &mut self,
         key: &ShadowSurfaceCacheKey,
@@ -305,6 +312,10 @@ pub(super) fn shadow_scene(
             kind: DrawOpKind::Text(scene.texts.len()),
         });
         let mut source_text = text.clone();
+        // Detach the shadow source draw from the foreground label's `NodeId` so
+        // rendering the shadow into its offscreen target never collides with
+        // the label's `text_item_cache` slot.
+        source_text.node_id = NodeId(usize::MAX);
         source_text.clip = source_text
             .clip
             .map(|clip| expand_rect(clip, input_margin, input_margin));

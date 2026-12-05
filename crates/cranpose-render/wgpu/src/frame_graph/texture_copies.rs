@@ -1,7 +1,6 @@
 // Copies out of textures outside any pass: into other textures, with their
 // count, and into buffers the CPU reads.
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
@@ -72,7 +71,6 @@ pub(super) fn encode_texture_region_copy(
 }
 
 // A texture region copied into a buffer the CPU reads.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct TextureReadBack<'a> {
     pub(crate) source: &'a OffscreenTarget,
     pub(crate) origin: [u32; 2],
@@ -82,7 +80,6 @@ pub(crate) struct TextureReadBack<'a> {
     pub(crate) state: ReadBackState,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadBackStatus {
     // the copy has not finished on the GPU
@@ -94,18 +91,13 @@ pub(crate) enum ReadBackStatus {
 }
 
 // Where a read back stands, shared with the callback of its map.
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Default)]
 pub(crate) struct ReadBackState(Arc<AtomicU8>);
 
-#[cfg(not(target_arch = "wasm32"))]
 const PENDING: u8 = 0;
-#[cfg(not(target_arch = "wasm32"))]
 const READABLE: u8 = 1;
-#[cfg(not(target_arch = "wasm32"))]
 const LOST: u8 = 2;
 
-#[cfg(not(target_arch = "wasm32"))]
 impl ReadBackState {
     pub(crate) fn status(&self) -> ReadBackStatus {
         match self.0.load(Ordering::Acquire) {
@@ -118,7 +110,6 @@ impl ReadBackState {
 
 // Copies whole textures into buffers the CPU reads, in a submit of their
 // own; each buffer maps once its copy is done.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_back_textures<'a>(
     device: &wgpu::Device,
     queue: &wgpu::Queue,

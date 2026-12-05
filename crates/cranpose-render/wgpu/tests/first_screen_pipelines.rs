@@ -186,3 +186,71 @@ fn a_launch_builds_the_first_screen_recorded_nearest_its_size() {
         "a launch nearer the large size builds the gradient's set instead"
     );
 }
+
+fn liquid_glass_screen() -> LayerNode {
+    use cranpose_render_common::graph::ProjectiveTransform;
+    use cranpose_ui_graphics::{
+        GLASS_ACTIVITY_UNIFORM, GLASS_EFFECT_DENSITY_UNIFORM, GLASS_REFRACTION_CURVE_UNIFORM,
+        GLASS_TRANSMISSION_REFRACTION_UNIFORM, GraphicsLayer, LIQUID_GLASS_WGSL, RenderEffect,
+        RuntimeShader, specialize_liquid_glass_with_folds,
+    };
+
+    let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
+    shader.set_float2(0, WIDTH as f32, HEIGHT as f32);
+    shader.set_float2(2, WIDTH as f32 * 0.5, HEIGHT as f32 * 0.5);
+    shader.set_float2(4, WIDTH as f32 - 8.0, HEIGHT as f32 - 8.0);
+    shader.set_float(6, 12.0);
+    shader.set_float(9, 0.34);
+    shader.set_float(GLASS_REFRACTION_CURVE_UNIFORM, 0.25);
+    shader.set_float(11, 0.7);
+    shader.set_float4(14, 0.9, 0.95, 1.0, 0.16);
+    shader.set_float(18, 1.0);
+    shader.set_float(24, 1.0);
+    shader.set_float(GLASS_TRANSMISSION_REFRACTION_UNIFORM, 1.0);
+    shader.set_float(GLASS_EFFECT_DENSITY_UNIFORM, 1.0);
+    shader.set_float(GLASS_ACTIVITY_UNIFORM, 1.0);
+    shader.set_position_independent(true);
+    specialize_liquid_glass_with_folds(&mut shader, true);
+
+    let full = rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32);
+    let layer = crate::shared_test_support::layer_node(
+        full,
+        ProjectiveTransform::identity(),
+        GraphicsLayer {
+            render_effect: Some(RenderEffect::runtime_shader(shader)),
+            ..Default::default()
+        },
+        vec![support::solid_rect(full, Color(0.15, 0.35, 0.75, 1.0))],
+    );
+    support::page_graph(WIDTH, HEIGHT, vec![RenderNode::Layer(Box::new(layer))])
+}
+
+#[test]
+fn a_launch_given_first_screen_records_builds_builtin_runtime_shaders_ahead() {
+    let Ok(mut earlier) = support::headless_renderer() else {
+        return;
+    };
+    let glass = liquid_glass_screen();
+    let drawn = support::capture_graph(&mut earlier, &glass, WIDTH, HEIGHT);
+    std::thread::sleep(FIRST_SCREEN_ENDED);
+    let records = earlier
+        .first_screen_pipelines()
+        .expect("the first screen ended");
+
+    let mut later = support::LockedRenderer::beside_locked().expect("a later renderer");
+    later.build_first_screen_pipelines(&records, (WIDTH, HEIGHT));
+    support::capture_graph(
+        &mut later,
+        &support::page_graph(WIDTH, HEIGHT, Vec::new()),
+        WIDTH,
+        HEIGHT,
+    );
+    let built_before = pipelines_created();
+    let frame = support::capture_graph(&mut later, &glass, WIDTH, HEIGHT);
+    assert_eq!(
+        pipelines_created() - built_before,
+        0,
+        "first-screen runtime shader pipelines (Liquid Glass) must be built ahead of Frame 0"
+    );
+    assert_eq!(frame.pixels, drawn.pixels);
+}

@@ -1,5 +1,80 @@
 use naga::ShaderStage;
 
+pub(super) fn declared_override(text: &'static str, name: &str) -> Option<&'static str> {
+    const OVERRIDE: &str = "override ";
+    text.match_indices(OVERRIDE).find_map(|(at, _)| {
+        let declared = &text[at + OVERRIDE.len()..];
+        declared
+            .strip_prefix(name)?
+            .starts_with(':')
+            .then(|| &declared[..name.len()])
+    })
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+fn webgl_builtin_runtime_templates(
+    source: &str,
+) -> Option<(&'static str, &'static [wgpu::hal::GlslTemplate])> {
+    use cranpose_ui_graphics as ui;
+
+    use crate::gl_templates;
+    [
+        (
+            "LIQUID_GLASS",
+            ui::LIQUID_GLASS_WGSL,
+            gl_templates::LIQUID_GLASS,
+        ),
+        (
+            "GRADIENT_BLUR",
+            ui::GRADIENT_BLUR_WGSL,
+            gl_templates::GRADIENT_BLUR,
+        ),
+        (
+            "GRADIENT_CUT_MASK",
+            ui::GRADIENT_CUT_MASK_WGSL,
+            gl_templates::GRADIENT_CUT_MASK,
+        ),
+        (
+            "ROUNDED_ALPHA_MASK",
+            ui::ROUNDED_ALPHA_MASK_WGSL,
+            gl_templates::ROUNDED_ALPHA_MASK,
+        ),
+        (
+            "GRADIENT_FADE_DST_OUT",
+            ui::GRADIENT_FADE_DST_OUT_WGSL,
+            gl_templates::GRADIENT_FADE_DST_OUT,
+        ),
+        (
+            "LIQUID_VIBRANCY",
+            ui::LIQUID_VIBRANCY_WGSL,
+            gl_templates::LIQUID_VIBRANCY,
+        ),
+        (
+            "LIQUID_TAB_LIGHTING",
+            ui::LIQUID_TAB_LIGHTING_WGSL,
+            gl_templates::LIQUID_TAB_LIGHTING,
+        ),
+        (
+            "LIQUID_CONTROL_CONTENT",
+            ui::LIQUID_CONTROL_CONTENT_WGSL,
+            gl_templates::LIQUID_CONTROL_CONTENT,
+        ),
+        (
+            "LIQUID_FLOATING_LIGHTING",
+            ui::LIQUID_FLOATING_LIGHTING_WGSL,
+            gl_templates::LIQUID_FLOATING_LIGHTING,
+        ),
+        (
+            "GPU_TEXT_BRUSH_EFFECT",
+            ui::framework_shaders::GPU_TEXT_BRUSH_EFFECT_WGSL,
+            gl_templates::GPU_TEXT_BRUSH_EFFECT,
+        ),
+    ]
+    .into_iter()
+    .find(|&(_, wgsl, _)| wgsl == source)
+    .map(|(name, _, templates)| (name, templates))
+}
+
 // What a runtime shader's module tells of the shader.
 #[derive(Clone, Copy)]
 pub(super) struct ModuleFacts {
@@ -7,6 +82,197 @@ pub(super) struct ModuleFacts {
     pub(super) position_independent: bool,
     // it asks `textureDimensions` of its input texture
     pub(super) sizes_input: bool,
+}
+
+pub(super) struct RuntimeShaderModule {
+    pub(super) module: wgpu::ShaderModule,
+    pub(super) facts: ModuleFacts,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) parsed: Option<(naga::Module, naga::valid::ModuleInfo)>,
+    #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+    pub(super) builtin_gl_name: Option<&'static str>,
+}
+
+pub(super) fn create_runtime_shader_module(
+    device: &wgpu::Device,
+    source: &str,
+    source_hash: u64,
+    backend: wgpu::Backend,
+) -> Option<RuntimeShaderModule> {
+    #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+    if backend == wgpu::Backend::Gl
+        && let Some((name, templates)) = webgl_builtin_runtime_templates(source)
+        && let Some(module) = device.create_shader_module_glsl_templates(Some(name), templates)
+    {
+        return Some(RuntimeShaderModule {
+            module,
+            facts: ModuleFacts::UNKNOWN,
+            builtin_gl_name: Some(name),
+        });
+    }
+    #[cfg(target_arch = "wasm32")]
+    if crate::effect_renderer::framework_shader_sources().any(|wgsl| wgsl == source) {
+        return Some(RuntimeShaderModule {
+            module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("RuntimeShader Effect"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            }),
+            facts: ModuleFacts::UNKNOWN,
+            #[cfg(feature = "gl-templates")]
+            builtin_gl_name: None,
+        });
+    }
+    let (parsed, info, facts) = match validate_runtime_shader_with_info(source, backend) {
+        Ok(validated) => validated,
+        Err(err) => {
+            log::warn!(
+                "Disabling RuntimeShader (hash={source_hash}): {err}. Falling back to pass-through."
+            );
+            return None;
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let kept_parsed = (!parsed.overrides.is_empty()).then(|| (parsed.clone(), info));
+    #[cfg(target_arch = "wasm32")]
+    let _ = info;
+    Some(RuntimeShaderModule {
+        module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("RuntimeShader Effect"),
+            source: validated_source(source, parsed),
+        }),
+        facts,
+        #[cfg(not(target_arch = "wasm32"))]
+        parsed: kept_parsed,
+        #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+        builtin_gl_name: None,
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fold_runtime_stage(
+    device: &wgpu::Device,
+    parsed: &(naga::Module, naga::valid::ModuleInfo),
+    stage: ShaderStage,
+    entry: &str,
+    constants: &[(&str, f64)],
+) -> Option<wgpu::ShaderModule> {
+    use std::borrow::Cow;
+
+    let pipeline_constants: naga::back::PipelineConstants = constants
+        .iter()
+        .map(|&(name, value)| (name.to_owned(), value))
+        .collect();
+    let (specialized, _) = naga::back::pipeline_constants::process_overrides(
+        &parsed.0,
+        &parsed.1,
+        Some((stage, entry)),
+        &pipeline_constants,
+    )
+    .ok()?;
+    let mut folded = specialized.into_owned();
+    cranpose_shader_passes::fold(&mut folded);
+    if !cranpose_core::DIAGNOSTICS.no_shader_flatten.equals("1") {
+        let mut flat = folded.clone();
+        if cranpose_shader_passes::flatten(&mut flat).is_ok() {
+            naga::compact::compact(&mut flat, naga::compact::KeepUnused::No);
+            let mut validator = naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            );
+            if validator.validate(&flat).is_ok() {
+                return Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("RuntimeShader Effect Folded"),
+                    source: wgpu::ShaderSource::Naga(Cow::Owned(flat)),
+                }));
+            }
+        }
+    }
+    naga::compact::compact(&mut folded, naga::compact::KeepUnused::No);
+    Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("RuntimeShader Effect Folded"),
+        source: wgpu::ShaderSource::Naga(Cow::Owned(folded)),
+    }))
+}
+
+pub(super) fn build_wgsl_pipeline(
+    device: &wgpu::Device,
+    pipeline_cache: Option<&wgpu::PipelineCache>,
+    layout: &wgpu::PipelineLayout,
+    label: &str,
+    module: &RuntimeShaderModule,
+    constants: &[(&'static str, f64)],
+    color: wgpu::ColorTargetState,
+) -> wgpu::RenderPipeline {
+    #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+    if let Some(name) = module.builtin_gl_name {
+        let entries = (crate::render::FULLSCREEN_VS, "effect_fs");
+        if let Some(list) = crate::first_screen_glsl::listing() {
+            list(name, entries, constants);
+        }
+        if let Some(exact_module) = crate::first_screen_glsl::program(name, entries, constants)
+            .and_then(|program| device.create_shader_module_glsl_templates(Some(name), program))
+        {
+            return crate::shared_shader::create_fullscreen_strip_pipeline(
+                device,
+                pipeline_cache,
+                label,
+                "RuntimeShader Effect Pipeline",
+                layout,
+                crate::shared_shader::StripStages {
+                    vertex: (&exact_module, crate::render::FULLSCREEN_VS),
+                    fragment: (&exact_module, "effect_fs"),
+                    constants: &[],
+                },
+                (color, None),
+            );
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if !constants.is_empty()
+        && !cranpose_core::DIAGNOSTICS.no_shader_fold.equals("1")
+        && let Some(parsed) = module.parsed.as_ref()
+        && let Some((vertex, fragment)) = fold_runtime_stage(
+            device,
+            parsed,
+            ShaderStage::Vertex,
+            crate::render::FULLSCREEN_VS,
+            constants,
+        )
+        .zip(fold_runtime_stage(
+            device,
+            parsed,
+            ShaderStage::Fragment,
+            "effect_fs",
+            constants,
+        ))
+    {
+        return crate::shared_shader::create_fullscreen_strip_pipeline(
+            device,
+            pipeline_cache,
+            label,
+            "RuntimeShader Effect Pipeline",
+            layout,
+            crate::shared_shader::StripStages {
+                vertex: (&vertex, crate::render::FULLSCREEN_VS),
+                fragment: (&fragment, "effect_fs"),
+                constants: &[],
+            },
+            (color, None),
+        );
+    }
+    crate::shared_shader::create_fullscreen_strip_pipeline(
+        device,
+        pipeline_cache,
+        label,
+        "RuntimeShader Effect Pipeline",
+        layout,
+        crate::shared_shader::StripStages {
+            vertex: (&module.module, crate::render::FULLSCREEN_VS),
+            fragment: (&module.module, "effect_fs"),
+            constants,
+        },
+        (color, None),
+    )
 }
 
 impl ModuleFacts {
@@ -17,47 +283,33 @@ impl ModuleFacts {
     };
 }
 
+// The parsed `source`, its validation info, and what it tells of the shader.
+fn validate_runtime_shader_with_info(
+    source: &str,
+    backend: wgpu::Backend,
+) -> Result<(naga::Module, naga::valid::ModuleInfo, ModuleFacts), String> {
+    let (module, module_info, fragment) =
+        validate_shader_source(source, backend, ("fullscreen_vs", "effect_fs"))?;
+    let facts = ModuleFacts {
+        position_independent: cranpose_shader_passes::fragment_position_independent(
+            &module,
+            &module_info,
+            fragment,
+        ),
+        sizes_input: cranpose_shader_passes::queries_input_size(&module),
+    };
+    Ok((module, module_info, facts))
+}
+
 // The parsed `source` and what it tells of the shader, once it holds the
 // entry points a runtime shader needs and validates for `backend`.
+#[cfg(test)]
 pub(super) fn validate_runtime_shader_source(
     source: &str,
     backend: wgpu::Backend,
 ) -> Result<(naga::Module, ModuleFacts), String> {
-    let (module, module_info, fragment) =
-        validate_shader_source(source, backend, ("fullscreen_vs", "effect_fs"))?;
-    let facts = ModuleFacts {
-        position_independent: fragment_position_independent(&module, &module_info, fragment),
-        sizes_input: sizes_input(&module),
-    };
+    let (module, _, facts) = validate_runtime_shader_with_info(source, backend)?;
     Ok((module, facts))
-}
-
-// Whether any function of `module` asks the size of the input texture,
-// group 0 binding 0. Sampling a transparent input gives zero at any size:
-// its size is all a shader can tell of it. A texture handed to a function
-// as an argument may be the input.
-fn sizes_input(module: &naga::Module) -> bool {
-    let input = module.global_variables.iter().find_map(|(handle, global)| {
-        let binding = global.binding.as_ref()?;
-        (binding.group == 0 && binding.binding == 0).then_some(handle)
-    });
-    let functions = module.functions.iter().map(|(_, function)| function);
-    let entry_points = module.entry_points.iter().map(|entry| &entry.function);
-    functions.chain(entry_points).any(|function| {
-        function.expressions.iter().any(|(_, expression)| {
-            let naga::Expression::ImageQuery {
-                image,
-                query: naga::ImageQuery::Size { .. },
-            } = expression
-            else {
-                return false;
-            };
-            match function.expressions[*image] {
-                naga::Expression::GlobalVariable(global) => Some(global) == input,
-                _ => true,
-            }
-        })
-    })
 }
 
 /// The parsed `source`, what validation learned of it and the index of its
@@ -98,47 +350,6 @@ pub(super) fn validate_shader_source(
         validate_glsl_portability(&module, &module_info, fragment, ShaderStage::Fragment)?;
     }
     Ok((module, module_info, fragment_index))
-}
-
-fn is_position(binding: &Option<naga::Binding>) -> bool {
-    matches!(
-        binding,
-        Some(naga::Binding::BuiltIn(naga::BuiltIn::Position { .. }))
-    )
-}
-
-fn fragment_position_independent(
-    module: &naga::Module,
-    info: &naga::valid::ModuleInfo,
-    fragment: usize,
-) -> bool {
-    let function = &module.entry_points[fragment].function;
-    let info = info.get_entry_point(fragment);
-    function.expressions.iter().all(|(handle, expression)| {
-        let naga::Expression::FunctionArgument(index) = expression else {
-            return true;
-        };
-        let argument = &function.arguments[*index as usize];
-        if is_position(&argument.binding) {
-            return info[handle].ref_count == 0;
-        }
-        let naga::TypeInner::Struct { members, .. } = &module.types[argument.ty].inner else {
-            return true;
-        };
-        if !members.iter().any(|member| is_position(&member.binding)) {
-            return true;
-        }
-        let safe_uses = function
-            .expressions
-            .iter()
-            .filter(|(_, expression)| {
-                matches!(expression,
-                naga::Expression::AccessIndex { base, index }
-                    if *base == handle && !is_position(&members[*index as usize].binding))
-            })
-            .count();
-        safe_uses == info[handle].ref_count
-    })
 }
 
 #[cfg(any(test, feature = "backend-gles", target_arch = "wasm32"))]
@@ -495,4 +706,37 @@ fn accesses_local(
         }
     }
     true
+}
+
+pub(super) fn recorded_constants(
+    record: &crate::pipeline_records::ShaderPipelineRecord,
+    text: &'static str,
+) -> Option<Vec<(&'static str, f64)>> {
+    record
+        .constants
+        .iter()
+        .map(|(name, value)| Some((declared_override(text, name)?, *value)))
+        .collect()
+}
+
+pub(super) fn holds(overrides: &[(&'static str, f64)], (name, value): (&'static str, f64)) -> bool {
+    overrides
+        .iter()
+        .any(|&(own, fixed)| own == name && fixed.to_bits() == value.to_bits())
+}
+
+pub(super) fn force_declared_flags(
+    forced: &[&'static str],
+    source: &str,
+    constants: &mut Vec<(&'static str, f64)>,
+) {
+    for flag in forced {
+        if !source.contains(&format!("override {flag}:")) {
+            continue;
+        }
+        match constants.iter_mut().find(|(name, _)| name == flag) {
+            Some(constant) => constant.1 = 1.0,
+            None => constants.push((flag, 1.0)),
+        }
+    }
 }

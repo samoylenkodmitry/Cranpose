@@ -35,6 +35,15 @@ pub(super) struct TransparentSources {
     solid_texels: Vec<([u32; 4], Rc<OffscreenTarget>)>,
 }
 
+impl TransparentSources {
+    // Drops full-sized cleared textures on hide or memory warning; 1x1 texels
+    // stay tiny and cheap.
+    pub(super) fn clear_sized(&mut self) {
+        self.by_size
+            .retain(|(_, _, input), _| *input != TransparentInput::Sized);
+    }
+}
+
 fn channel_u8(value: f32) -> u8 {
     #[expect(
         clippy::cast_possible_truncation,

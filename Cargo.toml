@@ -29,6 +29,7 @@ members = [
     "crates/cranpose-render/wgpu",
     "crates/cranpose-render/gl-templates",
     "crates/cranpose-render/shader-passes",
+    "crates/cranpose-render/shader-precompile",
     "apps/desktop-demo",
     "apps/desktop-demo-platform",
     "crates/cranpose-audio",
@@ -83,7 +84,7 @@ portable-atomic = { version = "1.15", features = ["fallback"] }
 cranpose-localization = { path = "crates/cranpose-localization", version = "0.31.0" }
 # Cranpose's patched wgpu (forks/README.md), which every target takes. Its
 # library is still `wgpu`.
-wgpu = { package = "cranpose-wgpu", version = "30.0.37", default-features = false }
+wgpu = { package = "cranpose-wgpu", version = "30.0.38", default-features = false }
 # Force android-activity to use native-activity feature across all workspace crates
 android-activity = { version = "0.6", features = ["native-activity"] }
 bytemuck = { version = "1.25", features = ["derive"] }
@@ -113,6 +114,7 @@ cranpose-render-pixels = { path = "crates/cranpose-render/pixels", version = "0.
 cranpose-render-wgpu = { path = "crates/cranpose-render/wgpu", version = "0.31.0" }
 cranpose-gl-templates = { path = "crates/cranpose-render/gl-templates", version = "0.31.0" }
 cranpose-shader-passes = { path = "crates/cranpose-render/shader-passes", version = "0.31.0" }
+cranpose-shader-precompile = { path = "crates/cranpose-render/shader-precompile", version = "0.31.0" }
 cranpose-runtime-std = { path = "crates/cranpose-runtime-std", version = "0.31.0" }
 cranpose-services = { path = "crates/cranpose-services", version = "0.31.0", default-features = false }
 cranpose-storekit = { path = "crates/cranpose-storekit", version = "0.31.0", default-features = false }

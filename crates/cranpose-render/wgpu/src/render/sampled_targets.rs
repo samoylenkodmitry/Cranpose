@@ -61,4 +61,9 @@ impl SampledTargets {
     pub(super) fn end_frame(&mut self) {
         self.kept.end_frame();
     }
+
+    // forwards on purpose: encapsulates private `kept` IdlePool for hide/memory-warning trim
+    pub(super) fn clear(&mut self) {
+        self.kept.clear();
+    }
 }

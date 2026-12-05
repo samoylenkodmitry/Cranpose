@@ -39,4 +39,9 @@ impl EffectRenderer {
     pub(crate) fn retained_offscreen_bytes(&self) -> usize {
         self.offscreen_pool.estimated_bytes()
     }
+
+    // forwards on purpose: encapsulates private `offscreen_pool` for hide/memory-warning trim
+    pub(crate) fn clear_offscreen_pool(&mut self) {
+        self.offscreen_pool.clear();
+    }
 }

@@ -18,10 +18,12 @@ use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, ProtocolObject},
+    sel,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
-    NSArray, NSComparisonResult, NSObject, NSObjectProtocol, NSRange, NSString,
+    NSArray, NSComparisonResult, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol,
+    NSRange, NSString,
 };
 use objc2_ui_kit::{
     NSObjectUIAccessibility, NSWritingDirection, UIAccessibilityConvertFrameToScreenCoordinates,
@@ -821,17 +823,15 @@ impl PlatformTextInputHandler for IosKeyboard {
             root_view.addSubview(&self.view);
         }
         self.view.becomeFirstResponder();
-        KEYBOARD_HIDING.store(false, Ordering::Relaxed);
-        kick_keyboard_poll();
+        set_keyboard_hiding(false);
     }
 
     fn hide_keyboard(&self) {
-        KEYBOARD_HIDING.store(true, Ordering::Relaxed);
+        set_keyboard_hiding(true);
         self.view.resignFirstResponder();
         if let Some(window) = self.view.window() {
             let _: bool = unsafe { msg_send![&*window, endEditing: true] };
         }
-        kick_keyboard_poll();
     }
 }
 
@@ -839,6 +839,7 @@ pub(crate) fn register() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
+    install_keyboard_frame_observer(mtm);
     let view = KeyInputView::new(mtm);
     view.setUserInteractionEnabled(false);
     if let Some(root) = super::file_picker::root_view_controller(mtm)
@@ -853,10 +854,109 @@ pub(crate) fn register() {
 }
 
 const KEYBOARD_POLL_BURST: u32 = 45;
-
 static POLL_FRAMES: AtomicU32 = AtomicU32::new(0);
-
 static KEYBOARD_HIDING: AtomicBool = AtomicBool::new(false);
+static KEYBOARD_BOTTOM_INSET_BITS: AtomicU32 = AtomicU32::new(0);
+static HAS_NOTIFICATION_INSET: AtomicBool = AtomicBool::new(false);
+static KEYBOARD_INSET_DIRTY: AtomicBool = AtomicBool::new(false);
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CranposeKeyboardFrameObserver"]
+    #[ivars = ()]
+    struct KeyboardFrameObserver;
+    unsafe impl NSObjectProtocol for KeyboardFrameObserver {}
+    impl KeyboardFrameObserver {
+        #[unsafe(method(keyboardFrameChanged:))]
+        fn frame_changed(&self, notification: &NSNotification) {
+            update_inset_from_notification(self.mtm(), notification, false);
+        }
+        #[unsafe(method(keyboardWillHide:))]
+        fn will_hide(&self, notification: &NSNotification) {
+            update_inset_from_notification(self.mtm(), notification, true);
+        }
+    }
+);
+
+struct SendObserver(Retained<KeyboardFrameObserver>);
+unsafe impl Send for SendObserver {}
+unsafe impl Sync for SendObserver {}
+
+fn install_keyboard_frame_observer(mtm: MainThreadMarker) {
+    static OBSERVER: OnceLock<SendObserver> = OnceLock::new();
+    if OBSERVER.get().is_some() {
+        return;
+    }
+    let observer = OBSERVER.get_or_init(|| {
+        let this = KeyboardFrameObserver::alloc(mtm).set_ivars(());
+        SendObserver(unsafe { msg_send![super(this), init] })
+    });
+    let center = NSNotificationCenter::defaultCenter();
+    for (name, sel) in [
+        (
+            "UIKeyboardWillShowNotification",
+            sel!(keyboardFrameChanged:),
+        ),
+        (
+            "UIKeyboardWillChangeFrameNotification",
+            sel!(keyboardFrameChanged:),
+        ),
+        (
+            "UIKeyboardDidChangeFrameNotification",
+            sel!(keyboardFrameChanged:),
+        ),
+        ("UIKeyboardWillHideNotification", sel!(keyboardWillHide:)),
+    ] {
+        let ns_name = NSString::from_str(name);
+        unsafe { center.addObserver_selector_name_object(&observer.0, sel, Some(&ns_name), None) };
+    }
+}
+
+fn update_inset_from_notification(mtm: MainThreadMarker, note: &NSNotification, hiding: bool) {
+    let overlap = if hiding {
+        0.0
+    } else {
+        notification_keyboard_overlap(mtm, note).unwrap_or(0.0)
+    };
+    if overlap > 0.5 {
+        KEYBOARD_HIDING.store(false, Ordering::Release);
+    }
+    KEYBOARD_BOTTOM_INSET_BITS.store(overlap.to_bits(), Ordering::Release);
+    HAS_NOTIFICATION_INSET.store(true, Ordering::Release);
+    KEYBOARD_INSET_DIRTY.store(true, Ordering::Release);
+    wake();
+}
+
+fn notification_keyboard_overlap(mtm: MainThreadMarker, note: &NSNotification) -> Option<f32> {
+    let info = note.userInfo()?;
+    let value = info.objectForKey(&NSString::from_str("UIKeyboardFrameEndUserInfoKey"))?;
+    let end_rect: CGRect = unsafe { msg_send![&*value, CGRectValue] };
+    let root_view = super::file_picker::root_view_controller(mtm)?.view()?;
+    let view_rect = if let Some(window) = root_view.window() {
+        let win_rect = window.convertRect_fromWindow(end_rect, None);
+        root_view.convertRect_fromView(win_rect, None)
+    } else {
+        end_rect
+    };
+    let view_h = root_view.bounds().size.height;
+    let inset = if view_rect.size.height <= 0.5 || view_rect.origin.y >= view_h - 0.5 {
+        0.0
+    } else {
+        (view_h - view_rect.origin.y).clamp(0.0, view_h) as f32
+    };
+    Some(inset)
+}
+
+fn set_keyboard_hiding(hiding: bool) {
+    KEYBOARD_HIDING.store(hiding, Ordering::Release);
+    if hiding {
+        KEYBOARD_BOTTOM_INSET_BITS.store(0.0_f32.to_bits(), Ordering::Release);
+    }
+    POLL_FRAMES.store(KEYBOARD_POLL_BURST, Ordering::Relaxed);
+    KEYBOARD_INSET_DIRTY.store(true, Ordering::Release);
+    wake();
+}
 
 fn wake() {
     if let Ok(w) = wake_slot().lock()
@@ -866,27 +966,31 @@ fn wake() {
     }
 }
 
-pub(crate) fn kick_keyboard_poll() {
-    POLL_FRAMES.store(KEYBOARD_POLL_BURST, Ordering::Relaxed);
-    wake();
-}
-
 pub(crate) fn keyboard_poll_active() -> bool {
+    let dirty = KEYBOARD_INSET_DIRTY.swap(false, Ordering::AcqRel);
     let remaining = POLL_FRAMES.load(Ordering::Relaxed);
-    if remaining == 0 {
-        return false;
+    if remaining > 0 {
+        POLL_FRAMES.store(remaining - 1, Ordering::Relaxed);
+        return true;
     }
-    POLL_FRAMES.store(remaining - 1, Ordering::Relaxed);
-    true
+    dirty
 }
 
 pub(crate) fn poll_keyboard_bottom_inset() -> Option<f32> {
-    if KEYBOARD_HIDING.load(Ordering::Relaxed) {
+    if KEYBOARD_HIDING.load(Ordering::Acquire) {
         return Some(0.0);
+    }
+    if HAS_NOTIFICATION_INSET.load(Ordering::Acquire) {
+        return Some(f32::from_bits(
+            KEYBOARD_BOTTOM_INSET_BITS.load(Ordering::Acquire),
+        ));
     }
     let mtm = MainThreadMarker::new()?;
     let root_view = super::file_picker::root_view_controller(mtm)?.view()?;
     let frame = root_view.keyboardLayoutGuide().layoutFrame();
+    if frame.size.height <= 0.5 {
+        return Some(0.0);
+    }
     let view_height = root_view.bounds().size.height;
-    Some((view_height - frame.origin.y).max(0.0) as f32)
+    Some((view_height - frame.origin.y).clamp(0.0, view_height) as f32)
 }

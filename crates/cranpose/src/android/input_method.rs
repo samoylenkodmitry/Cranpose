@@ -34,8 +34,8 @@ pub(crate) struct AndroidWindow(NativeWindow);
 impl KeyboardWindow for AndroidWindow {
     type Error = AndroidSurfaceError;
 
-    // No Android device measured a start that a limit would lower.
-    const FRESH_FILL_LIMIT: Option<FreshFillLimit> = None;
+    const FRESH_FILL_LIMIT: Option<FreshFillLimit> =
+        super::shell_creation::ANDROID_FRESH_FILL_LIMIT;
 
     fn same(&self, other: &Self) -> bool {
         self.0.ptr() == other.0.ptr()
@@ -49,6 +49,14 @@ impl KeyboardWindow for AndroidWindow {
     }
 
     fn device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), AndroidSurfaceError> {
+        // Align the IME's Vulkan pipeline cache path with the main activity and
+        // `CranposePipelines` (`MY_PACKAGE_REPLACED`) using the unscoped
+        // `Context.getFilesDir()` path so compiled pipelines and kept pixels
+        // are shared across the activity, update receiver, and keyboard service.
+        if let Some(data_dir) = super::host::internal_data_path() {
+            super::keep_pipeline_cache_in(&data_dir);
+            super::name_pipeline_cache_file(&adapter.get_info());
+        }
         Ok(super::device::request_device(adapter)?)
     }
 
@@ -315,6 +323,27 @@ pub(crate) fn hide() {
         env.call_static_method(class, jni_str!("hide"), jni_sig!("()V"), &[])
             .map(|_| ())
     });
+}
+
+pub(crate) fn request_height_update() {
+    call_service(|env, class| {
+        env.call_static_method(class, jni_str!("refreshHeight"), jni_sig!("()V"), &[])
+            .map(|_| ())
+    });
+}
+
+pub(crate) fn open_url(url: &str) -> bool {
+    call_service(|env, class| {
+        let jurl = env.new_string(url)?;
+        env.call_static_method(
+            class,
+            jni_str!("openUrl"),
+            jni_sig!("(Ljava/lang/String;)Z"),
+            &[JValue::Object(jurl.as_ref())],
+        )
+        .and_then(jni::JValueOwned::z)
+    })
+    .unwrap_or(false)
 }
 
 fn call_service<T>(

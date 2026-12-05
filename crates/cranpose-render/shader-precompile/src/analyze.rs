@@ -1,0 +1,126 @@
+// WGSL parsing, validation, override specialization, and static RuntimeShader analysis at build time.
+
+use naga::ShaderStage;
+
+pub(crate) struct AnalyzedShader {
+    pub(crate) name: String,
+    pub(crate) source_hash: u64,
+    pub(crate) overrides_hash: u64,
+    pub(crate) module: naga::Module,
+    pub(crate) info: naga::valid::ModuleInfo,
+    pub(crate) position_independent: bool,
+    pub(crate) sizes_input: bool,
+}
+
+pub(crate) fn canonicalize_overrides(constants: &[(&str, f64)]) -> (Vec<(String, f64)>, u64) {
+    if constants.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let mut sorted: Vec<(String, f64)> = Vec::with_capacity(constants.len());
+    for &(name, value) in constants {
+        match sorted.binary_search_by(|(existing, _)| existing.as_str().cmp(name)) {
+            Ok(idx) => sorted[idx].1 = value,
+            Err(idx) => sorted.insert(idx, (name.to_owned(), value)),
+        }
+    }
+    let hash = cranpose_ui_graphics::runtime_shader_overrides_hash(
+        sorted.iter().map(|(name, value)| (name.as_str(), *value)),
+    );
+    (sorted, hash)
+}
+
+fn validate_module(name: &str, module: &naga::Module) -> Result<naga::valid::ModuleInfo, String> {
+    let mut validator = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    );
+    validator
+        .validate(module)
+        .map_err(|err| format!("WGSL validation error in `{name}`: {err}"))
+}
+
+fn specialize_and_fold(
+    name: &str,
+    module: naga::Module,
+    info: naga::valid::ModuleInfo,
+    constants: &[(String, f64)],
+) -> Result<(naga::Module, naga::valid::ModuleInfo), String> {
+    if module.overrides.is_empty() && constants.is_empty() {
+        return Ok((module, info));
+    }
+    let pipeline_constants: naga::back::PipelineConstants = constants
+        .iter()
+        .map(|(key, value)| (key.clone(), *value))
+        .collect();
+    let (specialized, _) = naga::back::pipeline_constants::process_overrides(
+        &module,
+        &info,
+        None,
+        &pipeline_constants,
+    )
+    .map_err(|err| format!("override specialization failed in `{name}`: {err:?}"))?;
+    let mut folded = specialized.into_owned();
+    cranpose_shader_passes::fold(&mut folded);
+
+    let mut flattened = folded.clone();
+    if cranpose_shader_passes::flatten(&mut flattened).is_ok() {
+        naga::compact::compact(&mut flattened, naga::compact::KeepUnused::No);
+        if let Ok(flat_info) = validate_module(name, &flattened) {
+            return Ok((flattened, flat_info));
+        }
+    }
+
+    naga::compact::compact(&mut folded, naga::compact::KeepUnused::No);
+    let folded_info = validate_module(name, &folded)?;
+    Ok((folded, folded_info))
+}
+
+pub(crate) fn analyze_runtime_shader(
+    name: &str,
+    source: &str,
+    constants: &[(&str, f64)],
+) -> Result<AnalyzedShader, String> {
+    let module = naga::front::wgsl::parse_str(source)
+        .map_err(|err| format!("WGSL parse error in `{name}`: {err}"))?;
+    let entry = |stage: ShaderStage, ep_name: &str| {
+        module
+            .entry_points
+            .iter()
+            .position(|ep| ep.stage == stage && ep.name == ep_name)
+    };
+    if entry(ShaderStage::Vertex, "fullscreen_vs").is_none() {
+        return Err(format!(
+            "`{name}` is missing required vertex entry point `fullscreen_vs`"
+        ));
+    }
+    let Some(fragment_index) = entry(ShaderStage::Fragment, "effect_fs") else {
+        return Err(format!(
+            "`{name}` is missing required fragment entry point `effect_fs`"
+        ));
+    };
+    let info = validate_module(name, &module)?;
+    let position_independent =
+        cranpose_shader_passes::fragment_position_independent(&module, &info, fragment_index);
+    let sizes_input = cranpose_shader_passes::queries_input_size(&module);
+    let source_hash = cranpose_ui_graphics::runtime_shader_source_hash(source);
+    let (sorted_constants, overrides_hash) = canonicalize_overrides(constants);
+    let (module, info) = specialize_and_fold(name, module, info, &sorted_constants)?;
+    Ok(AnalyzedShader {
+        name: name.to_owned(),
+        source_hash,
+        overrides_hash,
+        module,
+        info,
+        position_independent,
+        sizes_input,
+    })
+}
+
+pub(crate) fn fnv1a_bytes(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}

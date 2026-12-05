@@ -319,6 +319,9 @@ impl<F: FnMut() + 'static> IosApp<F> {
                 bottom,
                 ..EdgeInsets::default()
             });
+            if let Some(shell) = self.shell.as_mut() {
+                shell.mark_dirty();
+            }
         }
         self.event_proxy.wake_up();
     }
@@ -746,6 +749,16 @@ pub(crate) fn ios_surface_config(
     width: u32,
     height: u32,
 ) -> Result<wgpu::SurfaceConfiguration, LaunchError> {
+    ios_surface_config_with_latency(surface, adapter, width, height, 2)
+}
+
+pub(crate) fn ios_surface_config_with_latency(
+    surface: &wgpu::Surface<'static>,
+    adapter: &wgpu::Adapter,
+    width: u32,
+    height: u32,
+    desired_maximum_frame_latency: u32,
+) -> Result<wgpu::SurfaceConfiguration, LaunchError> {
     let caps = surface.get_capabilities(adapter);
     let format = crate::surface_format::select_display_surface_format(&caps.formats)
         .ok_or(LaunchError::NoSurfaceFormat)?;
@@ -761,7 +774,7 @@ pub(crate) fn ios_surface_config(
         (width, height),
         present_mode,
         alpha_mode,
-        2,
+        desired_maximum_frame_latency,
     ))
 }
 

@@ -1,9 +1,20 @@
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, num::NonZeroU32, rc::Rc, sync::Arc, time::Duration};
 
 use cranpose_app_shell::{AppShell, DisplayScale, default_root_key};
-use cranpose_render_wgpu::WgpuRenderer;
+use cranpose_render_wgpu::{FreshFillLimit, WgpuRenderer};
 
 use super::event_loop::{GpuResources, ShellInputs, android_platform_env};
+
+// Allows a full screen of cached or warmed offscreen shader layers to batch
+// into a single atlas pass on Android GPUs without frame-by-frame popping,
+// while `FillBudget::compile_deferral` caps cold uncompiled shader builds at
+// 4 per span so heavy ray-marched compiles never stall the Vulkan driver or
+// trip Adreno's KGSL watchdog.
+pub(super) const ANDROID_FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFillLimit {
+    fills: NonZeroU32::new(128).unwrap(),
+    span: Duration::from_millis(200),
+    idle_bytes: 48 * 1024 * 1024,
+});
 
 pub(super) fn create<F: FnMut() + 'static>(
     renderer: WgpuRenderer,
@@ -42,6 +53,9 @@ pub(super) fn create<F: FnMut() + 'static>(
         },
     );
     shell.set_semantics_enabled(true);
+    shell
+        .renderer()
+        .set_fresh_fill_limit(ANDROID_FRESH_FILL_LIMIT);
     crate::accessibility::install_inspector(&mut shell, inputs.settings.developer_inspector);
     shell.set_safe_area(android_platform_env().safe_area());
     let tv =
