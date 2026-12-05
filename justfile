@@ -543,8 +543,12 @@ _size-ceiling path max what:
 # and sharing video frame intake). Subsequent merges through #2632 (clipboard,
 # IME, WebKit WebGPU atlas viewport probe #2623, wheel-hover and monotone
 # path fill/stroke slicing #2622/#2632) brought CI to 17,731,519 bytes
-# (+14,073 bytes in #2632 over 17,717,446 at a1fe017cb).
-web-size-budget: (_size-ceiling "apps/desktop-demo/pkg/desktop_app_bg.wasm" "17800000" "web demo GPU wasm") (_size-ceiling "apps/desktop-demo/pkg/cpu/desktop_app_bg.wasm" "14500000" "web demo CPU wasm")
+# (+14,073 bytes in #2632 over 17,717,446 at a1fe017cb). PR #2679 added
+# pre-folded WebGPU Liquid Glass presets (+178 KB), build-time WebGL GLSL
+# templates for all 10 built-in runtime shaders (+132 KB), and browser
+# IndexedDB persistence for first-screen pipelines and kept pixels (+46 KB),
+# bringing CI to 18,087,987 bytes (+356,468 bytes).
+web-size-budget: (_size-ceiling "apps/desktop-demo/pkg/desktop_app_bg.wasm" "18200000" "web demo GPU wasm") (_size-ceiling "apps/desktop-demo/pkg/cpu/desktop_app_bg.wasm" "14500000" "web demo CPU wasm")
 
 # Fail when a built wasm module needs a WebAssembly feature past Safari 15.
 # WebKit rejects such a module whole, in Safari and in every other iOS browser.
