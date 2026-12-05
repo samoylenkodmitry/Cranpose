@@ -57,7 +57,7 @@ fn option_builders_update_specific_fields() {
         .with_transparent(true)
         .with_resizable(false)
         .with_visible(false)
-        .with_always_on_top(true)
+        .with_level(WindowLevel::AlwaysOnTop)
         .with_min_size(5.0, 6.0)
         .with_max_size(50.0, 60.0);
     assert_eq!(options.x, Some(3.0));
