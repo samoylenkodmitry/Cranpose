@@ -18,7 +18,13 @@ use std::{fmt, rc::Rc};
     not(target_arch = "wasm32")
 ))]
 use cranpose_core::collections::map::HashMap;
-use cranpose_ui::{Modifier, PointerEventKind, PointerInputScope, Size};
+#[cfg(all(
+    feature = "native-windows",
+    feature = "renderer-wgpu",
+    not(target_arch = "wasm32")
+))]
+use cranpose_ui::Size;
+use cranpose_ui::{Modifier, PointerEventKind, PointerInputScope};
 
 mod window_level;
 mod window_state;
