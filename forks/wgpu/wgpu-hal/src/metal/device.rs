@@ -92,27 +92,28 @@ pub fn prebuilt_binary_archive_stats() -> (u64, u64) {
 }
 
 /// Returns the active Metal GPU architecture name (for example `"applegpu_g17g"`
-/// or `"applegpu_g18p"`) on macOS 13+ / iOS 16+.
+/// or `"applegpu_g18p"`) on macOS 14+ / iOS 17+. Returns `None` on older
+/// systems and on devices that name no architecture, such as the iOS
+/// simulator's.
 pub fn device_gpu_architecture(device: &super::Device) -> Option<alloc::string::String> {
-    if !available!(macos = 13.0, ios = 16.0, tvos = 16.0, visionos = 1.0) {
-        return None;
-    }
-    autoreleasepool(|_| {
-        let name = device.shared.device.architecture().name().to_string();
-        (!name.is_empty()).then_some(name)
-    })
+    device
+        .shared
+        .private_caps
+        .gpu_architecture
+        .name()
+        .map(str::to_owned)
 }
 
-fn matching_prebuilt_archive_paths(gpu_arch: Option<&str>) -> Vec<std::path::PathBuf> {
-    let reg = PREBUILT_ARCHIVES.lock();
-    reg.iter()
-        .filter(|entry| {
-            entry.path.is_file()
-                && (entry.target_archs.is_empty()
-                    || gpu_arch.is_some_and(|arch| entry.target_archs.iter().any(|a| a == arch)))
-        })
-        .map(|entry| entry.path.clone())
-        .collect()
+fn prebuilt_archive_matches(
+    entry: &PrebuiltArchiveEntry,
+    gpu_arch: &super::GpuArchitecture,
+) -> bool {
+    gpu_arch.supports_binary_archives()
+        && entry.path.is_file()
+        && (entry.target_archs.is_empty()
+            || gpu_arch
+                .name()
+                .is_some_and(|arch| entry.target_archs.iter().any(|a| a == arch)))
 }
 
 /// Returns whether at least one registered prebuilt `MTLBinaryArchive` covers
@@ -129,15 +130,23 @@ pub fn has_active_prebuilt_binary_archive(device: &super::Device) -> bool {
     {
         return false;
     }
-    let gpu_arch = device_gpu_architecture(device);
-    !matching_prebuilt_archive_paths(gpu_arch.as_deref()).is_empty()
+    let gpu_arch = &device.shared.private_caps.gpu_architecture;
+    PREBUILT_ARCHIVES
+        .lock()
+        .iter()
+        .any(|entry| prebuilt_archive_matches(entry, gpu_arch))
 }
 
 fn load_prebuilt_binary_archives(
     device: &super::Device,
 ) -> Vec<Retained<ProtocolObject<dyn MTLBinaryArchive>>> {
-    let gpu_arch = device_gpu_architecture(device);
-    let paths = matching_prebuilt_archive_paths(gpu_arch.as_deref());
+    let gpu_arch = &device.shared.private_caps.gpu_architecture;
+    let paths: Vec<std::path::PathBuf> = PREBUILT_ARCHIVES
+        .lock()
+        .iter()
+        .filter(|entry| prebuilt_archive_matches(entry, gpu_arch))
+        .map(|entry| entry.path.clone())
+        .collect();
     if paths.is_empty() {
         return Vec::new();
     }
@@ -158,7 +167,7 @@ fn load_prebuilt_binary_archives(
                 log::info!(
                     "Loaded prebuilt Metal binary archive {} for {}",
                     path.display(),
-                    gpu_arch.as_deref().unwrap_or("unknown-arch"),
+                    gpu_arch.name().unwrap_or("unknown-arch"),
                 );
                 loaded.push(archive);
             }
@@ -613,7 +622,7 @@ impl super::Device {
         limits: &wgt::Limits,
     ) -> super::Device {
         let capabilities_query = super::CapabilitiesQuery::new(&raw);
-        let shared = super::AdapterShared::new(raw, &capabilities_query);
+        let shared = super::AdapterShared::new(raw, capabilities_query);
         super::Device {
             shared: Arc::new(shared),
             features,

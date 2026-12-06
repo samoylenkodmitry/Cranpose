@@ -345,6 +345,7 @@ struct CapabilitiesQuery {
     supports_raytracing: bool,
     shader_per_vertex: bool,
     supports_multisample_array: bool,
+    gpu_architecture: GpuArchitecture,
 }
 
 #[derive(Debug)]
@@ -356,6 +357,32 @@ struct PrivateCapabilities {
     timestamp_query_support: TimestampQuerySupport,
     supports_memoryless_storage: bool,
     mesh_shaders: bool,
+    gpu_architecture: GpuArchitecture,
+}
+
+#[derive(Debug)]
+enum GpuArchitecture {
+    // The OS or the device's class has no `architecture` property.
+    Unqueried,
+    // The device answers nil or an empty name, as the simulator's
+    // `MTLSimDevice` does.
+    Unnamed,
+    Named(String),
+}
+
+impl GpuArchitecture {
+    fn name(&self) -> Option<&str> {
+        match self {
+            Self::Named(name) => Some(name),
+            Self::Unqueried | Self::Unnamed => None,
+        }
+    }
+
+    // Metal fails an assertion in `MTLLoader` when it serializes a binary
+    // archive for a device that names no architecture.
+    fn supports_binary_archives(&self) -> bool {
+        !matches!(self, Self::Unnamed)
+    }
 }
 
 #[derive(Debug)]
@@ -421,10 +448,10 @@ static_assertions::assert_impl_all!(AdapterShared: Send, Sync);
 impl AdapterShared {
     fn new(
         device: Retained<ProtocolObject<dyn MTLDevice>>,
-        capabilities_query: &CapabilitiesQuery,
+        capabilities_query: CapabilitiesQuery,
     ) -> Self {
-        let private_caps = capabilities_query.private_capabilities();
         let private_texture_format_caps = capabilities_query.private_texture_format_capabilities();
+        let private_caps = capabilities_query.into_private_capabilities();
         log::debug!("{private_caps:#?}");
         log::debug!("{private_texture_format_caps:#?}");
 
@@ -445,9 +472,9 @@ impl AdapterShared {
         autoreleasepool(|_| {
             let name = device.name().to_string();
             let capabilities_query = CapabilitiesQuery::new(&device);
-            let shared = AdapterShared::new(device, &capabilities_query);
             let features = capabilities_query.features();
             let capabilities = capabilities_query.capabilities(instance_flags);
+            let shared = AdapterShared::new(device, capabilities_query);
             crate::ExposedAdapter {
                 info: wgt::AdapterInfo {
                     name,

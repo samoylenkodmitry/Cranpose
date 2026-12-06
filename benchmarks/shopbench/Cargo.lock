@@ -1148,7 +1148,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu"
-version = "30.0.38"
+version = "30.0.39"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1176,7 +1176,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core"
-version = "30.0.34"
+version = "30.0.35"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -1237,7 +1237,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-hal"
-version = "30.0.30"
+version = "30.0.31"
 dependencies = [
  "android_system_properties",
  "arrayvec",
