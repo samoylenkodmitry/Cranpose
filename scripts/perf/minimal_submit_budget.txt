@@ -1,0 +1,17 @@
+# Per-frame Callgrind instruction budgets for scripts/perf/minimal_submit_gate.sh (#2192).
+#
+# Measured on samarch-1 (x86-64 Linux, valgrind Callgrind, 200 frames after 4
+# warmup frames, CRANPOSE_BACKGROUND_PIPELINES=0, shipped LTO bench profile with
+# line-tables-only and strip=none). One value per line: MODE METRIC BUDGET SPREAD.
+#
+# `bin` is self-instructions inside the wall_full_repaint binary per frame.
+# `crw` is self-instructions inside cranpose_render_wgpu per frame.
+# A metric fails when it rises past budget + spread. Lower the budget in the
+# commit that earns the cut.
+# mode          metric     budget   spread
+uncached        bin       56931.1     24.8
+uncached        crw       17990.4      5.4
+cached-layer    bin       45615.4     22.7
+cached-layer    crw       19896.3     12.1
+retained-chunk  bin       38854.0     28.0
+retained-chunk  crw       14853.1     28.0

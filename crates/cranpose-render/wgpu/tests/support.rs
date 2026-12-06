@@ -408,6 +408,22 @@ pub(crate) fn headless_renderer_parts_with_display_format(
     Ok((lock, renderer))
 }
 
+pub(crate) fn headless_renderer_pair_on_shared_device(
+    format: wgpu::TextureFormat,
+) -> Result<(MutexGuard<'static, ()>, WgpuRenderer, WgpuRenderer), String> {
+    let lock = lock_gpu_test();
+    let device = device::HeadlessDevice::request(
+        wgpu::Backends::all(),
+        wgpu::Limits::default(),
+        "Shared Device Dual-Renderer Test",
+    )?;
+    let mut first = WgpuRenderer::new(&[TEST_FONT]);
+    let mut second = WgpuRenderer::new(&[TEST_FONT]);
+    device.attach(&mut first, format, device::Pipelines::Inline);
+    device.attach(&mut second, format, device::Pipelines::Inline);
+    Ok((lock, first, second))
+}
+
 pub(crate) struct GpuPassTimingGuard;
 
 impl GpuPassTimingGuard {

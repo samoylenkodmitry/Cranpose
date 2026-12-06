@@ -117,6 +117,17 @@ impl CanvasPresenter {
         if !self.landing.may_draw() || self.landing.yields_first_frame(&self.draw_now) {
             return false;
         }
+        {
+            let mut app_mut = app.borrow_mut();
+            if app_mut
+                .renderer()
+                .as_wgpu()
+                .is_some_and(cranpose_render_wgpu::WgpuRenderer::defer_frame_if_submit_queue_full)
+            {
+                self.dirty.set(true);
+                return false;
+            }
+        }
         let config = self.config.borrow();
         match current_surface_texture(&self.surface, "web") {
             SurfaceFrame::Ready(output) => {

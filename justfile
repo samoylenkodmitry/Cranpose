@@ -707,6 +707,12 @@ bench-explainer-scroll *args:
 bench-wall-full-repaint *args:
     cargo bench -p desktop-app --bench wall_full_repaint -- {{args}}
 
+# Minimal single-node per-frame submit overhead and Callgrind instruction gate (#2192):
+# checks draws/uploads and gates BIN and cranpose_render_wgpu Ir/frame against
+# scripts/perf/minimal_submit_budget.txt. Linux with valgrind; nightly runs it.
+minimal-submit-gate *args:
+    scripts/perf/minimal_submit_gate.sh {{args}}
+
 # Video playback steady-frame 0-allocation and 100-swipe vertical feed memory gate.
 test-player-memory:
     cargo test --locked --profile ci -p cranpose --features desktop,renderer-wgpu,video --test player_memory -- --nocapture
@@ -850,6 +856,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     {{benchmark_python}} scripts/android_visual_contract_test.py
     python3 scripts/perf_report_test.py
     scripts/perf/steady_ledger_test.sh
+    scripts/perf/minimal_submit_gate_test.sh
     python3 benchmarks/compose-vs-cranpose/tests/test_surfaceflinger_report.py
     python3 benchmarks/compose-vs-cranpose/tests/test_clock_samples.py
     python3 benchmarks/compose-vs-cranpose/tests/test_run_samples.py

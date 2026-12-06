@@ -352,13 +352,15 @@ pub(super) fn build_presenter(
                         return;
                     };
                     let Ok(mut app) = app.try_borrow_mut() else {
+                        dirty.set(true);
+                        request_frame();
                         return;
                     };
-                    let failed = app
+                    let needs_redraw = app
                         .renderer()
                         .as_wgpu()
                         .is_some_and(cranpose_render_wgpu::WgpuRenderer::settle_pending_submits);
-                    if failed {
+                    if needs_redraw {
                         dirty.set(true);
                         request_frame();
                     }

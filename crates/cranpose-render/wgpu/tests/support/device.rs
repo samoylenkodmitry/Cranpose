@@ -92,14 +92,14 @@ impl HeadlessDevice {
     }
 
     pub(crate) fn attach(
-        self,
+        &self,
         renderer: &mut WgpuRenderer,
         format: wgpu::TextureFormat,
         pipelines: Pipelines,
     ) {
         let target = cranpose_render_wgpu::GpuTarget {
-            device: self.device,
-            queue: self.queue,
+            device: Arc::clone(&self.device),
+            queue: Arc::clone(&self.queue),
             surface_format: format,
             adapter_backend: self.backend,
             adapter_downlevel: self.downlevel,

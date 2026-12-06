@@ -7,27 +7,24 @@ use crate::{
     gpu_target::GpuRendererInit,
 };
 
-// Balances `push_submit_validation_scopes` on unwind when a submission aborts
-// before `pop_into` binds its scopes to a reusable validation pool slot.
+// Balances `SubmitValidationPool::push_scopes` on unwind when a submission
+// aborts before `pop_into` binds its scopes to a reusable validation slot.
 #[cfg(target_arch = "wasm32")]
 pub(crate) struct SubmitScopeGuard<'a> {
-    device: &'a wgpu::Device,
+    pool: &'a wgpu::SubmitValidationPool,
     active: bool,
 }
 
 #[cfg(target_arch = "wasm32")]
 impl<'a> SubmitScopeGuard<'a> {
-    pub(crate) fn push(device: &'a wgpu::Device) -> Self {
-        device.push_submit_validation_scopes();
-        Self {
-            device,
-            active: true,
-        }
+    pub(crate) fn push(pool: &'a wgpu::SubmitValidationPool) -> Self {
+        pool.push_scopes();
+        Self { pool, active: true }
     }
 
     pub(crate) fn pop_into(mut self, slot_id: usize) -> bool {
         self.active = false;
-        self.device.pop_submit_validation_scopes(slot_id)
+        self.pool.pop_scopes(slot_id)
     }
 }
 
@@ -35,7 +32,7 @@ impl<'a> SubmitScopeGuard<'a> {
 impl Drop for SubmitScopeGuard<'_> {
     fn drop(&mut self) {
         if self.active {
-            self.device.abort_submit_validation_scopes();
+            self.pool.abort_scopes();
         }
     }
 }

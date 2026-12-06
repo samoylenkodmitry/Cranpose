@@ -67,24 +67,47 @@ impl WgpuRenderer {
         };
         if sync.renderer.frame_txn.has_settled_pending()
             && sync.renderer.settle_pending_txns(&mut sync.submit.executor)
+                == crate::render::frame_txn::SettleOutcome::Failed
         {
             self.frontend.forget_held();
         }
     }
 
     /// Settles every asynchronously validated browser submission whose result
-    /// has arrived. Returns `true` when any submission failed and invalidated
-    /// kept frame state so the host should schedule a recovery redraw.
+    /// has arrived. Returns `true` when the host should schedule a redraw:
+    /// either a submission failed and invalidated kept frame state, or a slot
+    /// freed after a frame was deferred while the validation queue was full.
     #[cfg(target_arch = "wasm32")]
     pub fn settle_pending_submits(&mut self) -> bool {
         let PresentBackend::Sync(sync) = &mut self.backend else {
             return false;
         };
-        let failed = sync.renderer.settle_pending_txns(&mut sync.submit.executor);
-        if failed {
-            self.frontend.forget_held();
+        match sync.renderer.settle_pending_txns(&mut sync.submit.executor) {
+            crate::render::frame_txn::SettleOutcome::Idle => false,
+            crate::render::frame_txn::SettleOutcome::NeedsRedraw => true,
+            crate::render::frame_txn::SettleOutcome::Failed => {
+                self.frontend.forget_held();
+                true
+            }
         }
-        failed
+    }
+
+    /// Settles any completed browser submit validations and checks whether the
+    /// asynchronous submit validation queue is still full. When full, records
+    /// that a frame is waiting for a free slot and returns `true` so the host
+    /// skips acquiring a surface texture until settlement wakes a redraw.
+    #[cfg(target_arch = "wasm32")]
+    pub fn defer_frame_if_submit_queue_full(&mut self) -> bool {
+        self.settle_ready_pending();
+        let PresentBackend::Sync(sync) = &mut self.backend else {
+            return false;
+        };
+        if sync.submit.validates_asynchronously() && sync.renderer.frame_txn.is_pending_full() {
+            sync.renderer.frame_txn.note_deferred_for_slot();
+            true
+        } else {
+            false
+        }
     }
 
     /// Return a producer-built packet without presenting it, exercising the

@@ -50,7 +50,7 @@ pub(super) enum FrameGraphSubmit {
     #[cfg(target_arch = "wasm32")]
     Pending,
     #[cfg(target_arch = "wasm32")]
-    SubmittedUnvalidated,
+    Deferred,
     Empty,
     RetainedMiss,
 }
@@ -59,15 +59,16 @@ impl FrameGraphSubmit {
     #[inline]
     fn kept_submit_flag(self) -> Option<bool> {
         match self {
-            // A pending or overflow-unvalidated browser frame already submitted
-            // its draw to the canvas and composition copy; keep its damage
-            // state so the next frame retains partial-repaint reuse. If async
-            // validation later fails, settlement invalidates kept damage and
-            // schedules a full recovery redraw.
+            // A pending browser frame submitted under validation error scopes;
+            // keep its damage state so the next frame retains partial-repaint
+            // reuse. If async validation later fails, settlement invalidates
+            // kept damage and schedules a full recovery redraw.
             Self::Submitted => Some(true),
             #[cfg(target_arch = "wasm32")]
-            Self::Pending | Self::SubmittedUnvalidated => Some(true),
+            Self::Pending => Some(true),
             Self::Empty => Some(false),
+            #[cfg(target_arch = "wasm32")]
+            Self::Deferred => None,
             Self::RetainedMiss => None,
         }
     }
@@ -91,7 +92,8 @@ enum WasmFinish {
     None,
     Sync(crate::frame_graph::FrameGraphExecution),
     Watched(crate::frame_graph::FrameGraphExecution, usize),
-    Overflow(crate::frame_graph::FrameGraphExecution),
+    Deferred,
+    ValidationFailed,
 }
 
 // What a frame's draws upload through: the pipelines whose layouts and
@@ -116,7 +118,8 @@ pub(crate) struct DrawParts<'a> {
 impl GpuRenderer {
     #[inline]
     pub(super) fn preflight_frame(
-        &self,
+        &mut self,
+        submit: &FrameSubmit,
         packet: &FramePacket,
         viewport: (u32, u32),
         surface_epoch: u64,
@@ -130,6 +133,13 @@ impl GpuRenderer {
         if packet.viewport != viewport {
             return Err(CancelReason::Viewport);
         }
+        #[cfg(target_arch = "wasm32")]
+        if submit.validates_asynchronously() && self.frame_txn.is_pending_full() {
+            self.frame_txn.note_deferred_for_slot();
+            return Err(CancelReason::SubmitQueueFull);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = submit;
         self.device_errors
             .begin_frame()
             .map_err(|failure| match failure {
@@ -191,13 +201,6 @@ impl GpuRenderer {
             }
             #[cfg(target_arch = "wasm32")]
             Ok(FrameGraphSubmit::Pending) => {}
-            #[cfg(target_arch = "wasm32")]
-            Ok(FrameGraphSubmit::SubmittedUnvalidated) => {
-                // Pending validation queue is at capacity: roll back staged
-                // writes immediately so GPU resources stay bounded while the
-                // rendered frame still presents.
-                self.rollback_frame_txn(&mut submit.executor);
-            }
             _ => {
                 let invalidate_retained = std::mem::take(&mut self.retained_miss)
                     || matches!(outcome, Ok(FrameGraphSubmit::RetainedMiss));
@@ -232,9 +235,27 @@ impl GpuRenderer {
                 returns.retained_catalog = self.retained_chunks.take_catalog_update();
                 Ok(())
             }
+            #[cfg(target_arch = "wasm32")]
+            Ok(FrameGraphSubmit::Deferred) => {
+                if let Some(plan) = plan {
+                    plan.recycle(&mut self.damage.pool);
+                }
+                self.flush_unsubmitted_releases(&mut submit.executor);
+                self.record_pool_sizes(&submit.executor);
+                self.effect_renderer
+                    .merge_and_reset_debug_counters(&self.frame_stats);
+                returns.target = None;
+                returns.held = None;
+                returns.outcome = PresentOutcome::Cancelled(CancelReason::SubmitQueueFull);
+                returns.retained_catalog = self.retained_chunks.take_catalog_update();
+                Ok(())
+            }
             Ok(submitted) => {
                 #[cfg(target_arch = "wasm32")]
-                self.frame_txn.clear_retry_needed();
+                {
+                    self.frame_txn.clear_retry_needed();
+                    self.frame_txn.clear_deferred_for_slot();
+                }
                 self.flush_deferred_offscreen_releases(&mut submit.executor);
                 self.record_pool_sizes(&submit.executor);
                 self.effect_renderer
@@ -270,15 +291,24 @@ impl GpuRenderer {
             .frame_txn
             .acquire_pending_slot(&self.device, &self.device_errors)
         else {
-            return WasmFinish::Overflow(frame_encoder.finish());
+            // Pending validation queue is full: never submit unvalidated.
+            drop(frame_encoder);
+            self.frame_txn.note_deferred_for_slot();
+            return WasmFinish::Deferred;
         };
-        let guard = SubmitScopeGuard::push(&self.device);
+        let Some(pool) = self.frame_txn.validation_pool() else {
+            drop(frame_encoder);
+            self.frame_txn.release_unused_slot(slot_id);
+            self.frame_txn.note_deferred_for_slot();
+            return WasmFinish::Deferred;
+        };
+        let guard = SubmitScopeGuard::push(pool);
         let execution = frame_encoder.finish();
         if guard.pop_into(slot_id) {
             WasmFinish::Watched(execution, slot_id)
         } else {
             self.frame_txn.release_unused_slot(slot_id);
-            WasmFinish::Overflow(execution)
+            WasmFinish::ValidationFailed
         }
     }
 
@@ -311,6 +341,7 @@ impl GpuRenderer {
             {
                 self.finish_wasm_encoder(frame_encoder, validation)
             } else {
+                drop(frame_encoder);
                 WasmFinish::None
             };
             (encode_outcome, finish)
@@ -326,6 +357,18 @@ impl GpuRenderer {
                     .watch_paced_landing_unsubmitted(&self.device, &self.queue);
                 return Err(msg);
             }
+            (Ok(()), WasmFinish::Deferred) => {
+                self.pipelines
+                    .compiler
+                    .watch_paced_landing_unsubmitted(&self.device, &self.queue);
+                return Ok(FrameGraphSubmit::Deferred);
+            }
+            (Ok(()), WasmFinish::ValidationFailed) => {
+                self.pipelines
+                    .compiler
+                    .watch_paced_landing_unsubmitted(&self.device, &self.queue);
+                return Err("webgpu submit validation scope binding failed".to_string());
+            }
             (Err(FrameEncodeError::RetainedMiss), _) | (Ok(()), WasmFinish::None) => {
                 self.pipelines
                     .compiler
@@ -337,9 +380,6 @@ impl GpuRenderer {
                 });
             }
             (Ok(()), WasmFinish::Sync(execution)) => (execution, None, FrameGraphSubmit::Submitted),
-            (Ok(()), WasmFinish::Overflow(execution)) => {
-                (execution, None, FrameGraphSubmit::SubmittedUnvalidated)
-            }
             (Ok(()), WasmFinish::Watched(execution, slot_id)) => {
                 (execution, Some(slot_id), FrameGraphSubmit::Pending)
             }

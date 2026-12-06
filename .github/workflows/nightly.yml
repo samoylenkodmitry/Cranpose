@@ -578,8 +578,8 @@ jobs:
         run: just bench-wall-full-repaint --screen=non-plain --tier=20 --frames=6
       - name: Long-text full repaint retained benchmark
         run: just bench-wall-full-repaint --screen=long-text --tier=20 --frames=6
-      - name: Minimal single-node per-frame submit overhead benchmark
-        run: just bench-wall-full-repaint --screen=minimal --frames=200
+      - name: Minimal single-node per-frame submit overhead and instruction gate
+        run: just minimal-submit-gate
       - name: Video player steady-frame allocations and 100-swipe feed memory gate
         run: just test-player-memory
 

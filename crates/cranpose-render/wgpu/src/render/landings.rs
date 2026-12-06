@@ -137,7 +137,7 @@ impl GpuRenderer {
 
     pub(crate) fn needs_frame_warmup(&self) -> bool {
         #[cfg(target_arch = "wasm32")]
-        let submit_retry = self.frame_txn.retry_needed();
+        let submit_retry = self.frame_txn.retry_needed() || self.frame_txn.deferred_ready_to_draw();
         #[cfg(not(target_arch = "wasm32"))]
         let submit_retry = false;
         submit_retry
