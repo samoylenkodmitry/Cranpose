@@ -31,15 +31,15 @@ pub use global_shortcut::GlobalShortcut;
 pub use global_shortcut::robot_press_global_shortcut;
 use muda::{
     CheckMenuItem, IsMenuItem, MenuId, PredefinedMenuItem, Submenu,
-    accelerator::{Accelerator, CMD_OR_CTRL, Code, Modifiers as AcceleratorModifiers},
+    accelerator::{Accelerator, Code, Modifiers as AcceleratorModifiers},
 };
 use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 pub use window_menu_bar::WindowMenuBar;
 use winit::event_loop::EventLoopProxy;
 
 /// The keys that run a menu item without opening its menu: Compose
-/// Desktop's `KeyShortcut`. `modifiers.ctrl` is Command on macOS and Control
-/// elsewhere, as in key events.
+/// Desktop's `KeyShortcut`. Its modifiers read as in key events: `ctrl` is the
+/// Control key, and [`Modifiers::COMMAND`] names Command on macOS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyShortcut {
     /// The key pressed with the modifiers.
@@ -797,7 +797,7 @@ fn accelerator(shortcut: KeyShortcut) -> Option<Accelerator> {
 fn accelerator_modifiers(modifiers: Modifiers) -> AcceleratorModifiers {
     let mut native = AcceleratorModifiers::empty();
     for (held, flag) in [
-        (modifiers.ctrl, CMD_OR_CTRL),
+        (modifiers.ctrl, AcceleratorModifiers::CONTROL),
         (modifiers.shift, AcceleratorModifiers::SHIFT),
         (modifiers.alt, AcceleratorModifiers::ALT),
         (modifiers.meta, AcceleratorModifiers::META),

@@ -13,9 +13,8 @@ use super::{NativeEvent, queue};
 
 /// Runs `on_press` each time the person presses `shortcut`, whichever
 /// application has the keyboard focus, while this composable is in the
-/// composition. `shortcut.modifiers.ctrl` is Command on macOS and Control
-/// elsewhere, as in [`KeyShortcut`]. While two `GlobalShortcut`s ask for
-/// the same keys, the last one composed runs.
+/// composition. The modifiers read as in [`KeyShortcut`]. While two
+/// `GlobalShortcut`s ask for the same keys, the last one composed runs.
 ///
 /// macOS, Windows and X11 deliver the keys. A Wayland compositor gives keys
 /// only to the focused application, so in a Wayland session the keys arrive
@@ -163,3 +162,7 @@ pub fn robot_press_global_shortcut(shortcut: KeyShortcut) -> Result<(), String> 
     queue(NativeEvent::Shortcut(id));
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests/global_shortcut.rs"]
+mod tests;
