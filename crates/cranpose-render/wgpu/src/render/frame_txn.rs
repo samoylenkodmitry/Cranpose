@@ -4,6 +4,8 @@
 // drops or rolls back the transaction and leaves every persistent cache
 // untouched.
 
+#[cfg(target_arch = "wasm32")]
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use cranpose_core::{NodeId, collections::map::HashMap};
@@ -48,7 +50,7 @@ enum GateAdmission {
 // Staged writes for the frame currently being encoded. All Vecs stay empty
 // (zero allocation) on frames that only read existing cache entries.
 #[derive(Default)]
-pub(crate) struct FrameCacheTxn {
+struct StagedCacheWrites {
     retained_chunks: Vec<(RetainedChunkKey, RetainedChunk)>,
     layer_ops: Vec<LayerOp>,
     layer_index: HashMap<LayerRasterCacheKey, LayerOp>,
@@ -63,15 +65,7 @@ pub(crate) struct FrameCacheTxn {
     interim_reads: u64,
 }
 
-impl FrameCacheTxn {
-    pub(super) fn begin(&mut self) {
-        debug_assert!(
-            self.is_empty(),
-            "previous frame cache transaction must commit or roll back before a new frame"
-        );
-        self.interim_reads = 0;
-    }
-
+impl StagedCacheWrites {
     fn is_empty(&self) -> bool {
         self.retained_chunks.is_empty()
             && self.layer_ops.is_empty()
@@ -84,13 +78,35 @@ impl FrameCacheTxn {
             && self.solid_texels.is_empty()
             && self.gate_admissions.is_empty()
     }
+}
+
+#[derive(Default)]
+pub(crate) struct FrameCacheTxn {
+    staged: StagedCacheWrites,
+    #[cfg(target_arch = "wasm32")]
+    pending: VecDeque<PendingFrameTxn>,
+}
+
+impl FrameCacheTxn {
+    pub(super) fn begin(&mut self) {
+        debug_assert!(
+            self.staged.is_empty(),
+            "previous frame cache transaction must commit or roll back before a new frame"
+        );
+        self.staged.interim_reads = 0;
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn is_empty(&self) -> bool {
+        self.staged.is_empty()
+    }
 
     pub(super) fn interim_reads(&self) -> u64 {
-        self.interim_reads
+        self.staged.interim_reads
     }
 
     pub(crate) fn stage_retained_chunk(&mut self, key: RetainedChunkKey, chunk: RetainedChunk) {
-        self.retained_chunks.push((key, chunk));
+        self.staged.retained_chunks.push((key, chunk));
     }
 
     pub(crate) fn stage_layer_insert(
@@ -99,30 +115,34 @@ impl FrameCacheTxn {
         retained: Retained,
         transient: Option<FrameTextureDescriptor>,
     ) {
-        let index = u32::try_from(self.layer_inserts.len()).expect("staged layer inserts fit u32");
+        let index =
+            u32::try_from(self.staged.layer_inserts.len()).expect("staged layer inserts fit u32");
         let op = LayerOp::Insert(index);
-        self.layer_inserts.push(StagedLayerInsert {
+        self.staged.layer_inserts.push(StagedLayerInsert {
             key,
             retained,
             transient,
         });
-        self.layer_ops.push(op);
-        self.layer_index.insert(key, op);
+        self.staged.layer_ops.push(op);
+        self.staged.layer_index.insert(key, op);
     }
 
     pub(crate) fn stage_layer_remove(&mut self, key: LayerRasterCacheKey) {
-        self.layer_removals.push(key);
-        self.layer_ops.push(LayerOp::Remove);
-        self.layer_index.insert(key, LayerOp::Remove);
+        self.staged.layer_removals.push(key);
+        self.staged.layer_ops.push(LayerOp::Remove);
+        self.staged.layer_index.insert(key, LayerOp::Remove);
     }
 
     pub(crate) fn stage_node_admission(&mut self, node_id: NodeId, kind: NodeGate) {
-        self.gate_admissions
+        self.staged
+            .gate_admissions
             .push(GateAdmission::Node(node_id, kind));
     }
 
     pub(crate) fn stage_fill_admission(&mut self, command: DrawCommandId) {
-        self.gate_admissions.push(GateAdmission::Fill(command));
+        self.staged
+            .gate_admissions
+            .push(GateAdmission::Fill(command));
     }
 
     // Looks up `key` among this frame's staged layer writes. Returns `None`
@@ -130,14 +150,14 @@ impl FrameCacheTxn {
     // staged insert, and `Some(None)` for a staged removal.
     #[inline]
     pub(super) fn staged_layer(&mut self, key: &LayerRasterCacheKey) -> Option<Option<Retained>> {
-        if self.layer_index.is_empty() {
+        if self.staged.layer_index.is_empty() {
             return None;
         }
-        match *self.layer_index.get(key)? {
+        match *self.staged.layer_index.get(key)? {
             LayerOp::Insert(index) => {
-                let insert = &self.layer_inserts[index as usize];
+                let insert = &self.staged.layer_inserts[index as usize];
                 if insert.retained.pixels.is_interim() {
-                    self.interim_reads += 1;
+                    self.staged.interim_reads += 1;
                 }
                 Some(Some(insert.retained.clone()))
             }
@@ -152,7 +172,7 @@ impl FrameCacheTxn {
         owner: Option<NodeId>,
         pixels: RetainedPixels,
     ) {
-        self.shadow_writes.push(StagedShadow {
+        self.staged.shadow_writes.push(StagedShadow {
             key,
             target,
             owner,
@@ -165,13 +185,13 @@ impl FrameCacheTxn {
         &mut self,
         key: &ShadowSurfaceCacheKey,
     ) -> Option<(Rc<OffscreenTarget>, RetainedPixels)> {
-        if self.shadow_writes.is_empty() {
+        if self.staged.shadow_writes.is_empty() {
             return None;
         }
-        for staged in self.shadow_writes.iter().rev() {
+        for staged in self.staged.shadow_writes.iter().rev() {
             if &staged.key == key {
                 if staged.pixels.is_interim() {
-                    self.interim_reads += 1;
+                    self.staged.interim_reads += 1;
                 }
                 return Some((Rc::clone(&staged.target), staged.pixels.clone()));
             }
@@ -180,10 +200,11 @@ impl FrameCacheTxn {
     }
 
     pub(super) fn staged_solid_texel(&self, key: [u32; 4]) -> Option<Rc<OffscreenTarget>> {
-        if self.solid_texels.is_empty() {
+        if self.staged.solid_texels.is_empty() {
             return None;
         }
-        self.solid_texels
+        self.staged
+            .solid_texels
             .iter()
             .rev()
             .find(|(cached, _)| *cached == key)
@@ -191,17 +212,18 @@ impl FrameCacheTxn {
     }
 
     pub(super) fn stage_solid_texel(&mut self, key: [u32; 4], texel: Rc<OffscreenTarget>) {
-        self.solid_texels.push((key, texel));
+        self.staged.solid_texels.push((key, texel));
     }
 
     pub(super) fn staged_transparent_source(
         &self,
         key: (u32, u32, TransparentInput),
     ) -> Option<Rc<OffscreenTarget>> {
-        if self.transparent_by_size.is_empty() {
+        if self.staged.transparent_by_size.is_empty() {
             return None;
         }
-        self.transparent_by_size
+        self.staged
+            .transparent_by_size
             .iter()
             .rev()
             .find(|(cached, _)| *cached == key)
@@ -213,16 +235,24 @@ impl FrameCacheTxn {
         key: (u32, u32, TransparentInput),
         source: Rc<OffscreenTarget>,
     ) {
-        self.transparent_by_size.push((key, source));
+        self.staged.transparent_by_size.push((key, source));
     }
 
     pub(super) fn transparent_texel(&self) -> Option<&OffscreenTarget> {
-        self.transparent_texel.as_ref()
+        self.staged.transparent_texel.as_ref()
     }
 
     pub(super) fn stage_transparent_texel(&mut self, texel: OffscreenTarget) -> &OffscreenTarget {
-        self.transparent_texel.insert(texel)
+        self.staged.transparent_texel.insert(texel)
     }
+}
+
+// Staged writes awaiting asynchronous browser validation before publication.
+#[cfg(target_arch = "wasm32")]
+struct PendingFrameTxn {
+    check: super::frame_submit::AsyncSubmitCheck,
+    staged: StagedCacheWrites,
+    landings_at_submit: u64,
 }
 
 #[expect(
@@ -251,7 +281,8 @@ impl GpuRenderer {
     // where uncached animating nodes supersede.
     #[inline]
     pub(crate) fn stage_layer_remove(&mut self, key: LayerRasterCacheKey) {
-        if (!self.frame_txn.layer_index.is_empty() && self.frame_txn.layer_index.contains_key(&key))
+        if (!self.frame_txn.staged.layer_index.is_empty()
+            && self.frame_txn.staged.layer_index.contains_key(&key))
             || self.layer_cache.contains(&key)
         {
             self.frame_txn.stage_layer_remove(key);
@@ -265,6 +296,7 @@ impl GpuRenderer {
     ) -> Rc<OffscreenTarget> {
         if let Some((filled, source)) = self
             .frame_txn
+            .staged
             .window_fill
             .as_ref()
             .or(self.window_fill.as_ref())
@@ -276,6 +308,7 @@ impl GpuRenderer {
         self.clear_target(recorder, &source.view, wgpu::LoadOp::Clear(color));
         if let Some((_, previous)) = self
             .frame_txn
+            .staged
             .window_fill
             .replace((color, Rc::clone(&source)))
             && let Ok(target) = Rc::try_unwrap(previous)
@@ -299,11 +332,77 @@ impl GpuRenderer {
     // Publishes every write staged by the frame after its GPU submission
     // succeeded.
     pub(super) fn commit_frame_txn(&mut self) {
-        if self.frame_txn.is_empty() {
-            self.frame_txn.interim_reads = 0;
+        if self.frame_txn.staged.is_empty() {
+            self.frame_txn.staged.interim_reads = 0;
             return;
         }
-        let mut txn = std::mem::take(&mut self.frame_txn);
+        let mut staged = std::mem::take(&mut self.frame_txn.staged);
+        self.apply_commit(&mut staged);
+        self.frame_txn.staged = staged;
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn defer_frame_txn(&mut self, check: super::frame_submit::AsyncSubmitCheck) {
+        let mut staged = std::mem::take(&mut self.frame_txn.staged);
+        staged.interim_reads = 0;
+        let landings_at_submit = self.pipelines.landings();
+        self.frame_txn.pending.push_back(PendingFrameTxn {
+            check,
+            staged,
+            landings_at_submit,
+        });
+    }
+
+    // Polls browser-validated transactions in submission order, publishing
+    // confirmed entries and discarding failed or device-lost ones.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn settle_pending_txns(&mut self, executor: &mut WgpuFrameGraphExecutor) {
+        let mut any_committed = false;
+        let mut any_failed = false;
+        while let Some(front) = self.frame_txn.pending.front_mut() {
+            match front.check.poll(&self.device_errors) {
+                std::task::Poll::Pending => break,
+                std::task::Poll::Ready(true) => {
+                    let mut pending = self
+                        .frame_txn
+                        .pending
+                        .pop_front()
+                        .expect("front pending transaction exists");
+                    if self.pipelines.landings() != pending.landings_at_submit {
+                        self.strip_interim_staged(&mut pending.staged, executor);
+                    }
+                    self.apply_commit(&mut pending.staged);
+                    any_committed = true;
+                }
+                std::task::Poll::Ready(false) => {
+                    let mut pending = self
+                        .frame_txn
+                        .pending
+                        .pop_front()
+                        .expect("front pending transaction exists");
+                    self.apply_rollback(&mut pending.staged, executor);
+                    any_failed = true;
+                }
+            }
+        }
+        if any_committed {
+            for target in self.deferred_offscreen_releases.drain(..) {
+                self.effect_renderer.release_offscreen(target);
+            }
+            for (transient, target) in self.layer_cache.take_released() {
+                match transient {
+                    Some(descriptor) => executor.return_cached_transient(descriptor, target),
+                    None => self.effect_renderer.release_offscreen(target),
+                }
+            }
+        }
+        if any_failed {
+            self.drop_unsubmitted_frame(false);
+            self.release_kept_copy();
+        }
+    }
+
+    fn apply_commit(&mut self, txn: &mut StagedCacheWrites) {
         txn.layer_index.clear();
         for (key, chunk) in txn.retained_chunks.drain(..) {
             self.retained_chunks.commit_insert(key, chunk);
@@ -325,13 +424,62 @@ impl GpuRenderer {
         }
         drop(inserts);
         drop(removals);
-        self.commit_staged_surfaces(&mut txn);
+        self.commit_staged_surfaces(txn);
         txn.interim_reads = 0;
-        self.frame_txn = txn;
+    }
+
+    // Drops interim stand-in surfaces from a confirmed async transaction after
+    // a pipeline landing happened in flight so stale pixels never publish.
+    #[cfg(target_arch = "wasm32")]
+    fn strip_interim_staged(
+        &mut self,
+        txn: &mut StagedCacheWrites,
+        executor: &mut WgpuFrameGraphExecutor,
+    ) {
+        let mut kept_ops = Vec::with_capacity(txn.layer_ops.len());
+        let mut kept_inserts = Vec::with_capacity(txn.layer_inserts.len());
+        let mut inserts = txn.layer_inserts.drain(..);
+        for op in txn.layer_ops.drain(..) {
+            match op {
+                LayerOp::Insert(_) => {
+                    let insert = inserts.next().expect("staged insert matches op order");
+                    if insert.retained.pixels.is_interim() {
+                        if let Ok(target) = Rc::try_unwrap(insert.retained.texture) {
+                            match insert.transient {
+                                Some(descriptor) => {
+                                    executor.return_cached_transient(descriptor, target);
+                                }
+                                None => self.effect_renderer.release_offscreen(target),
+                            }
+                        }
+                    } else {
+                        let index = u32::try_from(kept_inserts.len())
+                            .expect("staged layer inserts fit u32");
+                        kept_inserts.push(insert);
+                        kept_ops.push(LayerOp::Insert(index));
+                    }
+                }
+                LayerOp::Remove => kept_ops.push(LayerOp::Remove),
+            }
+        }
+        drop(inserts);
+        txn.layer_ops = kept_ops;
+        txn.layer_inserts = kept_inserts;
+        let mut kept_shadows = Vec::with_capacity(txn.shadow_writes.len());
+        for staged in txn.shadow_writes.drain(..) {
+            if staged.pixels.is_interim() {
+                if let Ok(target) = Rc::try_unwrap(staged.target) {
+                    self.effect_renderer.release_offscreen(target);
+                }
+            } else {
+                kept_shadows.push(staged);
+            }
+        }
+        txn.shadow_writes = kept_shadows;
     }
 
     #[inline]
-    fn commit_staged_surfaces(&mut self, txn: &mut FrameCacheTxn) {
+    fn commit_staged_surfaces(&mut self, txn: &mut StagedCacheWrites) {
         for staged in txn.shadow_writes.drain(..) {
             if let Some(replaced) = self.shadow_surfaces.commit_insert(
                 staged.key,
@@ -388,11 +536,20 @@ impl GpuRenderer {
     // unsubmitted offscreen textures to their pools without touching any
     // persistent cache.
     pub(super) fn rollback_frame_txn(&mut self, executor: &mut WgpuFrameGraphExecutor) {
-        if self.frame_txn.is_empty() {
-            self.frame_txn.interim_reads = 0;
+        if self.frame_txn.staged.is_empty() {
+            self.frame_txn.staged.interim_reads = 0;
             return;
         }
-        let mut txn = std::mem::take(&mut self.frame_txn);
+        let mut staged = std::mem::take(&mut self.frame_txn.staged);
+        self.apply_rollback(&mut staged, executor);
+        self.frame_txn.staged = staged;
+    }
+
+    fn apply_rollback(
+        &mut self,
+        txn: &mut StagedCacheWrites,
+        executor: &mut WgpuFrameGraphExecutor,
+    ) {
         txn.retained_chunks.clear();
         txn.layer_ops.clear();
         txn.layer_index.clear();
@@ -432,6 +589,5 @@ impl GpuRenderer {
         }
         txn.gate_admissions.clear();
         txn.interim_reads = 0;
-        self.frame_txn = txn;
     }
 }

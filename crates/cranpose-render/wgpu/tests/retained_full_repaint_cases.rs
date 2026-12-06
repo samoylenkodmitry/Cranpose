@@ -120,6 +120,22 @@ impl<S: Copy + 'static> CaseHarness<S> {
     pub(super) fn step(&mut self, mode: Mode) -> (Vec<u8>, RenderStatsSnapshot) {
         self.try_step(mode).expect("frame renders")
     }
+
+    pub(super) fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    pub(super) fn try_render_to(
+        &mut self,
+        texture: &wgpu::Texture,
+        view: &wgpu::TextureView,
+    ) -> Result<(), String> {
+        self.shell.update_after_exact_interval(FRAME);
+        self.shell
+            .renderer()
+            .render(texture, view, self.width, self.height)
+            .map_err(|error| format!("{error:?}"))
+    }
 }
 
 pub(super) fn cold_renderer(pipelines: support::device::Pipelines) -> WgpuRenderer {

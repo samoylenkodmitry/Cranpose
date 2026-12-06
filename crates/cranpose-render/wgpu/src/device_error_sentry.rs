@@ -38,9 +38,17 @@ impl Drop for InstallAbortGuard<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SubmitDeviceFailure {
+    Error,
+    Lost,
+}
+
 #[derive(Default)]
 pub(crate) struct DeviceErrorSentry {
     errors: AtomicU64,
+    #[cfg(target_arch = "wasm32")]
+    uncaptured_errors: AtomicU64,
     poisoned: AtomicBool,
     // The device reported its loss: nothing more is encoded on it.
     lost: AtomicBool,
@@ -165,9 +173,19 @@ impl DeviceErrorSentry {
 
     fn record(&self, error: &wgpu::Error) {
         self.poisoned.store(true, Ordering::Release);
-        let count = self.errors.fetch_add(1, Ordering::Relaxed) + 1;
+        #[cfg(target_arch = "wasm32")]
+        self.uncaptured_errors.fetch_add(1, Ordering::Release);
+        let count = self.errors.fetch_add(1, Ordering::Release) + 1;
         if count.is_power_of_two() {
             log::error!("[gpu-device] uncaptured wgpu error #{count}: {error}");
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn record_captured(&self, error: &wgpu::Error) {
+        let count = self.errors.fetch_add(1, Ordering::Release) + 1;
+        if count.is_power_of_two() {
+            log::error!("[gpu-device] submitted wgpu error #{count}: {error}");
         }
     }
 
@@ -176,11 +194,30 @@ impl DeviceErrorSentry {
     }
 
     pub(crate) fn take_poison(&self) -> bool {
-        self.poisoned.swap(false, Ordering::AcqRel)
+        self.poisoned.load(Ordering::Acquire) && self.poisoned.swap(false, Ordering::AcqRel)
     }
 
     pub(crate) fn error_count(&self) -> u64 {
-        self.errors.load(Ordering::Relaxed)
+        self.errors.load(Ordering::Acquire)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn uncaptured_error_count(&self) -> u64 {
+        self.uncaptured_errors.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(crate) fn submit_failure_since(&self, errors_before: u64) -> Option<SubmitDeviceFailure> {
+        if self.lost.load(Ordering::Acquire) {
+            return Some(SubmitDeviceFailure::Lost);
+        }
+        if self.errors.load(Ordering::Acquire) != errors_before
+            || self.poisoned.load(Ordering::Acquire)
+        {
+            self.take_poison();
+            return Some(SubmitDeviceFailure::Error);
+        }
+        None
     }
 }
 
