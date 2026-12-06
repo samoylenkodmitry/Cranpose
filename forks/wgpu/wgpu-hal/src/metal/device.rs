@@ -93,8 +93,8 @@ pub fn prebuilt_binary_archive_stats() -> (u64, u64) {
 
 /// Returns the active Metal GPU architecture name (for example `"applegpu_g17g"`
 /// or `"applegpu_g18p"`) on macOS 14+ / iOS 17+. Returns `None` on older
-/// systems and on devices that name no architecture, such as the iOS
-/// simulator's.
+/// systems and on devices that name no GPU architecture: the iOS simulator's
+/// and the paravirtual GPU of a macOS virtual machine.
 pub fn device_gpu_architecture(device: &super::Device) -> Option<alloc::string::String> {
     device
         .shared

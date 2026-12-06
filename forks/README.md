@@ -37,8 +37,8 @@ without `web_sys_unstable_apis`, the GL viewport limit, non-blocking
 parallel GL link polling, Metal fences releasing completed command buffers,
 and Metal prebuilt `MTLBinaryArchive` lookup/persistence (with archive-backed
 shader label filtering so non-archived `.metallib` modules never invalidate
-prebuilt archives, and none on a device that names no GPU architecture, such
-as the iOS simulator's) below. `cranpose-wgpu-core` is at 30.0.35 to require those, to make
+prebuilt archives, and none on a device that names no GPU architecture: the
+iOS simulator's and a macOS virtual machine's paravirtual GPU) below. `cranpose-wgpu-core` is at 30.0.35 to require those, to make
 template modules, to configure a surface while another thread submits, to
 let Vulkan and Metal pipelines drop their shader modules, to hand presented
 images back as they presented (and forget them on occlusion or request), to encode a buffer copy without a heap

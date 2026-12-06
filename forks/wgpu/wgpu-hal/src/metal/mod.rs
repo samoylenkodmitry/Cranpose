@@ -364,9 +364,10 @@ struct PrivateCapabilities {
 enum GpuArchitecture {
     // The OS or the device's class has no `architecture` property.
     Unqueried,
-    // The device answers nil or an empty name, as the simulator's
-    // `MTLSimDevice` does.
-    Unnamed,
+    // The device names no GPU: the iOS simulator's `MTLSimDevice` answers nil
+    // or an empty name, and the paravirtual GPU of a macOS virtual machine
+    // answers an AIR target such as `air64_v27`.
+    Virtual,
     Named(String),
 }
 
@@ -374,14 +375,16 @@ impl GpuArchitecture {
     fn name(&self) -> Option<&str> {
         match self {
             Self::Named(name) => Some(name),
-            Self::Unqueried | Self::Unnamed => None,
+            Self::Unqueried | Self::Virtual => None,
         }
     }
 
-    // Metal fails an assertion in `MTLLoader` when it serializes a binary
-    // archive for a device that names no architecture.
+    // On the simulator Metal fails an assertion in `MTLLoader` when it
+    // serializes a binary archive. On the paravirtual GPU it traps in
+    // `VariantEntry::insertVariant` when it adds a pipeline to an archive
+    // loaded from disk.
     fn supports_binary_archives(&self) -> bool {
-        !matches!(self, Self::Unnamed)
+        !matches!(self, Self::Virtual)
     }
 }
 
