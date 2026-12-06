@@ -430,7 +430,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         demote_span_batches(&mut self.batches, scratch, compiler.mark, &arena_chunks);
         self.chunk_clip = None;
         self.chunk_scissor = None;
-        self.overlay_segment = None;
+        self.overlay_glyphs = None;
         scratch.span_held = Some(compiler.held);
     }
 

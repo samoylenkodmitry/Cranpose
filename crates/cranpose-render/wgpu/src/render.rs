@@ -1338,7 +1338,6 @@ impl GpuRenderer {
             images: &mut self.images,
             upload: FrameUploads {
                 pipelines: &self.pipelines,
-                uniforms: &mut self.viewport_uniforms,
                 queue: &self.queue,
                 stats: &mut self.frame_stats,
             },
@@ -2000,11 +1999,10 @@ impl GpuRenderer {
                     }
                     pass.draw(0..GLYPH_QUAD_CORNERS, instances);
                 }
-                GlyphDrawStep::Retained {
-                    run,
-                    uniform_slot: retained_slot,
-                    ..
-                } => {
+                GlyphDrawStep::Retained { run, viewport, .. } => {
+                    let RunViewport::Placed(retained_slot) = viewport else {
+                        return Err("a retained glyph run drawn outside a placed batch".to_string());
+                    };
                     shared_bound = None;
                     self.viewport_uniforms.bind(pass, retained_slot)?;
                     let instances = run.span.instance_buffer();
@@ -2152,7 +2150,7 @@ mod pipeline_builds;
 mod stage_telemetry;
 pub(crate) use glyph_draws::{
     GlyphDrawCmd, GlyphDrawStep, GlyphDraws, GlyphInstance, GlyphInstances, GlyphQuads,
-    TurnedGlyphs, defer_retained_glyph_runs, group_glyph_kinds,
+    RunViewport, TurnedGlyphs, defer_retained_glyph_runs, group_glyph_kinds,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use pipeline_builds::mark_thread_off_frame;

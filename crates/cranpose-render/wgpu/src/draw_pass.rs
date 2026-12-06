@@ -12,7 +12,7 @@ use crate::{
     instant_triangles::{InstantDraw, LayerTexels},
     pending_pipelines::PendingPipeline,
     render::{
-        ArenaPlacement, GpuRenderer, PassDepth, TargetRect, ViewportUniformParams,
+        ArenaPlacement, GlyphDrawCmd, GpuRenderer, PassDepth, TargetRect, ViewportUniformParams,
         supported_blend_mode,
     },
     rrect_shadow::{ShadowInstance, append_shadow_instances},
@@ -47,6 +47,7 @@ pub(crate) use resolved_composite::{ResolvedComposite, ResolvedCompositeKind, So
 mod encode_pass;
 mod interiors_first;
 mod mixed_turns;
+mod overlay_batches;
 mod pass_buffers;
 mod pass_scratch;
 mod retained;
@@ -79,9 +80,9 @@ struct PassPrep<'a, 's, C> {
     /// Whether the pass's flat and turned segments alternate often enough
     /// that its shapes draw with the pipeline telling them apart per record.
     mixed_turns: bool,
-    /// The binding slot of the last glyph batch pushed, which a later
-    /// draw under that binding may extend.
-    overlay_segment: Option<usize>,
+    /// The last glyph batch pushed, which a later draw under its binding
+    /// may extend.
+    overlay_glyphs: Option<overlay_batches::GlyphBatchPlace>,
     /// The viewport of the last image batch pushed, which a later image
     /// draw under it may extend.
     overlay_images: Option<ViewportUniformParams>,
@@ -120,7 +121,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             held_runs: Vec::new(),
             depth,
             mixed_turns,
-            overlay_segment: None,
+            overlay_glyphs: None,
             overlay_images: None,
             depth_seq: 0,
             open: None,
@@ -201,7 +202,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 };
                 self.open = Some(open);
                 // A batch pushed under another binding takes no later draws.
-                self.overlay_segment = None;
+                self.overlay_glyphs = None;
                 self.overlay_images = None;
                 open
             }
@@ -418,7 +419,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let base = self.depth_seq.saturating_add(renderer.open_arena_records());
         let held = self.held.take();
         let behind = held.behind;
-        self.push_held(renderer, binding, held, Some(base));
+        let glyph_cmds = &mut scratch.glyph_cmds;
+        self.push_held(renderer, binding, (held, glyph_cmds), Some(base));
         if behind {
             return self.draw_behind(renderer, binding, scratch);
         }
@@ -455,7 +457,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             let cmds = scratch
                 .glyph_instances
                 .release_behind(&mut scratch.glyph_cmds);
-            self.push_glyphs(renderer, binding, cmds, base);
+            self.push_glyphs(renderer, binding, (cmds, &mut scratch.glyph_cmds), base);
         }
         base.filter(|_| self.depth.is_on())
     }
@@ -500,46 +502,6 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 clip: self.chunk_clip,
             });
         }
-    }
-
-    /// The uniform slot a batch of overlays drawn under `viewport` binds.
-    /// In a pass with a depth buffer it places them at `base` in the pass's
-    /// order, or next in it without a base, so later opaque interiors hide
-    /// them and earlier ones do not; otherwise it is the binding's own slot
-    /// when that binds `viewport`.
-    fn placed_slot(
-        &mut self,
-        renderer: &mut GpuRenderer,
-        binding: SegmentBinding,
-        viewport: ViewportUniformParams,
-        base: Option<u32>,
-    ) -> usize {
-        if self.depth.is_on() {
-            let base = base.unwrap_or_else(|| self.next_place());
-            renderer.viewport_uniforms.claim_viewport(
-                &renderer.pipelines,
-                ViewportUniformParams {
-                    depth_base: base as f32,
-                    ..viewport
-                },
-            )
-        } else if viewport == binding.bound {
-            binding.uniform_slot
-        } else {
-            renderer
-                .viewport_uniforms
-                .claim_viewport(&renderer.pipelines, viewport)
-        }
-    }
-
-    fn next_place(&mut self) -> u32 {
-        let place = self.depth_seq;
-        self.depth_seq = place.saturating_add(1);
-        place
-    }
-
-    fn composite_place(&mut self) -> Option<u32> {
-        self.depth.is_on().then(|| self.next_place())
     }
 
     // Pushes `composite`, or `stand_in` instant triangles while its pipeline compiles.
@@ -605,96 +567,11 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         self.close_chunk(renderer, binding);
         let held = self.held.take();
         let behind = held.behind;
-        self.push_held(renderer, binding, held, None);
+        self.push_held(renderer, binding, (held, &mut scratch.glyph_cmds), None);
         if behind {
             self.draw_behind(renderer, binding, scratch);
             self.close_chunk(renderer, binding);
         }
-    }
-
-    /// Pushes the held glyphs, then the held images, placed in a pass with
-    /// a depth buffer at `base` or next in its order.
-    fn push_held(
-        &mut self,
-        renderer: &mut GpuRenderer,
-        binding: SegmentBinding,
-        held: HeldCmds,
-        base: Option<u32>,
-    ) {
-        if let Some(cmds) = held.glyphs {
-            self.push_glyphs(renderer, binding, cmds, base);
-        }
-        if let Some((cmds, viewport)) = held.images {
-            self.push_images(
-                renderer,
-                (binding, viewport),
-                cmds,
-                (BlendMode::SrcOver, base),
-            );
-        }
-    }
-
-    /// Pushes glyph commands, joining the last glyph batch when they follow
-    /// its commands under the same binding and nothing places them.
-    fn push_glyphs(
-        &mut self,
-        renderer: &mut GpuRenderer,
-        binding: SegmentBinding,
-        cmds: std::ops::Range<usize>,
-        base: Option<u32>,
-    ) {
-        let continues = base.is_none() && self.overlay_segment == Some(binding.uniform_slot);
-        if let Some(Batch::Glyphs { cmds: last, .. }) = self.batches.last_mut()
-            && continues
-            && last.end == cmds.start
-        {
-            last.end = cmds.end;
-            return;
-        }
-        let uniform_slot = self.placed_slot(renderer, binding, binding.bound, base);
-        self.overlay_segment = Some(binding.uniform_slot);
-        self.batches.push(Batch::Glyphs {
-            cmds,
-            uniform_slot,
-            scissor: binding.scissor,
-        });
-    }
-
-    /// Pushes image commands drawn under `viewport`, joining the last image
-    /// batch when they are src-over and follow its commands under the same
-    /// binding and viewport and nothing places them.
-    fn push_images(
-        &mut self,
-        renderer: &mut GpuRenderer,
-        (binding, viewport): (SegmentBinding, ViewportUniformParams),
-        cmds: std::ops::Range<usize>,
-        (blend_mode, base): (BlendMode, Option<u32>),
-    ) {
-        if cmds.is_empty() {
-            return;
-        }
-        let continues = base.is_none()
-            && blend_mode == BlendMode::SrcOver
-            && self.overlay_images == Some(viewport);
-        if let Some(Batch::Images {
-            cmds: last,
-            blend_mode: BlendMode::SrcOver,
-            ..
-        }) = self.batches.last_mut()
-            && continues
-            && last.end == cmds.start
-        {
-            last.end = cmds.end;
-            return;
-        }
-        let uniform_slot = self.placed_slot(renderer, binding, viewport, base);
-        self.overlay_images = Some(viewport);
-        self.batches.push(Batch::Images {
-            cmds,
-            blend_mode,
-            uniform_slot,
-            scissor: binding.scissor,
-        });
     }
 
     // How an arena run's clip applies: rect clips become paint scissors and
@@ -1012,8 +889,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                     }
                 }
                 let cmds = &scratch.glyph_cmds[held.clone()];
-                self.held
-                    .hold(held, cmds.iter().map(crate::render::GlyphDrawCmd::bounds));
+                self.held.hold(held, cmds.iter().map(GlyphDrawCmd::bounds));
             }
             return Ok(());
         }

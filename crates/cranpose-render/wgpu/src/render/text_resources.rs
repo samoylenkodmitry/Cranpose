@@ -532,10 +532,6 @@ impl TextResources {
         }) else {
             return false;
         };
-        let uniform_slot = upload.uniforms.claim_viewport(
-            upload.pipelines,
-            Self::retained_glyph_viewport(viewport, source_raster_rect),
-        );
         upload
             .stats
             .record_text_glyph_atlas_hits(u32::try_from(quads.len()).unwrap_or(u32::MAX));
@@ -546,7 +542,11 @@ impl TextResources {
                 [viewport.offset[0], viewport.offset[1]],
             );
         glyph_cmds.push(GlyphDrawCmd::retained(
-            (run, uniform_slot, aligned),
+            (
+                run,
+                Self::retained_glyph_viewport(viewport, source_raster_rect),
+                aligned,
+            ),
             scissor,
             self.glyph_atlas.bind_group(viewport.transform),
         ));

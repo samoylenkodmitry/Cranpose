@@ -16,16 +16,16 @@ use std::{
 use cranpose_app_shell::AppShell;
 use cranpose_core::{MutableState, NodeId, location_key, remember};
 use cranpose_foundation::lazy::{LazyListScope, rememberLazyListState};
-use cranpose_liquid::{Glass, GlassSurface};
+use cranpose_liquid::{Glass, GlassSurface, LiquidShape};
 use cranpose_render_common::{
     Renderer,
     graph::{DrawCommandId, DrawRunNode, LayerNode, PrimitivePhase, RenderNode},
 };
 use cranpose_render_wgpu::{FrameDamage, RenderStatsSnapshot, WgpuRenderer};
 use cranpose_ui::{
-    Alignment, Box, BoxSpec, Color, Column, ColumnSpec, ContentScale, GraphicsLayer, Image,
-    LayerShape, LazyColumn, LazyColumnSpec, LinearArrangement, Modifier, RenderEffect, Row,
-    RowSpec, Size, Text, TextStyle, composable,
+    Alignment, BasicText, Box, BoxSpec, Canvas, Color, Column, ColumnSpec, ContentScale,
+    GraphicsLayer, Image, LayerShape, LazyColumn, LazyColumnSpec, LinearArrangement, Modifier,
+    RenderEffect, Row, RowSpec, Size, Text, TextOverflow, TextStyle, composable,
     space::{Camera, Mat4, Material, Mesh, MeshSurface, Scene3d, Vec3},
     text::{SpanStyle, TextUnit},
 };
@@ -137,6 +137,35 @@ enum Scene {
     // Many small non-overlapping tiles covering well under two windows of
     // pixels, plus a small spot that changes colour each step.
     SparseGrid,
+    // Two lines on a ground of their own at the bottom of the window, shrunk
+    // to fit, under a liquid glass capsule in the bottom corner that shows
+    // at one step only, as a status shows over a translated paragraph.
+    StatusOverParagraph,
+}
+
+// The cut of `Scene::StatusOverParagraph`, inside the window at every scale,
+// its paragraph within it, and the step its status shows at.
+const CUT: [f32; 4] = [0.0, 126.0, 213.0, 140.0];
+const PARAGRAPH: [f32; 4] = [0.0, 50.0, 213.0, 90.0];
+const STATUS_STEP: u32 = 1;
+
+thread_local! {
+    // A light ground crossed by dark rows, as a picture of text is, drawn
+    // over the whole cut.
+    static CUT_PICTURE: ImageBitmap = {
+        let (width, height) = (108, 70);
+        let pixels = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .flat_map(|(x, y)| {
+                if (y / 6) % 3 == 1 && (x / 9) % 4 != 3 {
+                    [60, 52, 48, 255]
+                } else {
+                    [242, 237, 230, 255]
+                }
+            })
+            .collect();
+        ImageBitmap::from_rgba8(width, height, pixels).expect("a picture of the cut")
+    };
 }
 
 // The lazy list of `Scene::LazyLabel`, its padding, its rows' height and the
@@ -468,7 +497,8 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::LazyLabel
         | Scene::WallCursor
         | Scene::ThinRowPair
-        | Scene::SlowShaderAndSpot => return None,
+        | Scene::SlowShaderAndSpot
+        | Scene::StatusOverParagraph => return None,
     })
 }
 
@@ -586,7 +616,10 @@ fn Changing(scene: Scene, step: MutableState<u32>) {
                 },
             );
         }
-        Scene::TurnedSurface | Scene::ShrunkParent | Scene::LazyLabel => TreeScene(scene, step),
+        Scene::TurnedSurface
+        | Scene::ShrunkParent
+        | Scene::LazyLabel
+        | Scene::StatusOverParagraph => TreeScene(scene, step),
         Scene::Picture => {
             let picture = PICTURES.with(|pictures| pictures[(step.get() % 2) as usize].clone());
             Image(
@@ -775,8 +808,74 @@ fn TreeScene(scene: Scene, step: MutableState<u32>) {
     match scene {
         Scene::ShrunkParent => ShrinkingParent(step),
         Scene::LazyLabel => LazyLabels(step),
+        Scene::StatusOverParagraph => StatusOverParagraph(step),
         _ => TurningSurface(step),
     }
+}
+
+#[composable]
+fn StatusOverParagraph(step: MutableState<u32>) {
+    let ink = TextStyle::from_span_style(SpanStyle {
+        color: Some(Color(0.2, 0.18, 0.16, 1.0)),
+        font_size: TextUnit::Sp(36.0),
+        ..Default::default()
+    });
+    Box(rect_modifier(CUT), BoxSpec::default(), move || {
+        Canvas(Modifier::empty().fill_max_size(), |scope| {
+            scope.draw_image(CUT_PICTURE.with(Clone::clone));
+            scope.draw_rect_stroked(Brush::solid(Color(0.5, 0.6, 0.9, 1.0)), Stroke::new(1.0));
+        });
+        let [x, y, paragraph_width, paragraph_height] = PARAGRAPH;
+        let ink = ink.clone();
+        Box(
+            Modifier::empty()
+                .offset(x, y)
+                .size(Size::new(paragraph_width, paragraph_height))
+                .background(Color(0.95, 0.93, 0.9, 1.0)),
+            BoxSpec::default(),
+            move || {
+                BasicText(
+                    "The yellow tram climbs the narrow streets of Graca, Mouraria and Alfama. With a day ticket you can get off anywhere and come back later.",
+                    Modifier::empty().fill_max_size(),
+                    ink.clone(),
+                    TextOverflow::ScaleDown {
+                        min_font_size_sp: 6.0,
+                    },
+                    true,
+                    usize::MAX,
+                    1,
+                );
+            },
+        );
+        Row(
+            Modifier::empty().align(Alignment::TOP_END).padding(8.0),
+            RowSpec::default(),
+            || {
+                for _ in 0..5 {
+                    GlassSurface(
+                        Modifier::empty().size(Size::new(14.0, 14.0)),
+                        Glass::regular().shape(LiquidShape::Capsule),
+                        || {},
+                    );
+                }
+            },
+        );
+        if step.get() == STATUS_STEP {
+            GlassSurface(
+                Modifier::empty()
+                    .align(Alignment::BOTTOM_START)
+                    .padding(8.0),
+                Glass::regular().shape(LiquidShape::Capsule),
+                || {
+                    Text(
+                        "Copied",
+                        Modifier::empty().padding_symmetric(12.0, 6.0),
+                        label_style(13.0),
+                    );
+                },
+            );
+        }
+    });
 }
 
 // The scene of `Scene::ShrunkParent`: a box that clips a child of the spot's
@@ -1215,6 +1314,7 @@ impl Scene {
             Self::TurnedSurface => around(TURNING_SCENE, 8.0),
             // Less than the gap to the rows above and below.
             Self::LazyLabel => around(LAZY_LABEL, LAZY_GAP / 2.0),
+            Self::StatusOverParagraph => around(CUT, 48.0),
             _ => around(SPOT, 8.0),
         }
     }
@@ -1672,6 +1772,46 @@ fn a_path_changing_size() {
 #[test]
 fn a_label_changing_text() {
     assert_damage_holds_the_changes(Scene::Label);
+}
+
+#[test]
+fn a_status_leaving_a_paragraph() {
+    assert_damage_holds_the_changes(Scene::StatusOverParagraph);
+}
+
+// A paragraph of more glyphs than a retained run needs, on an opaque ground,
+// shows in every frame as in its first: before its status shows, and after
+// the status leaves, whether the frame draws whole or over the frame before.
+#[test]
+fn a_paragraph_shows_as_before_once_its_status_leaves() {
+    for keeper in KEEPERS.into_iter().chain([Keeper::Swapchain(UNSAMPLED)]) {
+        for scale in SCALES {
+            let Some((_lock, renderer)) = renderer() else {
+                return;
+            };
+            let mut harness = Harness::new(renderer, Scene::StatusOverParagraph, scale, keeper);
+            let first = harness.frame(0).direct;
+            let still = SWAPCHAIN_IMAGES + START_FRAMES as usize;
+            let steps = std::iter::repeat_n(0, still).chain(STATUS_STEP + 1..=STATUS_STEP + 3);
+            harness.frame(STATUS_STEP);
+            for (index, step) in steps.enumerate() {
+                let frame = harness.frame(step);
+                let label = format!("{keeper:?} at {scale}, frame {index} at step {step}");
+                support::assert_same_bytes(
+                    &format!("{label}, drawn whole"),
+                    WIDTH,
+                    &first,
+                    &frame.direct,
+                );
+                support::assert_same_bytes(
+                    &format!("{label}, drawn over the frame before"),
+                    WIDTH,
+                    &first,
+                    &frame.kept,
+                );
+            }
+        }
+    }
 }
 
 #[test]

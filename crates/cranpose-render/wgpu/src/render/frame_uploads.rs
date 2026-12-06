@@ -6,8 +6,7 @@ use web_time::Instant;
 use super::frame_submit::SubmitScopeGuard;
 use super::{
     FrameSubmit, GpuRenderer, ImageTextures, LayerScene, OutputMode, OutputStep, RendererPipelines,
-    ViewportUniforms, damage_plan::FrameDamagePlan, should_log_wgpu_render_stage,
-    text_resources::TextResources,
+    damage_plan::FrameDamagePlan, should_log_wgpu_render_stage, text_resources::TextResources,
 };
 use crate::{
     frame::{FrameExecutor, Repaint, StandInMark},
@@ -93,11 +92,10 @@ enum WasmFinish {
 }
 
 // What a frame's draws upload through: the pipelines whose layouts and
-// samplers new bindings use, the viewport uniforms a draw claims a slot in,
-// and the queue and stats a texture's upload goes through.
+// samplers new bindings use, and the queue and stats a texture's upload goes
+// through.
 pub(crate) struct FrameUploads<'a> {
     pub(super) pipelines: &'a RendererPipelines,
-    pub(super) uniforms: &'a mut ViewportUniforms,
     pub(super) queue: &'a wgpu::Queue,
     pub(super) stats: &'a mut FrameStats,
 }
