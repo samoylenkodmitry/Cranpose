@@ -26,9 +26,10 @@ git -C "$repo" add file
 git -C "$repo" -c user.email=t@t -c user.name=t commit -q -m one
 
 check() {
-    local label="$1" want="$2" key="$3"
+    local label="$1" want="$2"
+    shift 2
     local got
-    got="$(cd "$repo" && GITHUB_OUTPUT="$workdir/out" bash "$subject" check "$key" >/dev/null; tail -1 "$workdir/out")"
+    got="$(cd "$repo" && GITHUB_OUTPUT="$workdir/out" bash "$subject" check "$@" >/dev/null; tail -1 "$workdir/out")"
     if [[ "$got" == "passed=$want" ]]; then
         echo "ok    $label"
     else
@@ -41,6 +42,9 @@ check "a tree nothing recorded has not passed" false "Rust/tests"
 (cd "$repo" && bash "$subject" record "Rust/tests" >/dev/null)
 check "the recorded tree has passed that job" true "Rust/tests"
 check "the same tree has not passed another job" false "Rust/clippy"
+check "a job that feeds an unpassed consumer has work left" false "Rust/tests" "Rust/clippy"
+(cd "$repo" && bash "$subject" record "Rust/clippy" >/dev/null)
+check "a job and its consumer that both passed skip" true "Rust/tests" "Rust/clippy"
 
 git -C "$repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "same tree, new commit"
 check "a new commit with the same tree has passed" true "Rust/tests"
