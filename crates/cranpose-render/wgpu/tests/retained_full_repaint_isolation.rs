@@ -853,3 +853,103 @@ fn destroyed_output_texture_keeps_isolated_layer_uncached_for_retry() {
         &cold_both_px,
     );
 }
+
+// Two `WgpuRenderer` instances sharing one `Arc<wgpu::Device>` must keep
+// isolated cache transactions, validation state, and error recovery.
+#[test]
+fn two_renderers_sharing_device_keep_isolated_caches_and_error_recovery() {
+    let (_lock, renderer_a, renderer_b) =
+        match support::headless_renderer_pair_on_shared_device(FORMAT) {
+            Ok(parts) => parts,
+            Err(error) => {
+                eprintln!("skipping shared-device dual-renderer test: {error}");
+                return;
+            }
+        };
+    assert!(
+        std::ptr::eq(
+            renderer_a.try_device().expect("renderer A device"),
+            renderer_b.try_device().expect("renderer B device"),
+        ),
+        "both renderers must share one wgpu::Device instance"
+    );
+
+    let size = (260, 210);
+    let init_a = || mutableStateOf(false);
+    let body_a = |show_card: MutableState<bool>| {
+        Box(
+            Modifier::empty()
+                .fill_max_size()
+                .background(Color(0.08, 0.11, 0.16, 1.0))
+                .padding(8.0),
+            BoxSpec::default(),
+            move || {
+                solid_tile_block(8, 12, (14.0, 12.0), Color(0.20, 0.45, 0.78, 1.0), '\0');
+                isolated_card_slot(show_card);
+            },
+        );
+    };
+    let init_b = || mutableStateOf(false);
+    let body_b = |show_card: MutableState<bool>| {
+        Box(
+            Modifier::empty()
+                .fill_max_size()
+                .background(Color(0.14, 0.10, 0.08, 1.0))
+                .padding(8.0),
+            BoxSpec::default(),
+            move || {
+                solid_tile_block(8, 12, (14.0, 12.0), Color(0.78, 0.42, 0.18, 1.0), '\0');
+                second_isolated_card_slot(show_card);
+            },
+        );
+    };
+
+    let mut harness_a = CaseHarness::new(renderer_a, size, init_a, body_a);
+    let mut harness_b = CaseHarness::new(renderer_b, size, init_b, body_b);
+    harness_a.step(Mode::Full);
+    harness_b.step(Mode::Full);
+
+    // Trigger a destroyed-output submit failure on renderer A while staging its
+    // isolated offscreen card.
+    harness_a.state.set(true);
+    let (destroyed, destroyed_view) = support::render_target(
+        harness_a.device(),
+        size.0,
+        size.1,
+        FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    destroyed.destroy();
+    assert!(
+        harness_a
+            .try_render_to(&destroyed, &destroyed_view)
+            .is_err(),
+        "destroyed output texture on renderer A must fail submission"
+    );
+
+    // Renderer B on the same device stages and renders its own isolated card
+    // cleanly while renderer A still has to retry.
+    harness_b.state.set(true);
+    let (pixels_b, _) = harness_b.step(Mode::Full);
+    let (cold_b, _) = cold_pixels(size, init_b, body_b, |s| s.set(true));
+    support::assert_same_bytes(
+        "shared-device renderer B after renderer A failure vs cold",
+        size.0,
+        &pixels_b,
+        &cold_b,
+    );
+
+    // Renderer A retries on a valid output texture and renders pixel-exact
+    // without cached-blank corruption from its failed submit.
+    let (pixels_a, _) = harness_a.step(Mode::Full);
+    let (cold_a, _) = cold_pixels(size, init_a, body_a, |s| s.set(true));
+    support::assert_same_bytes(
+        "shared-device renderer A retry vs cold",
+        size.0,
+        &pixels_a,
+        &cold_a,
+    );
+}

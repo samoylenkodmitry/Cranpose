@@ -45,6 +45,9 @@ pub enum CancelReason {
     /// The packet holds the draws of a part of the window, and the image it
     /// went into needs more: the next packet holds every draw.
     NeedsWhole,
+    /// The asynchronous browser submit-validation queue is full: this frame
+    /// was deferred unsubmitted until an in-flight slot settles.
+    SubmitQueueFull,
 }
 
 /// What the present stage did with a packet. `NotRun` is the `Default` so a

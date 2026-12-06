@@ -540,6 +540,8 @@ impl WgpuRenderer {
         height: u32,
         image: frame::ImageContent,
     ) -> Result<(), WgpuRendererError> {
+        #[cfg(target_arch = "wasm32")]
+        self.settle_ready_pending();
         self.frontend.landings = self.landings();
         let SyncPresenter {
             renderer: gpu_renderer,
@@ -571,6 +573,11 @@ impl WgpuRenderer {
         let PresentBackend::Sync(sync) = &mut self.backend else {
             return false;
         };
+        #[cfg(target_arch = "wasm32")]
+        if sync.renderer.frame_txn.retry_needed() || sync.renderer.frame_txn.is_deferred_for_slot()
+        {
+            return false;
+        }
         let Some(packet) =
             self.frontend
                 .take_packet(width, height, self.renderer_epoch, self.surface_epoch)

@@ -11,6 +11,7 @@
 //   default page must look as it does on WebGPU, where Chrome offers that.
 // On both, a press where the page shows a button must reach that button.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ENABLE_MIRROR } from "../cdp.mjs";
@@ -655,6 +656,10 @@ async function deferredSubmitLifecycle() {
             popScopesResolved: 0,
             capturedErrors: 0,
             submits: 0,
+            getCurrentCount: 0,
+            submitsWhileFull: 0,
+            getCurrentWhileFull: 0,
+            offscreenPasses: 0,
             holdPops: false,
             heldReleases: [],
             trackSeq: false,
@@ -672,6 +677,8 @@ async function deferredSubmitLifecycle() {
         const viewSize = new WeakMap();
         const origGetCurrent = GPUCanvasContext.prototype.getCurrentTexture;
         GPUCanvasContext.prototype.getCurrentTexture = function() {
+            state.getCurrentCount++;
+            if (state.heldReleases.length >= 12) state.getCurrentWhileFull++;
             const tex = origGetCurrent.call(this);
             if (tex) {
                 state.lastCanvasTex = tex;
@@ -690,8 +697,13 @@ async function deferredSubmitLifecycle() {
         GPUCommandEncoder.prototype.beginRenderPass = function(desc) {
             const att = desc?.colorAttachments?.[0];
             const size = att?.view ? viewSize.get(att.view) : null;
-            if (state.trackSeq && size && size[0] === state.canvasW && size[1] === state.canvasH && state.canvasW > 0) {
-                state.seq.push(att.loadOp);
+            if (size && state.canvasW > 0) {
+                const isCanvas = size[0] === state.canvasW && size[1] === state.canvasH;
+                if (isCanvas) {
+                    if (state.trackSeq) state.seq.push(att.loadOp);
+                } else {
+                    state.offscreenPasses++;
+                }
             }
             return origBeginPass.call(this, desc);
         };
@@ -721,6 +733,7 @@ async function deferredSubmitLifecycle() {
         const origSubmit = GPUQueue.prototype.submit;
         GPUQueue.prototype.submit = function(commandBuffers) {
             state.submits++;
+            if (state.heldReleases.length >= 12) state.submitsWhileFull++;
             if (state.destroyNextScopedOutput && state.scopeDepth > 0 && state.lastCanvasTex) {
                 state.destroyNextScopedOutput = false;
                 state.destroyedCount++;
@@ -744,9 +757,20 @@ async function deferredSubmitLifecycle() {
         }
         return last;
     };
+    const screenshotHash = async () => {
+        const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+        return createHash("sha256").update(Buffer.from(shot.data, "base64")).digest("hex");
+    };
     let summary = "";
     try {
-        // 1) Partial-repaint reuse survives a deferred commit on Performance tab hover.
+        // 1) Partial-repaint reuse + idle cache reuse on Performance tab hover:
+        //    Hold popErrorScope while hovering so a staged cache write stays
+        //    uncommitted: a second hover pass while still held must miss and
+        //    re-stage (`stillHeld.popsDelta > 0`), releasing while idle must
+        //    settle with zero extra submits, and repeating the same hover
+        //    afterward must draw (`submitsDelta > 0`) with zero offscreen
+        //    re-builds and zero new scoped cache writes, plus `load` partial
+        //    repaint reuse.
         await cdp.send("Emulation.setDeviceMetricsOverride", {
             width: 390,
             height: 844,
@@ -755,6 +779,64 @@ async function deferredSubmitLifecycle() {
         });
         await open("tab=performance", "webgpu");
         await waitIdle();
+        await cdp.evaluate("window.__deferred.holdPops = true; window.__deferred.offscreenPasses = 0;");
+        const popsBeforeIdleCache = await cdp.evaluate("window.__deferred.popScopes");
+        for (let i = 0; i < 6; i++) {
+            await cdp.send("Input.dispatchMouseEvent", {
+                type: "mouseMoved",
+                x: 100 + i * 30,
+                y: 300 + i * 20,
+            });
+            await pause(55);
+            const got = await cdp.evaluate(`window.__deferred.popScopes - ${popsBeforeIdleCache}`);
+            if (got > 0) break;
+        }
+        await waitIdle();
+        await cdp.evaluate("window.__deferred.offscreenPasses = 0;");
+        const beforeStillHeld = await cdp.evaluate("({ pops: window.__deferred.popScopes, submits: window.__deferred.submits })");
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 100, y: 300 });
+        await pause(100);
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 130, y: 320 });
+        await waitIdle();
+        const stillHeld = await cdp.evaluate(`({
+            submitsDelta: window.__deferred.submits - ${beforeStillHeld.submits},
+            popsDelta: window.__deferred.popScopes - ${beforeStillHeld.pops},
+            offscreenPasses: window.__deferred.offscreenPasses,
+            submitsBeforeRelease: window.__deferred.submits,
+        })`);
+        if (stillHeld.popsDelta === 0 || stillHeld.offscreenPasses === 0) {
+            errors.push(
+                `held hover did not re-stage uncommitted cache entries before release (pops=${stillHeld.popsDelta}, offscreen=${stillHeld.offscreenPasses})`
+            );
+        }
+        await cdp.evaluate("window.__releaseDeferredPops();");
+        await pause(300);
+        const afterIdleSettle = await cdp.evaluate("({ submits: window.__deferred.submits })");
+        if (afterIdleSettle.submits !== stillHeld.submitsBeforeRelease) {
+            errors.push(
+                `successful idle settlement spun ${afterIdleSettle.submits - stillHeld.submitsBeforeRelease} extra submit(s)`
+            );
+        }
+        await cdp.evaluate("window.__deferred.offscreenPasses = 0;");
+        const beforeReuse = await cdp.evaluate("({ pops: window.__deferred.popScopes, submits: window.__deferred.submits })");
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 100, y: 300 });
+        await pause(100);
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 130, y: 320 });
+        await waitIdle();
+        const idleReuse = await cdp.evaluate(`({
+            submitsDelta: window.__deferred.submits - ${beforeReuse.submits},
+            popsDelta: window.__deferred.popScopes - ${beforeReuse.pops},
+            offscreenPasses: window.__deferred.offscreenPasses,
+        })`);
+        if (idleReuse.submitsDelta === 0) {
+            errors.push("idle-cache-reuse hover triggered no repaint frame");
+        }
+        if (idleReuse.popsDelta > 0 || idleReuse.offscreenPasses > 0) {
+            errors.push(
+                `idle-settled cache was not reused on follow-up hover (submits=${idleReuse.submitsDelta}, pops=${idleReuse.popsDelta}, offscreenPasses=${idleReuse.offscreenPasses})`
+            );
+        }
+        // Partial-repaint reuse survives a deferred commit across further hover motion.
         await cdp.evaluate("window.__deferred.seq = []; window.__deferred.trackSeq = true;");
         for (let step = 0; step < 18; step++) {
             await cdp.send("Input.dispatchMouseEvent", {
@@ -767,15 +849,19 @@ async function deferredSubmitLifecycle() {
         await pause(150);
         const seq = await cdp.evaluate("(() => { window.__deferred.trackSeq = false; return window.__deferred.seq; })()");
         const lastPop = seq.lastIndexOf("pop");
-        const nextAfterPop = lastPop >= 0 ? seq.slice(lastPop + 1).find(entry => entry === "load" || entry === "clear") : null;
-        if (lastPop < 0) {
-            errors.push(`Performance tab hover triggered no deferred error-scope submission (seq=${seq.join(",")})`);
-        } else if (nextAfterPop !== "load") {
-            errors.push(`partial-repaint reuse was lost after deferred commit (next pass after pop was ${nextAfterPop ?? "none"}, seq=${seq.join(",")})`);
+        const nextAfterPop = lastPop >= 0
+            ? seq.slice(lastPop + 1).find(entry => entry === "load" || entry === "clear")
+            : seq.find(entry => entry === "load");
+        if (nextAfterPop !== "load") {
+            errors.push(`partial-repaint reuse was lost after deferred commit (next pass was ${nextAfterPop ?? "none"}, seq=${seq.join(",")})`);
         }
         await leave();
 
-        // 2) Bounded pending validation queue + completion while idle on Guide tab.
+        // 2) Queue overflow deferral + automatic idle recovery on Guide tab:
+        //    Fill all 4 pending validation slots (12 scopes), then send more wheel
+        //    scrolls strictly while full. Zero unvalidated submits and zero surface
+        //    acquires may occur while full; releasing pops while idle must draw the
+        //    deferred newest frame and visibly update the canvas pixels.
         const viewW = 1280;
         const viewH = 800;
         await cdp.send("Emulation.setDeviceMetricsOverride", {
@@ -787,54 +873,98 @@ async function deferredSubmitLifecycle() {
         await open("tab=guide", "webgpu");
         await waitIdle();
         await cdp.evaluate("window.__deferred.holdPops = true;");
-        const popsBeforeBound = await cdp.evaluate("window.__deferred.popScopes");
-        for (let i = 0; i < 8; i++) {
+        const popsBeforeOverflow = await cdp.evaluate("window.__deferred.popScopes");
+        for (let i = 0; i < 16; i++) {
+            const heldLen = await cdp.evaluate("window.__deferred.heldReleases.length");
+            if (heldLen >= 12) break;
             await cdp.send("Input.dispatchMouseEvent", {
                 type: "mouseWheel",
                 x: Math.round(viewW / 2),
                 y: Math.round(viewH / 2),
                 deltaX: 0,
-                deltaY: 260,
+                deltaY: 240,
             });
             await pause(55);
         }
         await waitIdle();
-        const heldStats = await cdp.evaluate(`({
-            heldCount: window.__deferred.heldReleases.length,
-            popsDelta: window.__deferred.popScopes - ${popsBeforeBound},
-            resolvedBefore: window.__deferred.popScopesResolved,
-            submitsBefore: window.__deferred.submits,
-        })`);
-        if (heldStats.popsDelta === 0) {
-            errors.push("scrolling Guide tab with held popErrorScope triggered no deferred submissions");
-        }
-        if (heldStats.popsDelta > 12) {
-            errors.push(
-                `pending validation queue was not bounded (pushed ${heldStats.popsDelta} error scopes > 12 max for 4 slots)`
-            );
-        }
-        await cdp.evaluate("window.__releaseDeferredPops();");
-        await pause(250);
-        const afterIdleRelease = await cdp.evaluate(`({
-            resolved: window.__deferred.popScopesResolved,
-            submits: window.__deferred.submits,
-        })`);
-        if (afterIdleRelease.resolved < heldStats.resolvedBefore + heldStats.popsDelta) {
-            errors.push(
-                `held error scopes did not resolve while idle (${afterIdleRelease.resolved} < ${heldStats.resolvedBefore + heldStats.popsDelta})`
-            );
-        }
-        if (afterIdleRelease.submits !== heldStats.submitsBefore) {
-            errors.push(
-                `successful idle completion spun ${afterIdleRelease.submits - heldStats.submitsBefore} extra submit(s)`
-            );
+        const atFull = await cdp.evaluate(`(() => {
+            window.__deferred.submitsWhileFull = 0;
+            window.__deferred.getCurrentWhileFull = 0;
+            return {
+                heldLen: window.__deferred.heldReleases.length,
+                popsDelta: window.__deferred.popScopes - ${popsBeforeOverflow},
+                submits: window.__deferred.submits,
+                pops: window.__deferred.popScopes,
+            };
+        })()`);
+        let overflowRecoveredSubmits = 0;
+        let overflowPixelChanged = false;
+        let overflowColors = 0;
+        if (atFull.heldLen < 12) {
+            await cdp.evaluate("window.__releaseDeferredPops();");
+            errors.push(`scroll burst did not fill all 4 validation slots (held=${atFull.heldLen}/12)`);
+        } else {
+            if (atFull.popsDelta > 12) {
+                errors.push(`pending validation queue exceeded 4 slots (${atFull.popsDelta} scopes > 12)`);
+            }
+            const hashWhileFull = await screenshotHash();
+            for (let i = 0; i < 3; i++) {
+                await cdp.send("Input.dispatchMouseEvent", {
+                    type: "mouseWheel",
+                    x: Math.round(viewW / 2),
+                    y: Math.round(viewH / 2),
+                    deltaX: 0,
+                    deltaY: 420,
+                });
+                await pause(60);
+            }
+            await pause(250);
+            const duringOverflow = await cdp.evaluate(`({
+                popsExtra: window.__deferred.popScopes - ${atFull.pops},
+                submitsWhileFull: window.__deferred.submitsWhileFull,
+                getCurrentWhileFull: window.__deferred.getCurrentWhileFull,
+                submitsBeforeRelease: window.__deferred.submits,
+            })`);
+            if (duringOverflow.popsExtra > 0) {
+                errors.push(`overflow pushed ${duringOverflow.popsExtra} extra error scopes past the 4-slot cap`);
+            }
+            if (duringOverflow.submitsWhileFull > 0) {
+                errors.push(
+                    `overflow submitted ${duringOverflow.submitsWhileFull} unvalidated frame(s) while validation queue was full`
+                );
+            }
+            if (duringOverflow.getCurrentWhileFull > 0) {
+                errors.push(
+                    `overflow acquired ${duringOverflow.getCurrentWhileFull} canvas texture(s) while validation queue was full`
+                );
+            }
+            await cdp.evaluate("window.__releaseDeferredPops();");
+            try {
+                await cdp.until(`window.__deferred.submits > ${duringOverflow.submitsBeforeRelease}`, 3000);
+            } catch {
+                // Reported below with exact counters.
+            }
+            await waitIdle();
+            const afterOverflowRelease = await cdp.evaluate("window.__deferred.submits");
+            overflowRecoveredSubmits = afterOverflowRelease - duringOverflow.submitsBeforeRelease;
+            if (overflowRecoveredSubmits <= 0) {
+                errors.push("releasing full validation queue while idle did not draw the deferred newest frame");
+            }
+            const hashAfterOverflow = await screenshotHash();
+            overflowPixelChanged = hashAfterOverflow !== hashWhileFull;
+            if (!overflowPixelChanged) {
+                errors.push("canvas pixels did not update to the deferred scroll position after overflow recovery");
+            }
+            overflowColors = await distinctColors("deferred-overflow.png");
+            if (overflowColors < MIN_COLORS) {
+                errors.push(`canvas stayed blank after overflow recovery (${overflowColors} distinct colors)`);
+            }
         }
 
-        // 3) Real submit validation failure while idle triggers automatic recovery redraw.
-        // Hold popErrorScope until all scroll frames finish so the validation
-        // error genuinely arrives while the page is completely idle.
+        // 4) Real submit validation failure while idle (after queue overflow too)
+        //    triggers automatic recovery redraw and valid rendered pixels.
         await cdp.evaluate("window.__deferred.holdPops = true; window.__deferred.destroyNextScopedOutput = true;");
-        for (let i = 0; i < 8; i++) {
+        for (let i = 0; i < 16; i++) {
             await cdp.send("Input.dispatchMouseEvent", {
                 type: "mouseWheel",
                 x: Math.round(viewW / 2),
@@ -842,9 +972,9 @@ async function deferredSubmitLifecycle() {
                 deltaX: 0,
                 deltaY: 260,
             });
-            await pause(75);
-            const hit = await cdp.evaluate("window.__deferred.destroyedCount");
-            if (hit > 0) break;
+            await pause(60);
+            const st = await cdp.evaluate("({ d: window.__deferred.destroyedCount, h: window.__deferred.heldReleases.length })");
+            if (st.d > 0 && st.h >= 12) break;
         }
         await waitIdle();
         const failInfo = await cdp.evaluate(`({
@@ -883,7 +1013,7 @@ async function deferredSubmitLifecycle() {
                 errors.push(`canvas stayed blank after idle recovery (${recoveredColors} distinct colors)`);
             }
         }
-        summary = `afterPop=${nextAfterPop ?? "none"} boundScopes=${heldStats.popsDelta} recoveredSubmits=${recoveredSubmits} colors=${recoveredColors}`;
+        summary = `afterPop=${nextAfterPop ?? "none"} idleReuseOffscreen=${idleReuse.offscreenPasses} overflowSubmits=${overflowRecoveredSubmits} overflowChanged=${overflowPixelChanged} recoveredSubmits=${recoveredSubmits} colors=${recoveredColors}`;
         await leave();
     } finally {
         await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });

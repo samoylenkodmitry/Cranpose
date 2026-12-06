@@ -1177,12 +1177,12 @@ impl GpuRenderer {
     ) -> Result<(), String> {
         #[cfg(target_arch = "wasm32")]
         if self.frame_txn.has_settled_pending() {
-            self.settle_pending_txns(&mut submit.executor);
+            let _ = self.settle_pending_txns(&mut submit.executor);
         }
         let (width, height) = viewport;
         let (output_mode, output_view, image) = (output.mode, output.view, output.image);
         self.note_damage(&packet, viewport, returns);
-        let error_state = match self.preflight_frame(&packet, viewport, surface_epoch) {
+        let error_state = match self.preflight_frame(submit, &packet, viewport, surface_epoch) {
             Ok(state) => state,
             Err(reason) => {
                 Self::cancel_packet(packet, reason, returns);
@@ -1379,7 +1379,7 @@ impl GpuRenderer {
     ) -> Result<Vec<u8>, String> {
         #[cfg(target_arch = "wasm32")]
         if self.frame_txn.has_settled_pending() {
-            self.settle_pending_txns(&mut submit.executor);
+            let _ = self.settle_pending_txns(&mut submit.executor);
         }
         let (width, height) = viewport;
         if width == 0 || height == 0 {
@@ -2163,7 +2163,7 @@ pub use pipeline_builds::{pipelines_created, pipelines_created_off_frame};
 pub(crate) use stage_telemetry::{instant_ms, should_log_wgpu_render_stage};
 pub(crate) use text_resources::TextResources;
 pub(crate) mod admission_gate;
-mod frame_txn;
+pub(crate) mod frame_txn;
 mod glyph_atlas;
 mod landings;
 mod renderer_pipelines;

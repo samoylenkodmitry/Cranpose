@@ -571,51 +571,26 @@ impl Device {
             .and_then(crate::backend::webgpu::WebDevice::deliver_background_pipelines)
     }
 
-    /// Initializes a fixed-capacity pool of reusable WebGPU submit validation
-    /// watchers on this device. Returns `true` on BrowserWebGpu and `false`
-    /// elsewhere.
-    pub fn init_submit_validation_pool(
+    /// Creates a fixed-capacity pool of reusable WebGPU submit error-scope
+    /// watchers bound to this device. Each renderer owns its own pool handle
+    /// so multiple renderers sharing one device never overwrite each other's
+    /// slot state or completion callbacks. Returns `Some` on BrowserWebGpu and
+    /// `None` on other backends.
+    pub fn create_submit_validation_pool(
         &self,
-        #[cfg_attr(not(webgpu), allow(unused_variables))] capacity: usize,
-        #[cfg_attr(not(webgpu), allow(unused_variables))] on_done: impl Fn(usize, Option<crate::Error>)
-            + 'static,
-    ) -> bool {
+        capacity: usize,
+        on_done: impl Fn(usize, Option<crate::Error>) + 'static,
+    ) -> Option<SubmitValidationPool> {
         #[cfg(webgpu)]
         if let Some(device) = self.inner.as_webgpu_opt() {
-            device.init_submit_validation_pool(capacity, alloc::rc::Rc::new(on_done));
-            return true;
+            return Some(SubmitValidationPool {
+                inner: device.create_submit_validation_pool(capacity, alloc::rc::Rc::new(on_done)),
+                _phantom: PhantomData,
+            });
         }
-        false
-    }
-
-    /// Pushes Validation, OutOfMemory, and Internal error scopes around a
-    /// WebGPU submission without allocating futures.
-    pub fn push_submit_validation_scopes(&self) {
-        #[cfg(webgpu)]
-        if let Some(device) = self.inner.as_webgpu_opt() {
-            device.push_submit_validation_scopes();
-        }
-    }
-
-    /// Pops the three WebGPU submit error scopes in LIFO order and binds them
-    /// to pre-allocated pool slot `slot_id`.
-    pub fn pop_submit_validation_scopes(
-        &self,
-        #[cfg_attr(not(webgpu), allow(unused_variables))] slot_id: usize,
-    ) -> bool {
-        #[cfg(webgpu)]
-        if let Some(device) = self.inner.as_webgpu_opt() {
-            return device.pop_submit_validation_scopes(slot_id);
-        }
-        false
-    }
-
-    /// Pops the three WebGPU submit error scopes without binding a slot.
-    pub fn abort_submit_validation_scopes(&self) {
-        #[cfg(webgpu)]
-        if let Some(device) = self.inner.as_webgpu_opt() {
-            device.abort_submit_validation_scopes();
-        }
+        #[cfg(not(webgpu))]
+        let _ = (capacity, on_done);
+        None
     }
 
     /// Returns the underlying [`webgpu::GpuDevice`] handle if this `Device`
@@ -1196,5 +1171,48 @@ impl fmt::Debug for ErrorScopeGuard {
             .field("index", index)
             .field("popped", popped)
             .finish()
+    }
+}
+
+/// Independent fixed-capacity pool of reusable BrowserWebGpu submit
+/// error-scope watchers returned by [`Device::create_submit_validation_pool`].
+///
+/// Each renderer holds its own pool so multiple renderers sharing one
+/// [`Device`] keep isolated callbacks and slot tracking.
+#[derive(Debug)]
+pub struct SubmitValidationPool {
+    #[cfg(webgpu)]
+    inner: crate::backend::WebSubmitValidationPool,
+    _phantom: PhantomData<*mut ()>,
+}
+
+static_assertions::assert_not_impl_any!(SubmitValidationPool: Send, Sync);
+
+impl SubmitValidationPool {
+    /// Pushes Validation, OutOfMemory, and Internal error scopes around a
+    /// WebGPU submission without allocating futures.
+    pub fn push_scopes(&self) {
+        #[cfg(webgpu)]
+        self.inner.push_scopes();
+    }
+
+    /// Pops the three WebGPU submit error scopes in LIFO order and binds them
+    /// to pre-allocated pool slot `slot_id`.
+    pub fn pop_scopes(&self, slot_id: usize) -> bool {
+        #[cfg(webgpu)]
+        {
+            self.inner.pop_scopes(slot_id)
+        }
+        #[cfg(not(webgpu))]
+        {
+            let _ = slot_id;
+            false
+        }
+    }
+
+    /// Pops the three WebGPU submit error scopes without binding a slot.
+    pub fn abort_scopes(&self) {
+        #[cfg(webgpu)]
+        self.inner.abort_scopes();
     }
 }

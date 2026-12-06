@@ -133,6 +133,7 @@ pub(crate) fn encode_present_outcome(outcome: PresentOutcome, frame_id: u64) -> 
         PresentOutcome::Unchanged => 7,
         PresentOutcome::Cancelled(CancelReason::NeedsWhole) => 8,
         PresentOutcome::Cancelled(CancelReason::DeviceLost) => 9,
+        PresentOutcome::Cancelled(CancelReason::SubmitQueueFull) => 10,
     };
     (frame_id << 8) | code
 }
