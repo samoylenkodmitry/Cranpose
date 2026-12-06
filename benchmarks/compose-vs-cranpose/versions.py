@@ -250,8 +250,8 @@ def rn_update():
 
 
 PINS = {
-    'egui': Pin(['egui-app/Cargo.toml'], r'eframe = \{ version = "([^"]+)"', lambda: crates_io('eframe'),
-                egui_update),
+    'egui': Pin(['egui-app/Cargo.toml'], r'(?:eframe|egui_extras) = \{ version = "([^"]+)"',
+                lambda: crates_io('eframe'), egui_update),
     'slint': Pin(['slint-app/Cargo.toml'], r'slint(?:-build)? = (?:\{ version = )?"([^"]+)"',
                  lambda: crates_io('slint'), cargo_update('slint-app')),
     'iced': Pin(['iced-app/Cargo.toml'], r'iced = \{ version = "([^"]+)"', lambda: crates_io('iced'),
@@ -262,7 +262,8 @@ PINS = {
                     lambda: nuget('Avalonia')),
     'compose': Pin(['compose-app/app/build.gradle.kts'], r'compose-bom:([\d.]+)',
                    lambda: maven(GOOGLE, 'androidx.compose', 'compose-bom')),
-    'compose-desktop': Pin(['compose-desktop-app/settings.gradle.kts'], r'id\("org.jetbrains.compose"\) version "([^"]+)"',
+    'compose-desktop': Pin(['compose-desktop-app/settings.gradle.kts', 'compose-browser-app/settings.gradle.kts'],
+                           r'id\("org.jetbrains.compose"\) version "([^"]+)"',
                            lambda: maven(CENTRAL, 'org.jetbrains.compose', 'org.jetbrains.compose.gradle.plugin')),
     'views': Pin(['views-app/app/build.gradle.kts'], r'androidx.recyclerview:recyclerview:([\d.]+)',
                  lambda: maven(GOOGLE, 'androidx.recyclerview', 'recyclerview')),
