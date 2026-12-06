@@ -1945,7 +1945,7 @@ impl crate::Device for super::Device {
                     if fs_info.is_some() && desc.color_targets.iter().any(Option::is_some) {
                         if let Some(cache) = desc
                             .cache
-                            .filter(|c| c.raw.is_some() || (expects_prebuilt && !c.prebuilt.is_empty()))
+                            .filter(|c| c.enabled || (expects_prebuilt && !c.prebuilt.is_empty()))
                         {
                             let mut archive_refs: Vec<&ProtocolObject<dyn MTLBinaryArchive>> =
                                 Vec::with_capacity(cache.prebuilt.len() + 1);
@@ -1954,12 +1954,14 @@ impl crate::Device for super::Device {
                                     archive_refs.push(prebuilt.as_ref());
                                 }
                             }
-                            if let Some(writable) = cache.raw.as_ref() {
-                                archive_refs.push(writable.as_ref());
+                            if let Some(writable) = cache.loaded_raw() {
+                                archive_refs.push(writable);
                             }
-                            let archives = NSArray::from_slice(&archive_refs);
-                            d.setBinaryArchives(Some(&archives));
-                            let hit = {
+                            let hit = if archive_refs.is_empty() {
+                                None
+                            } else {
+                                let archives = NSArray::from_slice(&archive_refs);
+                                d.setBinaryArchives(Some(&archives));
                                 let _guard = cache.lock.read();
                                 self.shared
                                     .device
@@ -1968,15 +1970,16 @@ impl crate::Device for super::Device {
                                         MTLPipelineOption::FailOnBinaryArchiveMiss,
                                         None,
                                     )
+                                    .ok()
                             };
                             match hit {
-                                Ok(hit) => {
+                                Some(hit) => {
                                     if expects_prebuilt && !cache.prebuilt.is_empty() {
                                         PREBUILT_ARCHIVE_HITS.fetch_add(1, Ordering::Relaxed);
                                     }
                                     Ok(hit)
                                 }
-                                Err(_) => {
+                                None => {
                                     if expects_prebuilt && !cache.prebuilt.is_empty() {
                                         let prev = PREBUILT_ARCHIVE_MISSES
                                             .fetch_add(1, Ordering::Relaxed);
@@ -1993,7 +1996,8 @@ impl crate::Device for super::Device {
                                     // instantiate from it via FailOnBinaryArchiveMiss to avoid
                                     // compiling every cache miss twice.
                                     d.setBinaryArchives(None);
-                                    if let Some(writable) = cache.raw.as_ref() {
+                                    if let Some(writable) = cache.writable_raw(&self.shared.device)
+                                    {
                                         let added = {
                                             let _guard = cache.lock.read();
                                             writable
@@ -2002,8 +2006,7 @@ impl crate::Device for super::Device {
                                         };
                                         if added {
                                             cache.dirty.store(true, Ordering::Release);
-                                            let writable_only =
-                                                NSArray::from_slice(&[writable.as_ref()]);
+                                            let writable_only = NSArray::from_slice(&[writable]);
                                             d.setBinaryArchives(Some(&writable_only));
                                             let from_archive = {
                                                 let _guard = cache.lock.read();
@@ -2150,12 +2153,10 @@ impl crate::Device for super::Device {
                 descriptor.setLabel(Some(&NSString::from_str(name)));
             }
 
-            let raw = if let Some((cache, archive)) =
-                desc.cache.and_then(|c| c.raw.as_ref().map(|a| (c, a)))
-            {
-                let archives = NSArray::from_slice(&[archive.as_ref()]);
-                descriptor.setBinaryArchives(Some(&archives));
-                let hit = {
+            let raw = if let Some(cache) = desc.cache.filter(|c| c.enabled) {
+                let hit = cache.loaded_raw().and_then(|archive| {
+                    let archives = NSArray::from_slice(&[archive]);
+                    descriptor.setBinaryArchives(Some(&archives));
                     let _guard = cache.lock.read();
                     self.shared
                         .device
@@ -2164,32 +2165,44 @@ impl crate::Device for super::Device {
                             MTLPipelineOption::FailOnBinaryArchiveMiss,
                             None,
                         )
-                };
+                        .ok()
+                });
                 match hit {
-                    Ok(hit) => Ok(hit),
-                    Err(_) => {
+                    Some(hit) => Ok(hit),
+                    None => {
                         descriptor.setBinaryArchives(None);
-                        let added = {
-                            let _guard = cache.lock.read();
-                            archive
-                                .addComputePipelineFunctionsWithDescriptor_error(&descriptor)
-                                .is_ok()
-                        };
-                        if added {
-                            cache.dirty.store(true, Ordering::Release);
-                            descriptor.setBinaryArchives(Some(&archives));
-                            let from_archive = {
+                        if let Some(archive) = cache.writable_raw(&self.shared.device) {
+                            let added = {
                                 let _guard = cache.lock.read();
-                                self.shared
-                                    .device
-                                    .newComputePipelineStateWithDescriptor_options_reflection_error(
-                                        &descriptor,
-                                        MTLPipelineOption::FailOnBinaryArchiveMiss,
-                                        None,
-                                    )
+                                archive
+                                    .addComputePipelineFunctionsWithDescriptor_error(&descriptor)
+                                    .is_ok()
                             };
-                            from_archive.or_else(|_| {
-                                descriptor.setBinaryArchives(None);
+                            if added {
+                                cache.dirty.store(true, Ordering::Release);
+                                let archives = NSArray::from_slice(&[archive]);
+                                descriptor.setBinaryArchives(Some(&archives));
+                                let from_archive = {
+                                    let _guard = cache.lock.read();
+                                    self.shared
+                                        .device
+                                        .newComputePipelineStateWithDescriptor_options_reflection_error(
+                                            &descriptor,
+                                            MTLPipelineOption::FailOnBinaryArchiveMiss,
+                                            None,
+                                        )
+                                };
+                                from_archive.or_else(|_| {
+                                    descriptor.setBinaryArchives(None);
+                                    self.shared
+                                        .device
+                                        .newComputePipelineStateWithDescriptor_options_reflection_error(
+                                            &descriptor,
+                                            MTLPipelineOption::empty(),
+                                            None,
+                                        )
+                                })
+                            } else {
                                 self.shared
                                     .device
                                     .newComputePipelineStateWithDescriptor_options_reflection_error(
@@ -2197,7 +2210,7 @@ impl crate::Device for super::Device {
                                         MTLPipelineOption::empty(),
                                         None,
                                     )
-                            })
+                            }
                         } else {
                             self.shared
                                 .device
@@ -2264,23 +2277,29 @@ impl crate::Device for super::Device {
         &self,
         desc: &crate::PipelineCacheDescriptor<'_>,
     ) -> Result<super::PipelineCache, crate::PipelineCacheError> {
-        if !available!(macos = 11.0, ios = 14.0, tvos = 14.0, visionos = 1.0) {
+        if !available!(macos = 11.0, ios = 14.0, tvos = 14.0, visionos = 1.0)
+            || !self
+                .shared
+                .private_caps
+                .gpu_architecture
+                .supports_binary_archives()
+        {
             return Ok(super::PipelineCache {
-                raw: None,
+                enabled: false,
+                raw: std::sync::OnceLock::new(),
                 prebuilt: Vec::new(),
                 lock: RwLock::new(()),
                 dirty: AtomicBool::new(false),
-                cached_bytes: Mutex::new(None),
-                backing_file: None,
+                backing_files: Mutex::new(super::BackingArchives::new(None)),
             });
         }
         autoreleasepool(|_| {
             let prebuilt = load_prebuilt_binary_archives(self);
-            let mut loaded_bytes = None;
+            let raw = std::sync::OnceLock::new();
             let mut backing_file = None;
-            let raw = if let Some(data) = desc.data.filter(|d| !d.is_empty()) {
+            if let Some(data) = desc.data.filter(|d| !d.is_empty()) {
                 let tmp = metal_archive_temp_path("load");
-                let loaded = if std::fs::write(&tmp, data).is_ok() {
+                if std::fs::write(&tmp, data).is_ok() {
                     let url = NSURL::fileURLWithPath_isDirectory(
                         &NSString::from_str(&tmp.to_string_lossy()),
                         false,
@@ -2293,9 +2312,8 @@ impl crate::Device for super::Device {
                         .newBinaryArchiveWithDescriptor_error(&archive_desc)
                     {
                         Ok(archive) => {
-                            loaded_bytes = Some(data.to_vec());
-                            backing_file = Some(tmp);
-                            Some(archive)
+                            let _ = raw.set(Some(archive));
+                            backing_file = super::BackingArchive::open(tmp);
                         }
                         Err(err) => {
                             let _ = std::fs::remove_file(&tmp);
@@ -2303,47 +2321,40 @@ impl crate::Device for super::Device {
                                 "Metal binary archive failed to load ({} B), starting cold: {err}",
                                 data.len()
                             );
-                            None
                         }
                     }
-                } else {
-                    None
-                };
-                loaded.or_else(|| {
-                    let archive_desc = MTLBinaryArchiveDescriptor::new();
-                    self.shared
-                        .device
-                        .newBinaryArchiveWithDescriptor_error(&archive_desc)
-                        .ok()
-                })
-            } else {
-                let archive_desc = MTLBinaryArchiveDescriptor::new();
-                self.shared
-                    .device
-                    .newBinaryArchiveWithDescriptor_error(&archive_desc)
-                    .ok()
-            };
+                }
+            }
             Ok(super::PipelineCache {
+                enabled: true,
                 raw,
                 prebuilt,
                 lock: RwLock::new(()),
                 dirty: AtomicBool::new(false),
-                cached_bytes: Mutex::new(loaded_bytes),
-                backing_file,
+                backing_files: Mutex::new(super::BackingArchives::new(backing_file)),
             })
         })
     }
     unsafe fn destroy_pipeline_cache(&self, _: super::PipelineCache) {}
 
     unsafe fn pipeline_cache_get_data(&self, cache: &super::PipelineCache) -> Option<Vec<u8>> {
+        let read_backing = || cache.backing_files.lock().read_bytes();
         if !cache.dirty.load(Ordering::Acquire) {
-            return cache.cached_bytes.lock().clone();
+            if let Some(bytes) = read_backing() {
+                return Some(bytes);
+            }
+            if cache.loaded_raw().is_none() {
+                return None;
+            }
         }
-        let archive = cache.raw.as_ref()?;
+        let archive = cache.loaded_raw()?;
         let _guard = cache.lock.write();
         if !cache.dirty.load(Ordering::Acquire) {
-            return cache.cached_bytes.lock().clone();
+            if let Some(bytes) = read_backing() {
+                return Some(bytes);
+            }
         }
+        cache.backing_files.lock().restore_source_if_missing();
         autoreleasepool(|_| {
             let tmp = metal_archive_temp_path("save");
             let _ = std::fs::remove_file(&tmp);
@@ -2351,30 +2362,42 @@ impl crate::Device for super::Device {
                 &NSString::from_str(&tmp.to_string_lossy()),
                 false,
             );
-            let result = match archive.serializeToURL_error(&url) {
-                Ok(()) => match std::fs::read(&tmp).ok().filter(|bytes| !bytes.is_empty()) {
-                    Some(bytes) => {
-                        cache.dirty.store(false, Ordering::Release);
-                        *cache.cached_bytes.lock() = Some(bytes.clone());
-                        Some(bytes)
+            match archive.serializeToURL_error(&url) {
+                Ok(()) => {
+                    let saved = super::BackingArchive::open(tmp.clone())
+                        .and_then(|mut backing| backing.read_bytes().map(|bytes| (backing, bytes)));
+                    match saved {
+                        Some((backing, bytes)) => {
+                            cache.dirty.store(false, Ordering::Release);
+                            cache.backing_files.lock().set_saved(backing);
+                            Some(bytes)
+                        }
+                        None => {
+                            let _ = std::fs::remove_file(&tmp);
+                            read_backing()
+                        }
                     }
-                    None => cache.cached_bytes.lock().clone(),
-                },
+                }
                 Err(err) => {
+                    let _ = std::fs::remove_file(&tmp);
                     log::warn!(
                         "Metal binary archive failed to serialize to {}: {err}",
                         tmp.display()
                     );
-                    cache.cached_bytes.lock().clone()
+                    read_backing()
                 }
-            };
-            let _ = std::fs::remove_file(&tmp);
-            result
+            }
         })
     }
 
     fn pipeline_cache_validation_key(&self) -> Option<[u8; 16]> {
-        if !available!(macos = 11.0, ios = 14.0, tvos = 14.0, visionos = 1.0) {
+        if !available!(macos = 11.0, ios = 14.0, tvos = 14.0, visionos = 1.0)
+            || !self
+                .shared
+                .private_caps
+                .gpu_architecture
+                .supports_binary_archives()
+        {
             return None;
         }
         autoreleasepool(|_| {

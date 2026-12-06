@@ -52,6 +52,15 @@ pub(crate) struct RecordedPipelines<F> {
     pub(crate) from_other_build: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl<F> RecordedPipelines<F> {
+    pub(crate) fn has_first_screen(&self) -> bool {
+        self.shapes.iter().any(|shape| shape.first_screen)
+            || self.shaders.iter().any(|shader| shader.first_screen)
+            || self.fixed.iter().any(|fixed| fixed.first_screen)
+    }
+}
+
 /// The recorded pipelines besides the last first screen's shapes, which the
 /// file keeps ahead of this section.
 pub(crate) type PipelineRecords = RecordedPipelines<String>;

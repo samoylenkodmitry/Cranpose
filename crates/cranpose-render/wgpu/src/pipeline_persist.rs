@@ -1,0 +1,676 @@
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use web_time::{Duration, Instant};
+
+use crate::{
+    pipeline_disk_cache::{PERSIST_LOCK, file_bytes, file_path, write_atomic},
+    pipeline_recorder::PipelineRecorder,
+    pipeline_records::{PipelineRecords, Recorded, ShaderPipelineRecord},
+};
+
+const RECORDED_LAUNCHES: u8 = 4;
+const MAX_RECORDS: usize = 256;
+const PERSIST_QUIET: Duration = Duration::from_millis(500);
+// The persistence thread only serializes and writes cache files, so a 256 KiB
+// stack replaces the OS 2 MiB default when it spawns on the first cache write.
+const PERSIST_STACK_BYTES: usize = 256 * 1024;
+
+fn file_matches(path: &Path, bytes: &[u8]) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if meta.len() != bytes.len() as u64 {
+        return false;
+    }
+    let mut buf = [0u8; 8192];
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let read = match file.read(&mut buf) {
+            Ok(0) => return false,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        };
+        if bytes.get(offset..offset + read) != Some(&buf[..read]) {
+            return false;
+        }
+        offset += read;
+    }
+    true
+}
+
+pub(crate) fn persist(
+    cache: Option<&wgpu::PipelineCache>,
+    path: &Path,
+    previous: &PipelineRecords,
+    recorder: &PipelineRecorder,
+) {
+    let started = Instant::now();
+    let _guard = PERSIST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let blob = cache
+        .and_then(wgpu::PipelineCache::get_data)
+        .unwrap_or_default();
+    // A launch closed before its first frame keeps the last launch's shapes
+    // and fixed pipelines, while merging any runtime shaders whose background
+    // warm-up finished (for example Android `MY_PACKAGE_REPLACED` preparation).
+    let (bytes, key_count) = {
+        let warmed = recorder.warmed_shaders().clone();
+        if recorder.frame_drawn() {
+            let drawn = recorder.drawn();
+            let shapes = recent(
+                drawn.shapes.iter().copied(),
+                previous.shapes.iter().copied(),
+            );
+            let session_shaders = session_with_warmed(&drawn.shaders, &warmed);
+            let carried_previous =
+                (!previous.from_other_build).then_some(previous.shaders.as_slice());
+            let shaders = recent(
+                session_shaders.iter().copied(),
+                carried_previous.into_iter().flatten().map(Recorded::as_ref),
+            );
+            let fixed = recent(
+                drawn.fixed.iter().copied(),
+                previous
+                    .fixed
+                    .iter()
+                    .map(|label| label.as_ref().map(String::as_str)),
+            );
+            let count = shapes.clone().count() + shaders.clone().count() + fixed.clone().count();
+            (file_bytes(shapes, shaders, fixed, &blob), count)
+        } else {
+            let shaders = if previous.from_other_build {
+                warmed_after_update(&previous.shaders, &warmed)
+            } else {
+                previous_with_warmed(&previous.shaders, &warmed)
+            };
+            let count = previous.shapes.len() + shaders.len() + previous.fixed.len();
+            (
+                file_bytes(
+                    previous.shapes.iter().copied(),
+                    shaders.into_iter(),
+                    previous
+                        .fixed
+                        .iter()
+                        .map(|label| label.as_ref().map(String::as_str)),
+                    &blob,
+                ),
+                count,
+            )
+        }
+    };
+    let Some(bytes) = bytes else {
+        return;
+    };
+    if file_matches(path, &bytes) {
+        return;
+    }
+    match write_atomic(path, &bytes) {
+        Ok(()) => log::info!(
+            "[pipeline-cache] persisted {} B and {} recorded pipelines in {:.1} ms",
+            blob.len(),
+            key_count,
+            crate::render::instant_ms(started, Instant::now()),
+        ),
+        Err(error) => log::warn!("[pipeline-cache] write {path:?}: {error}"),
+    }
+}
+
+fn session_with_warmed<'a>(
+    drawn: &'a [Recorded<ShaderPipelineRecord>],
+    warmed: &'a [ShaderPipelineRecord],
+) -> Vec<Recorded<&'a ShaderPipelineRecord>> {
+    let mut combined: Vec<Recorded<&'a ShaderPipelineRecord>> =
+        drawn.iter().map(Recorded::as_ref).collect();
+    for entry in warmed {
+        if !drawn.iter().any(|record| record.entry == *entry) {
+            combined.push(Recorded {
+                entry,
+                age: 0,
+                first_screen: false,
+            });
+        }
+    }
+    combined
+}
+
+fn previous_with_warmed<'a>(
+    previous: &'a [Recorded<ShaderPipelineRecord>],
+    warmed: &'a [ShaderPipelineRecord],
+) -> Vec<Recorded<&'a ShaderPipelineRecord>> {
+    let mut combined: Vec<Recorded<&'a ShaderPipelineRecord>> = previous
+        .iter()
+        .map(|record| {
+            let age = if warmed.contains(&record.entry) {
+                0
+            } else {
+                record.age
+            };
+            Recorded {
+                entry: &record.entry,
+                age,
+                first_screen: record.first_screen,
+            }
+        })
+        .collect();
+    for entry in warmed {
+        if combined.len() >= MAX_RECORDS {
+            break;
+        }
+        if !previous.iter().any(|record| record.entry == *entry) {
+            combined.push(Recorded {
+                entry,
+                age: 0,
+                first_screen: false,
+            });
+        }
+    }
+    combined.truncate(MAX_RECORDS);
+    combined
+}
+
+fn warmed_after_update<'a>(
+    previous: &'a [Recorded<ShaderPipelineRecord>],
+    warmed: &'a [ShaderPipelineRecord],
+) -> Vec<Recorded<&'a ShaderPipelineRecord>> {
+    warmed
+        .iter()
+        .take(MAX_RECORDS)
+        .map(|entry| {
+            let first_screen = previous
+                .iter()
+                .any(|record| record.entry == *entry && record.first_screen);
+            Recorded {
+                entry,
+                age: 0,
+                first_screen,
+            }
+        })
+        .collect()
+}
+
+fn recent<T: Copy + PartialEq>(
+    session: impl Iterator<Item = Recorded<T>> + Clone,
+    previous: impl Iterator<Item = Recorded<T>> + Clone,
+) -> impl Iterator<Item = Recorded<T>> + Clone {
+    let drawn = session.clone();
+    session
+        .chain(previous.filter_map(move |record| {
+            let unseen = !drawn.clone().any(|drawn| drawn.entry == record.entry);
+            (unseen && record.age + 1 < RECORDED_LAUNCHES).then_some(Recorded {
+                age: record.age + 1,
+                first_screen: false,
+                ..record
+            })
+        }))
+        .take(MAX_RECORDS)
+}
+
+static CHANGES: PersistSignal = PersistSignal::new();
+
+pub(crate) fn note_change() {
+    CHANGES.note_change();
+}
+
+struct SignalState {
+    revision: u64,
+    dormant: Vec<Weak<DormantWatcher>>,
+}
+
+struct PersistSignal {
+    state: Mutex<SignalState>,
+    changed: Condvar,
+}
+
+enum Wake {
+    Quiet(u64),
+    Stopped(u64),
+}
+
+impl PersistSignal {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(SignalState {
+                revision: 0,
+                dormant: Vec::new(),
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, SignalState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn revision(&self) -> u64 {
+        self.lock().revision
+    }
+
+    fn register_dormant(&self, mut job: WatcherJob) -> Arc<DormantWatcher> {
+        let mut state = self.lock();
+        job.written = state.revision;
+        let watcher = Arc::new(DormantWatcher {
+            stopped: Arc::clone(&job.stopped),
+            state: Mutex::new(WatcherState::Dormant(job)),
+        });
+        state.dormant.retain(|existing| existing.strong_count() > 0);
+        state.dormant.push(Arc::downgrade(&watcher));
+        drop(state);
+        watcher
+    }
+
+    fn note_change(&self) {
+        let pending = {
+            let mut state = self.lock();
+            state.revision += 1;
+            if state.dormant.is_empty() {
+                Vec::new()
+            } else {
+                std::mem::take(&mut state.dormant)
+            }
+        };
+        self.changed.notify_all();
+        for weak in pending {
+            if let Some(watcher) = weak.upgrade() {
+                watcher.activate();
+            }
+        }
+    }
+
+    fn stop(&self, stopped: &AtomicBool) {
+        stopped.store(true, Ordering::Release);
+        // Holding the lock orders the flag against a watcher between its
+        // check and its wait, so the wake below cannot be lost.
+        let _held = self.lock();
+        self.changed.notify_all();
+    }
+
+    fn wait_for_quiet(&self, written: u64, quiet: Duration, stopped: &AtomicBool) -> Wake {
+        let mut state = self
+            .changed
+            .wait_while(self.lock(), |state| {
+                state.revision == written && !stopped.load(Ordering::Acquire)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if stopped.load(Ordering::Acquire) {
+                return Wake::Stopped(state.revision);
+            }
+            let seen = state.revision;
+            let (next, timed_out) = self.wait_quiet_window(state, seen, quiet, stopped);
+            state = next;
+            if timed_out {
+                return Wake::Quiet(state.revision);
+            }
+        }
+    }
+
+    fn wait_quiet_window<'a>(
+        &'a self,
+        state: MutexGuard<'a, SignalState>,
+        seen: u64,
+        quiet: Duration,
+        stopped: &AtomicBool,
+    ) -> (MutexGuard<'a, SignalState>, bool) {
+        #[cfg(feature = "test-support")]
+        if let Some(clock) = quiet_clock::active() {
+            clock.begin_wait(seen, quiet);
+            let next = self
+                .changed
+                .wait_while(state, |state| {
+                    state.revision == seen
+                        && !stopped.load(Ordering::Acquire)
+                        && !clock.is_expired_or_released(seen)
+                })
+                .unwrap_or_else(PoisonError::into_inner);
+            clock.end_wait();
+            if stopped.load(Ordering::Acquire) || next.revision != seen {
+                return (next, false);
+            }
+            if clock.is_expired(seen) {
+                return (next, true);
+            }
+            return self.wait_real_quiet_window(next, seen, quiet, stopped);
+        }
+        self.wait_real_quiet_window(state, seen, quiet, stopped)
+    }
+
+    fn wait_real_quiet_window<'a>(
+        &'a self,
+        state: MutexGuard<'a, SignalState>,
+        seen: u64,
+        quiet: Duration,
+        stopped: &AtomicBool,
+    ) -> (MutexGuard<'a, SignalState>, bool) {
+        let (next, waited) = self
+            .changed
+            .wait_timeout_while(state, quiet, |state| {
+                state.revision == seen && !stopped.load(Ordering::Acquire)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        (next, waited.timed_out())
+    }
+}
+
+struct WatcherJob {
+    cache: Option<wgpu::PipelineCache>,
+    path: PathBuf,
+    previous: Arc<PipelineRecords>,
+    recorder: PipelineRecorder,
+    written: u64,
+    stopped: Arc<AtomicBool>,
+}
+
+enum WatcherState {
+    Dormant(WatcherJob),
+    Active(std::thread::JoinHandle<()>),
+    Done,
+}
+
+struct DormantWatcher {
+    stopped: Arc<AtomicBool>,
+    state: Mutex<WatcherState>,
+}
+
+impl DormantWatcher {
+    fn activate(&self) {
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        let WatcherState::Dormant(job) = std::mem::replace(&mut *state, WatcherState::Done) else {
+            return;
+        };
+        let spawned = std::thread::Builder::new()
+            .name("cranpose-pl-cache".into())
+            .stack_size(PERSIST_STACK_BYTES)
+            .spawn(move || run_watcher(job));
+        match spawned {
+            Ok(thread) => *state = WatcherState::Active(thread),
+            Err(error) => {
+                log::warn!("[pipeline-cache] persist thread failed to spawn: {error}");
+            }
+        }
+    }
+}
+
+fn run_watcher(mut job: WatcherJob) {
+    loop {
+        match CHANGES.wait_for_quiet(job.written, PERSIST_QUIET, &job.stopped) {
+            Wake::Quiet(revision) => {
+                persist(job.cache.as_ref(), &job.path, &job.previous, &job.recorder);
+                job.written = revision;
+                #[cfg(feature = "test-support")]
+                if let Some(clock) = quiet_clock::active() {
+                    clock.note_persisted(revision);
+                }
+            }
+            Wake::Stopped(revision) => {
+                if revision != job.written {
+                    persist(job.cache.as_ref(), &job.path, &job.previous, &job.recorder);
+                }
+                return;
+            }
+        }
+    }
+}
+
+// Keeps the cache's watcher ready to write new pipelines to disk without
+// spawning a thread at launch when no pipeline changes occur.
+pub(crate) struct PersistWatcher {
+    dormant: Arc<DormantWatcher>,
+}
+
+impl Drop for PersistWatcher {
+    fn drop(&mut self) {
+        self.dormant.stopped.store(true, Ordering::Release);
+        let state = {
+            let mut guard = self
+                .dormant
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            std::mem::replace(&mut *guard, WatcherState::Done)
+        };
+        CHANGES.stop(&self.dormant.stopped);
+        match state {
+            WatcherState::Active(thread) => {
+                if thread.join().is_err() {
+                    log::warn!("[pipeline-cache] persist thread panicked during shutdown");
+                }
+            }
+            WatcherState::Dormant(job) => {
+                if CHANGES.revision() != job.written {
+                    persist(job.cache.as_ref(), &job.path, &job.previous, &job.recorder);
+                }
+            }
+            WatcherState::Done => {}
+        }
+    }
+}
+
+pub(crate) fn spawn_persist_watcher(
+    cache: Option<wgpu::PipelineCache>,
+    previous: Arc<PipelineRecords>,
+    recorder: PipelineRecorder,
+) -> Option<PersistWatcher> {
+    let path = file_path()?;
+    let dormant = CHANGES.register_dormant(WatcherJob {
+        cache,
+        path,
+        previous,
+        recorder,
+        written: 0,
+        stopped: Arc::new(AtomicBool::new(false)),
+    });
+    Some(PersistWatcher { dormant })
+}
+
+#[cfg(feature = "test-support")]
+mod quiet_clock {
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
+
+    use web_time::Duration;
+
+    use super::CHANGES;
+
+    #[derive(Default)]
+    struct State {
+        waiting: Option<(u64, Duration)>,
+        checks: u64,
+        expired_through: u64,
+        persisted_through: u64,
+        persisted_count: u64,
+        released: bool,
+    }
+
+    pub(super) struct Inner {
+        state: Mutex<State>,
+        changed: Condvar,
+    }
+
+    static ACTIVE: Mutex<Option<Arc<Inner>>> = Mutex::new(None);
+
+    pub(super) fn active() -> Option<Arc<Inner>> {
+        ACTIVE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(Arc::clone)
+    }
+
+    impl Inner {
+        pub(super) fn begin_wait(&self, seen: u64, quiet: Duration) {
+            {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.waiting = Some((seen, quiet));
+            }
+            self.changed.notify_all();
+        }
+
+        pub(super) fn end_wait(&self) {
+            {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.waiting = None;
+            }
+            self.changed.notify_all();
+        }
+
+        pub(super) fn is_expired(&self, seen: u64) -> bool {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .expired_through
+                >= seen
+        }
+
+        pub(super) fn is_expired_or_released(&self, seen: u64) -> bool {
+            let done = {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.checks += 1;
+                state.released || state.expired_through >= seen
+            };
+            self.changed.notify_all();
+            done
+        }
+
+        pub(super) fn note_persisted(&self, revision: u64) {
+            {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.persisted_through = state.persisted_through.max(revision);
+                state.persisted_count += 1;
+            }
+            self.changed.notify_all();
+        }
+    }
+
+    /// Drives the pipeline disk cache watcher's quiet-period deadlines
+    /// deterministically in integration tests.
+    pub struct QuietClock {
+        inner: Arc<Inner>,
+    }
+
+    impl QuietClock {
+        /// Installs a controlled quiet-period clock until dropped.
+        pub fn install() -> Self {
+            let inner = Arc::new(Inner {
+                state: Mutex::new(State::default()),
+                changed: Condvar::new(),
+            });
+            *ACTIVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&inner));
+            Self { inner }
+        }
+
+        /// Waits until the watcher is parked in a quiet wait covering every
+        /// change already noted, returning `(revision, requested_quiet)`.
+        pub fn wait_until_settled_quiet_wait(&self) -> (u64, Duration) {
+            let target = CHANGES.revision();
+            let waiting = self
+                .inner
+                .changed
+                .wait_while(
+                    self.inner
+                        .state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner),
+                    |state| !matches!(state.waiting, Some((rev, _)) if rev >= target),
+                )
+                .unwrap_or_else(PoisonError::into_inner)
+                .waiting;
+            waiting.expect("quiet wait revision")
+        }
+
+        /// Expires quiet deadlines up through `revision` and waits for the
+        /// watcher to observe the notification.
+        pub fn expire(&self, revision: u64) {
+            let before_checks = {
+                let mut state = self
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                state.expired_through = state.expired_through.max(revision);
+                state.checks
+            };
+            {
+                let _held = CHANGES.lock();
+                CHANGES.changed.notify_all();
+            }
+            let _state = self
+                .inner
+                .changed
+                .wait_while(
+                    self.inner
+                        .state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner),
+                    |state| state.checks == before_checks && state.persisted_through < revision,
+                )
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+
+        /// Waits until the watcher finishes persisting at least `revision`.
+        pub fn wait_until_persisted(&self, revision: u64) {
+            let _state = self
+                .inner
+                .changed
+                .wait_while(
+                    self.inner
+                        .state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner),
+                    |state| state.persisted_through < revision,
+                )
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+
+        /// How many quiet-period writes completed since this clock was installed.
+        pub fn persisted_count(&self) -> u64 {
+            self.inner
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .persisted_count
+        }
+    }
+
+    impl Drop for QuietClock {
+        fn drop(&mut self) {
+            {
+                let mut active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
+                if active
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &self.inner))
+                {
+                    *active = None;
+                }
+            }
+            {
+                let mut state = self
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                state.released = true;
+            }
+            self.inner.changed.notify_all();
+            let _held = CHANGES.lock();
+            CHANGES.changed.notify_all();
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub use quiet_clock::QuietClock;

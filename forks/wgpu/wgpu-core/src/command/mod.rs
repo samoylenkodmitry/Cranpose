@@ -68,7 +68,7 @@ pub use self::{
     transition_resources::TransitionResourcesError,
 };
 pub(crate) use self::{
-    clear::clear_texture,
+    clear::{clear_texture, ZeroBufferClear},
     encoder::EncodingState,
     memory_init::CommandBufferTextureMemoryActions,
     render::{get_dst_stride_of_indirect_args, get_src_stride_of_indirect_args, VertexState},

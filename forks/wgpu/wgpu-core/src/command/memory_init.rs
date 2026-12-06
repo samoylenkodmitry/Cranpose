@@ -146,10 +146,9 @@ pub(crate) fn fixup_discarded_surfaces<InitIter: Iterator<Item = TextureSurfaceD
             },
             encoder,
             texture_tracker,
-            &device.alignments,
-            device.zero_buffer.as_ref(),
+            device,
+            crate::command::ZeroBufferClear::Deferred,
             snatch_guard,
-            device.instance_flags,
         )
         .unwrap();
     }
@@ -302,10 +301,9 @@ impl BakedCommands {
                     range,
                     self.encoder.raw.as_mut(),
                     &mut device_tracker.textures,
-                    &device.alignments,
-                    device.zero_buffer.as_ref(),
+                    device,
+                    crate::command::ZeroBufferClear::Deferred,
                     snatch_guard,
-                    device.instance_flags,
                 );
 
                 // A Texture can be destroyed between the command recording

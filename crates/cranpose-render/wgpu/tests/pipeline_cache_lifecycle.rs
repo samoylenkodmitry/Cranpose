@@ -1545,3 +1545,37 @@ fn an_updated_build_drops_uncompiled_runtime_shader_records() {
         "updated build must not carry uncompiled runtime shader records from the prior build"
     );
 }
+
+#[test]
+fn shader_only_first_screen_skips_every_screen_warm_up_on_relaunch() {
+    let _lock = support::gpu_test_lock();
+    let files = CacheFiles::new();
+    let cache = files.select("shader-only-first-screen.bin");
+    let shader = warm_up_grid_shader();
+    let shader_page = crate::offscreen_shader_layers::page(
+        &shader,
+        cranpose_ui_graphics::CompositingStrategy::Offscreen,
+        0.25,
+    );
+
+    let mut first =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    support::capture_graph_settled(&mut first, &shader_page, 96, 96);
+    draw_kept_settled(&mut first, &shader_page);
+    drop(first);
+    wait_for_cache(&cache);
+
+    support::wait_for_background_compiler_idle();
+    let before = pipelines_created_off_frame();
+    let requested = cranpose_ui_graphics::shader_warm_ups_after(0).len() as u64;
+    let relaunch =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    support::wait_for_background_compiler_idle();
+    let built_off_frame = pipelines_created_off_frame() - before;
+    drop(relaunch);
+
+    assert!(
+        built_off_frame < requested + 12,
+        "relaunching a recorded shader-only first screen built {built_off_frame} off-frame pipelines; warm_every_screen should not run"
+    );
+}

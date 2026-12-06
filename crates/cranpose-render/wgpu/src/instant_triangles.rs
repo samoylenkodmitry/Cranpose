@@ -43,7 +43,10 @@ pub(crate) enum InstantTexels {
 // web builds every pipeline where it draws, and takes none of this.
 #[cfg(not(target_arch = "wasm32"))]
 mod pipelines {
-    use std::{borrow::Cow, sync::Arc};
+    use std::{
+        borrow::Cow,
+        sync::{Arc, OnceLock},
+    };
 
     use super::{InstantStandIn, InstantTexels};
     use crate::{
@@ -89,14 +92,22 @@ mod pipelines {
         InstantTexels::Solid,
     ];
 
+    struct InstantBindings {
+        texels: [wgpu::BindGroup; 4],
+        untextured: wgpu::BindGroup,
+    }
+
     // The instant pipelines, for passes without and with a depth buffer, and
     // what their draws bind beside their own: a bind group for each way of
-    // reading texels, and a texture for draws that read none.
+    // reading texels, and a texture for draws that read none, allocated lazily
+    // on the first stand-in draw.
     pub(crate) struct InstantPipelines {
         pipelines: [FixedPipeline; 2],
         shader: SharedShader,
-        texels: [wgpu::BindGroup; 4],
-        untextured: wgpu::BindGroup,
+        device: wgpu::Device,
+        texels_layout: wgpu::BindGroupLayout,
+        texture_layout: wgpu::BindGroupLayout,
+        bindings: OnceLock<InstantBindings>,
     }
 
     impl InstantPipelines {
@@ -120,55 +131,6 @@ mod pipelines {
                     count: None,
                 }],
             });
-            let texels = TEXELS.map(|texels| {
-                let buffer = crate::frame_graph::create_filled_buffer(
-                    device,
-                    crate::frame_graph::UploadMode::Copied,
-                    "Instant Texels Buffer",
-                    wgpu::BufferUsages::UNIFORM,
-                    bytemuck::bytes_of(&[texels as u32, 0, 0, 0]),
-                );
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Instant Texels Bind Group"),
-                    layout: &texels_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buffer.as_entire_binding(),
-                    }],
-                })
-            });
-            let pixel = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Instant Untextured Pixel"),
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            let untextured = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Instant Untextured Bind Group"),
-                layout: texture,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(
-                            &pixel.create_view(&wgpu::TextureViewDescriptor::default()),
-                        ),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(
-                            &device.create_sampler(&wgpu::SamplerDescriptor::default()),
-                        ),
-                    },
-                ],
-            });
             Self {
                 pipelines: INSTANT_PIPELINES.map(FixedPipeline::new),
                 shader: SharedShader::new(
@@ -178,9 +140,67 @@ mod pipelines {
                     INSTANT,
                     &[Some(uniform), Some(texture), Some(&texels_layout)],
                 ),
-                texels,
-                untextured,
+                device: device.clone(),
+                texels_layout,
+                texture_layout: texture.clone(),
+                bindings: OnceLock::new(),
             }
+        }
+
+        fn bindings(&self) -> &InstantBindings {
+            self.bindings.get_or_init(|| {
+                let device = &self.device;
+                let texels = TEXELS.map(|texels| {
+                    let buffer = crate::frame_graph::create_filled_buffer(
+                        device,
+                        crate::frame_graph::UploadMode::Copied,
+                        "Instant Texels Buffer",
+                        wgpu::BufferUsages::UNIFORM,
+                        bytemuck::bytes_of(&[texels as u32, 0, 0, 0]),
+                    );
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Instant Texels Bind Group"),
+                        layout: &self.texels_layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        }],
+                    })
+                });
+                let pixel = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("Instant Untextured Pixel"),
+                    size: wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let untextured = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Instant Untextured Bind Group"),
+                    layout: &self.texture_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(
+                                &pixel.create_view(&wgpu::TextureViewDescriptor::default()),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(
+                                &device.create_sampler(&wgpu::SamplerDescriptor::default()),
+                            ),
+                        },
+                    ],
+                });
+                InstantBindings { texels, untextured }
+            })
         }
 
         pub(crate) fn pipeline(&self, depth: PassDepth) -> &FixedPipeline {
@@ -190,10 +210,13 @@ mod pipelines {
         // What a draw needs to stand in for its own pipeline in a pass with a
         // depth buffer or not, once the instant pipeline for it is built.
         pub(crate) fn stand_in(&self, depth: PassDepth) -> Option<InstantStandIn<'_>> {
-            self.pipeline(depth).built().map(|pipeline| InstantStandIn {
-                pipeline,
-                texels: &self.texels,
-                untextured: &self.untextured,
+            self.pipeline(depth).built().map(|pipeline| {
+                let bindings = self.bindings();
+                InstantStandIn {
+                    pipeline,
+                    texels: &bindings.texels,
+                    untextured: &bindings.untextured,
+                }
             })
         }
 

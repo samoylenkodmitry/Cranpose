@@ -4,7 +4,7 @@ use core::ops::Range;
 use crate::{
     api_log,
     command::{encoder::EncodingState, ArcCommand, EncoderStateError},
-    device::{DeviceError, MissingFeatures},
+    device::{Device, DeviceError, MissingFeatures},
     get_lowest_common_denom,
     global::Global,
     hal_label,
@@ -286,13 +286,21 @@ pub(super) fn clear_texture_cmd(
         },
         state.raw_encoder,
         &mut state.tracker.textures,
-        &state.device.alignments,
-        state.device.zero_buffer.as_ref(),
+        state.device,
+        ZeroBufferClear::Deferred,
         state.snatch_guard,
-        state.device.instance_flags,
     )?;
 
     Ok(())
+}
+
+/// Whether `clear_texture` encodes on `PendingWrites` (so any freshly allocated
+/// `zero_buffer` must clear on this encoder immediately) or on a user command
+/// encoder (where `PendingWrites::pre_submit` clears it before submission).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ZeroBufferClear {
+    OnEncoder,
+    Deferred,
 }
 
 /// Encode a texture clear operation.
@@ -307,10 +315,9 @@ pub(crate) fn clear_texture<T: TextureTrackerSetSingle>(
     range: TextureInitRange,
     encoder: &mut dyn hal::DynCommandEncoder,
     texture_tracker: &mut T,
-    alignments: &hal::Alignments,
-    zero_buffer: &dyn hal::DynBuffer,
+    device: &Device,
+    zero_buffer_clear: ZeroBufferClear,
     snatch_guard: &SnatchGuard<'_>,
-    instance_flags: wgt::InstanceFlags,
 ) -> Result<(), ClearError> {
     let dst_raw = dst_texture.try_inner(snatch_guard)?.raw();
 
@@ -359,21 +366,39 @@ pub(crate) fn clear_texture<T: TextureTrackerSetSingle>(
     // Record actual clearing
     let clear_mode = dst_texture.clear_mode.read();
     match *clear_mode {
-        TextureClearMode::BufferCopy => clear_texture_via_buffer_copies(
-            &dst_texture.desc,
-            alignments,
-            zero_buffer,
-            range,
-            encoder,
-            dst_raw,
-        ),
+        TextureClearMode::BufferCopy => {
+            let zero_buffer = device.zero_buffer()?;
+            if zero_buffer_clear == ZeroBufferClear::OnEncoder {
+                device.clear_zero_buffer_on_encoder(encoder);
+            }
+            clear_texture_via_buffer_copies(
+                &dst_texture.desc,
+                &device.alignments,
+                zero_buffer,
+                range,
+                encoder,
+                dst_raw,
+            );
+        }
         TextureClearMode::Surface { .. } => {
             drop(clear_mode);
-            clear_texture_via_render_passes(dst_texture, range, true, encoder, instance_flags)?
+            clear_texture_via_render_passes(
+                dst_texture,
+                range,
+                true,
+                encoder,
+                device.instance_flags,
+            )?
         }
         TextureClearMode::RenderPass { is_color, .. } => {
             drop(clear_mode);
-            clear_texture_via_render_passes(dst_texture, range, is_color, encoder, instance_flags)?
+            clear_texture_via_render_passes(
+                dst_texture,
+                range,
+                is_color,
+                encoder,
+                device.instance_flags,
+            )?
         }
         TextureClearMode::None => {
             return Err(ClearError::NoValidTextureClearMode(

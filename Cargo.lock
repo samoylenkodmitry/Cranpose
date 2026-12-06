@@ -1632,6 +1632,7 @@ dependencies = [
  "log",
  "naga",
  "objc2 0.6.5",
+ "objc2-metal 0.3.2",
  "png",
  "pollster",
  "rustix",
@@ -1823,7 +1824,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu"
-version = "30.0.39"
+version = "30.0.40"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
@@ -1851,7 +1852,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core"
-version = "30.0.35"
+version = "30.0.36"
 dependencies = [
  "arrayvec",
  "bit-set 0.10.0",
@@ -1912,7 +1913,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-hal"
-version = "30.0.31"
+version = "30.0.32"
 dependencies = [
  "android_system_properties",
  "arrayvec",

@@ -189,14 +189,17 @@ impl super::Device {
     /// linking on background threads are left unread instead of blocking the
     /// caller, and counted in [`crate::ProgramLinks::linking`].
     pub fn read_program_links(&self) -> crate::ProgramLinks {
+        if self.shared.unreported_links.load(Ordering::Acquire) == 0 {
+            return crate::ProgramLinks::default();
+        }
+        let gl = &self.shared.context.lock();
         let mut progress = crate::ProgramLinks::default();
-        if self.shared.unread_links.load(Ordering::Acquire) != 0 {
+        if self.shared.unread_links.load(Ordering::Relaxed) != 0 {
             let mode = if self.has_parallel_shader_compile() {
                 LinkReadMode::NonBlocking
             } else {
                 LinkReadMode::Blocking
             };
-            let gl = &self.shared.context.lock();
             for program in self.shared.program_cache.lock().values().flatten() {
                 // SAFETY: the context is current while `gl` holds its lock.
                 match unsafe { program.try_read_link(gl, &self.shared.unread_links, None, mode) } {
@@ -206,8 +209,11 @@ impl super::Device {
                 }
             }
         }
-        if self.shared.completed_links.load(Ordering::Acquire) != 0 {
-            progress.read += self.shared.completed_links.swap(0, Ordering::AcqRel);
+        progress.read += self.shared.completed_links.swap(0, Ordering::Relaxed);
+        if progress.read != 0 {
+            self.shared
+                .unreported_links
+                .fetch_sub(progress.read, Ordering::Release);
         }
         progress
     }
@@ -635,6 +641,7 @@ impl super::Device {
                 };
                 if created.is_ok() {
                     self.shared.unread_links.fetch_add(1, Ordering::Release);
+                    self.shared.unreported_links.fetch_add(1, Ordering::Release);
                 }
                 created
             })
@@ -954,9 +961,10 @@ impl super::PipelineInner {
     }
 
     /// Deletes the program, with its shaders when no command used it.
-    unsafe fn delete(&self, gl: &glow::Context, unread: &AtomicUsize) {
+    unsafe fn delete(&self, gl: &glow::Context, unread: &AtomicUsize, unreported: &AtomicUsize) {
         if let Some(pending) = self.link.lock().pending.take() {
             unread.fetch_sub(1, Ordering::Relaxed);
+            unreported.fetch_sub(1, Ordering::Release);
             unsafe { pending.delete_shaders(gl) };
         }
         unsafe { gl.delete_program(self.program) };
@@ -1970,7 +1978,11 @@ impl crate::Device for super::Device {
                 Ok(ref p) => p.program != pipeline.inner.program,
                 Err(_) => false,
             });
-            unsafe { pipeline.inner.delete(gl, &self.shared.unread_links) };
+            unsafe {
+                pipeline
+                    .inner
+                    .delete(gl, &self.shared.unread_links, &self.shared.unreported_links)
+            };
         }
 
         self.counters.render_pipelines.sub(1);
@@ -2007,7 +2019,11 @@ impl crate::Device for super::Device {
                 Ok(ref p) => p.program != pipeline.inner.program,
                 Err(_) => false,
             });
-            unsafe { pipeline.inner.delete(gl, &self.shared.unread_links) };
+            unsafe {
+                pipeline
+                    .inner
+                    .delete(gl, &self.shared.unread_links, &self.shared.unreported_links)
+            };
         }
 
         self.counters.compute_pipelines.sub(1);

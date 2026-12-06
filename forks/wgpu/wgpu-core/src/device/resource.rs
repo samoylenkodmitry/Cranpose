@@ -62,7 +62,7 @@ use crate::{
 
 use super::{
     queue::Queue, surface_config::validate_surface_configuration, DeviceDescriptor, DeviceError,
-    DeviceLostClosure, UserClosures, ENTRYPOINT_FAILURE_ERROR, ZERO_BUFFER_SIZE,
+    DeviceLostClosure, UserClosures, ENTRYPOINT_FAILURE_ERROR,
 };
 
 #[cfg(supports_64bit_atomics)]
@@ -210,7 +210,12 @@ pub struct Device {
     raw: Box<dyn hal::DynDevice>,
     pub(crate) adapter: Arc<Adapter>,
     pub(crate) queue: OnceCellOrLock<Weak<Queue>>,
-    pub(crate) zero_buffer: ManuallyDrop<Box<dyn hal::DynBuffer>>,
+    /// Lazily allocated 512 KiB zero buffer for texture clears and ray tracing.
+    /// Cleared on `PendingWrites` before the first submission that uses it,
+    /// avoiding the eager 512 KiB GPU allocation on devices that never clear
+    /// uninitialized non-renderable textures.
+    zero_buffer: OnceCellOrLock<Box<dyn hal::DynBuffer>>,
+    zero_buffer_needs_clear: AtomicBool,
     pub(crate) empty_bgl: ManuallyDrop<Box<dyn hal::DynBindGroupLayout>>,
     /// The `label` from the descriptor used to create the resource.
     label: String,
@@ -307,9 +312,7 @@ impl Drop for Device {
     fn drop(&mut self) {
         resource_log!("Drop {}", self.error_ident());
 
-        // SAFETY: We are in the Drop impl and we don't use self.zero_buffer anymore after this
-        // point.
-        let zero_buffer = unsafe { ManuallyDrop::take(&mut self.zero_buffer) };
+        let zero_buffer = self.zero_buffer.take();
         // SAFETY: We are in the Drop impl and we don't use self.empty_bgl anymore after this point.
         let empty_bgl = unsafe { ManuallyDrop::take(&mut self.empty_bgl) };
         // SAFETY: We are in the Drop impl and we don't use
@@ -325,7 +328,9 @@ impl Drop for Device {
             timestamp_normalizer.dispose(self.raw.as_ref());
         }
         unsafe {
-            self.raw.destroy_buffer(zero_buffer);
+            if let Some(zero_buffer) = zero_buffer {
+                self.raw.destroy_buffer(zero_buffer);
+            }
             self.raw.destroy_bind_group_layout(empty_bgl);
             self.raw
                 .destroy_buffer(default_external_texture_params_buffer);
@@ -337,6 +342,69 @@ impl Drop for Device {
 impl Device {
     pub(crate) fn raw(&self) -> &dyn hal::DynDevice {
         self.raw.as_ref()
+    }
+
+    pub(crate) fn zero_buffer(&self) -> Result<&dyn hal::DynBuffer, DeviceError> {
+        if let Some(buffer) = self.zero_buffer.get() {
+            return Ok(buffer.as_ref());
+        }
+        let rt_uses = if self
+            .features
+            .intersects(wgt::Features::EXPERIMENTAL_RAY_QUERY)
+        {
+            wgt::BufferUses::TOP_LEVEL_ACCELERATION_STRUCTURE_INPUT
+        } else {
+            wgt::BufferUses::empty()
+        };
+        let buffer = unsafe {
+            self.raw.create_buffer(&hal::BufferDescriptor {
+                label: hal_label(
+                    Some("(wgpu internal) zero init buffer"),
+                    self.instance_flags,
+                ),
+                size: super::ZERO_BUFFER_SIZE,
+                usage: wgt::BufferUses::COPY_SRC | wgt::BufferUses::COPY_DST | rt_uses,
+                memory_flags: hal::MemoryFlags::empty(),
+            })
+        }
+        .map_err(|e| self.handle_hal_error(e))?;
+        if let Err(duplicate) = self.zero_buffer.set(buffer) {
+            unsafe { self.raw.destroy_buffer(duplicate) };
+        }
+        Ok(self
+            .zero_buffer
+            .get()
+            .expect("zero_buffer initialized")
+            .as_ref())
+    }
+
+    pub(crate) fn zero_buffer_pending_clear(&self) -> bool {
+        self.zero_buffer.get().is_some() && self.zero_buffer_needs_clear.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn clear_zero_buffer_on_encoder(&self, encoder: &mut dyn hal::DynCommandEncoder) {
+        if let Some(zero_buffer) = self.zero_buffer.get() {
+            if self.zero_buffer_needs_clear.swap(false, Ordering::AcqRel) {
+                let zero_buffer = zero_buffer.as_ref();
+                unsafe {
+                    encoder.transition_buffers(&[hal::BufferBarrier {
+                        buffer: zero_buffer,
+                        usage: hal::StateTransition {
+                            from: wgt::BufferUses::empty(),
+                            to: wgt::BufferUses::COPY_DST,
+                        },
+                    }]);
+                    encoder.clear_buffer(zero_buffer, 0..super::ZERO_BUFFER_SIZE);
+                    encoder.transition_buffers(&[hal::BufferBarrier {
+                        buffer: zero_buffer,
+                        usage: hal::StateTransition {
+                            from: wgt::BufferUses::COPY_DST,
+                            to: wgt::BufferUses::COPY_SRC,
+                        },
+                    }]);
+                }
+            }
+        }
     }
     pub(crate) fn require_features(&self, feature: wgt::Features) -> Result<(), MissingFeatures> {
         if self.features.contains(feature) {
@@ -451,26 +519,6 @@ impl Device {
 
         let command_allocator = command::CommandAllocator::new();
 
-        let rt_uses = if desc
-            .required_features
-            .intersects(wgt::Features::EXPERIMENTAL_RAY_QUERY)
-        {
-            wgt::BufferUses::TOP_LEVEL_ACCELERATION_STRUCTURE_INPUT
-        } else {
-            wgt::BufferUses::empty()
-        };
-
-        // Create zeroed buffer used for texture clears (and raytracing if required).
-        let zero_buffer = unsafe {
-            raw_device.create_buffer(&hal::BufferDescriptor {
-                label: hal_label(Some("(wgpu internal) zero init buffer"), instance_flags),
-                size: ZERO_BUFFER_SIZE,
-                usage: wgt::BufferUses::COPY_SRC | wgt::BufferUses::COPY_DST | rt_uses,
-                memory_flags: hal::MemoryFlags::empty(),
-            })
-        }
-        .map_err(DeviceError::from_hal)?;
-
         let empty_bgl = unsafe {
             raw_device.create_bind_group_layout(&hal::BindGroupLayoutDescriptor {
                 label: None,
@@ -521,7 +569,8 @@ impl Device {
             raw: raw_device,
             adapter: adapter.clone(),
             queue: OnceCellOrLock::new(),
-            zero_buffer: ManuallyDrop::new(zero_buffer),
+            zero_buffer: OnceCellOrLock::new(),
+            zero_buffer_needs_clear: AtomicBool::new(true),
             empty_bgl: ManuallyDrop::new(empty_bgl),
             default_external_texture_params_buffer: ManuallyDrop::new(
                 default_external_texture_params_buffer,
@@ -608,18 +657,17 @@ impl Device {
         let params_buffer = self.default_external_texture_params_buffer.as_ref();
         let queue = self.get_queue().unwrap();
         let mut pending_writes = queue.pending_writes.lock();
+        let encoder = pending_writes.activate();
 
         unsafe {
-            pending_writes
-                .command_encoder
-                .transition_buffers(&[hal::BufferBarrier {
-                    buffer: params_buffer,
-                    usage: hal::StateTransition {
-                        from: wgt::BufferUses::MAP_WRITE,
-                        to: wgt::BufferUses::COPY_DST,
-                    },
-                }]);
-            pending_writes.command_encoder.copy_buffer_to_buffer(
+            encoder.transition_buffers(&[hal::BufferBarrier {
+                buffer: params_buffer,
+                usage: hal::StateTransition {
+                    from: wgt::BufferUses::MAP_WRITE,
+                    to: wgt::BufferUses::COPY_DST,
+                },
+            }]);
+            encoder.copy_buffer_to_buffer(
                 staging_buffer.raw(),
                 params_buffer,
                 &[hal::BufferCopy {
@@ -628,17 +676,15 @@ impl Device {
                     size: staging_buffer.size,
                 }],
             );
-            pending_writes.consume(staging_buffer);
-            pending_writes
-                .command_encoder
-                .transition_buffers(&[hal::BufferBarrier {
-                    buffer: params_buffer,
-                    usage: hal::StateTransition {
-                        from: wgt::BufferUses::COPY_DST,
-                        to: wgt::BufferUses::UNIFORM,
-                    },
-                }]);
+            encoder.transition_buffers(&[hal::BufferBarrier {
+                buffer: params_buffer,
+                usage: hal::StateTransition {
+                    from: wgt::BufferUses::COPY_DST,
+                    to: wgt::BufferUses::UNIFORM,
+                },
+            }]);
         }
+        pending_writes.consume(staging_buffer);
 
         Ok(())
     }

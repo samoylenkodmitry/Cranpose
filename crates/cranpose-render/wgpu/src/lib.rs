@@ -62,6 +62,8 @@ mod pipeline_compiler;
 /// The file holding compiled pipelines and first-screen records between launches.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pipeline_disk_cache;
+#[cfg(not(target_arch = "wasm32"))]
+mod pipeline_persist;
 mod pipeline_recorder;
 mod pipeline_records;
 /// Registration of build-time precompiled runtime shader variants.

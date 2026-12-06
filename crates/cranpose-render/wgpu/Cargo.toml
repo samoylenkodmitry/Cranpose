@@ -156,6 +156,10 @@ naga = { version = "30.0.2", features = ["wgsl-in", "glsl-out"] }
 # The host GL context test makes an EGL context of its own.
 khronos-egl = { version = "6", features = ["dynamic"] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# Queries `MTLDevice::currentAllocatedSize` in safe Rust for the empty-launch test.
+objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLDevice"] }
+
 [build-dependencies]
 cranpose-gl-templates = { workspace = true, optional = true }
 cranpose-shader-precompile = { workspace = true }
