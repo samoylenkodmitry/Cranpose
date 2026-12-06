@@ -651,6 +651,7 @@ objc2-app-kit = { version = "0.3", default-features = false, optional = true, fe
     "NSMenu",
     "NSMenuItem",
     "NSResponder",
+    "NSRunningApplication",
     "NSView",
     "NSWindow",
 ] }

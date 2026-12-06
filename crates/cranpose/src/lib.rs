@@ -770,6 +770,8 @@ pub use desktop::menus::robot_press_global_shortcut;
 pub use desktop::menus::{
     CheckItem, KeyShortcut, Menu, MenuBar, MenuEntry, MenuItem, Tray, TraySpec, WindowMenuBar,
 };
+#[cfg(all(feature = "desktop-shell", feature = "renderer-wgpu"))]
+pub use desktop::set_application_presence;
 /// The raw window handle traits a [`DesktopWindow`] implements, at the
 /// version the shell uses.
 #[cfg(all(feature = "desktop-shell", feature = "renderer-wgpu"))]
