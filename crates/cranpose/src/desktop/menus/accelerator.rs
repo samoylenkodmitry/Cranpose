@@ -31,7 +31,7 @@ pub(super) fn accelerator_modifiers(modifiers: Modifiers) -> AcceleratorModifier
 }
 
 /// The native key of each key a menu shortcut can take.
-const KEY_CODES: [(Key, Code); 73] = [
+const KEY_CODES: [(Key, Code); 86] = [
     (Key::A, Code::KeyA),
     (Key::B, Code::KeyB),
     (Key::C, Code::KeyC),
@@ -80,6 +80,19 @@ const KEY_CODES: [(Key, Code); 73] = [
     (Key::F10, Code::F10),
     (Key::F11, Code::F11),
     (Key::F12, Code::F12),
+    (Key::F13, Code::F13),
+    (Key::F14, Code::F14),
+    (Key::F15, Code::F15),
+    (Key::F16, Code::F16),
+    (Key::F17, Code::F17),
+    (Key::F18, Code::F18),
+    (Key::F19, Code::F19),
+    (Key::F20, Code::F20),
+    (Key::F21, Code::F21),
+    (Key::F22, Code::F22),
+    (Key::F23, Code::F23),
+    (Key::F24, Code::F24),
+    (Key::PrintScreen, Code::PrintScreen),
     (Key::DirectionUp, Code::ArrowUp),
     (Key::DirectionDown, Code::ArrowDown),
     (Key::DirectionLeft, Code::ArrowLeft),

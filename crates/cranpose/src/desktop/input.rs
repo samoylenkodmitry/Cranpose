@@ -26,7 +26,7 @@ pub(crate) fn dispatch_keyboard_input<R>(
     surface.on_key_event(&key_event);
 }
 
-const NAMED_KEYS: [(NamedKey, Key); 45] = [
+const NAMED_KEYS: [(NamedKey, Key); 58] = [
     (NamedKey::ArrowUp, Key::DirectionUp),
     (NamedKey::ArrowDown, Key::DirectionDown),
     (NamedKey::ArrowLeft, Key::DirectionLeft),
@@ -52,6 +52,19 @@ const NAMED_KEYS: [(NamedKey, Key); 45] = [
     (NamedKey::F10, Key::F10),
     (NamedKey::F11, Key::F11),
     (NamedKey::F12, Key::F12),
+    (NamedKey::F13, Key::F13),
+    (NamedKey::F14, Key::F14),
+    (NamedKey::F15, Key::F15),
+    (NamedKey::F16, Key::F16),
+    (NamedKey::F17, Key::F17),
+    (NamedKey::F18, Key::F18),
+    (NamedKey::F19, Key::F19),
+    (NamedKey::F20, Key::F20),
+    (NamedKey::F21, Key::F21),
+    (NamedKey::F22, Key::F22),
+    (NamedKey::F23, Key::F23),
+    (NamedKey::F24, Key::F24),
+    (NamedKey::PrintScreen, Key::PrintScreen),
     (NamedKey::ContextMenu, Key::Menu),
     (NamedKey::BrowserSearch, Key::Search),
     (NamedKey::MediaPlay, Key::MediaPlay),

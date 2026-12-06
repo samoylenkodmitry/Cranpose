@@ -39,3 +39,21 @@ fn letters_keep_their_physical_position() {
         Key::DirectionLeft
     );
 }
+
+#[test]
+fn the_keys_past_f12_and_print_screen_reach_the_app() {
+    for (physical, named, expected) in [
+        (KeyCode::F13, NamedKey::F13, Key::F13),
+        (KeyCode::F24, NamedKey::F24, Key::F24),
+        (
+            KeyCode::PrintScreen,
+            NamedKey::PrintScreen,
+            Key::PrintScreen,
+        ),
+    ] {
+        assert_eq!(
+            app_key(PhysicalKey::Code(physical), &LogicalKey::Named(named)),
+            expected
+        );
+    }
+}
