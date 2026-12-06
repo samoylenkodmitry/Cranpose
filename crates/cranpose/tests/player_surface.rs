@@ -572,13 +572,16 @@ fn a_surface_tone_maps_10bit_hdr_pq_and_hlg_streams() {
     reason = "waits for the hardware decoder thread to deliver reordered B-frames"
 )]
 fn a_surface_presents_b_frame_streams_in_presentation_order() {
-    let config = DecoderConfig::new(
+    let mut config = DecoderConfig::new(
         VideoCodec::H264,
         160,
         96,
         DecoderOutput::Frames { depth: 16 },
     )
     .with_order(DecodeOrder::Presentation);
+    // The test feeds every unit before it draws, from its own thread: it waits
+    // for a decoder that a loaded host slows past the 30 ms default.
+    config.input_wait = Duration::from_secs(5);
     let mut decoder = VideoDecoder::new(config).expect("B-frame decoder");
     let units = split_access_units(VideoCodec::H264, BFRAMES_H264);
     let shown_order = Rc::new(RefCell::new(Vec::new()));
