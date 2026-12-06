@@ -50,6 +50,10 @@ impl CommandBufferTextureMemoryActions {
         &self.init_actions
     }
 
+    pub(crate) fn discards(&self) -> &[TextureSurfaceDiscard] {
+        &self.discards
+    }
+
     pub(crate) fn drain_init_actions(&mut self) -> Drain<'_, TextureInitTrackerAction> {
         self.init_actions.drain(..)
     }
@@ -167,47 +171,114 @@ fn is_buffer_copy_init(action: &TextureInitTrackerAction) -> bool {
         && matches!(*action.texture.clear_mode.read(), TextureClearMode::BufferCopy)
 }
 
+enum PreflightEvent<'a> {
+    Init(&'a TextureInitTrackerAction),
+    Discard(&'a TextureSurfaceDiscard),
+}
+
+enum OwnedPreflightEvent {
+    Init(TextureInitTrackerAction),
+    Discard(TextureSurfaceDiscard),
+}
+
+impl OwnedPreflightEvent {
+    fn as_ref(&self) -> PreflightEvent<'_> {
+        match self {
+            Self::Init(action) => PreflightEvent::Init(action),
+            Self::Discard(discard) => PreflightEvent::Discard(discard),
+        }
+    }
+}
+
 #[cold]
-fn actions_need_zero_buffer<'a>(
-    actions: impl Iterator<Item = &'a TextureInitTrackerAction> + Clone,
+fn subresource_needs_zero_buffer<'a>(
+    status: &TextureInitTracker,
+    texture: &Arc<Texture>,
+    mip: u32,
+    layer_range: Range<u32>,
+    prev_rev: impl Iterator<Item = PreflightEvent<'a>> + Clone,
 ) -> bool {
-    for (idx, action) in actions.clone().enumerate() {
-        if !is_buffer_copy_init(action) {
+    let mut cursor = layer_range.start;
+    while cursor < layer_range.end {
+        let mut limit = layer_range.end;
+        let mut covered_end = None;
+        for prev in prev_rev.clone() {
+            match prev {
+                PreflightEvent::Discard(discard)
+                    if discard.texture.is_equal(texture) && discard.mip_level == mip =>
+                {
+                    if discard.layer == cursor {
+                        return true;
+                    }
+                    if discard.layer > cursor && discard.layer < limit {
+                        limit = discard.layer;
+                    }
+                }
+                PreflightEvent::Init(action)
+                    if action.texture.is_equal(texture)
+                        && action.range.mip_range.contains(&mip)
+                        && action.range.layer_range.contains(&cursor) =>
+                {
+                    covered_end = Some(action.range.layer_range.end.min(limit));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if let Some(end) = covered_end {
+            cursor = end;
             continue;
         }
-        let status = action.texture.initialization_status.read();
-        for mip in action.range.mip_range.clone() {
-            let mut cursor = action.range.layer_range.start;
-            while cursor < action.range.layer_range.end {
-                let Some(uninit) = status.mips[mip as usize]
-                    .check(cursor..action.range.layer_range.end)
-                else {
-                    break;
-                };
-                if let Some(cover_end) = actions
-                    .clone()
-                    .take(idx)
-                    .filter(|prev| {
-                        prev.texture.is_equal(&action.texture)
-                            && prev.range.mip_range.contains(&mip)
-                            && prev.range.layer_range.contains(&uninit.start)
-                    })
-                    .map(|prev| prev.range.layer_range.end)
-                    .max()
-                {
-                    cursor = cover_end;
-                } else {
-                    return true;
-                }
-            }
+        match status.mips[mip as usize].check(cursor..limit) {
+            Some(uninit) if uninit.start == cursor => return true,
+            Some(uninit) => cursor = uninit.start,
+            None => cursor = limit,
         }
     }
     false
 }
 
-fn for_each_finished_init_actions(
+#[cold]
+fn action_needs_zero_buffer<'a>(
+    action: &TextureInitTrackerAction,
+    prev_rev: impl Iterator<Item = PreflightEvent<'a>> + Clone,
+) -> bool {
+    if !is_buffer_copy_init(action) {
+        return false;
+    }
+    let status = action.texture.initialization_status.read();
+    action.range.mip_range.clone().any(|mip| {
+        subresource_needs_zero_buffer(
+            &status,
+            &action.texture,
+            mip,
+            action.range.layer_range.clone(),
+            prev_rev.clone(),
+        )
+    })
+}
+
+#[cold]
+fn actions_need_zero_buffer(actions: &[TextureInitTrackerAction]) -> bool {
+    actions.iter().enumerate().any(|(idx, action)| {
+        action_needs_zero_buffer(action, actions[..idx].iter().rev().map(PreflightEvent::Init))
+    })
+}
+
+#[cold]
+fn events_need_zero_buffer(events: &[OwnedPreflightEvent]) -> bool {
+    events.iter().enumerate().any(|(idx, event)| match event {
+        OwnedPreflightEvent::Init(action) => action_needs_zero_buffer(
+            action,
+            events[..idx].iter().rev().map(OwnedPreflightEvent::as_ref),
+        ),
+        OwnedPreflightEvent::Discard(_) => false,
+    })
+}
+
+fn for_each_finished_memory_actions(
     command_buffers: &[Arc<CommandBuffer>],
-    mut visit: impl FnMut(&[TextureInitTrackerAction]) -> bool,
+    mut visit: impl FnMut(&CommandBufferTextureMemoryActions) -> bool,
 ) {
     for (index, cb) in command_buffers.iter().enumerate() {
         if command_buffers[..index]
@@ -219,7 +290,7 @@ fn for_each_finished_init_actions(
         let CommandEncoderStatus::Finished(data) = &*cb.data.lock() else {
             break;
         };
-        if !visit(data.texture_memory_actions.init_actions()) {
+        if !visit(&data.texture_memory_actions) {
             break;
         }
     }
@@ -235,8 +306,8 @@ pub(crate) fn ensure_zero_buffer_for_submission(
         return Ok(());
     }
     let mut may_need = false;
-    for_each_finished_init_actions(command_buffers, |actions| {
-        if actions.iter().any(is_buffer_copy_init) {
+    for_each_finished_memory_actions(command_buffers, |memory_actions| {
+        if memory_actions.init_actions().iter().any(is_buffer_copy_init) {
             may_need = true;
             return false;
         }
@@ -246,11 +317,24 @@ pub(crate) fn ensure_zero_buffer_for_submission(
         return Ok(());
     }
     let mut combined = Vec::new();
-    for_each_finished_init_actions(command_buffers, |actions| {
-        combined.extend(actions.iter().cloned());
+    for_each_finished_memory_actions(command_buffers, |memory_actions| {
+        combined.extend(
+            memory_actions
+                .init_actions()
+                .iter()
+                .cloned()
+                .map(OwnedPreflightEvent::Init),
+        );
+        combined.extend(
+            memory_actions
+                .discards()
+                .iter()
+                .cloned()
+                .map(OwnedPreflightEvent::Discard),
+        );
         true
     });
-    if actions_need_zero_buffer(combined.iter()) {
+    if events_need_zero_buffer(&combined) {
         let _ = device.zero_buffer()?;
     }
     Ok(())
@@ -311,10 +395,7 @@ impl BakedCommands {
     #[inline]
     pub(crate) fn ensure_zero_buffer(&self, device: &Device) -> Result<(), DeviceError> {
         let actions = self.texture_memory_actions.init_actions();
-        if !device.has_zero_buffer()
-            && !actions.is_empty()
-            && actions_need_zero_buffer(actions.iter())
-        {
+        if !device.has_zero_buffer() && !actions.is_empty() && actions_need_zero_buffer(actions) {
             let _ = device.zero_buffer()?;
         }
         Ok(())

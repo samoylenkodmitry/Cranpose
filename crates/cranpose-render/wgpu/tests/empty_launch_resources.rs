@@ -234,10 +234,14 @@ fn failed_worker_spawn_builds_queued_pipelines_and_recovers_when_spawning_resume
         "pipeline queued during failed worker spawn must still build and render (got {center:?})"
     );
 
-    // Once thread spawning succeeds again, a fresh shader compiles off-frame.
+    // Once thread spawning succeeds again, a fresh renderer starts its first
+    // worker off-frame and compiles the new shader on that background thread.
+    drop(renderer);
     drop(guard);
     support::wait_for_background_compiler_idle();
     let off_frame_before = pipelines_created_off_frame();
+    let mut recovered =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
     let second_shader = RuntimeShader::new(&format!(
         "{RUNTIME_SHADER_PRELUDE_WGSL}
          // spawn-fail-2-{}
@@ -248,8 +252,8 @@ fn failed_worker_spawn_builds_queued_pipelines_and_recovers_when_spawning_resume
     ));
     let second_page =
         crate::offscreen_shader_layers::page(&second_shader, CompositingStrategy::Offscreen, 0.5);
-    let second_frame = support::capture_graph_settled(&mut renderer, &second_page, 64, 64);
-    drop(renderer);
+    let second_frame = support::capture_graph_settled(&mut recovered, &second_page, 64, 64);
+    drop(recovered);
     let center2: [u8; 4] = second_frame.pixels[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4]
         .try_into()
         .expect("rgba pixel");
@@ -266,7 +270,7 @@ fn failed_worker_spawn_builds_queued_pipelines_and_recovers_when_spawning_resume
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[test]
-fn worker_spawn_failure_keeps_compiles_off_render_thread_when_spawner_is_running() {
+fn worker_spawn_failure_keeps_compiles_off_render_thread_when_first_worker_is_running() {
     use cranpose_render_wgpu::{
         WorkerSpawnFailureGuard, background_compiles_in_flight, pipelines_created,
         pipelines_created_off_frame,
@@ -274,8 +278,8 @@ fn worker_spawn_failure_keeps_compiles_off_render_thread_when_spawner_is_running
     use cranpose_ui_graphics::{CompositingStrategy, RUNTIME_SHADER_PRELUDE_WGSL, RuntimeShader};
 
     let _lock = support::gpu_test_lock();
-    // Create the renderer before injecting worker spawn failures so the off-frame
-    // spawner thread starts during initialization as on a normal launch.
+    // Create the renderer before injecting worker spawn failures so the first
+    // compiler worker starts off-frame on the initial warm-up job.
     let mut renderer =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
     support::wait_for_background_compiler_idle();
@@ -285,7 +289,7 @@ fn worker_spawn_failure_keeps_compiles_off_render_thread_when_spawner_is_running
     let off_frame_before = pipelines_created_off_frame();
     let shader = RuntimeShader::new(&format!(
         "{RUNTIME_SHADER_PRELUDE_WGSL}
-         // spawner-fallback-{}
+         // first-worker-fallback-{}
          @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
              return vec4<f32>(1.0, 0.5, 0.0, 1.0);
          }}",
@@ -300,11 +304,11 @@ fn worker_spawn_failure_keeps_compiles_off_render_thread_when_spawner_is_running
     assert_eq!(
         pipelines_created(),
         inline_before,
-        "shader queued while spawner is alive must not compile on the render thread"
+        "shader queued while the first worker is alive must not compile on the render thread"
     );
     assert!(
         pipelines_created_off_frame() > off_frame_before,
-        "off-frame spawner must drain queued compiles when worker thread creation fails"
+        "first worker must drain queued compiles off-frame when further thread creation fails"
     );
     let center: [u8; 4] = settled.pixels[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4]
         .try_into()
