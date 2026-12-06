@@ -125,6 +125,24 @@ impl FramePacket {
                 .as_ref()
                 .is_some_and(|overlay| overlay.contains_backdrop())
     }
+
+    // Whether any layer, overlay, or shadow draw in the packet renders text.
+    pub(crate) fn contains_text(&self) -> bool {
+        layer_contains_text(&self.root) || self.overlay.as_deref().is_some_and(layer_contains_text)
+    }
+}
+
+fn layer_contains_text(layer: &LayerScene) -> bool {
+    !layer.scene.texts.is_empty()
+        || layer
+            .scene
+            .shadow_draws
+            .iter()
+            .any(|shadow| !shadow.texts.is_empty())
+        || layer
+            .children
+            .iter()
+            .any(|child| layer_contains_text(&child.content))
 }
 
 // How a frame's scene moved since the frame before, which on WebGL decides

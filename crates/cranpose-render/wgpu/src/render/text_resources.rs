@@ -101,10 +101,12 @@ impl TextResources {
         self.glyph_atlas.generation()
     }
 
-    /// Opens a frame for text runs: runs no frame drew for
-    /// [`TEXT_GLYPH_GPU_RUN_IDLE_FRAMES`] leave the GPU cache and those no
-    /// frame drew for [`TEXT_GLYPH_RUN_IDLE_FRAMES`] the CPU cache, and the
-    /// arena takes back the quads dropped retained runs held.
+    pub(crate) fn begin_frame(&mut self, packet: &crate::frame_packet::FramePacket) {
+        if self.glyph_atlas.prepare_for_frame(packet) {
+            self.begin_text_glyph_run_frame();
+        }
+    }
+
     pub(super) fn begin_text_glyph_run_frame(&mut self) {
         self.glyph_run_frame += 1;
         let frame = self.glyph_run_frame;

@@ -3,6 +3,7 @@ use std::{hash::Hash, rc::Rc};
 use cranpose_core::collections::bounded_lru::BoundedLruCache;
 use cranpose_render_common::{
     glyph_mask::{GlyphMask, GlyphMaskKey},
+    scene_store::SceneVersion,
     text_atlas::AtlasGlyph,
     text_mask_gamma::TextLuminance,
 };
@@ -195,6 +196,7 @@ pub(super) struct TextGlyphAtlas {
     nearest_sampler: wgpu::Sampler,
     linear_sampler: wgpu::Sampler,
     gpu: Option<AtlasGpu>,
+    empty_text_scene: Option<SceneVersion>,
     entries: BoundedLruCache<GlyphAtlasSlotKey, GlyphAtlasEntry>,
     generation: u64,
     size: u32,
@@ -229,6 +231,7 @@ impl TextGlyphAtlas {
             nearest_sampler: samplers.nearest.clone(),
             linear_sampler: samplers.linear.clone(),
             gpu: None,
+            empty_text_scene: None,
             entries: BoundedLruCache::with_capacity_at_least_one(MAX_TEXT_GLYPH_ATLAS_ITEMS),
             generation: 0,
             size,
@@ -254,9 +257,34 @@ impl TextGlyphAtlas {
         }
     }
 
+    #[inline]
+    pub(super) fn prepare_for_frame(&mut self, packet: &crate::frame_packet::FramePacket) -> bool {
+        if self.gpu.is_some() {
+            return true;
+        }
+        self.prepare_for_frame_cold(packet)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn prepare_for_frame_cold(&mut self, packet: &crate::frame_packet::FramePacket) -> bool {
+        if self.empty_text_scene == Some(packet.scene_update) && packet.overlay.is_none() {
+            return false;
+        }
+        if !packet.contains_text() {
+            if packet.culled.is_none() && packet.overlay.is_none() {
+                self.empty_text_scene = Some(packet.scene_update);
+            }
+            return false;
+        }
+        self.prepare();
+        true
+    }
+
     // Allocates the atlas texture and sampling bind groups ahead of drawing.
     // Callers prepare the atlas when a recorded first screen includes text or
-    // before placing glyphs for a frame, keeping `bind_group` strictly read-only.
+    // during frame setup before rendering any packet containing text, keeping
+    // glyph placement, upload, and binding free of GPU texture creation.
     pub(crate) fn prepare(&mut self) {
         if self.gpu.is_some() {
             return;
@@ -317,6 +345,7 @@ impl TextGlyphAtlas {
         let grown = next_glyph_atlas_size(self.size, self.max_size);
         let mut next = Self::new(device, image_layout, samplers, grown);
         next.generation = generation;
+        next.prepare();
         *self = next;
     }
 
@@ -402,8 +431,11 @@ impl TextGlyphAtlas {
 
         let width = u32::try_from(mask.width).ok()?;
         let height = u32::try_from(mask.height).ok()?;
+        assert!(
+            self.gpu.is_some(),
+            "glyph atlas must be prepared before placing glyphs"
+        );
         let entry = self.allocate(width, height)?;
-        self.prepare();
         let correction = key.luminance.correction();
         self.pending_coverage.extend(
             mask.alpha
@@ -429,7 +461,6 @@ impl TextGlyphAtlas {
         if self.pending.is_empty() {
             return;
         }
-        self.prepare();
         let texture = &self
             .gpu
             .as_ref()

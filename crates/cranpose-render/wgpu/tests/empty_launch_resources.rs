@@ -263,3 +263,249 @@ fn failed_worker_spawn_builds_queued_pipelines_and_recovers_when_spawning_resume
         "compiler must resume spawning background threads once thread creation succeeds"
     );
 }
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn worker_spawn_failure_keeps_compiles_off_render_thread_when_spawner_is_running() {
+    use cranpose_render_wgpu::{
+        WorkerSpawnFailureGuard, background_compiles_in_flight, pipelines_created,
+        pipelines_created_off_frame,
+    };
+    use cranpose_ui_graphics::{CompositingStrategy, RUNTIME_SHADER_PRELUDE_WGSL, RuntimeShader};
+
+    let _lock = support::gpu_test_lock();
+    // Create the renderer before injecting worker spawn failures so the off-frame
+    // spawner thread starts during initialization as on a normal launch.
+    let mut renderer =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    support::wait_for_background_compiler_idle();
+
+    let guard = WorkerSpawnFailureGuard::install();
+    let inline_before = pipelines_created();
+    let off_frame_before = pipelines_created_off_frame();
+    let shader = RuntimeShader::new(&format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}
+         // spawner-fallback-{}
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+             return vec4<f32>(1.0, 0.5, 0.0, 1.0);
+         }}",
+        std::process::id()
+    ));
+    let page = crate::offscreen_shader_layers::page(&shader, CompositingStrategy::Offscreen, 0.5);
+    let settled = support::capture_graph_settled(&mut renderer, &page, 64, 64);
+    drop(guard);
+    drop(renderer);
+
+    assert_eq!(background_compiles_in_flight(), 0);
+    assert_eq!(
+        pipelines_created(),
+        inline_before,
+        "shader queued while spawner is alive must not compile on the render thread"
+    );
+    assert!(
+        pipelines_created_off_frame() > off_frame_before,
+        "off-frame spawner must drain queued compiles when worker thread creation fails"
+    );
+    let center: [u8; 4] = settled.pixels[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4]
+        .try_into()
+        .expect("rgba pixel");
+    assert_eq!(center[0], 255);
+    assert!(center[1].abs_diff(128) <= 2, "got {center:?}");
+    assert_eq!(center[2], 0);
+    assert_eq!(center[3], 255);
+}
+
+fn sampler_comparison_page(
+    size: u32,
+    transform: ProjectiveTransform,
+    layer: GraphicsLayer,
+) -> LayerNode {
+    let frame = Rect::from_size(Size::new(size as f32, size as f32));
+    let child_bounds = Rect::from_size(Size::new(64.0, 32.0));
+    let text = support::text_node(
+        41,
+        "HIHI",
+        Rect {
+            x: 4.0,
+            y: 4.0,
+            width: 56.0,
+            height: 24.0,
+        },
+        18.0,
+    );
+    let child = shared_test_support::layer_node(child_bounds, transform, layer, vec![text]);
+    shared_test_support::layer_node(
+        frame,
+        ProjectiveTransform::identity(),
+        GraphicsLayer::default(),
+        vec![
+            support::solid_rect(frame, Color::BLACK),
+            cranpose_render_common::graph::RenderNode::Layer(Box::new(child)),
+        ],
+    )
+}
+
+fn turned_coverage_stats(in_place: &[u8], offscreen: &[u8]) -> (usize, f64, usize, usize) {
+    let mut lit_pixels = 0usize;
+    let mut sum_diff = 0u64;
+    let mut in_place_mid = 0usize;
+    let mut offscreen_mid = 0usize;
+    for (lhs, rhs) in in_place
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(offscreen.as_chunks::<4>().0.iter())
+    {
+        if lhs[0] > 0 || rhs[0] > 0 {
+            lit_pixels += 1;
+            sum_diff += u64::from(lhs[0].abs_diff(rhs[0]));
+        }
+        if (16..=239).contains(&lhs[0]) {
+            in_place_mid += 1;
+        }
+        if (16..=239).contains(&rhs[0]) {
+            offscreen_mid += 1;
+        }
+    }
+    let mean_diff = sum_diff as f64 / lit_pixels.max(1) as f64;
+    (lit_pixels, mean_diff, in_place_mid, offscreen_mid)
+}
+
+#[test]
+fn glyph_atlas_samples_nearest_when_unturned_and_linear_when_turned() {
+    let Ok(mut renderer) = support::headless_renderer() else {
+        return;
+    };
+    let size = 96u32;
+    let unturned_whole = support::capture_graph(
+        &mut renderer,
+        &sampler_comparison_page(
+            size,
+            ProjectiveTransform::translation(12.0, 24.0),
+            GraphicsLayer::default(),
+        ),
+        size,
+        size,
+    );
+    let unturned_subpx = support::capture_graph(
+        &mut renderer,
+        &sampler_comparison_page(
+            size,
+            ProjectiveTransform::translation(12.45, 24.45),
+            GraphicsLayer::default(),
+        ),
+        size,
+        size,
+    );
+    assert!(
+        support::distinct_colors(&unturned_whole.pixels) > 1,
+        "unturned text must draw visible pixels"
+    );
+    assert_eq!(
+        unturned_whole.pixels, unturned_subpx.pixels,
+        "unturned glyph quads must use nearest sampling without subpixel blur"
+    );
+
+    // Compare an in-place 23-degree turned text layer (sampled directly through
+    // the glyph atlas's filtered bind group) against the same text composited
+    // from an offscreen surface with linear filtering. Swapping nearest into the
+    // turned glyph binding creates staircase aliasing (mean ~35 vs ~12 and far
+    // fewer intermediate coverage levels).
+    let (sin, cos) = 23f32.to_radians().sin_cos();
+    let turned_transform = ProjectiveTransform::from_homogeneous([
+        [cos, -sin, 28.0],
+        [sin, cos, 20.0],
+        [0.0, 0.0, 1.0],
+    ]);
+    let turned_layer = |strategy| GraphicsLayer {
+        rotation_z: 23.0,
+        compositing_strategy: strategy,
+        ..Default::default()
+    };
+    let in_place_turned = support::capture_graph(
+        &mut renderer,
+        &sampler_comparison_page(
+            size,
+            turned_transform,
+            turned_layer(cranpose_ui_graphics::CompositingStrategy::Auto),
+        ),
+        size,
+        size,
+    );
+    let offscreen_turned = support::capture_graph(
+        &mut renderer,
+        &sampler_comparison_page(
+            size,
+            turned_transform,
+            turned_layer(cranpose_ui_graphics::CompositingStrategy::Offscreen),
+        ),
+        size,
+        size,
+    );
+    assert!(support::distinct_colors(&in_place_turned.pixels) > 4);
+    assert_eq!(
+        in_place_turned
+            .stats
+            .expect("frame stats recorded")
+            .offscreen_acquires,
+        0,
+        "turned text must draw in place via the glyph atlas sampler"
+    );
+    assert!(
+        offscreen_turned
+            .stats
+            .expect("frame stats recorded")
+            .offscreen_acquires
+            >= 1,
+        "reference turned text must render through an offscreen surface"
+    );
+    let (lit_pixels, mean_diff, in_place_mid, offscreen_mid) =
+        turned_coverage_stats(&in_place_turned.pixels, &offscreen_turned.pixels);
+    assert!(lit_pixels > 0, "turned text must light pixels");
+    assert!(
+        mean_diff <= 20.0,
+        "turned in-place glyph quads must match linear-filtered offscreen text (mean diff {mean_diff:.2} across {lit_pixels} lit pixels)"
+    );
+    assert!(
+        in_place_mid * 100 >= offscreen_mid * 75,
+        "turned in-place glyph quads must preserve linear anti-aliased coverage ({in_place_mid} mid-gray pixels vs {offscreen_mid} offscreen)"
+    );
+}
+
+#[test]
+fn cold_text_inside_child_layer_prepares_atlas_before_drawing() {
+    let Ok(mut renderer) = support::headless_renderer() else {
+        return;
+    };
+    let frame = Rect::from_size(Size::new(WIDTH as f32, HEIGHT as f32));
+    let child = shared_test_support::layer_node(
+        frame,
+        ProjectiveTransform::translation(4.0, 2.0),
+        GraphicsLayer::default(),
+        vec![support::text_node(
+            51,
+            "Cold",
+            Rect {
+                x: 8.0,
+                y: 8.0,
+                width: 120.0,
+                height: 24.0,
+            },
+            16.0,
+        )],
+    );
+    let page = shared_test_support::layer_node(
+        frame,
+        ProjectiveTransform::identity(),
+        GraphicsLayer::default(),
+        vec![
+            support::solid_rect(frame, Color::BLACK),
+            cranpose_render_common::graph::RenderNode::Layer(Box::new(child)),
+        ],
+    );
+    let captured = support::capture_graph(&mut renderer, &page, WIDTH, HEIGHT);
+    assert!(
+        support::distinct_colors(&captured.pixels) > 2,
+        "cold text inside a child layer must prepare the glyph atlas ahead of drawing"
+    );
+}

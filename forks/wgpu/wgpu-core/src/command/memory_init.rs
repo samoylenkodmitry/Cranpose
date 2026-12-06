@@ -9,13 +9,19 @@ use hashbrown::hash_map::Entry;
 use crate::{
     device::{Device, DeviceError},
     init_tracker::*,
-    resource::{DestroyedResourceError, ParentDevice, RawResourceAccess, Texture, Trackable},
+    resource::{
+        DestroyedResourceError, ParentDevice, RawResourceAccess, Texture, TextureClearMode,
+        Trackable,
+    },
     snatch::SnatchGuard,
     track::{DeviceTracker, TextureTracker},
     FastHashMap,
 };
 
-use super::{clear_texture, BakedCommands, ClearError};
+use super::{
+    clear_texture, ensure_zero_buffer_for_texture, BakedCommands, ClearError, CommandBuffer,
+    CommandEncoderStatus,
+};
 
 /// Surface that was discarded by `StoreOp::Discard` of a preceding renderpass.
 /// Any read access to this surface needs to be preceded by a texture initialization.
@@ -40,8 +46,24 @@ pub(crate) struct CommandBufferTextureMemoryActions {
 }
 
 impl CommandBufferTextureMemoryActions {
+    pub(crate) fn init_actions(&self) -> &[TextureInitTrackerAction] {
+        &self.init_actions
+    }
+
     pub(crate) fn drain_init_actions(&mut self) -> Drain<'_, TextureInitTrackerAction> {
         self.init_actions.drain(..)
+    }
+
+    pub(crate) fn has_discard_overlap(
+        &self,
+        texture: &Arc<Texture>,
+        range: &TextureInitRange,
+    ) -> bool {
+        self.discards.iter().any(|discarded| {
+            discarded.texture.is_equal(texture)
+                && range.layer_range.contains(&discarded.layer)
+                && range.mip_range.contains(&discarded.mip_level)
+        })
     }
 
     pub(crate) fn discard(&mut self, discard: TextureSurfaceDiscard) {
@@ -140,7 +162,105 @@ pub(crate) fn should_fail_zero_buffer_alloc() -> bool {
     FAIL_ZERO_BUFFER_ALLOC.load(core::sync::atomic::Ordering::Acquire)
 }
 
-#[cfg(all(test, feature = "noop", feature = "wgsl"))]
+fn is_buffer_copy_init(action: &TextureInitTrackerAction) -> bool {
+    matches!(action.kind, MemoryInitKind::NeedsInitializedMemory)
+        && matches!(*action.texture.clear_mode.read(), TextureClearMode::BufferCopy)
+}
+
+#[cold]
+fn actions_need_zero_buffer<'a>(
+    actions: impl Iterator<Item = &'a TextureInitTrackerAction> + Clone,
+) -> bool {
+    for (idx, action) in actions.clone().enumerate() {
+        if !is_buffer_copy_init(action) {
+            continue;
+        }
+        let status = action.texture.initialization_status.read();
+        for mip in action.range.mip_range.clone() {
+            let mut cursor = action.range.layer_range.start;
+            while cursor < action.range.layer_range.end {
+                let Some(uninit) = status.mips[mip as usize]
+                    .check(cursor..action.range.layer_range.end)
+                else {
+                    break;
+                };
+                if let Some(cover_end) = actions
+                    .clone()
+                    .take(idx)
+                    .filter(|prev| {
+                        prev.texture.is_equal(&action.texture)
+                            && prev.range.mip_range.contains(&mip)
+                            && prev.range.layer_range.contains(&uninit.start)
+                    })
+                    .map(|prev| prev.range.layer_range.end)
+                    .max()
+                {
+                    cursor = cover_end;
+                } else {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn for_each_finished_init_actions(
+    command_buffers: &[Arc<CommandBuffer>],
+    mut visit: impl FnMut(&[TextureInitTrackerAction]) -> bool,
+) {
+    for (index, cb) in command_buffers.iter().enumerate() {
+        if command_buffers[..index]
+            .iter()
+            .any(|prev| Arc::ptr_eq(prev, cb))
+        {
+            break;
+        }
+        let CommandEncoderStatus::Finished(data) = &*cb.data.lock() else {
+            break;
+        };
+        if !visit(data.texture_memory_actions.init_actions()) {
+            break;
+        }
+    }
+}
+
+// Ensures the lazy `zero_buffer` exists before `Queue::submit` drains any
+// buffer/texture initialization tracker across multi-command-buffer submits.
+pub(crate) fn ensure_zero_buffer_for_submission(
+    device: &Device,
+    command_buffers: &[Arc<CommandBuffer>],
+) -> Result<(), DeviceError> {
+    if device.has_zero_buffer() || command_buffers.len() <= 1 {
+        return Ok(());
+    }
+    let mut may_need = false;
+    for_each_finished_init_actions(command_buffers, |actions| {
+        if actions.iter().any(is_buffer_copy_init) {
+            may_need = true;
+            return false;
+        }
+        true
+    });
+    if !may_need {
+        return Ok(());
+    }
+    let mut combined = Vec::new();
+    for_each_finished_init_actions(command_buffers, |actions| {
+        combined.extend(actions.iter().cloned());
+        true
+    });
+    if actions_need_zero_buffer(combined.iter()) {
+        let _ = device.zero_buffer()?;
+    }
+    Ok(())
+}
+
+#[cfg(all(
+    test,
+    feature = "wgsl",
+    any(feature = "vulkan", feature = "metal", feature = "gles")
+))]
 #[path = "tests/memory_init_tests.rs"]
 mod tests;
 
@@ -148,13 +268,24 @@ mod tests;
 // register_init_action and initializes them on the spot.
 //
 // Takes care of barriers as well!
-pub(crate) fn fixup_discarded_surfaces<InitIter: Iterator<Item = TextureSurfaceDiscard>>(
-    inits: InitIter,
+pub(crate) fn fixup_discarded_surfaces(
+    inits: SurfacesInDiscardState,
     encoder: &mut dyn hal::DynCommandEncoder,
     texture_tracker: &mut TextureTracker,
     device: &Device,
     snatch_guard: &SnatchGuard<'_>,
 ) -> Result<(), DeviceError> {
+    if inits.is_empty() {
+        return Ok(());
+    }
+    if !device.has_zero_buffer() {
+        for init in &inits {
+            ensure_zero_buffer_for_texture(device, &init.texture)?;
+            if device.has_zero_buffer() {
+                break;
+            }
+        }
+    }
     for init in inits {
         match clear_texture(
             &init.texture,
@@ -177,6 +308,18 @@ pub(crate) fn fixup_discarded_surfaces<InitIter: Iterator<Item = TextureSurfaceD
 }
 
 impl BakedCommands {
+    #[inline]
+    pub(crate) fn ensure_zero_buffer(&self, device: &Device) -> Result<(), DeviceError> {
+        let actions = self.texture_memory_actions.init_actions();
+        if !device.has_zero_buffer()
+            && !actions.is_empty()
+            && actions_need_zero_buffer(actions.iter())
+        {
+            let _ = device.zero_buffer()?;
+        }
+        Ok(())
+    }
+
     // inserts all buffer initializations that are going to be needed for
     // executing the commands and updates resource init states accordingly
     pub(crate) fn initialize_buffer_memory(
@@ -287,6 +430,7 @@ impl BakedCommands {
     ) -> Result<(), TextureInitError> {
         profiling::scope!("initialize_texture_memory");
 
+        // `Queue::submit` ensures `zero_buffer` exists before mutating any tracker.
         let mut ranges: Vec<TextureInitRange> = Vec::new();
         for texture_use in self.texture_memory_actions.drain_init_actions() {
             let mut initialization_status = texture_use.texture.initialization_status.write();
@@ -336,17 +480,7 @@ impl BakedCommands {
                     Err(ClearError::DestroyedResource(e)) => {
                         return Err(TextureInitError::Destroyed(e));
                     }
-                    // Lazy `zero_buffer` allocation can fail with OOM or device loss.
-                    // Restore un-cleared ranges so a retry after transient OOM still
-                    // clears the texture instead of leaving it marked initialized.
                     Err(ClearError::Device(e)) => {
-                        for pending in &ranges[index..] {
-                            for mip in pending.mip_range.clone() {
-                                for layer in pending.layer_range.clone() {
-                                    initialization_status.discard(mip, layer);
-                                }
-                            }
-                        }
                         return Err(TextureInitError::Device(e));
                     }
                     Err(error) => panic!("{error}"),

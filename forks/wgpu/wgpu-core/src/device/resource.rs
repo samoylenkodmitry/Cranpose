@@ -344,6 +344,10 @@ impl Device {
         self.raw.as_ref()
     }
 
+    pub(crate) fn has_zero_buffer(&self) -> bool {
+        self.zero_buffer.get().is_some()
+    }
+
     pub(crate) fn zero_buffer(&self) -> Result<&dyn hal::DynBuffer, DeviceError> {
         if let Some(buffer) = self.zero_buffer.get() {
             return Ok(buffer.as_ref());

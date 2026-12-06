@@ -303,6 +303,18 @@ pub(crate) enum ZeroBufferClear {
     Deferred,
 }
 
+pub(crate) fn ensure_zero_buffer_for_texture(
+    device: &Device,
+    texture: &Texture,
+) -> Result<(), DeviceError> {
+    if !device.has_zero_buffer()
+        && matches!(*texture.clear_mode.read(), TextureClearMode::BufferCopy)
+    {
+        let _ = device.zero_buffer()?;
+    }
+    Ok(())
+}
+
 /// Encode a texture clear operation.
 ///
 /// This function encodes a texture clear operation without validating it.
@@ -336,6 +348,9 @@ pub(crate) fn clear_texture<T: TextureTrackerSetSingle>(
             ));
         }
     };
+    if clear_usage == wgt::TextureUses::COPY_DST {
+        let _ = device.zero_buffer()?;
+    }
 
     let selector = TextureSelector {
         mips: range.mip_range.clone(),

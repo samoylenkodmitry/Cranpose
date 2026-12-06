@@ -10,14 +10,6 @@ pub(crate) struct WgpuThreadState {
     pub(crate) render_pass_pixels: Cell<u64>,
     pub(crate) render_pass_labels: RefCell<Vec<(String, u32)>>,
     pub(crate) fence_profile: RefCell<Profile>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) in_frame: Cell<bool>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) deferred_frame_work: Cell<bool>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) persist_dirty: Cell<bool>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) deferred_compiler_flushes: RefCell<Vec<crate::pipeline_compiler::DeferredFlush>>,
 }
 
 impl WgpuThreadState {
@@ -30,14 +22,6 @@ impl WgpuThreadState {
             render_pass_pixels: Cell::new(0),
             render_pass_labels: RefCell::new(Vec::new()),
             fence_profile: RefCell::new(Profile::new()),
-            #[cfg(not(target_arch = "wasm32"))]
-            in_frame: Cell::new(false),
-            #[cfg(not(target_arch = "wasm32"))]
-            deferred_frame_work: Cell::new(false),
-            #[cfg(not(target_arch = "wasm32"))]
-            persist_dirty: Cell::new(false),
-            #[cfg(not(target_arch = "wasm32"))]
-            deferred_compiler_flushes: RefCell::new(Vec::new()),
         }
     }
 }

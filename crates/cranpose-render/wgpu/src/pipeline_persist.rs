@@ -221,13 +221,14 @@ pub(crate) fn note_change() {
     CHANGES.note_change();
 }
 
-pub(crate) fn activate_dormant() {
-    CHANGES.activate_dormant();
+pub(crate) fn activate_dormant_with_scratch(scratch: &mut Vec<Weak<DormantWatcher>>) {
+    CHANGES.activate_dormant_with_scratch(scratch);
 }
 
 struct SignalState {
     revision: u64,
     dirty_dormant: bool,
+    spawner_queued: bool,
     dormant: Vec<Weak<DormantWatcher>>,
 }
 
@@ -247,6 +248,7 @@ impl PersistSignal {
             state: Mutex::new(SignalState {
                 revision: 0,
                 dirty_dormant: false,
+                spawner_queued: false,
                 dormant: Vec::new(),
             }),
             changed: Condvar::new(),
@@ -283,43 +285,34 @@ impl PersistSignal {
     }
 
     fn note_change(&self) {
-        let has_dormant = {
+        let request_spawner = {
             let mut state = self.lock();
             state.revision += 1;
-            let has_dormant = !state.dormant.is_empty();
-            if has_dormant {
+            if !state.dormant.is_empty() {
                 state.dirty_dormant = true;
+                !std::mem::replace(&mut state.spawner_queued, true)
+            } else {
+                false
             }
-            has_dormant
         };
         self.changed.notify_all();
-        if has_dormant {
-            let deferred = crate::thread_state::try_with(|state| {
-                if state.in_frame.get() {
-                    state.persist_dirty.set(true);
-                    state.deferred_frame_work.set(true);
-                    true
-                } else {
-                    false
-                }
-            })
-            .unwrap_or(false);
-            if !deferred {
-                self.activate_dormant();
-            }
+        if request_spawner {
+            crate::pipeline_compiler::request_persist_activation();
         }
     }
 
-    fn activate_dormant(&self) {
-        let pending = {
+    fn activate_dormant_with_scratch(&self, scratch: &mut Vec<Weak<DormantWatcher>>) {
+        scratch.clear();
+        {
             let mut state = self.lock();
+            state.spawner_queued = false;
             if !state.dirty_dormant {
                 return;
             }
             state.dirty_dormant = false;
-            std::mem::take(&mut state.dormant)
-        };
-        for weak in pending {
+            scratch.append(&mut state.dormant);
+        }
+        for weak in scratch.drain(..) {
             if let Some(watcher) = weak.upgrade()
                 && !watcher.activate()
             {
@@ -419,7 +412,7 @@ enum WatcherState {
     Done,
 }
 
-struct DormantWatcher {
+pub(crate) struct DormantWatcher {
     stopped: Arc<AtomicBool>,
     state: Mutex<WatcherState>,
     spawn_done: Condvar,
@@ -546,6 +539,7 @@ pub(crate) fn spawn_persist_watcher(
     recorder: PipelineRecorder,
 ) -> Option<PersistWatcher> {
     let path = file_path()?;
+    crate::pipeline_compiler::ensure_spawner_started();
     let dormant = CHANGES.register_dormant(WatcherJob {
         cache,
         path,

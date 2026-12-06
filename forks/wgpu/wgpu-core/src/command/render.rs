@@ -2729,7 +2729,7 @@ pub(super) fn encode_render_pass(
             .map_pass_err(pass_scope)?;
 
         fixup_discarded_surfaces(
-            pending_discard_init_fixups.into_iter(),
+            pending_discard_init_fixups,
             transit,
             &mut tracker.textures,
             device,
