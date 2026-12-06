@@ -670,6 +670,19 @@ impl GpuRenderer {
         }
     }
 
+    // Discards every kept frame record across composition, cleared-copy, and
+    // swapchain histories so the next frame draws whole after a failed async
+    // browser submit.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn invalidate_kept_damage(&mut self) {
+        self.release_kept_copy();
+        if let Some(composition) = self.composition_target.as_mut() {
+            self.damage.pool.give_held(composition.kept.take());
+        }
+        self.damage.pool.give_held(self.damage.cleared.kept.take());
+        self.damage.swapchain.forget(&mut self.damage.pool);
+    }
+
     // Frees non-essential GPU textures and idle pools when a host hides or
     // warns of memory pressure.
     pub(crate) fn release_idle_memory(&mut self, all: bool) {

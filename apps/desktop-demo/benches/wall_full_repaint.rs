@@ -22,7 +22,7 @@ use cranpose_render_wgpu::{
     optional_device_features, FrameDamage, GpuTarget, RenderStatsSnapshot, WgpuRenderer,
 };
 use cranpose_ui::text::{SpanStyle, TextUnit};
-use cranpose_ui_graphics::{Brush, Color, CornerRadii, Rect, Stroke};
+use cranpose_ui_graphics::{Brush, Color, CornerRadii, GraphicsLayer, Rect, Stroke};
 use perf_compare::{
     GauntletLoad, GauntletScreen, PatchworkLoad, PatchworkScreen, WallLoad, WallScreen,
 };
@@ -34,6 +34,7 @@ enum Screen {
     Patchwork,
     NonPlain,
     LongText,
+    Minimal,
 }
 
 impl Screen {
@@ -47,8 +48,9 @@ impl Screen {
             "patchwork" => Self::Patchwork,
             "non-plain" => Self::NonPlain,
             "long-text" => Self::LongText,
+            "minimal" => Self::Minimal,
             other => panic!(
-                "unknown --screen={other} (expected wall, gauntlet, patchwork, non-plain, or long-text)"
+                "unknown --screen={other} (expected wall, gauntlet, patchwork, non-plain, long-text, or minimal)"
             ),
         }
     }
@@ -60,12 +62,40 @@ impl Screen {
             Self::Patchwork => "patchwork",
             Self::NonPlain => "non-plain",
             Self::LongText => "long-text",
+            Self::Minimal => "minimal",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MinimalMode {
+    All,
+    Uncached,
+    CachedLayer,
+    RetainedChunk,
+}
+
+impl MinimalMode {
+    fn from_args() -> Self {
+        let value = std::env::args()
+            .find_map(|arg| arg.strip_prefix("--mode=").map(str::to_owned))
+            .unwrap_or_else(|| "all".to_owned());
+        match value.as_str() {
+            "all" => Self::All,
+            "uncached" => Self::Uncached,
+            "cached-layer" => Self::CachedLayer,
+            "retained-chunk" => Self::RetainedChunk,
+            other => panic!(
+                "unknown --mode={other} (expected all, uncached, cached-layer, or retained-chunk)"
+            ),
         }
     }
 }
 
 const DEFAULT_TIER: usize = 20;
 const DEFAULT_FRAMES: usize = 3;
+const DEFAULT_MINIMAL_FRAMES: usize = 200;
+const MINIMAL_LOGICAL_SIZE: u32 = 64;
 const DENSITY_SCALE: u32 = 2;
 const DENSITY: f32 = DENSITY_SCALE as f32;
 const LOGICAL_WIDTH: u32 = 1280;
@@ -617,15 +647,206 @@ fn run_non_plain_screen(
     measure_wide_resizes(shell, device, tier, wide_resizes_count);
 }
 
+#[composable]
+fn MinimalUncachedScreen() {
+    Box(
+        Modifier::empty()
+            .padding(8.0)
+            .size_points(32.0, 32.0)
+            .background(Color::from_rgb_u8(60, 120, 200)),
+        BoxSpec::default(),
+        || {},
+    );
+}
+
+#[composable]
+fn MinimalCachedLayerScreen() {
+    Box(
+        Modifier::empty()
+            .padding(8.0)
+            .size_points(32.0, 32.0)
+            .graphics_layer(|| GraphicsLayer {
+                alpha: 0.75,
+                ..GraphicsLayer::default()
+            }),
+        BoxSpec::default(),
+        || {
+            Box(
+                Modifier::empty()
+                    .size_points(24.0, 24.0)
+                    .background(Color::from_rgb_u8(60, 120, 200)),
+                BoxSpec::default(),
+                || {},
+            );
+            Box(
+                Modifier::empty()
+                    .offset(8.0, 8.0)
+                    .size_points(24.0, 24.0)
+                    .background(Color::from_rgb_u8(200, 90, 80)),
+                BoxSpec::default(),
+                || {},
+            );
+        },
+    );
+}
+
+#[composable]
+fn MinimalRetainedChunkScreen() {
+    Box(
+        Modifier::empty().padding(4.0).size_points(48.0, 48.0),
+        BoxSpec::default(),
+        || {
+            for index in 0..128usize {
+                let x = (index & 15) as f32 * 2.0;
+                let y = (index >> 4) as f32 * 2.0;
+                let tone = u8::try_from((index * 7) & 0x7f).unwrap_or(0);
+                Box(
+                    Modifier::empty()
+                        .offset(x, y)
+                        .size_points(2.0, 2.0)
+                        .background(Color::from_rgb_u8(60 + tone, 100, 180)),
+                    BoxSpec::default(),
+                    || {},
+                );
+            }
+        },
+    );
+}
+
+fn build_minimal_shell(
+    adapter: &wgpu::Adapter,
+    device: &Arc<wgpu::Device>,
+    queue: &Arc<wgpu::Queue>,
+    phys: (u32, u32),
+    content: impl Fn() + 'static,
+) -> AppShell<WgpuRenderer> {
+    let mut renderer = WgpuRenderer::new(&FACES);
+    renderer.init_gpu_compiling_inline_for_tests(GpuTarget::on_adapter(
+        adapter,
+        Arc::clone(device),
+        Arc::clone(queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+    ));
+    AppShell::new_with_size_and_density(
+        renderer,
+        location_key(file!(), line!(), column!()),
+        content,
+        phys,
+        (MINIMAL_LOGICAL_SIZE as f32, MINIMAL_LOGICAL_SIZE as f32),
+        DENSITY,
+    )
+}
+
+#[inline(never)]
+fn measure_minimal_frames(
+    shell: &mut AppShell<WgpuRenderer>,
+    target: &Target,
+    frames: usize,
+) -> (f64, RenderStatsSnapshot) {
+    let mut total_ms = 0.0;
+    let mut last = RenderStatsSnapshot::default();
+    for _ in 0..frames {
+        let (ms, stats) = render_full(shell, target);
+        total_ms += ms;
+        last = stats;
+    }
+    (total_ms / frames as f64, last)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BudgetCheck {
+    Enforce,
+    Skip,
+}
+
+fn run_minimal_screen(
+    adapter: &wgpu::Adapter,
+    device: &Arc<wgpu::Device>,
+    queue: &Arc<wgpu::Queue>,
+    frames: usize,
+    budget_check: BudgetCheck,
+) {
+    let mode = MinimalMode::from_args();
+    let warmup = arg_or("warmup", 4).max(2);
+    let phys = (
+        MINIMAL_LOGICAL_SIZE * DENSITY_SCALE,
+        MINIMAL_LOGICAL_SIZE * DENSITY_SCALE,
+    );
+    let target = Target::create(device, phys);
+    let run_uncached = matches!(mode, MinimalMode::All | MinimalMode::Uncached);
+    let run_cached_layer = matches!(mode, MinimalMode::All | MinimalMode::CachedLayer);
+    let run_retained_chunk = matches!(mode, MinimalMode::All | MinimalMode::RetainedChunk);
+
+    if run_uncached {
+        let mut shell = build_minimal_shell(adapter, device, queue, phys, MinimalUncachedScreen);
+        for _ in 0..warmup {
+            render_full(&mut shell, &target);
+        }
+        let (avg_ms, stats) = measure_minimal_frames(&mut shell, &target, frames);
+        report(Screen::Minimal, "uncached", frames, avg_ms, &stats);
+    }
+    if run_cached_layer {
+        let mut shell = build_minimal_shell(adapter, device, queue, phys, MinimalCachedLayerScreen);
+        for _ in 0..warmup {
+            render_full(&mut shell, &target);
+        }
+        let (avg_ms, stats) = measure_minimal_frames(&mut shell, &target, frames);
+        report(Screen::Minimal, "cached_layer", frames, avg_ms, &stats);
+        if budget_check == BudgetCheck::Enforce {
+            assert!(
+                stats.draw_calls <= 2,
+                "minimal cached_layer draws {} exceeded 2",
+                stats.draw_calls,
+            );
+        }
+    }
+    if run_retained_chunk {
+        let mut shell =
+            build_minimal_shell(adapter, device, queue, phys, MinimalRetainedChunkScreen);
+        for _ in 0..warmup {
+            render_full(&mut shell, &target);
+        }
+        let (avg_ms, stats) = measure_minimal_frames(&mut shell, &target, frames);
+        report(Screen::Minimal, "retained_chunk", frames, avg_ms, &stats);
+        if budget_check == BudgetCheck::Enforce {
+            assert!(
+                stats.upload_bytes <= 1024,
+                "minimal retained_chunk steady upload {} exceeded 1024",
+                stats.upload_bytes,
+            );
+            assert!(
+                stats.draw_calls <= 2,
+                "minimal retained_chunk draws {} exceeded 2",
+                stats.draw_calls,
+            );
+        }
+    }
+}
+
 fn main() {
     let screen = Screen::from_args();
     let tier = arg_or("tier", DEFAULT_TIER);
-    let frames = arg_or("frames", DEFAULT_FRAMES).max(1);
+    let default_frames = if screen == Screen::Minimal {
+        DEFAULT_MINIMAL_FRAMES
+    } else {
+        DEFAULT_FRAMES
+    };
+    let frames = arg_or("frames", default_frames).max(1);
     let no_assert = std::env::args().any(|arg| arg == "--no-assert");
+    let budget_check = if no_assert {
+        BudgetCheck::Skip
+    } else {
+        BudgetCheck::Enforce
+    };
     let Some((adapter, device, queue)) = create_headless_device() else {
         eprintln!("skipping wall_full_repaint: no wgpu adapter available");
         return;
     };
+
+    if screen == Screen::Minimal {
+        run_minimal_screen(&adapter, &device, &queue, frames, budget_check);
+        return;
+    }
 
     let phys_w = LOGICAL_WIDTH * DENSITY_SCALE;
     let phys_h = LOGICAL_HEIGHT * DENSITY_SCALE;
@@ -647,6 +868,7 @@ fn main() {
             Screen::Patchwork => PatchworkScreen(PatchworkLoad { tier, freeze: 0 }),
             Screen::NonPlain => NonPlainScreen(tier),
             Screen::LongText => LongTextScreen(tier, Rc::clone(&long_text_capture)),
+            Screen::Minimal => unreachable!("minimal screen returns above"),
         },
         (phys_w, phys_h),
         (LOGICAL_WIDTH as f32, LOGICAL_HEIGHT as f32),

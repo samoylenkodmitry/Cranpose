@@ -199,6 +199,8 @@ pub struct WgpuRenderer {
     renderer_epoch: u64,
     surface_epoch: u64,
     on_device_lost: Option<DeviceLostHandler>,
+    #[cfg(target_arch = "wasm32")]
+    on_submit_settled: Option<std::rc::Rc<dyn Fn()>>,
     atlas_viewport: gpu_target::AtlasViewportConfig,
 }
 
@@ -230,6 +232,8 @@ impl WgpuRenderer {
             renderer_epoch: 0,
             surface_epoch: 0,
             on_device_lost: None,
+            #[cfg(target_arch = "wasm32")]
+            on_submit_settled: None,
             atlas_viewport: gpu_target::AtlasViewportConfig::default(),
         }
     }
@@ -300,7 +304,14 @@ impl WgpuRenderer {
     fn install_gpu(&mut self, target: GpuTarget, pipeline_compilation: PipelineCompilation) {
         let init = self.next_gpu_init(target, pipeline_compilation);
         let submit = FrameSubmit::new(&init);
-        let renderer = GpuRenderer::new(init);
+        #[allow(unused_mut, reason = "wasm32 installs the submit-settled waker")]
+        let mut renderer = GpuRenderer::new(init);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(waker) = &self.on_submit_settled {
+            renderer
+                .frame_txn
+                .set_waker(Some(std::rc::Rc::clone(waker)));
+        }
         self.backend = PresentBackend::Sync(Box::new(SyncPresenter { renderer, submit }));
     }
 
@@ -554,6 +565,8 @@ impl WgpuRenderer {
     /// the scene it takes no image, draws nothing and presents nothing.
     /// Otherwise the frame drawn next starts from the scene this collected.
     pub fn shows_scene(&mut self, width: u32, height: u32) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        self.settle_ready_pending();
         self.frontend.landings = self.landings();
         let PresentBackend::Sync(sync) = &mut self.backend else {
             return false;
@@ -947,42 +960,6 @@ impl WgpuRenderer {
             }
             PresentBackend::None => None,
         }
-    }
-
-    /// Return a producer-built packet without presenting it, exercising the
-    /// bounded scene-storage recycler and damage back-off offline.
-    #[doc(hidden)]
-    pub fn return_held_packet_for_tests(&mut self, packet: HeldFramePacket) {
-        self.frontend
-            .apply_returns(RenderReturns::drawn_in_place(packet.0));
-    }
-
-    #[doc(hidden)]
-    pub fn render_held_packet_for_tests(
-        &mut self,
-        texture: &wgpu::Texture,
-        view: &wgpu::TextureView,
-        width: u32,
-        height: u32,
-        packet: HeldFramePacket,
-    ) -> Result<PresentOutcome, WgpuRendererError> {
-        let SyncPresenter {
-            renderer: gpu_renderer,
-            submit,
-        } = self.backend.sync_mut()?;
-        let mut returns = RenderReturns::default();
-        let result = gpu_renderer.render(
-            submit,
-            (width, height),
-            packet.0,
-            self.surface_epoch,
-            &mut returns,
-            FrameOutput::display(texture, view, frame::ImageContent::Untracked),
-        );
-        let outcome = returns.outcome;
-        self.frontend.apply_returns(returns);
-        result.map_err(WgpuRendererError::Wgpu)?;
-        Ok(outcome)
     }
 }
 

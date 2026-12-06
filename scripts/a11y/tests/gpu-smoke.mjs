@@ -584,6 +584,318 @@ async function backroomsParallelLinkLanding() {
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
+// On WebGPU, verifies the async submit-validation lifecycle through public
+// browser entry points: (1) partial-repaint reuse (`loadOp === "load"`)
+// survives a deferred commit, (2) pending validation is bounded and settles
+// cleanly while idle without spurious redraws, and (3) a real submit validation
+// failure while idle triggers an automatic recovery redraw without user input.
+async function deferredSubmitLifecycle() {
+    const start = cdp.logs.length;
+    const errors = [];
+    const perfSubjects = [
+        ["cranpose", "Cranpose", 180],
+        ["egui", "egui", 120],
+        ["web", "Web", 60],
+        ["slint", "Slint", 36],
+    ];
+    const perfSummary = Object.fromEntries(
+        perfSubjects.map(([n, , fps]) => [n, { fps, cpu_ms_per_frame: Number((600 / fps).toFixed(1)) }])
+    );
+    const perfLegs = perfSubjects.flatMap(([n, , fps]) => {
+        const frameMs = [];
+        for (let t = 400; t < 4000; t += 1000 / fps) frameMs.push(Number(t.toFixed(1)));
+        return [
+            { subject: n, start: "second", frame_ms: frameMs },
+            { subject: n, start: "first", frame_ms: frameMs },
+        ];
+    });
+    const perfFiles = {};
+    const perfRuns = ["Apple M3 Pro", "Linux UHD", "Mate 20 X", "TV Stick", "iPhone 17", "Galaxy Tab"].map((device, i) => {
+        const file = `runs/f-${i}.json`;
+        perfFiles[file] = JSON.stringify({
+            scenarios: [{ scenario: "gauntlet", extras: `--ei tier ${11 + i}`, legs: perfLegs }],
+        });
+        return {
+            file,
+            kind: "frameworks",
+            started_at: `2026-12-0${i + 1}T00:00:00+00:00`,
+            device,
+            main: `aaaaaaa${i}`,
+            protocol: { run_s: 4, starts: ["first", "second"] },
+            subjects: perfSubjects.map(([name, label]) => ({ name, label })),
+            scenarios: { gauntlet: { legs: 2, starts: { first: { summary: perfSummary }, second: { summary: perfSummary } } } },
+        };
+    });
+    perfFiles["index.json"] = JSON.stringify({ runs: perfRuns });
+
+    const hook = `(() => {
+        const prefix = "https://raw.githubusercontent.com/samoylenkodmitry/Cranpose/perf-data/";
+        const files = ${JSON.stringify(perfFiles)};
+        const origFetch = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+            const href = typeof input === "string" ? input : input?.url ?? "";
+            if (href.startsWith(prefix)) {
+                const key = href.slice(prefix.length);
+                return Promise.resolve(
+                    Object.prototype.hasOwnProperty.call(files, key)
+                        ? new Response(files[key], { status: 200, headers: { "Content-Type": "application/json" } })
+                        : new Response("", { status: 404 })
+                );
+            }
+            return origFetch(input, init);
+        };
+        if (typeof GPUCanvasContext === "undefined") return;
+        const state = {
+            canvasW: 0,
+            canvasH: 0,
+            lastCanvasTex: null,
+            scopeDepth: 0,
+            pushScopes: 0,
+            popScopes: 0,
+            popScopesResolved: 0,
+            capturedErrors: 0,
+            submits: 0,
+            holdPops: false,
+            heldReleases: [],
+            trackSeq: false,
+            seq: [],
+            destroyNextScopedOutput: false,
+            destroyedCount: 0,
+            submitAtDestroy: 0,
+        };
+        window.__deferred = state;
+        window.__releaseDeferredPops = () => {
+            state.holdPops = false;
+            const list = state.heldReleases.splice(0);
+            for (const release of list) release();
+        };
+        const viewSize = new WeakMap();
+        const origGetCurrent = GPUCanvasContext.prototype.getCurrentTexture;
+        GPUCanvasContext.prototype.getCurrentTexture = function() {
+            const tex = origGetCurrent.call(this);
+            if (tex) {
+                state.lastCanvasTex = tex;
+                state.canvasW = tex.width;
+                state.canvasH = tex.height;
+            }
+            return tex;
+        };
+        const origCreateView = GPUTexture.prototype.createView;
+        GPUTexture.prototype.createView = function(desc) {
+            const view = origCreateView.call(this, desc);
+            viewSize.set(view, [this.width, this.height]);
+            return view;
+        };
+        const origBeginPass = GPUCommandEncoder.prototype.beginRenderPass;
+        GPUCommandEncoder.prototype.beginRenderPass = function(desc) {
+            const att = desc?.colorAttachments?.[0];
+            const size = att?.view ? viewSize.get(att.view) : null;
+            if (state.trackSeq && size && size[0] === state.canvasW && size[1] === state.canvasH && state.canvasW > 0) {
+                state.seq.push(att.loadOp);
+            }
+            return origBeginPass.call(this, desc);
+        };
+        const origPush = GPUDevice.prototype.pushErrorScope;
+        GPUDevice.prototype.pushErrorScope = function(filter) {
+            state.scopeDepth++;
+            state.pushScopes++;
+            return origPush.call(this, filter);
+        };
+        const origPop = GPUDevice.prototype.popErrorScope;
+        GPUDevice.prototype.popErrorScope = function() {
+            state.scopeDepth = Math.max(0, state.scopeDepth - 1);
+            state.popScopes++;
+            if (state.trackSeq) state.seq.push("pop");
+            const raw = origPop.call(this);
+            const gated = state.holdPops
+                ? raw.then(err => new Promise(resolve => {
+                    state.heldReleases.push(() => resolve(err));
+                }))
+                : raw;
+            return gated.then(err => {
+                state.popScopesResolved++;
+                if (err) state.capturedErrors++;
+                return err;
+            });
+        };
+        const origSubmit = GPUQueue.prototype.submit;
+        GPUQueue.prototype.submit = function(commandBuffers) {
+            state.submits++;
+            if (state.destroyNextScopedOutput && state.scopeDepth > 0 && state.lastCanvasTex) {
+                state.destroyNextScopedOutput = false;
+                state.destroyedCount++;
+                state.submitAtDestroy = state.submits;
+                state.lastCanvasTex.destroy();
+            }
+            return origSubmit.call(this, commandBuffers);
+        };
+    })();`;
+    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: hook });
+    const EXPECTED_SUBMIT_FAILURE =
+        /\[gpu-device\] submitted wgpu error #1:|\[Texture.*\] used in submit while destroyed/;
+    const waitIdle = async () => {
+        let last = await cdp.evaluate("window.__deferred.submits");
+        const deadline = Date.now() + 4000;
+        while (Date.now() < deadline) {
+            await pause(250);
+            const now = await cdp.evaluate("window.__deferred.submits");
+            if (now === last) return now;
+            last = now;
+        }
+        return last;
+    };
+    let summary = "";
+    try {
+        // 1) Partial-repaint reuse survives a deferred commit on Performance tab hover.
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+            width: 390,
+            height: 844,
+            deviceScaleFactor: 2,
+            mobile: true,
+        });
+        await open("tab=performance", "webgpu");
+        await waitIdle();
+        await cdp.evaluate("window.__deferred.seq = []; window.__deferred.trackSeq = true;");
+        for (let step = 0; step < 18; step++) {
+            await cdp.send("Input.dispatchMouseEvent", {
+                type: "mouseMoved",
+                x: 80 + (step % 6) * 45,
+                y: 260 + Math.floor(step / 6) * 80,
+            });
+            await pause(45);
+        }
+        await pause(150);
+        const seq = await cdp.evaluate("(() => { window.__deferred.trackSeq = false; return window.__deferred.seq; })()");
+        const lastPop = seq.lastIndexOf("pop");
+        const nextAfterPop = lastPop >= 0 ? seq.slice(lastPop + 1).find(entry => entry === "load" || entry === "clear") : null;
+        if (lastPop < 0) {
+            errors.push(`Performance tab hover triggered no deferred error-scope submission (seq=${seq.join(",")})`);
+        } else if (nextAfterPop !== "load") {
+            errors.push(`partial-repaint reuse was lost after deferred commit (next pass after pop was ${nextAfterPop ?? "none"}, seq=${seq.join(",")})`);
+        }
+        await leave();
+
+        // 2) Bounded pending validation queue + completion while idle on Guide tab.
+        const viewW = 1280;
+        const viewH = 800;
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+            width: viewW,
+            height: viewH,
+            deviceScaleFactor: 1,
+            mobile: false,
+        });
+        await open("tab=guide", "webgpu");
+        await waitIdle();
+        await cdp.evaluate("window.__deferred.holdPops = true;");
+        const popsBeforeBound = await cdp.evaluate("window.__deferred.popScopes");
+        for (let i = 0; i < 8; i++) {
+            await cdp.send("Input.dispatchMouseEvent", {
+                type: "mouseWheel",
+                x: Math.round(viewW / 2),
+                y: Math.round(viewH / 2),
+                deltaX: 0,
+                deltaY: 260,
+            });
+            await pause(55);
+        }
+        await waitIdle();
+        const heldStats = await cdp.evaluate(`({
+            heldCount: window.__deferred.heldReleases.length,
+            popsDelta: window.__deferred.popScopes - ${popsBeforeBound},
+            resolvedBefore: window.__deferred.popScopesResolved,
+            submitsBefore: window.__deferred.submits,
+        })`);
+        if (heldStats.popsDelta === 0) {
+            errors.push("scrolling Guide tab with held popErrorScope triggered no deferred submissions");
+        }
+        if (heldStats.popsDelta > 12) {
+            errors.push(
+                `pending validation queue was not bounded (pushed ${heldStats.popsDelta} error scopes > 12 max for 4 slots)`
+            );
+        }
+        await cdp.evaluate("window.__releaseDeferredPops();");
+        await pause(250);
+        const afterIdleRelease = await cdp.evaluate(`({
+            resolved: window.__deferred.popScopesResolved,
+            submits: window.__deferred.submits,
+        })`);
+        if (afterIdleRelease.resolved < heldStats.resolvedBefore + heldStats.popsDelta) {
+            errors.push(
+                `held error scopes did not resolve while idle (${afterIdleRelease.resolved} < ${heldStats.resolvedBefore + heldStats.popsDelta})`
+            );
+        }
+        if (afterIdleRelease.submits !== heldStats.submitsBefore) {
+            errors.push(
+                `successful idle completion spun ${afterIdleRelease.submits - heldStats.submitsBefore} extra submit(s)`
+            );
+        }
+
+        // 3) Real submit validation failure while idle triggers automatic recovery redraw.
+        // Hold popErrorScope until all scroll frames finish so the validation
+        // error genuinely arrives while the page is completely idle.
+        await cdp.evaluate("window.__deferred.holdPops = true; window.__deferred.destroyNextScopedOutput = true;");
+        for (let i = 0; i < 8; i++) {
+            await cdp.send("Input.dispatchMouseEvent", {
+                type: "mouseWheel",
+                x: Math.round(viewW / 2),
+                y: Math.round(viewH / 2),
+                deltaX: 0,
+                deltaY: 260,
+            });
+            await pause(75);
+            const hit = await cdp.evaluate("window.__deferred.destroyedCount");
+            if (hit > 0) break;
+        }
+        await waitIdle();
+        const failInfo = await cdp.evaluate(`({
+            destroyed: window.__deferred.destroyedCount,
+            submitsBeforeRelease: window.__deferred.submits,
+        })`);
+        let recoveredSubmits = 0;
+        let recoveredColors = 0;
+        if (failInfo.destroyed === 0) {
+            await cdp.evaluate("window.__releaseDeferredPops();");
+            errors.push("injected destroyed output texture did not trigger on a scoped submission");
+        } else {
+            await cdp.evaluate("window.__releaseDeferredPops();");
+            try {
+                await cdp.until(
+                    `window.__deferred.capturedErrors >= 1 && window.__deferred.submits > ${failInfo.submitsBeforeRelease}`,
+                    3000
+                );
+            } catch {
+                // Reported below with exact counters.
+            }
+            await pause(300);
+            const afterFail = await cdp.evaluate(`({
+                capturedErrors: window.__deferred.capturedErrors,
+                submits: window.__deferred.submits,
+            })`);
+            recoveredSubmits = afterFail.submits - failInfo.submitsBeforeRelease;
+            if (afterFail.capturedErrors === 0) {
+                errors.push("destroyed output texture produced no captured validation error");
+            }
+            if (recoveredSubmits <= 0) {
+                errors.push("captured submit failure while idle scheduled no recovery redraw");
+            }
+            recoveredColors = await distinctColors("deferred-recovery.png");
+            if (recoveredColors < MIN_COLORS) {
+                errors.push(`canvas stayed blank after idle recovery (${recoveredColors} distinct colors)`);
+            }
+        }
+        summary = `afterPop=${nextAfterPop ?? "none"} boundScopes=${heldStats.popsDelta} recoveredSubmits=${recoveredSubmits} colors=${recoveredColors}`;
+        await leave();
+    } finally {
+        await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+        await cdp.send("Emulation.clearDeviceMetricsOverride");
+    }
+    const lines = cdp.logs.slice(start);
+    errors.push(...lines.filter(line => FAILURE.test(line) && !EXPECTED_SUBMIT_FAILURE.test(line)));
+    results.push({ page: "(deferred-submit)", errors, console: lines });
+    console.log(`${errors.length ? "FAIL" : "ok  "} (deferred-submit) ${summary}`);
+    for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
+}
+
 // Prints each distinct error once in full, with the pages that showed it.
 function printErrors() {
     const pages = new Map();
@@ -618,7 +930,10 @@ try {
     for (const [index, query] of pages.entries()) await visit(query, index + 1);
     await pressCounts();
     await explainerScrollInvariant();
-    if (backend === "webgpu") await liquidPlaceholdersWhileCompiling();
+    if (backend === "webgpu") {
+        await liquidPlaceholdersWhileCompiling();
+        await deferredSubmitLifecycle();
+    }
     if (backend === "gl") {
         await sameAsWebGpu();
         await backroomsParallelLinkLanding();

@@ -3,14 +3,14 @@ use std::rc::Rc;
 use web_time::Instant;
 
 #[cfg(target_arch = "wasm32")]
-use super::frame_submit::{AsyncErrorScopes, WasmSubmitOutcome};
+use super::frame_submit::SubmitScopeGuard;
+#[cfg(not(target_arch = "wasm32"))]
+use super::instant_ms;
 use super::{
     FrameSubmit, GpuRenderer, ImageTextures, LayerScene, OutputMode, OutputStep, RendererPipelines,
     ViewportUniforms, damage_plan::FrameDamagePlan, should_log_wgpu_render_stage,
     text_resources::TextResources,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use super::{frame_submit::FrameSubmitError, instant_ms};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::frame_graph::WgpuFrameGraph;
 use crate::{
@@ -36,12 +36,21 @@ struct FrameDraw<'a> {
     scene_motion: SceneMotion,
 }
 
+// Target and pre-frame device-error state passed into `render_graph`.
+pub(super) struct GraphTarget<'a> {
+    pub(super) root: &'a Rc<OffscreenTarget>,
+    pub(super) output: OutputStep<'a>,
+    pub(super) error_state: u64,
+}
+
 // Outcome of encoding and attempting to submit one frame graph.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FrameGraphSubmit {
     Submitted,
     #[cfg(target_arch = "wasm32")]
     Pending,
+    #[cfg(target_arch = "wasm32")]
+    SubmittedUnvalidated,
     Empty,
     RetainedMiss,
 }
@@ -50,10 +59,15 @@ impl FrameGraphSubmit {
     #[inline]
     fn kept_submit_flag(self) -> Option<bool> {
         match self {
+            // A pending or overflow-unvalidated browser frame already submitted
+            // its draw to the canvas and composition copy; keep its damage
+            // state so the next frame retains partial-repaint reuse. If async
+            // validation later fails, settlement invalidates kept damage and
+            // schedules a full recovery redraw.
             Self::Submitted => Some(true),
-            Self::Empty => Some(false),
             #[cfg(target_arch = "wasm32")]
-            Self::Pending => None,
+            Self::Pending | Self::SubmittedUnvalidated => Some(true),
+            Self::Empty => Some(false),
             Self::RetainedMiss => None,
         }
     }
@@ -63,6 +77,21 @@ impl FrameGraphSubmit {
 enum FrameEncodeError {
     RetainedMiss,
     Failed(String),
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WasmValidation {
+    Sync,
+    Async,
+}
+
+#[cfg(target_arch = "wasm32")]
+enum WasmFinish {
+    None,
+    Sync(crate::frame_graph::FrameGraphExecution),
+    Watched(crate::frame_graph::FrameGraphExecution, usize),
+    Overflow(crate::frame_graph::FrameGraphExecution),
 }
 
 // What a frame's draws upload through: the pipelines whose layouts and
@@ -85,17 +114,40 @@ pub(crate) struct DrawParts<'a> {
 
 #[expect(clippy::multiple_inherent_impl, reason = "frame uploads in their file")]
 impl GpuRenderer {
+    #[inline]
+    pub(super) fn preflight_frame(
+        &self,
+        packet: &FramePacket,
+        viewport: (u32, u32),
+        surface_epoch: u64,
+    ) -> Result<u64, CancelReason> {
+        if packet.renderer_epoch != self.renderer_epoch {
+            return Err(CancelReason::RendererEpoch);
+        }
+        if packet.surface_epoch != surface_epoch {
+            return Err(CancelReason::SurfaceEpoch);
+        }
+        if packet.viewport != viewport {
+            return Err(CancelReason::Viewport);
+        }
+        self.device_errors
+            .begin_frame()
+            .map_err(|failure| match failure {
+                crate::device_error_sentry::SubmitDeviceFailure::Lost => CancelReason::DeviceLost,
+                crate::device_error_sentry::SubmitDeviceFailure::Error => CancelReason::DeviceError,
+            })
+    }
+
     // Records and submits the frame; stages all cache writes in `frame_txn` and
     // commits them only after GPU submission is verified good (or defers them
     // until async browser validation resolves).
     pub(super) fn render_graph(
         &mut self,
         submit: &mut FrameSubmit,
-        root_target: &Rc<OffscreenTarget>,
+        target: &GraphTarget<'_>,
         packet: FramePacket,
         repaint: &Repaint,
         returns: &mut RenderReturns,
-        output: OutputStep<'_>,
     ) -> Result<FrameGraphSubmit, String> {
         let scene_motion =
             packet.scene_motion(self.drawn_scene_update.replace(packet.scene_update));
@@ -108,7 +160,7 @@ impl GpuRenderer {
             ..
         } = packet;
         returns.recycled_culled = culled.and_then(crate::frame::SharedRects::into_arc);
-        let page = Rc::clone(root_target);
+        let page = Rc::clone(target.root);
         let draw = FrameDraw {
             root: &root,
             overlay: overlay.as_deref(),
@@ -120,10 +172,10 @@ impl GpuRenderer {
         self.frame_txn.begin();
 
         #[cfg(not(target_arch = "wasm32"))]
-        let outcome = self.execute_frame_graph(submit, draw, &page, output);
+        let outcome = self.execute_frame_graph(submit, draw, &page, target);
 
         #[cfg(target_arch = "wasm32")]
-        let outcome = self.execute_wasm_frame(submit, draw, &page, output);
+        let outcome = self.execute_wasm_frame(submit, draw, &page, target);
 
         match outcome {
             Ok(FrameGraphSubmit::Submitted) => {
@@ -139,6 +191,13 @@ impl GpuRenderer {
             }
             #[cfg(target_arch = "wasm32")]
             Ok(FrameGraphSubmit::Pending) => {}
+            #[cfg(target_arch = "wasm32")]
+            Ok(FrameGraphSubmit::SubmittedUnvalidated) => {
+                // Pending validation queue is at capacity: roll back staged
+                // writes immediately so GPU resources stay bounded while the
+                // rendered frame still presents.
+                self.rollback_frame_txn(&mut submit.executor);
+            }
             _ => {
                 let invalidate_retained = std::mem::take(&mut self.retained_miss)
                     || matches!(outcome, Ok(FrameGraphSubmit::RetainedMiss));
@@ -150,6 +209,7 @@ impl GpuRenderer {
         outcome
     }
 
+    #[inline]
     pub(super) fn finish_render_outcome(
         &mut self,
         outcome: Result<FrameGraphSubmit, String>,
@@ -173,6 +233,8 @@ impl GpuRenderer {
                 Ok(())
             }
             Ok(submitted) => {
+                #[cfg(target_arch = "wasm32")]
+                self.frame_txn.clear_retry_needed();
                 self.flush_deferred_offscreen_releases(&mut submit.executor);
                 self.record_pool_sizes(&submit.executor);
                 self.effect_renderer
@@ -196,76 +258,107 @@ impl GpuRenderer {
     }
 
     #[cfg(target_arch = "wasm32")]
+    fn finish_wasm_encoder(
+        &mut self,
+        frame_encoder: crate::frame_graph::WgpuFrameEncoder<'_>,
+        validation: WasmValidation,
+    ) -> WasmFinish {
+        if validation == WasmValidation::Sync || self.frame_txn.is_empty() {
+            return WasmFinish::Sync(frame_encoder.finish());
+        }
+        let Some(slot_id) = self
+            .frame_txn
+            .acquire_pending_slot(&self.device, &self.device_errors)
+        else {
+            return WasmFinish::Overflow(frame_encoder.finish());
+        };
+        let guard = SubmitScopeGuard::push(&self.device);
+        let execution = frame_encoder.finish();
+        if guard.pop_into(slot_id) {
+            WasmFinish::Watched(execution, slot_id)
+        } else {
+            self.frame_txn.release_unused_slot(slot_id);
+            WasmFinish::Overflow(execution)
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
     fn execute_wasm_frame(
         &mut self,
         submit: &mut FrameSubmit,
         draw: FrameDraw<'_>,
         page: &Rc<OffscreenTarget>,
-        output: OutputStep<'_>,
+        target: &GraphTarget<'_>,
     ) -> Result<FrameGraphSubmit, String> {
         let graph_start = Instant::now();
-        let errors_before = submit.error_mark();
-        let async_validation = submit.validates_asynchronously();
-        let (encode_outcome, submitted) = {
+        let validation = if submit.validates_asynchronously() {
+            WasmValidation::Async
+        } else {
+            WasmValidation::Sync
+        };
+        let uncaptured_before = if validation == WasmValidation::Async {
+            self.device_errors.uncaptured_error_count()
+        } else {
+            0
+        };
+        let (encode_outcome, finish) = {
             let mut frame_encoder = submit.begin(Some("Renderer Frame Encoder"));
             let initial_pass_count = frame_encoder.recorded_pass_count();
             let encode_outcome =
-                self.encode_frame(&mut frame_encoder, draw, Rc::clone(page), output);
-            let submitted = if encode_outcome.is_ok()
+                self.encode_frame(&mut frame_encoder, draw, Rc::clone(page), target.output);
+            let finish = if encode_outcome.is_ok()
                 && frame_encoder.recorded_pass_count() > initial_pass_count
             {
-                let scopes = (async_validation && !self.frame_txn.is_empty())
-                    .then(|| AsyncErrorScopes::push(&self.device));
-                let execution = frame_encoder.finish();
-                let popped = scopes.map(AsyncErrorScopes::pop);
-                Some((execution, popped))
+                self.finish_wasm_encoder(frame_encoder, validation)
             } else {
-                None
+                WasmFinish::None
             };
-            (encode_outcome, submitted)
-        };
-        let verified = match (encode_outcome, submitted) {
-            (Err(FrameEncodeError::Failed(msg)), _) => Err(msg),
-            (Err(FrameEncodeError::RetainedMiss), _) => Ok(None),
-            (Ok(()), None) => Ok(None),
-            (Ok(()), Some((execution, popped))) => submit
-                .verify_wasm_submit(execution, popped, errors_before)
-                .map(Some)
-                .map_err(|error| error.to_string()),
+            (encode_outcome, finish)
         };
         let after_execute = Instant::now();
         if let Some(total_ms) = should_log_wgpu_render_stage(graph_start, after_execute) {
             log::warn!("[wgpu-render-stage:graph] total_ms={total_ms:.2}",);
         }
-        match verified {
-            Err(msg) => {
+        let (execution, watched_slot, kind) = match (encode_outcome, finish) {
+            (Err(FrameEncodeError::Failed(msg)), _) => {
                 self.pipelines
                     .compiler
                     .watch_paced_landing_unsubmitted(&self.device, &self.queue);
-                Err(msg)
+                return Err(msg);
             }
-            Ok(Some(WasmSubmitOutcome::Confirmed(execution))) => {
-                self.frame_stats.record_command_stats(execution.stats);
-                self.pipelines.compiler.watch_paced_landing(&self.queue);
-                Ok(FrameGraphSubmit::Submitted)
-            }
-            Ok(Some(WasmSubmitOutcome::Pending(execution, check))) => {
-                self.frame_stats.record_command_stats(execution.stats);
-                self.pipelines.compiler.watch_paced_landing(&self.queue);
-                self.defer_frame_txn(check);
-                Ok(FrameGraphSubmit::Pending)
-            }
-            Ok(None) => {
+            (Err(FrameEncodeError::RetainedMiss), _) | (Ok(()), WasmFinish::None) => {
                 self.pipelines
                     .compiler
                     .watch_paced_landing_unsubmitted(&self.device, &self.queue);
-                if self.retained_miss {
-                    Ok(FrameGraphSubmit::RetainedMiss)
+                return Ok(if self.retained_miss {
+                    FrameGraphSubmit::RetainedMiss
                 } else {
-                    Ok(FrameGraphSubmit::Empty)
-                }
+                    FrameGraphSubmit::Empty
+                });
             }
+            (Ok(()), WasmFinish::Sync(execution)) => (execution, None, FrameGraphSubmit::Submitted),
+            (Ok(()), WasmFinish::Overflow(execution)) => {
+                (execution, None, FrameGraphSubmit::SubmittedUnvalidated)
+            }
+            (Ok(()), WasmFinish::Watched(execution, slot_id)) => {
+                (execution, Some(slot_id), FrameGraphSubmit::Pending)
+            }
+        };
+        if let Err(failure) = self.device_errors.verify_since(target.error_state) {
+            if let Some(slot_id) = watched_slot {
+                self.frame_txn.abandon_in_flight_slot(slot_id);
+            }
+            self.pipelines
+                .compiler
+                .watch_paced_landing_unsubmitted(&self.device, &self.queue);
+            return Err(failure.message().to_owned());
         }
+        self.frame_stats.record_command_stats(execution.stats);
+        self.pipelines.compiler.watch_paced_landing(&self.queue);
+        if let Some(slot_id) = watched_slot {
+            self.defer_frame_txn_into(slot_id, uncaptured_before);
+        }
+        Ok(kind)
     }
 
     // Records and submits the frame through the frame graph.
@@ -275,7 +368,7 @@ impl GpuRenderer {
         submit: &mut FrameSubmit,
         draw: FrameDraw<'_>,
         page: &Rc<OffscreenTarget>,
-        output: OutputStep<'_>,
+        target: &GraphTarget<'_>,
     ) -> Result<FrameGraphSubmit, String> {
         let graph_start = Instant::now();
         let mut encode_outcome = Ok(());
@@ -286,7 +379,8 @@ impl GpuRenderer {
             &[],
             &[surface],
             |frame_encoder| {
-                encode_outcome = self.encode_frame(frame_encoder, draw, Rc::clone(page), output);
+                encode_outcome =
+                    self.encode_frame(frame_encoder, draw, Rc::clone(page), target.output);
                 match &encode_outcome {
                     Ok(()) => Ok(()),
                     Err(FrameEncodeError::RetainedMiss) => Err(String::new()),
@@ -309,15 +403,17 @@ impl GpuRenderer {
             (Err(FrameEncodeError::Failed(msg)), _) => Err(msg),
             (Err(FrameEncodeError::RetainedMiss), _) => Ok(FrameGraphSubmit::RetainedMiss),
             (Ok(()), Ok(execution)) => {
+                if let Err(failure) = self.device_errors.verify_since(target.error_state) {
+                    return Err(failure.message().to_owned());
+                }
                 if execution.stats.pass_count > 0 {
                     self.frame_stats.record_command_stats(execution.stats);
                 }
                 Ok(FrameGraphSubmit::Submitted)
             }
-            (
-                Ok(()),
-                Err(FrameSubmitError::Graph(crate::frame_graph::FrameGraphError::NoDeclaredPasses)),
-            ) => Ok(FrameGraphSubmit::Empty),
+            (Ok(()), Err(crate::frame_graph::FrameGraphError::NoDeclaredPasses)) => {
+                Ok(FrameGraphSubmit::Empty)
+            }
             (Ok(()), Err(error)) => Err(error.to_string()),
         }
     }

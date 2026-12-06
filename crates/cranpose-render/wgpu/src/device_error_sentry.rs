@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Condvar, Mutex, PoisonError, Weak,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
 };
 
 type InstallWaiter = Arc<(Mutex<Option<Weak<DeviceErrorSentry>>>, Condvar)>;
@@ -44,14 +44,28 @@ pub(crate) enum SubmitDeviceFailure {
     Lost,
 }
 
+impl SubmitDeviceFailure {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Error => "GPU device reported an error during frame submission",
+            Self::Lost => "GPU device was lost during frame submission",
+        }
+    }
+}
+
+// Bit 63 marks device loss (monotonic), bit 62 marks unconsumed uncaptured-error
+// poison, and bits 0..62 count total device errors. Packing all three into one
+// atomic turns the per-frame health check and post-submit check into one Acquire
+// load each with no atomic read-modify-write on healthy frames.
+const LOST_BIT: u64 = 1 << 63;
+const POISON_BIT: u64 = 1 << 62;
+const ERROR_COUNT_MASK: u64 = POISON_BIT - 1;
+
 #[derive(Default)]
 pub(crate) struct DeviceErrorSentry {
-    errors: AtomicU64,
+    state: AtomicU64,
     #[cfg(target_arch = "wasm32")]
     uncaptured_errors: AtomicU64,
-    poisoned: AtomicBool,
-    // The device reported its loss: nothing more is encoded on it.
-    lost: AtomicBool,
     // What each renderer of the device, while it lives, asked to hear of
     // its loss: the renderer holds the handler.
     on_device_lost: Mutex<Vec<Weak<dyn Fn() + Send + Sync>>>,
@@ -159,7 +173,7 @@ impl DeviceErrorSentry {
             let Some(loss) = loss.upgrade() else {
                 return;
             };
-            loss.lost.store(true, Ordering::Release);
+            loss.state.fetch_or(LOST_BIT, Ordering::Release);
             let handlers = loss
                 .on_device_lost
                 .lock()
@@ -172,10 +186,16 @@ impl DeviceErrorSentry {
     }
 
     fn record(&self, error: &wgpu::Error) {
-        self.poisoned.store(true, Ordering::Release);
         #[cfg(target_arch = "wasm32")]
         self.uncaptured_errors.fetch_add(1, Ordering::Release);
-        let count = self.errors.fetch_add(1, Ordering::Release) + 1;
+        let prev = self
+            .state
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                let next_count = (cur & ERROR_COUNT_MASK).wrapping_add(1) & ERROR_COUNT_MASK;
+                Some((cur & LOST_BIT) | POISON_BIT | next_count)
+            })
+            .unwrap_or(0);
+        let count = (prev & ERROR_COUNT_MASK).wrapping_add(1) & ERROR_COUNT_MASK;
         if count.is_power_of_two() {
             log::error!("[gpu-device] uncaptured wgpu error #{count}: {error}");
         }
@@ -183,41 +203,64 @@ impl DeviceErrorSentry {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn record_captured(&self, error: &wgpu::Error) {
-        let count = self.errors.fetch_add(1, Ordering::Release) + 1;
+        let prev = self
+            .state
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                let next_count = (cur & ERROR_COUNT_MASK).wrapping_add(1) & ERROR_COUNT_MASK;
+                Some((cur & (LOST_BIT | POISON_BIT)) | next_count)
+            })
+            .unwrap_or(0);
+        let count = (prev & ERROR_COUNT_MASK).wrapping_add(1) & ERROR_COUNT_MASK;
         if count.is_power_of_two() {
             log::error!("[gpu-device] submitted wgpu error #{count}: {error}");
         }
     }
 
+    #[inline]
     pub(crate) fn lost(&self) -> bool {
-        self.lost.load(Ordering::Acquire)
+        self.state.load(Ordering::Acquire) & LOST_BIT != 0
     }
 
-    pub(crate) fn take_poison(&self) -> bool {
-        self.poisoned.load(Ordering::Acquire) && self.poisoned.swap(false, Ordering::AcqRel)
-    }
-
+    #[inline]
     pub(crate) fn error_count(&self) -> u64 {
-        self.errors.load(Ordering::Acquire)
+        self.state.load(Ordering::Acquire) & ERROR_COUNT_MASK
     }
 
     #[cfg(target_arch = "wasm32")]
+    #[inline]
     pub(crate) fn uncaptured_error_count(&self) -> u64 {
         self.uncaptured_errors.load(Ordering::Acquire)
     }
 
     #[inline]
-    pub(crate) fn submit_failure_since(&self, errors_before: u64) -> Option<SubmitDeviceFailure> {
-        if self.lost.load(Ordering::Acquire) {
-            return Some(SubmitDeviceFailure::Lost);
+    pub(crate) fn begin_frame(&self) -> Result<u64, SubmitDeviceFailure> {
+        let state = self.state.load(Ordering::Acquire);
+        if state < POISON_BIT {
+            return Ok(state);
         }
-        if self.errors.load(Ordering::Acquire) != errors_before
-            || self.poisoned.load(Ordering::Acquire)
-        {
-            self.take_poison();
-            return Some(SubmitDeviceFailure::Error);
+        Err(self.decode_and_clear_failure(state))
+    }
+
+    #[inline]
+    pub(crate) fn verify_since(&self, state_before: u64) -> Result<(), SubmitDeviceFailure> {
+        let state_after = self.state.load(Ordering::Acquire);
+        if state_after == state_before {
+            return Ok(());
         }
-        None
+        Err(self.decode_and_clear_failure(state_after))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn decode_and_clear_failure(&self, state: u64) -> SubmitDeviceFailure {
+        if state & LOST_BIT != 0 {
+            return SubmitDeviceFailure::Lost;
+        }
+        let prev = self.state.fetch_and(!POISON_BIT, Ordering::AcqRel);
+        if prev & LOST_BIT != 0 {
+            return SubmitDeviceFailure::Lost;
+        }
+        SubmitDeviceFailure::Error
     }
 }
 

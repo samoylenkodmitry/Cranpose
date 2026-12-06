@@ -571,6 +571,53 @@ impl Device {
             .and_then(crate::backend::webgpu::WebDevice::deliver_background_pipelines)
     }
 
+    /// Initializes a fixed-capacity pool of reusable WebGPU submit validation
+    /// watchers on this device. Returns `true` on BrowserWebGpu and `false`
+    /// elsewhere.
+    pub fn init_submit_validation_pool(
+        &self,
+        #[cfg_attr(not(webgpu), allow(unused_variables))] capacity: usize,
+        #[cfg_attr(not(webgpu), allow(unused_variables))] on_done: impl Fn(usize, Option<crate::Error>)
+            + 'static,
+    ) -> bool {
+        #[cfg(webgpu)]
+        if let Some(device) = self.inner.as_webgpu_opt() {
+            device.init_submit_validation_pool(capacity, alloc::rc::Rc::new(on_done));
+            return true;
+        }
+        false
+    }
+
+    /// Pushes Validation, OutOfMemory, and Internal error scopes around a
+    /// WebGPU submission without allocating futures.
+    pub fn push_submit_validation_scopes(&self) {
+        #[cfg(webgpu)]
+        if let Some(device) = self.inner.as_webgpu_opt() {
+            device.push_submit_validation_scopes();
+        }
+    }
+
+    /// Pops the three WebGPU submit error scopes in LIFO order and binds them
+    /// to pre-allocated pool slot `slot_id`.
+    pub fn pop_submit_validation_scopes(
+        &self,
+        #[cfg_attr(not(webgpu), allow(unused_variables))] slot_id: usize,
+    ) -> bool {
+        #[cfg(webgpu)]
+        if let Some(device) = self.inner.as_webgpu_opt() {
+            return device.pop_submit_validation_scopes(slot_id);
+        }
+        false
+    }
+
+    /// Pops the three WebGPU submit error scopes without binding a slot.
+    pub fn abort_submit_validation_scopes(&self) {
+        #[cfg(webgpu)]
+        if let Some(device) = self.inner.as_webgpu_opt() {
+            device.abort_submit_validation_scopes();
+        }
+    }
+
     /// Returns the underlying [`webgpu::GpuDevice`] handle if this `Device`
     /// is on the WebGPU backend, otherwise `None`.
     #[cfg(webgpu)]

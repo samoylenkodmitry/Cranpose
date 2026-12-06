@@ -343,6 +343,27 @@ pub(super) fn build_presenter(
                 landing,
                 Rc::downgrade(app),
             );
+            if let Some(wgpu) = app.borrow_mut().renderer().as_wgpu() {
+                let weak_app = Rc::downgrade(app);
+                let dirty = Rc::clone(surface_dirty);
+                let request_frame = Rc::clone(request_frame);
+                wgpu.set_submit_settled_waker(move || {
+                    let Some(app) = weak_app.upgrade() else {
+                        return;
+                    };
+                    let Ok(mut app) = app.try_borrow_mut() else {
+                        return;
+                    };
+                    let failed = app
+                        .renderer()
+                        .as_wgpu()
+                        .is_some_and(cranpose_render_wgpu::WgpuRenderer::settle_pending_submits);
+                    if failed {
+                        dirty.set(true);
+                        request_frame();
+                    }
+                });
+            }
             Ok(WebPresenter::Wgpu {
                 presenter,
                 device_loss,
