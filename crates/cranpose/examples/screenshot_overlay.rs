@@ -50,9 +50,8 @@ fn main() {
                 KeyShortcut::new(
                     cranpose_ui::Key::Two,
                     Modifiers {
-                        ctrl: true,
                         shift: true,
-                        ..Modifiers::NONE
+                        ..Modifiers::COMMAND
                     },
                 ),
                 take,

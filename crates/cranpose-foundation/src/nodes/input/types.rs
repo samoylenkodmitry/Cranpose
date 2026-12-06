@@ -265,7 +265,7 @@ impl Default for PointerButtons {
 pub struct Modifiers {
     /// Shift key is pressed.
     pub shift: bool,
-    /// Control key is pressed (Cmd on macOS).
+    /// Control key is pressed.
     pub ctrl: bool,
     /// Alt key is pressed (Option on macOS).
     pub alt: bool,
