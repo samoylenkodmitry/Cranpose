@@ -13,9 +13,7 @@ pub use worker_pool::WorkerSpawnFailureGuard;
 #[cfg(not(target_arch = "wasm32"))]
 use worker_pool::{Pool, StandInLanded, Workers};
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use worker_pool::{
-    ensure_spawner_started, recover_after_present, request_persist_activation,
-};
+pub(crate) use worker_pool::{in_background_frame, wake_worker_for_persist};
 
 use crate::frame_packet::SceneMotion;
 
@@ -121,7 +119,17 @@ impl Landing {
     }
 
     fn after_build(&self) {
-        self.built.fetch_add(1, Ordering::AcqRel);
+        self.complete(1);
+    }
+
+    pub(super) fn abandon(&self, count: usize) {
+        if count > 0 {
+            self.complete(count as u64);
+        }
+    }
+
+    fn complete(&self, count: u64) {
+        self.built.fetch_add(count, Ordering::AcqRel);
         if self.awaited.swap(false, Ordering::AcqRel) {
             self.landed.store(true, Ordering::Release);
             if let Some(wake) = self.wake.get() {
@@ -273,6 +281,10 @@ struct Queues {
     #[cfg(not(target_arch = "wasm32"))]
     primary_alive: bool,
     #[cfg(not(target_arch = "wasm32"))]
+    primary_busy: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    ran_demanded: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     warm_up_alive: usize,
     #[cfg(not(target_arch = "wasm32"))]
     idle_warm_ups: usize,
@@ -283,9 +295,9 @@ struct Queues {
     #[cfg(not(target_arch = "wasm32"))]
     warm_up_fallback: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    spawn_queued: bool,
+    spawn_dirty: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    fallback_active: bool,
+    persist_pending: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -345,16 +357,24 @@ impl Queues {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn pop_any(&mut self) -> Option<Job> {
-        self.stand_ins.pop_front().or_else(|| {
-            (self.stand_ins_pending == 0)
-                .then(|| {
-                    self.demanded
-                        .pop_front()
-                        .or_else(|| self.warm_up.pop_front())
-                })
-                .flatten()
-        })
+    fn has_any_job(&self) -> bool {
+        !self.stand_ins.is_empty() || !self.demanded.is_empty() || !self.warm_up.is_empty()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn clear_pending(&mut self) -> (usize, [VecDeque<Job>; 3]) {
+        let count = self.stand_ins.len() + self.demanded.len() + self.warm_up.len();
+        self.primary_fallback = false;
+        self.warm_up_fallback = false;
+        self.spawn_dirty = false;
+        (
+            count,
+            [
+                std::mem::take(&mut self.stand_ins),
+                std::mem::take(&mut self.demanded),
+                std::mem::take(&mut self.warm_up),
+            ],
+        )
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -403,7 +423,6 @@ impl PipelineCompiler {
             if cranpose_core::DIAGNOSTICS.background_pipelines.equals("0") {
                 return Self::inactive();
             }
-            ensure_spawner_started();
             Self {
                 workers: Some(Arc::new(Workers {
                     pool: Arc::new(Pool::new(warm_up_threads(backend))),
@@ -451,7 +470,9 @@ impl PipelineCompiler {
     pub(crate) fn is_active(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.workers.is_some()
+            self.workers
+                .as_ref()
+                .is_some_and(|workers| workers.pool.is_available())
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -567,6 +588,10 @@ impl PipelineCompiler {
             if later.is_empty() {
                 return;
             }
+            if !workers.pool.is_available() && in_background_frame() {
+                later.clear();
+                return;
+            }
             let count = later.len();
             workers
                 .pool
@@ -605,19 +630,44 @@ impl PipelineCompiler {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[inline]
+    pub(crate) fn enter_frame(&self) -> FrameGuard {
+        if self.workers.is_none() {
+            return FrameGuard::INACTIVE;
+        }
+        let (builds_before, prev) = crate::thread_state::with(|state| {
+            let prev = state.background_frame.replace(true);
+            (state.thread_builds.get(), prev)
+        });
+        FrameGuard {
+            builds_before,
+            prev,
+            active: true,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
     pub(crate) fn finish_frame(
         &self,
-        builds_before: u64,
+        mut guard: FrameGuard,
         outcome: Option<&crate::render::FrameGraphSubmit>,
     ) {
+        if !guard.active {
+            return;
+        }
+        guard.active = false;
+        let prev = guard.prev;
+        let builds_before = guard.builds_before;
+        let no_builds = crate::thread_state::with(|state| {
+            state.background_frame.set(prev);
+            state.thread_builds.get() == builds_before
+        });
         if matches!(
             outcome,
             Some(
                 crate::render::FrameGraphSubmit::Submitted | crate::render::FrameGraphSubmit::Empty
             )
         ) {
-            let no_builds =
-                crate::thread_state::with(|state| state.thread_builds.get() == builds_before);
             self.spread_demand(no_builds);
         }
     }
@@ -647,6 +697,9 @@ impl PipelineCompiler {
     pub(crate) fn enqueue(&self, lane: CompileLane, job: impl FnOnce() + CompilerSend + 'static) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(workers) = self.workers.as_ref() {
+            if !workers.pool.is_available() && in_background_frame() {
+                return;
+            }
             if lane == CompileLane::Later {
                 workers
                     .later
@@ -688,6 +741,33 @@ impl PipelineCompiler {
                     .push_back(Box::new(job));
             }
             WebBuilds::WarmsInBackground | WebBuilds::AtFirstUse => drop((lane, job)),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct FrameGuard {
+    builds_before: u64,
+    prev: bool,
+    active: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FrameGuard {
+    const INACTIVE: Self = Self {
+        builds_before: 0,
+        prev: false,
+        active: false,
+    };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for FrameGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let prev = self.prev;
+            let _: Option<()> =
+                crate::thread_state::try_with(|state| state.background_frame.set(prev));
         }
     }
 }

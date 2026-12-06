@@ -213,7 +213,7 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         if need.ready && (!self.stands_in || self.slots.get(key).is_some_and(B::landed)) {
             return;
         }
-        if self.draws_when_ready {
+        if self.draws_when_ready && self.slots.compiler.is_active() {
             // Behind the frame's image, glyph, shadow and composite
             // pipelines, which have no fallback.
             self.slots.warm(key);
@@ -255,7 +255,7 @@ impl<B: KeyedBuild> ShapePipelines<B> {
     }
 
     pub(crate) fn is_exact_ready(&self, key: ShapePipelineKey) -> bool {
-        if !self.draws_when_ready && !self.stands_in {
+        if (!self.draws_when_ready || !self.slots.compiler.is_active()) && !self.stands_in {
             return true;
         }
         self.slots

@@ -5,6 +5,8 @@ use crate::{frame_graph::fence_profile::Profile, scene::SceneBuffers};
 pub(crate) struct WgpuThreadState {
     pub(crate) scene_buffer_pool: RefCell<Vec<SceneBuffers>>,
     pub(crate) off_frame_builds: Cell<bool>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) background_frame: Cell<bool>,
     pub(crate) thread_builds: Cell<u64>,
     pub(crate) upload_write_calls: Cell<u32>,
     pub(crate) render_pass_pixels: Cell<u64>,
@@ -17,6 +19,8 @@ impl WgpuThreadState {
         Self {
             scene_buffer_pool: RefCell::new(Vec::new()),
             off_frame_builds: Cell::new(false),
+            #[cfg(not(target_arch = "wasm32"))]
+            background_frame: Cell::new(false),
             thread_builds: Cell::new(0),
             upload_write_calls: Cell::new(0),
             render_pass_pixels: Cell::new(0),

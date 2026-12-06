@@ -627,3 +627,214 @@ fn full_upload_before_read_in_same_submit_does_not_allocate_zero_buffer() {
         }
     }
 }
+
+fn fill_rgba_volume(texel: [u8; 4], depth: u32) -> Vec<u8> {
+    let slice = fill_rgba_rows(texel);
+    let mut out = Vec::with_capacity(slice.len() * depth as usize);
+    for _ in 0..depth {
+        out.extend_from_slice(&slice);
+    }
+    out
+}
+
+fn encode_discard_3d_slice0(
+    ctx: &TestDevice,
+    encoder: id::CommandEncoderId,
+    view: id::TextureViewId,
+    load_op: wgt::LoadOp<wgt::Color>,
+) {
+    let (mut pass, err) = ctx.global.command_encoder_begin_render_pass(
+        encoder,
+        &RenderPassDescriptor {
+            label: Some(Cow::Borrowed("discard-3d-slice0")),
+            color_attachments: Cow::Borrowed(&[Some(RenderPassColorAttachment {
+                view,
+                depth_slice: Some(0),
+                resolve_target: None,
+                load_op,
+                store_op: wgt::StoreOp::Discard,
+            })]),
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        },
+    );
+    assert!(err.is_none(), "begin_render_pass 3d: {err:?}");
+    ctx.global
+        .render_pass_end(&mut pass)
+        .expect("render_pass_end 3d");
+}
+
+fn copy_volume_extent(depth: u32) -> wgt::Extent3d {
+    wgt::Extent3d {
+        width: TEX_SIDE,
+        height: TEX_SIDE,
+        depth_or_array_layers: depth,
+    }
+}
+
+#[test]
+fn multi_cmd_write_then_discard_3d_texture_oom_clears_pixels_on_retry() {
+    let _lock = ZERO_BUFFER_TEST_LOCK.lock().unwrap();
+    let Some(ctx) = TestDevice::open() else {
+        return;
+    };
+
+    const DEPTH: u32 = 2;
+    let vol_bytes = READBACK_SIZE * u64::from(DEPTH);
+    let (tex_3d, err) = ctx.global.device_create_texture(
+        ctx.device,
+        &wgt::TextureDescriptor {
+            label: Some(Cow::Borrowed("discarded-3d")),
+            size: copy_volume_extent(DEPTH),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgt::TextureDimension::D3,
+            format: wgt::TextureFormat::Rgba8Unorm,
+            usage: wgt::TextureUsages::RENDER_ATTACHMENT
+                | wgt::TextureUsages::COPY_DST
+                | wgt::TextureUsages::COPY_SRC,
+            view_formats: Vec::new(),
+        },
+        None,
+    );
+    assert!(err.is_none(), "create 3d texture: {err:?}");
+    let (view_3d, err) =
+        ctx.global
+            .texture_create_view(tex_3d, &TextureViewDescriptor::default(), None);
+    assert!(err.is_none(), "create 3d view: {err:?}");
+
+    let magenta_src = ctx.create_filled_buffer(
+        "magenta-3d-src",
+        vol_bytes,
+        wgt::BufferUsages::COPY_SRC,
+        &fill_rgba_volume([255, 0, 255, 255], DEPTH),
+    );
+    let green_src = ctx.create_filled_buffer(
+        "green-3d-src",
+        vol_bytes,
+        wgt::BufferUsages::COPY_SRC,
+        &fill_rgba_volume([0, 255, 0, 255], DEPTH),
+    );
+    let scratch = ctx.create_poisoned_readback("3d-oom-scratch", vol_bytes);
+    let readback = ctx.create_poisoned_readback("3d-retry-readback", vol_bytes);
+    let layout = wgt::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(ROW_BYTES),
+        rows_per_image: Some(TEX_SIDE),
+    };
+    let tex_info = wgt::TexelCopyTextureInfo {
+        texture: tex_3d,
+        mip_level: 0,
+        origin: wgt::Origin3d::ZERO,
+        aspect: wgt::TextureAspect::All,
+    };
+    let extent = copy_volume_extent(DEPTH);
+
+    // Seed both slices with magenta and discard only slice 0. Slice 1 keeps
+    // untouched magenta bytes in VRAM while wgpu resets the 3D mip tracker to
+    // uninitialized, and the full upload never allocates `zero_buffer`.
+    let guard = FailZeroBufferGuard::install();
+    let seed_enc = ctx.new_encoder();
+    ctx.global
+        .command_encoder_copy_buffer_to_texture(
+            seed_enc,
+            &wgt::TexelCopyBufferInfo {
+                buffer: magenta_src,
+                layout,
+            },
+            &tex_info,
+            &extent,
+        )
+        .expect("seed copy_buffer_to_texture 3d");
+    encode_discard_3d_slice0(&ctx, seed_enc, view_3d, wgt::LoadOp::Load);
+    let seed_cmd = ctx.finish(seed_enc);
+    ctx.global
+        .queue_submit(ctx.queue, &[seed_cmd])
+        .expect("seeding 3d texture via full upload must not allocate zero_buffer");
+
+    // Command buffer 1 writes then discards the 3D texture; command buffer 2
+    // reads it in the same submission. Preflight must honor the discard.
+    let enc1 = ctx.new_encoder();
+    ctx.global
+        .command_encoder_copy_buffer_to_texture(
+            enc1,
+            &wgt::TexelCopyBufferInfo {
+                buffer: green_src,
+                layout,
+            },
+            &tex_info,
+            &extent,
+        )
+        .expect("cmd1 copy_buffer_to_texture 3d");
+    encode_discard_3d_slice0(
+        &ctx,
+        enc1,
+        view_3d,
+        wgt::LoadOp::Clear(wgt::Color {
+            r: 0.0,
+            g: 1.0,
+            b: 0.0,
+            a: 1.0,
+        }),
+    );
+    let cmd1 = ctx.finish(enc1);
+
+    let enc2 = ctx.new_encoder();
+    ctx.global
+        .command_encoder_copy_texture_to_buffer(
+            enc2,
+            &tex_info,
+            &wgt::TexelCopyBufferInfo {
+                buffer: scratch,
+                layout,
+            },
+            &extent,
+        )
+        .expect("cmd2 copy_texture_to_buffer 3d");
+    let cmd2 = ctx.finish(enc2);
+
+    let err = ctx
+        .global
+        .queue_submit(ctx.queue, &[cmd1, cmd2])
+        .expect_err("write+discard followed by read across cmdbufs must fail under OOM");
+    assert!(
+        matches!(err.1, QueueSubmitError::Queue(DeviceError::OutOfMemory)),
+        "expected OutOfMemory, got {:?}",
+        err.1
+    );
+
+    drop(guard);
+    let verify_enc = ctx.new_encoder();
+    ctx.global
+        .command_encoder_copy_texture_to_buffer(
+            verify_enc,
+            &tex_info,
+            &wgt::TexelCopyBufferInfo {
+                buffer: readback,
+                layout,
+            },
+            &extent,
+        )
+        .expect("verify copy_texture_to_buffer 3d");
+    let verify_cmd = ctx.finish(verify_enc);
+    ctx.global
+        .queue_submit(ctx.queue, &[verify_cmd])
+        .expect("retry read after OOM must succeed and zero-clear 3d texture");
+
+    let raw = ctx.read_buffer(readback, vol_bytes);
+    for slice in 0..DEPTH as usize {
+        for row in 0..TEX_SIDE as usize {
+            let base = slice * READBACK_SIZE as usize + row * ROW_BYTES as usize;
+            for col in 0..TEX_SIDE as usize {
+                let got = &raw[base + col * 4..base + col * 4 + 4];
+                assert_eq!(
+                    got,
+                    &[0, 0, 0, 0],
+                    "3d texel ({col}, {row}, {slice}) was not zero-cleared after OOM retry (got {got:?})"
+                );
+            }
+        }
+    }
+}
