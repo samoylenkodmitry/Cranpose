@@ -1617,8 +1617,8 @@ impl GpuRenderer {
         }
     }
 
-    pub(crate) fn open_arena(&mut self) -> usize {
-        self.run_store.open_arena()
+    pub(crate) fn open_arena(&mut self, expected_runs: usize) -> usize {
+        self.run_store.open_arena(expected_runs)
     }
 
     /// The records the open arena chunk holds so far.
@@ -1689,7 +1689,7 @@ impl GpuRenderer {
     pub(crate) fn draw_run_calls(
         &self,
         pass: &mut TrackedPass<'_, '_>,
-        tables: ArenaBinding<'_>,
+        tables: &ArenaBinding<'_>,
         calls: RunCalls<'_>,
     ) -> Result<(), String> {
         let RunCalls {
@@ -1740,7 +1740,7 @@ impl GpuRenderer {
     fn record_run_draws(
         &self,
         pass: &mut TrackedPass<'_, '_>,
-        tables: ArenaBinding<'_>,
+        tables: &ArenaBinding<'_>,
         uniform_slot: usize,
         scissor: (u32, u32, u32, u32),
         planned: impl ExactSizeIterator<Item = PlannedRunDraw>,
@@ -1824,7 +1824,7 @@ impl GpuRenderer {
             stage,
             meshes: meshes.map(|(meshes, depth)| (meshes.of(batch.draws.clone()), depth)),
         };
-        self.draw_run_calls(pass, batch.tables.binding(), calls)
+        self.draw_run_calls(pass, &batch.tables.binding(), calls)
     }
 
     pub(crate) fn draw_arena(
@@ -1833,7 +1833,7 @@ impl GpuRenderer {
         chunk: usize,
         calls: RunCalls<'_>,
     ) -> Result<(), String> {
-        self.draw_run_calls(pass, self.run_store.arena_binding(chunk), calls)
+        self.draw_run_calls(pass, &self.run_store.arena_binding(chunk), calls)
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn surface_format(&self) -> wgpu::TextureFormat {

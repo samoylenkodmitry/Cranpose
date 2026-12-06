@@ -48,6 +48,21 @@ impl ArenaStaging {
         self.cut.open();
     }
 
+    pub(super) fn reserve_additional_placements(&mut self, mode: RunBufferMode, additional: usize) {
+        self.reserve_placements(mode, self.placements.len().saturating_add(additional));
+    }
+
+    pub(super) fn reserve_placements(&mut self, mode: RunBufferMode, runs: usize) {
+        let needed = if mode.storage {
+            runs
+        } else {
+            runs.min(PLACEMENT_CHUNK)
+        };
+        if needed > self.placements.capacity() {
+            self.placements.reserve(needed - self.placements.len());
+        }
+    }
+
     pub(crate) fn heap_bytes(&self) -> usize {
         self.bodies.capacity() * size_of::<ShapeRecordBody>()
             + self.curves.capacity() * size_of::<ShapeRecordCurve>()

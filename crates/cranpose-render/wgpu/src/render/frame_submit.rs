@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::frame_graph::PassContext;
 #[cfg(target_arch = "wasm32")]
 use crate::frame_graph::WgpuFrameEncoder;
 use crate::{
@@ -72,6 +74,17 @@ impl FrameSubmit {
     ) -> Result<FrameGraphExecution, FrameGraphError> {
         self.executor
             .execute_recorded_graph(&self.device, &self.queue, graph)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(crate) fn execute_single_recorded_pass(
+        &mut self,
+        label: Option<&'static str>,
+        encode: impl for<'pass> FnOnce(&mut PassContext<'pass>) -> Result<(), String>,
+    ) -> Result<FrameGraphExecution, FrameGraphError> {
+        self.executor
+            .execute_single_recorded_pass(&self.device, &self.queue, label, encode)
     }
 
     #[cfg(target_arch = "wasm32")]

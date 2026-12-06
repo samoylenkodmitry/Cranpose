@@ -6,7 +6,7 @@ use cranpose_ui::{GraphicsLayer, Rect};
 use cranpose_ui_graphics::layer_transform::GraphicsLayerDiff;
 
 use super::{GraphicsLayerId, LayerProps, PropsId, RecordFlags, SceneStore};
-use crate::graph::HitTestNode;
+use crate::graph::{CachePolicy, HitTestNode};
 
 // Copies the flat float fields a layer animation changes from frame to frame,
 // leaving child space facts, containment inputs and refcounted payloads alone.
@@ -200,6 +200,14 @@ impl SceneStore {
     pub fn set_hit_test(&mut self, id: RecordId, hit_test: Option<HitTestNode>) {
         if hit_test.is_some() || self.props(id).is_some_and(|props| props.hit_test.is_some()) {
             self.edit_props(id, |props| props.hit_test = hit_test);
+        }
+    }
+
+    /// Sets whether a renderer may keep `id`'s rendered pixels across frames.
+    pub fn set_cache_policy(&mut self, id: RecordId, policy: CachePolicy) {
+        if self.props(id).map_or_default(|props| props.cache_policy) != policy {
+            self.edit_props(id, |props| props.cache_policy = policy);
+            self.note_property_change(id);
         }
     }
 

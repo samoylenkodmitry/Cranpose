@@ -4,15 +4,11 @@ use web_time::Instant;
 
 #[cfg(target_arch = "wasm32")]
 use super::frame_submit::SubmitScopeGuard;
-#[cfg(not(target_arch = "wasm32"))]
-use super::instant_ms;
 use super::{
     FrameSubmit, GpuRenderer, ImageTextures, LayerScene, OutputMode, OutputStep, RendererPipelines,
     ViewportUniforms, damage_plan::FrameDamagePlan, should_log_wgpu_render_stage,
     text_resources::TextResources,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use crate::frame_graph::WgpuFrameGraph;
 use crate::{
     frame::{FrameExecutor, Repaint, StandInMark},
     frame_graph::{FrameCommandRecorder, TextureRegionCopy, WgpuFrameGraphExecutor},
@@ -139,7 +135,7 @@ impl GpuRenderer {
             return Err(CancelReason::SubmitQueueFull);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = submit;
+        let _: &FrameSubmit = submit;
         self.device_errors
             .begin_frame()
             .map_err(|failure| match failure {
@@ -401,7 +397,7 @@ impl GpuRenderer {
         Ok(kind)
     }
 
-    // Records and submits the frame through the frame graph.
+    // Records and submits the frame directly without allocating a one-pass graph.
     #[cfg(not(target_arch = "wasm32"))]
     fn execute_frame_graph(
         &mut self,
@@ -412,13 +408,8 @@ impl GpuRenderer {
     ) -> Result<FrameGraphSubmit, String> {
         let graph_start = Instant::now();
         let mut encode_outcome = Ok(());
-        let mut frame_graph = WgpuFrameGraph::new(Some("Renderer Frame Graph"));
-        let surface = frame_graph.import_surface("renderer-surface");
-        frame_graph.add_fallible_recorded_command_pass(
-            Some("Renderer Frame Pass"),
-            &[],
-            &[surface],
-            |frame_encoder| {
+        let execution =
+            submit.execute_single_recorded_pass(Some("Renderer Frame Graph"), |frame_encoder| {
                 encode_outcome =
                     self.encode_frame(frame_encoder, draw, Rc::clone(page), target.output);
                 match &encode_outcome {
@@ -426,18 +417,11 @@ impl GpuRenderer {
                     Err(FrameEncodeError::RetainedMiss) => Err(String::new()),
                     Err(FrameEncodeError::Failed(msg)) => Err(msg.clone()),
                 }
-            },
-        );
-        let after_build = Instant::now();
-        let execution = submit.execute(frame_graph);
+            });
         let after_execute = Instant::now();
         self.recall_frame_uploads();
         if let Some(total_ms) = should_log_wgpu_render_stage(graph_start, after_execute) {
-            log::warn!(
-                "[wgpu-render-stage:graph] total_ms={total_ms:.2} build_ms={:.2} execute_ms={:.2}",
-                instant_ms(graph_start, after_build),
-                instant_ms(after_build, after_execute),
-            );
+            log::warn!("[wgpu-render-stage:graph] total_ms={total_ms:.2}");
         }
         match (encode_outcome, execution) {
             (Err(FrameEncodeError::Failed(msg)), _) => Err(msg),
