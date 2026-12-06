@@ -11,6 +11,7 @@
 - Verify that VoiceOver receives audit commands; app-directed automation can insert their text while VoiceOver is enabled.
 - Keep device evidence outside build caches; garbage collection must not erase the only speech transcript or regression result.
 - Put robot and image-check details in [render verification](docs/render_verification.md).
+- Give a text test 64 glyphs or more when it must cover reused text: a shorter text never draws from a retained GPU glyph run (`RETAINED_TEXT_GLYPH_RUN_MIN_QUADS`), whose draws start on its second frame (samoylenkodmitry/Cranpose#2801).
 - Put Android measurement details in [device measurement](docs/device_measurement.md).
 - Android plays `HapticFeedbackConstants.TEXT_HANDLE_MOVE` only where the device configuration enables text handle haptics; the Mate 20 X plays nothing for it.
 - Read `dumpsys package <app> | grep lastUpdateTime` before you trust a result on a shared phone; another session may have installed its own build over yours.
