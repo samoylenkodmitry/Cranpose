@@ -348,6 +348,10 @@ impl Device {
         if let Some(buffer) = self.zero_buffer.get() {
             return Ok(buffer.as_ref());
         }
+        #[cfg(test)]
+        if command::should_fail_zero_buffer_alloc() {
+            return Err(self.handle_hal_error_with_nonfatal_oom(hal::DeviceError::OutOfMemory));
+        }
         let rt_uses = if self
             .features
             .intersects(wgt::Features::EXPERIMENTAL_RAY_QUERY)
@@ -367,7 +371,7 @@ impl Device {
                 memory_flags: hal::MemoryFlags::empty(),
             })
         }
-        .map_err(|e| self.handle_hal_error(e))?;
+        .map_err(|e| self.handle_hal_error_with_nonfatal_oom(e))?;
         if let Err(duplicate) = self.zero_buffer.set(buffer) {
             unsafe { self.raw.destroy_buffer(duplicate) };
         }

@@ -1,4 +1,4 @@
-use std::{cell::OnceCell, hash::Hash, rc::Rc};
+use std::{hash::Hash, rc::Rc};
 
 use cranpose_core::collections::bounded_lru::BoundedLruCache;
 use cranpose_render_common::{
@@ -23,6 +23,15 @@ const MAX_TEXT_GLYPH_ATLAS_ITEMS: usize = 8192;
 pub(super) const TEXT_GLYPH_ATLAS_MIN_SIZE: u32 = 1024;
 
 const TEXT_GLYPH_ATLAS_MAX_SIZE: u32 = 4096;
+
+pub(super) const GLYPH_ATLAS_PIPELINES: [&str; 6] = [
+    "glyph/atlas",
+    "glyph/atlas/depth",
+    "glyph/atlas/aligned",
+    "glyph/atlas/aligned/depth",
+    "glyph/atlas/turned",
+    "glyph/atlas/turned/depth",
+];
 
 const _: () = assert!(TEXT_GLYPH_ATLAS_MAX_SIZE <= u16::MAX as u32);
 
@@ -185,7 +194,7 @@ pub(super) struct TextGlyphAtlas {
     image_layout: wgpu::BindGroupLayout,
     nearest_sampler: wgpu::Sampler,
     linear_sampler: wgpu::Sampler,
-    gpu: OnceCell<AtlasGpu>,
+    gpu: Option<AtlasGpu>,
     entries: BoundedLruCache<GlyphAtlasSlotKey, GlyphAtlasEntry>,
     generation: u64,
     size: u32,
@@ -219,7 +228,7 @@ impl TextGlyphAtlas {
             image_layout: image_layout.clone(),
             nearest_sampler: samplers.nearest.clone(),
             linear_sampler: samplers.linear.clone(),
-            gpu: OnceCell::new(),
+            gpu: None,
             entries: BoundedLruCache::with_capacity_at_least_one(MAX_TEXT_GLYPH_ATLAS_ITEMS),
             generation: 0,
             size,
@@ -233,51 +242,52 @@ impl TextGlyphAtlas {
         }
     }
 
-    fn gpu(&self) -> &AtlasGpu {
-        self.gpu.get_or_init(|| {
-            let texture = Self::create_texture(&self.device, self.size);
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let bind = |label: &'static str, sampler: &wgpu::Sampler| {
-                Rc::new(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some(label),
-                    layout: &self.image_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(sampler),
-                        },
-                    ],
-                }))
-            };
-            let texel_bind_group = bind("Text Glyph Atlas Bind Group", &self.nearest_sampler);
-            let filtered_bind_group =
-                bind("Filtered Text Glyph Atlas Bind Group", &self.linear_sampler);
-            AtlasGpu {
-                texture,
-                _view: view,
-                texel_bind_group,
-                filtered_bind_group,
-            }
-        })
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn prepare_for_first_screen(
+        &mut self,
+        records: &crate::pipeline_records::PipelineRecords,
+    ) {
+        if records.fixed.iter().any(|record| {
+            record.first_screen && GLYPH_ATLAS_PIPELINES.contains(&record.entry.as_str())
+        }) {
+            self.prepare();
+        }
     }
 
-    #[cfg(test)]
-    pub(crate) fn texture(&self) -> &wgpu::Texture {
-        &self.gpu().texture
-    }
-
-    #[cfg(test)]
-    pub(crate) fn texel_bind_group(&self) -> &Rc<wgpu::BindGroup> {
-        &self.gpu().texel_bind_group
-    }
-
-    #[cfg(test)]
-    pub(crate) fn filtered_bind_group(&self) -> &Rc<wgpu::BindGroup> {
-        &self.gpu().filtered_bind_group
+    // Allocates the atlas texture and sampling bind groups ahead of drawing.
+    // Callers prepare the atlas when a recorded first screen includes text or
+    // before placing glyphs for a frame, keeping `bind_group` strictly read-only.
+    pub(crate) fn prepare(&mut self) {
+        if self.gpu.is_some() {
+            return;
+        }
+        let texture = Self::create_texture(&self.device, self.size);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind = |label: &'static str, sampler: &wgpu::Sampler| {
+            Rc::new(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &self.image_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                ],
+            }))
+        };
+        let texel_bind_group = bind("Text Glyph Atlas Bind Group", &self.nearest_sampler);
+        let filtered_bind_group =
+            bind("Filtered Text Glyph Atlas Bind Group", &self.linear_sampler);
+        self.gpu = Some(AtlasGpu {
+            texture,
+            _view: view,
+            texel_bind_group,
+            filtered_bind_group,
+        });
     }
 
     fn create_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
@@ -312,9 +322,12 @@ impl TextGlyphAtlas {
 
     /// The atlas bound for glyphs drawn under `transform`: texel for texel
     /// on the pixel grid, filtered once a transform turns the glyph quads
-    /// off it.
+    /// off it. Requires [`Self::prepare`] before binding.
     pub(crate) fn bind_group(&self, transform: SegmentTransform) -> Rc<wgpu::BindGroup> {
-        let gpu = self.gpu();
+        let gpu = self
+            .gpu
+            .as_ref()
+            .expect("glyph atlas must be prepared before binding");
         Rc::clone(if transform.is_identity() {
             &gpu.texel_bind_group
         } else {
@@ -390,6 +403,7 @@ impl TextGlyphAtlas {
         let width = u32::try_from(mask.width).ok()?;
         let height = u32::try_from(mask.height).ok()?;
         let entry = self.allocate(width, height)?;
+        self.prepare();
         let correction = key.luminance.correction();
         self.pending_coverage.extend(
             mask.alpha
@@ -415,6 +429,12 @@ impl TextGlyphAtlas {
         if self.pending.is_empty() {
             return;
         }
+        self.prepare();
+        let texture = &self
+            .gpu
+            .as_ref()
+            .expect("glyph atlas prepared before upload")
+            .texture;
         let mut coverage = 0;
         let mut run_start = 0;
         while run_start < self.pending.len() {
@@ -452,7 +472,7 @@ impl TextGlyphAtlas {
             let upload_stats = crate::frame_graph::upload_texture(
                 queue,
                 wgpu::TexelCopyTextureInfo {
-                    texture: &self.gpu().texture,
+                    texture,
                     mip_level: 0,
                     origin: wgpu::Origin3d {
                         x,

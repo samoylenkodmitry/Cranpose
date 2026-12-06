@@ -1,7 +1,7 @@
 use bytemuck::Zeroable;
 use cranpose_core::{NodeId, collections::bounded_lru::BoundedLruCache};
 use cranpose_render_common::{
-    glyph_mask::{GlyphMaskKey, GlyphRaster},
+    glyph_mask::{GlyphMask, GlyphMaskKey, GlyphRaster},
     text_atlas::AtlasGlyph,
     text_fonts::{TextFonts, default_typeface},
 };
@@ -62,7 +62,7 @@ fn test_quads() -> [CachedTextGlyphQuad; 1] {
 /// top-left corner.
 type TestRun = ([AtlasGlyph; 1], [GlyphAtlasEntry; 1]);
 
-fn test_run(x: i32) -> TestRun {
+fn test_run_at(x: i32, entry: GlyphAtlasEntry) -> TestRun {
     let key = GlyphMaskKey {
         font_hash: 0,
         glyph_id: 0,
@@ -80,12 +80,19 @@ fn test_run(x: i32) -> TestRun {
             height: 2,
             color: Color(1.0, 1.0, 1.0, 1.0),
         }],
-        [GlyphAtlasEntry {
-            x: 0,
-            y: 0,
+        [entry],
+    )
+}
+
+fn test_run(x: i32) -> TestRun {
+    test_run_at(
+        x,
+        GlyphAtlasEntry {
+            x: 1,
+            y: 1,
             width: 2,
             height: 2,
-        }],
+        },
     )
 }
 
@@ -191,23 +198,29 @@ fn draw_queued(renderer: &mut GpuRenderer, commands: &mut [GlyphDrawCmd]) -> wgp
     target
 }
 
-fn whiten_atlas(renderer: &GpuRenderer) {
-    let size = renderer.text.glyph_atlas.size();
-    crate::frame_graph::upload_texture(
-        &renderer.queue,
-        renderer.text.glyph_atlas.texture().as_image_copy(),
-        &vec![255; (size * size) as usize],
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(size),
-            rows_per_image: Some(size),
-        },
-        wgpu::Extent3d {
-            width: size,
-            height: size,
-            depth_or_array_layers: 1,
-        },
+fn whiten_atlas(renderer: &mut GpuRenderer) {
+    let run = test_run(0);
+    let mask = GlyphMask {
+        alpha: Arc::from([255u8; 4]),
+        width: 2,
+        height: 2,
+        left: 0,
+        top: 0,
+    };
+    let entry = renderer
+        .text
+        .glyph_atlas
+        .upload_glyph((&run.0[0], &mask), &mut renderer.frame_stats)
+        .expect("upload 2x2 white glyph mask");
+    assert_eq!(
+        (entry.x, entry.y, entry.width, entry.height),
+        (run.1[0].x, run.1[0].y, run.1[0].width, run.1[0].height),
+        "first glyph lands at padding origin"
     );
+    renderer
+        .text
+        .glyph_atlas
+        .flush_uploads(&renderer.queue, &mut renderer.frame_stats);
 }
 
 /// Asserts the glyph rows of `target` are white in the columns `is_white`
@@ -238,7 +251,7 @@ fn assert_white_columns(
 fn queued_glyph_draw_keeps_its_atlas_after_growth() {
     let (_lock, mut renderer) = test_renderer();
     let size = renderer.text.glyph_atlas.size();
-    whiten_atlas(&renderer);
+    whiten_atlas(&mut renderer);
     let mut commands = Vec::new();
     queue_glyph(&mut renderer, 1, 0.0, &mut commands);
     renderer.text.glyph_atlas.reset(
@@ -249,6 +262,7 @@ fn queued_glyph_draw_keeps_its_atlas_after_growth() {
             linear: &renderer.pipelines.image_linear_sampler,
         },
     );
+    renderer.text.glyph_atlas.prepare();
     assert_eq!(renderer.text.glyph_atlas.size(), size * 2);
     queue_glyph(&mut renderer, 2, 4.0, &mut commands);
     let target = draw_queued(&mut renderer, &mut commands);
@@ -263,7 +277,7 @@ fn queued_glyph_draw_keeps_its_atlas_after_growth() {
 #[test]
 fn queued_glyph_draw_keeps_its_quads_after_cache_eviction() {
     let (_lock, mut renderer) = test_renderer();
-    whiten_atlas(&renderer);
+    whiten_atlas(&mut renderer);
     renderer.text.glyph_gpu_run_cache = BoundedLruCache::with_capacity_at_least_one(1);
     let mut commands = Vec::new();
     queue_glyph(&mut renderer, 1, 0.0, &mut commands);
@@ -294,7 +308,7 @@ fn queued_glyph_draw_keeps_its_quads_after_cache_eviction() {
 #[test]
 fn retained_glyph_runs_draw_together_and_again_on_later_frames() {
     let (_lock, mut renderer) = test_renderer();
-    whiten_atlas(&renderer);
+    whiten_atlas(&mut renderer);
     let mut commands = Vec::new();
     queue_glyph(&mut renderer, 1, 0.0, &mut commands);
     queue_glyph(&mut renderer, 2, 4.0, &mut commands);
@@ -414,16 +428,17 @@ fn a_retained_glyph_run_under_a_turn_adds_its_raster_origin_before_the_turn() {
 
 #[test]
 fn the_glyph_atlas_filters_only_glyphs_a_transform_turns() {
-    let (_lock, renderer) = test_renderer();
-    let atlas = &renderer.text.glyph_atlas;
+    let (_lock, mut renderer) = test_renderer();
+    let atlas = &mut renderer.text.glyph_atlas;
+    atlas.prepare();
+    let identity = atlas.bind_group(SegmentTransform::IDENTITY);
+    let turned = atlas.bind_group(quarter_turn());
     assert!(Rc::ptr_eq(
-        &atlas.bind_group(SegmentTransform::IDENTITY),
-        atlas.texel_bind_group()
+        &identity,
+        &atlas.bind_group(SegmentTransform::IDENTITY)
     ));
-    assert!(Rc::ptr_eq(
-        &atlas.bind_group(quarter_turn()),
-        atlas.filtered_bind_group()
-    ));
+    assert!(Rc::ptr_eq(&turned, &atlas.bind_group(quarter_turn())));
+    assert!(!Rc::ptr_eq(&identity, &turned));
 }
 
 #[test]
@@ -547,8 +562,12 @@ fn a_retained_run_no_frame_draws_gives_its_quads_back() {
 #[test]
 fn consecutive_shared_glyph_quads_draw_as_one_until_a_state_changes() {
     let (_lock, mut renderer) = test_renderer();
-    let texel = Rc::clone(renderer.text.glyph_atlas.texel_bind_group());
-    let filtered = Rc::clone(renderer.text.glyph_atlas.filtered_bind_group());
+    renderer.text.glyph_atlas.prepare();
+    let texel = renderer
+        .text
+        .glyph_atlas
+        .bind_group(SegmentTransform::IDENTITY);
+    let filtered = renderer.text.glyph_atlas.bind_group(quarter_turn());
     let full = (0, 0, 8, 8);
     let half = (0, 0, 4, 8);
     let plain = GlyphQuads::Plain;

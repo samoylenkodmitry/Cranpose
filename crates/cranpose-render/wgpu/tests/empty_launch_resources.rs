@@ -195,3 +195,71 @@ fn metal_fresh_device_and_renderer_avoid_eager_zero_and_atlas_allocations() {
     );
     drop(renderer);
 }
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn failed_worker_spawn_builds_queued_pipelines_and_recovers_when_spawning_resumes() {
+    use cranpose_render_wgpu::{
+        WorkerSpawnFailureGuard, background_compiles_in_flight, pipelines_created_off_frame,
+    };
+    use cranpose_ui_graphics::{CompositingStrategy, RUNTIME_SHADER_PRELUDE_WGSL, RuntimeShader};
+
+    let _lock = support::gpu_test_lock();
+    let guard = WorkerSpawnFailureGuard::install();
+    let mut renderer =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+
+    let first_shader = RuntimeShader::new(&format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}
+         // spawn-fail-1-{}
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+             return vec4<f32>(0.0, 1.0, 0.0, 1.0);
+         }}",
+        std::process::id()
+    ));
+    let first_page =
+        crate::offscreen_shader_layers::page(&first_shader, CompositingStrategy::Offscreen, 0.5);
+    let first_frame = support::capture_graph_settled(&mut renderer, &first_page, 64, 64);
+    assert_eq!(
+        background_compiles_in_flight(),
+        0,
+        "failed worker launch must not leave queued compiles stuck in flight"
+    );
+    let center: [u8; 4] = first_frame.pixels[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4]
+        .try_into()
+        .expect("rgba pixel");
+    assert_eq!(
+        center,
+        [0u8, 255, 0, 255],
+        "pipeline queued during failed worker spawn must still build and render (got {center:?})"
+    );
+
+    // Once thread spawning succeeds again, a fresh shader compiles off-frame.
+    drop(guard);
+    support::wait_for_background_compiler_idle();
+    let off_frame_before = pipelines_created_off_frame();
+    let second_shader = RuntimeShader::new(&format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}
+         // spawn-fail-2-{}
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+             return vec4<f32>(0.0, 0.0, 1.0, 1.0);
+         }}",
+        std::process::id()
+    ));
+    let second_page =
+        crate::offscreen_shader_layers::page(&second_shader, CompositingStrategy::Offscreen, 0.5);
+    let second_frame = support::capture_graph_settled(&mut renderer, &second_page, 64, 64);
+    drop(renderer);
+    let center2: [u8; 4] = second_frame.pixels[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4]
+        .try_into()
+        .expect("rgba pixel");
+    assert_eq!(
+        center2,
+        [0u8, 0, 255, 255],
+        "fresh shader must render after worker spawning recovers"
+    );
+    assert!(
+        pipelines_created_off_frame() > off_frame_before,
+        "compiler must resume spawning background threads once thread creation succeeds"
+    );
+}

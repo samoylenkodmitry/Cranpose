@@ -48,15 +48,6 @@ pub(super) const IMAGE_DST_OUT_PIPELINES: [&str; 8] = [
     "image/dst-out/alpha-mask/rounded/depth",
 ];
 
-pub(super) const GLYPH_ATLAS_PIPELINES: [&str; 6] = [
-    "glyph/atlas",
-    "glyph/atlas/depth",
-    "glyph/atlas/aligned",
-    "glyph/atlas/aligned/depth",
-    "glyph/atlas/turned",
-    "glyph/atlas/turned/depth",
-];
-
 pub(super) const RRECT_SHADOW_PIPELINES: [&str; 2] = ["shadow/rrect", "shadow/rrect/depth"];
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -548,11 +539,21 @@ impl RendererPipelines {
         None
     }
 
+    pub(crate) fn has_instant_stand_in(&self, depth: PassDepth) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.instant.is_ready(depth);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _: PassDepth = depth;
+            false
+        }
+    }
+
     // Returns the pending shadow pipeline when shadows draw through the instant stand-in.
     #[inline]
     pub(crate) fn shadows_stand_in(&self, depth: PassDepth) -> Option<PendingPipeline> {
         let pipeline = &self.rrect_shadow_pipeline[depth.index()];
-        let stand_in = self.instant_stand_in(depth).is_some()
+        let stand_in = self.has_instant_stand_in(depth)
             && !pipeline.ready_or_queue(&self.compiler, self.adapter_backend, || {
                 self.rrect_shadow_pipeline_job(depth)
             });
@@ -825,7 +826,7 @@ impl RendererPipelines {
         instant: &mut InstantTriangles,
     ) {
         if !glyphs.turned.is_empty()
-            && self.instant_stand_in(depth).is_some()
+            && self.has_instant_stand_in(depth)
             && !self.turned_glyphs_ready(depth)
         {
             instant.lay_turned_glyphs(glyphs.turned.iter().map(TurnedGlyph::instant_corners));

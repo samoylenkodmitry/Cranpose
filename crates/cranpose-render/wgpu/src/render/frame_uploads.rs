@@ -40,7 +40,7 @@ pub(super) struct GraphTarget<'a> {
 
 // Outcome of encoding and attempting to submit one frame graph.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FrameGraphSubmit {
+pub(crate) enum FrameGraphSubmit {
     Submitted,
     #[cfg(target_arch = "wasm32")]
     Pending,
