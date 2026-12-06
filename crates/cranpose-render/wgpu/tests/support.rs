@@ -342,7 +342,7 @@ pub(crate) fn headless_renderer_copying_uploads() -> Result<LockedRenderer, Stri
 pub(crate) fn headless_renderer_parts_copying_uploads()
 -> Result<(MutexGuard<'static, ()>, WgpuRenderer), String> {
     let lock = lock_gpu_test();
-    Ok((lock, inline_renderer(copying_upload_device()?)))
+    Ok((lock, inline_renderer(&copying_upload_device()?)))
 }
 
 fn copying_upload_device() -> Result<device::HeadlessDevice, String> {
@@ -373,12 +373,12 @@ fn headless_renderer_on(
     request: impl FnOnce() -> Result<device::HeadlessDevice, String>,
 ) -> Result<LockedRenderer, String> {
     let lock = lock_gpu_test();
-    let renderer = inline_renderer(request()?);
+    let renderer = inline_renderer(&request()?);
     Ok(with_app_context(renderer, Some(lock)))
 }
 
 /// A renderer on `device` compiling every pipeline where first needed.
-fn inline_renderer(device: device::HeadlessDevice) -> WgpuRenderer {
+fn inline_renderer(device: &device::HeadlessDevice) -> WgpuRenderer {
     let mut renderer = WgpuRenderer::new(&[TEST_FONT]);
     device.attach(
         &mut renderer,
