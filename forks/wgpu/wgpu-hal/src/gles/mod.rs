@@ -302,9 +302,13 @@ struct AdapterShared {
     /// Programs whose link no command read yet: while any, a submission
     /// reads the links of the programs it uses before its commands.
     unread_links: AtomicUsize,
+    /// Pending or recently finished links not yet reported to
+    /// `Device::read_program_links` (or cancelled on program deletion).
+    /// Checked as the single-load early return on every frame.
+    unreported_links: AtomicUsize,
     /// Links completed outside `Device::read_program_links` (by
     /// `render_pipeline_is_ready` or `Queue::submit`) and not yet reported to
-    /// the next `read_program_links` call.
+    /// the next `read_program_links` call. Accessed only under `context.lock()`.
     completed_links: AtomicUsize,
     es: bool,
 
@@ -332,6 +336,7 @@ impl fmt::Debug for AdapterShared {
             next_shader_id,
             program_cache: _,
             unread_links,
+            unreported_links,
             completed_links,
             es,
             max_msaa_samples,
@@ -346,6 +351,7 @@ impl fmt::Debug for AdapterShared {
             .field("shading_language_version", shading_language_version)
             .field("next_shader_id", next_shader_id)
             .field("unread_links", unread_links)
+            .field("unreported_links", unreported_links)
             .field("completed_links", completed_links)
             .field("es", es)
             .field("max_msaa_samples", max_msaa_samples)

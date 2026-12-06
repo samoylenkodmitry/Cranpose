@@ -1453,29 +1453,135 @@ impl crate::DynCommandBuffer for CommandBuffer {}
 unsafe impl Send for CommandBuffer {}
 unsafe impl Sync for CommandBuffer {}
 
+struct BackingArchive {
+    path: std::path::PathBuf,
+    // Keeps the inode open across OS temp-dir eviction for clean reads and
+    // dirty `serializeToURL:error:` calls, without holding archive bytes in RAM.
+    file: std::fs::File,
+}
+
+impl BackingArchive {
+    fn open(path: std::path::PathBuf) -> Option<Self> {
+        let file = std::fs::File::open(&path).ok()?;
+        Some(Self { path, file })
+    }
+
+    fn read_bytes(&mut self) -> Option<Vec<u8>> {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        self.file.seek(SeekFrom::Start(0)).ok()?;
+        let mut bytes = Vec::new();
+        self.file.read_to_end(&mut bytes).ok()?;
+        (!bytes.is_empty()).then_some(bytes)
+    }
+
+    fn restore_path_if_missing(&mut self) {
+        use std::io::{Seek as _, SeekFrom};
+        if self.path.exists() || self.file.seek(SeekFrom::Start(0)).is_err() {
+            return;
+        }
+        if let Ok(mut out) = std::fs::File::create(&self.path) {
+            if std::io::copy(&mut self.file, &mut out).is_err() {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+
+    fn remove(self) {
+        drop(self.file);
+        let _ = std::fs::remove_file(self.path);
+    }
+}
+
+struct BackingArchives {
+    // Original temp file passed to `MTLBinaryArchiveDescriptor::setUrl`. Kept
+    // open and untouched for the archive's lifetime so repeated dirty
+    // `serializeToURL:error:` calls can restore the exact URL Metal loaded.
+    source: Option<BackingArchive>,
+    // Latest temp file written by `serializeToURL:error:` for clean reads.
+    saved: Option<BackingArchive>,
+}
+
+impl BackingArchives {
+    fn new(source: Option<BackingArchive>) -> Self {
+        Self {
+            source,
+            saved: None,
+        }
+    }
+
+    fn read_bytes(&mut self) -> Option<Vec<u8>> {
+        if let Some(saved) = self.saved.as_mut() {
+            return saved.read_bytes();
+        }
+        self.source.as_mut()?.read_bytes()
+    }
+
+    fn restore_source_if_missing(&mut self) {
+        if let Some(source) = self.source.as_mut() {
+            source.restore_path_if_missing();
+        }
+    }
+
+    fn set_saved(&mut self, saved: BackingArchive) {
+        if let Some(old) = self.saved.replace(saved) {
+            old.remove();
+        }
+    }
+
+    fn remove_all(&mut self) {
+        if let Some(saved) = self.saved.take() {
+            saved.remove();
+        }
+        if let Some(source) = self.source.take() {
+            source.remove();
+        }
+    }
+}
+
 pub struct PipelineCache {
-    raw: Option<Retained<ProtocolObject<dyn MTLBinaryArchive>>>,
+    enabled: bool,
+    raw: OnceLock<Option<Retained<ProtocolObject<dyn MTLBinaryArchive>>>>,
     prebuilt: Vec<Retained<ProtocolObject<dyn MTLBinaryArchive>>>,
     lock: RwLock<()>,
     dirty: atomic::AtomicBool,
-    cached_bytes: Mutex<Option<Vec<u8>>>,
-    backing_file: Option<std::path::PathBuf>,
+    backing_files: Mutex<BackingArchives>,
+}
+
+impl PipelineCache {
+    fn loaded_raw(&self) -> Option<&ProtocolObject<dyn MTLBinaryArchive>> {
+        self.raw.get().and_then(|opt| opt.as_deref())
+    }
+
+    fn writable_raw(
+        &self,
+        device: &ProtocolObject<dyn MTLDevice>,
+    ) -> Option<&ProtocolObject<dyn MTLBinaryArchive>> {
+        if !self.enabled {
+            return None;
+        }
+        self.raw
+            .get_or_init(|| {
+                let archive_desc = objc2_metal::MTLBinaryArchiveDescriptor::new();
+                device
+                    .newBinaryArchiveWithDescriptor_error(&archive_desc)
+                    .ok()
+            })
+            .as_deref()
+    }
 }
 
 impl Drop for PipelineCache {
     fn drop(&mut self) {
         self.prebuilt.clear();
-        self.raw = None;
-        if let Some(path) = self.backing_file.take() {
-            let _ = std::fs::remove_file(path);
-        }
+        let _ = self.raw.take();
+        self.backing_files.get_mut().remove_all();
     }
 }
 
 impl fmt::Debug for PipelineCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PipelineCache")
-            .field("active", &self.raw.is_some())
+            .field("active", &self.loaded_raw().is_some())
             .field("prebuilt_count", &self.prebuilt.len())
             .finish()
     }
@@ -1511,3 +1617,7 @@ pub enum OsType {
 #[cfg(test)]
 #[path = "tests/fence_release_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/pipeline_cache_tests.rs"]
+mod pipeline_cache_tests;

@@ -191,7 +191,7 @@ fn whiten_atlas(renderer: &GpuRenderer) {
     let size = renderer.text.glyph_atlas.size();
     crate::frame_graph::upload_texture(
         &renderer.queue,
-        renderer.text.glyph_atlas.texture.as_image_copy(),
+        renderer.text.glyph_atlas.texture().as_image_copy(),
         &vec![255; (size * size) as usize],
         wgpu::TexelCopyBufferLayout {
             offset: 0,
@@ -414,11 +414,11 @@ fn the_glyph_atlas_filters_only_glyphs_a_transform_turns() {
     let atlas = &renderer.text.glyph_atlas;
     assert!(Rc::ptr_eq(
         &atlas.bind_group(SegmentTransform::IDENTITY),
-        &atlas.texel_bind_group
+        atlas.texel_bind_group()
     ));
     assert!(Rc::ptr_eq(
         &atlas.bind_group(quarter_turn()),
-        &atlas.filtered_bind_group
+        atlas.filtered_bind_group()
     ));
 }
 
@@ -543,8 +543,8 @@ fn a_retained_run_no_frame_draws_gives_its_quads_back() {
 #[test]
 fn consecutive_shared_glyph_quads_draw_as_one_until_a_state_changes() {
     let (_lock, mut renderer) = test_renderer();
-    let texel = Rc::clone(&renderer.text.glyph_atlas.texel_bind_group);
-    let filtered = Rc::clone(&renderer.text.glyph_atlas.filtered_bind_group);
+    let texel = Rc::clone(renderer.text.glyph_atlas.texel_bind_group());
+    let filtered = Rc::clone(renderer.text.glyph_atlas.filtered_bind_group());
     let full = (0, 0, 8, 8);
     let half = (0, 0, 4, 8);
     let plain = GlyphQuads::Plain;

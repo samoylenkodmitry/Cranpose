@@ -3,7 +3,6 @@ use std::collections::VecDeque;
 use std::sync::{
     Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
     atomic::{AtomicBool, AtomicU64, Ordering},
-    mpsc::{self, Receiver, Sender},
 };
 
 use crate::frame_packet::SceneMotion;
@@ -127,6 +126,11 @@ impl Landing {
 /// this is left to it rather than holding the dropping thread.
 #[cfg(not(target_arch = "wasm32"))]
 const LANE_FINISH_WAIT: web_time::Duration = web_time::Duration::from_secs(5);
+
+// How long an idle compiler thread waits before exiting to release its stack
+// and allocator caches. New jobs spawn workers again on demand.
+#[cfg(not(target_arch = "wasm32"))]
+const WORKER_IDLE_EXIT: web_time::Duration = web_time::Duration::from_secs(2);
 
 /// The warm-up lane's threads: a launch after an update compiles the last
 /// launch's first screen there, dozens of pipelines of a few hundred
@@ -267,6 +271,12 @@ struct Queues {
     /// Set by the last handle: the threads start nothing more.
     #[cfg(not(target_arch = "wasm32"))]
     closed: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    primary_alive: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    warm_up_alive: usize,
+    #[cfg(not(target_arch = "wasm32"))]
+    idle_warm_ups: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,50 +333,165 @@ impl Queues {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Default)]
 struct Pool {
     queues: Mutex<Queues>,
     queued: Condvar,
+    done: Condvar,
     /// Whether the warm-up threads take demanded jobs; set outside the
     /// lock, read under it.
     spread: AtomicBool,
+    max_warm_ups: usize,
+    landing: Arc<Landing>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Pool {
+    fn new(max_warm_ups: usize) -> Self {
+        Self {
+            queues: Mutex::default(),
+            queued: Condvar::new(),
+            done: Condvar::new(),
+            spread: AtomicBool::new(false),
+            max_warm_ups,
+            landing: Arc::default(),
+        }
+    }
+
+    fn primary_role(&self) -> WorkerRole {
+        if self.max_warm_ups == 0 {
+            WorkerRole::Single
+        } else {
+            WorkerRole::DemandedOnly
+        }
+    }
+
     fn queues(&self) -> MutexGuard<'_, Queues> {
         self.queues.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn stand_in_landed(&self) {
+    fn stand_in_landed(self: &Arc<Self>) {
         let mut queues = self.queues();
         queues.stand_ins_pending -= 1;
         if queues.stand_ins_pending == 0 {
+            self.ensure_workers(&mut queues);
             drop(queues);
             self.queued.notify_all();
         }
     }
 
+    fn mark_worker_exited(&self, queues: &mut Queues, role: WorkerRole) {
+        match role {
+            WorkerRole::DemandedOnly | WorkerRole::Single => queues.primary_alive = false,
+            WorkerRole::WarmUp => queues.warm_up_alive = queues.warm_up_alive.saturating_sub(1),
+        }
+        if !queues.primary_alive && queues.warm_up_alive == 0 {
+            self.done.notify_all();
+        }
+    }
+
     // Waits for the next job a worker with `role` starts; `None` once the pool
-    // is closed.
+    // is closed or the worker sat idle past `WORKER_IDLE_EXIT`. Marks the
+    // worker exited under the same lock acquisition before returning `None` so
+    // `enqueue` never observes a dying worker as alive.
     fn take(&self, role: WorkerRole) -> Option<Job> {
         let mut queues = self.queues();
+        let mut waited_idle = false;
         loop {
             if queues.closed {
+                self.mark_worker_exited(&mut queues, role);
+                drop(queues);
                 return None;
             }
             if let Some(job) = queues.stand_ins.pop_front() {
+                drop(queues);
                 return Some(job);
             }
             if queues.stand_ins_pending == 0
                 && let Some(job) = queues.next(role, self.spread.load(Ordering::Acquire))
             {
+                drop(queues);
                 return Some(job);
             }
-            queues = self
+            if waited_idle {
+                self.mark_worker_exited(&mut queues, role);
+                drop(queues);
+                return None;
+            }
+            if role == WorkerRole::WarmUp {
+                queues.idle_warm_ups += 1;
+            }
+            let (next, timeout) = self
                 .queued
-                .wait(queues)
+                .wait_timeout(queues, WORKER_IDLE_EXIT)
                 .unwrap_or_else(PoisonError::into_inner);
+            queues = next;
+            waited_idle = timeout.timed_out();
+            if role == WorkerRole::WarmUp {
+                queues.idle_warm_ups -= 1;
+            }
+        }
+    }
+
+    // Spawns only as many threads as current queued demand needs, up to
+    // `1 + max_warm_ups`. Callers hold `queues` and drop it before notifying.
+    fn ensure_workers(self: &Arc<Self>, queues: &mut Queues) {
+        if queues.closed {
+            return;
+        }
+        let spread = self.spread.load(Ordering::Acquire);
+        let needs_primary = if self.max_warm_ups == 0 {
+            !queues.stand_ins.is_empty()
+                || !queues.demanded.is_empty()
+                || !queues.warm_up.is_empty()
+        } else {
+            !queues.stand_ins.is_empty() || !queues.demanded.is_empty()
+        };
+        if needs_primary && !queues.primary_alive {
+            let role = self.primary_role();
+            queues.primary_alive = true;
+            if let Err(error) = spawn_thread("cranpose-pipelines", role, self) {
+                queues.primary_alive = false;
+                log::error!("[gpu-pipeline] background compiler failed to spawn: {error}");
+            }
+        }
+        if self.max_warm_ups > 0 && queues.warm_up_alive < self.max_warm_ups {
+            let eligible = queues.stand_ins.len()
+                + if queues.stand_ins_pending == 0 {
+                    queues.warm_up.len() + if spread { queues.demanded.len() } else { 0 }
+                } else {
+                    0
+                };
+            let to_spawn = eligible
+                .saturating_sub(queues.idle_warm_ups)
+                .min(self.max_warm_ups - queues.warm_up_alive);
+            for _ in 0..to_spawn {
+                queues.warm_up_alive += 1;
+                if let Err(error) = spawn_thread("cranpose-warm-up", WorkerRole::WarmUp, self) {
+                    queues.warm_up_alive -= 1;
+                    log::error!("[gpu-pipeline] warm-up compiler failed to spawn: {error}");
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct WorkerExit {
+    pool: Arc<Pool>,
+    role: WorkerRole,
+    exited_cleanly: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for WorkerExit {
+    fn drop(&mut self) {
+        if !self.exited_cleanly {
+            let mut queues = self.pool.queues();
+            self.pool.mark_worker_exited(&mut queues, self.role);
+            self.pool.ensure_workers(&mut queues);
+            drop(queues);
+            self.pool.queued.notify_all();
         }
     }
 }
@@ -389,11 +514,6 @@ struct Workers {
     /// The jobs on [`CompileLane::Later`] the drawing frame holds. Behind a
     /// mutex only so the handle is `Sync`; only the drawing thread takes it.
     later: Mutex<Vec<Job>>,
-    /// Each thread says here that it has ended. Behind a mutex only so the
-    /// handle is `Sync`; the last handle reads it without locking.
-    finished: Mutex<Receiver<()>>,
-    threads: usize,
-    landing: Arc<Landing>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -417,14 +537,23 @@ impl Drop for Workers {
         drop(skipped);
         note_jobs_skipped(skipped_queued);
         self.pool.queued.notify_all();
-        let finished = self
-            .finished
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
         let deadline = web_time::Instant::now() + LANE_FINISH_WAIT;
-        for _ in 0..self.threads {
+        let mut queues = self.pool.queues();
+        while queues.primary_alive || queues.warm_up_alive > 0 {
             let left = deadline.saturating_duration_since(web_time::Instant::now());
-            if finished.recv_timeout(left).is_err() {
+            if left.is_zero() {
+                log::warn!(
+                    "[gpu-pipeline] a compile outlived its renderer by {LANE_FINISH_WAIT:?}"
+                );
+                break;
+            }
+            let (next, timeout) = self
+                .pool
+                .done
+                .wait_timeout(queues, left)
+                .unwrap_or_else(PoisonError::into_inner);
+            queues = next;
+            if timeout.timed_out() && (queues.primary_alive || queues.warm_up_alive > 0) {
                 log::warn!(
                     "[gpu-pipeline] a compile outlived its renderer by {LANE_FINISH_WAIT:?}"
                 );
@@ -436,26 +565,23 @@ impl Drop for Workers {
 
 // A compiler thread named `name` taking jobs from `pool` according to `role`.
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn_thread(
-    name: &str,
-    role: WorkerRole,
-    pool: &Arc<Pool>,
-    finished: &Sender<()>,
-    landing: &Arc<Landing>,
-) -> std::io::Result<()> {
+fn spawn_thread(name: &str, role: WorkerRole, pool: &Arc<Pool>) -> std::io::Result<()> {
     let pool = Arc::clone(pool);
-    let finished = finished.clone();
-    let landing = Arc::clone(landing);
     std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
+            let mut exit = WorkerExit {
+                pool: Arc::clone(&pool),
+                role,
+                exited_cleanly: false,
+            };
             crate::render::mark_thread_off_frame();
             while let Some(job) = pool.take(role) {
                 let _in_flight = FinishInFlight;
                 crate::apple_pool::drain_after(job);
-                landing.after_build();
+                pool.landing.after_build();
             }
-            let _ = finished.send(());
+            exit.exited_cleanly = true;
         })
         .map(drop)
 }
@@ -500,38 +626,11 @@ impl PipelineCompiler {
             if cranpose_core::DIAGNOSTICS.background_pipelines.equals("0") {
                 return Self::inactive();
             }
-            let (finished_tx, finished) = mpsc::channel();
-            let mut workers = Workers {
-                pool: Arc::default(),
-                later: Mutex::default(),
-                finished: Mutex::new(finished),
-                threads: 0,
-                landing: Arc::default(),
-            };
-            let warm_ups = warm_up_threads(backend);
-            let primary_role = if warm_ups == 0 {
-                WorkerRole::Single
-            } else {
-                WorkerRole::DemandedOnly
-            };
-            let spawned = std::iter::once(("cranpose-pipelines", primary_role))
-                .chain(std::iter::repeat_n(
-                    ("cranpose-warm-up", WorkerRole::WarmUp),
-                    warm_ups,
-                ))
-                .try_for_each(|(name, role)| -> std::io::Result<()> {
-                    spawn_thread(name, role, &workers.pool, &finished_tx, &workers.landing)?;
-                    workers.threads += 1;
-                    Ok(())
-                });
-            match spawned {
-                Ok(()) => Self {
-                    workers: Some(Arc::new(workers)),
-                },
-                Err(error) => {
-                    log::error!("[gpu-pipeline] background compiler failed to spawn: {error}");
-                    Self::inactive()
-                }
+            Self {
+                workers: Some(Arc::new(Workers {
+                    pool: Arc::new(Pool::new(warm_up_threads(backend))),
+                    later: Mutex::default(),
+                })),
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -545,7 +644,7 @@ impl PipelineCompiler {
     pub(crate) fn warm_up_threads(&self) -> usize {
         self.workers
             .as_ref()
-            .map_or(0, |workers| workers.threads.saturating_sub(1))
+            .map_or(0, |workers| workers.pool.max_warm_ups)
     }
 
     /// Where the background threads say a pipeline landed; none for an
@@ -554,7 +653,7 @@ impl PipelineCompiler {
     pub(crate) fn landing(&self) -> Option<Arc<Landing>> {
         self.workers
             .as_ref()
-            .map(|workers| Arc::clone(&workers.landing))
+            .map(|workers| Arc::clone(&workers.pool.landing))
     }
 
     // How many of the pipelines this compiler builds landed: its paced
@@ -692,11 +791,15 @@ impl PipelineCompiler {
             }
             let count = later.len();
             workers
+                .pool
                 .landing
                 .queued
                 .fetch_add(count as u64, Ordering::AcqRel);
             note_jobs_queued(count);
-            workers.pool.queues().warm_up.extend(later.drain(..));
+            let mut queues = workers.pool.queues();
+            queues.warm_up.extend(later.drain(..));
+            workers.pool.ensure_workers(&mut queues);
+            drop(queues);
             drop(later);
             workers.pool.queued.notify_all();
         }
@@ -736,7 +839,9 @@ impl PipelineCompiler {
         {
             // A thread that read the old value under the lock is waiting
             // by the time the lock is free.
-            drop(workers.pool.queues());
+            let mut queues = workers.pool.queues();
+            workers.pool.ensure_workers(&mut queues);
+            drop(queues);
             workers.pool.queued.notify_all();
         }
     }
@@ -757,7 +862,7 @@ impl PipelineCompiler {
                     .push(Box::new(job));
                 return;
             }
-            workers.landing.queued.fetch_add(1, Ordering::AcqRel);
+            workers.pool.landing.queued.fetch_add(1, Ordering::AcqRel);
             note_jobs_queued(1);
             let job: Job = if lane == CompileLane::StandIn {
                 let landed = StandInLanded(Arc::clone(&workers.pool));
@@ -773,6 +878,7 @@ impl PipelineCompiler {
                 queues.stand_ins_pending += 1;
             }
             queues.push(lane, job);
+            workers.pool.ensure_workers(&mut queues);
             drop(queues);
             // A warm-up wakes every thread: the one taking only demanded
             // jobs may be the one woken, and it would leave the job queued.

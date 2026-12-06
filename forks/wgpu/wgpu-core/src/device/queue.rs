@@ -73,33 +73,7 @@ impl Queue {
             }
         };
 
-        let mut pending_writes = PendingWrites::new(pending_encoder, instance_flags);
-
-        let zero_buffer = device.zero_buffer.as_ref();
-        pending_writes.activate();
-        unsafe {
-            pending_writes
-                .command_encoder
-                .transition_buffers(&[hal::BufferBarrier {
-                    buffer: zero_buffer,
-                    usage: hal::StateTransition {
-                        from: wgt::BufferUses::empty(),
-                        to: wgt::BufferUses::COPY_DST,
-                    },
-                }]);
-            pending_writes
-                .command_encoder
-                .clear_buffer(zero_buffer, 0..super::ZERO_BUFFER_SIZE);
-            pending_writes
-                .command_encoder
-                .transition_buffers(&[hal::BufferBarrier {
-                    buffer: zero_buffer,
-                    usage: hal::StateTransition {
-                        from: wgt::BufferUses::COPY_DST,
-                        to: wgt::BufferUses::COPY_SRC,
-                    },
-                }]);
-        }
+        let pending_writes = PendingWrites::new(pending_encoder, instance_flags);
 
         Ok(Queue {
             raw,
@@ -156,10 +130,9 @@ impl Queue {
                 },
                 encoder,
                 &mut trackers.textures,
-                &device.alignments,
-                device.zero_buffer.as_ref(),
+                &device,
+                crate::command::ZeroBufferClear::OnEncoder,
                 &submission.snatch_guard,
-                device.instance_flags,
             )
             .map_err(|e| match e {
                 ClearError::Device(e) => e,
@@ -389,7 +362,7 @@ pub(crate) struct EncoderInFlight {
 #[derive(Debug)]
 pub(crate) struct PendingWrites {
     // The command encoder needs to be destroyed before any other resource in pending writes.
-    pub command_encoder: Box<dyn hal::DynCommandEncoder>,
+    command_encoder: Box<dyn hal::DynCommandEncoder>,
 
     /// True if `command_encoder` is in the "recording" state, as
     /// described in the docs for the [`wgpu_hal::CommandEncoder`]
@@ -459,6 +432,10 @@ impl PendingWrites {
         device: &Arc<Device>,
         queue: &Queue,
     ) -> Result<Option<EncoderInFlight>, DeviceError> {
+        if device.zero_buffer_pending_clear() {
+            let encoder = self.activate();
+            device.clear_zero_buffer_on_encoder(encoder);
+        }
         if self.is_recording {
             let pending_buffers = mem::take(&mut self.dst_buffers);
             let pending_textures = mem::take(&mut self.dst_textures);
@@ -961,10 +938,9 @@ impl Queue {
                         },
                         encoder,
                         &mut trackers.textures,
-                        &self.device.alignments,
-                        self.device.zero_buffer.as_ref(),
+                        &self.device,
+                        crate::command::ZeroBufferClear::OnEncoder,
                         &snatch_guard,
-                        self.device.instance_flags,
                     )
                     .map_err(QueueWriteError::from)?;
                 }
@@ -1223,10 +1199,9 @@ impl Queue {
                         },
                         encoder,
                         &mut trackers.textures,
-                        &self.device.alignments,
-                        self.device.zero_buffer.as_ref(),
+                        &self.device,
+                        crate::command::ZeroBufferClear::OnEncoder,
                         &self.device.snatchable_lock.read(),
-                        self.device.instance_flags,
                     )
                     .map_err(QueueWriteError::from)?;
                 }
@@ -1686,11 +1661,13 @@ impl Queue {
                 .textures
                 .set_from_usage_scope_and_drain_transitions(&used_surface_textures, &snatch_guard)
                 .collect::<Vec<_>>();
-            unsafe {
-                pending_writes
-                    .command_encoder
-                    .transition_textures(&texture_barriers);
-            };
+            if !texture_barriers.is_empty() {
+                unsafe {
+                    pending_writes
+                        .activate()
+                        .transition_textures(&texture_barriers);
+                }
+            }
         }
 
         match pending_writes.pre_submit(&self.device.command_allocator, &self.device, self) {

@@ -36,6 +36,7 @@ mod effect_rect_past_target;
 mod effect_sample_domain;
 mod effect_semantics;
 mod elevation_shadow;
+mod empty_launch_resources;
 mod every_screen_pipelines;
 mod first_screen_pipelines;
 mod folded_stages;

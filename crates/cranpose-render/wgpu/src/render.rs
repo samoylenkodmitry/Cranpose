@@ -837,7 +837,7 @@ impl GpuRenderer {
                 .filter(|shader| shader.first_screen)
                 .map(|shader| &shader.entry),
         );
-        if !records.shapes.iter().any(|shape| shape.first_screen) {
+        if !records.has_first_screen() {
             self.warm_every_screen();
         }
     }

@@ -75,7 +75,7 @@ cranpose-render-wgpu = { path = "../../../crates/cranpose-render/wgpu" }
 cranpose-testing = { path = "../../../crates/cranpose-testing" }
 pollster = "1.0.1"
 stats_alloc = "0.1.10"
-wgpu = { package = "cranpose-wgpu", version = "30.0.39", default-features = false }
+wgpu = { package = "cranpose-wgpu", version = "30.0.40", default-features = false }
 
 # Its own workspace, like a real application: the release profile below is
 # what the device runs, not the framework repository's.
