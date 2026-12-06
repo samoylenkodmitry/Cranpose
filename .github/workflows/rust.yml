@@ -250,6 +250,8 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, cranpose-heavy]
     timeout-minutes: 65
+    outputs:
+      memo_passed: ${{ steps.memo.outputs.passed }}
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -259,8 +261,8 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      # `web checks` opens the site this job builds, so this job skips only
-      # when that one has nothing left to check on this tree either.
+      # `web checks` opens the site this job builds and skips when this job
+      # skips, so this job skips only when both passed the tree.
       - name: Skip work this exact tree already passed
         id: memo
         if: github.run_attempt == 1
@@ -339,11 +341,12 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      # This job skips exactly when `wasm build` did: a marker of its own read
+      # minutes later could expire in between and ask for a site never built.
       - name: Skip work this exact tree already passed
         id: memo
-        if: github.run_attempt == 1
         shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
+        run: echo "passed=${{ needs.wasm-build.outputs.memo_passed == 'true' }}" >> "$GITHUB_OUTPUT"
 
       - name: Detect a docs-only change
         id: changes
