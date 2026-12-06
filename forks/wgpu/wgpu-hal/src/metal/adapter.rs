@@ -1,9 +1,10 @@
-use objc2::rc::autoreleasepool;
+use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{available, sel};
+use objc2::{available, msg_send, sel};
 use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
 use objc2_metal::{
-    MTLArgumentBuffersTier, MTLCounterSamplingPoint, MTLDevice, MTLFeatureSet, MTLGPUFamily,
+    MTLArchitecture, MTLArgumentBuffersTier, MTLCounterSamplingPoint, MTLDevice, MTLFeatureSet,
+    MTLGPUFamily,
     MTLIndirectAccelerationStructureInstanceDescriptor, MTLLanguageVersion, MTLPixelFormat,
     MTLReadWriteTextureTier,
 };
@@ -26,6 +27,27 @@ use super::{OsFeatures, TimestampQuerySupport};
 /// at runtime but doesn't declare the methods in its class.
 fn device_class_responds_to(device: &ProtocolObject<dyn MTLDevice>, sel: Sel) -> bool {
     AnyObject::class(device.as_ref()).responds_to(sel)
+}
+
+impl super::GpuArchitecture {
+    fn query(device: &ProtocolObject<dyn MTLDevice>) -> Self {
+        if !available!(macos = 14.0, ios = 17.0, tvos = 17.0, visionos = 1.0)
+            || !device_class_responds_to(device, sel!(architecture))
+        {
+            return Self::Unqueried;
+        }
+        autoreleasepool(|_| {
+            // SAFETY: `architecture` takes no arguments and returns an
+            // object. The header declares it nonnull, but the simulator's
+            // `MTLSimDevice` returns nil, so the result is read as optional.
+            let architecture: Option<Retained<MTLArchitecture>> =
+                unsafe { msg_send![device, architecture] };
+            match architecture.map(|architecture| architecture.name().to_string()) {
+                Some(name) if !name.is_empty() => Self::Named(name),
+                _ => Self::Unnamed,
+            }
+        })
+    }
 }
 
 /// Maximum number of command buffers for `MTLCommandQueue`s that we create.
@@ -1176,6 +1198,7 @@ impl super::CapabilitiesQuery {
                 tvos = 16.0,
                 visionos = 1.0
             ),
+            gpu_architecture: super::GpuArchitecture::query(device),
         }
     }
 
@@ -1230,7 +1253,8 @@ impl super::CapabilitiesQuery {
         features.set(F::DEPTH_CLIP_CONTROL, self.supports_depth_clip_control);
         features.set(
             F::PIPELINE_CACHE,
-            available!(macos = 11.0, ios = 14.0, tvos = 14.0, visionos = 1.0),
+            available!(macos = 11.0, ios = 14.0, tvos = 14.0, visionos = 1.0)
+                && self.gpu_architecture.supports_binary_archives(),
         );
         features.set(F::PRIMITIVE_INDEX, self.supports_shader_primitive_index);
 
@@ -1558,7 +1582,7 @@ impl super::CapabilitiesQuery {
         ]
     }
 
-    pub fn private_capabilities(&self) -> super::PrivateCapabilities {
+    pub fn into_private_capabilities(self) -> super::PrivateCapabilities {
         super::PrivateCapabilities {
             msl_version: self.msl_version,
             low_power: self.low_power,
@@ -1567,6 +1591,7 @@ impl super::CapabilitiesQuery {
             timestamp_query_support: self.timestamp_query_support,
             supports_memoryless_storage: self.supports_memoryless_storage,
             mesh_shaders: self.mesh_shaders,
+            gpu_architecture: self.gpu_architecture,
         }
     }
 
