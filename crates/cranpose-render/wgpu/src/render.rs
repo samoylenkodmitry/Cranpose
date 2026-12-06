@@ -1143,7 +1143,10 @@ impl GpuRenderer {
         self.deferred_offscreen_releases.push(target);
     }
 
-    fn flush_deferred_offscreen_releases(&mut self, executor: &mut WgpuFrameGraphExecutor) {
+    pub(super) fn flush_deferred_offscreen_releases(
+        &mut self,
+        executor: &mut WgpuFrameGraphExecutor,
+    ) {
         self.gates.end_frame(&mut self.layer_cache);
         for target in self.deferred_offscreen_releases.drain(..) {
             self.effect_renderer.release_offscreen(target);
@@ -1173,6 +1176,8 @@ impl GpuRenderer {
         returns: &mut RenderReturns,
         output: FrameOutput<'_>,
     ) -> Result<(), String> {
+        #[cfg(target_arch = "wasm32")]
+        self.settle_pending_txns(&mut submit.executor);
         let (width, height) = viewport;
         let (output_mode, output_view, image) = (output.mode, output.view, output.image);
         self.note_damage(&packet, viewport, returns);
@@ -1256,51 +1261,6 @@ impl GpuRenderer {
         result
     }
 
-    fn finish_render_outcome(
-        &mut self,
-        outcome: Result<FrameGraphSubmit, String>,
-        plan: Option<damage_plan::FrameDamagePlan>,
-        scope: crate::retained_pass::FrameScope,
-        stand_ins_at_start: crate::frame::StandInMark,
-        submit: &mut FrameSubmit,
-        returns: &mut RenderReturns,
-    ) -> Result<(), String> {
-        match outcome {
-            Ok(FrameGraphSubmit::RetainedMiss) => {
-                if let Some(plan) = plan {
-                    plan.recycle(&mut self.damage.pool);
-                }
-                self.flush_unsubmitted_releases(&mut submit.executor);
-                returns.target = None;
-                returns.held = None;
-                returns.outcome = PresentOutcome::Cancelled(CancelReason::NeedsWhole);
-                returns.retained_recompile = true;
-                returns.retained_catalog = self.retained_chunks.take_catalog_update();
-                Ok(())
-            }
-            Ok(FrameGraphSubmit::Submitted | FrameGraphSubmit::Empty) => {
-                let submitted = matches!(outcome, Ok(FrameGraphSubmit::Submitted));
-                self.flush_deferred_offscreen_releases(&mut submit.executor);
-                self.record_pool_sizes(&submit.executor);
-                self.effect_renderer
-                    .merge_and_reset_debug_counters(&self.frame_stats);
-                returns.held = self.keep_window(plan, Some(submitted), stand_ins_at_start);
-                self.end_retained_frame(scope, returns);
-                returns.outcome = PresentOutcome::Presented;
-                Ok(())
-            }
-            Err(error) => {
-                self.flush_unsubmitted_releases(&mut submit.executor);
-                self.record_pool_sizes(&submit.executor);
-                self.effect_renderer
-                    .merge_and_reset_debug_counters(&self.frame_stats);
-                returns.held = self.keep_window(plan, None, stand_ins_at_start);
-                returns.retained_catalog = self.retained_chunks.take_catalog_update();
-                Err(error)
-            }
-        }
-    }
-
     fn begin_frame_state(
         &mut self,
         viewport: (u32, u32),
@@ -1319,7 +1279,7 @@ impl GpuRenderer {
     }
 
     // Notes the sizes of the caches and pools the frame left.
-    fn record_pool_sizes(&self, executor: &WgpuFrameGraphExecutor) {
+    pub(super) fn record_pool_sizes(&self, executor: &WgpuFrameGraphExecutor) {
         self.frame_stats
             .layer_cache_size
             .set(self.layer_cache.len() as u32);
@@ -1421,6 +1381,8 @@ impl GpuRenderer {
         surface_epoch: u64,
         returns: &mut RenderReturns,
     ) -> Result<Vec<u8>, String> {
+        #[cfg(target_arch = "wasm32")]
+        self.settle_pending_txns(&mut submit.executor);
         let (width, height) = viewport;
         if width == 0 || height == 0 {
             return Err("Screenshot size must be non-zero".to_string());
@@ -2282,6 +2244,7 @@ use damage_plan::{admits, count_damage};
 use frame_history::FrameHistory;
 pub use frame_history::frames_presented;
 pub(crate) use frame_submit::FrameSubmit;
+#[cfg(not(target_arch = "wasm32"))]
 use frame_uploads::FrameGraphSubmit;
 pub(crate) use frame_uploads::{DrawParts, FrameUploads};
 mod blurred_shadow;

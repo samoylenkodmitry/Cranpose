@@ -712,3 +712,144 @@ fn long_text_runs_inside_retained_span_cache_and_replay_exact_pixels() {
         cached_stats.draw_calls,
     );
 }
+
+#[composable]
+fn second_isolated_card_slot(show_card: MutableState<bool>) {
+    if show_card.get() {
+        Box(
+            Modifier::empty()
+                .offset(0.0, 104.0)
+                .size(Size::new(140.0, 90.0))
+                .graphics_layer(|| GraphicsLayer {
+                    alpha: 0.78,
+                    compositing_strategy: CompositingStrategy::Offscreen,
+                    ..GraphicsLayer::default()
+                })
+                .background(Color(0.20, 0.45, 0.95, 1.0))
+                .padding(14.0),
+            BoxSpec::default(),
+            || {
+                Box(
+                    Modifier::empty()
+                        .size(Size::new(96.0, 52.0))
+                        .background(Color(0.95, 0.30, 0.55, 1.0)),
+                    BoxSpec::default(),
+                    || {},
+                );
+            },
+        );
+    }
+}
+
+// P1 (#2763): A destroyed output texture makes `queue.submit` fail after
+// isolated offscreen layers were staged. Those unwritten layers must roll back
+// instead of committing blank entries, and an immediate retry through a valid
+// output texture must match a cold render byte-for-byte.
+#[test]
+fn destroyed_output_texture_keeps_isolated_layer_uncached_for_retry() {
+    let (_lock, renderer) = match support::headless_renderer_parts_with_display_format(FORMAT) {
+        Ok(parts) => parts,
+        Err(error) => {
+            eprintln!("skipping destroyed-output-texture test: {error}");
+            return;
+        }
+    };
+    let size = (280, 220);
+    #[derive(Clone, Copy)]
+    struct State {
+        show_first_card: MutableState<bool>,
+        show_second_card: MutableState<bool>,
+    }
+    let init = || State {
+        show_first_card: mutableStateOf(false),
+        show_second_card: mutableStateOf(false),
+    };
+    let body = |state: State| {
+        Box(
+            Modifier::empty()
+                .fill_max_size()
+                .background(Color(0.08, 0.10, 0.14, 1.0))
+                .padding(8.0),
+            BoxSpec::default(),
+            move || {
+                solid_tile_block(9, 16, (14.0, 12.0), Color(0.25, 0.40, 0.65, 1.0), '\0');
+                isolated_card_slot(state.show_first_card);
+                second_isolated_card_slot(state.show_second_card);
+            },
+        );
+    };
+
+    let mut harness = CaseHarness::new(renderer, size, init, body);
+    harness.step(Mode::Full);
+
+    // Direct-root destroyed output texture: reveal an isolated offscreen card
+    // and submit to a destroyed texture.
+    harness.state.show_first_card.set(true);
+    let (direct_destroyed, direct_view) = support::render_target(
+        harness.device(),
+        size.0,
+        size.1,
+        FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    direct_destroyed.destroy();
+    let direct_err = harness.try_render_to(&direct_destroyed, &direct_view);
+    assert!(
+        direct_err.is_err(),
+        "rendering through a destroyed direct output texture must report an error"
+    );
+    let errors_after_direct = harness.shell.renderer().device_error_count_for_tests();
+    assert!(
+        errors_after_direct >= 1,
+        "destroyed direct output submission must record a device error"
+    );
+
+    // Immediate retry through a valid texture must draw the isolated card fresh
+    // and match a cold render byte-for-byte.
+    let (direct_retry_px, _) = harness.step(Mode::Full);
+    let (cold_first_px, _) = cold_pixels(size, init, body, |s| {
+        s.show_first_card.set(true);
+    });
+    support::assert_same_bytes(
+        "retry after destroyed direct output texture vs cold",
+        size.0,
+        &direct_retry_px,
+        &cold_first_px,
+    );
+
+    // Composition-root destroyed output texture (no COPY_DST, forcing
+    // OutputStep::Convert into the destroyed texture after layer preparation).
+    harness.state.show_second_card.set(true);
+    let (comp_destroyed, comp_view) = support::render_target(
+        harness.device(),
+        size.0,
+        size.1,
+        FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    comp_destroyed.destroy();
+    let comp_err = harness.try_render_to(&comp_destroyed, &comp_view);
+    assert!(
+        comp_err.is_err(),
+        "rendering through a destroyed composition output texture must report an error"
+    );
+    assert!(
+        harness.shell.renderer().device_error_count_for_tests() > errors_after_direct,
+        "destroyed composition output submission must record a device error"
+    );
+
+    let (comp_retry_px, _) = harness.step(Mode::Full);
+    let (cold_both_px, _) = cold_pixels(size, init, body, |s| {
+        s.show_first_card.set(true);
+        s.show_second_card.set(true);
+    });
+    support::assert_same_bytes(
+        "retry after destroyed composition output texture vs cold",
+        size.0,
+        &comp_retry_px,
+        &cold_both_px,
+    );
+}
