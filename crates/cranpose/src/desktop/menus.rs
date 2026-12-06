@@ -197,6 +197,10 @@ pub struct TraySpec {
     pub menu: Vec<MenuEntry>,
     /// Runs on a left click of the icon. Linux trays may not report clicks.
     pub on_action: Option<Rc<dyn Fn()>>,
+    /// Whether macOS draws the icon as a template: only the icon's opacity
+    /// counts, and the menu bar colors it to match its light or dark look.
+    /// The other systems draw the icon as it is.
+    pub template: bool,
 }
 
 impl TraySpec {
@@ -207,7 +211,15 @@ impl TraySpec {
             tooltip: tooltip.into(),
             menu: Vec::new(),
             on_action: None,
+            template: false,
         }
+    }
+
+    /// The tray with its icon drawn as a template on macOS. See
+    /// [`template`](Self::template).
+    pub fn templated(mut self) -> Self {
+        self.template = true;
+        self
     }
 
     /// The tray with `menu` as its menu.
@@ -247,6 +259,48 @@ pub fn MenuBar(menus: Vec<Menu>) {
     DisposableEffect(owner, move |scope| {
         scope.on_dispose(move || with_requests(|requests| requests.clear_menu_bar(owner)))
     });
+}
+
+#[cfg(target_os = "macos")]
+fn with_tray_icon(
+    builder: TrayIconBuilder,
+    icon: tray_icon::Icon,
+    spec: &TraySpec,
+) -> TrayIconBuilder {
+    match spec.template {
+        true => builder.with_icon_templated(icon),
+        false => builder.with_icon(icon),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn with_tray_icon(
+    builder: TrayIconBuilder,
+    icon: tray_icon::Icon,
+    _spec: &TraySpec,
+) -> TrayIconBuilder {
+    builder.with_icon(icon)
+}
+
+#[cfg(target_os = "macos")]
+fn set_tray_icon(
+    tray: &tray_icon::TrayIcon,
+    icon: tray_icon::Icon,
+    spec: &TraySpec,
+) -> tray_icon::Result<()> {
+    match spec.template {
+        true => tray.set_icon_templated(Some(icon)),
+        false => tray.set_icon(Some(icon)),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_tray_icon(
+    tray: &tray_icon::TrayIcon,
+    icon: tray_icon::Icon,
+    _spec: &TraySpec,
+) -> tray_icon::Result<()> {
+    tray.set_icon(Some(icon))
 }
 
 fn next_owner() -> u64 {
@@ -573,7 +627,7 @@ impl NativeMenus {
         let menu_on_left_click = spec.on_action.is_none();
         match &self.tray {
             Some(tray) => {
-                if let Err(error) = tray.set_icon(Some(icon)) {
+                if let Err(error) = set_tray_icon(tray, icon, &spec) {
                     log::warn!("cranpose: the tray icon could not change: {error}");
                 }
                 if let Err(error) = tray.set_tooltip(Some(&spec.tooltip)) {
@@ -583,8 +637,7 @@ impl NativeMenus {
                 tray.set_show_menu_on_left_click(menu_on_left_click);
             }
             None => {
-                match TrayIconBuilder::new()
-                    .with_icon(icon)
+                match with_tray_icon(TrayIconBuilder::new(), icon, &spec)
                     .with_tooltip(&spec.tooltip)
                     .with_menu(Box::new(menu))
                     .with_menu_on_left_click(menu_on_left_click)

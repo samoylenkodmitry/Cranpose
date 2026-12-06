@@ -24,6 +24,8 @@ pub(crate) mod macos_open;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_power;
 #[cfg(target_os = "macos")]
+mod macos_presence;
+#[cfg(target_os = "macos")]
 pub(crate) mod macos_window;
 #[cfg(all(
     feature = "desktop-menus",
@@ -56,3 +58,16 @@ mod media;
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 pub(crate) mod media_controls;
+
+/// Changes how the running application shows itself. An
+/// [`ApplicationPresence::Accessory`](crate::ApplicationPresence::Accessory)
+/// application can show its Dock icon and menu bar while a settings window is
+/// open, and hide them again when it closes. The application still ends by
+/// the rule of the presence it was launched with. macOS only: Windows and
+/// Linux give each window a task bar button already.
+pub fn set_application_presence(presence: crate::ApplicationPresence) {
+    #[cfg(target_os = "macos")]
+    macos_presence::set(presence);
+    #[cfg(not(target_os = "macos"))]
+    let _ = presence;
+}
