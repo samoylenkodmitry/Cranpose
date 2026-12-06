@@ -43,8 +43,8 @@ impl super::GpuArchitecture {
             let architecture: Option<Retained<MTLArchitecture>> =
                 unsafe { msg_send![device, architecture] };
             match architecture.map(|architecture| architecture.name().to_string()) {
-                Some(name) if !name.is_empty() => Self::Named(name),
-                _ => Self::Unnamed,
+                Some(name) if !name.is_empty() && !name.starts_with("air") => Self::Named(name),
+                _ => Self::Virtual,
             }
         })
     }

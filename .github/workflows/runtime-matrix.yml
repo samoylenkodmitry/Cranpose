@@ -335,6 +335,9 @@ jobs:
       - name: Native menu bar, secure and Unicode input, navigation, GPU device loss
         if: ${{ !cancelled() }}
         run: just robot-runtime-macos "$RUNNER_TEMP/examples/robot"
+      - name: Keep the crash reports
+        if: failure()
+        run: just macos-crash-reports "$RUNNER_TEMP/macos-app.tar" "$RUNNER_TEMP/macos-desktop/crashes"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

@@ -1152,8 +1152,20 @@ robot-runtime-linux: _disk-guard
 # device.
 robot-runtime-macos binary:
     for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_screens robot_window_menu_bar robot_secure_unicode_input robot_navigation_restoration robot_gpu_device_loss; do \
+        echo "robot: $runner"; \
         {{quote(binary)}} "$runner" || exit 1; \
     done
+
+# Copies the crash reports macOS wrote after `since` was modified into `dir`.
+# macOS writes a report seconds after the crash, so this waits up to a minute
+# for the first one.
+macos-crash-reports since dir:
+    mkdir -p {{quote(dir)}}
+    for _ in $(seq 30); do \
+        find "$HOME/Library/Logs/DiagnosticReports" -name '*.ips' -newer {{quote(since)}} | grep -q . && break; \
+        sleep 2; \
+    done
+    find "$HOME/Library/Logs/DiagnosticReports" -name '*.ips' -newer {{quote(since)}} -exec cp {} {{quote(dir)}} \;
 
 robot-accessibility-windows binary output:
     python scripts/a11y/desktop_robot.py --binary {{quote(binary)}} --output {{quote(output)}}
