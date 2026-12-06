@@ -184,6 +184,36 @@ fn mixed_blur_tile_modes_preserve_dynamic_shader_pixels() {
     }
 }
 
+fn record_prepared_blit(
+    renderer: &mut EffectRenderer,
+    recorder: &mut impl FrameCommandRecorder,
+    device: &wgpu::Device,
+    (source, target): (&OffscreenTarget, &OffscreenTarget),
+    options: CompositePassOptions,
+) {
+    let draw = renderer.prepare_composite_draw(
+        recorder,
+        device,
+        options.load_op,
+        &CompositeBatchItem {
+            source,
+            alpha: options.alpha,
+            scissor: options.scissor,
+            rounded_mask: options.rounded_mask,
+            blend_mode: options.blend_mode,
+            dest_viewport: options.dest_viewport,
+            source_viewport: options.source_viewport,
+            sample_mode: options.sample_mode,
+            depth: None,
+        },
+    );
+    let mut pass = recorder.begin_color_pass("Blit Test", &target.view, options.load_op);
+    let texture = source
+        .cached_bind_group()
+        .expect("prepared composite caches bind group");
+    renderer.draw_prepared_composite(&mut pass, (device, (64, 32)), &draw, texture);
+}
+
 #[test]
 fn blit_specialization_preserves_sampling_masks_and_blending() {
     let (_lock, device, queue) = crate::frame_graph::upload_test_device();
@@ -257,31 +287,12 @@ fn blit_specialization_preserves_sampling_masks_and_blending() {
                                         format,
                                         |recorder, target| {
                                             if prepared {
-                                                let draw = renderer.prepare_composite_draw(
+                                                record_prepared_blit(
+                                                    renderer,
                                                     recorder,
                                                     &device,
-                                                    options.load_op,
-                                                    &CompositeBatchItem {
-                                                        source: &source,
-                                                        alpha: options.alpha,
-                                                        scissor: options.scissor,
-                                                        rounded_mask,
-                                                        blend_mode,
-                                                        dest_viewport: options.dest_viewport,
-                                                        source_viewport: options.source_viewport,
-                                                        sample_mode,
-                                                        depth: None,
-                                                    },
-                                                );
-                                                let mut pass = recorder.begin_color_pass(
-                                                    "Blit Test",
-                                                    &target.view,
-                                                    options.load_op,
-                                                );
-                                                renderer.draw_prepared_composite(
-                                                    &mut pass,
-                                                    (&device, (64, 32)),
-                                                    &draw,
+                                                    (&source, target),
+                                                    options,
                                                 );
                                             } else {
                                                 renderer.encode_composite_to_view_pass(

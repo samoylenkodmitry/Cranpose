@@ -1,0 +1,35 @@
+[package]
+name = "cranpose-render-wgpu-shared-device-web"
+description = "Browser WebGPU probe verifying two renderers sharing one device."
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+# `getrandom` enables the browser entropy source; `#[wasm_bindgen]` on `async fn`
+# expands into `wasm-bindgen-futures` without naming it in source.
+[package.metadata.cargo-shear]
+ignored = ["getrandom", "wasm-bindgen-futures"]
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1"
+cranpose-core = { path = "../../../../cranpose-core" }
+cranpose-render-common = { path = "../../../common", default-features = false, features = ["layer-tree"] }
+cranpose-render-wgpu = { path = "../..", default-features = false }
+cranpose-ui-graphics = { workspace = true }
+getrandom = { version = "0.4.3", features = ["wasm_js"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4.80"
+wgpu = { workspace = true, features = ["fragile-send-sync-non-atomic-wasm"] }

@@ -318,8 +318,7 @@ impl InstantBuffers {
 // Instant triangles a pass draws in place of a draw whose pipeline compiles:
 // the texture they shade with, or none, how they read it, the viewport slot
 // they draw under, their indices and their scissor.
-pub(crate) struct InstantDraw<'a> {
-    pub(crate) texture: Option<&'a wgpu::BindGroup>,
+pub(crate) struct InstantDraw {
     pub(crate) texels: InstantTexels,
     pub(crate) uniform_slot: usize,
     pub(crate) indices: Range<u32>,
@@ -327,17 +326,15 @@ pub(crate) struct InstantDraw<'a> {
     pub(crate) waiting: crate::pending_pipelines::PendingPipeline,
 }
 
-impl<'a> InstantDraw<'a> {
-    // A layer's surface, `texture`, composited.
+impl InstantDraw {
+    // A layer's surface composited via a caller-supplied texture bind group.
     pub(crate) fn layer(
-        texture: &'a wgpu::BindGroup,
         uniform_slot: usize,
         indices: Range<u32>,
         scissor: Option<(u32, u32, u32, u32)>,
         waiting: crate::pending_pipelines::PendingPipeline,
     ) -> Self {
         Self {
-            texture: Some(texture),
             texels: InstantTexels::Premultiplied,
             uniform_slot,
             indices,
@@ -354,7 +351,6 @@ impl<'a> InstantDraw<'a> {
         waiting: crate::pending_pipelines::PendingPipeline,
     ) -> Self {
         Self {
-            texture: None,
             texels: InstantTexels::Solid,
             uniform_slot,
             indices,

@@ -23,8 +23,8 @@ use crate::{
 };
 
 mod batch;
-use batch::Batch;
 pub(crate) use batch::RunCalls;
+use batch::{Batch, CompositeSlot};
 mod item;
 use item::Item;
 mod held_draws;
@@ -41,7 +41,6 @@ pub(crate) use op_bounds::{op_draw_bounds, op_is_visible_in_rect};
 mod pass_target;
 pub(crate) use pass_target::PassTarget;
 mod pass_segment;
-use pass_segment::joins_members;
 pub(crate) use pass_segment::{FirstRun, PassSegment, SegmentLayout};
 mod resolved_composite;
 pub(crate) use resolved_composite::{ResolvedComposite, ResolvedCompositeKind, SourceContent};
@@ -68,7 +67,7 @@ struct PassPrep<'a, 's, C> {
     target: PassTarget<'a>,
     layout: SegmentLayout,
     load_op: wgpu::LoadOp<wgpu::Color>,
-    batches: smallvec::SmallVec<[Batch<'s>; 4]>,
+    batches: Vec<Batch>,
     /// The arena chunk shapes are being appended to, kept open across held
     /// draws.
     chunk: Option<usize>,
@@ -115,7 +114,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             target,
             layout,
             load_op,
-            batches: smallvec::SmallVec::new(),
+            batches: std::mem::take(&mut scratch.batches),
             chunk: None,
             held: std::mem::take(&mut scratch.held),
             held_runs: Vec::new(),
@@ -148,17 +147,24 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         segments: &'s [PassSegment<'s>],
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
+        if let [only] = segments {
+            batch::reserve_single_batch(&mut self.batches, only);
+            return self.segment(renderer, only, scratch);
+        }
+        batch::reserve_planned_batches(&mut self.batches, segments);
         match self.layout {
-            SegmentLayout::Stacked => segments
-                .iter()
-                .try_for_each(|segment| self.segment(renderer, segment, scratch)),
+            SegmentLayout::Stacked => segments.iter().enumerate().try_for_each(|(i, s)| {
+                CompositeSlot::begin(scratch, i, s);
+                self.segment(renderer, s, scratch)
+            }),
             SegmentLayout::SideBySide { .. } => {
-                segments
-                    .chunk_by(joins_members)
-                    .try_for_each(|members| match members {
-                        [segment] => self.segment(renderer, segment, scratch),
-                        members => self.members(renderer, members, scratch),
-                    })
+                batch::side_by_side_groups(segments).try_for_each(|(i, m)| match m {
+                    [s] => {
+                        CompositeSlot::begin(scratch, i, s);
+                        self.segment(renderer, s, scratch)
+                    }
+                    m => self.members(renderer, m, scratch),
+                })
             }
         }
     }
@@ -526,15 +532,12 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         }
     }
 
-    /// Takes the next place in the pass's order.
     fn next_place(&mut self) -> u32 {
         let place = self.depth_seq;
         self.depth_seq = place.saturating_add(1);
         place
     }
 
-    /// A composite's place in a pass with a depth buffer: next in its order,
-    /// so later opaque interiors hide it and earlier ones do not.
     fn composite_place(&mut self) -> Option<u32> {
         self.depth.is_on().then(|| self.next_place())
     }
@@ -543,17 +546,20 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     fn push_layer(
         &mut self,
         (renderer, run): (&mut GpuRenderer, &SegmentRun<'s, '_>),
-        (composite, stand_in): (Batch<'s>, Option<(&'s wgpu::BindGroup, PendingPipeline)>),
+        (composite, stand_in): (Batch, Option<PendingPipeline>),
         (scissor, place): (Option<TargetRect>, Option<u32>),
         lay: impl FnOnce() -> std::ops::Range<u32>,
-    ) {
+    ) -> bool {
         let instant = renderer.pipelines.instant_stand_in(self.depth);
-        let Some((texture, waiting)) = stand_in.filter(|_| instant.is_some()) else {
-            return self.batches.push(composite);
+        let Some(waiting) = stand_in.filter(|_| instant.is_some()) else {
+            self.batches.push(composite);
+            return true;
         };
+        let slot = composite.composite_slot();
         let uniform_slot = self.placed_slot(renderer, run.binding, run.binding.bound, place);
-        let draw = InstantDraw::layer(texture, uniform_slot, lay(), scissor, waiting);
-        self.batches.push(Batch::Instant(draw));
+        let draw = InstantDraw::layer(uniform_slot, lay(), scissor, waiting);
+        self.batches.push(Batch::Instant(slot, draw));
+        false
     }
 
     // Viewport a text draws its glyphs under, placed at the open chunk's
@@ -953,7 +959,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             let parts = scratch.shadow_instances[start..end].iter();
             let indices = scratch.instant.lay_shadows(parts.map(ShadowInstance::part));
             let draw = InstantDraw::shadows(uniform_slot, indices, scissor, waiting);
-            return self.batches.push(Batch::Instant(draw));
+            return self.batches.push(Batch::Instant(None, draw));
         }
         self.batches.push(Batch::Shadows {
             instances: start as u32..end as u32,
@@ -1028,8 +1034,6 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         Ok(())
     }
 
-    /// Prepares one resolved composite where it lands in the target,
-    /// skipping it when its scissor falls outside.
     fn composite_item(
         &mut self,
         renderer: &mut GpuRenderer,
@@ -1037,14 +1041,14 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         run: &SegmentRun<'s, '_>,
         scratch: &mut PassScratch,
     ) -> Result<(), String> {
+        let slot = CompositeSlot::next(scratch, run.segment.composites, composite)?;
         let offset = run.segment.offset;
-        let own_scissor = composite
+        let own = composite
             .scissor
-            .and_then(|scissor| scissor_in_target(scissor, self.target_size(), offset));
-        if composite.scissor.is_some() && own_scissor.is_none() {
-            return Ok(());
-        }
-        let Some(scissor) = intersect_scissors(own_scissor, run.segment.scissor) else {
+            .and_then(|s| scissor_in_target(s, self.target_size(), offset));
+        let Some(scissor) = intersect_scissors(own, run.segment.scissor)
+            .filter(|_| composite.scissor.is_none() || own.is_some())
+        else {
             return Ok(());
         };
         let dest = dest_in_target(composite.dest, offset);
@@ -1071,24 +1075,22 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                     sample_mode: *sample_mode,
                     depth: place.map(crate::render::pass_order_depth),
                 };
-                let prepared = renderer.effect_renderer.prepare_composite_draw(
-                    self.recorder,
-                    &renderer.device,
-                    self.load_op,
-                    &item,
+                let (fx, dev) = (&mut renderer.effect_renderer, &renderer.device);
+                let prepared = fx.prepare_composite_draw(self.recorder, dev, self.load_op, &item);
+                let stand_in = fx.composite_stand_in(dev, &prepared);
+                let (inst, layer) = (
+                    &mut scratch.instant,
+                    (Batch::Composite(slot, prepared), stand_in),
                 );
-                let effects = &renderer.effect_renderer;
-                let stand_in = effects.composite_stand_in(&renderer.device, &prepared);
-                let layer = (Batch::Composite(prepared), stand_in);
-                self.push_layer((renderer, run), layer, (scissor, place), || {
+                let pushed = self.push_layer((renderer, run), layer, (scissor, place), || {
                     let texels = LayerTexels::new(&composite.source, *source_viewport);
-                    scratch
-                        .instant
-                        .lay_composite(composite.dest, texels, *alpha)
+                    inst.lay_composite(composite.dest, texels, *alpha)
                 });
+                scratch.composite_draws += u32::from(pushed);
             }
             ResolvedCompositeKind::Shader { .. } => {
-                self.shader_item(renderer, composite, (dest, scissor, offset))?;
+                let ok = self.shader_item(renderer, (slot, composite), (dest, scissor, offset))?;
+                scratch.composite_draws += u32::from(ok);
             }
             ResolvedCompositeKind::Projective {
                 dest,
@@ -1111,20 +1113,17 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                     scissor,
                     depth: place.map(crate::render::pass_order_depth),
                 };
-                let prepared = renderer.effect_renderer.prepare_projective_composite_draw(
-                    self.recorder,
-                    &renderer.device,
-                    &item,
+                let (fx, dev) = (&mut renderer.effect_renderer, &renderer.device);
+                let prepared = fx.prepare_projective_composite_draw(self.recorder, dev, &item);
+                let stand_in = fx.projective_stand_in(dev, &prepared);
+                let (inst, layer) = (
+                    &mut scratch.instant,
+                    (Batch::Projective(slot, prepared), stand_in),
                 );
-                let effects = &renderer.effect_renderer;
-                let stand_in = effects.projective_stand_in(&renderer.device, &prepared);
-                let layer = (Batch::Projective(prepared), stand_in);
-                self.push_layer((renderer, run), layer, (scissor, place), || {
+                let _pushed = self.push_layer((renderer, run), layer, (scissor, place), || {
                     let strip = &dest.strip()[..dest.corners().len()];
                     let texels = LayerTexels::new(&composite.source, *source_region);
-                    scratch
-                        .instant
-                        .lay_projective(strip, (*inverse, texels), *alpha)
+                    inst.lay_projective(strip, (*inverse, texels), *alpha)
                 });
             }
         }
@@ -1137,9 +1136,9 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
     fn shader_item(
         &mut self,
         renderer: &mut GpuRenderer,
-        composite: &'s ResolvedComposite,
+        (slot, composite): (CompositeSlot, &'s ResolvedComposite),
         (dest, scissor, offset): ((f32, f32, f32, f32), Option<TargetRect>, [f32; 2]),
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let ResolvedCompositeKind::Shader {
             shader,
             layer_pixel_rect,
@@ -1150,10 +1149,10 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             alpha,
         } = &composite.kind
         else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(placement) = QuadPlacement::in_target(dest, self.target_size()) else {
-            return Ok(());
+            return Ok(false);
         };
         let item = ShaderCompositeBatchItem {
             source: composite.source.as_ref(),
@@ -1172,8 +1171,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             .effect_renderer
             .prepare_shader_draw(self.recorder, &renderer.device, &item)
             .ok_or_else(|| "shader composite preparation failed".to_string())?;
-        self.batches.push(Batch::Shader(prepared));
-        Ok(())
+        self.batches.push(Batch::Shader(slot, prepared));
+        Ok(true)
     }
 }
 

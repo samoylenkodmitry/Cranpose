@@ -1,15 +1,17 @@
 // Browser WebGPU probe exercising two `WgpuRenderer` instances sharing one
 // `Arc<wgpu::Device>` with overlapping async submit-validation scopes and
-// independent per-renderer error recovery, without monomorphizing a second
-// `AppShell<WgpuRenderer>` alongside the web event loop's `AppShell<WebRenderer>`.
+// independent per-renderer error recovery.
+#![cfg(target_arch = "wasm32")]
 
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use cranpose_core::NodeId;
 use cranpose_render_common::{
-    graph::{CachePolicy, DrawPrimitiveNode, PrimitiveNode},
-    scene_store::{Item, OverlayLayer, RecordKind, SceneStore},
     Renderer,
+    graph::{
+        CachePolicy, DrawPrimitiveNode, IsolationReasons, LayerNode, PrimitiveEntry, PrimitiveNode,
+        PrimitivePhase, ProjectiveTransform, RenderNode,
+    },
 };
 use cranpose_render_wgpu::{GpuTarget, WgpuRenderer};
 use cranpose_ui_graphics::{
@@ -21,23 +23,19 @@ const WIDTH: u32 = 160;
 const HEIGHT: u32 = 120;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-// Which renderer peer a [`SharedDeviceProbe`] call targets.
+// Which renderer peer a probe call targets.
 #[wasm_bindgen]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ProbePeer {
-    // First renderer attached to the shared WebGPU device.
     A = 0,
-    // Second renderer attached to the shared WebGPU device.
     B = 1,
 }
 
-// Which offscreen-cached card a [`SharedDeviceProbe`] call activates.
+// Which offscreen-cached card a probe call activates.
 #[wasm_bindgen]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ProbeCard {
-    // First isolated card slot at `(8, 8)`.
     First = 0,
-    // Second isolated card slot at `(76, 8)`.
     Second = 1,
 }
 
@@ -45,9 +43,7 @@ pub enum ProbeCard {
 #[wasm_bindgen]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ProbeTarget {
-    // Submit into the peer's live target texture.
     Valid = 0,
-    // Submit into a freshly destroyed texture to inject a validation error.
     Destroyed = 1,
 }
 
@@ -61,50 +57,39 @@ struct Peer {
     renderer: WgpuRenderer,
     colors: PeerColors,
     active: Option<ProbeCard>,
-    tick: u32,
+    tick: u8,
     settled: Rc<Cell<u32>>,
     target: wgpu::Texture,
     target_view: wgpu::TextureView,
 }
 
-fn rect_primitive(rect: Rect, color: Color) -> PrimitiveNode {
-    PrimitiveNode::Draw(Box::new(DrawPrimitiveNode {
-        primitive: DrawPrimitive::Rect {
-            rect,
-            brush: Brush::solid(color),
-            stroke: None,
-        },
-        clip: None,
-    }))
+fn solid_rect(rect: Rect, color: Color) -> RenderNode {
+    RenderNode::Primitive(PrimitiveEntry {
+        phase: PrimitivePhase::BeforeChildren,
+        node: PrimitiveNode::Draw(Box::new(DrawPrimitiveNode {
+            primitive: DrawPrimitive::Rect {
+                rect,
+                brush: Brush::solid(color),
+                stroke: None,
+            },
+            clip: None,
+        })),
+    })
 }
 
-fn write_peer_scene(
-    store: &mut SceneStore,
-    active: Option<ProbeCard>,
-    tick: u32,
-    colors: PeerColors,
-) {
-    // Clear any attached NodeId on the existing card child so `describe_overlay`
-    // updates the layer record in place before reattaching the active card ID.
-    if let Some(root) = store.root() {
-        if let Some(card_id) = store.items(root).get(1).copied().and_then(Item::as_child) {
-            store.set_kind(card_id, RecordKind::Layer, None);
-        }
-    }
-    let bg_r = 0.08 + 0.01 * (tick % 4) as f32;
-    let mut layers = vec![OverlayLayer {
-        size: Size::new(WIDTH as f32, HEIGHT as f32),
-        origin: Point::default(),
-        primitives: vec![rect_primitive(
-            Rect {
-                x: 0.0,
-                y: 0.0,
-                width: WIDTH as f32,
-                height: HEIGHT as f32,
-            },
-            Color(bg_r, 0.10, 0.14, 1.0),
-        )],
-    }];
+fn peer_graph(active: Option<ProbeCard>, tick: u8, colors: PeerColors) -> LayerNode {
+    let width = 160.0;
+    let height = 120.0;
+    let bg_r = 0.08 + 0.01 * f32::from(tick & 3);
+    let mut children = vec![solid_rect(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+        },
+        Color(bg_r, 0.10, 0.14, 1.0),
+    )];
     let card_spec = match active {
         None => None,
         Some(ProbeCard::First) => Some((
@@ -120,15 +105,29 @@ fn write_peer_scene(
             colors.second_inner,
         )),
     };
-    if let Some((_, offset_x, outer, inner)) = card_spec {
-        layers.push(OverlayLayer {
+    if let Some((node_id, offset_x, outer, inner)) = card_spec {
+        children.push(RenderNode::Layer(Box::new(LayerNode {
+            node_id: Some(node_id),
             size: Size::new(68.0, 96.0),
-            origin: Point {
+            transform_to_parent: ProjectiveTransform::translation(offset_x, 8.0),
+            origin_in_parent: Point {
                 x: offset_x,
                 y: 8.0,
             },
-            primitives: vec![
-                rect_primitive(
+            graphics_layer: GraphicsLayer {
+                alpha: 0.85,
+                compositing_strategy: CompositingStrategy::Offscreen,
+                ..GraphicsLayer::default()
+            }
+            .into(),
+            isolation: IsolationReasons {
+                explicit_offscreen: true,
+                group_opacity: true,
+                ..IsolationReasons::default()
+            },
+            cache_policy: CachePolicy::Offscreen,
+            children: vec![
+                solid_rect(
                     Rect {
                         x: 0.0,
                         y: 0.0,
@@ -137,7 +136,7 @@ fn write_peer_scene(
                     },
                     outer,
                 ),
-                rect_primitive(
+                solid_rect(
                     Rect {
                         x: 10.0,
                         y: 10.0,
@@ -147,24 +146,13 @@ fn write_peer_scene(
                     inner,
                 ),
             ],
-        });
+            ..LayerNode::default()
+        })));
     }
-    store.describe_overlay(Size::new(WIDTH as f32, HEIGHT as f32), &layers);
-    if let Some((node_id, _, _, _)) = card_spec {
-        if let Some(root) = store.root() {
-            if let Some(card_id) = store.items(root).get(1).copied().and_then(Item::as_child) {
-                store.set_kind(card_id, RecordKind::Layer, Some(node_id));
-                store.set_graphics_layer(
-                    card_id,
-                    Some(&GraphicsLayer {
-                        alpha: 0.85,
-                        compositing_strategy: CompositingStrategy::Offscreen,
-                        ..GraphicsLayer::default()
-                    }),
-                );
-                store.set_cache_policy(card_id, CachePolicy::Offscreen);
-            }
-        }
+    LayerNode {
+        size: Size::new(width, height),
+        children,
+        ..LayerNode::default()
     }
 }
 
@@ -203,12 +191,8 @@ impl Peer {
     }
 
     fn describe_current(&mut self) {
-        let active = self.active;
-        let tick = self.tick;
-        let colors = self.colors;
-        self.renderer.scene_mut().edit_store(|store| {
-            write_peer_scene(store, active, tick, colors);
-        });
+        let graph = peer_graph(self.active, self.tick, self.colors);
+        self.renderer.scene_mut().describe(&graph);
     }
 
     fn draw_into_valid(&mut self) -> Result<(), JsValue> {
@@ -267,8 +251,7 @@ fn create_target(device: &wgpu::Device, label: &'static str) -> (wgpu::Texture, 
     (texture, view)
 }
 
-// Hosts two `WgpuRenderer` instances on one WebGPU `wgpu::Device` for browser
-// smoke verification of per-renderer submit validation pools.
+// Hosts two `WgpuRenderer` instances on one WebGPU `wgpu::Device`.
 #[wasm_bindgen]
 pub struct SharedDeviceProbe {
     device: Arc<wgpu::Device>,
@@ -280,6 +263,7 @@ pub struct SharedDeviceProbe {
 impl SharedDeviceProbe {
     // Opens one WebGPU device and attaches two `WgpuRenderer` instances to it.
     pub async fn open() -> Result<Self, JsValue> {
+        console_error_panic_hook::set_once();
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
         let instance = wgpu::Instance::new(descriptor);

@@ -374,6 +374,10 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         run: just web-combined-check "$RUNNER_TEMP/combined-check"
 
+      - name: Check two WebGPU renderers sharing one browser device
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        run: just web-shared-device-check "$RUNNER_TEMP/shared-device-check"
+
       - name: Check headless Chrome exits with the script that started it
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         run: just web-chrome-lifeline
