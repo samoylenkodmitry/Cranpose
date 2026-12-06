@@ -175,7 +175,7 @@ clippy-ios:
     cargo clippy -p cranpose --target aarch64-apple-ios-sim --no-default-features --features ios,renderer-wgpu,storage-space,device-auth,device-motion,video -- -D warnings
 
 # The feature set `clippy-optional-backends` and `clippy-release` both lint.
-optional_backend_features := "desktop,renderer-wgpu,camera-desktop,robot,audio-desktop,media,storekit,playbilling,embed,video"
+optional_backend_features := "desktop,renderer-wgpu,camera-desktop,robot,audio-desktop,media,storekit,playbilling,embed,video,global-shortcuts,screen-capture-desktop"
 
 # Portable checks for the experimental watchOS runtime and packager.
 test-watchos:
@@ -313,6 +313,8 @@ esp32-qemu: esp32-build
 # other target, so there is no per-target recipe for it to join instead.
 # `embed` rides along because no workspace member turns it on; the host that
 # uses it, the IntelliJ plugin template, lives in its own repository.
+# `global-shortcuts` and `screen-capture-desktop` ride along for the same
+# reason: only applications outside the workspace turn them on.
 clippy-optional-backends:
     cargo clippy -p cranpose --no-default-features --features {{optional_backend_features}} --all-targets -- -D warnings
 
@@ -1485,6 +1487,11 @@ robot-linux-fast: robot-gpu-fast
 # session bus.
 mpris:
     dbus-run-session -- cargo test --profile ci -p cranpose --no-default-features --features desktop,renderer-wgpu,media,embedded-default-font --lib media_controls -- --include-ignored
+
+# The Linux screenshot backend's PNG writer and its cut of a desktop portal
+# picture.
+screen-capture-linux:
+    cargo test --profile ci -p cranpose --no-default-features --features desktop,renderer-wgpu,screen-capture-desktop,embedded-default-font --lib capture
 
 # The forked wgpu's Vulkan barriers under the Khronos layer's synchronization
 # validation (Linux x86_64; fetches the pinned layer once).

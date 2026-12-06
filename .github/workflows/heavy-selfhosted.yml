@@ -321,6 +321,10 @@ jobs:
         if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
         run: just mpris
 
+      - name: Check the Linux screenshot backend
+        if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
+        run: just screen-capture-linux
+
       - name: Lint the optional desktop backends on Linux
         if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
         run: just clippy-optional-backends
