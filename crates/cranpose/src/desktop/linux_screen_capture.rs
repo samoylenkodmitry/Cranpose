@@ -4,10 +4,9 @@
 //! show the person a dialog first. The screenshot holds the application's
 //! own windows too.
 
-use std::{
-    collections::HashMap,
-    sync::atomic::{AtomicU32, Ordering},
-};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use cranpose_core::collections::map::HashMap;
 
 #[cfg(feature = "desktop-x11")]
 use super::capture_files::write_bgrx_png;
@@ -133,10 +132,12 @@ fn portal(region: Region) -> Result<String, String> {
         "org.freedesktop.portal.Screenshot",
     )
     .map_err(fail("no screenshot portal"))?;
-    let options: HashMap<&str, Value<'_>> = HashMap::from([
+    let options: HashMap<&str, Value<'_>> = [
         ("handle_token", Value::from(token.as_str())),
         ("interactive", Value::from(false)),
-    ]);
+    ]
+    .into_iter()
+    .collect();
     let _: OwnedObjectPath = screenshot
         .call("Screenshot", &("", options))
         .map_err(fail("the screenshot portal refused"))?;
