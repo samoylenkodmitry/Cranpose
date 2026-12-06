@@ -17,12 +17,12 @@ use crate::{
     reason = "shader atlas batching in its file"
 )]
 impl EffectRenderer {
-    pub(crate) fn prepare_shader_draw<'a, C: FrameCommandRecorder>(
+    pub(crate) fn prepare_shader_draw<C: FrameCommandRecorder>(
         &mut self,
         recorder: &mut C,
         device: &wgpu::Device,
-        item: &ShaderCompositeBatchItem<'a>,
-    ) -> Option<PreparedShaderDraw<'a>> {
+        item: &ShaderCompositeBatchItem<'_>,
+    ) -> Option<PreparedShaderDraw> {
         let specialization = item
             .shader
             .draw_specialization(layer_pixels(item.layer_pixel_rect));
@@ -60,13 +60,12 @@ impl EffectRenderer {
             bytemuck::cast_slice(&padded),
         );
 
-        let texture_bind_group = item.source.get_or_create_bind_group(
+        let _: &wgpu::BindGroup = item.source.get_or_create_bind_group(
             device,
             &self.effect_texture_bind_group_layout,
             &self.effect_linear_sampler,
         );
         Some(PreparedShaderDraw {
-            texture_bind_group,
             uniform,
             scissor: item.scissor,
             dest_viewport: item.dest_viewport,
@@ -79,9 +78,10 @@ impl EffectRenderer {
         &mut self,
         pass: &mut wgpu::RenderPass<'_>,
         viewport: (u32, u32),
-        draw: &PreparedShaderDraw<'_>,
+        draw: &PreparedShaderDraw,
+        texture: &wgpu::BindGroup,
     ) {
-        pass.set_bind_group(0, draw.texture_bind_group, &[]);
+        pass.set_bind_group(0, texture, &[]);
         pass.set_bind_group(1, &draw.uniform.bind_group, &[draw.uniform.offset]);
         let (x, y, width, height) = draw.dest_viewport;
         let (left, top, view_width, view_height) = draw.viewport;
@@ -119,7 +119,11 @@ impl EffectRenderer {
             let draw = self
                 .prepare_shader_draw(recorder, device, item)
                 .ok_or_else(|| "shader atlas draw failed to compile".to_string())?;
-            prepared.push(draw);
+            let texture = item
+                .source
+                .cached_bind_group()
+                .ok_or_else(|| "shader atlas draw missing cached texture bind group".to_string())?;
+            prepared.push((draw, texture));
         }
         let viewport = (target.width, target.height);
         {
@@ -128,8 +132,8 @@ impl EffectRenderer {
                 &target.view,
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             );
-            for draw in &prepared {
-                self.draw_prepared_shader_src_over(&mut pass, viewport, draw);
+            for (draw, texture) in &prepared {
+                self.draw_prepared_shader_src_over(&mut pass, viewport, draw, texture);
             }
         }
         self.debug_effects.set(

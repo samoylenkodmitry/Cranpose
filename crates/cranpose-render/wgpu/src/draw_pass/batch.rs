@@ -1,6 +1,6 @@
 use cranpose_ui_graphics::BlendMode;
 
-use super::{PassScratch, tracked_pass::DrawKind};
+use super::{PassScratch, PassSegment, ResolvedComposite, tracked_pass::DrawKind};
 use crate::{
     effect_renderer::{PreparedCompositeDraw, PreparedProjectiveComposite, PreparedShaderDraw},
     instant_triangles::InstantDraw,
@@ -34,7 +34,91 @@ pub(super) struct RetainedGlyphsBatch {
     pub(super) scissor: Option<(u32, u32, u32, u32)>,
 }
 
-pub(super) enum Batch<'a> {
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CompositeSlot {
+    segment: u32,
+    composite: u32,
+}
+
+impl CompositeSlot {
+    #[inline]
+    pub(super) fn begin(
+        scratch: &mut PassScratch,
+        segment_index: usize,
+        segment: &PassSegment<'_>,
+    ) {
+        if !segment.composites.is_empty() {
+            scratch.current_segment = u32::try_from(segment_index).unwrap_or(u32::MAX);
+            scratch.next_composite = 0;
+        }
+    }
+
+    #[inline]
+    pub(super) fn next(
+        scratch: &mut PassScratch,
+        composites: &[ResolvedComposite],
+        composite: &ResolvedComposite,
+    ) -> Result<Self, String> {
+        let start = scratch.next_composite as usize;
+        let index = if composites
+            .get(start)
+            .is_some_and(|candidate| std::ptr::eq(candidate, composite))
+        {
+            start
+        } else {
+            Self::find_after(composites, start, composite)?
+        };
+        let composite_index = u32::try_from(index).map_err(|_| Self::index_overflow())?;
+        scratch.next_composite = composite_index.saturating_add(1);
+        Ok(Self {
+            segment: scratch.current_segment,
+            composite: composite_index,
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn find_after(
+        composites: &[ResolvedComposite],
+        start: usize,
+        composite: &ResolvedComposite,
+    ) -> Result<usize, String> {
+        let rest = composites
+            .get(start..)
+            .ok_or_else(|| "composite cursor out of bounds".to_string())?;
+        let offset = rest
+            .iter()
+            .position(|candidate| std::ptr::eq(candidate, composite))
+            .ok_or_else(|| "composite missing from current segment".to_string())?;
+        Ok(start + offset)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn index_overflow() -> String {
+        "composite index exceeds u32".to_string()
+    }
+
+    #[inline]
+    pub(super) fn bind_group<'s>(
+        self,
+        segments: &'s [PassSegment<'s>],
+    ) -> Result<&'s wgpu::BindGroup, String> {
+        segments
+            .get(self.segment as usize)
+            .and_then(|segment| segment.composites.get(self.composite as usize))
+            .and_then(|composite| composite.source.cached_bind_group())
+            .ok_or_else(Self::missing_bind_group)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn missing_bind_group() -> String {
+        "prepared composite missing cached texture bind group".to_string()
+    }
+}
+
+pub(super) enum Batch {
     StoreRun {
         batch: StoreRunBatch,
         scissor: Option<(u32, u32, u32, u32)>,
@@ -67,15 +151,26 @@ pub(super) enum Batch<'a> {
         uniform_slot: usize,
         scissor: Option<(u32, u32, u32, u32)>,
     },
-    Composite(PreparedCompositeDraw<'a>),
-    Shader(PreparedShaderDraw<'a>),
-    Projective(PreparedProjectiveComposite<'a>),
-    Instant(InstantDraw<'a>),
+    Composite(CompositeSlot, PreparedCompositeDraw),
+    Shader(CompositeSlot, PreparedShaderDraw),
+    Projective(CompositeSlot, PreparedProjectiveComposite),
+    Instant(Option<CompositeSlot>, InstantDraw),
     RetainedShapes(u32),
     RetainedGlyphs(u32),
 }
 
-impl Batch<'_> {
+impl Batch {
+    #[inline]
+    pub(super) fn composite_slot(&self) -> Option<CompositeSlot> {
+        match self {
+            Self::Composite(slot, _) | Self::Shader(slot, _) | Self::Projective(slot, _) => {
+                Some(*slot)
+            }
+            Self::Instant(slot, _) => *slot,
+            _ => None,
+        }
+    }
+
     pub(super) fn kind(&self) -> DrawKind {
         match self {
             Self::StoreRun { .. } | Self::Arena { .. } | Self::RetainedShapes(_) => {
@@ -84,8 +179,8 @@ impl Batch<'_> {
             Self::Images { .. } => DrawKind::Images,
             Self::Glyphs { .. } | Self::RetainedGlyphs(_) => DrawKind::Glyphs,
             Self::Shadows { .. } => DrawKind::Shadows,
-            Self::Composite(_) | Self::Shader(_) | Self::Projective(_) => DrawKind::Layers,
-            Self::Instant(_) => DrawKind::StandIns,
+            Self::Composite(..) | Self::Shader(..) | Self::Projective(..) => DrawKind::Layers,
+            Self::Instant(..) => DrawKind::StandIns,
         }
     }
 }
@@ -142,11 +237,48 @@ impl<'a> PassCmds<'a> {
     }
 }
 
+pub(super) fn side_by_side_groups<'s>(
+    segments: &'s [PassSegment<'s>],
+) -> impl Iterator<Item = (usize, &'s [PassSegment<'s>])> {
+    let mut base = 0;
+    segments
+        .chunk_by(super::pass_segment::joins_members)
+        .map(move |members| {
+            let start = base;
+            base += members.len();
+            (start, members)
+        })
+}
+
+#[inline]
+pub(super) fn reserve_single_batch(batches: &mut Vec<Batch>, segment: &PassSegment<'_>) {
+    let planned = 1 + segment.composites.len();
+    if planned > batches.capacity() {
+        batches.reserve(planned);
+    }
+}
+
+#[inline]
+pub(super) fn reserve_planned_batches(batches: &mut Vec<Batch>, segments: &[PassSegment<'_>]) {
+    let planned = segments.len()
+        + segments
+            .iter()
+            .map(|segment| segment.composites.len())
+            .sum::<usize>();
+    if planned > batches.capacity() {
+        batches.reserve(planned);
+    }
+}
+
 /// Draws each glyph batch's retained runs after its shared quads, and its
 /// labels one kind, turned or upright, at a time, where their order allows:
 /// see [`crate::render::defer_retained_glyph_runs`] and
 /// [`crate::render::group_glyph_kinds`].
-pub(super) fn group_glyph_batches(batches: &[Batch<'_>], scratch: &mut PassScratch) {
+#[inline]
+pub(super) fn group_glyph_batches(batches: &[Batch], scratch: &mut PassScratch) {
+    if scratch.glyph_cmds.is_empty() {
+        return;
+    }
     for batch in batches {
         if let Batch::Glyphs { cmds, .. } = batch {
             let cmds = &mut scratch.glyph_cmds[cmds.clone()];

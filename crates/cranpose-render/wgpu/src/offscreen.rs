@@ -140,6 +140,10 @@ impl OffscreenTarget {
         self.width == width && self.height == height
     }
 
+    pub(crate) fn cached_bind_group(&self) -> Option<&wgpu::BindGroup> {
+        self.cached_bind_group.get()
+    }
+
     pub(crate) fn get_or_create_bind_group(
         &self,
         device: &wgpu::Device,

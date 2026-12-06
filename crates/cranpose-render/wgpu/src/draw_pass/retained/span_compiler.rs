@@ -222,7 +222,7 @@ impl SpanCompiler {
 // order and depth slots without re-preparing earlier ops.
 #[cold]
 pub(super) fn demote_span_batches(
-    batches: &mut [Batch<'_>],
+    batches: &mut [Batch],
     scratch: &mut PassScratch,
     mark: SpanMark,
     arena_chunks: &[usize],

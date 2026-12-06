@@ -679,18 +679,22 @@ impl<'scene> LayerPass<'scene> {
     fn release<'ops>(
         &mut self,
         ops: Cow<'ops, [DrawOp]>,
-        mut composites: Vec<ResolvedComposite>,
+        end: usize,
     ) -> (Cow<'ops, [DrawOp]>, Vec<ResolvedComposite>) {
+        // Keep `self.pending` storage while blockers exist so deferred items never re-grow it.
+        let mut composites = if self.blockers.is_empty() && end > 0 && end == self.pending.len() {
+            std::mem::take(&mut self.pending)
+        } else {
+            self.pending.drain(..end).collect()
+        };
         if self.blockers.is_empty() {
             composites.retain(|composite| composite_coverage(composite).is_some());
             ensure_sorted_by_key(&mut composites, composite_z);
             ensure_sorted_by_key(&mut self.deferred, draw_op_z);
             return (ops, composites);
         }
-        let scene = &self.layer.scene;
-        let scale = self.scale;
-        let op_count = ops.len();
-        let composite_count = composites.len();
+        let (scene, scale) = (&self.layer.scene, self.scale);
+        let (op_count, composite_count) = (ops.len(), composites.len());
         let mut ops = ops.iter().copied().peekable();
         let mut composites = composites.into_iter().peekable();
         let blocker_count = self.blockers.len();
@@ -2764,12 +2768,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let ops = pass.take_ops_below(z);
         ensure_sorted_by_key(&mut pass.pending, composite_z);
         let end = pass.pending.partition_point(|c| c.z_index < z);
-        let composites = if end > 0 && end == pass.pending.len() {
-            std::mem::take(&mut pass.pending)
-        } else {
-            pass.pending.drain(..end).collect()
-        };
-        let (ops, mut composites) = pass.release(ops, composites);
+        let (ops, mut composites) = pass.release(ops, end);
         let in_place = pass.take_in_place_below(z);
         let mut load_op = pass.load_op.take();
         if ops.is_empty() && composites.is_empty() && in_place.is_empty() {

@@ -1,6 +1,6 @@
 use super::{
     HeldDraws, SegmentRun,
-    batch::{RetainedGlyphsBatch, RetainedShapesBatch},
+    batch::{Batch, RetainedGlyphsBatch, RetainedShapesBatch},
     retained::{PendingRetained, span_held::SpanHeldDraws},
 };
 use crate::{
@@ -17,6 +17,7 @@ pub(crate) struct PassScratch {
     pub(super) glyph_moved: Vec<crate::render::GlyphDrawCmd>,
     pub(super) shadow_instances: Vec<ShadowInstance>,
     pub(super) arena_draws: Vec<RunDrawCall>,
+    pub(super) batches: Vec<Batch>,
     pub(super) pipelines: PipelineDemand,
     pub(super) held: HeldDraws,
     pub(crate) meshes: crate::mesh_fallback::PassMeshes,
@@ -28,6 +29,9 @@ pub(crate) struct PassScratch {
     pub(super) retained_glyphs: Vec<RetainedGlyphsBatch>,
     pub(super) span_held: Option<Box<SpanHeldDraws>>,
     pub(super) retained_miss: bool,
+    pub(super) current_segment: u32,
+    pub(super) next_composite: u32,
+    pub(super) composite_draws: u32,
 }
 
 /// Where the image draws an item appends start in a pass's scratch.
@@ -43,6 +47,7 @@ impl PassScratch {
     pub(super) fn cleared(mut self) -> Self {
         self.meshes.clear();
         self.arena_draws.clear();
+        self.batches.clear();
         self.images.vertices.clear();
         self.images.indices.clear();
         self.images.cmds.clear();
@@ -55,6 +60,9 @@ impl PassScratch {
         self.retained_shapes.clear();
         self.retained_glyphs.clear();
         self.retained_miss = false;
+        self.current_segment = 0;
+        self.next_composite = 0;
+        self.composite_draws = 0;
         self
     }
 

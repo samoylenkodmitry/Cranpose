@@ -118,7 +118,7 @@ impl GpuRenderer {
         self.pipelines.ensure_run_pipelines(&mut prep.pipelines);
         let laid = (&scratch.glyph_instances, &mut scratch.instant);
         self.pipelines.lay_turned_glyphs(depth, laid.0, laid.1);
-        let batches = prep.batches;
+        let mut batches = prep.batches;
         scratch.arena_draws = prep.arena_draws;
         scratch.meshes = prep.meshes;
         scratch.pipelines = prep.pipelines;
@@ -137,10 +137,7 @@ impl GpuRenderer {
                 Ok(false)
             }
             Ok(()) => {
-                let composite_draws = batches
-                    .iter()
-                    .filter(|batch| matches!(batch, Batch::Composite(_) | Batch::Shader(_)))
-                    .count() as u32;
+                let composite_draws = scratch.composite_draws;
                 if composite_draws > 0 {
                     self.effect_renderer.record_composite_pass();
                     self.frame_stats.add_draw_calls(composite_draws);
@@ -156,7 +153,7 @@ impl GpuRenderer {
                     self.draw_batches(
                         &mut TrackedPass::new(&mut pass, frame.size, viewport_bounds),
                         frame,
-                        &batches,
+                        (&batches, segments),
                         PassCmds::from_scratch(&scratch),
                         &buffers,
                         &scratch.pending_retained,
@@ -169,7 +166,8 @@ impl GpuRenderer {
                 draw_result.map(|()| true)
             }
         };
-        drop(batches);
+        batches.clear();
+        scratch.batches = batches;
         self.pass_scratch = scratch;
         result
     }
@@ -202,7 +200,7 @@ impl GpuRenderer {
     /// builds each where it draws with it.
     fn prefetch_overlay_pipelines(
         &self,
-        batches: &[Batch<'_>],
+        batches: &[Batch],
         scratch: &PassScratch,
         depth_lane: (PassDepth, CompileLane),
         awaited: &mut impl FnMut(Pending<wgpu::RenderPipeline>),
@@ -231,23 +229,25 @@ impl GpuRenderer {
                 Batch::Shadows { .. } => {
                     self.pipelines.prefetch_shadow_pipeline(depth_lane, awaited);
                 }
-                Batch::Composite(prepared) => self.effect_renderer.prefetch_composite_pipeline(
+                Batch::Composite(_, prepared) => self.effect_renderer.prefetch_composite_pipeline(
                     &self.device,
                     prepared,
                     depth_lane,
                     awaited,
                 ),
-                Batch::Projective(prepared) => self.effect_renderer.prefetch_projective_pipeline(
-                    &self.device,
-                    prepared,
-                    depth_lane,
-                    awaited,
-                ),
+                Batch::Projective(_, prepared) => {
+                    self.effect_renderer.prefetch_projective_pipeline(
+                        &self.device,
+                        prepared,
+                        depth_lane,
+                        awaited,
+                    );
+                }
                 Batch::StoreRun { .. }
                 | Batch::Arena { .. }
                 | Batch::RetainedShapes(_)
-                | Batch::Shader(_)
-                | Batch::Instant(_) => {}
+                | Batch::Shader(..)
+                | Batch::Instant(..) => {}
             }
         }
     }
@@ -259,7 +259,7 @@ impl GpuRenderer {
     /// land.
     fn await_depth_pipelines(
         &mut self,
-        batches: &[Batch<'_>],
+        batches: &[Batch],
         scratch: &PassScratch,
         depth_keys: &PipelineDemand,
     ) {
@@ -278,7 +278,7 @@ impl GpuRenderer {
     #[inline(never)]
     fn abort_pass_retained_miss<C: FrameCommandRecorder>(
         &mut self,
-        prep: PassPrep<'_, '_, C>,
+        mut prep: PassPrep<'_, '_, C>,
         mut scratch: PassScratch,
     ) {
         if let Some(open) = prep.chunk {
@@ -289,7 +289,8 @@ impl GpuRenderer {
         scratch.meshes = prep.meshes;
         scratch.pipelines = prep.pipelines;
         scratch.held = prep.held;
-        drop(prep.batches);
+        prep.batches.clear();
+        scratch.batches = prep.batches;
         self.pass_scratch = scratch;
     }
 
@@ -372,7 +373,7 @@ impl GpuRenderer {
         &mut self,
         pass: &mut TrackedPass<'_, '_>,
         frame: PassFrame,
-        batches: &[Batch<'_>],
+        batches: &[Batch],
         cmds: PassCmds<'_>,
         pending_retained: &[PendingRetained],
     ) -> Result<(), String> {
@@ -397,7 +398,7 @@ impl GpuRenderer {
         &mut self,
         pass: &mut TrackedPass<'_, '_>,
         frame: PassFrame,
-        batches: &[Batch<'_>],
+        (batches, segments): (&[Batch], &[PassSegment<'_>]),
         cmds: PassCmds<'_>,
         buffers: &PassBuffers,
         pending_retained: &[PendingRetained],
@@ -477,11 +478,11 @@ impl GpuRenderer {
                         frame,
                     )?;
                 }
-                Batch::Composite(_)
-                | Batch::Shader(_)
-                | Batch::Projective(_)
-                | Batch::Instant(_) => {
-                    self.draw_layer(pass, frame, batch, buffers)?;
+                Batch::Composite(..)
+                | Batch::Shader(..)
+                | Batch::Projective(..)
+                | Batch::Instant(..) => {
+                    self.draw_layer(pass, frame, batch, segments, buffers)?;
                 }
             }
         }
@@ -522,32 +523,39 @@ impl GpuRenderer {
         &mut self,
         pass: &mut TrackedPass<'_, '_>,
         frame: PassFrame,
-        batch: &Batch<'_>,
+        batch: &Batch,
+        segments: &[PassSegment<'_>],
         buffers: &PassBuffers,
     ) -> Result<(), String> {
         let target_size = frame.size;
         match batch {
-            Batch::Composite(prepared) => self.effect_renderer.draw_prepared_composite(
+            Batch::Composite(slot, prepared) => self.effect_renderer.draw_prepared_composite(
                 pass.untracked(),
                 (&self.device, target_size),
                 prepared,
+                slot.bind_group(segments)?,
             ),
-            Batch::Shader(prepared) => self.effect_renderer.draw_prepared_shader_src_over(
+            Batch::Shader(slot, prepared) => self.effect_renderer.draw_prepared_shader_src_over(
                 pass.untracked(),
                 target_size,
                 prepared,
+                slot.bind_group(segments)?,
             ),
-            Batch::Projective(prepared) => self.effect_renderer.draw_prepared_projective_composite(
-                pass.untracked(),
-                (&self.device, target_size),
-                prepared,
-            ),
-            Batch::Instant(draw) => {
+            Batch::Projective(slot, prepared) => {
+                self.effect_renderer.draw_prepared_projective_composite(
+                    pass.untracked(),
+                    (&self.device, target_size),
+                    prepared,
+                    slot.bind_group(segments)?,
+                );
+            }
+            Batch::Instant(slot, draw) => {
+                let texture = slot.map(|slot| slot.bind_group(segments)).transpose()?;
                 let context = (&self.viewport_uniforms, &self.frame_stats);
                 let laid = buffers.instant.as_ref();
                 return self
                     .pipelines
-                    .draw_instant(pass, (frame, draw), laid, context);
+                    .draw_instant(pass, (frame, draw, texture), laid, context);
             }
             _ => {}
         }
@@ -582,7 +590,7 @@ impl GpuRenderer {
     fn draw_shape_batch(
         &self,
         pass: &mut TrackedPass<'_, '_>,
-        batch: &Batch<'_>,
+        batch: &Batch,
         (arena, retained_shapes, pending_retained): (
             &[RunDrawCall],
             &[RetainedShapesBatch],

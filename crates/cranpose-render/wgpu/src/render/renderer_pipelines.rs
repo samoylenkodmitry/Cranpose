@@ -837,7 +837,7 @@ impl RendererPipelines {
     pub(crate) fn draw_instant(
         &self,
         pass: &mut TrackedPass<'_, '_>,
-        (frame, draw): (PassFrame, &InstantDraw<'_>),
+        (frame, draw, texture): (PassFrame, &InstantDraw, Option<&wgpu::BindGroup>),
         buffers: Option<&InstantBuffers>,
         (uniforms, stats): (&ViewportUniforms, &FrameStats),
     ) -> Result<(), String> {
@@ -851,8 +851,7 @@ impl RendererPipelines {
         let (x, y, width, height) = frame.scissor(draw.scissor);
         pass.set_scissor_rect(x, y, width, height);
         uniforms.bind(pass, draw.uniform_slot)?;
-        let texture = (draw.texture, draw.texels);
-        stand_in.draw(pass, buffers, texture, draw.indices.clone());
+        stand_in.draw(pass, buffers, (texture, draw.texels), draw.indices.clone());
         self.note_instant(stats, draw.waiting.clone());
         Ok(())
     }

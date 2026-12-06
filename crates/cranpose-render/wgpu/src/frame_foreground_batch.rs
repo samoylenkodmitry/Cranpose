@@ -155,10 +155,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     ) {
         drawn.clear();
         pending.clear();
-        let pool = &mut self.renderer.stage_side_scratch.layer_composites;
-        if pool.len() < 8 {
-            pool.push((drawn, pending));
-        }
+        self.renderer
+            .stage_side_scratch
+            .layer_composites
+            .push((drawn, pending));
     }
 
     // Resolves isolated foreground layers bottom-up by dependency level into

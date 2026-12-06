@@ -27,6 +27,7 @@ members = [
     "crates/cranpose-render/common",
     "crates/cranpose-render/pixels",
     "crates/cranpose-render/wgpu",
+    "crates/cranpose-render/wgpu/tests/shared-device-web",
     "crates/cranpose-render/gl-templates",
     "crates/cranpose-render/shader-passes",
     "crates/cranpose-render/shader-precompile",

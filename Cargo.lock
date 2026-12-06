@@ -1642,6 +1642,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cranpose-render-wgpu-shared-device-web"
+version = "0.32.0"
+dependencies = [
+ "console_error_panic_hook",
+ "cranpose-core",
+ "cranpose-render-common",
+ "cranpose-render-wgpu",
+ "cranpose-ui-graphics",
+ "cranpose-wgpu",
+ "getrandom 0.4.3",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
 name = "cranpose-runtime-std"
 version = "0.32.0"
 dependencies = [
@@ -2198,11 +2213,6 @@ dependencies = [
  "console_error_panic_hook",
  "cranpose",
  "cranpose-capabilities",
- "cranpose-core",
- "cranpose-render-common",
- "cranpose-render-wgpu",
- "cranpose-ui-graphics",
- "cranpose-wgpu",
  "desktop-app",
  "log",
  "wasm-bindgen",

@@ -645,16 +645,14 @@ pub(crate) struct CompositeBatchItem<'a> {
     pub(crate) depth: Option<f32>,
 }
 
-pub(crate) struct PreparedCompositeDraw<'a> {
-    texture_bind_group: &'a wgpu::BindGroup,
+pub(crate) struct PreparedCompositeDraw {
     uniform: UniformUpload,
     scissor: Option<(u32, u32, u32, u32)>,
     blend_mode: BlendMode,
     variant: CompositeVariant,
 }
 
-pub(crate) struct PreparedShaderDraw<'a> {
-    texture_bind_group: &'a wgpu::BindGroup,
+pub(crate) struct PreparedShaderDraw {
     uniform: UniformUpload,
     scissor: Option<(u32, u32, u32, u32)>,
     dest_viewport: (f32, f32, f32, f32),
@@ -681,8 +679,7 @@ pub(crate) struct ProjectiveCompositeItem<'a> {
     pub depth: Option<f32>,
 }
 
-pub(crate) struct PreparedProjectiveComposite<'a> {
-    texture_bind_group: &'a wgpu::BindGroup,
+pub(crate) struct PreparedProjectiveComposite {
     uniform: UniformUpload,
     vertices: BufferUpload,
     vertex_count: u32,
@@ -2416,13 +2413,13 @@ impl EffectRenderer {
         pass.draw(0..4, 0..1);
     }
 
-    pub(crate) fn prepare_composite_draw<'a, C: FrameCommandRecorder>(
+    pub(crate) fn prepare_composite_draw<C: FrameCommandRecorder>(
         &mut self,
         recorder: &mut C,
         device: &wgpu::Device,
         load_op: wgpu::LoadOp<wgpu::Color>,
-        item: &CompositeBatchItem<'a>,
-    ) -> PreparedCompositeDraw<'a> {
+        item: &CompositeBatchItem<'_>,
+    ) -> PreparedCompositeDraw {
         let options = CompositePassOptions {
             alpha: item.alpha,
             load_op,
@@ -2441,7 +2438,7 @@ impl EffectRenderer {
         let mut uniforms = Self::composite_pass_uniforms(options);
         uniforms.depth[0] = item.depth.unwrap_or(0.0);
         let sampler = &self.effect_linear_sampler;
-        let texture_bind_group = item.source.get_or_create_bind_group(
+        let _: &wgpu::BindGroup = item.source.get_or_create_bind_group(
             device,
             &self.effect_texture_bind_group_layout,
             sampler,
@@ -2454,7 +2451,6 @@ impl EffectRenderer {
             bytemuck::bytes_of(&uniforms),
         );
         PreparedCompositeDraw {
-            texture_bind_group,
             uniform,
             scissor: item.scissor,
             blend_mode: item.blend_mode,
@@ -2486,7 +2482,7 @@ impl EffectRenderer {
     pub(crate) fn prefetch_composite_pipeline(
         &self,
         device: &wgpu::Device,
-        draw: &PreparedCompositeDraw<'_>,
+        draw: &PreparedCompositeDraw,
         (depth, lane): (PassDepth, CompileLane),
         awaited: &mut impl FnMut(Pending<wgpu::RenderPipeline>),
     ) {
@@ -2516,49 +2512,37 @@ impl EffectRenderer {
     // its own compiles, which this queues on the demand lane; none once it
     // is built or in the driver's cache, or for a draw that replaces or
     // erases what it covers, as the instant pipeline cannot.
-    pub(crate) fn composite_stand_in<'a>(
+    pub(crate) fn composite_stand_in(
         &self,
         device: &wgpu::Device,
-        draw: &PreparedCompositeDraw<'a>,
-    ) -> Option<(
-        &'a wgpu::BindGroup,
-        crate::pending_pipelines::PendingPipeline,
-    )> {
+        draw: &PreparedCompositeDraw,
+    ) -> Option<crate::pending_pipelines::PendingPipeline> {
         let (blit, _, _) = self.blit_pipeline_target(draw.blend_mode, draw.variant);
         let job = || self.blit_pipeline_job(device, draw.blend_mode, draw.variant);
         let own = matches!(draw.blend_mode, BlendMode::Src | BlendMode::DstOut)
             || blit.ready_or_queue(&self.compiler, self.adapter_backend, job);
         (!own).then(|| {
-            (
-                draw.texture_bind_group,
-                crate::pending_pipelines::PendingPipeline::fixed(
-                    blit,
-                    crate::pending_pipelines::PendingKind::Other,
-                ),
+            crate::pending_pipelines::PendingPipeline::fixed(
+                blit,
+                crate::pending_pipelines::PendingKind::Other,
             )
         })
     }
 
     // `composite_stand_in` for a tilted layer's composite.
-    pub(crate) fn projective_stand_in<'a>(
+    pub(crate) fn projective_stand_in(
         &self,
         device: &wgpu::Device,
-        draw: &PreparedProjectiveComposite<'a>,
-    ) -> Option<(
-        &'a wgpu::BindGroup,
-        crate::pending_pipelines::PendingPipeline,
-    )> {
+        draw: &PreparedProjectiveComposite,
+    ) -> Option<crate::pending_pipelines::PendingPipeline> {
         let (pipeline, _, _) = self.projective_pipeline_target(draw.blend_mode, draw.variant);
         let job = || self.projective_pipeline_job(device, draw.blend_mode, draw.variant);
         let own = matches!(draw.blend_mode, BlendMode::Src | BlendMode::DstOut)
             || pipeline.ready_or_queue(&self.compiler, self.adapter_backend, job);
         (!own).then(|| {
-            (
-                draw.texture_bind_group,
-                crate::pending_pipelines::PendingPipeline::fixed(
-                    pipeline,
-                    crate::pending_pipelines::PendingKind::Other,
-                ),
+            crate::pending_pipelines::PendingPipeline::fixed(
+                pipeline,
+                crate::pending_pipelines::PendingKind::Other,
             )
         })
     }
@@ -2567,13 +2551,14 @@ impl EffectRenderer {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         (device, viewport): (&wgpu::Device, (u32, u32)),
-        draw: &PreparedCompositeDraw<'_>,
+        draw: &PreparedCompositeDraw,
+        texture: &wgpu::BindGroup,
     ) {
         let Some(pipeline) = self.blit_pipeline(device, draw.blend_mode, draw.variant) else {
             return;
         };
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, draw.texture_bind_group, &[]);
+        pass.set_bind_group(0, texture, &[]);
         pass.set_bind_group(1, &draw.uniform.bind_group, &[draw.uniform.offset]);
         if let Some((x, y, w, h)) = draw.scissor {
             pass.set_scissor_rect(x, y, w, h);
@@ -2583,12 +2568,12 @@ impl EffectRenderer {
         pass.draw(0..4, 0..1);
     }
 
-    pub(crate) fn prepare_projective_composite_draw<'a, C: FrameCommandRecorder>(
+    pub(crate) fn prepare_projective_composite_draw<C: FrameCommandRecorder>(
         &mut self,
         recorder: &mut C,
         device: &wgpu::Device,
-        item: &ProjectiveCompositeItem<'a>,
-    ) -> PreparedProjectiveComposite<'a> {
+        item: &ProjectiveCompositeItem<'_>,
+    ) -> PreparedProjectiveComposite {
         let variant = CompositeVariant::new(
             item.sample_mode == CompositeSampleMode::Texels,
             item.depth.map_or(PassDepth::Off, |_| PassDepth::On),
@@ -2631,7 +2616,7 @@ impl EffectRenderer {
             depth: [item.depth.unwrap_or(0.0), 0.0, 0.0, 0.0],
         };
         let sampler = &self.effect_linear_sampler;
-        let texture_bind_group = item.source.get_or_create_bind_group(
+        let _: &wgpu::BindGroup = item.source.get_or_create_bind_group(
             device,
             &self.effect_texture_bind_group_layout,
             sampler,
@@ -2649,7 +2634,6 @@ impl EffectRenderer {
             bytemuck::bytes_of(&uniforms),
         );
         PreparedProjectiveComposite {
-            texture_bind_group,
             uniform,
             vertices,
             vertex_count: item.dest_corners,
@@ -2665,7 +2649,7 @@ impl EffectRenderer {
     pub(crate) fn prefetch_projective_pipeline(
         &self,
         device: &wgpu::Device,
-        draw: &PreparedProjectiveComposite<'_>,
+        draw: &PreparedProjectiveComposite,
         (depth, lane): (PassDepth, CompileLane),
         awaited: &mut impl FnMut(Pending<wgpu::RenderPipeline>),
     ) {
@@ -2695,14 +2679,15 @@ impl EffectRenderer {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         (device, viewport): (&wgpu::Device, (u32, u32)),
-        draw: &PreparedProjectiveComposite<'_>,
+        draw: &PreparedProjectiveComposite,
+        texture: &wgpu::BindGroup,
     ) {
         let Some(pipeline) = self.projective_blit_pipeline(device, draw.blend_mode, draw.variant)
         else {
             return;
         };
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, draw.texture_bind_group, &[]);
+        pass.set_bind_group(0, texture, &[]);
         pass.set_bind_group(1, &draw.uniform.bind_group, &[draw.uniform.offset]);
         pass.set_vertex_buffer(0, draw.vertices.slice());
         if let Some((x, y, w, h)) = draw.scissor {
