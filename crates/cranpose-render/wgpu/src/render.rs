@@ -6,7 +6,6 @@ use std::{
     time::Duration,
 };
 
-use bytemuck::{Pod, Zeroable};
 use cranpose_render_common::scene_store::SceneVersion;
 use cranpose_ui_graphics::{BlendMode, ImageSampling, Rect};
 use web_time::Instant;
@@ -1177,27 +1176,19 @@ impl GpuRenderer {
         output: FrameOutput<'_>,
     ) -> Result<(), String> {
         #[cfg(target_arch = "wasm32")]
-        self.settle_pending_txns(&mut submit.executor);
+        if self.frame_txn.has_settled_pending() {
+            self.settle_pending_txns(&mut submit.executor);
+        }
         let (width, height) = viewport;
         let (output_mode, output_view, image) = (output.mode, output.view, output.image);
         self.note_damage(&packet, viewport, returns);
-        let cancel_reason = if packet.renderer_epoch != self.renderer_epoch {
-            Some(CancelReason::RendererEpoch)
-        } else if packet.surface_epoch != surface_epoch {
-            Some(CancelReason::SurfaceEpoch)
-        } else if packet.viewport != (width, height) {
-            Some(CancelReason::Viewport)
-        } else if self.device_errors.lost() {
-            Some(CancelReason::DeviceLost)
-        } else if self.device_errors.take_poison() {
-            Some(CancelReason::DeviceError)
-        } else {
-            None
+        let error_state = match self.preflight_frame(&packet, viewport, surface_epoch) {
+            Ok(state) => state,
+            Err(reason) => {
+                Self::cancel_packet(packet, reason, returns);
+                return Ok(());
+            }
         };
-        if let Some(reason) = cancel_reason {
-            Self::cancel_packet(packet, reason, returns);
-            return Ok(());
-        }
         returns.frame_id = packet.frame_id;
         let render_start = Instant::now();
         #[cfg(not(target_arch = "wasm32"))]
@@ -1228,7 +1219,12 @@ impl GpuRenderer {
             })
         });
         let output = frame_root.output(output_view, screenshot_bind_group.as_ref());
-        let outcome = self.render_graph(submit, root, packet, repaint, returns, output);
+        let graph_target = frame_uploads::GraphTarget {
+            root,
+            output,
+            error_state,
+        };
+        let outcome = self.render_graph(submit, &graph_target, packet, repaint, returns);
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(
             outcome,
@@ -1382,7 +1378,9 @@ impl GpuRenderer {
         returns: &mut RenderReturns,
     ) -> Result<Vec<u8>, String> {
         #[cfg(target_arch = "wasm32")]
-        self.settle_pending_txns(&mut submit.executor);
+        if self.frame_txn.has_settled_pending() {
+            self.settle_pending_txns(&mut submit.executor);
+        }
         let (width, height) = viewport;
         if width == 0 || height == 0 {
             return Err("Screenshot size must be non-zero".to_string());
@@ -2102,42 +2100,6 @@ fn scissor_rect_for_layer(
         None => rect,
     };
     scissor_rect_for_rect(clipped_rect, root_scale, viewport)
-}
-
-/// The rounded clip an image takes in place, in device pixels: one instance
-/// its draw reads, beside the quad's vertices.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
-pub(crate) struct DeviceRoundedClip {
-    rect: [f32; 4],
-    radius: f32,
-}
-
-impl DeviceRoundedClip {
-    const ATTRIBS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
-        4 => Float32x4,
-        5 => Float32,
-    ];
-
-    fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &Self::ATTRIBS,
-        }
-    }
-
-    /// The rounded clip `image` takes at `root_scale`, scaled as a run's
-    /// placement scales its clip.
-    fn of(image: &ImageDraw, root_scale: f32) -> Option<Self> {
-        let rounding = image.rounding.filter(|_| image.clip.is_some())?;
-        let device =
-            crate::geometry::device_rect(rounding.rect, root_scale, image.snap_anchor.is_some());
-        Some(Self {
-            rect: [device.x, device.y, device.width, device.height],
-            radius: rounding.radius * root_scale,
-        })
-    }
 }
 
 /// One draw call of a run batch's stage: its pipeline, the strip index

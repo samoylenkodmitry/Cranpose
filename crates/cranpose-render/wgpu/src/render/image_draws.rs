@@ -2,9 +2,9 @@ use bytemuck::{Pod, Zeroable};
 use cranpose_ui_graphics::{BlendMode, ColorFilter, ImageBitmap, ImageSampling, Point, Rect};
 
 use super::{
-    DeviceRoundedClip, DrawSpace, FrameCommandRecorder, ImageTextures, PassDepth, TargetRect,
-    blend_state_for_mode, confined_scissor, create_render_pipeline_logged,
-    frame_uploads::FrameUploads, scissor_rect_for_layer,
+    DrawSpace, FrameCommandRecorder, ImageTextures, PassDepth, TargetRect, blend_state_for_mode,
+    confined_scissor, create_render_pipeline_logged, frame_uploads::FrameUploads,
+    scissor_rect_for_layer,
 };
 use crate::{
     frame_graph::{BufferUpload, UploadAllocatorSpec},
@@ -17,6 +17,38 @@ use crate::{
     scene::ImageDraw,
     shared_shader::SharedShader,
 };
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct DeviceRoundedClip {
+    rect: [f32; 4],
+    radius: f32,
+}
+
+impl DeviceRoundedClip {
+    const ATTRIBS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
+        4 => Float32x4,
+        5 => Float32,
+    ];
+
+    fn desc() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+
+    fn of(image: &ImageDraw, root_scale: f32) -> Option<Self> {
+        let rounding = image.rounding.filter(|_| image.clip.is_some())?;
+        let device =
+            crate::geometry::device_rect(rounding.rect, root_scale, image.snap_anchor.is_some());
+        Some(Self {
+            rect: [device.x, device.y, device.width, device.height],
+            radius: rounding.radius * root_scale,
+        })
+    }
+}
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]

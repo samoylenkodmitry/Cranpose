@@ -4,9 +4,12 @@
 // drops or rolls back the transaction and leaves every persistent cache
 // untouched.
 
-#[cfg(target_arch = "wasm32")]
-use std::collections::VecDeque;
 use std::rc::Rc;
+#[cfg(target_arch = "wasm32")]
+use std::{
+    cell::{Cell, RefCell},
+    sync::Arc,
+};
 
 use cranpose_core::{NodeId, collections::map::HashMap};
 use cranpose_render_common::{graph::DrawCommandId, raster_cache::LayerRasterCacheKey};
@@ -15,6 +18,8 @@ use super::{
     GpuRenderer, admission_gate::NodeGate, shadow_cache::ShadowSurfaceCacheKey,
     transparent_sources::TransparentInput,
 };
+#[cfg(target_arch = "wasm32")]
+use crate::device_error_sentry::DeviceErrorSentry;
 use crate::{
     frame_graph::{FrameCommandRecorder, FrameTextureDescriptor, WgpuFrameGraphExecutor},
     layer_cache::Retained,
@@ -48,9 +53,11 @@ enum GateAdmission {
 }
 
 // Staged writes for the frame currently being encoded. All Vecs stay empty
-// (zero allocation) on frames that only read existing cache entries.
+// (zero allocation) on frames that only read existing cache entries, and
+// `has_writes` turns the per-frame empty check into one byte test.
 #[derive(Default)]
 struct StagedCacheWrites {
+    has_writes: bool,
     retained_chunks: Vec<(RetainedChunkKey, RetainedChunk)>,
     layer_ops: Vec<LayerOp>,
     layer_index: HashMap<LayerRasterCacheKey, LayerOp>,
@@ -66,17 +73,172 @@ struct StagedCacheWrites {
 }
 
 impl StagedCacheWrites {
+    #[inline]
     fn is_empty(&self) -> bool {
-        self.retained_chunks.is_empty()
-            && self.layer_ops.is_empty()
-            && self.layer_inserts.is_empty()
-            && self.layer_removals.is_empty()
-            && self.shadow_writes.is_empty()
-            && self.window_fill.is_none()
-            && self.transparent_texel.is_none()
-            && self.transparent_by_size.is_empty()
-            && self.solid_texels.is_empty()
-            && self.gate_admissions.is_empty()
+        !self.has_writes
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_collections_empty(&self) {
+        debug_assert!(
+            self.retained_chunks.is_empty()
+                && self.layer_ops.is_empty()
+                && self.layer_index.is_empty()
+                && self.layer_inserts.is_empty()
+                && self.layer_removals.is_empty()
+                && self.shadow_writes.is_empty()
+                && self.window_fill.is_none()
+                && self.transparent_texel.is_none()
+                && self.transparent_by_size.is_empty()
+                && self.solid_texels.is_empty()
+                && self.gate_admissions.is_empty(),
+            "staged cache collections must be empty when has_writes is false"
+        );
+    }
+}
+
+// Maximum number of asynchronously validated browser submissions retained in
+// flight at once. Bounds unvalidated GPU textures outside committed cache
+// limits and caps reusable staging slots to a fixed small pool.
+#[cfg(target_arch = "wasm32")]
+const MAX_PENDING_TXNS: usize = 4;
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettledSlot {
+    Committed,
+    RolledBack,
+    Failed,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlotOutcome {
+    Empty,
+    Pending,
+    Discarded,
+    Confirmed,
+    Failed,
+}
+
+#[cfg(target_arch = "wasm32")]
+struct BrowserValidationShared {
+    outcomes: [Cell<SlotOutcome>; MAX_PENDING_TXNS],
+    settled_ready: Cell<u8>,
+    device_errors: Arc<DeviceErrorSentry>,
+    waker: RefCell<Option<Rc<dyn Fn()>>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+struct PendingSlot {
+    staged: StagedCacheWrites,
+    landings_at_submit: u64,
+    uncaptured_before: u64,
+    in_use: bool,
+    poisoned: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+struct BrowserPendingTxns {
+    slots: Box<[PendingSlot; MAX_PENDING_TXNS]>,
+    order: [u8; MAX_PENDING_TXNS],
+    head: u8,
+    len: u8,
+    shared: Rc<BrowserValidationShared>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl BrowserPendingTxns {
+    fn init(
+        device: &wgpu::Device,
+        device_errors: &Arc<DeviceErrorSentry>,
+        waker: Option<Rc<dyn Fn()>>,
+    ) -> Option<Self> {
+        let shared = Rc::new(BrowserValidationShared {
+            outcomes: std::array::from_fn(|_| Cell::new(SlotOutcome::Empty)),
+            settled_ready: Cell::new(0),
+            device_errors: Arc::clone(device_errors),
+            waker: RefCell::new(waker),
+        });
+        let callback_shared = Rc::clone(&shared);
+        let registered =
+            device.init_submit_validation_pool(MAX_PENDING_TXNS, move |slot_id, error| {
+                let outcome = match error {
+                    Some(error) => {
+                        callback_shared.device_errors.record_captured(&error);
+                        SlotOutcome::Failed
+                    }
+                    None => SlotOutcome::Confirmed,
+                };
+                if let Some(cell) = callback_shared.outcomes.get(slot_id) {
+                    match cell.get() {
+                        SlotOutcome::Pending => {
+                            cell.set(outcome);
+                            callback_shared
+                                .settled_ready
+                                .set(callback_shared.settled_ready.get().saturating_add(1));
+                            let waker = callback_shared.waker.borrow().as_ref().map(Rc::clone);
+                            if let Some(waker) = waker {
+                                waker();
+                            }
+                        }
+                        SlotOutcome::Discarded => {
+                            cell.set(SlotOutcome::Empty);
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        if !registered {
+            return None;
+        }
+        Some(Self {
+            slots: Box::new(std::array::from_fn(|_| PendingSlot::default())),
+            order: [0; MAX_PENDING_TXNS],
+            head: 0,
+            len: 0,
+            shared,
+        })
+    }
+
+    fn acquire_free_slot(&self) -> Option<usize> {
+        if usize::from(self.len) >= MAX_PENDING_TXNS {
+            return None;
+        }
+        for (index, slot) in self.slots.iter().enumerate() {
+            if !slot.in_use && self.shared.outcomes[index].get() == SlotOutcome::Empty {
+                self.shared.outcomes[index].set(SlotOutcome::Pending);
+                return Some(index);
+            }
+        }
+        None
+    }
+
+    fn push_order(&mut self, slot_id: usize) {
+        let tail = (usize::from(self.head) + usize::from(self.len)) % MAX_PENDING_TXNS;
+        self.order[tail] = u8::try_from(slot_id).expect("pending slot index fits u8");
+        self.len += 1;
+    }
+
+    fn front_slot(&self) -> Option<usize> {
+        (self.len > 0).then(|| usize::from(self.order[usize::from(self.head)]))
+    }
+
+    fn pop_front(&mut self) -> usize {
+        let slot_id = usize::from(self.order[usize::from(self.head)]);
+        self.head = u8::try_from((usize::from(self.head) + 1) % MAX_PENDING_TXNS)
+            .expect("pending ring index fits u8");
+        self.len -= 1;
+        slot_id
+    }
+
+    fn poison_queued(&mut self) {
+        for offset in 0..usize::from(self.len) {
+            let idx = (usize::from(self.head) + offset) % MAX_PENDING_TXNS;
+            let slot_id = usize::from(self.order[idx]);
+            self.slots[slot_id].poisoned = true;
+        }
     }
 }
 
@@ -84,28 +246,107 @@ impl StagedCacheWrites {
 pub(crate) struct FrameCacheTxn {
     staged: StagedCacheWrites,
     #[cfg(target_arch = "wasm32")]
-    pending: VecDeque<PendingFrameTxn>,
+    pending: Option<BrowserPendingTxns>,
+    #[cfg(target_arch = "wasm32")]
+    waker: Option<Rc<dyn Fn()>>,
+    #[cfg(target_arch = "wasm32")]
+    retry_needed: bool,
 }
 
 impl FrameCacheTxn {
+    #[inline]
     pub(super) fn begin(&mut self) {
         debug_assert!(
             self.staged.is_empty(),
             "previous frame cache transaction must commit or roll back before a new frame"
         );
+        #[cfg(debug_assertions)]
+        self.staged.assert_collections_empty();
         self.staged.interim_reads = 0;
     }
 
     #[cfg(target_arch = "wasm32")]
+    #[inline]
     pub(super) fn is_empty(&self) -> bool {
         self.staged.is_empty()
     }
 
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub(crate) fn has_settled_pending(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.shared.settled_ready.get() > 0)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn set_waker(&mut self, waker: Option<Rc<dyn Fn()>>) {
+        if let Some(pending) = &self.pending {
+            *pending.shared.waker.borrow_mut() = waker.as_ref().map(Rc::clone);
+        }
+        self.waker = waker;
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub(super) fn retry_needed(&self) -> bool {
+        self.retry_needed
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub(super) fn clear_retry_needed(&mut self) {
+        self.retry_needed = false;
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn acquire_pending_slot(
+        &mut self,
+        device: &wgpu::Device,
+        device_errors: &Arc<DeviceErrorSentry>,
+    ) -> Option<usize> {
+        if self.pending.is_none() {
+            self.pending =
+                BrowserPendingTxns::init(device, device_errors, self.waker.as_ref().map(Rc::clone));
+        }
+        self.pending.as_ref()?.acquire_free_slot()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn release_unused_slot(&self, slot_id: usize) {
+        if let Some(pending) = &self.pending
+            && pending.shared.outcomes[slot_id].get() == SlotOutcome::Pending
+        {
+            pending.shared.outcomes[slot_id].set(SlotOutcome::Empty);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn abandon_in_flight_slot(&self, slot_id: usize) {
+        let Some(pending) = &self.pending else {
+            return;
+        };
+        let cell = &pending.shared.outcomes[slot_id];
+        match cell.get() {
+            SlotOutcome::Pending => cell.set(SlotOutcome::Discarded),
+            SlotOutcome::Confirmed | SlotOutcome::Failed => {
+                pending
+                    .shared
+                    .settled_ready
+                    .set(pending.shared.settled_ready.get().saturating_sub(1));
+                cell.set(SlotOutcome::Empty);
+            }
+            SlotOutcome::Empty | SlotOutcome::Discarded => {}
+        }
+    }
+
+    #[inline]
     pub(super) fn interim_reads(&self) -> u64 {
         self.staged.interim_reads
     }
 
     pub(crate) fn stage_retained_chunk(&mut self, key: RetainedChunkKey, chunk: RetainedChunk) {
+        self.staged.has_writes = true;
         self.staged.retained_chunks.push((key, chunk));
     }
 
@@ -118,6 +359,7 @@ impl FrameCacheTxn {
         let index =
             u32::try_from(self.staged.layer_inserts.len()).expect("staged layer inserts fit u32");
         let op = LayerOp::Insert(index);
+        self.staged.has_writes = true;
         self.staged.layer_inserts.push(StagedLayerInsert {
             key,
             retained,
@@ -128,18 +370,21 @@ impl FrameCacheTxn {
     }
 
     pub(crate) fn stage_layer_remove(&mut self, key: LayerRasterCacheKey) {
+        self.staged.has_writes = true;
         self.staged.layer_removals.push(key);
         self.staged.layer_ops.push(LayerOp::Remove);
         self.staged.layer_index.insert(key, LayerOp::Remove);
     }
 
     pub(crate) fn stage_node_admission(&mut self, node_id: NodeId, kind: NodeGate) {
+        self.staged.has_writes = true;
         self.staged
             .gate_admissions
             .push(GateAdmission::Node(node_id, kind));
     }
 
     pub(crate) fn stage_fill_admission(&mut self, command: DrawCommandId) {
+        self.staged.has_writes = true;
         self.staged
             .gate_admissions
             .push(GateAdmission::Fill(command));
@@ -172,6 +417,7 @@ impl FrameCacheTxn {
         owner: Option<NodeId>,
         pixels: RetainedPixels,
     ) {
+        self.staged.has_writes = true;
         self.staged.shadow_writes.push(StagedShadow {
             key,
             target,
@@ -212,6 +458,7 @@ impl FrameCacheTxn {
     }
 
     pub(super) fn stage_solid_texel(&mut self, key: [u32; 4], texel: Rc<OffscreenTarget>) {
+        self.staged.has_writes = true;
         self.staged.solid_texels.push((key, texel));
     }
 
@@ -235,6 +482,7 @@ impl FrameCacheTxn {
         key: (u32, u32, TransparentInput),
         source: Rc<OffscreenTarget>,
     ) {
+        self.staged.has_writes = true;
         self.staged.transparent_by_size.push((key, source));
     }
 
@@ -243,16 +491,9 @@ impl FrameCacheTxn {
     }
 
     pub(super) fn stage_transparent_texel(&mut self, texel: OffscreenTarget) -> &OffscreenTarget {
+        self.staged.has_writes = true;
         self.staged.transparent_texel.insert(texel)
     }
-}
-
-// Staged writes awaiting asynchronous browser validation before publication.
-#[cfg(target_arch = "wasm32")]
-struct PendingFrameTxn {
-    check: super::frame_submit::AsyncSubmitCheck,
-    staged: StagedCacheWrites,
-    landings_at_submit: u64,
 }
 
 #[expect(
@@ -306,6 +547,7 @@ impl GpuRenderer {
         }
         let source = Rc::new(self.acquire_retained_surface(1, 1));
         self.clear_target(recorder, &source.view, wgpu::LoadOp::Clear(color));
+        self.frame_txn.staged.has_writes = true;
         if let Some((_, previous)) = self
             .frame_txn
             .staged
@@ -331,60 +573,71 @@ impl GpuRenderer {
 
     // Publishes every write staged by the frame after its GPU submission
     // succeeded.
+    #[inline]
     pub(super) fn commit_frame_txn(&mut self) {
-        if self.frame_txn.staged.is_empty() {
-            self.frame_txn.staged.interim_reads = 0;
+        if !self.frame_txn.staged.has_writes {
             return;
         }
+        self.commit_frame_txn_slow();
+    }
+
+    #[inline(never)]
+    fn commit_frame_txn_slow(&mut self) {
         let mut staged = std::mem::take(&mut self.frame_txn.staged);
         self.apply_commit(&mut staged);
         self.frame_txn.staged = staged;
     }
 
+    // Moves the current frame's staged writes into reusable pending slot
+    // `slot_id` by swapping storage with zero per-frame collection allocation.
     #[cfg(target_arch = "wasm32")]
-    pub(super) fn defer_frame_txn(&mut self, check: super::frame_submit::AsyncSubmitCheck) {
-        let mut staged = std::mem::take(&mut self.frame_txn.staged);
-        staged.interim_reads = 0;
+    pub(super) fn defer_frame_txn_into(&mut self, slot_id: usize, uncaptured_before: u64) {
         let landings_at_submit = self.pipelines.landings();
-        self.frame_txn.pending.push_back(PendingFrameTxn {
-            check,
-            staged,
-            landings_at_submit,
-        });
+        let pending = self
+            .frame_txn
+            .pending
+            .as_mut()
+            .expect("pending pool initialized before acquiring slot");
+        let slot = &mut pending.slots[slot_id];
+        std::mem::swap(&mut self.frame_txn.staged, &mut slot.staged);
+        slot.staged.interim_reads = 0;
+        slot.landings_at_submit = landings_at_submit;
+        slot.uncaptured_before = uncaptured_before;
+        slot.in_use = true;
+        slot.poisoned = false;
+        self.frame_txn.staged.has_writes = false;
+        self.frame_txn.staged.interim_reads = 0;
+        pending.push_order(slot_id);
     }
 
-    // Polls browser-validated transactions in submission order, publishing
-    // confirmed entries and discarding failed or device-lost ones.
+    // Settles browser-validated transactions in strict FIFO order, recycling
+    // every slot's staging storage in place. Returns `true` when any settled
+    // transaction failed so the host can invalidate kept state and retry.
     #[cfg(target_arch = "wasm32")]
-    pub(super) fn settle_pending_txns(&mut self, executor: &mut WgpuFrameGraphExecutor) {
+    pub(crate) fn settle_pending_txns(&mut self, executor: &mut WgpuFrameGraphExecutor) -> bool {
+        let Some(mut pending) = self.frame_txn.pending.take() else {
+            return false;
+        };
         let mut any_committed = false;
         let mut any_failed = false;
-        while let Some(front) = self.frame_txn.pending.front_mut() {
-            match front.check.poll(&self.device_errors) {
-                std::task::Poll::Pending => break,
-                std::task::Poll::Ready(true) => {
-                    let mut pending = self
-                        .frame_txn
-                        .pending
-                        .pop_front()
-                        .expect("front pending transaction exists");
-                    if self.pipelines.landings() != pending.landings_at_submit {
-                        self.strip_interim_staged(&mut pending.staged, executor);
+        let device_lost = self.device_errors.lost();
+        while let Some(slot_id) = pending.front_slot() {
+            let outcome = pending.shared.outcomes[slot_id].get();
+            match outcome {
+                SlotOutcome::Pending if !device_lost => break,
+                SlotOutcome::Confirmed | SlotOutcome::Failed | SlotOutcome::Pending => {
+                    match self.settle_pending_slot(&mut pending, slot_id, outcome, executor) {
+                        SettledSlot::Committed => any_committed = true,
+                        SettledSlot::Failed => any_failed = true,
+                        SettledSlot::RolledBack => {}
                     }
-                    self.apply_commit(&mut pending.staged);
-                    any_committed = true;
                 }
-                std::task::Poll::Ready(false) => {
-                    let mut pending = self
-                        .frame_txn
-                        .pending
-                        .pop_front()
-                        .expect("front pending transaction exists");
-                    self.apply_rollback(&mut pending.staged, executor);
-                    any_failed = true;
+                SlotOutcome::Empty | SlotOutcome::Discarded => {
+                    let _ = pending.pop_front();
                 }
             }
         }
+        self.frame_txn.pending = Some(pending);
         if any_committed {
             for target in self.deferred_offscreen_releases.drain(..) {
                 self.effect_renderer.release_offscreen(target);
@@ -398,11 +651,60 @@ impl GpuRenderer {
         }
         if any_failed {
             self.drop_unsubmitted_frame(false);
-            self.release_kept_copy();
+            self.invalidate_kept_damage();
+            self.frame_txn.retry_needed = true;
         }
+        any_failed
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn settle_pending_slot(
+        &mut self,
+        pending: &mut BrowserPendingTxns,
+        slot_id: usize,
+        outcome: SlotOutcome,
+        executor: &mut WgpuFrameGraphExecutor,
+    ) -> SettledSlot {
+        let _ = pending.pop_front();
+        if outcome != SlotOutcome::Pending {
+            pending
+                .shared
+                .settled_ready
+                .set(pending.shared.settled_ready.get().saturating_sub(1));
+        }
+        let slot = &mut pending.slots[slot_id];
+        let slot_failed = outcome != SlotOutcome::Confirmed
+            || self.device_errors.lost()
+            || self.device_errors.uncaptured_error_count() != slot.uncaptured_before;
+        let result = if !slot_failed && !slot.poisoned {
+            if self.pipelines.landings() != slot.landings_at_submit {
+                self.strip_interim_staged(&mut slot.staged, executor);
+            }
+            self.apply_commit(&mut slot.staged);
+            SettledSlot::Committed
+        } else {
+            self.apply_rollback(&mut slot.staged, executor);
+            if slot_failed {
+                SettledSlot::Failed
+            } else {
+                SettledSlot::RolledBack
+            }
+        };
+        slot.in_use = false;
+        slot.poisoned = false;
+        if result == SettledSlot::Failed {
+            pending.poison_queued();
+        }
+        pending.shared.outcomes[slot_id].set(if outcome == SlotOutcome::Pending {
+            SlotOutcome::Discarded
+        } else {
+            SlotOutcome::Empty
+        });
+        result
     }
 
     fn apply_commit(&mut self, txn: &mut StagedCacheWrites) {
+        txn.has_writes = false;
         txn.layer_index.clear();
         for (key, chunk) in txn.retained_chunks.drain(..) {
             self.retained_chunks.commit_insert(key, chunk);
@@ -428,24 +730,25 @@ impl GpuRenderer {
         txn.interim_reads = 0;
     }
 
-    // Drops interim stand-in surfaces from a confirmed async transaction after
-    // a pipeline landing happened in flight so stale pixels never publish.
+    // Drops interim stand-in surfaces in place from a confirmed async
+    // transaction after a pipeline landing happened in flight, keeping existing
+    // vector capacities intact without allocating.
     #[cfg(target_arch = "wasm32")]
     fn strip_interim_staged(
         &mut self,
         txn: &mut StagedCacheWrites,
         executor: &mut WgpuFrameGraphExecutor,
     ) {
-        let mut kept_ops = Vec::with_capacity(txn.layer_ops.len());
-        let mut kept_inserts = Vec::with_capacity(txn.layer_inserts.len());
-        let mut inserts = txn.layer_inserts.drain(..);
-        for op in txn.layer_ops.drain(..) {
-            match op {
+        let mut insert_idx = 0usize;
+        let mut op_idx = 0usize;
+        while op_idx < txn.layer_ops.len() {
+            match txn.layer_ops[op_idx] {
                 LayerOp::Insert(_) => {
-                    let insert = inserts.next().expect("staged insert matches op order");
-                    if insert.retained.pixels.is_interim() {
-                        if let Ok(target) = Rc::try_unwrap(insert.retained.texture) {
-                            match insert.transient {
+                    if txn.layer_inserts[insert_idx].retained.pixels.is_interim() {
+                        let removed = txn.layer_inserts.remove(insert_idx);
+                        txn.layer_ops.remove(op_idx);
+                        if let Ok(target) = Rc::try_unwrap(removed.retained.texture) {
+                            match removed.transient {
                                 Some(descriptor) => {
                                     executor.return_cached_transient(descriptor, target);
                                 }
@@ -453,29 +756,27 @@ impl GpuRenderer {
                             }
                         }
                     } else {
-                        let index = u32::try_from(kept_inserts.len())
-                            .expect("staged layer inserts fit u32");
-                        kept_inserts.push(insert);
-                        kept_ops.push(LayerOp::Insert(index));
+                        txn.layer_ops[op_idx] = LayerOp::Insert(
+                            u32::try_from(insert_idx).expect("staged layer inserts fit u32"),
+                        );
+                        insert_idx += 1;
+                        op_idx += 1;
                     }
                 }
-                LayerOp::Remove => kept_ops.push(LayerOp::Remove),
+                LayerOp::Remove => op_idx += 1,
             }
         }
-        drop(inserts);
-        txn.layer_ops = kept_ops;
-        txn.layer_inserts = kept_inserts;
-        let mut kept_shadows = Vec::with_capacity(txn.shadow_writes.len());
-        for staged in txn.shadow_writes.drain(..) {
-            if staged.pixels.is_interim() {
-                if let Ok(target) = Rc::try_unwrap(staged.target) {
+        let mut shadow_idx = 0usize;
+        while shadow_idx < txn.shadow_writes.len() {
+            if txn.shadow_writes[shadow_idx].pixels.is_interim() {
+                let removed = txn.shadow_writes.remove(shadow_idx);
+                if let Ok(target) = Rc::try_unwrap(removed.target) {
                     self.effect_renderer.release_offscreen(target);
                 }
             } else {
-                kept_shadows.push(staged);
+                shadow_idx += 1;
             }
         }
-        txn.shadow_writes = kept_shadows;
     }
 
     #[inline]
@@ -535,11 +836,16 @@ impl GpuRenderer {
     // Drops every staged write of an unsubmitted frame and returns its
     // unsubmitted offscreen textures to their pools without touching any
     // persistent cache.
+    #[inline]
     pub(super) fn rollback_frame_txn(&mut self, executor: &mut WgpuFrameGraphExecutor) {
-        if self.frame_txn.staged.is_empty() {
-            self.frame_txn.staged.interim_reads = 0;
+        if !self.frame_txn.staged.has_writes {
             return;
         }
+        self.rollback_frame_txn_slow(executor);
+    }
+
+    #[inline(never)]
+    fn rollback_frame_txn_slow(&mut self, executor: &mut WgpuFrameGraphExecutor) {
         let mut staged = std::mem::take(&mut self.frame_txn.staged);
         self.apply_rollback(&mut staged, executor);
         self.frame_txn.staged = staged;
@@ -550,6 +856,7 @@ impl GpuRenderer {
         txn: &mut StagedCacheWrites,
         executor: &mut WgpuFrameGraphExecutor,
     ) {
+        txn.has_writes = false;
         txn.retained_chunks.clear();
         txn.layer_ops.clear();
         txn.layer_index.clear();

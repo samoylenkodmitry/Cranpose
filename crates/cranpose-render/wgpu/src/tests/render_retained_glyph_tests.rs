@@ -1,3 +1,4 @@
+use bytemuck::Zeroable;
 use cranpose_core::{NodeId, collections::bounded_lru::BoundedLruCache};
 use cranpose_render_common::{
     glyph_mask::{GlyphMaskKey, GlyphRaster},

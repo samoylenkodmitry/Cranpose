@@ -75,18 +75,111 @@ impl fmt::Debug for ContextWebGpu {
 
 impl crate::Error {
     fn from_js(js_error: js_sys::Object) -> Self {
+        Self::from_js_value(js_error.into())
+    }
+
+    fn from_js_value(value: wasm_bindgen::JsValue) -> Self {
         let source = Box::<dyn core::error::Error + Send + Sync>::from("<WebGPU Error>");
-        if let Some(js_error) = js_error.dyn_ref::<webgpu_sys::GpuValidationError>() {
+        if let Some(js_error) = value.dyn_ref::<webgpu_sys::GpuValidationError>() {
             crate::Error::Validation {
                 source,
                 description: js_error.message(),
             }
-        } else if js_error.has_type::<webgpu_sys::GpuOutOfMemoryError>() {
+        } else if value.has_type::<webgpu_sys::GpuOutOfMemoryError>() {
             crate::Error::OutOfMemory { source }
+        } else if let Some(js_error) = value.dyn_ref::<webgpu_sys::GpuError>() {
+            crate::Error::Internal {
+                source,
+                description: js_error.message(),
+            }
         } else {
-            panic!("Unexpected error");
+            crate::Error::Internal {
+                source,
+                description: format!("{value:?}"),
+            }
         }
     }
+}
+
+struct SubmitValidationSlot {
+    remaining: Cell<u8>,
+    error: RefCell<Option<crate::Error>>,
+    // Keeps the slot and its JS closures alive only while `remaining > 0`, so
+    // dropping `WebDevice` mid-flight neither leaks nor panics on settlement.
+    in_flight_keepalive: RefCell<Option<Rc<Self>>>,
+    callbacks: RefCell<
+        Option<(
+            Closure<dyn FnMut(wasm_bindgen::JsValue) -> Result<(), wasm_bindgen::JsError>>,
+            Closure<dyn FnMut(wasm_bindgen::JsValue) -> Result<(), wasm_bindgen::JsError>>,
+        )>,
+    >,
+}
+
+impl fmt::Debug for SubmitValidationSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SubmitValidationSlot")
+            .field("remaining", &self.remaining.get())
+            .finish()
+    }
+}
+
+impl SubmitValidationSlot {
+    fn new(slot_id: usize, on_done: Rc<dyn Fn(usize, Option<crate::Error>)>) -> Rc<Self> {
+        let slot = Rc::new(Self {
+            remaining: Cell::new(0),
+            error: RefCell::new(None),
+            in_flight_keepalive: RefCell::new(None),
+            callbacks: RefCell::new(None),
+        });
+        let weak_ok = Rc::downgrade(&slot);
+        let done_ok = Rc::clone(&on_done);
+        let on_fulfilled = Closure::new(move |value: wasm_bindgen::JsValue| {
+            let Some(slot) = weak_ok.upgrade() else {
+                return Ok(());
+            };
+            if !value.is_null() && !value.is_undefined() {
+                let mut err = slot.error.borrow_mut();
+                if err.is_none() {
+                    *err = Some(crate::Error::from_js_value(value));
+                }
+            }
+            slot.finish_one(slot_id, &*done_ok);
+            Ok(())
+        });
+        let weak_err = Rc::downgrade(&slot);
+        let on_rejected = Closure::new(move |value: wasm_bindgen::JsValue| {
+            let Some(slot) = weak_err.upgrade() else {
+                return Ok(());
+            };
+            {
+                let mut err = slot.error.borrow_mut();
+                if err.is_none() {
+                    *err = Some(crate::Error::from_js_value(value));
+                }
+            }
+            slot.finish_one(slot_id, &*on_done);
+            Ok(())
+        });
+        *slot.callbacks.borrow_mut() = Some((on_fulfilled, on_rejected));
+        slot
+    }
+
+    fn finish_one(&self, slot_id: usize, on_done: &dyn Fn(usize, Option<crate::Error>)) {
+        let remaining = self.remaining.get().saturating_sub(1);
+        self.remaining.set(remaining);
+        if remaining == 0 {
+            let error = self.error.borrow_mut().take();
+            let keepalive = self.in_flight_keepalive.borrow_mut().take();
+            on_done(slot_id, error);
+            // Valid to drop a closure inside its own callback (see `register_then_closures`).
+            drop(keepalive);
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SubmitValidationPool {
+    slots: Vec<Rc<SubmitValidationSlot>>,
 }
 
 /// A callback invoked when wgpu releases its reference to an externally
@@ -1053,6 +1146,7 @@ fn future_request_device(
                     error_scope_count: Rc::new(Cell::new(0)),
                     background_pipelines: Rc::default(),
                     background_compiles: Rc::default(),
+                    submit_validation: Rc::default(),
                     supports_transient_attachment,
                     serializes_background_compiles: is_webkit,
                     #[cfg(feature = "portable-wgsl")]
@@ -1335,6 +1429,9 @@ pub struct WebDevice {
     /// The pipelines compiling in the background that have neither compiled
     /// nor failed yet, taken or not.
     background_compiles: Rc<Cell<u32>>,
+    /// Reusable fixed-capacity submit error-scope watchers (zero boxed futures
+    /// or per-submit closures).
+    submit_validation: Rc<RefCell<Option<SubmitValidationPool>>>,
     /// Whether `GPUTextureUsage.TRANSIENT_ATTACHMENT` is safe to pass on this
     /// browser.
     supports_transient_attachment: bool,
@@ -2064,6 +2161,71 @@ impl WebDevice {
         Some(async move {
             let _ = answered.await;
         })
+    }
+
+    /// Initializes a fixed-capacity pool of reusable WebGPU submit error-scope
+    /// watchers backed by one callback per slot.
+    pub(crate) fn init_submit_validation_pool(
+        &self,
+        capacity: usize,
+        on_done: Rc<dyn Fn(usize, Option<crate::Error>)>,
+    ) {
+        let slots = (0..capacity)
+            .map(|slot_id| SubmitValidationSlot::new(slot_id, Rc::clone(&on_done)))
+            .collect();
+        *self.submit_validation.borrow_mut() = Some(SubmitValidationPool { slots });
+    }
+
+    /// Pushes Validation, OutOfMemory, and Internal error scopes around a
+    /// submission without allocating futures.
+    pub(crate) fn push_submit_validation_scopes(&self) {
+        self.inner
+            .push_error_scope(webgpu_sys::GpuErrorFilter::Validation);
+        self.inner
+            .push_error_scope(webgpu_sys::GpuErrorFilter::OutOfMemory);
+        self.inner
+            .push_error_scope(webgpu_sys::GpuErrorFilter::Internal);
+    }
+
+    /// Pops the three submit error scopes in strict LIFO order and binds their
+    /// settlement to pre-allocated slot `slot_id`.
+    pub(crate) fn pop_submit_validation_scopes(&self, slot_id: usize) -> bool {
+        let p_internal = self.inner.pop_error_scope();
+        let p_oom = self.inner.pop_error_scope();
+        let p_validation = self.inner.pop_error_scope();
+        let pool = self.submit_validation.borrow();
+        let Some(slot) = pool.as_ref().and_then(|pool| pool.slots.get(slot_id)) else {
+            return false;
+        };
+        debug_assert_eq!(
+            slot.remaining.get(),
+            0,
+            "submit validation slot {slot_id} reused while still in flight"
+        );
+        slot.error.borrow_mut().take();
+        slot.remaining.set(3);
+        *slot.in_flight_keepalive.borrow_mut() = Some(Rc::clone(slot));
+        let callbacks = slot.callbacks.borrow();
+        let Some((on_fulfilled, on_rejected)) = callbacks.as_ref() else {
+            return false;
+        };
+        let _ = p_internal
+            .unchecked_ref::<Promise<JsValue>>()
+            .then_with_reject(on_fulfilled, on_rejected);
+        let _ = p_oom
+            .unchecked_ref::<Promise<JsValue>>()
+            .then_with_reject(on_fulfilled, on_rejected);
+        let _ = p_validation
+            .unchecked_ref::<Promise<JsValue>>()
+            .then_with_reject(on_fulfilled, on_rejected);
+        true
+    }
+
+    /// Pops the three submit error scopes without watching (used only on unwind).
+    pub(crate) fn abort_submit_validation_scopes(&self) {
+        let _ = self.inner.pop_error_scope();
+        let _ = self.inner.pop_error_scope();
+        let _ = self.inner.pop_error_scope();
     }
 
     /// Wrap a foreign `webgpu_sys::GpuTexture` (e.g. from a canvas `getCurrentTexture()`) as a

@@ -2,7 +2,10 @@ use cranpose_core::{MemoryApplier, NodeId};
 use cranpose_render_common::{Renderer, scene_store::OverlayLayer, text_fonts::TextFonts};
 use cranpose_ui_graphics::Size;
 
-use crate::{PresentBackend, Scene, WgpuRenderer, WgpuRendererError};
+use crate::{
+    HeldFramePacket, PresentBackend, PresentOutcome, Scene, SyncPresenter, WgpuRenderer,
+    WgpuRendererError, frame, frame_packet::RenderReturns, render::FrameOutput,
+};
 
 /// Gives `app_context` the fonts its text lays out with.
 fn install_text_fonts(app_context: &cranpose_ui::AppContext, fonts: &TextFonts) {
@@ -41,6 +44,83 @@ impl WgpuRenderer {
             return None;
         };
         sync.renderer.layer_cache.disk.take_snapshot()
+    }
+
+    /// Registers a callback invoked on the browser event loop as soon as an
+    /// asynchronously validated WebGPU frame submission settles, so idle pages
+    /// settle pending cache writes and schedule a recovery redraw on failure.
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_submit_settled_waker(&mut self, waker: impl Fn() + 'static) {
+        let waker: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(waker);
+        if let PresentBackend::Sync(sync) = &mut self.backend {
+            sync.renderer
+                .frame_txn
+                .set_waker(Some(std::rc::Rc::clone(&waker)));
+        }
+        self.on_submit_settled = Some(waker);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn settle_ready_pending(&mut self) {
+        let PresentBackend::Sync(sync) = &mut self.backend else {
+            return;
+        };
+        if sync.renderer.frame_txn.has_settled_pending()
+            && sync.renderer.settle_pending_txns(&mut sync.submit.executor)
+        {
+            self.frontend.forget_held();
+        }
+    }
+
+    /// Settles every asynchronously validated browser submission whose result
+    /// has arrived. Returns `true` when any submission failed and invalidated
+    /// kept frame state so the host should schedule a recovery redraw.
+    #[cfg(target_arch = "wasm32")]
+    pub fn settle_pending_submits(&mut self) -> bool {
+        let PresentBackend::Sync(sync) = &mut self.backend else {
+            return false;
+        };
+        let failed = sync.renderer.settle_pending_txns(&mut sync.submit.executor);
+        if failed {
+            self.frontend.forget_held();
+        }
+        failed
+    }
+
+    /// Return a producer-built packet without presenting it, exercising the
+    /// bounded scene-storage recycler and damage back-off offline.
+    #[doc(hidden)]
+    pub fn return_held_packet_for_tests(&mut self, packet: HeldFramePacket) {
+        self.frontend
+            .apply_returns(RenderReturns::drawn_in_place(packet.0));
+    }
+
+    #[doc(hidden)]
+    pub fn render_held_packet_for_tests(
+        &mut self,
+        texture: &wgpu::Texture,
+        view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        packet: HeldFramePacket,
+    ) -> Result<PresentOutcome, WgpuRendererError> {
+        let SyncPresenter {
+            renderer: gpu_renderer,
+            submit,
+        } = self.backend.sync_mut()?;
+        let mut returns = RenderReturns::default();
+        let result = gpu_renderer.render(
+            submit,
+            (width, height),
+            packet.0,
+            self.surface_epoch,
+            &mut returns,
+            FrameOutput::display(texture, view, frame::ImageContent::Untracked),
+        );
+        let outcome = returns.outcome;
+        self.frontend.apply_returns(returns);
+        result.map_err(WgpuRendererError::Wgpu)?;
+        Ok(outcome)
     }
 }
 
@@ -141,6 +221,7 @@ impl Renderer for WgpuRenderer {
 
     #[cfg(target_arch = "wasm32")]
     fn build_while_idle(&mut self) -> bool {
+        self.settle_ready_pending();
         let PresentBackend::Sync(sync) = &mut self.backend else {
             return false;
         };
@@ -152,8 +233,12 @@ impl Renderer for WgpuRenderer {
         {
             return true;
         }
-        !renderer.device.compiles_in_background()
+        if !renderer.device.compiles_in_background()
             && renderer.pipelines.shape_pipelines.build_next_wanted()
+        {
+            return true;
+        }
+        false
     }
 
     fn set_inspector_overlay(&mut self, overlay: Option<OverlayLayer>) {
