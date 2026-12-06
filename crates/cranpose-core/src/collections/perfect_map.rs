@@ -7,8 +7,8 @@
 //! 8-byte lanes, one multiply a lane.
 
 // The buckets the keys fall into, and the slots they are placed in.
-const BUCKETS: usize = 32;
-const SLOTS: usize = 128;
+const BUCKETS: usize = 64;
+const SLOTS: usize = 256;
 // A slot no key took.
 const EMPTY: u8 = u8::MAX;
 // Seeds tried before a set of keys is refused.
