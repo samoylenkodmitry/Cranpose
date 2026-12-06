@@ -752,7 +752,7 @@ impl GpuRenderer {
                 shape_pipelines,
                 image_pipeline: IMAGE_SRC_OVER_PIPELINES.map(FixedPipeline::new),
                 image_pipeline_dst_out: IMAGE_DST_OUT_PIPELINES.map(FixedPipeline::new),
-                glyph_atlas_pipeline: GLYPH_ATLAS_PIPELINES.map(FixedPipeline::new),
+                glyph_atlas_pipeline: glyph_atlas::GLYPH_ATLAS_PIPELINES.map(FixedPipeline::new),
                 rrect_shadow_pipeline: RRECT_SHADOW_PIPELINES.map(FixedPipeline::new),
                 #[cfg(not(target_arch = "wasm32"))]
                 mesh_pipelines: MESH_FALLBACK_PIPELINES.map(FixedPipeline::new),
@@ -837,6 +837,7 @@ impl GpuRenderer {
                 .filter(|shader| shader.first_screen)
                 .map(|shader| &shader.entry),
         );
+        self.text.glyph_atlas.prepare_for_first_screen(records);
         if !records.has_first_screen() {
             self.warm_every_screen();
         }
@@ -1192,7 +1193,7 @@ impl GpuRenderer {
         returns.frame_id = packet.frame_id;
         let render_start = Instant::now();
         #[cfg(not(target_arch = "wasm32"))]
-        let builds_before = thread_builds();
+        let compiler_frame = self.pipelines.compiler.enter_frame();
         let stand_ins_at_start = self.begin_frame_state((width, height), &packet);
 
         let mut frame_root = self.frame_root(output, (width, height), &packet, surface_epoch);
@@ -1226,14 +1227,9 @@ impl GpuRenderer {
         };
         let outcome = self.render_graph(submit, &graph_target, packet, repaint, returns);
         #[cfg(not(target_arch = "wasm32"))]
-        if matches!(
-            outcome,
-            Ok(FrameGraphSubmit::Submitted | FrameGraphSubmit::Empty)
-        ) {
-            self.effect_renderer
-                .compiler()
-                .spread_demand(thread_builds() == builds_before);
-        }
+        self.pipelines
+            .compiler
+            .finish_frame(compiler_frame, outcome.as_ref().ok());
         if let Some(composition) = frame_root.into_composition() {
             self.composition_target = Some(composition);
         }
@@ -2154,8 +2150,6 @@ pub(crate) use glyph_draws::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use pipeline_builds::mark_thread_off_frame;
-#[cfg(not(target_arch = "wasm32"))]
-use pipeline_builds::thread_builds;
 pub(crate) use pipeline_builds::{build_pipeline_logged, create_render_pipeline_logged};
 pub use pipeline_builds::{pipelines_created, pipelines_created_off_frame};
 pub(crate) use stage_telemetry::{instant_ms, should_log_wgpu_render_stage};
@@ -2167,8 +2161,8 @@ mod landings;
 mod renderer_pipelines;
 pub(crate) mod transparent_sources;
 use renderer_pipelines::{
-    FixedDraw, GLYPH_ATLAS_PIPELINES, IMAGE_DST_OUT_PIPELINES, IMAGE_SRC_OVER_PIPELINES,
-    RRECT_SHADOW_PIPELINES, RendererPipelines, StandIns,
+    FixedDraw, IMAGE_DST_OUT_PIPELINES, IMAGE_SRC_OVER_PIPELINES, RRECT_SHADOW_PIPELINES,
+    RendererPipelines, StandIns,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use renderer_pipelines::{FixedWarmUp, MESH_FALLBACK_PIPELINES};
@@ -2205,7 +2199,7 @@ use frame_history::FrameHistory;
 pub use frame_history::frames_presented;
 pub(crate) use frame_submit::FrameSubmit;
 #[cfg(not(target_arch = "wasm32"))]
-use frame_uploads::FrameGraphSubmit;
+pub(crate) use frame_uploads::FrameGraphSubmit;
 pub(crate) use frame_uploads::{DrawParts, FrameUploads};
 mod blurred_shadow;
 mod shadow_cache;

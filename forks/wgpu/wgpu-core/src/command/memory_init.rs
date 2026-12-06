@@ -126,6 +126,24 @@ impl CommandBufferTextureMemoryActions {
     }
 }
 
+pub(crate) enum TextureInitError {
+    Destroyed(DestroyedResourceError),
+    Device(DeviceError),
+}
+
+#[cfg(test)]
+static FAIL_ZERO_BUFFER_ALLOC: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(crate) fn should_fail_zero_buffer_alloc() -> bool {
+    FAIL_ZERO_BUFFER_ALLOC.load(core::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(all(test, feature = "noop", feature = "wgsl"))]
+#[path = "tests/memory_init_tests.rs"]
+mod tests;
+
 // Utility function that takes discarded surfaces from (several calls to)
 // register_init_action and initializes them on the spot.
 //
@@ -136,9 +154,9 @@ pub(crate) fn fixup_discarded_surfaces<InitIter: Iterator<Item = TextureSurfaceD
     texture_tracker: &mut TextureTracker,
     device: &Device,
     snatch_guard: &SnatchGuard<'_>,
-) {
+) -> Result<(), DeviceError> {
     for init in inits {
-        clear_texture(
+        match clear_texture(
             &init.texture,
             TextureInitRange {
                 mip_range: init.mip_level..(init.mip_level + 1),
@@ -149,9 +167,13 @@ pub(crate) fn fixup_discarded_surfaces<InitIter: Iterator<Item = TextureSurfaceD
             device,
             crate::command::ZeroBufferClear::Deferred,
             snatch_guard,
-        )
-        .unwrap();
+        ) {
+            Ok(()) => {}
+            Err(ClearError::Device(e)) => return Err(e),
+            Err(error) => panic!("{error}"),
+        }
     }
+    Ok(())
 }
 
 impl BakedCommands {
@@ -262,7 +284,7 @@ impl BakedCommands {
         device_tracker: &mut DeviceTracker,
         device: &Device,
         snatch_guard: &SnatchGuard<'_>,
-    ) -> Result<(), DestroyedResourceError> {
+    ) -> Result<(), TextureInitError> {
         profiling::scope!("initialize_texture_memory");
 
         let mut ranges: Vec<TextureInitRange> = Vec::new();
@@ -295,10 +317,10 @@ impl BakedCommands {
             }
 
             // TODO: Could we attempt some range collapsing here?
-            for range in ranges.drain(..) {
+            for index in 0..ranges.len() {
                 let clear_result = clear_texture(
                     &texture_use.texture,
-                    range,
+                    ranges[index].clone(),
                     self.encoder.raw.as_mut(),
                     &mut device_tracker.textures,
                     device,
@@ -306,18 +328,31 @@ impl BakedCommands {
                     snatch_guard,
                 );
 
-                // A Texture can be destroyed between the command recording
-                // and now, this is out of our control so we have to handle
-                // it gracefully.
-                if let Err(ClearError::DestroyedResource(e)) = clear_result {
-                    return Err(e);
-                }
-
-                // Other errors are unexpected.
-                if let Err(error) = clear_result {
-                    panic!("{error}");
+                match clear_result {
+                    Ok(()) => {}
+                    // A Texture can be destroyed between the command recording
+                    // and now, this is out of our control so we have to handle
+                    // it gracefully.
+                    Err(ClearError::DestroyedResource(e)) => {
+                        return Err(TextureInitError::Destroyed(e));
+                    }
+                    // Lazy `zero_buffer` allocation can fail with OOM or device loss.
+                    // Restore un-cleared ranges so a retry after transient OOM still
+                    // clears the texture instead of leaving it marked initialized.
+                    Err(ClearError::Device(e)) => {
+                        for pending in &ranges[index..] {
+                            for mip in pending.mip_range.clone() {
+                                for layer in pending.layer_range.clone() {
+                                    initialization_status.discard(mip, layer);
+                                }
+                            }
+                        }
+                        return Err(TextureInitError::Device(e));
+                    }
+                    Err(error) => panic!("{error}"),
                 }
             }
+            ranges.clear();
         }
 
         // Now that all buffers/textures have the proper init state for before

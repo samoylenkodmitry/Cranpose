@@ -45,13 +45,6 @@ static PIPELINES_CREATED: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 static PIPELINES_CREATED_OFF_FRAME: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-/// The pipelines this thread has built while drawing: a frame that drew
-/// with this unchanged built nothing itself.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn thread_builds() -> u64 {
-    crate::thread_state::with(|state| state.thread_builds.get())
-}
-
 /// Declares that pipelines built on this thread are built away from any
 /// frame. The compiler thread says so once, when it starts.
 #[cfg(not(target_arch = "wasm32"))]

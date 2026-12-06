@@ -1,9 +1,57 @@
-use std::borrow::Cow;
+use alloc::{borrow::ToOwned, string::ToString, vec::Vec};
+use std::{borrow::Cow, collections::BTreeSet, path::PathBuf};
+
+use objc2_foundation::NSFileManager;
 
 use crate::{
     Adapter as _, Device as _, Instance as _, InstanceDescriptor, PipelineCacheDescriptor,
     RenderPipelineDescriptor, ShaderInput, ShaderModuleDescriptor,
 };
+
+fn archive_temp_dir() -> PathBuf {
+    let fm = NSFileManager::defaultManager();
+    fm.temporaryDirectory()
+        .path()
+        .map(|p| PathBuf::from(p.to_string()))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("wgpu-mtl-archive")
+}
+
+fn process_archive_temp_files(kind: Option<&str>) -> BTreeSet<PathBuf> {
+    let pid_tag = format!("-{}-", std::process::id());
+    let prefix = match kind {
+        Some(kind) => format!("wgpu-mtl-archive-{kind}{pid_tag}"),
+        None => "wgpu-mtl-archive-".to_owned(),
+    };
+    let Ok(entries) = std::fs::read_dir(archive_temp_dir()) else {
+        return BTreeSet::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.starts_with(&prefix)
+                        && name.contains(&pid_tag)
+                        && name.ends_with(".metallib")
+                })
+        })
+        .collect()
+}
+
+fn evict_new_archive_files(before: &BTreeSet<PathBuf>, label: &str) {
+    let current = process_archive_temp_files(None);
+    let created: Vec<_> = current.difference(before).cloned().collect();
+    assert!(
+        !created.is_empty(),
+        "expected Metal pipeline cache to create a temp backing file for {label}"
+    );
+    for path in created {
+        std::fs::remove_file(&path).expect("unlink Metal pipeline cache temp file");
+    }
+}
 
 #[test]
 fn metal_pipeline_cache_stays_empty_until_pipeline_build_and_recovers_if_temp_file_vanishes() {
@@ -36,6 +84,7 @@ fn metal_pipeline_cache_stays_empty_until_pipeline_build_and_recovers_if_temp_fi
     }
     .expect("Metal device should open");
 
+    let baseline_files = process_archive_temp_files(None);
     let cache = unsafe {
         open.device.create_pipeline_cache(&PipelineCacheDescriptor {
             label: Some("lazy-metal-cache"),
@@ -47,6 +96,11 @@ fn metal_pipeline_cache_stays_empty_until_pipeline_build_and_recovers_if_temp_fi
     assert!(
         unsafe { open.device.pipeline_cache_get_data(&cache) }.is_none(),
         "untouched Metal pipeline cache must not allocate or serialize an empty archive"
+    );
+    assert_eq!(
+        process_archive_temp_files(None),
+        baseline_files,
+        "untouched Metal pipeline cache must not write temporary archive files"
     );
 
     let wgsl = r#"
@@ -121,21 +175,14 @@ fn metal_pipeline_cache_stays_empty_until_pipeline_build_and_recovers_if_temp_fi
             })
             .expect("create render pipeline")
     };
-    let pipeline = build_pipeline(&cache, "cache-test-pipeline", wgt::TextureFormat::Bgra8Unorm);
 
+    let pipeline = build_pipeline(&cache, "cache-test-pipeline", wgt::TextureFormat::Bgra8Unorm);
     let first = unsafe { open.device.pipeline_cache_get_data(&cache) }
         .expect("cache should serialize after building a pipeline");
     assert!(!first.is_empty(), "serialized archive must be non-empty");
 
-    // 1. Cold cache: unlink serialized temp file and verify clean read from the open fd.
-    let cold_saved = cache
-        .backing_files
-        .lock()
-        .saved
-        .as_ref()
-        .map(|backing| backing.path.clone())
-        .expect("serialized cache must record a saved backing file");
-    std::fs::remove_file(&cold_saved).expect("unlink cold saved file");
+    // 1. Cold cache: unlink temp backing file via the OS temp directory and verify clean read.
+    evict_new_archive_files(&baseline_files, "cold save");
     let clean_cold = unsafe { open.device.pipeline_cache_get_data(&cache) }
         .expect("clean read must succeed after saved temp file eviction");
     assert_eq!(
@@ -143,9 +190,9 @@ fn metal_pipeline_cache_stays_empty_until_pipeline_build_and_recovers_if_temp_fi
         "clean read after temp eviction must match prior serialized archive"
     );
 
-    // 2. Reloaded cache: evict the loaded source file, verify clean read, then
-    // perform two successive dirty re-serializations while evicting temp files
-    // before each save so `source` remains restorable for Metal's archive URL.
+    // 2. Reloaded cache: evict its temp source file, verify clean read, then perform two
+    // successive dirty re-serializations while evicting temp files before each save.
+    let before_reload = process_archive_temp_files(None);
     let reloaded = unsafe {
         open.device.create_pipeline_cache(&PipelineCacheDescriptor {
             label: Some("reloaded-metal-cache"),
@@ -153,14 +200,7 @@ fn metal_pipeline_cache_stays_empty_until_pipeline_build_and_recovers_if_temp_fi
         })
     }
     .expect("reloaded pipeline cache should create");
-    let source_path = reloaded
-        .backing_files
-        .lock()
-        .source
-        .as_ref()
-        .map(|backing| backing.path.clone())
-        .expect("reloaded cache must record its source backing file");
-    std::fs::remove_file(&source_path).expect("unlink reloaded source file");
+    evict_new_archive_files(&before_reload, "reloaded source");
 
     let clean_reloaded = unsafe { open.device.pipeline_cache_get_data(&reloaded) }
         .expect("clean read must succeed after source file eviction");
@@ -176,25 +216,14 @@ fn metal_pipeline_cache_stays_empty_until_pipeline_build_and_recovers_if_temp_fi
     );
     let second = unsafe { open.device.pipeline_cache_get_data(&reloaded) }
         .expect("first dirty re-serialization must recover after source eviction");
-    assert!(
-        second.len() >= first.len(),
-        "archive with second pipeline ({} B) should not shrink below first ({} B)",
-        second.len(),
-        first.len()
+    assert_ne!(
+        second, first,
+        "first dirty re-serialization must produce updated archive bytes instead of falling back"
     );
 
-    let first_saved = reloaded
-        .backing_files
-        .lock()
-        .saved
-        .as_ref()
-        .map(|backing| backing.path.clone())
-        .expect("dirty save must record a saved backing file");
-    let _ = std::fs::remove_file(&source_path);
-    std::fs::remove_file(&first_saved).expect("unlink reloaded saved file");
-
+    evict_new_archive_files(&before_reload, "first dirty save and restored source");
     let clean_after_dirty = unsafe { open.device.pipeline_cache_get_data(&reloaded) }
-        .expect("clean read after dirty save must serve from saved fd");
+        .expect("clean read after dirty save must serve from saved descriptor");
     assert_eq!(clean_after_dirty, second);
 
     let third_pipeline = build_pipeline(
@@ -203,20 +232,47 @@ fn metal_pipeline_cache_stays_empty_until_pipeline_build_and_recovers_if_temp_fi
         wgt::TextureFormat::Rgba16Float,
     );
     let third = unsafe { open.device.pipeline_cache_get_data(&reloaded) }
-        .expect("second dirty re-serialization must still restore original source file");
-    assert!(
-        third.len() >= second.len(),
-        "archive with third pipeline ({} B) should not shrink below second ({} B)",
-        third.len(),
-        second.len()
+        .expect("second dirty re-serialization must restore original source file");
+    assert_ne!(
+        third, second,
+        "second dirty re-serialization must produce updated archive bytes instead of falling back"
+    );
+    assert_ne!(third, first);
+
+    // 3. Reload the final archive and confirm all three pipelines hit without marking it dirty.
+    let verified = unsafe {
+        open.device.create_pipeline_cache(&PipelineCacheDescriptor {
+            label: Some("verified-metal-cache"),
+            data: Some(&third),
+        })
+    }
+    .expect("verified pipeline cache should create");
+    let saves_before_hits = process_archive_temp_files(Some("save"));
+    let hit_bgra = build_pipeline(&verified, "verify-bgra", wgt::TextureFormat::Bgra8Unorm);
+    let hit_rgba = build_pipeline(&verified, "verify-rgba", wgt::TextureFormat::Rgba8Unorm);
+    let hit_f16 = build_pipeline(&verified, "verify-f16", wgt::TextureFormat::Rgba16Float);
+    let verified_bytes = unsafe { open.device.pipeline_cache_get_data(&verified) }
+        .expect("verified cache should return archive bytes");
+    assert_eq!(
+        verified_bytes, third,
+        "all three pipelines must come from the re-serialized archive without rewriting it"
+    );
+    assert_eq!(
+        process_archive_temp_files(Some("save")),
+        saves_before_hits,
+        "cache hits for all three pipelines must not trigger a dirty re-serialization"
     );
 
     unsafe {
+        open.device.destroy_render_pipeline(hit_f16);
+        open.device.destroy_render_pipeline(hit_rgba);
+        open.device.destroy_render_pipeline(hit_bgra);
         open.device.destroy_render_pipeline(third_pipeline);
         open.device.destroy_render_pipeline(second_pipeline);
         open.device.destroy_render_pipeline(pipeline);
         open.device.destroy_pipeline_layout(layout);
         open.device.destroy_shader_module(shader);
+        open.device.destroy_pipeline_cache(verified);
         open.device.destroy_pipeline_cache(reloaded);
         open.device.destroy_pipeline_cache(cache);
     }

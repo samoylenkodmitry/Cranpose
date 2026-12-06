@@ -221,8 +221,13 @@ pub(crate) fn note_change() {
     CHANGES.note_change();
 }
 
+pub(crate) fn activate_dormant() {
+    CHANGES.activate_dormant();
+}
+
 struct SignalState {
     revision: u64,
+    dirty_dormant: bool,
     dormant: Vec<Weak<DormantWatcher>>,
 }
 
@@ -241,6 +246,7 @@ impl PersistSignal {
         Self {
             state: Mutex::new(SignalState {
                 revision: 0,
+                dirty_dormant: false,
                 dormant: Vec::new(),
             }),
             changed: Condvar::new(),
@@ -261,6 +267,7 @@ impl PersistSignal {
         let watcher = Arc::new(DormantWatcher {
             stopped: Arc::clone(&job.stopped),
             state: Mutex::new(WatcherState::Dormant(job)),
+            spawn_done: Condvar::new(),
         });
         state.dormant.retain(|existing| existing.strong_count() > 0);
         state.dormant.push(Arc::downgrade(&watcher));
@@ -268,20 +275,55 @@ impl PersistSignal {
         watcher
     }
 
+    fn requeue_dormant(&self, watcher: &Arc<DormantWatcher>) {
+        let mut state = self.lock();
+        state.dormant.retain(|existing| existing.strong_count() > 0);
+        state.dormant.push(Arc::downgrade(watcher));
+        state.dirty_dormant = true;
+    }
+
     fn note_change(&self) {
-        let pending = {
+        let has_dormant = {
             let mut state = self.lock();
             state.revision += 1;
-            if state.dormant.is_empty() {
-                Vec::new()
-            } else {
-                std::mem::take(&mut state.dormant)
+            let has_dormant = !state.dormant.is_empty();
+            if has_dormant {
+                state.dirty_dormant = true;
             }
+            has_dormant
         };
         self.changed.notify_all();
+        if has_dormant {
+            let deferred = crate::thread_state::try_with(|state| {
+                if state.in_frame.get() {
+                    state.persist_dirty.set(true);
+                    state.deferred_frame_work.set(true);
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+            if !deferred {
+                self.activate_dormant();
+            }
+        }
+    }
+
+    fn activate_dormant(&self) {
+        let pending = {
+            let mut state = self.lock();
+            if !state.dirty_dormant {
+                return;
+            }
+            state.dirty_dormant = false;
+            std::mem::take(&mut state.dormant)
+        };
         for weak in pending {
-            if let Some(watcher) = weak.upgrade() {
-                watcher.activate();
+            if let Some(watcher) = weak.upgrade()
+                && !watcher.activate()
+            {
+                self.requeue_dormant(&watcher);
             }
         }
     }
@@ -372,6 +414,7 @@ struct WatcherJob {
 
 enum WatcherState {
     Dormant(WatcherJob),
+    Spawning,
     Active(std::thread::JoinHandle<()>),
     Done,
 }
@@ -379,30 +422,60 @@ enum WatcherState {
 struct DormantWatcher {
     stopped: Arc<AtomicBool>,
     state: Mutex<WatcherState>,
+    spawn_done: Condvar,
 }
 
 impl DormantWatcher {
-    fn activate(&self) {
+    // Spawns the persistence thread outside `self.state`. Returns `false` when
+    // thread creation fails so the caller can retry off-frame or flush on drop.
+    fn activate(&self) -> bool {
         if self.stopped.load(Ordering::Acquire) {
-            return;
+            return true;
         }
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.stopped.load(Ordering::Acquire) {
-            return;
-        }
-        let WatcherState::Dormant(job) = std::mem::replace(&mut *state, WatcherState::Done) else {
-            return;
+        let job = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.stopped.load(Ordering::Acquire) {
+                return true;
+            }
+            let WatcherState::Dormant(job) = std::mem::replace(&mut *state, WatcherState::Spawning)
+            else {
+                return true;
+            };
+            drop(state);
+            job
         };
+        let slot = Arc::new(Mutex::new(Some(job)));
+        let thread_slot = Arc::clone(&slot);
         let spawned = std::thread::Builder::new()
             .name("cranpose-pl-cache".into())
             .stack_size(PERSIST_STACK_BYTES)
-            .spawn(move || run_watcher(job));
-        match spawned {
-            Ok(thread) => *state = WatcherState::Active(thread),
+            .spawn(move || {
+                if let Some(job) = thread_slot
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+                {
+                    run_watcher(job);
+                }
+            });
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let ok = match spawned {
+            Ok(thread) => {
+                *state = WatcherState::Active(thread);
+                true
+            }
             Err(error) => {
                 log::warn!("[pipeline-cache] persist thread failed to spawn: {error}");
+                *state = match slot.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                    Some(job) => WatcherState::Dormant(job),
+                    None => WatcherState::Done,
+                };
+                false
             }
-        }
+        };
+        drop(state);
+        self.spawn_done.notify_all();
+        ok
     }
 }
 
@@ -439,8 +512,14 @@ impl Drop for PersistWatcher {
         let state = {
             let mut guard = self
                 .dormant
-                .state
-                .lock()
+                .spawn_done
+                .wait_while(
+                    self.dormant
+                        .state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner),
+                    |state| matches!(state, WatcherState::Spawning),
+                )
                 .unwrap_or_else(PoisonError::into_inner);
             std::mem::replace(&mut *guard, WatcherState::Done)
         };
@@ -456,7 +535,7 @@ impl Drop for PersistWatcher {
                     persist(job.cache.as_ref(), &job.path, &job.previous, &job.recorder);
                 }
             }
-            WatcherState::Done => {}
+            WatcherState::Spawning | WatcherState::Done => {}
         }
     }
 }

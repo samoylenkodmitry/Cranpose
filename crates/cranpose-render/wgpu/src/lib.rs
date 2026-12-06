@@ -137,7 +137,8 @@ pub use shared_shader::{shader_stages_flattened, shader_stages_folded};
 pub use text_system::WgpuTextSystem;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use {
-    inline_present_runtime::InlinePresentRuntime, pipeline_compiler::background_compiles_in_flight,
+    inline_present_runtime::InlinePresentRuntime,
+    pipeline_compiler::{WorkerSpawnFailureGuard, background_compiles_in_flight},
     test_target::TestImages,
 };
 

@@ -10,7 +10,9 @@ use web_time::Instant;
 
 #[cfg(feature = "test-support")]
 pub use crate::pipeline_persist::QuietClock;
-pub(crate) use crate::pipeline_persist::{PersistWatcher, note_change, spawn_persist_watcher};
+pub(crate) use crate::pipeline_persist::{
+    PersistWatcher, activate_dormant, note_change, spawn_persist_watcher,
+};
 use crate::pipeline_records::{self, PipelineRecords, Recorded, ShaderPipelineRecord};
 
 fn disk_cache_enabled() -> bool {

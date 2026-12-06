@@ -99,15 +99,72 @@ mod pipelines {
 
     // The instant pipelines, for passes without and with a depth buffer, and
     // what their draws bind beside their own: a bind group for each way of
-    // reading texels, and a texture for draws that read none, allocated lazily
-    // on the first stand-in draw.
+    // reading texels, and a texture for draws that read none. Bindings are
+    // prepared off-frame inside `job()` before any instant pipeline publishes,
+    // so readiness queries and `stand_in()` stay strictly read-only.
     pub(crate) struct InstantPipelines {
         pipelines: [FixedPipeline; 2],
         shader: SharedShader,
-        device: wgpu::Device,
         texels_layout: wgpu::BindGroupLayout,
         texture_layout: wgpu::BindGroupLayout,
-        bindings: OnceLock<InstantBindings>,
+        bindings: Arc<OnceLock<InstantBindings>>,
+    }
+
+    fn create_bindings(
+        device: &wgpu::Device,
+        texels_layout: &wgpu::BindGroupLayout,
+        texture_layout: &wgpu::BindGroupLayout,
+    ) -> InstantBindings {
+        let texels = TEXELS.map(|texels| {
+            let buffer = crate::frame_graph::create_filled_buffer(
+                device,
+                crate::frame_graph::UploadMode::Copied,
+                "Instant Texels Buffer",
+                wgpu::BufferUsages::UNIFORM,
+                bytemuck::bytes_of(&[texels as u32, 0, 0, 0]),
+            );
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Instant Texels Bind Group"),
+                layout: texels_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            })
+        });
+        let pixel = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Instant Untextured Pixel"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let untextured = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Instant Untextured Bind Group"),
+            layout: texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &pixel.create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(
+                        &device.create_sampler(&wgpu::SamplerDescriptor::default()),
+                    ),
+                },
+            ],
+        });
+        InstantBindings { texels, untextured }
     }
 
     impl InstantPipelines {
@@ -140,88 +197,36 @@ mod pipelines {
                     INSTANT,
                     &[Some(uniform), Some(texture), Some(&texels_layout)],
                 ),
-                device: device.clone(),
                 texels_layout,
                 texture_layout: texture.clone(),
-                bindings: OnceLock::new(),
+                bindings: Arc::new(OnceLock::new()),
             }
-        }
-
-        fn bindings(&self) -> &InstantBindings {
-            self.bindings.get_or_init(|| {
-                let device = &self.device;
-                let texels = TEXELS.map(|texels| {
-                    let buffer = crate::frame_graph::create_filled_buffer(
-                        device,
-                        crate::frame_graph::UploadMode::Copied,
-                        "Instant Texels Buffer",
-                        wgpu::BufferUsages::UNIFORM,
-                        bytemuck::bytes_of(&[texels as u32, 0, 0, 0]),
-                    );
-                    device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("Instant Texels Bind Group"),
-                        layout: &self.texels_layout,
-                        entries: &[wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: buffer.as_entire_binding(),
-                        }],
-                    })
-                });
-                let pixel = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("Instant Untextured Pixel"),
-                    size: wgpu::Extent3d {
-                        width: 1,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                });
-                let untextured = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Instant Untextured Bind Group"),
-                    layout: &self.texture_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(
-                                &pixel.create_view(&wgpu::TextureViewDescriptor::default()),
-                            ),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(
-                                &device.create_sampler(&wgpu::SamplerDescriptor::default()),
-                            ),
-                        },
-                    ],
-                });
-                InstantBindings { texels, untextured }
-            })
         }
 
         pub(crate) fn pipeline(&self, depth: PassDepth) -> &FixedPipeline {
             &self.pipelines[depth.index()]
         }
 
+        // Read-only readiness check: never allocates GPU bindings.
+        pub(crate) fn is_ready(&self, depth: PassDepth) -> bool {
+            self.pipeline(depth).built().is_some() && self.bindings.get().is_some()
+        }
+
         // What a draw needs to stand in for its own pipeline in a pass with a
-        // depth buffer or not, once the instant pipeline for it is built.
+        // depth buffer or not, once the instant pipeline and its bindings are built.
         pub(crate) fn stand_in(&self, depth: PassDepth) -> Option<InstantStandIn<'_>> {
-            self.pipeline(depth).built().map(|pipeline| {
-                let bindings = self.bindings();
-                InstantStandIn {
-                    pipeline,
-                    texels: &bindings.texels,
-                    untextured: &bindings.untextured,
-                }
+            let pipeline = self.pipeline(depth).built()?;
+            let bindings = self.bindings.get()?;
+            Some(InstantStandIn {
+                pipeline,
+                texels: &bindings.texels,
+                untextured: &bindings.untextured,
             })
         }
 
         // The creation of the instant pipeline for targets of `format`, in a
-        // pass with a depth buffer when `depth`.
+        // pass with a depth buffer when `depth`. Prepares shared bindings before
+        // returning the pipeline so `stand_in` stays read-only on frame threads.
         pub(crate) fn job(
             &self,
             device: &Arc<wgpu::Device>,
@@ -231,7 +236,12 @@ mod pipelines {
         ) -> FixedPipelineJob {
             let device = Arc::clone(device);
             let shader = self.shader.clone();
+            let texels_layout = self.texels_layout.clone();
+            let texture_layout = self.texture_layout.clone();
+            let bindings = Arc::clone(&self.bindings);
             Box::new(move || {
+                let _: &InstantBindings = bindings
+                    .get_or_init(|| create_bindings(&device, &texels_layout, &texture_layout));
                 let module = shader.module();
                 crate::render::create_render_pipeline_logged(
                     &device,

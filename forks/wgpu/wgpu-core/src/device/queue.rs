@@ -555,6 +555,15 @@ pub enum QueueSubmitError {
     ValidateAsActionsError(#[from] crate::ray_tracing::ValidateAsActionsError),
 }
 
+impl From<crate::command::TextureInitError> for QueueSubmitError {
+    fn from(e: crate::command::TextureInitError) -> Self {
+        match e {
+            crate::command::TextureInitError::Destroyed(e) => Self::DestroyedResource(e),
+            crate::command::TextureInitError::Device(e) => Self::Queue(e),
+        }
+    }
+}
+
 impl From<InvalidOrDestroyedResourceError> for QueueSubmitError {
     fn from(e: InvalidOrDestroyedResourceError) -> Self {
         match e {

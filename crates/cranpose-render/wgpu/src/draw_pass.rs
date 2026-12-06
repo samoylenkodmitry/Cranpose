@@ -512,8 +512,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         (scissor, place): (Option<TargetRect>, Option<u32>),
         lay: impl FnOnce() -> std::ops::Range<u32>,
     ) -> bool {
-        let instant = renderer.pipelines.instant_stand_in(self.depth);
-        let Some(waiting) = stand_in.filter(|_| instant.is_some()) else {
+        let instant = renderer.pipelines.has_instant_stand_in(self.depth);
+        let Some(waiting) = stand_in.filter(|_| instant) else {
             self.batches.push(composite);
             return true;
         };

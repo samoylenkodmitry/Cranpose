@@ -67,10 +67,12 @@ pub use self::{
     transfer::{CopySide, TransferError},
     transition_resources::TransitionResourcesError,
 };
+#[cfg(test)]
+pub(crate) use self::memory_init::should_fail_zero_buffer_alloc;
 pub(crate) use self::{
     clear::{clear_texture, ZeroBufferClear},
     encoder::EncodingState,
-    memory_init::CommandBufferTextureMemoryActions,
+    memory_init::{CommandBufferTextureMemoryActions, TextureInitError},
     render::{get_dst_stride_of_indirect_args, get_src_stride_of_indirect_args, VertexState},
     transfer::{
         extract_texture_selector, validate_linear_texture_data, validate_texture_buffer_copy,
