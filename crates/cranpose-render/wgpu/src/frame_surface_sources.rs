@@ -171,9 +171,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         self.renderer
             .frame_stats
             .record_layer_cache_miss(&key, width, height);
-        let inserted = self.renderer.layer_cache.insert(key, retained, transient);
-        if inserted && let Some(gate) = self.source_gate(node_id) {
-            gate.admitted();
+        let inserted = self.renderer.stage_layer_insert(key, retained, transient);
+        if inserted && let Some(node_id) = node_id {
+            self.renderer
+                .frame_txn
+                .stage_node_admission(node_id, NodeGate::Source);
         }
         inserted
     }
@@ -187,7 +189,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return;
         };
         if previous.draws_other_content(key) {
-            self.renderer.layer_cache.remove(&previous);
+            self.renderer.stage_layer_remove(previous);
         }
     }
 
@@ -205,7 +207,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 (node_id, NodeGate::Source),
                 key,
                 gate,
-                &mut self.renderer.layer_cache,
+                &mut self.renderer.frame_txn,
             ),
         };
         admits && self.renderer.layer_cache.fits(width, height)

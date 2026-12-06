@@ -193,6 +193,7 @@ impl SpanHeldDraws {
         self.glyphs.clear();
     }
 
+    #[inline]
     pub(super) fn hold(
         &mut self,
         cmds: Range<usize>,
@@ -244,6 +245,7 @@ impl SpanHeldDraws {
         }
     }
 
+    #[inline]
     pub(super) fn place_glyphs(&self, cmds: &[GlyphDrawCmd]) -> GlyphLane {
         if self.full() {
             return GlyphLane::Flush;

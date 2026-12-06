@@ -83,14 +83,17 @@ impl<S: Copy + 'static> CaseHarness<S> {
         }
     }
 
-    pub(super) fn step(&mut self, mode: Mode) -> (Vec<u8>, RenderStatsSnapshot) {
+    pub(super) fn try_step(
+        &mut self,
+        mode: Mode,
+    ) -> Result<(Vec<u8>, RenderStatsSnapshot), String> {
         self.shell.update_after_exact_interval(FRAME);
         match mode {
             Mode::Full => {
                 self.shell
                     .renderer()
                     .render(&self.texture, &self.view, self.width, self.height)
-                    .expect("full frame renders");
+                    .map_err(|error| format!("{error:?}"))?;
             }
             Mode::SwapchainSeed | Mode::SwapchainKept => {
                 self.shell
@@ -102,7 +105,7 @@ impl<S: Copy + 'static> CaseHarness<S> {
                         1,
                         mode == Mode::SwapchainKept,
                     )
-                    .expect("swapchain frame renders");
+                    .map_err(|error| format!("{error:?}"))?;
             }
         }
         let stats = self
@@ -111,7 +114,11 @@ impl<S: Copy + 'static> CaseHarness<S> {
             .last_frame_stats()
             .expect("frame stats");
         let pixels = support::read_texture(&self.device, &self.queue, &self.texture);
-        (pixels, stats)
+        Ok((pixels, stats))
+    }
+
+    pub(super) fn step(&mut self, mode: Mode) -> (Vec<u8>, RenderStatsSnapshot) {
+        self.try_step(mode).expect("frame renders")
     }
 }
 
@@ -273,7 +280,7 @@ fn depth_mode_change_recompiles_cached_solid_chunk_behind_opaque_sibling() {
     // Advance one update without mutating the translucent chunk so it compiles
     // into the retained cache, then confirm replay skips its uploads.
     harness.state.tick.set(1);
-    let _ = harness.step(Mode::Full);
+    harness.step(Mode::Full);
     harness.state.tick.set(2);
     let (_, cached_stats) = harness.step(Mode::Full);
     assert!(
@@ -398,7 +405,7 @@ fn cancelled_upload_retry_after_retained_miss_redraws_updated_stored_run() {
         &cold0,
     );
     harness.state.tick.set(1);
-    let _ = harness.step(Mode::Full);
+    harness.step(Mode::Full);
     harness.state.tick.set(2);
     let (_, cached_stats) = harness.step(Mode::Full);
     assert!(
@@ -504,7 +511,7 @@ fn repeated_subtree_replacements_keep_retained_metadata_bounded() {
     };
 
     let mut harness = CaseHarness::new(renderer, size, init, body);
-    let _ = harness.step(Mode::SwapchainSeed);
+    harness.step(Mode::SwapchainSeed);
 
     let step_epochs = |harness: &mut CaseHarness<State>, range: std::ops::RangeInclusive<u32>| {
         for epoch in range {
@@ -513,7 +520,7 @@ fn repeated_subtree_replacements_keep_retained_metadata_bounded() {
             // TargetState never sees two consecutive Full frames and never
             // enters skip/stale reset mode.
             harness.state.epoch.set(epoch);
-            let _ = harness.step(Mode::Full);
+            harness.step(Mode::Full);
             harness.state.badge.set(epoch * 3);
             let (_, kept_a) = harness.step(Mode::SwapchainKept);
             assert!(
@@ -525,7 +532,7 @@ fn repeated_subtree_replacements_keep_retained_metadata_bounded() {
             // tiny badge so the keyed subtree promotes into RetainedSpan and
             // inserts its first_record into ShownChunks.
             harness.state.badge.set(epoch * 3 + 1);
-            let _ = harness.step(Mode::Full);
+            harness.step(Mode::Full);
             harness.state.badge.set(epoch * 3 + 2);
             let (_, kept_b) = harness.step(Mode::SwapchainKept);
             assert!(
@@ -639,10 +646,10 @@ fn new_subtree_with_pending_pipelines_allocates_no_discarded_retained_buffers() 
     // Phase 1: settle on a plain solid-rect screen so `retained_ready` becomes
     // true before any gradient pipeline has ever been requested.
     let mut harness = CaseHarness::new(renderer, size, init, body);
-    let _ = harness.step(Mode::Full);
+    harness.step(Mode::Full);
     support::wait_for_background_compiler_idle();
     for _ in 0..3 {
-        let _ = harness.step(Mode::Full);
+        harness.step(Mode::Full);
     }
 
     // Phase 2: reveal the 4 new gradient + text spans before their pipelines
@@ -662,7 +669,7 @@ fn new_subtree_with_pending_pipelines_allocates_no_discarded_retained_buffers() 
     // and matches a cold reference byte-for-byte.
     support::wait_for_background_compiler_idle();
     for _ in 0..3 {
-        let _ = harness.step(Mode::Full);
+        harness.step(Mode::Full);
     }
     let (settled_px, settled_stats) = harness.step(Mode::Full);
     let (cold_px, cold_stats) = cold_pixels(size, init, body, |s| s.set(true));
@@ -753,7 +760,7 @@ fn subtree_moves_preserve_exact_pixels_across_full_and_partial_repaints() {
     let mut harness = CaseHarness::new(renderer, size, init, body);
     let (_, frame0_stats) = harness.step(Mode::Full);
     harness.state.tick.set(1);
-    let _ = harness.step(Mode::Full);
+    harness.step(Mode::Full);
     harness.state.tick.set(2);
     let (_, cached_stats) = harness.step(Mode::Full);
     assert!(
@@ -762,7 +769,7 @@ fn subtree_moves_preserve_exact_pixels_across_full_and_partial_repaints() {
         frame0_stats.upload_bytes,
         cached_stats.upload_bytes,
     );
-    let _ = harness.step(Mode::SwapchainSeed);
+    harness.step(Mode::SwapchainSeed);
 
     for &(h, swapped, mode, label) in &[
         (48.0, false, Mode::Full, "shift down full"),
@@ -888,7 +895,7 @@ fn clip_and_image_mutations_preserve_exact_pixels() {
     let mut harness = CaseHarness::new(renderer, size, init, body);
     let (_, frame0_stats) = harness.step(Mode::Full);
     harness.state.img_variant.set(1);
-    let _ = harness.step(Mode::Full);
+    harness.step(Mode::Full);
     harness.state.img_variant.set(0);
     let (_, cached_stats) = harness.step(Mode::Full);
     assert!(
@@ -897,7 +904,7 @@ fn clip_and_image_mutations_preserve_exact_pixels() {
         frame0_stats.upload_bytes,
         cached_stats.upload_bytes,
     );
-    let _ = harness.step(Mode::SwapchainSeed);
+    harness.step(Mode::SwapchainSeed);
 
     for &(cw, ch, img, inline, mode, label) in &[
         (110.0, 62.0, 0, false, Mode::Full, "shrink clip full"),

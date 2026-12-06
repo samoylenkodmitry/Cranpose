@@ -555,10 +555,9 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         self.batches.push(Batch::Instant(draw));
     }
 
-    /// The viewport a text draws its glyphs under: in a pass with a depth
-    /// buffer, placed where the text falls in the pass's order, after the
-    /// records the open chunk holds. A retained run claims its own slot
-    /// from it; later records of the chunk do not touch the held text.
+    // Viewport a text draws its glyphs under, placed at the open chunk's
+    // current depth offset so later records do not touch held text.
+    #[inline]
     fn text_viewport(
         &self,
         renderer: &GpuRenderer,

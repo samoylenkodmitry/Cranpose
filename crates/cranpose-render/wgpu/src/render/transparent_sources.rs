@@ -42,6 +42,59 @@ impl TransparentSources {
         self.by_size
             .retain(|(_, _, input), _| *input != TransparentInput::Sized);
     }
+
+    pub(super) fn commit_texel(&mut self, texel: OffscreenTarget) -> Option<OffscreenTarget> {
+        self.texel.replace(texel)
+    }
+
+    pub(super) fn commit_solid_texel(
+        &mut self,
+        key: [u32; 4],
+        texel: Rc<OffscreenTarget>,
+        releases: &mut Vec<OffscreenTarget>,
+    ) {
+        if self.solid_texels.iter().any(|(cached, _)| *cached == key) {
+            if let Ok(target) = Rc::try_unwrap(texel) {
+                releases.push(target);
+            }
+            return;
+        }
+        if self.solid_texels.len() >= MAX_SOLID_TEXELS {
+            for (_, evicted) in self.solid_texels.drain(..) {
+                if let Ok(target) = Rc::try_unwrap(evicted) {
+                    releases.push(target);
+                }
+            }
+        }
+        self.solid_texels.push((key, texel));
+    }
+
+    pub(super) fn commit_transparent_source(
+        &mut self,
+        key: (u32, u32, TransparentInput),
+        source: Rc<OffscreenTarget>,
+        releases: &mut Vec<OffscreenTarget>,
+    ) {
+        if self.by_size.contains_key(&key) {
+            if key.2 == TransparentInput::Sized
+                && let Ok(target) = Rc::try_unwrap(source)
+            {
+                releases.push(target);
+            }
+            return;
+        }
+        if self.by_size.len() >= MAX_TRANSPARENT_SOURCES {
+            for ((_, _, input), evicted) in self.by_size.drain() {
+                // a texel input owns no texture of its own
+                if input == TransparentInput::Sized
+                    && let Ok(target) = Rc::try_unwrap(evicted)
+                {
+                    releases.push(target);
+                }
+            }
+        }
+        self.by_size.insert(key, source);
+    }
 }
 
 fn channel_u8(value: f32) -> u8 {
@@ -102,6 +155,9 @@ impl GpuRenderer {
     ) -> Rc<OffscreenTarget> {
         let Color(r, g, b, a) = color;
         let key = [r.to_bits(), g.to_bits(), b.to_bits(), a.to_bits()];
+        if let Some(texel) = self.frame_txn.staged_solid_texel(key) {
+            return texel;
+        }
         if let Some((_, texel)) = self
             .transparent_sources
             .solid_texels
@@ -110,23 +166,14 @@ impl GpuRenderer {
         {
             return Rc::clone(texel);
         }
-        if self.transparent_sources.solid_texels.len() >= MAX_SOLID_TEXELS {
-            for (_, texel) in self.transparent_sources.solid_texels.drain(..) {
-                if let Ok(target) = Rc::try_unwrap(texel) {
-                    self.deferred_offscreen_releases.push(target);
-                }
-            }
-        }
         let texel = Rc::new(self.filled_texel(recorder, color));
-        self.transparent_sources
-            .solid_texels
-            .push((key, Rc::clone(&texel)));
+        self.frame_txn.stage_solid_texel(key, Rc::clone(&texel));
         texel
     }
 
-    /// A texture that stays transparent: the input of a runtime shader whose
-    /// layer of `width` by `height` draws nothing itself, so the shader needs
-    /// no surface pass and reads the same empty content every frame.
+    // A texture that stays transparent: the input of a runtime shader whose
+    // layer of `width` by `height` draws nothing itself, so the shader needs
+    // no surface pass and reads the same empty content every frame.
     #[inline(never)]
     pub(crate) fn transparent_source<C: FrameCommandRecorder>(
         &mut self,
@@ -135,34 +182,32 @@ impl GpuRenderer {
         input: TransparentInput,
     ) -> Rc<OffscreenTarget> {
         let key = (width, height, input);
+        if let Some(source) = self.frame_txn.staged_transparent_source(key) {
+            return source;
+        }
         if let Some(source) = self.transparent_sources.by_size.get(&key) {
             return Rc::clone(source);
-        }
-        if self.transparent_sources.by_size.len() >= MAX_TRANSPARENT_SOURCES {
-            for ((_, _, input), source) in self.transparent_sources.by_size.drain() {
-                // a texel input owns no texture of its own
-                if input == TransparentInput::Sized
-                    && let Ok(target) = Rc::try_unwrap(source)
-                {
-                    self.deferred_offscreen_releases.push(target);
-                }
-            }
         }
         let source = Rc::new(match input {
             TransparentInput::Sized => self.cleared_target(recorder, width, height),
             TransparentInput::Texel => {
-                let texel = match self.transparent_sources.texel.take() {
-                    Some(texel) => texel,
-                    None => self.filled_texel(recorder, Color::TRANSPARENT),
-                };
-                let source = texel.standing_in_for((width, height));
-                self.transparent_sources.texel = Some(texel);
-                source
+                if let Some(texel) = self
+                    .transparent_sources
+                    .texel
+                    .as_ref()
+                    .or_else(|| self.frame_txn.transparent_texel())
+                {
+                    texel.standing_in_for((width, height))
+                } else {
+                    let texel = self.filled_texel(recorder, Color::TRANSPARENT);
+                    self.frame_txn
+                        .stage_transparent_texel(texel)
+                        .standing_in_for((width, height))
+                }
             }
         });
-        self.transparent_sources
-            .by_size
-            .insert(key, Rc::clone(&source));
+        self.frame_txn
+            .stage_transparent_source(key, Rc::clone(&source));
         source
     }
 

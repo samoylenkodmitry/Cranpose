@@ -1,9 +1,13 @@
-// Retained-span arena staging (with plain-fill placement folding) and direct
-// extraction into immutable retained GPU subchunks.
+// Retained-span arena staging (with plain-fill placement folding), zero-copy
+// CPU subchunk extraction, deferred immutable GPU upload, and in-place
+// demotion into ordinary frame-arena chunks on span rejection.
 
-use cranpose_ui_graphics::{FRAGMENT_KIND_FILL, RecordLane, RecordSegment};
+use cranpose_ui_graphics::{
+    BrushRecord, FRAGMENT_KIND_FILL, GradientStopRecord, RecordLane, RecordSegment,
+    ShapeRecordBody, ShapeRecordCurve,
+};
 
-use super::{RunDrawCall, RunStore};
+use super::{PlacementData, RunDrawCall, RunStore};
 use crate::{
     frame_graph::FrameCommandStats,
     geometry::SegmentTransform,
@@ -13,6 +17,18 @@ use crate::{
     run_geometry::ShapeFill,
     scene::RunDraw,
 };
+
+// CPU-staged arena tables moved out of `RunStore::staging` in O(1) while a
+// retained span validates all remaining ops before allocating any GPU buffers.
+pub(crate) struct StagedArenaSubchunk {
+    bodies: Vec<ShapeRecordBody>,
+    curves: Vec<ShapeRecordCurve>,
+    brushes: Vec<BrushRecord>,
+    stops: Vec<GradientStopRecord>,
+    placements: Vec<PlacementData>,
+    fill: ShapeFill,
+    arcs: bool,
+}
 
 // Monomorphizes `append_arena_inner::<true>` strictly for cold retained-span
 // compilation so the hot `append_arena` (`::<false>`) keeps a single caller and
@@ -63,13 +79,10 @@ pub(super) fn can_fold_plain_run(run: &RunDraw, turn: SegmentTransform, shift: [
         })
 }
 
-pub(crate) fn take_retained_subchunk(
-    store: &mut RunStore,
-    device: &wgpu::Device,
-    chunk: usize,
-    draws: Vec<RunDrawCall>,
-    cache: &mut RetainedPassCache,
-) -> Option<(RetainedArenaSubchunk, FrameCommandStats, Option<ShapeFill>)> {
+// Moves the open arena chunk's CPU tables out of `store.staging` in O(1)
+// without creating any GPU buffers yet.
+#[cold]
+pub(crate) fn take_staged_arena(store: &mut RunStore, chunk: usize) -> Option<StagedArenaSubchunk> {
     debug_assert_eq!(
         chunk + 1,
         store.arena.chunks.len(),
@@ -80,12 +93,35 @@ pub(crate) fn take_retained_subchunk(
         store.staging.clear();
         return None;
     }
+    let staged = StagedArenaSubchunk {
+        bodies: std::mem::take(&mut store.staging.bodies),
+        curves: std::mem::take(&mut store.staging.curves),
+        brushes: std::mem::take(&mut store.staging.brushes),
+        stops: std::mem::take(&mut store.staging.stops),
+        placements: std::mem::take(&mut store.staging.placements),
+        fill: store.staging.fill,
+        arcs: store.staging.arcs,
+    };
+    store.staging.clear();
+    Some(staged)
+}
+
+// Uploads a validated `StagedArenaSubchunk` into immutable retained GPU
+// buffers and recycles its table capacities back into `store.staging`.
+#[cold]
+pub(crate) fn upload_staged_subchunk(
+    store: &mut RunStore,
+    device: &wgpu::Device,
+    staged: StagedArenaSubchunk,
+    draws: Vec<RunDrawCall>,
+    cache: &mut RetainedPassCache,
+) -> (RetainedArenaSubchunk, FrameCommandStats, Option<ShapeFill>) {
     let tables = StagedSubchunkTables {
-        bodies: &store.staging.bodies,
-        curves: &store.staging.curves,
-        brushes: &store.staging.brushes,
-        stops: &store.staging.stops,
-        placements: &store.staging.placements,
+        bodies: &staged.bodies,
+        curves: &staged.curves,
+        brushes: &staged.brushes,
+        stops: &staged.stops,
+        placements: &staged.placements,
     };
     let (subchunk, stats) = upload_retained_subchunk(
         device,
@@ -96,7 +132,54 @@ pub(crate) fn take_retained_subchunk(
         tables,
         draws,
     );
-    let fill = store.fill_stats.then_some(store.staging.fill);
-    store.staging.clear();
-    Some((subchunk, stats, fill))
+    let fill = store.fill_stats.then_some(staged.fill);
+    recycle_staged_arena(store, staged);
+    (subchunk, stats, fill)
+}
+
+// Places a staged subchunk directly into the ordinary frame arena when a later
+// op or pipeline rejects retained compilation, avoiding both discarded GPU
+// buffers and re-preparation of earlier ops.
+#[cold]
+pub(crate) fn place_staged_as_ordinary(
+    store: &mut RunStore,
+    device: &wgpu::Device,
+    staged: StagedArenaSubchunk,
+) -> (usize, Option<ShapeFill>) {
+    let chunk = store.arena.chunks.len();
+    let placed = store.arena.place(
+        device,
+        &store.layout,
+        [
+            bytemuck::cast_slice(&staged.bodies),
+            bytemuck::cast_slice(&staged.curves),
+            bytemuck::cast_slice(&staged.brushes),
+            bytemuck::cast_slice(&staged.stops),
+            bytemuck::cast_slice(&staged.placements),
+        ],
+    );
+    store.arena.generations[placed.generation].arcs |= staged.arcs;
+    store.arena.chunks.push(placed);
+    let fill = store.fill_stats.then_some(staged.fill);
+    recycle_staged_arena(store, staged);
+    (chunk, fill)
+}
+
+fn keep_larger<T>(dst: &mut Vec<T>, mut src: Vec<T>) {
+    if src.capacity() > dst.capacity() {
+        src.clear();
+        *dst = src;
+    }
+}
+
+fn recycle_staged_arena(store: &mut RunStore, staged: StagedArenaSubchunk) {
+    debug_assert!(
+        store.staging.is_empty(),
+        "staging is empty while recycling a finished subchunk"
+    );
+    keep_larger(&mut store.staging.bodies, staged.bodies);
+    keep_larger(&mut store.staging.curves, staged.curves);
+    keep_larger(&mut store.staging.brushes, staged.brushes);
+    keep_larger(&mut store.staging.stops, staged.stops);
+    keep_larger(&mut store.staging.placements, staged.placements);
 }

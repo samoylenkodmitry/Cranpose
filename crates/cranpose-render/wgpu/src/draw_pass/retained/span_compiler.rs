@@ -1,18 +1,19 @@
-use std::cell::Cell;
+use std::{cell::Cell, ops::Range};
 
 use cranpose_ui_graphics::{FRAGMENT_KIND_ARC, RecordLane};
 
 use super::span_held::SpanHeldDraws;
 use crate::{
-    draw_pass::{PassScratch, PassSegment, SegmentRun},
+    draw_pass::{Batch, PassScratch, PassSegment, SegmentRun},
     render::{
-        GlyphQuads, GpuRenderer, PassDepth, RunTier, SegmentClip, ShapePipelineKey, clip_scissor,
+        GlyphDrawStep, GlyphDraws, GlyphQuads, GpuRenderer, PassDepth, RunTier, SegmentClip,
+        ShapePipelineKey, clip_scissor,
     },
     retained_pass::{
-        RetainedArenaSubchunk, RetainedChunk, RetainedChunkKey, RetainedGlyphDraw, RetainedSpan,
-        RetainedStep,
+        RetainedChunk, RetainedChunkKey, RetainedGlyphDraw, RetainedSpan, RetainedStep,
     },
-    scene::{CompositorScene, DrawOp, DrawOpKind, RunDraw},
+    run_store::retained::StagedArenaSubchunk,
+    scene::{DrawOp, DrawOpKind, RunDraw},
 };
 
 pub(super) fn locate_span_in_segment(
@@ -46,21 +47,6 @@ pub(super) fn locate_span_in_segment(
         return None;
     }
     Some((start, end, comp_before))
-}
-
-pub(super) fn span_op_eligible(
-    renderer: &GpuRenderer,
-    scene: &CompositorScene,
-    op: &DrawOp,
-) -> bool {
-    match op.kind {
-        DrawOpKind::Run(index) => !renderer.run_is_stored(&scene.runs[index]),
-        DrawOpKind::Text(index) => {
-            let text = &scene.texts[index].text;
-            text.static_motion() && !text.gradient()
-        }
-        _ => false,
-    }
 }
 
 fn first_run_ready(
@@ -147,7 +133,7 @@ pub(super) fn first_op_ready(
     }
 }
 
-// A newly compiled retained chunk awaiting promotion into `GpuRenderer::retained_chunks`
+// A newly compiled retained chunk awaiting staging into `FrameCacheTxn`
 // once `encode_pass` confirms its own draws ran without stand-ins or fallbacks.
 pub(in crate::draw_pass) struct PendingRetained {
     pub(in crate::draw_pass) key: RetainedChunkKey,
@@ -156,17 +142,31 @@ pub(in crate::draw_pass) struct PendingRetained {
     pub(in crate::draw_pass) drew_stand_in: Cell<bool>,
 }
 
-// PassPrep and PassScratch lengths recorded at span start so an unready or
-// ineligible span rolls back cleanly before any GPU upload.
+// CPU-staged subchunk awaiting whole-span validation before either uploading
+// to immutable retained GPU buffers or demoting into the ordinary frame arena.
+pub(super) struct StagedSubchunk {
+    pub(super) arena: StagedArenaSubchunk,
+    pub(super) draws_range: Range<usize>,
+}
+
+// Glyph commands collected during span compilation: retained while the span
+// stays eligible, or ordinary `Batch::Glyphs` once rejected.
+pub(super) enum SpanGlyphs {
+    Retained {
+        draws: Range<usize>,
+        cmds: Range<usize>,
+    },
+    Ordinary(Range<usize>),
+}
+
+// PassPrep and PassScratch lengths recorded at span start so batches can be
+// demoted in place to ordinary draws on rejection or finalized on success.
 #[derive(Clone, Copy)]
 pub(super) struct SpanMark {
     pub(super) batches: usize,
-    pub(super) arena_draws: usize,
-    pub(super) held_runs: usize,
     pub(super) retained_shapes: usize,
     pub(super) retained_glyphs: usize,
     pub(super) plain_glyphs: usize,
-    pub(super) turned_glyphs: usize,
     pub(super) glyph_cmds: usize,
     pub(super) depth_seq: u32,
 }
@@ -176,12 +176,13 @@ pub(super) struct SpanCompiler {
     pub(super) mark: SpanMark,
     pub(super) atlas_gen_before: u64,
     pub(super) check_pipelines: bool,
+    pub(super) trig_fill: bool,
     pub(super) plain_glyph_ready: bool,
     pub(super) aligned_glyph_ready: bool,
-    pub(super) subchunks: Vec<RetainedArenaSubchunk>,
+    pub(super) staged_subchunks: Vec<StagedSubchunk>,
     pub(super) steps: Vec<RetainedStep>,
     pub(super) glyph_draws: Vec<RetainedGlyphDraw>,
-    pub(super) aborted: bool,
+    pub(super) rejected: bool,
     pub(super) held: Box<SpanHeldDraws>,
 }
 
@@ -204,13 +205,99 @@ impl SpanCompiler {
             mark,
             atlas_gen_before: renderer.glyph_atlas_generation(),
             check_pipelines,
+            trig_fill: renderer.run_store.mode().trig_fill,
             plain_glyph_ready,
             aligned_glyph_ready,
-            subchunks: Vec::new(),
+            staged_subchunks: Vec::new(),
             steps: Vec::new(),
             glyph_draws: Vec::new(),
-            aborted: false,
+            rejected: false,
             held,
         }
+    }
+}
+
+// Rewrites provisional retained batches produced since `mark` into ordinary
+// `Batch::Arena` and `Batch::Glyphs` draws in place, preserving exact paint
+// order and depth slots without re-preparing earlier ops.
+#[cold]
+pub(super) fn demote_span_batches(
+    batches: &mut [Batch<'_>],
+    scratch: &mut PassScratch,
+    mark: SpanMark,
+    arena_chunks: &[usize],
+) {
+    for batch in &mut batches[mark.batches..] {
+        match *batch {
+            Batch::RetainedShapes(index) => {
+                let retained = &scratch.retained_shapes[index as usize];
+                *batch = Batch::Arena {
+                    chunk: arena_chunks[retained.subchunk],
+                    uniform_slot: retained.uniform_slot,
+                    paint: retained.draws.clone(),
+                    interiors: retained.interiors.clone(),
+                    scissor: retained.scissor,
+                    clip: retained.clip,
+                };
+            }
+            Batch::RetainedGlyphs(index) => {
+                let retained = &scratch.retained_glyphs[index as usize];
+                *batch = Batch::Glyphs {
+                    cmds: retained.cmds.clone(),
+                    uniform_slot: retained.uniform_slot,
+                    scissor: retained.scissor,
+                };
+            }
+            _ => {}
+        }
+    }
+    scratch.retained_shapes.truncate(mark.retained_shapes);
+    scratch.retained_glyphs.truncate(mark.retained_glyphs);
+}
+
+#[cold]
+pub(super) fn collect_span_glyphs(
+    cmds: Range<usize>,
+    compiler: &mut SpanCompiler,
+    scratch: &PassScratch,
+) -> SpanGlyphs {
+    if compiler.rejected {
+        return SpanGlyphs::Ordinary(cmds);
+    }
+    let all_plain = scratch.glyph_cmds[cmds.clone()]
+        .iter()
+        .all(crate::render::GlyphDrawCmd::takes_shared_plain);
+    if !all_plain {
+        compiler.rejected = true;
+        return SpanGlyphs::Ordinary(cmds);
+    }
+    let draw_start = compiler.glyph_draws.len();
+    let plain_base = u32::try_from(compiler.mark.plain_glyphs).expect("plain glyph base fits u32");
+    for draw in GlyphDraws::new(&scratch.glyph_cmds[cmds.clone()]) {
+        if let GlyphDrawStep::Shared(instances, quads @ (GlyphQuads::Plain | GlyphQuads::Aligned)) =
+            draw.step
+        {
+            if compiler.check_pipelines
+                && !match quads {
+                    GlyphQuads::Plain => compiler.plain_glyph_ready,
+                    GlyphQuads::Aligned => compiler.aligned_glyph_ready,
+                    GlyphQuads::Turned => false,
+                }
+            {
+                compiler.glyph_draws.truncate(draw_start);
+                compiler.rejected = true;
+                return SpanGlyphs::Ordinary(cmds);
+            }
+            compiler.glyph_draws.push(RetainedGlyphDraw {
+                atlas: std::rc::Rc::clone(draw.atlas),
+                instances: (instances.start - plain_base)..(instances.end - plain_base),
+                quads,
+                scissor: draw.scissor,
+            });
+        }
+    }
+    SpanGlyphs::Retained {
+        draws: draw_start..compiler.glyph_draws.len(),
+        cmds,
     }
 }

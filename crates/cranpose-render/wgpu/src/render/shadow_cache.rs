@@ -115,11 +115,10 @@ impl ShadowSurfaces {
         Some((target, pixels))
     }
 
-    // Keeps `target` for `key`, evicting the least recently drawn surfaces
-    // until the bytes fit. Returns the surface `owner` drew before, which
-    // goes unless this frame drew it: a label of the same text elsewhere
-    // shares it.
-    pub(super) fn insert(
+    // Commits a frame-staged blurred shadow surface after GPU submission.
+    // Returns the surface `owner` drew before, which goes unless this frame
+    // drew it: a label of the same text elsewhere shares it.
+    pub(super) fn commit_insert(
         &mut self,
         key: ShadowSurfaceCacheKey,
         target: Rc<OffscreenTarget>,

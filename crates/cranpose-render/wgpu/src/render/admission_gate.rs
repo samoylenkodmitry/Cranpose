@@ -235,20 +235,20 @@ impl AdmissionGates {
     }
 
     // Observes `key` with the node's gate of `kind`, started by `start` when
-    // the node has none, and drops the cache entry a superseded key leaves.
-    // Whether the gate admits.
+    // the node has none, and stages removal of any superseded key in
+    // `frame_txn`. Returns whether the gate admits.
     pub(crate) fn observe_node(
         &mut self,
         (node_id, kind): (NodeId, NodeGate),
         key: LayerRasterCacheKey,
         start: fn(LayerRasterCacheKey) -> AdmissionGate,
-        layer_cache: &mut LayerCache,
+        frame_txn: &mut super::frame_txn::FrameCacheTxn,
     ) -> bool {
         let slot = self.nodes.entry(node_id).or_default().slot(kind);
         match slot {
             Some(gate) => {
                 if let Some(dead) = gate.observe(key) {
-                    layer_cache.remove(&dead);
+                    frame_txn.stage_layer_remove(dead);
                 }
                 gate.admits()
             }
@@ -261,7 +261,7 @@ impl AdmissionGates {
         let mut retire = |gate: &mut AdmissionGate| {
             let seen = gate.end_frame();
             if !seen && let Some(dead) = gate.dead_entry() {
-                layer_cache.remove(&dead);
+                layer_cache.commit_remove(&dead);
             }
             seen
         };
