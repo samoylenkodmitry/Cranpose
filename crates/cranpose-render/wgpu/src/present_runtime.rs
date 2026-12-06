@@ -464,6 +464,8 @@ impl PresentState {
         } else {
             self.present_image(image);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::pipeline_compiler::recover_after_present();
         returns.timings = PresentTimings {
             after_acquire_ns,
             after_render_ns,
@@ -594,6 +596,8 @@ impl PresentState {
             FrameOutput::display(texture, &view, crate::frame::ImageContent::Untracked),
         );
         let after_render_ns = self.now();
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::pipeline_compiler::recover_after_present();
         returns.timings = PresentTimings {
             after_acquire_ns,
             after_render_ns,

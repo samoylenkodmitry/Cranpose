@@ -11,9 +11,11 @@ mod worker_pool;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use worker_pool::WorkerSpawnFailureGuard;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use worker_pool::{DeferredFlush, FrameSpawnGuard};
-#[cfg(not(target_arch = "wasm32"))]
 use worker_pool::{Pool, StandInLanded, Workers};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use worker_pool::{
+    ensure_spawner_started, recover_after_present, request_persist_activation,
+};
 
 use crate::frame_packet::SceneMotion;
 
@@ -280,6 +282,10 @@ struct Queues {
     primary_fallback: bool,
     #[cfg(not(target_arch = "wasm32"))]
     warm_up_fallback: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    spawn_queued: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    fallback_active: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,6 +344,19 @@ impl Queues {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pop_any(&mut self) -> Option<Job> {
+        self.stand_ins.pop_front().or_else(|| {
+            (self.stand_ins_pending == 0)
+                .then(|| {
+                    self.demanded
+                        .pop_front()
+                        .or_else(|| self.warm_up.pop_front())
+                })
+                .flatten()
+        })
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn is_empty(&self) -> bool {
         self.demanded.is_empty() && self.warm_up.is_empty()
@@ -356,13 +375,6 @@ pub(crate) enum PipelineCompilation {
 }
 
 impl PipelineCompiler {
-    // Marks the start of frame encoding so `enqueue` defers thread spawning
-    // until the returned guard drops after submission.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[inline]
-    pub(crate) fn enter_frame(&self) -> FrameSpawnGuard {
-        FrameSpawnGuard::enter()
-    }
     pub(crate) fn for_compilation(
         compilation: PipelineCompilation,
         backend: wgpu::Backend,
@@ -391,6 +403,7 @@ impl PipelineCompiler {
             if cranpose_core::DIAGNOSTICS.background_pipelines.equals("0") {
                 return Self::inactive();
             }
+            ensure_spawner_started();
             Self {
                 workers: Some(Arc::new(Workers {
                     pool: Arc::new(Pool::new(warm_up_threads(backend))),
@@ -555,17 +568,17 @@ impl PipelineCompiler {
                 return;
             }
             let count = later.len();
-            let held = std::mem::take(&mut *later);
-            drop(later);
             workers
                 .pool
                 .landing
                 .queued
                 .fetch_add(count as u64, Ordering::AcqRel);
             note_jobs_queued(count);
-            workers
+            let wake = workers
                 .pool
-                .update_and_wake(|queues| queues.warm_up.extend(held));
+                .update(|queues| queues.warm_up.extend(later.drain(..)));
+            drop(later);
+            workers.pool.wake(wake);
         }
         #[cfg(target_arch = "wasm32")]
         self.end_frame_web(scene_motion, device);
@@ -594,16 +607,17 @@ impl PipelineCompiler {
     #[inline]
     pub(crate) fn finish_frame(
         &self,
-        frame: FrameSpawnGuard,
+        builds_before: u64,
         outcome: Option<&crate::render::FrameGraphSubmit>,
     ) {
-        let no_builds = frame.finish();
         if matches!(
             outcome,
             Some(
                 crate::render::FrameGraphSubmit::Submitted | crate::render::FrameGraphSubmit::Empty
             )
         ) {
+            let no_builds =
+                crate::thread_state::with(|state| state.thread_builds.get() == builds_before);
             self.spread_demand(no_builds);
         }
     }

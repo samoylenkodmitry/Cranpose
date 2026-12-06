@@ -669,6 +669,14 @@ fn handle_texture_init(
         kind: init_kind,
     };
 
+    if matches!(init_kind, MemoryInitKind::NeedsInitializedMemory)
+        && state
+            .texture_memory_actions
+            .has_discard_overlap(texture, &init_action.range)
+    {
+        crate::command::ensure_zero_buffer_for_texture(state.device, texture)?;
+    }
+
     // Register the init action.
     let immediate_inits = state
         .texture_memory_actions

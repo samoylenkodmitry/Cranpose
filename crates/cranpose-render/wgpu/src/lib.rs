@@ -479,6 +479,8 @@ impl WgpuRenderer {
             Some(gpu_renderer) => gpu_renderer.queue.present(frame),
             None => log::debug!("surface image released: the renderer has no GPU queue"),
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        pipeline_compiler::recover_after_present();
     }
 
     /// Draws a swapchain image the way the present runtime does on a surface
@@ -621,6 +623,7 @@ impl WgpuRenderer {
         let gpu_renderer = &mut sync.renderer;
         let deadline = web_time::Instant::now() + timeout;
         let mut compiling = gpu_renderer.prepare_recorded();
+        pipeline_compiler::recover_after_present();
         while compiling {
             if web_time::Instant::now() >= deadline || stop() {
                 return false;
@@ -665,6 +668,8 @@ impl WgpuRenderer {
             )
         });
         self.frontend.apply_returns(returns);
+        #[cfg(not(target_arch = "wasm32"))]
+        pipeline_compiler::recover_after_present();
         let pixels = result.map_err(WgpuRendererError::Wgpu)?;
         Ok(CapturedFrame {
             width,

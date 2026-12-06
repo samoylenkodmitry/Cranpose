@@ -1193,7 +1193,7 @@ impl GpuRenderer {
         returns.frame_id = packet.frame_id;
         let render_start = Instant::now();
         #[cfg(not(target_arch = "wasm32"))]
-        let compiler_frame = self.pipelines.compiler.enter_frame();
+        let builds_before = crate::thread_state::with(|state| state.thread_builds.get());
         let stand_ins_at_start = self.begin_frame_state((width, height), &packet);
 
         let mut frame_root = self.frame_root(output, (width, height), &packet, surface_epoch);
@@ -1229,7 +1229,7 @@ impl GpuRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         self.pipelines
             .compiler
-            .finish_frame(compiler_frame, outcome.as_ref().ok());
+            .finish_frame(builds_before, outcome.as_ref().ok());
         if let Some(composition) = frame_root.into_composition() {
             self.composition_target = Some(composition);
         }
@@ -1264,7 +1264,7 @@ impl GpuRenderer {
         let stand_ins_at_start = self.begin_kept_frame(packet);
         self.viewport_uniforms.begin_frame();
         self.run_store.begin_frame(gpu_stats_enabled());
-        self.text.begin_text_glyph_run_frame();
+        self.text.begin_frame(packet);
         self.begin_retained_frame();
         self.pass_scratch.begin_frame();
         stand_ins_at_start

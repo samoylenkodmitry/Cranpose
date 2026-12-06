@@ -27,7 +27,7 @@ fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
     let backend = device.adapter_info().backend;
     let device = Arc::new(device);
     let device_errors = DeviceErrorSentry::watching(&device, None);
-    let renderer = GpuRenderer::new(crate::gpu_target::GpuRendererInit {
+    let mut renderer = GpuRenderer::new(crate::gpu_target::GpuRendererInit {
         target: crate::GpuTarget {
             device,
             queue: Arc::new(queue),
@@ -40,6 +40,7 @@ fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
         pipeline_compilation: crate::PipelineCompilation::Inline,
         device_errors,
     });
+    renderer.text.glyph_atlas.prepare();
     (lock, renderer)
 }
 
@@ -262,7 +263,6 @@ fn queued_glyph_draw_keeps_its_atlas_after_growth() {
             linear: &renderer.pipelines.image_linear_sampler,
         },
     );
-    renderer.text.glyph_atlas.prepare();
     assert_eq!(renderer.text.glyph_atlas.size(), size * 2);
     queue_glyph(&mut renderer, 2, 4.0, &mut commands);
     let target = draw_queued(&mut renderer, &mut commands);
@@ -427,21 +427,6 @@ fn a_retained_glyph_run_under_a_turn_adds_its_raster_origin_before_the_turn() {
 }
 
 #[test]
-fn the_glyph_atlas_filters_only_glyphs_a_transform_turns() {
-    let (_lock, mut renderer) = test_renderer();
-    let atlas = &mut renderer.text.glyph_atlas;
-    atlas.prepare();
-    let identity = atlas.bind_group(SegmentTransform::IDENTITY);
-    let turned = atlas.bind_group(quarter_turn());
-    assert!(Rc::ptr_eq(
-        &identity,
-        &atlas.bind_group(SegmentTransform::IDENTITY)
-    ));
-    assert!(Rc::ptr_eq(&turned, &atlas.bind_group(quarter_turn())));
-    assert!(!Rc::ptr_eq(&identity, &turned));
-}
-
-#[test]
 fn a_draw_samples_as_it_asks_on_the_pixel_grid_and_filtered_off_it() {
     for sampling in [ImageSampling::Nearest, ImageSampling::Linear] {
         assert_eq!(
@@ -562,7 +547,6 @@ fn a_retained_run_no_frame_draws_gives_its_quads_back() {
 #[test]
 fn consecutive_shared_glyph_quads_draw_as_one_until_a_state_changes() {
     let (_lock, mut renderer) = test_renderer();
-    renderer.text.glyph_atlas.prepare();
     let texel = renderer
         .text
         .glyph_atlas

@@ -115,6 +115,10 @@ impl Queue {
                 .is_some_and(|mip| mip.check(0..1).is_some())
         };
 
+        if needs_clear {
+            crate::command::ensure_zero_buffer_for_texture(device, texture)?;
+        }
+
         let mut pending_writes = self.pending_writes.lock();
 
         if needs_clear {
@@ -843,6 +847,56 @@ impl Queue {
         Ok(())
     }
 
+    fn prepare_texture_write_init<'a>(
+        &self,
+        pending_writes: &'a mut PendingWrites,
+        dst: &Arc<Texture>,
+        mip_level: u32,
+        init_layer_range: core::ops::Range<u32>,
+        partial_init: bool,
+        snatch_guard: &SnatchGuard<'_>,
+    ) -> Result<&'a mut dyn hal::DynCommandEncoder, QueueWriteError> {
+        let mut dst_initialization_status = dst.initialization_status.write();
+        let mut needs_init = dst_initialization_status.mips[mip_level as usize]
+            .check(init_layer_range.clone())
+            .is_some();
+        if needs_init && partial_init && !self.device.has_zero_buffer() {
+            drop(dst_initialization_status);
+            crate::command::ensure_zero_buffer_for_texture(&self.device, dst)
+                .map_err(ClearError::Device)?;
+            dst_initialization_status = dst.initialization_status.write();
+            needs_init = dst_initialization_status.mips[mip_level as usize]
+                .check(init_layer_range.clone())
+                .is_some();
+        }
+        let encoder = pending_writes.activate();
+        if needs_init {
+            if partial_init {
+                for layer_range in dst_initialization_status.mips[mip_level as usize]
+                    .drain(init_layer_range)
+                    .collect::<Vec<core::ops::Range<u32>>>()
+                {
+                    let mut trackers = self.device.trackers.lock();
+                    crate::command::clear_texture(
+                        dst,
+                        TextureInitRange {
+                            mip_range: mip_level..(mip_level + 1),
+                            layer_range,
+                        },
+                        encoder,
+                        &mut trackers.textures,
+                        &self.device,
+                        crate::command::ZeroBufferClear::OnEncoder,
+                        snatch_guard,
+                    )?;
+                }
+            } else {
+                dst_initialization_status.mips[mip_level as usize].drain(init_layer_range);
+            }
+        }
+        Ok(encoder)
+    }
+
     pub fn write_texture(
         &self,
         destination: wgt::TexelCopyTextureInfo<Arc<Texture>>,
@@ -914,9 +968,6 @@ impl Queue {
             return Ok(());
         }
 
-        let mut pending_writes = self.pending_writes.lock();
-        let encoder = pending_writes.activate();
-
         // If the copy does not fully cover the layers, we need to initialize to
         // zero *first* as we don't keep track of partial texture layer inits.
         //
@@ -928,36 +979,16 @@ impl Queue {
         } else {
             destination.origin.z..destination.origin.z + size.depth_or_array_layers
         };
-        let mut dst_initialization_status = dst.initialization_status.write();
-        if dst_initialization_status.mips[destination.mip_level as usize]
-            .check(init_layer_range.clone())
-            .is_some()
-        {
-            if has_copy_partial_init_tracker_coverage(size, &destination, &dst.desc) {
-                for layer_range in dst_initialization_status.mips[destination.mip_level as usize]
-                    .drain(init_layer_range)
-                    .collect::<Vec<core::ops::Range<u32>>>()
-                {
-                    let mut trackers = self.device.trackers.lock();
-                    crate::command::clear_texture(
-                        &dst,
-                        TextureInitRange {
-                            mip_range: destination.mip_level..(destination.mip_level + 1),
-                            layer_range,
-                        },
-                        encoder,
-                        &mut trackers.textures,
-                        &self.device,
-                        crate::command::ZeroBufferClear::OnEncoder,
-                        &snatch_guard,
-                    )
-                    .map_err(QueueWriteError::from)?;
-                }
-            } else {
-                dst_initialization_status.mips[destination.mip_level as usize]
-                    .drain(init_layer_range);
-            }
-        }
+        let partial_init = has_copy_partial_init_tracker_coverage(size, &destination, &dst.desc);
+        let mut pending_writes = self.pending_writes.lock();
+        let encoder = self.prepare_texture_write_init(
+            &mut pending_writes,
+            &dst,
+            destination.mip_level,
+            init_layer_range,
+            partial_init,
+            &snatch_guard,
+        )?;
 
         let (block_width, block_height) = dst.desc.format.block_dimensions();
         let width_in_blocks = size.width / block_width;
@@ -1175,9 +1206,6 @@ impl Queue {
             return Ok(());
         }
 
-        let mut pending_writes = self.pending_writes.lock();
-        let encoder = pending_writes.activate();
-
         // If the copy does not fully cover the layers, we need to initialize to
         // zero *first* as we don't keep track of partial texture layer inits.
         //
@@ -1189,38 +1217,18 @@ impl Queue {
         } else {
             destination.origin.z..destination.origin.z + size.depth_or_array_layers
         };
-        let mut dst_initialization_status = dst.initialization_status.write();
-        if dst_initialization_status.mips[destination.mip_level as usize]
-            .check(init_layer_range.clone())
-            .is_some()
-        {
-            if has_copy_partial_init_tracker_coverage(&size, &destination, &dst.desc) {
-                for layer_range in dst_initialization_status.mips[destination.mip_level as usize]
-                    .drain(init_layer_range)
-                    .collect::<Vec<core::ops::Range<u32>>>()
-                {
-                    let mut trackers = self.device.trackers.lock();
-                    crate::command::clear_texture(
-                        &dst,
-                        TextureInitRange {
-                            mip_range: destination.mip_level..(destination.mip_level + 1),
-                            layer_range,
-                        },
-                        encoder,
-                        &mut trackers.textures,
-                        &self.device,
-                        crate::command::ZeroBufferClear::OnEncoder,
-                        &self.device.snatchable_lock.read(),
-                    )
-                    .map_err(QueueWriteError::from)?;
-                }
-            } else {
-                dst_initialization_status.mips[destination.mip_level as usize]
-                    .drain(init_layer_range);
-            }
-        }
-
+        let partial_init = has_copy_partial_init_tracker_coverage(&size, &destination, &dst.desc);
         let snatch_guard = self.device.snatchable_lock.read();
+        let mut pending_writes = self.pending_writes.lock();
+        let encoder = self.prepare_texture_write_init(
+            &mut pending_writes,
+            &dst,
+            destination.mip_level,
+            init_layer_range,
+            partial_init,
+            &snatch_guard,
+        )?;
+
         let dst_raw = dst.try_raw(&snatch_guard)?;
 
         let regions = hal::TextureCopy {
@@ -1356,6 +1364,18 @@ impl Queue {
                 if !command_buffers.is_empty() {
                     profiling::scope!("prepare");
 
+                    if command_buffers.len() > 1 {
+                        if let Err(e) = crate::command::ensure_zero_buffer_for_submission(
+                            &self.device,
+                            command_buffers,
+                        ) {
+                            for command_buffer in command_buffers {
+                                let _ = command_buffer.take_finished();
+                            }
+                            break 'error Err(e.into());
+                        }
+                    }
+
                     let mut first_error = None;
 
                     //TODO: if multiple command buffers are submitted, we can re-use the last
@@ -1428,6 +1448,12 @@ impl Queue {
                                 continue;
                             }
                         };
+
+                        if command_buffers.len() == 1 {
+                            if let Err(e) = baked.ensure_zero_buffer(&self.device) {
+                                break 'error Err(e.into());
+                            }
+                        }
 
                         if let Err(e) = baked.process_deferred_query_set_resolves(
                             &self.device,
