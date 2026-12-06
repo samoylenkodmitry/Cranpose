@@ -33,6 +33,9 @@ fn dom_codes_name_their_physical_keys() {
     assert_eq!(Key::from_dom_code("KeyA"), Key::A);
     assert_eq!(Key::from_dom_code("Digit7"), Key::Seven);
     assert_eq!(Key::from_dom_code("F12"), Key::F12);
+    assert_eq!(Key::from_dom_code("F13"), Key::F13);
+    assert_eq!(Key::from_dom_code("F24"), Key::F24);
+    assert_eq!(Key::from_dom_code("PrintScreen"), Key::PrintScreen);
     assert_eq!(Key::from_dom_code("ArrowLeft"), Key::DirectionLeft);
     assert_eq!(Key::from_dom_code("PageDown"), Key::PageDown);
     assert_eq!(Key::from_dom_code("ShiftRight"), Key::ShiftRight);

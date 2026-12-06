@@ -7,7 +7,11 @@ use cranpose_core::{DisposableEffect, SideEffect, remember};
 use cranpose_ui::composable;
 use global_hotkey::{GlobalHotKeyManager, hotkey::HotKey};
 
-use super::{KeyShortcut, accelerator_modifiers, key_code, next_owner, with_requests};
+use super::{
+    KeyShortcut,
+    accelerator::{accelerator_modifiers, key_code},
+    next_owner, with_requests,
+};
 #[cfg(feature = "robot")]
 use super::{NativeEvent, queue};
 

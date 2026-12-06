@@ -122,6 +122,33 @@ pub enum Key {
     F11,
     /// The F12 function key.
     F12,
+    /// The F13 function key. macOS reports the Print Screen key of a PC
+    /// keyboard as F13.
+    F13,
+    /// The F14 function key.
+    F14,
+    /// The F15 function key.
+    F15,
+    /// The F16 function key.
+    F16,
+    /// The F17 function key.
+    F17,
+    /// The F18 function key.
+    F18,
+    /// The F19 function key.
+    F19,
+    /// The F20 function key.
+    F20,
+    /// The F21 function key.
+    F21,
+    /// The F22 function key.
+    F22,
+    /// The F23 function key.
+    F23,
+    /// The F24 function key.
+    F24,
+    /// The Print Screen key.
+    PrintScreen,
 
     /// The up arrow key, or up on a D-pad.
     DirectionUp,
@@ -261,7 +288,7 @@ pub enum Key {
 // W3C `KeyboardEvent.code` values, found by a hash that gives each its own
 // slot: 4.2 ns a lookup where a scan of the 93 took 27 (M3 Pro, every code
 // and five misses in a shuffled order).
-static DOM_KEY_CODES: PerfectMap<Key, 93> = PerfectMap::new([
+static DOM_KEY_CODES: PerfectMap<Key, 106> = PerfectMap::new([
     ("KeyA", Key::A),
     ("KeyB", Key::B),
     ("KeyC", Key::C),
@@ -310,6 +337,19 @@ static DOM_KEY_CODES: PerfectMap<Key, 93> = PerfectMap::new([
     ("F10", Key::F10),
     ("F11", Key::F11),
     ("F12", Key::F12),
+    ("F13", Key::F13),
+    ("F14", Key::F14),
+    ("F15", Key::F15),
+    ("F16", Key::F16),
+    ("F17", Key::F17),
+    ("F18", Key::F18),
+    ("F19", Key::F19),
+    ("F20", Key::F20),
+    ("F21", Key::F21),
+    ("F22", Key::F22),
+    ("F23", Key::F23),
+    ("F24", Key::F24),
+    ("PrintScreen", Key::PrintScreen),
     ("ArrowUp", Key::DirectionUp),
     ("ArrowDown", Key::DirectionDown),
     ("ArrowLeft", Key::DirectionLeft),

@@ -26,3 +26,12 @@ fn the_command_modifiers_hold_the_command_key_of_the_platform() {
         Some(HotKey::new(Some(platform), Code::KeyK))
     );
 }
+
+#[test]
+fn the_print_screen_key_of_a_pc_keyboard_on_macos_makes_a_shortcut_alone() {
+    let f13 = KeyShortcut::new(Key::F13, Modifiers::NONE);
+    assert_eq!(
+        hot_key(f13),
+        Some(HotKey::new(Some(HotKeyModifiers::empty()), Code::F13))
+    );
+}

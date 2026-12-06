@@ -313,7 +313,7 @@ fn map_modifiers(meta_state: MetaState) -> Modifiers {
     }
 }
 
-const ANDROID_KEYS: [(Keycode, Key); 110] = [
+const ANDROID_KEYS: [(Keycode, Key); 111] = [
     (Keycode::A, Key::A),
     (Keycode::B, Key::B),
     (Keycode::C, Key::C),
@@ -362,6 +362,7 @@ const ANDROID_KEYS: [(Keycode, Key); 110] = [
     (Keycode::F10, Key::F10),
     (Keycode::F11, Key::F11),
     (Keycode::F12, Key::F12),
+    (Keycode::Sysrq, Key::PrintScreen),
     (Keycode::Del, Key::Backspace),
     (Keycode::ForwardDel, Key::Delete),
     (Keycode::Enter, Key::Enter),
