@@ -18,7 +18,10 @@ pub(crate) fn shot_path() -> Result<PathBuf, String> {
     Ok(folder.join(format!("shot-{millis}.png")))
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(
+    all(target_os = "linux", feature = "desktop-x11"),
+    target_os = "windows"
+))]
 pub(crate) fn write_bgrx_png(width: u32, height: u32, bgrx: &[u8]) -> Result<String, String> {
     let rgba: Vec<u8> = bgrx
         .as_chunks::<4>()
@@ -44,6 +47,12 @@ pub(crate) fn write_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Str
     Ok(path.to_string_lossy().into_owned())
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+#[cfg(all(
+    test,
+    any(
+        all(target_os = "linux", feature = "desktop-x11"),
+        target_os = "windows"
+    )
+))]
 #[path = "tests/capture_files.rs"]
 mod tests;
