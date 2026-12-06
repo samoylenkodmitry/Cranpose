@@ -3,7 +3,7 @@
 # a lint to `[workspace.lints]` in Cargo.toml once its count reaches zero.
 
 [lints]
-"clippy::cast_possible_truncation" = 947
+"clippy::cast_possible_truncation" = 946
 "clippy::cast_sign_loss" = 506
 "clippy::disallowed_methods" = 157
 "clippy::float_cmp" = 142
