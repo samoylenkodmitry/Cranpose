@@ -12,7 +12,7 @@ use crate::{
     instant_triangles::{InstantDraw, LayerTexels},
     pending_pipelines::PendingPipeline,
     render::{
-        ArenaPlacement, GpuRenderer, PassDepth, TargetRect, ViewportUniformParams,
+        ArenaPlacement, GlyphDrawCmd, GpuRenderer, PassDepth, TargetRect, ViewportUniformParams,
         supported_blend_mode,
     },
     rrect_shadow::{ShadowInstance, append_shadow_instances},
@@ -80,9 +80,9 @@ struct PassPrep<'a, 's, C> {
     /// Whether the pass's flat and turned segments alternate often enough
     /// that its shapes draw with the pipeline telling them apart per record.
     mixed_turns: bool,
-    /// The binding slot of the last glyph batch pushed, which a later
-    /// draw under that binding may extend.
-    overlay_segment: Option<usize>,
+    /// The last glyph batch pushed, which a later draw under its binding
+    /// may extend.
+    overlay_glyphs: Option<overlay_batches::GlyphBatchPlace>,
     /// The viewport of the last image batch pushed, which a later image
     /// draw under it may extend.
     overlay_images: Option<ViewportUniformParams>,
@@ -121,7 +121,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             held_runs: Vec::new(),
             depth,
             mixed_turns,
-            overlay_segment: None,
+            overlay_glyphs: None,
             overlay_images: None,
             depth_seq: 0,
             open: None,
@@ -202,7 +202,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                 };
                 self.open = Some(open);
                 // A batch pushed under another binding takes no later draws.
-                self.overlay_segment = None;
+                self.overlay_glyphs = None;
                 self.overlay_images = None;
                 open
             }
@@ -419,7 +419,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         let base = self.depth_seq.saturating_add(renderer.open_arena_records());
         let held = self.held.take();
         let behind = held.behind;
-        self.push_held(renderer, binding, held, Some(base));
+        let glyph_cmds = &mut scratch.glyph_cmds;
+        self.push_held(renderer, binding, (held, glyph_cmds), Some(base));
         if behind {
             return self.draw_behind(renderer, binding, scratch);
         }
@@ -456,7 +457,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             let cmds = scratch
                 .glyph_instances
                 .release_behind(&mut scratch.glyph_cmds);
-            self.push_glyphs(renderer, binding, cmds, base);
+            self.push_glyphs(renderer, binding, (cmds, &mut scratch.glyph_cmds), base);
         }
         base.filter(|_| self.depth.is_on())
     }
@@ -566,7 +567,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         self.close_chunk(renderer, binding);
         let held = self.held.take();
         let behind = held.behind;
-        self.push_held(renderer, binding, held, None);
+        self.push_held(renderer, binding, (held, &mut scratch.glyph_cmds), None);
         if behind {
             self.draw_behind(renderer, binding, scratch);
             self.close_chunk(renderer, binding);
@@ -888,8 +889,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
                     }
                 }
                 let cmds = &scratch.glyph_cmds[held.clone()];
-                self.held
-                    .hold(held, cmds.iter().map(crate::render::GlyphDrawCmd::bounds));
+                self.held.hold(held, cmds.iter().map(GlyphDrawCmd::bounds));
             }
             return Ok(());
         }

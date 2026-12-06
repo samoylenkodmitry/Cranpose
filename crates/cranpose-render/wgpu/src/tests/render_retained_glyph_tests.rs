@@ -150,7 +150,11 @@ fn queue_run(
     ));
 }
 
-fn draw_queued(renderer: &mut GpuRenderer, commands: &[GlyphDrawCmd]) -> wgpu::Texture {
+fn draw_queued(renderer: &mut GpuRenderer, commands: &mut [GlyphDrawCmd]) -> wgpu::Texture {
+    for command in commands.iter_mut() {
+        command.place(None, &mut renderer.viewport_uniforms, &renderer.pipelines);
+    }
+    let commands = &*commands;
     let (device, queue) = (Arc::clone(&renderer.device), Arc::clone(&renderer.queue));
     let target = crate::offscreen::create_2d_texture(
         &renderer.device,
@@ -247,7 +251,7 @@ fn queued_glyph_draw_keeps_its_atlas_after_growth() {
     );
     assert_eq!(renderer.text.glyph_atlas.size(), size * 2);
     queue_glyph(&mut renderer, 2, 4.0, &mut commands);
-    let target = draw_queued(&mut renderer, &commands);
+    let target = draw_queued(&mut renderer, &mut commands);
     assert_white_columns(
         &renderer,
         &target,
@@ -278,7 +282,7 @@ fn queued_glyph_draw_keeps_its_quads_after_cache_eviction() {
             .peek(&TextGlyphRunCacheKey(1))
             .is_none()
     );
-    let target = draw_queued(&mut renderer, &commands);
+    let target = draw_queued(&mut renderer, &mut commands);
     assert_white_columns(
         &renderer,
         &target,
@@ -294,7 +298,7 @@ fn retained_glyph_runs_draw_together_and_again_on_later_frames() {
     let mut commands = Vec::new();
     queue_glyph(&mut renderer, 1, 0.0, &mut commands);
     queue_glyph(&mut renderer, 2, 4.0, &mut commands);
-    let target = draw_queued(&mut renderer, &commands);
+    let target = draw_queued(&mut renderer, &mut commands);
     assert_white_columns(
         &renderer,
         &target,
@@ -304,7 +308,7 @@ fn retained_glyph_runs_draw_together_and_again_on_later_frames() {
     renderer.text.glyph_run_arena.begin_frame();
     let mut second = Vec::new();
     queue_glyph(&mut renderer, 2, 4.0, &mut second);
-    let target = draw_queued(&mut renderer, &second);
+    let target = draw_queued(&mut renderer, &mut second);
     assert_white_columns(
         &renderer,
         &target,
@@ -1133,7 +1137,7 @@ fn a_glyph_placed_before_the_atlas_fills_reaches_the_atlas_its_draws_bind() {
         text.glyph_atlas_entry_for(&huge, &mut upload).is_err(),
         "a glyph larger than the atlas fills it"
     );
-    let target = draw_queued(&mut renderer, &commands);
+    let target = draw_queued(&mut renderer, &mut commands);
     assert_white_columns(
         &renderer,
         &target,

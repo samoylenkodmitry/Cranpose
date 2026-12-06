@@ -4,8 +4,9 @@ use bytemuck::{Pod, Zeroable};
 use cranpose_ui_graphics::Rect;
 
 use super::{
-    CachedGpuTextGlyphRun, GlyphRunQuads, TargetRect, ViewportUniformParams,
-    cached_text_glyph_instance, cached_text_glyph_quad_is_visible_in_viewport, confined_scissor,
+    CachedGpuTextGlyphRun, GlyphRunQuads, RendererPipelines, TargetRect, ViewportUniformParams,
+    ViewportUniforms, cached_text_glyph_instance, cached_text_glyph_quad_is_visible_in_viewport,
+    confined_scissor,
 };
 use crate::{
     frame_graph::{BufferUpload, UploadAllocatorSpec},
@@ -525,9 +526,20 @@ enum GlyphDrawSource {
     },
     Retained {
         run: Rc<CachedGpuTextGlyphRun>,
-        uniform_slot: usize,
+        viewport: RunViewport,
         aligned: bool,
     },
+}
+
+// The viewport uniform a retained run draws under. Its depth is the depth
+// of the glyph batch the run lands in, as for the batch's shared quads, so
+// the opaque interiors laid down before the batch's place cannot hide it.
+#[derive(Clone, Copy)]
+pub(crate) enum RunViewport {
+    // The viewport the run's quads sit in, before its batch is placed.
+    Unplaced(ViewportUniformParams),
+    // The slot claimed for it at its batch's place.
+    Placed(usize),
 }
 
 #[derive(Clone)]
@@ -553,7 +565,7 @@ pub(crate) enum GlyphDrawStep<'a> {
     Shared(std::ops::Range<u32>, GlyphQuads),
     Retained {
         run: &'a CachedGpuTextGlyphRun,
-        uniform_slot: usize,
+        viewport: RunViewport,
         aligned: bool,
     },
 }
@@ -592,11 +604,11 @@ impl<'a> Iterator for GlyphDraws<'a> {
         let step = match &first.source {
             GlyphDrawSource::Retained {
                 run,
-                uniform_slot,
+                viewport,
                 aligned,
             } => GlyphDrawStep::Retained {
                 run,
-                uniform_slot: *uniform_slot,
+                viewport: *viewport,
                 aligned: *aligned,
             },
             GlyphDrawSource::Shared {
@@ -694,7 +706,7 @@ impl GlyphDrawCmd {
     }
 
     pub(super) fn retained(
-        (run, uniform_slot, aligned): (Rc<CachedGpuTextGlyphRun>, usize, bool),
+        (run, viewport, aligned): (Rc<CachedGpuTextGlyphRun>, ViewportUniformParams, bool),
         scissor: (u32, u32, u32, u32),
         atlas: Rc<wgpu::BindGroup>,
     ) -> Self {
@@ -702,11 +714,33 @@ impl GlyphDrawCmd {
             atlas,
             source: GlyphDrawSource::Retained {
                 run,
-                uniform_slot,
+                viewport: RunViewport::Unplaced(viewport),
                 aligned,
             },
             scissor: Some(scissor),
             bounds: scissor,
+        }
+    }
+
+    // Claims the viewport slot of a retained run in a glyph batch placed at
+    // `depth_base`, `None` in a pass without a depth buffer.
+    pub(crate) fn place(
+        &mut self,
+        depth_base: Option<f32>,
+        uniforms: &mut ViewportUniforms,
+        pipelines: &RendererPipelines,
+    ) {
+        if let GlyphDrawSource::Retained { viewport, .. } = &mut self.source
+            && let RunViewport::Unplaced(params) = *viewport
+        {
+            let params = match depth_base {
+                Some(depth_base) => ViewportUniformParams {
+                    depth_base,
+                    ..params
+                },
+                None => params,
+            };
+            *viewport = RunViewport::Placed(uniforms.claim_viewport(pipelines, params));
         }
     }
 
