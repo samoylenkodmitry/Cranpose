@@ -237,10 +237,12 @@ pub fn application_directories() -> Result<PlatformDirectories, PlatformDirector
         .ok_or(PlatformDirectoryError::Unavailable)?;
     Ok(roots.scoped(&application_id))
 }
-/// Requests that the host finish the app.
+/// Requests that the host finish the app. The desktop shell has no host
+/// controller: its event loop ends at its next turn.
 pub fn exit_app() {
-    if let Some(host) = host_controller() {
-        host.exit();
+    match host_controller() {
+        Some(host) => host.exit(),
+        None => crate::navigation::request_loop_exit(),
     }
 }
 /// Requests that the host move the app to the background.

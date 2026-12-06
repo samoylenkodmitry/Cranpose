@@ -104,3 +104,13 @@ fn interception_defaults_off_and_toggles() {
     assert!(back_interception_enabled());
     set_back_interception(false);
 }
+
+#[test]
+fn exit_app_without_a_host_asks_the_loop_to_end() {
+    let _guard = navigation_lock();
+    let _host = crate::host::tests::test_lock();
+    crate::clear_host_controller();
+    let _ = take_exit_request();
+    crate::exit_app();
+    assert!(take_exit_request());
+}

@@ -320,10 +320,16 @@ impl Drop for BackInterception {
 ///   faked, so an app can call this unconditionally.
 /// - **Web**: nothing. A page cannot close a tab it did not open.
 pub fn request_exit() {
-    EXIT_REQUESTED.store(true, Ordering::SeqCst);
+    request_loop_exit();
     if let Some(listener) = latest_back_listener() {
         listener(BackSignal::Request);
     }
+}
+
+// Asks the loop of a platform without a host controller to end at its next
+// turn, without the back signal `request_exit` also sends.
+pub(crate) fn request_loop_exit() {
+    EXIT_REQUESTED.store(true, Ordering::SeqCst);
 }
 
 /// Whether an exit request is outstanding, without consuming it.
