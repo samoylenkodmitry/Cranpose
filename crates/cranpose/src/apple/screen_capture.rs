@@ -5,13 +5,9 @@
 //! then each screenshot ends in a `Failed` event.
 #![expect(unsafe_code, reason = "Objective-C messages to ScreenCaptureKit")]
 
-use std::{
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{SystemTime, UNIX_EPOCH},
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 use block2::RcBlock;
@@ -147,8 +143,7 @@ fn capture(
     Ok(())
 }
 
-// Writes `image` as a PNG to the application's cache folder, where Android
-// writes its screenshots too.
+// Writes `image` as a PNG at a new shot path.
 fn write_png(image: &CGImage) -> Result<String, String> {
     let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), image);
     // SAFETY: an empty dictionary asks for PNG's default properties.
@@ -156,15 +151,7 @@ fn write_png(image: &CGImage) -> Result<String, String> {
         bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
     }
     .ok_or_else(|| "the screenshot could not be encoded as PNG".to_owned())?;
-    let folder: PathBuf = cranpose_services::application_directories()
-        .map_err(|error| format!("no cache folder for the screenshot: {error}"))?
-        .cache
-        .join("cranpose-captures");
-    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis());
-    let path = folder.join(format!("shot-{millis}.png"));
+    let path = crate::desktop::capture_files::shot_path()?;
     // SAFETY: nothing mutates the data while it is written out.
     std::fs::write(&path, unsafe { data.as_bytes_unchecked() })
         .map_err(|error| error.to_string())?;

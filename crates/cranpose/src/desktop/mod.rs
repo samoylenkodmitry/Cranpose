@@ -6,6 +6,8 @@ pub(crate) mod accessibility;
 pub(crate) mod accessibility_options;
 pub(crate) mod apple_pool;
 pub(crate) mod bundled_assets;
+#[cfg(feature = "screen-capture-desktop")]
+pub(crate) mod capture_files;
 pub(crate) mod cursor;
 pub(crate) mod event_loop;
 mod event_loop_builder;
@@ -15,6 +17,8 @@ pub(crate) mod incoming;
 pub(crate) mod input;
 pub(crate) mod integration;
 pub(crate) mod lifecycle;
+#[cfg(all(feature = "screen-capture-desktop", target_os = "linux"))]
+mod linux_screen_capture;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_cursor;
 #[cfg(target_os = "macos")]
@@ -40,6 +44,11 @@ mod platform_services;
 pub(crate) mod power;
 mod screens;
 mod text_input;
+#[cfg(all(
+    feature = "screen-capture-desktop",
+    any(target_os = "linux", target_os = "windows")
+))]
+mod threaded_capture;
 mod window_level;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_cursor;
@@ -47,6 +56,8 @@ pub(crate) mod windows_cursor;
 pub(crate) mod windows_menu;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_network;
+#[cfg(all(feature = "screen-capture-desktop", target_os = "windows"))]
+mod windows_screen_capture;
 mod x11_window_client;
 
 pub use event_loop::*;

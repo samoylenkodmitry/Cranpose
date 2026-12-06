@@ -1,0 +1,47 @@
+//! Where the desktop screen capture backends put a screenshot: a PNG in the
+//! application's cache folder, where Android writes its screenshots too.
+
+use std::{
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub(crate) fn shot_path() -> Result<PathBuf, String> {
+    let folder = cranpose_services::application_directories()
+        .map_err(|error| format!("no cache folder for the screenshot: {error}"))?
+        .cache
+        .join("cranpose-captures");
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    Ok(folder.join(format!("shot-{millis}.png")))
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(crate) fn write_bgrx_png(width: u32, height: u32, bgrx: &[u8]) -> Result<String, String> {
+    let rgba: Vec<u8> = bgrx
+        .chunks_exact(4)
+        .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], u8::MAX])
+        .collect();
+    write_rgba_png(width, height, &rgba)
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(crate) fn write_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<String, String> {
+    let path = shot_path()?;
+    let file = std::fs::File::create(&path).map_err(|error| error.to_string())?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
+    writer
+        .write_image_data(rgba)
+        .map_err(|error| error.to_string())?;
+    writer.finish().map_err(|error| error.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+#[path = "tests/capture_files.rs"]
+mod tests;
