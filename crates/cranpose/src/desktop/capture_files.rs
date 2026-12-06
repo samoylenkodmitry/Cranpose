@@ -21,8 +21,10 @@ pub(crate) fn shot_path() -> Result<PathBuf, String> {
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) fn write_bgrx_png(width: u32, height: u32, bgrx: &[u8]) -> Result<String, String> {
     let rgba: Vec<u8> = bgrx
-        .chunks_exact(4)
-        .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], u8::MAX])
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|[blue, green, red, _]| [*red, *green, *blue, u8::MAX])
         .collect();
     write_rgba_png(width, height, &rgba)
 }

@@ -34,14 +34,11 @@ fn shoot(region: Region) -> Result<String, String> {
     }
 }
 
-// The root window of the X server under `region`, which holds 32-bit pixels
-// in blue, green, red order on every server of a little-endian machine.
+// The root window of the X server under `region`, in 32-bit pixels of blue,
+// green and red when the server sends the least significant byte first.
 #[cfg(feature = "desktop-x11")]
 fn x11(region: Region) -> Result<String, String> {
-    use x11rb::{
-        connection::Connection,
-        protocol::xproto::{ConnectionExt, ImageFormat, ImageOrder},
-    };
+    use x11rb::{connection::Connection, protocol::xproto::ImageOrder};
 
     let (connection, screen) =
         x11rb::connect(None).map_err(|error| format!("no X server: {error}"))?;
@@ -49,30 +46,51 @@ fn x11(region: Region) -> Result<String, String> {
     if setup.image_byte_order != ImageOrder::LSB_FIRST {
         return Err("the X server sends pixels in an order this backend does not read".to_owned());
     }
-    let root = setup
+    let screen = setup
         .roots
         .get(screen)
-        .ok_or("the X server has no screen")?
-        .root;
+        .ok_or("the X server has no screen")?;
+    // The X server refuses a request one pixel past the root window.
+    let inside = region
+        .within(
+            u32::from(screen.width_in_pixels),
+            u32::from(screen.height_in_pixels),
+        )
+        .ok_or("the display lies outside the X screen")?;
+    let reply = root_image(&connection, screen.root, inside)?;
+    let four_bytes = setup
+        .pixmap_formats
+        .iter()
+        .any(|format| format.depth == reply.depth && format.bits_per_pixel == 32);
+    if !matches!(reply.depth, 24 | 32) || !four_bytes {
+        return Err(format!("the X screen has depth {}", reply.depth));
+    }
+    write_bgrx_png(inside.width, inside.height, &reply.data)
+}
+
+#[cfg(feature = "desktop-x11")]
+fn root_image(
+    connection: &impl x11rb::connection::Connection,
+    root: x11rb::protocol::xproto::Window,
+    inside: Region,
+) -> Result<x11rb::protocol::xproto::GetImageReply, String> {
+    use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
+
     let narrow = |value: i32| i16::try_from(value).map_err(|error| error.to_string());
     let short = |value: u32| u16::try_from(value).map_err(|error| error.to_string());
-    let reply = connection
+    connection
         .get_image(
             ImageFormat::Z_PIXMAP,
             root,
-            narrow(region.x)?,
-            narrow(region.y)?,
-            short(region.width)?,
-            short(region.height)?,
+            narrow(inside.x)?,
+            narrow(inside.y)?,
+            short(inside.width)?,
+            short(inside.height)?,
             u32::MAX,
         )
         .map_err(|error| error.to_string())?
         .reply()
-        .map_err(|error| format!("the X server gave no picture: {error}"))?;
-    if !matches!(reply.depth, 24 | 32) {
-        return Err(format!("the X screen has depth {}", reply.depth));
-    }
-    write_bgrx_png(region.width, region.height, &reply.data)
+        .map_err(|error| format!("the X server gave no picture: {error}"))
 }
 
 // Asks the desktop portal for a screenshot of the whole desktop and keeps
@@ -84,7 +102,6 @@ fn portal(region: Region) -> Result<String, String> {
         zvariant::{OwnedObjectPath, OwnedValue, Value},
     };
 
-    let fail = |what: &str| move |error: zbus::Error| format!("{what}: {error}");
     let connection = Connection::session().map_err(fail("no session bus"))?;
     static REQUESTS: AtomicU32 = AtomicU32::new(0);
     let token = format!(
@@ -148,6 +165,10 @@ fn portal(region: Region) -> Result<String, String> {
     shot
 }
 
+fn fail(what: &'static str) -> impl Fn(zbus::Error) -> String {
+    move |error| format!("{what}: {error}")
+}
+
 // The part of the PNG at `path` under `region`, written as a new shot.
 fn crop_png(path: &std::path::Path, region: Region) -> Result<String, String> {
     let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
@@ -168,20 +189,21 @@ fn crop_png(path: &std::path::Path, region: Region) -> Result<String, String> {
         png::ColorType::Rgb => 3,
         other => return Err(format!("the screenshot has {other:?} pixels")),
     };
-    let left = u32::try_from(region.x).unwrap_or(0).min(frame.width);
-    let top = u32::try_from(region.y).unwrap_or(0).min(frame.height);
-    let width = region.width.min(frame.width - left);
-    let height = region.height.min(frame.height - top);
+    let inside = region
+        .within(frame.width, frame.height)
+        .ok_or("the display lies outside the screenshot")?;
+    let (left, width) = (inside.x.unsigned_abs() as usize, inside.width as usize);
+    let top = inside.y.unsigned_abs();
     let stride = frame.line_size;
-    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
-    for row in top..top + height {
-        let start = row as usize * stride + left as usize * channels;
-        let line = &pixels[start..start + width as usize * channels];
+    let mut rgba = Vec::with_capacity(width * inside.height as usize * 4);
+    for row in top..top + inside.height {
+        let start = row as usize * stride + left * channels;
+        let line = &pixels[start..start + width * channels];
         for pixel in line.chunks_exact(channels) {
             rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
         }
     }
-    write_rgba_png(width, height, &rgba)
+    write_rgba_png(inside.width, inside.height, &rgba)
 }
 
 #[cfg(test)]

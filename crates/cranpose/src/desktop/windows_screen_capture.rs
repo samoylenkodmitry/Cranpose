@@ -30,40 +30,51 @@ fn shoot(region: Region) -> Result<String, String> {
             return Err("no device context for the screen".to_owned());
         }
         let memory = CreateCompatibleDC(screen);
-        let bitmap = CreateCompatibleBitmap(screen, width, height);
-        let previous = SelectObject(memory, bitmap);
-        let blitted = BitBlt(
-            memory,
-            0,
-            0,
-            width,
-            height,
-            screen,
-            region.x,
-            region.y,
-            SRCCOPY | CAPTUREBLT,
-        );
-        let mut info: BITMAPINFO = std::mem::zeroed();
-        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-        info.bmiHeader.biWidth = width;
-        info.bmiHeader.biHeight = -height;
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        info.bmiHeader.biCompression = BI_RGB;
-        let lines = GetDIBits(
-            memory,
-            bitmap,
-            0,
-            region.height,
-            bgra.as_mut_ptr().cast(),
-            &mut info,
-            DIB_RGB_COLORS,
-        );
-        SelectObject(memory, previous);
-        DeleteObject(bitmap);
-        DeleteDC(memory);
+        let bitmap = if memory.is_null() {
+            std::ptr::null_mut()
+        } else {
+            CreateCompatibleBitmap(screen, width, height)
+        };
+        let mut lines = 0;
+        if !bitmap.is_null() {
+            let previous = SelectObject(memory, bitmap);
+            let blitted = BitBlt(
+                memory,
+                0,
+                0,
+                width,
+                height,
+                screen,
+                region.x,
+                region.y,
+                SRCCOPY | CAPTUREBLT,
+            );
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = width;
+            info.bmiHeader.biHeight = -height;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            SelectObject(memory, previous);
+            if blitted != 0 {
+                lines = GetDIBits(
+                    memory,
+                    bitmap,
+                    0,
+                    region.height,
+                    bgra.as_mut_ptr().cast(),
+                    &mut info,
+                    DIB_RGB_COLORS,
+                );
+            }
+            DeleteObject(bitmap);
+        }
+        if !memory.is_null() {
+            DeleteDC(memory);
+        }
         ReleaseDC(std::ptr::null_mut(), screen);
-        blitted != 0 && lines == height
+        lines == height
     };
     if !copied {
         return Err("the screen could not be copied".to_owned());

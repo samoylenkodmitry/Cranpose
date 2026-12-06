@@ -19,6 +19,24 @@ pub(crate) struct Region {
     pub(crate) height: u32,
 }
 
+impl Region {
+    // The part of the region inside a picture of `width` by `height` pixels
+    // whose origin is the desktop's. A display's region comes from rounded
+    // logical sizes and can reach a pixel past the picture.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn within(self, width: u32, height: u32) -> Option<Self> {
+        let left = self.x.clamp(0, i32::try_from(width).ok()?);
+        let top = self.y.clamp(0, i32::try_from(height).ok()?);
+        let inside = Self {
+            x: left,
+            y: top,
+            width: self.width.min(width - left.unsigned_abs()),
+            height: self.height.min(height - top.unsigned_abs()),
+        };
+        (inside.width > 0 && inside.height > 0).then_some(inside)
+    }
+}
+
 // A backend whose `shoot` writes the screenshot of a region and returns its
 // path. It takes one screenshot at a time and records no video.
 struct ThreadedScreenCapture {
