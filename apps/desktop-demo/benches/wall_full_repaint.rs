@@ -9,6 +9,8 @@
 )]
 
 use std::{
+    cell::Cell,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -19,6 +21,7 @@ use cranpose_core::location_key;
 use cranpose_render_wgpu::{
     optional_device_features, FrameDamage, GpuTarget, RenderStatsSnapshot, WgpuRenderer,
 };
+use cranpose_ui::text::{SpanStyle, TextUnit};
 use cranpose_ui_graphics::{Brush, Color, CornerRadii, Rect, Stroke};
 use perf_compare::{
     GauntletLoad, GauntletScreen, PatchworkLoad, PatchworkScreen, WallLoad, WallScreen,
@@ -30,6 +33,7 @@ enum Screen {
     Gauntlet,
     Patchwork,
     NonPlain,
+    LongText,
 }
 
 impl Screen {
@@ -42,8 +46,9 @@ impl Screen {
             "gauntlet" => Self::Gauntlet,
             "patchwork" => Self::Patchwork,
             "non-plain" => Self::NonPlain,
+            "long-text" => Self::LongText,
             other => panic!(
-                "unknown --screen={other} (expected wall, gauntlet, patchwork, or non-plain)"
+                "unknown --screen={other} (expected wall, gauntlet, patchwork, non-plain, or long-text)"
             ),
         }
     }
@@ -54,6 +59,7 @@ impl Screen {
             Self::Gauntlet => "gauntlet",
             Self::Patchwork => "patchwork",
             Self::NonPlain => "non-plain",
+            Self::LongText => "long-text",
         }
     }
 }
@@ -75,6 +81,8 @@ const TIER20_REPAINT_MAX_UPLOAD_BYTES: u64 = 64 * 1024;
 const TIER20_SAME_GRID_RESIZE_MAX_UPLOAD_BYTES: u64 = 64 * 1024;
 const TIER20_ADD_ROWS_RESIZE_MAX_UPLOAD_BYTES: u64 = 4 * 1024 * 1024;
 const TIER20_MAX_DRAW_CALLS: u32 = 96;
+const LONG_TEXT_REPAINT_MAX_UPLOAD_BYTES: u64 = 64 * 1024;
+const LONG_TEXT_REPAINT_MAX_DRAW_CALLS: u32 = 32;
 
 const FACES: [&[u8]; 3] = [
     include_bytes!("../../../benchmarks/compose-vs-cranpose/fonts/Roboto-Regular.ttf"),
@@ -348,6 +356,124 @@ fn NonPlainScreen(tier: usize) {
     );
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LongTextState {
+    tick: MutableState<u32>,
+    alt_bg: MutableState<bool>,
+}
+
+fn long_text_style() -> TextStyle {
+    TextStyle {
+        span_style: SpanStyle {
+            font_size: TextUnit::Sp(7.0),
+            color: Some(Color::from_rgb_u8(232, 236, 244)),
+            ..Default::default()
+        },
+        ..TextStyle::default()
+    }
+}
+
+#[composable]
+fn LongTextHeader(tick: MutableState<u32>) {
+    let shift = u8::try_from((tick.get() % 5) * 12).unwrap_or(0);
+    Box(
+        Modifier::empty()
+            .size_points(64.0, 6.0)
+            .background(Color::from_rgb_u8(60 + shift, 140, 210)),
+        BoxSpec::default(),
+        || {},
+    );
+}
+
+#[composable]
+fn LongTextRows(tier: usize, alt_bg: MutableState<bool>) {
+    // Amplifies retained-span handling of 64+ glyph text runs: 2 columns of
+    // (tier * 4) rows, each row holding a solid cell and a ~96-glyph label
+    // (above RETAINED_TEXT_GLYPH_RUN_MIN_QUADS = 64) strictly inside the
+    // viewport so the rows form a retainable flat-subtree span.
+    let rows = (tier * 4).clamp(32, 100);
+    let row_h = ((LOGICAL_HEIGHT - 20) as f32 / rows as f32)
+        .floor()
+        .max(8.0);
+    let col_w = ((LOGICAL_WIDTH - 16) as f32 / 2.0).floor();
+    let alt = alt_bg.get();
+    Column(Modifier::empty(), ColumnSpec::default(), move || {
+        for row in 0..rows {
+            Row(
+                Modifier::empty().width(col_w * 2.0).height(row_h),
+                RowSpec::default(),
+                move || {
+                    for col in 0..2usize {
+                        let base = if row == 0 && col == 0 && alt { 48 } else { 28 };
+                        let tone = u8::try_from(((row * 7 + col * 19) & 0x1f) + base).unwrap_or(28);
+                        Box(
+                            Modifier::empty()
+                                .size_points(col_w, row_h)
+                                .background(Color::from_rgb_u8(tone, tone + 6, tone + 14)),
+                            BoxSpec::default(),
+                            move || {
+                                Text(
+                                    format!(
+                                        "R{row:03}C{col}:ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\
+                                         abcdefghijklmnopqrstuvwxyz0123456789RetainedLongTextRun"
+                                    ),
+                                    Modifier::empty(),
+                                    long_text_style(),
+                                );
+                            },
+                        );
+                    }
+                },
+            );
+        }
+    });
+}
+
+#[composable]
+fn LongTextScreen(tier: usize, slot: Rc<Cell<Option<LongTextState>>>) {
+    let state = remember(|| LongTextState {
+        tick: mutableStateOf(0u32),
+        alt_bg: mutableStateOf(false),
+    })
+    .with(|s| *s);
+    slot.set(Some(state));
+    Column(
+        Modifier::empty()
+            .fill_max_size()
+            .background(Color::from_rgb_u8(20, 22, 28))
+            .padding(4.0),
+        ColumnSpec::default(),
+        move || {
+            LongTextHeader(state.tick);
+            LongTextRows(tier, state.alt_bg);
+        },
+    );
+}
+
+#[inline(never)]
+fn measure_long_text_repaints(
+    shell: &mut AppShell<WgpuRenderer>,
+    target: &Target,
+    tier: usize,
+    frames: usize,
+) -> (u64, u32) {
+    let mut max_upload = 0u64;
+    let mut max_draws = 0u32;
+    for index in 0..frames {
+        let (ms, stats) = render_full(shell, target);
+        max_upload = max_upload.max(stats.upload_bytes);
+        max_draws = max_draws.max(stats.draw_calls);
+        report(
+            Screen::LongText,
+            &format!("repaint_{index}"),
+            tier,
+            ms,
+            &stats,
+        );
+    }
+    (max_upload, max_draws)
+}
+
 #[inline(never)]
 fn measure_steady_repaints(
     shell: &mut AppShell<WgpuRenderer>,
@@ -438,10 +564,64 @@ fn measure_wide_resizes(
     }
 }
 
+fn run_long_text_screen(
+    shell: &mut AppShell<WgpuRenderer>,
+    target: &Target,
+    state: LongTextState,
+    tier: usize,
+    frames: usize,
+    no_assert: bool,
+) {
+    let warmup = arg_or("warmup", 2).max(2);
+    // Flip one row's background after frame 0 warms `glyph_run_cache` with
+    // 64+ glyph entries, then advance only the header tick so the untouched
+    // rows re-enter retained compilation with warm long-text cache hits.
+    state.alt_bg.set(true);
+    render_full(shell, target);
+    state.tick.set(1);
+    for _ in 1..warmup {
+        render_full(shell, target);
+    }
+    let (max_upload, max_draws) = measure_long_text_repaints(shell, target, tier, frames);
+    if tier == DEFAULT_TIER && !no_assert {
+        assert!(
+            max_upload <= LONG_TEXT_REPAINT_MAX_UPLOAD_BYTES,
+            "long-text steady full repaint upload {max_upload} exceeded budget {LONG_TEXT_REPAINT_MAX_UPLOAD_BYTES}",
+        );
+        assert!(
+            max_draws <= LONG_TEXT_REPAINT_MAX_DRAW_CALLS,
+            "long-text steady full repaint draws {max_draws} exceeded budget {LONG_TEXT_REPAINT_MAX_DRAW_CALLS}",
+        );
+    }
+}
+
+fn run_non_plain_screen(
+    shell: &mut AppShell<WgpuRenderer>,
+    device: &wgpu::Device,
+    target: Target,
+    phys: (u32, u32),
+    tier: usize,
+    frames: usize,
+) {
+    let warmup = arg_or("warmup", 2);
+    let targets_count = arg_or("targets", 6);
+    let resizes_count = arg_or("resizes", 6);
+    let wide_resizes_count = arg_or("wide-resizes", 6);
+    let pair = [target, Target::create(device, phys)];
+    for index in 0..warmup {
+        render_full(shell, &pair[index & 1]);
+    }
+    measure_steady_repaints(shell, &pair, tier, frames);
+    measure_repeated_targets(shell, device, phys, tier, targets_count);
+    measure_repeated_resizes(shell, device, tier, resizes_count);
+    measure_wide_resizes(shell, device, tier, wide_resizes_count);
+}
+
 fn main() {
     let screen = Screen::from_args();
     let tier = arg_or("tier", DEFAULT_TIER);
     let frames = arg_or("frames", DEFAULT_FRAMES).max(1);
+    let no_assert = std::env::args().any(|arg| arg == "--no-assert");
     let Some((adapter, device, queue)) = create_headless_device() else {
         eprintln!("skipping wall_full_repaint: no wgpu adapter available");
         return;
@@ -456,6 +636,8 @@ fn main() {
         queue,
         wgpu::TextureFormat::Rgba8Unorm,
     ));
+    let long_text_slot = Rc::new(Cell::new(None::<LongTextState>));
+    let long_text_capture = Rc::clone(&long_text_slot);
     let mut shell = AppShell::new_with_size_and_density(
         renderer,
         location_key(file!(), line!(), column!()),
@@ -464,6 +646,7 @@ fn main() {
             Screen::Gauntlet => GauntletScreen(GauntletLoad { tier, freeze: 0 }),
             Screen::Patchwork => PatchworkScreen(PatchworkLoad { tier, freeze: 0 }),
             Screen::NonPlain => NonPlainScreen(tier),
+            Screen::LongText => LongTextScreen(tier, Rc::clone(&long_text_capture)),
         },
         (phys_w, phys_h),
         (LOGICAL_WIDTH as f32, LOGICAL_HEIGHT as f32),
@@ -474,19 +657,14 @@ fn main() {
     let (frame0_ms, frame0_stats) = render_full(&mut shell, &target);
     report(screen, "frame0", tier, frame0_ms, &frame0_stats);
 
+    if screen == Screen::LongText {
+        let state = long_text_slot.get().expect("long-text state initialized");
+        run_long_text_screen(&mut shell, &target, state, tier, frames, no_assert);
+        return;
+    }
+
     if screen == Screen::NonPlain {
-        let warmup = arg_or("warmup", 2);
-        let targets_count = arg_or("targets", 6);
-        let resizes_count = arg_or("resizes", 6);
-        let wide_resizes_count = arg_or("wide-resizes", 6);
-        let pair = [target, Target::create(&device, (phys_w, phys_h))];
-        for index in 0..warmup {
-            render_full(&mut shell, &pair[index & 1]);
-        }
-        measure_steady_repaints(&mut shell, &pair, tier, frames);
-        measure_repeated_targets(&mut shell, &device, (phys_w, phys_h), tier, targets_count);
-        measure_repeated_resizes(&mut shell, &device, tier, resizes_count);
-        measure_wide_resizes(&mut shell, &device, tier, wide_resizes_count);
+        run_non_plain_screen(&mut shell, &device, target, (phys_w, phys_h), tier, frames);
         return;
     }
 
@@ -529,7 +707,7 @@ fn main() {
         &add_rows_stats,
     );
 
-    if tier == DEFAULT_TIER {
+    if tier == DEFAULT_TIER && !no_assert {
         assert_wall_tier20_budgets(
             &frame0_stats,
             steady_max_upload,

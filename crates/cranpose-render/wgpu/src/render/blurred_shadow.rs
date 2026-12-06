@@ -56,7 +56,7 @@ impl GpuRenderer {
         let content = key.map_or(SourceContent::Transient, |key| {
             SourceContent::retained(&key)
         });
-        if let Some((target, pixels)) = key.and_then(|key| self.shadow_surfaces.get(&key, owner)) {
+        if let Some((target, pixels)) = key.and_then(|key| self.cached_shadow(&key, owner)) {
             if pixels.is_interim() {
                 let area = u64::from(target.width) * u64::from(target.height);
                 self.pipelines
@@ -106,13 +106,8 @@ impl GpuRenderer {
                 shadow.clip,
             );
         }
-        if let Some(replaced) = self
-            .shadow_surfaces
-            .insert(key, Rc::clone(&source), owner, pixels)
-            && let Ok(target) = Rc::try_unwrap(replaced)
-        {
-            self.defer_offscreen_release(target);
-        }
+        self.frame_txn
+            .stage_shadow_insert(key, Rc::clone(&source), owner, pixels);
         Some((source, false, content))
     }
 

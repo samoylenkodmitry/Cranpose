@@ -60,6 +60,7 @@ pub(crate) struct TextResources {
     spare_entries: RcSlicePool<GlyphAtlasEntry>,
     glyph_runs_collected: usize,
     item_cache: TextItemCache,
+    pub(crate) in_retained_span: bool,
 }
 
 impl TextResources {
@@ -85,6 +86,7 @@ impl TextResources {
             spare_entries: RcSlicePool::default(),
             glyph_runs_collected: 0,
             item_cache: TextItemCache::default(),
+            in_retained_span: false,
         }
     }
 
@@ -630,7 +632,7 @@ impl TextResources {
         glyph_cmds: &mut Vec<GlyphDrawCmd>,
         upload: &mut FrameUploads<'_>,
     ) -> bool {
-        if !text_and_logical.0.text.static_motion() {
+        if !text_and_logical.0.text.static_motion() || text_and_logical.0.text.gradient() {
             return false;
         }
         self.item_cache.sync_atlas(self.glyph_atlas.generation());
@@ -704,32 +706,28 @@ impl TextResources {
         glyph_cmds: &mut Vec<GlyphDrawCmd>,
         upload: &mut FrameUploads<'_>,
     ) -> bool {
-        let TextGlyphRunDraw {
-            text_draw,
-            logical_rect,
-            raster_rect,
-            run_key,
-            run,
-        } = draw;
         // The glyphs draw only in their reach, which the text's damage covers.
-        let Some(scissor) = text_draw_scissor(text_draw, raster_rect, root_scale, viewport) else {
+        let Some(scissor) =
+            text_draw_scissor(draw.text_draw, draw.raster_rect, root_scale, viewport)
+        else {
             return true;
         };
         // A retained run's quads are uploaded whole: under a turn only the
         // shared path cuts them to a clip.
-        let clip_needs_cut = !viewport.transform.is_identity() && text_draw.clip.is_some();
-        if let Some(entries) = run.entries.as_ref()
+        let clip_needs_cut = !viewport.transform.is_identity() && draw.text_draw.clip.is_some();
+        if let Some(entries) = draw.run.entries.as_ref()
             && entries.len() >= RETAINED_TEXT_GLYPH_RUN_MIN_QUADS
+            && !self.in_retained_span
             && !clip_needs_cut
             && self.emit_retained_text_glyph_run_if_ready(
-                run_key,
+                draw.run_key,
                 GlyphRunQuads {
-                    glyphs: &run.glyphs,
+                    glyphs: &draw.run.glyphs,
                     entries,
                     texel: self.glyph_atlas.texel(),
-                    bounds: run.bounds,
+                    bounds: draw.run.bounds,
                 },
-                (viewport, raster_rect),
+                (viewport, draw.raster_rect),
                 scissor,
                 glyph_cmds,
                 upload,
@@ -738,12 +736,12 @@ impl TextResources {
             return true;
         }
 
-        let (entries, entries_cached) = match run.entries {
+        let (entries, entries_cached) = match draw.run.entries {
             Some(entries) => (entries, true),
             None => {
                 let Ok(entries) = self.prepare_text_glyph_entries(
-                    run_key,
-                    run.cached.then_some(&run.glyphs),
+                    draw.run_key,
+                    draw.run.cached.then_some(&draw.run.glyphs),
                     collected_run,
                     generated_entries,
                     upload,
@@ -754,13 +752,13 @@ impl TextResources {
             }
         };
         let quads = GlyphRunQuads {
-            glyphs: &run.glyphs,
+            glyphs: &draw.run.glyphs,
             entries: &entries,
             texel: self.glyph_atlas.texel(),
-            bounds: run.bounds,
+            bounds: draw.run.bounds,
         };
         self.emit_and_cache_shared_run(
-            (text_draw, logical_rect, raster_rect, scissor),
+            (draw.text_draw, draw.logical_rect, draw.raster_rect, scissor),
             quads,
             (viewport, root_scale),
             GlyphEmitOut {

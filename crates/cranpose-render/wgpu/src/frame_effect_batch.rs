@@ -407,7 +407,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             (node_id, NodeGate::Effect),
             key,
             AdmissionGate::copied,
-            &mut self.renderer.layer_cache,
+            &mut self.renderer.frame_txn,
         );
         (admits && self.renderer.layer_cache.fits(width, height)).then_some((node_id, key))
     }
@@ -890,13 +890,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         };
         if spec.storage == EffectAtlasStorage::KeptInPlace {
             let transient = self.transient_descriptor(spec.atlas);
-            if self.renderer.layer_cache.insert(
+            if self.renderer.stage_layer_insert(
                 key,
                 Retained::surface_in(Rc::clone(spec.atlas), region, pixels),
                 transient,
-            ) && let Some(gate) = self.renderer.gates.node(node_id, NodeGate::Effect)
-            {
-                gate.admitted();
+            ) {
+                self.renderer
+                    .frame_txn
+                    .stage_node_admission(node_id, NodeGate::Effect);
             }
             return in_atlas;
         }
@@ -914,13 +915,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             dest_origin: [0, 0],
             size: [spec.size.0, spec.size.1],
         });
-        if self.renderer.layer_cache.insert(
+        if self.renderer.stage_layer_insert(
             key,
             Retained::surface(Rc::clone(&retained), pixels),
             None,
-        ) && let Some(gate) = self.renderer.gates.node(node_id, NodeGate::Effect)
-        {
-            gate.admitted();
+        ) {
+            self.renderer
+                .frame_txn
+                .stage_node_admission(node_id, NodeGate::Effect);
         }
         (
             CompositeSource {

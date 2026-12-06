@@ -29,6 +29,7 @@ pub(super) struct RetainedShapesBatch {
 pub(super) struct RetainedGlyphsBatch {
     pub(super) source: RetainedSource,
     pub(super) draws: std::ops::Range<usize>,
+    pub(super) cmds: std::ops::Range<usize>,
     pub(super) uniform_slot: usize,
     pub(super) scissor: Option<(u32, u32, u32, u32)>,
 }

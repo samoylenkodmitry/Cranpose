@@ -20,7 +20,7 @@ use crate::{
     draw_pass::{RunCalls, TrackedPass},
     effect_renderer::EffectRenderer,
     fixed_pipeline::{FixedPipeline, FixedPipelineJob},
-    frame::{FrameExecutor, Held, ImageContent, Repaint, StageSideScratch},
+    frame::{Held, ImageContent, Repaint, StageSideScratch},
     frame_graph::{
         BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, UploadAllocatorSpec,
         UploadMode, WgpuFrameGraph, WgpuFrameGraphExecutor,
@@ -470,17 +470,6 @@ fn surface_is_direct_root(
         && (texture.width(), texture.height()) == viewport
 }
 
-// What a frame draws into its page: root and overlay scenes, whole or partial.
-#[derive(Clone, Copy)]
-struct FrameDraw<'a> {
-    root: &'a LayerScene,
-    overlay: Option<&'a LayerScene>,
-    root_scale: f32,
-    clear: wgpu::Color,
-    repaint: &'a Repaint,
-    scene_motion: crate::frame_packet::SceneMotion,
-}
-
 #[derive(Clone, Copy)]
 enum OutputMode {
     Display,
@@ -547,6 +536,7 @@ pub(crate) struct GpuRenderer {
     deferred_offscreen_releases: Vec<OffscreenTarget>,
     pub(crate) effect_renderer: EffectRenderer,
     pub(crate) layer_cache: LayerCache,
+    pub(crate) frame_txn: frame_txn::FrameCacheTxn,
     pub(crate) ablation: Ablation,
     pub(crate) ablation_frames: u32,
     pub(crate) nesting_overflow_reported: bool,
@@ -593,6 +583,30 @@ fn create_viewport_uniform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayou
     })
 }
 
+fn create_image_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Image Texture Bind Group Layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    multisampled: false,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    })
+}
+
 #[expect(clippy::multiple_inherent_impl, reason = "draw passes in draw_pass")]
 impl GpuRenderer {
     pub(crate) fn new(init: crate::gpu_target::GpuRendererInit) -> Self {
@@ -610,28 +624,7 @@ impl GpuRenderer {
             copy_free,
         );
         let uniform_bind_group_layout = create_viewport_uniform_layout(&device);
-        let image_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Image Texture Bind Group Layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            multisampled: false,
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
+        let image_bind_group_layout = create_image_bind_group_layout(&device);
         let image_nearest_sampler =
             device.create_sampler(&image_sampler_descriptor(ImageSampling::Nearest));
         let image_linear_sampler =
@@ -796,6 +789,7 @@ impl GpuRenderer {
             deferred_offscreen_releases: Vec::new(),
             effect_renderer,
             layer_cache: LayerCache::new(),
+            frame_txn: frame_txn::FrameCacheTxn::default(),
             ablation: Ablation::default(),
             ablation_frames: 0,
             nesting_overflow_reported: false,
@@ -814,9 +808,9 @@ impl GpuRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         renderer.warm_first_screen(&records, first_screen_pipelines);
         renderer.warm_requested_shaders();
-        let ready_ms = instant_ms(construction_started, Instant::now());
         log::info!(
-            "[gpu-init] {adapter_backend:?} renderer ready in {ready_ms:.1} ms (effects {effects_ms:.1} ms)"
+            "[gpu-init] {adapter_backend:?} renderer ready in {:.1} ms (effects {effects_ms:.1} ms)",
+            instant_ms(construction_started, Instant::now()),
         );
         renderer
     }
@@ -1229,15 +1223,16 @@ impl GpuRenderer {
             })
         });
         let output = frame_root.output(output_view, screenshot_bind_group.as_ref());
-        let submitted = self.render_graph(submit, root, packet, repaint, returns, output);
-        if self.retained_miss {
-            self.abort_retained_miss(plan, frame_root, submit, returns);
-            return Ok(());
-        }
+        let outcome = self.render_graph(submit, root, packet, repaint, returns, output);
         #[cfg(not(target_arch = "wasm32"))]
-        self.effect_renderer
-            .compiler()
-            .spread_demand(thread_builds() == builds_before);
+        if matches!(
+            outcome,
+            Ok(FrameGraphSubmit::Submitted | FrameGraphSubmit::Empty)
+        ) {
+            self.effect_renderer
+                .compiler()
+                .spread_demand(thread_builds() == builds_before);
+        }
         if let Some(composition) = frame_root.into_composition() {
             self.composition_target = Some(composition);
         }
@@ -1245,15 +1240,9 @@ impl GpuRenderer {
         if self.effect_renderer.take_skipped_draw() {
             self.pipelines.note_skipped_composite(&self.frame_stats);
         }
-        self.flush_deferred_offscreen_releases(&mut submit.executor);
         self.pass_scratch.glyph_instances.end_frame();
-
-        self.record_pool_sizes(&submit.executor);
-        self.effect_renderer
-            .merge_and_reset_debug_counters(&self.frame_stats);
-        returns.held = self.keep_window(plan, &submitted, stand_ins_at_start);
-        self.end_retained_frame(scope, returns);
-        let result = submitted.map(drop);
+        let result =
+            self.finish_render_outcome(outcome, plan, scope, stand_ins_at_start, submit, returns);
         submit.executor.reset_upload_allocators();
         self.close_frame_stats(submit);
         let after_stats = Instant::now();
@@ -1264,10 +1253,52 @@ impl GpuRenderer {
                 instant_ms(after_graph, after_stats),
             );
         }
-        if result.is_ok() {
-            returns.outcome = PresentOutcome::Presented;
-        }
         result
+    }
+
+    fn finish_render_outcome(
+        &mut self,
+        outcome: Result<FrameGraphSubmit, String>,
+        plan: Option<damage_plan::FrameDamagePlan>,
+        scope: crate::retained_pass::FrameScope,
+        stand_ins_at_start: crate::frame::StandInMark,
+        submit: &mut FrameSubmit,
+        returns: &mut RenderReturns,
+    ) -> Result<(), String> {
+        match outcome {
+            Ok(FrameGraphSubmit::RetainedMiss) => {
+                if let Some(plan) = plan {
+                    plan.recycle(&mut self.damage.pool);
+                }
+                self.flush_unsubmitted_releases(&mut submit.executor);
+                returns.target = None;
+                returns.held = None;
+                returns.outcome = PresentOutcome::Cancelled(CancelReason::NeedsWhole);
+                returns.retained_recompile = true;
+                returns.retained_catalog = self.retained_chunks.take_catalog_update();
+                Ok(())
+            }
+            Ok(FrameGraphSubmit::Submitted | FrameGraphSubmit::Empty) => {
+                let submitted = matches!(outcome, Ok(FrameGraphSubmit::Submitted));
+                self.flush_deferred_offscreen_releases(&mut submit.executor);
+                self.record_pool_sizes(&submit.executor);
+                self.effect_renderer
+                    .merge_and_reset_debug_counters(&self.frame_stats);
+                returns.held = self.keep_window(plan, Some(submitted), stand_ins_at_start);
+                self.end_retained_frame(scope, returns);
+                returns.outcome = PresentOutcome::Presented;
+                Ok(())
+            }
+            Err(error) => {
+                self.flush_unsubmitted_releases(&mut submit.executor);
+                self.record_pool_sizes(&submit.executor);
+                self.effect_renderer
+                    .merge_and_reset_debug_counters(&self.frame_stats);
+                returns.held = self.keep_window(plan, None, stand_ins_at_start);
+                returns.retained_catalog = self.retained_chunks.take_catalog_update();
+                Err(error)
+            }
+        }
     }
 
     fn begin_frame_state(
@@ -1524,153 +1555,6 @@ impl GpuRenderer {
         self.run_store.recall();
     }
 
-    /// Records and submits the frame: whether it submitted anything.
-    fn render_graph(
-        &mut self,
-        submit: &mut FrameSubmit,
-        root_target: &Rc<OffscreenTarget>,
-        packet: FramePacket,
-        repaint: &Repaint,
-        returns: &mut RenderReturns,
-        output: OutputStep<'_>,
-    ) -> Result<bool, String> {
-        #[cfg(target_arch = "wasm32")]
-        let graph_start = Instant::now();
-        let scene_motion =
-            packet.scene_motion(self.drawn_scene_update.replace(packet.scene_update));
-        let clear = packet.clear_color();
-        let FramePacket {
-            root,
-            overlay,
-            root_scale,
-            culled,
-            ..
-        } = packet;
-        returns.recycled_culled = culled.and_then(crate::frame::SharedRects::into_arc);
-        let page = Rc::clone(root_target);
-        let draw = FrameDraw {
-            root: &root,
-            overlay: overlay.as_deref(),
-            root_scale,
-            clear,
-            repaint,
-            scene_motion,
-        };
-
-        #[cfg(not(target_arch = "wasm32"))]
-        let (result, submitted) = self.execute_frame_graph(submit, draw, &page, output);
-
-        #[cfg(target_arch = "wasm32")]
-        let (result, submitted) = {
-            let (result, execution) = {
-                let mut frame_encoder = submit.begin(Some("Renderer Frame Encoder"));
-                let initial_pass_count = frame_encoder.recorded_pass_count();
-                let result = self.encode_frame(&mut frame_encoder, draw, Rc::clone(&page), output);
-                let execution =
-                    if result.is_ok() && frame_encoder.recorded_pass_count() > initial_pass_count {
-                        Some(frame_encoder.finish())
-                    } else {
-                        None
-                    };
-                let result = if self.retained_miss { Ok(()) } else { result };
-                (result, execution)
-            };
-            let after_execute = Instant::now();
-            if let Some(total_ms) = should_log_wgpu_render_stage(graph_start, after_execute) {
-                log::warn!("[wgpu-render-stage:graph] total_ms={total_ms:.2}",);
-            }
-            if let Some(execution) = &execution {
-                self.frame_stats.record_command_stats(execution.stats);
-                self.pipelines.compiler.watch_paced_landing(&self.queue);
-            } else {
-                self.pipelines
-                    .compiler
-                    .watch_paced_landing_unsubmitted(&self.device, &self.queue);
-            }
-            (result, execution.is_some())
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        if submitted {
-            self.pipelines.recorder.note_frame_drawn();
-            self.effect_renderer.warm_after_first_frame();
-            if let Some(records) = self.pipelines.recent_after_update.take() {
-                self.warm_recent(&records);
-            }
-        }
-        if !submitted {
-            self.drop_unsubmitted_frame();
-        }
-        returns.scene = Some(FrameSceneStorage { root, overlay });
-        result.map(|()| submitted)
-    }
-
-    /// Records and submits the frame through the frame graph: whether it
-    /// recorded without error, and whether it submitted anything.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn execute_frame_graph(
-        &mut self,
-        submit: &mut FrameSubmit,
-        draw: FrameDraw<'_>,
-        page: &Rc<OffscreenTarget>,
-        output: OutputStep<'_>,
-    ) -> (Result<(), String>, bool) {
-        let graph_start = Instant::now();
-        let mut frame_graph = WgpuFrameGraph::new(Some("Renderer Frame Graph"));
-        let surface = frame_graph.import_surface("renderer-surface");
-        frame_graph.add_fallible_recorded_command_pass(
-            Some("Renderer Frame Pass"),
-            &[],
-            &[surface],
-            |frame_encoder| self.encode_frame(frame_encoder, draw, Rc::clone(page), output),
-        );
-        let after_build = Instant::now();
-        let execution = submit.execute(frame_graph);
-        let after_execute = Instant::now();
-        self.recall_frame_uploads();
-        if let Some(total_ms) = should_log_wgpu_render_stage(graph_start, after_execute) {
-            log::warn!(
-                "[wgpu-render-stage:graph] total_ms={total_ms:.2} build_ms={:.2} execute_ms={:.2}",
-                instant_ms(graph_start, after_build),
-                instant_ms(after_build, after_execute),
-            );
-        }
-        if self.retained_miss {
-            return (Ok(()), false);
-        }
-        match execution {
-            Ok(execution) => {
-                if execution.stats.pass_count > 0 {
-                    self.frame_stats.record_command_stats(execution.stats);
-                }
-                (Ok(()), true)
-            }
-            Err(crate::frame_graph::FrameGraphError::NoDeclaredPasses) => (Ok(()), false),
-            Err(error) => (Err(error.to_string()), false),
-        }
-    }
-
-    /// Records the frame: the root and overlay layer scenes into the frame's
-    /// target, the output conversion when the target is not the presented
-    /// image, and the viewport uniforms the recorded passes claimed.
-    fn encode_frame<C: FrameCommandRecorder>(
-        &mut self,
-        recorder: &mut C,
-        draw: FrameDraw<'_>,
-        page: Rc<OffscreenTarget>,
-        output: OutputStep<'_>,
-    ) -> Result<(), String> {
-        let scene_motion = draw.scene_motion;
-        FrameExecutor::new(self, recorder).render_frame(
-            draw.root,
-            draw.overlay,
-            page,
-            draw.root_scale,
-            wgpu::LoadOp::Clear(draw.clear),
-            draw.repaint,
-        )?;
-        self.finish_encoded_frame(recorder, output, scene_motion)
-    }
-
     pub(crate) fn stage_frame_uploads(&mut self, recorder: &mut impl FrameCommandRecorder) {
         let mut upload = self.viewport_uniforms.stage_pending(&self.device, recorder);
         upload += self.run_store.stage_pending(&self.device, recorder);
@@ -1682,6 +1566,7 @@ impl GpuRenderer {
         self.frame_stats.record_command_stats(upload);
     }
     /// Whether `run` draws from retained buffers keyed by its command.
+    #[inline]
     pub(crate) fn run_is_stored(&self, run: &RunDraw) -> bool {
         self.run_store.is_stored(run)
     }
@@ -2354,6 +2239,7 @@ pub use pipeline_builds::{pipelines_created, pipelines_created_off_frame};
 pub(crate) use stage_telemetry::{instant_ms, should_log_wgpu_render_stage};
 pub(crate) use text_resources::TextResources;
 pub(crate) mod admission_gate;
+mod frame_txn;
 mod glyph_atlas;
 mod landings;
 mod renderer_pipelines;
@@ -2396,6 +2282,7 @@ use damage_plan::{admits, count_damage};
 use frame_history::FrameHistory;
 pub use frame_history::frames_presented;
 pub(crate) use frame_submit::FrameSubmit;
+use frame_uploads::FrameGraphSubmit;
 pub(crate) use frame_uploads::{DrawParts, FrameUploads};
 mod blurred_shadow;
 mod shadow_cache;

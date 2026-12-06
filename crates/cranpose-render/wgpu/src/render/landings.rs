@@ -66,7 +66,8 @@ impl GpuRenderer {
             count: self.pipelines.stand_ins.drawn()
                 + self.effect_renderer.skipped_draws()
                 + self.layer_cache.interim_reads()
-                + self.shadow_surfaces.interim_reads(),
+                + self.shadow_surfaces.interim_reads()
+                + self.frame_txn.interim_reads(),
             pipelines_len: self.pipelines.stand_ins.pending_len(),
             skipped_len: self.effect_renderer.skipped_pending_len(),
         }
@@ -91,10 +92,13 @@ impl GpuRenderer {
         }
     }
 
-    // Reads a cached layer and propagates any pending pipelines its interim
-    // pixels still wait on into this frame.
+    // Reads a cached layer (including entries staged by the current frame) and
+    // propagates any pending pipelines its interim pixels still wait on.
     pub(crate) fn cached_layer(&mut self, key: &LayerRasterCacheKey) -> Option<Retained> {
-        let retained = self.layer_cache.get(key)?;
+        let retained = match self.frame_txn.staged_layer(key) {
+            Some(staged) => staged?,
+            None => self.layer_cache.get(key)?,
+        };
         if retained.pixels.is_interim() {
             self.pipelines.note_interim_read(
                 &self.frame_stats,

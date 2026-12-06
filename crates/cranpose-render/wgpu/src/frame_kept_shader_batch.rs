@@ -389,7 +389,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let final_pixels = held.is_final();
         let (texture, kept_region) = if storage == EffectAtlasStorage::KeptInPlace {
             let transient = self.transient_descriptor(atlas);
-            self.renderer.layer_cache.insert(
+            self.renderer.stage_layer_insert(
                 fill.key,
                 Retained::surface_in(Rc::clone(atlas), region, held.clone()),
                 transient,
@@ -405,7 +405,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     dest_origin: [0, 0],
                     size: [width, height],
                 });
-                self.renderer.layer_cache.insert(
+                self.renderer.stage_layer_insert(
                     fill.key,
                     Retained::surface(Rc::clone(&standalone), held.clone()),
                     None,
@@ -413,7 +413,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 (standalone, None)
             } else {
                 let transient = self.transient_descriptor(atlas);
-                self.renderer.layer_cache.insert(
+                self.renderer.stage_layer_insert(
                     fill.key,
                     Retained::surface_in(Rc::clone(atlas), region, held.clone()),
                     transient,

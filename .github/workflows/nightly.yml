@@ -576,6 +576,8 @@ jobs:
         run: just bench-wall-full-repaint --tier=20 --frames=3
       - name: Non-plain full repaint churn, target creation, and resize benchmark
         run: just bench-wall-full-repaint --screen=non-plain --tier=20 --frames=6
+      - name: Long-text full repaint retained benchmark
+        run: just bench-wall-full-repaint --screen=long-text --tier=20 --frames=6
       - name: Video player steady-frame allocations and 100-swipe feed memory gate
         run: just test-player-memory
 

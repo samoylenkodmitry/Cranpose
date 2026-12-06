@@ -214,6 +214,11 @@ impl LayerCache {
         }
     }
 
+    #[inline]
+    pub(crate) fn contains(&self, key: &LayerRasterCacheKey) -> bool {
+        self.entries.peek(key).is_some()
+    }
+
     pub(crate) fn get(&mut self, key: &LayerRasterCacheKey) -> Option<Retained> {
         let frame = self.frame;
         let entry = self.entries.get_mut(key)?;
@@ -240,7 +245,19 @@ impl LayerCache {
         offscreen_byte_size(width, height) <= self.max_bytes
     }
 
+    #[cfg(test)]
     pub(crate) fn insert(
+        &mut self,
+        key: LayerRasterCacheKey,
+        retained: Retained,
+        transient: Option<FrameTextureDescriptor>,
+    ) -> bool {
+        self.commit_insert(key, retained, transient)
+    }
+
+    // Commits a frame-staged layer entry after GPU submission. Only
+    // `FrameCacheTxn::commit` calls this outside tests.
+    pub(crate) fn commit_insert(
         &mut self,
         key: LayerRasterCacheKey,
         retained: Retained,
@@ -321,7 +338,7 @@ impl LayerCache {
             .map(|(key, _)| *key)
             .collect();
         for key in stale {
-            self.remove(&key);
+            self.commit_remove(&key);
         }
         if self.idle_floor > 0 {
             while self.ledger.bytes > self.idle_floor {
@@ -370,7 +387,7 @@ impl LayerCache {
                 .map(|(key, _)| *key)
                 .collect();
             for key in leaving {
-                self.remove(&key);
+                self.commit_remove(&key);
             }
         }
     }
@@ -399,7 +416,7 @@ impl LayerCache {
             .map(|(key, _)| *key)
             .collect();
         for key in ready {
-            self.remove(&key);
+            self.commit_remove(&key);
         }
     }
 
@@ -407,7 +424,13 @@ impl LayerCache {
         self.interim_entries > 0
     }
 
+    #[cfg(test)]
     pub(crate) fn remove(&mut self, key: &LayerRasterCacheKey) {
+        self.commit_remove(key);
+    }
+
+    // Commits a frame-staged or end-of-frame layer removal.
+    pub(crate) fn commit_remove(&mut self, key: &LayerRasterCacheKey) {
         if let Some(entry) = self.entries.pop(key) {
             self.release(entry.retained);
         }

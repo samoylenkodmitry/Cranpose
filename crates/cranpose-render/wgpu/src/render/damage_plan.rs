@@ -611,7 +611,7 @@ impl GpuRenderer {
     pub(super) fn keep_window(
         &mut self,
         plan: Option<FrameDamagePlan>,
-        submitted: &Result<bool, String>,
+        submitted: Option<bool>,
         stand_ins_at_start: crate::frame::StandInMark,
     ) -> Option<HeldWindow> {
         let plan = plan?;
@@ -619,8 +619,8 @@ impl GpuRenderer {
             self.pipelines.await_landing_over_stand_ins();
         }
         let drawn = match submitted {
-            Ok(submitted) => *submitted || plan.repaint == Repaint::Nothing,
-            Err(_) => false,
+            Some(submitted) => submitted || plan.repaint == Repaint::Nothing,
+            None => false,
         };
         let drew_interim = self.stand_in_mark() != stand_ins_at_start;
         let stand_ins = if self.frame_stats.drew_stand_in() || drew_interim {
@@ -651,31 +651,6 @@ impl GpuRenderer {
             pool: &mut self.damage.pool,
         };
         plan.keep(held, keepers)
-    }
-
-    pub(super) fn abort_retained_miss(
-        &mut self,
-        plan: Option<FrameDamagePlan>,
-        frame_root: FrameRoot,
-        submit: &mut super::FrameSubmit,
-        returns: &mut RenderReturns,
-    ) {
-        if let Some(plan) = plan {
-            plan.recycle(&mut self.damage.pool);
-        }
-        if let Some(composition) = frame_root.into_composition() {
-            self.composition_target = Some(composition);
-        }
-        self.flush_deferred_offscreen_releases(&mut submit.executor);
-        self.pass_scratch.glyph_instances.end_frame();
-        returns.target = None;
-        returns.held = None;
-        returns.outcome = crate::frame_packet::PresentOutcome::Cancelled(CancelReason::NeedsWhole);
-        returns.retained_recompile = true;
-        returns.retained_catalog = self.retained_chunks.take_catalog_update();
-        self.retained_miss = false;
-        submit.executor.reset_upload_allocators();
-        self.close_frame_stats(submit);
     }
 
     /// Lets go of the copy of the last frame the renderer keeps for a

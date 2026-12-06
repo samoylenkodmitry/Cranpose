@@ -2889,16 +2889,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
     /// `color` the renderer keeps while the colour stays; each segment it
     /// goes into cuts it to a part of the page's window.
     fn window_fill(&mut self, color: wgpu::Color, window: DeviceRect) -> ResolvedComposite {
-        let source = match &self.renderer.window_fill {
-            Some((filled, source)) if *filled == color => Rc::clone(source),
-            _ => {
-                let source = Rc::new(self.renderer.acquire_retained_surface(1, 1));
-                self.renderer
-                    .clear_target(self.recorder, &source.view, wgpu::LoadOp::Clear(color));
-                self.renderer.window_fill = Some((color, Rc::clone(&source)));
-                source
-            }
-        };
+        let source = self.renderer.window_fill_source(self.recorder, color);
         ResolvedComposite {
             z_index: 0,
             source,
@@ -3008,7 +2999,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let admits = match self.renderer.gates.fills.entry(prefix.command) {
             Entry::Occupied(mut gate) => {
                 if let Some(dead) = gate.get_mut().observe(prefix.key) {
-                    self.renderer.layer_cache.remove(&dead);
+                    self.renderer.frame_txn.stage_layer_remove(dead);
                 }
                 gate.get().admits()
             }
@@ -3039,13 +3030,10 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         self.prefix_admitted_pixels += pixels;
         if self
             .renderer
-            .layer_cache
-            .insert(prefix.key, Retained::surface(texture, held), None)
+            .stage_layer_insert(prefix.key, Retained::surface(texture, held), None)
         {
             self.renderer.frame_stats.record_prefix_admission();
-            if let Some(gate) = self.renderer.gates.fills.get_mut(&prefix.command) {
-                gate.admitted();
-            }
+            self.renderer.frame_txn.stage_fill_admission(prefix.command);
         }
         *load_op = Some(wgpu::LoadOp::Load);
         Ok(Some(FirstRun::Window(1..u32::MAX)))
@@ -3241,7 +3229,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 (node_id, NodeGate::Backdrop),
                 key,
                 AdmissionGate::pinned,
-                &mut self.renderer.layer_cache,
+                &mut self.renderer.frame_txn,
             ) {
                 self.admit_backdrop(item, key, node_id, outputs);
             }
@@ -3271,15 +3259,14 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         );
         if !self
             .renderer
-            .layer_cache
-            .insert(key, retained, Some(descriptor))
+            .stage_layer_insert(key, retained, Some(descriptor))
         {
             return;
         }
         self.renderer.frame_stats.record_backdrop_admission();
-        if let Some(gate) = self.renderer.gates.node(node_id, NodeGate::Backdrop) {
-            gate.admitted();
-        }
+        self.renderer
+            .frame_txn
+            .stage_node_admission(node_id, NodeGate::Backdrop);
         output.content = SourceContent::retained(&key);
     }
 
@@ -4217,7 +4204,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 (node_id, NodeGate::Effect),
                 key,
                 AdmissionGate::copied,
-                &mut self.renderer.layer_cache,
+                &mut self.renderer.frame_txn,
             );
             if admits && self.renderer.layer_cache.fits(width, height) {
                 let dest = Rc::new(self.renderer.acquire_retained_surface(width, height));
@@ -4230,13 +4217,14 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     EffectReads::default(),
                 )?;
                 let pixels = surface.pixels.with(&self.retained_pixels_since(mark));
-                if self.renderer.layer_cache.insert(
+                if self.renderer.stage_layer_insert(
                     key,
                     Retained::surface(Rc::clone(&dest), pixels),
                     None,
-                ) && let Some(gate) = self.renderer.gates.node(node_id, NodeGate::Effect)
-                {
-                    gate.admitted();
+                ) {
+                    self.renderer
+                        .frame_txn
+                        .stage_node_admission(node_id, NodeGate::Effect);
                 }
                 return Ok(Some(CompositeSource {
                     texture: dest,

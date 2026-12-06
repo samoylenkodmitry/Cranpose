@@ -275,15 +275,19 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .holds(stored_key, place.size, format);
         if stored {
             let kept = Rc::new(self.renderer.acquire_retained_surface(width, height));
-            let cache = &mut self.renderer.layer_cache;
-            if let Some(stats) = cache.disk.upload(&self.renderer.queue, stored_key, &kept) {
-                cache.fills.note_disk_upload();
+            let uploaded =
+                self.renderer
+                    .layer_cache
+                    .disk
+                    .upload(&self.renderer.queue, stored_key, &kept);
+            if let Some(stats) = uploaded {
+                self.renderer.layer_cache.fills.note_disk_upload();
                 self.renderer
                     .frame_stats
                     .record_layer_cache_miss(&key, width, height);
                 self.renderer.frame_stats.record_command_stats(stats);
                 let retained = Retained::surface(Rc::clone(&kept), RetainedPixels::Final);
-                cache.insert(key, retained, None);
+                self.renderer.stage_layer_insert(key, retained, None);
                 return Some(composite_kept_shader(child, place, key, kept, None));
             }
         }
@@ -313,11 +317,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         self.renderer.layer_cache.fills.spend(pixels);
         let held = self.retained_pixels_since(mark);
         let final_pixels = held.is_final();
-        let cache = &mut self.renderer.layer_cache;
-        cache.insert(key, Retained::surface(Rc::clone(&kept), held), None);
+        self.renderer
+            .stage_layer_insert(key, Retained::surface(Rc::clone(&kept), held), None);
         if final_pixels {
             let gpu = (&*self.renderer.device, &*self.renderer.queue);
-            cache.disk.drew(gpu, key);
+            self.renderer.layer_cache.disk.drew(gpu, key);
         }
         Some(composite_kept_shader(child, place, key, kept, None))
     }

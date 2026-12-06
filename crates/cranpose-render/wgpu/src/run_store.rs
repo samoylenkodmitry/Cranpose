@@ -43,9 +43,8 @@ mod empty_tables;
 mod occlusion_cut;
 mod paint;
 mod placement_data;
-mod retained;
+pub(crate) mod retained;
 pub(crate) use empty_tables::EmptyRunTables;
-pub(crate) use retained::{append_retained_arena, take_retained_subchunk};
 #[cfg(test)]
 #[path = "../tests/unit/uniform_placement_chunks.rs"]
 mod uniform_placement_chunks;
@@ -1013,6 +1012,7 @@ impl RunStore {
         }
     }
 
+    #[inline]
     pub(crate) fn is_stored(&self, run: &RunDraw) -> bool {
         STORES_RUNS
             && self.mode.storage
@@ -1299,10 +1299,6 @@ impl RunStore {
         let start = out.len();
         self.staging.take_draws(out);
         self.ensure_strip_indices(device, &out[start..]);
-    }
-
-    pub(crate) fn staging_has_arcs(&self) -> bool {
-        self.staging.arcs
     }
 
     pub(crate) fn discard_open_arena(&mut self, chunk: usize) {

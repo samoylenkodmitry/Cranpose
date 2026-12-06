@@ -257,7 +257,8 @@ impl RetainedPassCache {
         self.chunks.get(&key)
     }
 
-    pub(crate) fn insert(&mut self, key: RetainedChunkKey, mut chunk: RetainedChunk) {
+    // Commits a frame-staged retained chunk after GPU submission.
+    pub(crate) fn commit_insert(&mut self, key: RetainedChunkKey, mut chunk: RetainedChunk) {
         if chunk.bytes > MAX_RETAINED_BYTES {
             return;
         }
@@ -646,23 +647,38 @@ impl GpuRenderer {
         returns.retained_ready = Some(self.retained_ready());
     }
 
-    pub(crate) fn finish_retained_subchunk(
+    pub(crate) fn upload_staged_retained_subchunk(
         &mut self,
-        chunk: usize,
+        staged: crate::run_store::retained::StagedArenaSubchunk,
         draws: Vec<RunDrawCall>,
-    ) -> Option<RetainedArenaSubchunk> {
-        let (subchunk, stats, fill) = crate::run_store::take_retained_subchunk(
+    ) -> RetainedArenaSubchunk {
+        let (subchunk, stats, fill) = crate::run_store::retained::upload_staged_subchunk(
             &mut self.run_store,
             &self.device,
-            chunk,
+            staged,
             draws,
             &mut self.retained_chunks,
-        )?;
+        );
         self.frame_stats.record_command_stats(stats);
         if let Some(fill) = fill {
             self.frame_stats.add_shape_fill(fill);
         }
-        Some(subchunk)
+        subchunk
+    }
+
+    pub(crate) fn place_staged_ordinary_subchunk(
+        &mut self,
+        staged: crate::run_store::retained::StagedArenaSubchunk,
+    ) -> usize {
+        let (chunk, fill) = crate::run_store::retained::place_staged_as_ordinary(
+            &mut self.run_store,
+            &self.device,
+            staged,
+        );
+        if let Some(fill) = fill {
+            self.frame_stats.add_shape_fill(fill);
+        }
+        chunk
     }
 
     pub(crate) fn draw_retained_shapes(

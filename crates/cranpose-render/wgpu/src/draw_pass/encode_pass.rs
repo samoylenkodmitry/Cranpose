@@ -327,7 +327,8 @@ impl GpuRenderer {
         if drawn_ok && !self.depth_gate.stayed_closed() {
             for pending in scratch.pending_retained.drain(..) {
                 if pending.cacheable && !pending.drew_stand_in.get() {
-                    self.retained_chunks.insert(pending.key, pending.chunk);
+                    self.frame_txn
+                        .stage_retained_chunk(pending.key, pending.chunk);
                 }
             }
         } else {
