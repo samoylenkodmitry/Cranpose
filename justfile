@@ -1692,7 +1692,7 @@ perf-linux output *args:
 
 # Measures the apps `build_apps.sh linux` built, as `perf-linux` does.
 perf-linux-measure output *args:
-    release="$(python3 scripts/perf/release_tag.py --baseline)" && python3 benchmarks/compose-vs-cranpose/linux.py --output {{quote(output)}} --scenario gauntlet:11 --scenario wall:20 --scenario patchwork:9 --run 10 --main "$(git rev-parse HEAD)" ${release:+--release "$release"} {{args}}
+    release="$(python3 scripts/perf/release_tag.py --baseline)" && python3 benchmarks/compose-vs-cranpose/linux.py --output {{quote(output)}} --scenario gauntlet:12 --scenario wall:20 --scenario patchwork:11 --run 10 --main "$(git rev-parse HEAD)" ${release:+--release "$release"} {{args}}
 
 # Adds a comparison run to the perf-data branch the performance dashboard reads.
 perf-publish run:

@@ -5,6 +5,8 @@
 - Put build, shell and CI details in [development troubleshooting](docs/development_troubleshooting.md).
 - Resolve the exact checkout in RustRover before semantic edits, pass the canonical `projectPath`, and verify the checkout's `git status`; use direct file tools for routine edits under the [code tool rules](AGENTS.md#code-tools).
 - Workspace dependency patches do not reach crates.io consumers; validate required upstream fixes against the published dependency graph before tagging.
+- A framework pin moves with its sibling crates and with the `[patch]` of its workspace: a second `egui` fails `egui_extras` with a type mismatch, and Rune's head fails to resolve without its vendored `parley_engine`.
+- Capacitor's Android project is a copy of its CLI's `android-template`: `cap sync` leaves its Gradle files alone, so a major version moves them by hand, as `npx cap migrate` does.
 - Use a build cache from one compiler for compile-fail checks; newest-artifact lookup can otherwise select an incompatible proc macro.
 - On samarch-1, export `RUSTUP_TOOLCHAIN` from `rust-toolchain.toml` and use a fresh target directory for a new checkout or a patched consumer app; registry crates otherwise build with the host default and fail with E0514. `cargo update` the patched crates, or the lockfile keeps the published ones.
 - iOS keyboards can expose individual keys without a Keyboard container; verify editable focus, text entry and the saved value.

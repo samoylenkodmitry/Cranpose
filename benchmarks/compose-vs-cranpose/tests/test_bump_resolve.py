@@ -57,6 +57,33 @@ class BumpResolveTest(unittest.TestCase):
             self.assertNotIn('0.4.0', manifest.read_text())
             self.assertEqual(manifest.read_text().count('"0.5.0"'), 4)
 
+    def test_egui_extras_moves_with_eframe(self):
+        # egui_extras names egui's Context: a second egui version in the
+        # build makes its arguments a different type.
+        with tempfile.TemporaryDirectory() as folder:
+            manifest = Path(folder) / 'Cargo.toml'
+            manifest.write_text('eframe = { version = "0.37.0", features = ["wgpu"] }\n'
+                                'egui_extras = { version = "0.37", features = ["svg"] }\n'
+                                'eframe = { version = "0.37.0", features = ["glow"] }\n')
+            egui = versions.PINS['egui']
+            pin = versions.Pin([str(manifest)], egui.pattern, egui.latest)
+            self.assertEqual(pin.current(), '0.37.0')
+            pin.set('0.38.0')
+            self.assertNotIn('0.37', manifest.read_text())
+            self.assertEqual(manifest.read_text().count('version = "0.38.0"'), 3)
+
+    def test_compose_multiplatform_moves_in_the_desktop_and_the_browser_app(self):
+        real = versions.PINS['compose-desktop']
+        with tempfile.TemporaryDirectory() as folder:
+            apps = [Path(folder) / 'desktop.kts', Path(folder) / 'browser.kts']
+            apps[0].write_text('id("org.jetbrains.compose") version "1.12.2"\n')
+            apps[1].write_text('id("org.jetbrains.compose") version "1.12.1"\n')
+            self.assertEqual(len(real.files), len(apps))
+            pin = versions.Pin([str(app) for app in apps], real.pattern, real.latest)
+            pin.set('1.13.0')
+            self.assertEqual([app.read_text() for app in apps],
+                            ['id("org.jetbrains.compose") version "1.13.0"\n'] * 2)
+
 
 if __name__ == '__main__':
     unittest.main()

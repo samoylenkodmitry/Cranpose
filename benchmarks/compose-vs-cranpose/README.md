@@ -969,8 +969,8 @@ Chrome on the Mate measures Gauntlet at tiers 8 and 10. The phone reports the se
 ### On Linux, with MangoHud
 
 `linux.py` runs every desktop app that builds on Linux on the machine's X
-display, one at a time, at Linux's tiers (Gauntlet tier 11, Still Wall tier 20,
-Patchwork tier 9), and MangoHud counts each present of the app from outside it.
+display, one at a time, at Linux's tiers (Gauntlet tier 12, Still Wall tier 20,
+Patchwork tier 11), and MangoHud counts each present of the app from outside it.
 One recipe builds the apps and measures them on any Linux machine with MangoHud
 installed (the distribution's `mangohud` package):
 
@@ -978,24 +978,25 @@ installed (the distribution's `mangohud` package):
 just perf-linux benchmarks/compose-vs-cranpose/results/linux
 ```
 
-The Linux Gauntlet and Patchwork tiers come from a second-start vsync sweep on
-`samarch-1` (200 Hz DP-1, 1280 x 820, 5 s legs, Vulkan FIFO / GL swap interval
-1), stepping down from the M3 Pro tiers until at least one framework reached
-150 fps. Still Wall stayed at tier 20, where Freya (188.0 fps) and Vizia
-(187.6 fps) already passed 150 fps.
+The Linux tiers hold the fastest framework of each screen at most about 85% of
+the display's refresh (170 fps on `samarch-1`'s 200 Hz DP-1), so the rates of
+the frameworks differ. The fastest framework at a tier sets the choice,
+whichever framework it is. The second start of each leg, 1280 x 820, 10 s,
+Vulkan FIFO / GL swap interval 1; the rows of Gauntlet tier 11 and Patchwork
+tier 9 are the nightly of 2026-12-05, the others probes on `samarch-1`:
 
-| Layout | Tier | Cranpose fps | Second subject fps | Third subject fps |
-| --- | ---: | ---: | ---: | ---: |
-| `gauntlet` | 16 | 59.8 | egui 36.4 | FerroUI 27.4 |
-| `gauntlet` | 14 | 98.4 | egui 66.4 | FerroUI 41.2 |
-| `gauntlet` | 12 | 143.2 | egui 84.0 | FerroUI 62.6 |
-| `gauntlet` | **11** | **182.2** | egui 119.4 | FerroUI 74.2 |
-| `patchwork` | 17 | 24.8 | Floem 17.2 | Web 16.2 |
-| `patchwork` | 15 | 39.2 | Floem 27.0 | Web 25.6 |
-| `patchwork` | 13 | 67.8 | Web 49.2 | Floem 42.6 |
-| `patchwork` | 11 | 118.8 | Web 78.8 | Floem 64.2 |
-| `patchwork` | 10 | 145.0 | Web 98.4 | Floem 72.4 |
-| `patchwork` | **9** | **185.6** | Web 132.2 | Floem 92.4 |
+| Layout | Tier | Fastest framework fps | Next framework fps |
+| --- | ---: | --- | --- |
+| `gauntlet` | 11 | Cranpose 194.3 | egui 122.8 |
+| `gauntlet` | **12** | **Cranpose 152.3** | egui 82.8 |
+| `patchwork` | 9 | Cranpose 196.8 | Makepad 194.6 |
+| `patchwork` | 10 | Makepad 183.3 | Cranpose 182.4 |
+| `patchwork` | **11** | **Cranpose 151.4** | Makepad 150.5 |
+
+Still Wall stays at tier 20, the largest tier. Vizia (194.1 fps) and Freya
+(193.7 fps) draw the tiles into one image and show that image each frame, so
+their rate does not follow the tile count. A tier above 20 would not move them
+below the refresh.
 
 `build_apps.sh linux` builds the apps and writes why each other app did not
 build into `linux-unbuilt.txt`; each such app stays a subject of the run, its
