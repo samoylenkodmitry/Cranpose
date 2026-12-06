@@ -17,7 +17,7 @@ fn the_control_key_of_a_shortcut_stays_control_on_every_platform() {
 fn the_command_modifiers_hold_the_command_key_of_the_platform() {
     let command = KeyShortcut::new(Key::K, Modifiers::COMMAND);
     let platform = if cfg!(target_os = "macos") {
-        HotKeyModifiers::SUPER
+        HotKeyModifiers::META
     } else {
         HotKeyModifiers::CONTROL
     };
