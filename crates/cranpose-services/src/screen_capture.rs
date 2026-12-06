@@ -6,9 +6,13 @@
 //! `cranpose_capabilities::Use::screen_capture()`. macOS 14 and later take
 //! screenshots through ScreenCaptureKit in builds with `cranpose`'s
 //! `screen-capture-desktop` feature, and leave the application's own windows
-//! out; macOS records no video yet. Every other platform reports unsupported
-//! (`screen_capture_supported()` is `false`) until a platform backend is
-//! registered with [`set_platform_screen_capture`].
+//! out. With the same feature Linux takes screenshots from the X server, or
+//! under Wayland through the desktop portal, which may ask the person first,
+//! and Windows takes them through GDI; there the application's own windows
+//! stay in the picture. The desktop records no video yet. Every other
+//! platform reports unsupported (`screen_capture_supported()` is `false`)
+//! until a platform backend is registered with
+//! [`set_platform_screen_capture`].
 
 use std::{
     mem,

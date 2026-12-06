@@ -327,12 +327,14 @@ desktop-menus = ["desktop-shell", "dep:tray-icon", "dep:muda"]
 # Key combinations that reach the app while another app has the keyboard
 # focus (`GlobalShortcut`), on macOS, Windows and X11.
 global-shortcuts = ["desktop-menus", "dep:global-hotkey"]
-# Screenshots of a display on macOS through ScreenCaptureKit
-# (`cranpose_services::screen_capture`). Off by default: an application that
-# takes none should not load ScreenCaptureKit. With it the application needs
-# macOS 12.3 to start and macOS 14 for screenshots; from 12.3 to 13 the
-# service reports that it is unsupported. The person grants Screen Recording
-# in System Settings the first time the application asks.
+# Screenshots of a display (`cranpose_services::screen_capture`): through
+# ScreenCaptureKit on macOS, the X server or the desktop portal on Linux and
+# GDI on Windows. Off by default: an application that takes none should not
+# load ScreenCaptureKit. With it a macOS application needs macOS 12.3 to
+# start and macOS 14 for screenshots; from 12.3 to 13 the service reports
+# that it is unsupported. The person grants Screen Recording in System
+# Settings the first time the application asks. Under Wayland the portal may
+# ask the person before each screenshot.
 screen-capture-desktop = [
     "dep:objc2",
     "dep:block2",
@@ -340,6 +342,8 @@ screen-capture-desktop = [
     "objc2-app-kit/objc2-core-graphics",
     "dep:objc2-core-graphics",
     "dep:objc2-screen-capture-kit",
+    "dep:png",
+    "windows-sys?/Win32_Graphics_Gdi",
 ]
 
 [dependencies]
@@ -1030,6 +1034,10 @@ cranpose-animation.workspace = true
 cranpose-core = { path = "../cranpose-core", features = ["test-helpers", "diagnostics"] }
 cranpose-runtime-std = { path = "../cranpose-runtime-std" }
 stats_alloc = "0.1.10"
+
+[target.'cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))'.dependencies]
+# Encodes Linux and Windows screenshots (`capture_files`).
+png = { version = "0.18.1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # Reads the cursor the X server shows (`x11_cursor_tests`).

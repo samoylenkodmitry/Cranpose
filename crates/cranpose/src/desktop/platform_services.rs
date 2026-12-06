@@ -10,6 +10,10 @@ pub(super) fn register() {
 
     #[cfg(all(feature = "screen-capture-desktop", target_os = "macos"))]
     crate::apple::screen_capture::register();
+    #[cfg(all(feature = "screen-capture-desktop", target_os = "linux"))]
+    super::linux_screen_capture::register();
+    #[cfg(all(feature = "screen-capture-desktop", target_os = "windows"))]
+    super::windows_screen_capture::register();
 
     super::power::register();
 

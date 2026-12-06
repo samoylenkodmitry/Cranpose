@@ -1273,6 +1273,7 @@ dependencies = [
  "objc2-watch-connectivity",
  "objc2-watch-kit",
  "oslog",
+ "png",
  "pollster",
  "portable-atomic",
  "raw-window-handle",
