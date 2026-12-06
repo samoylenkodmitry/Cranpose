@@ -1,7 +1,13 @@
 """`versions.py bump` when a framework's latest release does not resolve: its
-pin stays where it was, the record says so, and the other pins still move."""
+pin stays where it was, the record says so, and the other pins still move.
+`bump` and `write` on small fixture apps: a pin that builds in several places
+(egui's targets and `egui_extras`, Avalonia and Compose Multiplatform on the
+desktop and in the browser) moves them all, and the versions the nightly
+reports are the moved ones."""
 
+import contextlib
 import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -57,32 +63,89 @@ class BumpResolveTest(unittest.TestCase):
             self.assertNotIn('0.4.0', manifest.read_text())
             self.assertEqual(manifest.read_text().count('"0.5.0"'), 4)
 
-    def test_egui_extras_moves_with_eframe(self):
-        # egui_extras names egui's Context: a second egui version in the
-        # build makes its arguments a different type.
-        with tempfile.TemporaryDirectory() as folder:
-            manifest = Path(folder) / 'Cargo.toml'
-            manifest.write_text('eframe = { version = "0.37.0", features = ["wgpu"] }\n'
-                                'egui_extras = { version = "0.37", features = ["svg"] }\n'
-                                'eframe = { version = "0.37.0", features = ["glow"] }\n')
-            egui = versions.PINS['egui']
-            pin = versions.Pin([str(manifest)], egui.pattern, egui.latest)
-            self.assertEqual(pin.current(), '0.37.0')
-            pin.set('0.38.0')
-            self.assertNotIn('0.37', manifest.read_text())
-            self.assertEqual(manifest.read_text().count('version = "0.38.0"'), 3)
 
-    def test_compose_multiplatform_moves_in_the_desktop_and_the_browser_app(self):
-        real = versions.PINS['compose-desktop']
-        with tempfile.TemporaryDirectory() as folder:
-            apps = [Path(folder) / 'desktop.kts', Path(folder) / 'browser.kts']
-            apps[0].write_text('id("org.jetbrains.compose") version "1.12.2"\n')
-            apps[1].write_text('id("org.jetbrains.compose") version "1.12.1"\n')
-            self.assertEqual(len(real.files), len(apps))
-            pin = versions.Pin([str(app) for app in apps], real.pattern, real.latest)
-            pin.set('1.13.0')
-            self.assertEqual([app.read_text() for app in apps],
-                            ['id("org.jetbrains.compose") version "1.13.0"\n'] * 2)
+# What each app of a fixture folder pins before the bump: the browser projects
+# of Avalonia and Compose Multiplatform lag the desktop ones, as they did.
+FIXTURE_APPS = {
+    'egui-app/Cargo.toml': ('eframe = { version = "0.37.0", features = ["wgpu"] }\n'
+                            'egui_extras = { version = "0.37", features = ["svg"] }\n'
+                            'eframe = { version = "0.37.0", features = ["glow"] }\n'),
+    'avalonia-app/PerfAvalonia.csproj': ('<PackageReference Include="Avalonia.Desktop" Version="12.2.0" />\n'
+                                         '<PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.0" />\n'),
+    'avalonia-app/Browser/PerfAvalonia.Browser.csproj': (
+        '<PackageReference Include="Avalonia.Browser" Version="12.1.3" />\n'
+        '<PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.3" />\n'),
+    'compose-desktop-app/settings.gradle.kts': 'id("org.jetbrains.compose") version "1.12.2"\n',
+    'compose-browser-app/settings.gradle.kts': 'id("org.jetbrains.compose") version "1.12.1"\n',
+}
+LATEST = {'egui': '0.38.0', 'avalonia': '12.3.0', 'compose-desktop': '1.14.0'}
+
+
+class BumpPlacesTest(unittest.TestCase):
+    """The commands run on the real pins of `versions.py`, with a fixture
+    folder for the apps and with the registries' answers and the lock
+    refresh (`cargo update`) replaced."""
+
+    def command(self, folder, *arguments):
+        pins = {name: versions.PINS[name] for name in LATEST}
+        with contextlib.ExitStack() as patches:
+            patches.enter_context(patch.object(versions, 'HERE', folder))
+            patches.enter_context(patch.object(versions, 'PINS', pins))
+            patches.enter_context(patch.object(versions, 'PLATFORM_APPS', {
+                platform: ['avalonia', 'compose'] for platform in ('desktop', 'browser')}))
+            for name, pin in pins.items():
+                patches.enter_context(patch.object(pin, 'latest', lambda name=name: LATEST[name]))
+                patches.enter_context(patch.object(pin, 'refresh', None))
+            patches.enter_context(patch.object(sys, 'argv', ['versions.py', *arguments]))
+            patches.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            versions.main()
+
+    def fixture_apps(self, folder):
+        for file, text in FIXTURE_APPS.items():
+            path = folder / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+    def test_bump_moves_every_place_a_pin_builds(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            self.fixture_apps(folder)
+            self.command(folder, 'bump', '--record', str(folder / 'bumps.json'))
+            texts = {file: (folder / file).read_text() for file in FIXTURE_APPS}
+            # eframe on each target and egui_extras beside it: a second egui
+            # in the build makes egui_extras' `Context` another type.
+            self.assertEqual(texts['egui-app/Cargo.toml'].count('version = "0.38.0"'), 3)
+            for file in ('avalonia-app/PerfAvalonia.csproj', 'avalonia-app/Browser/PerfAvalonia.Browser.csproj'):
+                self.assertEqual(texts[file].count('Version="12.3.0"'), 2, file)
+            for file in ('compose-desktop-app/settings.gradle.kts', 'compose-browser-app/settings.gradle.kts'):
+                self.assertEqual(texts[file], 'id("org.jetbrains.compose") version "1.14.0"\n', file)
+            for file, text in texts.items():
+                for old in ('0.37', '12.2.0', '12.1.3', '1.12.'):
+                    self.assertNotIn(old, text, file)
+
+    def test_write_names_the_moved_version_on_the_desktop_and_in_the_browser(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            self.fixture_apps(folder)
+            self.command(folder, 'bump', '--record', str(folder / 'bumps.json'))
+            for platform in ('desktop', 'browser'):
+                reported = folder / f'{platform}.json'
+                self.command(folder, 'write', str(reported), '--platform', platform)
+                self.assertEqual(json.loads(reported.read_text()),
+                                 {'avalonia': '12.3.0', 'compose': 'Multiplatform 1.14.0'}, platform)
+
+    def test_write_names_the_version_each_platform_builds(self):
+        # The browser projects hold their own lines, so a browser result names
+        # the version of its project, not the desktop's.
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            self.fixture_apps(folder)
+            expected = {'desktop': {'avalonia': '12.2.0', 'compose': 'Multiplatform 1.12.2'},
+                        'browser': {'avalonia': '12.1.3', 'compose': 'Multiplatform 1.12.1'}}
+            for platform, names in expected.items():
+                reported = folder / f'{platform}.json'
+                self.command(folder, 'write', str(reported), '--platform', platform)
+                self.assertEqual(json.loads(reported.read_text()), names, platform)
 
 
 if __name__ == '__main__':

@@ -176,8 +176,11 @@ class Pin:
     """A framework version the repository pins: where, what it reads now,
     what its registry offers, and how a newer one is put in."""
 
-    def __init__(self, files, pattern, latest, refresh=None, git=False):
+    def __init__(self, files, pattern, latest, refresh=None, git=False, browser=None):
         self.files = files
+        # The file the browser build reads, one of `files`, where the browser
+        # app pins the framework in a place of its own.
+        self.browser = browser
         self.pattern = pattern
         self.latest = latest
         self.refresh = refresh
@@ -185,8 +188,9 @@ class Pin:
         # it moves only when asked to, in the same pull request as the rest.
         self.git = git
 
-    def current(self):
-        return re.search(self.pattern, read(self.files[0])).group(1)
+    def current(self, platform=None):
+        file = self.browser if platform == 'browser' and self.browser else self.files[0]
+        return re.search(self.pattern, read(file)).group(1)
 
     def newer(self, latest, current):
         # A commit has no order: the newest one differs from the pinned one.
@@ -258,13 +262,15 @@ PINS = {
                 cargo_update('iced-app')),
     'gpui': Pin(['gpui-app/Cargo.toml'], r'package = "gpui-pre(?:-platform)?", version = "=([^"]+)"',
                 lambda: crates_io('gpui-pre'), cargo_update('gpui-app')),
-    'avalonia': Pin(['avalonia-app/PerfAvalonia.csproj'], r'Include="Avalonia[.\w]*" Version="([^"]+)"',
-                    lambda: nuget('Avalonia')),
+    'avalonia': Pin(['avalonia-app/PerfAvalonia.csproj', 'avalonia-app/Browser/PerfAvalonia.Browser.csproj'],
+                    r'Include="Avalonia[.\w]*" Version="([^"]+)"', lambda: nuget('Avalonia'),
+                    browser='avalonia-app/Browser/PerfAvalonia.Browser.csproj'),
     'compose': Pin(['compose-app/app/build.gradle.kts'], r'compose-bom:([\d.]+)',
                    lambda: maven(GOOGLE, 'androidx.compose', 'compose-bom')),
     'compose-desktop': Pin(['compose-desktop-app/settings.gradle.kts', 'compose-browser-app/settings.gradle.kts'],
                            r'id\("org.jetbrains.compose"\) version "([^"]+)"',
-                           lambda: maven(CENTRAL, 'org.jetbrains.compose', 'org.jetbrains.compose.gradle.plugin')),
+                           lambda: maven(CENTRAL, 'org.jetbrains.compose', 'org.jetbrains.compose.gradle.plugin'),
+                           browser='compose-browser-app/settings.gradle.kts'),
     'views': Pin(['views-app/app/build.gradle.kts'], r'androidx.recyclerview:recyclerview:([\d.]+)',
                  lambda: maven(GOOGLE, 'androidx.recyclerview', 'recyclerview')),
     # React Native's own packages share its version: `@react-native/metro-config`
@@ -364,7 +370,7 @@ def version(app, platform, release=None):
         return cranpose_version(platform, release)
     if app == 'compose':
         return (f'BOM {PINS["compose"].current()}' if platform == 'android'
-                else f'Multiplatform {PINS["compose-desktop"].current()}')
+                else f'Multiplatform {PINS["compose-desktop"].current(platform)}')
     if app in RUST_CRATES:
         found = locked(*RUST_CRATES[app])
         if app in WEBKIT and platform == 'linux':
@@ -381,7 +387,7 @@ def version(app, platform, release=None):
     if app == 'web':
         capacitor = PINS['web'].current()
         return f'Chrome {chrome_version()}' if platform in ('desktop', 'browser', 'linux') else f'Capacitor {capacitor}'
-    return PINS[app].current()
+    return PINS[app].current(platform)
 
 
 def subject(app, platform, versions=None, release=None):

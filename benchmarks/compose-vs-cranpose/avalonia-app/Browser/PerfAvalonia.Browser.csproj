@@ -19,8 +19,8 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-		<PackageReference Include="Avalonia.Browser" Version="12.1.3" />
-		<PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.3" />
+		<PackageReference Include="Avalonia.Browser" Version="12.2.1" />
+		<PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
 		<Compile Include="../App.cs" Link="App.cs" />
 		<Compile Include="../Gauntlet.cs" Link="Gauntlet.cs" />
 		<Compile Include="../Wall.cs" Link="Wall.cs" />
