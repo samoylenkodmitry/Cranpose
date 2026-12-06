@@ -10,7 +10,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 
 use super::{
-    capture_files::write_bgrx_png,
+    capture_files::{shot_path, write_bgrx_png},
     threaded_capture::{self, Region},
 };
 
@@ -79,5 +79,5 @@ fn shoot(region: Region) -> Result<String, String> {
     if !copied {
         return Err("the screen could not be copied".to_owned());
     }
-    write_bgrx_png(region.width, region.height, &bgra)
+    write_bgrx_png(shot_path()?, region.width, region.height, &bgra)
 }

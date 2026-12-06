@@ -4,7 +4,14 @@ use super::write_bgrx_png;
 // the same colours, opaque.
 #[test]
 fn blue_green_red_pixels_become_an_opaque_png() {
-    let shot = write_bgrx_png(2, 1, &[10, 20, 30, 0, 40, 50, 60, 7]).expect("the shot");
+    let folder = crate::test_scratch_dir("capture-files");
+    let shot = write_bgrx_png(
+        folder.join("shot.png"),
+        2,
+        1,
+        &[10, 20, 30, 0, 40, 50, 60, 7],
+    )
+    .expect("the shot");
     let decoder = png::Decoder::new(std::io::BufReader::new(
         std::fs::File::open(&shot).expect("the file"),
     ));
@@ -13,5 +20,5 @@ fn blue_green_red_pixels_become_an_opaque_png() {
     let frame = reader.next_frame(&mut pixels).expect("its pixels");
     assert_eq!((frame.width, frame.height), (2, 1));
     assert_eq!(pixels, [30, 20, 10, 255, 60, 50, 40, 255]);
-    std::fs::remove_file(&shot).expect("the shot goes");
+    std::fs::remove_dir_all(&folder).expect("the folder goes");
 }

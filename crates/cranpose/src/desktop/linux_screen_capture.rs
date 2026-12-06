@@ -11,7 +11,7 @@ use cranpose_core::collections::map::HashMap;
 #[cfg(feature = "desktop-x11")]
 use super::capture_files::write_bgrx_png;
 use super::{
-    capture_files::write_rgba_png,
+    capture_files::{shot_path, write_rgba_png},
     threaded_capture::{self, Region},
 };
 
@@ -64,7 +64,7 @@ fn x11(region: Region) -> Result<String, String> {
     if !matches!(reply.depth, 24 | 32) || !four_bytes {
         return Err(format!("the X screen has depth {}", reply.depth));
     }
-    write_bgrx_png(inside.width, inside.height, &reply.data)
+    write_bgrx_png(shot_path()?, inside.width, inside.height, &reply.data)
 }
 
 #[cfg(feature = "desktop-x11")]
@@ -159,7 +159,7 @@ fn portal(region: Region) -> Result<String, String> {
         .strip_prefix("file://")
         .map(cranpose_services::percent_decode_lossy)
         .ok_or("the screenshot portal gave a picture that is not a file")?;
-    let shot = crop_png(std::path::Path::new(&path), region);
+    let shot = shot_path().and_then(|shot| crop_png(std::path::Path::new(&path), region, shot));
     if let Err(error) = std::fs::remove_file(&path) {
         log::warn!("cranpose: the portal's screenshot stayed at {path}: {error}");
     }
@@ -170,8 +170,12 @@ fn fail(what: &'static str) -> impl Fn(zbus::Error) -> String {
     move |error| format!("{what}: {error}")
 }
 
-// The part of the PNG at `path` under `region`, written as a new shot.
-fn crop_png(path: &std::path::Path, region: Region) -> Result<String, String> {
+// The part of the PNG at `path` under `region`, written to `shot`.
+fn crop_png(
+    path: &std::path::Path,
+    region: Region,
+    shot: std::path::PathBuf,
+) -> Result<String, String> {
     let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
     let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -204,7 +208,7 @@ fn crop_png(path: &std::path::Path, region: Region) -> Result<String, String> {
             rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
         }
     }
-    write_rgba_png(inside.width, inside.height, &rgba)
+    write_rgba_png(shot, inside.width, inside.height, &rgba)
 }
 
 #[cfg(test)]

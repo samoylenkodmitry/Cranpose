@@ -22,19 +22,28 @@ pub(crate) fn shot_path() -> Result<PathBuf, String> {
     all(target_os = "linux", feature = "desktop-x11"),
     target_os = "windows"
 ))]
-pub(crate) fn write_bgrx_png(width: u32, height: u32, bgrx: &[u8]) -> Result<String, String> {
+pub(crate) fn write_bgrx_png(
+    path: PathBuf,
+    width: u32,
+    height: u32,
+    bgrx: &[u8],
+) -> Result<String, String> {
     let rgba: Vec<u8> = bgrx
         .as_chunks::<4>()
         .0
         .iter()
         .flat_map(|[blue, green, red, _]| [*red, *green, *blue, u8::MAX])
         .collect();
-    write_rgba_png(width, height, &rgba)
+    write_rgba_png(path, width, height, &rgba)
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-pub(crate) fn write_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<String, String> {
-    let path = shot_path()?;
+pub(crate) fn write_rgba_png(
+    path: PathBuf,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<String, String> {
     let file = std::fs::File::create(&path).map_err(|error| error.to_string())?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
     encoder.set_color(png::ColorType::Rgba);
