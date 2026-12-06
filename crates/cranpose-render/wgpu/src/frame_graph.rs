@@ -145,33 +145,11 @@ impl<'graph> WgpuFrameGraph<'graph> {
         writes: &[TextureHandle],
         encode: impl for<'pass> FnOnce(&mut PassContext<'pass>) -> PassEncodeResult + 'graph,
     ) {
-        self.add_command_pass_with_count(label, reads, writes, 1, encode);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn add_fallible_recorded_command_pass(
-        &mut self,
-        label: Option<&'static str>,
-        reads: &[TextureHandle],
-        writes: &[TextureHandle],
-        encode: impl for<'pass> FnOnce(&mut PassContext<'pass>) -> PassEncodeResult + 'graph,
-    ) {
-        self.add_command_pass_with_count(label, reads, writes, 0, encode);
-    }
-
-    fn add_command_pass_with_count(
-        &mut self,
-        label: Option<&'static str>,
-        reads: &[TextureHandle],
-        writes: &[TextureHandle],
-        declared_pass_count: u32,
-        encode: impl for<'pass> FnOnce(&mut PassContext<'pass>) -> PassEncodeResult + 'graph,
-    ) {
         self.passes.push(PassNode::Command(CommandPassNode {
             label,
             reads: reads.to_vec(),
             writes: writes.to_vec(),
-            declared_pass_count,
+            declared_pass_count: 1,
             encode: Box::new(encode),
         }));
     }
@@ -566,6 +544,29 @@ impl WgpuFrameGraphExecutor {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn execute_single_recorded_pass(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: Option<&'static str>,
+        encode: impl for<'pass> FnOnce(&mut PassContext<'pass>) -> PassEncodeResult,
+    ) -> Result<FrameGraphExecution, FrameGraphError> {
+        let _profile_frame = fence_profile::enabled().then(|| fence_profile::FrameRecording);
+        let mut tally = FrameTally::default();
+        let mut encoder = Self::create_command_encoder(device, label);
+        let fail = |message| FrameGraphError::PassFailed {
+            pass_index: 0,
+            label,
+            message,
+        };
+        let pass_count =
+            self.run_pass_context(device, &mut encoder, &mut tally, (0, label), |ctx| {
+                encode(ctx).map(|()| ctx.pass_count).map_err(fail)
+            })?;
+        self.finish_recorded(device, queue, encoder, tally, pass_count)
+    }
+
     pub(crate) fn execute_recorded_graph(
         &mut self,
         device: &wgpu::Device,
@@ -579,40 +580,33 @@ impl WgpuFrameGraphExecutor {
         let mut pass_count = 0u32;
         let mut tally = FrameTally::default();
         let mut encoder = Self::create_command_encoder(device, graph.label);
-
-        if graph.passes.len() == 1 {
-            let pass = graph
-                .passes
-                .into_iter()
-                .next()
-                .expect("single-pass graph should contain one pass");
-            match self.encode_pass_node(device, &mut encoder, &mut tally, 0, pass) {
-                Ok(recorded_pass_count) => {
-                    pass_count = pass_count.saturating_add(recorded_pass_count);
-                }
-                Err(error) => {
-                    release_pending_transients(&mut self.transient_textures, tally.releases);
-                    return Err(error);
-                }
-            }
-        } else {
-            let ordered_passes = build_pass_schedule(&graph.passes)?;
-            let mut passes = graph.passes.into_iter().map(Some).collect::<Vec<_>>();
-            for pass_index in ordered_passes {
-                let Some(pass) = passes[pass_index].take() else {
-                    return Err(FrameGraphError::ScheduledPassTwice { pass_index });
-                };
-                match self.encode_pass_node(device, &mut encoder, &mut tally, pass_index, pass) {
-                    Ok(recorded_pass_count) => {
-                        pass_count = pass_count.saturating_add(recorded_pass_count);
-                    }
-                    Err(error) => {
-                        release_pending_transients(&mut self.transient_textures, tally.releases);
-                        return Err(error);
-                    }
-                }
-            }
+        let ordered_passes = build_pass_schedule(&graph.passes)?;
+        let mut passes = graph.passes.into_iter().map(Some).collect::<Vec<_>>();
+        for pass_index in ordered_passes {
+            let Some(pass) = passes[pass_index].take() else {
+                return Err(FrameGraphError::ScheduledPassTwice { pass_index });
+            };
+            let label = pass.label();
+            let recorded = self.run_pass_context(
+                device,
+                &mut encoder,
+                &mut tally,
+                (pass_index, label),
+                |ctx| pass.encode(pass_index, ctx),
+            )?;
+            pass_count = pass_count.saturating_add(recorded);
         }
+        self.finish_recorded(device, queue, encoder, tally, pass_count)
+    }
+
+    fn finish_recorded(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mut encoder: wgpu::CommandEncoder,
+        tally: FrameTally,
+        pass_count: u32,
+    ) -> Result<FrameGraphExecution, FrameGraphError> {
         if pass_count == 0 {
             release_pending_transients(&mut self.transient_textures, tally.releases);
             return Err(FrameGraphError::NoDeclaredPasses);
@@ -650,15 +644,14 @@ impl WgpuFrameGraphExecutor {
         })
     }
 
-    fn encode_pass_node(
+    fn run_pass_context(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         tally: &mut FrameTally,
-        pass_index: usize,
-        pass: PassNode<'_>,
+        (pass_index, pass_label): (usize, Option<&'static str>),
+        run: impl for<'pass> FnOnce(&mut PassContext<'pass>) -> Result<u32, FrameGraphError>,
     ) -> Result<u32, FrameGraphError> {
-        let pass_label = pass.label();
         let pass_start = Instant::now();
         let mut context = PassContext {
             device,
@@ -669,7 +662,14 @@ impl WgpuFrameGraphExecutor {
             pass_count: 0,
             pass_timer: self.pass_timer.as_ref(),
         };
-        let recorded_pass_count = pass.encode(pass_index, &mut context)?;
+        let result = run(&mut context);
+        if result.is_err() {
+            release_pending_transients(
+                &mut self.transient_textures,
+                std::mem::take(&mut tally.releases),
+            );
+        }
+        let recorded_pass_count = result?;
         log_frame_graph_pass_timing(pass_start, pass_label, pass_index);
         Ok(recorded_pass_count)
     }

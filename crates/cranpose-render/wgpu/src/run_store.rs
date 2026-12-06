@@ -940,10 +940,6 @@ impl RunStore {
         &self.layout
     }
 
-    /// Starts a frame: the arena chunks are free again and runs unused
-    /// for a while leave the store.
-    /// Opens a frame; `fill_stats` says whether the frame's fill estimate
-    /// is wanted, the only reason to walk every record a second time.
     pub(crate) fn invalidate_uploads(&mut self) {
         self.stored.clear();
         self.arena.reset();
@@ -1117,10 +1113,14 @@ impl RunStore {
         (stats, fill, entry.tables.bound())
     }
 
-    pub(crate) fn open_arena(&mut self) -> usize {
+    pub(crate) fn reserve_arena_placements(&mut self, runs: usize) {
+        self.staging.reserve_additional_placements(self.mode, runs);
+    }
+    pub(crate) fn open_arena(&mut self, expected_runs: usize) -> usize {
         let chunk = self.arena.chunks.len();
         self.arena.chunks.push(ArenaChunk::default());
         self.staging.clear();
+        self.staging.reserve_placements(self.mode, expected_runs);
         chunk
     }
 

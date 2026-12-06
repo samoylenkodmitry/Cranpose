@@ -1943,6 +1943,7 @@ pub(crate) struct StageSideScratch {
     average_slots: Vec<Option<[u32; 2]>>,
     slots: Vec<Option<TexelRect>>,
     member_regions: Vec<SubstrateRegions>,
+    layer_composites: Vec<(Vec<ResolvedComposite>, Vec<ResolvedComposite>)>,
 }
 
 impl StageSideScratch {
@@ -2611,9 +2612,30 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             }
             return Ok(());
         }
+        let (drawn, pending) = self.take_layer_composites(layer);
+        let mut pass = LayerPass {
+            layer,
+            page,
+            scale,
+            beneath,
+            drawn,
+            pending,
+            deferred: Vec::new(),
+            blockers: Vec::new(),
+            excluded: Vec::new(),
+            stages: ResolveStages::default(),
+            drawn_z: 0,
+            load_op: Some(load_op),
+            segments: 0,
+            resolved: Vec::new(),
+            in_place_allowed: !layer.contains_backdrop() && layer.scene.effect_layers.is_empty(),
+            in_place: Vec::new(),
+            meshes: Vec::new(),
+        };
         self.depth += 1;
-        let result = self.render_layer_inner(layer, page, scale, load_op, beneath);
+        let result = self.render_layer_inner(&mut pass);
         self.depth -= 1;
+        self.return_layer_composites(pass.drawn, pass.pending);
         result
     }
 
@@ -2627,40 +2649,14 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
     }
 
-    fn render_layer_inner(
-        &mut self,
-        layer: &LayerScene,
-        page: Page,
-        scale: f32,
-        load_op: wgpu::LoadOp<wgpu::Color>,
-        beneath: &Beneath<'_>,
-    ) -> Result<(), String> {
-        let scene = &layer.scene;
-        let mut pass = LayerPass {
-            layer,
-            page,
-            scale,
-            beneath,
-            drawn: Vec::new(),
-            pending: Vec::new(),
-            deferred: Vec::new(),
-            blockers: Vec::new(),
-            excluded: Vec::new(),
-            stages: ResolveStages::default(),
-            drawn_z: 0,
-            load_op: Some(load_op),
-            segments: 0,
-            resolved: Vec::new(),
-            in_place_allowed: !layer.contains_backdrop() && scene.effect_layers.is_empty(),
-            in_place: Vec::new(),
-            meshes: Vec::new(),
-        };
+    fn render_layer_inner(&mut self, pass: &mut LayerPass<'_>) -> Result<(), String> {
+        let (layer, scene, scale) = (pass.layer, &pass.layer.scene, pass.scale);
         let window = pass.window();
         let capture_bounds = pass.capture_bounds();
-        self.resolve_foreground_batches(&mut pass)?;
+        self.resolve_foreground_batches(pass)?;
 
         for (z, event) in layer_events(layer) {
-            self.end_scene_before(&mut pass, &event)?;
+            self.end_scene_before(pass, &event)?;
             match event {
                 Event::Backdrop(index) => {
                     let backdrop = &scene.backdrop_layers[index];
@@ -2691,19 +2687,19 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                     );
                 }
                 Event::Effect(index) => {
-                    self.run_stages(&mut pass)?;
+                    self.run_stages(pass)?;
                     let effect = &scene.effect_layers[index];
                     pass.excluded.push((effect.z_start, effect.z_end));
-                    if let Some(composite) = self.resolve_effect_range(&mut pass, effect)? {
+                    if let Some(composite) = self.resolve_effect_range(pass, effect)? {
                         pass.pending.push(composite);
                     }
                 }
-                Event::Child(index) => self.child_event(&mut pass, index, z)?,
+                Event::Child(index) => self.child_event(pass, index, z)?,
             }
         }
-        self.draw_meshes(&mut pass)?;
-        self.run_stages(&mut pass)?;
-        self.flush_page(&mut pass, usize::MAX)
+        self.draw_meshes(pass)?;
+        self.run_stages(pass)?;
+        self.flush_page(pass, usize::MAX)
     }
 
     /// A child at its z: left to draw in place with the flush that reaches
@@ -2764,20 +2760,22 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
     }
 
-    /// Draws the next stratum: the ops from the last flush up to `z` outside
-    /// the excluded ranges, the deferred ops below `z`, and every pending
-    /// composite below `z`, except what still waits behind a blocker.
     fn flush_page(&mut self, pass: &mut LayerPass<'_>, z: usize) -> Result<(), String> {
         let ops = pass.take_ops_below(z);
         ensure_sorted_by_key(&mut pass.pending, composite_z);
-        let end = pass
-            .pending
-            .partition_point(|composite| composite.z_index < z);
-        let composites: Vec<ResolvedComposite> = pass.pending.drain(..end).collect();
+        let end = pass.pending.partition_point(|c| c.z_index < z);
+        let composites = if end > 0 && end == pass.pending.len() {
+            std::mem::take(&mut pass.pending)
+        } else {
+            pass.pending.drain(..end).collect()
+        };
         let (ops, mut composites) = pass.release(ops, composites);
         let in_place = pass.take_in_place_below(z);
         let mut load_op = pass.load_op.take();
         if ops.is_empty() && composites.is_empty() && in_place.is_empty() {
+            if pass.pending.capacity() == 0 && composites.capacity() > 0 {
+                pass.pending = std::mem::take(&mut composites);
+            }
             if load_op.is_none() {
                 pass.drawn_z = pass.drawn_z.max(z);
                 return Ok(());
@@ -2809,14 +2807,15 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             first_run_window,
         };
         self.encode_flush(pass, flush, load_op.unwrap_or(wgpu::LoadOp::Load))?;
-        pass.drawn.extend(composites);
+        pass.drawn.append(&mut composites);
+        if pass.pending.capacity() == 0 && composites.capacity() > 0 {
+            pass.pending = composites;
+        }
         ensure_sorted_by_key(&mut pass.drawn, composite_z);
         pass.drawn_z = pass.drawn_z.max(z);
         Ok(())
     }
 
-    /// Encodes one flush as one pass: the page's ops and composites, with the
-    /// children drawn in place between them at their z.
     fn encode_flush(
         &mut self,
         pass: &mut LayerPass<'_>,

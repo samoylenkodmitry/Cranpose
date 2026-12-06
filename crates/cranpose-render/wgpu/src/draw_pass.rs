@@ -68,7 +68,7 @@ struct PassPrep<'a, 's, C> {
     target: PassTarget<'a>,
     layout: SegmentLayout,
     load_op: wgpu::LoadOp<wgpu::Color>,
-    batches: Vec<Batch<'s>>,
+    batches: smallvec::SmallVec<[Batch<'s>; 4]>,
     /// The arena chunk shapes are being appended to, kept open across held
     /// draws.
     chunk: Option<usize>,
@@ -115,7 +115,7 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             target,
             layout,
             load_op,
-            batches: Vec::new(),
+            batches: smallvec::SmallVec::new(),
             chunk: None,
             held: std::mem::take(&mut scratch.held),
             held_runs: Vec::new(),
@@ -259,6 +259,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             .map(|member| member.ops.len())
             .max()
             .unwrap_or(0);
+        let total_runs: usize = members.iter().map(|member| member.scene.runs.len()).sum();
+        renderer.run_store.reserve_arena_placements(total_runs);
         for op_index in 0..ops {
             for segment in members {
                 let Some(op) = segment.ops.get(op_index) else {
@@ -335,9 +337,8 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         }
     }
 
-    // Opens the arena chunk shapes append to next.
-    fn open_chunk(&mut self, renderer: &mut GpuRenderer) -> usize {
-        let open = renderer.open_arena();
+    fn open_chunk(&mut self, renderer: &mut GpuRenderer, expected_runs: usize) -> usize {
+        let open = renderer.open_arena(expected_runs);
         self.chunk = Some(open);
         self.chunk_start = self.arena_draws.len();
         self.chunk_base = self.depth_seq;
@@ -829,10 +830,9 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
             {
                 self.close_chunk(renderer, run.binding);
             }
-            let open = match self.chunk {
-                Some(open) => open,
-                None => self.open_chunk(renderer),
-            };
+            let open = self
+                .chunk
+                .unwrap_or_else(|| self.open_chunk(renderer, run.segment.scene.runs.len()));
             let taken = renderer.append_arena_run(
                 open,
                 draw,

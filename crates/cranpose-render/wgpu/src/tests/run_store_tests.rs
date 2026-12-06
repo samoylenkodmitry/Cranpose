@@ -68,7 +68,7 @@ fn drawn_run(draw: impl FnOnce(&mut DrawScopeDefault)) -> RunDraw {
 fn arena_draws(runs: &[(RunDraw, crate::render::ShapePipelineKey)]) -> Vec<RunDrawCall> {
     let (_lock, device, _queue) = crate::frame_graph::upload_test_device();
     let mut store = storage_store(&device, UploadMode::Copied);
-    let chunk = store.open_arena();
+    let chunk = store.open_arena(runs.len());
     let mut wanted = crate::shape_pipelines::PipelineDemand::default();
     for (run, key) in runs {
         let records = run.record_count();
@@ -472,7 +472,7 @@ fn arena_wants(
     run: &RunDraw,
     window: std::ops::Range<u32>,
 ) -> (u32, Vec<crate::render::ShapePipelineKey>) {
-    let chunk = store.open_arena();
+    let chunk = store.open_arena(1);
     let mut wanted = crate::shape_pipelines::PipelineDemand::default();
     let taken = store.append_arena(
         chunk,

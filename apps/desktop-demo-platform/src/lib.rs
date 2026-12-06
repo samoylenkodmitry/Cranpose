@@ -92,6 +92,19 @@ pub fn xr_views(data: &[f32]) {
     desktop_demo::app::xr::set_views(data);
 }
 
+#[cfg(all(
+    feature = "web-shell",
+    target_arch = "wasm32",
+    feature = "renderer-wgpu"
+))]
+mod shared_device_probe;
+#[cfg(all(
+    feature = "web-shell",
+    target_arch = "wasm32",
+    feature = "renderer-wgpu"
+))]
+pub use shared_device_probe::{ProbeCard, ProbePeer, ProbeTarget, SharedDeviceProbe};
+
 /// Every page the demo can start on, as URL queries, for the browser robots.
 #[cfg(all(feature = "web-shell", target_arch = "wasm32"))]
 #[wasm_bindgen]

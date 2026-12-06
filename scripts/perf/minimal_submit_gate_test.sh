@@ -51,7 +51,8 @@ expect_compare "missing run row fails" 1 "retained-chunk .* missing from the run
 expect_compare "unexpected extra row fails" 1 "extra .* ROSE bin (no budget)" "$at_budget
 extra bin 10.0"
 
-# Synthetic Callgrind profile with compressed ob/fn IDs and inclusive calls= lines.
+# Synthetic Callgrind profile with compressed ob/fn IDs, inclusive calls= lines,
+# and self-cost lines that follow calls inside the same function block.
 cat > "$work_dir/sample.out" <<'CG'
 events: Ir
 ob=(1) /tmp/target/release/deps/wall_full_repaint-abc123
@@ -60,21 +61,27 @@ fn=(1) cranpose_render_wgpu::render::GpuRenderer::render
 cfn=(2) libc.so.6::memcpy
 calls=1 0
 10 9999
+12 450
++1 150
 fn=(3) desktop_app::bench_helper
 20 600
+cfn=(2)
+calls=2 0
+20 7777
+* 400
 ob=(2) /usr/lib/libc.so.6
 fn=(2)
 30 5000
 ob=(1)
 fn=(1)
 11 200
-summary: 6200
+summary: 7200
 CG
 
 actual=0
 parsed=$("$HERE/minimal_submit_gate.sh" --parse-out uncached 20 "$work_dir/sample.out") || actual=$?
-check "parse-out sums BIN self Ir without counting calls= or libc" 0 "^uncached bin 60.0$" "$parsed" "$actual"
-check "parse-out sums cranpose_render_wgpu self Ir across repeated fn IDs" 0 "^uncached crw 30.0$" "$parsed" "$actual"
+check "parse-out sums BIN self Ir including lines after calls= without counting calls= or libc" 0 "^uncached bin 110.0$" "$parsed" "$actual"
+check "parse-out sums cranpose_render_wgpu self Ir before and after calls=" 0 "^uncached crw 60.0$" "$parsed" "$actual"
 
 cat > "$work_dir/empty.out" <<'CG'
 events: Ir

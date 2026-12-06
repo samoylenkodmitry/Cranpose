@@ -98,6 +98,16 @@ fn is_plain_content_container(child: &ChildLayer) -> bool {
         && child.content.scene.shadow_draws.is_empty()
 }
 
+fn count_batch_nodes(children: &[ChildLayer]) -> usize {
+    children.iter().fold(0usize, |total, child| {
+        if composites_nothing(child) {
+            total
+        } else {
+            total + 1 + count_batch_nodes(&child.content.children)
+        }
+    })
+}
+
 fn nested_window(plan: &SurfacePlan) -> Window {
     Window {
         bounds: DeviceRect {
@@ -115,6 +125,42 @@ fn nested_window(plan: &SurfacePlan) -> Window {
     reason = "foreground pass batching in its file"
 )]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
+    pub(super) fn take_layer_composites(
+        &mut self,
+        layer: &crate::collect::LayerScene,
+    ) -> (Vec<ResolvedComposite>, Vec<ResolvedComposite>) {
+        let scene = &layer.scene;
+        let expected = layer.children.len()
+            + scene.backdrop_layers.len()
+            + scene.effect_layers.len()
+            + scene.shadow_draws.len();
+        match self.renderer.stage_side_scratch.layer_composites.pop() {
+            Some((mut drawn, mut pending)) => {
+                if expected > drawn.capacity() {
+                    drawn.reserve(expected);
+                }
+                if expected > pending.capacity() {
+                    pending.reserve(expected);
+                }
+                (drawn, pending)
+            }
+            None => (Vec::with_capacity(expected), Vec::with_capacity(expected)),
+        }
+    }
+
+    pub(super) fn return_layer_composites(
+        &mut self,
+        mut drawn: Vec<ResolvedComposite>,
+        mut pending: Vec<ResolvedComposite>,
+    ) {
+        drawn.clear();
+        pending.clear();
+        let pool = &mut self.renderer.stage_side_scratch.layer_composites;
+        if pool.len() < 8 {
+            pool.push((drawn, pending));
+        }
+    }
+
     // Resolves isolated foreground layers bottom-up by dependency level into
     // shared surface, kept-shader, and effect atlas passes ahead of their z.
     pub(super) fn resolve_foreground_batches(
@@ -127,32 +173,38 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
         let scale = pass.scale;
         let target = pass.window();
-        let nested_containers = layer
-            .children
-            .iter()
-            .filter(|child| {
-                !child.content.children.is_empty()
-                    && is_plain_content_container(child)
-                    && can_read_atlas_surface(child)
-                    && self.can_batch_nested_children(child)
-            })
-            .count();
+        let mut nested_containers = 0usize;
+        let mut isolated_flat = 0usize;
+        let mut isolated_nested = 0usize;
+        let mut direct_candidates = 0usize;
+        for child in &layer.children {
+            if !child.mesh.is_empty() || composites_nothing(child) {
+                continue;
+            }
+            direct_candidates += 1;
+            if is_plain_content_container(child) && can_read_atlas_surface(child) {
+                if child.content.children.is_empty() {
+                    if !pass.can_draw_in_place(child) {
+                        isolated_flat += 1;
+                    }
+                } else if self.can_batch_nested_children(child) {
+                    nested_containers += 1;
+                    if !pass.can_draw_in_place(child) {
+                        isolated_nested += 1;
+                    }
+                }
+            }
+        }
         let nesting = if nested_containers >= 2 {
             NestingPlan::FlattenNested
         } else {
             NestingPlan::FlatOnly
         };
-        let isolated_surfaces = layer
-            .children
-            .iter()
-            .filter(|child| {
-                !pass.can_draw_in_place(child)
-                    && !composites_nothing(child)
-                    && is_plain_content_container(child)
-                    && can_read_atlas_surface(child)
-                    && (child.content.children.is_empty() || nesting == NestingPlan::FlattenNested)
-            })
-            .count();
+        let isolated_surfaces = if nesting == NestingPlan::FlattenNested {
+            isolated_flat + isolated_nested
+        } else {
+            isolated_flat
+        };
         let scope = if isolated_surfaces >= 2 {
             SurfaceBatchScope::SharedAtlas
         } else {
@@ -162,7 +214,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let mut resolved: Vec<Option<Resolved>> = std::iter::repeat_with(|| None)
             .take(layer.children.len())
             .collect();
-        let mut nodes: Vec<FgNode<'_>> = Vec::new();
+        let node_cap = if nesting == NestingPlan::FlattenNested {
+            count_batch_nodes(&layer.children)
+        } else {
+            direct_candidates
+        };
+        let mut nodes: Vec<FgNode<'_>> = Vec::with_capacity(node_cap);
         for (index, child) in layer.children.iter().enumerate() {
             self.plan_direct_child(
                 pass,
@@ -380,7 +437,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         target: &Window,
         nodes: &mut Vec<FgNode<'a>>,
     ) -> (Vec<usize>, usize) {
-        let mut sub_children = Vec::new();
+        let mut sub_children = Vec::with_capacity(parent.content.children.len());
         let mut max_level = 0;
         for (child_index, child) in parent.content.children.iter().enumerate() {
             if composites_nothing(child) {
@@ -520,12 +577,15 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             std::iter::repeat_with(|| None).take(nodes.len()).collect();
         let mut node_pixels: Vec<RetainedPixels> = vec![RetainedPixels::Final; nodes.len()];
 
+        let mut level_ids = Vec::with_capacity(nodes.len());
         for level in 0..=max_level {
-            let level_ids: Vec<usize> = nodes
-                .iter()
-                .enumerate()
-                .filter_map(|(id, node)| (node.level == level).then_some(id))
-                .collect();
+            level_ids.clear();
+            level_ids.extend(
+                nodes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(id, node)| (node.level == level).then_some(id)),
+            );
             if level_ids.is_empty() {
                 continue;
             }
@@ -556,8 +616,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         node_composites: &mut [Option<ResolvedComposite>],
         node_pixels: &[RetainedPixels],
     ) -> Result<Vec<(usize, SurfaceRender)>, String> {
-        let mut results = Vec::new();
-        let mut batch: Vec<SurfaceBatchMember<'a>> = Vec::new();
+        let (mut cached_count, mut surface_count) = (0usize, 0usize);
+        for &id in level_ids {
+            match nodes[id].kind {
+                FgNodeKind::CachedSurface(_) => cached_count += 1,
+                FgNodeKind::Surface { .. } => surface_count += 1,
+                FgNodeKind::ShaderOnly(_) | FgNodeKind::Done => {}
+            }
+        }
+        let mut results = Vec::with_capacity(cached_count + surface_count);
+        let mut batch: Vec<SurfaceBatchMember<'a>> = Vec::with_capacity(surface_count);
         for &id in level_ids {
             let node = &mut nodes[id];
             match std::mem::replace(&mut node.kind, FgNodeKind::Done) {
@@ -606,7 +674,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         node_composites: &mut [Option<ResolvedComposite>],
         node_pixels: &mut [RetainedPixels],
     ) -> Result<(), String> {
-        let mut effect_work = Vec::new();
+        let effect_count = surfaces
+            .iter()
+            .filter(|(id, _)| nodes[*id].child.effect.is_some())
+            .count();
+        let mut effect_work = Vec::with_capacity(effect_count);
         for (id, surface) in surfaces {
             let node = &nodes[id];
             node_pixels[id] = surface.pixels.clone();

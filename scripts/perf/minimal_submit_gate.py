@@ -16,7 +16,7 @@ def parse_callgrind_out(path: str, bin_basename: str | None) -> tuple[int, int, 
     obs: dict[int, str] = {}
     cur_fn: str | None = None
     cur_obj = "unknown"
-    in_calls = False
+    skip_next_cost = False
     total = 0
     bin_ir = 0
     crw_ir = 0
@@ -43,7 +43,7 @@ def parse_callgrind_out(path: str, bin_basename: str | None) -> tuple[int, int, 
                 elif not is_callee:
                     cur_obj = rest
                 if not is_callee:
-                    in_calls = False
+                    skip_next_cost = False
                 continue
             if line.startswith(("fn=", "cfn=")):
                 is_callee = line.startswith("c")
@@ -59,19 +59,23 @@ def parse_callgrind_out(path: str, bin_basename: str | None) -> tuple[int, int, 
                             cur_fn = fns.get(fid, f"fn_{fid}")
                 elif not is_callee:
                     cur_fn = rest
-                in_calls = is_callee
+                if not is_callee:
+                    skip_next_cost = False
                 continue
             if line.startswith("calls="):
-                in_calls = True
+                skip_next_cost = True
                 continue
             if line.startswith(("fl=", "fi=", "fe=")):
-                in_calls = False
+                skip_next_cost = False
                 continue
             if line.startswith(("cfl=", "cfi=", "jcnd=", "jump=")):
                 continue
             if not line or (not line[0].isdigit() and line[0] not in "+-*"):
                 continue
-            if in_calls or cur_fn is None:
+            if skip_next_cost:
+                skip_next_cost = False
+                continue
+            if cur_fn is None:
                 continue
             parts = line.split()
             if len(parts) < 2:

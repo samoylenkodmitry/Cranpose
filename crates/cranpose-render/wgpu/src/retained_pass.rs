@@ -690,7 +690,7 @@ impl GpuRenderer {
     ) -> Result<(), String> {
         let subchunk = &chunk.subchunks[subchunk_index];
         let calls = RunCalls { draws, ..calls };
-        self.draw_run_calls(pass, subchunk.binding(), calls)
+        self.draw_run_calls(pass, &subchunk.binding(), calls)
     }
 
     pub(crate) fn draw_retained_glyphs(
