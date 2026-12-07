@@ -13,6 +13,16 @@ use crate::{
 impl RendererPipelines {
     #[cfg(not(target_arch = "wasm32"))]
     #[inline]
+    pub(super) fn live_epoch_for(&self, kept: bool) -> u64 {
+        if kept {
+            self.compiler.live_epoch()
+        } else {
+            self.stand_ins.last_live_epoch()
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
     pub(crate) fn needs_background_start(&self) -> bool {
         self.compiler.has_start_pending()
             || (self._pipeline_cache_watcher.is_some()

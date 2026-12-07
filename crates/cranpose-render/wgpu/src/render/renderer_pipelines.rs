@@ -219,25 +219,30 @@ impl RendererPipelines {
                 return FrameLanding {
                     any_landed: deferred_due,
                     deferred,
+                    live_epoch: 1,
                 };
             };
             let current = landing.built();
+            let kept = self.stand_ins.kept();
             if let Some(cap) = culled_landings
                 && cap < current
             {
                 let next = cap.max(self.built_at_frame_start);
-                let built_landed = std::mem::replace(&mut self.built_at_frame_start, next) != next
-                    && self.stand_ins.kept();
+                let built_landed =
+                    std::mem::replace(&mut self.built_at_frame_start, next) != next && kept;
+                let live_epoch = self.live_epoch_for(kept);
                 return FrameLanding {
                     any_landed: deferred_due | built_landed,
                     deferred,
+                    live_epoch,
                 };
             }
-            // Read `take_landed` before `built`: `after_build` increments `built`
-            // before setting `landed`, so observing `landed == true` guarantees
-            // `built` already includes that build.
+            // Read `take_landed` before `built`, and `live_epoch` after `built`:
+            // `rollback_failed_spawns` advances `epoch_state` before `abandon_without_wake`
+            // bumps `built` and sets `landed`, so observing either guarantees the new epoch.
             let landed = landing.take_landed();
             let built = landing.built();
+            let live_epoch = self.live_epoch_for(kept);
             let next = match culled_landings {
                 Some(cap) => built.min(cap).max(self.built_at_frame_start),
                 None => built,
@@ -245,11 +250,14 @@ impl RendererPipelines {
             if next < built {
                 landing.await_since(next);
             }
-            let built_landed = std::mem::replace(&mut self.built_at_frame_start, next) != next
-                && self.stand_ins.kept();
+            let built_landed =
+                std::mem::replace(&mut self.built_at_frame_start, next) != next && kept;
+            let epoch_changed =
+                kept && next == built && self.stand_ins.advance_live_epoch(live_epoch);
             FrameLanding {
-                any_landed: (next == built && landed) | deferred_due | built_landed,
+                any_landed: (next == built && landed) | deferred_due | built_landed | epoch_changed,
                 deferred,
+                live_epoch,
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -262,6 +270,7 @@ impl RendererPipelines {
                 any_landed: (started != landings && self.stand_ins.kept())
                     || deferred == DeferredFills::Due,
                 deferred,
+                live_epoch: 1,
             }
         }
     }

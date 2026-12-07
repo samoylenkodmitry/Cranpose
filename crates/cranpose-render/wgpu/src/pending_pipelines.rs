@@ -26,22 +26,39 @@ use crate::{
 pub(crate) struct FrameLanding {
     pub(crate) any_landed: bool,
     pub(crate) deferred: DeferredFills,
+    pub(crate) live_epoch: u64,
 }
 
 // The draws that took a stand-in while their pipelines compiled.
-#[derive(Default)]
 pub(crate) struct StandIns {
     // how many so far
     drawn: Cell<u64>,
     // whether one was drawn since the kept layers and blurred shadows were
     // last dropped, or an interim entry remains in a cache
     kept: Cell<bool>,
+    // compiler live epoch last observed at frame start while stand-ins were kept
+    #[cfg(not(target_arch = "wasm32"))]
+    live_epoch: Cell<u64>,
     // the later frame that fills a kept shader output this frame left
     pub(crate) deferred: Cell<Option<Deferral>>,
     // the frames that did, each counted as a landing by the frame after it
     pub(crate) deferrals: Cell<u64>,
     // pending pipelines recorded during the current frame
     pending: RefCell<Vec<PendingPipeline>>,
+}
+
+impl Default for StandIns {
+    fn default() -> Self {
+        Self {
+            drawn: Cell::new(0),
+            kept: Cell::new(false),
+            #[cfg(not(target_arch = "wasm32"))]
+            live_epoch: Cell::new(1),
+            deferred: Cell::new(None),
+            deferrals: Cell::new(0),
+            pending: RefCell::new(Vec::new()),
+        }
+    }
 }
 
 impl StandIns {
@@ -89,6 +106,18 @@ impl StandIns {
         self.kept.get()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(crate) fn last_live_epoch(&self) -> u64 {
+        self.live_epoch.get()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(crate) fn advance_live_epoch(&self, epoch: u64) -> bool {
+        self.live_epoch.replace(epoch) != epoch
+    }
+
     pub(crate) fn sync_kept(&self, retention: InterimRetention) {
         self.kept.set(retention == InterimRetention::Retained);
     }
@@ -130,10 +159,12 @@ pub(crate) enum PendingPipeline {
     Pipeline {
         slot: Arc<OnceLock<wgpu::RenderPipeline>>,
         kind: PendingKind,
+        queued_epoch: u64,
     },
     Optional {
         slot: Arc<OnceLock<Option<wgpu::RenderPipeline>>>,
         kind: PendingKind,
+        queued_epoch: u64,
     },
     // Left out by `FillBudget`; retried once the deferral fires.
     DeferredFill,
@@ -144,30 +175,39 @@ pub(crate) enum PendingPipeline {
 
 impl PendingPipeline {
     pub(crate) fn fixed(pipeline: &FixedPipeline, kind: PendingKind) -> Self {
+        let pending = pipeline.pending();
         Self::Pipeline {
-            slot: pipeline.pending().0,
+            slot: pending.value,
             kind,
+            queued_epoch: pending.queued_epoch,
         }
     }
 
-    pub(crate) fn optional(slot: &LazyGpuResource<Option<wgpu::RenderPipeline>>) -> Self {
+    pub(crate) fn optional(
+        slot: &LazyGpuResource<Option<wgpu::RenderPipeline>>,
+        queued_epoch: u64,
+    ) -> Self {
+        let pending = slot.pending_at(queued_epoch);
         Self::Optional {
-            slot: slot.pending().0,
+            slot: pending.value,
             kind: PendingKind::Other,
+            queued_epoch: pending.queued_epoch,
         }
     }
 
     pub(crate) fn optional_pending(pending: Pending<Option<wgpu::RenderPipeline>>) -> Self {
         Self::Optional {
-            slot: pending.0,
+            slot: pending.value,
             kind: PendingKind::Other,
+            queued_epoch: pending.queued_epoch,
         }
     }
 
     pub(crate) fn shape(key: ShapePipelineKey, pending: Pending<wgpu::RenderPipeline>) -> Self {
         Self::Pipeline {
-            slot: pending.0,
+            slot: pending.value,
             kind: PendingKind::Shape(key),
+            queued_epoch: pending.queued_epoch,
         }
     }
 
@@ -185,24 +225,49 @@ impl PendingPipeline {
                 Self::Pipeline {
                     slot: a,
                     kind: kind_a,
+                    queued_epoch: epoch_a,
                 },
                 Self::Pipeline {
                     slot: b,
                     kind: kind_b,
+                    queued_epoch: epoch_b,
                 },
-            ) => kind_a == kind_b && Arc::ptr_eq(a, b),
+            ) => kind_a == kind_b && epoch_a == epoch_b && Arc::ptr_eq(a, b),
             (
                 Self::Optional {
                     slot: a,
                     kind: kind_a,
+                    queued_epoch: epoch_a,
                 },
                 Self::Optional {
                     slot: b,
                     kind: kind_b,
+                    queued_epoch: epoch_b,
                 },
-            ) => kind_a == kind_b && Arc::ptr_eq(a, b),
+            ) => kind_a == kind_b && epoch_a == epoch_b && Arc::ptr_eq(a, b),
             (Self::DeferredFill, Self::DeferredFill) | (Self::AnyLanding, Self::AnyLanding) => true,
             _ => false,
+        }
+    }
+
+    pub(crate) fn cancelled(&self, live_epoch: u64) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (empty, epoch) = match self {
+                Self::Pipeline {
+                    slot, queued_epoch, ..
+                } => (slot.get().is_none(), *queued_epoch),
+                Self::Optional {
+                    slot, queued_epoch, ..
+                } => (slot.get().is_none(), *queued_epoch),
+                Self::DeferredFill | Self::AnyLanding => return false,
+            };
+            empty && epoch > 0 && epoch != live_epoch
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = live_epoch;
+            false
         }
     }
 
@@ -289,10 +354,14 @@ impl RetainedPixels {
         }
     }
 
-    pub(crate) fn ready_to_replace(&self, deferred: DeferredFills) -> bool {
+    pub(crate) fn ready_to_replace(&self, deferred: DeferredFills, live_epoch: u64) -> bool {
         match self {
             Self::Final => false,
-            Self::Interim(deps) => deps.is_empty() || deps.iter().all(|dep| dep.landed(deferred)),
+            Self::Interim(deps) => {
+                deps.is_empty()
+                    || deps.iter().any(|dep| dep.cancelled(live_epoch))
+                    || deps.iter().all(|dep| dep.landed(deferred))
+            }
         }
     }
 

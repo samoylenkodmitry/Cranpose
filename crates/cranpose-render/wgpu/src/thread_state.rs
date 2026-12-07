@@ -53,13 +53,29 @@ pub(crate) fn note_frame_needs_start() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[inline]
-pub(crate) fn begin_frame_needs_start() -> bool {
-    with(|state| state.frame_needs_start.replace(false))
+pub(crate) struct FrameStartExit<'a> {
+    prev: bool,
+    pub(crate) returns: &'a mut crate::frame_packet::RenderReturns,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[inline]
-pub(crate) fn end_frame_needs_start(prev: bool) -> bool {
-    with(|state| state.frame_needs_start.replace(prev))
+impl<'a> FrameStartExit<'a> {
+    #[inline]
+    pub(crate) fn enter(returns: &'a mut crate::frame_packet::RenderReturns) -> Self {
+        Self {
+            prev: with(|state| state.frame_needs_start.replace(false)),
+            returns,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for FrameStartExit<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        let prev = self.prev;
+        if try_with(|state| state.frame_needs_start.replace(prev)).unwrap_or(false) {
+            self.returns.needs_background_start = true;
+        }
+    }
 }

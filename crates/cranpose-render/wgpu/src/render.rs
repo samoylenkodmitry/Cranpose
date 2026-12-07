@@ -1148,7 +1148,9 @@ impl GpuRenderer {
         returns.frame_id = packet.frame_id;
         let render_start = Instant::now();
         #[cfg(not(target_arch = "wasm32"))]
-        let prev_needs_start = crate::thread_state::begin_frame_needs_start();
+        let start_exit = crate::thread_state::FrameStartExit::enter(returns);
+        #[cfg(not(target_arch = "wasm32"))]
+        let returns = &mut *start_exit.returns;
         #[cfg(not(target_arch = "wasm32"))]
         let frame_guard = self.pipelines.compiler.enter_frame();
         let stand_ins_at_start = self.begin_frame_state((width, height), &packet);
@@ -1197,10 +1199,6 @@ impl GpuRenderer {
         self.pass_scratch.glyph_instances.end_frame();
         let result =
             self.finish_render_outcome(outcome, plan, scope, stand_ins_at_start, submit, returns);
-        #[cfg(not(target_arch = "wasm32"))]
-        if crate::thread_state::end_frame_needs_start(prev_needs_start) {
-            returns.needs_background_start = true;
-        }
         submit.executor.reset_upload_allocators();
         self.close_frame_stats(submit);
         let after_stats = Instant::now();

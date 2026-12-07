@@ -175,17 +175,19 @@ impl PresentSurface {
                 .is_some_and(|stats| stats.pipelines_settled()),
         );
         while settled < needed {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             assert!(
-                std::time::Instant::now() < deadline,
+                !remaining.is_zero(),
                 "steady_frames pipelines did not settle before measurement: {:?}",
                 shell.renderer().last_frame_stats()
             );
             if settled == 0 {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "benchmark warmup wait outside the measured frame window while background pipelines compile"
-                )]
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                let idle = shell.renderer().wait_for_background_pipelines(remaining);
+                assert!(
+                    idle || std::time::Instant::now() < deadline,
+                    "steady_frames background pipelines timed out before measurement: {:?}",
+                    shell.renderer().last_frame_stats()
+                );
             }
             self.frame(shell);
             let complete = shell

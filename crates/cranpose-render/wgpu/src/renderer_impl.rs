@@ -110,6 +110,15 @@ impl WgpuRenderer {
         }
     }
 
+    /// Waits up to `timeout` for queued background pipeline compiles to finish
+    /// or abort, returning whether none remains queued or active.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)]
+    pub fn wait_for_background_pipelines(&self, timeout: std::time::Duration) -> bool {
+        self.service_pending_background_work();
+        self.backend.wait_for_background_pipelines(timeout)
+    }
+
     /// Return a producer-built packet without presenting it, exercising the
     /// bounded scene-storage recycler and damage back-off offline.
     #[doc(hidden)]

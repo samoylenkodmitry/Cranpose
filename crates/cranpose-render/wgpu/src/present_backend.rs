@@ -53,4 +53,17 @@ impl PresentBackend {
             Self::None => pending.set(false),
         }
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn wait_for_background_pipelines(&self, timeout: std::time::Duration) -> bool {
+        match self {
+            Self::Sync(sync) => sync.renderer.pipelines.compiler.wait_until_idle(timeout),
+            Self::Threaded(handle) => handle
+                .status()
+                .compiler
+                .get()
+                .is_none_or(|compiler| compiler.wait_until_idle(timeout)),
+            Self::None => true,
+        }
+    }
 }

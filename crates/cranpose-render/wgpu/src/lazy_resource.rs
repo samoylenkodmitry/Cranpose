@@ -51,10 +51,10 @@ impl<T> LazyGpuResource<T> {
         self.value.get()
     }
 
-    /// The resource while it is still being built, for whoever waits for it
-    /// to land.
-    pub(crate) fn pending(&self) -> Pending<T> {
-        Pending(Arc::clone(&self.value))
+    // The resource while it is still being built at `queued_epoch`, for
+    // whoever waits for it to land or cancel.
+    pub(crate) fn pending_at(&self, queued_epoch: u64) -> Pending<T> {
+        Pending::new(Arc::clone(&self.value), queued_epoch)
     }
 
     pub(crate) fn for_draw(
@@ -74,14 +74,24 @@ impl<T> LazyGpuResource<T> {
     }
 }
 
-/// A resource a compiler thread or a later frame builds, which a caller
-/// waits for without blocking on it.
-pub(crate) struct Pending<T>(pub(crate) Arc<OnceLock<T>>);
+// A resource a compiler thread or a later frame builds, which a caller waits
+// for without blocking on it.
+pub(crate) struct Pending<T> {
+    pub(crate) value: Arc<OnceLock<T>>,
+    pub(crate) queued_epoch: u64,
+}
 
 impl<T> Pending<T> {
-    /// Whether the resource is built.
+    pub(crate) fn new(value: Arc<OnceLock<T>>, queued_epoch: u64) -> Self {
+        Self {
+            value,
+            queued_epoch,
+        }
+    }
+
+    // Whether the resource is built.
     pub(crate) fn landed(&self) -> bool {
-        self.0.get().is_some()
+        self.value.get().is_some()
     }
 }
 
