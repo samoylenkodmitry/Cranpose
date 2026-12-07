@@ -916,14 +916,63 @@ fn map_map_mode(mode: crate::MapMode) -> u32 {
     }
 }
 
+/// The WebGPU name of each feature in `ALLOWED_ON_WEB_BACKEND`. A table keeps
+/// the parser and the name list of every native feature out of the binary.
+const WEB_FEATURE_NAMES: [(wgt::Features, &str); 21] = [
+    (wgt::Features::CORE_FEATURES_AND_LIMITS, "core-features-and-limits"),
+    (wgt::Features::DEPTH_CLIP_CONTROL, "depth-clip-control"),
+    (wgt::Features::DEPTH32FLOAT_STENCIL8, "depth32float-stencil8"),
+    (wgt::Features::TEXTURE_COMPRESSION_BC, "texture-compression-bc"),
+    (
+        wgt::Features::TEXTURE_COMPRESSION_BC_SLICED_3D,
+        "texture-compression-bc-sliced-3d",
+    ),
+    (wgt::Features::TEXTURE_COMPRESSION_ETC2, "texture-compression-etc2"),
+    (wgt::Features::TEXTURE_COMPRESSION_ASTC, "texture-compression-astc"),
+    (
+        wgt::Features::TEXTURE_COMPRESSION_ASTC_SLICED_3D,
+        "texture-compression-astc-sliced-3d",
+    ),
+    (wgt::Features::TIMESTAMP_QUERY, "timestamp-query"),
+    (wgt::Features::INDIRECT_FIRST_INSTANCE, "indirect-first-instance"),
+    (wgt::Features::SHADER_F16, "shader-f16"),
+    (wgt::Features::RG11B10UFLOAT_RENDERABLE, "rg11b10ufloat-renderable"),
+    (wgt::Features::BGRA8UNORM_STORAGE, "bgra8unorm-storage"),
+    (wgt::Features::FLOAT32_FILTERABLE, "float32-filterable"),
+    (wgt::Features::FLOAT32_BLENDABLE, "float32-blendable"),
+    (wgt::Features::DUAL_SOURCE_BLENDING, "dual-source-blending"),
+    (wgt::Features::CLIP_DISTANCES, "clip-distances"),
+    (wgt::Features::IMMEDIATES, "immediates"),
+    (wgt::Features::PRIMITIVE_INDEX, "primitive-index"),
+    (wgt::Features::TEXTURE_COMPONENT_SWIZZLE, "texture-component-swizzle"),
+    (wgt::Features::SUBGROUP, "subgroups"),
+];
+
+/// Names a browser may report for a feature besides its name in
+/// [`WEB_FEATURE_NAMES`].
+const WEB_FEATURE_ALIASES: [(wgt::Features, &str); 1] =
+    [(wgt::Features::PRIMITIVE_INDEX, "shader-primitive-index")];
+
+// The table names every feature the web backend allows and no other.
+const _: () = {
+    let allowed = wgt::Features::ALLOWED_ON_WEB_BACKEND.bits().0;
+    let mut named = [0u64; 2];
+    let mut index = 0;
+    while index < WEB_FEATURE_NAMES.len() {
+        let bits = WEB_FEATURE_NAMES[index].0.bits().0;
+        named[0] |= bits[0];
+        named[1] |= bits[1];
+        index += 1;
+    }
+    assert!(named[0] == allowed[0] && named[1] == allowed[1]);
+};
+
 fn map_wgt_features(supported_features: webgpu_sys::GpuSupportedFeatures) -> wgt::Features {
-    let mut wgpu_features = wgt::Features::default();
-    for feature in supported_features.values().into_iter() {
-        let feature = feature.expect("`GpuSupportedFeatures` elements should be valid");
-        let feature = feature
-            .as_string()
-            .expect("`GpuSupportedFeatures` should be string set");
-        wgpu_features |= feature.parse::<wgt::Features>().unwrap_or_default();
+    let mut wgpu_features = wgt::Features::empty();
+    for (feature, name) in WEB_FEATURE_NAMES.iter().chain(&WEB_FEATURE_ALIASES) {
+        if supported_features.has(name) {
+            wgpu_features |= *feature;
+        }
     }
     wgpu_features
 }
@@ -2049,32 +2098,23 @@ impl dispatch::AdapterInterface for WebAdapter {
         // Note that `ALLOWED_ON_WEB_BACKEND` may include bits in `FeaturesWGPU` for
         // standards-track features that have not yet been migrated to `FeaturesWebGPU`.
         let blocked_features = wgt::Features::ALLOWED_ON_WEB_BACKEND.complement();
-        let required_features = match desc
-            .required_features
+        let unsupported = desc.required_features & blocked_features;
+        if !unsupported.is_empty() {
+            return Box::pin(core::future::ready(Err(crate::RequestDeviceError {
+                inner: crate::RequestDeviceErrorKind::WebGpu(format!(
+                    "Requested unsupported features {unsupported:?}. \
+                    These features are unsupported by the WebGPU backend, even \
+                    if the underlying implementation supports them."
+                )),
+            })));
+        }
+        // Any other name is handed to the implementation, which rejects the
+        // features it does not support.
+        let required_features = WEB_FEATURE_NAMES
             .iter()
-            .map(|feat| {
-                let name = feat.as_str().unwrap();
-                if feat.intersects(blocked_features) {
-                    Err(crate::RequestDeviceError {
-                        inner: crate::RequestDeviceErrorKind::WebGpu(format!(
-                            "Requested unsupported feature `{name}`. \
-                            This feature is unsupported by the WebGPU backend, even \
-                            if the underlying implementation supports it."
-                        )),
-                    })
-                } else {
-                    // Any other name is handed to the implementation, which rejects the
-                    // features it does not support.
-                    Ok(js_sys::JsString::from(name))
-                }
-            })
-            .collect::<Result<Vec<js_sys::JsString>, _>>()
-        {
-            Ok(features) => features,
-            Err(err) => {
-                return Box::pin(core::future::ready(Err(err)));
-            }
-        };
+            .filter(|(feature, _)| desc.required_features.contains(*feature))
+            .map(|&(_, name)| js_sys::JsString::from(name))
+            .collect::<Vec<js_sys::JsString>>();
         mapped_desc.set_required_features(&required_features);
 
         if let Some(label) = desc.label {
