@@ -117,7 +117,7 @@ ash = { version = "0.38", optional = true }
 libc = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", optional = true, features = ["Win32_System_Performance"] }
+windows-sys = { version = "0.101", optional = true, features = ["Win32_System_Performance"] }
 
 [dev-dependencies]
 cranpose = { workspace = true, features = ["renderer-wgpu", "embedded-default-font"] }
