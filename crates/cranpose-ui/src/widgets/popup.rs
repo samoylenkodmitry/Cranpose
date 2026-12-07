@@ -526,8 +526,11 @@ fn popup_impl(
     on_dismiss: Option<Rc<dyn Fn()>>,
     content: Rc<dyn Fn()>,
 ) {
+    // A popup whose node becomes a window root, or moves into a window or
+    // out of one, changes host: it takes an id of the new host and leaves
+    // the old one.
     let registry = local_popup_registry().current();
-    let id = remember(|| registry.allocate_id()).with(|id| *id);
+    let id = cranpose_core::rememberKeyed(registry.clone(), PopupRegistry::allocate_id);
     let position = Point {
         x: anchor.x + offset.x,
         y: anchor.y + offset.y,
@@ -546,8 +549,8 @@ fn popup_impl(
         );
     });
 
-    let dispose_registry = registry;
-    cranpose_core::DisposableEffect((), move |scope| {
+    let dispose_registry = registry.clone();
+    cranpose_core::DisposableEffect(registry, move |scope| {
         let dispose_registry = dispose_registry.clone();
         scope.on_dispose(move || dispose_registry.remove(id))
     });

@@ -751,3 +751,58 @@ fn content_torn_out_starts_reading_the_window_it_moved_into() {
         "the node that grew a window reads the window it grew"
     );
 }
+
+type ViewportSeen = Rc<Cell<Option<MutableState<Size>>>>;
+
+#[composable(no_skip)]
+fn PopupViewportRoot(inside: ViewportSeen, beside: ViewportSeen) {
+    cranpose_ui::widgets::PopupHost(move || {
+        let inside = Rc::clone(&inside);
+        cranpose_ui::Box(
+            Modifier::empty().window(WindowConfig::new("Popups", 100.0, 50.0)),
+            cranpose_ui::BoxSpec::default(),
+            move || {
+                inside.set(Some(
+                    cranpose_ui::widgets::local_popup_viewport()
+                        .current()
+                        .handle(),
+                ));
+            },
+        );
+        let beside = Rc::clone(&beside);
+        cranpose_ui::Box(
+            Modifier::empty(),
+            cranpose_ui::BoxSpec::default(),
+            move || {
+                beside.set(Some(
+                    cranpose_ui::widgets::local_popup_viewport()
+                        .current()
+                        .handle(),
+                ));
+            },
+        );
+    });
+}
+
+#[test]
+fn a_window_gives_its_content_a_popup_host_of_its_own() {
+    let mut test = request_test_composition();
+    let inside: ViewportSeen = Rc::new(Cell::new(None));
+    let beside: ViewportSeen = Rc::new(Cell::new(None));
+    let root_key = cranpose_core::location_key(file!(), line!(), column!());
+    test.with_registry(|composition| {
+        let (inside, beside) = (Rc::clone(&inside), Rc::clone(&beside));
+        composition
+            .render_stable(root_key, move || {
+                PopupViewportRoot(Rc::clone(&inside), Rc::clone(&beside));
+            })
+            .expect("the window renders");
+    });
+    let (inside, beside) = (inside.get(), beside.get());
+    assert!(inside.is_some() && beside.is_some(), "both boxes composed");
+    assert_ne!(
+        inside, beside,
+        "popups in the window go to the window's own host"
+    );
+    clear_native_window_requests(&test.registry);
+}

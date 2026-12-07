@@ -283,3 +283,86 @@ fn content_keeps_its_state_when_its_node_becomes_a_window_root_and_back() {
     shell.update();
     assert_eq!(counted(), 7, "the content keeps its state back in place");
 }
+
+#[test]
+fn a_popup_follows_its_node_into_a_window_and_back() {
+    let window_shown: Rc<RefCell<Option<MutableState<bool>>>> = Rc::new(RefCell::new(None));
+    let popup_shown: Rc<RefCell<Option<MutableState<bool>>>> = Rc::new(RefCell::new(None));
+    let window: Rc<dyn WindowRootDescriptor> = Rc::new(TestWindow);
+    let mut shell = AppShell::new(renderer(), location_key(file!(), line!(), column!()), {
+        let window_shown = Rc::clone(&window_shown);
+        let popup_shown = Rc::clone(&popup_shown);
+        move || {
+            let in_window = rememberMutableStateOf(|| false);
+            let popup = rememberMutableStateOf(|| true);
+            *window_shown.borrow_mut() = Some(in_window);
+            *popup_shown.borrow_mut() = Some(popup);
+            let modifier = if in_window.get() {
+                Modifier::empty().window_root(Rc::clone(&window))
+            } else {
+                Modifier::empty()
+            };
+            Box(modifier, BoxSpec::default(), move || {
+                target(90.0, 30.0);
+                if popup.get() {
+                    Popup(
+                        Rect {
+                            x: 10.0,
+                            y: 10.0,
+                            width: 40.0,
+                            height: 20.0,
+                        },
+                        Point { x: 0.0, y: 24.0 },
+                        || target(50.0, 20.0),
+                    );
+                }
+            });
+        }
+    });
+    let settle = |shell: &mut AppShell<HitRenderer>| {
+        for _ in 0..3 {
+            shell.update();
+        }
+    };
+    settle(&mut shell);
+    assert!(hits(&mut shell, RootId::Primary, 20.0, 40.0), "in place");
+
+    let in_window = (*window_shown.borrow()).expect("the screen composed");
+    in_window.set(true);
+    shell.update();
+    let root = shell
+        .window_roots()
+        .first()
+        .expect("the window root is attached")
+        .node;
+    shell.add_window_surface(root, renderer(), (200, 100), (200.0, 100.0));
+    settle(&mut shell);
+    assert!(
+        hits(&mut shell, RootId::Window(root), 20.0, 40.0),
+        "the popup moved into the window"
+    );
+    assert!(
+        !hits(&mut shell, RootId::Primary, 20.0, 40.0),
+        "the primary root keeps no copy"
+    );
+
+    in_window.set(false);
+    settle(&mut shell);
+    assert!(
+        hits(&mut shell, RootId::Primary, 20.0, 40.0),
+        "the popup came back into place"
+    );
+    assert!(
+        !hits(&mut shell, RootId::Window(root), 20.0, 40.0),
+        "the window keeps no copy"
+    );
+
+    (*popup_shown.borrow())
+        .expect("the screen composed")
+        .set(false);
+    settle(&mut shell);
+    assert!(
+        !hits(&mut shell, RootId::Primary, 20.0, 40.0),
+        "the closed popup leaves"
+    );
+}
