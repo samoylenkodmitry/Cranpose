@@ -1,7 +1,9 @@
 /*!
 # OpenGL ES3 API (aka GLES3).
 
-Designed to work on Linux and Android, with context provided by EGL.
+Designed to work on platforms with context provided by EGL or WGL, including
+Linux and Android via EGL, and Windows via WGL by default or ANGLE/EGL with
+`cfg(windows_angle)`.
 
 ## Texture views
 
@@ -79,49 +81,46 @@ we don't bother with that combination.
 
 */
 
-///cbindgen:ignore
-#[cfg(not(any(windows, webgl)))]
-mod egl;
-#[cfg(Emscripten)]
-mod emscripten;
-#[cfg(webgl)]
-mod web;
-#[cfg(windows)]
-mod wgl;
-
 mod adapter;
 mod command;
 mod conv;
 mod debug_text;
 mod device;
+
+#[cfg(all(unix, native))]
+pub use device::ImportTextureError;
+
+///cbindgen:ignore
+#[cfg(all(not(webgl), any(not(windows), windows_angle)))]
+mod egl;
+#[cfg(all(not(webgl), any(not(windows), windows_angle)))]
+pub use self::egl::{AdapterContext, AdapterContextLock, Instance, Surface};
+
+#[cfg(Emscripten)]
+mod emscripten;
+
 mod fence;
 mod gl_state;
 mod queue;
 
+#[cfg(webgl)]
+mod web;
+#[cfg(webgl)]
+pub use self::web::{ask_only_for_used_extensions, AdapterContext, Instance, Surface};
+
+#[cfg(all(windows, not(webgl), not(windows_angle)))]
+mod wgl;
+#[cfg(all(windows, not(webgl), not(windows_angle)))]
+pub use self::wgl::{AdapterContext, AdapterContextLock, Instance, Surface};
+
 pub use fence::Fence;
 
-#[cfg(not(any(windows, webgl)))]
-pub use self::egl::{AdapterContext, AdapterContextLock};
-#[cfg(not(any(windows, webgl)))]
-pub use self::egl::{Instance, Surface};
-
-#[cfg(webgl)]
-pub use self::web::AdapterContext;
-#[cfg(webgl)]
-pub use self::web::{Instance, Surface, ask_only_for_used_extensions};
-
-#[cfg(windows)]
-use self::wgl::AdapterContext;
-#[cfg(windows)]
-pub use self::wgl::{Instance, Surface};
-
-use alloc::{boxed::Box, string::String, string::ToString as _, sync::Arc, vec::Vec};
-use core::{
-    fmt,
-    ops::Range,
-    sync::atomic::{AtomicU32, AtomicU8, AtomicUsize},
+use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
+use core::{fmt, ops::Range};
+use wgpu_sync::{
+    atomic::{AtomicU32, AtomicU8, AtomicUsize},
+    Mutex,
 };
-use parking_lot::Mutex;
 
 use arrayvec::ArrayVec;
 use glow::HasContext;
@@ -251,8 +250,14 @@ bitflags::bitflags! {
         /// `GL_ARB_shader_image_load_store`; GLES needs `GL_NV_image_formats`
         /// (which itself depends on `GL_EXT_texture_norm16`).
         const TEXTURE_FORMAT_NORM16_STORAGE = 1 << 20;
+        /// Supports importing DMA-BUFs as EGL images via `EGL_EXT_image_dma_buf_import`.
+        #[cfg(all(unix, native))]
+        const EGL_IMAGE_DMA_BUF_IMPORT = 1 << 21;
+        /// Supports explicit DRM format modifiers via `EGL_EXT_image_dma_buf_import_modifiers`.
+        #[cfg(all(unix, native))]
+        const EGL_IMAGE_DMA_BUF_IMPORT_MODIFIERS = 1 << 22;
         /// Supports non-blocking link completion checks via `COMPLETION_STATUS_KHR`.
-        const PARALLEL_SHADER_COMPILE = 1 << 21;
+        const PARALLEL_SHADER_COMPILE = 1 << 23;
     }
 }
 
@@ -420,13 +425,12 @@ impl Drop for Queue {
 pub struct Buffer {
     raw: Option<glow::Buffer>,
     target: BindTarget,
-    size: wgt::BufferAddress,
     /// Flags to use within calls to [`Device::map_buffer`](crate::Device::map_buffer).
     map_flags: u32,
     /// Buffer mapping state.
     ///
     /// If locked concurrently with the GL context, the GL context should be locked first.
-    map_state: Arc<MaybeMutex<BufferMapState>>,
+    map_state: Arc<Mutex<BufferMapState>>,
     /// Set when the buffer wraps an externally-owned GL name created via
     /// [`Device::buffer_from_raw`](crate::gles::Device::buffer_from_raw).
     ///
@@ -506,8 +510,15 @@ pub struct Texture {
     pub format_desc: TextureFormatDesc,
     pub copy_size: CopyExtent,
 
-    // The `drop_guard` field must be the last field of this struct so it is dropped last.
-    // Do not add new fields after it.
+    /// `Some` marks the underlying GL object as externally owned: wgpu-hal
+    /// never deletes it (the guard's callback, if any, fires instead).
+    ///
+    /// On WebGL every handle also holds a slot in glow's resource tracker.
+    /// `destroy_texture` always releases that slot: by deleting the texture
+    /// when we own it, or by `unregister_external_texture` when we don't.
+    ///
+    /// The `drop_guard` field must be the last field of this struct so it is
+    /// dropped last. Do not add new fields after it.
     pub drop_guard: Option<crate::DropGuard>,
 }
 
@@ -552,73 +563,26 @@ impl Texture {
         }
     }
 
-    /// Returns the `target`, whether the image is 3d and whether the image is a cubemap.
+    /// Returns the GL texture bind target for a texture descriptor.
     fn get_info_from_desc(desc: &TextureDescriptor) -> u32 {
-        match desc.dimension {
-            // WebGL (1 and 2) as well as some GLES versions do not have 1D textures, so we are
-            // doing `TEXTURE_2D` instead
-            wgt::TextureDimension::D1 => glow::TEXTURE_2D,
-            wgt::TextureDimension::D2 => {
-                // HACK: detect a cube map; forces cube compatible textures to be cube textures
-                match (desc.is_cube_compatible(), desc.size.depth_or_array_layers) {
-                    (false, 1) => glow::TEXTURE_2D,
-                    (false, _) => glow::TEXTURE_2D_ARRAY,
-                    (true, 6) => glow::TEXTURE_CUBE_MAP,
-                    (true, _) => glow::TEXTURE_CUBE_MAP_ARRAY,
-                }
-            }
-            wgt::TextureDimension::D3 => glow::TEXTURE_3D,
-        }
+        Self::target_for_view_dimension(
+            desc.texture_binding_view_dimension
+                .expect("GLES requires a texture binding view dimension"),
+        )
     }
 
-    /// More information can be found in issues #1614 and #1574
-    fn log_failing_target_heuristics(view_dimension: wgt::TextureViewDimension, target: u32) {
-        let expected_target = match view_dimension {
-            wgt::TextureViewDimension::D1 => glow::TEXTURE_2D,
-            wgt::TextureViewDimension::D2 => glow::TEXTURE_2D,
+    /// GL bind target corresponding to a view dimension.
+    ///
+    /// 1D collapses to `TEXTURE_2D`: WebGL (1 and 2) as well as some GLES
+    /// versions do not have 1D textures.
+    fn target_for_view_dimension(view_dimension: wgt::TextureViewDimension) -> BindTarget {
+        match view_dimension {
+            wgt::TextureViewDimension::D1 | wgt::TextureViewDimension::D2 => glow::TEXTURE_2D,
             wgt::TextureViewDimension::D2Array => glow::TEXTURE_2D_ARRAY,
             wgt::TextureViewDimension::Cube => glow::TEXTURE_CUBE_MAP,
             wgt::TextureViewDimension::CubeArray => glow::TEXTURE_CUBE_MAP_ARRAY,
             wgt::TextureViewDimension::D3 => glow::TEXTURE_3D,
-        };
-
-        if expected_target == target {
-            return;
         }
-
-        let buffer;
-        let got = match target {
-            glow::TEXTURE_2D => "D2",
-            glow::TEXTURE_2D_ARRAY => "D2Array",
-            glow::TEXTURE_CUBE_MAP => "Cube",
-            glow::TEXTURE_CUBE_MAP_ARRAY => "CubeArray",
-            glow::TEXTURE_3D => "D3",
-            target => {
-                buffer = target.to_string();
-                &buffer
-            }
-        };
-
-        log::error!(
-            concat!(
-                "wgpu-hal heuristics assumed that ",
-                "the view dimension will be equal to `{}` rather than `{:?}`.\n",
-                "`D2` textures with ",
-                "`depth_or_array_layers == 1` ",
-                "are assumed to have view dimension `D2`\n",
-                "`D2` textures with ",
-                "`depth_or_array_layers > 1` ",
-                "are assumed to have view dimension `D2Array`\n",
-                "`D2` textures with ",
-                "`depth_or_array_layers == 6` ",
-                "are assumed to have view dimension `Cube`\n",
-                "`D2` textures with ",
-                "`depth_or_array_layers > 6 && depth_or_array_layers % 6 == 0` ",
-                "are assumed to have view dimension `CubeArray`\n",
-            ),
-            got,
-            view_dimension,
-        );
     }
 }
 
@@ -874,7 +838,11 @@ pub struct ComputePipeline {
     inner: Arc<PipelineInner>,
 }
 
-impl crate::DynComputePipeline for ComputePipeline {}
+impl crate::ComputePipeline for ComputePipeline {
+    fn get_subgroup_size(&self) -> Option<u32> {
+        None
+    }
+}
 
 #[derive(Debug)]
 pub struct RayTracingPipeline {}
@@ -1111,7 +1079,7 @@ enum Command {
     ClearDepth(f32),
     ClearStencil(u32),
     // Clearing both the depth and stencil buffer individually appears to
-    // result in the stencil buffer failing to clear, atleast in WebGL.
+    // result in the stencil buffer failing to clear, at least in WebGL.
     // It is also more efficient to emit a single command instead of two for
     // this.
     ClearDepthAndStencil(f32, u32),
@@ -1280,30 +1248,9 @@ fn gl_debug_message_callback(source: u32, gltype: u32, id: u32, severity: u32, m
 
     #[cfg(feature = "validation_canary")]
     if cfg!(debug_assertions) && log_severity == log::Level::Error {
+        use alloc::string::ToString as _;
+
         // Set canary and continue
         crate::VALIDATION_CANARY.add(message.to_string());
-    }
-}
-
-// If we are using `std`, then use `Mutex` to provide `Send` and `Sync`
-cfg_if::cfg_if! {
-    if #[cfg(gles_with_std)] {
-        type MaybeMutex<T> = std::sync::Mutex<T>;
-
-        fn lock<T>(mutex: &MaybeMutex<T>) -> std::sync::MutexGuard<'_, T> {
-            mutex.lock().unwrap()
-        }
-    } else {
-        // It should be impossible for any build configuration to trigger this error
-        // It is intended only as a guard against changes elsewhere causing the use of
-        // `RefCell` here to become unsound.
-        #[cfg(all(send_sync, not(feature = "fragile-send-sync-non-atomic-wasm")))]
-        compile_error!("cannot provide non-fragile Send+Sync without std");
-
-        type MaybeMutex<T> = core::cell::RefCell<T>;
-
-        fn lock<T>(mutex: &MaybeMutex<T>) -> core::cell::RefMut<'_, T> {
-            mutex.borrow_mut()
-        }
     }
 }

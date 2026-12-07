@@ -170,10 +170,7 @@ fn main() {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Pass Timing Profile Device"),
         required_features: cranpose_render_wgpu::optional_device_features(&adapter),
-        required_limits: wgpu::Limits::default(),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        memory_hints: wgpu::MemoryHints::default(),
-        trace: wgpu::Trace::Off,
+        ..Default::default()
     }))
     .expect("device");
 
@@ -210,20 +207,12 @@ fn main() {
 
     let target = {
         let device = shell.renderer().try_device().expect("device");
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Profile Render Target"),
-            size: wgpu::Extent3d {
-                width: FRAME_WIDTH,
-                height: FRAME_HEIGHT,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Bgra8UnormSrgb,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        })
+        device.create_texture(&cranpose_render_wgpu::texture_2d_descriptor(
+            Some("Profile Render Target"),
+            (FRAME_WIDTH, FRAME_HEIGHT),
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        ))
     };
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 

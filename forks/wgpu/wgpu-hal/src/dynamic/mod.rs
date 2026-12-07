@@ -1,5 +1,6 @@
 mod adapter;
 mod command;
+mod compute_pipeline;
 mod device;
 mod instance;
 mod queue;
@@ -7,6 +8,7 @@ mod surface;
 
 pub use adapter::{DynAdapter, DynOpenDevice};
 pub use command::DynCommandEncoder;
+pub use compute_pipeline::DynComputePipeline;
 pub use device::DynDevice;
 pub use instance::{DynExposedAdapter, DynInstance};
 pub use queue::DynQueue;
@@ -100,7 +102,6 @@ pub trait DynBindGroup: DynResource + fmt::Debug {}
 pub trait DynBindGroupLayout: DynResource + fmt::Debug {}
 pub trait DynBuffer: DynResource + fmt::Debug {}
 pub trait DynCommandBuffer: DynResource + fmt::Debug {}
-pub trait DynComputePipeline: DynResource + fmt::Debug {}
 pub trait DynFence: DynResource + fmt::Debug {}
 pub trait DynPipelineCache: DynResource + fmt::Debug {}
 pub trait DynPipelineLayout: DynResource + fmt::Debug {}
@@ -129,8 +130,8 @@ pub trait DynSurfaceTexture:
 pub trait DynTexture: DynResource + fmt::Debug {}
 pub trait DynTextureView: DynResource + fmt::Debug {}
 
-impl<'a> BufferBinding<'a, dyn DynBuffer> {
-    pub fn expect_downcast<B: DynBuffer>(self) -> BufferBinding<'a, B> {
+impl<'a, S> BufferBinding<'a, dyn DynBuffer, S> {
+    pub fn expect_downcast<B: DynBuffer>(self) -> BufferBinding<'a, B, S> {
         BufferBinding {
             buffer: self.buffer.expect_downcast_ref(),
             offset: self.offset,

@@ -1,8 +1,7 @@
 use alloc::{borrow::ToOwned as _, format, string::String, sync::Arc, vec, vec::Vec};
-use core::sync::atomic::AtomicU8;
 
 use glow::HasContext;
-use parking_lot::Mutex;
+use wgpu_sync::{atomic::AtomicU8, Mutex};
 use wgt::AstcChannel;
 
 use crate::auxil::db;
@@ -278,7 +277,7 @@ impl super::Adapter {
 
         let shading_language_version = {
             let sl_version = unsafe { gl.get_parameter_string(glow::SHADING_LANGUAGE_VERSION) };
-            log::debug!("SL version: {}", &sl_version);
+            log::debug!("SL version: {sl_version}");
             if full_ver.is_some() {
                 let (sl_major, sl_minor) = Self::parse_full_version(&sl_version).ok()?;
                 let mut value = sl_major as u16 * 100 + sl_minor as u16 * 10;
@@ -388,10 +387,9 @@ impl super::Adapter {
             || (supported((3, 1), (4, 0)) && extensions.contains("GL_EXT_texture_cube_map_array"));
 
         let mut downlevel_flags = wgt::DownlevelFlags::empty()
-            | wgt::DownlevelFlags::NON_POWER_OF_TWO_MIPMAPPED_TEXTURES
             | wgt::DownlevelFlags::COMPARISON_SAMPLERS
-            | wgt::DownlevelFlags::SHADER_F16_IN_F32
-            | wgt::DownlevelFlags::MSL2_1;
+            | wgt::DownlevelFlags::MSL2_1
+            | wgt::DownlevelFlags::NON_POWER_OF_TWO_MIPMAPPED_TEXTURES;
         downlevel_flags.set(
             wgt::DownlevelFlags::CUBE_ARRAY_TEXTURES,
             supports_cube_array,
@@ -442,6 +440,13 @@ impl super::Adapter {
             wgt::DownlevelFlags::MULTISAMPLED_SHADING,
             supported((3, 2), (4, 0)) || extensions.contains("OES_sample_variables"),
         );
+        // GLSL ES has no `noperspective` qualifier, so `@interpolate(linear)` is only
+        // expressible on desktop GLSL (where we require at least 330, well past the 130
+        // that introduced `noperspective`).
+        downlevel_flags.set(
+            wgt::DownlevelFlags::LINEAR_INTERPOLATION,
+            !shading_language_version.is_es(),
+        );
         let query_buffers = extensions.contains("GL_ARB_query_buffer_object")
             || extensions.contains("GL_AMD_query_buffer_object");
         if query_buffers {
@@ -484,11 +489,12 @@ impl super::Adapter {
             };
 
         let mut features = wgt::Features::empty()
-            | wgt::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
             | wgt::Features::CLEAR_TEXTURE
-            | wgt::Features::IMMEDIATES
             | wgt::Features::DEPTH32FLOAT_STENCIL8
-            | wgt::Features::PASSTHROUGH_SHADERS;
+            | wgt::Features::IMMEDIATES
+            | wgt::Features::PASSTHROUGH_SHADERS
+            | wgt::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+            | wgt::Features::UNRESTRICTED_BYTES_PER_ROW;
         features.set(
             wgt::Features::TEXTURE_FORMAT_16BIT_NORM,
             supports_16bit_norm,
@@ -639,6 +645,29 @@ impl super::Adapter {
         // We *might* be able to emulate bgra8unorm-storage but currently don't attempt to.
 
         let mut private_caps = super::PrivateCapabilities::empty();
+
+        #[cfg(all(unix, native))]
+        if let Some(egl) = context.egl_instance() {
+            if let Some(display) = context.raw_display() {
+                if let Ok(extensions) = egl.query_string(Some(*display), khronos_egl::EXTENSIONS) {
+                    for extension in extensions.to_string_lossy().split_ascii_whitespace() {
+                        match extension {
+                            "EGL_EXT_image_dma_buf_import" => {
+                                private_caps
+                                    .insert(super::PrivateCapabilities::EGL_IMAGE_DMA_BUF_IMPORT);
+                            }
+                            "EGL_EXT_image_dma_buf_import_modifiers" => {
+                                private_caps.insert(
+                                    super::PrivateCapabilities::EGL_IMAGE_DMA_BUF_IMPORT_MODIFIERS,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+
         private_caps.set(
             super::PrivateCapabilities::BUFFER_ALLOCATION,
             extensions.contains("GL_EXT_buffer_storage")
@@ -811,7 +840,11 @@ impl super::Adapter {
             max_sampled_textures_per_shader_stage: super::MAX_TEXTURE_SLOTS as u32,
             max_samplers_per_shader_stage: super::MAX_SAMPLERS as u32,
             max_storage_buffers_per_shader_stage,
+            max_storage_buffers_in_vertex_stage: 0,
+            max_storage_buffers_in_fragment_stage: 0,
             max_storage_textures_per_shader_stage,
+            max_storage_textures_in_vertex_stage: 0,
+            max_storage_textures_in_fragment_stage: 0,
             max_uniform_buffers_per_shader_stage,
             max_binding_array_elements_per_shader_stage: 0,
             max_binding_array_sampler_elements_per_shader_stage: 0,
@@ -977,8 +1010,19 @@ impl super::Adapter {
         // Drop the GL guard so we can move the context into AdapterShared
         // ( on Wasm the gl handle is just a ref so we tell clippy to allow
         // dropping the ref )
-        #[cfg_attr(target_arch = "wasm32", allow(dropping_references))]
+        #[cfg_attr(target_family = "wasm", allow(dropping_references))]
         drop(gl);
+
+        let downlevel = wgt::DownlevelCapabilities {
+            flags: downlevel_flags,
+            limits: downlevel_defaults,
+            shader_model: wgt::ShaderModel::Sm5,
+        };
+
+        features.set(
+            wgt::Features::CORE_FEATURES_AND_LIMITS,
+            crate::auxil::supports_core_features_and_limits(&limits, &downlevel),
+        );
 
         Some(crate::ExposedAdapter {
             adapter: super::Adapter {
@@ -1004,11 +1048,7 @@ impl super::Adapter {
             features,
             capabilities: crate::Capabilities {
                 limits,
-                downlevel: wgt::DownlevelCapabilities {
-                    flags: downlevel_flags,
-                    limits: downlevel_defaults,
-                    shader_model: wgt::ShaderModel::Sm5,
-                },
+                downlevel,
                 alignments: crate::Alignments {
                     buffer_copy_offset: wgt::BufferSize::new(4).unwrap(),
                     buffer_copy_pitch: wgt::BufferSize::new(4).unwrap(),
@@ -1029,6 +1069,7 @@ impl super::Adapter {
                     ray_tracing_pipeline_data_offset_alignment: 0,
                 },
                 cooperative_matrix_properties: Vec::new(),
+                ray_tracing_invocation_reorder_mode: wgt::RayTracingInvocationReorderMode::None,
             },
         })
     }
@@ -1128,6 +1169,11 @@ impl crate::Adapter for super::Adapter {
         let main_vao =
             unsafe { gl.create_vertex_array() }.map_err(|_| crate::DeviceError::OutOfMemory)?;
         unsafe { gl.bind_vertex_array(Some(main_vao)) };
+
+        // Desktop GL defaults to non-seamless cube sampling; ES 3.0+ and other backends are seamless by spec.
+        if !self.shared.es {
+            unsafe { gl.enable(glow::TEXTURE_CUBE_MAP_SEAMLESS) };
+        }
 
         let zero_buffer =
             unsafe { gl.create_buffer() }.map_err(|_| crate::DeviceError::OutOfMemory)?;
@@ -1451,7 +1497,8 @@ impl crate::Adapter for super::Adapter {
     fn get_ordered_texture_usages(&self) -> wgt::TextureUses {
         wgt::TextureUses::INCLUSIVE
             | wgt::TextureUses::COLOR_TARGET
-            | wgt::TextureUses::DEPTH_STENCIL_WRITE
+            | wgt::TextureUses::DEPTH_WRITE
+            | wgt::TextureUses::STENCIL_WRITE
     }
 }
 

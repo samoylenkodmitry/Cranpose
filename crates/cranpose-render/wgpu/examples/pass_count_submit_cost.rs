@@ -51,27 +51,16 @@ fn main() {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("pass count submit cost"),
         required_features: cranpose_render_wgpu::optional_device_features(&adapter),
-        required_limits: wgpu::Limits::default(),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        memory_hints: wgpu::MemoryHints::default(),
-        trace: wgpu::Trace::Off,
+        ..Default::default()
     }))
     .expect("device request failed");
 
-    let target = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("full surface attachment"),
-        size: wgpu::Extent3d {
-            width: WIDTH,
-            height: HEIGHT,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Bgra8UnormSrgb,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
+    let target = device.create_texture(&cranpose_render_wgpu::texture_2d_descriptor(
+        Some("full surface attachment"),
+        (WIDTH, HEIGHT),
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    ));
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
     {
@@ -97,7 +86,7 @@ fn main() {
         let index = queue.submit(Some(encoder.finish()));
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(index),
+                submission_index: index,
                 timeout: None,
             })
             .expect("initial clear");
@@ -139,7 +128,7 @@ fn main() {
         let finish_start = Instant::now();
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(index),
+                submission_index: index,
                 timeout: None,
             })
             .expect("passes complete");

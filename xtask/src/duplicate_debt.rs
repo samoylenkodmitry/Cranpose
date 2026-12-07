@@ -7,7 +7,7 @@ pub(crate) struct DuplicateDebt {
 pub(crate) const WORKSPACE_DUPLICATE_DEBT: &[DuplicateDebt] = &[
     DuplicateDebt {
         family: "hashbrown",
-        reason: "gpu-allocator 0.28.0 (latest, and on upstream main) holds ^0.16 for wgpu-hal 30 while wgpu, AccessKit and indexmap are on ^0.17",
+        reason: "gpu-allocator 0.28.0 (latest, and on upstream main) holds ^0.16 for wgpu-hal 31 while wgpu, AccessKit and indexmap are on ^0.17",
     },
     DuplicateDebt {
         family: "jni-sys",
@@ -43,7 +43,7 @@ pub(crate) const WORKSPACE_DUPLICATE_DEBT: &[DuplicateDebt] = &[
     },
     DuplicateDebt {
         family: "rustc-hash",
-        reason: "fluent-bundle 0.16.0 and type-map 0.5.1 require rustc-hash 2.x (Askama 0.16 in UniFFI's all-features graph also requires 2.x), while cranpose-wgpu-core 30.0.24, naga 30.0.2, and naga-types 30.0.2 require 1.1.x; unifying these incompatible major-version constraints would require changing upstream dependencies",
+        reason: "fluent-bundle 0.16.0 and type-map 0.5.1 require rustc-hash 2.x (Askama 0.16 in UniFFI's all-features graph also requires 2.x), while cranpose-wgpu-core 31.0.1, cranpose-naga 31.0.1, and naga-types 31.0.1 require 1.1.x; unifying these incompatible major-version constraints would require changing upstream dependencies",
     },
     DuplicateDebt {
         family: "x11rb",

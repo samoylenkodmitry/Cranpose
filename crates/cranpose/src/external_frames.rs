@@ -136,7 +136,7 @@ impl ExternalFrames {
             .get_downlevel_capabilities()
             .flags
             .contains(wgpu::DownlevelFlags::VIEW_FORMATS);
-        let encoder = (format.is_srgb() && !views_in_two_formats)
+        let encoder = (format.has_srgb_suffix() && !views_in_two_formats)
             .then(|| SrgbEncoder::new(gpu, format.remove_srgb_suffix()));
         Self::with(gpu, format, Textures::Made(usage), opaque, encoder)
     }
@@ -388,6 +388,7 @@ impl Ring {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
             format,
             usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats,

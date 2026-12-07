@@ -1429,7 +1429,7 @@ impl GpuRenderer {
         });
         self.device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission_index),
+                submission_index,
                 timeout: None,
             })
             .map_err(|error| format!("Screenshot GPU wait failed: {error}"))?;

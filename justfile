@@ -428,7 +428,7 @@ check-forks base="origin/main":
         echo "check-forks: forks/ unchanged against {{base}}"
         exit 0
     fi
-    for crate in wgpu/wgpu-hal wgpu/wgpu-core wgpu/wgpu basisu/basisu tiny-skia/tiny-skia; do
+    for crate in wgpu/naga wgpu/wgpu-naga-bridge wgpu/wgpu-hal wgpu/wgpu-core wgpu/wgpu basisu/basisu tiny-skia/tiny-skia; do
         cargo check --manifest-path "forks/$crate/Cargo.toml" --target-dir target/forks
     done
 
@@ -1394,6 +1394,11 @@ android-xr-entitlement app_id: _disk-guard
 # frames it ran. Needs `monado-service` and the OpenXR loader on the machine.
 xr-smoke seconds="8":
     scripts/ci/with_host_lock.sh --shared scripts/dev/xr_monado_smoke.sh {{seconds}}
+
+# The same run with the session on OpenGL ES, as an Android headset draws: an EGL context on
+# Mesa's display without a window system, whose swapchain images the demo imports as GL textures.
+xr-smoke-gles seconds="8":
+    EGL_PLATFORM=surfaceless scripts/ci/with_host_lock.sh --shared scripts/dev/xr_monado_smoke.sh {{seconds}} cranpose-xr/linux-gles
 
 # Build the shippable Android release artifact: every architecture it carries.
 # `android` above builds the one a development device runs, because each extra

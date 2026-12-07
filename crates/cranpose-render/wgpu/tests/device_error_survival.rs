@@ -75,6 +75,7 @@ fn poison_device(renderer: &support::LockedRenderer) {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
+        texture_binding_view_dimension: None,
         format: wgpu::TextureFormat::Bgra8UnormSrgb,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
@@ -115,6 +116,7 @@ fn screenshot_reports_canceled_render_and_recovers() {
     let after = renderer
         .capture_frame(WIDTH, HEIGHT)
         .expect("recovered capture");
+    drop(renderer);
     assert_eq!(before.pixels, after.pixels);
 }
 
@@ -163,6 +165,7 @@ fn uncaptured_device_error_poisons_one_frame_then_recovers() {
     let outcome = renderer
         .render_held_packet_for_tests(&texture, &view, WIDTH, HEIGHT, packet)
         .expect("the recovery packet must draw");
+    drop(renderer);
     assert_eq!(
         outcome,
         PresentOutcome::Presented,

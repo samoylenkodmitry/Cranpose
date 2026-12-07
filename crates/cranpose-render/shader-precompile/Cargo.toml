@@ -17,4 +17,4 @@ workspace = true
 [dependencies]
 cranpose-shader-passes = { workspace = true }
 cranpose-ui-graphics = { workspace = true }
-naga = { version = "30.0.2", features = ["wgsl-in", "msl-out", "spv-out", "wgsl-out"] }
+naga = { workspace = true, features = ["wgsl-in", "msl-out", "spv-out", "wgsl-out"] }

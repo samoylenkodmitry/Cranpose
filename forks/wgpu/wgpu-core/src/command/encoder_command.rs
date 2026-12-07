@@ -6,7 +6,6 @@ use macro_rules_attribute::{apply, attribute_alias};
 
 use crate::{
     command::ColorAttachments,
-    id,
     instance::Surface,
     resource::{Buffer, QuerySet, Texture},
 };
@@ -22,13 +21,10 @@ pub trait ReferenceType {
     type RenderPipeline: Clone + core::fmt::Debug;
     type RenderBundle: Clone + core::fmt::Debug;
     type ComputePipeline: Clone + core::fmt::Debug;
+    type RayTracingPipeline: Clone + core::fmt::Debug;
     type Blas: Clone + core::fmt::Debug;
     type Tlas: Clone + core::fmt::Debug;
 }
-
-/// Reference wgpu objects via numeric IDs assigned by [`crate::identity::IdentityManager`].
-#[derive(Clone, Debug)]
-pub struct IdReferences;
 
 /// Reference wgpu objects via the integer value of pointers.
 ///
@@ -44,35 +40,21 @@ pub struct PointerReferences;
 #[derive(Clone, Debug)]
 pub struct ArcReferences;
 
-impl ReferenceType for IdReferences {
-    type Buffer = id::BufferId;
-    type Surface = id::SurfaceId;
-    type Texture = id::TextureId;
-    type TextureView = id::TextureViewId;
-    type ExternalTexture = id::ExternalTextureId;
-    type QuerySet = id::QuerySetId;
-    type BindGroup = id::BindGroupId;
-    type RenderPipeline = id::RenderPipelineId;
-    type RenderBundle = id::RenderBundleId;
-    type ComputePipeline = id::ComputePipelineId;
-    type Blas = id::BlasId;
-    type Tlas = id::TlasId;
-}
-
 #[cfg(any(feature = "trace", feature = "replay"))]
 impl ReferenceType for PointerReferences {
-    type Buffer = id::PointerId<id::markers::Buffer>;
-    type Surface = id::PointerId<id::markers::Surface>;
-    type Texture = id::PointerId<id::markers::Texture>;
-    type TextureView = id::PointerId<id::markers::TextureView>;
-    type ExternalTexture = id::PointerId<id::markers::ExternalTexture>;
-    type QuerySet = id::PointerId<id::markers::QuerySet>;
-    type BindGroup = id::PointerId<id::markers::BindGroup>;
-    type RenderPipeline = id::PointerId<id::markers::RenderPipeline>;
-    type RenderBundle = id::PointerId<id::markers::RenderBundle>;
-    type ComputePipeline = id::PointerId<id::markers::ComputePipeline>;
-    type Blas = id::PointerId<id::markers::Blas>;
-    type Tlas = id::PointerId<id::markers::Tlas>;
+    type Buffer = crate::id::PointerId<crate::id::markers::Buffer>;
+    type Surface = crate::id::PointerId<crate::id::markers::Surface>;
+    type Texture = crate::id::PointerId<crate::id::markers::Texture>;
+    type TextureView = crate::id::PointerId<crate::id::markers::TextureView>;
+    type ExternalTexture = crate::id::PointerId<crate::id::markers::ExternalTexture>;
+    type QuerySet = crate::id::PointerId<crate::id::markers::QuerySet>;
+    type BindGroup = crate::id::PointerId<crate::id::markers::BindGroup>;
+    type RenderPipeline = crate::id::PointerId<crate::id::markers::RenderPipeline>;
+    type RenderBundle = crate::id::PointerId<crate::id::markers::RenderBundle>;
+    type ComputePipeline = crate::id::PointerId<crate::id::markers::ComputePipeline>;
+    type RayTracingPipeline = crate::id::PointerId<crate::id::markers::RayTracingPipeline>;
+    type Blas = crate::id::PointerId<crate::id::markers::Blas>;
+    type Tlas = crate::id::PointerId<crate::id::markers::Tlas>;
 }
 
 impl ReferenceType for ArcReferences {
@@ -86,6 +68,7 @@ impl ReferenceType for ArcReferences {
     type RenderPipeline = Arc<crate::pipeline::RenderPipeline>;
     type RenderBundle = Arc<crate::command::RenderBundle>;
     type ComputePipeline = Arc<crate::pipeline::ComputePipeline>;
+    type RayTracingPipeline = Arc<crate::ray_tracing_pipeline::RayTracingPipeline>;
     type Blas = Arc<crate::resource::Blas>;
     type Tlas = Arc<crate::resource::Tlas>;
 }
@@ -105,6 +88,7 @@ attribute_alias! {
           R::RenderPipeline: serde::Serialize + for<'d> serde::Deserialize<'d>,\
           R::RenderBundle: serde::Serialize + for<'d> serde::Deserialize<'d>,\
           R::ComputePipeline: serde::Serialize + for<'d> serde::Deserialize<'d>,\
+          R::RayTracingPipeline: serde::Serialize + for<'d> serde::Deserialize<'d>,\
           R::Blas: serde::Serialize + for<'d> serde::Deserialize<'d>,\
           R::Tlas: serde::Serialize + for<'d> serde::Deserialize<'d>,\
           wgt::BufferTransition<R::Buffer>: serde::Serialize + for<'d> serde::Deserialize<'d>,\
@@ -163,6 +147,9 @@ pub enum Command<R: ReferenceType> {
     RunComputePass {
         pass: crate::command::BasePass<crate::command::ComputeCommand<R>, Infallible>,
         timestamp_writes: Option<crate::command::PassTimestampWrites<R::QuerySet>>,
+    },
+    RunRayTracingPass {
+        pass: crate::command::BasePass<crate::command::RayTracingCommand<R>, Infallible>,
     },
     RunRenderPass {
         pass: crate::command::BasePass<crate::command::RenderCommand<R>, Infallible>,

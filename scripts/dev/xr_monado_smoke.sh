@@ -5,11 +5,14 @@
 # Monado comes from `XR_MONADO_PREFIX` (the directory that holds `bin/monado-service`,
 # `lib/libopenxr_monado.so` and `share/openxr/1/openxr_monado.json`), or else from the
 # `monado-service` on PATH, whose prefix is the parent of its `bin` directory.
+# scripts/dev/build_monado.sh builds and installs one.
 #
-# Usage: [XR_MONADO_PREFIX=<dir>] scripts/dev/xr_monado_smoke.sh [seconds]
+# Usage: [XR_MONADO_PREFIX=<dir>] scripts/dev/xr_monado_smoke.sh [seconds] [features]
+# `features` are cargo features the demo builds with, such as cranpose-xr/linux-gles.
 set -euo pipefail
 
 seconds="${1:-8}"
+features="${2:-}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 if [[ -n "${XR_MONADO_PREFIX:-}" ]]; then
@@ -58,14 +61,18 @@ for _ in $(seq 1 50); do
 done
 
 cd "$root"
-cargo build -q -p xr-demo
+cargo build -q -p xr-demo ${features:+--features "$features"}
 set +e
 RUST_LOG=info,cranpose_xr=debug timeout "$seconds" "${CARGO_TARGET_DIR:-target}/debug/xr-demo" >"$workdir/demo.log" 2>&1
 set -e
 cat "$workdir/demo.log"
 
-frames="$(grep -o 'cranpose xr: [0-9]* frames' "$workdir/demo.log" | awk '{sum += $3} END {print sum + 0}')"
+frames="$(awk '/cranpose xr: [0-9]+ frames/ {for (i = 1; i < NF; i++) if ($i == "xr:") sum += $(i + 1)} END {print sum + 0}' "$workdir/demo.log")"
 echo "xr-smoke: $frames frames in about $seconds s"
+if grep -q 'panicked at' "$workdir/demo.log"; then
+  echo "xr-smoke: a thread of the demo panicked" >&2
+  exit 1
+fi
 if [[ "$frames" -eq 0 ]]; then
   echo "xr-smoke: the demo drew no frame" >&2
   echo "xr-smoke: monado log:" >&2

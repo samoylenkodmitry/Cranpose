@@ -523,7 +523,6 @@ ndk-sys = "0.6.0"
 raw-window-handle = "0.6"
 wgpu = { workspace = true, optional = true, features = [
     "std",
-    "parking_lot",
     "vulkan",
 ] }
 
@@ -536,7 +535,6 @@ zbus = { version = "5.19", optional = true, default-features = false, features =
 x11rb = { version = "0.14.0", optional = true }
 wgpu = { workspace = true, optional = true, features = [
     "std",
-    "parking_lot",
     "vulkan",
 ] }
 
@@ -573,7 +571,6 @@ windows = { version = "0.62", optional = true, features = [
 windows-core = { version = "0.62", optional = true }
 wgpu = { workspace = true, optional = true, features = [
     "std",
-    "parking_lot",
     "dx12",
 ] }
 
@@ -717,7 +714,6 @@ objc2-core-video = { version = "0.3", default-features = false, optional = true,
 ] }
 wgpu = { workspace = true, optional = true, features = [
     "std",
-    "parking_lot",
     "metal",
 ] }
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "block2", "libc", "objc2-core-graphics", "SCShareableContent", "SCStream", "SCScreenshotManager"], optional = true }
@@ -726,7 +722,6 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 [target.'cfg(target_os = "ios")'.dependencies]
 wgpu = { workspace = true, optional = true, features = [
     "std",
-    "parking_lot",
     "metal",
 ] }
 # iOS file picker (UIDocumentPickerViewController). Only pulled in with the
@@ -1008,7 +1003,6 @@ objc2-health-kit = { version = "0.3.2", default-features = false, optional = tru
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "linux"), not(target_os = "windows"), not(target_os = "macos"), not(target_os = "ios")))'.dependencies]
 wgpu = { workspace = true, optional = true, features = [
     "std",
-    "parking_lot",
     "vulkan",
 ] }
 

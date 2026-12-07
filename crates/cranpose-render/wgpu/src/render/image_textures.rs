@@ -98,16 +98,12 @@ impl ImageTextures {
         let texture = upload
             .pipelines
             .device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("Image Texture"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
+            .create_texture(&crate::texture_2d_descriptor(
+                Some("Image Texture"),
+                (size.width, size.height),
                 format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            ));
 
         let upload_stats = crate::frame_graph::upload_texture(
             upload.queue,

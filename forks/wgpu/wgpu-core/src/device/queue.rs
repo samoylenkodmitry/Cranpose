@@ -1,6 +1,7 @@
-use alloc::{boxed::Box, string::ToString, sync::Arc, vec, vec::Vec};
+#[cfg(feature = "trace")]
+use alloc::string::ToString as _;
+use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::{
-    iter,
     mem::{self, ManuallyDrop},
     num::NonZeroU64,
     ptr::NonNull,
@@ -19,31 +20,29 @@ use crate::device::trace::{Action, IntoTrace};
 use crate::{
     api_log,
     command::{
-        extract_texture_selector, validate_linear_texture_data, validate_texture_buffer_copy,
+        validate_linear_texture_data, validate_texture_buffer_copy,
         validate_texture_copy_dst_format, validate_texture_copy_range, ClearError,
-        CommandAllocator, CommandBuffer, CommandEncoder, CommandEncoderError, CopySide,
+        CommandAllocator, CommandBuffer, CommandEncoder, CommandEncoderError, CopyRange, CopySide,
         TransferError,
     },
-    device::{DeviceError, WaitIdleError},
-    get_lowest_common_denom,
-    global::Global,
-    hal_label,
-    id::{self, BlasId, QueueId},
+    device::{DeviceError, QueueDescriptor, WaitIdleError},
+    get_lowest_common_denom, hal_label,
     init_tracker::{has_copy_partial_init_tracker_coverage, TextureInitRange},
     lock::{rank, Mutex, MutexGuard, RwLock, RwLockWriteGuard},
     ray_tracing::{BlasCompactReadyPendingClosure, CompactBlasError},
+    ray_tracing_pipeline,
     resource::{
-        Blas, BlasCompactState, Buffer, BufferAccessError, BufferMapState, DestroyedBuffer,
-        DestroyedQuerySet, DestroyedResourceError, DestroyedTexture, Fallible,
-        FlushedStagingBuffer, InvalidOrDestroyedResourceError, InvalidResourceError, Labeled,
-        ParentDevice, ResourceErrorIdent, StagingBuffer, Texture, TextureInner, Trackable,
-        TrackingData,
+        Blas, BlasCompactState, BlasDescriptor, BlasState, Buffer, BufferAccessError,
+        BufferMapState, DestroyedBuffer, DestroyedQuerySet, DestroyedResourceError,
+        DestroyedTexture, FlushedStagingBuffer, InvalidOrDestroyedResourceError,
+        InvalidResourceError, Labeled, ParentDevice, ResourceErrorIdent, ResourceState,
+        StagingBuffer, Texture, TextureInner, Trackable, TrackingData,
     },
     resource_log,
     scratch::ScratchBuffer,
     snatch::{SnatchGuard, Snatchable},
     track::{self, Tracker, TrackerIndex},
-    FastHashMap, SubmissionIndex,
+    FastHashMap, LabelHelpers, SubmissionIndex,
 };
 use crate::{device::resource::CommandIndices, resource::RawResourceAccess};
 
@@ -51,6 +50,7 @@ pub struct Queue {
     raw: Box<dyn hal::DynQueue>,
     pub(crate) pending_writes: Mutex<PendingWrites>,
     life_tracker: Mutex<LifetimeTracker>,
+    label: String,
     // The device needs to be dropped last (`Device.zero_buffer` might be referenced by the encoder in pending writes).
     pub(crate) device: Arc<Device>,
 }
@@ -59,6 +59,7 @@ impl Queue {
     pub(crate) fn new(
         device: Arc<Device>,
         raw: Box<dyn hal::DynQueue>,
+        desc: QueueDescriptor,
         instance_flags: wgt::InstanceFlags,
     ) -> Result<Self, DeviceError> {
         let pending_encoder = device
@@ -78,6 +79,7 @@ impl Queue {
         Ok(Queue {
             raw,
             device,
+            label: desc.label.to_string(),
             pending_writes: Mutex::new(rank::QUEUE_PENDING_WRITES, pending_writes),
             life_tracker: Mutex::new(rank::QUEUE_LIFE_TRACKER, LifetimeTracker::new()),
         })
@@ -101,9 +103,7 @@ impl Queue {
         texture: &Arc<Texture>,
     ) -> Result<(), DeviceError> {
         let snatch_guard = self.device.snatchable_lock.read();
-        let submission = self
-            .allocate_submission(snatch_guard)
-            .map_err(|(_index, e)| e)?;
+        let submission = self.allocate_submission(snatch_guard)?;
         let device = &self.device;
 
         // If the texture is uninitialized it needs to be cleared before presenting
@@ -132,6 +132,7 @@ impl Queue {
                     mip_range: 0..1,
                     layer_range: 0..1,
                 },
+                None,
                 encoder,
                 &mut trackers.textures,
                 &device,
@@ -172,8 +173,8 @@ impl Queue {
         // A kept image (see `Surface::keep_presented_images`) that no
         // submission used is already in PRESENT, but a submission must still
         // wait for its acquisition before it is presented.
-        let awaits_acquire = match texture.inner.get(&submission.snatch_guard).maybe_valid() {
-            Some(TextureInner::Surface { raw }) => raw.awaits_acquire(),
+        let awaits_acquire = match texture.try_inner(&submission.snatch_guard) {
+            Ok(TextureInner::Surface { raw }) => raw.awaits_acquire(),
             _ => false,
         };
         // Non-Apple backends emit transition barriers into `pending` whenever
@@ -258,27 +259,34 @@ impl Queue {
 }
 
 crate::impl_resource_type!(Queue);
-// TODO: https://github.com/gfx-rs/wgpu/issues/4014
-impl Labeled for Queue {
-    fn label(&self) -> &str {
-        ""
-    }
-}
+crate::impl_labeled!(Queue);
 crate::impl_parent_device!(Queue);
 crate::impl_storage_item!(Queue);
 
 impl Drop for Queue {
+    #[allow(trivial_casts)]
     fn drop(&mut self) {
+        profiling::scope!("Queue::drop");
+        api_log!("Queue::drop {:?}", self as *const _);
         resource_log!("Drop {}", self.error_ident());
 
         // On Vulkan, pending presents are not tracked by fences.
         // wait_for_idle covers both fence-tracked submissions and pending presents.
-        match unsafe { self.raw.wait_for_idle() } {
+        let result = {
+            // Synchronizes with surfaces being configured on other threads.
+            let _command_indices = self.device.command_indices.write();
+            unsafe { self.raw.wait_for_idle() }
+        };
+        match result {
             Ok(()) => {}
             Err(hal::DeviceError::Lost) => {
                 self.device.handle_hal_error(hal::DeviceError::Lost);
             }
             Err(e) => {
+                log::error!("Unexpected error while waiting for queue idle on drop: {e:?}");
+                #[cfg(feature = "std")]
+                std::process::abort();
+                #[cfg(not(feature = "std"))]
                 panic!("Unexpected error while waiting for queue idle on drop: {e:?}");
             }
         }
@@ -348,6 +356,9 @@ pub(crate) struct EncoderInFlight {
     pub(crate) pending_textures: FastHashMap<TrackerIndex, Arc<Texture>>,
     /// These are the BLASes that have been tracked by `PendingWrites`.
     pub(crate) pending_blas_s: FastHashMap<TrackerIndex, Arc<Blas>>,
+    /// These are the shader binding data buffers that have been tracked by `PendingWrites`.
+    /// Only need to keep these live while the writes wait.
+    _pending_shader_binding_data: Vec<Arc<ray_tracing_pipeline::ShaderBindingData>>,
 }
 
 /// A private command encoder for writes made directly on the device
@@ -390,7 +401,43 @@ pub(crate) struct PendingWrites {
     dst_buffers: FastHashMap<TrackerIndex, Arc<Buffer>>,
     dst_textures: FastHashMap<TrackerIndex, Arc<Texture>>,
     copied_blas_s: FastHashMap<TrackerIndex, Arc<Blas>>,
+    /// Buffers of shader binding data that have been written to when creating their
+    /// ray tracing pipelines.
+    written_shader_binding_data: Vec<Arc<ray_tracing_pipeline::ShaderBindingData>>,
     instance_flags: wgt::InstanceFlags,
+
+    /// Staging buffers that are the source of a copy recorded in
+    /// `command_encoder`, and so need a `MAP_WRITE` -> `COPY_SRC` transition.
+    ///
+    /// See [`hoisted_buffer_barriers`] for why these are not recorded
+    /// immediately. Moved to `temp_resources` in [`pre_submit`].
+    ///
+    /// [`hoisted_buffer_barriers`]: PendingWrites::hoisted_buffer_barriers
+    /// [`pre_submit`]: PendingWrites::pre_submit
+    hoisted_staging_buffers: Vec<FlushedStagingBuffer>,
+
+    /// Buffer transitions that must happen before the copies recorded in
+    /// `command_encoder`.
+    ///
+    /// Recording a barrier immediately before each copy means that a frame
+    /// which calls `Queue::write_buffer` a few dozen times ends up with many
+    /// back-to-back barrier/copy pairs, when a single barrier covering every
+    /// buffer would have done just as well.
+    ///
+    /// Instead we accumulate the transitions here and record them all at once,
+    /// into a command buffer that [`pre_submit`] places in front of
+    /// `command_encoder`'s.
+    ///
+    /// Only a buffer's *first* transition in a batch may be hoisted like this.
+    /// A buffer written more than once per batch gets a second, `COPY_DST` ->
+    /// `COPY_DST` transition from the tracker (unless the adapter reports
+    /// `COPY_DST` as an ordered usage), and that barrier exists precisely to
+    /// separate the two copies, so it has to stay where it was recorded. See
+    /// [`hoist_buffer_barrier`].
+    ///
+    /// [`pre_submit`]: PendingWrites::pre_submit
+    /// [`hoist_buffer_barrier`]: PendingWrites::hoist_buffer_barrier
+    hoisted_buffer_barriers: Vec<(Arc<Buffer>, hal::StateTransition<wgt::BufferUses>)>,
 }
 
 impl PendingWrites {
@@ -406,6 +453,9 @@ impl PendingWrites {
             dst_textures: FastHashMap::default(),
             copied_blas_s: FastHashMap::default(),
             instance_flags,
+            hoisted_staging_buffers: Vec::new(),
+            hoisted_buffer_barriers: Vec::new(),
+            written_shader_binding_data: Vec::new(),
         }
     }
 
@@ -424,6 +474,10 @@ impl PendingWrites {
             .insert(blas.tracker_index(), blas.clone());
     }
 
+    pub fn use_shader_binding_data(&mut self, sbd: &Arc<ray_tracing_pipeline::ShaderBindingData>) {
+        self.written_shader_binding_data.push(sbd.clone())
+    }
+
     pub fn contains_buffer(&self, buffer: &Arc<Buffer>) -> bool {
         self.dst_buffers.contains_key(&buffer.tracker_index())
     }
@@ -436,9 +490,123 @@ impl PendingWrites {
         self.temp_resources.push(resource);
     }
 
+    /// Take ownership of a staging buffer that is the source of a copy
+    /// recorded into this batch.
+    ///
+    /// This also queues up the staging buffer's `MAP_WRITE` -> `COPY_SRC`
+    /// transition, so callers must not record one themselves.
     pub fn consume(&mut self, buffer: FlushedStagingBuffer) {
-        self.temp_resources
-            .push(TempResource::StagingBuffer(buffer));
+        self.hoisted_staging_buffers.push(buffer);
+    }
+
+    /// Queue up a buffer transition to be recorded ahead of this batch's
+    /// copies.
+    ///
+    /// Returns the transition instead if it cannot be hoisted, in which case
+    /// the caller must record it immediately, before its own copy. This happens
+    /// when this batch has already copied into `buffer`: the transition is then
+    /// a `COPY_DST` -> `COPY_DST` write-after-write barrier separating the
+    /// earlier copy from the caller's, as hoisting it to the front of the
+    /// batch would leave the two copies unsynchronized.
+    ///
+    /// See [`hoisted_buffer_barriers`].
+    ///
+    /// [`hoisted_buffer_barriers`]: PendingWrites::hoisted_buffer_barriers
+    #[must_use]
+    fn hoist_buffer_barrier(
+        &mut self,
+        buffer: &Arc<Buffer>,
+        transition: Option<track::PendingTransition<wgt::BufferUses>>,
+    ) -> Option<track::PendingTransition<wgt::BufferUses>> {
+        let transition = transition?;
+
+        // `dst_buffers` is only populated once a copy has been recorded, so
+        // true here means an earlier copy in this batch already wrote `buffer`.
+        if self.dst_buffers.contains_key(&buffer.tracker_index()) {
+            return Some(transition);
+        }
+
+        self.hoisted_buffer_barriers
+            .push((buffer.clone(), transition.usage));
+        None
+    }
+
+    pub fn clear_buffer(
+        &mut self,
+        device: &Arc<Device>,
+        buffer: &Arc<Buffer>,
+        range: core::ops::Range<wgt::BufferAddress>,
+        snatch_guard: &SnatchGuard,
+    ) -> Result<(), QueueWriteError> {
+        let transition = {
+            let mut trackers = device.trackers.lock();
+            trackers
+                .buffers
+                .set_single(buffer, wgt::BufferUses::COPY_DST)
+        };
+        let inline_transition = self.hoist_buffer_barrier(buffer, transition);
+
+        let dst_raw = buffer.try_raw(snatch_guard)?;
+
+        let encoder = self.activate();
+        unsafe {
+            if let Some(transition) = inline_transition {
+                encoder.transition_buffers(&[transition.into_hal(buffer, snatch_guard)]);
+            }
+            encoder.clear_buffer(dst_raw, range.clone());
+        }
+
+        self.insert_buffer(buffer);
+
+        // Ensure the overwritten bytes are marked as initialized so
+        // they don't need to be nulled prior to mapping or binding.
+        buffer.initialization_status.write().drain(range);
+
+        Ok(())
+    }
+
+    /// Record every transition this batch of writes needs as a single barrier,
+    /// into a command buffer placed ahead of the one holding the batch's
+    /// copies.
+    ///
+    /// Returns the staging buffers whose transitions were recorded. The caller
+    /// is responsible for keeping them alive until the submission completes.
+    fn record_hoisted_barriers(
+        &mut self,
+        encoder: &mut EncoderInFlight,
+        snatch_guard: &SnatchGuard,
+    ) -> Result<Vec<FlushedStagingBuffer>, DeviceError> {
+        let staging_buffers = mem::take(&mut self.hoisted_staging_buffers);
+        let buffer_barriers = mem::take(&mut self.hoisted_buffer_barriers);
+
+        let barriers = staging_buffers
+            .iter()
+            .map(|staging_buffer| hal::BufferBarrier {
+                buffer: staging_buffer.raw(),
+                usage: hal::StateTransition {
+                    from: wgt::BufferUses::MAP_WRITE,
+                    to: wgt::BufferUses::COPY_SRC,
+                },
+            })
+            .chain(buffer_barriers.iter().filter_map(|(buffer, usage)| {
+                // The buffer may have been destroyed since the copy was
+                // recorded, in which case there is nothing to sync.
+                Some(hal::BufferBarrier {
+                    buffer: buffer.raw(snatch_guard)?,
+                    usage: usage.clone(),
+                })
+            }))
+            .collect::<Vec<_>>();
+
+        if !barriers.is_empty() {
+            encoder
+                .inner
+                .open_pass(Some("(wgpu internal) PendingWrites Transit"))?;
+            unsafe { encoder.inner.raw.transition_buffers(&barriers) };
+            encoder.inner.close_and_push_front()?;
+        }
+
+        Ok(staging_buffers)
     }
 
     fn pre_submit(
@@ -446,6 +614,7 @@ impl PendingWrites {
         command_allocator: &CommandAllocator,
         device: &Arc<Device>,
         queue: &Queue,
+        snatch_guard: &SnatchGuard,
     ) -> Result<Option<EncoderInFlight>, DeviceError> {
         if device.zero_buffer_pending_clear() {
             let encoder = self.activate();
@@ -455,6 +624,7 @@ impl PendingWrites {
             let pending_buffers = mem::take(&mut self.dst_buffers);
             let pending_textures = mem::take(&mut self.dst_textures);
             let pending_blas_s = mem::take(&mut self.copied_blas_s);
+            let pending_shader_binding_data = mem::take(&mut self.written_shader_binding_data);
 
             let cmd_buf = unsafe { self.command_encoder.end_encoding() }
                 .map_err(|e| device.handle_hal_error(e))?;
@@ -464,7 +634,7 @@ impl PendingWrites {
                 .acquire_encoder(device.raw(), queue.raw())
                 .map_err(|e| device.handle_hal_error(e))?;
 
-            let encoder = EncoderInFlight {
+            let mut encoder = EncoderInFlight {
                 inner: crate::command::InnerCommandEncoder {
                     raw: ManuallyDrop::new(mem::replace(&mut self.command_encoder, new_encoder)),
                     list: vec![cmd_buf],
@@ -481,12 +651,20 @@ impl PendingWrites {
                 pending_buffers,
                 pending_textures,
                 pending_blas_s,
+                _pending_shader_binding_data: pending_shader_binding_data,
             };
+
+            let staging_buffers = self.record_hoisted_barriers(&mut encoder, snatch_guard)?;
+            encoder
+                .temp_resources
+                .extend(staging_buffers.into_iter().map(TempResource::StagingBuffer));
+
             Ok(Some(encoder))
         } else {
             self.dst_buffers.clear();
             self.dst_textures.clear();
             self.copied_blas_s.clear();
+            self.written_shader_binding_data.clear();
             Ok(None)
         }
     }
@@ -570,15 +748,6 @@ pub enum QueueSubmitError {
     ValidateAsActionsError(#[from] crate::ray_tracing::ValidateAsActionsError),
 }
 
-impl From<crate::command::TextureInitError> for QueueSubmitError {
-    fn from(e: crate::command::TextureInitError) -> Self {
-        match e {
-            crate::command::TextureInitError::Destroyed(e) => Self::DestroyedResource(e),
-            crate::command::TextureInitError::Device(e) => Self::Queue(e),
-        }
-    }
-}
-
 impl From<InvalidOrDestroyedResourceError> for QueueSubmitError {
     fn from(e: InvalidOrDestroyedResourceError) -> Self {
         match e {
@@ -600,23 +769,82 @@ impl WebGpuError for QueueSubmitError {
     }
 }
 
-/// A partially-assembled submission.
+/// A command submission in the process of being assembled.
+///
+/// Within `wgpu_core`, enqueuing commands for execution on the GPU is a
+/// three-step process:
+///
+/// 1) Call [`Queue::allocate_submission`] to acquire the necessary locks,
+///    assign a submission index, wrap them all up as a [`PendingSubmission`],
+///    and return it.
+///
+/// 2) Add the command buffers to be submitted to [`executions`], and note any
+///    surface textures they reference in [`surface_textures`]. Contribute to
+///    [`Queue::pending_writes`] as necessary.
+///
+/// 3) Acquire the pending writes lock. This may be done at any point between
+///    the return from [`Queue::allocate_submission`] and the call to
+///    [`submit`]. Typically it should be done as late as is possible given
+///    any necessary pending writes activity.
+///
+/// 4) Call the `PendingSubmission`'s [`submit`] method (which is a convenience
+///    wrapper around [`Queue::submit_pending_submission`]). Pass the pending
+///    writes mutex guard to [`submit`].
+///
+/// It is also acceptable to drop the `PendingSubmission` without submitting;
+/// this frees its locks in the appropriate order. This may be necessary when
+/// those locks are required to access the state that determines whether a
+/// submission is needed at all.
+///
+/// This split allows the various places in `wgpu_core` that need to submit
+/// commands to the GPU to share the common initial code for locking and final
+/// code for actually submitting the commands to `wgpu_hal`:
+///
+/// - [`Queue::submit`] just submits user-constructed [`CommandBuffer`]s.
+///
+/// - [`Queue::prepare_surface_texture_for_present`] examines the surface
+///   texture being presented, and submits deferred initialization commands and
+///   barriers to get it ready.
+///
+/// - [`Queue::flush_writes_for_buffer`] and [`Queue::flush_pending_writes`]
+///   simply submit the operations already staged in [`Queue::pending_writes`].
 ///
 /// Returned from [`Queue::allocate_submission`] and consumed by [`submit`].
 /// These are internal APIs used in `Queue::submit` and other places within
 /// `wgpu-core` that need to submit work.
 ///
-/// [`submit`]: `PendingSubmission::submit`
+/// [`submit`]: PendingSubmission::submit
+/// [`executions`]: PendingSubmission::executions
+/// [`surface_textures`]: PendingSubmission::surface_textures
 pub(crate) struct PendingSubmission<'a> {
     queue: &'a Queue,
-    snatch_guard: SnatchGuard<'a>,
+
+    // These lock guards must appear in this struct in the order given.
+    //
+    // The instrumented locks in [`lock::ranked`] require that locks be acquired
+    // and released in a stack-like order. Since `rank::DEVICE_COMMAND_INDICES`
+    // follows `rank::DEVICE_SNATCHABLE_LOCK`, the lock on
+    // `Device::command_indices` must be released before the lock on
+    // `Device::snatchable_lock`. Rust drops struct members from first to last,
+    // so this ordering of fields ensures the order we want.
+    /// A guard for the lock on `Device::command_indices`.
     command_index_guard: RwLockWriteGuard<'a, CommandIndices>,
-    // Command buffers to be executed, along with trackers for the resources they use.
+
+    /// A guard for the lock on `Device::snatchable_lock`.
+    snatch_guard: SnatchGuard<'a>,
+
+    /// Command buffers to be submitted, along with trackers for the resources
+    /// they use.
     pub executions: Vec<EncoderInFlight>,
-    // Surface textures referenced by command buffers in this submission. These need to be
-    // passed to the HAL `submit` call. Deduplicated using a hashmap to avoid vulkan
-    // deadlocking from the same surface texture being submitted multiple times.
+
+    /// Surface textures referenced by command buffers in this submission.
+    ///
+    /// These need to be passed to [`wgpu_hal::Queue::submit`], which
+    /// requires that the list contains no duplicates, so we store them in a
+    /// `HashMap` keyed by `SurfaceTexture` address.
     surface_textures: FastHashMap<*const Texture, Arc<Texture>>,
+
+    /// The index this submission has been assigned.
     pub index: SubmissionIndex,
 }
 
@@ -636,7 +864,7 @@ impl<'a> PendingSubmission<'a> {
 //TODO: move out common parts of write_xxx.
 
 impl Queue {
-    pub fn write_buffer(
+    pub(crate) fn write_buffer_inner(
         &self,
         buffer: Arc<Buffer>,
         buffer_offset: wgt::BufferAddress,
@@ -645,6 +873,21 @@ impl Queue {
         profiling::scope!("Queue::write_buffer");
         api_log!("Queue::write_buffer");
 
+        #[cfg(feature = "trace")]
+        if let Some(ref mut trace) = *self.device.trace.lock() {
+            use crate::device::trace::DataKind;
+            let size = data.len() as u64;
+            let data = trace.make_binary(DataKind::Bin, data);
+            trace.add(Action::WriteBuffer {
+                id: buffer.to_trace(),
+                data,
+                offset: buffer_offset,
+                size,
+                queued: true,
+            });
+        }
+
+        buffer.check_is_valid()?;
         self.device.check_is_valid()?;
 
         let data_size = data.len() as wgt::BufferAddress;
@@ -671,7 +914,7 @@ impl Queue {
 
         let staging_buffer = {
             profiling::scope!("copy");
-            staging_buffer.write(data);
+            staging_buffer.write_exact(data);
             staging_buffer.flush()
         };
 
@@ -686,13 +929,21 @@ impl Queue {
             buffer_offset,
         );
 
-        drop(snatch_guard);
-
         pending_writes.consume(staging_buffer);
 
-        drop(pending_writes);
-
         result
+    }
+
+    pub fn write_buffer(
+        &self,
+        buffer: Arc<Buffer>,
+        buffer_offset: wgt::BufferAddress,
+        data: &[u8],
+    ) {
+        if let Err(error) = self.write_buffer_inner(buffer, buffer_offset, data) {
+            self.device
+                .handle_error(error, Some(self.label()), "Queue::write_buffer");
+        }
     }
 
     pub fn create_staging_buffer(
@@ -712,15 +963,14 @@ impl Queue {
 
     pub fn write_staging_buffer(
         &self,
-        buffer: Fallible<Buffer>,
+        buffer: Arc<Buffer>,
         buffer_offset: wgt::BufferAddress,
         staging_buffer: StagingBuffer,
     ) -> Result<(), QueueWriteError> {
         profiling::scope!("Queue::write_staging_buffer");
 
+        buffer.check_is_valid()?;
         self.device.check_is_valid()?;
-
-        let buffer = buffer.get()?;
 
         // At this point, we have taken ownership of the staging_buffer from the
         // user. Platform validation requires that the staging buffer always
@@ -750,15 +1000,14 @@ impl Queue {
 
     pub fn validate_write_buffer(
         &self,
-        buffer: Fallible<Buffer>,
+        buffer: Arc<Buffer>,
         buffer_offset: u64,
         buffer_size: wgt::BufferSize,
     ) -> Result<(), QueueWriteError> {
         profiling::scope!("Queue::validate_write_buffer");
 
         self.device.check_is_valid()?;
-
-        let buffer = buffer.get()?;
+        buffer.check_is_valid()?;
 
         self.validate_write_buffer_impl(&buffer, buffer_offset, buffer_size.into())?;
 
@@ -771,7 +1020,7 @@ impl Queue {
         buffer_offset: u64,
         buffer_size: u64,
     ) -> Result<(), TransferError> {
-        if !matches!(&*buffer.map_state.lock(), BufferMapState::Idle) {
+        if !matches!(&*buffer.map_state.read(), BufferMapState::Idle) {
             return Err(TransferError::BufferNotAvailable);
         }
         buffer.check_usage(wgt::BufferUsages::COPY_DST)?;
@@ -829,18 +1078,14 @@ impl Queue {
             dst_offset: buffer_offset,
             size: staging_buffer.size,
         };
-        let barriers = iter::once(hal::BufferBarrier {
-            buffer: staging_buffer.raw(),
-            usage: hal::StateTransition {
-                from: wgt::BufferUses::MAP_WRITE,
-                to: wgt::BufferUses::COPY_SRC,
-            },
-        })
-        .chain(transition.map(|pending| pending.into_hal(&buffer, snatch_guard)))
-        .collect::<Vec<_>>();
+        // The staging buffer's own `MAP_WRITE` -> `COPY_SRC` transition is
+        // hoisted by `PendingWrites::consume`, which our caller invokes.
+        let inline_transition = pending_writes.hoist_buffer_barrier(&buffer, transition);
         let encoder = pending_writes.activate();
         unsafe {
-            encoder.transition_buffers(&barriers);
+            if let Some(transition) = inline_transition {
+                encoder.transition_buffers(&[transition.into_hal(&buffer, snatch_guard)]);
+            }
             encoder.copy_buffer_to_buffer(staging_buffer.raw(), dst_raw, &[region]);
         }
 
@@ -858,57 +1103,7 @@ impl Queue {
         Ok(())
     }
 
-    fn prepare_texture_write_init<'a>(
-        &self,
-        pending_writes: &'a mut PendingWrites,
-        dst: &Arc<Texture>,
-        mip_level: u32,
-        init_layer_range: core::ops::Range<u32>,
-        partial_init: bool,
-        snatch_guard: &SnatchGuard<'_>,
-    ) -> Result<&'a mut dyn hal::DynCommandEncoder, QueueWriteError> {
-        let mut dst_initialization_status = dst.initialization_status.write();
-        let mut needs_init = dst_initialization_status.mips[mip_level as usize]
-            .check(init_layer_range.clone())
-            .is_some();
-        if needs_init && partial_init && !self.device.has_zero_buffer() {
-            drop(dst_initialization_status);
-            crate::command::ensure_zero_buffer_for_texture(&self.device, dst)
-                .map_err(ClearError::Device)?;
-            dst_initialization_status = dst.initialization_status.write();
-            needs_init = dst_initialization_status.mips[mip_level as usize]
-                .check(init_layer_range.clone())
-                .is_some();
-        }
-        let encoder = pending_writes.activate();
-        if needs_init {
-            if partial_init {
-                for layer_range in dst_initialization_status.mips[mip_level as usize]
-                    .drain(init_layer_range)
-                    .collect::<Vec<core::ops::Range<u32>>>()
-                {
-                    let mut trackers = self.device.trackers.lock();
-                    crate::command::clear_texture(
-                        dst,
-                        TextureInitRange {
-                            mip_range: mip_level..(mip_level + 1),
-                            layer_range,
-                        },
-                        encoder,
-                        &mut trackers.textures,
-                        &self.device,
-                        crate::command::ZeroBufferClear::OnEncoder,
-                        snatch_guard,
-                    )?;
-                }
-            } else {
-                dst_initialization_status.mips[mip_level as usize].drain(init_layer_range);
-            }
-        }
-        Ok(encoder)
-    }
-
-    pub fn write_texture(
+    pub fn write_texture_inner(
         &self,
         destination: wgt::TexelCopyTextureInfo<Arc<Texture>>,
         data: &[u8],
@@ -917,6 +1112,18 @@ impl Queue {
     ) -> Result<(), QueueWriteError> {
         profiling::scope!("Queue::write_texture");
         api_log!("Queue::write_texture");
+
+        #[cfg(feature = "trace")]
+        if let Some(ref mut trace) = *self.device.trace.lock() {
+            use crate::device::trace::DataKind;
+            let data = trace.make_binary(DataKind::Bin, data);
+            trace.add(Action::WriteTexture {
+                to: destination.to_trace(),
+                data,
+                layout: *data_layout,
+                size: *size,
+            });
+        }
 
         self.device.check_is_valid()?;
 
@@ -930,15 +1137,19 @@ impl Queue {
 
         self.same_device_as(dst.as_ref())?;
 
+        dst.check_valid()?;
+
         dst.check_usage(wgt::TextureUsages::COPY_DST)
             .map_err(TransferError::MissingTextureUsage)?;
 
         // Note: Doing the copy range validation early is important because ensures that the
         // dimensions are not going to cause overflow in other parts of the validation.
-        let (hal_copy_size, array_layer_count) =
-            validate_texture_copy_range(&destination, &dst.desc, CopySide::Destination, size)?;
-
-        let (selector, dst_base) = extract_texture_selector(&destination, size, &dst)?;
+        let CopyRange {
+            hal_copy_extent,
+            hal_base: dst_base,
+            array_layer_count,
+            selector,
+        } = validate_texture_copy_range(&destination, &dst.desc, CopySide::Destination, size)?;
 
         validate_texture_copy_dst_format(dst.desc.format, destination.aspect)?;
 
@@ -948,6 +1159,7 @@ impl Queue {
             &dst.desc,
             data_layout,
             false, // alignment not required for buffer offset or bytes per row
+            self.device.features,
         )?;
 
         // Note: `_source_bytes_per_array_layer` is ignored since we
@@ -979,6 +1191,9 @@ impl Queue {
             return Ok(());
         }
 
+        let mut pending_writes = self.pending_writes.lock();
+        let encoder = pending_writes.activate();
+
         // If the copy does not fully cover the layers, we need to initialize to
         // zero *first* as we don't keep track of partial texture layer inits.
         //
@@ -990,16 +1205,48 @@ impl Queue {
         } else {
             destination.origin.z..destination.origin.z + size.depth_or_array_layers
         };
-        let partial_init = has_copy_partial_init_tracker_coverage(size, &destination, &dst.desc);
-        let mut pending_writes = self.pending_writes.lock();
-        let encoder = self.prepare_texture_write_init(
-            &mut pending_writes,
-            &dst,
-            destination.mip_level,
-            init_layer_range,
-            partial_init,
-            &snatch_guard,
-        )?;
+        let layer_ranges_to_clear = {
+            let mut dst_initialization_status = dst.initialization_status.write();
+            if dst_initialization_status.mips[destination.mip_level as usize]
+                .check(init_layer_range.clone())
+                .is_some()
+            {
+                if has_copy_partial_init_tracker_coverage(size, &destination, &dst.desc) {
+                    // The zero buffer is made before the status drains, so a
+                    // failure leaves the layers uninitialized.
+                    crate::command::ensure_zero_buffer_for_texture(&self.device, &dst)
+                        .map_err(ClearError::Device)?;
+                    dst_initialization_status.mips[destination.mip_level as usize]
+                        .drain(init_layer_range)
+                        .collect::<Vec<core::ops::Range<u32>>>()
+                } else {
+                    dst_initialization_status.mips[destination.mip_level as usize]
+                        .drain(init_layer_range);
+                    vec![]
+                }
+            } else {
+                vec![]
+            }
+        };
+        if !layer_ranges_to_clear.is_empty() {
+            let mut trackers = self.device.trackers.lock();
+            for layer_range in layer_ranges_to_clear {
+                crate::command::clear_texture(
+                    &dst,
+                    TextureInitRange {
+                        mip_range: destination.mip_level..(destination.mip_level + 1),
+                        layer_range,
+                    },
+                    None,
+                    encoder,
+                    &mut trackers.textures,
+                    &self.device,
+                    crate::command::ZeroBufferClear::OnEncoder,
+                    &snatch_guard,
+                )
+                .map_err(QueueWriteError::from)?;
+            }
+        }
 
         let (block_width, block_height) = dst.desc.format.block_dimensions();
         let width_in_blocks = size.width / block_width;
@@ -1030,7 +1277,8 @@ impl Queue {
             // Fast path if the data is already being aligned optimally.
             let stage_size = wgt::BufferSize::new(required_bytes_in_copy).unwrap();
             let mut staging_buffer = StagingBuffer::new(&self.device, stage_size)?;
-            staging_buffer.write(&data[data_layout.offset as usize..]);
+            staging_buffer
+                .write_exact(&data[data_layout.offset as usize..][..stage_size.get() as usize]);
             staging_buffer
         } else {
             profiling::scope!("copy chunked");
@@ -1078,20 +1326,12 @@ impl Queue {
                         rows_per_image: Some(rows_per_image),
                     },
                     texture_base,
-                    size: hal_copy_size,
+                    size: hal_copy_extent,
                 }
             })
             .collect::<Vec<_>>();
 
         {
-            let buffer_barrier = hal::BufferBarrier {
-                buffer: staging_buffer.raw(),
-                usage: hal::StateTransition {
-                    from: wgt::BufferUses::MAP_WRITE,
-                    to: wgt::BufferUses::COPY_SRC,
-                },
-            };
-
             let mut trackers = self.device.trackers.lock();
             let transition =
                 trackers
@@ -1101,9 +1341,11 @@ impl Queue {
                 .map(|pending| pending.into_hal(dst_raw))
                 .collect::<Vec<_>>();
 
+            // The staging buffer's `MAP_WRITE` -> `COPY_SRC` transition is
+            // hoisted to the front of the batch by `PendingWrites::consume`,
+            // below.
             unsafe {
                 encoder.transition_textures(&texture_barriers);
-                encoder.transition_buffers(&[buffer_barrier]);
                 encoder.copy_buffer_to_texture(staging_buffer.raw(), dst_raw, &regions);
             }
         }
@@ -1112,6 +1354,19 @@ impl Queue {
         pending_writes.insert_texture(&dst);
 
         Ok(())
+    }
+
+    pub fn write_texture(
+        &self,
+        destination: wgt::TexelCopyTextureInfo<Arc<Texture>>,
+        data: &[u8],
+        data_layout: &wgt::TexelCopyBufferLayout,
+        size: &wgt::Extent3d,
+    ) {
+        if let Err(error) = self.write_texture_inner(destination, data, data_layout, size) {
+            self.device
+                .handle_error(error, Some(self.label()), "Queue::write_texture");
+        }
     }
 
     #[cfg(webgl)]
@@ -1128,7 +1383,9 @@ impl Queue {
         self.device.check_is_valid()?;
 
         let mut needs_flag = false;
-        needs_flag |= matches!(source.source, wgt::ExternalImageSource::OffscreenCanvas(_));
+        // `OffscreenCanvas` needs no downlevel flag: WebGL2's `texSubImage2D`
+        // accepts it as a `TexImageSource` and the gles backend uploads it the
+        // same way as `HTMLCanvasElement`.
         needs_flag |= source.origin != wgt::Origin2d::ZERO;
         needs_flag |= destination.color_space != wgt::PredefinedColorSpace::Srgb;
         #[allow(clippy::bool_comparison)]
@@ -1155,6 +1412,8 @@ impl Queue {
             aspect: destination.aspect,
         };
 
+        dst.check_valid()?;
+
         if !conv::is_valid_external_image_copy_dst_texture_format(dst.desc.format) {
             return Err(
                 TransferError::ExternalCopyToForbiddenTextureFormat(dst.desc.format).into(),
@@ -1179,6 +1438,7 @@ impl Queue {
                 texture_size: src_width,
                 dimension: crate::resource::TextureErrorDimension::X,
                 side: CopySide::Source,
+                plane: None,
             }
             .into());
         }
@@ -1189,6 +1449,7 @@ impl Queue {
                 texture_size: src_height,
                 dimension: crate::resource::TextureErrorDimension::Y,
                 side: CopySide::Source,
+                plane: None,
             }
             .into());
         }
@@ -1199,16 +1460,26 @@ impl Queue {
                 texture_size: 1,
                 dimension: crate::resource::TextureErrorDimension::Z,
                 side: CopySide::Source,
+                plane: None,
             }
             .into());
         }
 
         // Note: Doing the copy range validation early is important because ensures that the
         // dimensions are not going to cause overflow in other parts of the validation.
-        let (hal_copy_size, _) =
-            validate_texture_copy_range(&destination, &dst.desc, CopySide::Destination, &size)?;
+        let CopyRange {
+            hal_copy_extent,
+            hal_base: dst_base,
+            array_layer_count: _,
+            selector,
+        } = validate_texture_copy_range(&destination, &dst.desc, CopySide::Destination, &size)?;
 
-        let (selector, dst_base) = extract_texture_selector(&destination, &size, &dst)?;
+        // Ensured by is_valid_external_image_copy_dst_texture_format.
+        assert!(dst_base.aspect == hal::FormatAspects::COLOR);
+
+        let snatch_guard = self.device.snatchable_lock.read();
+
+        let dst_raw = dst.try_raw(&snatch_guard)?;
 
         // This must happen after parameter validation (so that errors are reported
         // as required by the spec), but before any side effects.
@@ -1216,6 +1487,9 @@ impl Queue {
             log::trace!("Ignoring copy_external_image_to_texture of size 0");
             return Ok(());
         }
+
+        let mut pending_writes = self.pending_writes.lock();
+        let encoder = pending_writes.activate();
 
         // If the copy does not fully cover the layers, we need to initialize to
         // zero *first* as we don't keep track of partial texture layer inits.
@@ -1228,19 +1502,48 @@ impl Queue {
         } else {
             destination.origin.z..destination.origin.z + size.depth_or_array_layers
         };
-        let partial_init = has_copy_partial_init_tracker_coverage(&size, &destination, &dst.desc);
-        let snatch_guard = self.device.snatchable_lock.read();
-        let mut pending_writes = self.pending_writes.lock();
-        let encoder = self.prepare_texture_write_init(
-            &mut pending_writes,
-            &dst,
-            destination.mip_level,
-            init_layer_range,
-            partial_init,
-            &snatch_guard,
-        )?;
-
-        let dst_raw = dst.try_raw(&snatch_guard)?;
+        let layer_ranges_to_clear = {
+            let mut dst_initialization_status = dst.initialization_status.write();
+            if dst_initialization_status.mips[destination.mip_level as usize]
+                .check(init_layer_range.clone())
+                .is_some()
+            {
+                if has_copy_partial_init_tracker_coverage(&size, &destination, &dst.desc) {
+                    // The zero buffer is made before the status drains, so a
+                    // failure leaves the layers uninitialized.
+                    crate::command::ensure_zero_buffer_for_texture(&self.device, &dst)
+                        .map_err(ClearError::Device)?;
+                    dst_initialization_status.mips[destination.mip_level as usize]
+                        .drain(init_layer_range)
+                        .collect::<Vec<core::ops::Range<u32>>>()
+                } else {
+                    dst_initialization_status.mips[destination.mip_level as usize]
+                        .drain(init_layer_range);
+                    vec![]
+                }
+            } else {
+                vec![]
+            }
+        };
+        if !layer_ranges_to_clear.is_empty() {
+            let mut trackers = self.device.trackers.lock();
+            for layer_range in layer_ranges_to_clear {
+                crate::command::clear_texture(
+                    &dst,
+                    TextureInitRange {
+                        mip_range: destination.mip_level..(destination.mip_level + 1),
+                        layer_range,
+                    },
+                    None,
+                    encoder,
+                    &mut trackers.textures,
+                    &self.device,
+                    crate::command::ZeroBufferClear::OnEncoder,
+                    &snatch_guard,
+                )
+                .map_err(QueueWriteError::from)?;
+            }
+        }
 
         let regions = hal::TextureCopy {
             src_base: hal::TextureCopyBase {
@@ -1250,7 +1553,7 @@ impl Queue {
                 aspect: hal::FormatAspects::COLOR,
             },
             dst_base,
-            size: hal_copy_size,
+            size: hal_copy_extent,
         };
 
         let mut trackers = self.device.trackers.lock();
@@ -1274,6 +1577,7 @@ impl Queue {
                 texture: dst_raw_webgl,
                 range: dyn_transition.range,
                 usage: dyn_transition.usage,
+                queue_family_ownership_transfer: None,
             }
         });
 
@@ -1284,7 +1588,7 @@ impl Queue {
                 source,
                 dst_raw_webgl,
                 premultiplied_alpha,
-                iter::once(regions),
+                core::iter::once(regions),
             );
         }
 
@@ -1299,9 +1603,7 @@ impl Queue {
         buffer: &Arc<Buffer>,
         snatch_guard: SnatchGuard,
     ) -> Result<(), BufferAccessError> {
-        let submission = self
-            .allocate_submission(snatch_guard)
-            .map_err(|(_index, e)| e)?;
+        let submission = self.allocate_submission(snatch_guard)?;
 
         let pending_writes = self.pending_writes.lock();
         if !pending_writes.contains_buffer(buffer) {
@@ -1315,9 +1617,7 @@ impl Queue {
 
     fn flush_pending_writes(&self) -> Result<Option<SubmissionIndex>, DeviceError> {
         let snatch_guard = self.device.snatchable_lock.read();
-        let submission = self
-            .allocate_submission(snatch_guard)
-            .map_err(|(_index, e)| e)?;
+        let submission = self.allocate_submission(snatch_guard)?;
         let submit_index = submission.index;
         let pending_writes = self.pending_writes.lock();
         if pending_writes.is_recording {
@@ -1344,7 +1644,7 @@ impl Queue {
         &self,
         submit_index: SubmissionIndex,
         commands: Option<Vec<crate::command::Command<crate::command::PointerReferences>>>,
-        error: alloc::string::String,
+        error: String,
     ) {
         if let Some(ref mut trace) = *self.device.trace.lock() {
             trace.add(Action::FailedCommands {
@@ -1355,202 +1655,222 @@ impl Queue {
         }
     }
 
-    pub fn submit(
+    fn submit_inner(
         &self,
         command_buffers: &[Arc<CommandBuffer>],
-    ) -> Result<SubmissionIndex, (SubmissionIndex, QueueSubmitError)> {
+    ) -> Result<SubmissionIndex, Box<(Option<SubmissionIndex>, QueueSubmitError)>> {
         profiling::scope!("Queue::submit");
         api_log!("Queue::submit");
 
         let snatch_guard = self.device.snatchable_lock.read();
         let mut submission = self
             .allocate_submission(snatch_guard)
-            .map_err(|(index, e)| (index, e.into()))?;
+            .map_err(|e| (None, e.into()))?;
         let submit_index = submission.index;
+
+        // If we encounter an error after we have started updating global state and before
+        // successful submission, we must lose the device to avoid continuing with
+        // potentially inaccurate resource state.
+        let mut lose_device_on_error = false;
+        let mut successfully_submitted = false;
 
         let res = 'error: {
             let mut used_surface_textures = track::TextureUsageScope::default();
+            let mut baked_command_buffers = Vec::with_capacity(command_buffers.len());
 
-            {
-                if !command_buffers.is_empty() {
-                    profiling::scope!("prepare");
+            if !command_buffers.is_empty() {
+                profiling::scope!("prepare");
 
-                    if command_buffers.len() > 1 {
-                        if let Err(e) = crate::command::ensure_zero_buffer_for_submission(
-                            &self.device,
-                            command_buffers,
-                        ) {
-                            for command_buffer in command_buffers {
-                                let _ = command_buffer.take_finished();
-                            }
-                            break 'error Err(e.into());
-                        }
+                let mut first_error = None;
+
+                // We are required to invalidate all command buffers in both the success and
+                // failure paths, so we `continue` after errors, and disallow `?`.
+                #[deny(clippy::question_mark_used)]
+                for command_buffer in command_buffers {
+                    profiling::scope!("process command buffer");
+
+                    // we reset the used surface textures every time we use
+                    // it, so make sure to set_size on it.
+                    used_surface_textures.set_size(self.device.tracker_indices.textures.size());
+
+                    // Anything other than our own submission work in the remainder of this
+                    // function that attempts to use the WebGPU command buffer after this
+                    // point, will find it vacant (invalid), and produce an error.
+                    #[cfg_attr(not(feature = "trace"), expect(unused_mut))]
+                    let mut cmd_buf_data = command_buffer.take_finished();
+
+                    if first_error.is_some() {
+                        continue;
                     }
 
-                    let mut first_error = None;
+                    #[cfg(feature = "trace")]
+                    let trace_commands = cmd_buf_data
+                        .as_mut()
+                        .ok()
+                        .and_then(|data| mem::take(&mut data.trace_commands));
 
-                    //TODO: if multiple command buffers are submitted, we can re-use the last
-                    // native command buffer of the previous chain instead of always creating
-                    // a temporary one, since the chains are not finished.
-
-                    // finish all the command buffers first
-                    for command_buffer in command_buffers {
-                        profiling::scope!("process command buffer");
-
-                        // we reset the used surface textures every time we use
-                        // it, so make sure to set_size on it.
-                        used_surface_textures.set_size(self.device.tracker_indices.textures.size());
-
-                        // Note that we are required to invalidate all command buffers in both the success and failure paths.
-                        // This is why we `continue` and don't early return via `?`.
-                        #[allow(unused_mut)]
-                        let mut cmd_buf_data = command_buffer.take_finished();
-
-                        if first_error.is_some() {
-                            continue;
-                        }
-
-                        #[cfg(feature = "trace")]
-                        let trace_commands = cmd_buf_data
-                            .as_mut()
-                            .ok()
-                            .and_then(|data| mem::take(&mut data.trace_commands));
-
-                        let mut baked = match cmd_buf_data {
-                            Ok(cmd_buf_data) => {
-                                let res = validate_command_buffer(
-                                    command_buffer,
-                                    self,
-                                    &cmd_buf_data,
-                                    &submission.snatch_guard,
-                                    &mut submission.surface_textures,
-                                    &mut used_surface_textures,
-                                    &mut submission.command_index_guard,
-                                );
-                                if let Err(err) = res {
-                                    #[cfg(feature = "trace")]
-                                    self.trace_failed_submission(
-                                        submit_index,
-                                        trace_commands,
-                                        err.to_string(),
-                                    );
-                                    first_error.get_or_insert(err);
-                                    continue;
-                                }
-
-                                #[cfg(feature = "trace")]
-                                if let Some(commands) = trace_commands {
-                                    self.trace_submission(submit_index, commands);
-                                }
-
-                                cmd_buf_data.set_acceleration_structure_dependencies(
-                                    &submission.snatch_guard,
-                                );
-                                cmd_buf_data.into_baked_commands()
-                            }
-                            Err(err) => {
+                    let baked = match cmd_buf_data {
+                        Ok(cmd_buf_data) => {
+                            let res = validate_command_buffer(
+                                command_buffer,
+                                self,
+                                &cmd_buf_data,
+                                &submission.snatch_guard,
+                                &mut submission.surface_textures,
+                                &mut used_surface_textures,
+                                &mut submission.command_index_guard,
+                            );
+                            if let Err(err) = res {
                                 #[cfg(feature = "trace")]
                                 self.trace_failed_submission(
                                     submit_index,
                                     trace_commands,
                                     err.to_string(),
                                 );
-                                first_error.get_or_insert(err.into());
+                                first_error.get_or_insert(err);
                                 continue;
                             }
-                        };
 
-                        if command_buffers.len() == 1 {
-                            if let Err(e) = baked.ensure_zero_buffer(&self.device) {
-                                break 'error Err(e.into());
+                            #[cfg(feature = "trace")]
+                            if let Some(commands) = trace_commands {
+                                self.trace_submission(submit_index, commands);
                             }
-                        }
 
-                        if let Err(e) = baked.process_deferred_query_set_resolves(
-                            &self.device,
-                            &submission.snatch_guard,
-                        ) {
-                            break 'error Err(e.into());
+                            cmd_buf_data
+                                .set_acceleration_structure_dependencies(&submission.snatch_guard);
+                            cmd_buf_data.into_baked_commands()
                         }
+                        Err(err) => {
+                            #[cfg(feature = "trace")]
+                            self.trace_failed_submission(
+                                submit_index,
+                                trace_commands,
+                                err.to_string(),
+                            );
+                            first_error.get_or_insert(err.into());
+                            continue;
+                        }
+                    };
 
-                        // execute resource transitions
+                    baked_command_buffers.push(baked);
+                }
+
+                if let Some(first_error) = first_error {
+                    break 'error Err(first_error);
+                }
+
+                // At this point we have validated all the command buffers, and we start
+                // making updates to global state. If we fail between here and successful
+                // submission, we must lose the device, or else we could leave that global
+                // state inaccurate or inconsistent.
+                //
+                // At time of writing, there were two kinds of errors that can occur in
+                // this stage:
+                //  - `hal` command encoding errors. These produce device loss in
+                //    `handle_hal_error`, independent of what we do here.
+                //  - Errors from texture initialization. The error cases that
+                //    can actually occur should also be encoder errors, but we map
+                //    everything to device loss, just in case.
+                lose_device_on_error = true;
+
+                // Note: locking the trackers has to be done after the storages
+                let mut trackers = self.device.trackers.lock();
+
+                for mut baked in baked_command_buffers {
+                    profiling::scope!("process baked commands");
+
+                    if let Err(e) = baked
+                        .process_deferred_query_set_resolves(&self.device, &submission.snatch_guard)
+                    {
+                        break 'error Err(e.into());
+                    }
+
+                    // execute resource transitions
+                    if let Err(e) = baked.encoder.open_pass(hal_label(
+                        Some("(wgpu internal) Transit"),
+                        self.device.instance_flags,
+                    )) {
+                        break 'error Err(e.into());
+                    }
+
+                    baked.initialize_buffer_memory(&mut trackers, &submission.snatch_guard);
+
+                    let depth_slice_discards = match baked.initialize_texture_memory(
+                        &mut trackers,
+                        &self.device,
+                        &submission.snatch_guard,
+                    ) {
+                        Ok(discards) => discards,
+                        Err(e) => {
+                            break 'error Err(QueueSubmitError::CommandEncoder(
+                                CommandEncoderError::Clear(e),
+                            ));
+                        }
+                    };
+
+                    //Note: stateless trackers are not merged:
+                    // device already knows these resources exist.
+                    CommandEncoder::insert_barriers_from_device_tracker(
+                        baked.encoder.raw.as_mut(),
+                        &mut trackers,
+                        &baked.trackers,
+                        &submission.snatch_guard,
+                    );
+
+                    if let Err(e) = baked.encoder.close_and_push_front() {
+                        break 'error Err(e.into());
+                    }
+
+                    if !depth_slice_discards.is_empty() || !used_surface_textures.is_empty() {
                         if let Err(e) = baked.encoder.open_pass(hal_label(
-                            Some("(wgpu internal) Transit"),
+                            Some("(wgpu internal) Finalize"),
                             self.device.instance_flags,
                         )) {
                             break 'error Err(e.into());
                         }
 
-                        //Note: locking the trackers has to be done after the storages
-                        let mut trackers = self.device.trackers.lock();
-                        if let Err(e) =
-                            baked.initialize_buffer_memory(&mut trackers, &submission.snatch_guard)
-                        {
-                            break 'error Err(e.into());
-                        }
-                        if let Err(e) = baked.initialize_texture_memory(
+                        if let Err(e) = baked.initialize_discarded_depth_slices(
+                            depth_slice_discards,
                             &mut trackers,
                             &self.device,
                             &submission.snatch_guard,
                         ) {
-                            break 'error Err(e.into());
-                        }
-
-                        //Note: stateless trackers are not merged:
-                        // device already knows these resources exist.
-                        CommandEncoder::insert_barriers_from_device_tracker(
-                            baked.encoder.raw.as_mut(),
-                            &mut trackers,
-                            &baked.trackers,
-                            &submission.snatch_guard,
-                        );
-
-                        if let Err(e) = baked.encoder.close_and_push_front() {
-                            break 'error Err(e.into());
+                            break 'error Err(QueueSubmitError::CommandEncoder(
+                                CommandEncoderError::Clear(e),
+                            ));
                         }
 
                         // Transition surface textures into `Present` state.
                         // Note: we could technically do it after all of the command buffers,
                         // but here we have a command encoder by hand, so it's easier to use it.
-                        if !used_surface_textures.is_empty() {
-                            if let Err(e) = baked.encoder.open_pass(hal_label(
-                                Some("(wgpu internal) Present"),
-                                self.device.instance_flags,
-                            )) {
-                                break 'error Err(e.into());
-                            }
-                            let texture_barriers = trackers
-                                .textures
-                                .set_from_usage_scope_and_drain_transitions(
-                                    &used_surface_textures,
-                                    &submission.snatch_guard,
-                                )
-                                .collect::<Vec<_>>();
-                            unsafe {
-                                baked.encoder.raw.transition_textures(&texture_barriers);
-                            };
-                            if let Err(e) = baked.encoder.close() {
-                                break 'error Err(e.into());
-                            }
-                            used_surface_textures = track::TextureUsageScope::default();
+                        let texture_barriers = trackers
+                            .textures
+                            .set_from_usage_scope_and_drain_transitions(
+                                &used_surface_textures,
+                                &submission.snatch_guard,
+                            )
+                            .collect::<Vec<_>>();
+                        unsafe {
+                            baked.encoder.raw.transition_textures(&texture_barriers);
+                        };
+                        if let Err(e) = baked.encoder.close() {
+                            break 'error Err(e.into());
                         }
-
-                        // done
-                        submission.executions.push(EncoderInFlight {
-                            inner: baked.encoder,
-                            trackers: baked.trackers,
-                            temp_resources: baked.temp_resources,
-                            _indirect_draw_validation_resources: baked
-                                .indirect_draw_validation_resources,
-                            pending_buffers: FastHashMap::default(),
-                            pending_textures: FastHashMap::default(),
-                            pending_blas_s: FastHashMap::default(),
-                        });
+                        used_surface_textures = track::TextureUsageScope::default();
                     }
 
-                    if let Some(first_error) = first_error {
-                        break 'error Err(first_error);
-                    }
+                    // done
+                    submission.executions.push(EncoderInFlight {
+                        inner: baked.encoder,
+                        trackers: baked.trackers,
+                        temp_resources: baked.temp_resources,
+                        _indirect_draw_validation_resources: baked
+                            .indirect_draw_validation_resources,
+                        pending_buffers: FastHashMap::default(),
+                        pending_textures: FastHashMap::default(),
+                        pending_blas_s: FastHashMap::default(),
+                        _pending_shader_binding_data: Vec::new(),
+                    });
                 }
             }
 
@@ -1560,8 +1880,14 @@ impl Queue {
                 Ok(result) => result,
                 Err(e) => break 'error Err(e.into()),
             };
+            successfully_submitted = true;
 
             profiling::scope!("cleanup");
+
+            // Failing in `Device::maintain` won't put resource state at risk, but returning
+            // an error from a successful submission could be confusing, do we really want
+            // to do that?
+            lose_device_on_error = false;
 
             // This will schedule destruction of all resources that are no longer needed
             // by the user but used in the command stream, among other things.
@@ -1582,11 +1908,19 @@ impl Queue {
             };
 
             Ok(closures)
-        };
+        }; // 'error
 
         let callbacks = match res {
             Ok(ok) => ok,
-            Err(e) => return Err((submit_index, e)),
+            Err(e) => {
+                if lose_device_on_error {
+                    self.device.lose("submission failed");
+                }
+                return Err(Box::new((
+                    successfully_submitted.then_some(submit_index),
+                    e,
+                )));
+            }
         };
 
         // the closures should execute with nothing locked!
@@ -1599,6 +1933,18 @@ impl Queue {
         Ok(submit_index)
     }
 
+    pub fn submit(&self, command_buffers: &[Arc<CommandBuffer>]) -> Option<SubmissionIndex> {
+        match self.submit_inner(command_buffers) {
+            Ok(submit_index) => Some(submit_index),
+            Err(e) => {
+                let (submit_index, e) = *e;
+                self.device
+                    .handle_error(e, Some(self.label()), "Queue::submit");
+                submit_index
+            }
+        }
+    }
+
     /// Allocate a submission index and prepare for a submission.
     ///
     /// This is an internal API used in [`Queue::submit`] and other places within
@@ -1607,7 +1953,7 @@ impl Queue {
     /// Returns the index and a [`PendingSubmission`].
     ///
     /// The caller passes in the already-acquired [`SnatchGuard`]. This function acquires
-    /// the fence lock and the command index lock.
+    /// the command index lock.
     ///
     /// The caller should update [`PendingSubmission::executions`] with details of the
     /// submission.
@@ -1624,19 +1970,17 @@ impl Queue {
     fn allocate_submission<'a>(
         &'a self,
         snatch_guard: SnatchGuard<'a>,
-    ) -> Result<PendingSubmission<'a>, (SubmissionIndex, DeviceError)> {
+    ) -> Result<PendingSubmission<'a>, DeviceError> {
         let mut command_index_guard = self.device.command_indices.write();
         command_index_guard.active_submission_index += 1;
         let index = command_index_guard.active_submission_index;
 
-        if let Err(e) = self.device.check_is_valid() {
-            return Err((index, e));
-        }
+        self.device.check_is_valid()?;
 
         let submission = PendingSubmission {
             queue: self,
-            snatch_guard,
             command_index_guard,
+            snatch_guard,
             executions: Vec::new(),
             surface_textures: FastHashMap::default(),
             index,
@@ -1716,7 +2060,12 @@ impl Queue {
             }
         }
 
-        match pending_writes.pre_submit(&self.device.command_allocator, &self.device, self) {
+        match pending_writes.pre_submit(
+            &self.device.command_allocator,
+            &self.device,
+            self,
+            &snatch_guard,
+        ) {
             Ok(Some(pending_execution)) => {
                 executions.insert(0, pending_execution);
             }
@@ -1732,7 +2081,7 @@ impl Queue {
             let mut submit_surface_textures =
                 SmallVec::<[&dyn hal::DynSurfaceTexture; 2]>::with_capacity(surface_textures.len());
             for texture in surface_textures.values() {
-                let raw = match texture.inner.get(&snatch_guard).maybe_valid() {
+                let raw = match texture.try_inner(&snatch_guard).ok() {
                     Some(TextureInner::Surface { raw, .. }) => raw.as_ref(),
                     _ => unreachable!(),
                 };
@@ -1772,8 +2121,16 @@ impl Queue {
         Ok(SubmissionResult { snatch_guard })
     }
 
-    pub fn get_timestamp_period(&self) -> f32 {
+    pub(crate) fn get_raw_timestamp_period(&self) -> f32 {
         unsafe { self.raw().get_timestamp_period() }
+    }
+
+    pub fn get_timestamp_period(&self) -> f32 {
+        if self.device.timestamp_normalizer.get().unwrap().enabled() {
+            return 1.0;
+        }
+
+        self.get_raw_timestamp_period()
     }
 
     /// `closure` is guaranteed to be called.
@@ -1791,13 +2148,51 @@ impl Queue {
         self.lock_life().add_work_done_closure(closure)
     }
 
-    pub fn compact_blas(&self, blas: &Arc<Blas>) -> Result<Arc<Blas>, CompactBlasError> {
+    #[allow(trivial_casts)]
+    pub fn compact_blas(&self, blas: &Arc<Blas>) -> (Arc<Blas>, Option<CompactBlasError>) {
+        api_log!(
+            "Queue::compact_blas {:?}, {:?}",
+            self as *const _,
+            Arc::as_ptr(blas)
+        );
+
+        let (blas, error) = match self.compact_blas_inner(blas) {
+            Ok(blas) => (blas, None),
+            Err(err) => {
+                let new_label = blas.label.clone() + " (compacted)";
+                (
+                    Blas::invalid(
+                        self.device.clone(),
+                        &BlasDescriptor {
+                            label: Some(new_label.into()),
+                            flags: blas.flags,
+                            update_mode: blas.update_mode,
+                        },
+                    ),
+                    Some(err),
+                )
+            }
+        };
+
+        // TODO: Tracing
+
+        (blas, error)
+    }
+
+    pub(crate) fn compact_blas_inner(
+        &self,
+        blas: &Arc<Blas>,
+    ) -> Result<Arc<Blas>, CompactBlasError> {
         profiling::scope!("Queue::compact_blas");
         api_log!("Queue::compact_blas");
 
         let new_label = blas.label.clone() + " (compacted)";
 
         self.device.check_is_valid()?;
+
+        self.device.require_acceleration_structures()?;
+
+        blas.check_is_valid()?;
         self.same_device_as(blas.as_ref())?;
 
         let device = blas.device.clone();
@@ -1811,6 +2206,7 @@ impl Queue {
         let mut size_info = blas.size_info;
         size_info.acceleration_structure_size = size;
 
+        let mut command_indices_lock = device.command_indices.write();
         let mut pending_writes = self.pending_writes.lock();
         let cmd_buf_raw = pending_writes.activate();
 
@@ -1842,16 +2238,15 @@ impl Queue {
                 .get_acceleration_structure_device_address(raw.as_ref())
         };
 
-        drop(snatch_guard);
-
-        let mut command_indices_lock = device.command_indices.write();
         command_indices_lock.next_acceleration_structure_build_command_index += 1;
         let built_index =
             NonZeroU64::new(command_indices_lock.next_acceleration_structure_build_command_index)
                 .unwrap();
 
         let new_blas = Arc::new(Blas {
-            raw: Snatchable::new(raw),
+            state: ResourceState::Valid(BlasState {
+                raw: Snatchable::new(raw),
+            }),
             device: device.clone(),
             size_info,
             sizes: blas.sizes.clone(),
@@ -1869,214 +2264,13 @@ impl Queue {
         pending_writes.insert_blas(blas);
         pending_writes.insert_blas(&new_blas);
 
+        // We should have no more errors after this because we have marked the command encoder as successful.
+        let old_blas_size = blas.size_info.acceleration_structure_size;
+        let new_blas_size = new_blas.size_info.acceleration_structure_size;
+
+        api_log!("CommandEncoder::compact_blas {:?} (size: {old_blas_size}) -> {:?} (size: {new_blas_size})", Arc::as_ptr(blas), Arc::as_ptr(&new_blas));
+
         Ok(new_blas)
-    }
-}
-
-impl Global {
-    pub fn queue_write_buffer(
-        &self,
-        queue_id: QueueId,
-        buffer_id: id::BufferId,
-        buffer_offset: wgt::BufferAddress,
-        data: &[u8],
-    ) -> Result<(), QueueWriteError> {
-        let queue = self.hub.queues.get(queue_id);
-        let buffer = self.hub.buffers.get(buffer_id).get()?;
-
-        #[cfg(feature = "trace")]
-        if let Some(ref mut trace) = *queue.device.trace.lock() {
-            use crate::device::trace::DataKind;
-            let size = data.len() as u64;
-            let data = trace.make_binary(DataKind::Bin, data);
-            trace.add(Action::WriteBuffer {
-                id: buffer.to_trace(),
-                data,
-                offset: buffer_offset,
-                size,
-                queued: true,
-            });
-        }
-
-        queue.write_buffer(buffer, buffer_offset, data)
-    }
-
-    pub fn queue_create_staging_buffer(
-        &self,
-        queue_id: QueueId,
-        buffer_size: wgt::BufferSize,
-        id_in: Option<id::StagingBufferId>,
-    ) -> Result<(id::StagingBufferId, NonNull<u8>), QueueWriteError> {
-        let queue = self.hub.queues.get(queue_id);
-        let (staging_buffer, ptr) = queue.create_staging_buffer(buffer_size)?;
-
-        let fid = self.hub.staging_buffers.prepare(id_in);
-        let id = fid.assign(staging_buffer);
-
-        Ok((id, ptr))
-    }
-
-    pub fn queue_write_staging_buffer(
-        &self,
-        queue_id: QueueId,
-        buffer_id: id::BufferId,
-        buffer_offset: wgt::BufferAddress,
-        staging_buffer_id: id::StagingBufferId,
-    ) -> Result<(), QueueWriteError> {
-        let queue = self.hub.queues.get(queue_id);
-        let buffer = self.hub.buffers.get(buffer_id);
-        let staging_buffer = self.hub.staging_buffers.remove(staging_buffer_id);
-        queue.write_staging_buffer(buffer, buffer_offset, staging_buffer)
-    }
-
-    pub fn queue_validate_write_buffer(
-        &self,
-        queue_id: QueueId,
-        buffer_id: id::BufferId,
-        buffer_offset: u64,
-        buffer_size: wgt::BufferSize,
-    ) -> Result<(), QueueWriteError> {
-        let queue = self.hub.queues.get(queue_id);
-        let buffer = self.hub.buffers.get(buffer_id);
-        queue.validate_write_buffer(buffer, buffer_offset, buffer_size)
-    }
-
-    pub fn queue_write_texture(
-        &self,
-        queue_id: QueueId,
-        destination: &wgt::TexelCopyTextureInfo<id::TextureId>,
-        data: &[u8],
-        data_layout: &wgt::TexelCopyBufferLayout,
-        size: &wgt::Extent3d,
-    ) -> Result<(), QueueWriteError> {
-        let queue = self.hub.queues.get(queue_id);
-        let texture = self.hub.textures.get(destination.texture);
-        let destination = wgt::TexelCopyTextureInfo {
-            texture,
-            mip_level: destination.mip_level,
-            origin: destination.origin,
-            aspect: destination.aspect,
-        };
-
-        #[cfg(feature = "trace")]
-        if let Some(ref mut trace) = *queue.device.trace.lock() {
-            use crate::device::trace::DataKind;
-            let data = trace.make_binary(DataKind::Bin, data);
-            trace.add(Action::WriteTexture {
-                to: destination.to_trace(),
-                data,
-                layout: *data_layout,
-                size: *size,
-            });
-        }
-
-        queue.write_texture(destination, data, data_layout, size)
-    }
-
-    #[cfg(webgl)]
-    pub fn queue_copy_external_image_to_texture(
-        &self,
-        queue_id: QueueId,
-        source: &wgt::CopyExternalImageSourceInfo,
-        destination: crate::command::CopyExternalImageDestInfo,
-        size: wgt::Extent3d,
-    ) -> Result<(), QueueWriteError> {
-        let queue = self.hub.queues.get(queue_id);
-        let destination = wgt::CopyExternalImageDestInfo {
-            texture: self.hub.textures.get(destination.texture),
-            mip_level: destination.mip_level,
-            origin: destination.origin,
-            aspect: destination.aspect,
-            color_space: destination.color_space,
-            premultiplied_alpha: destination.premultiplied_alpha,
-        };
-        queue.copy_external_image_to_texture(source, destination, size)
-    }
-
-    pub fn queue_submit(
-        &self,
-        queue_id: QueueId,
-        command_buffer_ids: &[id::CommandBufferId],
-    ) -> Result<SubmissionIndex, (SubmissionIndex, QueueSubmitError)> {
-        let queue = self.hub.queues.get(queue_id);
-        let command_buffer_guard = self.hub.command_buffers.read();
-        let command_buffers = command_buffer_ids
-            .iter()
-            .map(|id| command_buffer_guard.get(*id))
-            .collect::<Vec<_>>();
-        drop(command_buffer_guard);
-        queue.submit(&command_buffers)
-    }
-
-    pub fn queue_get_timestamp_period(&self, queue_id: QueueId) -> f32 {
-        let queue = self.hub.queues.get(queue_id);
-
-        if queue.device.timestamp_normalizer.get().unwrap().enabled() {
-            return 1.0;
-        }
-
-        queue.get_timestamp_period()
-    }
-
-    pub fn queue_on_submitted_work_done(
-        &self,
-        queue_id: QueueId,
-        closure: SubmittedWorkDoneClosure,
-    ) -> SubmissionIndex {
-        api_log!("Queue::on_submitted_work_done {queue_id:?}");
-
-        let queue = self.hub.queues.get(queue_id);
-        let result = queue.on_submitted_work_done(closure);
-        result.unwrap_or(0) // '0' means no wait is necessary
-    }
-
-    pub fn queue_compact_blas(
-        &self,
-        queue_id: QueueId,
-        blas_id: BlasId,
-        id_in: Option<BlasId>,
-    ) -> (BlasId, Option<u64>, Option<CompactBlasError>) {
-        api_log!("Queue::compact_blas {queue_id:?}, {blas_id:?}");
-
-        let fid = self.hub.blas_s.prepare(id_in);
-
-        let queue = self.hub.queues.get(queue_id);
-        let blas = self.hub.blas_s.get(blas_id);
-        let device = &queue.device;
-
-        // TODO: Tracing
-
-        let error = 'error: {
-            match device.require_features(wgpu_types::Features::EXPERIMENTAL_RAY_QUERY) {
-                Ok(_) => {}
-                Err(err) => break 'error err.into(),
-            }
-
-            let blas = match blas.get() {
-                Ok(blas) => blas,
-                Err(err) => break 'error err.into(),
-            };
-
-            let new_blas = match queue.compact_blas(&blas) {
-                Ok(blas) => blas,
-                Err(err) => break 'error err,
-            };
-
-            // We should have no more errors after this because we have marked the command encoder as successful.
-            let old_blas_size = blas.size_info.acceleration_structure_size;
-            let new_blas_size = new_blas.size_info.acceleration_structure_size;
-            let handle = new_blas.handle;
-
-            let id = fid.assign(Fallible::Valid(new_blas));
-
-            api_log!("CommandEncoder::compact_blas {blas_id:?} (size: {old_blas_size}) -> {id:?} (size: {new_blas_size})");
-
-            return (id, Some(handle), None);
-        };
-
-        let id = fid.assign(Fallible::Invalid(Arc::new(error.to_string())));
-
-        (id, None, Some(error))
     }
 }
 
@@ -2099,7 +2293,7 @@ fn validate_command_buffer(
             for buffer in cmd_buf_data.trackers.buffers.used_resources() {
                 buffer.check_destroyed(snatch_guard)?;
 
-                match *buffer.map_state.lock() {
+                match *buffer.map_state.read() {
                     BufferMapState::Idle => (),
                     _ => return Err(QueueSubmitError::BufferStillMapped(buffer.error_ident())),
                 }

@@ -71,6 +71,7 @@ impl PresentSurface {
             label: Some("steady_frames present surface"),
             required_features: optional_device_features(&adapter),
             required_limits: wgpu::Limits::default(),
+            default_queue: wgpu::QueueDescriptor::default(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::default(),
             trace: wgpu::Trace::Off,
@@ -83,20 +84,12 @@ impl PresentSurface {
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::TEXTURE_BINDING;
-        let descriptor = wgpu::TextureDescriptor {
-            label: Some("steady_frames swapchain"),
-            size: wgpu::Extent3d {
-                width: size.0,
-                height: size.1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
+        let descriptor = cranpose_render_wgpu::texture_2d_descriptor(
+            Some("steady_frames swapchain"),
+            size,
             format,
             usage,
-            view_formats: &[],
-        };
+        );
         let images = (0..count)
             .map(|_| {
                 let texture = device.create_texture(&descriptor);

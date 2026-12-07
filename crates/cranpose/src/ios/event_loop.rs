@@ -745,9 +745,8 @@ pub(crate) fn ios_device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDesc
         label: Some("Cranpose iOS Device"),
         required_features: cranpose_render_wgpu::optional_device_features(adapter),
         required_limits: crate::gpu_limits::mobile_device_limits(adapter.limits()),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
         memory_hints: crate::gpu_limits::mobile_memory_hints(),
-        trace: wgpu::Trace::Off,
+        ..Default::default()
     }
 }
 

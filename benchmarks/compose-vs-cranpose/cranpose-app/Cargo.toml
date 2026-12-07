@@ -75,7 +75,7 @@ cranpose-render-wgpu = { path = "../../../crates/cranpose-render/wgpu" }
 cranpose-testing = { path = "../../../crates/cranpose-testing" }
 pollster = "1.0.3"
 stats_alloc = "0.1.10"
-wgpu = { package = "cranpose-wgpu", version = "30.0.43", default-features = false }
+wgpu = { package = "cranpose-wgpu", version = "31.0.1", default-features = false }
 
 # Its own workspace, like a real application: the release profile below is
 # what the device runs, not the framework repository's.
@@ -85,6 +85,7 @@ wgpu = { package = "cranpose-wgpu", version = "30.0.43", default-features = fals
 # builds them (its root Cargo.toml).
 [patch.crates-io]
 cranpose-wgpu = { path = "../../../forks/wgpu/wgpu" }
+cranpose-naga = { path = "../../../forks/wgpu/naga" }
 cranpose-tiny-skia = { path = "../../../forks/tiny-skia/tiny-skia" }
 
 [profile.release]
@@ -97,7 +98,7 @@ debug = 0
 
 # Crates that run off the frame path: the shader translator at pipeline
 # creation and the error reporting only a failure reaches.
-[profile.release.package.naga]
+[profile.release.package.cranpose-naga]
 opt-level = "s"
 [profile.release.package.codespan-reporting]
 opt-level = "z"

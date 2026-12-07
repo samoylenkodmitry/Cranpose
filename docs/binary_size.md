@@ -72,7 +72,7 @@ options through `cargo ndk` and `cargo rustc`:
 The application can select size optimization for shader setup crates:
 
 ```toml
-[profile.release.package.naga]
+[profile.release.package.cranpose-naga]
 opt-level = "s"
 
 [profile.release.package.codespan-reporting]

@@ -16,40 +16,52 @@ formatting, spelling and diff gates skip the forks.
 Every target builds with the wgpu fork: one wgpu, with the same fixes, on
 Android, iOS, watchOS, macOS, Windows, Linux and the web. A game engine that
 shares Cranpose's device, such as Bevy, takes the fork too through a
-`[patch.crates-io]` of `wgpu` in the app's workspace. A patch stays only
-while it gains enough to justify the fork; each one is offered upstream.
+`[patch.crates-io]` of `wgpu` in the app's workspace, and of `naga` when it
+names naga's types itself, as for `ShaderSource::Naga`:
+`naga = { package = "cranpose-naga" }`.
+A workspace that builds Cranpose from a checkout patches `cranpose-naga` to
+`forks/wgpu/naga` beside `cranpose-wgpu`, and a profile key
+`[profile.*.package.naga]` becomes `[profile.*.package.cranpose-naga]`. A
+patch stays only while it gains enough to justify the fork; each one is
+offered upstream.
 
-## wgpu 30.0.1
+## wgpu 31.0.1
 
 Upstream: <https://github.com/gfx-rs/wgpu>, commit
-`40f4a34ebaf56f9a046231f54125ad046239d3f3` (`wgpu-hal` 30.0.1).
-`cranpose-wgpu-hal` is at 30.0.32 for the catch-up barrier, the Metal
-pipeline switch, the dedicated Vulkan allocations, the GL point size, the
-GL state tracker, the web surface usages, the boxed GL copy commands, the
-Vulkan command pools that give a burst's memory back, the GL shaders
-without the branches their constants decide, the GL program status read
-only on failure, the GLSL templates, the GL link reads, the WebGL
-extensions, the GL varying minimum, the presentable image identities (with
-weak-referenced non-volatile Metal drawable tracking), the
-WebGL frames drawn into the canvas, the GL bindings a link already
-sets, the NUL after each GL debug string, WebGL `VideoFrame` uploads
-without `web_sys_unstable_apis`, the GL viewport limit, non-blocking
-parallel GL link polling (with single-atomic `unreported_links` early exit), Metal fences releasing completed command buffers,
-and Metal prebuilt `MTLBinaryArchive` lookup/persistence (with archive-backed
-shader label filtering so non-archived `.metallib` modules never invalidate
-prebuilt archives, lazy writable archive creation, file-descriptor-backed
-temp archive reads and recovery without an in-RAM copy, and none on a device
-that names no GPU architecture: the iOS simulator's and a macOS virtual
-machine's paravirtual GPU) below. `cranpose-wgpu-core` is at 30.0.36 to require those, to make
-template modules, to allocate `zero_buffer` lazily on first zero-fill, to configure a surface while another thread submits, to
-let Vulkan and Metal pipelines drop their shader modules, to hand presented
-images back as they presented (and forget them on occlusion or request), to encode a buffer copy without a heap
-list, to expose the GL viewport limit and to expose non-blocking GL link
-polling. `cranpose-wgpu` is at 30.0.40 for
-the background compiles, the pipeline readiness, the kept swapchain
-images (`keep_presented_images` and `forget_presented_images`), the GL viewport limit, WebKit `TRANSIENT_ATTACHMENT` stripping,
-`RenderPipeline::await_ready`, serialized background compile pacing and
-non-blocking GL link polling below and to require them.
+`c1581b33f57e9fa48a2fa9dcaa2f7d367abd4951` (`wgpu` 31.0.1). The forked
+crates start at 31.0.1. `cranpose-wgpu-hal` carries the catch-up barrier,
+the dedicated Vulkan allocations, the GL point size, the GL state tracker,
+the web surface usages, the boxed GL copy commands, the Vulkan command pools
+that give a burst's memory back, the GL shaders without the branches their
+constants decide, the GL program status read only on failure, the GLSL
+templates, the GL link reads, the WebGL extensions, the GL varying minimum,
+the presentable image identities (with weak-referenced non-volatile Metal
+drawable tracking), the Metal multi-draws without indirect command buffers,
+the WebGL frames drawn into the canvas, the GL bindings a
+link already sets, the NUL after each GL debug string, the GL viewport limit,
+non-blocking parallel GL link polling (with single-atomic `unreported_links`
+early exit) and Metal prebuilt `MTLBinaryArchive` lookup/persistence (with
+archive-backed shader label filtering so non-archived `.metallib` modules
+never invalidate prebuilt archives, lazy writable archive creation,
+file-descriptor-backed temp archive reads and recovery without an in-RAM
+copy, and none on a device that names no GPU architecture: the iOS
+simulator's and a macOS virtual machine's paravirtual GPU), one Vulkan
+memory allocator and naga IR shared through `Arc` below.
+`cranpose-wgpu-core` requires those, makes template modules, allocates
+`zero_buffer` lazily on first zero-fill, lets Vulkan and Metal pipelines drop
+their shader modules, hands presented images back as they presented (and
+forgets them on occlusion or request), encodes a buffer copy without a heap
+list, exposes the GL viewport limit and non-blocking GL link polling, hands
+each pipeline stage the shader module's IR without a copy and keeps ray
+tracing behind the `ray-tracing` feature.
+`cranpose-wgpu` carries the background compiles, the pipeline readiness, the
+kept swapchain images (`keep_presented_images` and
+`forget_presented_images`), the GL viewport limit, WebKit
+`TRANSIENT_ATTACHMENT` stripping, `RenderPipeline::await_ready`, serialized
+background compile pacing, non-blocking GL link polling, the WebGPU feature
+name table and the `ray-tracing` feature below and requires them.
+`cranpose-naga` carries the SPIR-V opcode message and the `hit-objects`
+feature below; `cranpose-wgpu-naga-bridge` only requires it.
 
 | fork | upstream |
 | --- | --- |
@@ -59,13 +71,20 @@ non-blocking GL link polling below and to require them.
 | `cranpose-wgpu-core-deps-apple` | `wgpu-core-deps-apple` |
 | `cranpose-wgpu-core-deps-emscripten` | `wgpu-core-deps-emscripten` |
 | `cranpose-wgpu-core-deps-wasm` | `wgpu-core-deps-wasm` |
-| `cranpose-wgpu-core-deps-windows-linux-android` | `wgpu-core-deps-windows-linux-android` |
+| `cranpose-wgpu-core-deps-windows` | `wgpu-core-deps-windows` |
+| `cranpose-wgpu-core-deps-linux-android-bsd` | `wgpu-core-deps-linux-android-bsd` |
+| `cranpose-naga` | `naga` |
+| `cranpose-wgpu-naga-bridge` | `wgpu-naga-bridge` |
 
 Every library keeps its upstream crate name (`wgpu`, `wgpu_core`,
-`wgpu_hal`, ...), so code reads the same. `wgpu-hal` and the WebGPU backend
-of `wgpu` change; `wgpu-core` is forked because each crate depends on the
-one below it by name.
-`wgpu-types`, `naga` and `wgpu-naga-bridge` stay upstream.
+`wgpu_hal`, `naga`, ...), so code reads the same. `wgpu-hal`, `naga` and the
+WebGPU backend of `wgpu` change; `wgpu-core` and `wgpu-naga-bridge` are forked
+because each crate depends on the one below it by name. Cranpose's crates
+take `naga` from the workspace's `naga` dependency, which names the fork.
+`wgpu-types`, `wgpu-sync` and `naga-types` stay upstream. Upstream's
+`wgpu-hal` 31.0.1 caps `mach-dxcompiler-rs` at 0.1.4, because 0.1.5 needs a
+newer MSVC toolset than Visual Studio 2022 has. The fork's `wgpu-hal`
+requires 0.1.7, the version Cranpose built with on wgpu 30.
 
 ### The patch: sampled textures wait only in the stages that read them
 
@@ -103,18 +122,6 @@ The fork also defines compact `Debug` output for Vulkan samplers and texture
 views. These implementations omit the Vulkan create-info and raw format fields.
 The smaller output lets the linker remove ash's large enum-name formatters.
 Commit `aea67c5d8` records an ARM64 benchmark-library reduction of 85,872 bytes.
-
-### Metal pipeline switches share the vertex buffer mappings
-
-A Metal render pass copies the bound pipeline's stage info into its state at
-every `set_render_pipeline`. Upstream keeps the stage's naga vertex buffer
-mappings there, each owning a vector of attributes, so every switch
-allocated once per mapping. The fork keeps them as an
-`Arc<[VertexBufferMapping]>`, which a switch clones without allocating, as a
-wgpu maintainer suggested on gfx-rs/wgpu#10630. On an M5 the headless
-gauntlet at tier 12 makes 469 fewer allocations and 1.5% fewer render
-instructions a frame than with upstream; the render thread's cycles do not
-resolve it.
 
 ### Large Vulkan resources take dedicated allocations
 
@@ -438,17 +445,6 @@ backend. Cranpose's renderer draws
 with a general pipeline that already compiled until a specialized one is
 ready.
 
-### A surface configures while another thread submits
-
-`Surface::configure` waits for every submission made before the call, then
-failed with `GpuWaitTimeout` when the queue was not empty afterwards. The
-queue is not empty when a game engine renders on its own thread with
-Cranpose's device: Bevy's render thread submitted while Cranpose resized its
-window, and the error stopped Bevy's renderer. Work submitted after the wait
-cannot use the surface's textures, since none is acquired and a presented one
-cannot be submitted, so `wgpu-core` accepts both results of the wait, as
-upstream's trunk does.
-
 ### Safari gets WGSL without texture and sampler `let`s
 
 Safari 26 rejects WGSL that names a texture or a sampler with `let`, such as
@@ -578,16 +574,6 @@ its label as a `CString`, and a NUL follows each marker it records
 (`gles/debug_text.rs`). A label or marker ends at its first NUL, as the
 driver reads it. The label takes one allocation, as before.
 
-### WebGL uploads `VideoFrame` without `web_sys_unstable_apis`
-
-`glow` 0.18 and `web-sys` 0.3.107 expose WebGL2 `texSubImage2D` and
-`texSubImage3D` for WebCodecs `VideoFrame` on stable Rust without
-`--cfg=web_sys_unstable_apis`. Upstream `wgpu-hal` still gated those two
-`ExternalImageSource::VideoFrame` arms in `gles/queue.rs` on
-`web_sys_unstable_apis`, panicking with `unimplemented!` on standard web
-builds. Removing the stale cfg guards lets `Queue::copy_external_image_to_texture`
-import WebCodecs `VideoFrame` objects directly on both WebGPU and WebGL2.
-
 ### GL devices report `MAX_VIEWPORT_DIMS`
 
 GLES 3.0 clamps a viewport's width and height to `GL_MAX_VIEWPORT_DIMS`, which
@@ -616,16 +602,6 @@ blocking or blanking, and `Device::serializes_background_compiles` /
 `COMPLETION_STATUS_KHR` without stalling `GL_LINK_STATUS`, and exposes
 non-blocking `Device::poll_program_links` through `wgpu-core` and `wgpu`.
 
-### Metal fences drop completed command buffers on completion
-
-Upstream `wgpu-hal`'s Metal `Fence::pending_command_buffers` retains each
-submitted `MTLCommandBuffer` until the next `Queue::submit` calls
-`Fence::maintain`. When a frame completes and the process goes idle, the last
-frame's command buffer stays retained until another frame submits. The fork
-shares `pending_command_buffers` with the completion handler registered by
-`Queue::submit` and drains completed entries inside an `autoreleasepool` as
-soon as the GPU finishes them.
-
 ### Metal and Noop skip empty present transition submits
 
 Upstream `wgpu-core`'s `Queue::prepare_surface_texture_for_present` collects
@@ -637,6 +613,86 @@ barrier vector and empty submit for normal frames. Uninitialized clears still
 submit. Kept-image acquire waits still submit. Pending `queue.write_texture`
 flushes still submit. Other backends stay unchanged and skip the
 `pending_writes` lookup.
+
+### Metal multi-draws keep the per-draw loop
+
+wgpu 31's `wgpu-hal` lowers Metal multi-draws to indirect command buffers.
+To decide whether a device can, `Adapter::open` compiles a probe shader,
+draws one triangle through a GPU-generated command and reads the pixel back.
+It then compiles the generation kernels. Every render pipeline compiles a
+second pipeline state that indirect command buffers accept, and that state
+is never in the prebuilt `MTLBinaryArchive`, so a cold start compiles it.
+Cranpose issues no multi-draws. The fork clears the lowering's capability
+in `AdapterShared::new`, as upstream does under `STRICT_WEBGPU_COMPLIANCE`:
+a device opens without the probe, a pipeline compiles one state, and a
+multi-draw takes the per-draw loop wgpu 30 took.
+
+### Vulkan sub-allocates every resource from one allocator
+
+wgpu 31's Vulkan device gives resources flagged `MemoryFlags::TRANSIENT`
+(staging and scratch buffers) and compacted acceleration structures a second
+`gpu-allocator` with blocks of a quarter of the smallest configured size.
+gpu-allocator keeps the last block of each memory type, so those blocks stay
+beside the free space of the general allocator's blocks. On a Mate 20 X the
+GPU memory Android reports rose by 4.1 MB in 7 of 8 paired runs. The fork
+sends every allocation to one allocator, as wgpu 30 did; `MemoryAllocation`
+is gpu-allocator's `Allocation` again.
+
+### Pipeline stages share the shader module's naga IR
+
+wgpu 31 makes a `wgpu-hal` shader module for each stage of each pipeline it
+creates. When the pipeline's override values change nothing, the stage
+compiler cloned the shader module's naga `Module` and `ModuleInfo` into
+the hal module and dropped the copy once the pipeline was made. Every
+Cranpose stage is such a stage. `NagaShader` holds both behind `Arc`, so the
+hal module takes the shader module's IR, and only a stage whose overrides
+rewrite the module holds a copy of its own. Upstream tracks the copy as
+wgpu#10543.
+
+### WebGPU maps features through a table of their names
+
+wgpu 31's WebGPU backend parses each feature name a browser reports with
+`Features::from_str` and names each required feature with `Features::as_str`.
+Both match against the names of every feature, native ones included; on the
+bench page they took 11,943 bytes of wasm. The fork maps the features
+`ALLOWED_ON_WEB_BACKEND` holds through a table of their WebGPU names, as
+wgpu 30 did, with `shader-primitive-index` read as `primitive-index`. A
+compile-time check keeps the table equal to `ALLOWED_ON_WEB_BACKEND`.
+
+### Ray tracing sits behind the `ray-tracing` feature
+
+wgpu 31 encodes ray tracing passes, and `encode_commands` reaches them and
+the acceleration structure builds whether or not a device can record them.
+`wgpu-core` gains a `ray-tracing` feature, which `wgpu` turns on in its
+default features. Without it an adapter exposes none of the ray tracing
+features (`EXPERIMENTAL_RAY_QUERY`, the ray tracing pipelines, invocation
+reorder, hit vertex return and acceleration structure binding arrays), and
+the two encoders leave the binary; a command that reaches them fails with
+`MissingFeatures`. Cranpose builds `wgpu` without default features and
+creates no acceleration structure. An engine that builds the fork without
+`wgpu`'s default features, as Cranpose does, gets ray queries and
+acceleration structures only when it names `ray-tracing`.
+
+### naga's SPIR-V writer formats no opcode name
+
+naga 31 checks the word count of each SPIR-V instruction it writes, and the
+check's panic message formats the opcode with `Debug`. That message was the
+one use of `spirv::Op`'s `Debug` impl, which matches each of several hundred
+opcodes to its name. The fork's message prints the opcode's number. The
+Android library of the bench app lost 33,440 bytes.
+
+### naga's hit objects sit behind a default `hit-objects` feature
+
+naga 31 adds the hit objects of shader execution reordering: WGSL built-ins
+such as `hitObjectTraceRay` and their SPIR-V lowering. Cranpose's shaders use
+none of them, and no device of a Cranpose build has the ray tracing features
+they need. The fork's naga has a `hit-objects` feature in its default
+features. Without it the WGSL front end reads the built-ins as unknown names
+and the SPIR-V writer refuses hit object expressions and statements, so
+their lowering leaves the binary. The fork's crates take naga without its
+default features, and `wgpu-core`'s `ray-tracing` feature turns
+`hit-objects` on. The bench app's Android library lost 19,264 bytes and its
+wasm 6,065.
 
 ### Update the fork
 

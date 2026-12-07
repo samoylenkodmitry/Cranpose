@@ -23,8 +23,8 @@ use crate::{
     resource::{RawResourceAccess, Texture, TextureInner, TextureView, Trackable},
     snatch::SnatchGuard,
     track::{
-        invalid_resource_state, skip_barrier, ResourceMetadata, ResourceMetadataProvider,
-        ResourceUsageCompatibilityError, ResourceUses,
+        skip_barrier, ResourceMetadata, ResourceMetadataProvider, ResourceUsageCompatibilityError,
+        ResourceUses,
     },
 };
 use hal::TextureBarrier;
@@ -40,17 +40,48 @@ use alloc::{
 };
 use core::iter;
 
+/// Returns true if the transition from `old` to `new` does not require a barrier,
+/// ignoring which read-only aspect was sampled (`DEPTH_SAMPLED`/`STENCIL_SAMPLED`).
+fn skip_barrier_ignore_texture_flags(
+    old: TextureUses,
+    ordered_uses_mask: TextureUses,
+    new: TextureUses,
+) -> bool {
+    let aspect_sampled = TextureUses::DEPTH_SAMPLED | TextureUses::STENCIL_SAMPLED;
+    skip_barrier(
+        old - aspect_sampled,
+        ordered_uses_mask,
+        new - aspect_sampled,
+    )
+}
+
 impl ResourceUses for TextureUses {
     const EXCLUSIVE: Self = Self::EXCLUSIVE;
 
     type Selector = TextureSelector;
 
-    fn bits(self) -> u16 {
+    fn bits(self) -> u32 {
         Self::bits(&self)
     }
 
     fn any_exclusive(self) -> bool {
         self.intersects(Self::EXCLUSIVE)
+    }
+
+    fn is_invalid(self) -> bool {
+        let valid_ds = [
+            Self::DEPTH_WRITE | Self::STENCIL_WRITE,
+            Self::DEPTH_WRITE | Self::STENCIL_READ,
+            Self::STENCIL_WRITE | Self::DEPTH_READ,
+            Self::DEPTH_WRITE | Self::RESOURCE | Self::STENCIL_READ,
+            Self::STENCIL_WRITE | Self::RESOURCE | Self::DEPTH_READ,
+            Self::DEPTH_WRITE | Self::RESOURCE | Self::STENCIL_READ | Self::STENCIL_SAMPLED,
+            Self::STENCIL_WRITE | Self::RESOURCE | Self::DEPTH_READ | Self::DEPTH_SAMPLED,
+        ];
+        (self.any_exclusive() && self.bits().count_ones() != 1)
+            || (self.intersects(Self::DEPTH_WRITE | Self::STENCIL_WRITE)
+                && self.bits().count_ones() != 1
+                && !valid_ds.contains(&self))
     }
 }
 
@@ -103,7 +134,7 @@ impl ComplexTextureState {
 
             // This should only ever happen with a wgpu bug, but let's just double
             // check that resource states don't have any conflicts.
-            strict_assert_eq!(invalid_resource_state(desired_state), false);
+            strict_assert_eq!(desired_state.is_invalid(), false);
 
             let mips = selector.mips.start as usize..selector.mips.end as usize;
             for mip in unsafe { complex.mips.get_unchecked_mut(mips) } {
@@ -491,7 +522,7 @@ impl TextureTracker {
             .drain(..)
             .inspect(|pending| {
                 let tex = unsafe { self.metadata.get_resource_unchecked(pending.id as _) };
-                textures.push(tex.inner.get(snatch_guard).maybe_valid());
+                textures.push(tex.try_inner(snatch_guard).ok());
             })
             .collect();
         (transitions, textures)
@@ -781,7 +812,6 @@ impl DeviceTextureTracker {
         unsafe {
             update(
                 &texture.full_range,
-                None,
                 &mut self.current_state_set,
                 index,
                 start_state_provider,
@@ -821,7 +851,6 @@ impl DeviceTextureTracker {
                 );
                 update(
                     texture_selector,
-                    None,
                     &mut self.current_state_set,
                     index,
                     end_state_provider,
@@ -861,7 +890,6 @@ impl DeviceTextureTracker {
                 );
                 update(
                     texture_selector,
-                    None,
                     &mut self.current_state_set,
                     index,
                     start_state_provider,
@@ -1038,6 +1066,8 @@ unsafe fn insert_or_merge(
 /// If the resource is tracked
 /// - Inserts barriers from the state in `current_states`
 ///   to the state provided by `start_state_provider`.
+/// - Uses the `start_state_provider` to populate `start_states`
+///   for the subresources that `current_states` does not know yet.
 /// - Updates the `current_states` with either the state from
 ///   `end_state_provider` or `start_state_provider`.
 ///
@@ -1084,20 +1114,112 @@ unsafe fn insert_or_barrier_update(
             texture_selector,
             current_state_set,
             index,
-            start_state_provider,
+            start_state_provider.clone(),
             barriers,
             ordered_uses_mask,
         )
     };
+    if let Some(start_state) = start_state {
+        unsafe {
+            backfill_start_state(
+                texture_selector,
+                start_state,
+                current_state_set,
+                index,
+                start_state_provider,
+            )
+        };
+    }
     unsafe {
         update(
             texture_selector,
-            start_state,
             current_state_set,
             index,
             update_state_provider,
         )
     };
+}
+
+/// Records the first use of the subresources that the tracker learns about in
+/// this operation.
+///
+/// A subresource is new to the tracker if `current_state_set` holds `UNKNOWN`
+/// for it. The state to record comes from `start_state_provider`, which must be
+/// the first use of the incoming operation, not its last use.
+///
+/// Must run before [`update`], because `current_state_set` must still hold the
+/// state from before the incoming operation.
+///
+/// # Safety
+///
+/// The `index` must be in bounds of every set passed in, either directly or via
+/// the provider struct.
+#[inline(always)]
+unsafe fn backfill_start_state(
+    texture_selector: &TextureSelector,
+    start_state_set: &mut TextureStateSet,
+    current_state_set: &TextureStateSet,
+    index: usize,
+    start_state_provider: TextureStateProvider<'_>,
+) {
+    // Only a complex state can hold UNKNOWN. A simple state means the tracker
+    // already knows a state for every subresource.
+    let SingleOrManyStates::Many(current_complex) =
+        (unsafe { current_state_set.get_unchecked(index) })
+    else {
+        return;
+    };
+    let SingleOrManyStates::Many(start_complex) =
+        (unsafe { start_state_set.get_mut_unchecked(index) })
+    else {
+        return;
+    };
+
+    let mut record = |mip_id: usize, layers: &core::ops::Range<u32>, state: TextureUses| {
+        strict_assert!(mip_id < start_complex.mips.len());
+
+        let start_mip = unsafe { start_complex.mips.get_unchecked_mut(mip_id) };
+
+        for &mut (_, ref mut start_state) in start_mip.isolate(layers, TextureUses::UNKNOWN) {
+            strict_assert_eq!(*start_state, TextureUses::UNKNOWN);
+            *start_state = state;
+        }
+
+        start_mip.coalesce();
+    };
+
+    match unsafe { start_state_provider.get_state(Some(texture_selector), index) } {
+        SingleOrManyStates::Single(new_state) => {
+            for (mip_id, mip) in current_complex.mips.iter().enumerate() {
+                for &(ref layers, current_layer_state) in mip.iter() {
+                    if current_layer_state == TextureUses::UNKNOWN {
+                        record(mip_id, layers, new_state);
+                    }
+                }
+            }
+        }
+        SingleOrManyStates::Many(state_iter) => {
+            for (selector, new_state) in state_iter {
+                if new_state == TextureUses::UNKNOWN {
+                    // We know nothing new.
+                    continue;
+                }
+
+                for mip_id in selector.mips {
+                    let mip_id = mip_id as usize;
+                    strict_assert!(mip_id < current_complex.mips.len());
+
+                    let mip = unsafe { current_complex.mips.get_unchecked(mip_id) };
+
+                    for (layers, &current_layer_state) in mip.iter_filter(&selector.layers) {
+                        if current_layer_state == TextureUses::UNKNOWN {
+                            record(mip_id, &layers, new_state);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[inline(always)]
@@ -1116,7 +1238,7 @@ unsafe fn insert<T: Clone>(
         SingleOrManyStates::Single(state) => {
             // This should only ever happen with a wgpu bug, but let's just double
             // check that resource states don't have any conflicts.
-            strict_assert_eq!(invalid_resource_state(state), false);
+            strict_assert_eq!(state.is_invalid(), false);
 
             if let Some(start_state) = start_state {
                 unsafe { start_state.insert_simple_unchecked(index, state) };
@@ -1149,7 +1271,7 @@ unsafe fn insert<T: Clone>(
             SingleOrManyStates::Single(state) => {
                 // This should only ever happen with a wgpu bug, but let's just double
                 // check that resource states don't have any conflicts.
-                strict_assert_eq!(invalid_resource_state(state), false);
+                strict_assert_eq!(state.is_invalid(), false);
 
                 // We only need to insert into the end, as there is guaranteed to be
                 // a start state provider.
@@ -1191,7 +1313,7 @@ unsafe fn merge(
         (SingleOrManyStates::Single(current_simple), SingleOrManyStates::Single(new_simple)) => {
             let merged_state = *current_simple | new_simple;
 
-            if invalid_resource_state(merged_state) {
+            if merged_state.is_invalid() {
                 return Err(ResourceUsageCompatibilityError::from_texture(
                     unsafe { metadata_provider.get(index) },
                     texture_selector.clone(),
@@ -1216,7 +1338,7 @@ unsafe fn merge(
             for (selector, new_state) in new_many {
                 let merged_state = *current_simple | new_state;
 
-                if invalid_resource_state(merged_state) {
+                if merged_state.is_invalid() {
                     return Err(ResourceUsageCompatibilityError::from_texture(
                         unsafe { metadata_provider.get(index) },
                         selector,
@@ -1251,7 +1373,7 @@ unsafe fn merge(
                     // simple states are never unknown.
                     let merged_state = merged_state - TextureUses::UNKNOWN;
 
-                    if invalid_resource_state(merged_state) {
+                    if merged_state.is_invalid() {
                         return Err(ResourceUsageCompatibilityError::from_texture(
                             unsafe { metadata_provider.get(index) },
                             TextureSelector {
@@ -1287,7 +1409,7 @@ unsafe fn merge(
                             continue;
                         }
 
-                        if invalid_resource_state(merged_state) {
+                        if merged_state.is_invalid() {
                             return Err(ResourceUsageCompatibilityError::from_texture(
                                 unsafe { metadata_provider.get(index) },
                                 TextureSelector {
@@ -1324,7 +1446,7 @@ unsafe fn barrier(
 
     match (current_state, new_state) {
         (SingleOrManyStates::Single(current_simple), SingleOrManyStates::Single(new_simple)) => {
-            if skip_barrier(current_simple, ordered_uses_mask, new_simple) {
+            if skip_barrier_ignore_texture_flags(current_simple, ordered_uses_mask, new_simple) {
                 return;
             }
 
@@ -1343,7 +1465,7 @@ unsafe fn barrier(
                     continue;
                 }
 
-                if skip_barrier(current_simple, ordered_uses_mask, new_state) {
+                if skip_barrier_ignore_texture_flags(current_simple, ordered_uses_mask, new_state) {
                     continue;
                 }
 
@@ -1366,7 +1488,11 @@ unsafe fn barrier(
                         continue;
                     }
 
-                    if skip_barrier(current_layer_state, ordered_uses_mask, new_simple) {
+                    if skip_barrier_ignore_texture_flags(
+                        current_layer_state,
+                        ordered_uses_mask,
+                        new_simple,
+                    ) {
                         continue;
                     }
 
@@ -1398,7 +1524,11 @@ unsafe fn barrier(
                             continue;
                         }
 
-                        if skip_barrier(*current_layer_state, ordered_uses_mask, new_state) {
+                        if skip_barrier_ignore_texture_flags(
+                            *current_layer_state,
+                            ordered_uses_mask,
+                            new_state,
+                        ) {
                             continue;
                         }
 
@@ -1423,21 +1553,10 @@ unsafe fn barrier(
 #[inline(always)]
 unsafe fn update(
     texture_selector: &TextureSelector,
-    start_state_set: Option<&mut TextureStateSet>,
     current_state_set: &mut TextureStateSet,
     index: usize,
     state_provider: TextureStateProvider<'_>,
 ) {
-    // We only ever need to update the start state here if the state is complex.
-    //
-    // If the state is simple, the first insert to the tracker would cover it.
-    let mut start_complex = start_state_set.and_then(|start_state_set| {
-        match unsafe { start_state_set.get_mut_unchecked(index) } {
-            SingleOrManyStates::Single(_) => None,
-            SingleOrManyStates::Many(complex) => Some(complex),
-        }
-    });
-
     let current_state = unsafe { current_state_set.get_mut_unchecked(index) };
 
     let new_state = unsafe { state_provider.get_state(Some(texture_selector), index) };
@@ -1476,29 +1595,7 @@ unsafe fn update(
 
             unsafe { current_state_set.make_complex_unchecked(index, new_complex) };
         }
-        (SingleOrManyStates::Many(current_complex), SingleOrManyStates::Single(new_single)) => {
-            for (mip_id, mip) in current_complex.mips.iter().enumerate() {
-                for &(ref layers, current_layer_state) in mip.iter() {
-                    // If this state is unknown, that means that the start is _also_ unknown.
-                    if current_layer_state == TextureUses::UNKNOWN {
-                        if let Some(&mut ref mut start_complex) = start_complex {
-                            strict_assert!(mip_id < start_complex.mips.len());
-
-                            let start_mip = unsafe { start_complex.mips.get_unchecked_mut(mip_id) };
-
-                            for &mut (_, ref mut current_start_state) in
-                                start_mip.isolate(layers, TextureUses::UNKNOWN)
-                            {
-                                strict_assert_eq!(*current_start_state, TextureUses::UNKNOWN);
-                                *current_start_state = new_single;
-                            }
-
-                            start_mip.coalesce();
-                        }
-                    }
-                }
-            }
-
+        (SingleOrManyStates::Many(_), SingleOrManyStates::Single(new_single)) => {
             unsafe { current_state_set.make_simple_unchecked(index, new_single) };
         }
         (SingleOrManyStates::Many(current_complex), SingleOrManyStates::Many(new_many)) => {
@@ -1514,37 +1611,9 @@ unsafe fn update(
 
                     let mip = unsafe { current_complex.mips.get_unchecked_mut(mip_id) };
 
-                    for &mut (ref layers, ref mut current_layer_state) in
+                    for &mut (_, ref mut current_layer_state) in
                         mip.isolate(&selector.layers, TextureUses::UNKNOWN)
                     {
-                        if *current_layer_state == TextureUses::UNKNOWN
-                            && new_state != TextureUses::UNKNOWN
-                        {
-                            // We now know something about this subresource that
-                            // we didn't before so we should go back and update
-                            // the start state.
-                            //
-                            // We know we must have starter state be complex,
-                            // otherwise we would know about this state.
-                            strict_assert!(start_complex.is_some());
-
-                            let start_complex =
-                                unsafe { start_complex.as_deref_mut().unwrap_unchecked() };
-
-                            strict_assert!(mip_id < start_complex.mips.len());
-
-                            let start_mip = unsafe { start_complex.mips.get_unchecked_mut(mip_id) };
-
-                            for &mut (_, ref mut current_start_state) in
-                                start_mip.isolate(layers, TextureUses::UNKNOWN)
-                            {
-                                strict_assert_eq!(*current_start_state, TextureUses::UNKNOWN);
-                                *current_start_state = new_state;
-                            }
-
-                            start_mip.coalesce();
-                        }
-
                         *current_layer_state = new_state;
                     }
 

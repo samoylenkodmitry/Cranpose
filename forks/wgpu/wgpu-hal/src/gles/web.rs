@@ -1,8 +1,8 @@
 use alloc::{format, string::String, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use parking_lot::RwLock;
 use wasm_bindgen::{JsCast, JsValue};
+use wgpu_sync::RwLock;
 
 use super::TextureFormatDesc;
 
@@ -356,6 +356,7 @@ impl Surface {
         &self,
         _suf_texture: super::Texture,
         _context: &AdapterContext,
+        _damage_rects: &[wgt::Rect<u32>],
     ) -> Result<(), crate::SurfaceError> {
         match *self.swapchain.read() {
             Some(_) => Ok(()),

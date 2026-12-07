@@ -536,7 +536,7 @@ the settings of Cranpose's measured apps as recommendations:
 | wasm-opt `-ocimfs=100` with the features of [Run in a browser](#run-in-a-browser) | Benchmark app, desktop demo, isolated demo | Set |
 | The `release-log-info` feature of `cranpose` for Android | Benchmark app | Set |
 | R8 (`isMinifyEnabled = true`) in the Android release build type | Benchmark app | Not set |
-| `opt-level = 3` for `cranpose-wgpu` and `naga` in `[profile.dev]` | Desktop demo | Not set |
+| `opt-level = 3` for `cranpose-wgpu` and `cranpose-naga` in `[profile.dev]` | Desktop demo | Not set |
 
 `release-log-info` compiles the debug and trace log calls out of release
 builds. The logger that Cranpose installs on Android prints Info and above, so

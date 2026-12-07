@@ -28,10 +28,41 @@ impl ComputePipeline {
         BindGroupLayout { inner: bind_group }
     }
 
+    /// Get the subgroup size of the compute pipeline.
+    ///
+    /// Returns `None` unless [`Features::COMPUTE_PIPELINE_SUBGROUP_SIZE`] is enabled on the device.
+    /// On Metal the value is
+    /// [`threadExecutionWidth`](https://developer.apple.com/documentation/metal/mtlcomputepipelinestate/threadexecutionwidth).
+    pub fn get_subgroup_size(&self) -> Option<u32> {
+        self.inner.get_subgroup_size()
+    }
+
     #[cfg(custom)]
     /// Returns custom implementation of ComputePipeline (if custom backend and is internally T)
     pub fn as_custom<T: custom::ComputePipelineInterface>(&self) -> Option<&T> {
         self.inner.as_custom()
+    }
+}
+
+#[cfg(wgpu_core)]
+impl ComputePipeline {
+    /// Create a new compute pipeline of wgpu from a wgpu-core compute pipeline.
+    ///
+    /// # Arguments
+    ///
+    /// - `core_compute_pipeline` - wgpu-core compute pipeline.
+    pub fn from_core(
+        core_compute_pipeline: alloc::sync::Arc<wgc::pipeline::ComputePipeline>,
+    ) -> Self {
+        Self {
+            inner: crate::backend::wgpu_core::CoreComputePipeline::from_core(core_compute_pipeline)
+                .into(),
+        }
+    }
+
+    /// Returns the underlying wgpu-core compute pipeline if this `ComputePipeline` is on the wgpu-core backend, otherwise `None`.
+    pub fn as_core(&self) -> Option<alloc::sync::Arc<wgc::pipeline::ComputePipeline>> {
+        self.inner.as_core_opt().map(|cp| cp.as_core())
     }
 }
 
@@ -75,6 +106,7 @@ pub struct ComputePipelineDescriptor<'a> {
     /// selected.
     // NOTE: keep phrasing in sync. with `FragmentState::entry_point`
     // NOTE: keep phrasing in sync. with `VertexState::entry_point`
+    // NOTE: keep phrasing in sync. with `RayTracingStage::entry_point`
     pub entry_point: Option<&'a str>,
     /// Advanced options for when this pipeline is compiled
     ///

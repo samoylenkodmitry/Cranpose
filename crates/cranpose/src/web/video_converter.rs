@@ -215,22 +215,14 @@ impl BlitPass {
     fn ensure_staging(&mut self, device: &wgpu::Device, size: (u32, u32)) {
         let needs_new = self.staging.as_ref().is_none_or(|s| s.size != size);
         if needs_new {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("web video staging"),
-                size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::COPY_DST
+            let texture = device.create_texture(&cranpose_render_wgpu::texture_2d_descriptor(
+                Some("web video staging"),
+                size,
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
+            ));
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("web video staging"),

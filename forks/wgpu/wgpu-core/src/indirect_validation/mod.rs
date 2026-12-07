@@ -1,8 +1,9 @@
 use crate::{
     device::DeviceError,
-    pipeline::{CreateComputePipelineError, CreateShaderModuleError},
+    pipeline::{CreatePipelineError, CreateShaderModuleError},
 };
 use alloc::boxed::Box;
+use scopeguard::{guard, ScopeGuard};
 use thiserror::Error;
 
 mod dispatch;
@@ -20,7 +21,7 @@ enum CreateIndirectValidationPipelineError {
     #[error(transparent)]
     ShaderModule(#[from] CreateShaderModuleError),
     #[error(transparent)]
-    ComputePipeline(#[from] CreateComputePipelineError),
+    ComputePipeline(#[from] CreatePipelineError),
 }
 
 pub(crate) struct IndirectValidation {
@@ -36,13 +37,16 @@ impl IndirectValidation {
         instance_flags: wgt::InstanceFlags,
         backend: wgt::Backend,
     ) -> Result<Self, DeviceError> {
-        let dispatch = match Dispatch::new(device, instance_flags, required_limits) {
-            Ok(dispatch) => dispatch,
-            Err(e) => {
-                log::error!("indirect-validation error: {e:?}");
-                return Err(DeviceError::Lost);
-            }
-        };
+        let dispatch =
+            match Dispatch::new(device, instance_flags, required_limits, required_features) {
+                Ok(dispatch) => dispatch,
+                Err(e) => {
+                    log::error!("indirect-validation error: {e:?}");
+                    return Err(DeviceError::Lost);
+                }
+            };
+        let dispatch = guard(dispatch, |dispatch| dispatch.dispose(device));
+
         let draw = match Draw::new(
             device,
             required_features,
@@ -56,7 +60,10 @@ impl IndirectValidation {
                 return Err(DeviceError::Lost);
             }
         };
-        Ok(Self { dispatch, draw })
+        Ok(Self {
+            dispatch: ScopeGuard::into_inner(dispatch),
+            draw,
+        })
     }
 
     pub(crate) fn dispose(self, device: &dyn hal::DynDevice) {
@@ -74,6 +81,10 @@ pub(crate) struct BindGroups {
 }
 
 impl BindGroups {
+    /// Creates the bind groups for indirect validation shaders to read from `buffer`.
+    ///
+    /// `buffer_size` is the user-requested size of the buffer.
+    ///
     /// `Ok(None)` will only be returned if `buffer_size` is `0`.
     pub(crate) fn new(
         indirect_validation: &IndirectValidation,
@@ -90,7 +101,7 @@ impl BindGroups {
         )?;
         let draw = indirect_validation.draw.create_src_bind_group(
             device.raw(),
-            &device.adapter.limits(),
+            &device.adapter.raw.capabilities.limits,
             buffer_size,
             buffer,
             device.instance_flags,

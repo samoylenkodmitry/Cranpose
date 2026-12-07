@@ -1,23 +1,22 @@
-use alloc::{string::ToString as _, sync::Arc, vec::Vec};
+use alloc::{string::ToString, sync::Arc, vec::Vec};
 use core::mem::{size_of, ManuallyDrop};
 
+use crate::device::stage_compiler::StageCompiler;
 #[cfg(feature = "trace")]
 use crate::device::trace::{Action, IntoTrace};
-use crate::device::DeviceError;
+use crate::device::{DeviceError, ENTRYPOINT_FAILURE_ERROR};
+use crate::pipeline::CreatePipelineError;
+use crate::ray_tracing_pipeline;
+use crate::resource::{ParentDevice, ResourceState};
 use crate::{
     api_log,
     device::Device,
-    global::Global,
     hal_label,
-    id::{self, BlasId, TlasId},
     lock::RwLock,
     lock::{rank, Mutex},
-    ray_tracing::BlasPrepareCompactError,
     ray_tracing::{CreateBlasError, CreateTlasError},
     resource,
-    resource::{
-        BlasCompactCallback, BlasCompactState, Fallible, InvalidResourceError, TrackingData,
-    },
+    resource::{BlasCompactState, TrackingData},
     snatch::Snatchable,
     LabelHelpers,
 };
@@ -25,13 +24,44 @@ use hal::AccelerationStructureTriangleIndices;
 use wgt::{Features, AABB_GEOMETRY_MIN_STRIDE};
 
 impl Device {
+    /// Requires any feature that allows acceleration structures as they can be provided by multiple extensions.
+    pub fn require_acceleration_structures(&self) -> Result<(), crate::device::MissingFeatures> {
+        self.require_features(Features::EXPERIMENTAL_RAY_QUERY)
+            .or_else(|_| self.require_features(Features::EXPERIMENTAL_RAY_TRACING_PIPELINES))
+    }
+
     pub fn create_blas(
+        self: &Arc<Self>,
+        blas_desc: &resource::BlasDescriptor,
+        sizes: wgt::BlasGeometrySizeDescriptors,
+    ) -> (Arc<resource::Blas>, Option<CreateBlasError>) {
+        #[cfg(feature = "trace")]
+        let trace_sizes = sizes.clone();
+
+        let (blas, error) = match self.create_blas_inner(blas_desc, sizes) {
+            Ok(blas) => (blas, None),
+            Err(err) => (resource::Blas::invalid(self.clone(), blas_desc), Some(err)),
+        };
+
+        #[cfg(feature = "trace")]
+        if let Some(trace) = self.trace.lock().as_mut() {
+            trace.add(Action::CreateBlas {
+                id: blas.to_trace(),
+                desc: blas_desc.clone(),
+                sizes: trace_sizes,
+            });
+        }
+
+        api_log!("Device::create_blas -> {:?}", Arc::as_ptr(&blas));
+        (blas, error)
+    }
+    pub(crate) fn create_blas_inner(
         self: &Arc<Self>,
         blas_desc: &resource::BlasDescriptor,
         sizes: wgt::BlasGeometrySizeDescriptors,
     ) -> Result<Arc<resource::Blas>, CreateBlasError> {
         self.check_is_valid()?;
-        self.require_features(Features::EXPERIMENTAL_RAY_QUERY)?;
+        self.require_acceleration_structures()?;
 
         if blas_desc
             .flags
@@ -161,7 +191,7 @@ impl Device {
         let raw = unsafe {
             self.raw()
                 .create_acceleration_structure(&hal::AccelerationStructureDescriptor {
-                    label: blas_desc.label.as_deref(),
+                    label: hal_label(blas_desc.label.as_deref(), self.instance_flags),
                     size: size_info.acceleration_structure_size,
                     format: hal::AccelerationStructureFormat::BottomLevel,
                     allow_compaction: blas_desc
@@ -178,13 +208,17 @@ impl Device {
             Some(ManuallyDrop::new(unsafe {
                 self.raw()
                     .create_buffer(&hal::BufferDescriptor {
-                        label: Some("(wgpu internal) compaction read-back buffer"),
+                        label: hal_label(
+                            Some("(wgpu internal) compaction read-back buffer"),
+                            self.instance_flags,
+                        ),
                         size: size_of::<wgpu_types::BufferAddress>() as wgpu_types::BufferAddress,
                         usage: wgpu_types::BufferUses::ACCELERATION_STRUCTURE_QUERY
                             | wgpu_types::BufferUses::MAP_READ,
                         memory_flags: hal::MemoryFlags::PREFER_COHERENT,
                     })
                     .map_err(DeviceError::from_hal)?
+                    .0
             }))
         } else {
             None
@@ -196,7 +230,9 @@ impl Device {
         };
 
         Ok(Arc::new(resource::Blas {
-            raw: Snatchable::new(raw),
+            state: ResourceState::Valid(resource::BlasState {
+                raw: Snatchable::new(raw),
+            }),
             device: self.clone(),
             size_info,
             sizes,
@@ -214,9 +250,30 @@ impl Device {
     pub fn create_tlas(
         self: &Arc<Self>,
         desc: &resource::TlasDescriptor,
+    ) -> (Arc<resource::Tlas>, Option<CreateTlasError>) {
+        let (tlas, error) = match self.create_tlas_inner(desc) {
+            Ok(tlas) => (tlas, None),
+            Err(e) => (resource::Tlas::invalid(Arc::clone(self), desc), Some(e)),
+        };
+        #[cfg(feature = "trace")]
+        if let Some(trace) = self.trace.lock().as_mut() {
+            trace.add(Action::CreateTlas {
+                id: tlas.to_trace(),
+                desc: desc.clone(),
+            });
+        }
+
+        api_log!("Device::create_tlas -> {:?}", Arc::as_ptr(&tlas));
+
+        (tlas, error)
+    }
+
+    pub(crate) fn create_tlas_inner(
+        self: &Arc<Self>,
+        desc: &resource::TlasDescriptor,
     ) -> Result<Arc<resource::Tlas>, CreateTlasError> {
         self.check_is_valid()?;
-        self.require_features(Features::EXPERIMENTAL_RAY_QUERY)?;
+        self.require_acceleration_structures()?;
 
         if desc.max_instances > self.limits.max_tlas_instance_count {
             return Err(CreateTlasError::TooManyInstances(
@@ -260,7 +317,7 @@ impl Device {
         let raw = unsafe {
             self.raw()
                 .create_acceleration_structure(&hal::AccelerationStructureDescriptor {
-                    label: desc.label.as_deref(),
+                    label: hal_label(desc.label.as_deref(), self.instance_flags),
                     size: size_info.acceleration_structure_size,
                     format: hal::AccelerationStructureFormat::TopLevel,
                     allow_compaction: false,
@@ -273,7 +330,7 @@ impl Device {
             .raw_tlas_instance_size
             .checked_mul(desc.max_instances.max(1))
             .expect("max_tlas_instance_count should not allow excessive buffer size");
-        let instance_buffer = unsafe {
+        let (instance_buffer, _) = unsafe {
             self.raw().create_buffer(&hal::BufferDescriptor {
                 label: hal_label(Some("(wgpu-core) instances_buffer"), self.instance_flags),
                 size: u64::from(instance_buffer_size),
@@ -285,164 +342,278 @@ impl Device {
         .map_err(|e| self.handle_hal_error_with_nonfatal_oom(e))?;
 
         Ok(Arc::new(resource::Tlas {
-            raw: Snatchable::new(raw),
+            state: ResourceState::Valid(resource::TlasState {
+                raw: Snatchable::new(raw),
+                instance_buffer,
+            }),
             device: self.clone(),
             size_info,
             flags: desc.flags,
             update_mode: desc.update_mode,
             built_index: RwLock::new(rank::TLAS_BUILT_INDEX, None),
             dependencies: RwLock::new(rank::TLAS_DEPENDENCIES, Vec::new()),
-            instance_buffer: ManuallyDrop::new(instance_buffer),
             label: desc.label.to_string(),
             max_instance_count: desc.max_instances,
             tracking_data: TrackingData::new(self.tracker_indices.tlas_s.clone()),
+            max_intersection_index: RwLock::new(rank::TLAS_MAX_INTERSECTION_IDX, None),
+            required_intersection_types: RwLock::new(
+                rank::TLAS_REQUIRED_INTERSECTION_TYPES,
+                Vec::new(),
+            ),
         }))
     }
-}
 
-impl Global {
-    pub fn device_create_blas(
-        &self,
-        device_id: id::DeviceId,
-        desc: &resource::BlasDescriptor,
-        sizes: wgt::BlasGeometrySizeDescriptors,
-        id_in: Option<BlasId>,
-    ) -> (BlasId, Option<u64>, Option<CreateBlasError>) {
-        profiling::scope!("Device::create_blas");
-
-        let fid = self.hub.blas_s.prepare(id_in);
-
-        let error = 'error: {
-            let device = self.hub.devices.get(device_id);
-
-            #[cfg(feature = "trace")]
-            let trace_sizes = sizes.clone();
-
-            let blas = match device.create_blas(desc, sizes) {
-                Ok(blas) => blas,
-                Err(e) => break 'error e,
+    pub fn create_ray_tracing_pipeline(
+        self: &Arc<Self>,
+        desc: ray_tracing_pipeline::RayTracingPipelineDescriptor,
+    ) -> (
+        Arc<ray_tracing_pipeline::RayTracingPipeline>,
+        Option<CreatePipelineError>,
+    ) {
+        let (ray_tracing_pipeline, error) =
+            match self.create_ray_tracing_pipeline_inner(desc.clone()) {
+                Ok(ray_tracing_pipeline) => (ray_tracing_pipeline, None),
+                Err(error) => (
+                    ray_tracing_pipeline::RayTracingPipeline::invalid(
+                        self.clone(),
+                        desc.label.to_string(),
+                    ),
+                    Some(error),
+                ),
             };
-            let handle = blas.handle;
-
-            #[cfg(feature = "trace")]
-            if let Some(trace) = device.trace.lock().as_mut() {
-                trace.add(Action::CreateBlas {
-                    id: blas.to_trace(),
-                    desc: desc.clone(),
-                    sizes: trace_sizes,
-                });
-            }
-
-            let id = fid.assign(Fallible::Valid(blas));
-            api_log!("Device::create_blas -> {id:?}");
-
-            return (id, Some(handle), None);
-        };
-
-        let id = fid.assign(Fallible::Invalid(Arc::new(error.to_string())));
-        (id, None, Some(error))
-    }
-
-    pub fn device_create_tlas(
-        &self,
-        device_id: id::DeviceId,
-        desc: &resource::TlasDescriptor,
-        id_in: Option<TlasId>,
-    ) -> (TlasId, Option<CreateTlasError>) {
-        profiling::scope!("Device::create_tlas");
-
-        let fid = self.hub.tlas_s.prepare(id_in);
-
-        let error = 'error: {
-            let device = self.hub.devices.get(device_id);
-
-            let tlas = match device.create_tlas(desc) {
-                Ok(tlas) => tlas,
-                Err(e) => break 'error e,
-            };
-
-            #[cfg(feature = "trace")]
-            if let Some(trace) = device.trace.lock().as_mut() {
-                trace.add(Action::CreateTlas {
-                    id: tlas.to_trace(),
-                    desc: desc.clone(),
-                });
-            }
-
-            let id = fid.assign(Fallible::Valid(tlas));
-            api_log!("Device::create_tlas -> {id:?}");
-
-            return (id, None);
-        };
-
-        let id = fid.assign(Fallible::Invalid(Arc::new(error.to_string())));
-        (id, Some(error))
-    }
-
-    pub fn blas_drop(&self, blas_id: BlasId) {
-        profiling::scope!("Blas::drop");
-        api_log!("Blas::drop {blas_id:?}");
-
-        let _blas = self.hub.blas_s.remove(blas_id);
-
         #[cfg(feature = "trace")]
-        if let Ok(blas) = _blas.get() {
-            if let Some(t) = blas.device.trace.lock().as_mut() {
-                t.add(Action::DropBlas(blas.to_trace()));
-            }
+        if let Some(ref mut trace) = *self.trace.lock() {
+            use crate::device::trace::IntoTrace;
+            trace.add(Action::CreateRayTracingPipeline {
+                id: ray_tracing_pipeline.to_trace(),
+                desc: desc.to_trace(),
+            });
         }
+        (ray_tracing_pipeline, error)
     }
 
-    pub fn tlas_drop(&self, tlas_id: TlasId) {
-        profiling::scope!("Tlas::drop");
-        api_log!("Tlas::drop {tlas_id:?}");
+    pub fn create_ray_tracing_pipeline_inner(
+        self: &Arc<Self>,
+        desc: ray_tracing_pipeline::RayTracingPipelineDescriptor,
+    ) -> Result<Arc<ray_tracing_pipeline::RayTracingPipeline>, CreatePipelineError> {
+        use crate::validation;
 
-        let _tlas = self.hub.tlas_s.remove(tlas_id);
+        self.check_is_valid()?;
+        self.require_features(Features::EXPERIMENTAL_RAY_TRACING_PIPELINES)?;
 
-        #[cfg(feature = "trace")]
-        if let Ok(tlas) = _tlas.get() {
-            if let Some(t) = tlas.device.trace.lock().as_mut() {
-                t.add(Action::DropTlas(tlas.to_trace()));
+        let io = validation::StageIo::default();
+
+        let is_auto_layout = desc.layout.is_none();
+
+        // Get the pipeline layout from the desc if it is provided.
+        let pipeline_layout = match desc.layout {
+            Some(pipeline_layout) => {
+                pipeline_layout.same_device(self)?;
+                Some(pipeline_layout)
             }
-        }
-    }
-
-    pub fn blas_prepare_compact_async(
-        &self,
-        blas_id: BlasId,
-        callback: Option<BlasCompactCallback>,
-    ) -> Result<crate::SubmissionIndex, BlasPrepareCompactError> {
-        profiling::scope!("Blas::prepare_compact_async");
-        api_log!("Blas::prepare_compact_async {blas_id:?}");
-
-        let hub = &self.hub;
-
-        let compact_result = match hub.blas_s.get(blas_id).get() {
-            Ok(blas) => blas.prepare_compact_async(callback),
-            Err(e) => Err((callback, e.into())),
+            None => None,
         };
 
-        match compact_result {
-            Ok(submission_index) => Ok(submission_index),
-            Err((mut callback, err)) => {
-                if let Some(callback) = callback.take() {
-                    callback(Err(err.clone()));
+        let mut compiler = StageCompiler::new(self, pipeline_layout.clone(), io, None);
+
+        let ray_generation = {
+            let stage = validation::ShaderStageForValidation::RayGeneration;
+
+            compiler.compile(&desc.ray_generation, stage)?
+        };
+
+        let miss = {
+            let stage = validation::ShaderStageForValidation::Miss;
+
+            compiler.compile(&desc.miss, stage)?
+        };
+
+        if desc.intersections.len() > 1 << 24 {
+            return Err(
+                ray_tracing_pipeline::RayTracingPipelineError::TooManyIntersectionGroups(
+                    desc.intersections.len(),
+                )
+                .into(),
+            );
+        }
+
+        if desc.max_recursion_depth > self.limits.max_ray_recursion_depth {
+            return Err(
+                ray_tracing_pipeline::RayTracingPipelineError::TooHighRayRecursionDepth(
+                    desc.max_recursion_depth,
+                    self.limits.max_ray_recursion_depth,
+                )
+                .into(),
+            );
+        }
+
+        let mut intersections = Vec::with_capacity(desc.intersections.len());
+        let mut compiled_intersections = Vec::with_capacity(desc.intersections.len());
+
+        for intersection in &desc.intersections {
+            match intersection {
+                ray_tracing_pipeline::RayTracingIntersectionDescriptor::Triangle {
+                    closest_hit,
+                    any_hit,
+                } => {
+                    let closest_hit = {
+                        let stage =
+                            validation::ShaderStageForValidation::ClosestHit { triangle: true };
+
+                        compiler.compile(closest_hit, stage)?
+                    };
+
+                    let any_hit = match any_hit {
+                        Some(any_hit) => {
+                            let stage =
+                                validation::ShaderStageForValidation::AnyHit { triangle: true };
+
+                            Some(compiler.compile(any_hit, stage)?)
+                        }
+                        None => None,
+                    };
+
+                    compiled_intersections.push((closest_hit, any_hit));
                 }
-                Err(err)
             }
         }
-    }
 
-    pub fn ready_for_compaction(&self, blas_id: BlasId) -> Result<bool, InvalidResourceError> {
-        profiling::scope!("Blas::prepare_compact_async");
-        api_log!("Blas::prepare_compact_async {blas_id:?}");
+        for (closest_hit, any_hit) in compiled_intersections.iter() {
+            intersections.push(hal::RayObjectIntersectionState {
+                closest_hit: closest_hit.to_hal(),
+                any_hit: any_hit.as_ref().map(|any| any.to_hal()),
+            });
+        }
 
-        let hub = &self.hub;
+        let StageCompiler { resources, .. } = compiler;
 
-        let blas = hub.blas_s.get(blas_id).get()?;
+        let pipeline_layout = match resources.layout {
+            validation::BindingLayoutSource::Provided(layout) => layout,
+            validation::BindingLayoutSource::Derived(entries) => {
+                self.create_derived_pipeline_layout(entries, resources.immediates.size())?
+            }
+        };
 
-        let lock = blas.compacted_state.lock();
+        let late_sized_buffer_groups = Device::make_late_sized_buffer_groups(
+            &resources.minimum_binding_sizes,
+            &pipeline_layout,
+        );
 
-        Ok(matches!(*lock, BlasCompactState::Ready { .. }))
+        let cache = match desc.cache {
+            Some(cache) => {
+                cache.same_device(self)?;
+                Some(cache)
+            }
+            None => None,
+        };
+
+        let raw = {
+            let pipeline_desc = hal::RayTracingPipelineDescriptor {
+                label: desc.label.to_hal(self.instance_flags),
+                layout: pipeline_layout.raw()?,
+                ray_generation: ray_generation.to_hal(),
+                miss: miss.to_hal(),
+                intersection: &intersections,
+                max_recursion_depth: desc.max_recursion_depth,
+                cache: cache.as_ref().map(|it| it.raw()).transpose()?,
+            };
+            unsafe { self.raw().create_ray_tracing_pipeline(&pipeline_desc) }.map_err(|err| {
+                match err {
+                    hal::PipelineError::Device(error) => {
+                        CreatePipelineError::Device(self.handle_hal_error(error))
+                    }
+                    hal::PipelineError::Linkage(stage, message) => {
+                        CreatePipelineError::Internal { stage, message }
+                    }
+                    hal::PipelineError::EntryPoint(stage) => CreatePipelineError::Internal {
+                        stage: hal::auxil::map_naga_stage(stage),
+                        message: ENTRYPOINT_FAILURE_ERROR.to_string(),
+                    },
+                    hal::PipelineError::PipelineConstants(stage, message) => {
+                        CreatePipelineError::PipelineConstants { stage, message }
+                    }
+                }
+            })?
+        };
+
+        let (shader_modules, intersection_types) = {
+            let mut shader_modules = Vec::new();
+            shader_modules.push(desc.ray_generation.module.clone());
+            shader_modules.push(desc.miss.module.clone());
+            shader_modules.reserve(desc.intersections.len());
+            let mut intersection_types = Vec::with_capacity(desc.intersections.len());
+            for intersection in &desc.intersections {
+                match intersection {
+                    ray_tracing_pipeline::RayTracingIntersectionDescriptor::Triangle {
+                        closest_hit,
+                        any_hit,
+                    } => {
+                        shader_modules.push(closest_hit.module.clone());
+                        if let Some(any) = any_hit {
+                            shader_modules.push(any.module.clone());
+                        }
+                        intersection_types
+                            .push(ray_tracing_pipeline::RayTracingIntersectionType::Triangle);
+                    }
+                }
+            }
+            (
+                shader_modules,
+                Arc::from(intersection_types.into_boxed_slice()),
+            )
+        };
+
+        // Won't panic because the length of `desc.intersections` is required to be below 2^24
+        // (see `CreateRayTracingPipelineError::TooManyIntersectionGroups`)
+        let shader_binding_data = match ray_tracing_pipeline::ShaderBindingData::from_raw_pipeline(
+            self.clone(),
+            raw.as_ref(),
+            desc.intersections.len(),
+        ) {
+            Ok(sbd) => sbd,
+            Err(e) => {
+                // We need to destroy the raw ray tracing pipeline first.
+                unsafe { self.raw().destroy_ray_tracing_pipeline(raw) };
+                return Err(e);
+            }
+        };
+
+        let naga::valid::ImmediateUsage::Valid {
+            slots: immediate_slots_required,
+            size: _,
+        } = resources.immediates
+        else {
+            unreachable!("Immediates exceeding maxImmediateSize should have been rejected");
+        };
+
+        let pipeline = ray_tracing_pipeline::RayTracingPipeline {
+            state: ResourceState::Valid(ray_tracing_pipeline::RayTracingPipelineState {
+                raw: ManuallyDrop::new(raw),
+                layout: pipeline_layout.clone(),
+                _shader_modules: shader_modules,
+                shader_binding_data,
+                intersection_types,
+            }),
+            device: self.clone(),
+            late_sized_buffer_groups,
+            immediate_slots_required,
+            label: desc.label.to_string(),
+            tracking_data: TrackingData::new(self.tracker_indices.ray_tracing_pipelines.clone()),
+        };
+
+        let pipeline = Arc::new(pipeline);
+
+        if is_auto_layout {
+            for bgl in pipeline_layout.bind_group_layouts.iter() {
+                let Some(bgl) = bgl else {
+                    continue;
+                };
+
+                // `bind_group_layouts` might contain duplicate entries, so we need to ignore the result.
+                let _ = bgl.exclusive_pipeline.set((&pipeline).into());
+            }
+        }
+
+        Ok(pipeline)
     }
 }

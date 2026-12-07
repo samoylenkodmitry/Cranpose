@@ -244,20 +244,12 @@ impl Eye {
 
     fn sized(gpu: &GpuContext, (width, height): (u32, u32)) -> Self {
         let texture = |format, usage| {
-            gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("eye"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
+            gpu.device.create_texture(&cranpose::texture_2d_descriptor(
+                Some("eye"),
+                (width, height),
                 format,
                 usage,
-                view_formats: &[],
-            })
+            ))
         };
         let color = texture(
             COLOR,
@@ -434,6 +426,7 @@ fn read(gpu: &GpuContext, texture: &wgpu::Texture, texel: u32) -> Vec<u8> {
     for row in bytes.chunks_exact(padded as usize) {
         rows.extend_from_slice(&row[..used]);
     }
+    drop(bytes);
     rows
 }
 
@@ -489,6 +482,7 @@ fn read_depth(gpu: &GpuContext, depth: &wgpu::Texture) -> Vec<f32> {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
+        texture_binding_view_dimension: None,
         format: wgpu::TextureFormat::Rgba32Float,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],

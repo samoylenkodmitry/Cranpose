@@ -4,7 +4,7 @@ pub(crate) fn select_display_surface_format(
     formats
         .iter()
         .copied()
-        .find(|format| !format.is_srgb())
+        .find(|format| !format.has_srgb_suffix())
         .or_else(|| formats.first().copied())
 }
 

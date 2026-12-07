@@ -180,9 +180,7 @@ async fn open_web_surface(
             label: Some("effect-layers-launch-web"),
             required_features: optional_device_features(&adapter),
             required_limits: limits,
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::default(),
-            trace: wgpu::Trace::Off,
+            ..Default::default()
         })
         .await
         .map_err(|e| JsValue::from_str(&format!("request_device failed: {e:?}")))?;
@@ -194,7 +192,7 @@ async fn open_web_surface(
         .formats
         .iter()
         .copied()
-        .find(|f| !f.is_srgb())
+        .find(|f| !f.has_srgb_suffix())
         .or_else(|| caps.formats.first().copied())
         .ok_or_else(|| JsValue::from_str("surface offered no texture formats"))?;
     let config = wgpu::SurfaceConfiguration {

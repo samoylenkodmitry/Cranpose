@@ -38,9 +38,9 @@ Inspect the current dependency requirements before each upgrade.
 
 - Every target uses the [published WGPU forks](../forks/README.md), which the
   workspace's `[patch.crates-io]` builds from `forks/`. Library names remain
-  `wgpu`, `wgpu_core` and `wgpu_hal`; fork package names have the `cranpose-`
-  prefix. `wgpu-types`, Naga and `wgpu-naga-bridge` remain upstream
-  dependencies.
+  `wgpu`, `wgpu_core`, `wgpu_hal`, `naga` and `wgpu_naga_bridge`; fork package
+  names have the `cranpose-` prefix. `wgpu-types` and `naga-types` remain
+  upstream dependencies.
 - Internal collection aliases use `foldhash`. Choose a map based on key type
   and input trust.
 - Shared software text measurement and rasterization live in

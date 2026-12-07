@@ -64,7 +64,7 @@ impl std::ops::AddAssign for FrameCommandStats {
 
 #[derive(Debug)]
 pub(crate) struct FrameGraphExecution {
-    pub(crate) submission: wgpu::SubmissionIndex,
+    pub(crate) submission: Option<wgpu::SubmissionIndex>,
     pub(crate) stats: FrameCommandStats,
 }
 
@@ -686,7 +686,7 @@ impl WgpuFrameGraphExecutor {
         queue: &wgpu::Queue,
         encoder: wgpu::CommandEncoder,
         before_passes: Option<wgpu::CommandEncoder>,
-    ) -> (wgpu::SubmissionIndex, u32) {
+    ) -> (Option<wgpu::SubmissionIndex>, u32) {
         let submission = queue.submit(
             before_passes
                 .map(wgpu::CommandEncoder::finish)
@@ -700,7 +700,7 @@ impl WgpuFrameGraphExecutor {
         queue: &wgpu::Queue,
         encoder: wgpu::CommandEncoder,
         before_passes: Option<wgpu::CommandEncoder>,
-    ) -> (wgpu::SubmissionIndex, u32) {
+    ) -> (Option<wgpu::SubmissionIndex>, u32) {
         let Some(threshold_ms) = frame_graph_pass_telemetry_threshold_ms() else {
             return Self::submit(queue, encoder, before_passes);
         };
@@ -739,7 +739,7 @@ impl WgpuFrameGraphExecutor {
         encoder: wgpu::CommandEncoder,
         before_passes: Option<wgpu::CommandEncoder>,
         pass_timer: Option<&PassTimer>,
-    ) -> (wgpu::SubmissionIndex, u32) {
+    ) -> (Option<wgpu::SubmissionIndex>, u32) {
         let submitted = Self::submit_with_timing(queue, encoder, before_passes);
         if let Some(timer) = pass_timer {
             timer.frame_submitted(queue);
@@ -2244,14 +2244,14 @@ pub(crate) fn read_test_texture(
 pub(crate) fn read_uploaded_bytes(
     device: &wgpu::Device,
     readback: &wgpu::Buffer,
-    submission: wgpu::SubmissionIndex,
+    submission: Option<wgpu::SubmissionIndex>,
 ) -> Vec<u8> {
     readback.map_async(wgpu::MapMode::Read, .., |result| {
         result.expect("readback map");
     });
     device
         .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
+            submission_index: submission,
             timeout: None,
         })
         .expect("copy completion");

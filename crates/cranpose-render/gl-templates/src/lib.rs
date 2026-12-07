@@ -18,6 +18,7 @@
 //! the stages that screen compiles ([`first_screen_glsl`]): each specialized
 //! by its pipeline's constants, folded and flattened.
 
+mod definitions;
 mod exact;
 mod first_screen;
 mod generate;

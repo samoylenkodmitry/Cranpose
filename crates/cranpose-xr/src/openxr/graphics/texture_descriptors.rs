@@ -20,7 +20,7 @@ pub(crate) fn texture_descriptors(
     let mut uses = TextureUses::empty();
     // A depth swapchain's image is a render attachment as a depth buffer is
     let attachment = if format.is_depth_stencil_format() {
-        TextureUses::DEPTH_STENCIL_WRITE
+        TextureUses::DEPTH_WRITE | TextureUses::STENCIL_WRITE
     } else {
         TextureUses::COLOR_TARGET
     };
@@ -39,6 +39,9 @@ pub(crate) fn texture_descriptors(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
+        // GL binds a texture to the target of its view dimension, which a texture made from a GL
+        // name must name.
+        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
         format,
         usage: uses,
         memory_flags: wgpu::hal::MemoryFlags::empty(),
@@ -50,6 +53,7 @@ pub(crate) fn texture_descriptors(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
+        texture_binding_view_dimension: None,
         format,
         usage,
         view_formats: &[],

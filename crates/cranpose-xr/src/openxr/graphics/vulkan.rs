@@ -164,6 +164,8 @@ impl Graphics {
                 raw,
                 &descriptor,
                 TextureUses::UNINITIALIZED,
+                // The decoder or runtime wrote the contents.
+                true,
             ))
         }
     }
@@ -172,7 +174,7 @@ impl Graphics {
     // releases it, which is the attachment's, after the commands in `encoder`.
     pub(crate) fn ready_for_release(encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture) {
         let state = if texture.format().is_depth_stencil_format() {
-            TextureUses::DEPTH_STENCIL_WRITE
+            TextureUses::DEPTH_WRITE | TextureUses::STENCIL_WRITE
         } else {
             TextureUses::COLOR_TARGET
         };
@@ -291,6 +293,8 @@ fn create_instance(
             flags,
             wgpu::MemoryBudgetThresholds::default(),
             has_nv_optimus,
+            wgpu::VulkanSwapchainKind::Native,
+            None,
             None,
         )
     }

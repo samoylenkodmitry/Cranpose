@@ -37,9 +37,19 @@ pub(crate) struct LinuxVideoConverter {
 
 impl LinuxVideoConverter {
     pub(crate) fn new(gpu: &GpuContext) -> Option<Self> {
-        let features = gpu.device.features();
-        let supports_dmabuf = features.contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF);
-        let supports_16bit_norm = features.contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM);
+        // wgpu enables `VK_EXT_external_memory_dma_buf` wherever the adapter
+        // supports it.
+        // SAFETY: the hal device is only read for the extensions it enabled.
+        let supports_dmabuf =
+            unsafe { gpu.device.as_hal::<wgpu::hal::api::Vulkan>() }.is_some_and(|device| {
+                device
+                    .enabled_device_extensions()
+                    .contains(&c"VK_EXT_external_memory_dma_buf")
+            });
+        let supports_16bit_norm = gpu
+            .device
+            .features()
+            .contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM);
         Some(Self {
             gpu: gpu.clone(),
             converter: BiPlanarConverter::new(gpu),
@@ -100,7 +110,7 @@ impl LinuxVideoConverter {
         meta: BiPlanarFrameMeta,
     ) -> Option<ImageBitmap> {
         if !self.supports_dmabuf {
-            log::warn!("player surface: Vulkan device lacks VULKAN_EXTERNAL_MEMORY_DMA_BUF");
+            log::warn!("player surface: Vulkan device lacks VK_EXT_external_memory_dma_buf");
             return None;
         }
         let (luma_fmt, chroma_fmt) = plane_formats(dmabuf.format);
@@ -132,6 +142,7 @@ impl LinuxVideoConverter {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
             format,
             usage: wgpu::TextureUses::RESOURCE | wgpu::TextureUses::COPY_SRC,
             memory_flags: wgpu::hal::MemoryFlags::empty(),
@@ -165,11 +176,14 @@ impl LinuxVideoConverter {
                         mip_level_count: 1,
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
+                        texture_binding_view_dimension: None,
                         format,
                         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
                         view_formats: &[],
                     },
                     wgpu::TextureUses::RESOURCE | wgpu::TextureUses::COPY_SRC,
+                    // The decoder or runtime wrote the contents.
+                    true,
                 )
         };
         Some(texture)
@@ -236,6 +250,7 @@ impl LinuxVideoConverter {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
+                texture_binding_view_dimension: None,
                 format: fmt,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],

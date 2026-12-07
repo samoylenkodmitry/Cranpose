@@ -48,20 +48,19 @@ pub(crate) struct DisplayTimingObserver {
 
 impl DisplayTimingObserver {
     /// An observer for presents made with `device`, sending the frames it
-    /// learns about to `frames`, or `None` when the device was created
-    /// without `VK_GOOGLE_display_timing`.
+    /// learns about to `frames`, or `None` without `VK_GOOGLE_display_timing`.
     pub(crate) fn new(device: Arc<wgpu::Device>, frames: Sender<DisplayedFrame>) -> Option<Self> {
-        if !device
-            .features()
-            .contains(wgpu::Features::VULKAN_GOOGLE_DISPLAY_TIMING)
-        {
-            return None;
-        }
         // SAFETY: the raw handles only load the extension's function
         // pointers, and the observer keeps `device` alive as long as it
         // calls them.
         let timing = {
             let hal = unsafe { device.as_hal::<Vulkan>() }?;
+            if !hal
+                .enabled_device_extensions()
+                .contains(&ash::google::display_timing::NAME)
+            {
+                return None;
+            }
             ash::google::display_timing::Device::new(
                 hal.shared_instance().raw_instance(),
                 hal.raw_device(),

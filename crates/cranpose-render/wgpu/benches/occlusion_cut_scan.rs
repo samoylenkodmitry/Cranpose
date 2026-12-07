@@ -144,6 +144,7 @@ impl HeadlessSurface {
             label: Some("occlusion_cut_scan"),
             required_features: optional_device_features(&adapter),
             required_limits: wgpu::Limits::default(),
+            default_queue: wgpu::QueueDescriptor::default(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::default(),
             trace: wgpu::Trace::Off,
@@ -162,6 +163,7 @@ impl HeadlessSurface {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC

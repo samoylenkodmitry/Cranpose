@@ -18,7 +18,7 @@ use regex::{Captures, Regex};
 
 use crate::{
     duplicate_debt::{DuplicateDebt, ALL_FEATURES_EXTRA_DUPLICATE_DEBT, WORKSPACE_DUPLICATE_DEBT},
-    forked_crates::FORKED_CRATES,
+    forked_crates::{published_release_crates, FORKED_CRATES},
 };
 
 fn main() -> ExitCode {
@@ -465,17 +465,9 @@ const SHIPPED_TARGETS: &[&str] = &[
     "x86_64-unknown-linux-gnu",
 ];
 
-/// Upstream wgpu and Cranpose's fork of it (forks/README.md) alike.
-const RENDERER_PIXELS_FORBIDDEN_PACKAGES: &[&str] = &[
-    "pixels",
-    "wgpu",
-    "wgpu-core",
-    "wgpu-hal",
-    "cranpose-wgpu",
-    "cranpose-wgpu-core",
-    "cranpose-wgpu-hal",
-    "naga",
-];
+// Upstream names: a fork (forks/README.md) is the same name after `cranpose-`.
+const RENDERER_PIXELS_FORBIDDEN_PACKAGES: &[&str] =
+    &["pixels", "wgpu", "wgpu-core", "wgpu-hal", "naga"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DependencyBudgetScope {
@@ -1610,11 +1602,12 @@ fn check_renderer_pixels_feature_boundary(explain: bool) -> Result<(), String> {
 }
 
 fn renderer_pixels_feature_boundary_violation(cargo_tree: &str) -> Result<(), String> {
-    let packages = package_names_in_cargo_tree(cargo_tree);
-    let leaked = RENDERER_PIXELS_FORBIDDEN_PACKAGES
-        .iter()
-        .filter(|package| packages.iter().any(|name| name == **package))
-        .copied()
+    let leaked = package_names_in_cargo_tree(cargo_tree)
+        .into_iter()
+        .filter(|name| {
+            let upstream = name.strip_prefix("cranpose-").unwrap_or(name);
+            RENDERER_PIXELS_FORBIDDEN_PACKAGES.contains(&upstream)
+        })
         .collect::<Vec<_>>();
 
     if leaked.is_empty() {
@@ -2049,7 +2042,7 @@ fn check_published_lock(
     failures: &mut Vec<String>,
 ) -> Result<(), String> {
     let lockfile = load_toml(path)?;
-    let packages = lock_packages(&lockfile, is_release_crate);
+    let packages = lock_packages(&lockfile, published_release_crates(&lockfile));
     if packages.is_empty() {
         failures.push(format!("{relative} locks no cranpose packages"));
         return Ok(());

@@ -150,9 +150,8 @@ fn create_headless_device() -> (wgpu::Adapter, Arc<wgpu::Device>, Arc<wgpu::Queu
         label: Some("effect-layers-launch"),
         required_features: optional_device_features(&adapter),
         required_limits: limits,
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
         memory_hints,
-        trace: wgpu::Trace::Off,
+        ..Default::default()
     }))
     .expect("request headless wgpu device");
     (adapter, Arc::new(device), Arc::new(queue))
@@ -168,20 +167,12 @@ fn create_swapchain_images(
         | wgpu::TextureUsages::COPY_SRC
         | wgpu::TextureUsages::COPY_DST
         | wgpu::TextureUsages::TEXTURE_BINDING;
-    let desc = wgpu::TextureDescriptor {
-        label: Some("effect-layers-launch swapchain"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+    let desc = cranpose_render_wgpu::texture_2d_descriptor(
+        Some("effect-layers-launch swapchain"),
+        (width, height),
         format,
         usage,
-        view_formats: &[],
-    };
+    );
     (0..SWAPCHAIN_IMAGES)
         .map(|_| {
             let texture = device.create_texture(&desc);

@@ -161,23 +161,15 @@ impl PanelLayers {
         {
             return (texture, view);
         }
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("cranpose xr atlas"),
-            size: wgpu::Extent3d {
-                width: size.0,
-                height: size.1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.format.wgpu,
+        let texture = gpu.device.create_texture(&cranpose::texture_2d_descriptor(
+            Some("cranpose xr atlas"),
+            size,
+            self.format.wgpu,
             // The projection layer samples it for the panels that it draws
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
+        ));
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         (texture, view)
     }

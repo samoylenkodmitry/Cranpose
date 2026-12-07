@@ -59,6 +59,12 @@ audio-tap = ["openxr"]
 # passes run with no timing.
 stream-costs = ["openxr"]
 
+# A Linux session draws through OpenGL ES on an EGL context, as an Android headset's does, in
+# place of Vulkan. It needs a runtime with `XR_MNDX_egl_enable`, such as Monado, and is there to
+# run the GLES path off a headset (`just xr-smoke-gles`). Off, Linux draws through Vulkan. The
+# renderer's GL backend compiles pipelines on the session's thread, which owns the context.
+linux-gles = ["openxr", "wgpu/gles", "dep:khronos-egl", "cranpose/renderer-wgpu-gles"]
+
 # `SpatialGltfModel`: glTF 2.0 models (`.gltf` and `.glb`) in a `SpatialVolume`. Off, the crate has
 # no glTF code and none of its dependencies.
 gltf = [
@@ -115,6 +121,7 @@ ash = { version = "0.38", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { version = "0.2", optional = true }
+khronos-egl = { version = "6", features = ["dynamic"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.101", optional = true, features = ["Win32_System_Performance"] }

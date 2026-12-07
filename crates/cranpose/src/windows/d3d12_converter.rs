@@ -185,6 +185,7 @@ impl D3d12Converter {
                 extent,
                 1,
                 1,
+                None,
             );
             self.gpu
                 .device
@@ -196,11 +197,14 @@ impl D3d12Converter {
                         mip_level_count: 1,
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
+                        texture_binding_view_dimension: None,
                         format: wgpu_format,
                         usage: wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],
                     },
                     wgpu::TextureUses::RESOURCE,
+                    // The decoder or runtime wrote the contents.
+                    true,
                 )
         };
         let luma_view = texture.create_view(&wgpu::TextureViewDescriptor {

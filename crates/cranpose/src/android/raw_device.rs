@@ -88,6 +88,7 @@ impl RawDevice {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
             format: TARGET_FORMAT,
             usage: wgpu::TextureUses::COLOR_TARGET | wgpu::TextureUses::RESOURCE,
             memory_flags: wgpu::hal::MemoryFlags::empty(),
@@ -114,12 +115,15 @@ impl RawDevice {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
+                    texture_binding_view_dimension: None,
                     format: TARGET_FORMAT,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 },
                 wgpu::TextureUses::RESOURCE,
+                // The decoder or runtime wrote the contents.
+                true,
             )
         };
         let image = {
