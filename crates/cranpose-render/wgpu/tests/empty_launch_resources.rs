@@ -729,9 +729,10 @@ fn warm_up_queued_on_needs_whole_rejected_frame_starts_and_lands() {
     }
     let size = 128u32;
     let format = wgpu::TextureFormat::Rgba8Unorm;
+    let _lock = support::gpu_test_lock();
     let guard = WorkerSpawnFailureGuard::install();
-    let (_lock, mut renderer) =
-        support::headless_renderer_parts_compiling_in_background_for(format).expect("GPU required");
+    let mut renderer = support::headless_renderer_compiling_in_background_for_beside_locked(format)
+        .expect("GPU required");
     let device = renderer.try_device().expect("device").clone();
     let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
         | wgpu::TextureUsages::COPY_SRC

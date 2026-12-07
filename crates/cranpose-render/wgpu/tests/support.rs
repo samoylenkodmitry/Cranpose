@@ -262,16 +262,22 @@ pub(crate) fn headless_renderer_parts_compiling_in_background()
 
 // A renderer whose pipelines compile in the background, as an app's do,
 // displaying frames of `format`.
-pub(crate) fn headless_renderer_parts_compiling_in_background_for(
+pub(crate) fn headless_renderer_compiling_in_background_for_beside_locked(
     format: wgpu::TextureFormat,
-) -> Result<(MutexGuard<'static, ()>, WgpuRenderer), String> {
-    let lock = lock_gpu_test();
-    let renderer = create_headless_renderer_configured(
+) -> Result<WgpuRenderer, String> {
+    create_headless_renderer_configured(
         format,
         wgpu::Limits::default(),
         wgpu::Backends::all(),
         device::Pipelines::Background,
-    )?;
+    )
+}
+
+pub(crate) fn headless_renderer_parts_compiling_in_background_for(
+    format: wgpu::TextureFormat,
+) -> Result<(MutexGuard<'static, ()>, WgpuRenderer), String> {
+    let lock = lock_gpu_test();
+    let renderer = headless_renderer_compiling_in_background_for_beside_locked(format)?;
     Ok((lock, renderer))
 }
 
