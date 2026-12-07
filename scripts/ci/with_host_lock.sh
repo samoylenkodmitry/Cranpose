@@ -54,6 +54,67 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/../dev_build_common.sh"
 
+needs_sccache_recovery() {
+  local wrapper="${RUSTC_WRAPPER:-}"
+  [[ -n "$wrapper" && "${CRANPOSE_SCCACHE_RECOVERY_ACTIVE:-0}" != "1" ]] \
+    && is_sccache_wrapper "$wrapper"
+}
+
+run_locked_command() {
+  local held_mode="$1"
+  local held_file="$2"
+  shift 2
+  export CRANPOSE_HOST_LOCK_HELD="$held_mode"
+  export CRANPOSE_HOST_LOCK_HELD_FILE="$held_file"
+  if [[ -n "${CRANPOSE_HOST_WORK_BUDGET_SECS:-}" ]]; then
+    local work_budget_file="${CRANPOSE_HOST_WORK_BUDGET_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP%/}/cranpose-host-work-secs}}"
+    if needs_sccache_recovery; then
+      run_with_sccache_recovery \
+        python3 "$SCRIPT_DIR/work_timeout.py" \
+        "$CRANPOSE_HOST_WORK_BUDGET_SECS" "$work_budget_file" \
+        -- "$@"
+    else
+      exec python3 "$SCRIPT_DIR/work_timeout.py" \
+        "$CRANPOSE_HOST_WORK_BUDGET_SECS" "$work_budget_file" \
+        -- "$@"
+    fi
+  elif needs_sccache_recovery; then
+    run_with_sccache_recovery "$@"
+  else
+    exec "$@"
+  fi
+}
+
+if [[ "${1:-}" == "--run-locked" ]]; then
+  shift
+  if [[ "$#" -lt 6 || "$5" != "--" ]]; then
+    echo "with_host_lock: invalid internal --run-locked invocation" >&2
+    exit 64
+  fi
+  locked_mode="$1"
+  locked_file="$2"
+  unlock_turnstile="$3"
+  started_at="$4"
+  shift 5
+  if [[ "$unlock_turnstile" == "1" ]]; then
+    command flock -u 7
+    exec 7>&-
+  fi
+  if [[ "$started_at" != "none" ]]; then
+    printf '1\n' >&6
+    exec 6>&-
+    locked_label="the $locked_mode lock on $locked_file"
+    if [[ -z "$started_at" ]]; then
+      echo "host lock: took $locked_label immediately"
+    else
+      echo "host lock: took $locked_label after $(( $(date +%s) - started_at ))s"
+    fi
+  fi
+  rc=0
+  run_locked_command "$locked_mode" "$locked_file" "$@" || rc=$?
+  exit "$rc"
+fi
+
 # Long enough for a neighbour's Android or wasm build to finish, short enough
 # to stay inside the robot job's 90-minute cap.
 readonly max_wait_seconds="${CRANPOSE_HOST_LOCK_MAX_WAIT_SECS:-2700}"
@@ -105,45 +166,105 @@ fail_on_timeout=0
 if [[ "$mode" == "exclusive" ]]; then
   flock_mode="-x"
   fail_on_timeout=1
-  host_capacity_turnstile_hold
-else
-  host_capacity_turnstile_pass
+fi
+label="the $mode lock on $HOST_CAPACITY_LOCK_FILE"
+
+# Hold the lock inside an external parent (`flock -o` or `host_flock.py` with
+# O_CLOEXEC/FD_CLOEXEC and close_fds=True) instead of a bash fd closed on a
+# shell function call: bash 3.2 saves a redirected fd onto fd 10 without
+# FD_CLOEXEC, so background daemons such as `git fsmonitor--daemon` kept the
+# host lock alive long after the step exited.
+if command -v flock >/dev/null 2>&1; then
+  if [[ "$mode" == "exclusive" ]]; then
+    host_capacity_turnstile_hold
+  else
+    host_capacity_turnstile_pass
+  fi
+
+  flock_once_started=""
+  flock_once_rc=0
+  run_with_flock_once() {
+    local wait_flag="$1"
+    local wait_arg="$2"
+    local started_at="$3"
+    shift 3
+    local unlock_turnstile=0
+    [[ "$mode" == "exclusive" ]] && unlock_turnstile=1
+    local -a flock_args=(-o "$wait_flag")
+    if [[ -n "$wait_arg" ]]; then
+      flock_args+=("$wait_arg")
+    fi
+    flock_args+=("$flock_mode" "$HOST_CAPACITY_LOCK_FILE")
+    local started="" rc=0
+    {
+      started="$(
+        command flock "${flock_args[@]}" \
+          bash "$SCRIPT_DIR/with_host_lock.sh" --run-locked \
+          "$mode" "$HOST_CAPACITY_LOCK_FILE" "$unlock_turnstile" "$started_at" -- "$@" \
+          6>&1 1>&8 2>&9 8>&- 9>&-
+      )" || rc=$?
+    } 8>&1 9>&2
+    flock_once_started="$started"
+    flock_once_rc="$rc"
+  }
+
+  release_turnstile_if_exclusive() {
+    if [[ "$mode" == "exclusive" ]]; then
+      host_capacity_turnstile_release
+    fi
+  }
+
+  run_with_flock_once -n "" "" "$@"
+  if [[ "$flock_once_started" == "1" ]]; then
+    release_turnstile_if_exclusive
+    exit "$flock_once_rc"
+  fi
+  if [[ "$flock_once_rc" -ne 1 ]]; then
+    release_turnstile_if_exclusive
+    echo "host lock: backend failed for $label (status $flock_once_rc)" >&2
+    exit "$flock_once_rc"
+  fi
+
+  echo "host lock: busy -- waiting for $label..."
+  wait_started_at="$(date +%s)"
+  run_with_flock_once -w "$max_wait_seconds" "$wait_started_at" "$@"
+  release_turnstile_if_exclusive
+  if [[ "$flock_once_started" == "1" ]]; then
+    exit "$flock_once_rc"
+  fi
+  if [[ "$flock_once_rc" -ne 1 ]]; then
+    echo "host lock: backend failed for $label (status $flock_once_rc)" >&2
+    exit "$flock_once_rc"
+  fi
+  if [[ "$fail_on_timeout" -eq 1 ]]; then
+    echo "host lock: gave up waiting for $label after ${max_wait_seconds}s." \
+      "Refusing to measure beside a build instead of reporting an unmeasured number." >&2
+    exit 1
+  fi
+  echo "host lock: gave up waiting for $label after ${max_wait_seconds}s" \
+    "and started anyway. TREAT ANY TIMING RESULT BELOW AS UNMEASURED."
+  rc=0
+  run_locked_command "$mode" "$HOST_CAPACITY_LOCK_FILE" "$@" || rc=$?
+  exit "$rc"
 fi
 
-exec 9>"$HOST_CAPACITY_LOCK_FILE"
-
-if ! host_capacity_flock_wait 9 "$flock_mode" "$max_wait_seconds" \
-    "the $mode lock on $HOST_CAPACITY_LOCK_FILE" "$fail_on_timeout"; then
-  exit 1
+py_args=(
+  "$flock_mode"
+  -w "$max_wait_seconds"
+  --turnstile "$HOST_CAPACITY_TURNSTILE_FILE"
+  --label "$label"
+)
+if [[ "$fail_on_timeout" -eq 1 ]]; then
+  py_args+=(--fail-on-timeout)
 fi
-
-[[ "$mode" == "exclusive" ]] && host_capacity_turnstile_release
-
-# Not `exec`: this process has to stay alive holding fd 9 for as long as the
-# wrapped command actually runs, or the lock's real duration is however long
-# bash takes to set up a redirect, not however long the build or measurement
-# takes. `exec "$@" 9>&-` replaces this process with $@ AS PART OF applying
-# this exec's own redirections, and those are applied -- fd 9 closed -- before
-# $@'s image loads, releasing the flock immediately. Proved on samarch-1:
-# `exec sleep 5 9>&-` released a held exclusive lock in 0.00s, four seconds
-# before the sleep it was supposedly still protecting finished. `"$@" 9>&-`
-# as a plain foreground command instead forks $@ as a child with fd 9 (and 7,
-# 8) closed in that CHILD ONLY -- so nothing it spawns, sccache's daemon
-# included, can inherit a copy either -- while this process keeps fd 9 open
-# until the child actually exits, then exits with its status.
-# When CRANPOSE_HOST_WORK_BUDGET_SECS is set, time the command AFTER acquiring
-# the host lock so waiting for the lock never consumes the job's work cap.
-# In GitHub Actions, RUNNER_TEMP is unique per job, so steps accumulate work
-# time there automatically without needing runner.temp in workflow YAML.
-if [[ -n "${CRANPOSE_HOST_WORK_BUDGET_SECS:-}" ]]; then
+if needs_sccache_recovery; then
+  set -- bash "$SCRIPT_DIR/with_host_lock.sh" --run-locked \
+    "$mode" "$HOST_CAPACITY_LOCK_FILE" 0 none -- "$@"
+elif [[ -n "${CRANPOSE_HOST_WORK_BUDGET_SECS:-}" ]]; then
   work_budget_file="${CRANPOSE_HOST_WORK_BUDGET_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP%/}/cranpose-host-work-secs}}"
-  CRANPOSE_HOST_LOCK_HELD="$mode" CRANPOSE_HOST_LOCK_HELD_FILE="$HOST_CAPACITY_LOCK_FILE" \
-    run_with_sccache_recovery \
-    python3 "$SCRIPT_DIR/work_timeout.py" \
-    "$CRANPOSE_HOST_WORK_BUDGET_SECS" "$work_budget_file" \
-    -- "$@" 7>&- 8>&- 9>&-
-else
-  CRANPOSE_HOST_LOCK_HELD="$mode" CRANPOSE_HOST_LOCK_HELD_FILE="$HOST_CAPACITY_LOCK_FILE" \
-    run_with_sccache_recovery \
-    "$@" 7>&- 8>&- 9>&-
+  set -- python3 "$SCRIPT_DIR/work_timeout.py" \
+    "$CRANPOSE_HOST_WORK_BUDGET_SECS" "$work_budget_file" -- "$@"
 fi
+export CRANPOSE_HOST_LOCK_HELD="$mode"
+export CRANPOSE_HOST_LOCK_HELD_FILE="$HOST_CAPACITY_LOCK_FILE"
+exec python3 "$SCRIPT_DIR/host_flock.py" "${py_args[@]}" "$HOST_CAPACITY_LOCK_FILE" -- "$@"
