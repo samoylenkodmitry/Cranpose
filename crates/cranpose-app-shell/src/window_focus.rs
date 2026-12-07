@@ -1,4 +1,4 @@
-use cranpose_core::{NodeId, run_in_mutable_snapshot};
+use cranpose_core::{NodeId, enter_event_handler_scope, run_in_mutable_snapshot};
 use cranpose_render_common::Renderer;
 
 use crate::{AppShell, RootId};
@@ -17,6 +17,7 @@ where
     /// `root` takes back the node it held when another window took focus.
     pub fn set_active_root(&mut self, root: RootId) {
         self.app.text_input_routes.borrow_mut().set_active(root);
+        let _event_handler = enter_event_handler_scope();
         let _app_context = self.app.app_context.enter_scope();
         let focused = self.app.app_context.active_focus_target();
         let holder = focused.and_then(|node| self.surface_holding(node));
@@ -30,11 +31,17 @@ where
             return;
         }
         let held = self.surfaces[active].held_focus;
-        if let Some(node) = held.filter(|&node| self.surface_holding(node) == Some(active))
-            && let Err(error) =
-                run_in_mutable_snapshot(|| cranpose_ui::request_focus_from_platform(node))
-        {
-            log::warn!("the window's focus did not come back: {error}");
+        let Some(node) = held.filter(|&node| self.surface_holding(node) == Some(active)) else {
+            return;
+        };
+        match run_in_mutable_snapshot(|| cranpose_ui::request_focus_from_platform(node)) {
+            Ok(true) => {
+                for index in [Some(active), holder].into_iter().flatten() {
+                    self.surfaces[index].is_dirty = true;
+                }
+            }
+            Ok(false) => {}
+            Err(error) => log::warn!("the window's focus did not come back: {error}"),
         }
     }
 
