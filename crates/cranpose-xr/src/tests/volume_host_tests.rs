@@ -435,6 +435,7 @@ fn read(gpu: &GpuContext, texture: &wgpu::Texture, texel: u32) -> Vec<u8> {
     for row in bytes.chunks_exact(padded as usize) {
         rows.extend_from_slice(&row[..used]);
     }
+    drop(bytes);
     rows
 }
 

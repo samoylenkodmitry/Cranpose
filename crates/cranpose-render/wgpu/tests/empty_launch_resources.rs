@@ -152,8 +152,10 @@ fn lazy_zero_buffer_clears_uninitialized_non_renderable_texture_to_zero() {
         .expect("readback channel closed")
         .expect("map readback buffer");
     let data = slice.get_mapped_range().expect("map readback buffer range");
+    let all_zero = data.as_ref().iter().all(|&byte| byte == 0);
+    drop(data);
     assert!(
-        data.as_ref().iter().all(|&byte| byte == 0),
+        all_zero,
         "lazy zero_buffer must zero-initialize every texel of an untouched non-renderable texture"
     );
 }

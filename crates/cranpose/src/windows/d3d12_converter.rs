@@ -185,6 +185,7 @@ impl D3d12Converter {
                 extent,
                 1,
                 1,
+                None,
             );
             self.gpu
                 .device

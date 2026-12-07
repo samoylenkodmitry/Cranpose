@@ -116,6 +116,7 @@ fn screenshot_reports_canceled_render_and_recovers() {
     let after = renderer
         .capture_frame(WIDTH, HEIGHT)
         .expect("recovered capture");
+    drop(renderer);
     assert_eq!(before.pixels, after.pixels);
 }
 
@@ -164,6 +165,7 @@ fn uncaptured_device_error_poisons_one_frame_then_recovers() {
     let outcome = renderer
         .render_held_packet_for_tests(&texture, &view, WIDTH, HEIGHT, packet)
         .expect("the recovery packet must draw");
+    drop(renderer);
     assert_eq!(
         outcome,
         PresentOutcome::Presented,
