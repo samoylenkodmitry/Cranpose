@@ -107,45 +107,12 @@ if git -C "$path" worktree list --porcelain | awk -v wt="$path" '
 fi
 
 # 3. A process in it: its command line names the worktree, or its working
-#    directory is inside it. This script and the processes below it are
-#    skipped, since its git and ps calls carry the path; another process of
-#    the caller's group is not.
-own_processes() {
-    ps -A -o pid=,ppid= 2>/dev/null | awk -v root=$$ '
-        { parent[$1] = $2 }
-        END {
-            print root
-            for (pid in parent) {
-                p = parent[pid]
-                for (hops = 0; p != "" && p > 1 && hops < 64; hops++) {
-                    if (p == root) { print pid; break }
-                    p = parent[p]
-                }
-            }
-        }'
-}
-live_process() {
-    local pids pid mine cwd named
-    # The path as a whole name: a sibling whose name extends it, such as
-    # `<path>-web`, names another worktree.
-    named="$(printf '%s' "$path" | sed 's/[][\.*^$+?(){}|]/\\&/g')"'($|[/[:space:]"'"'"'])'
-    pids="$(pgrep -f -- "$named" 2>/dev/null || true)"
-    if command -v lsof >/dev/null 2>&1; then
-        pids="$pids $(lsof -a -d cwd -Fpn 2>/dev/null | awk -v wt="$path" '
-            /^p/ { pid = substr($0, 2) }
-            /^n/ { dir = substr($0, 2); if (dir == wt || index(dir, wt "/") == 1) print pid }')"
-    fi
-    mine=" $(own_processes | tr '\n' ' ') "
-    for pid in $pids; do
-        case "$mine" in *" $pid "*) continue ;; esac
-        cwd="$(ps -o command= -p "$pid" 2>/dev/null | cut -c1-80)"
-        [ -n "$cwd" ] || continue
-        echo "$pid $cwd"
-        return 0
-    done
-    return 1
-}
-if busy="$(live_process)"; then
+#    directory or executable lies inside it. This script and the processes
+#    below it are skipped, since its git and ps calls carry the path; another
+#    process of the caller's group is not.
+# shellcheck source=live_process.sh
+. "$(dirname "${BASH_SOURCE[0]}")/live_process.sh"
+if busy="$(live_process_in "$path" $$ "$(process_places)")"; then
     refuse "a live process uses it ($busy)"
 fi
 
@@ -206,10 +173,11 @@ if [ -n "$dirty" ]; then
 fi
 
 # 5. Every commit on a remote. Pushes made by URL leave the remote-tracking
-#    refs stale, so fetch first unless told not to.
+#    refs stale, so fetch first unless told not to. The fetch writes no
+#    FETCH_HEAD: stale_worktrees.py reads FETCH_HEAD as a sign of use.
 if [ "$fetch" -eq 1 ]; then
     for remote in $(git -C "$path" remote); do
-        git -C "$path" fetch --quiet --prune "$remote" 2>/dev/null \
+        git -C "$path" fetch --quiet --prune --no-write-fetch-head "$remote" 2>/dev/null \
             || echo "worktree_done.sh: could not fetch $remote; judging by its last known refs" >&2
     done
 fi

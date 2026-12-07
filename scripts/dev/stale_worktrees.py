@@ -16,16 +16,18 @@ idle for at least --max-idle-hours (default 24) to
 saved first (ignored files too, build and cache directories aside), and a
 locked worktree or one a live process uses stays.
 
-A worktree's last use is the newest of its index, HEAD and HEAD log (git
-rewrites them on status, checkout, add and commit), its top directory, and
-every changed or untracked file in it, so an agent that edits files without
-running git still counts as using it.
+A checkout's last use is the newest of its index, HEAD, HEAD log and
+FETCH_HEAD (git rewrites them on status, checkout, add, commit and fetch), its
+list of worktrees, its top directory, and every changed or untracked file in
+it, so an agent that edits files without running git still counts as using
+it.
 
-Then `target_gc.sh --max-idle-minutes` takes each of these repositories and
-reclaims the cargo and Gradle build output of every checkout left, primary
-checkouts included, that nobody built in or used for as long. An agent's
-separate clone of a repository holds as much build output as a worktree and
-outlives its task the same way. Registrations of vanished worktrees stay.
+Then `target_gc.sh --idle-only` reclaims the cargo and Gradle build output of
+every checkout left, primary checkouts included, that nobody used for as long
+and no build wrote for as long. An agent's separate clone of a repository
+holds as much build output as a worktree and outlives its task the same way.
+A new worktree's seeded target keeps the file times of the target it copies,
+so the checkout's own use decides. Registrations of vanished worktrees stay.
 
 Skipped: repositories and worktrees inside a GitHub Actions `_work` directory,
 whose workflows own them, and the worktree this runs from. One sweep runs at a
@@ -109,7 +111,8 @@ def idle_hours(tree, now):
     git_dir = git(tree, "rev-parse", "--path-format=absolute", "--git-dir")
     if not git_dir:
         return None
-    paths = [os.path.join(git_dir, n) for n in ("index", "HEAD", os.path.join("logs", "HEAD"))]
+    names = ("index", "HEAD", os.path.join("logs", "HEAD"), "FETCH_HEAD", "worktrees")
+    paths = [os.path.join(git_dir, n) for n in names]
     paths.append(tree)
     status = subprocess.run(
         ["git", "--no-optional-locks", "-C", tree, "status", "--porcelain=v1", "-z",
@@ -172,11 +175,7 @@ def main():
             command = [DONE, "--salvage", args.salvage_dir, tree]
             if not args.apply:
                 command.insert(1, "--dry-run")
-            # Its own session: worktree_done.sh ignores its own process group
-            # when it looks for live users, and that must not hide this sweep's
-            # caller or a process that shares the caller's group.
-            result = subprocess.run(command, capture_output=True, text=True, env=ENV,
-                                    start_new_session=True)
+            result = subprocess.run(command, capture_output=True, text=True, env=ENV)
             for line in (result.stdout + result.stderr).splitlines():
                 print(f"  {line}")
     print(f"stale worktrees: {stale} idle {args.max_idle_hours:g} h or more "
@@ -185,12 +184,18 @@ def main():
     minutes = str(max(1, round(args.max_idle_hours * 60)))
     idle_outputs = 0
     for repo in owned:
-        command = [GC, "--repo", repo, "--min-free-gb", "0", "--min-size-mb", "0",
-                   "--max-idle-minutes", minutes, "--no-prune"]
+        trees = [repo] + [tree for tree, _ in linked_worktrees(repo) if os.path.isdir(tree)]
+        idle = [tree for tree in trees
+                if (hours := idle_hours(tree, now)) is not None and hours >= args.max_idle_hours]
+        if not idle:
+            continue
+        command = [GC, "--repo", repo, "--idle-only", "--min-size-mb", "0",
+                   "--max-idle-minutes", minutes]
+        for tree in idle:
+            command += ["--idle-checkout", tree]
         if args.apply:
             command.append("--apply")
-        result = subprocess.run(command, capture_output=True, text=True, env=ENV,
-                                start_new_session=True)
+        result = subprocess.run(command, capture_output=True, text=True, env=ENV)
         lines = [line for line in result.stdout.splitlines()
                  if "(unused " in line or "FAILED" in line]
         lines += result.stderr.splitlines()

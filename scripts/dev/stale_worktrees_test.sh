@@ -106,11 +106,22 @@ git -C "$foreign" worktree add -q --detach "$foreign_tree"
 age "$foreign_tree"
 
 # Build output: a separate clone's goes once unused for a day, while another
-# owner's, an Actions checkout's and a new worktree's seeded copy stay.
+# owner's, an Actions checkout's and a new worktree's seeded copy stay, and so
+# do those of a clone fetched into or with a tracked file edited since.
 clone="$projects/clone"
 new_repo "$clone"
 make_target "$clone/target"
 age "$clone"
+fetched="$projects/fetched"
+new_repo "$fetched"
+make_target "$fetched/target"
+age "$fetched"
+git -C "$fetched" fetch -q origin
+touched="$projects/touched"
+new_repo "$touched"
+make_target "$touched/target"
+age "$touched"
+echo more >> "$touched/seed.txt"
 make_target "$foreign/target"
 age "$foreign"
 make_target "$runner/target"
@@ -141,6 +152,8 @@ check "the clone itself stays" "$([ -f "$clone/seed.txt" ] && echo present || ec
 check "another owner's build output stays" "$(present "$foreign/target")" "present"
 check "an Actions checkout's build output stays" "$(present "$runner/target")" "present"
 check "a fresh worktree keeps its seeded target" "$(present "$fresh/target")" "present"
+check "a clone fetched into keeps its build output" "$(present "$fetched/target")" "present"
+check "a clone with an edited file keeps its build output" "$(present "$touched/target")" "present"
 
 lock="$XDG_CACHE_HOME/cranpose/stale-worktrees.lock"
 waiting="$(new_worktree "$repo" waiting)"
@@ -158,7 +171,8 @@ echo "post-checkout hook"
 hooked="$projects/hooked"
 new_repo "$hooked"
 mkdir -p "$hooked/scripts/dev"
-cp "$SWEEP" "$SCRIPT_DIR/worktree_done.sh" "$SCRIPT_DIR/target_gc.sh" "$hooked/scripts/dev/"
+cp "$SWEEP" "$SCRIPT_DIR/worktree_done.sh" "$SCRIPT_DIR/target_gc.sh" "$SCRIPT_DIR/live_process.sh" \
+    "$hooked/scripts/dev/"
 git -C "$hooked" add -A
 git -C "$hooked" commit -qm "carry the sweep"
 git -C "$hooked" push -q origin main:hooked-main
