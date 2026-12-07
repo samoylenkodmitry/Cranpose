@@ -399,7 +399,6 @@ impl Analysis<'_> {
         Some(format!("{}(CP_{})", cast(kind)?, found.name.as_deref()?))
     }
 
-    /// The scalar kind a conversion or a bitcast to a scalar makes.
     fn cast_kind(
         &self,
         arena: &Arena<Expression>,
