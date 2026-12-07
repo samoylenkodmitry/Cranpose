@@ -151,9 +151,7 @@ async fn open_web_surface(
             label: Some("effect-layers-launch-web"),
             required_features: optional_device_features(&adapter),
             required_limits: limits,
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::default(),
-            trace: wgpu::Trace::Off,
+            ..Default::default()
         })
         .await
         .map_err(|e| JsValue::from_str(&format!("request_device failed: {e:?}")))?;
