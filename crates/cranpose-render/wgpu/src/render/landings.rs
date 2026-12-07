@@ -36,7 +36,7 @@ impl GpuRenderer {
             .pipelines
             .take_landing_at_frame_start(packet.culled_landings);
         if landing.any_landed {
-            self.drop_kept_drawing(landing.deferred);
+            self.drop_kept_drawing(landing.deferred, landing.live_epoch);
         }
         self.stand_in_mark()
     }
@@ -110,10 +110,10 @@ impl GpuRenderer {
     }
 
     // Drops only the kept layers and blurred shadows whose awaited pipelines
-    // have landed.
-    fn drop_kept_drawing(&mut self, deferred: DeferredFills) {
-        self.layer_cache.drop_landed(deferred);
-        self.shadow_surfaces.drop_landed(deferred);
+    // have landed or were cancelled by a worker-spawn rollback.
+    fn drop_kept_drawing(&mut self, deferred: DeferredFills, live_epoch: u64) {
+        self.layer_cache.drop_landed(deferred, live_epoch);
+        self.shadow_surfaces.drop_landed(deferred, live_epoch);
         let retention = if self.layer_cache.has_interim() || self.shadow_surfaces.has_interim() {
             InterimRetention::Retained
         } else {

@@ -621,10 +621,12 @@ impl WgpuRenderer {
         let deadline = web_time::Instant::now() + timeout;
         let mut compiling = gpu_renderer.prepare_recorded();
         while compiling {
-            if web_time::Instant::now() >= deadline || stop() {
+            let remaining = deadline.saturating_duration_since(web_time::Instant::now());
+            if remaining.is_zero() || stop() {
                 return false;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            let step = remaining.min(std::time::Duration::from_millis(10));
+            let _: bool = gpu_renderer.pipelines.compiler.wait_until_idle(step);
             compiling = gpu_renderer.pipelines.compiling();
         }
         true

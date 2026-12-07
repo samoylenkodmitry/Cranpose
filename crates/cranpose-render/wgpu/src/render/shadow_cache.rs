@@ -207,15 +207,16 @@ impl ShadowSurfaces {
         }
     }
 
-    // Releases only the interim blurred shadows whose awaited pipelines landed.
-    pub(super) fn drop_landed(&mut self, deferred: DeferredFills) {
+    // Releases only the interim blurred shadows whose awaited pipelines landed
+    // or were cancelled by a worker-spawn rollback.
+    pub(super) fn drop_landed(&mut self, deferred: DeferredFills, live_epoch: u64) {
         if self.interim_entries == 0 {
             return;
         }
         let ready: Vec<ShadowSurfaceCacheKey> = self
             .cache
             .iter()
-            .filter(|(_, cached)| cached.pixels.ready_to_replace(deferred))
+            .filter(|(_, cached)| cached.pixels.ready_to_replace(deferred, live_epoch))
             .map(|(key, _)| *key)
             .collect();
         for key in ready {

@@ -60,11 +60,14 @@ fn note_jobs_skipped(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-struct FinishInFlight;
+struct FinishInFlight<'a> {
+    pool: &'a Pool,
+}
 
 #[cfg(not(target_arch = "wasm32"))]
-impl Drop for FinishInFlight {
+impl Drop for FinishInFlight<'_> {
     fn drop(&mut self) {
+        self.pool.finish_job();
         #[cfg(feature = "test-support")]
         JOBS_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
     }
@@ -129,19 +132,28 @@ impl Landing {
         self.complete(1);
     }
 
-    pub(super) fn abandon(&self, count: usize) {
-        if count > 0 {
-            self.complete(count as u64);
+    pub(super) fn abandon_without_wake(&self, count: usize) -> bool {
+        count > 0 && self.complete_without_wake(count as u64)
+    }
+
+    pub(super) fn notify_wake(&self) {
+        if let Some(wake) = self.wake.get() {
+            wake();
         }
     }
 
-    fn complete(&self, count: u64) {
+    fn complete_without_wake(&self, count: u64) -> bool {
         self.built.fetch_add(count, Ordering::AcqRel);
         if self.awaited.swap(false, Ordering::AcqRel) {
             self.landed.store(true, Ordering::Release);
-            if let Some(wake) = self.wake.get() {
-                wake();
-            }
+            return true;
+        }
+        false
+    }
+
+    fn complete(&self, count: u64) {
+        if self.complete_without_wake(count) {
+            self.notify_wake();
         }
     }
 }
@@ -280,6 +292,8 @@ struct Queues {
     // The stand-ins queued or building.
     #[cfg(not(target_arch = "wasm32"))]
     stand_ins_pending: usize,
+    #[cfg(not(target_arch = "wasm32"))]
+    active_jobs: usize,
     demanded: VecDeque<Job>,
     warm_up: VecDeque<Job>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -560,10 +574,25 @@ impl PipelineCompiler {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(crate) fn live_epoch(&self) -> u64 {
+        self.workers
+            .as_ref()
+            .map_or(1, |workers| workers.pool.live_epoch())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn start_pending_off_frame(&self) -> bool {
         self.workers
             .as_ref()
             .is_some_and(|workers| workers.pool.start_pending_off_frame())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn wait_until_idle(&self, timeout: std::time::Duration) -> bool {
+        self.workers
+            .as_ref()
+            .is_none_or(|workers| workers.pool.wait_until_idle(timeout))
     }
 
     // Whether a warm-up queued on this handle is built ahead of its first

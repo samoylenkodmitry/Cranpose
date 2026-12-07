@@ -181,7 +181,7 @@ impl FixedPipeline {
         if needs_queue {
             self.queue(compiler, lane, backend, job());
         }
-        Some(self.resource.pending())
+        Some(self.resource.pending_at(self.queued_epoch.get()))
     }
 
     /// Whether the pipeline is built; when it is not, its build, which
@@ -223,7 +223,7 @@ impl FixedPipeline {
     }
 
     pub(crate) fn pending(&self) -> Pending<wgpu::RenderPipeline> {
-        self.resource.pending()
+        self.resource.pending_at(self.queued_epoch.get())
     }
 
     /// Builds the pipeline here unless it is built, ahead of its first draw,

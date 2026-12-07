@@ -592,7 +592,7 @@ impl ShaderPipelineCache {
                 .pipelines
                 .get(&key)
                 .map_or_else(PendingPipeline::any_landing, |slot| {
-                    PendingPipeline::optional(&slot.resource)
+                    PendingPipeline::optional(&slot.resource, slot.queued_epoch)
                 })
         };
         let key = self.key(shader, specialization);
@@ -600,7 +600,7 @@ impl ShaderPipelineCache {
             && let Some(built) = slot.resource.get()
         {
             return (!built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
-                .then(|| PendingPipeline::optional(&slot.resource));
+                .then(|| PendingPipeline::optional(&slot.resource, slot.queued_epoch));
         }
         if self.is_ready_without_queueing_state(key) {
             #[cfg(target_arch = "wasm32")]

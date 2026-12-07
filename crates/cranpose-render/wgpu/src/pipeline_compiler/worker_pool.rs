@@ -229,7 +229,7 @@ impl Pool {
     }
 
     #[inline]
-    fn live_epoch(&self) -> u64 {
+    pub(super) fn live_epoch(&self) -> u64 {
         (self.epoch_state.load(Ordering::Acquire) >> 1).saturating_add(1)
     }
 
@@ -316,6 +316,38 @@ impl Pool {
         };
         if notify {
             self.queued.notify_all();
+        }
+    }
+
+    pub(super) fn finish_job(&self) {
+        let mut queues = self.queues();
+        queues.active_jobs = queues.active_jobs.saturating_sub(1);
+        if queues.active_jobs == 0 && !queues.has_any_job() {
+            self.done.notify_all();
+        }
+    }
+
+    pub(super) fn wait_until_idle(&self, timeout: std::time::Duration) -> bool {
+        let deadline = web_time::Instant::now() + timeout;
+        let mut queues = self.queues();
+        loop {
+            let idle = queues.active_jobs == 0 && !queues.has_any_job();
+            let worker_alive = queues.primary_alive || queues.warm_up_alive > 0;
+            if queues.closed || idle || (queues.active_jobs == 0 && !worker_alive) {
+                return idle;
+            }
+            let left = deadline.saturating_duration_since(web_time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            let (next, wait) = self
+                .done
+                .wait_timeout(queues, left)
+                .unwrap_or_else(PoisonError::into_inner);
+            queues = next;
+            if wait.timed_out() {
+                return queues.active_jobs == 0 && !queues.has_any_job();
+            }
         }
     }
 
@@ -446,6 +478,7 @@ impl Pool {
                 if is_primary {
                     queues.primary_busy = true;
                 }
+                queues.active_jobs += 1;
                 drop(queues);
                 return NextStep::Run(job);
             }
@@ -456,6 +489,7 @@ impl Pool {
                         queues.primary_busy = true;
                         queues.ran_demanded |= queues.demanded.len() < demanded_before;
                     }
+                    queues.active_jobs += 1;
                     drop(queues);
                     return NextStep::Run(job);
                 }
@@ -605,7 +639,7 @@ impl Pool {
     }
 
     fn rollback_failed_spawns(&self, failed: SpawnPlan) {
-        let (wake_survivors, dropped_count, skipped) = {
+        let (wake_survivors, dropped_count, wake_host, skipped) = {
             let mut queues = self.queues();
             if failed.primary {
                 queues.primary_alive = false;
@@ -630,8 +664,9 @@ impl Pool {
                 }
                 let (count, skipped, skipped_later) = queues.clear_pending();
                 self.sync_flags(&queues);
+                let wake_host = self.landing.abandon_without_wake(count);
                 self.done.notify_all();
-                (false, count, Some((skipped, skipped_later)))
+                (false, count, wake_host, Some((skipped, skipped_later)))
             } else {
                 if failed.primary && !queues.primary_alive {
                     queues.primary_fallback = true;
@@ -640,7 +675,7 @@ impl Pool {
                     queues.warm_up_fallback = true;
                 }
                 self.sync_flags(&queues);
-                (true, 0, None)
+                (true, 0, false, None)
             };
             drop(queues);
             outcome
@@ -648,7 +683,9 @@ impl Pool {
         drop(skipped);
         if dropped_count > 0 {
             note_jobs_skipped(dropped_count);
-            self.landing.abandon(dropped_count);
+        }
+        if wake_host {
+            self.landing.notify_wake();
         }
         if wake_survivors {
             self.queued.notify_all();
@@ -829,6 +866,7 @@ impl Drop for Workers {
         drop((skipped, skipped_later));
         note_jobs_skipped(skipped_queued);
         self.pool.queued.notify_all();
+        self.pool.done.notify_all();
         let deadline = web_time::Instant::now() + LANE_FINISH_WAIT;
         let mut queues = self.pool.queues();
         while queues.primary_alive || queues.warm_up_alive > 0 {
@@ -898,7 +936,7 @@ fn spawn_worker_thread(name: &str, role: WorkerRole, pool: &Arc<Pool>) -> std::i
             match pool.take(role) {
                 NextStep::Service => {}
                 NextStep::Run(job) => {
-                    let _in_flight = FinishInFlight;
+                    let _in_flight = FinishInFlight { pool: &pool };
                     crate::apple_pool::drain_after(job);
                     pool.landing.after_build();
                 }

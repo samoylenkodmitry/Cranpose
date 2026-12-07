@@ -404,15 +404,16 @@ impl LayerCache {
         }
     }
 
-    // Releases only the interim rasters whose awaited pipelines have landed.
-    pub(crate) fn drop_landed(&mut self, deferred: DeferredFills) {
+    // Releases only the interim rasters whose awaited pipelines landed or were
+    // cancelled by a worker-spawn rollback.
+    pub(crate) fn drop_landed(&mut self, deferred: DeferredFills, live_epoch: u64) {
         if self.interim_entries == 0 {
             return;
         }
         let ready: Vec<LayerRasterCacheKey> = self
             .entries
             .iter()
-            .filter(|(_, entry)| entry.retained.pixels.ready_to_replace(deferred))
+            .filter(|(_, entry)| entry.retained.pixels.ready_to_replace(deferred, live_epoch))
             .map(|(key, _)| *key)
             .collect();
         for key in ready {

@@ -558,7 +558,11 @@ fn failed_worker_spawn_builds_queued_pipelines_and_recovers_on_same_renderer() {
         crate::offscreen_shader_layers::page(&second_shader, CompositingStrategy::Offscreen, 0.5);
     support::capture_graph(&mut renderer, &second_page, 64, 64);
     support::wait_for_background_compiler_idle();
-    let second_frame = support::capture_graph(&mut renderer, &second_page, 64, 64);
+    assert!(
+        pipelines_created_off_frame() > off_frame_before,
+        "same renderer must resume compiling off-frame once thread creation succeeds"
+    );
+    let second_frame = support::capture_graph_settled(&mut renderer, &second_page, 64, 64);
     drop(renderer);
     assert_eq!(
         center_rgba(&second_frame.pixels, 64, 64),
@@ -570,9 +574,249 @@ fn failed_worker_spawn_builds_queued_pipelines_and_recovers_on_same_renderer() {
         inline_before,
         "recovered renderer must compile the fresh shader off-frame, not inline"
     );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn cached_glyph_card_page(node_id: usize, with_text: bool) -> LayerNode {
+    use cranpose_core::NodeId;
+    use cranpose_render_common::graph::{CachePolicy, RenderNode};
+    use cranpose_ui_graphics::CompositingStrategy;
+
+    let frame = Rect::from_size(Size::new(WIDTH as f32, HEIGHT as f32));
+    let card_rect = Rect {
+        x: 8.0,
+        y: 6.0,
+        width: 144.0,
+        height: 36.0,
+    };
+    let mut children = vec![support::solid_rect(
+        Rect::from_size(Size::new(card_rect.width, card_rect.height)),
+        Color(0.15, 0.25, 0.45, 1.0),
+    )];
+    if with_text {
+        children.push(support::text_node(
+            43,
+            "Cranpose",
+            Rect {
+                x: 8.0,
+                y: 6.0,
+                width: 128.0,
+                height: 24.0,
+            },
+            16.0,
+        ));
+    }
+    let mut card = shared_test_support::layer_node(
+        card_rect,
+        ProjectiveTransform::identity(),
+        GraphicsLayer {
+            compositing_strategy: CompositingStrategy::Offscreen,
+            ..GraphicsLayer::default()
+        },
+        children,
+    );
+    card.node_id = Some(NodeId(node_id));
+    card.cache_policy = CachePolicy::Offscreen;
+    shared_test_support::layer_node(
+        frame,
+        ProjectiveTransform::identity(),
+        GraphicsLayer::default(),
+        vec![
+            support::solid_rect(frame, Color::BLACK),
+            RenderNode::Layer(Box::new(card)),
+        ],
+    )
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn cached_glyph_layer_recovers_after_worker_spawn_rollback() {
+    use cranpose_render_wgpu::{WorkerSpawnFailureGuard, background_compiles_in_flight};
+
+    let _lock = support::gpu_test_lock();
+    let guard = WorkerSpawnFailureGuard::install();
+    let mut renderer =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    // Prime shape and offscreen blit inline first so only the glyph pipeline is cold.
+    let primer = cached_glyph_card_page(41, false);
+    drop(support::capture_graph_settled(
+        &mut renderer,
+        &primer,
+        WIDTH,
+        HEIGHT,
+    ));
+    let rejected_before = guard.rejected_spawns();
+
+    let glyph_page = cached_glyph_card_page(42, true);
+    let first = support::capture_graph(&mut renderer, &glyph_page, WIDTH, HEIGHT);
     assert!(
-        pipelines_created_off_frame() > off_frame_before,
-        "same renderer must resume compiling off-frame once thread creation succeeds"
+        guard.rejected_spawns() > rejected_before,
+        "cold glyph draw must attempt and fail off-frame worker spawn"
+    );
+    assert_eq!(
+        background_compiles_in_flight(),
+        0,
+        "spawn rollback must clear queued glyph compile"
+    );
+    assert!(
+        first.stats.is_some_and(|stats| stats.layer_cache_size > 0),
+        "offscreen glyph layer must be stored in the layer cache during frame 1"
+    );
+
+    let settled = support::capture_graph_settled(&mut renderer, &glyph_page, WIDTH, HEIGHT);
+    drop(renderer);
+    drop(guard);
+
+    let mut reference = support::headless_renderer_beside_locked().expect("GPU required");
+    reference.scene_mut().describe(&glyph_page);
+    let expected = reference
+        .capture_frame(WIDTH, HEIGHT)
+        .expect("inline glyph capture");
+    assert!(
+        support::distinct_colors(&settled.pixels) > 2,
+        "cached glyph layer must recover visible glyphs after worker spawn rollback"
+    );
+    assert_eq!(
+        settled.pixels, expected.pixels,
+        "recovered cached glyph layer must match inline rendering pixel-for-pixel"
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn two_distant_rects_page(size: u32, left_color: Color) -> LayerNode {
+    let frame = Rect::from_size(Size::new(size as f32, size as f32));
+    shared_test_support::layer_node(
+        frame,
+        ProjectiveTransform::identity(),
+        GraphicsLayer::default(),
+        vec![
+            support::solid_rect(frame, Color::BLACK),
+            support::solid_rect(
+                Rect {
+                    x: 8.0,
+                    y: 8.0,
+                    width: 16.0,
+                    height: 16.0,
+                },
+                left_color,
+            ),
+            support::solid_rect(
+                Rect {
+                    x: 96.0,
+                    y: 96.0,
+                    width: 16.0,
+                    height: 16.0,
+                },
+                Color(0.0, 1.0, 0.0, 1.0),
+            ),
+        ],
+    )
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn warm_up_queued_on_needs_whole_rejected_frame_starts_and_lands() {
+    use cranpose_render_wgpu::{
+        CancelReason, PresentOutcome, WorkerSpawnFailureGuard, background_compiles_in_flight,
+        pipelines_created, pipelines_created_off_frame,
+    };
+    use cranpose_ui_graphics::CompositingStrategy;
+
+    if support::run_without_requested_warm_ups(
+        "empty_launch_resources::warm_up_queued_on_needs_whole_rejected_frame_starts_and_lands",
+    ) {
+        return;
+    }
+    let size = 128u32;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let guard = WorkerSpawnFailureGuard::install();
+    let (_lock, mut renderer) =
+        support::headless_renderer_parts_compiling_in_background_for(format).expect("GPU required");
+    let device = renderer.try_device().expect("device").clone();
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+        | wgpu::TextureUsages::COPY_SRC
+        | wgpu::TextureUsages::COPY_DST
+        | wgpu::TextureUsages::TEXTURE_BINDING;
+    let (tex0, view0) = support::render_target(&device, size, size, format, usage);
+    let (tex1, view1) = support::render_target(&device, size, size, format, usage);
+    let (untracked_tex, untracked_view) =
+        support::render_target(&device, size, size, format, usage);
+
+    renderer
+        .scene_mut()
+        .describe(&two_distant_rects_page(size, Color::RED));
+    let mut held = 0u32;
+    for step in 0..16u32 {
+        let (tex, view, index) = if step % 2 == 0 {
+            (&tex0, &view0, 0)
+        } else {
+            (&tex1, &view1, 1)
+        };
+        renderer
+            .render_swapchain_image_for_tests(tex, view, index, 2, step >= 2)
+            .expect("priming swapchain frame renders");
+        let still = renderer
+            .last_frame_stats()
+            .is_some_and(|stats| stats.pipelines_settled() && stats.repainted_pixels == 0);
+        held = if still { held + 1 } else { 0 };
+        if held == 2 {
+            break;
+        }
+    }
+    assert_eq!(held, 2, "both swapchain images must hold the settled page");
+    drop(guard);
+
+    renderer
+        .scene_mut()
+        .describe(&two_distant_rects_page(size, Color::BLUE));
+    let culled_packet = renderer
+        .build_frame_packet_for_tests(size, size)
+        .expect("updated scene builds a culled window packet");
+
+    let warm_shader = unique_solid_shader("needs-whole-warm-up", [1.0, 0.0, 0.0]);
+    let off_before = pipelines_created_off_frame();
+    let inline_before = pipelines_created();
+    cranpose_ui_graphics::request_shader_warm_ups([warm_shader.clone()]);
+
+    let outcome = renderer
+        .render_held_packet_for_tests(&untracked_tex, &untracked_view, size, size, culled_packet)
+        .expect("NeedsWhole rejection is a cancel outcome");
+    assert_eq!(
+        outcome,
+        PresentOutcome::Cancelled(CancelReason::NeedsWhole),
+        "culled window packet on an untracked image must reject with NeedsWhole"
+    );
+
+    // Wait without calling `wait_for_background_pipelines` so this proves the
+    // rejected frame itself transferred `frame_needs_start` and started work.
+    support::wait_for_background_compiler_idle();
+    assert_eq!(
+        background_compiles_in_flight(),
+        0,
+        "warm-up queued on rejected frame must complete"
+    );
+    assert!(
+        pipelines_created_off_frame() > off_before,
+        "warm-up queued before NeedsWhole rejection must compile off-frame"
+    );
+    let page =
+        crate::offscreen_shader_layers::page(&warm_shader, CompositingStrategy::Offscreen, 0.5);
+    renderer.scene_mut().describe(&page);
+    let settled = support::settle(|| {
+        let captured = renderer.capture_frame(64, 64).expect("shader capture");
+        let stats = renderer.last_frame_stats().expect("frame statistics");
+        (stats, captured)
+    });
+    drop(renderer);
+    assert_eq!(
+        pipelines_created(),
+        inline_before,
+        "warmed shader must not compile inline after NeedsWhole rejection"
+    );
+    assert_eq!(
+        center_rgba(&settled.pixels, 64, 64),
+        [255, 0, 0, 255],
+        "warmed shader must draw its pixels"
     );
 }
 
