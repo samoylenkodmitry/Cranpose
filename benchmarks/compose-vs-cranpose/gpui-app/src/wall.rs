@@ -231,7 +231,7 @@ fn wall_grid_of_window(tier: WallTier) -> (usize, usize) {
 pub fn open(load: Launch, cx: &mut App) {
     let tier = wall_tier(load.tier);
     let options = crate::window_options(load, cx);
-    cx.open_window(options, |_, cx| {
+    cx.open_window(options, move |_, cx| {
         let (columns, rows) = wall_grid_of_window(tier);
         let tiles = cx.new(|_| Tiles {
             tier,
