@@ -180,6 +180,8 @@ pub(crate) struct RuntimeThreadState {
     pub(crate) recomposition_counters: RefCell<Vec<std::rc::Weak<crate::RecomposeScopeInner>>>,
     #[cfg(feature = "inspection")]
     pub(crate) source_stack: RefCell<Vec<crate::source_trace::SourceLocation>>,
+    #[cfg(feature = "inspection")]
+    pub(crate) source_stack_base: Cell<usize>,
     // Under host-driven timers, delays wait here for the runtime's UI drains
     // instead of spawning a background timer thread.
     #[cfg(any(
@@ -220,6 +222,8 @@ impl RuntimeThreadState {
             recomposition_counters: RefCell::new(Vec::new()),
             #[cfg(feature = "inspection")]
             source_stack: RefCell::new(Vec::new()),
+            #[cfg(feature = "inspection")]
+            source_stack_base: Cell::new(0),
             #[cfg(any(
                 feature = "host-timers",
                 target_os = "emscripten",
@@ -262,6 +266,8 @@ impl RuntimeThreadState {
             recomposition_counters,
             #[cfg(feature = "inspection")]
             source_stack,
+            #[cfg(feature = "inspection")]
+            source_stack_base,
             #[cfg(any(
                 feature = "host-timers",
                 target_os = "emscripten",
@@ -299,6 +305,8 @@ impl RuntimeThreadState {
         swap_values(recomposition_counters, &other.recomposition_counters);
         #[cfg(feature = "inspection")]
         swap_values(source_stack, &other.source_stack);
+        #[cfg(feature = "inspection")]
+        source_stack_base.swap(&other.source_stack_base);
         #[cfg(any(
             feature = "host-timers",
             target_os = "emscripten",

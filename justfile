@@ -790,24 +790,35 @@ build-effect-launch-android output abi="x86_64":
 effect-launch-android binary serial output *args:
     python3 scripts/perf/effect_launch_gate.py run-native --platform android-emu --binary {{quote(binary)}} --android-serial {{quote(serial)}} --output {{quote(output)}} {{args}}
 
-# Build the standalone wasm many-effect-layers launch bench and gate WebGPU or WebGL2 (#2513).
-effect-launch-web backend output *args: _disk-guard
+# Build the standalone wasm many-effect-layers launch bench into `output` (#2513).
+build-effect-launch-web output: _disk-guard
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p {{quote(output)}}
+    cp apps/effect-layers-bench/web/index.html {{quote(output)}}/index.html
+    CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-z}" \
+    CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-thin}" \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}" \
+    WASM_PACK_SKIP_UPDATE_CHECK=1 WASM_PACK_DISABLE_UPDATE_CHECK=1 \
+        wasm-pack --log-level error build --release --target web \
+            --out-dir {{quote(output)}}/pkg apps/effect-layers-bench \
+            -- --locked --no-default-features --features web
+
+# Run the standalone wasm many-effect-layers launch bench and gate WebGPU or WebGL2 (#2513).
+# Pass a prebuilt `site` from `just build-effect-launch-web` to avoid rebuilding wasm twice.
+effect-launch-web backend output site="" *args: _disk-guard
     #!/usr/bin/env bash
     set -euo pipefail
     case "{{backend}}" in
         webgpu|webgl) ;;
         *) echo "unsupported web backend: {{backend}} (expected webgpu or webgl)" >&2; exit 2 ;;
     esac
-    stage="$(mktemp -d "${TMPDIR:-/tmp}/effect-launch-web.XXXXXX")"
-    trap 'rm -rf "$stage"' EXIT
-    cp apps/effect-layers-bench/web/index.html "$stage/index.html"
-    CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-z}" \
-    CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-thin}" \
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}" \
-    WASM_PACK_SKIP_UPDATE_CHECK=1 WASM_PACK_DISABLE_UPDATE_CHECK=1 \
-        wasm-pack --log-level error build --release --target web \
-            --out-dir "$stage/pkg" apps/effect-layers-bench \
-            -- --locked --no-default-features --features web
+    stage={{quote(site)}}
+    if [[ -z "$stage" ]]; then
+        stage="$(mktemp -d "${TMPDIR:-/tmp}/effect-launch-web.XXXXXX")"
+        trap 'rm -rf "$stage"' EXIT
+        just build-effect-launch-web "$stage"
+    fi
     python3 scripts/a11y/web_robot.py --check "effect-launch-{{backend}}" --site "$stage" --output {{quote(output)}}
     python3 scripts/perf/effect_launch_gate.py check-report {{quote(output)}}/report.json --rows-out {{quote(output)}}/rows.txt {{args}}
 
@@ -973,7 +984,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/native_bindings_test.py
     scripts/perf/steady_ledger_test.sh
     scripts/perf/minimal_submit_gate_test.sh
-    python3 scripts/perf/effect_launch_gate_test.py
+    python3 scripts/perf/tests/test_effect_launch_gate.py
     python3 benchmarks/compose-vs-cranpose/tests/test_surfaceflinger_report.py
     python3 benchmarks/compose-vs-cranpose/tests/test_clock_samples.py
     python3 benchmarks/compose-vs-cranpose/tests/test_run_samples.py

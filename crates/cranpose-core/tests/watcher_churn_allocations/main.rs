@@ -87,7 +87,7 @@ fn check_conditional_read_churn(label: &str, steady_readers: usize) {
     composition
         .process_invalid_scopes()
         .expect("process flag false");
-    assert_eq!(cond_count.get(), 1);
+    assert_eq!(cond_count.get(), 1, "{label}: flag false");
     assert_write(&mut composition, 0);
 
     // Re-subscribed once the flag returns to true.
@@ -96,7 +96,7 @@ fn check_conditional_read_churn(label: &str, steady_readers: usize) {
     composition
         .process_invalid_scopes()
         .expect("process flag true");
-    assert_eq!(cond_count.get(), 1);
+    assert_eq!(cond_count.get(), 1, "{label}: flag true");
     assert_write(&mut composition, 1);
 
     // Warm up through repeated compactions before measuring allocations.

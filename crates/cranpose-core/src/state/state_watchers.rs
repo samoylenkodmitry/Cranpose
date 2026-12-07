@@ -79,7 +79,8 @@ impl SlotIndex {
     }
 
     fn bucket_of(&self, id: ScopeId) -> usize {
-        (self.hasher.hash_one(id) as usize) & (self.buckets.len() - 1)
+        let mask = (self.buckets.len() - 1) as u64;
+        usize::try_from(self.hasher.hash_one(id) & mask).unwrap_or(0)
     }
 
     fn find_bucket(&self, entries: &[Option<Watcher>], id: ScopeId) -> (usize, Option<usize>) {
@@ -255,7 +256,7 @@ impl WatcherList {
         }
         self.clear_slot(scope_id, slot);
         if self.is_sparse() {
-            let _ = self.compact(CompactMode::HolesOnly);
+            let _: usize = self.compact(CompactMode::HolesOnly);
         }
         true
     }
@@ -264,7 +265,7 @@ impl WatcherList {
     #[inline(never)]
     fn finish_removed_live(&mut self, removed: usize) {
         self.live -= removed;
-        let _ = self.compact(CompactMode::HolesOnly);
+        let _: usize = self.compact(CompactMode::HolesOnly);
     }
 
     fn retain_live(&mut self, mut on_live: impl FnMut(RecomposeScope)) -> usize {

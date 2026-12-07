@@ -24,13 +24,21 @@ function chromePath() {
     return "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 }
 
-// Starts headless Chrome on a fresh profile with `flags` and connects to its page.
-// Chrome's own stderr goes to `output`/chrome.log when an output directory is given.
-export async function launchChrome(flags, output) {
+// Starts headless Chrome with `flags` and connects to its page.
+// Pass `options.profileDir` to reuse an existing user-data directory; callers that
+// pass `profileDir` own deleting it after the browser closes.
+// Chrome's own stderr goes to `output`/`options.logName` (default `chrome.log`).
+export async function launchChrome(flags, output, options = {}) {
     const chrome = chromePath();
     let port = Number(process.env.A11Y_DEBUG_PORT ?? 0);
-    const profile = mkdtempSync(join(tmpdir(), "a11y-chrome-"));
-    const browserLog = output ? openSync(join(output, "chrome.log"), "w") : null;
+    const ownProfile = !options.profileDir;
+    const profile = options.profileDir ?? mkdtempSync(join(tmpdir(), "a11y-chrome-"));
+    if (!ownProfile) {
+        // Clear any port file left by an earlier process sharing this profile.
+        rmSync(join(profile, "DevToolsActivePort"), { force: true });
+    }
+    const logName = options.logName ?? "chrome.log";
+    const browserLog = output ? openSync(join(output, logName), "w") : null;
     let browserError;
     const browser = spawn(
         chrome,
@@ -57,16 +65,32 @@ export async function launchChrome(flags, output) {
     const cdp = new Cdp();
 
     async function close() {
+        const stillRunning = () => !browserError && browser.exitCode === null && browser.signalCode === null;
+        if (stillRunning() && !ownProfile) {
+            const exited = new Promise(resolve => browser.once("exit", resolve));
+            // Graceful close lets Chromium flush HTTP, wasm, and GPU shader caches to `profile`.
+            await Promise.race([cdp.send("Browser.close").catch(() => {}), pause(3000)]);
+            await Promise.race([exited, pause(3000)]);
+        }
         cdp.close();
-        if (!browserError && browser.exitCode === null && browser.signalCode === null) {
+        if (stillRunning()) {
             const exited = new Promise(resolve => browser.once("exit", resolve));
             browser.kill();
-            await exited;
+            const timedOut = await Promise.race([
+                exited.then(() => false),
+                pause(5000).then(() => true),
+            ]);
+            if (timedOut && stillRunning()) {
+                browser.kill("SIGKILL");
+                await exited;
+            }
         }
         if (browserLog !== null) closeSync(browserLog);
-        // Chrome's helper processes can still write into the profile after
-        // the browser exits; rmSync retries the ENOTEMPTY that leaves.
-        rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        if (ownProfile) {
+            // Chrome's helper processes can still write into the profile after
+            // the browser exits; rmSync retries the ENOTEMPTY that leaves.
+            rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        }
     }
 
     try {
@@ -90,5 +114,5 @@ export async function launchChrome(flags, output) {
         await close();
         throw error;
     }
-    return { cdp, close, pid: browser.pid };
+    return { cdp, close, pid: browser.pid, profile };
 }

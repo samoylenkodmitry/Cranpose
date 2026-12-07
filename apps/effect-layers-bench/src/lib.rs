@@ -10,12 +10,13 @@ mod wgpu_shell;
 
 pub use cli::{has_flag, parse_arg, str_arg};
 pub use layout::{
-    DEFAULT_DENSITY, DEFAULT_LAYERS, DEFAULT_SHADER_VARIANTS, EffectLayersScreen, EffectLayersSpec,
-    GPU_LOGICAL_HEIGHT, GPU_LOGICAL_WIDTH, WATCH_LOGICAL_HEIGHT, WATCH_LOGICAL_WIDTH,
+    DEFAULT_DENSITY, DEFAULT_DENSITY_SCALE, DEFAULT_LAYERS, DEFAULT_SHADER_VARIANTS,
+    EffectLayersScreen, EffectLayersSpec, GPU_LOGICAL_HEIGHT, GPU_LOGICAL_WIDTH,
+    WATCH_LOGICAL_HEIGHT, WATCH_LOGICAL_WIDTH,
 };
 pub use report::{
-    FramePhase, FrameSample, LaunchMetadata, LaunchReport, LaunchTracker, MemorySummary,
-    distinct_rgba_samples, proc_status_footprint,
+    DEFAULT_SPAN_SECS, FootprintSnapshot, FramePhase, FrameSample, LaunchMetadata, LaunchReport,
+    LaunchTracker, MemorySummary, distinct_rgba_samples, elapsed_ms_u64, proc_status_footprint,
 };
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 pub use web::run_effect_launch;
