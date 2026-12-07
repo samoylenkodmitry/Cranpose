@@ -65,13 +65,15 @@ name table and the `ray-tracing` feature below and requires them.
 | `cranpose-wgpu-core-deps-wasm` | `wgpu-core-deps-wasm` |
 | `cranpose-wgpu-core-deps-windows` | `wgpu-core-deps-windows` |
 | `cranpose-wgpu-core-deps-linux-android-bsd` | `wgpu-core-deps-linux-android-bsd` |
+| `cranpose-naga` | `naga` |
+| `cranpose-wgpu-naga-bridge` | `wgpu-naga-bridge` |
 
 Every library keeps its upstream crate name (`wgpu`, `wgpu_core`,
-`wgpu_hal`, ...), so code reads the same. `wgpu-hal` and the WebGPU backend
-of `wgpu` change; `wgpu-core` is forked because each crate depends on the
-one below it by name.
-`wgpu-types`, `wgpu-sync`, `naga`, `naga-types` and `wgpu-naga-bridge` stay
-upstream. Upstream's `wgpu-hal` 31.0.1 caps `mach-dxcompiler-rs` at 0.1.4,
+`wgpu_hal`, `naga`, ...), so code reads the same. `wgpu-hal`, `naga` and the
+WebGPU backend of `wgpu` change; `wgpu-core` and `wgpu-naga-bridge` are forked
+because each crate depends on the one below it by name. Cranpose's crates
+take `naga` from the workspace's `naga` dependency, which names the fork.
+`wgpu-types`, `wgpu-sync` and `naga-types` stay upstream. Upstream's `wgpu-hal` 31.0.1 caps `mach-dxcompiler-rs` at 0.1.4,
 because 0.1.5 needs a newer MSVC toolset than Visual Studio 2022 has. The
 fork's `wgpu-hal` requires 0.1.7, the version Cranpose built with on wgpu 30.
 
@@ -659,6 +661,14 @@ reorder, hit vertex return and acceleration structure binding arrays), and
 the two encoders leave the binary; a command that reaches them fails with
 `MissingFeatures`. Cranpose builds `wgpu` without default features and
 creates no acceleration structure.
+
+### naga's SPIR-V writer formats no opcode name
+
+naga 31 checks the word count of each SPIR-V instruction it writes, and the
+check's panic message formats the opcode with `Debug`. That message was the
+one use of `spirv::Op`'s `Debug` impl, which matches each of several hundred
+opcodes to its name. The fork's message prints the opcode's number. The
+Android library of the bench app lost 33,440 bytes.
 
 ### Update the fork
 

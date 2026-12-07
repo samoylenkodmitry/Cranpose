@@ -128,8 +128,8 @@ impl Instruction {
         let word_count = self.word_count();
         assert!(
             word_count <= usize::from(u16::MAX),
-            "{:?} instruction is {word_count} words long, but SPIR-V instructions are limited to {} words",
-            self.op,
+            "opcode {} instruction is {word_count} words long, but SPIR-V instructions are limited to {} words",
+            self.op as u32,
             u16::MAX
         );
         sink.extend(Some(((word_count as u32) << 16) | self.op as u32));
