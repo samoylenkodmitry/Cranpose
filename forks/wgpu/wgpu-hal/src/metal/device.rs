@@ -2,7 +2,7 @@ use alloc::{borrow::ToOwned as _, string::ToString as _, sync::Arc, vec::Vec};
 use core::{
     mem::align_of,
     ptr::NonNull,
-    sync::atomic::{self, AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use bytemuck::TransparentWrapper;

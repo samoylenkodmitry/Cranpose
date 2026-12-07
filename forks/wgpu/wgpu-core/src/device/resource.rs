@@ -345,6 +345,7 @@ const _: () = {
         let Device {
             queue,
             zero_buffer,
+            zero_buffer_needs_clear,
             empty_bgl,
             label,
             command_allocator,
@@ -378,6 +379,7 @@ const _: () = {
         } = obj;
         _check_bound(queue);
         _check_bound(zero_buffer);
+        _check_bound(zero_buffer_needs_clear);
         _check_bound(empty_bgl);
         _check_bound(label);
         _check_bound(command_allocator);
@@ -511,7 +513,8 @@ impl Device {
                 memory_flags: hal::MemoryFlags::empty(),
             })
         }
-        .map_err(|e| self.handle_hal_error_with_nonfatal_oom(e))?;
+        .map_err(|e| self.handle_hal_error_with_nonfatal_oom(e))?
+        .0;
         if let Err(duplicate) = self.zero_buffer.set(buffer) {
             unsafe { self.raw.destroy_buffer(duplicate) };
         }

@@ -468,7 +468,6 @@ impl crate::Surface for super::Surface {
             // before the window is shown, or right after, while AppKit hasn't updated the
             // occlusion state yet.
             use objc2::rc::Retained;
-            use wgpu_sync::atomic;
 
             // The CAMetalLayer is typically a sublayer; find the hosting window
             // and skip acquisition while it is occluded.

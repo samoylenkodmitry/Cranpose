@@ -173,8 +173,8 @@ impl Queue {
         // A kept image (see `Surface::keep_presented_images`) that no
         // submission used is already in PRESENT, but a submission must still
         // wait for its acquisition before it is presented.
-        let awaits_acquire = match texture.inner.get(&submission.snatch_guard).maybe_valid() {
-            Some(TextureInner::Surface { raw }) => raw.awaits_acquire(),
+        let awaits_acquire = match texture.try_inner(&submission.snatch_guard) {
+            Ok(TextureInner::Surface { raw }) => raw.awaits_acquire(),
             _ => false,
         };
         // Non-Apple backends emit transition barriers into `pending` whenever
@@ -1190,6 +1190,9 @@ impl Queue {
             log::trace!("Ignoring write_texture of size 0");
             return Ok(());
         }
+
+        let mut pending_writes = self.pending_writes.lock();
+        let encoder = pending_writes.activate();
 
         // If the copy does not fully cover the layers, we need to initialize to
         // zero *first* as we don't keep track of partial texture layer inits.
