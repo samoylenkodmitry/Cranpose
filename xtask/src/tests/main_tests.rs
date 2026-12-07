@@ -1221,6 +1221,26 @@ fn versions_fail_when_isolated_lock_version_diverges() {
 }
 
 #[test]
+fn versions_pass_when_a_published_fork_depends_on_a_fork_renamed_since() {
+    let root = unique_temp_dir();
+    write_aligned_versions_fixture(&root);
+    let lock = format!(
+        "version = 4\n\n\
+         [[package]]\nname = \"cranpose\"\nversion = \"{FIXTURE_VERSION}\"\n\
+         source = \"{CRATES_IO_SOURCE}\"\nchecksum = \"deadbeef\"\n\
+         dependencies = [\"cranpose-wgpu\"]\n\n\
+         [[package]]\nname = \"cranpose-wgpu\"\nversion = \"30.0.1\"\n\
+         source = \"{CRATES_IO_SOURCE}\"\nchecksum = \"deadbeef\"\n\
+         dependencies = [\"cranpose-wgpu-core-deps-retired 30.0.1\"]\n\n\
+         [[package]]\nname = \"cranpose-wgpu-core-deps-retired\"\nversion = \"30.0.1\"\n\
+         source = \"{CRATES_IO_SOURCE}\"\nchecksum = \"deadbeef\"\n"
+    );
+    fs::write(root.join("apps/isolated-demo/Cargo.lock"), lock).expect("write isolated-demo lock");
+
+    check_versions_at(&root).expect("a fork's dependency is a fork, whatever its name");
+}
+
+#[test]
 fn dependency_version_reads_bare_strings_and_inline_tables() {
     let bare: toml::Value = toml::from_str("v = \"1.2.3\"").expect("parse bare string");
     let table: toml::Value =

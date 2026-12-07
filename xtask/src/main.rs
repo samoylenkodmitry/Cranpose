@@ -18,7 +18,7 @@ use regex::{Captures, Regex};
 
 use crate::{
     duplicate_debt::{DuplicateDebt, ALL_FEATURES_EXTRA_DUPLICATE_DEBT, WORKSPACE_DUPLICATE_DEBT},
-    forked_crates::FORKED_CRATES,
+    forked_crates::{published_release_crates, FORKED_CRATES},
 };
 
 fn main() -> ExitCode {
@@ -2049,7 +2049,7 @@ fn check_published_lock(
     failures: &mut Vec<String>,
 ) -> Result<(), String> {
     let lockfile = load_toml(path)?;
-    let packages = lock_packages(&lockfile, is_release_crate);
+    let packages = lock_packages(&lockfile, published_release_crates(&lockfile));
     if packages.is_empty() {
         failures.push(format!("{relative} locks no cranpose packages"));
         return Ok(());
