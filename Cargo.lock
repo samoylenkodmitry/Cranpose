@@ -1824,7 +1824,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu"
-version = "30.0.43"
+version = "30.0.42"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
@@ -1852,7 +1852,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core"
-version = "30.0.39"
+version = "30.0.38"
 dependencies = [
  "arrayvec",
  "bit-set 0.10.0",
