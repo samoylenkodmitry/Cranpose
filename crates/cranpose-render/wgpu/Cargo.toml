@@ -54,7 +54,7 @@ log = "0.4"
 naga = { version = "31.0.1", features = ["wgsl-in"] }
 thiserror = "2.0.21"
 web-time = { workspace = true }
-smallvec = "1.16.5"
+smallvec = "1.16.6"
 
 # Every target takes Cranpose's fork of wgpu (`wgpu` in the workspace,
 # forks/README.md), whose library is also `wgpu`, with its backends.
