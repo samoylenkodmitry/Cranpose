@@ -853,6 +853,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     scripts/wait_until_quiet_test.sh
     scripts/dev/target_gc_test.sh
     scripts/dev/worktree_done_test.sh
+    scripts/dev/stale_worktrees_test.sh
     python3 scripts/dev/move_inline_tests_test.py
     scripts/ci/commit_msg_hook_test.sh
     {{benchmark_python}} scripts/android_benchmark_test.py
@@ -1559,6 +1560,7 @@ perf-heap *args:
 # well, their primary checkouts protected like this one's.
 projects_dir := `cd "$(git rev-parse --path-format=absolute --git-common-dir)/../.." && pwd -P`
 gc_roots := "--root " + quote(projects_dir) + " --root \"${XDG_CACHE_HOME:-$HOME/.cache}/cranpose/benchmarks\""
+worktree_roots := "--root " + quote(projects_dir) + " --root \"$HOME\""
 
 # Scores what the code rules of AGENTS.md change in an agent's code: each case
 # in scripts/rule-evals/evals runs with and without the rules as a skill, and
@@ -1569,14 +1571,18 @@ rule-evals *args:
     claude plugin eval scripts/rule-evals --trust-plugin --ablation with-without --allow-tools Bash Write Edit {{args}}
 
 # The sweep covers cargo target dirs and Gradle build dirs of the worktrees
-# here and beside this checkout.
+# here and beside this checkout, and the linked worktrees of every repository
+# beside this checkout or in the home directory idle for a day.
 # Report what the sweep would reclaim. Removes nothing.
 gc:
+    python3 scripts/dev/stale_worktrees.py {{worktree_roots}}
     scripts/dev/target_gc.sh {{gc_roots}}
 
 # It also drops the registrations of worktrees whose directories are gone.
-# Reclaim least-recently-built build output to the free-space target.
+# Idle worktrees go first, their work salvaged (see stale_worktrees.py).
+# Reclaim idle worktrees, then least-recently-built build output to the free-space target.
 gc-apply:
+    python3 scripts/dev/stale_worktrees.py --apply {{worktree_roots}}
     scripts/dev/target_gc.sh --apply {{gc_roots}}
 
 # Current free space and the build output behind it.

@@ -26,30 +26,45 @@
 # Then `git worktree remove` deletes the directory and its registration, and
 # the local branch is deleted too when a remote holds its tip. Nothing outside
 # the worktree is touched. `--dry-run` reports the decision and removes nothing.
+#
+# `--salvage DIR` keeps what rules 4 and 5 protect instead of refusing, for a
+# worktree its owner has left: DIR/<name>-<time>/ gets HEAD, the status, a
+# binary patch of tracked changes and a bundle of the commits no remote holds,
+# and the repository keeps the changes in its stash and the commits under
+# refs/salvage/<name>-<time>. Rules 1 to 3 still refuse.
 set -euo pipefail
 
 readonly CACHEDIR_SIGNATURE='Signature: 8a477f597d28d172789f06886806bc55'
 
 usage() {
     cat <<'USAGE'
-usage: worktree_done.sh [--dry-run] [--no-fetch] <worktree-path>
+usage: worktree_done.sh [--dry-run] [--no-fetch] [--salvage DIR] <worktree-path>
 
 Removes a linked git worktree whose work is committed and on a remote, and
 its local branch when a remote holds it. Refuses, and says why, otherwise.
 
-  --dry-run   Report what would happen; remove nothing.
-  --no-fetch  Judge "on a remote" by the remote-tracking refs as they are,
-              without fetching first.
+  --dry-run      Report what would happen; remove nothing.
+  --no-fetch     Judge "on a remote" by the remote-tracking refs as they are,
+                 without fetching first.
+  --salvage DIR  Save uncommitted work and commits on no remote under DIR, in
+                 the stash and under refs/salvage/, then remove.
 USAGE
 }
 
+# A caller's environment must not point git at another repository (a hook's
+# GIT_DIR) or change what counts as work (GIT_CONFIG_* overrides).
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
+
 dry_run=0
 fetch=1
+salvage=""
 path=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) dry_run=1 ;;
         --no-fetch) fetch=0 ;;
+        --salvage) salvage="${2:?--salvage needs a directory}"; shift ;;
         -h|--help) usage; exit 0 ;;
         -*) echo "worktree_done.sh: unknown option '$1'" >&2; usage >&2; exit 2 ;;
         *)
@@ -92,11 +107,25 @@ if git -C "$path" worktree list --porcelain | awk -v wt="$path" '
 fi
 
 # 3. A process in it: its command line names the worktree, or its working
-#    directory is inside it. This script's own process group is skipped, since
-#    its git and ps calls carry the path.
+#    directory is inside it. This script and the processes below it are
+#    skipped, since its git and ps calls carry the path; another process of
+#    the caller's group is not.
+own_processes() {
+    ps -A -o pid=,ppid= 2>/dev/null | awk -v root=$$ '
+        { parent[$1] = $2 }
+        END {
+            print root
+            for (pid in parent) {
+                p = parent[pid]
+                for (hops = 0; p != "" && p > 1 && hops < 64; hops++) {
+                    if (p == root) { print pid; break }
+                    p = parent[p]
+                }
+            }
+        }'
+}
 live_process() {
-    local pids pid pgid mine cwd named
-    mine="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')"
+    local pids pid mine cwd named
     # The path as a whole name: a sibling whose name extends it, such as
     # `<path>-web`, names another worktree.
     named="$(printf '%s' "$path" | sed 's/[][\.*^$+?(){}|]/\\&/g')"'($|[/[:space:]"'"'"'])'
@@ -106,12 +135,11 @@ live_process() {
             /^p/ { pid = substr($0, 2) }
             /^n/ { dir = substr($0, 2); if (dir == wt || index(dir, wt "/") == 1) print pid }')"
     fi
+    mine=" $(own_processes | tr '\n' ' ') "
     for pid in $pids; do
-        [ "$pid" = "$$" ] && continue
-        pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')"
-        [ -n "$pgid" ] || continue
-        [ "$pgid" = "$mine" ] && continue
+        case "$mine" in *" $pid "*) continue ;; esac
         cwd="$(ps -o command= -p "$pid" 2>/dev/null | cut -c1-80)"
+        [ -n "$cwd" ] || continue
         echo "$pid $cwd"
         return 0
     done
@@ -126,17 +154,56 @@ fi
 is_cargo_cache() {
     [ -f "$1/CACHEDIR.TAG" ] && grep -qF "$CACHEDIR_SIGNATURE" "$1/CACHEDIR.TAG" 2>/dev/null
 }
-dirty=""
-while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    status="${line:0:2}"
-    entry="${line:3}"
-    if [ "$status" = "??" ] && is_cargo_cache "$path/${entry%/}"; then
-        continue
+# Sets `dirty` to the status lines of uncommitted work and `caches` to
+# pathspecs that exclude the cargo caches. --no-optional-locks: a status would
+# rewrite the index, the clock stale_worktrees.py reads a worktree's last use
+# from.
+scan_dirty() {
+    local line status entry
+    dirty=""
+    caches=()
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        status="${line:0:2}"
+        entry="${line:3}"
+        if [ "$status" = "??" ] && is_cargo_cache "$path/${entry%/}"; then
+            caches+=(":(exclude)$entry")
+            continue
+        fi
+        dirty+="  $line"$'\n'
+    done < <(git --no-optional-locks -C "$path" status --porcelain=v1 --untracked-files=normal \
+        --ignore-submodules=none)
+}
+scan_dirty
+# The process id keeps two salvages of same-named worktrees in one second apart.
+slot="$salvage/$(basename "$path")-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+make_slot() {
+    mkdir -p "$salvage"
+    [ -d "$slot" ] || mkdir "$slot"
+}
+if [ -n "$dirty" ]; then
+    [ -n "$salvage" ] || refuse "it has uncommitted work:"$'\n'"$dirty"
+    # A stash does not reach into a submodule, so its changes would be lost.
+    submodules="$(git -C "$path" ls-files --stage | awk '$1 == "160000" { print $4 }')"
+    while IFS= read -r line; do
+        entry="${line:5}"
+        [ -z "$submodules" ] || ! printf '%s\n' "$submodules" | grep -qxF -- "$entry" \
+            || refuse "submodule $entry has changes a salvage cannot keep"
+    done <<< "$dirty"
+    if [ "$dry_run" -eq 1 ]; then
+        echo "would save the uncommitted work in $slot and the stash"
+    else
+        make_slot
+        git -C "$path" rev-parse HEAD > "$slot/HEAD"
+        printf '%s' "$dirty" > "$slot/status.txt"
+        git -C "$path" diff --binary HEAD > "$slot/tracked.patch"
+        git -C "$path" stash push --quiet --include-untracked \
+            -m "salvage $(basename "$slot")" -- . ${caches[@]+"${caches[@]}"}
+        scan_dirty
+        [ -z "$dirty" ] || refuse "the stash left work behind:"$'\n'"$dirty"
+        echo "saved the uncommitted work in $slot and the stash \"salvage $(basename "$slot")\""
     fi
-    dirty+="  $line"$'\n'
-done < <(git -C "$path" status --porcelain=v1 --untracked-files=normal)
-[ -z "$dirty" ] || refuse "it has uncommitted work:"$'\n'"$dirty"
+fi
 
 # 5. Every commit on a remote. Pushes made by URL leave the remote-tracking
 #    refs stale, so fetch first unless told not to.
@@ -155,7 +222,44 @@ remote_ref_holding() {
         | awk '!/\/HEAD$/ && !found { sub(/^refs\/remotes\//, ""); print; found = 1 }'
 }
 held_by="$(remote_ref_holding "$path" "$head")"
-[ -n "$held_by" ] || refuse "commit $(git -C "$path" rev-parse --short HEAD) is on no remote; push it first"
+if [ -z "$held_by" ]; then
+    [ -n "$salvage" ] || refuse "commit $(git -C "$path" rev-parse --short HEAD) is on no remote; push it first"
+    held_by="refs/salvage/$(basename "$slot")"
+    if [ "$dry_run" -eq 1 ]; then
+        echo "would keep commit $(git -C "$path" rev-parse --short HEAD) under $held_by and in $slot/commits.bundle"
+    else
+        make_slot
+        git -C "$path" rev-parse HEAD > "$slot/HEAD"
+        git -C "$path" bundle create --quiet "$slot/commits.bundle" HEAD --not --remotes
+        git -C "$path" update-ref "$held_by" "$head"
+        echo "kept commit $(git -C "$path" rev-parse --short HEAD) under $held_by and in $slot/commits.bundle"
+    fi
+fi
+
+# With --salvage, ignored files go too: the repository's rules ignore build
+# output, but also notes and recordings (review.md, raw clips) and whatever a
+# global excludes file hides. Build and cache directories and nested agent
+# worktrees stay out of the tarball.
+if [ -n "$salvage" ]; then
+    ignored=()
+    while IFS= read -r -d '' entry; do
+        case "$(basename "${entry%/}")" in
+            target|build|.gradle|.kotlin|.cxx|node_modules|__pycache__|.claude|.idea|.vscode|.DS_Store)
+                continue ;;
+        esac
+        [ -d "$path/$entry" ] && is_cargo_cache "$path/${entry%/}" && continue
+        ignored+=("$entry")
+    done < <(git -C "$path" ls-files -z --others --ignored --exclude-standard --directory)
+    if [ "${#ignored[@]}" -gt 0 ]; then
+        if [ "$dry_run" -eq 1 ]; then
+            echo "would save ${#ignored[@]} ignored entries in $slot/ignored.tar.gz"
+        else
+            make_slot
+            tar -czf "$slot/ignored.tar.gz" -C "$path" -- "${ignored[@]}"
+            echo "saved ${#ignored[@]} ignored entries in $slot/ignored.tar.gz"
+        fi
+    fi
+fi
 
 branch="$(git -C "$path" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
 repo="$(dirname "$common_dir")"

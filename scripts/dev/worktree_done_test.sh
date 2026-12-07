@@ -154,5 +154,96 @@ check "a worktree whose commit many remote branches hold is removed" \
     "$(status_of "$DONE" "$wt")" "0"
 check "the widely held worktree is gone" "$(present "$wt")" "gone"
 
+echo "worktree_done.sh --salvage"
+salvage="$root/salvage"
+stashes() { git -C "$main" stash list | grep -c "salvage $1-" || true; }
+
+wt="$(new_worktree left-dirty)"
+echo change >> "$wt/seed.txt"
+echo notes > "$wt/notes.txt"
+mkdir -p "$wt/target-extra/debug"
+printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$wt/target-extra/CACHEDIR.TAG"
+check "a dry salvage succeeds" "$(status_of "$DONE" --dry-run --salvage "$salvage" "$wt")" "0"
+check "a dry salvage removes and stashes nothing" "$(present "$wt")/$(stashes left-dirty)" "present/0"
+check "uncommitted work is salvaged" "$(status_of "$DONE" --salvage "$salvage" "$wt")" "0"
+check "the salvaged worktree is gone" "$(present "$wt")" "gone"
+check "its changes are in one stash entry" "$(stashes left-dirty)" "1"
+check "the stash holds the modified and the untracked file, not the cargo cache" \
+    "$(git -C "$main" stash show --include-untracked --name-only stash@{0} | sort | tr '\n' ' ')" "notes.txt seed.txt "
+check "the patch of tracked changes is saved" \
+    "$(grep -c '^+change$' "$salvage"/left-dirty-*/tracked.patch)" "1"
+
+wt="$(new_worktree left-unpushed)"
+echo more > "$wt/more.txt"
+git -C "$wt" add more.txt
+git -C "$wt" commit -qm "local only"
+kept="$(git -C "$wt" rev-parse HEAD)"
+git -C "$wt" checkout -q --detach
+check "a commit on no remote is salvaged" "$(status_of "$DONE" --salvage "$salvage" "$wt")" "0"
+check "the worktree with the salvaged commit is gone" "$(present "$wt")" "gone"
+check "a salvage ref holds the commit" \
+    "$(git -C "$main" for-each-ref --format='%(objectname)' 'refs/salvage/left-unpushed-*')" "$kept"
+check "the bundle holds the commit" \
+    "$(git -C "$main" bundle list-heads "$salvage"/left-unpushed-*/commits.bundle | cut -d' ' -f1)" "$kept"
+
+mkdir -p "$main/.git/info"
+printf 'review.md\nbuild/\n' >> "$main/.git/info/exclude"
+wt="$(new_worktree left-ignored)"
+echo findings > "$wt/review.md"
+mkdir -p "$wt/build"
+echo output > "$wt/build/out.bin"
+check "a clean worktree with ignored notes is salvaged" "$(status_of "$DONE" --salvage "$salvage" "$wt")" "0"
+check "the tarball holds the ignored notes and no build directory" \
+    "$(tar -tzf "$salvage"/left-ignored-*/ignored.tar.gz | tr '\n' ' ')" "review.md "
+
+wt="$(new_worktree same-group)"
+# No job control: the sleeper shares this shell's process group, as a build an
+# agent starts from the shell that later calls the script would.
+(cd "$wt" && exec sleep 30) &
+sleeper=$!
+sleep 1
+check "a process of the caller's own group still blocks removal" \
+    "$(status_of "$DONE" --salvage "$salvage" "$wt")" "1"
+kill "$sleeper" 2>/dev/null || true
+wait "$sleeper" 2>/dev/null || true
+sleeper=""
+
+mkdir -p "$root/a" "$root/b"
+git -C "$main" worktree add -q -b twin-a "$root/a/twin"
+git -C "$main" worktree add -q -b twin-b "$root/b/twin"
+echo a >> "$root/a/twin/seed.txt"
+echo b >> "$root/b/twin/seed.txt"
+"$DONE" --salvage "$salvage" "$root/a/twin" >/dev/null 2>&1
+"$DONE" --salvage "$salvage" "$root/b/twin" >/dev/null 2>&1
+check "same-named worktrees salvaged in one second keep separate patches" \
+    "$(cat "$salvage"/twin-*/tracked.patch | grep -c '^+[ab]$')" "2"
+
+sub="$root/sub-origin"
+git init -q -b main "$sub"
+git -C "$sub" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q --allow-empty -m sub
+git -C "$main" -c protocol.file.allow=always submodule add -q "$sub" lib >/dev/null 2>&1
+git -C "$main" commit -qm "add lib"
+git -C "$main" push -q origin main
+wt="$(new_worktree left-submodule)"
+git -C "$wt" -c protocol.file.allow=always submodule update -q --init >/dev/null 2>&1
+git -C "$wt/lib" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q --allow-empty -m inside
+check "salvage refuses a worktree whose submodule changed" \
+    "$(status_of "$DONE" --salvage "$salvage" "$wt")" "1"
+check "the worktree with the changed submodule survives" "$(present "$wt")" "present"
+
+wt="$(new_worktree left-busy)"
+echo change >> "$wt/seed.txt"
+set -m
+(cd "$wt" && exec sleep 30) &
+sleeper=$!
+set +m
+sleep 1
+check "salvage still refuses a worktree a live process uses" \
+    "$(status_of "$DONE" --salvage "$salvage" "$wt")" "1"
+check "nothing of the busy worktree is stashed" "$(stashes left-busy)" "0"
+kill "$sleeper" 2>/dev/null || true
+wait "$sleeper" 2>/dev/null || true
+sleeper=""
+
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]
