@@ -86,18 +86,19 @@ impl<T> Pending<T> {
 }
 
 impl<T: CompilerSend + CompilerSync + 'static> LazyGpuResource<T> {
-    /// Queues the creation on `lane` of the background compiler.
+    // Queues the creation on `lane` of the background compiler and returns the
+    // queue epoch assigned under the compiler's queue lock.
     pub(crate) fn queue(
         &self,
         compiler: &PipelineCompiler,
         lane: CompileLane,
         backend: wgpu::Backend,
         create: impl FnOnce() -> T + CompilerSend + 'static,
-    ) {
+    ) -> u64 {
         let resource = self.clone();
         compiler.enqueue(lane, move || {
             resource.get_or_init(backend, create);
-        });
+        })
     }
 }
 

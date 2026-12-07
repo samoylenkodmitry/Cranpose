@@ -121,7 +121,8 @@ fn caching_renderer() -> Option<support::LockedRenderer> {
     Some(renderer)
 }
 
-// A white square that fills a 16 by 16 frame.
+// A white square inset inside a 16 by 16 frame so full-pane clear folding does
+// not skip compiling the rect pipeline that cache lifecycle tests persist.
 fn white_square() -> LayerNode {
     support::layer_node(
         None,
@@ -130,10 +131,10 @@ fn white_square() -> LayerNode {
         vec![support::draw_node(
             DrawPrimitive::Rect {
                 rect: Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 16.0,
-                    height: 16.0,
+                    x: 2.0,
+                    y: 2.0,
+                    width: 12.0,
+                    height: 12.0,
                 },
                 brush: Brush::solid(Color::WHITE),
                 stroke: None,
@@ -864,7 +865,20 @@ fn a_relaunch_draws_cached_glass_with_its_own_pipelines() {
                 stats.shader_pipeline_fallback_draws, 0,
                 "a cached glass draws with its own pipelines"
             );
-            assert_eq!(stats.placeholder_draws, 0);
+            assert_eq!(
+                stats.shader_specialized_draws, 2,
+                "both cached glass panes draw with their own specialized pipelines"
+            );
+            wait_for_warm_ups();
+            support::capture_graph(relaunch, &page(), FRAME_WIDTH, FRAME_HEIGHT);
+            let settled = relaunch
+                .last_frame_stats()
+                .expect("settled glass statistics");
+            assert_eq!(settled.shader_pipeline_fallback_draws, 0);
+            assert_eq!(
+                settled.placeholder_draws, 0,
+                "unexpected placeholder: {settled:?}"
+            );
         },
     );
 }
@@ -1393,6 +1407,37 @@ fn warm_up_grid_shader() -> cranpose_ui_graphics::RuntimeShader {
     shader
 }
 
+fn translucent_square() -> LayerNode {
+    support::page_graph(
+        16,
+        16,
+        vec![RenderNode::Layer(Box::new(
+            shared_test_support::layer_node(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 16.0,
+                    height: 16.0,
+                },
+                ProjectiveTransform::identity(),
+                cranpose_ui_graphics::GraphicsLayer {
+                    alpha: 0.5,
+                    ..cranpose_ui_graphics::GraphicsLayer::default()
+                },
+                vec![support::solid_rect(
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 16.0,
+                        height: 16.0,
+                    },
+                    Color::WHITE,
+                )],
+            ),
+        ))],
+    )
+}
+
 // Preparing requested shader warm-ups without drawing any frame (as Android's
 // `MY_PACKAGE_REPLACED` receiver does) persists those shader records alongside
 // the compiled pipeline cache, so a later launch trusts them and renders an
@@ -1463,7 +1508,7 @@ fn prepared_shader_warm_ups_persist_records_and_fill_offscreen_grid_on_frame_zer
                     span: Duration::from_millis(200),
                     idle_bytes: 48 * 1024 * 1024,
                 }));
-                support::capture_graph_settled(&mut relaunch, &white_square(), 16, 16);
+                support::capture_graph_settled(&mut relaunch, &translucent_square(), 16, 16);
                 wait_for_warm_ups();
                 let frame = support::capture_graph(&mut relaunch, &page, 96, 96);
                 let stats = relaunch.last_frame_stats().expect("frame statistics");

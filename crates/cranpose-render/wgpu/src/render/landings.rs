@@ -127,11 +127,14 @@ impl GpuRenderer {
     /// a renderer that prepares an app's pipelines without drawing.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn prepare_recorded(&mut self) -> bool {
+        let batch_guard = self.pipelines.compiler.enter_frame();
         self.effect_renderer.warm_after_first_frame();
         if let Some(records) = self.pipelines.recent_after_update.take() {
             self.warm_recent(&records);
         }
         self.warm_requested_shaders();
+        drop(batch_guard);
+        let _: bool = self.pipelines.compiler.start_pending_off_frame();
         self.pipelines.compiling()
     }
 

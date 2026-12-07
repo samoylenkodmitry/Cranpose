@@ -14,7 +14,7 @@ use cranpose_ui_graphics::{
 
 use crate::{
     lazy_resource::LazyGpuResource,
-    pipeline_compiler::{CompileLane, PipelineCompiler},
+    pipeline_compiler::{CompileLane, PipelineCompiler, QueueState},
     pipeline_records::ShaderPipelineRecord,
 };
 
@@ -34,36 +34,6 @@ pub(crate) enum ShaderPipelineFit {
     Specialized,
     General,
     Fallback,
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct PipelineKey {
-    source: u64,
-    overrides: u64,
-    forced: u64,
-}
-
-/// A pipeline as a record names it: its source and overrides.
-#[cfg(not(target_arch = "wasm32"))]
-type PipelineIdentity = (u64, u64);
-
-impl PipelineKey {
-    #[cfg(not(target_arch = "wasm32"))]
-    fn identity(self) -> PipelineIdentity {
-        (self.source, self.overrides)
-    }
-
-    /// The key of every material's pipeline for this source.
-    fn general(self) -> Self {
-        Self {
-            overrides: 0,
-            ..self
-        }
-    }
-
-    fn is_general(self) -> bool {
-        self == self.general()
-    }
 }
 
 struct ShaderSource {
@@ -227,10 +197,7 @@ pub(crate) struct ShaderPipelineCache {
     compiler: PipelineCompiler,
     sources: FxHashMap<u64, ShaderSource>,
     precompiled_modules: FxHashMap<u64, LazyGpuResource<Option<wgpu::ShaderModule>>>,
-    pipelines: FxHashMap<PipelineKey, LazyGpuResource<Option<wgpu::RenderPipeline>>>,
-    /// Pipelines a frame has asked for, queued on the demanded lane even
-    /// when a warm-up of theirs already waits on the other.
-    demanded: FxHashSet<PipelineKey>,
+    pipelines: FxHashMap<PipelineKey, PipelineSlot>,
     forced: Vec<&'static str>,
     forced_hash: u64,
     // The sources whose module a job or a draw asked for since their module
@@ -281,7 +248,6 @@ impl ShaderPipelineCache {
             sources: FxHashMap::default(),
             precompiled_modules: FxHashMap::default(),
             pipelines: FxHashMap::default(),
-            demanded: FxHashSet::default(),
             forced: Vec::new(),
             forced_hash: 0,
             modules_out: Vec::new(),
@@ -457,15 +423,17 @@ impl ShaderPipelineCache {
     fn slot(&mut self, key: PipelineKey) -> LazyGpuResource<Option<wgpu::RenderPipeline>> {
         self.pipelines
             .entry(key)
-            .or_insert_with(|| LazyGpuResource::new("runtime-shader"))
+            .or_insert_with(PipelineSlot::new)
+            .resource
             .clone()
     }
 
+    fn queued_epoch(&self, key: PipelineKey) -> u64 {
+        self.pipelines.get(&key).map_or(0, |slot| slot.queued_epoch)
+    }
+
     fn ready(&self, key: PipelineKey) -> bool {
-        self.pipelines.get(&key).is_some_and(|slot| {
-            slot.get()
-                .is_some_and(|built| built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
-        })
+        self.pipelines.get(&key).is_some_and(PipelineSlot::is_ready)
     }
 
     fn request(
@@ -475,9 +443,7 @@ impl ShaderPipelineCache {
         key: PipelineKey,
         lane: CompileLane,
     ) {
-        let queued = self.pipelines.contains_key(&key);
-        let first_demand = lane == CompileLane::Demanded && self.demanded.insert(key);
-        if queued && !first_demand {
+        if !PipelineSlot::should_queue(&self.compiler, self.pipelines.get(&key), lane) {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -492,8 +458,11 @@ impl ShaderPipelineCache {
         if lane == CompileLane::WarmUp && key.forced == 0 {
             job.warm_recorder = Some(self.recorder.clone());
         }
-        self.slot(key)
+        let slot = self.pipelines.entry(key).or_insert_with(PipelineSlot::new);
+        let assigned = slot
+            .resource
             .queue(&self.compiler, lane, self.factory.backend, || job.build());
+        slot.mark_queued(assigned, lane);
     }
 
     // On WebGPU, makes a warm-up's shader module in the page's idle periods
@@ -548,20 +517,23 @@ impl ShaderPipelineCache {
             self.build_now(shader, specialization, build, stand_in);
         }
         self.pipelines[&build]
+            .resource
             .get()
             .and_then(Option::as_ref)
             .map(|pipeline| (pipeline, fit))
     }
 
-    // Whether drawing `shader` now finds a built or driver-cached pipeline
-    // without queueing a new background compile.
+    fn is_ready_without_queueing_state(&self, key: PipelineKey) -> bool {
+        self.compiler.queue_state(self.queued_epoch(key)) == QueueState::BuildInline
+    }
+
     pub(crate) fn is_ready_without_queueing(
         &self,
         shader: &RuntimeShader,
         specialization: DrawSpecialization<'_>,
     ) -> bool {
         let key = self.key(shader, specialization);
-        if !self.compiler.is_active() {
+        if self.is_ready_without_queueing_state(key) {
             #[cfg(target_arch = "wasm32")]
             if self.factory.backend == wgpu::Backend::BrowserWebGpu {
                 return self.ready(key);
@@ -592,14 +564,16 @@ impl ShaderPipelineCache {
             return false;
         }
         let key = self.key(shader, specialization);
-        if self.pipelines.contains_key(&key) {
+        if self.compiler.is_in_flight(self.queued_epoch(key)) {
             return true;
         }
         if specialization.exact()
             && key != key.general()
             && let Some(index) = self.stand_in_for(key, specialization)
         {
-            return self.pipelines.contains_key(&self.stand_ins[index].key);
+            return self
+                .compiler
+                .is_in_flight(self.queued_epoch(self.stand_ins[index].key));
         }
         false
     }
@@ -617,25 +591,30 @@ impl ShaderPipelineCache {
             cache
                 .pipelines
                 .get(&key)
-                .map_or_else(PendingPipeline::any_landing, PendingPipeline::optional)
+                .map_or_else(PendingPipeline::any_landing, |slot| {
+                    PendingPipeline::optional(&slot.resource)
+                })
         };
-        if !self.compiler.is_active() {
+        let key = self.key(shader, specialization);
+        if let Some(slot) = self.pipelines.get(&key)
+            && let Some(built) = slot.resource.get()
+        {
+            return (!built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
+                .then(|| PendingPipeline::optional(&slot.resource));
+        }
+        if self.is_ready_without_queueing_state(key) {
             #[cfg(target_arch = "wasm32")]
             if self.factory.backend == wgpu::Backend::BrowserWebGpu {
-                let key = self.key(shader, specialization);
-                if !self.pipelines.get(&key).is_some_and(|s| s.get().is_some()) {
+                if !self
+                    .pipelines
+                    .get(&key)
+                    .is_some_and(|s| s.resource.get().is_some())
+                {
                     self.build_now(shader, specialization, key, None);
                 }
                 return (!self.ready(key)).then(|| pending_for(self, key));
             }
             return None;
-        }
-        let key = self.key(shader, specialization);
-        if let Some(slot) = self.pipelines.get(&key)
-            && let Some(built) = slot.get()
-        {
-            return (!built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
-                .then(|| PendingPipeline::optional(slot));
         }
         if self.cached_or_prebuilt(shader, key) {
             return None;
@@ -722,7 +701,7 @@ impl ShaderPipelineCache {
         // compile from nothing.
         if self.ready(key)
             || key == key.general()
-            || !self.compiler.is_active()
+            || self.is_ready_without_queueing_state(key)
             || !specialization.exact()
             || self.cached_or_prebuilt(shader, key)
         {
@@ -950,17 +929,30 @@ impl ShaderPipelineCache {
         constants: Vec<(&'static str, f64)>,
         warm_recorder: Option<crate::pipeline_recorder::PipelineRecorder>,
     ) {
-        if self.pipelines.contains_key(&key) {
+        if self
+            .pipelines
+            .get(&key)
+            .is_some_and(|s| s.resource.get().is_some())
+        {
+            return;
+        }
+        if !PipelineSlot::should_queue(
+            &self.compiler,
+            self.pipelines.get(&key),
+            CompileLane::WarmUp,
+        ) {
             return;
         }
         let mut job = self.source_job(key, constants);
         job.warm_recorder = warm_recorder;
-        self.slot(key).queue(
+        let slot = self.pipelines.entry(key).or_insert_with(PipelineSlot::new);
+        let assigned = slot.resource.queue(
             &self.compiler,
             CompileLane::WarmUp,
             self.factory.backend,
             || job.build(),
         );
+        slot.mark_queued(assigned, CompileLane::WarmUp);
     }
 
     fn stand_in_for(
@@ -984,7 +976,11 @@ struct StandIn {
     constants: Vec<(&'static str, f64)>,
 }
 
+mod slot;
 mod validation;
+#[cfg(not(target_arch = "wasm32"))]
+use slot::PipelineIdentity;
+use slot::{PipelineKey, PipelineSlot};
 #[cfg(test)]
 use validation::validate_runtime_shader_source;
 pub(crate) use validation::{

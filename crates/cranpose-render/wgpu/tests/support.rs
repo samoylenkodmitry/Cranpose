@@ -1180,6 +1180,24 @@ pub(crate) fn settle<T>(mut frame: impl FnMut() -> (RenderStatsSnapshot, T)) -> 
     }
 }
 
+pub(crate) fn prime_mesh_fallback(renderer: &mut LockedRenderer, size: u32) {
+    let primer = page_graph(
+        size,
+        size,
+        vec![solid_rect(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 4.0,
+                height: 4.0,
+            },
+            Color::BLACK,
+        )],
+    );
+    capture_graph_settled(renderer, &primer, size, size);
+    wait_for_background_compiler_idle();
+}
+
 pub(crate) fn capture_graph_settled(
     renderer: &mut LockedRenderer,
     graph: &LayerNode,
@@ -1950,4 +1968,47 @@ pub(crate) mod bar_scene {
         width: 120.0,
         height: 48.0,
     };
+}
+
+// Re-runs `test_name` in a fresh child process unless already isolated.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(
+    dead_code,
+    reason = "used by empty-launch and warm-up tests in the shared integration binary"
+)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "subprocess isolation reads an internal sentinel env var"
+)]
+pub(crate) fn run_isolated_test(test_name: &str) -> bool {
+    const SENTINEL: &str = "CRANPOSE_ISOLATED_EMPTY_LAUNCH";
+    if std::env::var_os(SENTINEL).is_some() {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", test_name, "--nocapture"])
+        .env(SENTINEL, "1")
+        .output()
+        .expect("spawn isolated test");
+    assert!(
+        output.status.success(),
+        "{test_name} failed in isolated process:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
+// Re-runs `test_name` in a fresh child process when an earlier test in this
+// binary registered process-global `request_shader_warm_ups` entries.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(
+    dead_code,
+    reason = "used by empty-launch tests in the shared integration binary"
+)]
+pub(crate) fn run_without_requested_warm_ups(test_name: &str) -> bool {
+    if cranpose_ui_graphics::shader_warm_ups_after(0).is_empty() {
+        return false;
+    }
+    run_isolated_test(test_name)
 }

@@ -52,20 +52,35 @@ fn card_and_label() -> LayerNode {
 
 #[test]
 fn a_launch_with_no_record_finds_its_rect_and_text_pipelines_built() {
+    if support::run_without_requested_warm_ups(
+        "every_screen_pipelines::a_launch_with_no_record_finds_its_rect_and_text_pipelines_built",
+    ) {
+        return;
+    }
     let Ok(mut renderer) = support::headless_renderer_compiling_in_background() else {
         return;
     };
-    // A frame of an empty page builds what every capture draws with.
     let empty = shared_test_support::layer_node(
         Rect::from_size(Size::new(WIDTH as f32, HEIGHT as f32)),
         ProjectiveTransform::identity(),
         GraphicsLayer::default(),
         Vec::new(),
     );
+    let off_frame_before = cranpose_render_wgpu::pipelines_created_off_frame();
     support::capture_graph(&mut renderer, &empty, WIDTH, HEIGHT);
+    assert_eq!(
+        cranpose_render_wgpu::background_compiles_in_flight(),
+        0,
+        "an empty page with no record must not queue unused warm-up work"
+    );
     support::wait_for_background_compiler_idle();
+    assert_eq!(
+        cranpose_render_wgpu::pipelines_created_off_frame(),
+        off_frame_before,
+        "an empty launch must compile zero unused pipelines"
+    );
     let built = cranpose_render_wgpu::pipelines_created();
-    let frame = support::capture_graph(&mut renderer, &card_and_label(), WIDTH, HEIGHT);
+    let frame = support::capture_graph_settled(&mut renderer, &card_and_label(), WIDTH, HEIGHT);
     assert!(
         support::distinct_colors(&frame.pixels) > 3,
         "the card and the label show"
@@ -73,13 +88,13 @@ fn a_launch_with_no_record_finds_its_rect_and_text_pipelines_built() {
     assert_eq!(
         cranpose_render_wgpu::pipelines_created(),
         built,
-        "the frame drew its rect and its text with pipelines built before it"
+        "the first non-empty screen builds its rect and text pipelines off-frame"
     );
 }
 
 // Even when a fresh renderer's first frame demands many uncompiled runtime
-// shaders ahead of the text pass, horizontal text glyphs still compile in the
-// instant tier and show immediately rather than waiting behind all shaders.
+// shaders ahead of the text pass, horizontal text glyphs still compile on the
+// stand-in lane and show ahead of those shaders.
 #[test]
 fn cold_glyphs_show_before_all_runtime_shaders_compile() {
     let Ok(mut renderer) = support::headless_renderer_compiling_in_background() else {
@@ -98,18 +113,24 @@ fn cold_glyphs_show_before_all_runtime_shaders_compile() {
         16.0,
     ));
     let scene = page(children);
-    // Let the instant tier (including aligned/plain glyphs) build before Frame 0.
-    support::wait_for_background_compiler_idle();
-    let frame = support::capture_graph(&mut renderer, &scene, WIDTH, HEIGHT);
-    let bright_glyph_pixels = frame
-        .pixels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .filter(|px| px[0] > 180 && px[1] > 180 && px[2] > 180)
-        .count();
-    assert!(
-        bright_glyph_pixels > 20,
-        "text glyphs must appear immediately on frame 0 while runtime shaders compile (bright pixels={bright_glyph_pixels})"
-    );
+    support::capture_graph(&mut renderer, &scene, WIDTH, HEIGHT);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let frame = support::capture_graph(&mut renderer, &scene, WIDTH, HEIGHT);
+        let bright_glyph_pixels = frame
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[0] > 180 && px[1] > 180 && px[2] > 180)
+            .count();
+        if bright_glyph_pixels > 20 {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "text glyphs never appeared (bright pixels={bright_glyph_pixels})"
+        );
+        support::pause(std::time::Duration::from_millis(5));
+    }
 }

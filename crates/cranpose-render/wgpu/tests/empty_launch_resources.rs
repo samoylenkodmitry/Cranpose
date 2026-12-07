@@ -1,3 +1,5 @@
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+use cranpose_render_common::Renderer;
 use cranpose_render_common::graph::{LayerNode, ProjectiveTransform};
 use cranpose_ui_graphics::{Color, GraphicsLayer, Rect, Size};
 
@@ -197,26 +199,340 @@ fn metal_fresh_device_and_renderer_avoid_eager_zero_and_atlas_allocations() {
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn unique_solid_shader(tag: &str, rgb: [f32; 3]) -> cranpose_ui_graphics::RuntimeShader {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    cranpose_ui_graphics::RuntimeShader::new(&format!(
+        "{}\n// {tag}-{}-{seq}\n@fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{\n    return vec4<f32>({:.3}, {:.3}, {:.3}, 1.0);\n}}",
+        cranpose_ui_graphics::RUNTIME_SHADER_PRELUDE_WGSL,
+        std::process::id(),
+        rgb[0],
+        rgb[1],
+        rgb[2],
+    ))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn center_rgba(pixels: &[u8], width: usize, height: usize) -> [u8; 4] {
+    let at = ((height / 2) * width + (width / 2)) * 4;
+    pixels[at..at + 4].try_into().expect("rgba pixel")
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+struct TempCacheToggle {
+    dir: std::path::PathBuf,
+    path: std::path::PathBuf,
+    prev_file: Option<std::ffi::OsString>,
+    prev_enabled: Option<std::ffi::OsString>,
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+impl TempCacheToggle {
+    fn new(name: &str) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        use cranpose_core::debug_toggles::{debug_toggle_os, set_debug_toggle_os};
+
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../target/test-output")
+            .join(format!(
+                "cranpose-lifecycle-state-{}-{}-{stamp}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed),
+            ));
+        std::fs::create_dir_all(&dir).expect("create temp cache dir");
+        let path = dir.join(name);
+        let prev_file = debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE");
+        let prev_enabled = debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE");
+        set_debug_toggle_os(
+            "CRANPOSE_PIPELINE_DISK_CACHE",
+            Some(std::ffi::OsStr::new("1")),
+        );
+        set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", Some(path.as_os_str()));
+        Self {
+            dir,
+            path,
+            prev_file,
+            prev_enabled,
+        }
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+impl Drop for TempCacheToggle {
+    fn drop(&mut self) {
+        use cranpose_core::debug_toggles::set_debug_toggle_os;
+
+        set_debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE", self.prev_file.as_deref());
+        set_debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE", self.prev_enabled.as_deref());
+        let _: Option<()> = std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[test]
-fn failed_worker_spawn_builds_queued_pipelines_and_recovers_when_spawning_resumes() {
+fn empty_setup_queues_zero_warm_ups_and_spawns_no_threads() {
     use cranpose_render_wgpu::{
-        WorkerSpawnFailureGuard, background_compiles_in_flight, pipelines_created_off_frame,
+        WorkerSpawnFailureGuard, background_compiles_in_flight, pipelines_created,
+        pipelines_created_off_frame,
     };
-    use cranpose_ui_graphics::{CompositingStrategy, RUNTIME_SHADER_PRELUDE_WGSL, RuntimeShader};
+
+    if support::run_without_requested_warm_ups(
+        "empty_launch_resources::empty_setup_queues_zero_warm_ups_and_spawns_no_threads",
+    ) {
+        return;
+    }
+    let _lock = support::gpu_test_lock();
+    support::wait_for_background_compiler_idle();
+    let inline_before = pipelines_created();
+    let off_frame_before = pipelines_created_off_frame();
+    let cache = TempCacheToggle::new("empty-setup.bin");
+    let thread_guard = WorkerSpawnFailureGuard::install_on_current_thread();
+    let mut renderer =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    let frame = support::capture_graph(&mut renderer, &empty_page(), WIDTH, HEIGHT);
+    assert_eq!(support::distinct_colors(&frame.pixels), 1);
+    assert_eq!(
+        thread_guard.rejected_spawns(),
+        0,
+        "empty setup and empty render must never spawn a compiler or persistence thread"
+    );
+    assert_eq!(
+        background_compiles_in_flight(),
+        0,
+        "empty launch must queue zero compiles"
+    );
+    assert_eq!(pipelines_created(), inline_before);
+    assert_eq!(pipelines_created_off_frame(), off_frame_before);
+    drop(thread_guard);
+    drop(renderer);
+    assert!(
+        !cache.path.exists(),
+        "empty launch with zero pipeline builds must not write a cache file"
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn first_job_queued_starts_first_worker_off_frame_and_builds_recorded_screen() {
+    use cranpose_render_wgpu::{pipelines_created, pipelines_created_off_frame};
+
+    let _lock = support::gpu_test_lock();
+    let cache = TempCacheToggle::new("first-job-recorded.bin");
+    let page = text_page();
+    let mut first =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    let expected = support::capture_graph_settled(&mut first, &page, WIDTH, HEIGHT);
+    drop(first);
+    assert!(
+        std::fs::read(&cache.path).is_ok_and(|bytes| !bytes.is_empty()),
+        "first launch must record its first screen on drop"
+    );
+
+    support::wait_for_background_compiler_idle();
+    let inline_before = pipelines_created();
+    let off_frame_before = pipelines_created_off_frame();
+    let mut relaunch =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    support::wait_for_background_compiler_idle();
+    assert_eq!(
+        pipelines_created(),
+        inline_before,
+        "recorded first screen setup must compile nothing on the caller thread"
+    );
+    assert!(
+        pipelines_created_off_frame() > off_frame_before,
+        "first recorded job queued off-frame must start the first worker and build off-frame"
+    );
+    let actual = support::capture_graph(&mut relaunch, &page, WIDTH, HEIGHT);
+    drop(relaunch);
+    assert_eq!(actual.pixels, expected.pixels);
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn start_threaded_offscreen(
+    width: u32,
+    height: u32,
+) -> Option<(
+    std::sync::MutexGuard<'static, ()>,
+    cranpose_render_wgpu::WgpuRenderer,
+    std::sync::mpsc::Receiver<()>,
+)> {
+    let Ok((lock, mut renderer, target)) =
+        crate::present_runtime_contract::threaded_parts(wgpu::TextureFormat::Bgra8UnormSrgb)
+    else {
+        return None;
+    };
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+    renderer
+        .init_gpu_threaded(
+            target,
+            std::sync::Arc::new(move || {
+                if wake_tx.send(()).is_err() {
+                    // Receiver dropped after the test completed.
+                }
+            }),
+            None,
+            None,
+        )
+        .expect("present thread must spawn");
+    let ack = renderer
+        .present_thread()
+        .and_then(|t| {
+            t.send_attach_offscreen_unacked_for_tests(
+                width,
+                height,
+                cranpose_render_wgpu::TestImages::Fresh,
+            )
+        })
+        .expect("threaded runtime must accept offscreen attach");
+    ack.recv_timeout(std::time::Duration::from_secs(10))
+        .expect("offscreen attach must ack");
+    Some((lock, renderer, wake_rx))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn wait_presented(
+    renderer: &mut cranpose_render_wgpu::WgpuRenderer,
+    wake_rx: &std::sync::mpsc::Receiver<()>,
+    target: u64,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let (_, presented, _) = renderer
+            .present_thread()
+            .expect("threaded renderer")
+            .status_snapshot_for_tests();
+        if presented >= target {
+            return;
+        }
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(!rem.is_zero(), "timed out waiting for present #{target}");
+        if wake_rx
+            .recv_timeout(rem.min(std::time::Duration::from_millis(20)))
+            .is_err()
+        {
+            // Poll again until the deadline elapses.
+        }
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn demand_during_frame_and_spread_demand_never_spawn_on_render_thread() {
+    use cranpose_render_wgpu::{
+        PublishOutcome, WorkerSpawnFailureGuard, background_compiles_in_flight, pipelines_created,
+        pipelines_created_off_frame,
+    };
+    use cranpose_ui_graphics::CompositingStrategy;
+
+    // Row 3a (threaded): demand on `cranpose-present` with zero live workers
+    // leaves the job pending without spawning until UI `drain_present_returns`
+    // starts the sole first worker with no extra host call.
+    if let Some((_lock, mut threaded, wake_rx)) = start_threaded_offscreen(64, 64) {
+        support::wait_for_background_compiler_idle();
+        let shader_t = unique_solid_shader("threaded-in-frame", [0.0, 0.8, 0.4]);
+        let page_t =
+            crate::offscreen_shader_layers::page(&shader_t, CompositingStrategy::Offscreen, 0.5);
+        let inline_t = pipelines_created();
+        let off_t = pipelines_created_off_frame();
+        threaded.scene_mut().describe(&page_t);
+        assert_eq!(threaded.publish_frame(64, 64), PublishOutcome::Published);
+        wait_presented(&mut threaded, &wake_rx, 1);
+        assert!(
+            background_compiles_in_flight() > 0,
+            "present thread must keep first queued job pending without starting workers"
+        );
+        assert_eq!(pipelines_created(), inline_t);
+        assert_eq!(pipelines_created_off_frame(), off_t);
+        assert_eq!(threaded.drain_present_returns(), 1);
+        support::wait_for_background_compiler_idle();
+        assert_eq!(pipelines_created(), inline_t);
+        assert!(
+            pipelines_created_off_frame() > off_t,
+            "threaded renderer must compile queued shaders off-frame after drain"
+        );
+        threaded.shutdown_present_runtime();
+    }
+
+    let _lock = support::gpu_test_lock();
+    let cache = TempCacheToggle::new("in-frame-spread.bin");
+    let mut renderer =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    support::wait_for_background_compiler_idle();
+
+    let shader_a = unique_solid_shader("in-frame-a", [0.0, 1.0, 0.0]);
+    let page_a =
+        crate::offscreen_shader_layers::page(&shader_a, CompositingStrategy::Offscreen, 0.5);
+    let inline_before = pipelines_created();
+    let off_frame_before = pipelines_created_off_frame();
+
+    // Row 3b (sync): `capture_graph` starts the sole first worker off-frame
+    // after submit/readback with no extra host call.
+    support::capture_graph(&mut renderer, &page_a, 64, 64);
+    support::wait_for_background_compiler_idle();
+    assert!(
+        pipelines_created_off_frame() > off_frame_before,
+        "sync capture must auto-start off-frame compilation"
+    );
+    let settled = support::capture_graph_settled(&mut renderer, &page_a, 64, 64);
+    drop(renderer);
+    assert_eq!(pipelines_created(), inline_before);
+    assert_eq!(center_rgba(&settled.pixels, 64, 64), [0, 255, 0, 255]);
+    assert!(cache.path.exists());
+
+    // Row 4: a fresh renderer with a recorded cache starts the primary worker
+    // off-frame with `spread == false`. Its first frame holding fresh shaders
+    // flips `spread` false -> true inside `finish_frame` while the primary
+    // worker is alive and must never trigger `SpawnPlan` on the render thread.
+    let inline_relaunch = pipelines_created();
+    let off_frame_relaunch = pipelines_created_off_frame();
+    let mut relaunch =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    let spread_page = offscreen_shader_strip_page(
+        "in-frame-spread",
+        4,
+        Some(cranpose_render_common::graph::CachePolicy::Offscreen),
+    );
+    let guard_b = WorkerSpawnFailureGuard::install_on_current_thread();
+    support::capture_graph(&mut relaunch, &spread_page, 64, 64);
+    assert_eq!(
+        guard_b.rejected_spawns(),
+        0,
+        "finish_frame spread_demand with a live primary worker must never spawn on the render thread"
+    );
+    drop(guard_b);
+
+    let settled_spread = support::capture_graph_settled(&mut relaunch, &spread_page, 64, 64);
+    assert!(!settled_spread.pixels.is_empty());
+    support::wait_for_background_compiler_idle();
+    drop(relaunch);
+    assert_eq!(pipelines_created(), inline_relaunch);
+    assert!(pipelines_created_off_frame() > off_frame_relaunch);
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn failed_worker_spawn_builds_queued_pipelines_and_recovers_on_same_renderer() {
+    use cranpose_render_wgpu::{
+        WorkerSpawnFailureGuard, background_compiles_in_flight, pipelines_created,
+        pipelines_created_off_frame,
+    };
+    use cranpose_ui_graphics::CompositingStrategy;
 
     let _lock = support::gpu_test_lock();
     let guard = WorkerSpawnFailureGuard::install();
     let mut renderer =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
 
-    let first_shader = RuntimeShader::new(&format!(
-        "{RUNTIME_SHADER_PRELUDE_WGSL}
-         // spawn-fail-1-{}
-         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
-             return vec4<f32>(0.0, 1.0, 0.0, 1.0);
-         }}",
-        std::process::id()
-    ));
+    let first_shader = unique_solid_shader("spawn-fail-1", [0.0, 1.0, 0.0]);
     let first_page =
         crate::offscreen_shader_layers::page(&first_shader, CompositingStrategy::Offscreen, 0.5);
     let first_frame = support::capture_graph_settled(&mut renderer, &first_page, 64, 64);
@@ -225,94 +541,513 @@ fn failed_worker_spawn_builds_queued_pipelines_and_recovers_when_spawning_resume
         0,
         "failed worker launch must not leave queued compiles stuck in flight"
     );
-    let center: [u8; 4] = first_frame.pixels[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4]
-        .try_into()
-        .expect("rgba pixel");
     assert_eq!(
-        center,
-        [0u8, 255, 0, 255],
-        "pipeline queued during failed worker spawn must still build and render (got {center:?})"
+        center_rgba(&first_frame.pixels, 64, 64),
+        [0, 255, 0, 255],
+        "pipeline queued during failed worker spawn must still build and render"
     );
 
-    // Once thread spawning succeeds again, a fresh shader compiles off-frame.
+    // Keep the exact same renderer: once spawning works again, a new shader
+    // queues and compiles off-frame without replacing the renderer.
     drop(guard);
     support::wait_for_background_compiler_idle();
+    let inline_before = pipelines_created();
     let off_frame_before = pipelines_created_off_frame();
-    let second_shader = RuntimeShader::new(&format!(
-        "{RUNTIME_SHADER_PRELUDE_WGSL}
-         // spawn-fail-2-{}
-         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
-             return vec4<f32>(0.0, 0.0, 1.0, 1.0);
-         }}",
-        std::process::id()
-    ));
+    let second_shader = unique_solid_shader("spawn-fail-2", [0.0, 0.0, 1.0]);
     let second_page =
         crate::offscreen_shader_layers::page(&second_shader, CompositingStrategy::Offscreen, 0.5);
-    let second_frame = support::capture_graph_settled(&mut renderer, &second_page, 64, 64);
+    support::capture_graph(&mut renderer, &second_page, 64, 64);
+    support::wait_for_background_compiler_idle();
+    let second_frame = support::capture_graph(&mut renderer, &second_page, 64, 64);
     drop(renderer);
-    let center2: [u8; 4] = second_frame.pixels[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4]
-        .try_into()
-        .expect("rgba pixel");
     assert_eq!(
-        center2,
-        [0u8, 0, 255, 255],
-        "fresh shader must render after worker spawning recovers"
+        center_rgba(&second_frame.pixels, 64, 64),
+        [0, 0, 255, 255],
+        "fresh shader must render on the same renderer after spawning recovers"
+    );
+    assert_eq!(
+        pipelines_created(),
+        inline_before,
+        "recovered renderer must compile the fresh shader off-frame, not inline"
     );
     assert!(
         pipelines_created_off_frame() > off_frame_before,
-        "compiler must resume spawning background threads once thread creation succeeds"
+        "same renderer must resume compiling off-frame once thread creation succeeds"
     );
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[test]
-fn worker_spawn_failure_keeps_compiles_off_render_thread_when_spawner_is_running() {
+fn worker_spawn_failure_keeps_compiles_off_render_thread_when_first_worker_is_running() {
     use cranpose_render_wgpu::{
         WorkerSpawnFailureGuard, background_compiles_in_flight, pipelines_created,
         pipelines_created_off_frame,
     };
-    use cranpose_ui_graphics::{CompositingStrategy, RUNTIME_SHADER_PRELUDE_WGSL, RuntimeShader};
+    use cranpose_ui_graphics::CompositingStrategy;
 
     let _lock = support::gpu_test_lock();
-    // Create the renderer before injecting worker spawn failures so the off-frame
-    // spawner thread starts during initialization as on a normal launch.
     let mut renderer =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    // Prime one demanded compile off-frame so the sole first worker is alive
+    // before injecting secondary thread spawn failures.
+    let primer_shader = unique_solid_shader("first-worker-prime", [0.2, 0.2, 0.2]);
+    let primer_page =
+        crate::offscreen_shader_layers::page(&primer_shader, CompositingStrategy::Offscreen, 0.5);
+    support::capture_graph_settled(&mut renderer, &primer_page, 64, 64);
     support::wait_for_background_compiler_idle();
 
     let guard = WorkerSpawnFailureGuard::install();
     let inline_before = pipelines_created();
     let off_frame_before = pipelines_created_off_frame();
-    let shader = RuntimeShader::new(&format!(
-        "{RUNTIME_SHADER_PRELUDE_WGSL}
-         // spawner-fallback-{}
-         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
-             return vec4<f32>(1.0, 0.5, 0.0, 1.0);
-         }}",
-        std::process::id()
-    ));
+    let shader = unique_solid_shader("first-worker-fallback", [1.0, 0.5, 0.0]);
     let page = crate::offscreen_shader_layers::page(&shader, CompositingStrategy::Offscreen, 0.5);
     let settled = support::capture_graph_settled(&mut renderer, &page, 64, 64);
     drop(guard);
     drop(renderer);
 
-    assert_eq!(background_compiles_in_flight(), 0);
+    assert_eq!(
+        background_compiles_in_flight(),
+        0,
+        "first worker must drain all queued compiles"
+    );
     assert_eq!(
         pipelines_created(),
         inline_before,
-        "shader queued while spawner is alive must not compile on the render thread"
+        "shader queued while the first worker is alive must not compile on the render thread"
     );
     assert!(
         pipelines_created_off_frame() > off_frame_before,
-        "off-frame spawner must drain queued compiles when worker thread creation fails"
+        "first worker must drain queued compiles off-frame when further thread creation fails"
     );
-    let center: [u8; 4] = settled.pixels[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4]
-        .try_into()
-        .expect("rgba pixel");
+    let center = center_rgba(&settled.pixels, 64, 64);
     assert_eq!(center[0], 255);
     assert!(center[1].abs_diff(128) <= 2, "got {center:?}");
     assert_eq!(center[2], 0);
     assert_eq!(center[3], 255);
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn persistence_dirty_activates_watcher_off_frame_and_writes_after_quiet() {
+    use cranpose_render_wgpu::{PublishOutcome, pipeline_disk_cache::QuietClock};
+
+    let clock = QuietClock::install();
+    let cache = TempCacheToggle::new("persist-dirty-bg.bin");
+    let Some((_lock, mut renderer, wake_rx)) = start_threaded_offscreen(WIDTH, HEIGHT) else {
+        return;
+    };
+    renderer.scene_mut().describe(&text_page());
+    assert_eq!(
+        renderer.publish_frame(WIDTH, HEIGHT),
+        PublishOutcome::Published
+    );
+    wait_presented(&mut renderer, &wake_rx, 1);
+    assert!(!cache.path.exists());
+    assert_eq!(renderer.drain_present_returns(), 1);
+    support::wait_for_background_compiler_idle();
+    let (rev, _) = clock.wait_until_settled_quiet_wait();
+    assert!(!cache.path.exists());
+    clock.expire(rev);
+    clock.wait_until_persisted(rev);
+    assert!(std::fs::read(&cache.path).is_ok_and(|bytes| !bytes.is_empty()));
+    renderer.shutdown_present_runtime();
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn inline_renderer_records_pipelines_without_spawning_persist_thread() {
+    use cranpose_render_wgpu::{WorkerSpawnFailureGuard, pipelines_created};
+
+    let _lock = support::gpu_test_lock();
+    let cache = TempCacheToggle::new("inline-no-spawn.bin");
+    let guard = WorkerSpawnFailureGuard::install_on_current_thread();
+    let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    support::capture_graph(&mut renderer, &empty_page(), WIDTH, HEIGHT);
+    assert_eq!(
+        guard.rejected_spawns(),
+        0,
+        "empty inline frame must not spawn cranpose-pl-cache"
+    );
+    let before = pipelines_created();
+    support::capture_graph(&mut renderer, &text_page(), WIDTH, HEIGHT);
+    assert!(pipelines_created() > before);
+    assert_eq!(
+        guard.rejected_spawns(),
+        1,
+        "inline frame defers persistence activation to one post-submit attempt instead of spawning per recorded pipeline"
+    );
+    assert!(!cache.path.exists());
+    drop(renderer);
+    assert_eq!(
+        guard.rejected_spawns(),
+        1,
+        "dropping a dirty dormant inline renderer flushes synchronously without spawning a thread"
+    );
+    assert!(
+        std::fs::read(&cache.path).is_ok_and(|bytes| !bytes.is_empty()),
+        "dirty inline cache must persist on drop"
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn idle_warm_up_workers_exit_without_blocking_later_demand() {
+    use cranpose_render_wgpu::{pipelines_created, pipelines_created_off_frame};
+    use cranpose_ui_graphics::CompositingStrategy;
+
+    let _lock = support::gpu_test_lock();
+    let _cache = TempCacheToggle::new("idle-exit-warm.bin");
+    let mut seed =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    support::capture_graph_settled(&mut seed, &text_page(), WIDTH, HEIGHT);
+    drop(seed);
+
+    let mut renderer =
+        support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+    support::wait_for_background_compiler_idle();
+    // Wait past `WORKER_IDLE_EXIT` (2 s) so startup-only workers exit cleanly.
+    support::pause(std::time::Duration::from_millis(2400));
+
+    let later = unique_solid_shader("idle-later", [0.0, 1.0, 1.0]);
+    let page = crate::offscreen_shader_layers::page(&later, CompositingStrategy::Offscreen, 0.5);
+    let inline_before = pipelines_created();
+    let off_before = pipelines_created_off_frame();
+    support::capture_graph(&mut renderer, &page, 64, 64);
+    support::wait_for_background_compiler_idle();
+    assert!(
+        pipelines_created_off_frame() > off_before,
+        "post-idle demand must auto-start off-frame compilation"
+    );
+    let settled = support::capture_graph_settled(&mut renderer, &page, 64, 64);
+    drop(renderer);
+    assert_eq!(pipelines_created(), inline_before);
+    assert_eq!(center_rgba(&settled.pixels, 64, 64), [0, 255, 255, 255]);
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn renderer_drop_skips_unstarted_jobs_and_flushes_dirty_dormant_cache() {
+    use cranpose_render_wgpu::{
+        PublishOutcome, background_compiles_in_flight, pipelines_created_off_frame,
+    };
+    use cranpose_ui_graphics::CompositingStrategy;
+
+    if support::run_without_requested_warm_ups(
+        "empty_launch_resources::renderer_drop_skips_unstarted_jobs_and_flushes_dirty_dormant_cache",
+    ) {
+        return;
+    }
+    let cache = TempCacheToggle::new("drop-unstarted.bin");
+    let Some((_lock, mut renderer, wake_rx)) = start_threaded_offscreen(64, 64) else {
+        return;
+    };
+    support::wait_for_background_compiler_idle();
+    let shader = unique_solid_shader("drop-unstarted-shader", [1.0, 0.0, 1.0]);
+    let mut page =
+        crate::offscreen_shader_layers::page(&shader, CompositingStrategy::Offscreen, 0.5);
+    // Include a non-covering rect so the first frame records a drawn shape
+    // (marking the dormant cache watcher dirty) while every compile stays
+    // unstarted on the background queue until drop.
+    page.children.push(support::solid_rect(
+        Rect {
+            x: 2.0,
+            y: 2.0,
+            width: 12.0,
+            height: 12.0,
+        },
+        Color(1.0, 0.0, 0.0, 1.0),
+    ));
+    let off_before = pipelines_created_off_frame();
+    renderer.scene_mut().describe(&page);
+    assert_eq!(renderer.publish_frame(64, 64), PublishOutcome::Published);
+    wait_presented(&mut renderer, &wake_rx, 1);
+    assert!(
+        background_compiles_in_flight() > 0,
+        "unstarted queued compile must be tracked before drop"
+    );
+    assert!(!cache.path.exists());
+    drop(renderer);
+    assert_eq!(
+        background_compiles_in_flight(),
+        0,
+        "dropping a renderer must skip unstarted queued jobs cleanly"
+    );
+    assert_eq!(
+        pipelines_created_off_frame(),
+        off_before,
+        "unstarted queued jobs must not execute on renderer drop"
+    );
+    assert!(
+        std::fs::read(&cache.path).is_ok_and(|bytes| !bytes.is_empty()),
+        "dropping a renderer with a dirty dormant cache watcher must flush it to disk"
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn offscreen_shader_strip_page(
+    tag: &str,
+    count: usize,
+    cache_policy: Option<cranpose_render_common::graph::CachePolicy>,
+) -> LayerNode {
+    use cranpose_ui_graphics::CompositingStrategy;
+
+    let strip_width = 64.0 / count as f32;
+    let mut children = Vec::with_capacity(count);
+    for i in 0..count {
+        let shader = unique_solid_shader(tag, [0.1 * i as f32, 0.5, 0.8]);
+        let mut node = shared_test_support::layer_node(
+            Rect {
+                x: i as f32 * strip_width,
+                y: 0.0,
+                width: strip_width,
+                height: 64.0,
+            },
+            ProjectiveTransform::identity(),
+            GraphicsLayer {
+                compositing_strategy: CompositingStrategy::Offscreen,
+                render_effect: Some(cranpose_ui_graphics::RenderEffect::runtime_shader(shader)),
+                ..GraphicsLayer::default()
+            },
+            Vec::new(),
+        );
+        if let Some(policy) = cache_policy {
+            node.cache_policy = policy;
+        }
+        children.push(cranpose_render_common::graph::RenderNode::Layer(Box::new(
+            node,
+        )));
+    }
+    support::page_graph(64, 64, children)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+fn assert_live_jobs_stay_off_render_thread(
+    renderer: &mut cranpose_render_wgpu::WgpuRenderer,
+    wake_rx: &std::sync::mpsc::Receiver<()>,
+    page: &LayerNode,
+    (width, height): (u32, u32),
+    presented: &mut u64,
+    (total_jobs, live): (u64, u64),
+) {
+    use cranpose_render_wgpu::{
+        PublishOutcome, background_compiles_in_flight, pipelines_created,
+        pipelines_created_off_frame,
+    };
+
+    let inline_before = pipelines_created();
+    let off_before = pipelines_created_off_frame();
+    renderer.scene_mut().describe(page);
+    assert_eq!(
+        renderer.publish_frame(width, height),
+        PublishOutcome::Published,
+        "re-published degraded frame must be accepted"
+    );
+    *presented += 1;
+    wait_presented(renderer, wake_rx, *presented);
+    let inline_delta = pipelines_created() - inline_before;
+    assert!(
+        inline_delta <= total_jobs.saturating_sub(live),
+        "live queued jobs ({live} of {total_jobs}) must keep post-rollback epoch and skip inline compile (built {inline_delta})"
+    );
+    let _: usize = renderer.drain_present_returns();
+    support::wait_for_background_compiler_idle();
+    assert_eq!(
+        background_compiles_in_flight(),
+        0,
+        "recovered worker must drain all queued compiles"
+    );
+    assert!(
+        pipelines_created_off_frame() >= off_before + live,
+        "recovered worker must finish all {live} live queued jobs off-frame"
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn concurrent_spawn_failure_during_threaded_insertion_keeps_live_job_off_render_thread() {
+    use cranpose_render_wgpu::{
+        PublishOutcome, WorkerSpawnFailureGuard, background_compiles_in_flight,
+    };
+    use cranpose_ui_graphics::CompositingStrategy;
+
+    if support::run_without_requested_warm_ups(
+        "empty_launch_resources::concurrent_spawn_failure_during_threaded_insertion_keeps_live_job_off_render_thread",
+    ) {
+        return;
+    }
+    let Some((_lock, mut renderer, wake_rx)) = start_threaded_offscreen(64, 64) else {
+        return;
+    };
+    support::wait_for_background_compiler_idle();
+    let mut presented = 0u64;
+
+    // Prime shared offscreen composite and rect pipelines inline while zero
+    // compiler workers stay alive.
+    {
+        let _fail = WorkerSpawnFailureGuard::install();
+        let primer = unique_solid_shader("race-primer", [0.1, 0.2, 0.3]);
+        let primer_page =
+            crate::offscreen_shader_layers::page(&primer, CompositingStrategy::Offscreen, 0.5);
+        renderer.scene_mut().describe(&primer_page);
+        for _ in 0..2 {
+            assert_eq!(renderer.publish_frame(64, 64), PublishOutcome::Published);
+            presented += 1;
+            wait_presented(&mut renderer, &wake_rx, presented);
+            let _: usize = renderer.drain_present_returns();
+        }
+    }
+    assert_eq!(
+        background_compiles_in_flight(),
+        0,
+        "primer leaves zero queued jobs"
+    );
+
+    const SHADERS: u64 = 8;
+    let mut saw_live_after_rollback = false;
+    for round in 0..64usize {
+        let trigger = unique_solid_shader("race-trigger", [0.4, 0.1, 0.2]);
+        let trigger_page =
+            crate::offscreen_shader_layers::page(&trigger, CompositingStrategy::Offscreen, 0.5);
+        renderer.scene_mut().describe(&trigger_page);
+        assert_eq!(renderer.publish_frame(64, 64), PublishOutcome::Published);
+        presented += 1;
+        wait_presented(&mut renderer, &wake_rx, presented);
+        assert!(
+            background_compiles_in_flight() > 0,
+            "trigger shader must stay queued before drain"
+        );
+
+        let race_page = offscreen_shader_strip_page(
+            "race-batch",
+            usize::try_from(SHADERS).expect("fits"),
+            None,
+        );
+        let fail = WorkerSpawnFailureGuard::install();
+        let rejected_before = fail.rejected_spawns();
+        renderer.scene_mut().describe(&race_page);
+        assert_eq!(renderer.publish_frame(64, 64), PublishOutcome::Published);
+        for _ in 0..(round % 4) {
+            std::thread::yield_now();
+        }
+        assert!(
+            renderer.drain_present_returns() >= 1,
+            "trigger frame return must drain"
+        );
+        presented += 1;
+        wait_presented(&mut renderer, &wake_rx, presented);
+        assert!(
+            fail.rejected_spawns() > rejected_before,
+            "failed worker spawn must roll back"
+        );
+        drop(fail);
+
+        let live = background_compiles_in_flight() as u64;
+        if live > 0 {
+            saw_live_after_rollback = true;
+            assert_live_jobs_stay_off_render_thread(
+                &mut renderer,
+                &wake_rx,
+                &race_page,
+                (64, 64),
+                &mut presented,
+                (SHADERS, live),
+            );
+            break;
+        }
+        let _fail_drain = WorkerSpawnFailureGuard::install();
+        let _: usize = renderer.drain_present_returns();
+    }
+    assert!(
+        saw_live_after_rollback,
+        "test must observe at least one live job surviving concurrent spawn failure"
+    );
+    renderer.shutdown_present_runtime();
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+#[test]
+fn concurrent_spawn_failure_during_threaded_fixed_pipeline_keeps_live_job_off_render_thread() {
+    use cranpose_render_wgpu::{
+        PublishOutcome, WorkerSpawnFailureGuard, background_compiles_in_flight,
+    };
+    use cranpose_ui_graphics::CompositingStrategy;
+
+    if support::run_without_requested_warm_ups(
+        "empty_launch_resources::concurrent_spawn_failure_during_threaded_fixed_pipeline_keeps_live_job_off_render_thread",
+    ) {
+        return;
+    }
+    let text_jobs = {
+        let Some((_lock, mut probe, probe_wake)) = start_threaded_offscreen(WIDTH, HEIGHT) else {
+            return;
+        };
+        probe.scene_mut().describe(&text_page());
+        assert_eq!(
+            probe.publish_frame(WIDTH, HEIGHT),
+            PublishOutcome::Published
+        );
+        wait_presented(&mut probe, &probe_wake, 1);
+        let jobs = background_compiles_in_flight() as u64;
+        probe.shutdown_present_runtime();
+        jobs
+    };
+    assert!(text_jobs > 0, "cold text page must queue fixed pipelines");
+    let mut saw_live_fixed = false;
+    for round in 0..32usize {
+        let Some((_lock, mut fixed_r, fixed_wake)) = start_threaded_offscreen(WIDTH, HEIGHT) else {
+            return;
+        };
+        let trigger = unique_solid_shader("fixed-race-trigger", [0.2, 0.3, 0.4]);
+        let trigger_page =
+            crate::offscreen_shader_layers::page(&trigger, CompositingStrategy::Offscreen, 0.5);
+        fixed_r.scene_mut().describe(&trigger_page);
+        assert_eq!(
+            fixed_r.publish_frame(WIDTH, HEIGHT),
+            PublishOutcome::Published
+        );
+        wait_presented(&mut fixed_r, &fixed_wake, 1);
+        let fail = WorkerSpawnFailureGuard::install();
+        let rejected_before = fail.rejected_spawns();
+        let page = text_page();
+        fixed_r.scene_mut().describe(&page);
+        assert_eq!(
+            fixed_r.publish_frame(WIDTH, HEIGHT),
+            PublishOutcome::Published
+        );
+        for _ in 0..(round % 4) {
+            std::thread::yield_now();
+        }
+        assert!(
+            fixed_r.drain_present_returns() >= 1,
+            "trigger frame return must drain"
+        );
+        wait_presented(&mut fixed_r, &fixed_wake, 2);
+        assert!(
+            fail.rejected_spawns() > rejected_before,
+            "failed worker spawn must roll back"
+        );
+        drop(fail);
+        let live = background_compiles_in_flight() as u64;
+        if live > 0 {
+            saw_live_fixed = true;
+            let mut presented = 2u64;
+            assert_live_jobs_stay_off_render_thread(
+                &mut fixed_r,
+                &fixed_wake,
+                &page,
+                (WIDTH, HEIGHT),
+                &mut presented,
+                (text_jobs, live),
+            );
+            fixed_r.shutdown_present_runtime();
+            break;
+        }
+        fixed_r.shutdown_present_runtime();
+    }
+    assert!(
+        saw_live_fixed,
+        "test must observe at least one live fixed pipeline surviving concurrent spawn failure"
+    );
 }
 
 fn sampler_comparison_page(

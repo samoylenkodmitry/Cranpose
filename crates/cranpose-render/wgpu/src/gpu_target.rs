@@ -43,6 +43,13 @@ pub(crate) struct AtlasViewportConfig {
     pub(crate) bounds: Option<AtlasViewportBounds>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StartupWorkers {
+    StartNow,
+    Defer,
+}
+
 // What a `GpuRenderer` is built from. It crosses to the present thread
 // whole, so it holds only owned, `Send` parts.
 pub(crate) struct GpuRendererInit {
@@ -50,6 +57,8 @@ pub(crate) struct GpuRendererInit {
     pub(crate) atlas_viewport: AtlasViewportConfig,
     pub(crate) renderer_epoch: u64,
     pub(crate) pipeline_compilation: crate::pipeline_compiler::PipelineCompilation,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) startup_workers: StartupWorkers,
     pub(crate) device_errors: Arc<crate::device_error_sentry::DeviceErrorSentry>,
 }
 
@@ -93,6 +102,8 @@ impl GpuTarget {
             atlas_viewport,
             renderer_epoch,
             pipeline_compilation,
+            #[cfg(not(target_arch = "wasm32"))]
+            startup_workers: StartupWorkers::StartNow,
         }
     }
 }

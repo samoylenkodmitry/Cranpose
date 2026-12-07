@@ -317,13 +317,25 @@ fn request_glass_general() {
 /// general.
 #[test]
 fn a_new_glass_waits_for_its_own_pipelines_rather_than_draw_with_the_general() {
+    // Isolate so unrelated global warm-ups from earlier tests are not compiled
+    // here, and this test's warm-up does not leak into sibling tests.
+    if support::run_isolated_test(
+        "glass_specialization_parity::a_new_glass_waits_for_its_own_pipelines_rather_than_draw_with_the_general",
+    ) {
+        return;
+    }
     request_glass_general();
     let Ok((_lock, renderer)) = support::headless_renderer_parts_compiling_in_background() else {
         eprintln!("skipping glass pipeline readiness: no headless renderer");
         return;
     };
     let mut shell = card_shell(renderer, false);
-    support::wait_for_background_compiler_idle();
+    assert!(
+        shell
+            .renderer()
+            .prepare_recorded_pipelines(std::time::Duration::from_secs(60), &|| false),
+        "this renderer's general glass warm-up never finished"
+    );
     let (_, waiting) = capture_card_frame(&mut shell).expect("capture");
     assert!(
         waiting.placeholder_draws > 0,

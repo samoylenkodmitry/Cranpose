@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use cranpose_app_shell::{RootId, SurfaceMut};
+use cranpose_render_common::Renderer;
 use cranpose_render_wgpu::WgpuRenderer;
 use cranpose_ui::{Point, Size, WindowRootDescriptor};
 
@@ -243,7 +244,8 @@ impl SurfaceSlot {
         self.target
             .read_into(device, queue, &mut self.drawn)
             .map_err(|error| EmbedError::Readback(error.to_string()))?;
-        self.dirty = false;
+        self.dirty =
+            surface.renderer().awaits_pipelines() || surface.renderer().needs_frame_warmup();
         let Some(rect) = changed_rect(&self.shown, &self.drawn, width, height) else {
             return Ok(None);
         };

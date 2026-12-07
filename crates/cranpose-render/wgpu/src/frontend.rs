@@ -1,3 +1,5 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::cell::Cell;
 use std::{rc::Weak, sync::Arc};
 
 #[cfg(feature = "layer-tree")]
@@ -96,6 +98,8 @@ pub(crate) struct RendererFrontend {
     retained_catalog: RetainedCatalog,
     recompile_retained_next: bool,
     retained_ready: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) pending_background_work: Cell<bool>,
 }
 
 impl RendererFrontend {
@@ -106,6 +110,8 @@ impl RendererFrontend {
         self.retained_catalog.clear();
         self.recompile_retained_next = false;
         self.retained_ready = compilation == crate::pipeline_compiler::PipelineCompilation::Inline;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.pending_background_work.set(false);
     }
     pub(crate) fn refresh_dev_overlay(&mut self) {
         self.recycle_kept_packet();
@@ -186,6 +192,8 @@ impl RendererFrontend {
             retained_catalog: RetainedCatalog::default(),
             recompile_retained_next: false,
             retained_ready: true,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_background_work: Cell::new(false),
         }
     }
 
@@ -800,6 +808,10 @@ impl RendererFrontend {
         }
         if let Some(ready) = returns.retained_ready {
             self.retained_ready = ready;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if returns.needs_background_start {
+            self.pending_background_work.set(true);
         }
         if returns.outcome == PresentOutcome::Cancelled(CancelReason::NeedsWhole) {
             self.uncull_next = true;
