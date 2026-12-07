@@ -51,8 +51,11 @@ use crate::external_surface::store_buffer_size;
 // Idle wait when no frames are in flight.
 const IDLE_WAIT: Duration = Duration::from_millis(20);
 
-// Poll step while frames are in flight inside the hardware codec or AImageReader.
+// Poll step while frames are in flight during presentation playback or AImageReader fallback.
 const ACTIVE_WAIT: Duration = Duration::from_millis(1);
+
+// Shorter poll step while frames wait inside the hardware codec during low-latency streaming.
+const LOW_LATENCY_WAIT: Duration = Duration::from_micros(200);
 
 // How long a rendered picture's image may take before the decoder counts the picture as dropped.
 const IMAGE_LIMIT: Duration = Duration::from_millis(100);
@@ -101,6 +104,7 @@ struct Shared {
     format_color: Mutex<FormatColor>,
     work_gate: Mutex<()>,
     work_ready: Condvar,
+    image_ready: AtomicBool,
     input_gate: Mutex<()>,
     input_ready: Condvar,
     eos_seen: Mutex<bool>,
@@ -174,15 +178,27 @@ impl Backend {
             format_color: Mutex::new(FormatColor::default()),
             work_gate: Mutex::new(()),
             work_ready: Condvar::new(),
+            image_ready: AtomicBool::new(false),
             input_gate: Mutex::new(()),
             input_ready: Condvar::new(),
             eos_seen: Mutex::new(false),
             eos_changed: Condvar::new(),
         });
+        let image_listener = reader.as_ref().is_some_and(|r| {
+            let weak = Arc::downgrade(&shared);
+            r.set_on_image(move || {
+                if let Some(shared) = weak.upgrade() {
+                    shared.image_ready.store(true, Ordering::Release);
+                    let _gate = shared.work_gate.lock();
+                    shared.work_ready.notify_one();
+                }
+            })
+        });
         let output = Output {
             codec: Arc::clone(&codec),
             shared: Arc::clone(&shared),
             reader,
+            image_listener,
             surface_size,
         };
         thread::Builder::new()
@@ -456,11 +472,11 @@ fn configure(
     window: &NativeWindow,
 ) -> Result<MediaCodec, DecoderError> {
     let mut failure = String::new();
-    let rates: &[bool] = match order {
-        DecodeOrder::LowLatency => &[true, false],
-        DecodeOrder::Presentation => &[false],
+    let attempts: &[(bool, bool)] = match order {
+        DecodeOrder::LowLatency => &[(true, true), (true, false), (false, false)],
+        DecodeOrder::Presentation => &[(false, false)],
     };
-    for &with_rate in rates {
+    for &(with_rate, with_vendor_ll) in attempts {
         let codec =
             MediaCodec::from_decoder_type(kind.mime()).ok_or(DecoderError::NoDecoder(kind))?;
         let mut format = MediaFormat::new();
@@ -474,6 +490,10 @@ fn configure(
         if with_rate {
             format.set_i32("operating-rate", OPERATING_RATE);
         }
+        if with_vendor_ll {
+            format.set_i32("vendor.qti-ext-dec-low-latency.enable", 1);
+            format.set_i32("vendor.qti-ext-dec-picture-order.enable", 1);
+        }
         let started = codec
             .configure(&format, Some(window), MediaCodecDirection::Decoder)
             .and_then(|()| codec.start());
@@ -482,7 +502,7 @@ fn configure(
             Err(error) => {
                 failure = error.to_string();
                 log::warn!(
-                    "video decoder: configure failed (operating rate {with_rate}): {failure}"
+                    "video decoder: configure failed (operating rate {with_rate}, vendor low latency {with_vendor_ll}): {failure}"
                 );
             }
         }
@@ -502,6 +522,7 @@ struct Output {
     codec: Arc<Codec>,
     shared: Arc<Shared>,
     reader: Option<Arc<Reader>>,
+    image_listener: bool,
     surface_size: Option<Arc<AtomicU64>>,
 }
 
@@ -528,10 +549,21 @@ impl Output {
                 self.signal_eos();
             }
             if !did_work && !self.shared.stop.load(Ordering::Acquire) {
-                let busy = !released.is_empty() || self.shared.pending.lock().len() > 0;
-                let wait = if busy { ACTIVE_WAIT } else { IDLE_WAIT };
+                let codec_busy = self.shared.pending.lock().len() > 0;
+                let reader_busy = !released.is_empty();
+                let fast_poll = self.shared.order == DecodeOrder::LowLatency
+                    && (codec_busy || (reader_busy && !self.image_listener));
+                let wait = if fast_poll {
+                    LOW_LATENCY_WAIT
+                } else if codec_busy || reader_busy {
+                    ACTIVE_WAIT
+                } else {
+                    IDLE_WAIT
+                };
                 let mut gate = self.shared.work_gate.lock();
-                if !self.shared.stop.load(Ordering::Acquire) {
+                if !self.shared.stop.load(Ordering::Acquire)
+                    && !self.shared.image_ready.swap(false, Ordering::AcqRel)
+                {
                     let _: parking_lot::WaitTimeoutResult =
                         self.shared.work_ready.wait_for(&mut gate, wait);
                 }
@@ -676,7 +708,9 @@ impl Output {
             self.collect(released);
             if !released.is_empty() {
                 let mut gate = self.shared.work_gate.lock();
-                if !self.shared.stop.load(Ordering::Acquire) {
+                if !self.shared.stop.load(Ordering::Acquire)
+                    && !self.shared.image_ready.swap(false, Ordering::AcqRel)
+                {
                     let _: parking_lot::WaitTimeoutResult =
                         self.shared.work_ready.wait_for(&mut gate, ACTIVE_WAIT);
                 }

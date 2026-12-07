@@ -22,7 +22,7 @@ use super::{
     ray_layers::RayLayers,
     render_models::RenderModels,
     runtime::Runtime,
-    session::{ProjectionLayer, QuadLayer, XrSession},
+    session::{PerformanceMode, ProjectionLayer, QuadLayer, XrSession},
     spatial::{Frame as RoomFrame, Room, SpatialEvent},
     stream_layers::StreamLayers,
     surface_layers::SurfaceLayers,
@@ -413,6 +413,7 @@ impl Immersive {
         if !shown {
             self.space.panels_into(panels);
             self.streams.skip(&self.space);
+            self.xr_session.set_performance_mode(PerformanceMode::Idle);
             self.surfaces.sync(&self.xr_session, &self.space, panels);
             return self.xr_session.end_frame(
                 display_time,
@@ -435,15 +436,14 @@ impl Immersive {
         )?;
         self.images
             .sync(&self.xr_session, &self.gpu, &self.space, panels);
-        self.streams
-            .update(&self.xr_session, &self.space, self.headset.display_time());
         self.surfaces.sync(&self.xr_session, &self.space, panels);
         // The compositor draws layers in list order, so the panels go back to front
         let head = self.headset.device_pose().map(|head| head.position);
         if let Some(head) = head {
             sort_back_to_front(panels, head);
         }
-        self.plan_layers(panels, head);
+        let stream_layers = self.streams.sync_layer_budget(&self.space);
+        self.plan_layers(panels, head, stream_layers);
         let projected_images: Vec<(u64, &wgpu::Texture)> = if self
             .plan
             .projected
@@ -476,13 +476,23 @@ impl Immersive {
                 images: &projected_images,
             },
         );
+        // Pull decoded stream frames as late as possible before `end_frame` so frames finishing
+        // decode during panel, surface, or volume work present on this display slot.
+        self.streams
+            .update(&self.xr_session, &self.space, self.headset.display_time());
+        let mode = if self.streams.has_active() {
+            PerformanceMode::Streaming
+        } else {
+            PerformanceMode::Idle
+        };
+        self.xr_session.set_performance_mode(mode);
         self.end_with_layers(display_time, panels, head)
     }
 
     // Decides which pictures of the frame keep a layer of their own in the runtime's limit, and
     // lists the pictures that the projection layer draws instead, back to front as `panels` stand.
     // A frame within the limit lists none and draws nothing more.
-    fn plan_layers(&mut self, panels: &[PanelSlot], head: Option<[f32; 3]>) {
+    fn plan_layers(&mut self, panels: &[PanelSlot], head: Option<[f32; 3]>, stream_layers: usize) {
         let active = self.pointers.handles();
         let cursors = self.pointers.cursors();
         let pressed = self.pointers.pressed_surfaces();
@@ -517,7 +527,7 @@ impl Immersive {
             Projection::Absent
         };
         let fixed = FixedLayers {
-            layers: self.xr_session.bottom_layers() + self.streams.layers().count() + rays,
+            layers: self.xr_session.bottom_layers() + stream_layers + rays,
             projection,
         };
         let budget = self.plan.budget.plan(self.xr_session.layer_limit(), fixed);

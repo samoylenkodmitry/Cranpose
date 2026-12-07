@@ -21,9 +21,11 @@ use std::{
 use ndk::native_window::NativeWindow;
 use ndk_sys::{
     AHardwareBuffer, AIMAGE_FORMATS, AImage, AImage_delete, AImage_getCropRect, AImage_getHeight,
-    AImage_getTimestamp, AImage_getWidth, AImageCropRect, AImageReader,
-    AImageReader_acquireNextImage, AImageReader_delete, AImageReader_getWindow, media_status_t,
+    AImage_getTimestamp, AImage_getWidth, AImageCropRect, AImageReader, AImageReader_ImageListener,
+    AImageReader_acquireNextImage, AImageReader_delete, AImageReader_getWindow,
+    AImageReader_setImageListener, media_status_t,
 };
+use parking_lot::Mutex;
 
 use super::{CropRect, DecoderError};
 
@@ -83,6 +85,19 @@ fn symbols() -> Option<&'static Symbols> {
         .as_ref()
 }
 
+struct Listener(Box<dyn Fn() + Send + Sync>);
+
+unsafe extern "C" fn on_image_available(context: *mut c_void, _reader: *mut AImageReader) {
+    if context.is_null() {
+        return;
+    }
+    // SAFETY: `context` points to a live `Listener` kept allocated until `Reader::drop` clears the
+    // listener with `AImageReader_setImageListener(reader, null)`, which synchronizes with
+    // in-flight callbacks.
+    let listener = unsafe { &*context.cast::<Listener>() };
+    (listener.0)();
+}
+
 // An image reader with a window that a decoder renders into.
 pub(super) struct Reader {
     reader: NonNull<AImageReader>,
@@ -91,6 +106,8 @@ pub(super) struct Reader {
     // How many of its images the app holds now, and how many the reader has
     held: AtomicUsize,
     depth: usize,
+    // Heap-allocated callback registered with `AImageReader_setImageListener`, cleared in `Drop`.
+    listener: Mutex<Option<NonNull<Listener>>>,
 }
 
 // SAFETY: an AImageReader is a thread-safe object. Its window is a reference counted native
@@ -148,7 +165,33 @@ impl Reader {
             symbols,
             held: AtomicUsize::new(0),
             depth,
+            listener: Mutex::new(None),
         })
+    }
+
+    // Registers an event-driven wakeup invoked when the decoder queues a rendered image. Returns
+    // `false` if the runtime declines the listener so the caller can keep polling.
+    pub(super) fn set_on_image(&self, notify: impl Fn() + Send + Sync + 'static) -> bool {
+        let boxed = Box::into_raw(Box::new(Listener(Box::new(notify))));
+        let mut raw_listener = AImageReader_ImageListener {
+            context: boxed.cast(),
+            onImageAvailable: Some(on_image_available),
+        };
+        let mut slot = self.listener.lock();
+        // SAFETY: `self.reader` is live, `raw_listener` is copied by `AImageReader_setImageListener`,
+        // and `boxed` remains valid until replaced or cleared under `self.listener` / in `Drop`.
+        let status =
+            unsafe { AImageReader_setImageListener(self.reader.as_ptr(), &mut raw_listener) };
+        if status != media_status_t::AMEDIA_OK {
+            // SAFETY: registration failed so no callback holds `boxed`.
+            drop(unsafe { Box::from_raw(boxed) });
+            return false;
+        }
+        if let Some(prev) = slot.replace(NonNull::new(boxed).expect("Box::into_raw is non-null")) {
+            // SAFETY: `AImageReader_setImageListener` synchronized and replaced `prev`.
+            drop(unsafe { Box::from_raw(prev.as_ptr()) });
+        }
+        true
     }
 
     pub(super) fn window(&self) -> &NativeWindow {
@@ -183,6 +226,15 @@ impl Reader {
 
 impl Drop for Reader {
     fn drop(&mut self) {
+        // SAFETY: clearing the listener synchronizes with any running callback before `Listener`
+        // or the `AImageReader` is freed.
+        unsafe {
+            let _ = AImageReader_setImageListener(self.reader.as_ptr(), ptr::null_mut());
+        }
+        if let Some(ptr) = self.listener.get_mut().take() {
+            // SAFETY: `ptr` was created with `Box::into_raw` and unregistered above.
+            drop(unsafe { Box::from_raw(ptr.as_ptr()) });
+        }
         // SAFETY: every image holds an Arc of the reader, so none is live now.
         unsafe { AImageReader_delete(self.reader.as_ptr()) };
     }
