@@ -1151,6 +1151,7 @@ impl Swapchain for DxgiSwapchain {
         Ok(crate::AcquiredSurfaceTexture {
             texture,
             suboptimal: false,
+            images: u32::try_from(self.buffers.len()).unwrap_or(u32::MAX),
         })
     }
 
@@ -1249,6 +1250,10 @@ impl SurfaceTextureMetadata for DxgiSurfaceTextureMetadata {
             vulkan_progress_counter: &self.vulkan_progress_counter,
             sync: self.sync.lock(),
         })
+    }
+
+    fn awaits_acquire(&self) -> bool {
+        self.sync.lock().interop_progress_value != 0
     }
 
     fn as_any(&self) -> &dyn Any {
