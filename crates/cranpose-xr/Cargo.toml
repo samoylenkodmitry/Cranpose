@@ -59,6 +59,11 @@ audio-tap = ["openxr"]
 # passes run with no timing.
 stream-costs = ["openxr"]
 
+# Builds the GL context of the GLES graphics on Linux too, with wgpu's GL backend, for the test
+# that imports a headset's GLES swapchain image on a context of its own. Sessions on Linux draw
+# through Vulkan, so no app turns it on.
+test-gles = ["openxr", "wgpu/gles"]
+
 # `SpatialGltfModel`: glTF 2.0 models (`.gltf` and `.glb`) in a `SpatialVolume`. Off, the crate has
 # no glTF code and none of its dependencies.
 gltf = [
@@ -123,3 +128,7 @@ windows-sys = { version = "0.101", optional = true, features = ["Win32_System_Pe
 cranpose = { workspace = true, features = ["renderer-wgpu", "embedded-default-font"] }
 wgpu = { workspace = true }
 cranpose-testing = { path = "../cranpose-testing" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The GLES import test makes the session's kind of EGL context of its own.
+khronos-egl = { version = "6", features = ["dynamic"] }

@@ -39,7 +39,9 @@ pub(crate) fn texture_descriptors(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        texture_binding_view_dimension: None,
+        // GL binds a texture to the target of its view dimension, which a texture made from a GL
+        // name must name.
+        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
         format,
         usage: uses,
         memory_flags: wgpu::hal::MemoryFlags::empty(),
