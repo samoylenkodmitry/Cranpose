@@ -61,8 +61,9 @@ stream-costs = ["openxr"]
 
 # A Linux session draws through OpenGL ES on an EGL context, as an Android headset's does, in
 # place of Vulkan. It needs a runtime with `XR_MNDX_egl_enable`, such as Monado, and is there to
-# run the GLES path off a headset (`just xr-smoke-gles`). Off, Linux draws through Vulkan.
-linux-gles = ["openxr", "wgpu/gles", "dep:khronos-egl"]
+# run the GLES path off a headset (`just xr-smoke-gles`). Off, Linux draws through Vulkan. The
+# renderer's GL backend compiles pipelines on the session's thread, which owns the context.
+linux-gles = ["openxr", "wgpu/gles", "dep:khronos-egl", "cranpose/renderer-wgpu-gles"]
 
 # `SpatialGltfModel`: glTF 2.0 models (`.gltf` and `.glb`) in a `SpatialVolume`. Off, the crate has
 # no glTF code and none of its dependencies.

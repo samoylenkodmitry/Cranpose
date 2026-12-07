@@ -66,8 +66,12 @@ RUST_LOG=info,cranpose_xr=debug timeout "$seconds" "${CARGO_TARGET_DIR:-target}/
 set -e
 cat "$workdir/demo.log"
 
-frames="$(grep -o 'cranpose xr: [0-9]* frames' "$workdir/demo.log" | awk '{sum += $3} END {print sum + 0}')"
+frames="$(awk '/cranpose xr: [0-9]+ frames/ {for (i = 1; i < NF; i++) if ($i == "xr:") sum += $(i + 1)} END {print sum + 0}' "$workdir/demo.log")"
 echo "xr-smoke: $frames frames in about $seconds s"
+if grep -q 'panicked at' "$workdir/demo.log"; then
+  echo "xr-smoke: a thread of the demo panicked" >&2
+  exit 1
+fi
 if [[ "$frames" -eq 0 ]]; then
   echo "xr-smoke: the demo drew no frame" >&2
   echo "xr-smoke: monado log:" >&2
