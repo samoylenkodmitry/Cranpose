@@ -1,10 +1,13 @@
 use std::{
     ops::ControlFlow,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use winit::event_loop::ActiveEventLoop;
+use cranpose_app_shell::AppShell;
+use cranpose_render_wgpu::WgpuRenderer;
+use winit::{event_loop::ActiveEventLoop, window::Window};
 
 use super::{
     App, PrimarySurface, SurfaceFrame, current_surface_texture, headless_requested_viewport,
@@ -12,15 +15,78 @@ use super::{
     pace_after_empty_redraw, presented_frame_anchor, primary_declaration_host_needs_direct_update,
     print_native_window_trace, record_pacing_event, request_redraw_once,
     should_chain_no_vsync_redraw, surface_reconfigure_requires_redraw,
-    update_declaration_host_frame,
+    update_declaration_host_frame, window_frame_waker,
 };
 use crate::desktop::apple_pool;
+
+pub(super) struct PrimaryWaitInputs {
+    pub(super) frames_enabled: bool,
+    pub(super) gpu_deferred: bool,
+    pub(super) frame_needs_frame: bool,
+    pub(super) last_frame_start_time: Option<Instant>,
+    pub(super) frame_interval: Option<Duration>,
+    pub(super) now: Instant,
+}
+
+pub(super) struct PrimaryWaitPlan {
+    pub(super) needs_redraw: bool,
+    pub(super) deferred: bool,
+    pub(super) free_running: bool,
+    pub(super) frame_cap_deadline: Option<Instant>,
+}
+
+pub(super) fn primary_wait_plan(
+    app: &mut AppShell<WgpuRenderer>,
+    inputs: &PrimaryWaitInputs,
+) -> PrimaryWaitPlan {
+    let needs_redraw = inputs.frames_enabled
+        && (inputs.gpu_deferred || inputs.frame_needs_frame || app.frame_owed());
+    if needs_redraw {
+        log::trace!(
+            target: "cranpose::input",
+            "about_to_wait needs_redraw={needs_redraw}"
+        );
+    }
+    let next_frame_time = inputs
+        .last_frame_start_time
+        .and_then(|started_at| inputs.frame_interval.map(|i| started_at + i));
+    let waiting_for_frame_cap =
+        needs_redraw && next_frame_time.is_some_and(|deadline| deadline > inputs.now);
+    let waiting_for_gpu =
+        needs_redraw && !waiting_for_frame_cap && !app.renderer().can_present_frame();
+    PrimaryWaitPlan {
+        needs_redraw,
+        deferred: waiting_for_frame_cap || waiting_for_gpu,
+        free_running: needs_redraw && !waiting_for_gpu,
+        frame_cap_deadline: next_frame_time.filter(|_| waiting_for_frame_cap && !waiting_for_gpu),
+    }
+}
 
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "the primary frame in its module"
 )]
 impl App {
+    pub(super) fn install_primary_frame_waker(
+        &self,
+        app: &mut AppShell<WgpuRenderer>,
+        window: &Arc<dyn Window>,
+    ) {
+        let waker = Arc::new(window_frame_waker(
+            (!self.settings.headless).then(|| Arc::clone(&self.primary_shown)),
+            Arc::clone(&self.wakes),
+            Arc::clone(window),
+            self.event_proxy.clone(),
+        ));
+        #[cfg(target_os = "macos")]
+        {
+            let flight_waker = Arc::clone(&waker);
+            app.renderer()
+                .bound_frames_in_flight(std::num::NonZeroU32::MIN, move || flight_waker());
+        }
+        app.set_frame_waker(move || waker());
+    }
+
     // Takes the primary window's next image, draws the frame into it and
     // presents it. The frame started at `frame_started_at` and its update
     // ended at `after_update`. `Break` when the redraw ends without the
@@ -57,6 +123,11 @@ impl App {
             viewport_override,
         };
         self.primary_surface_dirty = true;
+        if !app.renderer().can_present_frame() {
+            self.primary_gpu_deferred = true;
+            return ControlFlow::Break(());
+        }
+        self.primary_gpu_deferred = false;
         let acquire_started_at = Instant::now();
         let output = match current_surface_texture(primary.surface, "primary window") {
             SurfaceFrame::Ready(output) => output,
@@ -130,6 +201,7 @@ impl App {
         self.robot.note_presented();
         if !self.robot.drives()
             && should_chain_no_vsync_redraw(frame_interval, app.frame_schedule().needs_frame)
+            && app.renderer().can_present_frame()
         {
             request_redraw_once(window, &mut self.primary_redraw_pending);
         }
@@ -151,7 +223,7 @@ impl App {
             let Some(app) = &mut self.app else {
                 return;
             };
-            let needs_redraw = app.frame_schedule().needs_frame;
+            let needs_redraw = self.primary_gpu_deferred || app.frame_schedule().needs_frame;
             if !needs_redraw {
                 return;
             }
@@ -161,6 +233,9 @@ impl App {
                 needs_redraw,
                 waiting_for_frame_cap,
             );
+            if !direct_declaration_update && !app.renderer().can_present_frame() {
+                return;
+            }
             if direct_declaration_update {
                 trace_native_window!(
                     "primary declaration host proxy update visible={} headless={}",

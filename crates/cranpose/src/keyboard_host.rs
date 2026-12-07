@@ -5,6 +5,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    num::NonZeroU32,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -33,6 +34,10 @@ pub(crate) trait KeyboardWindow: Sized + 'static {
     // The bound on the board's fresh fills, where the platform's memory
     // limit for a keyboard needs one.
     const FRESH_FILL_LIMIT: Option<FreshFillLimit>;
+
+    // The bound on presented GPU frames in flight on asynchronous completion
+    // backends. Android tracks launch queue depth under #2045.
+    const MAX_FRAMES_IN_FLIGHT: Option<NonZeroU32>;
 
     // Whether `other` is this window, which keeps its surface at a new size.
     fn same(&self, other: &Self) -> bool;
@@ -253,6 +258,11 @@ impl<W: KeyboardWindow> KeyboardState<W> {
                     .app_context()
                     .enter(|| set_platform_clipboard(W::clipboard()));
                 (view.shell().renderer()).set_fresh_fill_limit(W::FRESH_FILL_LIMIT);
+                if let Some(limit) = W::MAX_FRAMES_IN_FLIGHT {
+                    view.shell()
+                        .renderer()
+                        .bound_frames_in_flight(limit, W::request_frame);
+                }
                 *slot = Some(Host {
                     gpu,
                     target: Some(target),
@@ -315,7 +325,10 @@ impl<W: KeyboardWindow> KeyboardState<W> {
         host.view.shell().renderer().note_surface_reconfigured();
         host.view.shell().renderer().release_kept_copy();
         host.view.mark_dirty();
-        draw(&mut host.view, target, &host.gpu) != DrawOutcome::Done
+        matches!(
+            draw(&mut host.view, target, &host.gpu),
+            DrawOutcome::RetryNext | DrawOutcome::Backoff
+        )
     }
 
     // Draws a frame when the board changed and says when the next is due.
@@ -329,6 +342,9 @@ impl<W: KeyboardWindow> KeyboardState<W> {
         });
         if outcome == DrawOutcome::Backoff {
             return FrameRequest::After(Duration::from_millis(100));
+        }
+        if outcome == DrawOutcome::WaitingGpu {
+            return FrameRequest::Idle;
         }
         let schedule = host.view.frame_schedule();
         if outcome == DrawOutcome::RetryNext || schedule.needs_frame || schedule.needs_update {
@@ -467,11 +483,15 @@ enum DrawOutcome {
     Done,
     RetryNext,
     Backoff,
+    WaitingGpu,
 }
 
 // Draws the board when it changed. Returns whether it still owes a frame,
 // backing off on timeouts/occlusion so the display link never spins at 120 Hz.
 fn draw<W>(view: &mut GuestView, target: &mut Target<W>, gpu: &GpuContext) -> DrawOutcome {
+    if !view.shell().renderer().can_present_frame() {
+        return DrawOutcome::WaitingGpu;
+    }
     if !view.update() {
         return DrawOutcome::Done;
     }

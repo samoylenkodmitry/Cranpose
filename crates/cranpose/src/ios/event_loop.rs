@@ -46,6 +46,8 @@ enum Redraw {
     // The surface gave no image or had to be configured again, so the frame
     // it owes is still to draw.
     Owed,
+    // A submitted frame is still running on the GPU; its completion wakes the loop.
+    WaitingGpu,
     // The display needs no frame, or the app is off screen.
     Settled,
 }
@@ -182,16 +184,20 @@ impl<F: FnMut() + 'static> IosApp<F> {
         self.schedule_wake(event_loop);
     }
 
-    fn schedule_wake(&self, event_loop: &dyn ActiveEventLoop) {
+    fn schedule_wake(&mut self, event_loop: &dyn ActiveEventLoop) {
         let accessibility = self
             .accessibility
             .as_ref()
             .and_then(super::accessibility::IosAccessibilityBridge::wake_deadline);
-        // The shell's timed events, its trim at rest among them.
-        let timed = self
-            .shell
-            .as_ref()
-            .and_then(|shell| shell.frame_schedule().next_deadline);
+        // The shell's timed events, its trim at rest among them. Skip them
+        // while awaiting Metal frame completion so a due deadline cannot spin.
+        let timed = self.shell.as_mut().and_then(|shell| {
+            if shell.renderer().is_waiting_for_frame_flight() {
+                None
+            } else {
+                shell.frame_schedule().next_deadline
+            }
+        });
         let wake = self
             .next_off_screen_render
             .into_iter()
@@ -348,27 +354,10 @@ impl<F: FnMut() + 'static> IosApp<F> {
         let (Some(gpu), Some(shell)) = (self.gpu.as_mut(), self.shell.as_mut()) else {
             return Redraw::Settled;
         };
-        for op in super::keyboard::take_ime_ops() {
-            match op {
-                super::keyboard::ImeOp::Replace(start, end, text) => {
-                    shell.on_ime_set_selection(start, end);
-                    shell.on_paste(&text);
-                }
-                super::keyboard::ImeOp::SetSelection(start, end) => {
-                    shell.on_ime_set_selection(start, end);
-                }
-                super::keyboard::ImeOp::Action => {
-                    shell.on_ime_action(cranpose_ui::ImeAction::Default);
-                }
-            }
+        sync_ime_with_shell(shell);
+        if !super::background::app_is_off_screen() && !shell.renderer().can_present_frame() {
+            return Redraw::WaitingGpu;
         }
-        if let Some(state) = shell.ime_editor_state() {
-            super::keyboard::set_mirror(state);
-        }
-        if let Some(geom) = shell.ime_caret_geometry() {
-            super::keyboard::set_caret_geometry(geom);
-        }
-
         let dirty_before = gpu.surface_dirty;
         let update_result = shell.update();
         #[cfg(feature = "webview")]
@@ -437,7 +426,7 @@ impl<F: FnMut() + 'static> IosApp<F> {
             Redraw::Presented => self.request_owed_frame(),
             // Nothing else asks iOS to draw this frame again.
             Redraw::Owed => self.event_proxy.wake_up(),
-            Redraw::Settled => {}
+            Redraw::WaitingGpu | Redraw::Settled => {}
         });
     }
 
@@ -452,12 +441,10 @@ impl<F: FnMut() + 'static> IosApp<F> {
         }
     }
 
-    fn request_owed_frame(&self) {
-        if self
-            .shell
-            .as_ref()
-            .is_some_and(|shell| shell.frame_schedule().needs_frame)
-        {
+    fn request_owed_frame(&mut self) {
+        if self.shell.as_mut().is_some_and(|shell| {
+            shell.frame_schedule().needs_frame && shell.renderer().can_present_frame()
+        }) {
             self.event_proxy.wake_up();
         }
     }
@@ -482,7 +469,11 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
         if let Some(shell) = self.shell.as_mut() {
             shell.run_pending_tasks();
         }
-        if let Some(window) = &self.window {
+        let can_present = self
+            .shell
+            .as_mut()
+            .is_none_or(|shell| shell.renderer().can_present_frame());
+        if can_present && let Some(window) = &self.window {
             window.request_redraw();
         }
         self.pump_off_screen(_event_loop);
@@ -603,11 +594,7 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
             );
         }
 
-        let waker_proxy = self.event_proxy.clone();
-        shell.set_frame_waker(move || waker_proxy.wake_up());
-
-        let keyboard_proxy = self.event_proxy.clone();
-        super::keyboard::set_wake(Box::new(move || keyboard_proxy.wake_up()));
+        install_ios_wakers(&mut shell, &self.event_proxy);
 
         self.gpu = Some(GpuResources {
             surface,
@@ -699,6 +686,40 @@ impl<F: FnMut() + 'static> Drop for IosApp<F> {
     fn drop(&mut self) {
         advance_lifecycle(LifecycleState::Destroyed);
     }
+}
+
+fn sync_ime_with_shell(shell: &mut AppShell<WgpuRenderer>) {
+    for op in super::keyboard::take_ime_ops() {
+        match op {
+            super::keyboard::ImeOp::Replace(start, end, text) => {
+                shell.on_ime_set_selection(start, end);
+                shell.on_paste(&text);
+            }
+            super::keyboard::ImeOp::SetSelection(start, end) => {
+                shell.on_ime_set_selection(start, end);
+            }
+            super::keyboard::ImeOp::Action => {
+                shell.on_ime_action(cranpose_ui::ImeAction::Default);
+            }
+        }
+    }
+    if let Some(state) = shell.ime_editor_state() {
+        super::keyboard::set_mirror(state);
+    }
+    if let Some(geom) = shell.ime_caret_geometry() {
+        super::keyboard::set_caret_geometry(geom);
+    }
+}
+
+fn install_ios_wakers(shell: &mut AppShell<WgpuRenderer>, event_proxy: &EventLoopProxy) {
+    let waker_proxy = event_proxy.clone();
+    shell.set_frame_waker(move || waker_proxy.wake_up());
+    let flight_proxy = event_proxy.clone();
+    shell
+        .renderer()
+        .bound_frames_in_flight(std::num::NonZeroU32::MIN, move || flight_proxy.wake_up());
+    let keyboard_proxy = event_proxy.clone();
+    super::keyboard::set_wake(Box::new(move || keyboard_proxy.wake_up()));
 }
 
 fn hold_off_screen_surface(gpu: &mut GpuResources) -> bool {

@@ -80,6 +80,8 @@ impl KeyboardWindow for KeyboardLayer {
         idle_bytes: 48 * 1024 * 1024,
     });
 
+    const MAX_FRAMES_IN_FLIGHT: Option<NonZeroU32> = Some(NonZeroU32::MIN);
+
     fn same(&self, other: &Self) -> bool {
         Retained::as_ptr(&self.0) == Retained::as_ptr(&other.0)
     }

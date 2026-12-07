@@ -20,6 +20,18 @@ use crate::{
     },
 };
 
+fn chain_native_no_vsync_redraw(app: &mut AppShell<WgpuRenderer>, native: &NativeWindowSurface) {
+    let interval = native.frame_interval(app.frame_pacing_mode());
+    let needs_frame =
+        native_surface(app, native).is_some_and(|surface| surface.frame_schedule().needs_frame);
+    if should_chain_no_vsync_redraw(interval, needs_frame)
+        && native_surface(app, native)
+            .is_some_and(|mut surface| surface.renderer().can_present_frame())
+    {
+        native.window.request_redraw();
+    }
+}
+
 pub(super) fn present_native_frame_owed_while_hidden(
     native: &mut NativeWindowSurface,
     event: &winit::event::WindowEvent,
@@ -61,6 +73,19 @@ pub(super) fn show_native_surface_cleared(
     reason = "native window frames in their module"
 )]
 impl App {
+    pub(super) fn configure_native_renderer(
+        &self,
+        renderer: &mut WgpuRenderer,
+        options: &NativeWindowOptions,
+    ) {
+        renderer.set_transparent_background(options.transparent);
+        #[cfg(target_os = "macos")]
+        {
+            let proxy = self.event_proxy.clone();
+            renderer.bound_frames_in_flight(std::num::NonZeroU32::MIN, move || proxy.wake_up());
+        }
+    }
+
     // Updates `app`, then takes the next image of the surface `native`
     // holds, draws the frame it owes into it and presents it. True when a
     // frame went.
@@ -98,6 +123,9 @@ impl App {
             return false;
         }
         native.surface_dirty = true;
+        if !surface.renderer().can_present_frame() {
+            return false;
+        }
 
         let acquire_started_at = Instant::now();
         let output = match current_surface_texture(&native.surface, "native window") {
@@ -165,12 +193,7 @@ impl App {
             native.frame_interval(app.frame_pacing_mode()),
             after_acquire.duration_since(acquire_started_at),
         ));
-        let needs_frame =
-            native_surface(app, native).is_some_and(|surface| surface.frame_schedule().needs_frame);
-        if should_chain_no_vsync_redraw(native.frame_interval(app.frame_pacing_mode()), needs_frame)
-        {
-            native.window.request_redraw();
-        }
+        chain_native_no_vsync_redraw(app, native);
         true
     }
 }
