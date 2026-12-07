@@ -1269,11 +1269,10 @@ android-xr-entitlement app_id: _disk-guard
 xr-smoke seconds="8":
     scripts/ci/with_host_lock.sh --shared scripts/dev/xr_monado_smoke.sh {{seconds}}
 
-# Import a headset's GLES swapchain image on an EGL context of the test's own, on Mesa's display
-# without a window system. Sessions on Linux draw through Vulkan, so the GLES graphics build there
-# only for this test.
-test-xr-gles:
-    EGL_PLATFORM=surfaceless cargo test --profile ci -p cranpose-xr --features test-gles --lib gl_context
+# The same run with the session on OpenGL ES, as an Android headset draws: an EGL context on
+# Mesa's display without a window system, whose swapchain images the demo imports as GL textures.
+xr-smoke-gles seconds="8":
+    EGL_PLATFORM=surfaceless scripts/ci/with_host_lock.sh --shared scripts/dev/xr_monado_smoke.sh {{seconds}} cranpose-xr/linux-gles
 
 # Build the shippable Android release artifact: every architecture it carries.
 # `android` above builds the one a development device runs, because each extra

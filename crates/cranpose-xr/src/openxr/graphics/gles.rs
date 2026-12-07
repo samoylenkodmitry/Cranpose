@@ -1,7 +1,8 @@
 //! The GL context an OpenXR session draws with, and Cranpose's wgpu device on it.
 //!
 //! The session and the device share one EGL context, current on the thread that runs the
-//! session.
+//! session. On Android the session takes the context as Android's GLES binding names it; off
+//! Android, as `XR_MNDX_egl_enable` names it, which Monado offers.
 #![expect(unsafe_code, reason = "an OpenXR session on a GL context")]
 
 use std::ffi::c_void;
@@ -62,6 +63,13 @@ impl Graphics {
             return Err("the OpenXR runtime has no OpenGL ES".into());
         }
         extensions.khr_opengl_es_enable = true;
+        #[cfg(not(target_os = "android"))]
+        {
+            if !available.mndx_egl_enable {
+                return Err("the OpenXR runtime takes no EGL context".into());
+            }
+            extensions.mndx_egl_enable = true;
+        }
         Ok(())
     }
 
@@ -85,26 +93,43 @@ impl Graphics {
         instance: &xr::Instance,
         system: xr::SystemId,
     ) -> Result<(xr::Session<Api>, xr::FrameWaiter, xr::FrameStream<Api>), String> {
-        // SAFETY: the handles are the current EGL context's, which outlives the session.
-        unsafe {
-            instance.create_session::<Api>(
-                system,
-                &xr::opengles::SessionCreateInfo::Android {
-                    display: self.gl.display.as_ptr(),
-                    config: self.gl.config.as_ptr(),
-                    context: self.gl.context.as_ptr(),
+        #[cfg(target_os = "android")]
+        let info = xr::opengles::SessionCreateInfo::Android {
+            display: self.gl.display.as_ptr(),
+            config: self.gl.config.as_ptr(),
+            context: self.gl.context.as_ptr(),
+        };
+        #[cfg(not(target_os = "android"))]
+        let info = {
+            let get_proc_address = self
+                .gl
+                .proc_address("eglGetProcAddress")
+                .ok_or("EGL has no eglGetProcAddress")?;
+            xr::opengles::SessionCreateInfo::Egl {
+                display: self.gl.display.as_ptr(),
+                config: self.gl.config.as_ptr(),
+                context: self.gl.context.as_ptr(),
+                // SAFETY: the address is EGL's `eglGetProcAddress`, whose signature this is.
+                get_proc_address: unsafe {
+                    std::mem::transmute::<*const c_void, xr::sys::platform::EglGetProcAddressMNDX>(
+                        get_proc_address,
+                    )
                 },
-            )
-        }
-        .map_err(|error| format!("OpenXR session: {error}"))
+            }
+        };
+        // SAFETY: the handles are the current EGL context's, which outlives the session.
+        unsafe { instance.create_session::<Api>(system, &info) }
+            .map_err(|error| format!("OpenXR session: {error}"))
     }
 
     // The EGL display, as the raw handle that EGL functions of extensions take.
+    #[cfg(target_os = "android")]
     pub(crate) fn display(&self) -> *mut c_void {
         self.gl.display()
     }
 
     // The address of the GL or EGL function `name`, or `None` if the driver lacks it.
+    #[cfg(target_os = "android")]
     pub(crate) fn proc_address(&self, name: &str) -> Option<*const c_void> {
         self.gl.proc_address(name)
     }

@@ -65,7 +65,6 @@ ignores:
   - crates/cranpose-xr/src/openxr/external_texture.rs
   - crates/cranpose-xr/src/openxr/graphics/gl_context.rs
   - crates/cranpose-xr/src/openxr/graphics/gles.rs
-  - crates/cranpose-xr/src/openxr/graphics/tests/gl_context_tests.rs
   - crates/cranpose-xr/src/openxr/graphics/vulkan.rs
   - crates/cranpose-xr/src/openxr/host/android.rs
   - crates/cranpose-xr/src/openxr/passthrough.rs

@@ -6,10 +6,12 @@
 # `lib/libopenxr_monado.so` and `share/openxr/1/openxr_monado.json`), or else from the
 # `monado-service` on PATH, whose prefix is the parent of its `bin` directory.
 #
-# Usage: [XR_MONADO_PREFIX=<dir>] scripts/dev/xr_monado_smoke.sh [seconds]
+# Usage: [XR_MONADO_PREFIX=<dir>] scripts/dev/xr_monado_smoke.sh [seconds] [features]
+# `features` are cargo features the demo builds with, such as cranpose-xr/linux-gles.
 set -euo pipefail
 
 seconds="${1:-8}"
+features="${2:-}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 if [[ -n "${XR_MONADO_PREFIX:-}" ]]; then
@@ -58,7 +60,7 @@ for _ in $(seq 1 50); do
 done
 
 cd "$root"
-cargo build -q -p xr-demo
+cargo build -q -p xr-demo ${features:+--features "$features"}
 set +e
 RUST_LOG=info,cranpose_xr=debug timeout "$seconds" "${CARGO_TARGET_DIR:-target}/debug/xr-demo" >"$workdir/demo.log" 2>&1
 set -e

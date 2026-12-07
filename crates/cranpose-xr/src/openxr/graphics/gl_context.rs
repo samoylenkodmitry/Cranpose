@@ -7,13 +7,6 @@
     unsafe_code,
     reason = "EGL, and wgpu's GL device and textures made from GL names"
 )]
-#![cfg_attr(
-    not(target_os = "android"),
-    allow(
-        dead_code,
-        reason = "off Android only the GLES import test builds the context, which uses part of it"
-    )
-)]
 
 use std::{ffi::c_void, num::NonZeroU32, sync::Arc};
 
@@ -92,6 +85,7 @@ impl GlContext {
     }
 
     // The EGL display, as the raw handle that EGL functions of extensions take.
+    #[cfg(target_os = "android")]
     pub(crate) fn display(&self) -> *mut c_void {
         self.display.as_ptr()
     }
@@ -177,7 +171,3 @@ impl Drop for GlContext {
         }
     }
 }
-
-#[cfg(all(test, target_os = "linux"))]
-#[path = "tests/gl_context_tests.rs"]
-mod tests;
