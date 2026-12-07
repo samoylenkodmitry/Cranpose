@@ -1,16 +1,148 @@
 #!/bin/bash
 
-find_local_tool() {
-    local tool_name="$1"
-    if command -v "$tool_name" >/dev/null 2>&1; then
-        command -v "$tool_name"
+sccache_real_home() {
+    if [ -n "${CRANPOSE_SCCACHE_HOME:-}" ]; then
+        printf '%s\n' "$CRANPOSE_SCCACHE_HOME"
         return 0
     fi
-    if [ -x "$HOME/.cargo/bin/$tool_name" ]; then
-        printf '%s\n' "$HOME/.cargo/bin/$tool_name"
-        return 0
+    eval echo "~$(id -un)"
+}
+
+sccache_python() {
+    if command -v python3 >/dev/null 2>&1; then
+        printf '%s\n' python3
+    elif command -v python >/dev/null 2>&1; then
+        printf '%s\n' python
+    else
+        return 1
     fi
+}
+
+# Lists installed sccache binaries in preference order with canonical
+# `~/.cargo/bin/sccache` ahead of PATH so local shells match CI daemons.
+list_sccache_candidates() {
+    local preferred="${1:-}"
+    local real_home seen="|" dir candidate
+    real_home="$(sccache_real_home)"
+
+    if [ -n "$preferred" ] && [ ! -e "$preferred" ]; then
+        preferred="$(command -v "$preferred" 2>/dev/null || true)"
+    fi
+
+    local old_ifs="$IFS"
+    local raw_candidates=()
+    raw_candidates+=("$preferred" "$real_home/.cargo/bin/sccache" "$real_home/.cargo/bin/sccache.exe")
+    IFS=:
+    for dir in ${PATH:-}; do
+        [ -n "$dir" ] || continue
+        raw_candidates+=("$dir/sccache" "$dir/sccache.exe")
+    done
+    IFS="$old_ifs"
+    if [ -z "${CRANPOSE_SCCACHE_HOME:-}" ]; then
+        raw_candidates+=("/opt/homebrew/bin/sccache" "/usr/local/bin/sccache")
+    fi
+
+    for candidate in "${raw_candidates[@]}"; do
+        [ -n "$candidate" ] || continue
+        [ -x "$candidate" ] && [ ! -d "$candidate" ] || continue
+        case "$seen" in
+            *"|$candidate|"*) continue ;;
+        esac
+        seen="${seen}${candidate}|"
+        printf '%s\n' "$candidate"
+    done
+}
+
+default_sccache_bin() {
+    list_sccache_candidates | sed -n '1p'
+}
+
+sccache_client_version() {
+    local bin="$1"
+    "$bin" --version 2>/dev/null | awk 'NR == 1 && $1 == "sccache" { print $2; exit }'
+}
+
+# Prints "<version>\t<cache_location>" from a running sccache daemon via `bin`.
+sccache_server_info() {
+    local bin="$1"
+    local py json
+    json="$("$bin" --show-stats --stats-format=json 2>/dev/null)" || return 1
+    [ -n "$json" ] || return 1
+    py="$(sccache_python)" || return 1
+    printf '%s' "$json" | "$py" -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+if not isinstance(data, dict):
+    sys.exit(1)
+ver = data.get("version")
+loc = data.get("cache_location")
+print((ver if isinstance(ver, str) else "") + "\t" + (loc if isinstance(loc, str) else ""))
+'
+}
+
+# Queries a running sccache daemon across installed client binaries so a schema
+# shift in one client still discovers the running daemon version.
+probe_running_sccache_server() {
+    local preferred="${1:-}"
+    local candidates candidate info
+    candidates="$(list_sccache_candidates "$preferred")"
+    while IFS= read -r candidate; do
+        [ -n "$candidate" ] || continue
+        if info="$(sccache_server_info "$candidate")"; then
+            printf '%s\n' "$info"
+            return 0
+        fi
+    done <<< "$candidates"
     return 1
+}
+
+find_matching_sccache_bin() {
+    local target_version="$1"
+    local preferred="${2:-}"
+    local candidates candidate ver
+    [ -n "$target_version" ] || return 1
+    candidates="$(list_sccache_candidates "$preferred")"
+    while IFS= read -r candidate; do
+        [ -n "$candidate" ] || continue
+        ver="$(sccache_client_version "$candidate")"
+        if [ "$ver" = "$target_version" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done <<< "$candidates"
+    return 1
+}
+
+# Points sccache at the host's shared runner cache before starting a daemon so
+# local and CI invocations share one directory instead of opening a second one.
+configure_shared_sccache_env() {
+    if [ -n "${SCCACHE_DIR:-}" ]; then
+        return 0
+    fi
+    local real_home shared_dir=""
+    real_home="$(sccache_real_home)"
+    case "$(uname -s)" in
+        Linux)
+            if [ -d "$real_home/ci-cache/cranpose" ]; then
+                shared_dir="$real_home/ci-cache/cranpose/sccache"
+            fi
+            ;;
+        Darwin)
+            if [ -z "${CRANPOSE_SCCACHE_HOME:-}" ] \
+                && [ -d /Volumes/files/ci-cache/sccache ] \
+                && [ -w /Volumes/files/ci-cache/sccache ]
+            then
+                shared_dir="/Volumes/files/ci-cache/sccache"
+            fi
+            ;;
+    esac
+    if [ -n "$shared_dir" ]; then
+        export SCCACHE_DIR="$shared_dir"
+        export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-40G}"
+    fi
 }
 
 is_ci_env() {
@@ -76,7 +208,8 @@ enable_local_sccache() {
         if is_ci_env || [ "${CRANPOSE_USE_SCCACHE:-1}" = "0" ]; then
             return 0
         fi
-        if ! sccache_bin="$(find_local_tool sccache)"; then
+        sccache_bin="$(default_sccache_bin)"
+        if [ -z "$sccache_bin" ]; then
             return 0
         fi
         export RUSTC_WRAPPER="$sccache_bin"
@@ -99,7 +232,24 @@ enable_local_sccache() {
         *) return 0 ;;
     esac
     command -v "$sccache_bin" >/dev/null 2>&1 || return 0
+    configure_shared_sccache_env
     start_shared_sccache "$sccache_bin" >/dev/null 2>&1 || true
+
+    local info tab=$'\t' server_version client_version matched
+    if info="$(probe_running_sccache_server "$sccache_bin")"; then
+        server_version="${info%%"$tab"*}"
+        client_version="$(sccache_client_version "$sccache_bin")"
+        if [ -n "$server_version" ] && [ -n "$client_version" ] && [ "$server_version" != "$client_version" ]; then
+            if matched="$(find_matching_sccache_bin "$server_version" "$sccache_bin")"; then
+                echo "sccache: running server is $server_version; matching via $matched (configured $sccache_bin is $client_version)" >&2
+                export RUSTC_WRAPPER="$matched"
+            else
+                echo "sccache: running server is $server_version and no installed client matches ($sccache_bin is $client_version); compiling without sccache" >&2
+                unset RUSTC_WRAPPER
+                return 0
+            fi
+        fi
+    fi
 
     # sccache cannot cache an incremental compile, and this workspace asks for
     # one: [profile.robot] sets `incremental = true` and [profile.ci] inherits

@@ -850,6 +850,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     scripts/ci/clippy_budget_test.sh
     scripts/ci/source_budgets_test.sh
     bash scripts/ci/sccache_lifetime_test.sh
+    bash scripts/ci/start_sccache_test.sh
     scripts/wait_until_quiet_test.sh
     scripts/dev/target_gc_test.sh
     scripts/dev/worktree_done_test.sh

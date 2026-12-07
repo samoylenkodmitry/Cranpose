@@ -1,25 +1,20 @@
 #!/usr/bin/env bash
-# One sccache binary, one server, for every job sharing a runner host.
+# One sccache server per runner host, paired with a client binary of the exact
+# same version.
 #
-# The jobs used to set `RUSTC_WRAPPER: sccache` and let PATH decide, but they do
-# not build the same PATH: the Android job adds ~/.local/bin as well as
-# ~/.cargo/bin, the robot jobs add only ~/.cargo/bin. samarch-1 accumulated
-# sccache 0.17.0 in one and 0.16.0 in the other, both binding port 4226, so the
-# second job to start lost the race and died with
-#
-#   sccache: error: Server startup failed: Address in use
-#   ##[error]Process completed with exit code 143
-#
-# before a single robot example ran. Two robot jobs start together on that host,
-# so the collision is the normal case, not the unlucky one. Resolve the wrapper
-# to one absolute path here and export it, so every job on the host drives the
-# same binary against the same daemon.
+# Client and server share a bincode protocol over localhost:4226 without a
+# version handshake. `--show-stats` can still exit 0 across versions while
+# pipelined `--json=artifacts` rustc calls fail mid-compile on an unknown
+# response enum variant. When paired with `SCCACHE_IGNORE_SERVER_IO_ERROR=1`,
+# the client spawns a second local rustc into the same `--out-dir` while the
+# server's rustc is still writing and archiving `*-cgu.*.rcgu.o` files.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC1091
 . "$script_dir/../dev_build_common.sh"
 
-sccache_home="$(eval echo "~$(id -un)")"
+sccache_home="$(sccache_real_home)"
 sccache_bin="$sccache_home/.cargo/bin/sccache"
 
 if [ ! -x "$sccache_bin" ]; then
@@ -28,24 +23,20 @@ if [ ! -x "$sccache_bin" ]; then
     RUSTC_WRAPPER='' cargo install sccache --locked
 fi
 
-if [ -n "${GITHUB_ENV:-}" ]; then
-    echo "RUSTC_WRAPPER=$sccache_bin" >> "$GITHUB_ENV"
-    # A shared server that stops answering under another job's load failed
-    # the nightly minimum-Rust check outright on 2026-10-15 ("Failed to read
-    # response header" at `rustc -vV`). A server I/O error now compiles
-    # locally: slower, but the build goes on.
-    echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"
-fi
+had_sccache_dir="${SCCACHE_DIR:+1}"
+configure_shared_sccache_env
 
-# --start-server is idempotent but not instantaneous, and that window is what
-# bites: a second job starting while the first daemon is still binding sees the
-# port taken and exits non-zero. Ask once, tolerate losing the race, then wait
-# for the server to actually answer -- a compile that starts before it does is
-# the failure this script exists to prevent.
+# --start-server is idempotent but not instantaneous: a second job starting
+# while the first daemon is still binding sees the port taken and exits
+# non-zero. Ask once, tolerate losing the race, then wait for the server to
+# answer with its version before exporting RUSTC_WRAPPER.
+wait_timeout_secs="${CRANPOSE_SCCACHE_WAIT_SECS:-30}"
+server_info=""
 wait_for_server() {
-    local i
-    for ((i = 0; i < 30; i++)); do
-        if "$sccache_bin" --show-stats >/dev/null 2>&1; then
+    local i info
+    for ((i = 0; i < wait_timeout_secs; i++)); do
+        if info="$(probe_running_sccache_server "$sccache_bin")"; then
+            server_info="$info"
             return 0
         fi
         sleep 1
@@ -55,22 +46,46 @@ wait_for_server() {
 
 start_shared_sccache "$sccache_bin" >/dev/null 2>&1 || true
 
-# Nothing here stops a server it did not start. An earlier version of this
-# script reclaimed the port -- `--stop-server` then `--start-server` -- when the
-# wait timed out, on the theory that a foreign-version daemon was squatting it.
-# That daemon no longer exists (the host's second sccache was retired the same
-# evening), but the reclaim outlived its reason and killed two builds:
-#
-#   sccache: warning: The server looks like it shut down unexpectedly,
-#   compiling locally instead
-#
-# A shared server under concurrent load is exactly what fails to answer inside
-# a fixed timeout while being perfectly alive and mid-compile for another job,
-# so a recovery path keyed on that timeout is a guard that lies under load. If
-# the server will not answer, say so and stop; do not shoot it.
+# Never stop a running server here: another job on the host may be mid-compile
+# against it. If a different version already holds the port, pick a matching
+# installed client; refuse to run if none matches.
 if ! wait_for_server; then
-    echo "sccache did not answer within 30s; refusing to compile without it" >&2
+    echo "sccache did not answer within ${wait_timeout_secs}s; refusing to compile without it" >&2
     exit 1
 fi
 
+tab=$'\t'
+server_version="${server_info%%"$tab"*}"
+server_cache="${server_info#*"$tab"}"
+client_version="$(sccache_client_version "$sccache_bin")"
+
+if [ -z "$server_version" ]; then
+    echo "sccache server answered without a version field; refusing to set RUSTC_WRAPPER" >&2
+    exit 1
+fi
+
+if [ "$server_version" != "$client_version" ]; then
+    if matched="$(find_matching_sccache_bin "$server_version" "$sccache_bin")"; then
+        echo "sccache: running server is $server_version; selecting matching client $matched (preferred $sccache_bin is ${client_version:-unknown})" >&2
+        sccache_bin="$matched"
+    else
+        echo "sccache: running server is $server_version and no installed client matches (preferred $sccache_bin is ${client_version:-unknown}); refusing mismatched RUSTC_WRAPPER" >&2
+        exit 1
+    fi
+fi
+
+# Never export SCCACHE_IGNORE_SERVER_IO_ERROR=1: falling back to a local rustc
+# after sending a compile to a live server runs two rustc processes in the same
+# `--out-dir` and races on `*-cgu.*.rcgu.o` archive inputs while hiding the
+# underlying protocol or I/O failure.
+if [ -n "${GITHUB_ENV:-}" ]; then
+    if [ -z "$had_sccache_dir" ] && [ -n "${SCCACHE_DIR:-}" ]; then
+        echo "SCCACHE_DIR=$SCCACHE_DIR" >> "$GITHUB_ENV"
+    fi
+    echo "RUSTC_WRAPPER=$sccache_bin" >> "$GITHUB_ENV"
+fi
+
 "$sccache_bin" --version
+if [ -n "$server_cache" ]; then
+    echo "sccache server $server_version ($server_cache)"
+fi
