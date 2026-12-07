@@ -126,18 +126,19 @@ fn tick(host: &mut EmbeddedHost) -> (Vec<SurfaceCommand>, Vec<Captured>) {
     (commands, frames)
 }
 
-/// The primary surface's picture once it asks for no more frames, from
-/// `frame`, the first it sent: a first frame drawn while pipelines compiled
-/// is followed by frames that draw what it left out.
+// A surface's picture once no surface asks for another frame, starting from
+// `frame`: a first frame drawn while pipelines compile is followed by frames
+// that draw what it left out.
 fn settled(host: &mut EmbeddedHost, mut frame: Captured) -> Captured {
+    let surface = frame.surface;
     let deadline = Instant::now() + Duration::from_secs(30);
-    while host.frame_schedule().needs_frame {
+    while host.frame_schedule().needs_frame || host.wants_frame() {
         assert!(
             Instant::now() < deadline,
             "the surface kept asking for frames"
         );
         std::thread::sleep(Duration::from_millis(2));
-        if let Some(next) = frame_of(tick(host).1, PRIMARY_SURFACE) {
+        if let Some(next) = frame_of(tick(host).1, surface) {
             frame = next;
         }
     }
@@ -424,7 +425,8 @@ fn unacknowledged_frames_hold_the_surface_back() {
 fn a_host_message_reaches_the_composition() {
     let _gpu = gpu_lock();
     let mut host = new_host(64, 48, || color_probe("embed-test.message"));
-    assert!(frame_of(tick(&mut host).1, PRIMARY_SURFACE).is_some());
+    let first = frame_of(tick(&mut host).1, PRIMARY_SURFACE).expect("the first frame is sent");
+    drop(settled(&mut host, first));
 
     host.handle(HostEvent::Message {
         channel: "embed-test.message".to_string(),
@@ -441,7 +443,8 @@ fn a_host_message_reaches_the_composition() {
 fn a_resize_sends_a_whole_frame_of_the_new_size() {
     let _gpu = gpu_lock();
     let mut host = new_host(64, 48, || color_probe("embed-test.resize"));
-    assert!(frame_of(tick(&mut host).1, PRIMARY_SURFACE).is_some());
+    let first = frame_of(tick(&mut host).1, PRIMARY_SURFACE).expect("the first frame is sent");
+    drop(settled(&mut host, first));
 
     host.handle(surface(PRIMARY_SURFACE, resize(80, 60, 2.0)));
     assert_eq!(host.size(), SurfaceSize::clamped(80, 60, 2.0, 60.0));
@@ -480,6 +483,7 @@ fn a_window_opens_as_a_host_surface_drawn_with_alpha() {
     assert_eq!(primary.pixel(20, 15), BGRA_RED);
     let window = frame_of(frames, spec.surface).expect("the window is drawn");
     assert_eq!(window.buffer, (40, 30));
+    let window = settled(&mut host, window);
     assert!(
         close(window.pixel(20, 15), [0, 0, 128, 128]),
         "half-transparent red arrives premultiplied, got {:?}",
@@ -581,6 +585,7 @@ fn an_overlay_draws_transparently_once_the_host_sizes_it() {
     host.handle(surface(id, resize(32, 24, 1.0)));
     let overlay = next_frame_of(&mut host, id, |_| true).expect("the sized overlay is drawn");
     assert_eq!(overlay.buffer, (32, 24));
+    let overlay = settled(&mut host, overlay);
     assert_eq!(overlay.pixel(6, 6), BGRA_GREEN);
     assert_eq!(overlay.pixel(20, 20), BGRA_CLEAR);
 

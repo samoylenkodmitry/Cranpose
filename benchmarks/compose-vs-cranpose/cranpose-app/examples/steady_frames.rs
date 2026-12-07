@@ -164,6 +164,37 @@ impl PresentSurface {
             );
         }
     }
+
+    fn settle_pipelines(&mut self, shell: &mut AppShell<WgpuRenderer>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let needed = self.images.len();
+        let mut settled = usize::from(
+            shell
+                .renderer()
+                .last_frame_stats()
+                .is_some_and(|stats| stats.pipelines_settled()),
+        );
+        while settled < needed {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "steady_frames pipelines did not settle before measurement: {:?}",
+                shell.renderer().last_frame_stats()
+            );
+            if settled == 0 {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "benchmark warmup wait outside the measured frame window while background pipelines compile"
+                )]
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            self.frame(shell);
+            let complete = shell
+                .renderer()
+                .last_frame_stats()
+                .is_some_and(|stats| stats.pipelines_settled());
+            settled = if complete { settled + 1 } else { 0 };
+        }
+    }
 }
 
 #[global_allocator]
@@ -242,6 +273,9 @@ fn main() {
         } else {
             window.frame(&mut shell);
         }
+    }
+    if let Some(surface) = surface.as_mut() {
+        surface.settle_pipelines(&mut shell);
     }
     begin("steady");
     let region = Region::new(GLOBAL);

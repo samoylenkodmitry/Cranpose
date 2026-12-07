@@ -150,32 +150,8 @@ pub enum WgpuRendererError {
     Wgpu(String),
 }
 
-// A renderer that draws on the calling thread, and the executor its frames go
-// through.
-struct SyncPresenter {
-    renderer: GpuRenderer,
-    submit: FrameSubmit,
-}
-
-enum PresentBackend {
-    None,
-    Sync(Box<SyncPresenter>),
-    #[cfg(not(target_arch = "wasm32"))]
-    Threaded(PresentHandle),
-}
-
-impl PresentBackend {
-    // The synchronous renderer, or the error a call that needs one reports.
-    fn sync_mut(&mut self) -> Result<&mut SyncPresenter, WgpuRendererError> {
-        match self {
-            Self::Sync(sync) => Ok(sync),
-            _ => Err(WgpuRendererError::Wgpu(
-                "GPU renderer not initialized for synchronous rendering. Call init_gpu() first."
-                    .to_string(),
-            )),
-        }
-    }
-}
+mod present_backend;
+use present_backend::{PresentBackend, SyncPresenter};
 
 /// What [`WgpuRenderer::publish_frame`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -359,8 +335,10 @@ impl WgpuRenderer {
         clock: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
         observer: Option<Box<dyn PresentObserver>>,
     ) -> Result<(), WgpuRendererError> {
+        let mut gpu = self.next_gpu_init(target, PipelineCompilation::Background);
+        gpu.startup_workers = gpu_target::StartupWorkers::Defer;
         let init = PresentRuntimeInit {
-            gpu: self.next_gpu_init(target, PipelineCompilation::Background),
+            gpu,
             clock,
             observer,
         };
@@ -372,8 +350,10 @@ impl WgpuRenderer {
     #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
     #[doc(hidden)]
     pub fn init_gpu_inline_for_tests(&mut self, target: GpuTarget) -> InlinePresentRuntime {
+        let mut gpu = self.next_gpu_init(target, PipelineCompilation::Background);
+        gpu.startup_workers = gpu_target::StartupWorkers::Defer;
         let init = PresentRuntimeInit {
-            gpu: self.next_gpu_init(target, PipelineCompilation::Background),
+            gpu,
             clock: None,
             observer: None,
         };
@@ -424,7 +404,11 @@ impl WgpuRenderer {
         width: u32,
         height: u32,
     ) -> Result<(), WgpuRendererError> {
-        self.render_frame(texture, view, width, height, frame::ImageContent::Untracked)
+        let result =
+            self.render_frame(texture, view, width, height, frame::ImageContent::Untracked);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.service_pending_background_work();
+        result
     }
 
     /// Renders the frame into a surface's presentable image `frame`, through
@@ -480,7 +464,14 @@ impl WgpuRenderer {
             None => log::debug!("surface image released: the renderer has no GPU queue"),
         });
         #[cfg(not(target_arch = "wasm32"))]
-        pipeline_compiler::recover_after_present();
+        self.service_pending_background_work();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(crate) fn service_pending_background_work(&self) {
+        self.backend
+            .service_pending_background_work(&self.frontend.pending_background_work);
     }
 
     /// Draws a swapchain image the way the present runtime does on a surface
@@ -495,7 +486,7 @@ impl WgpuRenderer {
         images: u32,
         kept: bool,
     ) -> Result<(), WgpuRendererError> {
-        self.render_frame(
+        let result = self.render_frame(
             texture,
             view,
             texture.width(),
@@ -505,7 +496,10 @@ impl WgpuRenderer {
                 kept,
                 images,
             }),
-        )
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        self.service_pending_background_work();
+        result
     }
 
     /// Draws an image the way a surface that hands out its images cleared,
@@ -516,13 +510,16 @@ impl WgpuRenderer {
         texture: &wgpu::Texture,
         view: &wgpu::TextureView,
     ) -> Result<(), WgpuRendererError> {
-        self.render_frame(
+        let result = self.render_frame(
             texture,
             view,
             texture.width(),
             texture.height(),
             frame::ImageContent::Cleared,
-        )
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        self.service_pending_background_work();
+        result
     }
 
     /// Lets go of the texture that keeps the last frame for a surface whose
@@ -623,7 +620,6 @@ impl WgpuRenderer {
         let gpu_renderer = &mut sync.renderer;
         let deadline = web_time::Instant::now() + timeout;
         let mut compiling = gpu_renderer.prepare_recorded();
-        pipeline_compiler::recover_after_present();
         while compiling {
             if web_time::Instant::now() >= deadline || stop() {
                 return false;
@@ -668,14 +664,15 @@ impl WgpuRenderer {
             )
         });
         self.frontend.apply_returns(returns);
+        let stats = gpu_renderer.last_frame_stats();
         #[cfg(not(target_arch = "wasm32"))]
-        pipeline_compiler::recover_after_present();
+        self.service_pending_background_work();
         let pixels = result.map_err(WgpuRendererError::Wgpu)?;
         Ok(CapturedFrame {
             width,
             height,
             pixels,
-            stats: gpu_renderer.last_frame_stats(),
+            stats,
         })
     }
 
@@ -774,6 +771,7 @@ impl WgpuRenderer {
             self.frontend.apply_returns(returns);
             on_return(frame_id, outcome, timings);
         }
+        self.service_pending_background_work();
         drained
     }
 

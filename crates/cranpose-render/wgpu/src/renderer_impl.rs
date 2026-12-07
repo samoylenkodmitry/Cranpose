@@ -142,6 +142,8 @@ impl WgpuRenderer {
         );
         let outcome = returns.outcome;
         self.frontend.apply_returns(returns);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.service_pending_background_work();
         result.map_err(WgpuRendererError::Wgpu)?;
         Ok(outcome)
     }
