@@ -26,30 +26,40 @@
 # Then `git worktree remove` deletes the directory and its registration, and
 # the local branch is deleted too when a remote holds its tip. Nothing outside
 # the worktree is touched. `--dry-run` reports the decision and removes nothing.
+#
+# `--salvage DIR` keeps what rules 4 and 5 protect instead of refusing, for a
+# worktree its owner has left: DIR/<name>-<time>/ gets HEAD, the status, a
+# binary patch of tracked changes and a bundle of the commits no remote holds,
+# and the repository keeps the changes in its stash and the commits under
+# refs/salvage/<name>-<time>. Rules 1 to 3 still refuse.
 set -euo pipefail
 
 readonly CACHEDIR_SIGNATURE='Signature: 8a477f597d28d172789f06886806bc55'
 
 usage() {
     cat <<'USAGE'
-usage: worktree_done.sh [--dry-run] [--no-fetch] <worktree-path>
+usage: worktree_done.sh [--dry-run] [--no-fetch] [--salvage DIR] <worktree-path>
 
 Removes a linked git worktree whose work is committed and on a remote, and
 its local branch when a remote holds it. Refuses, and says why, otherwise.
 
-  --dry-run   Report what would happen; remove nothing.
-  --no-fetch  Judge "on a remote" by the remote-tracking refs as they are,
-              without fetching first.
+  --dry-run      Report what would happen; remove nothing.
+  --no-fetch     Judge "on a remote" by the remote-tracking refs as they are,
+                 without fetching first.
+  --salvage DIR  Save uncommitted work and commits on no remote under DIR, in
+                 the stash and under refs/salvage/, then remove.
 USAGE
 }
 
 dry_run=0
 fetch=1
+salvage=""
 path=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) dry_run=1 ;;
         --no-fetch) fetch=0 ;;
+        --salvage) salvage="${2:?--salvage needs a directory}"; shift ;;
         -h|--help) usage; exit 0 ;;
         -*) echo "worktree_done.sh: unknown option '$1'" >&2; usage >&2; exit 2 ;;
         *)
@@ -127,16 +137,34 @@ is_cargo_cache() {
     [ -f "$1/CACHEDIR.TAG" ] && grep -qF "$CACHEDIR_SIGNATURE" "$1/CACHEDIR.TAG" 2>/dev/null
 }
 dirty=""
+caches=()
 while IFS= read -r line; do
     [ -n "$line" ] || continue
     status="${line:0:2}"
     entry="${line:3}"
     if [ "$status" = "??" ] && is_cargo_cache "$path/${entry%/}"; then
+        caches+=(":(exclude)$entry")
         continue
     fi
     dirty+="  $line"$'\n'
-done < <(git -C "$path" status --porcelain=v1 --untracked-files=normal)
-[ -z "$dirty" ] || refuse "it has uncommitted work:"$'\n'"$dirty"
+# --no-optional-locks: a status would rewrite the index, which is the clock
+# stale_worktrees.py reads a worktree's last use from.
+done < <(git --no-optional-locks -C "$path" status --porcelain=v1 --untracked-files=normal)
+slot="$salvage/$(basename "$path")-$(date -u +%Y%m%dT%H%M%SZ)"
+if [ -n "$dirty" ]; then
+    [ -n "$salvage" ] || refuse "it has uncommitted work:"$'\n'"$dirty"
+    if [ "$dry_run" -eq 1 ]; then
+        echo "would save the uncommitted work in $slot and the stash"
+    else
+        mkdir -p "$slot"
+        git -C "$path" rev-parse HEAD > "$slot/HEAD"
+        printf '%s' "$dirty" > "$slot/status.txt"
+        git -C "$path" diff --binary HEAD > "$slot/tracked.patch"
+        git -C "$path" stash push --quiet --include-untracked \
+            -m "salvage $(basename "$slot")" -- . ${caches[@]+"${caches[@]}"}
+        echo "saved the uncommitted work in $slot and the stash \"salvage $(basename "$slot")\""
+    fi
+fi
 
 # 5. Every commit on a remote. Pushes made by URL leave the remote-tracking
 #    refs stale, so fetch first unless told not to.
@@ -155,7 +183,19 @@ remote_ref_holding() {
         | awk '!/\/HEAD$/ && !found { sub(/^refs\/remotes\//, ""); print; found = 1 }'
 }
 held_by="$(remote_ref_holding "$path" "$head")"
-[ -n "$held_by" ] || refuse "commit $(git -C "$path" rev-parse --short HEAD) is on no remote; push it first"
+if [ -z "$held_by" ]; then
+    [ -n "$salvage" ] || refuse "commit $(git -C "$path" rev-parse --short HEAD) is on no remote; push it first"
+    held_by="refs/salvage/$(basename "$slot")"
+    if [ "$dry_run" -eq 1 ]; then
+        echo "would keep commit $(git -C "$path" rev-parse --short HEAD) under $held_by and in $slot/commits.bundle"
+    else
+        mkdir -p "$slot"
+        git -C "$path" rev-parse HEAD > "$slot/HEAD"
+        git -C "$path" bundle create --quiet "$slot/commits.bundle" HEAD --not --remotes
+        git -C "$path" update-ref "$held_by" "$head"
+        echo "kept commit $(git -C "$path" rev-parse --short HEAD) under $held_by and in $slot/commits.bundle"
+    fi
+fi
 
 branch="$(git -C "$path" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
 repo="$(dirname "$common_dir")"

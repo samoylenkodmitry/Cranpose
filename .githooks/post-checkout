@@ -1,8 +1,20 @@
 #!/bin/sh
 # A new worktree starts with a copy of the cargo target of the closest
 # worktree (cargo-seed). Git runs this hook after `git worktree add` with the
-# null commit as the previous HEAD; branch switches and machines without
-# cargo-seed return at once. The copy never fails the checkout.
+# null commit as the previous HEAD; branch switches return at once. Nothing
+# here ever fails the checkout.
 [ "$1" = 0000000000000000000000000000000000000000 ] || exit 0
-command -v cargo-seed >/dev/null 2>&1 || exit 0
-cargo-seed seed clone --hook || true
+if command -v cargo-seed >/dev/null 2>&1; then
+    cargo-seed seed clone --hook || true
+fi
+# A new task is when the leftovers of earlier ones go: linked worktrees idle
+# for a day, swept in the background at most once an hour.
+sweep="$(pwd -P)/scripts/dev/stale_worktrees.py"
+state="${XDG_CACHE_HOME:-$HOME/.cache}/cranpose"
+[ -f "$sweep" ] && mkdir -p "$state" 2>/dev/null || exit 0
+[ -z "$(find "$state/stale-worktrees.stamp" -mmin -60 2>/dev/null)" ] || exit 0
+touch "$state/stale-worktrees.stamp"
+projects="$(cd "$(pwd -P)/.." && pwd -P)"
+nohup python3 "$sweep" --apply --root "$projects" --root "$HOME" \
+    > "$state/stale-worktrees.log" 2>&1 &
+exit 0
