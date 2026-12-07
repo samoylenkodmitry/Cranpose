@@ -1111,11 +1111,7 @@ pub struct Adapter {
 
 impl Adapter {
     pub(crate) fn new(mut raw: hal::DynExposedAdapter, instance: Arc<Instance>) -> Arc<Self> {
-        // A build without the `ray-tracing` feature cannot encode ray tracing
-        // commands, so no device it opens may record them.
-        if !cfg!(feature = "ray-tracing") {
-            raw.features = raw.features - crate::ray_tracing::RAY_TRACING_FEATURES;
-        }
+        raw.features = crate::ray_tracing::buildable_features(raw.features);
         Arc::new(Self {
             raw,
             instance,
