@@ -83,6 +83,6 @@ dependencies {
     androidTestImplementation("androidx.test:core:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("com.google.android.apps.common.testing.accessibility.framework:accessibility-test-framework:4.1.1")
-    androidTestImplementation("com.google.guava:guava:33.7.2-android")
+    androidTestImplementation("com.google.guava:guava:33.8.0-android")
     androidTestImplementation("org.checkerframework:checker-qual:4.3.1")
 }

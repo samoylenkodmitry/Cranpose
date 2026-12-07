@@ -8,13 +8,13 @@
     "build": "rspeedy build"
   },
   "dependencies": {
-    "@lynx-js/react": "0.126.2"
+    "@lynx-js/react": "0.129.6"
   },
   "devDependencies": {
-    "@lynx-js/react-rsbuild-plugin": "0.20.3",
-    "@lynx-js/rspeedy": "0.18.0",
-    "@lynx-js/types": "4.1.0",
-    "@rsbuild/plugin-type-check": "1.6.0",
+    "@lynx-js/react-rsbuild-plugin": "0.22.6",
+    "@lynx-js/rspeedy": "0.19.2",
+    "@lynx-js/types": "4.4.2",
+    "@rsbuild/plugin-type-check": "1.6.1",
     "typescript": "6.0.3"
   }
 }

@@ -21,7 +21,7 @@ pluginManagement {
         gradlePluginPortal()
     }
     plugins {
-        id("com.android.application") version "9.5.0"
+        id("com.android.application") version "9.5.3"
     }
 }
 
