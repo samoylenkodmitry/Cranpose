@@ -7,7 +7,7 @@ use std::cell::Cell;
 
 use crate::{
     lazy_resource::{LazyGpuResource, Pending},
-    pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler, QueueState},
+    pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler},
     pipeline_recorder::PipelineRecorder,
 };
 
@@ -15,11 +15,11 @@ use crate::{
 /// shares.
 pub(crate) struct FixedPipeline {
     resource: LazyGpuResource<wgpu::RenderPipeline>,
-    // Compiler epoch in which this build was last queued (`0` = never queued).
-    queued_epoch: Cell<u64>,
-    // Compiler epoch in which this build was last queued on a demand or
-    // stand-in lane, so a warm-up still promotes ahead of heavy shaders.
-    demanded_epoch: Cell<u64>,
+    // Whether its build is queued on any lane, so warm-ups queue once.
+    queued: Cell<bool>,
+    // Whether its build has been queued on a demand/stand-in lane, so a
+    // warm-up still promotes ahead of heavy shaders when a frame needs it.
+    demanded: Cell<bool>,
     /// Whether the loaded driver cache holds it: a draw builds it in its
     /// frame as a cache hit.
     cached: Cell<bool>,
@@ -41,8 +41,8 @@ impl FixedPipeline {
     pub(crate) fn new(label: &'static str) -> Self {
         Self {
             resource: LazyGpuResource::new(label),
-            queued_epoch: Cell::new(0),
-            demanded_epoch: Cell::new(0),
+            queued: Cell::new(false),
+            demanded: Cell::new(false),
             cached: Cell::new(false),
             drawn: Cell::new(false),
         }
@@ -76,34 +76,17 @@ impl FixedPipeline {
     where
         J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
     {
-        self.when_ready_on_lane(recorder, compiler, CompileLane::Demanded, backend, job)
-    }
-
-    #[inline]
-    pub(crate) fn when_ready_on_lane<J>(
-        &self,
-        recorder: &PipelineRecorder,
-        compiler: &PipelineCompiler,
-        lane: CompileLane,
-        backend: wgpu::Backend,
-        job: impl FnOnce() -> J,
-    ) -> Option<&wgpu::RenderPipeline>
-    where
-        J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
-    {
         if !self.drawn.replace(true) {
             recorder.note_fixed(self.resource.label(), recorder.in_first_screen());
         }
         if let Some(pipeline) = self.resource.get() {
             return pipeline.await_ready().then_some(pipeline);
         }
-        if self.cached.get()
-            || compiler.queue_state(self.queued_epoch.get()) == QueueState::BuildInline
-        {
+        if self.cached.get() || !compiler.is_active() {
             let pipeline = self.resource.for_draw(recorder, backend, || job()());
             return pipeline.await_ready().then_some(pipeline);
         }
-        self.queue(compiler, lane, backend, job());
+        self.queue(compiler, CompileLane::Demanded, backend, job());
         None
     }
 
@@ -121,8 +104,7 @@ impl FixedPipeline {
         if self.cached.get() {
             return true;
         }
-        compiler.queue_state(self.queued_epoch.get()) == QueueState::BuildInline
-            && backend != wgpu::Backend::BrowserWebGpu
+        !compiler.is_active() && backend != wgpu::Backend::BrowserWebGpu
     }
 
     /// Queues the build on `lane` unless it is already built or queued at
@@ -137,20 +119,11 @@ impl FixedPipeline {
         if self.resource.get().is_some() {
             return;
         }
-        let should_queue = match compiler.warm_queue_state(self.queued_epoch.get()) {
-            QueueState::BuildInline => false,
-            QueueState::Enqueue(epoch) => {
-                self.queued_epoch.set(epoch);
-                if demands_priority(lane) {
-                    self.demanded_epoch.set(epoch);
-                }
-                true
-            }
-            QueueState::InFlight => {
-                demands_priority(lane)
-                    && self.demanded_epoch.replace(self.queued_epoch.get())
-                        != self.queued_epoch.get()
-            }
+        let should_queue = if demands_priority(lane) {
+            self.queued.set(true);
+            !self.demanded.replace(true)
+        } else {
+            !self.queued.replace(true)
         };
         if should_queue {
             self.resource.queue(compiler, lane, backend, create);
@@ -176,14 +149,12 @@ impl FixedPipeline {
         if !compiler.builds_ahead() || self.resource.get().is_some() || self.cached.get() {
             return None;
         }
-        let queued = self.queued_epoch.get();
-        let state = compiler.warm_queue_state(queued);
-        let needs_queue = match state {
-            QueueState::BuildInline => return None,
-            QueueState::Enqueue(_) => true,
-            QueueState::InFlight => demands_priority(lane) && self.demanded_epoch.get() != queued,
+        let already = if demands_priority(lane) {
+            self.demanded.get()
+        } else {
+            self.queued.get()
         };
-        if needs_queue {
+        if !already {
             self.queue(compiler, lane, backend, job());
         }
         Some(self.resource.pending())
@@ -206,7 +177,7 @@ impl FixedPipeline {
         if self.cached.get() {
             return true;
         }
-        if compiler.queue_state(self.queued_epoch.get()) != QueueState::BuildInline {
+        if compiler.is_active() {
             self.queue(compiler, CompileLane::Demanded, backend, job());
             return false;
         }

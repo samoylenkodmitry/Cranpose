@@ -739,8 +739,11 @@ fn drain_present_returns_into_loop(
     telemetry: &mut super::frame_telemetry::AndroidFrameTelemetry,
     pending_present_timings: &mut Vec<(u64, super::frame_telemetry::FrameTimings)>,
 ) -> Option<PresentedFrame> {
-    let (mut presented, mut refused) = (false, false);
-    let (mut frame_started_at_ns, mut presented_at_ns, mut work_ns) = (0i64, 0i64, None);
+    let mut presented = false;
+    let mut refused = false;
+    let mut frame_started_at_ns = 0i64;
+    let mut presented_at_ns = 0i64;
+    let mut work_ns = None;
     shell
         .renderer()
         .drain_present_returns_with(&mut |frame_id, outcome, timings| {
@@ -769,7 +772,6 @@ fn drain_present_returns_into_loop(
                 }
             }
         });
-    crate::wgpu_surface::start_pending_background_work(shell.renderer());
     // A refused frame draws again from the scene the frontend keeps.
     if let Some(resources) = gpu_resources.as_mut()
         && (presented || refused)

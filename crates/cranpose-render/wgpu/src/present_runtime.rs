@@ -86,9 +86,6 @@ pub(crate) struct PresentStatus {
     // The renderer's compiler account, to tell whether pipelines a
     // placeholder waits for still compile.
     pub(crate) landing: OnceLock<Arc<crate::pipeline_compiler::Landing>>,
-    pub(crate) compiler: OnceLock<crate::pipeline_compiler::PipelineCompiler>,
-    pub(crate) has_persist_watcher: AtomicBool,
-    pub(crate) pending_background_work: AtomicBool,
     pub(crate) presented_frames: AtomicU64,
     /// Frames handed back to the producer, whatever their outcome.
     pub(crate) returned_frames: AtomicU64,
@@ -121,24 +118,6 @@ impl PresentStatus {
     // Whether the renderer's compiler account says `ask`.
     pub(crate) fn landing_is(&self, ask: fn(&crate::pipeline_compiler::Landing) -> bool) -> bool {
         self.landing.get().is_some_and(|landing| ask(landing))
-    }
-
-    pub(crate) fn has_pending_background_work(&self) -> bool {
-        self.pending_background_work.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn start_pending_background_work(&self) {
-        self.pending_background_work.store(false, Ordering::Release);
-        let worker_alive = self
-            .compiler
-            .get()
-            .is_some_and(crate::pipeline_compiler::PipelineCompiler::start_pending_off_frame);
-        if !worker_alive
-            && self.has_persist_watcher.load(Ordering::Acquire)
-            && crate::pipeline_persist::has_dirty_dormant()
-        {
-            crate::pipeline_persist::activate_dormant_off_frame();
-        }
     }
 }
 
@@ -205,27 +184,14 @@ impl PresentState {
         let submit = FrameSubmit::new(&gpu);
         let gpu_renderer = GpuRenderer::new(gpu);
         if let Some(landing) = gpu_renderer.pipelines.landing() {
-            let _: &Arc<crate::pipeline_compiler::Landing> = status.landing.get_or_init(|| landing);
+            status.landing.get_or_init(|| landing);
         }
-        let _: &crate::pipeline_compiler::PipelineCompiler = status
-            .compiler
-            .get_or_init(|| gpu_renderer.pipelines.compiler.clone());
-        status.has_persist_watcher.store(
-            gpu_renderer.pipelines._pipeline_cache_watcher.is_some(),
-            Ordering::Release,
-        );
         // The landing tells the app the frame is due: the present thread
         // alone writes its account.
         gpu_renderer.pipelines.wake_on_landing(Box::new({
             let waker = Arc::clone(&waker);
             move || waker()
         }));
-        if gpu_renderer.pipelines.needs_background_start() {
-            status
-                .pending_background_work
-                .store(true, Ordering::Release);
-            waker();
-        }
         Self {
             gpu_renderer,
             submit,

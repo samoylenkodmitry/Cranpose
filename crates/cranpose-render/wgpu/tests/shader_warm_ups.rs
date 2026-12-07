@@ -172,9 +172,6 @@ fn a_requested_specialization_draws_without_a_general_stand_in() {
         let pixels =
             support::capture_graph(&mut renderer, &page_draw(shader.clone()), WIDTH, HEIGHT);
         let stats = renderer.last_frame_stats().expect("frame statistics");
-        if !stats.pipelines_settled() && renderer.has_pending_background_work() {
-            renderer.start_pending_background_work();
-        }
         assert_eq!(stats.shader_pipeline_fallback_draws, 0);
         (stats, pixels)
     });

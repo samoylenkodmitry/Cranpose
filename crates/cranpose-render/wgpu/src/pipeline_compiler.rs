@@ -11,16 +11,9 @@ mod worker_pool;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use worker_pool::WorkerSpawnFailureGuard;
 #[cfg(not(target_arch = "wasm32"))]
-use worker_pool::{CallContext, Pool, StandInLanded, Workers};
+use worker_pool::{Pool, StandInLanded, Workers};
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use worker_pool::{spawn_named_thread_with_stack, wake_worker_for_persist};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum QueueState {
-    BuildInline,
-    InFlight,
-    Enqueue(u64),
-}
+pub(crate) use worker_pool::{in_background_frame, wake_worker_for_persist};
 
 use crate::frame_packet::SceneMotion;
 
@@ -232,7 +225,7 @@ pub(crate) enum CompileLane {
 /// Each [`CompileLane`] starts its jobs in the order they were queued. One
 /// thread takes only demanded jobs, so a pipeline a frame is waiting for
 /// never queues behind warm-ups, which take seconds each on a slow device's
-/// driver. While `spread_demand` is on, the warm-up threads take a
+/// driver. While [`Self::spread_demand`] is on, the warm-up threads take a
 /// waiting demanded job before their own, so a screen of new materials
 /// compiles on all of them. The threads
 /// end with the last handle, which skips the jobs they had not started and
@@ -304,8 +297,6 @@ struct Queues {
     #[cfg(not(target_arch = "wasm32"))]
     spawn_dirty: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    start_pending: bool,
-    #[cfg(not(target_arch = "wasm32"))]
     persist_pending: bool,
 }
 
@@ -373,11 +364,9 @@ impl Queues {
     #[cfg(not(target_arch = "wasm32"))]
     fn clear_pending(&mut self) -> (usize, [VecDeque<Job>; 3]) {
         let count = self.stand_ins.len() + self.demanded.len() + self.warm_up.len();
-        self.stand_ins_pending = 0;
         self.primary_fallback = false;
         self.warm_up_fallback = false;
         self.spawn_dirty = false;
-        self.start_pending = false;
         (
             count,
             [
@@ -481,87 +470,14 @@ impl PipelineCompiler {
     pub(crate) fn is_active(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.workers.is_some()
+            self.workers
+                .as_ref()
+                .is_some_and(|workers| workers.pool.is_available())
         }
         #[cfg(target_arch = "wasm32")]
         {
             self.builds == WebBuilds::Paced
         }
-    }
-
-    #[inline]
-    pub(crate) fn queue_state(&self, queued_epoch: u64) -> QueueState {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.workers
-                .as_ref()
-                .map_or(QueueState::BuildInline, |workers| {
-                    workers.pool.queue_state(queued_epoch)
-                })
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if !self.is_active() {
-                QueueState::BuildInline
-            } else if queued_epoch == 1 {
-                QueueState::InFlight
-            } else {
-                QueueState::Enqueue(1)
-            }
-        }
-    }
-
-    #[inline]
-    pub(crate) fn warm_queue_state(&self, queued_epoch: u64) -> QueueState {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.queue_state(queued_epoch)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            if queued_epoch == 1 {
-                QueueState::InFlight
-            } else {
-                QueueState::Enqueue(1)
-            }
-        }
-    }
-
-    #[inline]
-    pub(crate) fn is_in_flight(&self, queued_epoch: u64) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.workers
-                .as_ref()
-                .is_some_and(|workers| workers.pool.is_in_flight(queued_epoch))
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.is_active() && queued_epoch == 1
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[inline]
-    pub(crate) fn has_live_worker(&self) -> bool {
-        self.workers
-            .as_ref()
-            .is_some_and(|workers| workers.pool.has_live_worker())
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[inline]
-    pub(crate) fn has_start_pending(&self) -> bool {
-        self.workers
-            .as_ref()
-            .is_some_and(|workers| workers.pool.has_start_pending())
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn start_pending_off_frame(&self) -> bool {
-        self.workers
-            .as_ref()
-            .is_some_and(|workers| workers.pool.start_pending_off_frame())
     }
 
     // Whether a warm-up queued on this handle is built ahead of its first
@@ -672,6 +588,10 @@ impl PipelineCompiler {
             if later.is_empty() {
                 return;
             }
+            if !workers.pool.is_available() && in_background_frame() {
+                later.clear();
+                return;
+            }
             let count = later.len();
             workers
                 .pool
@@ -679,9 +599,9 @@ impl PipelineCompiler {
                 .queued
                 .fetch_add(count as u64, Ordering::AcqRel);
             note_jobs_queued(count);
-            let wake = workers.pool.update(CallContext::current(), |queues| {
-                queues.warm_up.extend(later.drain(..));
-            });
+            let wake = workers
+                .pool
+                .update(|queues| queues.warm_up.extend(later.drain(..)));
             drop(later);
             workers.pool.wake(wake);
         }
@@ -738,22 +658,18 @@ impl PipelineCompiler {
         guard.active = false;
         let prev = guard.prev;
         let builds_before = guard.builds_before;
-        let check_spread = matches!(
+        let no_builds = crate::thread_state::with(|state| {
+            state.background_frame.set(prev);
+            state.thread_builds.get() == builds_before
+        });
+        if matches!(
             outcome,
             Some(
                 crate::render::FrameGraphSubmit::Submitted | crate::render::FrameGraphSubmit::Empty
             )
-        );
-        // Evaluate and notify `spread_demand` while `background_frame` is still
-        // armed AND under explicit `CallContext::InFrame`, so a busy primary
-        // worker never triggers `SpawnPlan` on the render thread.
-        crate::thread_state::with(|state| {
-            if check_spread {
-                let no_builds = state.thread_builds.get() == builds_before;
-                self.spread_demand_with_context(no_builds, CallContext::InFrame);
-            }
-            state.background_frame.set(prev);
-        });
+        ) {
+            self.spread_demand(no_builds);
+        }
     }
 
     /// Whether the warm-up threads take demanded jobs before their own. A
@@ -761,20 +677,15 @@ impl PipelineCompiler {
     /// serializes much of each compile, compiles beside the frame's own slow
     /// it several times (a Mali blit: 33 ms alone, 180 ms beside three
     /// glass compiles), and the frame shows nothing until it is done.
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub(crate) fn spread_demand(&self, spread: bool) {
-        self.spread_demand_with_context(spread, CallContext::current());
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
-    fn spread_demand_with_context(&self, spread: bool, context: CallContext) {
+    pub(crate) fn spread_demand(&self, spread: bool) {
         if let Some(workers) = self.workers.as_ref()
             && workers.pool.spread.swap(spread, Ordering::AcqRel) != spread
             && spread
         {
             // A thread that read the old value under the lock is waiting
             // by the time the lock is free.
-            workers.pool.update_and_wake(context, |_| {});
+            workers.pool.update_and_wake(|_| {});
         }
     }
 
@@ -786,6 +697,9 @@ impl PipelineCompiler {
     pub(crate) fn enqueue(&self, lane: CompileLane, job: impl FnOnce() + CompilerSend + 'static) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(workers) = self.workers.as_ref() {
+            if !workers.pool.is_available() && in_background_frame() {
+                return;
+            }
             if lane == CompileLane::Later {
                 workers
                     .later
@@ -807,14 +721,12 @@ impl PipelineCompiler {
             };
             // A warm-up wakes every thread: the one taking only demanded
             // jobs may be the one woken, and it would leave the job queued.
-            workers
-                .pool
-                .update_and_wake(CallContext::current(), |queues| {
-                    if lane == CompileLane::StandIn {
-                        queues.stand_ins_pending += 1;
-                    }
-                    queues.push(lane, job);
-                });
+            workers.pool.update_and_wake(|queues| {
+                if lane == CompileLane::StandIn {
+                    queues.stand_ins_pending += 1;
+                }
+                queues.push(lane, job);
+            });
         }
         #[cfg(target_arch = "wasm32")]
         match self.builds {

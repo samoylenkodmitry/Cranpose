@@ -203,21 +203,21 @@ impl<B: KeyedBuild> ShapePipelines<B> {
 
     /// Readies `key`'s pipeline for a draw. Where the compiler's threads
     /// run, a missing one is queued and its draws take fallback triangles
-    /// until it lands; elsewhere the frame builds it here. Returns whether the
-    /// key awaits background compilation.
-    pub(crate) fn ensure(&mut self, key: ShapePipelineKey) -> bool {
+    /// until it lands; elsewhere the frame builds it here.
+    pub(crate) fn ensure(&mut self, key: ShapePipelineKey) {
         let need = self.slots.need(key);
         if need.first {
             self.recorder
                 .note_shape(key.to_bits(), self.recorder.in_first_screen());
         }
         if need.ready && (!self.stands_in || self.slots.get(key).is_some_and(B::landed)) {
-            return false;
+            return;
         }
-        if self.draws_when_ready && self.slots.warm_on(key, CompileLane::WarmUp).is_some() {
+        if self.draws_when_ready && self.slots.compiler.is_active() {
             // Behind the frame's image, glyph, shadow and composite
             // pipelines, which have no fallback.
-            return true;
+            self.slots.warm(key);
+            return;
         }
         self.recorder.during_demand(|| {
             // In the browser every specialized pipeline the first screen
@@ -234,7 +234,6 @@ impl<B: KeyedBuild> ShapePipelines<B> {
             }
             self.slots.build(key);
         });
-        false
     }
 
     pub(crate) fn get(&self, key: ShapePipelineKey) -> Option<(&B::Output, bool)> {
@@ -256,13 +255,7 @@ impl<B: KeyedBuild> ShapePipelines<B> {
     }
 
     pub(crate) fn is_exact_ready(&self, key: ShapePipelineKey) -> bool {
-        let inline_build = !self.draws_when_ready
-            || self
-                .slots
-                .compiler
-                .queue_state(self.slots.queued_epoch(key))
-                == crate::pipeline_compiler::QueueState::BuildInline;
-        if inline_build && !self.stands_in {
+        if (!self.draws_when_ready || !self.slots.compiler.is_active()) && !self.stands_in {
             return true;
         }
         self.slots
@@ -311,7 +304,7 @@ pub(crate) struct Need {
 struct Entry<T> {
     value: Arc<OnceLock<T>>,
     needed: bool,
-    queued_epoch: u64,
+    queued: bool,
 }
 
 /// Values by key, each built once by whichever thread asks first: a job on
@@ -344,12 +337,8 @@ impl<B: KeyedBuild> Slots<B> {
         entries.entry(key).or_insert_with(|| Entry {
             value: Arc::new(OnceLock::new()),
             needed: false,
-            queued_epoch: 0,
+            queued: false,
         })
-    }
-
-    fn queued_epoch(&self, key: ShapePipelineKey) -> u64 {
-        self.entries.get(&key).map_or(0, |entry| entry.queued_epoch)
     }
 
     /// Records that a draw needs `key`.
@@ -376,27 +365,23 @@ impl<B: KeyedBuild> Slots<B> {
         key: ShapePipelineKey,
         lane: CompileLane,
     ) -> Option<Pending<B::Output>> {
-        use crate::pipeline_compiler::QueueState;
+        if !self.compiler.is_active() {
+            return None;
+        }
         let builder = Arc::clone(&self.builder);
         let stopped = Arc::clone(&self.stopped);
         let entry = Self::entry(&mut self.entries, key);
         if entry.value.get().is_some() {
             return None;
         }
-        let state = self.compiler.queue_state(entry.queued_epoch);
         let value = Arc::clone(&entry.value);
-        match state {
-            QueueState::BuildInline => return None,
-            QueueState::InFlight => {}
-            QueueState::Enqueue(epoch) => {
-                entry.queued_epoch = epoch;
-                let building = Arc::clone(&value);
-                self.compiler.enqueue(lane, move || {
-                    if !stopped.load(Ordering::Acquire) {
-                        building.get_or_init(|| builder.build(key));
-                    }
-                });
-            }
+        if !std::mem::replace(&mut entry.queued, true) {
+            let building = Arc::clone(&value);
+            self.compiler.enqueue(lane, move || {
+                if !stopped.load(Ordering::Acquire) {
+                    building.get_or_init(|| builder.build(key));
+                }
+            });
         }
         Some(Pending(value))
     }

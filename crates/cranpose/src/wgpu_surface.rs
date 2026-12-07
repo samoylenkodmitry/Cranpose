@@ -77,15 +77,6 @@ pub(crate) fn root_surface_config(
     }
 }
 
-// Starts pending background compiler or cache-persistence work outside
-// rendering and presentation when a frame queued work with no live worker.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn start_pending_background_work(renderer: &mut WgpuRenderer) {
-    if renderer.has_pending_background_work() {
-        renderer.start_pending_background_work();
-    }
-}
-
 // Draws the app into the surface `frame` through a view in the display
 // format of the surface's `format`, at `width` by `height` pixels.
 pub(crate) fn render_surface_frame(

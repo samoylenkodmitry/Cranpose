@@ -194,13 +194,11 @@ impl Scene {
 )]
 fn draw_settled(view: &mut EmbeddedView, pixels: &mut Vec<u8>) {
     view.draw(pixels).expect("frame");
-    view.start_pending_background_work();
     let deadline = Instant::now() + Duration::from_secs(30);
     while view.shell().needs_redraw() {
         assert!(Instant::now() < deadline, "the view kept asking for frames");
         std::thread::sleep(Duration::from_millis(2));
         view.draw(pixels).expect("frame");
-        view.start_pending_background_work();
     }
 }
 

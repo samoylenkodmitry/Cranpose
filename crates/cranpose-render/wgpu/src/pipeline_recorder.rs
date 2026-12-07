@@ -31,8 +31,6 @@ struct RecorderState {
     first_screen: Mutex<FirstScreen>,
     #[cfg(not(target_arch = "wasm32"))]
     frame_drawn: AtomicBool,
-    #[cfg(not(target_arch = "wasm32"))]
-    has_previous: AtomicBool,
 }
 
 /// When the first screen started: with the first frame, moved later by every
@@ -173,23 +171,8 @@ impl PipelineRecorder {
     /// Notes a frame submitted: a launch closed before it keeps the last
     /// launch's records.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn note_previous_records(&self, has_previous: bool) {
-        self.state
-            .has_previous
-            .store(has_previous, Ordering::Release);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn note_frame_drawn(&self) {
-        if self.state.frame_drawn.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let has_records =
-            self.state.has_previous.load(Ordering::Acquire) || self.has_warmed_shaders() || {
-                let drawn = self.drawn();
-                !drawn.shapes.is_empty() || !drawn.shaders.is_empty() || !drawn.fixed.is_empty()
-            };
-        if has_records {
+        if !self.state.frame_drawn.swap(true, Ordering::AcqRel) {
             note_change();
         }
     }
