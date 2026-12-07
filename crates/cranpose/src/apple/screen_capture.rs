@@ -1,8 +1,8 @@
 //! Screenshots of a display on macOS through ScreenCaptureKit, the backend of
-//! `cranpose_services::screen_capture`. A screenshot leaves the
-//! application's own windows out, so an overlay or a result window never
-//! shows in it. The person grants Screen Recording the first time; until
-//! then each screenshot ends in a `Failed` event.
+//! `cranpose_services::screen_capture`. A screenshot holds every window the
+//! display shows, the application's own included, as on the other
+//! platforms. The person grants Screen Recording the first time; until then
+//! each screenshot ends in a `Failed` event.
 #![expect(unsafe_code, reason = "Objective-C messages to ScreenCaptureKit")]
 
 use std::sync::{
@@ -15,13 +15,12 @@ use cranpose_services::{
     ScreenCapture, ScreenCaptureConfig, ScreenCaptureError, ScreenCaptureEvent, ScreenCaptureKind,
     ScreenCaptureState, ScreenId, publish_screen_capture_event, set_platform_screen_capture,
 };
-use objc2::{AllocAnyThread, rc::Retained, runtime::AnyClass};
+use objc2::{AllocAnyThread, runtime::AnyClass};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
 use objc2_core_graphics::{CGImage, CGMainDisplayID};
 use objc2_foundation::{NSArray, NSDictionary, NSError};
 use objc2_screen_capture_kit::{
-    SCContentFilter, SCRunningApplication, SCScreenshotManager, SCShareableContent,
-    SCStreamConfiguration,
+    SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
 };
 
 // Registers the backend where the system has `SCScreenshotManager`, which
@@ -83,8 +82,8 @@ impl ScreenCapture for MacScreenCapture {
     }
 }
 
-// Asks for the screenshot of the display `config` names, without the windows
-// of this process. The image arrives on another of ScreenCaptureKit's queues.
+// Asks for the screenshot of the display `config` names, with every window on
+// it. The image arrives on another of ScreenCaptureKit's queues.
 fn capture(
     content: &SCShareableContent,
     config: ScreenCaptureConfig,
@@ -93,29 +92,21 @@ fn capture(
     let wanted = config
         .screen
         .map_or_else(|| u64::from(CGMainDisplayID()), ScreenId::get);
-    // SAFETY: the content lists the displays and applications it was made
-    // with; none of these calls has preconditions.
-    let (display, own) = unsafe {
-        let display = content
+    // SAFETY: the content lists the displays it was made with; none of these
+    // calls has preconditions.
+    let display = unsafe {
+        content
             .displays()
             .iter()
             .find(|display| u64::from(display.displayID()) == wanted)
-            .ok_or_else(|| format!("no display {wanted} to capture"))?;
-        let pid = i32::try_from(std::process::id()).unwrap_or(i32::MAX);
-        let own: Vec<Retained<SCRunningApplication>> = content
-            .applications()
-            .iter()
-            .filter(|application| application.processID() == pid)
-            .collect();
-        (display, own)
+            .ok_or_else(|| format!("no display {wanted} to capture"))?
     };
     // SAFETY: the filter and the configuration are new objects configured
     // before the request that reads them.
     unsafe {
-        let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+        let filter = SCContentFilter::initWithDisplay_excludingWindows(
             SCContentFilter::alloc(),
             &display,
-            &NSArray::from_retained_slice(&own),
             &NSArray::new(),
         );
         let stream = SCStreamConfiguration::new();

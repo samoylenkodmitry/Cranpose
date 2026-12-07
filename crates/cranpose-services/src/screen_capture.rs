@@ -5,11 +5,11 @@
 //! type `mediaProjection` in builds whose build script declares
 //! `cranpose_capabilities::Use::screen_capture()`. macOS 14 and later take
 //! screenshots through ScreenCaptureKit in builds with `cranpose`'s
-//! `screen-capture-desktop` feature, and leave the application's own windows
-//! out. With the same feature Linux takes screenshots from the X server, or
-//! under Wayland through the desktop portal, which may ask the person first,
-//! and Windows takes them through GDI; there the application's own windows
-//! stay in the picture. The desktop records no video yet. Every other
+//! `screen-capture-desktop` feature. With the same feature Linux takes
+//! screenshots from the X server, or under Wayland through the desktop
+//! portal, which may ask the person first, and Windows takes them through
+//! GDI. On each of them the application's own windows stay in the picture.
+//! The desktop records no video yet. Every other
 //! platform reports unsupported (`screen_capture_supported()` is `false`)
 //! until a platform backend is registered with
 //! [`set_platform_screen_capture`].
@@ -198,6 +198,9 @@ pub fn screen_capture_changes() -> u64 {
 }
 
 /// Requests a single screenshot through the platform screen capture backend.
+/// The picture holds every window the display shows, the application's own
+/// included; an application that wants one of its windows out hides it
+/// before the request.
 pub fn take_screen_capture_screenshot(
     config: ScreenCaptureConfig,
 ) -> Result<(), ScreenCaptureError> {
