@@ -136,32 +136,52 @@ fi
 is_cargo_cache() {
     [ -f "$1/CACHEDIR.TAG" ] && grep -qF "$CACHEDIR_SIGNATURE" "$1/CACHEDIR.TAG" 2>/dev/null
 }
-dirty=""
-caches=()
-while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    status="${line:0:2}"
-    entry="${line:3}"
-    if [ "$status" = "??" ] && is_cargo_cache "$path/${entry%/}"; then
-        caches+=(":(exclude)$entry")
-        continue
-    fi
-    dirty+="  $line"$'\n'
-# --no-optional-locks: a status would rewrite the index, which is the clock
-# stale_worktrees.py reads a worktree's last use from.
-done < <(git --no-optional-locks -C "$path" status --porcelain=v1 --untracked-files=normal)
-slot="$salvage/$(basename "$path")-$(date -u +%Y%m%dT%H%M%SZ)"
+# Sets `dirty` to the status lines of uncommitted work and `caches` to
+# pathspecs that exclude the cargo caches. --no-optional-locks: a status would
+# rewrite the index, the clock stale_worktrees.py reads a worktree's last use
+# from.
+scan_dirty() {
+    local line status entry
+    dirty=""
+    caches=()
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        status="${line:0:2}"
+        entry="${line:3}"
+        if [ "$status" = "??" ] && is_cargo_cache "$path/${entry%/}"; then
+            caches+=(":(exclude)$entry")
+            continue
+        fi
+        dirty+="  $line"$'\n'
+    done < <(git --no-optional-locks -C "$path" status --porcelain=v1 --untracked-files=normal)
+}
+scan_dirty
+# The process id keeps two salvages of same-named worktrees in one second apart.
+slot="$salvage/$(basename "$path")-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+make_slot() {
+    mkdir -p "$salvage"
+    [ -d "$slot" ] || mkdir "$slot"
+}
 if [ -n "$dirty" ]; then
     [ -n "$salvage" ] || refuse "it has uncommitted work:"$'\n'"$dirty"
+    # A stash does not reach into a submodule, so its changes would be lost.
+    submodules="$(git -C "$path" ls-files --stage | awk '$1 == "160000" { print $4 }')"
+    while IFS= read -r line; do
+        entry="${line:5}"
+        [ -z "$submodules" ] || ! printf '%s\n' "$submodules" | grep -qxF -- "$entry" \
+            || refuse "submodule $entry has changes a salvage cannot keep"
+    done <<< "$dirty"
     if [ "$dry_run" -eq 1 ]; then
         echo "would save the uncommitted work in $slot and the stash"
     else
-        mkdir -p "$slot"
+        make_slot
         git -C "$path" rev-parse HEAD > "$slot/HEAD"
         printf '%s' "$dirty" > "$slot/status.txt"
         git -C "$path" diff --binary HEAD > "$slot/tracked.patch"
         git -C "$path" stash push --quiet --include-untracked \
             -m "salvage $(basename "$slot")" -- . ${caches[@]+"${caches[@]}"}
+        scan_dirty
+        [ -z "$dirty" ] || refuse "the stash left work behind:"$'\n'"$dirty"
         echo "saved the uncommitted work in $slot and the stash \"salvage $(basename "$slot")\""
     fi
 fi
@@ -189,7 +209,7 @@ if [ -z "$held_by" ]; then
     if [ "$dry_run" -eq 1 ]; then
         echo "would keep commit $(git -C "$path" rev-parse --short HEAD) under $held_by and in $slot/commits.bundle"
     else
-        mkdir -p "$slot"
+        make_slot
         git -C "$path" rev-parse HEAD > "$slot/HEAD"
         git -C "$path" bundle create --quiet "$slot/commits.bundle" HEAD --not --remotes
         git -C "$path" update-ref "$held_by" "$head"

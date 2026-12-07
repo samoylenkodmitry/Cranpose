@@ -186,6 +186,29 @@ check "a salvage ref holds the commit" \
 check "the bundle holds the commit" \
     "$(git -C "$main" bundle list-heads "$salvage"/left-unpushed-*/commits.bundle | cut -d' ' -f1)" "$kept"
 
+mkdir -p "$root/a" "$root/b"
+git -C "$main" worktree add -q -b twin-a "$root/a/twin"
+git -C "$main" worktree add -q -b twin-b "$root/b/twin"
+echo a >> "$root/a/twin/seed.txt"
+echo b >> "$root/b/twin/seed.txt"
+"$DONE" --salvage "$salvage" "$root/a/twin" >/dev/null 2>&1
+"$DONE" --salvage "$salvage" "$root/b/twin" >/dev/null 2>&1
+check "same-named worktrees salvaged in one second keep separate patches" \
+    "$(cat "$salvage"/twin-*/tracked.patch | grep -c '^+[ab]$')" "2"
+
+sub="$root/sub-origin"
+git init -q -b main "$sub"
+git -C "$sub" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q --allow-empty -m sub
+git -C "$main" -c protocol.file.allow=always submodule add -q "$sub" lib >/dev/null 2>&1
+git -C "$main" commit -qm "add lib"
+git -C "$main" push -q origin main
+wt="$(new_worktree left-submodule)"
+git -C "$wt" -c protocol.file.allow=always submodule update -q --init >/dev/null 2>&1
+git -C "$wt/lib" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q --allow-empty -m inside
+check "salvage refuses a worktree whose submodule changed" \
+    "$(status_of "$DONE" --salvage "$salvage" "$wt")" "1"
+check "the worktree with the changed submodule survives" "$(present "$wt")" "present"
+
 wt="$(new_worktree left-busy)"
 echo change >> "$wt/seed.txt"
 set -m
