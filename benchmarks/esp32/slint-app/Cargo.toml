@@ -16,7 +16,7 @@ harness = false
 bench-frames = []
 
 [dependencies]
-esp-idf-svc = "0.53"
+esp-idf-svc = "0.54"
 log = "0.4"
 # Slint's settings for microcontrollers: without its std feature, which
 # would look for system fonts through memory maps ESP-IDF does not have, and

@@ -8,13 +8,13 @@ publish = false
 
 [dependencies]
 # Xilem on Masonry, drawn by Vello on wgpu.
-xilem = { version = "0.4.0" }
+xilem = { version = "0.5.0" }
 log = "0.4"
 perf-data = { path = "../perf-data" }
 gif = "0.14.2"
-resvg = { version = "0.45", default-features = false }
-usvg = { version = "0.45", default-features = false }
-tiny-skia = "0.11"
+resvg = { version = "0.50", default-features = false }
+usvg = { version = "0.50", default-features = false }
+tiny-skia = "0.12"
 
 # Its own workspace, like a real application, built as the Cranpose app is.
 [workspace]
