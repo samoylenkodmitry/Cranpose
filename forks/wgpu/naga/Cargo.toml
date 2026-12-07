@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 rust-version = "1.87"
-name = "naga"
+name = "cranpose-naga"
 version = "31.0.1"
 build = "build.rs"
 exclude = [
@@ -26,7 +26,8 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Shader translator and validator. Part of the wgpu project"
+description = "Cranpose's patched fork of naga 31.0.1 (forks/README.md in the Cranpose repository). Shader translator and validator. Part of the wgpu project"
+homepage = "https://github.com/samoylenkodmitry/Cranpose/tree/main/forks"
 readme = "README.md"
 keywords = [
     "shader",
@@ -35,7 +36,7 @@ keywords = [
     "MSL",
 ]
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/gfx-rs/wgpu"
+repository = "https://github.com/samoylenkodmitry/Cranpose"
 resolver = "3"
 
 [package.metadata.docs.rs]

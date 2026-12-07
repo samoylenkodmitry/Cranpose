@@ -86,6 +86,8 @@ cranpose-localization = { path = "crates/cranpose-localization", version = "0.32
 # Cranpose's patched wgpu (forks/README.md), which every target takes. Its
 # library is still `wgpu`.
 wgpu = { package = "cranpose-wgpu", version = "31.0.1", default-features = false }
+# The naga of that fork. Its library is still `naga`.
+naga = { package = "cranpose-naga", version = "31.0.1" }
 # Force android-activity to use native-activity feature across all workspace crates
 android-activity = { version = "0.6", features = ["native-activity"] }
 bytemuck = { version = "1.25", features = ["derive"] }
@@ -230,6 +232,7 @@ multiple_inherent_impl = "deny"
 # a published crate takes the same forks from crates.io.
 [patch.crates-io]
 cranpose-wgpu = { path = "forks/wgpu/wgpu" }
+cranpose-naga = { path = "forks/wgpu/naga" }
 cranpose-tiny-skia = { path = "forks/tiny-skia/tiny-skia" }
 cranpose-basisu = { path = "forks/basisu/basisu" }
 
@@ -262,7 +265,7 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.wgpu-types]
 opt-level = 3
-[profile.dev.package.naga]
+[profile.dev.package.cranpose-naga]
 opt-level = 3
 [profile.dev.package.image]
 opt-level = 3

@@ -51,7 +51,7 @@ cranpose-text = { workspace = true }
 cranpose-core = { workspace = true }
 bytemuck = { workspace = true }
 log = "0.4"
-naga = { version = "31.0.1", features = ["wgsl-in"] }
+naga = { workspace = true, features = ["wgsl-in"] }
 thiserror = "2.0.21"
 web-time = { workspace = true }
 smallvec = "1.16.6"
@@ -138,13 +138,13 @@ wgpu = { workspace = true, features = [
 ] }
 # The WebGL fallback is always compiled on web, so runtime-shader GL
 # portability validation needs naga's GLSL writer there unconditionally.
-naga = { version = "31.0.1", features = ["wgsl-in", "glsl-out"] }
+naga = { workspace = true, features = ["wgsl-in", "glsl-out"] }
 
 # Emscripten builds, such as a Godot web export's extension, draw with the GL
 # backend on the WebGL2 context the host made current.
 [target.'cfg(target_os = "emscripten")'.dependencies]
 wgpu = { workspace = true, features = ["std", "gles", "wgsl"] }
-naga = { version = "31.0.1", features = ["wgsl-in", "glsl-out"] }
+naga = { workspace = true, features = ["wgsl-in", "glsl-out"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The host GL context test makes an EGL context of its own.
@@ -171,7 +171,7 @@ cranpose-macros = { path = "../../cranpose-macros" }
 # Unit tests exercise the embedded fallback font and GL portability validation
 # on every platform, independent of the production feature set.
 cranpose-render-common = { path = "../common", features = ["embedded-default-font"] }
-naga = { version = "31.0.1", features = ["wgsl-in", "glsl-out"] }
+naga = { workspace = true, features = ["wgsl-in", "glsl-out"] }
 png = "0.18.1"
 pollster = "1.0.3"
 stats_alloc = "0.1.10"

@@ -85,6 +85,7 @@ wgpu = { package = "cranpose-wgpu", version = "31.0.1", default-features = false
 # builds them (its root Cargo.toml).
 [patch.crates-io]
 cranpose-wgpu = { path = "../../../forks/wgpu/wgpu" }
+cranpose-naga = { path = "../../../forks/wgpu/naga" }
 cranpose-tiny-skia = { path = "../../../forks/tiny-skia/tiny-skia" }
 
 [profile.release]
@@ -97,7 +98,7 @@ debug = 0
 
 # Crates that run off the frame path: the shader translator at pipeline
 # creation and the error reporting only a failure reaches.
-[profile.release.package.naga]
+[profile.release.package.cranpose-naga]
 opt-level = "s"
 [profile.release.package.codespan-reporting]
 opt-level = "z"

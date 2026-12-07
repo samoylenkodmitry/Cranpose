@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 /// the release crates instead of in lockstep with them.
 pub(crate) const FORKED_CRATES: &[&str] = &[
     "cranpose-basisu",
+    "cranpose-naga",
     "cranpose-tiny-skia",
     "cranpose-wgpu",
     "cranpose-wgpu-core",
@@ -14,6 +15,7 @@ pub(crate) const FORKED_CRATES: &[&str] = &[
     "cranpose-wgpu-core-deps-linux-android-bsd",
     "cranpose-wgpu-core-deps-windows",
     "cranpose-wgpu-hal",
+    "cranpose-wgpu-naga-bridge",
 ];
 
 // Whether a `cranpose*` package of a published lockfile releases with

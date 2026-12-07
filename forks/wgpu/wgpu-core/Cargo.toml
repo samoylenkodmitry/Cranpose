@@ -162,7 +162,9 @@ version = "0.2"
 optional = true
 
 [dependencies.naga]
-version = "31.0.0"
+package = "cranpose-naga"
+path = "../naga"
+version = "31.0.1"
 
 [dependencies.naga-types]
 version = "31.0.0"
@@ -211,7 +213,9 @@ version = "31.0.1"
 default-features = true
 
 [dependencies.wgpu-naga-bridge]
-version = "31.0.0"
+package = "cranpose-wgpu-naga-bridge"
+path = "../wgpu-naga-bridge"
+version = "31.0.1"
 
 [dependencies.wgpu-sync]
 version = "31.0.0"

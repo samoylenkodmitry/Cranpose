@@ -475,6 +475,7 @@ const RENDERER_PIXELS_FORBIDDEN_PACKAGES: &[&str] = &[
     "cranpose-wgpu-core",
     "cranpose-wgpu-hal",
     "naga",
+    "cranpose-naga",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

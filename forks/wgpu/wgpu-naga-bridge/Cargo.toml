@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 rust-version = "1.87"
-name = "wgpu-naga-bridge"
+name = "cranpose-wgpu-naga-bridge"
 version = "31.0.1"
 build = false
 autolib = false
@@ -20,12 +20,12 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Conversions between naga and wgpu-types. Part of the wgpu project"
-homepage = "https://wgpu.rs/"
+description = "Cranpose's patched fork of wgpu-naga-bridge 31.0.1 (forks/README.md in the Cranpose repository). Conversions between naga and wgpu-types. Part of the wgpu project"
+homepage = "https://github.com/samoylenkodmitry/Cranpose/tree/main/forks"
 readme = false
 keywords = ["graphics"]
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/gfx-rs/wgpu"
+repository = "https://github.com/samoylenkodmitry/Cranpose"
 resolver = "3"
 
 [lib]
@@ -33,7 +33,9 @@ name = "wgpu_naga_bridge"
 path = "src/lib.rs"
 
 [dependencies.naga]
-version = "31.0.0"
+package = "cranpose-naga"
+path = "../naga"
+version = "31.0.1"
 
 [dependencies.wgpu-types]
 version = "31.0.0"

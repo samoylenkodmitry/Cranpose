@@ -428,7 +428,7 @@ check-forks base="origin/main":
         echo "check-forks: forks/ unchanged against {{base}}"
         exit 0
     fi
-    for crate in wgpu/wgpu-hal wgpu/wgpu-core wgpu/wgpu basisu/basisu tiny-skia/tiny-skia; do
+    for crate in wgpu/naga wgpu/wgpu-naga-bridge wgpu/wgpu-hal wgpu/wgpu-core wgpu/wgpu basisu/basisu tiny-skia/tiny-skia; do
         cargo check --manifest-path "forks/$crate/Cargo.toml" --target-dir target/forks
     done
 

@@ -42,6 +42,7 @@ oslog = { version = "0.2.0", default-features = false }
 # builds them (its root Cargo.toml).
 [patch.crates-io]
 cranpose-wgpu = { path = "../../forks/wgpu/wgpu" }
+cranpose-naga = { path = "../../forks/wgpu/naga" }
 cranpose-tiny-skia = { path = "../../forks/tiny-skia/tiny-skia" }
 
 [profile.release]

@@ -754,6 +754,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "cranpose-naga"
+version = "31.0.1"
+dependencies = [
+ "arrayvec",
+ "bit-set",
+ "bitflags",
+ "cfg-if",
+ "cfg_aliases",
+ "codespan-reporting",
+ "half",
+ "hashbrown 0.17.2",
+ "indexmap",
+ "libm",
+ "log",
+ "naga-types",
+ "num-traits",
+ "once_cell",
+ "rustc-hash",
+ "spirv",
+ "thiserror 2.0.21",
+ "unicode-ident",
+]
+
+[[package]]
 name = "cranpose-platform-desktop-winit"
 version = "0.32.0"
 dependencies = [
@@ -797,6 +821,7 @@ version = "0.32.0"
 dependencies = [
  "bytemuck",
  "cranpose-core",
+ "cranpose-naga",
  "cranpose-render-common",
  "cranpose-shader-passes",
  "cranpose-shader-precompile",
@@ -805,7 +830,6 @@ dependencies = [
  "cranpose-ui-graphics",
  "cranpose-wgpu",
  "log",
- "naga",
  "objc2 0.6.5",
  "rustix",
  "smallvec",
@@ -858,16 +882,16 @@ dependencies = [
 name = "cranpose-shader-passes"
 version = "0.32.0"
 dependencies = [
- "naga",
+ "cranpose-naga",
 ]
 
 [[package]]
 name = "cranpose-shader-precompile"
 version = "0.32.0"
 dependencies = [
+ "cranpose-naga",
  "cranpose-shader-passes",
  "cranpose-ui-graphics",
- "naga",
 ]
 
 [[package]]
@@ -948,13 +972,13 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "concurrent-queue",
+ "cranpose-naga",
  "cranpose-wgpu-core",
  "cranpose-wgpu-hal",
  "document-features",
  "hashbrown 0.17.2",
  "js-sys",
  "log",
- "naga",
  "profiling",
  "raw-window-handle",
  "smallvec",
@@ -976,17 +1000,18 @@ dependencies = [
  "bitflags",
  "bytemuck",
  "cfg_aliases",
+ "cranpose-naga",
  "cranpose-wgpu-core-deps-apple",
  "cranpose-wgpu-core-deps-emscripten",
  "cranpose-wgpu-core-deps-linux-android-bsd",
  "cranpose-wgpu-core-deps-wasm",
  "cranpose-wgpu-core-deps-windows",
  "cranpose-wgpu-hal",
+ "cranpose-wgpu-naga-bridge",
  "document-features",
  "hashbrown 0.17.2",
  "indexmap",
  "log",
- "naga",
  "naga-types",
  "num-traits",
  "profiling",
@@ -995,7 +1020,6 @@ dependencies = [
  "scopeguard",
  "smallvec",
  "thiserror 2.0.21",
- "wgpu-naga-bridge",
  "wgpu-sync",
  "wgpu-types",
 ]
@@ -1048,6 +1072,8 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "cfg_aliases",
+ "cranpose-naga",
+ "cranpose-wgpu-naga-bridge",
  "glow",
  "glutin_wgl_sys",
  "gpu-allocator",
@@ -1058,7 +1084,6 @@ dependencies = [
  "libloading 0.8.9",
  "log",
  "mach-dxcompiler-rs",
- "naga",
  "naga-types",
  "ndk-sys",
  "objc2 0.6.5",
@@ -1081,12 +1106,19 @@ dependencies = [
  "wasm-bindgen",
  "wayland-sys",
  "web-sys",
- "wgpu-naga-bridge",
  "wgpu-sync",
  "wgpu-types",
  "windows",
  "windows-core",
  "windows-result",
+]
+
+[[package]]
+name = "cranpose-wgpu-naga-bridge"
+version = "31.0.1"
+dependencies = [
+ "cranpose-naga",
+ "wgpu-types",
 ]
 
 [[package]]
@@ -2006,32 +2038,6 @@ checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
 dependencies = [
  "adler2",
  "simd-adler32",
-]
-
-[[package]]
-name = "naga"
-version = "31.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17ba9a16a6cd50901d4f029de1ad351bd014bcc23d883c66f1911b0f27b7f508"
-dependencies = [
- "arrayvec",
- "bit-set",
- "bitflags",
- "cfg-if",
- "cfg_aliases",
- "codespan-reporting",
- "half",
- "hashbrown 0.17.2",
- "indexmap",
- "libm",
- "log",
- "naga-types",
- "num-traits",
- "once_cell",
- "rustc-hash",
- "spirv",
- "thiserror 2.0.21",
- "unicode-ident",
 ]
 
 [[package]]
@@ -3639,16 +3645,6 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "wgpu-naga-bridge"
-version = "31.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4f06350741a4f03d1e075819766f5424b5fd5dafa7b3d150db2d1bda3901229"
-dependencies = [
- "naga",
- "wgpu-types",
 ]
 
 [[package]]
