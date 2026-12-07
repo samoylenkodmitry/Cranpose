@@ -14,6 +14,8 @@ use crate::reader::{hold, long_press_action};
 
 const WIDTH: f32 = 300.0;
 const CONTROL: f32 = 48.0;
+// The control and 24 points more: too short for a tooltip below it.
+const SHORT_HEIGHT: u16 = 72;
 
 struct Screen {
     robot: RobotTestRule<TestRenderer>,
@@ -201,8 +203,8 @@ fn a_tooltip_below_its_control_stays_clear_of_the_pointer() {
 
 #[test]
 fn a_tooltip_in_a_window_too_short_for_it_below_sits_beside_its_control() {
-    let height = CONTROL + 24.0;
-    let (tooltip, pointer) = hovered_corner_tooltip(height as u32);
+    let height = f32::from(SHORT_HEIGHT);
+    let (tooltip, pointer) = hovered_corner_tooltip(u32::from(SHORT_HEIGHT));
     assert!(
         tooltip.y >= 0.0 && tooltip.y + tooltip.height <= height,
         "{tooltip:?}"
