@@ -5,6 +5,7 @@
 # Monado comes from `XR_MONADO_PREFIX` (the directory that holds `bin/monado-service`,
 # `lib/libopenxr_monado.so` and `share/openxr/1/openxr_monado.json`), or else from the
 # `monado-service` on PATH, whose prefix is the parent of its `bin` directory.
+# scripts/dev/build_monado.sh builds and installs one.
 #
 # Usage: [XR_MONADO_PREFIX=<dir>] scripts/dev/xr_monado_smoke.sh [seconds] [features]
 # `features` are cargo features the demo builds with, such as cranpose-xr/linux-gles.
