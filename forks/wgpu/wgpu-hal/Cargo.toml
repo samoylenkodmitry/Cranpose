@@ -313,7 +313,7 @@ version = "0.15"
 optional = true
 
 [target.'cfg(all(windows, not(target_arch = "aarch64"), target_env = "msvc"))'.dependencies.mach-dxcompiler-rs]
-version = ">=0.1.0,<=0.1.4"
+version = "0.1.7"
 optional = true
 default-features = false
 

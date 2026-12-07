@@ -68,7 +68,8 @@ of `wgpu` change; `wgpu-core` is forked because each crate depends on the
 one below it by name.
 `wgpu-types`, `wgpu-sync`, `naga`, `naga-types` and `wgpu-naga-bridge` stay
 upstream. Upstream's `wgpu-hal` 31.0.1 caps `mach-dxcompiler-rs` at 0.1.4,
-which the fork keeps.
+because 0.1.5 needs a newer MSVC toolset than Visual Studio 2022 has. The
+fork's `wgpu-hal` requires 0.1.7, the version Cranpose built with on wgpu 30.
 
 ### The patch: sampled textures wait only in the stages that read them
 
