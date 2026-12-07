@@ -34,7 +34,6 @@ def firmware(name, screen, model, log):
             features.append('dashboard')
         return board.build_rust(board.DEMO, 'esp32-demo', model, [], [], features, log)
     if name == 'slint':
-        board.unpack_slint_core()
         return board.build_rust(board.SLINT, 'slint-bench', model, [BENCH / 'panel'],
                                 [board.SLINT / 'sdkconfig.slint'], ['bench-frames'], log)
     settings = [BENCH / 'sdkconfig.frames']
@@ -138,8 +137,8 @@ def main():
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=board.ROOT, text=True).strip()
     lvgl = (board.LVGL / 'main/idf_component.yml').read_text()
     version = re.search(r'lvgl/lvgl:\s*"([^"]+)"', lvgl)[1]
-    labels = {'cranpose': 'Cranpose ' + revision[:9], 'lvgl': f'LVGL {version}',
-              'slint': 'Slint ' + board.SLINT_CORE.removeprefix('i-slint-core-')}
+    slint = re.search(r'slint = \{ version = "=([^"]+)"', (board.SLINT / 'Cargo.toml').read_text())[1]
+    labels = {'cranpose': 'Cranpose ' + revision[:9], 'lvgl': f'LVGL {version}', 'slint': f'Slint {slint}'}
     report = {'kind': 'esp32', 'started_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
               'device': {'ro.product.model': args.board.upper()}, 'main': revision,
               'subjects': [{'name': key, 'label': label, 'source': SOURCES[key]} for key, label in labels.items()],
