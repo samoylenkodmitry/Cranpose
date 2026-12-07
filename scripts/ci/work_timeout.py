@@ -39,19 +39,45 @@ def write_spent(budget_file: str, spent: float) -> None:
     path.write_text(f"{spent:.3f}\n")
 
 
+def group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def wait_group_exit(pgid: int, timeout: float | None = None) -> bool:
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while group_alive(pgid):
+        if deadline is not None and time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
+    return True
+
+
 def terminate_group(proc: subprocess.Popen[bytes]) -> None:
     try:
         os.killpg(proc.pid, signal.SIGTERM)
     except ProcessLookupError:
-        return
+        pass
+    deadline = time.monotonic() + 5.0
     try:
-        proc.wait(timeout=5)
+        proc.wait(timeout=max(0.0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
+        pass
+    if proc.poll() is None or not wait_group_exit(
+        proc.pid, timeout=max(0.0, deadline - time.monotonic())
+    ):
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
-            return
-        proc.wait()
+            pass
+        if proc.poll() is None:
+            proc.wait()
+        wait_group_exit(proc.pid)
 
 
 def main(argv: list[str]) -> int:
@@ -83,26 +109,30 @@ def main(argv: list[str]) -> int:
         return 124
 
     started = time.monotonic()
-    proc = subprocess.Popen(command, start_new_session=True, close_fds=True)
-
+    proc: subprocess.Popen[bytes] | None = None
     forwarded_signal = 0
 
     def forward(signum: int, _frame: object) -> None:
         nonlocal forwarded_signal
         forwarded_signal = signum
-        try:
-            os.killpg(proc.pid, signum)
-        except ProcessLookupError:
-            pass
+        if proc is not None:
+            try:
+                os.killpg(proc.pid, signum)
+            except ProcessLookupError:
+                pass
 
     signal.signal(signal.SIGTERM, forward)
     signal.signal(signal.SIGINT, forward)
+    proc = subprocess.Popen(command, start_new_session=True, close_fds=True)
+    if forwarded_signal:
+        try:
+            os.killpg(proc.pid, forwarded_signal)
+        except ProcessLookupError:
+            pass
 
-    timed_out = False
     try:
         rc = proc.wait(timeout=remaining)
     except subprocess.TimeoutExpired:
-        timed_out = True
         elapsed = time.monotonic() - started
         write_spent(budget_file, spent + elapsed)
         print(
@@ -113,14 +143,14 @@ def main(argv: list[str]) -> int:
         terminate_group(proc)
         return 124
 
+    if forwarded_signal:
+        wait_group_exit(proc.pid)
     elapsed = time.monotonic() - started
     write_spent(budget_file, spent + elapsed)
-    if timed_out:
-        return 124
+    if forwarded_signal:
+        return 128 + forwarded_signal
     if rc < 0:
         return 128 + (-rc)
-    if forwarded_signal and rc == 0:
-        return 128 + forwarded_signal
     return rc
 
 
