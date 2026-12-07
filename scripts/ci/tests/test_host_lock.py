@@ -741,6 +741,211 @@ class HostLockProcesses(unittest.TestCase):
                 except ProcessLookupError:
                     pass
 
+    @staticmethod
+    def pid_is_live(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        proc_stat = Path(f"/proc/{pid}/stat")
+        if proc_stat.exists():
+            try:
+                text = proc_stat.read_text(encoding="ascii", errors="replace")
+            except OSError:
+                return False
+            rparen = text.rfind(")")
+            if rparen != -1:
+                fields = text[rparen + 2 :].split()
+                if fields and fields[0] in ("Z", "X", "x"):
+                    return False
+            return True
+        ps_bin = "/bin/ps" if os.path.exists("/bin/ps") else "ps"
+        res = subprocess.run(
+            [ps_bin, "-p", str(pid), "-o", "stat="],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        stat = res.stdout.strip()
+        return bool(stat) and not stat.startswith(("Z", "X"))
+
+    def assert_unresponsive_grandchild_escalates(
+        self, tag: str, budget_secs: str, sig: signal.Signals | None, max_elapsed: float
+    ):
+        ready = self.root / f"ign-ready-{tag}"
+        worker_pid_file = self.root / f"ign-wpid-{tag}"
+        queued_entered = self.root / f"ign-queued-{tag}"
+        budget_file = self.root / f"ign-budget-{tag}"
+        ignored_sig = int(sig if sig is not None else signal.SIGTERM)
+        worker_code = (
+            "import signal, sys, time; from pathlib import Path\n"
+            "signal.signal(int(sys.argv[2]), signal.SIG_IGN)\n"
+            "Path(sys.argv[1]).touch()\n"
+            "while True: time.sleep(0.1)\n"
+        )
+        launcher_code = (
+            "import signal, subprocess, sys; from pathlib import Path\n"
+            "wpid, wcode, rdy, signum = sys.argv[1:5]\n"
+            "proc = subprocess.Popen([sys.executable, '-c', wcode, rdy, signum])\n"
+            "Path(wpid).write_text(str(proc.pid))\n"
+            "signal.signal(int(signum), signal.SIG_DFL)\n"
+            "raise SystemExit(proc.wait())\n"
+        )
+        old_budget = self.env.pop("CRANPOSE_HOST_WORK_BUDGET_SECS", None)
+        old_budget_file = self.env.pop("CRANPOSE_HOST_WORK_BUDGET_FILE", None)
+        self.env["CRANPOSE_HOST_WORK_BUDGET_SECS"] = budget_secs
+        self.env["CRANPOSE_HOST_WORK_BUDGET_FILE"] = str(budget_file)
+        try:
+            started = time.monotonic()
+            wrapper = self.start(
+                "--shared",
+                launcher_code,
+                worker_pid_file,
+                worker_code,
+                ready,
+                ignored_sig,
+            )
+            self.wait_file(ready)
+            worker_pid = int(worker_pid_file.read_text().strip())
+            if sig is not None:
+                os.kill(wrapper.pid, sig)
+                time.sleep(0.15)
+            else:
+                time.sleep(float(budget_secs) + 0.15)
+            self.assertIsNone(wrapper.poll(), "wrapper exited while unresponsive grandchild ran")
+            self.assertTrue(self.pid_is_live(worker_pid), "grandchild died before grace expired")
+            with open(self.env["CRANPOSE_HOST_LOCK_FILE"], "a") as lock:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            queued_env = dict(
+                self.env,
+                CRANPOSE_USE_SCCACHE="0",
+                CRANPOSE_HOST_LOCK_MAX_WAIT_SECS=str(int(max_elapsed) + 2),
+            )
+            queued_env.pop("RUSTC_WRAPPER", None)
+            queued_env.pop("CRANPOSE_HOST_WORK_BUDGET_SECS", None)
+            queued_env.pop("CRANPOSE_HOST_WORK_BUDGET_FILE", None)
+            queued = subprocess.Popen(
+                [
+                    str(WRAPPER),
+                    "--exclusive",
+                    sys.executable,
+                    "-c",
+                    "from pathlib import Path; import sys; Path(sys.argv[1]).touch()",
+                    str(queued_entered),
+                ],
+                env=queued_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                start_new_session=True,
+            )
+            self.children.append(queued)
+            time.sleep(0.1)
+            self.assertFalse(queued_entered.exists(), "queued job started before SIGKILL stopped work")
+            out, _ = wrapper.communicate(timeout=max_elapsed)
+            elapsed = time.monotonic() - started
+            self.assertLess(elapsed, max_elapsed, out)
+            expected_rc = 128 + int(sig) if sig is not None else 124
+            self.assertEqual(wrapper.returncode, expected_rc, out)
+            self.assertFalse(
+                self.pid_is_live(worker_pid),
+                "wrapper released lock while unresponsive grandchild was still live",
+            )
+            self.assert_success(queued)
+            self.assertTrue(queued_entered.exists())
+            return float(budget_file.read_text().strip())
+        finally:
+            if worker_pid_file.exists():
+                try:
+                    os.kill(int(worker_pid_file.read_text().strip()), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if old_budget is None:
+                self.env.pop("CRANPOSE_HOST_WORK_BUDGET_SECS", None)
+            else:
+                self.env["CRANPOSE_HOST_WORK_BUDGET_SECS"] = old_budget
+            if old_budget_file is None:
+                self.env.pop("CRANPOSE_HOST_WORK_BUDGET_FILE", None)
+            else:
+                self.env["CRANPOSE_HOST_WORK_BUDGET_FILE"] = old_budget_file
+
+    def test_cancel_and_timeout_escalate_to_sigkill_for_signal_ignoring_grandchild(self):
+        with self.subTest(case="cancel-term-budget-cap"):
+            spent = self.assert_unresponsive_grandchild_escalates(
+                "term-cap", "1.0", signal.SIGTERM, max_elapsed=3.5
+            )
+            self.assertGreaterEqual(spent, 0.8)
+        with self.subTest(case="cancel-int-budget-cap"):
+            spent = self.assert_unresponsive_grandchild_escalates(
+                "int-cap", "1.0", signal.SIGINT, max_elapsed=3.5
+            )
+            self.assertGreaterEqual(spent, 0.8)
+        with self.subTest(case="cancel-term-grace-cap"):
+            self.assert_unresponsive_grandchild_escalates(
+                "term-grace", "30", signal.SIGTERM, max_elapsed=9.0
+            )
+        with self.subTest(case="timeout-term-grace-cap"):
+            self.assert_unresponsive_grandchild_escalates(
+                "timeout-grace", "0.3", None, max_elapsed=9.0
+            )
+
+    def test_work_timeout_ignores_unreaped_zombie_grandchild(self):
+        if not os.path.isdir("/proc"):
+            self.skipTest("subreaper zombie check uses Linux /proc and PR_SET_CHILD_SUBREAPER")
+        work_timeout = WRAPPER.with_name("work_timeout.py")
+        ready = self.root / "zombie-ready"
+        info = self.root / "zombie-info"
+        subreaper_code = (
+            "import ctypes, os, signal, subprocess, sys, time\n"
+            "from pathlib import Path\n"
+            "PR_SET_CHILD_SUBREAPER = 36\n"
+            "libc = ctypes.CDLL(None, use_errno=True)\n"
+            "assert libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0\n"
+            "wt_path, ready_path, info_path = sys.argv[1:4]\n"
+            "wcode = (\n"
+            "    'import os, signal, sys, time; from pathlib import Path\\n'\n"
+            "    'signal.signal(signal.SIGTERM, signal.SIG_IGN)\\n'\n"
+            "    'Path(sys.argv[2]).write_text(f\"{os.getpid()} {os.getpgrp()}\")\\n'\n"
+            "    'Path(sys.argv[1]).touch()\\n'\n"
+            "    'while True: time.sleep(0.1)\\n'\n"
+            ")\n"
+            "lcode = (\n"
+            "    'import signal, subprocess, sys\\n'\n"
+            "    'p = subprocess.Popen([sys.executable, \"-c\", sys.argv[1], sys.argv[2], sys.argv[3]])\\n'\n"
+            "    'signal.signal(signal.SIGTERM, signal.SIG_DFL)\\n'\n"
+            "    'raise SystemExit(p.wait())\\n'\n"
+            ")\n"
+            "t0 = time.monotonic()\n"
+            "wt = subprocess.Popen([\n"
+            "    sys.executable, wt_path, '0.8', '', '--',\n"
+            "    sys.executable, '-c', lcode, wcode, ready_path, info_path,\n"
+            "])\n"
+            "while not Path(ready_path).exists():\n"
+            "    time.sleep(0.02)\n"
+            "wpid, wpgid = map(int, Path(info_path).read_text().split())\n"
+            "os.kill(wt.pid, signal.SIGTERM)\n"
+            "rc = wt.wait(timeout=3.0)\n"
+            "elapsed = time.monotonic() - t0\n"
+            "stat = Path(f'/proc/{wpid}/stat').read_text(encoding='ascii', errors='replace')\n"
+            "state = stat[stat.rfind(')') + 2:].split()[0]\n"
+            "os.killpg(wpgid, 0)\n"
+            "os.waitpid(wpid, 0)\n"
+            "assert rc == 143, f'expected 143, got {rc}'\n"
+            "assert state == 'Z', f'expected unreaped zombie Z, got {state}'\n"
+            "assert elapsed < 3.0, f'waited too long on zombie: {elapsed:.2f}s'\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", subreaper_code, str(work_timeout), str(ready), str(info)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
     def test_linux_self_hosted_heavy_steps_take_host_lock(self):
         import re
 
