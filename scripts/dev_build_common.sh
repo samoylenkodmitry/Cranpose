@@ -1,5 +1,20 @@
 #!/bin/bash
 
+# The path of TOOL on PATH, else in ~/.cargo/bin, where `cargo install` puts
+# it and where a non-login shell's PATH often does not reach.
+find_local_tool() {
+    local tool_name="$1"
+    if command -v "$tool_name" >/dev/null 2>&1; then
+        command -v "$tool_name"
+        return 0
+    fi
+    if [ -x "$HOME/.cargo/bin/$tool_name" ]; then
+        printf '%s\n' "$HOME/.cargo/bin/$tool_name"
+        return 0
+    fi
+    return 1
+}
+
 sccache_real_home() {
     if [ -n "${CRANPOSE_SCCACHE_HOME:-}" ]; then
         printf '%s\n' "$CRANPOSE_SCCACHE_HOME"
