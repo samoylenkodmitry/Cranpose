@@ -804,48 +804,43 @@ class HostLockProcesses(unittest.TestCase):
                 if min_spent:
                     self.assertGreaterEqual(spent, min_spent)
 
-    def test_hold_lock_keeps_lock_across_parent_exit_until_group_exits(self):
-        work_timeout = WRAPPER.with_name("work_timeout.py")
-        for label, mode in (("shared", fcntl.LOCK_SH), ("exclusive", fcntl.LOCK_EX)):
-            with self.subTest(mode=label):
-                lock_path = self.root / f"hold-{label}.lock"
-                surv_file = self.root / f"hold-{label}.surv"
-                survivor = subprocess.Popen(
-                    [sys.executable, "-c", "import time; time.sleep(30)"],
-                    start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                )
+    def test_hanging_ps_probe_cannot_stretch_cleanup_bound(self):
+        ps_log, fake_ps = self.root / "hanging-ps.log", self.bin / "ps"
+        fake_ps.write_text(
+            f"#!{sys.executable}\nimport os, signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            f"open({str(ps_log)!r}, 'a').write(f'{{os.getpid()}} {{os.getpgrp()}}\\n')\ntime.sleep(60)\n"
+        )
+        fake_ps.chmod(0o755)
+        try:
+            if not os.path.isdir("/proc"):
+                self.assert_unresponsive_grandchild_escalates("hang-ps", "0.9", signal.SIGTERM, max_elapsed=3.0)
+            else:
+                import importlib.util
+                spec = importlib.util.spec_from_file_location("work_timeout", WRAPPER.with_name("work_timeout.py"))
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                old_path, os.environ["PATH"] = os.environ.get("PATH", ""), str(self.bin)
                 try:
-                    surv_file.write_text(f"{survivor.pid}\n")
-                    parent_code = (
-                        "import fcntl, os, subprocess, sys\n"
-                        "fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)\n"
-                        "fcntl.flock(fd, int(sys.argv[2]))\n"
-                        "subprocess.run([sys.executable, sys.argv[3], '--hold-lock-file', sys.argv[4], str(fd)], "
-                        "pass_fds=(fd,), check=True)\n"
-                    )
-                    res = subprocess.run(
-                        [sys.executable, "-c", parent_code, str(lock_path), str(mode), str(work_timeout), str(surv_file)],
-                        capture_output=True, text=True, timeout=5, check=True,
-                    )
-                    self.assertEqual(res.returncode, 0)
-                    self.assertFalse(surv_file.exists())
-                    self.assert_lock_held(lock_path)
-                    survivor.kill()
-                    survivor.wait(timeout=5)
-                    deadline = time.monotonic() + 3.0
-                    while True:
-                        try:
-                            with open(lock_path, "a") as lock:
-                                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            break
-                        except BlockingIOError:
-                            if time.monotonic() >= deadline:
-                                self.fail("lock holder did not release lock after survivor exited")
-                            time.sleep(0.05)
+                    t0 = time.monotonic()
+                    self.assertEqual(mod.ps_live_members(os.getpgrp(), lambda: t0 + 0.25), (True, []))
+                    self.assertLess(time.monotonic() - t0, 1.0)
                 finally:
-                    if survivor.poll() is None:
-                        survivor.kill()
-                        survivor.wait(timeout=5)
+                    os.environ["PATH"] = old_path
+            rows = [tuple(map(int, line.split())) for line in ps_log.read_text().splitlines() if line.strip()]
+            self.assertTrue(rows, "expected hanging ps probe to run")
+            for pid, pgid in rows:
+                self.assertEqual(pid, pgid, "probe did not run in its own session")
+                end = time.monotonic() + 0.5
+                while self.pid_is_live(pid) and time.monotonic() < end:
+                    time.sleep(0.02)
+                self.assertFalse(self.pid_is_live(pid), "overrunning ps probe was not SIGKILLed")
+        finally:
+            fake_ps.unlink(missing_ok=True)
+            for line in (ps_log.read_text().splitlines() if ps_log.exists() else ()):
+                try:
+                    os.kill(int(line.split()[0]), signal.SIGKILL)
+                except (ProcessLookupError, ValueError, IndexError):
+                    pass
 
     def test_work_timeout_ignores_unreaped_zombie_grandchild(self):
         if not os.path.isdir("/proc"):

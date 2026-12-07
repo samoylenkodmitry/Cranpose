@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import selectors
+import shutil
 import signal
 import subprocess
 import sys
@@ -15,15 +16,14 @@ from typing import Callable
 STOP_GRACE_SECS = 5.0
 KILL_WAIT_SECS = 5.0
 POLL_INTERVAL_SECS = 0.05
-MAX_PROBE_SECS = 1.0
+MAX_PROBE_SECS = 0.5
 
 
 def read_spent(budget_file: str) -> float:
-    path = Path(budget_file) if budget_file else None
-    if path is None or not path.exists():
+    if not budget_file or not Path(budget_file).exists():
         return 0.0
     try:
-        return max(0.0, float(path.read_text().strip() or "0"))
+        return max(0.0, float(Path(budget_file).read_text().strip() or "0"))
     except ValueError:
         return 0.0
 
@@ -52,15 +52,21 @@ def group_exists(pgid: int) -> bool:
         return True
 
 
-def proc_group_has_live_work(pgid: int, deadline: float) -> bool:
-    unreadable = False
+def kill_probe(ps: subprocess.Popen[bytes]) -> None:
+    signal_group(ps.pid, signal.SIGKILL)
+    ps.poll()
+
+
+def proc_live_members(pgid: int, deadline_fn: Callable[[], float]) -> tuple[bool, list[str]]:
+    probe_cap = time.monotonic() + MAX_PROBE_SECS
     try:
         entries = os.listdir("/proc")
     except OSError:
-        return True
+        return True, []
+    live, unreadable = [], False
     for name in entries:
-        if time.monotonic() >= deadline:
-            return True
+        if time.monotonic() >= min(probe_cap, deadline_fn()):
+            return True, live
         if not name.isdigit():
             continue
         try:
@@ -70,7 +76,7 @@ def proc_group_has_live_work(pgid: int, deadline: float) -> bool:
         except PermissionError:
             try:
                 if os.getpgid(int(name)) == pgid:
-                    return True
+                    live.append(f"{name}(?)")
             except ProcessLookupError:
                 pass
             except OSError:
@@ -79,31 +85,38 @@ def proc_group_has_live_work(pgid: int, deadline: float) -> bool:
         except OSError:
             unreadable = True
             continue
-        rparen = stat.rfind(")")
-        fields = stat[rparen + 2 :].split() if rparen != -1 else ()
+        lp, rp = stat.find("("), stat.rfind(")")
+        fields = stat[rp + 2 :].split() if 0 <= lp < rp else ()
         if len(fields) >= 3 and fields[2].isdigit() and int(fields[2]) == pgid and fields[0] not in ("Z", "X", "x"):
-            return True
-    return unreadable
+            live.append(f"{name}({stat[lp + 1 : rp]})")
+    return bool(live) or unreadable, live
 
 
-def ps_group_has_live_work(pgid: int, deadline: float) -> bool:
-    probe_end = min(deadline, time.monotonic() + MAX_PROBE_SECS)
-    ps_bin = "/bin/ps" if os.path.exists("/bin/ps") else "ps"
+def ps_live_members(pgid: int, deadline_fn: Callable[[], float]) -> tuple[bool, list[str]]:
+    probe_cap = time.monotonic() + MAX_PROBE_SECS
+    ps_bin = shutil.which("ps") or ("/bin/ps" if os.path.exists("/bin/ps") else "")
+    if not ps_bin or time.monotonic() >= min(probe_cap, deadline_fn()):
+        return True, []
     try:
-        ps = subprocess.Popen([ps_bin, "-ax", "-o", "pgid=,stat="], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True)
+        ps = subprocess.Popen(
+            [ps_bin, "-ax", "-o", "pgid=,pid=,stat=,comm="],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            start_new_session=True, close_fds=True,
+        )
     except OSError:
-        return True
+        return True, []
     assert ps.stdout is not None
-    chunks, aborted = [], False
-    sel = selectors.DefaultSelector()
+    chunks, aborted, sel = [], False, selectors.DefaultSelector()
     try:
         sel.register(ps.stdout, selectors.EVENT_READ)
         fd = ps.stdout.fileno()
         while True:
-            left = probe_end - time.monotonic()
-            if left <= 0 or not sel.select(left):
+            left = min(probe_cap, deadline_fn()) - time.monotonic()
+            if left <= 0:
                 aborted = True
                 break
+            if not sel.select(min(POLL_INTERVAL_SECS, left)):
+                continue
             data = os.read(fd, 65536)
             if not data:
                 break
@@ -114,32 +127,34 @@ def ps_group_has_live_work(pgid: int, deadline: float) -> bool:
         sel.close()
         ps.stdout.close()
         if aborted:
-            ps.kill()
-            ps.poll()
+            kill_probe(ps)
     if aborted:
-        return True
-    if ps.poll() is None:
+        return True, []
+    while ps.poll() is None:
+        left = min(probe_cap, deadline_fn()) - time.monotonic()
+        if left <= 0:
+            kill_probe(ps)
+            return True, []
         try:
-            ps.wait(timeout=max(0.0, probe_end - time.monotonic()))
+            ps.wait(timeout=min(POLL_INTERVAL_SECS, left))
         except subprocess.TimeoutExpired:
-            ps.kill()
-            ps.poll()
-            return True
+            pass
     if ps.returncode != 0:
-        return True
-    for line in b"".join(chunks).decode("ascii", errors="replace").splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and parts[0].isdigit() and int(parts[0]) == pgid and not parts[1].startswith(("Z", "X")):
-            return True
-    return False
+        return True, []
+    live = [
+        f"{p[1]}({p[3].strip() if len(p) == 4 else '?'})"
+        for line in b"".join(chunks).decode("ascii", errors="replace").splitlines()
+        if len(p := line.split(None, 3)) >= 3 and p[0].isdigit() and int(p[0]) == pgid and not p[2].startswith(("Z", "X"))
+    ]
+    return bool(live), live
 
 
-def group_has_live_work(pgid: int, deadline: float) -> bool:
+def probe_live_members(pgid: int, deadline_fn: Callable[[], float]) -> tuple[bool, list[str]]:
     if not group_exists(pgid):
-        return False
-    if time.monotonic() >= deadline:
-        return True
-    return proc_group_has_live_work(pgid, deadline) if os.path.isdir("/proc") else ps_group_has_live_work(pgid, deadline)
+        return False, []
+    if time.monotonic() >= deadline_fn():
+        return True, []
+    return proc_live_members(pgid, deadline_fn) if os.path.isdir("/proc") else ps_live_members(pgid, deadline_fn)
 
 
 def cleanup_group(
@@ -148,21 +163,29 @@ def cleanup_group(
     budget_deadline: float,
     cancel_time: Callable[[], float | None],
     send_signal: int | None = None,
-) -> bool:
+) -> tuple[bool, list[str]]:
     if send_signal is not None:
         signal_group(proc.pid, send_signal)
-    killed, kill_deadline = False, 0.0
+    killed, kill_deadline, survivors = False, 0.0, []
+
+    def active_deadline() -> float:
+        if killed:
+            return kill_deadline
+        cat = cancel_time()
+        return min(cat + STOP_GRACE_SECS, budget_deadline) if cat is not None else grace_deadline
+
     while True:
-        cancelled_at = None if killed else cancel_time()
-        deadline = kill_deadline if killed else (min(cancelled_at + STOP_GRACE_SECS, budget_deadline) if cancelled_at is not None else grace_deadline)
         if proc.poll() is not None and not group_exists(proc.pid):
-            return True
-        now = time.monotonic()
+            return True, []
+        now, deadline = time.monotonic(), active_deadline()
         if now >= deadline:
             signal_group(proc.pid, signal.SIGKILL)
             if killed:
-                return False
+                if proc.poll() is None and not any(s.startswith(f"{proc.pid}(") for s in survivors):
+                    survivors.append(f"{proc.pid}(child)")
+                return False, survivors
             killed, kill_deadline = True, time.monotonic() + KILL_WAIT_SECS
+            survivors.clear()
             continue
         if proc.poll() is None:
             try:
@@ -170,78 +193,35 @@ def cleanup_group(
             except subprocess.TimeoutExpired:
                 pass
             continue
-        if not group_has_live_work(proc.pid, deadline):
-            return True
-        left = deadline - time.monotonic()
+        has_live, found = probe_live_members(proc.pid, active_deadline)
+        if not has_live:
+            return True, []
+        if found:
+            survivors = found
+        left = active_deadline() - time.monotonic()
         if left > 0:
             time.sleep(min(POLL_INTERVAL_SECS, left))
 
 
-def hold_lock_from_file(survivor_file: str, lock_fd: int) -> int:
-    path = Path(survivor_file)
-    try:
-        raw = path.read_text().strip()
-    except OSError:
-        return 0
-    finally:
-        path.unlink(missing_ok=True)
-    if raw.isdigit() and group_has_live_work(int(raw), time.monotonic() + MAX_PROBE_SECS):
-        subprocess.Popen(
-            [sys.executable, os.path.abspath(__file__), "--hold-lock-daemon", raw, str(lock_fd)],
-            start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, close_fds=True, pass_fds=(lock_fd,),
-        )
-    return 0
-
-
-def run_lock_holder(pgid: int, lock_fd: int) -> int:
-    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, signal.SIG_IGN)
-    try:
-        while group_has_live_work(pgid, time.monotonic() + MAX_PROBE_SECS):
-            try:
-                while os.waitpid(-1, os.WNOHANG)[0] != 0:
-                    pass
-            except ChildProcessError:
-                pass
-            time.sleep(0.1)
-    finally:
-        try:
-            os.close(lock_fd)
-        except OSError:
-            pass
-    return 0
-
-
 def main(argv: list[str]) -> int:
-    if len(argv) == 4 and argv[1] == "--hold-lock-file":
-        return hold_lock_from_file(argv[2], int(argv[3]))
-    if len(argv) == 4 and argv[1] == "--hold-lock-daemon":
-        return run_lock_holder(int(argv[2]), int(argv[3]))
-    args, survivor_file = argv[1:], ""
-    if len(args) >= 2 and args[0] == "--survivor-file":
-        survivor_file, args = args[1], args[2:]
-    if len(args) < 4 or args[2] != "--":
-        print("usage: work_timeout.py [--survivor-file PATH] <budget_secs> <budget_file_or_empty> -- <command> [args...]", file=sys.stderr)
+    if len(argv) < 5 or argv[3] != "--":
+        print("usage: work_timeout.py <budget_secs> <budget_file_or_empty> -- <command> [args...]", file=sys.stderr)
         return 64
     try:
-        budget_secs = float(args[0])
+        budget_secs = float(argv[1])
     except ValueError:
-        print(f"work_timeout: invalid budget `{args[0]}`", file=sys.stderr)
+        print(f"work_timeout: invalid budget `{argv[1]}`", file=sys.stderr)
         return 64
     if budget_secs <= 0:
-        print(f"work_timeout: budget must be positive, got `{args[0]}`", file=sys.stderr)
+        print(f"work_timeout: budget must be positive, got `{argv[1]}`", file=sys.stderr)
         return 64
-    budget_file, command = args[1], args[3:]
-    if survivor_file:
-        Path(survivor_file).unlink(missing_ok=True)
+    budget_file, command = argv[2], argv[4:]
     spent = read_spent(budget_file)
     remaining = budget_secs - spent
     if remaining <= 0:
         print(f"with_host_lock: work budget of {budget_secs:.0f}s exhausted ({spent:.1f}s spent, lock wait excluded)", file=sys.stderr)
         return 124
-    started = time.monotonic()
-    budget_deadline = started + remaining
+    started, budget_deadline = time.monotonic(), time.monotonic() + remaining
     proc: subprocess.Popen[bytes] | None = None
     forwarded_signal, cancelled_at = 0, None
 
@@ -276,10 +256,10 @@ def main(argv: list[str]) -> int:
             write_spent(budget_file, spent + elapsed)
             print(f"with_host_lock: work budget of {budget_secs:.0f}s exhausted after {spent + elapsed:.1f}s of work (lock wait excluded); terminating step", file=sys.stderr)
         grace = (time.monotonic() + STOP_GRACE_SECS) if send_sig is not None else min((cancelled_at or time.monotonic()) + STOP_GRACE_SECS, budget_deadline)
-        if not cleanup_group(proc, grace, budget_deadline, lambda: cancelled_at, send_signal=send_sig):
-            if survivor_file:
-                Path(survivor_file).write_text(f"{proc.pid}\n")
-            print(f"with_host_lock: process group {proc.pid} still has live processes {KILL_WAIT_SECS:.0f}s after SIGKILL; holding lock until exit", file=sys.stderr)
+        quiet, survivors = cleanup_group(proc, grace, budget_deadline, lambda: cancelled_at, send_signal=send_sig)
+        if not quiet:
+            detail = ", ".join(survivors) if survivors else "unknown"
+            print(f"with_host_lock: process group {proc.pid} survived SIGKILL after {KILL_WAIT_SECS:.0f}s ({detail}); releasing lock", file=sys.stderr)
         write_spent(budget_file, spent + (time.monotonic() - started))
         return 128 + forwarded_signal if forwarded_signal else 124
     write_spent(budget_file, spent + (time.monotonic() - started))
