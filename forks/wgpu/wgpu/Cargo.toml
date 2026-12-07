@@ -154,6 +154,11 @@ path = "src/lib.rs"
 name = "send_sync_recursion"
 path = "tests/send_sync_recursion.rs"
 
+[[test]]
+name = "hal_import_ray_tracing"
+path = "tests/hal_import_ray_tracing.rs"
+required-features = ["noop"]
+
 [dependencies.arrayvec]
 version = "0.7.1"
 default-features = false
