@@ -20,7 +20,7 @@ pub(crate) fn texture_descriptors(
     let mut uses = TextureUses::empty();
     // A depth swapchain's image is a render attachment as a depth buffer is
     let attachment = if format.is_depth_stencil_format() {
-        TextureUses::DEPTH_STENCIL_WRITE
+        TextureUses::DEPTH_WRITE | TextureUses::STENCIL_WRITE
     } else {
         TextureUses::COLOR_TARGET
     };
