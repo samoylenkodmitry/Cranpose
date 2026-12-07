@@ -257,8 +257,8 @@ echo
 # unused, a primary checkout's too, whatever the budget, once no build wrote it
 # for --max-idle-minutes. A checkout not named keeps its output, as a seeded
 # worktree's does, and so does a recent build. A locked worktree, the caller's
-# own, a checkout a process stands in, an Actions checkout and a clone nested
-# in the checkout keep theirs. Caches that only carry the cache tag are no
+# own, a checkout a process or the caller's own shell stands in, an Actions
+# checkout and a clone nested in the checkout keep theirs. Caches that only carry the cache tag are no
 # build output at all. --idle-only reaps and prunes nothing.
 new_fixture_repo() {
     mkdir -p "$1"
@@ -276,12 +276,12 @@ tagged_cache() {
 }
 idle_main="$root/idle-main"
 new_fixture_repo "$idle_main"
-for name in seeded built kept standing busy vanished; do
+for name in seeded built kept standing busy parent vanished; do
     git -C "$idle_main" worktree add -q -b "$name" "$root/$name"
 done
 git -C "$idle_main" worktree add -q -b ci "$root/runner/_work/app"
 for tree in "$idle_main" "$root/seeded" "$root/built" "$root/kept" "$root/standing" "$root/busy" \
-    "$root/runner/_work/app"; do
+    "$root/parent" "$root/runner/_work/app"; do
     make_target "$tree/target" 202001010000 1 2>/dev/null
 done
 touch "$root/built/target/ci/.fingerprint"
@@ -299,16 +299,20 @@ rm -rf "$root/vanished"
 # A process standing in the target, its command line naming no path.
 ( cd "$root/busy/target/ci" && exec sleep 60 ) &
 busy_pid=$!
-idle_gc() { ( cd "$root/standing" && "$GC" --repo "$idle_main" --idle-only --busy-minutes 0 \
-    --min-size-mb 0 --max-idle-minutes 1440 --idle-checkout "$idle_main" \
+# The caller's shell stands in parent and runs the sweep from standing.
+idle_gc() { ( cd "$root/parent" && ( cd "$root/standing" && "$GC" --repo "$idle_main" --idle-only \
+    --busy-minutes 0 --min-size-mb 0 --max-idle-minutes 1440 --idle-checkout "$idle_main" \
     --idle-checkout "$root/built" --idle-checkout "$root/kept" --idle-checkout "$root/standing" \
-    --idle-checkout "$root/busy" --idle-checkout "$root/runner/_work/app" "$@" ); }
+    --idle-checkout "$root/busy" --idle-checkout "$root/parent" \
+    --idle-checkout "$root/runner/_work/app" "$@" ); true ); }
 listing="$(idle_gc 2>&1)"
 check "an unused primary checkout's build output is reported" \
     "$(printf '%s\n' "$listing" | grep -c '^idle-main/target .*would reclaim (unused')" "1"
 check "caches with only the cache tag are no build output" \
     "$(printf '%s\n' "$listing" | grep -c 'registry\|/git \|espressif' || true)" "0"
 check "a report keeps unused build output" "$([ -d "$idle_main/target" ] && echo present || echo gone)" "present"
+check "a report shows a checkout a process stands in as used" \
+    "$(printf '%s\n' "$listing" | grep '^busy/target ' | grep -c 'protected: live process' || true)" "1"
 idle_gc --apply >/dev/null 2>&1
 kill "$busy_pid" 2>/dev/null || true
 check "an unused primary checkout loses its build output" \
@@ -323,6 +327,8 @@ check "the caller's worktree keeps unused build output" \
     "$([ -d "$root/standing/target" ] && echo present || echo gone)" "present"
 check "a checkout a process stands in keeps its build output" \
     "$([ -d "$root/busy/target" ] && echo present || echo gone)" "present"
+check "a checkout the caller's own shell stands in keeps its build output" \
+    "$([ -d "$root/parent/target" ] && echo present || echo gone)" "present"
 check "an Actions checkout keeps unused build output" \
     "$([ -d "$root/runner/_work/app/target" ] && echo present || echo gone)" "present"
 check "a clone nested in the checkout keeps its build output" \

@@ -299,12 +299,27 @@ is_locked_worktree() {
 #   Caused by:
 #     No such file or directory (os error 2)
 #
-# This script, the processes below it and its caller's chain above it are
-# ignored: the `du` this very sweep spawns carries the path it is measuring on
-# its command line, and the caller's worktree has its own rule. PLACES is a
-# process_places snapshot taken once per pass.
+# This script and the processes below it are ignored: the `du` this very sweep
+# spawns carries the path it is measuring on its command line. The caller's
+# chain above it is ignored in the caller's own worktree only, which has its
+# own rule; a shell of that chain standing in another checkout uses it. PLACES
+# is a process_places snapshot: a report takes one per pass, and a removal
+# takes a fresh one right before it (in_use_now).
 worktree_has_live_process() {
-    live_process_in "$1" $$ "$places" ancestors >/dev/null
+    local real chain=""
+    real="$(cd "$1" 2>/dev/null && pwd -P || printf '%s' "$1")"
+    [ "$real" != "$self_root" ] || chain=ancestors
+    live_process_in "$1" $$ "$places" "$chain" >/dev/null
+}
+
+# Whether a live process uses the checkout of TARGET right now. A pass takes
+# minutes, and a process that started in a checkout after its snapshot names
+# no path on its command line.
+in_use_now() {
+    local wt
+    wt="$(git -C "$(dirname "$1")" rev-parse --show-toplevel 2>/dev/null || dirname "$1")"
+    places="$(process_places)"
+    worktree_has_live_process "$wt"
 }
 
 dir_size_mb() {
@@ -432,7 +447,8 @@ EOF
 collect_candidates() {
     local wt locked target root records
     records="$(worktree_records)"
-    places="$(process_places)"
+    places=""
+    [ "$apply" -eq 1 ] || places="$(process_places)"
 
     while IFS=$'\t' read -r wt locked; do
         [ -n "$wt" ] && [ -d "$wt" ] || continue
@@ -589,6 +605,7 @@ prune_idle_incremental() {
             *) continue ;;
         esac
         label="$(basename "$(dirname "$target")")/$(basename "$target")"
+        if [ "$apply" -eq 1 ] && in_use_now "$target"; then continue; fi
         dir_mb=0
         dirs=0
         while IFS= read -r dir; do
@@ -658,7 +675,9 @@ while IFS=$'\t' read -r last used size_mb protect target; do
         continue
     fi
 
-    if [ "$apply" -eq 1 ]; then
+    if [ "$apply" -eq 1 ] && in_use_now "$target"; then
+        printf '%-38s %8s  %-14s %s\n' "$label" "$size_label" "$age" "protected: live process using this worktree"
+    elif [ "$apply" -eq 1 ]; then
         before="$free_now"
         if reclaim "$target"; then
             free_now="$(free_gb "$self_root")"
