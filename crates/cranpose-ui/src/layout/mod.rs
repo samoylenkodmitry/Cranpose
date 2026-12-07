@@ -1482,7 +1482,7 @@ impl LayoutBuilderState {
             let frame = CoordinatorFrame::new(
                 &runtime_state.measure_policy,
                 &scope,
-                runtime_state.child_measurables(),
+                runtime_state.child_measurables(&chain),
                 runtime_state.child_states(),
                 &mut pools.placements,
                 &mut pools.placement_indices,
@@ -1493,7 +1493,7 @@ impl LayoutBuilderState {
         } else {
             policy_intrinsic(
                 runtime_state.measure_policy.as_ref(),
-                runtime_state.child_measurables(),
+                runtime_state.child_measurables(&chain),
                 kind,
             )
         };

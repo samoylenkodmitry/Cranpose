@@ -25,6 +25,12 @@
 //! adding or removing a popup recomposes the list. Moving or refreshing one
 //! popup recomposes its own layer, keeping nested popups from invalidating
 //! their parents as their content changes.
+//!
+//! A window root ([`Modifier::window_root`]) hosts the popups composed in
+//! its window the same way: its last child is the window's popup layer,
+//! which covers the window and which the window root's measure policy does
+//! not lay out. A popup composed in a window therefore draws and takes taps
+//! in that window.
 
 use std::{
     cell::{Cell, RefCell},
@@ -32,15 +38,18 @@ use std::{
 };
 
 use cranpose_core::{
-    CapturedCompositionContext, CompositionLocalProvider, OwnedMutableState, SideEffect,
-    StaticCompositionLocal, ownedMutableStateOf, remember, staticCompositionLocalOf,
+    CapturedCompositionContext, CompositionLocalProvider, MutableState, OwnedMutableState,
+    SideEffect, StaticCompositionLocal, ownedMutableStateOf, remember, staticCompositionLocalOf,
     with_current_composer,
 };
 use cranpose_foundation::PointerEventKind;
-use cranpose_ui_graphics::{Point, Rect};
+use cranpose_ui_graphics::{Point, Rect, Size};
 
 use super::box_widget::{Box, BoxSpec};
-use crate::{PointerInputScope, composable, modifier::Modifier};
+use crate::{
+    PointerInputScope, composable,
+    modifier::{Modifier, WindowPopupLayer},
+};
 
 /// One registered popup: a stable id, its absolute top-left position (logical
 /// px, in [`PopupHost`] space, i.e. window coordinates) and its content.
@@ -257,11 +266,10 @@ fn local_popup_registry() -> StaticCompositionLocal<PopupRegistry> {
 /// every measure pass through observable state. Overlay content recomposes
 /// when the host is first measured or resized, keeping its bounds in the window;
 /// `Size::ZERO` means "not measured yet" (or no host) — treat as unclamped.
-pub fn local_popup_viewport()
--> StaticCompositionLocal<OwnedMutableState<cranpose_ui_graphics::Size>> {
+pub fn local_popup_viewport() -> StaticCompositionLocal<OwnedMutableState<Size>> {
     crate::environment_locals::cached_local(
         |locals| &locals.popup_viewport,
-        || staticCompositionLocalOf(|| ownedMutableStateOf(cranpose_ui_graphics::Size::ZERO)),
+        || staticCompositionLocalOf(|| ownedMutableStateOf(Size::ZERO)),
     )
 }
 
@@ -277,30 +285,70 @@ pub fn PopupHost<F>(content: F)
 where
     F: FnMut() + 'static,
 {
-    let registry = remember(PopupRegistry::hosted).with(PopupRegistry::clone);
-    let viewport =
-        remember(|| ownedMutableStateOf(cranpose_ui_graphics::Size::ZERO)).with(Clone::clone);
-    let report_sink = viewport.handle();
+    let (registry, viewport) = remember_host();
     Box(
-        Modifier::empty()
-            .fill_max_size()
-            .report_size_state(report_sink),
+        layer_modifier(viewport.handle()),
         BoxSpec::default(),
         move || {
             let registry = registry.clone();
-            let viewport = viewport.clone();
-            CompositionLocalProvider(
-                [
-                    local_popup_registry().provides(registry.clone()),
-                    local_popup_viewport().provides(viewport),
-                ],
-                || {
-                    content();
-                    PopupOverlay(registry.clone());
-                },
-            );
+            CompositionLocalProvider(host_locals(&registry, &viewport), || {
+                content();
+                PopupOverlay(registry.clone());
+            });
         },
     );
+}
+
+// Composes the content of a window root with a popup layer of the window's
+// own as its last child, so a popup composed in the window draws and takes
+// taps there. The layer covers the window; the window root's measure policy
+// lays out the other children only.
+pub(crate) fn compose_window_content(
+    mut provided: Vec<cranpose_core::ProvidedValue>,
+    content: &mut dyn FnMut(),
+) {
+    let (registry, viewport) = remember_host();
+    provided.extend(host_locals(&registry, &viewport));
+    CompositionLocalProvider(provided, || {
+        content();
+        WindowPopups(registry, viewport.handle());
+    });
+}
+
+#[composable]
+fn WindowPopups(registry: PopupRegistry, viewport: MutableState<Size>) {
+    Box(
+        layer_modifier(viewport).layout_data(WindowPopupLayer),
+        BoxSpec::default(),
+        move || PopupOverlay(registry.clone()),
+    );
+}
+
+// The registry and the measured viewport of a popup host, remembered where
+// it composes.
+fn remember_host() -> (PopupRegistry, OwnedMutableState<Size>) {
+    let registry = remember(PopupRegistry::hosted).with(PopupRegistry::clone);
+    let viewport = remember(|| ownedMutableStateOf(Size::ZERO)).with(Clone::clone);
+    (registry, viewport)
+}
+
+// The composition locals a popup host provides its content.
+fn host_locals(
+    registry: &PopupRegistry,
+    viewport: &OwnedMutableState<Size>,
+) -> [cranpose_core::ProvidedValue; 2] {
+    [
+        local_popup_registry().provides(registry.clone()),
+        local_popup_viewport().provides(viewport.clone()),
+    ]
+}
+
+// The box a host lays its popups out in: the whole viewport, whose size it
+// publishes.
+fn layer_modifier(viewport: MutableState<Size>) -> Modifier {
+    Modifier::empty()
+        .fill_max_size()
+        .report_size_state(viewport)
 }
 
 #[composable]
@@ -389,7 +437,8 @@ fn popup_scrim_pointer_input(id: u64, on_dismiss: Rc<dyn Fn()>) -> Modifier {
 ///
 /// The content is not clipped by the ancestor bounds of the `Popup` call site
 /// and draws above all normal content. Requires an enclosing [`PopupHost`]
-/// (installed at the app root); without one the call is inert.
+/// (installed at the app root) or window root, whose window it draws in;
+/// without one the call is inert.
 ///
 /// `anchor` is supplied by the caller (there is no automatic
 /// `onGloballyPositioned` yet) — derive it from a pointer position, a tracked
@@ -419,7 +468,7 @@ where
     let anchor = cranpose_core::rememberMutableStateOf(|| {
         Rect::from_origin_size(
             Point { x: 0.0, y: 0.0 },
-            cranpose_ui_graphics::Size {
+            Size {
                 width: 0.0,
                 height: 0.0,
             },

@@ -2,11 +2,12 @@
 //! policy.
 
 use cranpose_core::{Applier, NodeId};
-use cranpose_ui_layout::{Constraints, Placement};
+use cranpose_ui_layout::{Constraints, Measurable, Measurables, Placement};
 
 use super::{
     LayoutBuilderState, LayoutNodeContext, LayoutRuntimeState, ModifierChainInputs,
     coordinator_chain::CoordinatorFrame, inherited_alignment_lines,
+    layout_child_measure_state::index_placements,
 };
 use crate::{
     modifier::{Point, Size},
@@ -40,11 +41,12 @@ impl LayoutBuilderState {
     ) -> ModifierChainMeasurement {
         let _reading = self.context.measure_reads.reading(node_id);
         let scope = crate::density::DensityMeasureScope::new(chain.density);
+        let children = runtime_state.child_measurables(&chain);
 
         if !chain.uses_chain {
             let measurement = runtime_state.measure_policy.measure_into(
                 &scope,
-                runtime_state.child_measurables(),
+                children,
                 constraints,
                 placements,
             );
@@ -63,7 +65,7 @@ impl LayoutBuilderState {
                     None
                 } else {
                     runtime_state.measure_policy.measure_hold(
-                        runtime_state.child_measurables(),
+                        children,
                         constraints,
                         measurement.size,
                     )
@@ -71,7 +73,7 @@ impl LayoutBuilderState {
                 ignores_child_sizes: !chain.window_root
                     && runtime_state
                         .measure_policy
-                        .ignores_child_sizes(runtime_state.child_measurables(), constraints),
+                        .ignores_child_sizes(children, constraints),
                 invalidations: 0,
             };
         }
@@ -81,6 +83,7 @@ impl LayoutBuilderState {
             if runtime_state.coordinator_chain.is_direct() {
                 let (size, accumulated, alignment_lines) = measure_through_direct_chain(
                     runtime_state,
+                    children,
                     &scope,
                     density,
                     constraints,
@@ -91,6 +94,7 @@ impl LayoutBuilderState {
             } else {
                 measure_through_general_chain(
                     runtime_state,
+                    children,
                     &scope,
                     constraints,
                     placements,
@@ -98,7 +102,7 @@ impl LayoutBuilderState {
                 )
             };
 
-        ModifierChainMeasurement {
+        let measurement = ModifierChainMeasurement {
             alignment_lines,
             size,
             content_offset: Point {
@@ -113,16 +117,21 @@ impl LayoutBuilderState {
                 runtime_state.coordinator_chain.measured_hold(
                     density,
                     runtime_state.measure_policy.as_ref(),
-                    runtime_state.child_measurables(),
+                    children,
                 )
             },
             ignores_child_sizes: !chain.window_root
-                && runtime_state.coordinator_chain.ignores_child_sizes(
-                    runtime_state.measure_policy.as_ref(),
-                    runtime_state.child_measurables(),
-                ),
+                && runtime_state
+                    .coordinator_chain
+                    .ignores_child_sizes(runtime_state.measure_policy.as_ref(), children),
             invalidations,
+        };
+        // A window root measures through its chain: the window root node is
+        // a layout modifier.
+        if chain.window_root {
+            place_popup_layer(runtime_state, &measurement, placements, placement_indices);
         }
+        measurement
     }
 
     // Marks the node `node_id` with what its modifier chain invalidated while
@@ -182,8 +191,39 @@ impl LayoutBuilderState {
     }
 }
 
+// Measures a window root's popup layer at the window root's own size and
+// places it over the whole node: the measure policy laid out the other
+// children only.
+#[cold]
+#[inline(never)]
+fn place_popup_layer(
+    runtime_state: &LayoutRuntimeState,
+    measurement: &ModifierChainMeasurement,
+    placements: &mut Vec<Placement>,
+    placement_indices: &mut Vec<usize>,
+) {
+    let Some(layer) = runtime_state.popup_layer() else {
+        return;
+    };
+    let child_id = layer.record().child_id();
+    // Through the trait object, as a measure policy measures a child.
+    let layer: &dyn Measurable = layer;
+    let _placeable = layer.measure(Constraints::tight(
+        measurement.size.width,
+        measurement.size.height,
+    ));
+    placements.push(Placement::new(
+        child_id,
+        -measurement.content_offset.x,
+        -measurement.content_offset.y,
+        0.0,
+    ));
+    index_placements(runtime_state.child_states(), placements, placement_indices);
+}
+
 fn measure_through_general_chain(
     runtime_state: &LayoutRuntimeState,
+    children: Measurables<'_>,
     scope: &crate::density::DensityMeasureScope,
     constraints: Constraints,
     placements: &mut Vec<Placement>,
@@ -192,7 +232,7 @@ fn measure_through_general_chain(
     let frame = CoordinatorFrame::new(
         &runtime_state.measure_policy,
         scope,
-        runtime_state.child_measurables(),
+        children,
         runtime_state.child_states(),
         placements,
         placement_indices,
@@ -219,6 +259,7 @@ fn measure_through_general_chain(
 
 fn measure_through_direct_chain(
     runtime_state: &LayoutRuntimeState,
+    children: Measurables<'_>,
     scope: &crate::density::DensityMeasureScope,
     density: f32,
     constraints: Constraints,
@@ -228,12 +269,10 @@ fn measure_through_direct_chain(
     let inner_constraints = runtime_state
         .coordinator_chain
         .enter_direct(constraints, density);
-    let measurement = runtime_state.measure_policy.measure_into(
-        scope,
-        runtime_state.child_measurables(),
-        inner_constraints,
-        placements,
-    );
+    let measurement =
+        runtime_state
+            .measure_policy
+            .measure_into(scope, children, inner_constraints, placements);
     let inner_lines =
         inherited_alignment_lines(runtime_state.child_states(), placements, placement_indices)
             .with_overrides(measurement.alignment_lines);

@@ -32,6 +32,7 @@ pub(crate) struct EnvironmentLocals {
     pub(crate) popup_registry: OnceCell<StaticCompositionLocal<crate::widgets::PopupRegistry>>,
     pub(crate) popup_viewport:
         OnceCell<StaticCompositionLocal<OwnedMutableState<cranpose_ui_graphics::Size>>>,
+    pub(crate) window_content: OnceCell<StaticCompositionLocal<bool>>,
     #[cfg(feature = "localization")]
     pub(crate) translator: OnceCell<CompositionLocal<Option<crate::localization::Translator>>>,
     #[cfg(feature = "localization")]
@@ -67,6 +68,7 @@ impl EnvironmentLocals {
             text_selection_colors: OnceCell::new(),
             popup_registry: OnceCell::new(),
             popup_viewport: OnceCell::new(),
+            window_content: OnceCell::new(),
             #[cfg(feature = "localization")]
             translator: OnceCell::new(),
             #[cfg(feature = "localization")]

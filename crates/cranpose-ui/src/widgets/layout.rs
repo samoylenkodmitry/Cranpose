@@ -97,7 +97,11 @@ fn compose_layout_node(
     cranpose_core::with_current_composer(|composer| {
         let (id, provided, _) = emit_layout_node(composer, &mut modifier, policy, environment);
         composer.push_parent(id);
-        compose_under_locals(provided, content);
+        if provided.is_empty() {
+            content();
+        } else {
+            compose_children_under_locals(composer, id, provided, content);
+        }
         composer.pop_parent();
         id
     })
@@ -264,6 +268,27 @@ enum HeldChildren {
     // None, and none ever: the emit made the node, so its composition
     // closes no list of children it held.
     Made,
+}
+
+// Composes the children of the layout node `id`, whose modifier provides
+// `provided`. A window root's modifier provides locals, so its children
+// compose here, with the window's popup layer after them.
+#[cold]
+#[inline(never)]
+fn compose_children_under_locals(
+    composer: &cranpose_core::Composer,
+    id: NodeId,
+    provided: Vec<cranpose_core::ProvidedValue>,
+    content: &mut dyn FnMut(),
+) {
+    let window_root = composer
+        .with_node_mut(id, |node: &mut LayoutNode| node.is_window_root())
+        .unwrap_or(false);
+    if window_root {
+        super::popup::compose_window_content(provided, content);
+    } else {
+        cranpose_core::CompositionLocalProvider(provided, content);
+    }
 }
 
 fn compose_under_locals(provided: Vec<cranpose_core::ProvidedValue>, content: &mut dyn FnMut()) {
