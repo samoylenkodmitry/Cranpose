@@ -141,8 +141,9 @@ mod macos {
             wait_pumping(|| {
                 view.draw(pixels).expect("play draw");
                 let decoded = player.decoded_frames().map_or(0, |f| f.stats().decoded);
-                (player.current_position() > Duration::ZERO && decoded > paused_decoded)
-                    || player.playback_state() == PlayerState::Ended
+                decoded > paused_decoded
+                    && (player.current_position() > Duration::ZERO
+                        || player.playback_state() == PlayerState::Ended)
             }),
             "expected active MP4 playback to advance; paused_decoded={paused_decoded}, stats={:?}, pos={:?}, state={:?}, err={:?}",
             player.decoded_frames().map(|f| f.stats()),
