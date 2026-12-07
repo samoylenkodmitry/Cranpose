@@ -575,7 +575,7 @@ fn heavy_shell_entrypoints_use_local_resource_guards() {
     }
 
     for (relative_path, heavy_marker) in [
-        ("cargo-dev.sh", "exec cargo"),
+        ("cargo-dev.sh", "run_with_sccache_recovery cargo"),
         ("run_robot_test.sh", "\"${CARGO_RUNNER[@]}\" build"),
         ("perf_robot_cpu.sh", "\"${CARGO_RUNNER[@]}\" build"),
         ("perf_robot_fps.sh", "\"${CARGO_RUNNER[@]}\" build"),
