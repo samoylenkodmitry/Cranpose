@@ -70,6 +70,9 @@ pub struct RootSurface<R: Renderer> {
     // looked: a layer that moves moves the window bounds of what it holds.
     seen_layer_moves: u64,
     pub(crate) modal_focus: Vec<(NodeId, Option<NodeId>)>,
+    // The node focused in this window when the platform last moved window
+    // focus: the node it takes back when it becomes active again.
+    pub(crate) held_focus: Option<NodeId>,
     // The frames the surface started, counted by `begin_frame`.
     pub(crate) frames: u64,
     // The frame count at which a navigation key last moved focus; a held
@@ -130,6 +133,7 @@ impl<R: Renderer> RootSurface<R> {
             semantics_moved: false,
             seen_layer_moves: 0,
             modal_focus: Vec::new(),
+            held_focus: None,
             frames: 0,
             key_moved_focus_at: None,
             dpad_navigation: false,
