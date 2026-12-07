@@ -14,13 +14,7 @@ use winit::{
     window::Window,
 };
 
-use std::{
-    borrow::Borrow,
-    iter,
-    num::NonZeroU64,
-    ptr,
-    time::Instant,
-};
+use std::{borrow::Borrow, iter, num::NonZeroU64, ptr, time::Instant};
 
 const MAX_BUNNIES: usize = 1 << 20;
 const BUNNY_SIZE: f32 = 0.15 * 256.0;

@@ -6,11 +6,7 @@ use hal::{
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use glam::{Affine3A, Vec3};
-use std::{
-    borrow::Borrow,
-    iter, ptr,
-    time::Instant,
-};
+use std::{borrow::Borrow, iter, ptr, time::Instant};
 use wgpu_types::Dx12BackendOptions;
 use winit::{
     application::ApplicationHandler,

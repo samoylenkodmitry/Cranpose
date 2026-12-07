@@ -919,24 +919,45 @@ fn map_map_mode(mode: crate::MapMode) -> u32 {
 /// The WebGPU name of each feature in `ALLOWED_ON_WEB_BACKEND`. A table keeps
 /// the parser and the name list of every native feature out of the binary.
 const WEB_FEATURE_NAMES: [(wgt::Features, &str); 21] = [
-    (wgt::Features::CORE_FEATURES_AND_LIMITS, "core-features-and-limits"),
+    (
+        wgt::Features::CORE_FEATURES_AND_LIMITS,
+        "core-features-and-limits",
+    ),
     (wgt::Features::DEPTH_CLIP_CONTROL, "depth-clip-control"),
-    (wgt::Features::DEPTH32FLOAT_STENCIL8, "depth32float-stencil8"),
-    (wgt::Features::TEXTURE_COMPRESSION_BC, "texture-compression-bc"),
+    (
+        wgt::Features::DEPTH32FLOAT_STENCIL8,
+        "depth32float-stencil8",
+    ),
+    (
+        wgt::Features::TEXTURE_COMPRESSION_BC,
+        "texture-compression-bc",
+    ),
     (
         wgt::Features::TEXTURE_COMPRESSION_BC_SLICED_3D,
         "texture-compression-bc-sliced-3d",
     ),
-    (wgt::Features::TEXTURE_COMPRESSION_ETC2, "texture-compression-etc2"),
-    (wgt::Features::TEXTURE_COMPRESSION_ASTC, "texture-compression-astc"),
+    (
+        wgt::Features::TEXTURE_COMPRESSION_ETC2,
+        "texture-compression-etc2",
+    ),
+    (
+        wgt::Features::TEXTURE_COMPRESSION_ASTC,
+        "texture-compression-astc",
+    ),
     (
         wgt::Features::TEXTURE_COMPRESSION_ASTC_SLICED_3D,
         "texture-compression-astc-sliced-3d",
     ),
     (wgt::Features::TIMESTAMP_QUERY, "timestamp-query"),
-    (wgt::Features::INDIRECT_FIRST_INSTANCE, "indirect-first-instance"),
+    (
+        wgt::Features::INDIRECT_FIRST_INSTANCE,
+        "indirect-first-instance",
+    ),
     (wgt::Features::SHADER_F16, "shader-f16"),
-    (wgt::Features::RG11B10UFLOAT_RENDERABLE, "rg11b10ufloat-renderable"),
+    (
+        wgt::Features::RG11B10UFLOAT_RENDERABLE,
+        "rg11b10ufloat-renderable",
+    ),
     (wgt::Features::BGRA8UNORM_STORAGE, "bgra8unorm-storage"),
     (wgt::Features::FLOAT32_FILTERABLE, "float32-filterable"),
     (wgt::Features::FLOAT32_BLENDABLE, "float32-blendable"),
@@ -944,7 +965,10 @@ const WEB_FEATURE_NAMES: [(wgt::Features, &str); 21] = [
     (wgt::Features::CLIP_DISTANCES, "clip-distances"),
     (wgt::Features::IMMEDIATES, "immediates"),
     (wgt::Features::PRIMITIVE_INDEX, "primitive-index"),
-    (wgt::Features::TEXTURE_COMPONENT_SWIZZLE, "texture-component-swizzle"),
+    (
+        wgt::Features::TEXTURE_COMPONENT_SWIZZLE,
+        "texture-component-swizzle",
+    ),
     (wgt::Features::SUBGROUP, "subgroups"),
 ];
 

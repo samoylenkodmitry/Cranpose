@@ -1146,20 +1146,18 @@ impl crate::Device for super::Device {
         let allocation = self
             .mem_allocator
             .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
-                    name,
-                    requirements: vk::MemoryRequirements {
-                        memory_type_bits: requirements.memory_type_bits
-                            & self.valid_ash_memory_types,
-                        ..requirements
-                    },
-                    location,
-                    linear: true, // Buffers are always linear
-                    allocation_scheme: self.allocation_scheme(
-                        requirements.size,
-                        gpu_allocator::vulkan::AllocationScheme::DedicatedBuffer(raw),
-                    ),
+                name,
+                requirements: vk::MemoryRequirements {
+                    memory_type_bits: requirements.memory_type_bits & self.valid_ash_memory_types,
+                    ..requirements
                 },
-            )
+                location,
+                linear: true, // Buffers are always linear
+                allocation_scheme: self.allocation_scheme(
+                    requirements.size,
+                    gpu_allocator::vulkan::AllocationScheme::DedicatedBuffer(raw),
+                ),
+            })
             .inspect_err(|_| {
                 unsafe { self.shared.raw.destroy_buffer(raw, None) };
             })?;
@@ -1313,20 +1311,19 @@ impl crate::Device for super::Device {
         let allocation = self
             .mem_allocator
             .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
-                    name,
-                    requirements: vk::MemoryRequirements {
-                        memory_type_bits: image.requirements.memory_type_bits
-                            & self.valid_ash_memory_types,
-                        ..image.requirements
-                    },
-                    location: gpu_allocator::MemoryLocation::GpuOnly,
-                    linear: false,
-                    allocation_scheme: self.allocation_scheme(
-                        image.requirements.size,
-                        gpu_allocator::vulkan::AllocationScheme::DedicatedImage(image.raw),
-                    ),
+                name,
+                requirements: vk::MemoryRequirements {
+                    memory_type_bits: image.requirements.memory_type_bits
+                        & self.valid_ash_memory_types,
+                    ..image.requirements
                 },
-            )
+                location: gpu_allocator::MemoryLocation::GpuOnly,
+                linear: false,
+                allocation_scheme: self.allocation_scheme(
+                    image.requirements.size,
+                    gpu_allocator::vulkan::AllocationScheme::DedicatedImage(image.raw),
+                ),
+            })
             .inspect_err(|_| {
                 unsafe { self.shared.raw.destroy_image(image.raw, None) };
             })?;
@@ -3108,16 +3105,13 @@ impl crate::Device for super::Device {
 
             let allocation = self
                 .mem_allocator
-                .allocate(
-                    &gpu_allocator::vulkan::AllocationCreateDesc {
-                        name,
-                        requirements,
-                        location: gpu_allocator::MemoryLocation::GpuOnly,
-                        linear: true, // Buffers are always linear
-                        allocation_scheme:
-                            gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
-                    },
-                )
+                .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
+                    name,
+                    requirements,
+                    location: gpu_allocator::MemoryLocation::GpuOnly,
+                    linear: true, // Buffers are always linear
+                    allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+                })
                 .inspect_err(|_| {
                     self.shared.raw.destroy_buffer(raw_buffer, None);
                 })?;
