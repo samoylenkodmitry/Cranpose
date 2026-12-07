@@ -13,9 +13,9 @@ use std::{borrow::Cow, sync::Arc};
 use gpui::{
     AnyElement, App, AppContext, Background, Bounds, BoxShadow, Context, FontWeight, Hsla,
     ImageSource, IntoElement, ListAlignment, ListOffset, ListState, ParentElement, PathBuilder,
-    Pixels, Point, Render, RenderImage, Rgba, SharedString, Styled, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, canvas, div, img, linear_color_stop, linear_gradient, list, point,
-    prelude::FluentBuilder, px, relative, size,
+    Pixels, Point, Render, RenderImage, Rgba, SharedString, Styled, TaskExt, TitlebarOptions,
+    Window, WindowBounds, WindowOptions, canvas, div, img, linear_color_stop, linear_gradient,
+    list, point, prelude::FluentBuilder, px, relative, size,
 };
 use perf_data::*;
 
@@ -914,11 +914,10 @@ fn main() {
                 return;
             }
             let options = window_options(load, cx);
-            if let Err(error) = cx.open_window(options, |_, cx| {
+            cx.open_window(options, move |_, cx| {
                 cx.new(|_| Gauntlet::new(load, tier, glyphs))
-            }) {
-                log::error!("no window: {error}");
-            }
+            })
+            .detach_and_log_err(cx);
             cx.activate(true);
         });
 }

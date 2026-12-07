@@ -14,7 +14,7 @@ ferroui-controls = "0.6.0"
 ferroui-themes-simple = "0.6.0"
 log = "0.4"
 perf-data = { path = "../perf-data" }
-url = "2.5.8"
+url = "2.5.9"
 gif = "0.14.2"
 
 # Its own workspace, like a real application, built as the Cranpose app is.

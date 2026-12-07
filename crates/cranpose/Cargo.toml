@@ -361,7 +361,7 @@ cranpose-platform-android = { workspace = true, optional = true }
 cranpose-platform-web = { workspace = true, optional = true }
 cranpose-render-pixels = { workspace = true, optional = true }
 cranpose-render-wgpu = { workspace = true, optional = true }
-pollster = { version = "1.0.1", optional = true }
+pollster = { version = "1.0.3", optional = true }
 winit = { version = "=0.31.0-beta.4", optional = true, default-features = false }
 wasm-bindgen = { version = "0.2", optional = true }
 web-sys = { version = "0.3", optional = true, features = [
@@ -465,7 +465,7 @@ cranpose-render-common.workspace = true
 raw-window-handle = "0.6"
 accesskit = { version = "0.25.2", optional = true }
 serde = { version = "1.0.229", features = ["derive"], optional = true }
-serde_json = { version = "1.0.154", optional = true }
+serde_json = { version = "1.0.157", optional = true }
 inventory = { version = "0.3.25", optional = true }
 cranpose-macros = { workspace = true }
 portable-atomic = { workspace = true, optional = true }
@@ -528,7 +528,7 @@ wgpu = { workspace = true, optional = true, features = [
 ] }
 
 [target.'cfg(all(target_os = "linux", not(target_arch = "wasm32")))'.dependencies]
-accesskit_unix = { version = "0.24.1", default-features = false, features = ["async-io"] }
+accesskit_unix = { version = "0.24.2", default-features = false, features = ["async-io"] }
 # NetworkManager's state over the system bus (`linux_network`). The version
 # AccessKit's AT-SPI adapter already resolves.
 zbus = { version = "5.19", optional = true, default-features = false, features = ["async-io", "blocking-api"] }
@@ -541,10 +541,10 @@ wgpu = { workspace = true, optional = true, features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-accesskit_windows = "0.35.2"
+accesskit_windows = "0.35.3"
 # The pointer size the person chose (`windows_cursor`), which custom cursors
-# are scaled to. The version winit already resolves.
-windows-sys = { version = "0.61", optional = true, features = [
+# are scaled to.
+windows-sys = { version = "0.101", optional = true, features = [
     "Win32_Foundation",
     "Win32_System_Registry",
     "Win32_UI_WindowsAndMessaging",
@@ -584,7 +584,7 @@ wgpu = { workspace = true, optional = true, features = [
 # own footprint from, so the Linux/Android path's `/proc/self/statm` has no
 # Apple equivalent short of the same kernel call every Instruments memory
 # gauge uses.
-mach2 = "0.6.0"
+mach2 = "0.8.0"
 # The decoded pictures that `PlayerSurface` draws (`apple::nv12_converter`): the IOSurface
 # of a picture's planes becomes Metal textures that wgpu samples. The versions wgpu-hal
 # already resolves.
@@ -608,7 +608,7 @@ objc2-video-toolbox = { version = "0.3", default-features = false, optional = tr
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-accesskit_macos = "0.27.2"
+accesskit_macos = "0.27.3"
 # Thermal pressure. `NSProcessInfo` is Foundation rather than UIKit, so the
 # reading a Mac gives is the same one iOS gives and needs no second mapping.
 # The collection types below that are the camera's (`camera-desktop`): this
@@ -1013,18 +1013,18 @@ wgpu = { workspace = true, optional = true, features = [
 ] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "ios"))'.dependencies]
-wry = { version = "0.57", default-features = false, features = ["os-webview", "x11"], optional = true }
+wry = { version = "0.58", default-features = false, features = ["os-webview", "x11"], optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-tray-icon = { version = "0.26.1", default-features = false, optional = true }
-muda = { version = "0.21.2", default-features = false, optional = true }
+tray-icon = { version = "0.28.0", default-features = false, optional = true }
+muda = { version = "0.22.2", default-features = false, optional = true }
 global-hotkey = { version = "0.11", default-features = false, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = { version = "0.18.2", optional = true }
+gtk = { version = "0.19.0", optional = true }
 # The tray as a StatusNotifierItem over D-Bus (`ksni`): no GTK main loop.
-tray-icon = { version = "0.26.1", default-features = false, features = ["ksni"], optional = true }
-muda = { version = "0.21.2", default-features = false, features = ["snapshot"], optional = true }
+tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"], optional = true }
+muda = { version = "0.22.2", default-features = false, features = ["snapshot"], optional = true }
 global-hotkey = { version = "0.11", default-features = false, optional = true }
 
 [dev-dependencies]

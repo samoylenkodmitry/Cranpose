@@ -73,7 +73,7 @@ cranpose-app-shell = { path = "../../../crates/cranpose-app-shell", features = [
 cranpose-render-pixels = { path = "../../../crates/cranpose-render/pixels" }
 cranpose-render-wgpu = { path = "../../../crates/cranpose-render/wgpu" }
 cranpose-testing = { path = "../../../crates/cranpose-testing" }
-pollster = "1.0.1"
+pollster = "1.0.3"
 stats_alloc = "0.1.10"
 wgpu = { package = "cranpose-wgpu", version = "30.0.43", default-features = false }
 

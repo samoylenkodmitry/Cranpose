@@ -14,8 +14,7 @@ build takes ESP-IDF from ~/.espressif, where the demo's first build put it.
 import argparse
 import fcntl
 import glob
-import hashlib
-import io
+import json
 import os
 import pathlib
 import pty
@@ -25,11 +24,8 @@ import shutil
 import signal
 import subprocess
 import sys
-import tarfile
-import tempfile
 import termios
 import time
-import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEMO = ROOT / "apps/esp32-demo"
@@ -91,39 +87,33 @@ def build_rust(app, binary, board, components, extra_sdkconfig, features, log, d
         command += ["--features", ",".join(features)]
     run(command, app, env, log.with_suffix(".build"))
     release = app / "target" / target / "release"
-    # esp-idf-sys copies the bootloader three directories above its out directory,
-    # which cargo's per-unit build layout makes `<profile>/build`.
-    return release / binary, release / "build" / "bootloader.bin", demo / config["partitions"]
+    return release / binary, built_bootloader(command, app, env), demo / config["partitions"]
 
 
-SLINT_CORE = "i-slint-core-1.18.1"
-SLINT_CORE_SHA256 = "ed2ea15059d70bc31b1a8b1eb4c34f2c5df04cb7e53f36179b43c0261231d646"
+def built_bootloader(command, cwd, env):
+    """The bootloader ESP-IDF built for the build `command` just made. Each
+    esp-idf-sys copies it to a place of its own (0.39 beside the ELF, 0.38
+    into `release/build`), so this reads it where CMake wrote it, in the out
+    directory cargo reports for esp-idf-sys's build script."""
+    messages = subprocess.run([*command, "--message-format=json"], cwd=cwd, env=env,
+                              capture_output=True, text=True, check=True).stdout
+    return bootloader_in(messages)
 
 
-def unpack_slint_core():
-    """Puts the copy of Slint's core crate the Slint app's Cargo.toml patches
-    in its target directory: Slint 1.18.1 without its std feature calls
-    f32::rem_euclid, which only std has, in one place."""
-    copy = SLINT / "target" / SLINT_CORE
-    if copy.exists():
-        return
-    copy.parent.mkdir(parents=True, exist_ok=True)
-    url = f"https://static.crates.io/crates/i-slint-core/{SLINT_CORE}.crate"
-    with urllib.request.urlopen(url, timeout=60) as response:
-        archive = response.read()
-    digest = hashlib.sha256(archive).hexdigest()
-    if digest != SLINT_CORE_SHA256:
-        sys.exit(f"{SLINT_CORE}: SHA-256 mismatch ({digest} != {SLINT_CORE_SHA256})")
-    with tempfile.TemporaryDirectory() as unpacked:
-        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
-            tar.extractall(unpacked, filter="data")
-        source = pathlib.Path(unpacked) / SLINT_CORE / "graphics/path.rs"
-        text = source.read_text()
-        call = "let mut rem = t.rem_euclid(1.);"
-        if call not in text:
-            sys.exit(f"{SLINT_CORE}: the rem_euclid call moved; update unpack_slint_core")
-        source.write_text(text.replace(call, "let mut rem = num_traits::Euclid::rem_euclid(&t, &1.);"))
-        shutil.move(str(pathlib.Path(unpacked) / SLINT_CORE), copy)
+def bootloader_in(messages):
+    """The bootloader in the out directory of esp-idf-sys's build script, as
+    cargo's JSON `messages` name it."""
+    for line in messages.splitlines():
+        if not line.startswith("{"):
+            continue
+        message = json.loads(line)
+        if message.get("reason") == "build-script-executed" and re.search(
+                r"(^|#)esp-idf-sys[@ ]", message["package_id"]):
+            bootloader = pathlib.Path(message["out_dir"]) / "build" / "bootloader" / "bootloader.bin"
+            if not bootloader.exists():
+                sys.exit(f"esp-idf-sys built no bootloader at {bootloader}")
+            return bootloader
+    sys.exit("cargo reported no esp-idf-sys build script")
 
 
 def idf_environment():
@@ -269,7 +259,6 @@ def main():
     elif args.feature:
         sys.exit("--feature builds the demo; the LVGL app takes its options from --sdkconfig")
     elif args.app == "slint":
-        unpack_slint_core()
         components = [SLINT.parent / "panel", *([component] if component else [])]
         elf, bootloader, partitions = build_rust(SLINT, "slint-bench", args.board, components,
                                                  [SLINT / "sdkconfig.slint", *extra], [], args.log)

@@ -27,7 +27,7 @@ cranpose-ui-graphics.workspace = true
 log = "0.4"
 parking_lot = "0.12.5"
 portable-atomic.workspace = true
-sha2 = "0.11.1"
+sha2 = "0.11.3"
 thiserror = "2.0.21"
 web-time.workspace = true
 futures-util = { version = "0.3.34", optional = true }
@@ -123,10 +123,10 @@ web-sys = { version = "0.3", features = [
 ], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-pollster = "1.0.1"
+pollster = "1.0.3"
 # Parses the GitHub release feed `GitHubAppUpdater` reads. Not built for wasm32:
 # that checker only ever registers on desktop and iOS.
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 tempfile = "3.27.0"
 
 # iOS and macOS use native-tls (Security.framework) and the system trust store.
@@ -142,7 +142,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["blocking"
 libc = "0.2"
 ndk = { version = "0.9.0", default-features = false, features = ["media"] }
 ndk-sys = { version = "0.6.0", features = ["media"] }
-webbrowser = { version = "1.2.7", optional = true }
+webbrowser = { version = "1.2.8", optional = true }
 webpki-root-certs = { version = "1.0.12", optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]

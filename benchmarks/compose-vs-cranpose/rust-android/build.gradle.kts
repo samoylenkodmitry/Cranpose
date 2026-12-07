@@ -74,7 +74,7 @@ subprojects {
     tasks.named("preBuild") { dependsOn(cargoNdk) }
     if (activity == "game") {
         // The GameActivity release android-activity 0.6 is written against.
-        dependencies.add("implementation", "androidx.games:games-activity:4.4.0")
-        dependencies.add("implementation", "androidx.appcompat:appcompat:1.7.1")
+        dependencies.add("implementation", "androidx.games:games-activity:4.4.2")
+        dependencies.add("implementation", "androidx.appcompat:appcompat:1.8.0")
     }
 }

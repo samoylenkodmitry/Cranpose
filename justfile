@@ -428,7 +428,7 @@ check-forks base="origin/main":
         echo "check-forks: forks/ unchanged against {{base}}"
         exit 0
     fi
-    for crate in wgpu/wgpu-hal wgpu/wgpu-core wgpu/wgpu opus-pure/opus-pure basisu/basisu tiny-skia/tiny-skia; do
+    for crate in wgpu/wgpu-hal wgpu/wgpu-core wgpu/wgpu basisu/basisu tiny-skia/tiny-skia; do
         cargo check --manifest-path "forks/$crate/Cargo.toml" --target-dir target/forks
     done
 
@@ -871,6 +871,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_linux_mangohud.py
     cargo test --manifest-path benchmarks/compose-vs-cranpose/perf-data/Cargo.toml
     python3 scripts/esp32/board_ab_test.py
+    python3 scripts/esp32/board_run_test.py
     python3 scripts/esp32/hot_code_test.py
     python3 scripts/esp32/nightly_test.py
     python3 benchmarks/compose-vs-cranpose/tests/test_display_state.py

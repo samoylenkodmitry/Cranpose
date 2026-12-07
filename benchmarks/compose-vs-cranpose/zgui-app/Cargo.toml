@@ -13,7 +13,7 @@ zgui = { git = "https://github.com/zortax/zgui", rev = "e5ee44fb3c2bdeaf78364330
 zgui-image = { git = "https://github.com/zortax/zgui", rev = "e5ee44fb3c2bdeaf78364330ff24e8ed62677a18" }
 log = "0.4"
 perf-data = { path = "../perf-data" }
-png = "0.17"
+png = "0.18"
 zgui-ui = { git = "https://github.com/zortax/zgui", rev = "e5ee44fb3c2bdeaf78364330ff24e8ed62677a18", version = "0.1.0" }
 gif = "0.14.2"
 
