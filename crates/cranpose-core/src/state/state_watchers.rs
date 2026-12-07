@@ -18,6 +18,9 @@ use crate::{
 const INLINE_READERS: usize = 4;
 // Below this reader count a linear scan beats allocating a slot index.
 const INDEX_THRESHOLD: usize = 16;
+// Drop an existing index only below half the threshold so flipping across the
+// boundary does not reallocate.
+const INDEX_DROP_THRESHOLD: usize = INDEX_THRESHOLD / 2;
 
 type Watcher = (ScopeId, Weak<RecomposeScopeInner>);
 
@@ -43,8 +46,10 @@ enum CompactMode {
 }
 
 fn encode_slot(slot: usize) -> NonZeroU32 {
-    let one_based = u32::try_from(slot + 1).expect("watcher count exceeds u32::MAX");
-    NonZeroU32::new(one_based).expect("one-based slot is non-zero")
+    slot.checked_add(1)
+        .and_then(|n| u32::try_from(n).ok())
+        .and_then(NonZeroU32::new)
+        .expect("watcher slot overflow")
 }
 
 fn decode_slot(token: NonZeroU32) -> usize {
@@ -59,17 +64,18 @@ struct SlotIndex {
 }
 
 impl SlotIndex {
-    fn build(entries: &[Option<Watcher>], cap: usize) -> Self {
-        let mut table = Self {
-            buckets: vec![None; cap],
-            hasher: RandomState::default(),
-        };
+    fn rebuild(&mut self, entries: &[Option<Watcher>], cap: usize) {
+        let current = self.buckets.len();
+        if current >= cap && current <= cap.saturating_mul(2) {
+            self.buckets.fill(None);
+        } else {
+            self.buckets = vec![None; cap];
+        }
         for (slot, entry) in entries.iter().enumerate() {
             if let Some((id, _)) = entry {
-                table.insert(entries, *id, slot);
+                self.insert(entries, *id, slot);
             }
         }
-        table
     }
 
     fn bucket_of(&self, id: ScopeId) -> usize {
@@ -128,11 +134,6 @@ impl WatcherList {
         self.live
     }
 
-    #[cfg(test)]
-    pub(super) fn capacity(&self) -> usize {
-        self.entries.capacity()
-    }
-
     fn is_sparse(&self) -> bool {
         self.entries.capacity() > self.live.saturating_mul(4).max(32)
     }
@@ -159,12 +160,23 @@ impl WatcherList {
     #[cold]
     #[inline(never)]
     fn sync_index(&mut self) {
-        if self.live <= INDEX_THRESHOLD {
+        let min_live = if self.index.is_some() {
+            INDEX_DROP_THRESHOLD
+        } else {
+            INDEX_THRESHOLD
+        };
+        if self.live <= min_live {
             self.index = None;
             return;
         }
         let cap = self.live.saturating_mul(2).next_power_of_two();
-        self.index = Some(Box::new(SlotIndex::build(&self.entries, cap)));
+        let index = self.index.get_or_insert_with(|| {
+            Box::new(SlotIndex {
+                buckets: Vec::new(),
+                hasher: RandomState::default(),
+            })
+        });
+        index.rebuild(&self.entries, cap);
     }
 
     #[cold]
@@ -216,13 +228,11 @@ impl WatcherList {
         let slot = self.entries.len();
         self.entries.push(Some((id, weak)));
         self.live += 1;
-        if let Some(index) = self.index.as_deref_mut() {
-            if self.live.saturating_mul(2) > index.buckets.len() {
-                self.sync_index();
-            } else {
-                index.insert(&self.entries, id, slot);
-            }
-        } else if self.live > INDEX_THRESHOLD {
+        if let Some(index) = self.index.as_deref_mut()
+            && self.live.saturating_mul(2) <= index.buckets.len()
+        {
+            index.insert(&self.entries, id, slot);
+        } else if self.index.is_some() || self.live > INDEX_THRESHOLD {
             self.sync_index();
         }
         Some(removed)

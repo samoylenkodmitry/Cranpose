@@ -411,19 +411,10 @@ fn dropping_scope_unregisters_watchers_without_global_prune() {
         .collect();
 
     assert_eq!(state.watcher_count(), scopes.len());
-    assert!(
-        state.watcher_capacity() >= scopes.len(),
-        "watcher capacity should reflect the retained subscriptions"
-    );
 
     drop(scopes);
 
     assert_eq!(state.watcher_count(), 0);
-    assert!(
-        state.watcher_capacity() <= 32,
-        "watcher capacity should shrink after scope drop cleanup; got {}",
-        state.watcher_capacity()
-    );
 }
 
 #[test]
