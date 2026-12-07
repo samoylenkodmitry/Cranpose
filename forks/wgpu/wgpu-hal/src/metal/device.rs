@@ -30,7 +30,7 @@ use objc2_metal::{
     MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage, MTLTriangleFillMode,
     MTLVertexDescriptor, MTLVertexStepFunction,
 };
-use wgpu_sync::{Condvar, CondvarMutex};
+use wgpu_sync::{Condvar, CondvarMutex, Mutex, OnceCell, RwLock};
 
 use super::{adapter::MAX_BUFFERS, conv, AttachmentInfo, PassthroughShader, ShaderModuleSource};
 use crate::{auxil::map_naga_stage, DropCallback, DropGuard, TlasInstance};
@@ -474,7 +474,7 @@ impl super::Device {
                 let library = compile_msl_library(
                     &self.shared.device,
                     self.shared.private_caps.msl_version,
-                    self.shared.use_debug_printf.load(atomic::Ordering::Relaxed),
+                    self.shared.use_debug_printf.load(Ordering::Relaxed),
                     &source,
                 )
                 .map_err(|err| {
@@ -2507,7 +2507,7 @@ impl crate::Device for super::Device {
         {
             return Ok(super::PipelineCache {
                 enabled: false,
-                raw: std::sync::OnceLock::new(),
+                raw: OnceCell::new(),
                 prebuilt: Vec::new(),
                 lock: RwLock::new(()),
                 dirty: AtomicBool::new(false),
@@ -2516,7 +2516,7 @@ impl crate::Device for super::Device {
         }
         autoreleasepool(|_| {
             let prebuilt = load_prebuilt_binary_archives(self);
-            let raw = std::sync::OnceLock::new();
+            let raw = OnceCell::new();
             let mut backing_file = None;
             if let Some(data) = desc.data.filter(|d| !d.is_empty()) {
                 let tmp = metal_archive_temp_path("load");

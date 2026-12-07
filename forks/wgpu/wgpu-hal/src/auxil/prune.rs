@@ -195,8 +195,7 @@ impl Lookup<'_> {
             ),
             Expression::As {
                 expr,
-                kind,
-                convert: Some(4),
+                target: naga::Scalar { kind, width: 4 },
             } => operand(expr).and_then(|value| value.cast(kind)),
             _ => None,
         }

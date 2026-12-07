@@ -1607,7 +1607,7 @@ impl BackingArchives {
 
 pub struct PipelineCache {
     enabled: bool,
-    raw: OnceLock<Option<Retained<ProtocolObject<dyn MTLBinaryArchive>>>>,
+    raw: OnceCell<Option<Retained<ProtocolObject<dyn MTLBinaryArchive>>>>,
     prebuilt: Vec<Retained<ProtocolObject<dyn MTLBinaryArchive>>>,
     lock: RwLock<()>,
     dirty: atomic::AtomicBool,

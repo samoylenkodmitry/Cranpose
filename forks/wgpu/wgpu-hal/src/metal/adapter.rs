@@ -35,6 +35,12 @@ fn is_valid_objc_call(_device: &ProtocolObject<dyn MTLDevice>, _sel: Sel) -> boo
     true
 }
 
+/// Whether the device's class has `sel` in its method table, in every build:
+/// the classes of older systems and capture proxies lack `architecture`.
+fn device_class_responds_to(device: &ProtocolObject<dyn MTLDevice>, sel: Sel) -> bool {
+    objc2::runtime::AnyObject::class(device.as_ref()).responds_to(sel)
+}
+
 /// Whether the render ICB probe may run on this device. Apple's paravirtual
 /// device aborts the process instead of failing the probe, and on Macs with
 /// Tier 1 argument buffers compiling the probe's ICB argument buffer aborts the

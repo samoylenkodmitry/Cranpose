@@ -476,8 +476,8 @@ impl crate::Surface for super::Surface {
                 const NS_WINDOW_OCCLUSION_STATE_VISIBLE: usize = 1 << 1;
                 let occlusion_state: usize = unsafe { objc2::msg_send![&*window, occlusionState] };
                 if occlusion_state & NS_WINDOW_OCCLUSION_STATE_VISIBLE != 0 {
-                    self.has_been_visible.store(true, atomic::Ordering::Relaxed);
-                } else if self.has_been_visible.load(atomic::Ordering::Relaxed) {
+                    self.has_been_visible.store(true, Ordering::Relaxed);
+                } else if self.has_been_visible.load(Ordering::Relaxed) {
                     return Err(crate::SurfaceError::Occluded);
                 }
             }
