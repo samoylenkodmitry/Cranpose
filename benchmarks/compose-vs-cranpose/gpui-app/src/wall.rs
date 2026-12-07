@@ -10,7 +10,7 @@
 
 use gpui::{
     App, AppContext, Context, Div, Entity, FontWeight, Hsla, IntoElement, ParentElement, Render,
-    StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px, relative,
+    StyleRefinement, Styled, TaskExt, Window, div, prelude::FluentBuilder, px, relative,
 };
 use perf_data::*;
 
@@ -231,7 +231,7 @@ fn wall_grid_of_window(tier: WallTier) -> (usize, usize) {
 pub fn open(load: Launch, cx: &mut App) {
     let tier = wall_tier(load.tier);
     let options = crate::window_options(load, cx);
-    if let Err(error) = cx.open_window(options, |_, cx| {
+    cx.open_window(options, |_, cx| {
         let (columns, rows) = wall_grid_of_window(tier);
         let tiles = cx.new(|_| Tiles {
             tier,
@@ -244,8 +244,7 @@ pub fn open(load: Launch, cx: &mut App) {
             frame: FrameIndex::new(load.freeze),
             tiles,
         })
-    }) {
-        log::error!("no window: {error}");
-    }
+    })
+    .detach_and_log_err(cx);
     cx.activate(true);
 }

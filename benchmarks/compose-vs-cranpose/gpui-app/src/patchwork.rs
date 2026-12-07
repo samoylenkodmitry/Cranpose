@@ -20,8 +20,8 @@ use std::sync::Arc;
 use gpui::{
     AnyView, App, AppContext, Bounds, ContentMask, Context, Div, Entity, Font, FontWeight,
     IntoElement, ParentElement, PathBuilder, Render, ScrollStrategy, ShapedLine, SharedString,
-    StyleRefinement, Styled, TextAlign, TextRun, UniformListScrollHandle, Window, canvas, div,
-    fill, point, prelude::FluentBuilder, px, relative, size, uniform_list,
+    StyleRefinement, Styled, TaskExt, TextAlign, TextRun, UniformListScrollHandle, Window, canvas,
+    div, fill, point, prelude::FluentBuilder, px, relative, size, uniform_list,
 };
 use perf_data::*;
 
@@ -961,7 +961,7 @@ pub fn open(load: Launch, cx: &mut App) {
     // The data thread starts before the window is built, so that the first
     // frame takes its tokens as every frame does.
     let chat = Chat::start();
-    if let Err(error) = cx.open_window(options, |_, cx| {
+    cx.open_window(options, |_, cx| {
         // The first frame is frame 1, shown before any step.
         let mut frame = FrameIndex::new(load.freeze);
         frame.advance();
@@ -1004,8 +1004,7 @@ pub fn open(load: Launch, cx: &mut App) {
             list,
             status,
         })
-    }) {
-        log::error!("no window: {error}");
-    }
+    })
+    .detach_and_log_err(cx);
     cx.activate(true);
 }
