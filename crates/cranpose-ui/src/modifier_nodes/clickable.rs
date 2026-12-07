@@ -119,6 +119,7 @@ impl ClickLook {
         redraw(self.node.get());
     }
 
+    #[inline(never)]
     fn emit_press(&self, position: Point) {
         if let Some(source) = self.interaction_source.get() {
             if let Some(previous) = self.active_press.take() {
@@ -128,6 +129,7 @@ impl ClickLook {
         }
     }
 
+    #[inline(never)]
     fn emit_release(&self) {
         if let (Some(source), Some(press)) =
             (self.interaction_source.get(), self.active_press.take())
@@ -136,12 +138,20 @@ impl ClickLook {
         }
     }
 
+    #[inline(never)]
     fn emit_cancel(&self) {
         if let (Some(source), Some(press)) =
             (self.interaction_source.get(), self.active_press.take())
         {
             source.cancel(press);
         }
+    }
+
+    #[inline(never)]
+    fn cancel_press(&self, next: ClickPress) {
+        self.cancel_delay();
+        self.emit_cancel();
+        self.press.set(next);
     }
 
     fn cancel_delay(&self) {
@@ -176,9 +186,7 @@ impl ClickLook {
 
     // The node leaves: nothing of its interaction stays for a later attach.
     fn end(&self) {
-        self.cancel_delay();
-        self.emit_cancel();
-        self.press.set(ClickPress::Idle);
+        self.cancel_press(ClickPress::Idle);
         self.hovers.borrow_mut().clear();
     }
 }
@@ -280,14 +288,10 @@ impl ClickableNode {
 fn clear_consumed_press(look: &ClickLook, kind: PointerEventKind) {
     match kind {
         PointerEventKind::Down | PointerEventKind::Move | PointerEventKind::Cancel => {
-            look.cancel_delay();
-            look.emit_cancel();
-            look.press.set(ClickPress::Cancelled);
+            look.cancel_press(ClickPress::Cancelled);
         }
         PointerEventKind::Up => {
-            look.cancel_delay();
-            look.emit_cancel();
-            look.press.set(ClickPress::Idle);
+            look.cancel_press(ClickPress::Idle);
         }
         _ => {}
     }
@@ -343,9 +347,7 @@ fn handle_press(
             if let Some(origin) = press.get().origin()
                 && (event.travelled_to() - origin).distance() > DRAG_THRESHOLD
             {
-                look.cancel_delay();
-                look.emit_cancel();
-                press.set(ClickPress::Cancelled);
+                look.cancel_press(ClickPress::Cancelled);
             }
         }
         PointerEventKind::Up => {
@@ -380,9 +382,7 @@ fn handle_press(
             }
         }
         PointerEventKind::Cancel => {
-            look.cancel_delay();
-            look.emit_cancel();
-            press.set(ClickPress::Cancelled);
+            look.cancel_press(ClickPress::Cancelled);
         }
         _ => {}
     }
