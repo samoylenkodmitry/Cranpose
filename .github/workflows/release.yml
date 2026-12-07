@@ -206,7 +206,10 @@ jobs:
       # supplies Microsoft's CRT and SDK import libraries without a hosted
       # Windows VM, so this artifact no longer consumes hosted-runner quota.
       - name: Build Windows desktop on macOS
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: >
+          python3 scripts/ci/with_github_curl_auth.py --
           cargo xwin build
           --package desktop-app
           --bin desktop-app
