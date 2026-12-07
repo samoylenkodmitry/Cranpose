@@ -31,6 +31,14 @@ impl StreamLayers {
     ) {
     }
 
+    pub(crate) fn sync_layer_budget(&mut self, _space: &Space) -> usize {
+        0
+    }
+
+    pub(crate) fn has_active(&self) -> bool {
+        false
+    }
+
     pub(crate) fn layers(&self) -> impl Iterator<Item = ProjectionLayer<'_>> + use<'_> {
         std::iter::empty()
     }
