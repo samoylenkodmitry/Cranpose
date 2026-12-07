@@ -39,6 +39,22 @@ unsafe impl RefEncode for CgSize {
     const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MtlUsize3 {
+    x: usize,
+    y: usize,
+    z: usize,
+}
+
+// SAFETY: `MTLOrigin` and `MTLSize` are anonymous C structs of three `NSUInteger` fields (`{?=QQQ}`).
+unsafe impl Encode for MtlUsize3 {
+    const ENCODING: Encoding =
+        Encoding::Struct("?", &[usize::ENCODING, usize::ENCODING, usize::ENCODING]);
+}
+
+pub(super) struct MetalTextureHandle(Retained<AnyObject>);
+
 pub(super) struct MetalSurfaceFixture {
     // Dropped before `layer` so the surface never outlives its CAMetalLayer.
     pub(super) surface: wgpu::Surface<'static>,
@@ -109,6 +125,67 @@ impl MetalSurfaceFixture {
             queue,
             renderer,
         }
+    }
+
+    // Retains the underlying `id<MTLTexture>` and drops wgpu's HAL guard before `present`.
+    pub(super) fn retain_texture(texture: &wgpu::Texture) -> MetalTextureHandle {
+        // SAFETY: `texture` is backed by Metal and live until `present`; the guard drops before return.
+        let hal_texture = unsafe { texture.as_hal::<wgpu_hal::api::Metal>() }
+            .expect("Metal texture HAL handle should be available");
+        let ptr: *const AnyObject = std::ptr::from_ref(hal_texture.raw_handle()).cast();
+        // SAFETY: `ptr` points to a live Objective-C `MTLTexture` owned by `hal_texture`.
+        let retained =
+            unsafe { Retained::retain(ptr.cast_mut()) }.expect("MTLTexture retain should succeed");
+        MetalTextureHandle(retained)
+    }
+
+    // Reads pixel `(0, 0)` directly through `MTLCommandQueue` so `wgpu-core`'s
+    // `PendingWrites` is never flushed after `queue.present`.
+    pub(super) fn read_pixel_direct(&self, handle: &MetalTextureHandle) -> [u8; 4] {
+        // SAFETY: `self.queue` is backed by Metal; retain the command queue and drop the HAL guard immediately.
+        let raw_queue = {
+            let hal_queue = unsafe { self.queue.as_hal::<wgpu_hal::api::Metal>() }
+                .expect("Metal queue HAL handle should be available");
+            let ptr: *const AnyObject = std::ptr::from_ref(hal_queue.as_raw()).cast();
+            // SAFETY: `ptr` points to a live Objective-C `MTLCommandQueue` owned by `hal_queue`.
+            unsafe { Retained::retain(ptr.cast_mut()) }
+                .expect("MTLCommandQueue retain should succeed")
+        };
+        autoreleasepool(|_| {
+            // SAFETY: `raw_queue` is a valid `MTLCommandQueue` whose `device` returns a retained `MTLDevice`.
+            let device: Retained<AnyObject> = unsafe { msg_send![&*raw_queue, device] };
+            // SAFETY: `MTLResourceStorageModeShared` (`0`) allocates a CPU-readable 256-byte buffer.
+            let buffer: Retained<AnyObject> =
+                unsafe { msg_send![&*device, newBufferWithLength: 256_usize, options: 0_usize] };
+            // SAFETY: `commandBuffer` orders strictly behind every command buffer already committed by `present`.
+            let cmd_buf: Retained<AnyObject> = unsafe { msg_send![&*raw_queue, commandBuffer] };
+            // SAFETY: `cmd_buf` is uncommitted and creates a valid `MTLBlitCommandEncoder`.
+            let blit: Retained<AnyObject> = unsafe { msg_send![&*cmd_buf, blitCommandEncoder] };
+            let origin = MtlUsize3 { x: 0, y: 0, z: 0 };
+            let size = MtlUsize3 { x: 1, y: 1, z: 1 };
+            // SAFETY: `handle.0` is a live 64x64 BGRA8 texture; `buffer` holds 256 bytes (>= 4 bytes).
+            unsafe {
+                let (): () = msg_send![
+                    &*blit,
+                    copyFromTexture: &*handle.0,
+                    sourceSlice: 0_usize,
+                    sourceLevel: 0_usize,
+                    sourceOrigin: origin,
+                    sourceSize: size,
+                    toBuffer: &*buffer,
+                    destinationOffset: 0_usize,
+                    destinationBytesPerRow: 256_usize,
+                    destinationBytesPerImage: 256_usize
+                ];
+                let (): () = msg_send![&*blit, endEncoding];
+                let (): () = msg_send![&*cmd_buf, commit];
+                let (): () = msg_send![&*cmd_buf, waitUntilCompleted];
+            }
+            // SAFETY: `cmd_buf` completed and `buffer` is `MTLResourceStorageModeShared` with length 256.
+            let contents: *const c_void = unsafe { msg_send![&*buffer, contents] };
+            // SAFETY: `contents` points to at least 4 readable bytes written by the completed blit.
+            unsafe { *contents.cast::<[u8; 4]>() }
+        })
     }
 
     fn warm_up_kept(&mut self, frames: u32) -> bool {
