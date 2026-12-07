@@ -57,41 +57,6 @@ def kill_probe(ps: subprocess.Popen[bytes]) -> None:
     ps.poll()
 
 
-def proc_live_members(pgid: int, deadline_fn: Callable[[], float]) -> tuple[bool, list[str]]:
-    probe_cap = time.monotonic() + MAX_PROBE_SECS
-    try:
-        entries = os.listdir("/proc")
-    except OSError:
-        return True, []
-    live, unreadable = [], False
-    for name in entries:
-        if time.monotonic() >= min(probe_cap, deadline_fn()):
-            return True, live
-        if not name.isdigit():
-            continue
-        try:
-            stat = Path(f"/proc/{name}/stat").read_text(encoding="ascii", errors="replace")
-        except (FileNotFoundError, ProcessLookupError):
-            continue
-        except PermissionError:
-            try:
-                if os.getpgid(int(name)) == pgid:
-                    live.append(f"{name}(?)")
-            except ProcessLookupError:
-                pass
-            except OSError:
-                unreadable = True
-            continue
-        except OSError:
-            unreadable = True
-            continue
-        lp, rp = stat.find("("), stat.rfind(")")
-        fields = stat[rp + 2 :].split() if 0 <= lp < rp else ()
-        if len(fields) >= 3 and fields[2].isdigit() and int(fields[2]) == pgid and fields[0] not in ("Z", "X", "x"):
-            live.append(f"{name}({stat[lp + 1 : rp]})")
-    return bool(live) or unreadable, live
-
-
 def ps_live_members(pgid: int, deadline_fn: Callable[[], float]) -> tuple[bool, list[str]]:
     probe_cap = time.monotonic() + MAX_PROBE_SECS
     ps_bin = shutil.which("ps") or ("/bin/ps" if os.path.exists("/bin/ps") else "")
@@ -99,7 +64,7 @@ def ps_live_members(pgid: int, deadline_fn: Callable[[], float]) -> tuple[bool, 
         return True, []
     try:
         ps = subprocess.Popen(
-            [ps_bin, "-ax", "-o", "pgid=,pid=,stat=,comm="],
+            [ps_bin, "-eo", "pgid=,pid=,stat=,comm="],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             start_new_session=True, close_fds=True,
         )
@@ -144,7 +109,7 @@ def ps_live_members(pgid: int, deadline_fn: Callable[[], float]) -> tuple[bool, 
     live = [
         f"{p[1]}({p[3].strip() if len(p) == 4 else '?'})"
         for line in b"".join(chunks).decode("ascii", errors="replace").splitlines()
-        if len(p := line.split(None, 3)) >= 3 and p[0].isdigit() and int(p[0]) == pgid and not p[2].startswith(("Z", "X"))
+        if len(p := line.split(None, 3)) >= 3 and p[0].isdigit() and int(p[0]) == pgid and not p[2].startswith(("Z", "X", "x"))
     ]
     return bool(live), live
 
@@ -154,7 +119,7 @@ def probe_live_members(pgid: int, deadline_fn: Callable[[], float]) -> tuple[boo
         return False, []
     if time.monotonic() >= deadline_fn():
         return True, []
-    return proc_live_members(pgid, deadline_fn) if os.path.isdir("/proc") else ps_live_members(pgid, deadline_fn)
+    return ps_live_members(pgid, deadline_fn)
 
 
 def cleanup_group(

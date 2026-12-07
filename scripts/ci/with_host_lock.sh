@@ -131,11 +131,15 @@ fi
 child_pid=""
 cancel_signal=""
 cancel_code=0
+cancel_started=""
 
 forward_cancel() {
   cancel_signal="$1"
   cancel_code="$2"
   if [[ -n "$child_pid" ]]; then
+    if [[ -z "$cancel_started" ]]; then
+      cancel_started="$SECONDS"
+    fi
     kill "-$cancel_signal" -- "-$child_pid" 2>/dev/null || true
     kill "-$cancel_signal" "$child_pid" 2>/dev/null || true
   fi
@@ -172,26 +176,23 @@ if [[ -n "$cancel_signal" ]]; then
 fi
 
 child_status=0
-while true; do
-  if wait "$child_pid" 2>/dev/null; then
-    child_status=0
-    break
-  else
-    wait_rc=$?
-  fi
-  if [[ -z "$cancel_signal" ]] || ! kill -0 "$child_pid" 2>/dev/null; then
-    child_status="$wait_rc"
-    break
-  fi
-done
+if [[ -z "$cancel_signal" ]]; then
+  wait "$child_pid" 2>/dev/null || child_status=$?
+fi
 
 if [[ -n "$cancel_signal" ]]; then
-  grace_end=$((SECONDS + 5))
-  kill_end=$((SECONDS + 10))
+  # Allow work_timeout.py its 5s grace + 5s kill wait (+1s integer SECONDS slack) to kill its session and log survivors.
+  grace_secs=5
+  if [[ -n "${CRANPOSE_HOST_WORK_BUDGET_SECS:-}" ]]; then
+    grace_secs=11
+  fi
+  grace_end=$((${cancel_started:-$SECONDS} + grace_secs))
+  kill_end=$((grace_end + 5))
   killed_group=0
-  while kill -0 -- "-$child_pid" 2>/dev/null; do
+  while kill -0 -- "-$child_pid" 2>/dev/null || kill -0 "$child_pid" 2>/dev/null; do
     if (( !killed_group && SECONDS >= grace_end )); then
       kill -KILL -- "-$child_pid" 2>/dev/null || true
+      kill -KILL "$child_pid" 2>/dev/null || true
       killed_group=1
     elif (( killed_group && SECONDS >= kill_end )); then
       echo "with_host_lock: process group $child_pid survived SIGKILL after cancel drain; releasing lock" >&2
