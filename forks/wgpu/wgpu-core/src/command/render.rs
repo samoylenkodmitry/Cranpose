@@ -2703,12 +2703,13 @@ pub(super) fn encode_render_pass(
         // If this pass reads any surfaces that were discarded by a previous
         // pass in the same command buffer, initialize them.
         fixup_discarded_surfaces(
-            pending_discard_init_fixups.into_iter(),
+            pending_discard_init_fixups,
             transit,
             &mut tracker.textures,
             device,
             parent_state.snatch_guard,
-        );
+        )
+        .map_pass_err(pass_scope)?;
 
         pending_query_resets
             .reset_queries(transit, parent_state.snatch_guard)
@@ -3191,6 +3192,7 @@ fn draw_mesh_tasks(
     Ok(())
 }
 
+#[inline(never)]
 fn multi_draw_indirect(
     state: &mut State,
     indirect_draw_validation_batcher: &mut crate::indirect_validation::DrawBatcher,
@@ -3387,6 +3389,7 @@ fn multi_draw_indirect(
     Ok(())
 }
 
+#[inline(never)]
 fn multi_draw_indirect_count(
     state: &mut State,
     device: &Arc<Device>,

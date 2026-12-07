@@ -268,6 +268,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         unsafe { self.device.raw.begin_command_buffer(raw, &vk_info) }
             .map_err(super::map_host_device_oom_err)?;
         self.active = raw;
+        self.texture_stages_widened = self.device.texture_stages_widened();
 
         Ok(())
     }
@@ -281,7 +282,10 @@ impl crate::CommandEncoder for super::CommandEncoder {
             // VK_ERROR_INVALID_VIDEO_STD_PARAMETERS_KHR
             super::map_host_device_oom_err(err)
         }
-        Ok(super::CommandBuffer { raw })
+        Ok(super::CommandBuffer {
+            raw,
+            texture_stages_widened: self.texture_stages_widened,
+        })
     }
 
     unsafe fn discard_encoding(&mut self) {
@@ -306,11 +310,14 @@ impl crate::CommandEncoder for super::CommandEncoder {
         for (_, framebuffer) in self.framebuffers.drain() {
             unsafe { self.device.raw.destroy_framebuffer(framebuffer, None) };
         }
-        let _ = unsafe {
-            self.device
-                .raw
-                .reset_command_pool(self.raw, vk::CommandPoolResetFlags::default())
+        // After a burst of heavy frames the pool gives the driver back the
+        // command memory they took; see `pool_trim`.
+        let flags = if self.pool_trim.reset() {
+            vk::CommandPoolResetFlags::RELEASE_RESOURCES
+        } else {
+            vk::CommandPoolResetFlags::empty()
         };
+        let _ = unsafe { self.device.raw.reset_command_pool(self.raw, flags) };
     }
 
     unsafe fn transition_buffers<'a, T>(&mut self, barriers: T)
@@ -381,6 +388,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 self.device.queue_flags,
                 self.device.private_caps.store_op_none,
                 self.device.features,
+                self.texture_stages_widened,
             );
             let src_layout = barrier_image_layout(bar.texture, bar.usage.from);
             src_stages |= src_stage;
@@ -389,6 +397,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 self.device.queue_flags,
                 self.device.private_caps.store_op_none,
                 self.device.features,
+                self.texture_stages_widened,
             );
             let dst_layout = barrier_image_layout(bar.texture, bar.usage.to);
             dst_stages |= dst_stage;
@@ -947,6 +956,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         &mut self,
         desc: &crate::RenderPassDescriptor<super::QuerySet, super::TextureView>,
     ) -> Result<(), crate::DeviceError> {
+        self.pool_trim.begin_render_pass();
         let mut vk_clear_values =
             ArrayVec::<vk::ClearValue, { super::MAX_TOTAL_ATTACHMENTS }>::new();
         let mut rp_key = super::RenderPassKey {

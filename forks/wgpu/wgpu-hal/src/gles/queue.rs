@@ -5,25 +5,7 @@ use core::sync::atomic::Ordering;
 use arrayvec::ArrayVec;
 use glow::HasContext;
 
-use super::{conv::is_layered_target, Command as C, PrivateCapabilities};
-
-const DEBUG_ID: u32 = 0;
-
-fn extract_marker<'a>(data: &'a [u8], range: &core::ops::Range<u32>) -> &'a str {
-    core::str::from_utf8(&data[range.start as usize..range.end as usize]).unwrap()
-}
-
-fn to_debug_str(s: &str) -> &str {
-    // The spec mentions that if the length given to debug functions is negative,
-    // the implementation will access the ptr and look for a null that terminates
-    // the string but some implementations will try to access the ptr even if the
-    // length is 0.
-    if s.is_empty() {
-        "<empty>"
-    } else {
-        s
-    }
-}
+use super::{conv::is_layered_target, debug_text, Command as C, PrivateCapabilities};
 
 fn get_2d_target(target: u32, array_layer: u32) -> u32 {
     const CUBEMAP_FACES: [u32; 6] = [
@@ -189,13 +171,17 @@ impl super::Queue {
         }
     }
 
+    /// Runs `command`; `program` is what the program in use tells.
     unsafe fn process(
         &self,
         gl: &glow::Context,
         command: &C,
         #[cfg_attr(target_family = "wasm", allow(unused))] data_bytes: &[u8],
         queries: &[glow::Query],
+        program: Option<&super::LinkedProgram>,
     ) {
+        let first_instance_location =
+            program.and_then(|program| program.first_instance_location.as_ref());
         match *command {
             C::Draw {
                 topology,
@@ -203,7 +189,6 @@ impl super::Queue {
                 vertex_count,
                 instance_count,
                 first_instance,
-                ref first_instance_location,
             } => {
                 let supports_full_instancing = self
                     .shared
@@ -221,9 +206,7 @@ impl super::Queue {
                         )
                     }
                 } else {
-                    unsafe {
-                        gl.uniform_1_u32(first_instance_location.as_ref(), first_instance);
-                    }
+                    // `GlState::apply` set the program's first instance.
 
                     // Don't use `gl.draw_arrays` for `instance_count == 1`.
                     // Angle has a bug where it doesn't consider the instance divisor when `DYNAMIC_DRAW` is used in `draw_arrays`.
@@ -246,7 +229,6 @@ impl super::Queue {
                 base_vertex,
                 first_instance,
                 instance_count,
-                ref first_instance_location,
             } => {
                 let supports_full_instancing = self
                     .shared
@@ -266,7 +248,7 @@ impl super::Queue {
                         )
                     }
                 } else {
-                    unsafe { gl.uniform_1_u32(first_instance_location.as_ref(), first_instance) };
+                    // `GlState::apply` set the program's first instance.
 
                     if base_vertex == 0 {
                         unsafe {
@@ -300,9 +282,8 @@ impl super::Queue {
                 topology,
                 indirect_buf,
                 indirect_offset,
-                ref first_instance_location,
             } => {
-                unsafe { gl.uniform_1_u32(first_instance_location.as_ref(), 0) };
+                unsafe { gl.uniform_1_u32(first_instance_location, 0) };
 
                 unsafe { gl.bind_buffer(glow::DRAW_INDIRECT_BUFFER, Some(indirect_buf)) };
                 unsafe { gl.draw_arrays_indirect_offset(topology, indirect_offset as i32) };
@@ -312,9 +293,8 @@ impl super::Queue {
                 index_type,
                 indirect_buf,
                 indirect_offset,
-                ref first_instance_location,
             } => {
-                unsafe { gl.uniform_1_u32(first_instance_location.as_ref(), 0) };
+                unsafe { gl.uniform_1_u32(first_instance_location, 0) };
 
                 unsafe { gl.bind_buffer(glow::DRAW_INDIRECT_BUFFER, Some(indirect_buf)) };
                 unsafe {
@@ -331,65 +311,72 @@ impl super::Queue {
                 unsafe { gl.bind_buffer(glow::DISPATCH_INDIRECT_BUFFER, Some(indirect_buf)) };
                 unsafe { gl.dispatch_compute_indirect(indirect_offset as i32) };
             }
-            C::ClearBuffer {
-                ref dst,
-                dst_target,
-                ref range,
-            } => match dst.raw {
-                Some(buffer) => {
-                    // When `INDEX_BUFFER_ROLE_CHANGE` isn't available, we can't copy into the
-                    // index buffer from the zero buffer. This would fail in Chrome with the
-                    // following message:
-                    //
-                    // > Cannot copy into an element buffer destination from a non-element buffer
-                    // > source
-                    //
-                    // Instead, we'll upload zeroes into the buffer.
-                    let can_use_zero_buffer = self
-                        .shared
-                        .private_caps
-                        .contains(PrivateCapabilities::INDEX_BUFFER_ROLE_CHANGE)
-                        || dst_target != glow::ELEMENT_ARRAY_BUFFER;
+            C::ClearBuffer(ref op) => {
+                let super::ClearBufferOp {
+                    ref dst,
+                    dst_target,
+                    ref range,
+                } = **op;
+                match dst.raw {
+                    Some(buffer) => {
+                        // When `INDEX_BUFFER_ROLE_CHANGE` isn't available, we can't copy into the
+                        // index buffer from the zero buffer. This would fail in Chrome with the
+                        // following message:
+                        //
+                        // > Cannot copy into an element buffer destination from a non-element buffer
+                        // > source
+                        //
+                        // Instead, we'll upload zeroes into the buffer.
+                        let can_use_zero_buffer = self
+                            .shared
+                            .private_caps
+                            .contains(PrivateCapabilities::INDEX_BUFFER_ROLE_CHANGE)
+                            || dst_target != glow::ELEMENT_ARRAY_BUFFER;
 
-                    if can_use_zero_buffer {
-                        unsafe { gl.bind_buffer(glow::COPY_READ_BUFFER, Some(self.zero_buffer)) };
-                        unsafe { gl.bind_buffer(dst_target, Some(buffer)) };
-                        let mut dst_offset = range.start;
-                        while dst_offset < range.end {
-                            let size = (range.end - dst_offset).min(super::ZERO_BUFFER_SIZE as u64);
+                        if can_use_zero_buffer {
                             unsafe {
-                                gl.copy_buffer_sub_data(
-                                    glow::COPY_READ_BUFFER,
-                                    dst_target,
-                                    0,
-                                    dst_offset as i32,
-                                    size as i32,
-                                )
+                                gl.bind_buffer(glow::COPY_READ_BUFFER, Some(self.zero_buffer))
                             };
-                            dst_offset += size;
+                            unsafe { gl.bind_buffer(dst_target, Some(buffer)) };
+                            let mut dst_offset = range.start;
+                            while dst_offset < range.end {
+                                let size =
+                                    (range.end - dst_offset).min(super::ZERO_BUFFER_SIZE as u64);
+                                unsafe {
+                                    gl.copy_buffer_sub_data(
+                                        glow::COPY_READ_BUFFER,
+                                        dst_target,
+                                        0,
+                                        dst_offset as i32,
+                                        size as i32,
+                                    )
+                                };
+                                dst_offset += size;
+                            }
+                        } else {
+                            unsafe { gl.bind_buffer(dst_target, Some(buffer)) };
+                            let zeroes = vec![0u8; (range.end - range.start) as usize];
+                            unsafe {
+                                gl.buffer_sub_data_u8_slice(dst_target, range.start as i32, &zeroes)
+                            };
                         }
-                    } else {
-                        unsafe { gl.bind_buffer(dst_target, Some(buffer)) };
-                        let zeroes = vec![0u8; (range.end - range.start) as usize];
-                        unsafe {
-                            gl.buffer_sub_data_u8_slice(dst_target, range.start as i32, &zeroes)
-                        };
+                    }
+                    None => {
+                        let mut map_state = dst.map_state.lock();
+                        map_state.data.as_mut().unwrap().as_mut_slice()
+                            [range.start as usize..range.end as usize]
+                            .fill(0);
                     }
                 }
-                None => {
-                    let mut map_state = dst.map_state.lock();
-                    map_state.data.as_mut().unwrap().as_mut_slice()
-                        [range.start as usize..range.end as usize]
-                        .fill(0);
-                }
-            },
-            C::CopyBufferToBuffer {
-                ref src,
-                src_target,
-                ref dst,
-                dst_target,
-                copy,
-            } => {
+            }
+            C::CopyBufferToBuffer(ref op) => {
+                let super::BufferToBufferCopy {
+                    ref src,
+                    src_target,
+                    ref dst,
+                    dst_target,
+                    copy,
+                } = **op;
                 let copy_src_target = glow::COPY_READ_BUFFER;
                 let is_index_buffer_only_element_dst = !self
                     .shared
@@ -464,14 +451,15 @@ impl super::Queue {
                 }
             }
             #[cfg(webgl)]
-            C::CopyExternalImageToTexture {
-                ref src,
-                dst,
-                dst_target,
-                dst_format,
-                dst_premultiplication,
-                ref copy,
-            } => {
+            C::CopyExternalImageToTexture(ref op) => {
+                let super::ExternalImageToTextureCopy {
+                    ref src,
+                    dst,
+                    dst_target,
+                    dst_format,
+                    dst_premultiplication,
+                    ref copy,
+                } = **op;
                 const UNPACK_FLIP_Y_WEBGL: u32 =
                     web_sys::WebGl2RenderingContext::UNPACK_FLIP_Y_WEBGL;
                 const UNPACK_PREMULTIPLY_ALPHA_WEBGL: u32 =
@@ -716,13 +704,14 @@ impl super::Queue {
                     }
                 }
             }
-            C::CopyTextureToTexture {
-                src,
-                src_target,
-                dst,
-                dst_target,
-                ref copy,
-            } => {
+            C::CopyTextureToTexture(ref op) => {
+                let super::TextureToTextureCopy {
+                    src,
+                    src_target,
+                    dst,
+                    dst_target,
+                    ref copy,
+                } = **op;
                 unsafe { gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.copy_fbo)) };
                 unsafe { gl.bind_texture(dst_target, Some(dst)) };
 
@@ -782,14 +771,104 @@ impl super::Queue {
                     }
                 }
             }
-            C::CopyBufferToTexture {
-                ref src,
-                src_target: _,
-                dst,
-                dst_target,
-                dst_format,
-                ref copy,
-            } => {
+            C::CopyCanvasToTexture(ref op) => {
+                let super::CanvasCopy {
+                    texture,
+                    target,
+                    ref copy,
+                } = **op;
+                // The default framebuffer is the canvas, read from its back
+                // buffer, which holds the frame drawn so far.
+                unsafe { gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None) };
+                unsafe { gl.bind_texture(target, Some(texture)) };
+                if is_layered_target(target) {
+                    unsafe {
+                        gl.copy_tex_sub_image_3d(
+                            target,
+                            copy.dst_base.mip_level as i32,
+                            copy.dst_base.origin.x as i32,
+                            copy.dst_base.origin.y as i32,
+                            get_z_offset(target, &copy.dst_base) as i32,
+                            copy.src_base.origin.x as i32,
+                            copy.src_base.origin.y as i32,
+                            copy.size.width as i32,
+                            copy.size.height as i32,
+                        )
+                    };
+                } else {
+                    unsafe {
+                        gl.copy_tex_sub_image_2d(
+                            get_2d_target(target, copy.dst_base.array_layer),
+                            copy.dst_base.mip_level as i32,
+                            copy.dst_base.origin.x as i32,
+                            copy.dst_base.origin.y as i32,
+                            copy.src_base.origin.x as i32,
+                            copy.src_base.origin.y as i32,
+                            copy.size.width as i32,
+                            copy.size.height as i32,
+                        )
+                    };
+                }
+            }
+            C::CopyTextureToCanvas(ref op) => {
+                let super::CanvasCopy {
+                    texture,
+                    target,
+                    ref copy,
+                } = **op;
+                unsafe { gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.copy_fbo)) };
+                if is_layered_target(target) {
+                    unsafe {
+                        gl.framebuffer_texture_layer(
+                            glow::READ_FRAMEBUFFER,
+                            glow::COLOR_ATTACHMENT0,
+                            Some(texture),
+                            copy.src_base.mip_level as i32,
+                            copy.src_base.array_layer as i32,
+                        )
+                    };
+                } else {
+                    unsafe {
+                        gl.framebuffer_texture_2d(
+                            glow::READ_FRAMEBUFFER,
+                            glow::COLOR_ATTACHMENT0,
+                            target,
+                            Some(texture),
+                            copy.src_base.mip_level as i32,
+                        )
+                    };
+                }
+                unsafe { gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None) };
+                // A blit is clipped by the scissor test; a copy is not.
+                unsafe { gl.disable(glow::SCISSOR_TEST) };
+                let [src_x, src_y] = [copy.src_base.origin.x, copy.src_base.origin.y].map(|v| v as i32);
+                let [dst_x, dst_y] = [copy.dst_base.origin.x, copy.dst_base.origin.y].map(|v| v as i32);
+                let [width, height] = [copy.size.width, copy.size.height].map(|v| v as i32);
+                // Both hold the frame the same way up: no flip.
+                unsafe {
+                    gl.blit_framebuffer(
+                        src_x,
+                        src_y,
+                        src_x + width,
+                        src_y + height,
+                        dst_x,
+                        dst_y,
+                        dst_x + width,
+                        dst_y + height,
+                        glow::COLOR_BUFFER_BIT,
+                        glow::NEAREST,
+                    )
+                };
+            }
+            C::CopyBufferToTexture(ref op) => {
+                let super::BufferToTextureCopy {
+                    ref src,
+                    src_target: _,
+                    dst,
+                    dst_target,
+                    dst_format,
+                    ref copy,
+                } = **op;
                 let (block_width, block_height) = dst_format.block_dimensions();
                 let block_size = dst_format.block_copy_size(None).unwrap();
                 let format_desc = self.shared.describe_texture_format(dst_format);
@@ -920,14 +999,15 @@ impl super::Queue {
                     unsafe { gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None) };
                 }
             }
-            C::CopyTextureToBuffer {
-                src,
-                src_target,
-                src_format,
-                ref dst,
-                dst_target: _,
-                ref copy,
-            } => {
+            C::CopyTextureToBuffer(ref op) => {
+                let super::TextureToBufferCopy {
+                    src,
+                    src_target,
+                    src_format,
+                    ref dst,
+                    dst_target: _,
+                    ref copy,
+                } = **op;
                 let block_size = src_format.block_copy_size(None).unwrap();
                 if src_format.is_compressed() {
                     log::error!("Not implemented yet: compressed texture copy to buffer");
@@ -1038,12 +1118,13 @@ impl super::Queue {
             C::TimestampQuery(query) => {
                 unsafe { gl.query_counter(query, glow::TIMESTAMP) };
             }
-            C::CopyQueryResults {
-                ref query_range,
-                ref dst,
-                dst_target,
-                dst_offset,
-            } => {
+            C::CopyQueryResults(ref op) => {
+                let super::QueryResultsCopy {
+                    ref query_range,
+                    ref dst,
+                    dst_target,
+                    dst_offset,
+                } = **op;
                 if self
                     .shared
                     .private_caps
@@ -1183,12 +1264,13 @@ impl super::Queue {
                 unsafe { gl.disable(glow::STENCIL_TEST) };
                 unsafe { gl.disable(glow::SCISSOR_TEST) };
             }
-            C::BindAttachment {
-                attachment,
-                ref view,
-                depth_slice,
-                sample_count,
-            } => {
+            C::BindAttachment(ref op) => {
+                let super::AttachmentBinding {
+                    attachment,
+                    ref view,
+                    depth_slice,
+                    sample_count,
+                } = **op;
                 unsafe {
                     self.set_attachment(
                         gl,
@@ -1200,11 +1282,12 @@ impl super::Queue {
                     )
                 };
             }
-            C::ResolveAttachment {
-                attachment,
-                ref dst,
-                ref size,
-            } => {
+            C::ResolveAttachment(ref op) => {
+                let super::AttachmentResolve {
+                    attachment,
+                    ref dst,
+                    ref size,
+                } = **op;
                 unsafe { gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.draw_fbo)) };
                 unsafe { gl.read_buffer(attachment) };
                 unsafe { gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.copy_fbo)) };
@@ -1374,85 +1457,54 @@ impl super::Queue {
                 unsafe { gl.viewport(rect.x, rect.y, rect.w, rect.h) };
                 unsafe { gl.depth_range_f32(depth.start, depth.end) };
             }
-            C::SetScissor(ref rect) => {
-                unsafe { gl.scissor(rect.x, rect.y, rect.w, rect.h) };
-                unsafe { gl.enable(glow::SCISSOR_TEST) };
+            // `GlState::apply` runs these, issuing only the calls that change
+            // the context's state.
+            C::SetScissor(_)
+            | C::SetStencilFunc { .. }
+            | C::SetStencilOps { .. }
+            | C::SetVertexAttribute {
+                buffer: Some(_), ..
             }
-            C::SetStencilFunc {
-                face,
-                function,
-                reference,
-                read_mask,
-            } => {
-                unsafe { gl.stencil_func_separate(face, function, reference as i32, read_mask) };
-            }
-            C::SetStencilOps {
-                face,
-                write_mask,
-                ref ops,
-            } => {
-                unsafe { gl.stencil_mask_separate(face, write_mask) };
-                unsafe { gl.stencil_op_separate(face, ops.fail, ops.depth_fail, ops.pass) };
-            }
+            | C::UnsetVertexAttribute(_)
+            | C::SetDepth(_)
+            | C::ConfigureDepthStencil(_)
+            | C::SetProgram(_)
+            | C::BindSampler(..)
+            | C::BindTexture { .. }
+            | C::SetColorTarget {
+                draw_buffer_index: None,
+                ..
+            } => {}
             C::SetVertexAttribute {
-                buffer,
-                ref buffer_desc,
+                buffer: None,
+                buffer_desc: _,
                 attribute_desc: ref vat,
             } => {
-                unsafe { gl.bind_buffer(glow::ARRAY_BUFFER, buffer) };
+                unsafe { gl.bind_buffer(glow::ARRAY_BUFFER, None) };
                 unsafe { gl.enable_vertex_attrib_array(vat.location) };
-
-                if buffer.is_none() {
-                    match vat.format_desc.attrib_kind {
-                        super::VertexAttribKind::Float => unsafe {
-                            gl.vertex_attrib_format_f32(
-                                vat.location,
-                                vat.format_desc.element_count,
-                                vat.format_desc.element_format,
-                                true, // always normalized
-                                vat.offset,
-                            )
-                        },
-                        super::VertexAttribKind::Integer => unsafe {
-                            gl.vertex_attrib_format_i32(
-                                vat.location,
-                                vat.format_desc.element_count,
-                                vat.format_desc.element_format,
-                                vat.offset,
-                            )
-                        },
-                    }
-
-                    //Note: there is apparently a bug on AMD 3500U:
-                    // this call is ignored if the current array is disabled.
-                    unsafe { gl.vertex_attrib_binding(vat.location, vat.buffer_index) };
-                } else {
-                    match vat.format_desc.attrib_kind {
-                        super::VertexAttribKind::Float => unsafe {
-                            gl.vertex_attrib_pointer_f32(
-                                vat.location,
-                                vat.format_desc.element_count,
-                                vat.format_desc.element_format,
-                                true, // always normalized
-                                buffer_desc.stride as i32,
-                                vat.offset as i32,
-                            )
-                        },
-                        super::VertexAttribKind::Integer => unsafe {
-                            gl.vertex_attrib_pointer_i32(
-                                vat.location,
-                                vat.format_desc.element_count,
-                                vat.format_desc.element_format,
-                                buffer_desc.stride as i32,
-                                vat.offset as i32,
-                            )
-                        },
-                    }
-                    unsafe { gl.vertex_attrib_divisor(vat.location, buffer_desc.step as u32) };
+                match vat.format_desc.attrib_kind {
+                    super::VertexAttribKind::Float => unsafe {
+                        gl.vertex_attrib_format_f32(
+                            vat.location,
+                            vat.format_desc.element_count,
+                            vat.format_desc.element_format,
+                            true, // always normalized
+                            vat.offset,
+                        )
+                    },
+                    super::VertexAttribKind::Integer => unsafe {
+                        gl.vertex_attrib_format_i32(
+                            vat.location,
+                            vat.format_desc.element_count,
+                            vat.format_desc.element_format,
+                            vat.offset,
+                        )
+                    },
                 }
-            }
-            C::UnsetVertexAttribute(location) => {
-                unsafe { gl.disable_vertex_attrib_array(location) };
+
+                //Note: there is apparently a bug on AMD 3500U:
+                // this call is ignored if the current array is disabled.
+                unsafe { gl.vertex_attrib_binding(vat.location, vat.buffer_index) };
             }
             C::SetVertexBuffer {
                 index,
@@ -1469,10 +1521,6 @@ impl super::Queue {
                     )
                 };
             }
-            C::SetDepth(ref depth) => {
-                unsafe { gl.depth_func(depth.function) };
-                unsafe { gl.depth_mask(depth.mask) };
-            }
             C::SetDepthBias(bias) => {
                 if bias.is_enabled() {
                     unsafe { gl.enable(glow::POLYGON_OFFSET_FILL) };
@@ -1481,27 +1529,12 @@ impl super::Queue {
                     unsafe { gl.disable(glow::POLYGON_OFFSET_FILL) };
                 }
             }
-            C::ConfigureDepthStencil(aspects) => {
-                if aspects.contains(crate::FormatAspects::DEPTH) {
-                    unsafe { gl.enable(glow::DEPTH_TEST) };
-                } else {
-                    unsafe { gl.disable(glow::DEPTH_TEST) };
-                }
-                if aspects.contains(crate::FormatAspects::STENCIL) {
-                    unsafe { gl.enable(glow::STENCIL_TEST) };
-                } else {
-                    unsafe { gl.disable(glow::STENCIL_TEST) };
-                }
-            }
             C::SetAlphaToCoverage(enabled) => {
                 if enabled {
                     unsafe { gl.enable(glow::SAMPLE_ALPHA_TO_COVERAGE) };
                 } else {
                     unsafe { gl.disable(glow::SAMPLE_ALPHA_TO_COVERAGE) };
                 }
-            }
-            C::SetProgram(program) => {
-                unsafe { gl.use_program(Some(program)) };
             }
             C::SetPrimitive(ref state) => {
                 unsafe { gl.front_face(state.front_face) };
@@ -1528,81 +1561,46 @@ impl super::Queue {
                 unsafe { gl.blend_color(c[0], c[1], c[2], c[3]) };
             }
             C::SetColorTarget {
-                draw_buffer_index,
+                draw_buffer_index: Some(index),
                 desc: super::ColorTargetDesc { mask, ref blend },
             } => {
                 use wgt::ColorWrites as Cw;
-                if let Some(index) = draw_buffer_index {
-                    unsafe {
-                        gl.color_mask_draw_buffer(
-                            index,
-                            mask.contains(Cw::RED),
-                            mask.contains(Cw::GREEN),
-                            mask.contains(Cw::BLUE),
-                            mask.contains(Cw::ALPHA),
-                        )
-                    };
-                    if let Some(ref blend) = *blend {
-                        unsafe { gl.enable_draw_buffer(glow::BLEND, index) };
-                        if blend.color != blend.alpha {
-                            unsafe {
-                                gl.blend_equation_separate_draw_buffer(
-                                    index,
-                                    blend.color.equation,
-                                    blend.alpha.equation,
-                                )
-                            };
-                            unsafe {
-                                gl.blend_func_separate_draw_buffer(
-                                    index,
-                                    blend.color.src,
-                                    blend.color.dst,
-                                    blend.alpha.src,
-                                    blend.alpha.dst,
-                                )
-                            };
-                        } else {
-                            unsafe { gl.blend_equation_draw_buffer(index, blend.color.equation) };
-                            unsafe {
-                                gl.blend_func_draw_buffer(index, blend.color.src, blend.color.dst)
-                            };
-                        }
+                unsafe {
+                    gl.color_mask_draw_buffer(
+                        index,
+                        mask.contains(Cw::RED),
+                        mask.contains(Cw::GREEN),
+                        mask.contains(Cw::BLUE),
+                        mask.contains(Cw::ALPHA),
+                    )
+                };
+                if let Some(ref blend) = *blend {
+                    unsafe { gl.enable_draw_buffer(glow::BLEND, index) };
+                    if blend.color != blend.alpha {
+                        unsafe {
+                            gl.blend_equation_separate_draw_buffer(
+                                index,
+                                blend.color.equation,
+                                blend.alpha.equation,
+                            )
+                        };
+                        unsafe {
+                            gl.blend_func_separate_draw_buffer(
+                                index,
+                                blend.color.src,
+                                blend.color.dst,
+                                blend.alpha.src,
+                                blend.alpha.dst,
+                            )
+                        };
                     } else {
-                        unsafe { gl.disable_draw_buffer(glow::BLEND, index) };
+                        unsafe { gl.blend_equation_draw_buffer(index, blend.color.equation) };
+                        unsafe {
+                            gl.blend_func_draw_buffer(index, blend.color.src, blend.color.dst)
+                        };
                     }
                 } else {
-                    unsafe {
-                        gl.color_mask(
-                            mask.contains(Cw::RED),
-                            mask.contains(Cw::GREEN),
-                            mask.contains(Cw::BLUE),
-                            mask.contains(Cw::ALPHA),
-                        )
-                    };
-                    if let Some(ref blend) = *blend {
-                        unsafe { gl.enable(glow::BLEND) };
-                        if blend.color != blend.alpha {
-                            unsafe {
-                                gl.blend_equation_separate(
-                                    blend.color.equation,
-                                    blend.alpha.equation,
-                                )
-                            };
-                            unsafe {
-                                gl.blend_func_separate(
-                                    blend.color.src,
-                                    blend.color.dst,
-                                    blend.alpha.src,
-                                    blend.alpha.dst,
-                                )
-                            };
-                        } else {
-                            unsafe { gl.blend_equation(blend.color.equation) };
-                            unsafe { gl.blend_func(blend.color.src, blend.color.dst) };
-                        }
-                    } else {
-                        unsafe { gl.disable(glow::BLEND) };
-                    }
+                    unsafe { gl.disable_draw_buffer(glow::BLEND, index) };
                 }
             }
             C::BindBuffer {
@@ -1613,50 +1611,6 @@ impl super::Queue {
                 size,
             } => {
                 unsafe { gl.bind_buffer_range(target, slot, Some(buffer), offset, size) };
-            }
-            C::BindSampler(texture_index, sampler) => {
-                unsafe { gl.bind_sampler(texture_index, sampler) };
-            }
-            C::BindTexture {
-                slot,
-                texture,
-                target,
-                aspects,
-                ref mip_levels,
-            } => {
-                unsafe { gl.active_texture(glow::TEXTURE0 + slot) };
-                unsafe { gl.bind_texture(target, Some(texture)) };
-
-                unsafe {
-                    gl.tex_parameter_i32(target, glow::TEXTURE_BASE_LEVEL, mip_levels.start as i32)
-                };
-                unsafe {
-                    gl.tex_parameter_i32(
-                        target,
-                        glow::TEXTURE_MAX_LEVEL,
-                        (mip_levels.end - 1) as i32,
-                    )
-                };
-
-                let version = gl.version();
-                let is_min_es_3_1 = version.is_embedded && (version.major, version.minor) >= (3, 1);
-                let is_min_4_3 = !version.is_embedded && (version.major, version.minor) >= (4, 3);
-                if is_min_es_3_1 || is_min_4_3 {
-                    let mode = match aspects {
-                        crate::FormatAspects::DEPTH => Some(glow::DEPTH_COMPONENT),
-                        crate::FormatAspects::STENCIL => Some(glow::STENCIL_INDEX),
-                        _ => None,
-                    };
-                    if let Some(mode) = mode {
-                        unsafe {
-                            gl.tex_parameter_i32(
-                                target,
-                                glow::DEPTH_STENCIL_TEXTURE_MODE,
-                                mode as _,
-                            )
-                        };
-                    }
-                }
             }
             C::BindImage { slot, ref binding } => {
                 unsafe {
@@ -1672,38 +1626,24 @@ impl super::Queue {
                 };
             }
             C::InsertDebugMarker(ref range) => {
-                let marker = extract_marker(data_bytes, range);
-                unsafe {
-                    if self
-                        .shared
-                        .private_caps
-                        .contains(PrivateCapabilities::DEBUG_FNS)
-                    {
-                        gl.debug_message_insert(
-                            glow::DEBUG_SOURCE_APPLICATION,
-                            glow::DEBUG_TYPE_MARKER,
-                            DEBUG_ID,
-                            glow::DEBUG_SEVERITY_NOTIFICATION,
-                            to_debug_str(marker),
-                        )
-                    }
-                };
+                if self
+                    .shared
+                    .private_caps
+                    .contains(PrivateCapabilities::DEBUG_FNS)
+                {
+                    let marker = debug_text::marker(data_bytes, range);
+                    unsafe { debug_text::insert_debug_marker(gl, marker) };
+                }
             }
             C::PushDebugGroup(ref range) => {
-                let marker = extract_marker(data_bytes, range);
-                unsafe {
-                    if self
-                        .shared
-                        .private_caps
-                        .contains(PrivateCapabilities::DEBUG_FNS)
-                    {
-                        gl.push_debug_group(
-                            glow::DEBUG_SOURCE_APPLICATION,
-                            DEBUG_ID,
-                            to_debug_str(marker),
-                        )
-                    }
-                };
+                if self
+                    .shared
+                    .private_caps
+                    .contains(PrivateCapabilities::DEBUG_FNS)
+                {
+                    let marker = debug_text::marker(data_bytes, range);
+                    unsafe { debug_text::push_debug_group(gl, marker) };
+                }
             }
             C::PopDebugGroup => {
                 unsafe {
@@ -1716,214 +1656,12 @@ impl super::Queue {
                     }
                 };
             }
-            C::SetImmediates {
-                ref uniform,
-                offset,
-            } => {
-                fn get_data<T, const COUNT: usize>(data: &[u8], offset: u32) -> [T; COUNT]
-                where
-                    [T; COUNT]: bytemuck::AnyBitPattern,
-                {
-                    let data_required = size_of::<T>() * COUNT;
-                    let raw = &data[(offset as usize)..][..data_required];
-                    bytemuck::pod_read_unaligned(raw)
-                }
-
-                let location = Some(&uniform.location);
-                use nt::glsl::{GlslScalar, GlslUniformType, GlslVectorSize};
-                match uniform.ty {
-                    //
-                    // --- Float 1-4 Component ---
-                    //
-                    GlslUniformType::Scalar(GlslScalar::F32) => {
-                        let data = get_data::<f32, 1>(data_bytes, offset)[0];
-                        unsafe { gl.uniform_1_f32(location, data) };
-                    }
-                    GlslUniformType::Vector {
-                        size: GlslVectorSize::Bi,
-                        scalar: GlslScalar::F32,
-                    } => {
-                        let data = &get_data::<f32, 2>(data_bytes, offset);
-                        unsafe { gl.uniform_2_f32_slice(location, data) };
-                    }
-                    GlslUniformType::Vector {
-                        size: GlslVectorSize::Tri,
-                        scalar: GlslScalar::F32,
-                    } => {
-                        let data = &get_data::<f32, 3>(data_bytes, offset);
-                        unsafe { gl.uniform_3_f32_slice(location, data) };
-                    }
-                    GlslUniformType::Vector {
-                        size: GlslVectorSize::Quad,
-                        scalar: GlslScalar::F32,
-                    } => {
-                        let data = &get_data::<f32, 4>(data_bytes, offset);
-                        unsafe { gl.uniform_4_f32_slice(location, data) };
-                    }
-
-                    //
-                    // --- Int 1-4 Component ---
-                    //
-                    GlslUniformType::Scalar(GlslScalar::I32) => {
-                        let data = get_data::<i32, 1>(data_bytes, offset)[0];
-                        unsafe { gl.uniform_1_i32(location, data) };
-                    }
-                    GlslUniformType::Vector {
-                        size: GlslVectorSize::Bi,
-                        scalar: GlslScalar::I32,
-                    } => {
-                        let data = &get_data::<i32, 2>(data_bytes, offset);
-                        unsafe { gl.uniform_2_i32_slice(location, data) };
-                    }
-                    GlslUniformType::Vector {
-                        size: GlslVectorSize::Tri,
-                        scalar: GlslScalar::I32,
-                    } => {
-                        let data = &get_data::<i32, 3>(data_bytes, offset);
-                        unsafe { gl.uniform_3_i32_slice(location, data) };
-                    }
-                    GlslUniformType::Vector {
-                        size: GlslVectorSize::Quad,
-                        scalar: GlslScalar::I32,
-                    } => {
-                        let data = &get_data::<i32, 4>(data_bytes, offset);
-                        unsafe { gl.uniform_4_i32_slice(location, data) };
-                    }
-
-                    //
-                    // --- Uint 1-4 Component ---
-                    //
-                    GlslUniformType::Scalar(GlslScalar::U32) => {
-                        let data = get_data::<u32, 1>(data_bytes, offset)[0];
-                        unsafe { gl.uniform_1_u32(location, data) };
-                    }
-                    GlslUniformType::Vector {
-                        size: GlslVectorSize::Bi,
-                        scalar: GlslScalar::U32,
-                    } => {
-                        let data = &get_data::<u32, 2>(data_bytes, offset);
-                        unsafe { gl.uniform_2_u32_slice(location, data) };
-                    }
-                    GlslUniformType::Vector {
-                        size: GlslVectorSize::Tri,
-                        scalar: GlslScalar::U32,
-                    } => {
-                        let data = &get_data::<u32, 3>(data_bytes, offset);
-                        unsafe { gl.uniform_3_u32_slice(location, data) };
-                    }
-                    GlslUniformType::Vector {
-                        size: GlslVectorSize::Quad,
-                        scalar: GlslScalar::U32,
-                    } => {
-                        let data = &get_data::<u32, 4>(data_bytes, offset);
-                        unsafe { gl.uniform_4_u32_slice(location, data) };
-                    }
-
-                    //
-                    // --- Matrix 2xR ---
-                    //
-                    GlslUniformType::Matrix {
-                        columns: GlslVectorSize::Bi,
-                        rows: GlslVectorSize::Bi,
-                        scalar: GlslScalar::F32,
-                    } => {
-                        let data = &get_data::<f32, 4>(data_bytes, offset);
-                        unsafe { gl.uniform_matrix_2_f32_slice(location, false, data) };
-                    }
-                    GlslUniformType::Matrix {
-                        columns: GlslVectorSize::Bi,
-                        rows: GlslVectorSize::Tri,
-                        scalar: GlslScalar::F32,
-                    } => {
-                        // repack 2 vec3s into 6 values.
-                        let unpacked_data = &get_data::<f32, 8>(data_bytes, offset);
-                        #[rustfmt::skip]
-                        let packed_data = [
-                            unpacked_data[0], unpacked_data[1], unpacked_data[2],
-                            unpacked_data[4], unpacked_data[5], unpacked_data[6],
-                        ];
-                        unsafe { gl.uniform_matrix_2x3_f32_slice(location, false, &packed_data) };
-                    }
-                    GlslUniformType::Matrix {
-                        columns: GlslVectorSize::Bi,
-                        rows: GlslVectorSize::Quad,
-                        scalar: GlslScalar::F32,
-                    } => {
-                        let data = &get_data::<f32, 8>(data_bytes, offset);
-                        unsafe { gl.uniform_matrix_2x4_f32_slice(location, false, data) };
-                    }
-
-                    //
-                    // --- Matrix 3xR ---
-                    //
-                    GlslUniformType::Matrix {
-                        columns: GlslVectorSize::Tri,
-                        rows: GlslVectorSize::Bi,
-                        scalar: GlslScalar::F32,
-                    } => {
-                        let data = &get_data::<f32, 6>(data_bytes, offset);
-                        unsafe { gl.uniform_matrix_3x2_f32_slice(location, false, data) };
-                    }
-                    GlslUniformType::Matrix {
-                        columns: GlslVectorSize::Tri,
-                        rows: GlslVectorSize::Tri,
-                        scalar: GlslScalar::F32,
-                    } => {
-                        // repack 3 vec3s into 9 values.
-                        let unpacked_data = &get_data::<f32, 12>(data_bytes, offset);
-                        #[rustfmt::skip]
-                        let packed_data = [
-                            unpacked_data[0], unpacked_data[1], unpacked_data[2],
-                            unpacked_data[4], unpacked_data[5], unpacked_data[6],
-                            unpacked_data[8], unpacked_data[9], unpacked_data[10],
-                        ];
-                        unsafe { gl.uniform_matrix_3_f32_slice(location, false, &packed_data) };
-                    }
-                    GlslUniformType::Matrix {
-                        columns: GlslVectorSize::Tri,
-                        rows: GlslVectorSize::Quad,
-                        scalar: GlslScalar::F32,
-                    } => {
-                        let data = &get_data::<f32, 12>(data_bytes, offset);
-                        unsafe { gl.uniform_matrix_3x4_f32_slice(location, false, data) };
-                    }
-
-                    //
-                    // --- Matrix 4xR ---
-                    //
-                    GlslUniformType::Matrix {
-                        columns: GlslVectorSize::Quad,
-                        rows: GlslVectorSize::Bi,
-                        scalar: GlslScalar::F32,
-                    } => {
-                        let data = &get_data::<f32, 8>(data_bytes, offset);
-                        unsafe { gl.uniform_matrix_4x2_f32_slice(location, false, data) };
-                    }
-                    GlslUniformType::Matrix {
-                        columns: GlslVectorSize::Quad,
-                        rows: GlslVectorSize::Tri,
-                        scalar: GlslScalar::F32,
-                    } => {
-                        // repack 4 vec3s into 12 values.
-                        let unpacked_data = &get_data::<f32, 16>(data_bytes, offset);
-                        #[rustfmt::skip]
-                        let packed_data = [
-                            unpacked_data[0], unpacked_data[1], unpacked_data[2],
-                            unpacked_data[4], unpacked_data[5], unpacked_data[6],
-                            unpacked_data[8], unpacked_data[9], unpacked_data[10],
-                            unpacked_data[12], unpacked_data[13], unpacked_data[14],
-                        ];
-                        unsafe { gl.uniform_matrix_4x3_f32_slice(location, false, &packed_data) };
-                    }
-                    GlslUniformType::Matrix {
-                        columns: GlslVectorSize::Quad,
-                        rows: GlslVectorSize::Quad,
-                        scalar: GlslScalar::F32,
-                    } => {
-                        let data = &get_data::<f32, 16>(data_bytes, offset);
-                        unsafe { gl.uniform_matrix_4_f32_slice(location, false, data) };
-                    }
-                    _ => panic!("Unsupported uniform datatype: {:?}!", uniform.ty),
+            C::SetImmediates { ref data } => {
+                // Each uniform of the program from the block: one per stage
+                // may read the same words, and those the program does not
+                // use have no location.
+                for uniform in program.into_iter().flat_map(|program| &program.immediates_descs) {
+                    unsafe { set_immediate(gl, uniform, data_bytes, data.start + uniform.offset) };
                 }
             }
             C::SetClipDistances {
@@ -1955,6 +1693,54 @@ impl crate::Queue for super::Queue {
     ) -> Result<(), crate::DeviceError> {
         let shared = Arc::clone(&self.shared);
         let gl = &shared.context.lock();
+        // Each link read waits for the GPU process to reach it. Read before
+        // this submission's commands, it waits for the links alone; read
+        // at the program's first draw, it also waits for every command sent
+        // before that draw. In Chrome on a Mate 20 X the gauntlet's first
+        // frame waited 16 ms in these reads instead of 34 on a second visit.
+        let unread = shared.unread_links.load(Ordering::Relaxed);
+        if unread > 0 {
+            for command in command_buffers.iter().flat_map(|cmd_buf| cmd_buf.commands.iter()) {
+                if let C::SetProgram(ref inner) = *command {
+                    drop(unsafe {
+                        inner.read_link(gl, &shared.unread_links, &shared.completed_links)
+                    });
+                }
+            }
+            // The first read waited for the GPU process to run everything
+            // sent before it, every link sent so far among them, so the
+            // links no command here uses cost only their replies now. Read
+            // at a later frame's first use, each would wait for the frames
+            // sent before it: 12-43 ms in an early frame of the gauntlet in
+            // Chrome on a Mate 20 X, for the one program its first frame
+            // did not draw with.
+            if shared.unread_links.load(Ordering::Relaxed) < unread {
+                let mode = if shared
+                    .private_caps
+                    .contains(PrivateCapabilities::PARALLEL_SHADER_COMPILE)
+                {
+                    super::device::LinkReadMode::NonBlocking
+                } else {
+                    super::device::LinkReadMode::Blocking
+                };
+                for program in shared.program_cache.lock().values().flatten() {
+                    let _ = unsafe {
+                        program.try_read_link(
+                            gl,
+                            &shared.unread_links,
+                            Some(&shared.completed_links),
+                            mode,
+                        )
+                    };
+                }
+            }
+        }
+        // A draw sets its program's emulated first instance unless the
+        // context draws from a first instance of its own.
+        let emulates_first_instance = !shared
+            .private_caps
+            .contains(PrivateCapabilities::FULLY_FEATURED_INSTANCING);
+        let mut state = self.gl_state.lock();
         for cmd_buf in command_buffers.iter() {
             // The command encoder assumes a default state when encoding the command buffer.
             // Always reset the state between command_buffers to reflect this assumption. Do
@@ -1973,19 +1759,37 @@ impl crate::Queue for super::Queue {
                     .private_caps
                     .contains(PrivateCapabilities::DEBUG_FNS)
                 {
+                    unsafe { debug_text::push_debug_group(gl, label) };
+                }
+            }
+
+            state.reset();
+            // The program in use: its link is read at its first use, so
+            // the GPU process links while the encoders record.
+            let mut program = None;
+            for command in cmd_buf.commands.iter() {
+                if let C::SetProgram(ref inner) = *command {
+                    program = Some(unsafe {
+                        inner.linked(gl, &shared.unread_links, &shared.completed_links)
+                    });
+                }
+                let first_instance = program
+                    .as_deref()
+                    .and_then(|program| program.first_instance_location.as_ref())
+                    .filter(|_| emulates_first_instance);
+                if !unsafe { state.apply(gl, command, first_instance) } {
                     unsafe {
-                        gl.push_debug_group(
-                            glow::DEBUG_SOURCE_APPLICATION,
-                            DEBUG_ID,
-                            to_debug_str(label),
+                        self.process(
+                            gl,
+                            command,
+                            &cmd_buf.data_bytes,
+                            &cmd_buf.queries,
+                            program.as_deref(),
                         )
                     };
                 }
             }
-
-            for command in cmd_buf.commands.iter() {
-                unsafe { self.process(gl, command, &cmd_buf.data_bytes, &cmd_buf.queries) };
-            }
+            unsafe { state.finish(gl) };
 
             if cmd_buf.label.is_some()
                 && self
@@ -2032,3 +1836,217 @@ impl crate::Queue for super::Queue {
 unsafe impl Sync for super::Queue {}
 #[cfg(send_sync)]
 unsafe impl Send for super::Queue {}
+
+/// Sets `uniform` from its words at `offset` in `data`.
+unsafe fn set_immediate(
+    gl: &glow::Context,
+    uniform: &super::ImmediateDesc,
+    data_bytes: &[u8],
+    offset: u32,
+) {
+    fn get_data<T, const COUNT: usize>(data: &[u8], offset: u32) -> [T; COUNT]
+    where
+        [T; COUNT]: bytemuck::AnyBitPattern,
+    {
+        let data_required = size_of::<T>() * COUNT;
+        let raw = &data[(offset as usize)..][..data_required];
+        bytemuck::pod_read_unaligned(raw)
+    }
+
+    let location = Some(&uniform.location);
+    use nt::glsl::{GlslScalar, GlslUniformType, GlslVectorSize};
+    match uniform.ty {
+        //
+        // --- Float 1-4 Component ---
+        //
+        GlslUniformType::Scalar(GlslScalar::F32) => {
+            let data = get_data::<f32, 1>(data_bytes, offset)[0];
+            unsafe { gl.uniform_1_f32(location, data) };
+        }
+        GlslUniformType::Vector {
+            size: GlslVectorSize::Bi,
+            scalar: GlslScalar::F32,
+        } => {
+            let data = &get_data::<f32, 2>(data_bytes, offset);
+            unsafe { gl.uniform_2_f32_slice(location, data) };
+        }
+        GlslUniformType::Vector {
+            size: GlslVectorSize::Tri,
+            scalar: GlslScalar::F32,
+        } => {
+            let data = &get_data::<f32, 3>(data_bytes, offset);
+            unsafe { gl.uniform_3_f32_slice(location, data) };
+        }
+        GlslUniformType::Vector {
+            size: GlslVectorSize::Quad,
+            scalar: GlslScalar::F32,
+        } => {
+            let data = &get_data::<f32, 4>(data_bytes, offset);
+            unsafe { gl.uniform_4_f32_slice(location, data) };
+        }
+
+        //
+        // --- Int 1-4 Component ---
+        //
+        GlslUniformType::Scalar(GlslScalar::I32) => {
+            let data = get_data::<i32, 1>(data_bytes, offset)[0];
+            unsafe { gl.uniform_1_i32(location, data) };
+        }
+        GlslUniformType::Vector {
+            size: GlslVectorSize::Bi,
+            scalar: GlslScalar::I32,
+        } => {
+            let data = &get_data::<i32, 2>(data_bytes, offset);
+            unsafe { gl.uniform_2_i32_slice(location, data) };
+        }
+        GlslUniformType::Vector {
+            size: GlslVectorSize::Tri,
+            scalar: GlslScalar::I32,
+        } => {
+            let data = &get_data::<i32, 3>(data_bytes, offset);
+            unsafe { gl.uniform_3_i32_slice(location, data) };
+        }
+        GlslUniformType::Vector {
+            size: GlslVectorSize::Quad,
+            scalar: GlslScalar::I32,
+        } => {
+            let data = &get_data::<i32, 4>(data_bytes, offset);
+            unsafe { gl.uniform_4_i32_slice(location, data) };
+        }
+
+        //
+        // --- Uint 1-4 Component ---
+        //
+        GlslUniformType::Scalar(GlslScalar::U32) => {
+            let data = get_data::<u32, 1>(data_bytes, offset)[0];
+            unsafe { gl.uniform_1_u32(location, data) };
+        }
+        GlslUniformType::Vector {
+            size: GlslVectorSize::Bi,
+            scalar: GlslScalar::U32,
+        } => {
+            let data = &get_data::<u32, 2>(data_bytes, offset);
+            unsafe { gl.uniform_2_u32_slice(location, data) };
+        }
+        GlslUniformType::Vector {
+            size: GlslVectorSize::Tri,
+            scalar: GlslScalar::U32,
+        } => {
+            let data = &get_data::<u32, 3>(data_bytes, offset);
+            unsafe { gl.uniform_3_u32_slice(location, data) };
+        }
+        GlslUniformType::Vector {
+            size: GlslVectorSize::Quad,
+            scalar: GlslScalar::U32,
+        } => {
+            let data = &get_data::<u32, 4>(data_bytes, offset);
+            unsafe { gl.uniform_4_u32_slice(location, data) };
+        }
+
+        //
+        // --- Matrix 2xR ---
+        //
+        GlslUniformType::Matrix {
+            columns: GlslVectorSize::Bi,
+            rows: GlslVectorSize::Bi,
+            scalar: GlslScalar::F32,
+        } => {
+            let data = &get_data::<f32, 4>(data_bytes, offset);
+            unsafe { gl.uniform_matrix_2_f32_slice(location, false, data) };
+        }
+        GlslUniformType::Matrix {
+            columns: GlslVectorSize::Bi,
+            rows: GlslVectorSize::Tri,
+            scalar: GlslScalar::F32,
+        } => {
+            // repack 2 vec3s into 6 values.
+            let unpacked_data = &get_data::<f32, 8>(data_bytes, offset);
+            #[rustfmt::skip]
+            let packed_data = [
+                unpacked_data[0], unpacked_data[1], unpacked_data[2],
+                unpacked_data[4], unpacked_data[5], unpacked_data[6],
+            ];
+            unsafe { gl.uniform_matrix_2x3_f32_slice(location, false, &packed_data) };
+        }
+        GlslUniformType::Matrix {
+            columns: GlslVectorSize::Bi,
+            rows: GlslVectorSize::Quad,
+            scalar: GlslScalar::F32,
+        } => {
+            let data = &get_data::<f32, 8>(data_bytes, offset);
+            unsafe { gl.uniform_matrix_2x4_f32_slice(location, false, data) };
+        }
+
+        //
+        // --- Matrix 3xR ---
+        //
+        GlslUniformType::Matrix {
+            columns: GlslVectorSize::Tri,
+            rows: GlslVectorSize::Bi,
+            scalar: GlslScalar::F32,
+        } => {
+            let data = &get_data::<f32, 6>(data_bytes, offset);
+            unsafe { gl.uniform_matrix_3x2_f32_slice(location, false, data) };
+        }
+        GlslUniformType::Matrix {
+            columns: GlslVectorSize::Tri,
+            rows: GlslVectorSize::Tri,
+            scalar: GlslScalar::F32,
+        } => {
+            // repack 3 vec3s into 9 values.
+            let unpacked_data = &get_data::<f32, 12>(data_bytes, offset);
+            #[rustfmt::skip]
+            let packed_data = [
+                unpacked_data[0], unpacked_data[1], unpacked_data[2],
+                unpacked_data[4], unpacked_data[5], unpacked_data[6],
+                unpacked_data[8], unpacked_data[9], unpacked_data[10],
+            ];
+            unsafe { gl.uniform_matrix_3_f32_slice(location, false, &packed_data) };
+        }
+        GlslUniformType::Matrix {
+            columns: GlslVectorSize::Tri,
+            rows: GlslVectorSize::Quad,
+            scalar: GlslScalar::F32,
+        } => {
+            let data = &get_data::<f32, 12>(data_bytes, offset);
+            unsafe { gl.uniform_matrix_3x4_f32_slice(location, false, data) };
+        }
+
+        //
+        // --- Matrix 4xR ---
+        //
+        GlslUniformType::Matrix {
+            columns: GlslVectorSize::Quad,
+            rows: GlslVectorSize::Bi,
+            scalar: GlslScalar::F32,
+        } => {
+            let data = &get_data::<f32, 8>(data_bytes, offset);
+            unsafe { gl.uniform_matrix_4x2_f32_slice(location, false, data) };
+        }
+        GlslUniformType::Matrix {
+            columns: GlslVectorSize::Quad,
+            rows: GlslVectorSize::Tri,
+            scalar: GlslScalar::F32,
+        } => {
+            // repack 4 vec3s into 12 values.
+            let unpacked_data = &get_data::<f32, 16>(data_bytes, offset);
+            #[rustfmt::skip]
+            let packed_data = [
+                unpacked_data[0], unpacked_data[1], unpacked_data[2],
+                unpacked_data[4], unpacked_data[5], unpacked_data[6],
+                unpacked_data[8], unpacked_data[9], unpacked_data[10],
+                unpacked_data[12], unpacked_data[13], unpacked_data[14],
+            ];
+            unsafe { gl.uniform_matrix_4x3_f32_slice(location, false, &packed_data) };
+        }
+        GlslUniformType::Matrix {
+            columns: GlslVectorSize::Quad,
+            rows: GlslVectorSize::Quad,
+            scalar: GlslScalar::F32,
+        } => {
+            let data = &get_data::<f32, 16>(data_bytes, offset);
+            unsafe { gl.uniform_matrix_4_f32_slice(location, false, data) };
+        }
+        _ => panic!("Unsupported uniform datatype: {:?}!", uniform.ty),
+    }
+}

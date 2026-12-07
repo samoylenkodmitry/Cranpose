@@ -3279,6 +3279,7 @@ impl super::Adapter {
             empty_descriptor_set_layout,
             #[cfg(windows)]
             dxgi_interop: wgpu_sync::OnceCell::new(),
+            texture_reads_before_fragment: core::sync::atomic::AtomicBool::new(false),
         });
 
         let relay_semaphores = super::RelaySemaphores::new(&shared)?;
@@ -3291,9 +3292,21 @@ impl super::Adapter {
             signal_semaphores: Mutex::new(SemaphoreList::new(SemaphoreListMode::Signal)),
             wait_semaphores: Mutex::new(SemaphoreList::new(SemaphoreListMode::Wait)),
             next_submit_chain: Mutex::new(None),
+            catch_up_barrier: Mutex::new(None),
         };
 
         let allocation_sizes = AllocationSizes::from_memory_hints(memory_hints);
+        // A dedicated allocation names its resource, which Vulkan 1.1 made
+        // core; without it every resource shares the allocator's blocks.
+        let dedicated_allocation_bytes =
+            if self.phd_capabilities.device_api_version >= vk::API_VERSION_1_1 {
+                allocation_sizes
+                    .min_host_memblock_size
+                    .min(allocation_sizes.min_device_memblock_size)
+                    / super::DEDICATED_ALLOCATION_BLOCK_SHARE
+            } else {
+                u64::MAX
+            };
 
         let buffer_device_address = enabled_extensions.contains(&khr::buffer_device_address::NAME);
 
@@ -3318,6 +3331,7 @@ impl super::Adapter {
             mem_allocator,
             desc_allocator: Mutex::new(desc_allocator),
             valid_ash_memory_types,
+            dedicated_allocation_bytes,
             naga_options,
             #[cfg(feature = "renderdoc")]
             render_doc: Default::default(),

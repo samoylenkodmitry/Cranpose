@@ -1,11 +1,11 @@
 use block2::StackBlock;
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{ProtocolObject, Sel};
-use objc2::{available, sel};
+use objc2::{available, msg_send, sel};
 use objc2_foundation::{NSError, NSOperatingSystemVersion, NSProcessInfo, NSString};
 use objc2_metal::{
-    MTLArgumentBuffersTier, MTLCommandQueueDescriptor, MTLCounterSamplingPoint, MTLDevice,
-    MTLFeatureSet, MTLGPUFamily, MTLIndirectAccelerationStructureInstanceDescriptor,
+    MTLArchitecture, MTLArgumentBuffersTier, MTLCommandQueueDescriptor, MTLCounterSamplingPoint,
+    MTLDevice, MTLFeatureSet, MTLGPUFamily, MTLIndirectAccelerationStructureInstanceDescriptor,
     MTLLanguageVersion, MTLLogLevel, MTLLogState, MTLLogStateDescriptor, MTLPixelFormat,
     MTLReadWriteTextureTier,
 };
@@ -47,6 +47,27 @@ fn render_icb_probe_allowed(
     let tier1_mac =
         os_type == super::OsType::Macos && argument_buffers == Some(MTLArgumentBuffersTier::Tier1);
     !is_virtual && !tier1_mac
+}
+
+impl super::GpuArchitecture {
+    fn query(device: &ProtocolObject<dyn MTLDevice>) -> Self {
+        if !available!(macos = 14.0, ios = 17.0, tvos = 17.0, visionos = 1.0)
+            || !device_class_responds_to(device, sel!(architecture))
+        {
+            return Self::Unqueried;
+        }
+        autoreleasepool(|_| {
+            // SAFETY: `architecture` takes no arguments and returns an
+            // object. The header declares it nonnull, but the simulator's
+            // `MTLSimDevice` returns nil, so the result is read as optional.
+            let architecture: Option<Retained<MTLArchitecture>> =
+                unsafe { msg_send![device, architecture] };
+            match architecture.map(|architecture| architecture.name().to_string()) {
+                Some(name) if !name.is_empty() && !name.starts_with("air") => Self::Named(name),
+                _ => Self::Virtual,
+            }
+        })
+    }
 }
 
 /// Maximum number of command buffers for `MTLCommandQueue`s that we create.
@@ -1374,6 +1395,7 @@ impl super::CapabilitiesQuery {
                 && (metal3
                     || device.supportsFamily(MTLGPUFamily::Mac2)
                     || device.supportsFamily(MTLGPUFamily::Apple2)),
+            gpu_architecture: super::GpuArchitecture::query(device),
         }
     }
 
@@ -1436,6 +1458,11 @@ impl super::CapabilitiesQuery {
         features.set(F::TEXTURE_COMPRESSION_ETC2, self.format_eac_etc);
 
         features.set(F::DEPTH_CLIP_CONTROL, self.supports_depth_clip_control);
+        features.set(
+            F::PIPELINE_CACHE,
+            available!(macos = 11.0, ios = 14.0, tvos = 14.0, visionos = 1.0)
+                && self.gpu_architecture.supports_binary_archives(),
+        );
         features.set(F::PRIMITIVE_INDEX, self.supports_shader_primitive_index);
 
         features.set(
@@ -1775,7 +1802,7 @@ impl super::CapabilitiesQuery {
         ]
     }
 
-    pub fn private_capabilities(&self) -> super::PrivateCapabilities {
+    pub fn into_private_capabilities(self) -> super::PrivateCapabilities {
         super::PrivateCapabilities {
             msl_version: self.msl_version,
             low_power: self.low_power,
@@ -1789,6 +1816,7 @@ impl super::CapabilitiesQuery {
             indirect_command_buffers_optimize: self.indirect_command_buffers_optimize,
             supports_debug_printf: self.supports_debug_printf,
             texture_component_swizzle: self.texture_component_swizzle,
+            gpu_architecture: self.gpu_architecture,
         }
     }
 

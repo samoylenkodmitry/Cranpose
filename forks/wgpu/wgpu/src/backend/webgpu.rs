@@ -2,6 +2,8 @@
 
 mod defined_non_null_js_value;
 mod ext_bindings;
+#[cfg(feature = "portable-wgsl")]
+mod portable_wgsl;
 #[allow(clippy::allow_attributes)]
 pub(crate) mod webgpu_sys;
 
@@ -72,27 +74,165 @@ impl fmt::Debug for ContextWebGpu {
 }
 
 fn error_from_js(js_error: js_sys::Object) -> crate::Error {
+    error_from_js_value(js_error.into())
+}
+
+/// A WebGPU error, or any other value a promise of the browser rejected
+/// with, such as the `GPUPipelineError` of `createRenderPipelineAsync`.
+fn error_from_js_value(value: JsValue) -> crate::Error {
     let source = Box::<dyn core::error::Error + Send + Sync>::from("<WebGPU Error>");
-    if let Some(js_error) = js_error.dyn_ref::<webgpu_sys::GpuValidationError>() {
+    if let Some(js_error) = value.dyn_ref::<webgpu_sys::GpuValidationError>() {
         crate::Error::Validation {
             source,
             description: js_error.message(),
         }
-    } else if let Some(js_error) = js_error.dyn_ref::<webgpu_sys::GpuInternalError>() {
+    } else if let Some(js_error) = value.dyn_ref::<webgpu_sys::GpuInternalError>() {
         crate::Error::Internal {
             source,
             description: js_error.message(),
         }
-    } else if js_error.has_type::<webgpu_sys::GpuOutOfMemoryError>() {
+    } else if value.has_type::<webgpu_sys::GpuOutOfMemoryError>() {
         crate::Error::OutOfMemory { source }
+    } else if let Some(js_error) = value.dyn_ref::<webgpu_sys::GpuError>() {
+        crate::Error::Internal {
+            source,
+            description: js_error.message(),
+        }
     } else {
-        let constructor = js_error
-            .constructor()
-            .name()
-            .as_string()
-            .unwrap_or_default();
-        let value = js_error.to_string().as_string().unwrap_or_default();
-        panic!("Unexpected error: constructor={constructor} value={value}");
+        crate::Error::Internal {
+            source,
+            description: format!("{value:?}"),
+        }
+    }
+}
+
+struct SubmitValidationSlot {
+    remaining: Cell<u8>,
+    error: RefCell<Option<crate::Error>>,
+    // Keeps the slot and its JS closures alive only while `remaining > 0`, so
+    // dropping `WebDevice` mid-flight neither leaks nor panics on settlement.
+    in_flight_keepalive: RefCell<Option<Rc<Self>>>,
+    callbacks: RefCell<
+        Option<(
+            Closure<dyn FnMut(wasm_bindgen::JsValue) -> Result<(), wasm_bindgen::JsError>>,
+            Closure<dyn FnMut(wasm_bindgen::JsValue) -> Result<(), wasm_bindgen::JsError>>,
+        )>,
+    >,
+}
+
+impl fmt::Debug for SubmitValidationSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SubmitValidationSlot")
+            .field("remaining", &self.remaining.get())
+            .finish()
+    }
+}
+
+impl SubmitValidationSlot {
+    fn new(slot_id: usize, on_done: Rc<dyn Fn(usize, Option<crate::Error>)>) -> Rc<Self> {
+        let slot = Rc::new(Self {
+            remaining: Cell::new(0),
+            error: RefCell::new(None),
+            in_flight_keepalive: RefCell::new(None),
+            callbacks: RefCell::new(None),
+        });
+        let weak_ok = Rc::downgrade(&slot);
+        let done_ok = Rc::clone(&on_done);
+        let on_fulfilled = Closure::new(move |value: wasm_bindgen::JsValue| {
+            let Some(slot) = weak_ok.upgrade() else {
+                return Ok(());
+            };
+            if !value.is_null() && !value.is_undefined() {
+                let mut err = slot.error.borrow_mut();
+                if err.is_none() {
+                    *err = Some(error_from_js_value(value));
+                }
+            }
+            slot.finish_one(slot_id, &*done_ok);
+            Ok(())
+        });
+        let weak_err = Rc::downgrade(&slot);
+        let on_rejected = Closure::new(move |value: wasm_bindgen::JsValue| {
+            let Some(slot) = weak_err.upgrade() else {
+                return Ok(());
+            };
+            {
+                let mut err = slot.error.borrow_mut();
+                if err.is_none() {
+                    *err = Some(error_from_js_value(value));
+                }
+            }
+            slot.finish_one(slot_id, &*on_done);
+            Ok(())
+        });
+        *slot.callbacks.borrow_mut() = Some((on_fulfilled, on_rejected));
+        slot
+    }
+
+    fn finish_one(&self, slot_id: usize, on_done: &dyn Fn(usize, Option<crate::Error>)) {
+        let remaining = self.remaining.get().saturating_sub(1);
+        self.remaining.set(remaining);
+        if remaining == 0 {
+            let error = self.error.borrow_mut().take();
+            let keepalive = self.in_flight_keepalive.borrow_mut().take();
+            on_done(slot_id, error);
+            // Valid to drop a closure inside its own callback (see `register_then_closures`).
+            drop(keepalive);
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct WebSubmitValidationPool {
+    device: webgpu_sys::GpuDevice,
+    slots: Vec<Rc<SubmitValidationSlot>>,
+}
+
+impl WebSubmitValidationPool {
+    pub(crate) fn push_scopes(&self) {
+        self.device
+            .push_error_scope(webgpu_sys::GpuErrorFilter::Validation);
+        self.device
+            .push_error_scope(webgpu_sys::GpuErrorFilter::OutOfMemory);
+        self.device
+            .push_error_scope(webgpu_sys::GpuErrorFilter::Internal);
+    }
+
+    pub(crate) fn pop_scopes(&self, slot_id: usize) -> bool {
+        let p_internal = self.device.pop_error_scope();
+        let p_oom = self.device.pop_error_scope();
+        let p_validation = self.device.pop_error_scope();
+        let Some(slot) = self.slots.get(slot_id) else {
+            return false;
+        };
+        debug_assert_eq!(
+            slot.remaining.get(),
+            0,
+            "submit validation slot {slot_id} reused while still in flight"
+        );
+        slot.error.borrow_mut().take();
+        slot.remaining.set(3);
+        *slot.in_flight_keepalive.borrow_mut() = Some(Rc::clone(slot));
+        let callbacks = slot.callbacks.borrow();
+        let Some((on_fulfilled, on_rejected)) = callbacks.as_ref() else {
+            return false;
+        };
+        let _ = p_internal
+            .unchecked_ref::<Promise<JsValue>>()
+            .then_with_reject(on_fulfilled, on_rejected);
+        let _ = p_oom
+            .unchecked_ref::<Promise<JsValue>>()
+            .then_with_reject(on_fulfilled, on_rejected);
+        let _ = p_validation
+            .unchecked_ref::<Promise<JsValue>>()
+            .then_with_reject(on_fulfilled, on_rejected);
+        true
+    }
+
+    pub(crate) fn abort_scopes(&self) {
+        let _ = self.device.pop_error_scope();
+        let _ = self.device.pop_error_scope();
+        let _ = self.device.pop_error_scope();
     }
 }
 
@@ -1000,6 +1140,9 @@ fn future_request_device(
                 ident: crate::cmp::Identifier::create(),
             };
 
+            let is_webkit = browser_is_webkit();
+            let supports_transient_attachment = browser_supports_transient_attachment(is_webkit);
+
             (
                 WebDevice {
                     inner: device,
@@ -1008,6 +1151,12 @@ fn future_request_device(
                     uncaptured_error_listener: Rc::new(RefCell::new(None)),
                     cached_properties: Rc::new(CachedProperties::default()),
                     queue: queue.clone(),
+                    background_pipelines: Rc::default(),
+                    background_compiles: Rc::default(),
+                    supports_transient_attachment,
+                    serializes_background_compiles: is_webkit,
+                    #[cfg(feature = "portable-wgsl")]
+                    handle_lets: portable_wgsl::browser_has_handle_lets(),
                 }
                 .into(),
                 queue.into(),
@@ -1226,6 +1375,52 @@ struct CachedProperties {
     adapter_info: OnceCell<crate::AdapterInfo>,
 }
 
+fn browser_user_agent() -> Option<String> {
+    let global: Global = js_sys::global().unchecked_into();
+    if !global.window().is_undefined() {
+        global
+            .unchecked_into::<web_sys::Window>()
+            .navigator()
+            .user_agent()
+            .ok()
+    } else if !global.worker().is_undefined() {
+        global
+            .unchecked_into::<web_sys::WorkerGlobalScope>()
+            .navigator()
+            .user_agent()
+            .ok()
+    } else {
+        None
+    }
+}
+
+fn browser_is_webkit() -> bool {
+    let Some(agent) = browser_user_agent() else {
+        return false;
+    };
+    agent.contains("AppleWebKit")
+        && !agent.contains("Chrome")
+        && !agent.contains("Chromium")
+        && !agent.contains("Android")
+}
+
+fn browser_supports_transient_attachment(is_webkit: bool) -> bool {
+    if is_webkit {
+        // WebKit WebGPU crashes its GPU process (`kIOGPUCommandBufferCallbackErrorInvalidResource`)
+        // when a `TRANSIENT_ATTACHMENT` texture is referenced across a multi-command-buffer
+        // `queue.submit` batch.
+        return false;
+    }
+    let Ok(usage) = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("GPUTextureUsage"))
+    else {
+        return false;
+    };
+    js_sys::Reflect::get(&usage, &JsValue::from_str("TRANSIENT_ATTACHMENT"))
+        .ok()
+        .and_then(|value| value.as_f64())
+        .is_some_and(|value| value as u32 == wgt::TextureUsages::TRANSIENT_ATTACHMENT.bits())
+}
+
 #[derive(Debug, Clone)]
 pub struct WebAdapter {
     pub(crate) inner: webgpu_sys::GpuAdapter,
@@ -1249,6 +1444,22 @@ pub struct WebDevice {
     cached_properties: Rc<CachedProperties>,
     /// The default queue associated with this device.
     queue: WebQueue,
+    /// The pipelines compiling in the background that no taking has taken,
+    /// while background compiles are on, or `None` while they are off.
+    background_pipelines: Rc<RefCell<Option<Vec<BackgroundPipeline>>>>,
+    /// The pipelines compiling in the background that have neither compiled
+    /// nor failed yet, taken or not.
+    background_compiles: Rc<Cell<u32>>,
+    /// Whether `GPUTextureUsage.TRANSIENT_ATTACHMENT` is safe to pass on this
+    /// browser.
+    supports_transient_attachment: bool,
+    /// Whether this browser serializes `createRenderPipelineAsync` on its GPU
+    /// process queue (WebKit / Safari).
+    serializes_background_compiles: bool,
+    /// The browser's WGSL compiler accepts a `let` that names a texture or a
+    /// sampler (the `texture_and_sampler_let` language feature).
+    #[cfg(feature = "portable-wgsl")]
+    handle_lets: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1427,9 +1638,38 @@ pub struct WebPipelineLayout {
 
 #[derive(Debug, Clone)]
 pub struct WebRenderPipeline {
-    pub(crate) inner: webgpu_sys::GpuRenderPipeline,
+    /// Empty for a pipeline compiling in the background until it compiled.
+    pub(crate) inner: Rc<OnceCell<webgpu_sys::GpuRenderPipeline>>,
+    /// Whether background compilation has settled (either compiled or failed).
+    settled: Rc<Cell<bool>>,
+    /// Whether a pass left out a draw while the pipeline compiled in the
+    /// background.
+    left_out: Rc<Cell<bool>>,
     /// Unique identifier for this RenderPipeline.
     ident: crate::cmp::Identifier,
+}
+
+impl WebRenderPipeline {
+    pub(crate) fn is_ready(&self) -> bool {
+        self.inner.get().is_some()
+    }
+
+    pub(crate) fn await_ready(&self) -> bool {
+        if self.settled.get() || self.inner.get().is_some() {
+            return true;
+        }
+        self.left_out.set(true);
+        false
+    }
+}
+
+/// A pipeline compiling in the background: the promise that settles once it
+/// compiled or failed, and whether it has.
+#[derive(Debug)]
+struct BackgroundPipeline {
+    compiling: Promise,
+    settled: Rc<Cell<bool>>,
+    left_out: Rc<Cell<bool>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1468,6 +1708,8 @@ pub struct WebComputePassEncoder {
 #[derive(Debug)]
 pub struct WebRenderPassEncoder {
     pub(crate) inner: webgpu_sys::GpuRenderPassEncoder,
+    /// Draws left out while its pipeline compiles in the background.
+    draws: PipelineDraws,
     /// Unique identifier for this RenderPassEncoder.
     ident: crate::cmp::Identifier,
 }
@@ -1488,6 +1730,8 @@ pub struct WebCommandBuffer {
 #[derive(Debug, Clone)]
 pub struct WebRenderBundleEncoder {
     pub(crate) inner: webgpu_sys::GpuRenderBundleEncoder,
+    /// Draws left out, as a render pass leaves them out.
+    draws: PipelineDraws,
     /// Unique identifier for this RenderBundleEncoder.
     ident: crate::cmp::Identifier,
 }
@@ -1918,7 +2162,128 @@ impl Drop for WebAdapter {
     }
 }
 
+/// Whether an encoder records the draws that follow its last pipeline.
+#[derive(Debug, Clone, Copy, Default)]
+struct PipelineDraws {
+    /// Its last pipeline still compiles in the background.
+    skipping: bool,
+}
+
+impl PipelineDraws {
+    /// The JS pipeline to set, or `None` when the draws that follow are
+    /// left out.
+    fn set<'a>(
+        &mut self,
+        pipeline: &'a dispatch::DispatchRenderPipeline,
+    ) -> Option<&'a webgpu_sys::GpuRenderPipeline> {
+        let pipeline = pipeline.as_webgpu();
+        let set = pipeline.inner.get();
+        self.skipping = set.is_none();
+        if self.skipping {
+            pipeline.left_out.set(true);
+        }
+        set
+    }
+}
+
 impl WebDevice {
+    /// See `Device::compiles_in_background`.
+    pub(crate) fn compiles_in_background(&self) -> bool {
+        self.background_compiles.get() > 0
+    }
+
+    /// See `Device::serializes_background_compiles`.
+    pub(crate) fn serializes_background_compiles(&self) -> bool {
+        self.serializes_background_compiles
+    }
+
+    /// See `Device::when_background_compiles_idle`.
+    pub(crate) fn when_background_compiles_idle(
+        &self,
+    ) -> Option<impl Future<Output = ()> + 'static> {
+        let background = self.background_pipelines.borrow();
+        let pending = background.as_ref()?;
+        let active = js_sys::Array::new();
+        for pipeline in pending {
+            if !pipeline.settled.get() {
+                active.push(&pipeline.compiling);
+            }
+        }
+        if active.length() == 0 {
+            return None;
+        }
+        let settled = wasm_bindgen_futures::JsFuture::from(Promise::all_settled(&active));
+        Some(async move {
+            let _ = settled.await;
+        })
+    }
+
+    /// Turns background compiles on: see `Device::compile_pipelines_in_background`.
+    pub(crate) fn compile_pipelines_in_background(&self) {
+        let mut pending = self.background_pipelines.borrow_mut();
+        if pending.is_none() {
+            *pending = Some(Vec::new());
+        }
+    }
+
+    /// Takes the pipelines compiling in the background whose draws a pass
+    /// left out: see `Device::take_background_pipelines`. One that compiled
+    /// before any draw needed it is let go.
+    pub(crate) fn take_background_pipelines(
+        &self,
+    ) -> Option<impl Future<Output = ()> + 'static> {
+        let mut background = self.background_pipelines.borrow_mut();
+        let pending = background.as_mut()?;
+        let taken = js_sys::Array::new();
+        pending.retain(|pipeline| {
+            if pipeline.left_out.get() {
+                taken.push(&pipeline.compiling);
+                return false;
+            }
+            !pipeline.settled.get()
+        });
+        if taken.length() == 0 {
+            return None;
+        }
+        let settled = wasm_bindgen_futures::JsFuture::from(Promise::all_settled(&taken));
+        Some(async move {
+            let _ = settled.await;
+        })
+    }
+
+    /// The future of `Device::deliver_background_pipelines`.
+    pub(crate) fn deliver_background_pipelines(
+        &self,
+    ) -> Option<impl Future<Output = ()> + 'static> {
+        let background = self.background_pipelines.borrow();
+        if background.as_ref()?.iter().all(|pipeline| pipeline.settled.get()) {
+            return None;
+        }
+        // Chrome's GPU process sends the pipelines it compiled before this
+        // call ahead of the call's answer, or with it.
+        let answered =
+            wasm_bindgen_futures::JsFuture::from(self.inner.queue().on_submitted_work_done());
+        Some(async move {
+            let _ = answered.await;
+        })
+    }
+
+    /// Creates an independent fixed-capacity pool of reusable WebGPU submit
+    /// error-scope watchers for one renderer on this device.
+    pub(crate) fn create_submit_validation_pool(
+        &self,
+        capacity: usize,
+        on_done: Rc<dyn Fn(usize, Option<crate::Error>)>,
+    ) -> WebSubmitValidationPool {
+        let slots = (0..capacity)
+            .map(|slot_id| SubmitValidationSlot::new(slot_id, Rc::clone(&on_done)))
+            .collect();
+        WebSubmitValidationPool {
+            device: self.inner.clone(),
+            slots,
+        }
+    }
+
     /// Wrap a foreign `webgpu_sys::GpuTexture` (e.g. from a canvas `getCurrentTexture()`) as a
     /// dispatch-level `WebTexture` without calling `device.createTexture(...)`.
     ///
@@ -2147,6 +2512,12 @@ impl dispatch::DeviceInterface for WebDevice {
             }
             #[cfg(feature = "wgsl")]
             crate::ShaderSource::Wgsl(ref code) => {
+                #[cfg(feature = "portable-wgsl")]
+                let rewritten = (!self.handle_lets)
+                    .then(|| portable_wgsl::without_handle_lets(code))
+                    .flatten();
+                #[cfg(feature = "portable-wgsl")]
+                let code: &str = rewritten.as_deref().unwrap_or(code);
                 let shader_module = webgpu_sys::GpuShaderModuleDescriptor::new(code);
                 Ok((
                     shader_module,
@@ -2575,10 +2946,37 @@ impl dispatch::DeviceInterface for WebDevice {
         let mapped_primitive = map_primitive_state(&desc.primitive);
         mapped_desc.set_primitive(&mapped_primitive);
 
-        let render_pipeline = self.inner.create_render_pipeline(&mapped_desc).unwrap();
+        // In the background the browser compiles the pipeline beside the
+        // others. The pipeline draws once it compiled.
+        let render_pipeline = Rc::new(OnceCell::new());
+        let settled = Rc::new(Cell::new(false));
+        let left_out = Rc::new(Cell::new(false));
+        if let Some(pending) = self.background_pipelines.borrow_mut().as_mut() {
+            let compiling = self.inner.create_render_pipeline_async(&mapped_desc);
+            let compiled = Rc::clone(&render_pipeline);
+            let settling = Rc::clone(&settled);
+            let compiles = Rc::clone(&self.background_compiles);
+            compiles.set(compiles.get() + 1);
+            pending.push(BackgroundPipeline {
+                compiling: wasm_bindgen_futures::future_to_promise(async move {
+                    let pipeline = wasm_bindgen_futures::JsFuture::from(compiling).await;
+                    settling.set(true);
+                    compiles.set(compiles.get() - 1);
+                    let _ = compiled.set(pipeline?.unchecked_into());
+                    Ok(JsValue::UNDEFINED)
+                }),
+                settled: Rc::clone(&settled),
+                left_out: Rc::clone(&left_out),
+            });
+        } else {
+            let _ = render_pipeline.set(self.inner.create_render_pipeline(&mapped_desc).unwrap());
+            settled.set(true);
+        }
 
         WebRenderPipeline {
             inner: render_pipeline,
+            settled,
+            left_out,
             ident: crate::cmp::Identifier::create(),
         }
         .into()
@@ -2656,10 +3054,16 @@ impl dispatch::DeviceInterface for WebDevice {
     }
 
     fn create_texture(&self, desc: &crate::TextureDescriptor<'_>) -> dispatch::DispatchTexture {
+        let usage = if self.supports_transient_attachment {
+            desc.usage
+        } else {
+            desc.usage
+                .difference(wgt::TextureUsages::TRANSIENT_ATTACHMENT)
+        };
         let mapped_desc = webgpu_sys::GpuTextureDescriptor::new_with_gpu_extent_3d_dict(
             map_texture_format(desc.format),
             &map_extent_3d(desc.size),
-            desc.usage.bits(),
+            usage.bits(),
         );
         if let Some(label) = desc.label {
             mapped_desc.set_label(label);
@@ -2819,6 +3223,7 @@ impl dispatch::DeviceInterface for WebDevice {
 
         WebRenderBundleEncoder {
             inner: render_bundle_encoder,
+            draws: PipelineDraws::default(),
             ident: crate::cmp::Identifier::create(),
         }
         .into()
@@ -3358,7 +3763,11 @@ impl Drop for WebPipelineLayout {
 
 impl dispatch::RenderPipelineInterface for WebRenderPipeline {
     fn get_bind_group_layout(&self, index: u32) -> dispatch::DispatchBindGroupLayout {
-        let bind_group_layout = self.inner.get_bind_group_layout(index);
+        let bind_group_layout = self
+            .inner
+            .get()
+            .expect("a pipeline that has not compiled has no bind group layouts")
+            .get_bind_group_layout(index);
 
         WebBindGroupLayout {
             inner: bind_group_layout,
@@ -3629,6 +4038,7 @@ impl dispatch::CommandEncoderInterface for WebCommandEncoder {
 
         WebRenderPassEncoder {
             inner: render_pass,
+            draws: PipelineDraws::default(),
             ident: crate::cmp::Identifier::create(),
         }
         .into()
@@ -3866,9 +4276,9 @@ impl Drop for WebComputePassEncoder {
 
 impl dispatch::RenderPassInterface for WebRenderPassEncoder {
     fn set_pipeline(&mut self, pipeline: &dispatch::DispatchRenderPipeline) {
-        let pipeline = &pipeline.as_webgpu().inner;
-
-        self.inner.set_pipeline(pipeline);
+        if let Some(pipeline) = self.draws.set(pipeline) {
+            self.inner.set_pipeline(pipeline);
+        }
     }
 
     fn set_bind_group(
@@ -3967,6 +4377,9 @@ impl dispatch::RenderPassInterface for WebRenderPassEncoder {
     }
 
     fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
+        if self.draws.skipping {
+            return;
+        }
         self.inner
             .draw_with_instance_count_and_first_vertex_and_first_instance(
                 vertices.end - vertices.start,
@@ -3977,6 +4390,9 @@ impl dispatch::RenderPassInterface for WebRenderPassEncoder {
     }
 
     fn draw_indexed(&mut self, indices: Range<u32>, base_vertex: i32, instances: Range<u32>) {
+        if self.draws.skipping {
+            return;
+        }
         self.inner
             .draw_indexed_with_instance_count_and_first_index_and_base_vertex_and_first_instance(
                 indices.end - indices.start,
@@ -3996,6 +4412,9 @@ impl dispatch::RenderPassInterface for WebRenderPassEncoder {
         indirect_buffer: &dispatch::DispatchBuffer,
         indirect_offset: crate::BufferAddress,
     ) {
+        if self.draws.skipping {
+            return;
+        }
         let buffer = indirect_buffer.as_webgpu();
         self.inner
             .draw_indirect_with_f64(&buffer.inner, indirect_offset as f64);
@@ -4006,6 +4425,9 @@ impl dispatch::RenderPassInterface for WebRenderPassEncoder {
         indirect_buffer: &dispatch::DispatchBuffer,
         indirect_offset: crate::BufferAddress,
     ) {
+        if self.draws.skipping {
+            return;
+        }
         let buffer = indirect_buffer.as_webgpu();
         self.inner
             .draw_indexed_indirect_with_f64(&buffer.inner, indirect_offset as f64);
@@ -4025,6 +4447,9 @@ impl dispatch::RenderPassInterface for WebRenderPassEncoder {
         indirect_offset: crate::BufferAddress,
         count: u32,
     ) {
+        if self.draws.skipping {
+            return;
+        }
         let buffer = indirect_buffer.as_webgpu();
 
         for i in 0..count {
@@ -4040,6 +4465,9 @@ impl dispatch::RenderPassInterface for WebRenderPassEncoder {
         indirect_offset: crate::BufferAddress,
         count: u32,
     ) {
+        if self.draws.skipping {
+            return;
+        }
         let buffer = indirect_buffer.as_webgpu();
 
         for i in 0..count {
@@ -4066,6 +4494,9 @@ impl dispatch::RenderPassInterface for WebRenderPassEncoder {
         _count_buffer_offset: crate::BufferAddress,
         _max_count: u32,
     ) {
+        if self.draws.skipping {
+            return;
+        }
         panic!(
             "MULTI_DRAW_INDIRECT_COUNT feature must be enabled to call multi_draw_indirect_count"
         )
@@ -4079,6 +4510,9 @@ impl dispatch::RenderPassInterface for WebRenderPassEncoder {
         _count_buffer_offset: crate::BufferAddress,
         _max_count: u32,
     ) {
+        if self.draws.skipping {
+            return;
+        }
         panic!("MULTI_DRAW_INDIRECT_COUNT feature must be enabled to call multi_draw_indexed_indirect_count")
     }
 
@@ -4199,8 +4633,9 @@ impl Drop for WebCommandBuffer {
 
 impl dispatch::RenderBundleEncoderInterface for WebRenderBundleEncoder {
     fn set_pipeline(&mut self, pipeline: &dispatch::DispatchRenderPipeline) {
-        let pipeline = &pipeline.as_webgpu().inner;
-        self.inner.set_pipeline(pipeline);
+        if let Some(pipeline) = self.draws.set(pipeline) {
+            self.inner.set_pipeline(pipeline);
+        }
     }
 
     fn set_bind_group(
@@ -4284,6 +4719,9 @@ impl dispatch::RenderBundleEncoderInterface for WebRenderBundleEncoder {
     }
 
     fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
+        if self.draws.skipping {
+            return;
+        }
         self.inner
             .draw_with_instance_count_and_first_vertex_and_first_instance(
                 vertices.end - vertices.start,
@@ -4294,6 +4732,9 @@ impl dispatch::RenderBundleEncoderInterface for WebRenderBundleEncoder {
     }
 
     fn draw_indexed(&mut self, indices: Range<u32>, base_vertex: i32, instances: Range<u32>) {
+        if self.draws.skipping {
+            return;
+        }
         self.inner
             .draw_indexed_with_instance_count_and_first_index_and_base_vertex_and_first_instance(
                 indices.end - indices.start,
@@ -4309,6 +4750,9 @@ impl dispatch::RenderBundleEncoderInterface for WebRenderBundleEncoder {
         indirect_buffer: &dispatch::DispatchBuffer,
         indirect_offset: crate::BufferAddress,
     ) {
+        if self.draws.skipping {
+            return;
+        }
         let buffer = indirect_buffer.as_webgpu();
         self.inner
             .draw_indirect_with_f64(&buffer.inner, indirect_offset as f64);
@@ -4319,6 +4763,9 @@ impl dispatch::RenderBundleEncoderInterface for WebRenderBundleEncoder {
         indirect_buffer: &dispatch::DispatchBuffer,
         indirect_offset: crate::BufferAddress,
     ) {
+        if self.draws.skipping {
+            return;
+        }
         let buffer = indirect_buffer.as_webgpu();
         self.inner
             .draw_indexed_indirect_with_f64(&buffer.inner, indirect_offset as f64);
@@ -4528,8 +4975,12 @@ impl dispatch::SurfaceInterface for WebSurface {
                 wgt::CompositeAlphaMode::Opaque,
                 wgt::CompositeAlphaMode::PreMultiplied,
             ],
-            // Statically set to RENDER_ATTACHMENT for now. See https://gpuweb.github.io/gpuweb/#dom-gpucanvasconfiguration-usage
-            usages: wgt::TextureUsages::RENDER_ATTACHMENT,
+            // A canvas texture takes any of these usages:
+            // https://gpuweb.github.io/gpuweb/#dom-gpucanvasconfiguration-usage
+            usages: wgt::TextureUsages::RENDER_ATTACHMENT
+                | wgt::TextureUsages::COPY_SRC
+                | wgt::TextureUsages::COPY_DST
+                | wgt::TextureUsages::TEXTURE_BINDING,
         }
     }
 

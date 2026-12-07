@@ -239,6 +239,7 @@ impl Instance {
         } else {
             let surface = Arc::new(Surface {
                 presentation: Mutex::new(rank::SURFACE_PRESENTATION, None),
+                keep_images: AtomicBool::new(false),
                 surface_per_backend,
             });
 
@@ -306,6 +307,7 @@ impl Instance {
         } else {
             let surface = Arc::new(Surface {
                 presentation: Mutex::new(rank::SURFACE_PRESENTATION, None),
+                keep_images: AtomicBool::new(false),
                 surface_per_backend,
             });
 
@@ -344,6 +346,7 @@ impl Instance {
 
         let surface = Arc::new(Surface {
             presentation: Mutex::new(rank::SURFACE_PRESENTATION, None),
+            keep_images: AtomicBool::new(false),
             surface_per_backend: core::iter::once((Backend::Metal, raw_surface)).collect(),
         });
 
@@ -361,6 +364,7 @@ impl Instance {
 
         let surface = Arc::new(Surface {
             presentation: Mutex::new(rank::SURFACE_PRESENTATION, None),
+            keep_images: AtomicBool::new(false),
             surface_per_backend: core::iter::once((Backend::Dx12, surface)).collect(),
         });
 
@@ -767,6 +771,9 @@ impl InstanceBuilder {
 
 pub struct Surface {
     pub(crate) presentation: Mutex<Option<Presentation>>,
+    /// Whether an image acquired again holds what it presented, where the
+    /// backend keeps it (Cranpose fork; see `Global::surface_keep_presented_images`).
+    pub(crate) keep_images: AtomicBool,
     pub surface_per_backend: HashMap<Backend, Box<dyn hal::DynSurface>>,
 }
 
@@ -1013,6 +1020,7 @@ impl Surface {
                     | wgt::TextureFormatFeatureFlags::STORAGE_READ_WRITE,
             ),
             view_formats: hal_view_formats,
+            keep_presented: self.keep_images.load(Ordering::Acquire),
         };
 
         crate::device::surface_config::validate_surface_configuration(
@@ -1056,6 +1064,8 @@ impl Surface {
                         device: Arc::clone(device),
                         config: config.clone(),
                         acquired_texture: None,
+                        acquired_image: None,
+                        images: crate::present::PresentedImages::default(),
                     });
                     Ok(())
                 }

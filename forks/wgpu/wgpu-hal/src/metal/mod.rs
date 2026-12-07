@@ -30,6 +30,18 @@ mod library_from_metallib;
 mod surface;
 mod time;
 
+pub use device::{
+    clear_prebuilt_binary_archives, device_gpu_architecture, has_active_prebuilt_binary_archive,
+    prebuilt_binary_archive_stats, register_prebuilt_binary_archive_path,
+};
+
+/// Label marker on a Metal passthrough `ShaderModule` indicating that its
+/// pipelines were offline-compiled into a registered prebuilt
+/// `MTLBinaryArchive` (`metal-tt`). Only modules carrying this label consult
+/// prebuilt archives and update prebuilt hit/miss invalidation state, so
+/// non-archived AIR `.metallib` shaders never poison prebuilt archives.
+pub const PREBUILT_ARCHIVE_SHADER_LABEL: &str = "RuntimeShader Precompiled MetalLib (Archive)";
+
 use alloc::{
     string::{String, ToString as _},
     sync::Arc,
@@ -48,7 +60,8 @@ use objc2::{
 use objc2_foundation::{ns_string, NSString};
 use objc2_metal::{
     MTLAccelerationStructure, MTLAccelerationStructureCommandEncoder, MTLArgumentBuffersTier,
-    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandQueue, MTLComputeCommandEncoder,
+    MTLBinaryArchive, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandQueue,
+    MTLComputeCommandEncoder,
     MTLComputePipelineState, MTLCounterSampleBuffer, MTLCullMode, MTLDepthClipMode,
     MTLDepthStencilState, MTLDevice, MTLDrawable, MTLIndexType, MTLLanguageVersion, MTLLibrary,
     MTLPrimitiveType, MTLReadWriteTextureTier, MTLRenderCommandEncoder, MTLRenderPipelineState,
@@ -339,6 +352,7 @@ struct CapabilitiesQuery {
     indirect_command_buffers_optimize: bool,
     supports_debug_printf: bool,
     texture_component_swizzle: bool,
+    gpu_architecture: GpuArchitecture,
 }
 
 #[derive(Debug)]
@@ -358,6 +372,35 @@ struct PrivateCapabilities {
     indirect_command_buffers_optimize: bool,
     supports_debug_printf: bool,
     texture_component_swizzle: bool,
+    gpu_architecture: GpuArchitecture,
+}
+
+#[derive(Debug)]
+enum GpuArchitecture {
+    // The OS or the device's class has no `architecture` property.
+    Unqueried,
+    // The device names no GPU: the iOS simulator's `MTLSimDevice` answers nil
+    // or an empty name, and the paravirtual GPU of a macOS virtual machine
+    // answers an AIR target such as `air64_v27`.
+    Virtual,
+    Named(String),
+}
+
+impl GpuArchitecture {
+    fn name(&self) -> Option<&str> {
+        match self {
+            Self::Named(name) => Some(name),
+            Self::Unqueried | Self::Virtual => None,
+        }
+    }
+
+    // On the simulator Metal fails an assertion in `MTLLoader` when it
+    // serializes a binary archive. On the paravirtual GPU it traps in
+    // `VariantEntry::insertVariant` when it adds a pipeline to an archive
+    // loaded from disk.
+    fn supports_binary_archives(&self) -> bool {
+        !matches!(self, Self::Virtual)
+    }
 }
 
 #[derive(Debug)]
@@ -425,17 +468,17 @@ static_assertions::assert_impl_all!(AdapterShared: Send, Sync);
 impl AdapterShared {
     fn new(
         device: Retained<ProtocolObject<dyn MTLDevice>>,
-        capabilities_query: &CapabilitiesQuery,
+        capabilities_query: CapabilitiesQuery,
         instance_flags: wgt::InstanceFlags,
     ) -> Self {
-        let mut private_caps = capabilities_query.private_capabilities();
+        let private_texture_format_caps = capabilities_query.private_texture_format_capabilities();
+        let mut private_caps = capabilities_query.into_private_capabilities();
         // Firefox and Deno set `STRICT_WEBGPU_COMPLIANCE`; for them the ICB
         // lowering does no work at all, not even at device creation.
         if instance_flags.contains(wgt::InstanceFlags::STRICT_WEBGPU_COMPLIANCE) {
             private_caps.indirect_command_buffers_rendering = false;
             private_caps.indirect_command_buffers_mesh = false;
         }
-        let private_texture_format_caps = capabilities_query.private_texture_format_capabilities();
         log::debug!("{private_caps:#?}");
         log::debug!("{private_texture_format_caps:#?}");
 
@@ -469,9 +512,9 @@ impl AdapterShared {
         autoreleasepool(|_| {
             let name = device.name().to_string();
             let capabilities_query = CapabilitiesQuery::new(&device);
-            let shared = AdapterShared::new(device, &capabilities_query, instance_flags);
             let capabilities = capabilities_query.capabilities(instance_flags);
             let features = capabilities_query.features(&capabilities);
+            let shared = AdapterShared::new(device, capabilities_query, instance_flags);
             crate::ExposedAdapter {
                 info: wgt::AdapterInfo {
                     name,
@@ -692,6 +735,7 @@ pub struct Surface {
     /// Whether the hosting window has been visible at some point, see `acquire_texture`.
     #[cfg(target_os = "macos")]
     has_been_visible: atomic::AtomicBool,
+    drawable_ids: Mutex<surface::DrawableIds>,
 }
 
 unsafe impl Send for Surface {}
@@ -704,9 +748,18 @@ pub struct SurfaceTexture {
     // window resizing.
     drawable: Retained<ProtocolObject<dyn MTLDrawable>>,
     present_with_transaction: bool,
+    /// Per-instance monotonic ID of a live, non-volatile drawable texture.
+    /// `IOSurfaceGetID` is reused by macOS/iOS when CoreAnimation drops and
+    /// recreates back-buffers (`removeBackBuffers`), so object lifetime and
+    /// purgeable state are checked instead.
+    image_id: Option<u64>,
 }
 
-impl crate::DynSurfaceTexture for SurfaceTexture {}
+impl crate::DynSurfaceTexture for SurfaceTexture {
+    fn image_id(&self) -> Option<u64> {
+        self.image_id
+    }
+}
 
 impl core::borrow::Borrow<Texture> for SurfaceTexture {
     fn borrow(&self) -> &Texture {
@@ -1190,6 +1243,7 @@ pub enum ShaderModuleSource {
 pub struct PassthroughShader {
     pub library: Retained<ProtocolObject<dyn MTLLibrary>>,
     pub num_workgroups: HashMap<String, (u32, u32, u32)>,
+    pub expects_prebuilt_archive: bool,
 }
 
 #[cfg(send_sync)]
@@ -1466,10 +1520,143 @@ impl crate::DynCommandBuffer for CommandBuffer {}
 unsafe impl Send for CommandBuffer {}
 unsafe impl Sync for CommandBuffer {}
 
-#[derive(Debug)]
-pub struct PipelineCache;
+struct BackingArchive {
+    path: std::path::PathBuf,
+    // Keeps the inode open across OS temp-dir eviction for clean reads and
+    // dirty `serializeToURL:error:` calls, without holding archive bytes in RAM.
+    file: std::fs::File,
+}
+
+impl BackingArchive {
+    fn open(path: std::path::PathBuf) -> Option<Self> {
+        let file = std::fs::File::open(&path).ok()?;
+        Some(Self { path, file })
+    }
+
+    fn read_bytes(&mut self) -> Option<Vec<u8>> {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        self.file.seek(SeekFrom::Start(0)).ok()?;
+        let mut bytes = Vec::new();
+        self.file.read_to_end(&mut bytes).ok()?;
+        (!bytes.is_empty()).then_some(bytes)
+    }
+
+    fn restore_path_if_missing(&mut self) {
+        use std::io::{Seek as _, SeekFrom};
+        if self.path.exists() || self.file.seek(SeekFrom::Start(0)).is_err() {
+            return;
+        }
+        if let Ok(mut out) = std::fs::File::create(&self.path) {
+            if std::io::copy(&mut self.file, &mut out).is_err() {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+
+    fn remove(self) {
+        drop(self.file);
+        let _ = std::fs::remove_file(self.path);
+    }
+}
+
+struct BackingArchives {
+    // Original temp file passed to `MTLBinaryArchiveDescriptor::setUrl`. Kept
+    // open and untouched for the archive's lifetime so repeated dirty
+    // `serializeToURL:error:` calls can restore the exact URL Metal loaded.
+    source: Option<BackingArchive>,
+    // Latest temp file written by `serializeToURL:error:` for clean reads.
+    saved: Option<BackingArchive>,
+}
+
+impl BackingArchives {
+    fn new(source: Option<BackingArchive>) -> Self {
+        Self {
+            source,
+            saved: None,
+        }
+    }
+
+    fn read_bytes(&mut self) -> Option<Vec<u8>> {
+        if let Some(saved) = self.saved.as_mut() {
+            return saved.read_bytes();
+        }
+        self.source.as_mut()?.read_bytes()
+    }
+
+    fn restore_source_if_missing(&mut self) {
+        if let Some(source) = self.source.as_mut() {
+            source.restore_path_if_missing();
+        }
+    }
+
+    fn set_saved(&mut self, saved: BackingArchive) {
+        if let Some(old) = self.saved.replace(saved) {
+            old.remove();
+        }
+    }
+
+    fn remove_all(&mut self) {
+        if let Some(saved) = self.saved.take() {
+            saved.remove();
+        }
+        if let Some(source) = self.source.take() {
+            source.remove();
+        }
+    }
+}
+
+pub struct PipelineCache {
+    enabled: bool,
+    raw: OnceLock<Option<Retained<ProtocolObject<dyn MTLBinaryArchive>>>>,
+    prebuilt: Vec<Retained<ProtocolObject<dyn MTLBinaryArchive>>>,
+    lock: RwLock<()>,
+    dirty: atomic::AtomicBool,
+    backing_files: Mutex<BackingArchives>,
+}
+
+impl PipelineCache {
+    fn loaded_raw(&self) -> Option<&ProtocolObject<dyn MTLBinaryArchive>> {
+        self.raw.get().and_then(|opt| opt.as_deref())
+    }
+
+    fn writable_raw(
+        &self,
+        device: &ProtocolObject<dyn MTLDevice>,
+    ) -> Option<&ProtocolObject<dyn MTLBinaryArchive>> {
+        if !self.enabled {
+            return None;
+        }
+        self.raw
+            .get_or_init(|| {
+                let archive_desc = objc2_metal::MTLBinaryArchiveDescriptor::new();
+                device
+                    .newBinaryArchiveWithDescriptor_error(&archive_desc)
+                    .ok()
+            })
+            .as_deref()
+    }
+}
+
+impl Drop for PipelineCache {
+    fn drop(&mut self) {
+        self.prebuilt.clear();
+        let _ = self.raw.take();
+        self.backing_files.get_mut().remove_all();
+    }
+}
+
+impl fmt::Debug for PipelineCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PipelineCache")
+            .field("active", &self.loaded_raw().is_some())
+            .field("prebuilt_count", &self.prebuilt.len())
+            .finish()
+    }
+}
 
 impl crate::DynPipelineCache for PipelineCache {}
+unsafe impl Send for PipelineCache {}
+unsafe impl Sync for PipelineCache {}
 
 #[derive(Debug)]
 pub struct AccelerationStructure {
@@ -1493,3 +1680,7 @@ pub enum OsType {
     Tvos,
     VisionOs,
 }
+
+#[cfg(test)]
+#[path = "tests/pipeline_cache_tests.rs"]
+mod pipeline_cache_tests;

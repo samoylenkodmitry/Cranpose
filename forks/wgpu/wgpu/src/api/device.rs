@@ -11,6 +11,15 @@ use crate::util::Mutex;
 use crate::*;
 pub use wgt::error::*;
 
+/// Progress of reading pending GL program links.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProgramLinks {
+    /// Programs whose link finished since the previous read.
+    pub read: usize,
+    /// Programs still linking on background threads.
+    pub linking: usize,
+}
+
 /// Open connection to a graphics and/or compute device.
 ///
 /// Responsible for the creation of most rendering and compute resources.
@@ -227,6 +236,66 @@ impl Device {
     ) -> ShaderModule {
         let module = unsafe { self.inner.create_shader_module_passthrough(&desc) };
         ShaderModule { inner: module }
+    }
+
+    /// Reads the link of every program this GL `Device` built that no
+    /// submission has drawn with yet, and counts links finished since the
+    /// previous call. When the GL context supports
+    /// `KHR_parallel_shader_compile`, programs still linking on background
+    /// threads are left unread without blocking and counted in
+    /// [`ProgramLinks::linking`]. Returns empty counts on other backends.
+    pub fn read_program_links(&self) -> ProgramLinks {
+        #[cfg(wgpu_core)]
+        if let Some(device) = self.inner.as_core_opt() {
+            return device.read_program_links();
+        }
+        ProgramLinks::default()
+    }
+
+    /// Whether this GL `Device` supports non-blocking link completion checks
+    /// (`KHR_parallel_shader_compile`); `false` on other backends.
+    pub fn has_parallel_shader_compile(&self) -> bool {
+        #[cfg(wgpu_core)]
+        if let Some(device) = self.inner.as_core_opt() {
+            return device.has_parallel_shader_compile();
+        }
+        false
+    }
+
+    /// The maximum viewport width and height the backend accepts when it can
+    /// be smaller than [`Limits::max_texture_dimension_2d`]: GL's
+    /// `MAX_VIEWPORT_DIMS` on the GL/GLES/WebGL backend, `None` on other
+    /// backends.
+    pub fn max_viewport_dims(&self) -> Option<[u32; 2]> {
+        #[cfg(wgpu_core)]
+        {
+            self.inner
+                .as_core_opt()
+                .and_then(crate::backend::wgpu_core::CoreDevice::max_viewport_dims)
+        }
+        #[cfg(not(wgpu_core))]
+        {
+            None
+        }
+    }
+
+    /// Creates a shader module from GLSL ES templates, one per entry point,
+    /// on a WebGL device; `None` on a device of another backend.
+    ///
+    /// A pipeline's constants are defined as the templates' macros, and the
+    /// browser compiles the GLSL: no naga runs. The browser checks the GLSL,
+    /// so unlike [`Device::create_shader_module_passthrough`] this is safe.
+    #[cfg(webgl)]
+    #[must_use]
+    pub fn create_shader_module_glsl_templates(
+        &self,
+        label: Label<'_>,
+        templates: &'static [hal::GlslTemplate],
+    ) -> Option<ShaderModule> {
+        let device = self.inner.as_core_opt()?;
+        Some(ShaderModule {
+            inner: device.create_shader_module_glsl_templates(label, templates),
+        })
     }
 
     /// Creates an empty [`CommandEncoder`].
@@ -454,6 +523,110 @@ impl Device {
             .as_webgpu()
             .wrap_external_texture(texture, desc, drop_callback);
         Texture { inner }
+    }
+
+    /// Compiles every render pipeline this `Device` creates from now on in
+    /// the background, when it is on the WebGPU backend, and returns whether
+    /// it does. The browser compiles each through `createRenderPipelineAsync`,
+    /// beside the others; until it has, the draws that use the pipeline are
+    /// left out, and from then on they draw. Created one after another
+    /// instead, new pipelines hold the browser's GPU process, and every
+    /// frame of the page, until each compiled.
+    #[cfg(webgpu)]
+    pub fn compile_pipelines_in_background(&self) -> bool {
+        self.inner
+            .as_webgpu_opt()
+            .map(crate::backend::webgpu::WebDevice::compile_pipelines_in_background)
+            .is_some()
+    }
+
+    /// Whether a pipeline compiling in the background
+    /// ([`Self::compile_pipelines_in_background`]) has neither compiled nor
+    /// failed yet; `false` on every other backend. The browser compiles
+    /// several beside each other, on threads the page's frames need too.
+    pub fn compiles_in_background(&self) -> bool {
+        #[cfg(webgpu)]
+        if let Some(device) = self.inner.as_webgpu_opt() {
+            return device.compiles_in_background();
+        }
+        false
+    }
+
+    /// Whether this WebGPU browser serializes `createRenderPipelineAsync` on
+    /// its GPU process queue (WebKit / Safari), where queueing many pipelines
+    /// at once blocks frame presentation until all of them finish; `false`
+    /// elsewhere.
+    pub fn serializes_background_compiles(&self) -> bool {
+        #[cfg(webgpu)]
+        if let Some(device) = self.inner.as_webgpu_opt() {
+            return device.serializes_background_compiles();
+        }
+        false
+    }
+
+    /// Returns a future that resolves once every pipeline currently compiling
+    /// in the background has settled; `None` when none is in flight.
+    #[cfg(webgpu)]
+    pub fn when_background_compiles_idle(
+        &self,
+    ) -> Option<impl core::future::Future<Output = ()> + 'static> {
+        self.inner
+            .as_webgpu_opt()
+            .and_then(crate::backend::webgpu::WebDevice::when_background_compiles_idle)
+    }
+
+    /// Takes the pipelines compiling in the background whose draws a pass
+    /// left out since the last call, with a future that resolves once each
+    /// compiled or failed; `None` when no pass left one out. A frame that
+    /// left their draws out draws again then. A pipeline created ahead of
+    /// its first draw, which compiles before any pass needs it, is never
+    /// taken.
+    #[cfg(webgpu)]
+    pub fn take_background_pipelines(
+        &self,
+    ) -> Option<impl core::future::Future<Output = ()> + 'static> {
+        self.inner
+            .as_webgpu_opt()
+            .and_then(crate::backend::webgpu::WebDevice::take_background_pipelines)
+    }
+
+    /// Asks the browser for the render pipelines that compile in the
+    /// background ([`Self::compile_pipelines_in_background`]). Returns a
+    /// future that resolves once the page holds every one of them compiled
+    /// before the browser's GPU process answered; `None` when none
+    /// compiles. Chrome hands the page a compiled pipeline only after the
+    /// page sent its GPU process a call. A frame drawn right after a long
+    /// task finds pipelines compiled long before still compiling, unless
+    /// the page awaited this future first.
+    #[cfg(webgpu)]
+    pub fn deliver_background_pipelines(
+        &self,
+    ) -> Option<impl core::future::Future<Output = ()> + 'static> {
+        self.inner
+            .as_webgpu_opt()
+            .and_then(crate::backend::webgpu::WebDevice::deliver_background_pipelines)
+    }
+
+    /// Creates a fixed-capacity pool of reusable WebGPU submit error-scope
+    /// watchers bound to this device. Each renderer owns its own pool handle
+    /// so multiple renderers sharing one device never overwrite each other's
+    /// slot state or completion callbacks. Returns `Some` on BrowserWebGpu and
+    /// `None` on other backends.
+    pub fn create_submit_validation_pool(
+        &self,
+        capacity: usize,
+        on_done: impl Fn(usize, Option<crate::Error>) + 'static,
+    ) -> Option<SubmitValidationPool> {
+        #[cfg(webgpu)]
+        if let Some(device) = self.inner.as_webgpu_opt() {
+            return Some(SubmitValidationPool {
+                inner: device.create_submit_validation_pool(capacity, alloc::rc::Rc::new(on_done)),
+                _phantom: PhantomData,
+            });
+        }
+        #[cfg(not(webgpu))]
+        let _ = (capacity, on_done);
+        None
     }
 
     /// Returns the underlying [`webgpu::GpuDevice`] handle if this `Device`
@@ -1168,5 +1341,48 @@ impl fmt::Debug for ErrorScopeGuard {
             .field("index", index)
             .field("popped", popped)
             .finish()
+    }
+}
+
+/// Independent fixed-capacity pool of reusable BrowserWebGpu submit
+/// error-scope watchers returned by [`Device::create_submit_validation_pool`].
+///
+/// Each renderer holds its own pool so multiple renderers sharing one
+/// [`Device`] keep isolated callbacks and slot tracking.
+#[derive(Debug)]
+pub struct SubmitValidationPool {
+    #[cfg(webgpu)]
+    inner: crate::backend::WebSubmitValidationPool,
+    _phantom: PhantomData<*mut ()>,
+}
+
+static_assertions::assert_not_impl_any!(SubmitValidationPool: Send, Sync);
+
+impl SubmitValidationPool {
+    /// Pushes Validation, OutOfMemory, and Internal error scopes around a
+    /// WebGPU submission without allocating futures.
+    pub fn push_scopes(&self) {
+        #[cfg(webgpu)]
+        self.inner.push_scopes();
+    }
+
+    /// Pops the three WebGPU submit error scopes in LIFO order and binds them
+    /// to pre-allocated pool slot `slot_id`.
+    pub fn pop_scopes(&self, slot_id: usize) -> bool {
+        #[cfg(webgpu)]
+        {
+            self.inner.pop_scopes(slot_id)
+        }
+        #[cfg(not(webgpu))]
+        {
+            let _ = slot_id;
+            false
+        }
+    }
+
+    /// Pops the three WebGPU submit error scopes without binding a slot.
+    pub fn abort_scopes(&self) {
+        #[cfg(webgpu)]
+        self.inner.abort_scopes();
     }
 }

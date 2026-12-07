@@ -868,13 +868,19 @@ impl DxgiSurface {
         flags: DXGI_SWAP_CHAIN_FLAG,
     ) -> Result<IDXGISwapChain3, crate::SurfaceError> {
         let dxgi_instance = self.dxgi_instance();
-        let desc = dxgi::swapchain::swap_chain_descriptor(
+        let mut desc = dxgi::swapchain::swap_chain_descriptor(
             non_srgb_format,
             config.extent,
             buffer_count,
             dxgi::conv::map_acomposite_alpha_mode(config.composite_alpha_mode),
             flags,
         );
+        // A discarding swapchain leaves a buffer's contents undefined after
+        // its present; a sequential one keeps them for a frame that draws
+        // only what changed.
+        if config.keep_presented {
+            desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        }
 
         let swapchain1: IDXGISwapChain1 = match &self.target {
             SurfaceTarget::WndHandle(hwnd) => {

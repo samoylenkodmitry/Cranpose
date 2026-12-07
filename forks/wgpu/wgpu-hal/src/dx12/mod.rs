@@ -820,7 +820,13 @@ impl Texture {
 }
 
 impl crate::DynTexture for Texture {}
-impl crate::DynSurfaceTexture for Texture {}
+impl crate::DynSurfaceTexture for Texture {
+    /// A swapchain buffer is the same resource each time the swapchain hands
+    /// it out again, until the swapchain is configured anew.
+    fn image_id(&self) -> Option<u64> {
+        Some(self.resource.as_raw() as usize as u64)
+    }
+}
 
 impl core::borrow::Borrow<dyn crate::DynTexture> for Texture {
     fn borrow(&self) -> &dyn crate::DynTexture {
@@ -1179,13 +1185,19 @@ impl crate::Surface for Surface {
                 raw
             }
             None => {
-                let desc = auxil::dxgi::swapchain::swap_chain_descriptor(
+                let mut desc = auxil::dxgi::swapchain::swap_chain_descriptor(
                     non_srgb_format,
                     config.extent,
                     swap_chain_buffer,
                     auxil::dxgi::conv::map_acomposite_alpha_mode(config.composite_alpha_mode),
                     flags,
                 );
+                // A discarding swapchain leaves a buffer's contents undefined
+                // after its present; a sequential one keeps them for a frame
+                // that draws only what changed.
+                if config.keep_presented {
+                    desc.SwapEffect = Dxgi::DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+                }
                 let swap_chain1 = match self.target {
                     SurfaceTarget::Visual(_)
                     | SurfaceTarget::VisualFromWndHandle { .. }
@@ -1413,6 +1425,7 @@ impl crate::Surface for Surface {
         Ok(crate::AcquiredSurfaceTexture {
             texture,
             suboptimal: false,
+            images: u32::try_from(sc.resources.len()).unwrap_or(u32::MAX),
         })
     }
     unsafe fn discard_texture(&self, _texture: Texture) {

@@ -84,6 +84,7 @@ we don't bother with that combination.
 mod adapter;
 mod command;
 mod conv;
+mod debug_text;
 mod device;
 
 #[cfg(all(unix, native))]
@@ -99,12 +100,13 @@ pub use self::egl::{AdapterContext, AdapterContextLock, Instance, Surface};
 mod emscripten;
 
 mod fence;
+mod gl_state;
 mod queue;
 
 #[cfg(webgl)]
 mod web;
 #[cfg(webgl)]
-pub use self::web::{AdapterContext, Instance, Surface};
+pub use self::web::{ask_only_for_used_extensions, AdapterContext, Instance, Surface};
 
 #[cfg(all(windows, not(webgl), not(windows_angle)))]
 mod wgl;
@@ -116,7 +118,7 @@ pub use fence::Fence;
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use core::{fmt, ops::Range};
 use wgpu_sync::{
-    atomic::{AtomicU32, AtomicU8},
+    atomic::{AtomicU32, AtomicU8, AtomicUsize},
     Mutex,
 };
 
@@ -254,6 +256,8 @@ bitflags::bitflags! {
         /// Supports explicit DRM format modifiers via `EGL_EXT_image_dma_buf_import_modifiers`.
         #[cfg(all(unix, native))]
         const EGL_IMAGE_DMA_BUF_IMPORT_MODIFIERS = 1 << 22;
+        /// Supports non-blocking link completion checks via `COMPLETION_STATUS_KHR`.
+        const PARALLEL_SHADER_COMPILE = 1 << 23;
     }
 }
 
@@ -300,12 +304,28 @@ struct AdapterShared {
     shading_language_version: naga::back::glsl::Version,
     next_shader_id: AtomicU32,
     program_cache: Mutex<ProgramCache>,
+    /// Programs whose link no command read yet: while any, a submission
+    /// reads the links of the programs it uses before its commands.
+    unread_links: AtomicUsize,
+    /// Pending or recently finished links not yet reported to
+    /// `Device::read_program_links` (or cancelled on program deletion).
+    /// Checked as the single-load early return on every frame.
+    unreported_links: AtomicUsize,
+    /// Links completed outside `Device::read_program_links` (by
+    /// `render_pipeline_is_ready` or `Queue::submit`) and not yet reported to
+    /// the next `read_program_links` call. Accessed only under `context.lock()`.
+    completed_links: AtomicUsize,
     es: bool,
 
     /// Result of `gl.get_parameter_i32(glow::MAX_SAMPLES)`.
     /// Cached here so it doesn't need to be queried every time texture format capabilities are requested.
     /// (this has been shown to be a significant enough overhead)
     max_msaa_samples: i32,
+
+    /// Result of `gl.get_parameter_i32_slice(glow::MAX_VIEWPORT_DIMS, ...)`.
+    /// Cached once at adapter exposure so callers do not lock the GL context
+    /// again to read the viewport limit.
+    max_viewport_dims: [u32; 2],
 }
 
 impl fmt::Debug for AdapterShared {
@@ -320,8 +340,12 @@ impl fmt::Debug for AdapterShared {
             shading_language_version,
             next_shader_id,
             program_cache: _,
+            unread_links,
+            unreported_links,
+            completed_links,
             es,
             max_msaa_samples,
+            max_viewport_dims,
         } = self;
         f.debug_struct("AdapterShared")
             .field("private_caps", private_caps)
@@ -331,8 +355,12 @@ impl fmt::Debug for AdapterShared {
             .field("options", options)
             .field("shading_language_version", shading_language_version)
             .field("next_shader_id", next_shader_id)
+            .field("unread_links", unread_links)
+            .field("unreported_links", unreported_links)
+            .field("completed_links", completed_links)
             .field("es", es)
             .field("max_msaa_samples", max_msaa_samples)
+            .field("max_viewport_dims", max_viewport_dims)
             .finish_non_exhaustive()
     }
 }
@@ -379,6 +407,9 @@ pub struct Queue {
     temp_query_results: Mutex<Vec<u64>>,
     draw_buffer_count: AtomicU8,
     current_index_buffer: Mutex<Option<glow::Buffer>>,
+    /// The state each submitted command buffer's commands set, kept here so
+    /// its lists keep their storage from one command buffer to the next.
+    gl_state: Mutex<gl_state::GlState>,
 }
 
 impl Drop for Queue {
@@ -492,7 +523,18 @@ pub struct Texture {
 }
 
 impl crate::DynTexture for Texture {}
-impl crate::DynSurfaceTexture for Texture {}
+impl crate::DynSurfaceTexture for Texture {
+    /// A native GL surface draws every frame into its one texture or
+    /// renderbuffer, made at configure, and copies it to the window at
+    /// present. A web surface draws into its canvas's buffer, which the
+    /// browser hands back cleared.
+    fn image_id(&self) -> Option<u64> {
+        match self.inner {
+            TextureInner::DefaultRenderbuffer => None,
+            _ => Some(0),
+        }
+    }
+}
 
 impl core::borrow::Borrow<dyn crate::DynTexture> for Texture {
     fn borrow(&self) -> &dyn crate::DynTexture {
@@ -637,6 +679,7 @@ type ShaderId = u32;
 pub enum ShaderModuleSource {
     Naga(crate::NagaShader),
     Passthrough { source: String },
+    Templates(&'static [crate::GlslTemplate]),
 }
 
 #[derive(Debug)]
@@ -689,7 +732,6 @@ struct ImmediateDesc {
     location: glow::UniformLocation,
     ty: nt::glsl::GlslUniformType,
     offset: u32,
-    size_bytes: u32,
 }
 
 #[cfg(send_sync)]
@@ -705,9 +747,24 @@ type SamplerBindMap = [Option<u8>; MAX_TEXTURE_SLOTS];
 struct PipelineInner {
     program: glow::Program,
     sampler_map: SamplerBindMap,
+    clip_distance_count: u32,
+    /// The program's link, whose state the queue reads when a command
+    /// buffer first uses it (see [`PipelineInner::linked`]).
+    link: Mutex<ProgramLink>,
+}
+
+/// A program's link: pending until its first use, then what it tells.
+#[derive(Debug)]
+struct ProgramLink {
+    pending: Option<Box<device::PendingLink>>,
+    linked: Option<Arc<LinkedProgram>>,
+}
+
+/// What only the linked program tells: the uniforms its draws set.
+#[derive(Debug, Default)]
+struct LinkedProgram {
     first_instance_location: Option<glow::UniformLocation>,
     immediates_descs: ArrayVec<ImmediateDesc, MAX_IMMEDIATES_COMMANDS>,
-    clip_distance_count: u32,
 }
 
 #[cfg(send_sync)]
@@ -753,6 +810,7 @@ struct ProgramStage {
 struct ProgramCacheKey {
     stages: ArrayVec<ProgramStage, 3>,
     group_to_binding_to_slot: Box<[Option<Box<[u8]>>]>,
+    force_point_size: bool,
 }
 
 type ProgramCache = FastHashMap<ProgramCacheKey, Result<Arc<PipelineInner>, crate::PipelineError>>;
@@ -867,6 +925,96 @@ struct PrimitiveState {
 type InvalidatedAttachments = ArrayVec<u32, { crate::MAX_COLOR_ATTACHMENTS + 2 }>;
 
 #[derive(Debug)]
+struct ClearBufferOp {
+    dst: Buffer,
+    dst_target: BindTarget,
+    range: crate::MemoryRange,
+}
+
+#[derive(Debug)]
+struct BufferToBufferCopy {
+    src: Buffer,
+    src_target: BindTarget,
+    dst: Buffer,
+    dst_target: BindTarget,
+    copy: crate::BufferCopy,
+}
+
+#[cfg(webgl)]
+#[derive(Debug)]
+struct ExternalImageToTextureCopy {
+    src: wgt::CopyExternalImageSourceInfo,
+    dst: glow::Texture,
+    dst_target: BindTarget,
+    dst_format: wgt::TextureFormat,
+    dst_premultiplication: bool,
+    copy: crate::TextureCopy,
+}
+
+#[derive(Debug)]
+struct TextureToTextureCopy {
+    src: glow::Texture,
+    src_target: BindTarget,
+    dst: glow::Texture,
+    dst_target: BindTarget,
+    copy: crate::TextureCopy,
+}
+
+/// A copy between a texture and the default framebuffer: the web canvas a
+/// surface draws into (`web::Surface`).
+#[derive(Debug)]
+struct CanvasCopy {
+    texture: glow::Texture,
+    target: BindTarget,
+    copy: crate::TextureCopy,
+}
+
+#[derive(Debug)]
+struct BufferToTextureCopy {
+    src: Buffer,
+    #[allow(unused)]
+    src_target: BindTarget,
+    dst: glow::Texture,
+    dst_target: BindTarget,
+    dst_format: wgt::TextureFormat,
+    copy: crate::BufferTextureCopy,
+}
+
+#[derive(Debug)]
+struct TextureToBufferCopy {
+    src: glow::Texture,
+    src_target: BindTarget,
+    src_format: wgt::TextureFormat,
+    dst: Buffer,
+    #[allow(unused)]
+    dst_target: BindTarget,
+    copy: crate::BufferTextureCopy,
+}
+
+#[derive(Debug)]
+struct QueryResultsCopy {
+    query_range: Range<u32>,
+    dst: Buffer,
+    dst_target: BindTarget,
+    dst_offset: wgt::BufferAddress,
+}
+
+#[derive(Debug)]
+struct AttachmentBinding {
+    attachment: u32,
+    view: TextureView,
+    depth_slice: Option<u32>,
+    sample_count: u32,
+}
+
+#[derive(Debug)]
+struct AttachmentResolve {
+    attachment: u32,
+    dst: TextureView,
+    size: wgt::Extent3d,
+}
+
+#[derive(Debug)]
 enum Command {
     Draw {
         topology: u32,
@@ -874,7 +1022,6 @@ enum Command {
         vertex_count: u32,
         first_instance: u32,
         instance_count: u32,
-        first_instance_location: Option<glow::UniformLocation>,
     },
     DrawIndexed {
         topology: u32,
@@ -884,96 +1031,42 @@ enum Command {
         base_vertex: i32,
         first_instance: u32,
         instance_count: u32,
-        first_instance_location: Option<glow::UniformLocation>,
     },
     DrawIndirect {
         topology: u32,
         indirect_buf: glow::Buffer,
         indirect_offset: wgt::BufferAddress,
-        first_instance_location: Option<glow::UniformLocation>,
     },
     DrawIndexedIndirect {
         topology: u32,
         index_type: u32,
         indirect_buf: glow::Buffer,
         indirect_offset: wgt::BufferAddress,
-        first_instance_location: Option<glow::UniformLocation>,
     },
     Dispatch([u32; 3]),
     DispatchIndirect {
         indirect_buf: glow::Buffer,
         indirect_offset: wgt::BufferAddress,
     },
-    ClearBuffer {
-        dst: Buffer,
-        dst_target: BindTarget,
-        range: crate::MemoryRange,
-    },
-    CopyBufferToBuffer {
-        src: Buffer,
-        src_target: BindTarget,
-        dst: Buffer,
-        dst_target: BindTarget,
-        copy: crate::BufferCopy,
-    },
+    ClearBuffer(Box<ClearBufferOp>),
+    CopyBufferToBuffer(Box<BufferToBufferCopy>),
     #[cfg(webgl)]
-    CopyExternalImageToTexture {
-        src: wgt::CopyExternalImageSourceInfo,
-        dst: glow::Texture,
-        dst_target: BindTarget,
-        dst_format: wgt::TextureFormat,
-        dst_premultiplication: bool,
-        copy: crate::TextureCopy,
-    },
-    CopyTextureToTexture {
-        src: glow::Texture,
-        src_target: BindTarget,
-        dst: glow::Texture,
-        dst_target: BindTarget,
-        copy: crate::TextureCopy,
-    },
-    CopyBufferToTexture {
-        src: Buffer,
-        #[allow(unused)]
-        src_target: BindTarget,
-        dst: glow::Texture,
-        dst_target: BindTarget,
-        dst_format: wgt::TextureFormat,
-        copy: crate::BufferTextureCopy,
-    },
-    CopyTextureToBuffer {
-        src: glow::Texture,
-        src_target: BindTarget,
-        src_format: wgt::TextureFormat,
-        dst: Buffer,
-        #[allow(unused)]
-        dst_target: BindTarget,
-        copy: crate::BufferTextureCopy,
-    },
+    CopyExternalImageToTexture(Box<ExternalImageToTextureCopy>),
+    CopyTextureToTexture(Box<TextureToTextureCopy>),
+    CopyCanvasToTexture(Box<CanvasCopy>),
+    CopyTextureToCanvas(Box<CanvasCopy>),
+    CopyBufferToTexture(Box<BufferToTextureCopy>),
+    CopyTextureToBuffer(Box<TextureToBufferCopy>),
     SetIndexBuffer(glow::Buffer),
     BeginQuery(glow::Query, BindTarget),
     EndQuery(BindTarget),
     TimestampQuery(glow::Query),
-    CopyQueryResults {
-        query_range: Range<u32>,
-        dst: Buffer,
-        dst_target: BindTarget,
-        dst_offset: wgt::BufferAddress,
-    },
+    CopyQueryResults(Box<QueryResultsCopy>),
     ResetFramebuffer {
         is_default: bool,
     },
-    BindAttachment {
-        attachment: u32,
-        view: TextureView,
-        depth_slice: Option<u32>,
-        sample_count: u32,
-    },
-    ResolveAttachment {
-        attachment: u32,
-        dst: TextureView,
-        size: wgt::Extent3d,
-    },
+    BindAttachment(Box<AttachmentBinding>),
+    ResolveAttachment(Box<AttachmentResolve>),
     InvalidateAttachments(InvalidatedAttachments),
     SetDrawColorBuffers(u8),
     ClearColorF {
@@ -1023,7 +1116,7 @@ enum Command {
         buffer: BufferBinding,
         buffer_desc: VertexBufferDesc,
     },
-    SetProgram(glow::Program),
+    SetProgram(Arc<PipelineInner>),
     SetPrimitive(PrimitiveState),
     SetBlendConstant([f32; 4]),
     SetColorTarget {
@@ -1053,9 +1146,9 @@ enum Command {
     PushDebugGroup(Range<u32>),
     PopDebugGroup,
     SetImmediates {
-        uniform: ImmediateDesc,
-        /// Offset from the start of the `data_bytes`
-        offset: u32,
+        /// The whole immediate data block in `data_bytes`, as the encoder
+        /// last set it.
+        data: Range<u32>,
     },
     SetClipDistances {
         old_count: u32,
@@ -1065,7 +1158,8 @@ enum Command {
 
 #[derive(Default)]
 pub struct CommandBuffer {
-    label: Option<String>,
+    // A NUL follows the label's text: a driver may read it up to the NUL (see debug_text.rs)
+    label: Option<alloc::ffi::CString>,
     commands: Vec<Command>,
     data_bytes: Vec<u8>,
     queries: Vec<glow::Query>,

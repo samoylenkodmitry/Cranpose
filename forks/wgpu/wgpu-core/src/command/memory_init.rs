@@ -15,7 +15,7 @@ use crate::{
     FastHashMap,
 };
 
-use super::{clear_texture, BakedCommands, ClearError};
+use super::{clear_texture, BakedCommands, ClearError, ZeroBufferClear};
 
 /// Surface that was discarded by `StoreOp::Discard` of a preceding renderpass.
 /// Any read access to this surface needs to be preceded by a texture initialization.
@@ -186,13 +186,13 @@ impl CommandBufferTextureMemoryActions {
 // register_init_action and initializes them on the spot.
 //
 // Takes care of barriers as well!
-pub(crate) fn fixup_discarded_surfaces<InitIter: Iterator<Item = TextureSurfaceDiscard>>(
-    inits: InitIter,
+pub(crate) fn fixup_discarded_surfaces(
+    inits: impl IntoIterator<Item = TextureSurfaceDiscard>,
     encoder: &mut dyn hal::DynCommandEncoder,
     texture_tracker: &mut TextureTracker,
     device: &Device,
     snatch_guard: &SnatchGuard<'_>,
-) {
+) -> Result<(), DeviceError> {
     for init in inits {
         let (layer_range, depth_slice) = if init.texture.desc.dimension == wgt::TextureDimension::D3
         {
@@ -203,7 +203,7 @@ pub(crate) fn fixup_discarded_surfaces<InitIter: Iterator<Item = TextureSurfaceD
                 None,
             )
         };
-        clear_texture(
+        match clear_texture(
             &init.texture,
             TextureInitRange {
                 mip_range: init.mip_level..(init.mip_level + 1),
@@ -212,13 +212,17 @@ pub(crate) fn fixup_discarded_surfaces<InitIter: Iterator<Item = TextureSurfaceD
             depth_slice,
             encoder,
             texture_tracker,
-            &device.alignments,
-            device.zero_buffer.as_ref(),
+            device,
+            ZeroBufferClear::Deferred,
             snatch_guard,
-            device.instance_flags,
-        )
-        .unwrap();
+        ) {
+            Ok(()) => {}
+            // The zero buffer of a texture cleared by copies is made on first use.
+            Err(ClearError::Device(error)) => return Err(error),
+            Err(error) => panic!("{error}"),
+        }
     }
+    Ok(())
 }
 
 impl BakedCommands {
@@ -396,10 +400,9 @@ impl BakedCommands {
                     None,
                     self.encoder.raw.as_mut(),
                     &mut device_tracker.textures,
-                    &device.alignments,
-                    device.zero_buffer.as_ref(),
+                    device,
+                    ZeroBufferClear::Deferred,
                     snatch_guard,
-                    device.instance_flags,
                 );
 
                 // We panic on destroyed textures for symmetry with buffer
@@ -474,10 +477,9 @@ impl BakedCommands {
                 Some(discard.layer_or_depth_slice),
                 self.encoder.raw.as_mut(),
                 &mut device_tracker.textures,
-                &device.alignments,
-                device.zero_buffer.as_ref(),
+                device,
+                ZeroBufferClear::Deferred,
                 snatch_guard,
-                device.instance_flags,
             );
             // We panic on destroyed textures for symmetry with the main buffer
             // and initialization pass. It should not happen, but supposing it

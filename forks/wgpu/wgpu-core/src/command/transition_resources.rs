@@ -60,6 +60,7 @@ impl CommandEncoder {
     }
 }
 
+#[inline(never)]
 pub(crate) fn transition_resources(
     state: &mut EncodingState,
     buffer_transitions: Vec<wgt::BufferTransition<Arc<Buffer>>>,

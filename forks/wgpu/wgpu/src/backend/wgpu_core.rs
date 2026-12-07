@@ -286,6 +286,40 @@ impl CoreDevice {
     pub(crate) fn as_core(&self) -> Arc<wgc::device::Device> {
         self.wgpu_device.clone()
     }
+
+    /// Reads the links of the GL programs no submission read yet.
+    pub fn read_program_links(&self) -> crate::ProgramLinks {
+        let links = self.wgpu_device.read_program_links();
+        crate::ProgramLinks {
+            read: links.read,
+            linking: links.linking,
+        }
+    }
+
+    /// Whether the GL context supports non-blocking link completion checks.
+    pub fn has_parallel_shader_compile(&self) -> bool {
+        self.wgpu_device.has_parallel_shader_compile()
+    }
+
+    /// GL `MAX_VIEWPORT_DIMS` on the GL backend; `None` on other backends.
+    pub fn max_viewport_dims(&self) -> Option<[u32; 2]> {
+        self.wgpu_device.max_viewport_dims()
+    }
+
+    /// A module of GLSL templates on a WebGL device, which the browser checks.
+    #[cfg(webgl)]
+    pub fn create_shader_module_glsl_templates(
+        &self,
+        label: crate::Label<'_>,
+        templates: &'static [hal::GlslTemplate],
+    ) -> dispatch::DispatchShaderModule {
+        // SAFETY: on WebGL the browser checks the GLSL before it compiles.
+        let wgpu_shader_module = unsafe {
+            self.wgpu_device
+                .create_shader_module_glsl_templates(&label.map(Cow::Borrowed), templates)
+        };
+        CoreShaderModule { wgpu_shader_module }.into()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -575,6 +609,11 @@ impl CoreRenderPipeline {
     pub(crate) fn as_core(&self) -> Arc<wgc::pipeline::RenderPipeline> {
         self.wgpu_render_pipeline.clone()
     }
+
+    /// Whether this pipeline can draw without stalling on a background link.
+    pub fn is_ready(&self) -> bool {
+        self.wgpu_render_pipeline.is_ready()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -685,6 +724,7 @@ impl CoreTlas {
 pub struct CoreSurfaceOutputDetail {
     wgpu_surface: Arc<wgc::instance::Surface>,
     error_sink: ErrorSink,
+    image: Option<crate::SurfaceImage>,
 }
 
 impl fmt::Debug for CoreSurfaceOutputDetail {
@@ -3107,6 +3147,14 @@ impl dispatch::SurfaceInterface for CoreSurface {
         self.wgpu_surface.display_hdr_info(&adapter.wgpu_adapter)
     }
 
+    fn keep_presented_images(&self, keep: bool) {
+        self.wgpu_surface.keep_presented_images(keep);
+    }
+
+    fn forget_presented_images(&self) {
+        self.wgpu_surface.forget_presented_images();
+    }
+
     fn configure(&self, device: &dispatch::DispatchDevice, config: &crate::SurfaceConfiguration) {
         let device = device.as_core();
 
@@ -3134,17 +3182,26 @@ impl dispatch::SurfaceInterface for CoreSurface {
             ErrorSink::new()
         };
 
-        let output_detail = CoreSurfaceOutputDetail {
-            wgpu_surface: self.wgpu_surface.clone(),
-            error_sink,
-        }
-        .into();
+        let output_detail = move |image: Option<wgc::present::SurfaceImage>| {
+            CoreSurfaceOutputDetail {
+                wgpu_surface: self.wgpu_surface.clone(),
+                error_sink,
+                image: image.map(|image| crate::SurfaceImage {
+                    index: image.index,
+                    kept: image.kept,
+                    images: image.images,
+                }),
+            }
+            .into()
+        };
 
         match self.wgpu_surface.get_current_texture() {
             Ok(wgc::present::SurfaceOutput {
                 status,
                 texture: texture_id,
+                image,
             }) => {
+                let output_detail = output_detail(image);
                 let data = texture_id
                     .map(|wgpu_texture| CoreTexture { wgpu_texture })
                     .map(Into::into);
@@ -3152,6 +3209,7 @@ impl dispatch::SurfaceInterface for CoreSurface {
                 (data, status, output_detail)
             }
             Err(err) => {
+                let output_detail = output_detail(None);
                 let error_sink = self.configured_device.lock();
                 match error_sink.as_ref() {
                     Some(error_sink) => {
@@ -3182,6 +3240,10 @@ impl dispatch::SurfaceOutputDetailInterface for CoreSurfaceOutputDetail {
                 .error_sink
                 .handle_error_nolabel(err, "Surface::release_texture"),
         }
+    }
+
+    fn image(&self) -> Option<crate::SurfaceImage> {
+        self.image
     }
 }
 

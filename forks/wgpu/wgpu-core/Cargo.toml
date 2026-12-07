@@ -258,6 +258,9 @@ optional = true
 
 [lints.rust]
 missing_debug_implementations = "warn"
+# As a path dependency the fork is not lint-capped like a registry crate;
+# this expectation only holds in upstream's own lint configuration.
+unfulfilled_lint_expectations = "allow"
 
 [lints.rust.unexpected_cfgs]
 level = "warn"

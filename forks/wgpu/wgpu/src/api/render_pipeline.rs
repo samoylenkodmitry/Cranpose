@@ -29,6 +29,39 @@ impl RenderPipeline {
         BindGroupLayout { inner: layout }
     }
 
+    /// Whether draws with this pipeline can execute now without stalling:
+    /// `false` while the browser still compiles it in the background
+    /// ([`Device::compile_pipelines_in_background`]) or a parallel-compile GL
+    /// context is still linking its program; `true` otherwise.
+    pub fn is_ready(&self) -> bool {
+        #[cfg(webgpu)]
+        if let Some(pipeline) = self.inner.as_webgpu_opt() {
+            return pipeline.is_ready();
+        }
+        #[cfg(wgpu_core)]
+        if let Some(pipeline) = self.inner.as_core_opt() {
+            return pipeline.is_ready();
+        }
+        true
+    }
+
+    /// Like [`Self::is_ready`], and when this WebGPU pipeline is still
+    /// compiling in the background, marks it as awaited so
+    /// [`Device::take_background_pipelines`] reports its landing. Returns
+    /// `true` once the pipeline has settled (even if compilation failed) so
+    /// callers do not wait indefinitely.
+    pub fn await_ready(&self) -> bool {
+        #[cfg(webgpu)]
+        if let Some(pipeline) = self.inner.as_webgpu_opt() {
+            return pipeline.await_ready();
+        }
+        #[cfg(wgpu_core)]
+        if let Some(pipeline) = self.inner.as_core_opt() {
+            return pipeline.is_ready();
+        }
+        true
+    }
+
     #[cfg(custom)]
     /// Returns custom implementation of RenderPipeline (if custom backend and is internally T)
     pub fn as_custom<T: custom::RenderPipelineInterface>(&self) -> Option<&T> {

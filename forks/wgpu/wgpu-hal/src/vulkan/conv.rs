@@ -341,15 +341,24 @@ pub fn map_texture_usage(usage: wgt::TextureUses) -> vk::ImageUsageFlags {
     flags
 }
 
+/// The stages and access of `usage`. Until the device's texture stages
+/// widened, a shader reads or writes a texture in the fragment and compute
+/// stages only, not in the vertex stage. Widened, they are exactly upstream's:
+/// like upstream, which names no task or mesh stage in any barrier, this
+/// leaves experimental mesh shading's reads unsynchronized.
 pub fn map_texture_usage_to_barrier(
     usage: wgt::TextureUses,
     queue_flags: vk::QueueFlags,
     support_store_op_none: bool,
     features: wgt::Features,
+    texture_stages_widened: bool,
 ) -> (vk::PipelineStageFlags, vk::AccessFlags) {
     let mut stages = vk::PipelineStageFlags::empty();
     let mut access = vk::AccessFlags::empty();
-    let shader_stages = shader_stages(queue_flags, features);
+    let mut shader_stages = shader_stages(queue_flags, features);
+    if !texture_stages_widened {
+        shader_stages &= !vk::PipelineStageFlags::VERTEX_SHADER;
+    }
 
     if usage.contains(wgt::TextureUses::COPY_SRC) {
         stages |= vk::PipelineStageFlags::TRANSFER;
@@ -1318,6 +1327,7 @@ mod tests {
             vk::QueueFlags::GRAPHICS,
             false,
             wgt::Features::empty(),
+            true,
         );
         assert_eq!(
             stages,
@@ -1330,6 +1340,7 @@ mod tests {
             vk::QueueFlags::COMPUTE,
             false,
             wgt::Features::empty(),
+            true,
         );
         assert_eq!(stages, vk::PipelineStageFlags::COMPUTE_SHADER);
         assert_eq!(access, vk::AccessFlags::SHADER_READ);
@@ -1339,6 +1350,7 @@ mod tests {
             vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE,
             false,
             wgt::Features::empty(),
+            true,
         );
         assert_eq!(
             stages,
@@ -1356,6 +1368,7 @@ mod tests {
             vk::QueueFlags::empty(),
             false,
             wgt::Features::empty(),
+            true,
         );
 
         assert_eq!(

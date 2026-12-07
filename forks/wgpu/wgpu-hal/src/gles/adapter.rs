@@ -12,6 +12,9 @@ use crate::gles::ShaderClearProgram;
 const GL_UNMASKED_VENDOR_WEBGL: u32 = 0x9245;
 const GL_UNMASKED_RENDERER_WEBGL: u32 = 0x9246;
 
+// The fewest varying components GL 3.3 and GLES 3.0 allow a context to have.
+const MIN_VARYING_COMPONENTS: u32 = 60;
+
 impl super::Adapter {
     pub fn get_glsl_version(&self) -> naga::back::glsl::Version {
         self.shared.shading_language_version
@@ -755,6 +758,30 @@ impl super::Adapter {
             super::PrivateCapabilities::TEXTURE_FORMAT_NORM16_STORAGE,
             supports_16bit_norm_storage,
         );
+        let parallel_shader_compile = {
+            #[cfg(Emscripten)]
+            {
+                extensions.contains("KHR_parallel_shader_compile")
+                    && unsafe {
+                        super::emscripten::enable_extension(
+                            c"KHR_parallel_shader_compile".to_str().unwrap(),
+                        )
+                    }
+            }
+            #[cfg(webgl)]
+            {
+                extensions.contains("KHR_parallel_shader_compile")
+            }
+            #[cfg(native)]
+            {
+                extensions.contains("GL_KHR_parallel_shader_compile")
+                    || extensions.contains("GL_ARB_parallel_shader_compile")
+            }
+        };
+        private_caps.set(
+            super::PrivateCapabilities::PARALLEL_SHADER_COMPILE,
+            parallel_shader_compile,
+        );
 
         // GLSL ES 3.10+ / GLSL 4.30+ natively support coherent/volatile qualifiers
         // on storage buffers. These were introduced alongside storage buffer support.
@@ -878,12 +905,11 @@ impl super::Adapter {
                 // will make deprecated constants unavailable.
                 let max_varying_components =
                     unsafe { gl.get_parameter_i32(glow::MAX_VARYING_COMPONENTS) } as u32;
-                if max_varying_components == 0 {
-                    // default value for max_inter_stage_shader_variables
-                    15
-                } else {
-                    max_varying_components / 4
-                }
+                // Every GL 3.3 and GLES 3.0 context has at least 60 varying
+                // components. Brave adds noise to WebGL parameters against
+                // fingerprinting and reports less, such as 59, which the GPU
+                // under it does not have as a limit.
+                max_varying_components.max(MIN_VARYING_COMPONENTS) / 4
             },
             max_color_attachments,
             max_color_attachment_bytes_per_sample,
@@ -970,6 +996,16 @@ impl super::Adapter {
 
         let downlevel_defaults = wgt::DownlevelLimits {};
         let max_samples = unsafe { gl.get_parameter_i32(glow::MAX_SAMPLES) };
+        let mut raw_viewport_dims = [0i32; 2];
+        unsafe {
+            gl.get_parameter_i32_slice(glow::MAX_VIEWPORT_DIMS, &mut raw_viewport_dims);
+        }
+        let max_viewport_dims = raw_viewport_dims.map(|dim| {
+            u32::try_from(dim)
+                .ok()
+                .filter(|&dim| dim > 0)
+                .unwrap_or(max_texture_size)
+        });
 
         // Drop the GL guard so we can move the context into AdapterShared
         // ( on Wasm the gl handle is just a ref so we tell clippy to allow
@@ -999,9 +1035,13 @@ impl super::Adapter {
                     options: backend_options,
                     shading_language_version,
                     next_shader_id: Default::default(),
+                    unread_links: Default::default(),
+                    unreported_links: Default::default(),
+                    completed_links: Default::default(),
                     program_cache: Default::default(),
                     es: es_ver.is_some(),
                     max_msaa_samples: max_samples,
+                    max_viewport_dims,
                 }),
             },
             info: Self::make_info(vendor, renderer, version),
@@ -1178,6 +1218,7 @@ impl crate::Adapter for super::Adapter {
                 temp_query_results: Mutex::new(Vec::new()),
                 draw_buffer_count: AtomicU8::new(1),
                 current_index_buffer: Mutex::new(None),
+                gl_state: Mutex::new(Default::default()),
             },
         })
     }
@@ -1392,25 +1433,33 @@ impl crate::Adapter for super::Adapter {
                 format,
                 color_spaces: wgt::SurfaceColorSpaces::SRGB,
             };
-            let mut formats = vec![
-                format_caps(wgt::TextureFormat::Rgba8Unorm),
-                #[cfg(native)]
-                format_caps(wgt::TextureFormat::Bgra8Unorm),
-            ];
-            if surface.supports_srgb() {
-                formats.extend([
-                    format_caps(wgt::TextureFormat::Rgba8UnormSrgb),
+            // A web surface draws into its canvas's buffer, which holds
+            // `Rgba8Unorm` (see `web::Surface`).
+            #[cfg(webgl)]
+            let formats = vec![format_caps(wgt::TextureFormat::Rgba8Unorm)];
+            #[cfg(not(webgl))]
+            let formats = {
+                let mut formats = vec![
+                    format_caps(wgt::TextureFormat::Rgba8Unorm),
                     #[cfg(native)]
-                    format_caps(wgt::TextureFormat::Bgra8UnormSrgb),
-                ])
-            }
-            if self
-                .shared
-                .private_caps
-                .contains(super::PrivateCapabilities::COLOR_BUFFER_HALF_FLOAT)
-            {
-                formats.push(format_caps(wgt::TextureFormat::Rgba16Float))
-            }
+                    format_caps(wgt::TextureFormat::Bgra8Unorm),
+                ];
+                if surface.supports_srgb() {
+                    formats.extend([
+                        format_caps(wgt::TextureFormat::Rgba8UnormSrgb),
+                        #[cfg(native)]
+                        format_caps(wgt::TextureFormat::Bgra8UnormSrgb),
+                    ])
+                }
+                if self
+                    .shared
+                    .private_caps
+                    .contains(super::PrivateCapabilities::COLOR_BUFFER_HALF_FLOAT)
+                {
+                    formats.push(format_caps(wgt::TextureFormat::Rgba16Float))
+                }
+                formats
+            };
 
             Some(crate::SurfaceCapabilities {
                 formats,
@@ -1422,6 +1471,13 @@ impl crate::Adapter for super::Adapter {
                 composite_alpha_modes: vec![wgt::CompositeAlphaMode::Opaque], //TODO
                 maximum_frame_latency: 2..=2, //TODO, unused currently
                 current_extent: None,
+                // A WebGL surface's image is its canvas's buffer: it can be
+                // copied but not sampled.
+                #[cfg(webgl)]
+                usage: wgt::TextureUses::COLOR_TARGET
+                    | wgt::TextureUses::COPY_SRC
+                    | wgt::TextureUses::COPY_DST,
+                #[cfg(not(webgl))]
                 usage: wgt::TextureUses::COLOR_TARGET,
             })
         } else {

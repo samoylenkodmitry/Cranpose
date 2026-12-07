@@ -749,10 +749,9 @@ fn handle_texture_init(
                 depth_slice,
                 state.raw_encoder,
                 &mut state.tracker.textures,
-                &state.device.alignments,
-                state.device.zero_buffer.as_ref(),
+                state.device,
+                crate::command::ZeroBufferClear::Deferred,
                 state.snatch_guard,
-                state.device.instance_flags,
             )?;
         }
     }
@@ -1099,6 +1098,7 @@ impl super::CommandEncoder {
     }
 }
 
+#[inline(never)]
 pub(super) fn copy_buffer_to_buffer(
     state: &mut EncodingState,
     src_buffer: &Arc<Buffer>,
@@ -1246,7 +1246,7 @@ pub(super) fn copy_buffer_to_buffer(
     let barriers = src_barrier
         .into_iter()
         .chain(dst_barrier)
-        .collect::<Vec<_>>();
+        .collect::<ArrayVec<_, 2>>();
     unsafe {
         state.raw_encoder.transition_buffers(&barriers);
         state
@@ -1257,6 +1257,7 @@ pub(super) fn copy_buffer_to_buffer(
     Ok(())
 }
 
+#[inline(never)]
 pub(super) fn copy_buffer_to_texture(
     state: &mut EncodingState,
     source: &wgt::TexelCopyBufferInfo<Arc<Buffer>>,
@@ -1379,6 +1380,7 @@ pub(super) fn copy_buffer_to_texture(
     Ok(())
 }
 
+#[inline(never)]
 pub(super) fn copy_texture_to_buffer(
     state: &mut EncodingState,
     source: &TexelCopyTextureInfo,
@@ -1507,6 +1509,7 @@ pub(super) fn copy_texture_to_buffer(
     Ok(())
 }
 
+#[inline(never)]
 pub(super) fn copy_texture_to_texture(
     state: &mut EncodingState,
     source: &TexelCopyTextureInfo,

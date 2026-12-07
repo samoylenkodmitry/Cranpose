@@ -1,19 +1,104 @@
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use alloc::borrow::ToOwned as _;
 
 use objc2::{
     available,
-    rc::{autoreleasepool, Retained},
+    rc::{autoreleasepool, Retained, Weak},
     runtime::ProtocolObject,
     ClassType, Message,
 };
 use objc2_core_foundation::{CFString, CGSize};
 use objc2_core_graphics::CGColorSpace;
 use objc2_foundation::NSObjectProtocol;
-use objc2_metal::MTLTextureType;
+use objc2_metal::{MTLPurgeableState, MTLResource as _, MTLTexture, MTLTextureType};
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use wgpu_sync::{Lazy, Mutex, RwLock};
 
 use super::OsFeatures;
+
+const DRAWABLE_ID_SLOTS: usize = 8;
+
+static NEXT_DRAWABLE_IMAGE_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_drawable_image_id() -> u64 {
+    NEXT_DRAWABLE_IMAGE_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+struct TrackedDrawable {
+    texture: Weak<ProtocolObject<dyn MTLTexture>>,
+    id: u64,
+}
+
+impl core::fmt::Debug for TrackedDrawable {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TrackedDrawable")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Tracks live, non-volatile `CAMetalLayer` drawable textures with zeroing
+/// weak references and monotonic IDs so recreated back-buffers (which macOS
+/// and iOS can assign a previously freed `IOSurfaceID`) or purged textures
+/// never alias an earlier presented image.
+#[derive(Debug, Default)]
+pub(super) struct DrawableIds {
+    slots: [Option<TrackedDrawable>; DRAWABLE_ID_SLOTS],
+    next: usize,
+}
+
+impl DrawableIds {
+    fn clear(&mut self) {
+        self.slots = Default::default();
+        self.next = 0;
+    }
+
+    fn identify(&mut self, texture: &Retained<ProtocolObject<dyn MTLTexture>>, non_volatile: bool) -> u64 {
+        let mut free_slot = None;
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            match slot {
+                Some(tracked) => match tracked.texture.load() {
+                    Some(existing)
+                        if core::ptr::eq(Retained::as_ptr(&existing), Retained::as_ptr(texture)) =>
+                    {
+                        if non_volatile {
+                            return tracked.id;
+                        }
+                        *slot = None;
+                        return next_drawable_image_id();
+                    }
+                    Some(_) => {}
+                    None => {
+                        *slot = None;
+                        if free_slot.is_none() {
+                            free_slot = Some(index);
+                        }
+                    }
+                },
+                None => {
+                    if free_slot.is_none() {
+                        free_slot = Some(index);
+                    }
+                }
+            }
+        }
+
+        let id = next_drawable_image_id();
+        if non_volatile {
+            let slot = free_slot.unwrap_or_else(|| {
+                let slot = self.next;
+                self.next = (slot + 1) % DRAWABLE_ID_SLOTS;
+                slot
+            });
+            self.slots[slot] = Some(TrackedDrawable {
+                texture: Weak::from_retained(texture),
+                id,
+            });
+        }
+        id
+    }
+}
 
 /// Walks up from `start` to the `NSWindow` hosting this layer: the first ancestor
 /// layer with a delegate is the backing `NSView`, and we return its `window`.
@@ -40,6 +125,7 @@ impl super::Surface {
             extent: RwLock::new(wgt::Extent3d::default()),
             #[cfg(target_os = "macos")]
             has_been_visible: wgpu_sync::atomic::AtomicBool::new(false),
+            drawable_ids: Mutex::new(DrawableIds::default()),
         }
     }
 
@@ -352,11 +438,14 @@ impl crate::Surface for super::Surface {
             render_layer.setDisplaySyncEnabled(display_sync);
         }
 
+        self.drawable_ids.lock().clear();
+
         Ok(())
     }
 
     unsafe fn unconfigure(&self, _device: &super::Device) {
         *self.swapchain_format.write() = None;
+        self.drawable_ids.lock().clear();
     }
 
     unsafe fn acquire_texture(
@@ -405,6 +494,9 @@ impl crate::Surface for super::Surface {
 
         let swapchain_format = self.swapchain_format.read().unwrap();
         let extent = self.extent.read();
+        let non_volatile = texture.setPurgeableState(MTLPurgeableState::KeepCurrent)
+            == MTLPurgeableState::NonVolatile;
+        let image_id = Some(self.drawable_ids.lock().identify(&texture, non_volatile));
         let suf_texture = super::SurfaceTexture {
             texture: super::Texture {
                 raw: texture,
@@ -422,13 +514,19 @@ impl crate::Surface for super::Surface {
             },
             drawable: ProtocolObject::from_retained(drawable),
             present_with_transaction: render_layer.presentsWithTransaction(),
+            image_id,
         };
 
         Ok(crate::AcquiredSurfaceTexture {
             texture: suf_texture,
             suboptimal: false,
+            images: u32::try_from(render_layer.maximumDrawableCount()).unwrap_or(u32::MAX),
         })
     }
 
     unsafe fn discard_texture(&self, _texture: super::SurfaceTexture) {}
 }
+
+#[cfg(test)]
+#[path = "tests/surface_image_id_tests.rs"]
+mod tests;

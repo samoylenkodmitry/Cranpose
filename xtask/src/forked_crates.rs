@@ -10,6 +10,7 @@ pub(crate) const FORKED_CRATES: &[&str] = &[
     "cranpose-wgpu-core-deps-apple",
     "cranpose-wgpu-core-deps-emscripten",
     "cranpose-wgpu-core-deps-wasm",
-    "cranpose-wgpu-core-deps-windows-linux-android",
+    "cranpose-wgpu-core-deps-linux-android-bsd",
+    "cranpose-wgpu-core-deps-windows",
     "cranpose-wgpu-hal",
 ];

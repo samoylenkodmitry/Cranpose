@@ -63,7 +63,7 @@ use crate::{
 };
 
 use super::{
-    queue::Queue, DeviceDescriptor, DeviceError, DeviceLostClosure, UserClosures, ZERO_BUFFER_SIZE,
+    queue::Queue, DeviceDescriptor, DeviceError, DeviceLostClosure, UserClosures,
 };
 
 use wgpu_sync::atomic::AtomicU64;
@@ -235,7 +235,12 @@ impl DeferredBufferMapPendingClosures {
 /// stored behind mutexes.
 pub struct Device {
     pub(crate) queue: OnceCell<Weak<Queue>>,
-    pub(crate) zero_buffer: ManuallyDrop<Box<dyn hal::DynBuffer>>,
+    /// Lazily allocated 512 KiB zero buffer for texture clears and ray tracing.
+    /// Cleared on `PendingWrites` before the first submission that uses it,
+    /// avoiding the eager 512 KiB GPU allocation on devices that never clear
+    /// uninitialized non-renderable textures.
+    zero_buffer: OnceCell<Box<dyn hal::DynBuffer>>,
+    zero_buffer_needs_clear: AtomicBool,
     pub(crate) empty_bgl: ManuallyDrop<Box<dyn hal::DynBindGroupLayout>>,
     /// The `label` from the descriptor used to create the resource.
     label: String,
@@ -429,9 +434,7 @@ impl Drop for Device {
         api_log!("Device::drop {:?}", self as *const _);
         resource_log!("Drop {}", self.error_ident());
 
-        // SAFETY: We are in the Drop impl and we don't use self.zero_buffer anymore after this
-        // point.
-        let zero_buffer = unsafe { ManuallyDrop::take(&mut self.zero_buffer) };
+        let zero_buffer = self.zero_buffer.take();
         // SAFETY: We are in the Drop impl and we don't use self.empty_bgl anymore after this point.
         let empty_bgl = unsafe { ManuallyDrop::take(&mut self.empty_bgl) };
         // SAFETY: We are in the Drop impl and we don't use
@@ -447,7 +450,9 @@ impl Drop for Device {
             timestamp_normalizer.dispose(self.raw.as_ref());
         }
         unsafe {
-            self.raw.destroy_buffer(zero_buffer);
+            if let Some(zero_buffer) = zero_buffer {
+                self.raw.destroy_buffer(zero_buffer);
+            }
             self.raw.destroy_bind_group_layout(empty_bgl);
             self.raw
                 .destroy_buffer(default_external_texture_params_buffer);
@@ -477,6 +482,73 @@ impl Device {
 impl Device {
     pub(crate) fn raw(&self) -> &dyn hal::DynDevice {
         self.raw.as_ref()
+    }
+
+    pub(crate) fn has_zero_buffer(&self) -> bool {
+        self.zero_buffer.get().is_some()
+    }
+
+    pub(crate) fn zero_buffer(&self) -> Result<&dyn hal::DynBuffer, DeviceError> {
+        if let Some(buffer) = self.zero_buffer.get() {
+            return Ok(buffer.as_ref());
+        }
+        let rt_uses = if self
+            .features
+            .intersects(wgt::Features::EXPERIMENTAL_RAY_QUERY)
+        {
+            wgt::BufferUses::TOP_LEVEL_ACCELERATION_STRUCTURE_INPUT
+        } else {
+            wgt::BufferUses::empty()
+        };
+        let buffer = unsafe {
+            self.raw.create_buffer(&hal::BufferDescriptor {
+                label: hal_label(
+                    Some("(wgpu internal) zero init buffer"),
+                    self.instance_flags,
+                ),
+                size: super::ZERO_BUFFER_SIZE,
+                usage: wgt::BufferUses::COPY_SRC | wgt::BufferUses::COPY_DST | rt_uses,
+                memory_flags: hal::MemoryFlags::empty(),
+            })
+        }
+        .map_err(|e| self.handle_hal_error_with_nonfatal_oom(e))?;
+        if let Err(duplicate) = self.zero_buffer.set(buffer) {
+            unsafe { self.raw.destroy_buffer(duplicate) };
+        }
+        Ok(self
+            .zero_buffer
+            .get()
+            .expect("zero_buffer initialized")
+            .as_ref())
+    }
+
+    pub(crate) fn zero_buffer_pending_clear(&self) -> bool {
+        self.zero_buffer.get().is_some() && self.zero_buffer_needs_clear.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn clear_zero_buffer_on_encoder(&self, encoder: &mut dyn hal::DynCommandEncoder) {
+        if let Some(zero_buffer) = self.zero_buffer.get() {
+            if self.zero_buffer_needs_clear.swap(false, Ordering::AcqRel) {
+                let zero_buffer = zero_buffer.as_ref();
+                unsafe {
+                    encoder.transition_buffers(&[hal::BufferBarrier {
+                        buffer: zero_buffer,
+                        usage: hal::StateTransition {
+                            from: wgt::BufferUses::empty(),
+                            to: wgt::BufferUses::COPY_DST,
+                        },
+                    }]);
+                    encoder.clear_buffer(zero_buffer, 0..super::ZERO_BUFFER_SIZE);
+                    encoder.transition_buffers(&[hal::BufferBarrier {
+                        buffer: zero_buffer,
+                        usage: hal::StateTransition {
+                            from: wgt::BufferUses::COPY_DST,
+                            to: wgt::BufferUses::COPY_SRC,
+                        },
+                    }]);
+                }
+            }
+        }
     }
 
     pub fn require_features(&self, feature: wgt::Features) -> Result<(), MissingFeatures> {
@@ -598,27 +670,6 @@ impl Device {
 
         let command_allocator = command::CommandAllocator::new();
 
-        let rt_uses = if desc
-            .required_features
-            .intersects(wgt::Features::EXPERIMENTAL_RAY_QUERY)
-        {
-            wgt::BufferUses::TOP_LEVEL_ACCELERATION_STRUCTURE_INPUT
-        } else {
-            wgt::BufferUses::empty()
-        };
-
-        // Create zeroed buffer used for texture clears (and raytracing if required).
-        let zero_buffer = unsafe {
-            raw_device.create_buffer(&hal::BufferDescriptor {
-                label: hal_label(Some("(wgpu internal) zero init buffer"), instance_flags),
-                size: ZERO_BUFFER_SIZE,
-                usage: wgt::BufferUses::COPY_SRC | wgt::BufferUses::COPY_DST | rt_uses,
-                memory_flags: hal::MemoryFlags::empty(),
-            })
-        }
-        .map_err(DeviceError::from_hal)?
-        .0;
-        let zero_buffer = guard(zero_buffer, |buffer| unsafe { raw.destroy_buffer(buffer) });
 
         let empty_bgl = unsafe {
             raw_device.create_bind_group_layout(&hal::BindGroupLayoutDescriptor {
@@ -680,7 +731,6 @@ impl Device {
         // Error returns after we start consuming guards could bypass resource cleanup.
         #[deny(clippy::question_mark_used)]
         {
-            let zero_buffer = ScopeGuard::into_inner(zero_buffer);
             let empty_bgl = ScopeGuard::into_inner(empty_bgl);
             let default_external_texture_params_buffer =
                 ScopeGuard::into_inner(default_external_texture_params_buffer);
@@ -691,7 +741,8 @@ impl Device {
                 raw: raw_device,
                 adapter: adapter.clone(),
                 queue: OnceCell::new(),
-                zero_buffer: ManuallyDrop::new(zero_buffer),
+                zero_buffer: OnceCell::new(),
+                zero_buffer_needs_clear: AtomicBool::new(true),
                 empty_bgl: ManuallyDrop::new(empty_bgl),
                 default_external_texture_params_buffer: ManuallyDrop::new(
                     default_external_texture_params_buffer,
@@ -783,18 +834,17 @@ impl Device {
         let params_buffer = self.default_external_texture_params_buffer.as_ref();
         let queue = self.get_queue().unwrap();
         let mut pending_writes = queue.pending_writes.lock();
+        let encoder = pending_writes.activate();
 
         unsafe {
-            pending_writes
-                .command_encoder
-                .transition_buffers(&[hal::BufferBarrier {
-                    buffer: params_buffer,
-                    usage: hal::StateTransition {
-                        from: wgt::BufferUses::MAP_WRITE,
-                        to: wgt::BufferUses::COPY_DST,
-                    },
-                }]);
-            pending_writes.command_encoder.copy_buffer_to_buffer(
+            encoder.transition_buffers(&[hal::BufferBarrier {
+                buffer: params_buffer,
+                usage: hal::StateTransition {
+                    from: wgt::BufferUses::MAP_WRITE,
+                    to: wgt::BufferUses::COPY_DST,
+                },
+            }]);
+            encoder.copy_buffer_to_buffer(
                 staging_buffer.raw(),
                 params_buffer,
                 &[hal::BufferCopy {
@@ -803,17 +853,15 @@ impl Device {
                     size: staging_buffer.size,
                 }],
             );
-            pending_writes.consume(staging_buffer);
-            pending_writes
-                .command_encoder
-                .transition_buffers(&[hal::BufferBarrier {
-                    buffer: params_buffer,
-                    usage: hal::StateTransition {
-                        from: wgt::BufferUses::COPY_DST,
-                        to: wgt::BufferUses::UNIFORM,
-                    },
-                }]);
+            encoder.transition_buffers(&[hal::BufferBarrier {
+                buffer: params_buffer,
+                usage: hal::StateTransition {
+                    from: wgt::BufferUses::COPY_DST,
+                    to: wgt::BufferUses::UNIFORM,
+                },
+            }]);
         }
+        pending_writes.consume(staging_buffer);
 
         Ok(())
     }
@@ -2920,6 +2968,107 @@ impl Device {
         Ok(Arc::new(module))
     }
 
+    /// Reads the links of the GL programs no submission read yet.
+    /// See `hal::gles::Device::read_program_links`.
+    pub fn read_program_links(&self) -> hal::ProgramLinks {
+        #[cfg(gles)]
+        if let Some(device) = self.raw().as_any().downcast_ref::<hal::gles::Device>() {
+            return device.read_program_links();
+        }
+        hal::ProgramLinks::default()
+    }
+
+    /// Whether the GL context supports non-blocking link completion checks
+    /// (`KHR_parallel_shader_compile`).
+    pub fn has_parallel_shader_compile(&self) -> bool {
+        #[cfg(gles)]
+        if let Some(device) = self.raw().as_any().downcast_ref::<hal::gles::Device>() {
+            return device.has_parallel_shader_compile();
+        }
+        false
+    }
+
+    /// The GL `MAX_VIEWPORT_DIMS` `[width, height]` on the GL backend,
+    /// `None` on backends whose viewport limit is at least their 2D texture limit.
+    pub fn max_viewport_dims(&self) -> Option<[u32; 2]> {
+        #[cfg(gles)]
+        if let Some(device) = self.raw().as_any().downcast_ref::<hal::gles::Device>() {
+            return Some(device.max_viewport_dims());
+        }
+        None
+    }
+
+    /// A module of GLSL templates, one per entry point, for the GL backend.
+    ///
+    /// # Safety
+    ///
+    /// No naga checks the templates: a driver gets their GLSL as written.
+    /// On WebGL the browser checks it.
+    pub unsafe fn create_shader_module_glsl_templates(
+        self: &Arc<Self>,
+        label: &crate::Label<'_>,
+        templates: &'static [hal::GlslTemplate],
+    ) -> Arc<pipeline::ShaderModule> {
+        profiling::scope!("Device::create_shader_module_glsl_templates");
+        unsafe { self.create_shader_module_glsl_templates_inner(label, templates) }.unwrap_or_else(
+            |e| {
+                let shader = pipeline::ShaderModule::invalid(
+                    Arc::clone(self),
+                    label.to_string(),
+                    shader_module_error_into_compilation_info(&e),
+                );
+                self.handle_error(
+                    e,
+                    label.as_deref(),
+                    "Device::create_shader_module_glsl_templates",
+                );
+                shader
+            },
+        )
+    }
+
+    unsafe fn create_shader_module_glsl_templates_inner(
+        self: &Arc<Self>,
+        label: &crate::Label<'_>,
+        templates: &'static [hal::GlslTemplate],
+    ) -> Result<Arc<pipeline::ShaderModule>, pipeline::CreateShaderModuleError> {
+        self.check_is_valid()?;
+        if self.backend() != wgt::Backend::Gl {
+            return Err(pipeline::CreateShaderModuleError::NotCompiledForBackend);
+        }
+        let hal_desc = hal::ShaderModuleDescriptor {
+            label: label.to_hal(self.instance_flags),
+            runtime_checks: wgt::ShaderRuntimeChecks::unchecked(),
+        };
+        let raw = unsafe {
+            self.raw()
+                .create_shader_module(&hal_desc, hal::ShaderInput::GlslTemplates(templates))
+        }
+        .map_err(|error| match error {
+            hal::ShaderError::Device(error) => {
+                pipeline::CreateShaderModuleError::Device(self.handle_hal_error(error))
+            }
+            hal::ShaderError::Compilation(ref msg) => {
+                log::error!("Shader error: {msg}");
+                pipeline::CreateShaderModuleError::Generation
+            }
+        })?;
+        Ok(Arc::new(pipeline::ShaderModule {
+            state: ResourceState::Valid(pipeline::ShaderModuleState::Passthrough {
+                raw,
+                interface: PassthroughInterface {
+                    entry_point_names: templates
+                        .iter()
+                        .map(|template| template.entry_point.to_string())
+                        .collect(),
+                },
+            }),
+            device: self.clone(),
+            label: label.to_string(),
+            compilation_info: wgt::CompilationInfo::default(),
+        }))
+    }
+
     pub fn create_command_encoder(
         self: &Arc<Self>,
         desc: &wgt::CommandEncoderDescriptor<crate::Label>,
@@ -3669,6 +3818,7 @@ impl Device {
         Ok(tlas.try_raw(snatch_guard)?)
     }
 
+    #[inline(never)]
     fn create_external_texture_binding<'a>(
         &'a self,
         binding: u32,
@@ -5381,7 +5531,13 @@ impl Device {
                 flags |= pipeline::PipelineFlags::WRITES_STENCIL;
             }
         }
-        let shader_modules = {
+        // A Vulkan or Metal pipeline needs none of its shader modules once
+        // it is made. A module made from naga IR keeps that IR in memory.
+        // There the pipeline lets its modules go. The caller's handles
+        // alone keep them.
+        let shader_modules = if matches!(self.backend(), wgt::Backend::Vulkan | wgt::Backend::Metal) {
+            ArrayVec::new()
+        } else {
             let mut shader_modules = ArrayVec::new();
             match desc.vertex {
                 pipeline::RenderPipelineVertexProcessor::Vertex(vertex) => {

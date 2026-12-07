@@ -113,6 +113,19 @@ pub trait DynShaderModule: DynResource + fmt::Debug {}
 pub trait DynSurfaceTexture:
     DynResource + core::borrow::Borrow<dyn DynTexture> + fmt::Debug
 {
+    /// Which of the surface's presentable images this texture is: the same
+    /// value each time the surface hands that image out again, until it is
+    /// configured anew. `None` where the backend cannot tell its images
+    /// apart.
+    fn image_id(&self) -> Option<u64> {
+        None
+    }
+
+    /// Whether no submission has waited for this texture's acquisition yet,
+    /// on a backend whose presentation waits for one.
+    fn awaits_acquire(&self) -> bool {
+        false
+    }
 }
 pub trait DynTexture: DynResource + fmt::Debug {}
 pub trait DynTextureView: DynResource + fmt::Debug {}

@@ -74,33 +74,7 @@ impl Queue {
             }
         };
 
-        let mut pending_writes = PendingWrites::new(pending_encoder, instance_flags);
-
-        let zero_buffer = device.zero_buffer.as_ref();
-        pending_writes.activate();
-        unsafe {
-            pending_writes
-                .command_encoder
-                .transition_buffers(&[hal::BufferBarrier {
-                    buffer: zero_buffer,
-                    usage: hal::StateTransition {
-                        from: wgt::BufferUses::empty(),
-                        to: wgt::BufferUses::COPY_DST,
-                    },
-                }]);
-            pending_writes
-                .command_encoder
-                .clear_buffer(zero_buffer, 0..super::ZERO_BUFFER_SIZE);
-            pending_writes
-                .command_encoder
-                .transition_buffers(&[hal::BufferBarrier {
-                    buffer: zero_buffer,
-                    usage: hal::StateTransition {
-                        from: wgt::BufferUses::COPY_DST,
-                        to: wgt::BufferUses::COPY_SRC,
-                    },
-                }]);
-        }
+        let pending_writes = PendingWrites::new(pending_encoder, instance_flags);
 
         Ok(Queue {
             raw,
@@ -141,6 +115,10 @@ impl Queue {
                 .is_some_and(|mip| mip.check(0..1).is_some())
         };
 
+        if needs_clear {
+            crate::command::ensure_zero_buffer_for_texture(device, texture)?;
+        }
+
         let mut pending_writes = self.pending_writes.lock();
 
         if needs_clear {
@@ -157,10 +135,9 @@ impl Queue {
                 None,
                 encoder,
                 &mut trackers.textures,
-                &device.alignments,
-                device.zero_buffer.as_ref(),
+                &device,
+                crate::command::ZeroBufferClear::OnEncoder,
                 &submission.snatch_guard,
-                device.instance_flags,
             )
             .map_err(|e| match e {
                 ClearError::Device(e) => e,
@@ -170,35 +147,51 @@ impl Queue {
         }
 
         // Transition the texture to PRESENT in the device tracker.
-        // If it's already in PRESENT, this produces no barriers and we can skip the submission.
+        // Backends whose `transition_textures` is a no-op still update the
+        // tracker, without allocating a barrier list or committing an empty
+        // command buffer when no clear, acquire wait or texture write is due.
         //
         // This has to be after any clear_texture call because clear_texture modifies the tracker state internally.
         // Computing transitions afterward ensures they reflect the actual current state.
+        let needs_transition_barrier =
+            !matches!(device.backend(), wgt::Backend::Metal | wgt::Backend::Noop);
         let pending = {
             let mut trackers = device.trackers.lock();
-            let pending: Vec<track::PendingTransition<wgt::TextureUses>> = trackers
-                .textures
-                .set_single(
-                    texture,
-                    texture.full_range.clone(),
-                    wgt::TextureUses::PRESENT,
-                )
-                .collect();
-            pending
+            let transitions = trackers.textures.set_single(
+                texture,
+                texture.full_range.clone(),
+                wgt::TextureUses::PRESENT,
+            );
+            if needs_transition_barrier {
+                transitions.collect::<Vec<track::PendingTransition<wgt::TextureUses>>>()
+            } else {
+                drop(transitions);
+                Vec::new()
+            }
         };
 
-        if pending.is_empty() {
-            // This assert checks that we don't return here if we encoded a
-            // clear operation for the texture, which would be a problem since
-            // we haven't done anything yet to ensure it stays alive. If we
-            // cleared the texture, then we must have produced a barrier to put
-            // it in PRESENT state, so `pending` will not be empty.
+        // A kept image (see `Surface::keep_presented_images`) that no
+        // submission used is already in PRESENT, but a submission must still
+        // wait for its acquisition before it is presented.
+        let awaits_acquire = match texture.inner.get(&submission.snatch_guard).maybe_valid() {
+            Some(TextureInner::Surface { raw }) => raw.awaits_acquire(),
+            _ => false,
+        };
+        // Non-Apple backends emit transition barriers into `pending` whenever
+        // a clear or `queue.write_texture` touched the image, so only backends
+        // that omit those barriers need the extra `pending_writes` lookup.
+        if pending.is_empty()
+            && !awaits_acquire
+            && (needs_transition_barrier
+                || (!needs_clear && !pending_writes.contains_texture(texture)))
+        {
             debug_assert!(!needs_clear);
             return Ok(());
         }
 
-        // Emit the transition barriers to PRESENT.
-        {
+        // Emit the transition barriers to PRESENT, or activate the encoder so
+        // an untouched kept image still submits a wait on its acquisition.
+        if !pending.is_empty() {
             let raw_texture = texture
                 .raw(&submission.snatch_guard)
                 .ok_or(DeviceError::Lost)?;
@@ -214,6 +207,8 @@ impl Queue {
             unsafe {
                 encoder.transition_textures(&barriers);
             }
+        } else if awaits_acquire {
+            let _ = pending_writes.activate();
         }
 
         // Add the texture to `PendingWrites`. This will cause `submit()` to:
@@ -393,7 +388,7 @@ pub(crate) struct EncoderInFlight {
 #[derive(Debug)]
 pub(crate) struct PendingWrites {
     // The command encoder needs to be destroyed before any other resource in pending writes.
-    pub command_encoder: Box<dyn hal::DynCommandEncoder>,
+    command_encoder: Box<dyn hal::DynCommandEncoder>,
 
     /// True if `command_encoder` is in the "recording" state, as
     /// described in the docs for the [`wgpu_hal::CommandEncoder`]
@@ -621,6 +616,10 @@ impl PendingWrites {
         queue: &Queue,
         snatch_guard: &SnatchGuard,
     ) -> Result<Option<EncoderInFlight>, DeviceError> {
+        if device.zero_buffer_pending_clear() {
+            let encoder = self.activate();
+            device.clear_zero_buffer_on_encoder(encoder);
+        }
         if self.is_recording {
             let pending_buffers = mem::take(&mut self.dst_buffers);
             let pending_textures = mem::take(&mut self.dst_textures);
@@ -1192,9 +1191,6 @@ impl Queue {
             return Ok(());
         }
 
-        let mut pending_writes = self.pending_writes.lock();
-        let encoder = pending_writes.activate();
-
         // If the copy does not fully cover the layers, we need to initialize to
         // zero *first* as we don't keep track of partial texture layer inits.
         //
@@ -1213,6 +1209,10 @@ impl Queue {
                 .is_some()
             {
                 if has_copy_partial_init_tracker_coverage(size, &destination, &dst.desc) {
+                    // The zero buffer is made before the status drains, so a
+                    // failure leaves the layers uninitialized.
+                    crate::command::ensure_zero_buffer_for_texture(&self.device, &dst)
+                        .map_err(ClearError::Device)?;
                     dst_initialization_status.mips[destination.mip_level as usize]
                         .drain(init_layer_range)
                         .collect::<Vec<core::ops::Range<u32>>>()
@@ -1237,10 +1237,9 @@ impl Queue {
                     None,
                     encoder,
                     &mut trackers.textures,
-                    &self.device.alignments,
-                    self.device.zero_buffer.as_ref(),
+                    &self.device,
+                    crate::command::ZeroBufferClear::OnEncoder,
                     &snatch_guard,
-                    self.device.instance_flags,
                 )
                 .map_err(QueueWriteError::from)?;
             }
@@ -1507,6 +1506,10 @@ impl Queue {
                 .is_some()
             {
                 if has_copy_partial_init_tracker_coverage(&size, &destination, &dst.desc) {
+                    // The zero buffer is made before the status drains, so a
+                    // failure leaves the layers uninitialized.
+                    crate::command::ensure_zero_buffer_for_texture(&self.device, &dst)
+                        .map_err(ClearError::Device)?;
                     dst_initialization_status.mips[destination.mip_level as usize]
                         .drain(init_layer_range)
                         .collect::<Vec<core::ops::Range<u32>>>()
@@ -1531,10 +1534,9 @@ impl Queue {
                     None,
                     encoder,
                     &mut trackers.textures,
-                    &self.device.alignments,
-                    self.device.zero_buffer.as_ref(),
+                    &self.device,
+                    crate::command::ZeroBufferClear::OnEncoder,
                     &snatch_guard,
-                    self.device.instance_flags,
                 )
                 .map_err(QueueWriteError::from)?;
             }
@@ -2046,11 +2048,13 @@ impl Queue {
                 .textures
                 .set_from_usage_scope_and_drain_transitions(&used_surface_textures, &snatch_guard)
                 .collect::<Vec<_>>();
-            unsafe {
-                pending_writes
-                    .command_encoder
-                    .transition_textures(&texture_barriers);
-            };
+            if !texture_barriers.is_empty() {
+                unsafe {
+                    pending_writes
+                        .activate()
+                        .transition_textures(&texture_barriers);
+                }
+            }
         }
 
         match pending_writes.pre_submit(

@@ -98,7 +98,6 @@ gles = [
     "dep:windows-result",
     "naga/glsl-out",
     "wgpu-sync/std",
-    "wgpu-types/web",
     "windows-result/std",
     "windows/Win32_Graphics_Gdi",
     "windows/Win32_Graphics_OpenGL",
@@ -119,6 +118,8 @@ metal = [
     "dep:objc2-foundation",
     "dep:objc2-metal",
     "dep:objc2-quartz-core",
+    "dep:objc2-io-surface",
+    "objc2-metal/objc2-io-surface",
     "dep:profiling",
     "dep:smallvec",
     "dep:raw-window-metal",
@@ -278,6 +279,12 @@ features = ["android-native-activity"]
 [build-dependencies.cfg_aliases]
 version = "0.2.2"
 
+# The browser's GL backend reads web image sources; Emscripten's has none.
+[target.'cfg(all(target_family = "wasm", not(target_os = "emscripten")))'.dependencies.wgpu-types]
+version = "31.0.0"
+features = ["web"]
+default-features = false
+
 [target.'cfg(all(target_family = "wasm", not(target_os = "emscripten")))'.dependencies.js-sys]
 version = "0.3.104"
 optional = true
@@ -416,11 +423,21 @@ default-features = false
 version = "0.3.2"
 features = [
     "std",
+    "NSArray",
     "NSError",
+    "NSFileManager",
+    "NSPathUtilities",
     "NSProcessInfo",
     "NSRange",
     "NSString",
+    "NSURL",
 ]
+optional = true
+default-features = false
+
+[target.'cfg(target_vendor = "apple")'.dependencies.objc2-io-surface]
+version = "0.3.2"
+features = ["std", "IOSurfaceRef", "IOSurfaceTypes"]
 optional = true
 default-features = false
 
@@ -430,6 +447,7 @@ features = [
     "std",
     "block2",
     "MTLAllocation",
+    "MTLBinaryArchive",
     "MTLBlitCommandEncoder",
     "MTLBlitPass",
     "MTLBuffer",

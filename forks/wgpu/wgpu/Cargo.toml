@@ -77,6 +77,12 @@ noop = [
     "dep:wgpu-hal",
     "dep:smallvec",
 ]
+portable-wgsl = [
+    "wgsl",
+    "dep:naga",
+    "naga/wgsl-in",
+    "naga/wgsl-out",
+]
 serde = [
     "wgpu-core?/serde",
     "wgpu-types/serde",

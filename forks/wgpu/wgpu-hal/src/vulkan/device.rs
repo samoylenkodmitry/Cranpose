@@ -16,6 +16,13 @@ use super::{conv, descriptor::DescriptorCounts, RawTlasInstance};
 use crate::TlasInstance;
 
 impl super::DeviceShared {
+    /// Whether a bind group layout has let a stage other than fragment or
+    /// compute read a texture.
+    pub(super) fn texture_stages_widened(&self) -> bool {
+        self.texture_reads_before_fragment
+            .load(core::sync::atomic::Ordering::Acquire)
+    }
+
     /// Set the name of `object` to `name`.
     ///
     /// If `name` contains an interior null byte, then the name set will be truncated to that byte.
@@ -1052,6 +1059,23 @@ impl super::Device {
     }
 }
 
+impl super::Device {
+    /// `dedicated` for a resource whose memory takes `size` bytes or more of
+    /// [`super::Device::dedicated_allocation_bytes`], a range of a shared
+    /// block otherwise.
+    fn allocation_scheme(
+        &self,
+        size: u64,
+        dedicated: gpu_allocator::vulkan::AllocationScheme,
+    ) -> gpu_allocator::vulkan::AllocationScheme {
+        if size >= self.dedicated_allocation_bytes {
+            dedicated
+        } else {
+            gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged
+        }
+    }
+}
+
 impl crate::Device for super::Device {
     type A = super::Api;
 
@@ -1132,7 +1156,10 @@ impl crate::Device for super::Device {
                     },
                     location,
                     linear: true, // Buffers are always linear
-                    allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+                    allocation_scheme: self.allocation_scheme(
+                        requirements.size,
+                        gpu_allocator::vulkan::AllocationScheme::DedicatedBuffer(raw),
+                    ),
                 },
             )
             .inspect_err(|_| {
@@ -1298,7 +1325,10 @@ impl crate::Device for super::Device {
                     },
                     location: gpu_allocator::MemoryLocation::GpuOnly,
                     linear: false,
-                    allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+                    allocation_scheme: self.allocation_scheme(
+                        image.requirements.size,
+                        gpu_allocator::vulkan::AllocationScheme::DedicatedImage(image.raw),
+                    ),
                 },
             )
             .inspect_err(|_| {
@@ -1524,6 +1554,8 @@ impl crate::Device for super::Device {
             temp_texture_views: Default::default(),
             counters: Arc::clone(&self.counters),
             current_pipeline_is_multiview: false,
+            texture_stages_widened: false,
+            pool_trim: Default::default(),
         })
     }
 
@@ -1544,6 +1576,16 @@ impl crate::Device for super::Device {
         for entry in desc.entries {
             if entry.count.is_some() {
                 contains_binding_arrays = true;
+            }
+            if matches!(
+                entry.ty,
+                wgt::BindingType::Texture { .. } | wgt::BindingType::StorageTexture { .. }
+            ) && !(wgt::ShaderStages::FRAGMENT | wgt::ShaderStages::COMPUTE)
+                .contains(entry.visibility)
+            {
+                self.shared
+                    .texture_reads_before_fragment
+                    .store(true, core::sync::atomic::Ordering::Release);
             }
 
             let partially_bound = desc
@@ -2127,7 +2169,8 @@ impl crate::Device for super::Device {
             | crate::ShaderInput::Msl { .. }
             | crate::ShaderInput::Dxil { .. }
             | crate::ShaderInput::Hlsl { .. }
-            | crate::ShaderInput::Glsl { .. } => unreachable!(),
+            | crate::ShaderInput::Glsl { .. }
+            | crate::ShaderInput::GlslTemplates(_) => unreachable!(),
         };
 
         self.counters.shader_modules.add(1);

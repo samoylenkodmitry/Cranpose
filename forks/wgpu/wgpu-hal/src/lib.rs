@@ -264,6 +264,17 @@ pub mod noop;
 pub mod vulkan;
 
 pub mod auxil;
+mod glsl_template;
+pub use glsl_template::{GlslBlock, GlslMacro, GlslMacroKind, GlslTemplate, GlslTexture};
+
+/// Progress of reading pending GL program links.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProgramLinks {
+    /// Programs whose link finished since the previous read.
+    pub read: usize,
+    /// Programs still linking on background threads.
+    pub linking: usize,
+}
 pub mod api {
     #[cfg(dx12)]
     pub use super::dx12::Api as Dx12;
@@ -2391,6 +2402,11 @@ pub struct AcquiredSurfaceTexture<A: Api> {
     /// the surface properties exactly, but can still be used to present
     /// to the surface successfully.
     pub suboptimal: bool,
+    /// How many presentable images the surface hands out, where the backend
+    /// tells them apart ([`DynSurfaceTexture::image_id`]): one for a GL
+    /// surface, which draws every frame into the same texture (Cranpose
+    /// fork).
+    pub images: u32,
 }
 
 /// An open connection to a device and a queue.
@@ -2748,6 +2764,8 @@ pub enum ShaderInput<'a> {
     Glsl {
         shader: &'a str,
     },
+    /// One template per entry point, for the GL backend.
+    GlslTemplates(&'static [GlslTemplate]),
 }
 
 impl fmt::Debug for ShaderInput<'_> {
@@ -2762,6 +2780,7 @@ impl fmt::Debug for ShaderInput<'_> {
             Self::Dxil { .. } => f.debug_tuple("Dxil").finish_non_exhaustive(),
             Self::Hlsl { .. } => f.debug_tuple("Hlsl").finish_non_exhaustive(),
             Self::Glsl { .. } => f.debug_tuple("Glsl").finish_non_exhaustive(),
+            Self::GlslTemplates(_) => f.debug_tuple("GlslTemplates").finish_non_exhaustive(),
         }
     }
 }
@@ -2944,6 +2963,11 @@ pub struct SurfaceConfiguration {
     /// Allows views of swapchain texture to have a different format
     /// than the texture does.
     pub view_formats: Vec<wgt::TextureFormat>,
+    /// Whether an image the surface hands out again must hold every pixel it
+    /// last presented, so a frame can draw only what changed (Cranpose
+    /// fork): a Vulkan swapchain then draws the pixels other windows cover
+    /// too, and a DXGI one keeps its buffers' contents.
+    pub keep_presented: bool,
 }
 
 #[derive(Debug, Clone)]

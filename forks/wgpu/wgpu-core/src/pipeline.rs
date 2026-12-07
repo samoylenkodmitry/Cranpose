@@ -217,7 +217,11 @@ fn finalize_passthrough_entry_point_name(
     entry_point: Option<&str>,
 ) -> Result<String, validation::StageError> {
     if let Some(ep) = entry_point {
-        return if interface.entry_point_names.contains(ep) {
+        // A module of GLSL templates names no entry points; the GL device
+        // looks the template up by name.
+        return if interface.entry_point_names.is_empty()
+            || interface.entry_point_names.contains(ep)
+        {
             Ok(ep.to_owned())
         } else {
             Err(validation::StageError::NoEntryPointWithName(ep.to_owned()))
@@ -1331,6 +1335,18 @@ impl RenderPipeline {
             is_mesh: false,
             has_task_shader: false,
         })
+    }
+
+    pub fn is_ready(&self) -> bool {
+        #[cfg(gles)]
+        if let Some(device) = self.device.raw().as_any().downcast_ref::<hal::gles::Device>() {
+            if let Ok(raw) = self.raw() {
+                if let Some(pipeline) = raw.as_any().downcast_ref::<hal::gles::RenderPipeline>() {
+                    return device.render_pipeline_is_ready(pipeline);
+                }
+            }
+        }
+        true
     }
 
     pub fn get_bind_group_layout_inner(

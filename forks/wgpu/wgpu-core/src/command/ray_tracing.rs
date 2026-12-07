@@ -194,6 +194,7 @@ impl super::CommandEncoder {
     }
 }
 
+#[inline(never)]
 pub(crate) fn build_acceleration_structures(
     state: &mut EncodingState,
     blases: Vec<OwnedBlasBuildEntry<ArcReferences>>,
