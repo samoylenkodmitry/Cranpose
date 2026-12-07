@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -13,11 +12,8 @@ import socket
 import stat
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
-import urllib.error
-import urllib.request
 import zlib
 
 PORT_BASE = 4300
@@ -25,64 +21,15 @@ PORT_SPAN = 10000
 MAX_UNIX_PATH_BYTES = 100
 POLL_SECS = 0.05
 CONNECT_CAP_SECS = 0.5
-DOWNLOAD_CAP_SECS = 60.0
-PINNED_VERSION = "0.21.0"
-PINNED_COMMIT = "3d067ceb5b50bdfdc4a9f3151fea852965d8fe20"
-PINNED_CRATE_URL = f"https://static.crates.io/crates/sccache/sccache-{PINNED_VERSION}.crate"
-PINNED_CRATE_SHA256 = "f8c8beac42122890043ba20c1ec26cbbf38c59e3bda1734c24aeee3153f4621f"
-PATCH_REL = os.path.join("patches", "sccache-no-eof-fallback.patch")
+MIN_CLIENT_SIDE_VERSION = (0, 17, 0)
 COMPILERS = ("rustc", "rustc.exe", "clippy-driver", "clippy-driver.exe", "rustdoc", "rustdoc.exe")
 
 
-def sha256_file(path: str) -> str | None:
-    digest = hashlib.sha256()
-    try:
-        with open(path, "rb") as fh:
-            for chunk in iter(lambda: fh.read(65536), b""):
-                digest.update(chunk)
-    except OSError:
+def parse_semver(version: str) -> tuple[int, int, int] | None:
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)", version.strip())
+    if not m:
         return None
-    return digest.hexdigest()
-
-
-def patch_file_path() -> str:
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), PATCH_REL)
-
-
-def patch_tag() -> str | None:
-    path = patch_file_path()
-    if os.path.islink(path):
-        sys.stderr.write(f"sccache: refusing symlink patch file {path}\n")
-        return None
-    digest = sha256_file(path)
-    if not digest:
-        sys.stderr.write(f"sccache: missing patch file {path}\n")
-        return None
-    return f"{PINNED_VERSION}-p{digest[:12]}"
-
-
-def patched_client_path(real_home: str) -> str | None:
-    tag = patch_tag()
-    if not tag:
-        return None
-    ext = ".exe" if is_windows() else ""
-    return os.path.join(real_home, ".cache", "cranpose", "sccache-clients", tag, f"sccache{ext}")
-
-
-def verify_regular_owned_exec(path: str) -> bool:
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return False
-    if not stat.S_ISREG(st.st_mode) or not os.access(path, os.X_OK):
-        return False
-    if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
-        sys.stderr.write(f"sccache: pinned client {path} is not owned by current user\n")
-        return False
-    if os.name != "nt" and (stat.S_IMODE(st.st_mode) & 0o022):
-        sys.stderr.write(f"sccache: refusing group/world-writable client {path}\n")
-        return False
-    return True
+    return int(m.group(1)), int(m.group(2)), int(m.group(3))
 
 
 def is_windows() -> bool:
@@ -255,301 +202,22 @@ def pin_immutable_client(src_bin: str, version: str, real_home: str) -> str | No
                     os.unlink(tmp)
                 except OSError:
                     pass
-    if not verify_regular_owned_exec(dest):
+    try:
+        st = os.lstat(dest)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or not os.access(dest, os.X_OK):
+        return None
+    if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+        sys.stderr.write(f"sccache: pinned client {dest} is not owned by current user\n")
         return None
     return dest
-
-
-def acquire_lock_file(lock_path: str, deadline: float):
-    if os.path.islink(lock_path):
-        sys.stderr.write(f"sccache: refusing symlink lock file {lock_path}\n")
-        return None
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-    fh = os.fdopen(fd, "r+b")
-    while True:
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return fh
-        except OSError:
-            if time.monotonic() >= deadline:
-                fh.close()
-                return None
-            time.sleep(min(POLL_SECS, max(0.0, deadline - time.monotonic())))
-
-
-def release_lock_file(fh) -> None:
-    try:
-        if os.name == "nt":
-            import msvcrt
-
-            fh.seek(0)
-            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-    except OSError:
-        pass
-    finally:
-        fh.close()
-
-
-def fetch_verified_crate(real_home: str, deadline: float, archive_override: str | None) -> str | None:
-    if archive_override is not None:
-        if not os.path.isfile(archive_override) or os.path.islink(archive_override):
-            sys.stderr.write(f"sccache: invalid source archive {archive_override}\n")
-            return None
-        got = sha256_file(archive_override)
-        if got != PINNED_CRATE_SHA256:
-            sys.stderr.write(
-                f"sccache: archive sha256 mismatch: got {got}, want {PINNED_CRATE_SHA256}\n"
-            )
-            return None
-        return archive_override
-
-    src_dir = os.path.join(real_home, ".cache", "cranpose", "sccache-src")
-    if not ensure_owned_dir(src_dir, 0o700):
-        return None
-    cached = os.path.join(src_dir, f"sccache-{PINNED_VERSION}.crate")
-    if os.path.islink(cached):
-        sys.stderr.write(f"sccache: refusing symlink cached archive {cached}\n")
-        return None
-    if os.path.isfile(cached):
-        try:
-            cst = os.lstat(cached)
-        except OSError:
-            return None
-        if hasattr(os, "geteuid") and cst.st_uid != os.geteuid():
-            sys.stderr.write(f"sccache: cached archive {cached} is not owned by current user\n")
-            return None
-        if sha256_file(cached) == PINNED_CRATE_SHA256:
-            return cached
-        sys.stderr.write(f"sccache: cached archive {cached} failed sha256 check\n")
-        return None
-
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        return None
-    fd, tmp = tempfile.mkstemp(prefix=".crate-", dir=src_dir)
-    try:
-        digest = hashlib.sha256()
-        req = urllib.request.Request(PINNED_CRATE_URL, headers={"User-Agent": "cranpose-sccache-setup"})
-        with os.fdopen(fd, "wb") as out_fh, urllib.request.urlopen(
-            req, timeout=min(remaining, DOWNLOAD_CAP_SECS)
-        ) as resp:
-            if not resp.geturl().startswith("https://"):
-                sys.stderr.write(f"sccache: refusing non-HTTPS redirect {resp.geturl()}\n")
-                return None
-            while True:
-                chunk = resp.read(65536)
-                if not chunk:
-                    break
-                digest.update(chunk)
-                out_fh.write(chunk)
-        if digest.hexdigest() != PINNED_CRATE_SHA256:
-            sys.stderr.write(
-                f"sccache: downloaded archive sha256 mismatch: got {digest.hexdigest()}, want {PINNED_CRATE_SHA256}\n"
-            )
-            return None
-        os.chmod(tmp, 0o444 if os.name != "nt" else 0o644)
-        try:
-            os.link(tmp, cached) if os.name != "nt" else os.rename(tmp, cached)
-        except FileExistsError:
-            if sha256_file(cached) != PINNED_CRATE_SHA256:
-                return None
-        return cached
-    except (OSError, urllib.error.URLError) as exc:
-        sys.stderr.write(f"sccache: failed to download {PINNED_CRATE_URL}: {exc}\n")
-        return None
-    finally:
-        if os.path.lexists(tmp):
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-
-
-def safe_extract_tar_gz(archive_path: str, dest_dir: str) -> bool:
-    root = os.path.realpath(dest_dir)
-    try:
-        with tarfile.open(archive_path, "r:gz") as tf:
-            members = tf.getmembers()
-            for member in members:
-                if member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
-                    sys.stderr.write(f"sccache: refusing unsafe tar entry {member.name}\n")
-                    return False
-                parts = member.name.replace("\\", "/").split("/")
-                if member.name.startswith(("/", "\\")) or ".." in parts:
-                    sys.stderr.write(f"sccache: refusing traversal tar entry {member.name}\n")
-                    return False
-                target = os.path.realpath(os.path.join(root, member.name))
-                if os.path.commonpath([root, target]) != root:
-                    sys.stderr.write(f"sccache: refusing escaping tar entry {member.name}\n")
-                    return False
-            for member in members:
-                tf.extract(member, path=root)
-    except (OSError, tarfile.TarError) as exc:
-        sys.stderr.write(f"sccache: failed to extract {archive_path}: {exc}\n")
-        return False
-    return True
-
-
-def run_build_cmd(cmd: list[str], cwd: str, env: dict[str, str], deadline: float) -> bool:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        return False
-    kw: dict[str, object] = {
-        "cwd": cwd,
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.PIPE,
-        "env": env,
-        "close_fds": True,
-    }
-    if os.name != "nt":
-        kw["start_new_session"] = True
-    try:
-        proc = subprocess.Popen(cmd, **kw)
-    except OSError as exc:
-        sys.stderr.write(f"sccache: failed to launch {cmd[0]}: {exc}\n")
-        return False
-    try:
-        _, err_b = proc.communicate(timeout=remaining)
-    except subprocess.TimeoutExpired:
-        kill_group(proc)
-        sys.stderr.write(f"sccache: timed out running {cmd[0]}\n")
-        return False
-    if proc.returncode != 0:
-        tail = "\n".join(err_b.decode("utf-8", errors="replace").splitlines()[-10:])
-        sys.stderr.write(f"sccache: {cmd[0]} failed (rc={proc.returncode}):\n{tail}\n")
-        return False
-    return True
-
-
-def cmd_install(real_home: str, wait_raw: str, archive_override: str | None) -> int:
-    wait_secs = parse_wait(wait_raw)
-    if wait_secs is None:
-        sys.stderr.write(f"sccache: invalid build deadline {wait_raw!r}\n")
-        return 1
-    tag = patch_tag()
-    dest = patched_client_path(real_home)
-    if not tag or not dest:
-        return 1
-    deadline = time.monotonic() + wait_secs
-    clean_env = dict(os.environ)
-    for key in (
-        "RUSTC_WRAPPER",
-        "RUSTC_WORKSPACE_WRAPPER",
-        "SCCACHE_SERVER_UDS",
-        "SCCACHE_SERVER_PORT",
-        "SCCACHE_CLIENT_SIDE",
-        "SCCACHE_IGNORE_SERVER_IO_ERROR",
-    ):
-        clean_env.pop(key, None)
-    clean_env["CARGO_INCREMENTAL"] = "0"
-
-    if os.path.lexists(dest):
-        if verify_regular_owned_exec(dest):
-            ver, timed_out = read_version(dest, clean_env, deadline)
-            if not timed_out and ver == PINNED_VERSION:
-                sys.stdout.write(f"{dest}\n")
-                return 0
-        sys.stderr.write(f"sccache: existing pinned client {dest} failed verification\n")
-        return 1
-
-    clients_root = os.path.join(real_home, ".cache", "cranpose", "sccache-clients")
-    if not ensure_owned_dir(clients_root, 0o700):
-        return 1
-    lock_path = os.path.join(clients_root, f".install-{tag}.lock")
-    lock_fh = acquire_lock_file(lock_path, deadline)
-    if lock_fh is None:
-        sys.stderr.write(f"sccache: timed out waiting for install lock {lock_path}\n")
-        return 1
-    try:
-        if verify_regular_owned_exec(dest):
-            ver, timed_out = read_version(dest, clean_env, deadline)
-            if not timed_out and ver == PINNED_VERSION:
-                sys.stdout.write(f"{dest}\n")
-                return 0
-            return 1
-        if not shutil.which("git") or not shutil.which("cargo"):
-            sys.stderr.write("sccache: git and cargo are required to build pinned patched sccache\n")
-            return 1
-        archive = fetch_verified_crate(real_home, deadline, archive_override)
-        if not archive:
-            return 1
-        build_dir = tempfile.mkdtemp(prefix=f"sccache-build-{tag}-")
-        try:
-            if not safe_extract_tar_gz(archive, build_dir):
-                return 1
-            src_dir = os.path.join(build_dir, f"sccache-{PINNED_VERSION}")
-            manifest = os.path.join(src_dir, "Cargo.toml")
-            vcs_path = os.path.join(src_dir, ".cargo_vcs_info.json")
-            if not os.path.isfile(manifest) or not os.path.isfile(vcs_path):
-                sys.stderr.write(f"sccache: missing expected crate metadata under {src_dir}\n")
-                return 1
-            try:
-                with open(vcs_path, encoding="utf-8") as vcs_fh:
-                    vcs_sha = json.load(vcs_fh).get("git", {}).get("sha1")
-            except (OSError, ValueError, AttributeError):
-                vcs_sha = None
-            if vcs_sha != PINNED_COMMIT:
-                sys.stderr.write(
-                    f"sccache: crate commit mismatch: got {vcs_sha!r}, want {PINNED_COMMIT}\n"
-                )
-                return 1
-            patch = patch_file_path()
-            if not run_build_cmd(["git", "apply", "--check", patch], src_dir, clean_env, deadline):
-                return 1
-            if not run_build_cmd(["git", "apply", patch], src_dir, clean_env, deadline):
-                return 1
-            repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-            target_dir = os.path.join(build_dir, "target")
-            cargo_cmd = [
-                "cargo",
-                "build",
-                "--release",
-                "--locked",
-                "--no-default-features",
-                "--bin",
-                "sccache",
-                "--manifest-path",
-                manifest,
-                "--target-dir",
-                target_dir,
-            ]
-            if not run_build_cmd(cargo_cmd, repo_root, clean_env, deadline):
-                return 1
-            ext = ".exe" if is_windows() else ""
-            built_bin = os.path.join(target_dir, "release", f"sccache{ext}")
-            ver, timed_out = read_version(built_bin, clean_env, deadline)
-            if timed_out or ver != PINNED_VERSION:
-                sys.stderr.write(f"sccache: built binary reported unexpected version {ver!r}\n")
-                return 1
-            pinned = pin_immutable_client(built_bin, tag, real_home)
-            if not pinned or os.path.realpath(pinned) != os.path.realpath(dest):
-                return 1
-            sys.stdout.write(f"{pinned}\n")
-            return 0
-        finally:
-            shutil.rmtree(build_dir, ignore_errors=True)
-    finally:
-        release_lock_file(lock_fh)
 
 
 def clean_env_for_endpoint(var: str, val: str) -> dict[str, str]:
     env = dict(os.environ)
     env.pop("SCCACHE_SERVER_UDS", None)
     env.pop("SCCACHE_SERVER_PORT", None)
-    env.pop("SCCACHE_CLIENT_SIDE", None)
     env.pop("SCCACHE_IGNORE_SERVER_IO_ERROR", None)
     env[var] = val
     return env
@@ -619,33 +287,32 @@ def cmd_ensure(src_bin: str, real_home: str, wait_raw: str, allow_start: bool) -
     if wait_secs is None:
         sys.stderr.write(f"sccache: invalid deadline {wait_raw!r}\n")
         return 1
-    tag = patch_tag()
-    expected = patched_client_path(real_home)
-    if not tag or not expected:
-        return 1
-    if not verify_regular_owned_exec(expected):
-        sys.stderr.write(f"sccache: pinned patched client missing or invalid: {expected}\n")
-        return 1
-    if os.path.islink(src_bin) or os.path.realpath(src_bin) != os.path.realpath(expected):
-        sys.stderr.write(
-            f"sccache: refusing unpinned binary {src_bin} (expected patched {expected})\n"
-        )
-        return 1
-
     deadline = time.monotonic() + wait_secs
     base_env = dict(os.environ)
-    base_env.pop("SCCACHE_CLIENT_SIDE", None)
     base_env.pop("SCCACHE_IGNORE_SERVER_IO_ERROR", None)
 
-    client_ver, timed_out = read_version(expected, base_env, deadline)
-    if timed_out or client_ver != PINNED_VERSION:
+    client_ver, timed_out = read_version(src_bin, base_env, deadline)
+    if timed_out or not client_ver:
+        return 1
+    semver = parse_semver(client_ver)
+    if semver is None or semver < MIN_CLIENT_SIDE_VERSION:
         sys.stderr.write(
-            f"sccache: pinned client version {client_ver!r} does not match required {PINNED_VERSION}\n"
+            f"sccache: version {client_ver} does not support SCCACHE_CLIENT_SIDE (requires >= 0.17.0)\n"
         )
         return 1
-    pinned = expected
 
-    derived = derive_endpoint(tag, real_home)
+    pinned = src_bin
+    if allow_start:
+        pinned = pin_immutable_client(src_bin, client_ver, real_home) or ""
+        if not pinned:
+            return 1
+        if os.path.realpath(pinned) != os.path.realpath(src_bin):
+            pinned_ver, p_to = read_version(pinned, base_env, deadline)
+            if p_to or pinned_ver != client_ver:
+                sys.stderr.write(f"sccache: pinned copy {pinned} version mismatch\n")
+                return 1
+
+    derived = derive_endpoint(client_ver, real_home)
     if derived is None:
         return 1
     ep_var, ep_val, endpoint = derived
@@ -918,21 +585,13 @@ def cmd_wait_compilers(step_id: str, scope_dir: str, wait_raw: str) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) == 3 and argv[1] == "path":
-        dest = patched_client_path(argv[2])
-        if not dest:
-            return 1
-        sys.stdout.write(f"{dest}\n")
-        return 0
-    if len(argv) in (4, 5) and argv[1] == "install":
-        return cmd_install(argv[2], argv[3], argv[4] if len(argv) == 5 else None)
     if len(argv) == 5 and argv[1] == "ensure":
         return cmd_ensure(argv[2], argv[3], argv[4], allow_start=True)
     if len(argv) == 5 and argv[1] == "alive":
         return cmd_ensure(argv[2], argv[3], argv[4], allow_start=False)
     if len(argv) == 5 and argv[1] == "wait-compilers":
         return cmd_wait_compilers(argv[2], argv[3], argv[4])
-    sys.stderr.write("usage: sccache_probe.py <path|install|ensure|alive|wait-compilers> ...\n")
+    sys.stderr.write("usage: sccache_probe.py <ensure|alive|wait-compilers> ...\n")
     return 2
 
 
