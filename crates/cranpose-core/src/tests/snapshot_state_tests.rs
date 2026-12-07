@@ -1,21 +1,40 @@
 use super::*;
 
-struct SumPolicy;
+pub(crate) struct SumPolicy(fn());
+
+impl SumPolicy {
+    pub(crate) fn plain() -> Rc<Self> {
+        Rc::new(Self(|| {}))
+    }
+
+    pub(crate) fn before_merge(check: fn()) -> Rc<Self> {
+        Rc::new(Self(check))
+    }
+}
 
 impl MutationPolicy<i32> for SumPolicy {
     fn equivalent(&self, a: &i32, b: &i32) -> bool {
         a == b
     }
 
-    fn merge(&self, previous: &i32, current: &i32, applied: &i32) -> Option<i32> {
-        Some((current - previous) + (applied - previous) + previous)
+    fn merge_boxed(
+        &self,
+        previous: &dyn Any,
+        current: &dyn Any,
+        applied: &dyn Any,
+    ) -> Option<Box<dyn state::RecordValue>> {
+        let check = self.0;
+        state::box_typed_merge(previous, current, applied, |p: &i32, c, a| {
+            check();
+            Some((c - p) + (a - p) + p)
+        })
     }
 }
 
 #[test]
 fn snapshot_state_global_write_then_read() {
     let _guard = reset_snapshot_runtime();
-    let state = SnapshotMutableState::new_in_rc(0, Rc::new(SumPolicy));
+    let state = SnapshotMutableState::new_in_rc(0, SumPolicy::plain());
     assert_eq!(state.get(), 0);
     state.set(1);
     assert_eq!(state.get(), 1);
@@ -24,7 +43,7 @@ fn snapshot_state_global_write_then_read() {
 #[test]
 fn snapshot_state_global_equivalent_write_preserves_mutation_policy() {
     let _guard = reset_snapshot_runtime();
-    let state = SnapshotMutableState::new_in_rc(0, Rc::new(SumPolicy));
+    let state = SnapshotMutableState::new_in_rc(0, SumPolicy::plain());
     let notifications = Rc::new(RefCell::new(Vec::new()));
     let notifications_for_observer = Rc::clone(&notifications);
     let _handle = snapshot_v2::register_apply_observer(Rc::new(move |modified, snapshot_id| {
@@ -46,7 +65,7 @@ fn snapshot_state_global_equivalent_write_preserves_mutation_policy() {
 #[test]
 fn snapshot_state_child_isolation_and_apply() {
     let _guard = reset_snapshot_runtime();
-    let state = SnapshotMutableState::new_in_rc(0, Rc::new(SumPolicy));
+    let state = SnapshotMutableState::new_in_rc(0, SumPolicy::plain());
 
     let child = take_mutable_snapshot(None, None);
     child.enter(|| {
@@ -63,7 +82,7 @@ fn snapshot_state_child_isolation_and_apply() {
 #[test]
 fn snapshot_state_concurrent_children_merge() {
     let _guard = reset_snapshot_runtime();
-    let state = SnapshotMutableState::new_in_rc(0, Rc::new(SumPolicy));
+    let state = SnapshotMutableState::new_in_rc(0, SumPolicy::plain());
 
     let first = take_mutable_snapshot(None, None);
     let second = take_mutable_snapshot(None, None);
@@ -79,7 +98,7 @@ fn snapshot_state_concurrent_children_merge() {
 #[test]
 fn snapshot_state_child_apply_after_parent_history() {
     let _guard = reset_snapshot_runtime();
-    let state = SnapshotMutableState::new_in_rc(0, Rc::new(SumPolicy));
+    let state = SnapshotMutableState::new_in_rc(0, SumPolicy::plain());
 
     for value in 1..=5 {
         state.set(value);
@@ -392,19 +411,10 @@ fn dropping_scope_unregisters_watchers_without_global_prune() {
         .collect();
 
     assert_eq!(state.watcher_count(), scopes.len());
-    assert!(
-        state.watcher_capacity() >= scopes.len(),
-        "watcher capacity should reflect the retained subscriptions"
-    );
 
     drop(scopes);
 
     assert_eq!(state.watcher_count(), 0);
-    assert!(
-        state.watcher_capacity() <= 32,
-        "watcher capacity should shrink after scope drop cleanup; got {}",
-        state.watcher_capacity()
-    );
 }
 
 #[test]

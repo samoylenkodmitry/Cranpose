@@ -131,14 +131,41 @@ fi
 child_pid=""
 cancel_signal=""
 cancel_code=0
+draining=0
+
+signal_child() {
+  kill "-$1" -- "-$child_pid" 2>/dev/null || true
+  kill "-$1" "$child_pid" 2>/dev/null || true
+}
+
+drain_and_exit() {
+  draining=1
+  set +m
+  signal_child "$cancel_signal"
+  # Allow work_timeout.py its 5s grace + 5s kill wait (+1s integer SECONDS slack) to kill its session and log survivors.
+  grace_secs=5
+  if [[ -n "${CRANPOSE_HOST_WORK_BUDGET_SECS:-}" ]]; then grace_secs=11; fi
+  grace_end=$((SECONDS + grace_secs))
+  kill_end=$((grace_end + 5))
+  killed_group=0
+  while kill -0 -- "-$child_pid" 2>/dev/null || kill -0 "$child_pid" 2>/dev/null; do
+    if (( !killed_group && SECONDS >= grace_end )); then
+      signal_child KILL
+      killed_group=1
+    elif (( killed_group && SECONDS >= kill_end )); then
+      echo "with_host_lock: process group $child_pid survived SIGKILL after cancel drain; releasing lock" >&2
+      break
+    fi
+    sleep 0.05 2>/dev/null || python3 -c 'import time; time.sleep(0.05)' 2>/dev/null || read -r -t 1 </dev/null || true
+  done
+  exit "$cancel_code"
+}
 
 forward_cancel() {
   cancel_signal="$1"
   cancel_code="$2"
-  if [[ -n "$child_pid" ]]; then
-    kill "-$cancel_signal" -- "-$child_pid" 2>/dev/null || true
-    kill "-$cancel_signal" "$child_pid" 2>/dev/null || true
-  fi
+  [[ -n "$child_pid" ]] || return 0
+  if (( draining )); then signal_child "$cancel_signal"; else drain_and_exit; fi
 }
 
 trap 'forward_cancel TERM 143' TERM
@@ -167,38 +194,7 @@ set -m
 child_pid=$!
 set +m
 
-if [[ -n "$cancel_signal" ]]; then
-  forward_cancel "$cancel_signal" "$cancel_code"
-fi
-
+if [[ -n "$cancel_signal" ]]; then forward_cancel "$cancel_signal" "$cancel_code"; fi
 child_status=0
-while true; do
-  if wait "$child_pid" 2>/dev/null; then
-    child_status=0
-    break
-  else
-    wait_rc=$?
-  fi
-  if [[ -z "$cancel_signal" ]] || ! kill -0 "$child_pid" 2>/dev/null; then
-    child_status="$wait_rc"
-    break
-  fi
-done
-
-if [[ -n "$cancel_signal" ]]; then
-  grace_end=$((SECONDS + 5))
-  kill_end=$((SECONDS + 10))
-  killed_group=0
-  while kill -0 -- "-$child_pid" 2>/dev/null; do
-    if (( !killed_group && SECONDS >= grace_end )); then
-      kill -KILL -- "-$child_pid" 2>/dev/null || true
-      killed_group=1
-    elif (( killed_group && SECONDS >= kill_end )); then
-      echo "with_host_lock: process group $child_pid survived SIGKILL after cancel drain; releasing lock" >&2
-      break
-    fi
-    sleep 0.05 2>/dev/null || python3 -c 'import time; time.sleep(0.05)' 2>/dev/null || read -r -t 1 </dev/null || true
-  done
-  exit "$cancel_code"
-fi
+wait "$child_pid" 2>/dev/null || child_status=$?
 exit "$child_status"

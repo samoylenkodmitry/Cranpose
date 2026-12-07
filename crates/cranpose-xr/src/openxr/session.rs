@@ -422,6 +422,53 @@ pub(crate) struct XrSession {
     max_swapchain_size: (u32, u32),
     // Recommended SpaceWarp motion-vector swapchain size, if `XR_FB_space_warp` is supported
     space_warp_size: Option<(u32, u32)>,
+    performance: PerformanceHint,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PerformanceMode {
+    Idle,
+    Streaming,
+}
+
+#[derive(Default)]
+struct PerformanceHint {
+    mode: Option<PerformanceMode>,
+}
+
+impl PerformanceHint {
+    fn reset(&mut self) {
+        self.mode = None;
+    }
+
+    fn set(&mut self, instance: &xr::Instance, session: &xr::Session<Api>, mode: PerformanceMode) {
+        if self.mode == Some(mode) {
+            return;
+        }
+        let Some(ext) = instance.exts().ext_performance_settings.as_ref() else {
+            self.mode = Some(mode);
+            return;
+        };
+        let level = match mode {
+            PerformanceMode::Streaming => xr::PerfSettingsLevelEXT::SUSTAINED_HIGH,
+            PerformanceMode::Idle => xr::PerfSettingsLevelEXT::SUSTAINED_LOW,
+        };
+        for (name, domain) in [
+            ("CPU", xr::PerfSettingsDomainEXT::CPU),
+            ("GPU", xr::PerfSettingsDomainEXT::GPU),
+        ] {
+            // SAFETY: `ext` comes from the live `instance` that created `session`, and both
+            // `domain` and `level` are valid `XR_EXT_performance_settings` enum values.
+            let result = unsafe {
+                (ext.perf_settings_set_performance_level)(session.as_raw(), domain, level)
+            };
+            if result.into_raw() < 0 {
+                log::warn!("cranpose xr: {name} performance level {level:?}: {result}");
+            }
+        }
+        log::info!("cranpose xr: requested {level:?} CPU/GPU performance");
+        self.mode = Some(mode);
+    }
 }
 
 impl XrSession {
@@ -499,7 +546,12 @@ impl XrSession {
             limit,
             max_swapchain_size,
             space_warp_size,
+            performance: PerformanceHint::default(),
         })
+    }
+
+    pub(crate) fn set_performance_mode(&mut self, mode: PerformanceMode) {
+        self.performance.set(&self.instance, &self.session, mode);
     }
 
     pub(crate) fn space_warp_size(&self) -> Option<(u32, u32)> {
@@ -573,6 +625,13 @@ impl XrSession {
                     change.from_display_refresh_rate(),
                     change.to_display_refresh_rate()
                 ),
+                xr::Event::PerfSettingsEXT(change) => log::info!(
+                    "cranpose xr: perf {:?}/{:?} {:?} -> {:?}",
+                    change.domain(),
+                    change.sub_domain(),
+                    change.from_level(),
+                    change.to_level()
+                ),
                 xr::Event::ReferenceSpaceChangePending(change) => {
                     self.recenters.record(&self.instance, change);
                 }
@@ -604,6 +663,7 @@ impl XrSession {
                 refresh_rate::request_highest(&self.instance, &self.session);
             }
             xr::SessionState::STOPPING => {
+                self.performance.reset();
                 self.session
                     .end()
                     .map_err(|error| format!("OpenXR end: {error}"))?;

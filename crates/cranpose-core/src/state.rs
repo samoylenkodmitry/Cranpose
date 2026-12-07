@@ -22,12 +22,16 @@ use crate::{
 
 mod derived_state;
 mod readable_record;
+mod record_apply;
 mod record_chain;
 mod snapshot_state_list;
 mod state_watchers;
 
 pub(crate) use derived_state::DerivedState;
 use readable_record::{ReadNotice, StateReadFailure, readable_record_for_active_snapshot};
+#[cfg(test)]
+pub(crate) use record_apply::box_typed_merge;
+use record_apply::{commit_merged_state_record, merge_state_records, promote_state_record};
 pub(crate) use record_chain::RecordChain;
 pub use snapshot_state_list::SnapshotStateList;
 use state_watchers::{StateWatchers, register_current_state_scope};
@@ -220,68 +224,6 @@ impl StateRecord {
     }
 }
 
-#[cold]
-fn log_merge_value_missing(which: &str, state: ObjectId, record: &StateRecord) {
-    log::error!(
-        "SnapshotMutableState::merge_records {which} record value missing or wrong type (state {state:?}, {which}_id={})",
-        record.snapshot_id()
-    );
-}
-
-fn install_copy_as_head(
-    state: &dyn StateObject,
-    source: &StateRecord,
-    expected: TypeId,
-) -> Option<SnapshotId> {
-    let value = source.cloned_value_of(expected)?;
-    let new_id = allocate_record_id();
-    let record = state.records().overwritable_head();
-    record.set_boxed_value(value);
-    record.set_tombstone(false);
-    record.set_snapshot_id(new_id);
-    advance_global_snapshot(new_id);
-    Some(new_id)
-}
-
-fn promote_record_locked(
-    state: &dyn StateObject,
-    child_id: SnapshotId,
-    expected: TypeId,
-) -> Result<(), &'static str> {
-    let Some(record) = state.records().at(child_id) else {
-        log::error!(
-            "SnapshotMutableState::promote_record missing child record (state {:?}, child_id={})",
-            state.object_id(),
-            child_id
-        );
-        return Err("missing child record");
-    };
-    if install_copy_as_head(state, &record, expected).is_none() {
-        log::error!(
-            "SnapshotMutableState::promote_record child record value missing or wrong type (state {:?}, child_id={})",
-            state.object_id(),
-            child_id
-        );
-        return Err("child record value missing or wrong type");
-    }
-    Ok(())
-}
-
-fn commit_merged_record_locked(
-    state: &dyn StateObject,
-    merged: &StateRecord,
-    expected: TypeId,
-) -> Result<SnapshotId, &'static str> {
-    install_copy_as_head(state, merged, expected).ok_or_else(|| {
-        log::error!(
-            "SnapshotMutableState::commit_merged_record merged record value missing or wrong type (state {:?}, merged_id={})",
-            state.object_id(),
-            merged.snapshot_id()
-        );
-        "merged record value missing or wrong type"
-    })
-}
-
 /// Drops `value`, a record value displaced inside snapshot bookkeeping, once
 /// the outermost [`RetiredValuesScope`] ends, or now when none is open: its
 /// destructor may read or write state.
@@ -326,7 +268,14 @@ fn active_snapshot() -> AnySnapshot {
 
 pub(crate) trait MutationPolicy<T>: Send + Sync {
     fn equivalent(&self, a: &T, b: &T) -> bool;
-    fn merge(&self, _previous: &T, _current: &T, _applied: &T) -> Option<T> {
+    // Type-erased so policies that do not merge share one default stub instead
+    // of monomorphizing downcast and boxing code per state value type.
+    fn merge_boxed(
+        &self,
+        _previous: &dyn Any,
+        _current: &dyn Any,
+        _applied: &dyn Any,
+    ) -> Option<Box<dyn RecordValue>> {
         None
     }
 }
@@ -463,30 +412,7 @@ fn assert_record_chain(
     }
 }
 
-enum Merge<'a, T> {
-    KeepCurrent,
-    Value(Option<T>),
-    Missing(&'static str, &'a Rc<StateRecord>),
-}
-
 type ApplyObserver = OnceCell<Box<dyn Fn() + 'static>>;
-
-fn notify_applied(observer: &ApplyObserver) {
-    if let Some(observer) = observer.get() {
-        observer();
-    }
-}
-
-fn finish_apply(
-    observer: &ApplyObserver,
-    records: &RecordChain,
-    id: ObjectId,
-    caller: &str,
-    snapshot_id: SnapshotId,
-) {
-    notify_applied(observer);
-    assert_record_chain(records, id, caller, Some(snapshot_id));
-}
 
 // What a write does that does not depend on the state's value type, so it
 // is compiled once instead of once per state type.
@@ -759,16 +685,6 @@ impl<T: Clone + 'static> SnapshotMutableState<T> {
         );
     }
 
-    fn finish_apply(&self, caller: &str, snapshot_id: SnapshotId) {
-        finish_apply(
-            &self.apply_observer,
-            &self.records,
-            self.id,
-            caller,
-            snapshot_id,
-        );
-    }
-
     fn upgrade_self(&self) -> Option<Rc<Self>> {
         self.weak_self.upgrade()
     }
@@ -910,48 +826,33 @@ impl<T: Clone + 'static> StateObject for SnapshotMutableState<T> {
         current: Rc<StateRecord>,
         applied: Rc<StateRecord>,
     ) -> Option<Rc<StateRecord>> {
-        let outcome = current
-            .try_with_value(|current_value: &T| {
-                applied
-                    .try_with_value(|applied_value: &T| {
-                        if self.policy.equivalent(current_value, applied_value) {
-                            return Merge::KeepCurrent;
-                        }
-                        previous
-                            .try_with_value(|previous_value: &T| {
-                                Merge::Value(self.policy.merge(
-                                    previous_value,
-                                    current_value,
-                                    applied_value,
-                                ))
-                            })
-                            .unwrap_or(Merge::Missing("previous", &previous))
-                    })
-                    .unwrap_or(Merge::Missing("applied", &applied))
-            })
-            .unwrap_or(Merge::Missing("current", &current));
-        match outcome {
-            Merge::KeepCurrent => Some(current),
-            Merge::Value(merged) => {
-                merged.map(|value| StateRecord::new(applied.snapshot_id(), value))
-            }
-            Merge::Missing(which, record) => {
-                log_merge_value_missing(which, self.id, record);
-                None
-            }
-        }
+        let policy = &*self.policy;
+        merge_state_records(
+            self.id,
+            (previous, current, applied),
+            TypeId::of::<T>(),
+            &policy,
+        )
     }
 
     fn promote_record(&self, child_id: SnapshotId) -> Result<(), &'static str> {
-        promote_record_locked(self, child_id, TypeId::of::<T>())?;
-        self.finish_apply("promote_record", child_id);
-        Ok(())
+        promote_state_record(
+            &self.records,
+            self.id,
+            &self.apply_observer,
+            child_id,
+            TypeId::of::<T>(),
+        )
     }
 
     fn commit_merged_record(&self, merged: Rc<StateRecord>) -> Result<SnapshotId, &'static str> {
-        let new_id = commit_merged_record_locked(self, &merged, TypeId::of::<T>())?;
-        self.finish_apply("commit_merged_record", new_id);
-        Ok(new_id)
+        commit_merged_state_record(
+            &self.records,
+            self.id,
+            &self.apply_observer,
+            merged,
+            TypeId::of::<T>(),
+        )
     }
 
     fn overwrite_unused_records(&self) -> bool {
@@ -999,7 +900,7 @@ impl<T: Clone + 'static> MutableStateInner<T> {
         Self {
             state: SnapshotMutableState::new_in_rc(value, policy),
             watchers: StateWatchers {
-                scopes: RefCell::new(HashMap::default()),
+                scopes: RefCell::default(),
                 runtime,
                 state_id: Cell::new(None),
             },
@@ -1493,11 +1394,6 @@ impl<T: Clone + 'static> MutableState<T> {
     #[cfg(test)]
     pub(crate) fn watcher_count(&self) -> usize {
         self.with_inner(|inner| inner.watchers.scopes.borrow().len())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn watcher_capacity(&self) -> usize {
-        self.with_inner(|inner| inner.watchers.scopes.borrow().capacity())
     }
 
     #[cfg(test)]

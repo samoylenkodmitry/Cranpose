@@ -218,6 +218,9 @@ jobs:
       - name: Run the slot-table Criterion smoke
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just bench-smoke
+      - name: Many-effect-layers launch passes and footprint gate (macOS)
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just effect-launch-gate
 
   clippy-mac:
     name: clippy + docs (mac)
@@ -311,6 +314,9 @@ jobs:
         run: scripts/ci/provision_toolchain.sh
       - name: Build both targets and launch the simulator
         run: just watchos
+      - name: Many-effect-layers launch passes and footprint gate (watchOS)
+        if: ${{ !cancelled() }}
+        run: just effect-launch-watchos target/watchos/evidence/effect-launch
       - name: Keep bundles and simulator evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -586,6 +592,8 @@ jobs:
         run: just bench-wall-full-repaint --screen=long-text --tier=20 --frames=6
       - name: Minimal single-node per-frame submit overhead and instruction gate
         run: just minimal-submit-gate
+      - name: Many-effect-layers launch passes and footprint gate (Linux)
+        run: just effect-launch-gate
       - name: Video player steady-frame allocations and 100-swipe feed memory gate
         run: just test-player-memory
 

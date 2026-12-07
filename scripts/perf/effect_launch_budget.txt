@@ -1,0 +1,139 @@
+# Many-effect-layers launch pass and footprint budgets for scripts/perf/effect_launch_gate.py (#2513).
+#
+# Shared layout (`apps/effect-layers-bench`): 64 isolated effect layers (16 procedural
+# runtime-shader keys, 16 batched sampled runtime-shader keys across 16 distinct WGSL
+# variants, 16 isolated offscreen blur cards, 12 nested 2-level translucent layers,
+# and 4 backdrop-blur glass strips) at 2.0x density (800x880 px on GPU targets;
+# 396x484 px on watchOS CPU framebuffer), measured across separate cold (`first`)
+# and warm (`second`) launches with 6 resting frames.
+#
+# Format: PLATFORM START METRIC BUDGET SPREAD
+# BUDGET is the max of repeated runs on one build; SPREAD is max minus min.
+# Pass counts (`frame0_passes`, `peak_passes`, `resting_passes`) and
+# `resting_retained_bytes` fail past BUDGET + SPREAD (zero percentage slack).
+# `peak_footprint_bytes` and `resting_footprint_bytes` also allow 5% slack for
+# kernel and driver allocation jitter across nightly runs. Lower a budget in
+# the commit that earns the cut.
+
+# Linux x86_64 Vulkan: samarch-1, Intel UHD Graphics 730 (ADL-S GT1),
+# /proc/self/status VmHWM/VmRSS, 5 repeats (3 baseline + 2 under concurrent
+# CI load capturing the 10..11 vs 38 warm-start pass burst).
+linux-vulkan       first  frame0_passes                      4         0
+linux-vulkan       first  peak_passes                       38         0
+linux-vulkan       first  resting_passes                     0         0
+linux-vulkan       first  peak_footprint_bytes       119128064   7049216
+linux-vulkan       first  resting_footprint_bytes     79966208  17981440
+linux-vulkan       first  resting_retained_bytes      11511964         0
+linux-vulkan       second frame0_passes                     11         1
+linux-vulkan       second peak_passes                       38        28
+linux-vulkan       second resting_passes                     0         0
+linux-vulkan       second peak_footprint_bytes       119066624   6148096
+linux-vulkan       second resting_footprint_bytes     62820352   6103040
+linux-vulkan       second resting_retained_bytes      11511964   5643308
+
+# macOS ARM64 Metal: macm3, Apple M3 Pro, proc_pid_rusage RUSAGE_INFO_V4
+# ri_lifetime_max_phys_footprint / ri_phys_footprint, 3 repeats on main f5035f9f9.
+macos-metal        first  frame0_passes                      4         0
+macos-metal        first  peak_passes                       10         0
+macos-metal        first  resting_passes                     0         0
+macos-metal        first  peak_footprint_bytes       317047504  13565952
+macos-metal        first  resting_footprint_bytes    317047504  13565952
+macos-metal        first  resting_retained_bytes       8907988     59172
+macos-metal        second frame0_passes                     10         0
+macos-metal        second peak_passes                       10         0
+macos-metal        second resting_passes                     0         0
+macos-metal        second peak_footprint_bytes       284000976    720920
+macos-metal        second resting_footprint_bytes    284000976   1884184
+macos-metal        second resting_retained_bytes       8752240         0
+
+# Web WebGPU: samarch-1, headless Chromium BrowserWebGpu, wasm linear memory
+# plus renderer GPU texture bytes, 3 repeats on main f5035f9f9.
+web-webgpu         first  frame0_passes                      4         0
+web-webgpu         first  peak_passes                       39         0
+web-webgpu         first  resting_passes                     1         0
+web-webgpu         first  peak_footprint_bytes        23823908         0
+web-webgpu         first  resting_footprint_bytes     18817180         0
+web-webgpu         first  resting_retained_bytes      13508764         0
+web-webgpu         second frame0_passes                      4         0
+web-webgpu         second peak_passes                       39         0
+web-webgpu         second resting_passes                     1         0
+web-webgpu         second peak_footprint_bytes        23823908         0
+web-webgpu         second resting_footprint_bytes     18817180         0
+web-webgpu         second resting_retained_bytes      13508764         0
+
+# Web WebGL2: samarch-1, headless Chromium ANGLE Intel Vulkan (Gl backend),
+# wasm linear memory plus renderer GPU texture bytes, 5 repeats (3 quiet + 2
+# under concurrent CI load capturing the 10 vs 36 startup pass burst).
+web-webgl          first  frame0_passes                      4         0
+web-webgl          first  peak_passes                       36        26
+web-webgl          first  resting_passes                     1         0
+web-webgl          first  peak_footprint_bytes        22856808   4047588
+web-webgl          first  resting_footprint_bytes     16646068    146252
+web-webgl          first  resting_retained_bytes      10077288    115892
+web-webgl          second frame0_passes                      4         0
+web-webgl          second peak_passes                       36        26
+web-webgl          second resting_passes                     1         0
+web-webgl          second peak_footprint_bytes        22856808   4047588
+web-webgl          second resting_footprint_bytes     16646068    211788
+web-webgl          second resting_retained_bytes      10077288    115892
+
+# iOS simulator ARM64 Metal: Apple iOS simulator GPU, proc_pid_rusage RUSAGE_INFO_V4,
+# 3 repeats on main f5035f9f9 (calibrated against macos-26 runtime-matrix runner).
+ios-sim-metal      first  frame0_passes                      4         0
+ios-sim-metal      first  peak_passes                       38         0
+ios-sim-metal      first  resting_passes                     0         0
+ios-sim-metal      first  peak_footprint_bytes        35293800   5980256
+ios-sim-metal      first  resting_footprint_bytes     23677544   3424352
+ios-sim-metal      first  resting_retained_bytes      11511964         0
+ios-sim-metal      second frame0_passes                      4         0
+ios-sim-metal      second peak_passes                       38         0
+ios-sim-metal      second resting_passes                     0         0
+ios-sim-metal      second peak_footprint_bytes        31410720   2064408
+ios-sim-metal      second resting_footprint_bytes     21170696    475112
+ios-sim-metal      second resting_retained_bytes      11511964    819200
+
+# watchOS simulator ARM64 CPU framebuffer (cranpose-render-pixels),
+# Apple Watch Series 9 45mm (396x484 px), proc_pid_rusage RUSAGE_INFO_V4,
+# 3 repeats on main f5035f9f9.
+watchos-sim-pixels first  frame0_passes                      1         0
+watchos-sim-pixels first  peak_passes                        1         0
+watchos-sim-pixels first  resting_passes                     0         0
+watchos-sim-pixels first  peak_footprint_bytes         5260104     16408
+watchos-sim-pixels first  resting_footprint_bytes      5260104     16408
+watchos-sim-pixels first  resting_retained_bytes             0         0
+watchos-sim-pixels second frame0_passes                      1         0
+watchos-sim-pixels second peak_passes                        1         0
+watchos-sim-pixels second resting_passes                     0         0
+watchos-sim-pixels second peak_footprint_bytes         5260104     16408
+watchos-sim-pixels second resting_footprint_bytes      5260104     16408
+watchos-sim-pixels second resting_retained_bytes             0         0
+
+# Windows x86_64 DX12: windows-2025 hosted runner, Microsoft Basic Render Driver (Cpu),
+# win32_working_set, calibrated from runtime-matrix run 47814943105 (single run, spread 0).
+windows-dx12       first  frame0_passes                      4         0
+windows-dx12       first  peak_passes                       38         0
+windows-dx12       first  resting_passes                     0         0
+windows-dx12       first  peak_footprint_bytes       144879616         0
+windows-dx12       first  resting_footprint_bytes    127877120         0
+windows-dx12       first  resting_retained_bytes      11511964         0
+windows-dx12       second frame0_passes                      4         0
+windows-dx12       second peak_passes                       38         0
+windows-dx12       second resting_passes                     0         0
+windows-dx12       second peak_footprint_bytes       144257024         0
+windows-dx12       second resting_footprint_bytes    127877120         0
+windows-dx12       second resting_retained_bytes      11511964         0
+
+# Android x86_64 API 35 emulator: ubuntu-latest hosted KVM, SwiftShader Device (Subzero) (Cpu),
+# proc_status_rss_hwm, calibrated from runtime-matrix run 47814947442 (single run, spread 0).
+android-emu        first  frame0_passes                      4         0
+android-emu        first  peak_passes                       38         0
+android-emu        first  resting_passes                     0         0
+android-emu        first  peak_footprint_bytes        86552576         0
+android-emu        first  resting_footprint_bytes     86552576         0
+android-emu        first  resting_retained_bytes       9545884         0
+android-emu        second frame0_passes                     11         0
+android-emu        second peak_passes                       11         0
+android-emu        second resting_passes                     0         0
+android-emu        second peak_footprint_bytes        73228288         0
+android-emu        second resting_footprint_bytes     73228288         0
+android-emu        second resting_retained_bytes       6188144         0

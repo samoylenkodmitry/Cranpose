@@ -180,6 +180,8 @@ fn wanted_extensions(available: &xr::ExtensionSet) -> xr::ExtensionSet {
     }
     // The highest refresh rate the runtime offers
     extensions.fb_display_refresh_rate = available.fb_display_refresh_rate;
+    // CPU and GPU clock hints so live streamed scenes avoid extra compositor latency stages
+    extensions.ext_performance_settings = available.ext_performance_settings;
     // Hands tracked by cameras point and pinch as controllers do. The controllers of other
     // makers bind through their own profiles, each behind an extension.
     extensions.ext_hand_interaction = available.ext_hand_interaction;

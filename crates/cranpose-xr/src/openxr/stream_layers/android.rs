@@ -220,6 +220,16 @@ impl StreamLayers {
     }
 
     // The layers of the scenes that have shown a frame.
+    pub(crate) fn sync_layer_budget(&mut self, space: &Space) -> usize {
+        let sources = space.streams();
+        self.sync(&sources);
+        self.streams.iter().filter(|stream| !stream.failed).count()
+    }
+
+    pub(crate) fn has_active(&self) -> bool {
+        self.streams.iter().any(|stream| !stream.failed)
+    }
+
     pub(crate) fn layers(&self) -> impl Iterator<Item = ProjectionLayer<'_>> + use<'_> {
         self.streams
             .iter()

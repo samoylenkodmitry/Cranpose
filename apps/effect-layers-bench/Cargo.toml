@@ -1,0 +1,94 @@
+[package]
+name = "effect-layers-bench"
+description = "Shared many-effect-layers launch pass and footprint benchmark across shipped targets."
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.cargo-shear]
+ignored = ["getrandom", "wasm-bindgen-futures"]
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false
+
+[lib]
+name = "effect_layers_bench"
+crate-type = ["rlib", "cdylib"]
+path = "src/lib.rs"
+
+[[bin]]
+name = "effect-layers-launch"
+path = "src/main.rs"
+required-features = ["renderer-wgpu"]
+
+[[bin]]
+name = "effect-layers-launch-pixels"
+path = "src/pixels_main.rs"
+required-features = ["renderer-pixels"]
+
+[features]
+default = []
+renderer-wgpu = [
+    "cranpose/renderer-wgpu",
+    "cranpose/embedded-default-font",
+    "dep:cranpose-app-shell",
+    "dep:cranpose-render-wgpu",
+    "dep:pollster",
+    "dep:wgpu",
+]
+backend-gles = [
+    "renderer-wgpu",
+    "cranpose-render-wgpu/backend-gles",
+]
+renderer-pixels = [
+    "cranpose/framebuffer",
+    "cranpose/embedded-default-font",
+]
+web = [
+    "cranpose/renderer-wgpu",
+    "cranpose/embedded-default-font",
+    "dep:cranpose-app-shell",
+    "dep:cranpose-render-wgpu",
+    "dep:wgpu",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:web-sys",
+    "dep:console_error_panic_hook",
+    "dep:getrandom",
+]
+
+[dependencies]
+cranpose = { workspace = true, default-features = false }
+cranpose-core = { workspace = true }
+cranpose-ui = { workspace = true }
+cranpose-ui-graphics = { workspace = true }
+cranpose-app-shell = { workspace = true, optional = true }
+cranpose-render-wgpu = { workspace = true, default-features = false, optional = true }
+pollster = { version = "1.0.1", optional = true }
+wgpu = { workspace = true, optional = true }
+
+wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4.80", optional = true }
+console_error_panic_hook = { version = "0.1", optional = true }
+getrandom = { version = "0.4.3", features = ["wasm_js"], optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { workspace = true, features = ["fragile-send-sync-non-atomic-wasm"], optional = true }
+web-sys = { version = "0.3", optional = true, features = [
+    "Document",
+    "Element",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "Performance",
+    "Window",
+] }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc2 = "0.6"
+objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLDevice"] }

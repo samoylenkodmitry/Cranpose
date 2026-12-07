@@ -83,6 +83,11 @@ name = "movable_host_memory"
 path = "tests/movable_host_memory/main.rs"
 harness = false
 
+[[test]]
+name = "watcher_churn_allocations"
+path = "tests/watcher_churn_allocations/main.rs"
+harness = false
+
 
 [[bench]]
 name = "observation_cleanup"
