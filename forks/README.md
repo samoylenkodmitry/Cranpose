@@ -16,8 +16,14 @@ formatting, spelling and diff gates skip the forks.
 Every target builds with the wgpu fork: one wgpu, with the same fixes, on
 Android, iOS, watchOS, macOS, Windows, Linux and the web. A game engine that
 shares Cranpose's device, such as Bevy, takes the fork too through a
-`[patch.crates-io]` of `wgpu` in the app's workspace. A patch stays only
-while it gains enough to justify the fork; each one is offered upstream.
+`[patch.crates-io]` of `wgpu` in the app's workspace, and of `naga` when it
+names naga's types itself, as for `ShaderSource::Naga`:
+`naga = { package = "cranpose-naga" }`.
+A workspace that builds Cranpose from a checkout patches `cranpose-naga` to
+`forks/wgpu/naga` beside `cranpose-wgpu`, and a profile key
+`[profile.*.package.naga]` becomes `[profile.*.package.cranpose-naga]`. A
+patch stays only while it gains enough to justify the fork; each one is
+offered upstream.
 
 ## wgpu 31.0.1
 
@@ -663,7 +669,9 @@ features (`EXPERIMENTAL_RAY_QUERY`, the ray tracing pipelines, invocation
 reorder, hit vertex return and acceleration structure binding arrays), and
 the two encoders leave the binary; a command that reaches them fails with
 `MissingFeatures`. Cranpose builds `wgpu` without default features and
-creates no acceleration structure.
+creates no acceleration structure. An engine that builds the fork without
+`wgpu`'s default features, as Cranpose does, gets ray queries and
+acceleration structures only when it names `ray-tracing`.
 
 ### naga's SPIR-V writer formats no opcode name
 
