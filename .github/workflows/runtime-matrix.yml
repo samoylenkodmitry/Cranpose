@@ -156,6 +156,8 @@ jobs:
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'windows' }}
     runs-on: windows-2025
     timeout-minutes: 60
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Provision just
@@ -182,10 +184,10 @@ jobs:
         run: target/ci/examples/robot.exe robot_navigation_restoration
       - name: Network status from the internet connection profile
         if: ${{ !cancelled() }}
-        run: cargo test --locked --profile ci -p cranpose --lib --features desktop,renderer-wgpu windows_network
+        run: just test-windows-lib windows_network
       - name: Power readings from PowerManager
         if: ${{ !cancelled() }}
-        run: cargo test --locked --profile ci -p cranpose --lib --features desktop,renderer-wgpu desktop_power
+        run: just test-windows-lib desktop_power
       - name: Many-effect-layers launch passes and footprint gate (Windows)
         if: ${{ !cancelled() }}
         run: just effect-launch-windows target/windows-accessibility/effect-launch

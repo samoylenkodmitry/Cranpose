@@ -726,7 +726,7 @@ effect-launch-gate output="target/effect-launch" *args:
 
 # Windows variant of `effect-launch-gate` (#2513). Runtime matrix runs it nightly.
 effect-launch-windows output="target/effect-launch" *args:
-    cargo build --locked --release -p effect-layers-bench --features renderer-wgpu --bin effect-layers-launch
+    python scripts/ci/with_github_curl_auth.py -- cargo build --locked --release -p effect-layers-bench --features renderer-wgpu --bin effect-layers-launch
     python scripts/perf/effect_launch_gate.py run-native --platform windows-dx12 --binary target/release/effect-layers-launch.exe --output {{quote(output)}} {{args}}
 
 # Build the iOS simulator binary of the many-effect-layers launch bench (#2513).
@@ -966,6 +966,7 @@ _benchmark-python:
 test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/ci/tests/test_rustup_lock.py
     python3 scripts/ci/tests/test_wasm_feature_floor.py
+    python3 scripts/ci/tests/test_with_github_curl_auth.py
     python3 benchmarks/layout-parity/tests/test_compare.py
     scripts/ci/clippy_budget_test.sh
     scripts/ci/source_budgets_test.sh
@@ -1273,7 +1274,7 @@ build-accessibility-desktop: _disk-guard
     cargo build --profile ci -p desktop-app --bin desktop-app
 
 clippy-windows: _disk-guard
-    cargo xwin clippy --locked --target x86_64-pc-windows-msvc -p desktop-app --bin desktop-app -- -D warnings
+    python3 scripts/ci/with_github_curl_auth.py -- cargo xwin clippy --locked --target x86_64-pc-windows-msvc -p desktop-app --bin desktop-app -- -D warnings
 
 robot-accessibility-macos binary output:
     python3 -m venv target/a11y-python
@@ -1317,8 +1318,11 @@ robot-accessibility-windows binary output:
     python scripts/a11y/desktop_robot.py --binary {{quote(binary)}} --output {{quote(output)}}
 
 test-windows-accessibility:
-    cargo build --locked --profile ci -p desktop-app --features robot-app --bin desktop-app --example robot
+    python scripts/ci/with_github_curl_auth.py -- cargo build --locked --profile ci -p desktop-app --features robot-app --bin desktop-app --example robot
     python scripts/a11y/windows_suite.py
+
+test-windows-lib filter:
+    python scripts/ci/with_github_curl_auth.py -- cargo test --locked --profile ci -p cranpose --lib --features desktop,renderer-wgpu {{quote(filter)}}
 
 # `--no-daemon` keeps a shared Gradle daemon on the self-hosted boxes from
 # serving a foreign project's build.
