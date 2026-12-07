@@ -297,9 +297,6 @@ fn first_drawn_frame(shell: &mut AppShell<WgpuRenderer>) -> (CapturedFrame, Rend
         if stats.placeholder_draws == 0 {
             return (frame, stats);
         }
-        if shell.renderer().has_pending_background_work() {
-            shell.renderer().start_pending_background_work();
-        }
         assert!(
             std::time::Instant::now() < deadline,
             "the glass pipelines never landed"

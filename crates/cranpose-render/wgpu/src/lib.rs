@@ -150,8 +150,32 @@ pub enum WgpuRendererError {
     Wgpu(String),
 }
 
-mod present_backend;
-use present_backend::{PresentBackend, SyncPresenter};
+// A renderer that draws on the calling thread, and the executor its frames go
+// through.
+struct SyncPresenter {
+    renderer: GpuRenderer,
+    submit: FrameSubmit,
+}
+
+enum PresentBackend {
+    None,
+    Sync(Box<SyncPresenter>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Threaded(PresentHandle),
+}
+
+impl PresentBackend {
+    // The synchronous renderer, or the error a call that needs one reports.
+    fn sync_mut(&mut self) -> Result<&mut SyncPresenter, WgpuRendererError> {
+        match self {
+            Self::Sync(sync) => Ok(sync),
+            _ => Err(WgpuRendererError::Wgpu(
+                "GPU renderer not initialized for synchronous rendering. Call init_gpu() first."
+                    .to_string(),
+            )),
+        }
+    }
+}
 
 /// What [`WgpuRenderer::publish_frame`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,10 +359,8 @@ impl WgpuRenderer {
         clock: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
         observer: Option<Box<dyn PresentObserver>>,
     ) -> Result<(), WgpuRendererError> {
-        let mut gpu = self.next_gpu_init(target, PipelineCompilation::Background);
-        gpu.startup_workers = gpu_target::StartupWorkers::Defer;
         let init = PresentRuntimeInit {
-            gpu,
+            gpu: self.next_gpu_init(target, PipelineCompilation::Background),
             clock,
             observer,
         };
@@ -350,10 +372,8 @@ impl WgpuRenderer {
     #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
     #[doc(hidden)]
     pub fn init_gpu_inline_for_tests(&mut self, target: GpuTarget) -> InlinePresentRuntime {
-        let mut gpu = self.next_gpu_init(target, PipelineCompilation::Background);
-        gpu.startup_workers = gpu_target::StartupWorkers::Defer;
         let init = PresentRuntimeInit {
-            gpu,
+            gpu: self.next_gpu_init(target, PipelineCompilation::Background),
             clock: None,
             observer: None,
         };
@@ -459,30 +479,8 @@ impl WgpuRenderer {
             Some(gpu_renderer) => gpu_renderer.queue.present(frame),
             None => log::debug!("surface image released: the renderer has no GPU queue"),
         });
-    }
-
-    /// Whether queued compiler or disk-cache work awaits an off-frame start.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn has_pending_background_work(&self) -> bool {
-        match &self.backend {
-            PresentBackend::Sync(_) => self.frontend.pending_background_work,
-            PresentBackend::Threaded(handle) => {
-                self.frontend.pending_background_work
-                    || handle.status().has_pending_background_work()
-            }
-            PresentBackend::None => false,
-        }
-    }
-
-    /// Starts the first compiler worker or dormant cache watcher outside rendering.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn start_pending_background_work(&mut self) {
-        self.frontend.pending_background_work = false;
-        match &mut self.backend {
-            PresentBackend::Sync(sync) => sync.renderer.start_pending_background_work(),
-            PresentBackend::Threaded(handle) => handle.status().start_pending_background_work(),
-            PresentBackend::None => {}
-        }
+        #[cfg(not(target_arch = "wasm32"))]
+        pipeline_compiler::recover_after_present();
     }
 
     /// Draws a swapchain image the way the present runtime does on a surface
@@ -625,6 +623,7 @@ impl WgpuRenderer {
         let gpu_renderer = &mut sync.renderer;
         let deadline = web_time::Instant::now() + timeout;
         let mut compiling = gpu_renderer.prepare_recorded();
+        pipeline_compiler::recover_after_present();
         while compiling {
             if web_time::Instant::now() >= deadline || stop() {
                 return false;
@@ -669,6 +668,8 @@ impl WgpuRenderer {
             )
         });
         self.frontend.apply_returns(returns);
+        #[cfg(not(target_arch = "wasm32"))]
+        pipeline_compiler::recover_after_present();
         let pixels = result.map_err(WgpuRendererError::Wgpu)?;
         Ok(CapturedFrame {
             width,

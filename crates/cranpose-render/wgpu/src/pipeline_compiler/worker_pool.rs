@@ -1,10 +1,9 @@
 use std::sync::{
     Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 
-use super::{FinishInFlight, Job, Landing, QueueState, Queues, WorkerRole, note_jobs_skipped};
-use crate::pipeline_persist::DormantWatcher;
+use super::{FinishInFlight, Job, Landing, Queues, WorkerRole, note_jobs_skipped};
 
 // How long the last handle waits for a lane to finish the pipeline it is
 // building. Exiting while a thread is inside a driver compile can crash driver
@@ -12,69 +11,28 @@ use crate::pipeline_persist::DormantWatcher;
 // cap instead of blocking indefinitely on a slow driver.
 const LANE_FINISH_WAIT: web_time::Duration = web_time::Duration::from_secs(5);
 
-// How long an idle burst warm-up thread (or a primary worker that never ran a
-// demanded job, as on an empty launch) waits before exiting to release its
-// stack and allocator caches. Once the primary worker has built a demanded
-// pipeline it stays warm so later compiles after idle avoid spawning again.
+// How long an idle burst warm-up thread waits before exiting to release its
+// stack and allocator caches. The primary worker stays warm once started so
+// demanded compiles after idle avoid repeating thread creation.
 const WORKER_IDLE_EXIT: web_time::Duration = web_time::Duration::from_secs(2);
 
 #[cfg(feature = "test-support")]
 static FAIL_WORKER_SPAWNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-#[cfg(feature = "test-support")]
-struct SpawnFailureHook {
-    id: u64,
-    only_thread: Option<std::thread::ThreadId>,
-    rejected: Arc<AtomicU64>,
-}
-
-#[cfg(feature = "test-support")]
-static NEXT_FAILURE_HOOK_ID: AtomicU64 = AtomicU64::new(1);
-
-#[cfg(feature = "test-support")]
-static SPAWN_FAILURE_HOOKS: Mutex<Vec<SpawnFailureHook>> = Mutex::new(Vec::new());
-
-/// Forces background compiler and cache-persistence thread creation to fail
-/// while held, returning `WouldBlock` so integration tests can verify recovery
-/// and render-thread non-spawning through public renderer entry points.
+/// Forces background pipeline compiler thread creation to fail while held,
+/// returning `WouldBlock` so integration tests can verify recovery through
+/// public renderer entry points.
 #[cfg(feature = "test-support")]
 pub struct WorkerSpawnFailureGuard {
-    id: u64,
-    rejected: Arc<AtomicU64>,
+    _private: (),
 }
 
 #[cfg(feature = "test-support")]
 impl WorkerSpawnFailureGuard {
-    /// Installs a process-wide spawn failure override until this guard is dropped.
+    /// Installs an active spawn failure override until this guard is dropped.
     pub fn install() -> Self {
-        Self::install_scoped(None)
-    }
-
-    /// Installs a spawn failure override limited to the calling thread until
-    /// this guard is dropped, leaving background workers unaffected.
-    pub fn install_on_current_thread() -> Self {
-        Self::install_scoped(Some(std::thread::current().id()))
-    }
-
-    /// How many thread creation attempts this guard intercepted.
-    pub fn rejected_spawns(&self) -> u64 {
-        self.rejected.load(Ordering::Acquire)
-    }
-
-    fn install_scoped(only_thread: Option<std::thread::ThreadId>) -> Self {
-        let id = NEXT_FAILURE_HOOK_ID.fetch_add(1, Ordering::Relaxed);
-        let rejected = Arc::new(AtomicU64::new(0));
-        let mut hooks = SPAWN_FAILURE_HOOKS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        hooks.push(SpawnFailureHook {
-            id,
-            only_thread,
-            rejected: Arc::clone(&rejected),
-        });
-        drop(hooks);
         FAIL_WORKER_SPAWNS.fetch_add(1, Ordering::AcqRel);
-        Self { id, rejected }
+        Self { _private: () }
     }
 }
 
@@ -82,89 +40,171 @@ impl WorkerSpawnFailureGuard {
 impl Drop for WorkerSpawnFailureGuard {
     fn drop(&mut self) {
         FAIL_WORKER_SPAWNS.fetch_sub(1, Ordering::AcqRel);
-        let mut hooks = SPAWN_FAILURE_HOOKS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        hooks.retain(|hook| hook.id != self.id);
     }
 }
 
-#[cfg(feature = "test-support")]
-fn should_fail_spawn() -> bool {
-    if FAIL_WORKER_SPAWNS.load(Ordering::Acquire) == 0 {
-        return false;
-    }
-    let current = std::thread::current().id();
-    let hooks = SPAWN_FAILURE_HOOKS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let mut blocked = false;
-    for hook in hooks.iter() {
-        if hook.only_thread.is_none_or(|thread| thread == current) {
-            hook.rejected.fetch_add(1, Ordering::AcqRel);
-            blocked = true;
+static SPAWNER_MISSING: AtomicBool = AtomicBool::new(false);
+static SPAWNER: Spawner = Spawner::new();
+
+struct SpawnerState {
+    alive: bool,
+    persist_pending: bool,
+    pools: Vec<Weak<Pool>>,
+}
+
+struct Spawner {
+    state: Mutex<SpawnerState>,
+    wake: Condvar,
+}
+
+impl Spawner {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(SpawnerState {
+                alive: false,
+                persist_pending: false,
+                pools: Vec::new(),
+            }),
+            wake: Condvar::new(),
         }
     }
-    drop(hooks);
-    blocked
-}
 
-// Live compiler pools whose first worker can activate dormant persistence
-// watchers off-frame. Lock order is always `ACTIVE_POOLS` before `Pool::queues`.
-static ACTIVE_POOLS: Mutex<Vec<Weak<Pool>>> = Mutex::new(Vec::new());
-
-fn register_active_pool(pool: &Arc<Pool>) {
-    let weak = Arc::downgrade(pool);
-    let mut pools = ACTIVE_POOLS.lock().unwrap_or_else(PoisonError::into_inner);
-    pools.retain(|entry| entry.strong_count() > 0);
-    if !pools.iter().any(|entry| Weak::ptr_eq(entry, &weak)) {
-        pools.push(weak);
+    fn lock(&self) -> MutexGuard<'_, SpawnerState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
 
-// Wakes a live off-frame worker to activate dormant persistence watchers.
-// Returns `false` when no compiler worker is currently running.
-pub(crate) fn wake_worker_for_persist() -> bool {
-    let target = {
-        let mut pools = ACTIVE_POOLS.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut chosen = None;
-        pools.retain(|entry| {
-            let Some(pool) = entry.upgrade() else {
-                return false;
-            };
-            if chosen.is_none() && pool.mark_persist_if_alive() {
-                chosen = Some(pool);
+    fn ensure_started(&'static self) -> bool {
+        {
+            let mut state = self.lock();
+            if state.alive {
+                return true;
             }
-            true
-        });
-        chosen
-    };
-    if let Some(pool) = target {
-        pool.queued.notify_all();
-        true
-    } else {
-        false
+            state.alive = true;
+        }
+        match spawn_named_thread("cranpose-spawner", || self.run()) {
+            Ok(()) => {
+                SPAWNER_MISSING.store(false, Ordering::Release);
+                self.wake.notify_one();
+                true
+            }
+            Err(error) => {
+                self.lock().alive = false;
+                SPAWNER_MISSING.store(true, Ordering::Release);
+                log::error!("[gpu-pipeline] spawner thread failed to spawn: {error}");
+                false
+            }
+        }
     }
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CallContext {
-    OffFrame,
-    InFrame,
-}
+    fn request_pool(&self, pool: &Arc<Pool>) {
+        let should_wake = {
+            let mut state = self.lock();
+            state.pools.push(Arc::downgrade(pool));
+            state.alive
+        };
+        if should_wake {
+            self.wake.notify_one();
+        }
+    }
 
-impl CallContext {
-    pub(super) fn current() -> Self {
-        if in_background_frame() {
-            Self::InFrame
-        } else {
-            Self::OffFrame
+    fn request_persist(&self) {
+        let should_wake = {
+            let mut state = self.lock();
+            state.persist_pending = true;
+            state.alive
+        };
+        if should_wake {
+            self.wake.notify_one();
+        }
+    }
+
+    fn run(&self) {
+        struct SpawnerExit<'a>(&'a Spawner);
+
+        impl Drop for SpawnerExit<'_> {
+            fn drop(&mut self) {
+                self.0.lock().alive = false;
+                SPAWNER_MISSING.store(true, Ordering::Release);
+            }
+        }
+
+        let _exit = SpawnerExit(self);
+        crate::render::mark_thread_off_frame();
+        let mut pools = Vec::new();
+        let mut persist_scratch = Vec::new();
+        loop {
+            let do_persist = {
+                let mut state = self
+                    .wake
+                    .wait_while(self.lock(), |state| {
+                        !state.persist_pending && state.pools.is_empty()
+                    })
+                    .unwrap_or_else(PoisonError::into_inner);
+                pools.clear();
+                std::mem::swap(&mut pools, &mut state.pools);
+                std::mem::replace(&mut state.persist_pending, false)
+            };
+            for weak in pools.drain(..) {
+                if let Some(pool) = weak.upgrade() {
+                    pool.service_from_spawner();
+                }
+            }
+            if do_persist {
+                crate::pipeline_persist::activate_dormant_with_scratch(&mut persist_scratch);
+            }
+        }
+    }
+
+    fn drain_when_missing(&'static self) {
+        if self.ensure_started() {
+            return;
+        }
+        let mut pools = Vec::new();
+        let do_persist = {
+            let mut state = self.lock();
+            if state.alive {
+                return;
+            }
+            std::mem::swap(&mut pools, &mut state.pools);
+            std::mem::replace(&mut state.persist_pending, false)
+        };
+        for weak in pools.drain(..) {
+            if let Some(pool) = weak.upgrade() {
+                pool.service_from_spawner();
+            }
+        }
+        {
+            let mut state = self.lock();
+            if state.pools.is_empty() && pools.capacity() > state.pools.capacity() {
+                std::mem::swap(&mut pools, &mut state.pools);
+            }
+        }
+        if do_persist {
+            let mut persist_scratch = Vec::new();
+            crate::pipeline_persist::activate_dormant_with_scratch(&mut persist_scratch);
         }
     }
 }
 
-pub(super) fn in_background_frame() -> bool {
-    crate::thread_state::with(|state| state.background_frame.get())
+pub(crate) fn ensure_spawner_started() {
+    let _: bool = SPAWNER.ensure_started();
+}
+
+pub(crate) fn request_persist_activation() {
+    SPAWNER.request_persist();
+}
+
+#[inline]
+pub(crate) fn recover_after_present() {
+    if SPAWNER_MISSING.load(Ordering::Relaxed) {
+        recover_spawner_cold();
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn recover_spawner_cold() {
+    SPAWNER.drain_when_missing();
 }
 
 #[derive(Clone, Copy, Default)]
@@ -180,17 +220,15 @@ impl SpawnPlan {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum CallerWake {
-    None,
-    Notify,
-    SpawnFirst,
-    SpawnPlan(SpawnPlan),
+pub(super) struct WakePlan {
+    workers: bool,
+    spawner: bool,
 }
 
-enum NextStep {
-    Service,
-    Run(Job),
-    Exit,
+enum FallbackAction {
+    Done,
+    WakeSurvivors,
+    Drain,
 }
 
 pub(super) struct Pool {
@@ -198,12 +236,6 @@ pub(super) struct Pool {
     pub(super) queued: Condvar,
     done: Condvar,
     pub(super) spread: AtomicBool,
-    // Packed `(failure_epoch << 1) | u64::from(degraded)`. `failure_epoch`
-    // increments when spawning the first/sole worker fails and queued jobs are
-    // abandoned; `degraded` clears once a later off-frame launch succeeds.
-    epoch_state: AtomicU64,
-    live_workers: AtomicBool,
-    start_pending: AtomicBool,
     pub(super) max_warm_ups: usize,
     pub(super) landing: Arc<Landing>,
 }
@@ -215,52 +247,9 @@ impl Pool {
             queued: Condvar::new(),
             done: Condvar::new(),
             spread: AtomicBool::new(false),
-            epoch_state: AtomicU64::new(0),
-            live_workers: AtomicBool::new(false),
-            start_pending: AtomicBool::new(false),
             max_warm_ups,
             landing: Arc::default(),
         }
-    }
-
-    #[inline]
-    pub(super) fn queue_state(&self, queued_epoch: u64) -> QueueState {
-        let state = self.epoch_state.load(Ordering::Acquire);
-        let failure_epoch = state >> 1;
-        let degraded = (state & 1) != 0;
-        let live_epoch = failure_epoch.saturating_add(1);
-        if queued_epoch == live_epoch {
-            QueueState::InFlight
-        } else if queued_epoch > 0 && degraded {
-            QueueState::BuildInline
-        } else {
-            QueueState::Enqueue(live_epoch)
-        }
-    }
-
-    #[inline]
-    pub(super) fn is_in_flight(&self, queued_epoch: u64) -> bool {
-        let failure_epoch = self.epoch_state.load(Ordering::Acquire) >> 1;
-        queued_epoch == failure_epoch.saturating_add(1)
-    }
-
-    #[inline]
-    pub(super) fn has_live_worker(&self) -> bool {
-        self.live_workers.load(Ordering::Acquire)
-    }
-
-    #[inline]
-    pub(super) fn has_start_pending(&self) -> bool {
-        self.start_pending.load(Ordering::Acquire)
-    }
-
-    fn sync_flags(&self, queues: &Queues) {
-        self.live_workers.store(
-            queues.primary_alive || queues.warm_up_alive > 0,
-            Ordering::Release,
-        );
-        self.start_pending
-            .store(queues.start_pending, Ordering::Release);
     }
 
     fn primary_role(&self) -> WorkerRole {
@@ -271,187 +260,75 @@ impl Pool {
         }
     }
 
-    fn is_primary(role: WorkerRole) -> bool {
-        matches!(role, WorkerRole::DemandedOnly | WorkerRole::Single)
-    }
-
     pub(super) fn queues(&self) -> MutexGuard<'_, Queues> {
         self.queues.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn mark_persist_if_alive(&self) -> bool {
-        let mut queues = self.queues();
-        if !queues.closed && (queues.primary_alive || queues.warm_up_alive > 0) {
-            queues.persist_pending = true;
-            true
-        } else {
-            false
+    fn mark_spawn_needed(&self, queues: &mut Queues) -> bool {
+        if queues.spawn_queued || self.needed_workers(queues).is_empty() {
+            return false;
         }
+        queues.spawn_queued = true;
+        true
     }
 
-    fn stand_in_landed(&self) {
-        let notify = {
+    fn stand_in_landed(self: &Arc<Self>) {
+        let wake = {
             let mut queues = self.queues();
-            queues.stand_ins_pending = queues.stand_ins_pending.saturating_sub(1);
-            let active = queues.stand_ins_pending == 0
-                && !queues.closed
-                && (queues.primary_alive || queues.warm_up_alive > 0);
-            if active {
-                queues.spawn_dirty = true;
+            queues.stand_ins_pending -= 1;
+            if queues.stand_ins_pending == 0 {
+                WakePlan {
+                    workers: queues.primary_alive || queues.warm_up_alive > 0,
+                    spawner: self.mark_spawn_needed(&mut queues),
+                }
+            } else {
+                WakePlan {
+                    workers: false,
+                    spawner: false,
+                }
             }
-            drop(queues);
-            active
         };
-        if notify {
-            self.queued.notify_all();
-        }
+        self.wake(wake);
     }
 
     fn mark_worker_exited(&self, queues: &mut Queues, role: WorkerRole) {
         match role {
-            WorkerRole::DemandedOnly | WorkerRole::Single => {
-                queues.primary_alive = false;
-                queues.primary_busy = false;
-            }
-            WorkerRole::WarmUp => {
-                queues.warm_up_alive = queues.warm_up_alive.saturating_sub(1);
-            }
+            WorkerRole::DemandedOnly | WorkerRole::Single => queues.primary_alive = false,
+            WorkerRole::WarmUp => queues.warm_up_alive = queues.warm_up_alive.saturating_sub(1),
         }
-        self.sync_flags(queues);
-        if !queues.primary_alive && queues.warm_up_alive == 0 {
+        if !queues.primary_alive && queues.warm_up_alive == 0 && !queues.fallback_active {
             self.done.notify_all();
         }
     }
 
-    fn decide_wake(&self, queues: &mut Queues, context: CallContext) -> CallerWake {
-        if queues.closed {
-            queues.start_pending = false;
-            self.sync_flags(queues);
-            return CallerWake::None;
-        }
-        let any_alive = queues.primary_alive || queues.warm_up_alive > 0;
-        if context == CallContext::InFrame {
-            if any_alive {
-                return CallerWake::Notify;
-            }
-            if queues.has_any_job() {
-                queues.start_pending = true;
-                self.start_pending.store(true, Ordering::Release);
-            }
-            return CallerWake::None;
-        }
-        if !any_alive {
-            if !queues.has_any_job() {
-                queues.start_pending = false;
-                self.sync_flags(queues);
-                return CallerWake::None;
-            }
-            queues.primary_alive = true;
-            queues.primary_busy = false;
-            queues.primary_fallback = false;
-            queues.start_pending = false;
-            queues.spawn_dirty = true;
-            self.sync_flags(queues);
-            return CallerWake::SpawnFirst;
-        }
-        if (!queues.primary_alive || queues.primary_busy) && queues.idle_warm_ups == 0 {
-            let plan = self.plan_workers(queues);
-            if !plan.is_empty() {
-                queues.spawn_dirty = false;
-                return CallerWake::SpawnPlan(plan);
-            }
-        }
-        CallerWake::Notify
-    }
-
-    // Starts the sole first worker off-frame when queued jobs wait with no live
-    // worker. Returns whether a live compiler worker owns further spawning and
-    // persistence after this call.
-    pub(super) fn start_pending_off_frame(self: &Arc<Self>) -> bool {
-        debug_assert!(
-            !in_background_frame(),
-            "start_pending_off_frame must run outside rendering"
-        );
-        let wake = {
-            let mut queues = self.queues();
-            if queues.closed {
-                queues.start_pending = false;
-                self.sync_flags(&queues);
-                drop(queues);
-                return false;
-            }
-            if queues.primary_alive || queues.warm_up_alive > 0 {
-                queues.start_pending = false;
-                if queues.has_any_job() {
-                    queues.spawn_dirty = true;
-                }
-                self.sync_flags(&queues);
-                drop(queues);
-                self.queued.notify_all();
-                return true;
-            }
-            if !queues.has_any_job() {
-                queues.start_pending = false;
-                self.sync_flags(&queues);
-                drop(queues);
-                return false;
-            }
-            queues.primary_alive = true;
-            queues.primary_busy = false;
-            queues.primary_fallback = false;
-            queues.start_pending = false;
-            queues.spawn_dirty = true;
-            self.sync_flags(&queues);
-            drop(queues);
-            CallerWake::SpawnFirst
-        };
-        self.wake(wake);
-        self.has_live_worker()
-    }
-
-    // Waits for the next job or off-frame maintenance step. Marks the worker
-    // exited under the same lock acquisition before returning `Exit` so callers
-    // never observe a dying worker as alive.
-    fn take(&self, role: WorkerRole) -> NextStep {
+    // Waits for the next job a worker with `role` starts; `None` once the pool
+    // is closed or a burst warm-up worker sat idle past `WORKER_IDLE_EXIT`.
+    // Marks the worker exited under the same lock acquisition before returning
+    // `None` so callers never observe a dying worker as alive.
+    fn take(&self, role: WorkerRole) -> Option<Job> {
         let mut queues = self.queues();
         let mut waited_idle = false;
-        let is_primary = Self::is_primary(role);
         loop {
-            if is_primary {
-                queues.primary_busy = false;
-            }
             if queues.closed {
                 self.mark_worker_exited(&mut queues, role);
                 drop(queues);
-                return NextStep::Exit;
-            }
-            if queues.spawn_dirty || queues.persist_pending {
-                drop(queues);
-                return NextStep::Service;
+                return None;
             }
             if let Some(job) = queues.stand_ins.pop_front() {
-                if is_primary {
-                    queues.primary_busy = true;
-                }
                 drop(queues);
-                return NextStep::Run(job);
+                return Some(job);
             }
-            if queues.stand_ins_pending == 0 {
-                let demanded_before = queues.demanded.len();
-                if let Some(job) = queues.next(role, self.spread.load(Ordering::Acquire)) {
-                    if is_primary {
-                        queues.primary_busy = true;
-                        queues.ran_demanded |= queues.demanded.len() < demanded_before;
-                    }
-                    drop(queues);
-                    return NextStep::Run(job);
-                }
+            if queues.stand_ins_pending == 0
+                && let Some(job) = queues.next(role, self.spread.load(Ordering::Acquire))
+            {
+                drop(queues);
+                return Some(job);
             }
             if role == WorkerRole::WarmUp {
                 if waited_idle {
                     self.mark_worker_exited(&mut queues, role);
                     drop(queues);
-                    return NextStep::Exit;
+                    return None;
                 }
                 queues.idle_warm_ups += 1;
                 let (next, timeout) = self
@@ -461,20 +338,7 @@ impl Pool {
                 queues = next;
                 waited_idle = timeout.timed_out();
                 queues.idle_warm_ups -= 1;
-            } else if !queues.ran_demanded {
-                if waited_idle && queues.idle_warm_ups == queues.warm_up_alive {
-                    self.mark_worker_exited(&mut queues, role);
-                    drop(queues);
-                    return NextStep::Exit;
-                }
-                let (next, timeout) = self
-                    .queued
-                    .wait_timeout(queues, WORKER_IDLE_EXIT)
-                    .unwrap_or_else(PoisonError::into_inner);
-                queues = next;
-                waited_idle = timeout.timed_out();
             } else {
-                waited_idle = false;
                 queues = self
                     .queued
                     .wait(queues)
@@ -490,7 +354,9 @@ impl Pool {
         let spread = self.spread.load(Ordering::Acquire);
         let mut plan = SpawnPlan::default();
         let needs_primary = if self.max_warm_ups == 0 {
-            queues.has_any_job()
+            !queues.stand_ins.is_empty()
+                || !queues.demanded.is_empty()
+                || !queues.warm_up.is_empty()
         } else {
             !queues.stand_ins.is_empty() || !queues.demanded.is_empty()
         };
@@ -498,21 +364,12 @@ impl Pool {
             plan.primary = true;
         }
         if self.max_warm_ups > 0 && queues.warm_up_alive < self.max_warm_ups {
-            let primary_takes = usize::from(
-                queues.primary_alive
-                    && !queues.primary_busy
-                    && (!queues.stand_ins.is_empty()
-                        || (queues.stand_ins_pending == 0
-                            && spread
-                            && !queues.demanded.is_empty())),
-            );
-            let eligible = (queues.stand_ins.len()
+            let eligible = queues.stand_ins.len()
                 + if queues.stand_ins_pending == 0 {
                     queues.warm_up.len() + if spread { queues.demanded.len() } else { 0 }
                 } else {
                     0
-                })
-            .saturating_sub(primary_takes);
+                };
             plan.warm_ups = eligible
                 .saturating_sub(queues.idle_warm_ups)
                 .min(self.max_warm_ups - queues.warm_up_alive);
@@ -526,50 +383,26 @@ impl Pool {
         let plan = self.needed_workers(queues);
         if plan.primary {
             queues.primary_alive = true;
-            queues.primary_busy = false;
             queues.primary_fallback = false;
         }
         if plan.warm_ups > 0 {
             queues.warm_up_alive += plan.warm_ups;
             queues.warm_up_fallback = false;
         }
-        self.sync_flags(queues);
         plan
     }
 
-    fn service_off_frame(
-        self: &Arc<Self>,
-        role: WorkerRole,
-        persist_scratch: &mut Vec<Weak<DormantWatcher>>,
-    ) {
-        let (plan, do_persist) = {
+    fn service_from_spawner(self: &Arc<Self>) {
+        let plan = {
             let mut queues = self.queues();
-            if Self::is_primary(role) {
-                queues.primary_busy = false;
-            }
-            if queues.closed {
-                return;
-            }
-            let check_spawn = std::mem::replace(&mut queues.spawn_dirty, false);
-            let plan = if check_spawn {
-                self.plan_workers(&mut queues)
-            } else {
-                SpawnPlan::default()
-            };
-            let do_persist = std::mem::replace(&mut queues.persist_pending, false)
-                || crate::pipeline_persist::has_dirty_dormant();
+            queues.spawn_queued = false;
+            let plan = self.plan_workers(&mut queues);
             drop(queues);
-            (plan, do_persist)
+            plan
         };
-        if !plan.is_empty() {
-            self.spawn_planned(plan);
+        if plan.is_empty() {
+            return;
         }
-        if do_persist {
-            crate::pipeline_persist::activate_dormant_with_scratch(persist_scratch);
-        }
-    }
-
-    fn spawn_planned(self: &Arc<Self>, plan: SpawnPlan) {
         let mut failed = SpawnPlan::default();
         if plan.primary
             && let Err(error) = spawn_worker_thread("cranpose-pipelines", self.primary_role(), self)
@@ -588,115 +421,94 @@ impl Pool {
             self.queued.notify_all();
             return;
         }
-        self.rollback_failed_spawns(failed);
+        match self.rollback_failed_spawns(failed) {
+            FallbackAction::Done => {}
+            FallbackAction::WakeSurvivors => self.queued.notify_all(),
+            FallbackAction::Drain => self.drain_fallback(),
+        }
     }
 
-    fn rollback_failed_spawns(&self, failed: SpawnPlan) {
-        let (wake_survivors, dropped_count, skipped) = {
-            let mut queues = self.queues();
-            if failed.primary {
-                queues.primary_alive = false;
-                queues.primary_busy = false;
+    fn rollback_failed_spawns(&self, failed: SpawnPlan) -> FallbackAction {
+        let mut queues = self.queues();
+        if failed.primary {
+            queues.primary_alive = false;
+        }
+        if failed.warm_ups > 0 {
+            queues.warm_up_alive = queues.warm_up_alive.saturating_sub(failed.warm_ups);
+        }
+        if !queues.primary_alive && queues.warm_up_alive == 0 {
+            queues.primary_fallback = false;
+            queues.warm_up_fallback = false;
+            if queues.closed || queues.fallback_active {
+                if !queues.fallback_active {
+                    self.done.notify_all();
+                }
+                return FallbackAction::Done;
             }
-            if failed.warm_ups > 0 {
-                queues.warm_up_alive = queues.warm_up_alive.saturating_sub(failed.warm_ups);
+            queues.fallback_active = true;
+            return FallbackAction::Drain;
+        }
+        if failed.primary && !queues.primary_alive {
+            queues.primary_fallback = true;
+        }
+        if failed.warm_ups > 0 && queues.warm_up_alive == 0 {
+            queues.warm_up_fallback = true;
+        }
+        FallbackAction::WakeSurvivors
+    }
+
+    fn drain_fallback(&self) {
+        struct FallbackExit<'a>(&'a Pool);
+
+        impl Drop for FallbackExit<'_> {
+            fn drop(&mut self) {
+                let mut queues = self.0.queues();
+                queues.fallback_active = false;
+                if !queues.primary_alive && queues.warm_up_alive == 0 {
+                    self.0.done.notify_all();
+                }
             }
-            let outcome = if !queues.primary_alive && queues.warm_up_alive == 0 {
-                let mut state = self.epoch_state.load(Ordering::Acquire);
-                loop {
-                    let next = ((state >> 1).saturating_add(1) << 1) | 1;
-                    match self.epoch_state.compare_exchange_weak(
-                        state,
-                        next,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    ) {
-                        Ok(_) => break,
-                        Err(actual) => state = actual,
-                    }
+        }
+
+        let _exit = FallbackExit(self);
+        loop {
+            let next = {
+                let mut queues = self.queues();
+                if queues.closed {
+                    None
+                } else {
+                    queues.pop_any()
                 }
-                let (count, skipped) = queues.clear_pending();
-                self.sync_flags(&queues);
-                self.done.notify_all();
-                (false, count, Some(skipped))
-            } else {
-                if failed.primary && !queues.primary_alive {
-                    queues.primary_fallback = true;
-                }
-                if failed.warm_ups > 0 && queues.warm_up_alive == 0 {
-                    queues.warm_up_fallback = true;
-                }
-                self.sync_flags(&queues);
-                (true, 0, None)
             };
-            drop(queues);
-            outcome
-        };
-        drop(skipped);
-        if dropped_count > 0 {
-            note_jobs_skipped(dropped_count);
-            self.landing.abandon(dropped_count);
-        }
-        if wake_survivors {
-            self.queued.notify_all();
+            let Some(job) = next else {
+                return;
+            };
+            let _in_flight = FinishInFlight;
+            crate::apple_pool::drain_after(job);
+            self.landing.after_build();
         }
     }
 
-    fn spawn_first_worker(self: &Arc<Self>) {
-        let state_before = self.epoch_state.load(Ordering::Acquire);
-        match spawn_worker_thread("cranpose-pipelines", self.primary_role(), self) {
-            Ok(()) => {
-                if state_before & 1 != 0 {
-                    let cleared = self.epoch_state.compare_exchange(
-                        state_before,
-                        state_before & !1,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    );
-                    let _: Option<u64> = cleared.ok();
-                }
-                self.queued.notify_all();
-            }
-            Err(error) => {
-                log::error!("[gpu-pipeline] first background compiler failed to spawn: {error}");
-                self.rollback_failed_spawns(SpawnPlan {
-                    primary: true,
-                    warm_ups: 0,
-                });
-            }
-        }
-    }
-
-    pub(super) fn update(
-        &self,
-        context: CallContext,
-        update: impl FnOnce(&mut Queues),
-    ) -> CallerWake {
+    pub(super) fn update(&self, update: impl FnOnce(&mut Queues)) -> WakePlan {
         let mut queues = self.queues();
         update(&mut queues);
-        if !queues.closed {
-            queues.spawn_dirty = true;
-        }
-        let wake = self.decide_wake(&mut queues, context);
-        drop(queues);
-        wake
-    }
-
-    pub(super) fn wake(self: &Arc<Self>, wake: CallerWake) {
-        match wake {
-            CallerWake::None => {}
-            CallerWake::Notify => self.queued.notify_all(),
-            CallerWake::SpawnFirst => self.spawn_first_worker(),
-            CallerWake::SpawnPlan(plan) => self.spawn_planned(plan),
+        WakePlan {
+            workers: queues.primary_alive || queues.warm_up_alive > 0,
+            spawner: self.mark_spawn_needed(&mut queues),
         }
     }
 
-    pub(super) fn update_and_wake(
-        self: &Arc<Self>,
-        context: CallContext,
-        update: impl FnOnce(&mut Queues),
-    ) {
-        let wake = self.update(context, update);
+    pub(super) fn wake(self: &Arc<Self>, wake: WakePlan) {
+        if wake.workers {
+            self.queued.notify_all();
+        }
+        if wake.spawner {
+            SPAWNER.request_pool(self);
+        }
+    }
+
+    pub(super) fn update_and_wake(self: &Arc<Self>, update: impl FnOnce(&mut Queues)) {
+        let wake = self.update(update);
         self.wake(wake);
     }
 }
@@ -713,12 +525,10 @@ impl Drop for WorkerExit {
             let wake = {
                 let mut queues = self.pool.queues();
                 self.pool.mark_worker_exited(&mut queues, self.role);
-                if !queues.closed {
-                    queues.spawn_dirty = true;
+                WakePlan {
+                    workers: queues.primary_alive || queues.warm_up_alive > 0,
+                    spawner: self.pool.mark_spawn_needed(&mut queues),
                 }
-                let wake = self.pool.decide_wake(&mut queues, CallContext::OffFrame);
-                drop(queues);
-                wake
             };
             self.pool.wake(wake);
         }
@@ -744,22 +554,27 @@ pub(super) struct Workers {
 
 impl Drop for Workers {
     fn drop(&mut self) {
-        let (skipped_queued, skipped, skipped_later) = {
+        let (skipped_queued, skipped) = {
             let mut queues = self.pool.queues();
             queues.closed = true;
-            let (count, pending) = queues.clear_pending();
-            self.pool.sync_flags(&queues);
-            drop(queues);
-            let later =
-                std::mem::take(self.later.get_mut().unwrap_or_else(PoisonError::into_inner));
-            (count, pending, later)
+            let skipped_queued =
+                queues.stand_ins.len() + queues.demanded.len() + queues.warm_up.len();
+            (
+                skipped_queued,
+                (
+                    std::mem::take(&mut queues.stand_ins),
+                    std::mem::take(&mut queues.demanded),
+                    std::mem::take(&mut queues.warm_up),
+                    std::mem::take(self.later.get_mut().unwrap_or_else(PoisonError::into_inner)),
+                ),
+            )
         };
-        drop((skipped, skipped_later));
+        drop(skipped);
         note_jobs_skipped(skipped_queued);
         self.pool.queued.notify_all();
         let deadline = web_time::Instant::now() + LANE_FINISH_WAIT;
         let mut queues = self.pool.queues();
-        while queues.primary_alive || queues.warm_up_alive > 0 {
+        while queues.primary_alive || queues.warm_up_alive > 0 || queues.fallback_active {
             let left = deadline.saturating_duration_since(web_time::Instant::now());
             if left.is_zero() {
                 log::warn!(
@@ -773,7 +588,9 @@ impl Drop for Workers {
                 .wait_timeout(queues, left)
                 .unwrap_or_else(PoisonError::into_inner);
             queues = next;
-            if timeout.timed_out() && (queues.primary_alive || queues.warm_up_alive > 0) {
+            if timeout.timed_out()
+                && (queues.primary_alive || queues.warm_up_alive > 0 || queues.fallback_active)
+            {
                 log::warn!(
                     "[gpu-pipeline] a compile outlived its renderer by {LANE_FINISH_WAIT:?}"
                 );
@@ -783,31 +600,18 @@ impl Drop for Workers {
     }
 }
 
-pub(crate) fn spawn_named_thread_with_stack(
-    name: &str,
-    stack_size: Option<usize>,
-    body: impl FnOnce() + Send + 'static,
-) -> std::io::Result<std::thread::JoinHandle<()>> {
-    debug_assert!(
-        !in_background_frame(),
-        "thread {name} must never spawn during rendering"
-    );
+fn spawn_named_thread(name: &str, body: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
     #[cfg(feature = "test-support")]
-    if should_fail_spawn() {
+    if FAIL_WORKER_SPAWNS.load(Ordering::Acquire) > 0 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::WouldBlock,
             "injected worker spawn failure",
         ));
     }
-    let mut builder = std::thread::Builder::new().name(name.into());
-    if let Some(bytes) = stack_size {
-        builder = builder.stack_size(bytes);
-    }
-    builder.spawn(body)
-}
-
-fn spawn_named_thread(name: &str, body: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
-    spawn_named_thread_with_stack(name, None, body).map(drop)
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(body)
+        .map(drop)
 }
 
 fn spawn_worker_thread(name: &str, role: WorkerRole, pool: &Arc<Pool>) -> std::io::Result<()> {
@@ -819,19 +623,10 @@ fn spawn_worker_thread(name: &str, role: WorkerRole, pool: &Arc<Pool>) -> std::i
             exited_cleanly: false,
         };
         crate::render::mark_thread_off_frame();
-        register_active_pool(&pool);
-        let mut persist_scratch = Vec::new();
-        loop {
-            pool.service_off_frame(role, &mut persist_scratch);
-            match pool.take(role) {
-                NextStep::Service => {}
-                NextStep::Run(job) => {
-                    let _in_flight = FinishInFlight;
-                    crate::apple_pool::drain_after(job);
-                    pool.landing.after_build();
-                }
-                NextStep::Exit => break,
-            }
+        while let Some(job) = pool.take(role) {
+            let _in_flight = FinishInFlight;
+            crate::apple_pool::drain_after(job);
+            pool.landing.after_build();
         }
         exit.exited_cleanly = true;
     })

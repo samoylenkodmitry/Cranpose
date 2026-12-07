@@ -779,7 +779,6 @@ impl RobotTurn<'_> {
     }
 
     fn serve_idle_wait(&mut self) {
-        crate::wgpu_surface::start_pending_background_work(self.app.renderer());
         let frame_schedule = self.app.frame_schedule();
         let needs_update = frame_schedule.needs_update;
         let needs_frame = frame_schedule.needs_frame;

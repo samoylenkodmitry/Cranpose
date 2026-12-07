@@ -211,33 +211,6 @@ impl GuestView {
         self.dirty
     }
 
-    /// Starts the first background compiler worker or dormant cache watcher
-    /// when a previous frame queued work without a live worker. Call outside
-    /// rendering and presentation.
-    pub fn start_pending_background_work(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let renderer = self.shell.renderer();
-            if renderer.has_pending_background_work() {
-                renderer.start_pending_background_work();
-            }
-            let roots: Vec<NodeId> = self
-                .shell
-                .window_roots()
-                .into_iter()
-                .map(|entry| entry.node)
-                .collect();
-            for root in roots {
-                if let Some(mut surface) = self.shell.surface(RootId::Window(root)) {
-                    let renderer = surface.renderer();
-                    if renderer.has_pending_background_work() {
-                        renderer.start_pending_background_work();
-                    }
-                }
-            }
-        }
-    }
-
     /// Physical dimensions of the textures [`Self::draw`] draws into.
     pub fn pixel_size(&self) -> (u32, u32) {
         self.size

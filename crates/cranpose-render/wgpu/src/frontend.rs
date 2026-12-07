@@ -96,8 +96,6 @@ pub(crate) struct RendererFrontend {
     retained_catalog: RetainedCatalog,
     recompile_retained_next: bool,
     retained_ready: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) pending_background_work: bool,
 }
 
 impl RendererFrontend {
@@ -108,10 +106,6 @@ impl RendererFrontend {
         self.retained_catalog.clear();
         self.recompile_retained_next = false;
         self.retained_ready = compilation == crate::pipeline_compiler::PipelineCompilation::Inline;
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.pending_background_work = false;
-        }
     }
     pub(crate) fn refresh_dev_overlay(&mut self) {
         self.recycle_kept_packet();
@@ -192,8 +186,6 @@ impl RendererFrontend {
             retained_catalog: RetainedCatalog::default(),
             recompile_retained_next: false,
             retained_ready: true,
-            #[cfg(not(target_arch = "wasm32"))]
-            pending_background_work: false,
         }
     }
 
@@ -808,10 +800,6 @@ impl RendererFrontend {
         }
         if let Some(ready) = returns.retained_ready {
             self.retained_ready = ready;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.pending_background_work |= returns.needs_background_start;
         }
         if returns.outcome == PresentOutcome::Cancelled(CancelReason::NeedsWhole) {
             self.uncull_next = true;

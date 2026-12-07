@@ -221,22 +221,8 @@ fn first_and_landed(
 
 #[test]
 fn a_first_frame_draws_images_through_the_instant_pipeline() {
-    // Prime the depth-off instant stand-in via an unrelated shadow draw so the
-    // image pipelines stay uncompiled while verifying empty setup stayed lazy.
-    let shadow_prime = page(vec![card(
-        rect(112.0, 8.0, 36.0, 20.0),
-        GraphicsLayer {
-            shadow_elevation: 8.0,
-            ..GraphicsLayer::default()
-        },
-        "Prime",
-    )]);
-    let ((first, stats), landed) = first_and_landed(
-        |renderer| {
-            support::capture_graph_settled(renderer, &shadow_prime, WIDTH, HEIGHT);
-        },
-        &page(vec![images()]),
-    );
+    // The instant tier builds while an app composes its first screen.
+    let ((first, stats), landed) = first_and_landed(|_| {}, &page(vec![images()]));
     assert_stood_in((&first, stats), &landed, None);
 }
 

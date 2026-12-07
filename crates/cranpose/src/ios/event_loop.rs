@@ -693,12 +693,6 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
             _ => {}
         }
     }
-
-    fn about_to_wait(&mut self, _event_loop: &dyn ActiveEventLoop) {
-        if let Some(shell) = self.shell.as_mut() {
-            crate::wgpu_surface::start_pending_background_work(shell.renderer());
-        }
-    }
 }
 
 impl<F: FnMut() + 'static> Drop for IosApp<F> {

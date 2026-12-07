@@ -688,9 +688,6 @@ pub(crate) fn update_and_capture(
         .capture_frame(width, height)
         .expect("frame capture should succeed");
     let stats = shell.renderer().last_frame_stats().expect("frame stats");
-    if shell.renderer().has_pending_background_work() {
-        shell.renderer().start_pending_background_work();
-    }
     (stats, frame)
 }
 
@@ -1092,9 +1089,6 @@ pub(crate) fn capture_drawn(
         if stats.placeholder_draws == 0 && stats.instant_draws == 0 {
             return (frame, stats);
         }
-        if renderer.has_pending_background_work() {
-            renderer.start_pending_background_work();
-        }
         assert!(
             std::time::Instant::now() < deadline,
             "the effects' pipelines never landed"
@@ -1167,9 +1161,6 @@ pub(crate) fn capture_settled(
     settle(|| {
         let captured = capture(renderer);
         let stats = renderer.last_frame_stats().expect("frame statistics");
-        if !stats.pipelines_settled() && renderer.has_pending_background_work() {
-            renderer.start_pending_background_work();
-        }
         (stats, captured)
     })
 }
@@ -1187,24 +1178,6 @@ pub(crate) fn settle<T>(mut frame: impl FnMut() -> (RenderStatsSnapshot, T)) -> 
         );
         std::thread::sleep(Duration::from_millis(5));
     }
-}
-
-pub(crate) fn prime_mesh_fallback(renderer: &mut LockedRenderer, size: u32) {
-    let primer = page_graph(
-        size,
-        size,
-        vec![solid_rect(
-            Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 4.0,
-                height: 4.0,
-            },
-            Color::BLACK,
-        )],
-    );
-    capture_graph_settled(renderer, &primer, size, size);
-    wait_for_background_compiler_idle();
 }
 
 pub(crate) fn capture_graph_settled(
@@ -1977,36 +1950,4 @@ pub(crate) mod bar_scene {
         width: 120.0,
         height: 48.0,
     };
-}
-
-// Re-runs `test_name` in a fresh child process when an earlier test in this
-// binary registered process-global `request_shader_warm_ups` entries.
-#[cfg(not(target_arch = "wasm32"))]
-#[allow(
-    dead_code,
-    reason = "used by empty-launch tests in the shared integration binary"
-)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "subprocess isolation reads an internal sentinel env var"
-)]
-pub(crate) fn run_without_requested_warm_ups(test_name: &str) -> bool {
-    const SENTINEL: &str = "CRANPOSE_ISOLATED_EMPTY_LAUNCH";
-    if cranpose_ui_graphics::shader_warm_ups_after(0).is_empty()
-        || std::env::var_os(SENTINEL).is_some()
-    {
-        return false;
-    }
-    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", test_name, "--nocapture"])
-        .env(SENTINEL, "1")
-        .output()
-        .expect("spawn isolated empty-launch test");
-    assert!(
-        output.status.success(),
-        "{test_name} failed in isolated process:\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    true
 }

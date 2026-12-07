@@ -10,7 +10,6 @@ use crate::gpu_support::draw_until_settled;
 /// whose pipeline still compiles, and the view draws again once it lands.
 fn draw_settled(view: &mut EmbeddedView, pixels: &mut Vec<u8>) {
     assert!(view.draw(pixels).expect("first frame"));
-    view.start_pending_background_work();
     draw_until_settled(view, |view| view.draw(pixels).expect("follow-up frame"));
 }
 

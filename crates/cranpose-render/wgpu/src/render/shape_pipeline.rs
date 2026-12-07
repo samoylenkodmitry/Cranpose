@@ -402,6 +402,29 @@ impl ShapePipelineKey {
         true
     }
 
+    /// The flat solid rect fill of a pass without a depth buffer, which
+    /// every screen draws: on all 38 demo pages, and in a launch's first
+    /// frames, which draw without the depth pre-pass.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) const SOLID_RECT: Self = Self {
+        blend_mode: BlendMode::SrcOver,
+        tier: RunTier::Arena,
+        variant: ShapeVariant {
+            kinds: 1 << FRAGMENT_KIND_FILL,
+            brush: None,
+            solid: true,
+            clip: SegmentClip::Untested,
+            interior: false,
+            dither: false,
+            ablation: ShapeAblation {
+                material: false,
+                fill: false,
+            },
+        },
+        turns: ShapeTurns::None,
+        depth: ShapeDepth::Off,
+    };
+
     /// The key as a number a later launch reads back with
     /// [`Self::from_bits`], to build the pipeline ahead of its first frame.
     pub(crate) fn to_bits(self) -> u64 {

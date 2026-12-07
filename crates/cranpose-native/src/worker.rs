@@ -41,7 +41,6 @@ impl Component {
             .map_err(runtime_error)?;
         let mut pixels = Vec::new();
         let changed = self.view.draw(&mut pixels).map_err(runtime_error)?;
-        self.view.start_pending_background_work();
         let mut slots = Vec::new();
         if changed {
             self.context.views.for_each_layout(
