@@ -78,7 +78,7 @@ fn reclaimed_back_buffers_get_fresh_image_ids() {
             if !before_reclaim.insert(id) {
                 saw_reuse = true;
             }
-            unsafe { queue.present(&surface, acquired.texture) }.expect("present should succeed");
+            unsafe { queue.present(&surface, acquired.texture, &[]) }.expect("present should succeed");
         });
     }
     assert!(
@@ -145,7 +145,7 @@ fn reclaimed_back_buffers_get_fresh_image_ids() {
                 !before_reclaim.contains(&id),
                 "recreated back-buffer must not alias a pre-reclaim image_id ({id})"
             );
-            unsafe { queue.present(&surface, acquired.texture) }.expect("present should succeed");
+            unsafe { queue.present(&surface, acquired.texture, &[]) }.expect("present should succeed");
         });
     }
 
@@ -173,7 +173,7 @@ fn purged_or_volatile_drawable_gets_fresh_image_id() {
         .texture
         .raw
         .setPurgeableState(MTLPurgeableState::Empty);
-    unsafe { queue.present(&surface, first.texture) }.expect("present should succeed");
+    unsafe { queue.present(&surface, first.texture, &[]) }.expect("present should succeed");
 
     let mut saw_empty = false;
     for _ in 0..4 {
@@ -201,7 +201,7 @@ fn purged_or_volatile_drawable_gets_fresh_image_id() {
                 .texture
                 .raw
                 .setPurgeableState(MTLPurgeableState::NonVolatile);
-            unsafe { queue.present(&surface, next.texture) }.expect("present should succeed");
+            unsafe { queue.present(&surface, next.texture, &[]) }.expect("present should succeed");
 
             for _ in 0..4 {
                 let again = unsafe { surface.acquire_texture(None, &fence) }
@@ -215,11 +215,11 @@ fn purged_or_volatile_drawable_gets_fresh_image_id() {
                     again_id, id,
                     "restored drawable must not alias the Empty acquisition's image_id"
                 );
-                unsafe { queue.present(&surface, again.texture) }.expect("present should succeed");
+                unsafe { queue.present(&surface, again.texture, &[]) }.expect("present should succeed");
             }
             break;
         }
-        unsafe { queue.present(&surface, next.texture) }.expect("present should succeed");
+        unsafe { queue.present(&surface, next.texture, &[]) }.expect("present should succeed");
     }
     assert!(saw_empty, "test should re-acquire the drawable marked Empty");
 
