@@ -57,6 +57,7 @@ default = [
     "vulkan",
     "wgsl",
     "webgpu",
+    "ray-tracing",
 ]
 drm = ["wgpu-core?/drm"]
 dx12 = ["wgpu-core?/dx12"]
@@ -83,6 +84,7 @@ portable-wgsl = [
     "naga/wgsl-in",
     "naga/wgsl-out",
 ]
+ray-tracing = ["wgpu-core?/ray-tracing"]
 serde = [
     "wgpu-core?/serde",
     "wgpu-types/serde",

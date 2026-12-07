@@ -1221,6 +1221,15 @@ impl CommandEncoder {
                         )?;
                     }
                     ArcCommand::RunRayTracingPass { pass } => {
+                        // Without the `ray-tracing` feature, no device has a feature
+                        // that records a ray tracing pass, and the encoder is left out
+                        // of the build.
+                        if !cfg!(feature = "ray-tracing") {
+                            return Err(MissingFeatures(
+                                wgt::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES,
+                            )
+                            .into());
+                        }
                         api_log!(
                             "Begin encoding ray tracing pass with '{}' label",
                             pass.label.as_deref().unwrap_or("")
@@ -1306,6 +1315,11 @@ impl CommandEncoder {
                         insert_debug_marker(&mut state, &label)?;
                     }
                     ArcCommand::BuildAccelerationStructures { blas, tlas } => {
+                        if !cfg!(feature = "ray-tracing") {
+                            return Err(
+                                MissingFeatures(wgt::Features::EXPERIMENTAL_RAY_QUERY).into()
+                            );
+                        }
                         ray_tracing::build_acceleration_structures(&mut state, blas, tlas)?;
                     }
                     ArcCommand::TransitionResources {

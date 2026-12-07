@@ -29,6 +29,17 @@ use crate::{
     },
 };
 
+/// The features whose use records ray tracing commands.
+pub(crate) const RAY_TRACING_FEATURES: wgt::Features = wgt::Features::from_parts(
+    wgt::FeaturesWGPU::EXPERIMENTAL_RAY_QUERY
+        .union(wgt::FeaturesWGPU::EXPERIMENTAL_RAY_TRACING_PIPELINES)
+        .union(wgt::FeaturesWGPU::EXPERIMENTAL_RAY_TRACING_PIPELINES_INDIRECT)
+        .union(wgt::FeaturesWGPU::EXPERIMENTAL_RAY_TRACING_INVOCATION_REORDER)
+        .union(wgt::FeaturesWGPU::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN)
+        .union(wgt::FeaturesWGPU::ACCELERATION_STRUCTURE_BINDING_ARRAY),
+    wgt::FeaturesWebGPU::empty(),
+);
+
 #[derive(Clone, Debug, Error)]
 pub enum CreateBlasError {
     #[error(transparent)]
