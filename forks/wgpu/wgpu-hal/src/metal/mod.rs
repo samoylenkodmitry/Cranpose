@@ -521,19 +521,29 @@ impl Queue {
         timestamp_period: f32,
     ) -> Self {
         Self {
-            shared: Arc::new(QueueShared {
-                raw,
-                command_buffer_created_not_submitted: atomic::AtomicUsize::new(0),
-                pending_waits: Mutex::new(Vec::new()),
-                pending_signals: Mutex::new(Vec::new()),
-                relay: OnceLock::new(),
-            }),
+            shared: Arc::new(QueueShared::new(raw)),
             timestamp_period,
         }
     }
 
     pub fn as_raw(&self) -> &ProtocolObject<dyn MTLCommandQueue> {
         &self.shared.raw
+    }
+
+    /// Stages `on_complete` to run once the next [`crate::Queue::present`]
+    /// command buffer committed on this queue completes on the GPU.
+    ///
+    /// If the caller's present returns before reaching the Metal HAL, pass the
+    /// returned token to [`Self::cancel_present_completion`] so `on_complete`
+    /// runs immediately outside any queue lock.
+    pub fn stage_present_completion(&self, on_complete: Arc<dyn Fn() + Send + Sync>) -> u64 {
+        self.shared.present_completions.stage(on_complete)
+    }
+
+    /// Runs and removes an unconsumed completion staged with
+    /// [`Self::stage_present_completion`]. No-op once `present` claimed it.
+    pub fn cancel_present_completion(&self, id: u64) {
+        self.shared.present_completions.cancel(id);
     }
 
     /// Enable strict GPU-side ordering for [`Self::add_wait_event`].
@@ -658,6 +668,123 @@ struct Relay {
     commit_lock: Mutex<()>,
 }
 
+struct PresentSignal {
+    fired: atomic::AtomicBool,
+    on_complete: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl PresentSignal {
+    fn new(on_complete: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self {
+            fired: atomic::AtomicBool::new(false),
+            on_complete,
+        }
+    }
+
+    fn signal(&self) {
+        if !self.fired.swap(true, atomic::Ordering::AcqRel) {
+            (self.on_complete)();
+        }
+    }
+}
+
+impl Drop for PresentSignal {
+    fn drop(&mut self) {
+        self.signal();
+    }
+}
+
+struct StagedPresentCompletion {
+    id: u64,
+    signal: PresentSignal,
+}
+
+enum TakenPresentCompletions {
+    None,
+    One(PresentSignal),
+    Many(Vec<PresentSignal>),
+}
+
+impl TakenPresentCompletions {
+    fn signal_all(&self) {
+        match self {
+            Self::None => {}
+            Self::One(signal) => signal.signal(),
+            Self::Many(signals) => {
+                for signal in signals {
+                    signal.signal();
+                }
+            }
+        }
+    }
+}
+
+struct PendingPresentCompletions {
+    next_id: atomic::AtomicU64,
+    staged: Mutex<Vec<StagedPresentCompletion>>,
+}
+
+impl PendingPresentCompletions {
+    fn new() -> Self {
+        Self {
+            next_id: atomic::AtomicU64::new(1),
+            staged: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn stage(&self, on_complete: Arc<dyn Fn() + Send + Sync>) -> u64 {
+        let id = self.next_id.fetch_add(1, atomic::Ordering::Relaxed);
+        self.staged.lock().push(StagedPresentCompletion {
+            id,
+            signal: PresentSignal::new(on_complete),
+        });
+        id
+    }
+
+    fn cancel(&self, id: u64) {
+        let removed = {
+            let mut staged = self.staged.lock();
+            staged
+                .iter()
+                .position(|entry| entry.id == id)
+                .map(|index| staged.swap_remove(index))
+        };
+        drop(removed);
+    }
+
+    fn take_all(&self) -> TakenPresentCompletions {
+        let mut staged = self.staged.lock();
+        match staged.len() {
+            0 => TakenPresentCompletions::None,
+            1 => TakenPresentCompletions::One(staged.pop().unwrap().signal),
+            _ => TakenPresentCompletions::Many(
+                staged.drain(..).map(|entry| entry.signal).collect(),
+            ),
+        }
+    }
+
+    fn attach(&self, command_buffer: &ProtocolObject<dyn MTLCommandBuffer>) {
+        let taken = self.take_all();
+        if matches!(taken, TakenPresentCompletions::None) {
+            return;
+        }
+        let block = block2::RcBlock::new(
+            move |_cmd_buf: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                taken.signal_all();
+            },
+        );
+        unsafe { command_buffer.addCompletedHandler(block2::RcBlock::as_ptr(&block)) };
+    }
+}
+
+impl fmt::Debug for PendingPresentCompletions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingPresentCompletions")
+            .field("staged", &self.staged.lock().len())
+            .finish()
+    }
+}
+
 #[derive(Debug)]
 pub struct QueueShared {
     raw: Retained<ProtocolObject<dyn MTLCommandQueue>>,
@@ -672,6 +799,20 @@ pub struct QueueShared {
     pending_waits: PendingEvents,
     pending_signals: PendingEvents,
     relay: OnceLock<Relay>,
+    present_completions: PendingPresentCompletions,
+}
+
+impl QueueShared {
+    pub(super) fn new(raw: Retained<ProtocolObject<dyn MTLCommandQueue>>) -> Self {
+        Self {
+            raw,
+            command_buffer_created_not_submitted: atomic::AtomicUsize::new(0),
+            pending_waits: Mutex::new(Vec::new()),
+            pending_signals: Mutex::new(Vec::new()),
+            relay: OnceLock::new(),
+            present_completions: PendingPresentCompletions::new(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -875,6 +1016,7 @@ impl crate::Queue for Queue {
                 command_buffer.presentDrawable(&texture.drawable);
             }
 
+            self.shared.present_completions.attach(&command_buffer);
             command_buffer.commit();
 
             if texture.present_with_transaction {
@@ -1621,3 +1763,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/pipeline_cache_tests.rs"]
 mod pipeline_cache_tests;
+
+#[cfg(test)]
+#[path = "tests/present_completion_tests.rs"]
+mod present_completion_tests;

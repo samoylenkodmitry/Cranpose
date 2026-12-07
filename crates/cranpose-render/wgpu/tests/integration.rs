@@ -43,6 +43,7 @@ mod folded_stages;
 mod font_feature_settings_pixels;
 mod foreground_pass_batching;
 mod frame_driven_layer;
+mod frame_flight;
 mod frames_while_compiling;
 mod glass_button_shadow_reach;
 mod glass_layer_cache;
@@ -75,6 +76,8 @@ mod many_images;
 mod mesh_surface_cache;
 mod mesh_surface_pixels;
 mod mesh_surface_soft_shadow;
+#[cfg(target_os = "macos")]
+mod metal_frame_flight;
 #[cfg(target_os = "macos")]
 mod metal_kept_surface;
 mod nested_composite_order;

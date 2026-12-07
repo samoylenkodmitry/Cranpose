@@ -39,17 +39,18 @@ unsafe impl RefEncode for CgSize {
     const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
 }
 
-struct MetalSurfaceFixture {
+pub(super) struct MetalSurfaceFixture {
     // Dropped before `layer` so the surface never outlives its CAMetalLayer.
-    surface: wgpu::Surface<'static>,
+    pub(super) surface: wgpu::Surface<'static>,
     layer: Retained<AnyObject>,
-    device: Arc<wgpu::Device>,
-    queue: Arc<wgpu::Queue>,
-    renderer: WgpuRenderer,
+    pub(super) adapter: wgpu::Adapter,
+    pub(super) device: Arc<wgpu::Device>,
+    pub(super) queue: Arc<wgpu::Queue>,
+    pub(super) renderer: WgpuRenderer,
 }
 
 impl MetalSurfaceFixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let layer_cls = AnyClass::get(c"CAMetalLayer").expect("CAMetalLayer class should exist");
         // SAFETY: `CAMetalLayer` responds to `+new` and returns a retained instance.
         let layer: Retained<AnyObject> = unsafe { msg_send![layer_cls, new] };
@@ -105,6 +106,7 @@ impl MetalSurfaceFixture {
         Self {
             layer,
             surface,
+            adapter,
             device,
             queue,
             renderer,
@@ -176,7 +178,7 @@ fn scene(button_color: Color) -> LayerNode {
     )
 }
 
-fn acquire_ready(surface: &wgpu::Surface<'_>) -> wgpu::SurfaceTexture {
+pub(super) fn acquire_ready(surface: &wgpu::Surface<'_>) -> wgpu::SurfaceTexture {
     match surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(frame)
         | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -249,6 +251,12 @@ fn reclaimed_and_forgotten_metal_drawables_repaint_whole_without_black_backgroun
     assert!(
         fixture.warm_up_kept(6),
         "steady Metal drawables should come back kept"
+    );
+    assert!(
+        fixture
+            .renderer
+            .wait_for_background_pipelines(std::time::Duration::from_secs(5)),
+        "shape pipeline should finish compiling before reference capture"
     );
 
     let target_button = Color::from_rgb_u8(150, 60, 60);

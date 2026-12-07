@@ -146,21 +146,27 @@ impl Queue {
         }
 
         // Transition the texture to PRESENT in the device tracker.
-        // If it's already in PRESENT, this produces no barriers and we can skip the submission.
+        // Backends whose `transition_textures` is a no-op still update the
+        // tracker, without allocating a barrier list or committing an empty
+        // command buffer when no clear, acquire wait or texture write is due.
         //
         // This has to be after any clear_texture call because clear_texture modifies the tracker state internally.
         // Computing transitions afterward ensures they reflect the actual current state.
+        let needs_transition_barrier =
+            !matches!(device.backend(), wgt::Backend::Metal | wgt::Backend::Noop);
         let pending = {
             let mut trackers = device.trackers.lock();
-            let pending: Vec<track::PendingTransition<wgt::TextureUses>> = trackers
-                .textures
-                .set_single(
-                    texture,
-                    texture.full_range.clone(),
-                    wgt::TextureUses::PRESENT,
-                )
-                .collect();
-            pending
+            let transitions = trackers.textures.set_single(
+                texture,
+                texture.full_range.clone(),
+                wgt::TextureUses::PRESENT,
+            );
+            if needs_transition_barrier {
+                transitions.collect::<Vec<track::PendingTransition<wgt::TextureUses>>>()
+            } else {
+                drop(transitions);
+                Vec::new()
+            }
         };
 
         // A kept image (see `Surface::keep_presented_images`) that no
@@ -170,18 +176,15 @@ impl Queue {
             Some(TextureInner::Surface { raw }) => raw.awaits_acquire(),
             _ => false,
         };
-        if pending.is_empty() && !awaits_acquire {
-            // This assert checks that we don't return here if we encoded a
-            // clear operation for the texture, which would be a problem since
-            // we haven't done anything yet to ensure it stays alive. If we
-            // cleared the texture, then we must have produced a barrier to put
-            // it in PRESENT state, so `pending` will not be empty.
+        let pending_for_texture = needs_clear || pending_writes.contains_texture(texture);
+        if pending.is_empty() && !awaits_acquire && !pending_for_texture {
             debug_assert!(!needs_clear);
             return Ok(());
         }
 
-        // Emit the transition barriers to PRESENT.
-        {
+        // Emit the transition barriers to PRESENT, or activate the encoder so
+        // an untouched kept image still submits a wait on its acquisition.
+        if !pending.is_empty() {
             let raw_texture = texture
                 .raw(&submission.snatch_guard)
                 .ok_or(DeviceError::Lost)?;
@@ -197,6 +200,8 @@ impl Queue {
             unsafe {
                 encoder.transition_textures(&barriers);
             }
+        } else if awaits_acquire {
+            let _ = pending_writes.activate();
         }
 
         // Add the texture to `PendingWrites`. This will cause `submit()` to:

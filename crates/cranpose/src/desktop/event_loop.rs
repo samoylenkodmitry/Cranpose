@@ -479,6 +479,7 @@ struct App {
     last_redraw_empty: bool,
     primary_redraw_pending: bool,
     primary_surface_dirty: bool,
+    primary_gpu_deferred: bool,
     #[cfg(target_os = "macos")]
     application_menu: super::macos_menu::ApplicationMenu,
     integration: super::integration::Integration,
@@ -576,6 +577,7 @@ impl App {
             last_redraw_empty: false,
             primary_redraw_pending: false,
             primary_surface_dirty: false,
+            primary_gpu_deferred: false,
             #[cfg(target_os = "macos")]
             application_menu: super::macos_menu::ApplicationMenu::Owed,
             integration,
@@ -1628,7 +1630,7 @@ impl App {
                 crate::surface_format::display_surface_view_format(surface_config.format),
             ),
         );
-        renderer.set_transparent_background(options.transparent);
+        self.configure_native_renderer(&mut renderer, options);
         trace_native_window_timing!(
             "{} renderer {}ms",
             options.title,
@@ -4749,12 +4751,7 @@ impl ApplicationHandler for App {
             &window,
         ));
 
-        app.set_frame_waker(window_frame_waker(
-            (!headless).then(|| Arc::clone(&self.primary_shown)),
-            Arc::clone(&self.wakes),
-            Arc::clone(&window),
-            self.event_proxy.clone(),
-        ));
+        self.install_primary_frame_waker(&mut app, &window);
 
         let mut platform = DesktopWinitPlatform::default();
         platform.set_scale_factor(initial_scale);
@@ -5193,26 +5190,25 @@ impl ApplicationHandler for App {
         let frame_schedule = app.frame_schedule();
         let has_active_animations = frames_enabled && app.has_active_animations();
         let needs_update = frame_schedule.needs_update;
-        let needs_redraw =
-            primary_frames_enabled && (frame_schedule.needs_frame || app.frame_owed());
-        if needs_redraw {
-            log::trace!(
-                target: "cranpose::input",
-                "about_to_wait needs_redraw={needs_redraw}"
-            );
-        }
-        let next_frame_time = last_frame_start_time
-            .and_then(|started_at| frame_interval.map(|interval| started_at + interval));
-        let waiting_for_frame_cap =
-            needs_redraw && next_frame_time.is_some_and(|deadline| deadline > now);
+        let wait_plan = primary_frame::primary_wait_plan(
+            app,
+            &primary_frame::PrimaryWaitInputs {
+                frames_enabled: primary_frames_enabled,
+                gpu_deferred: self.primary_gpu_deferred,
+                frame_needs_frame: frame_schedule.needs_frame,
+                last_frame_start_time,
+                frame_interval,
+                now,
+            },
+        );
         let primary_next_event_time = primary_frames_enabled
             .then_some(frame_schedule.next_deadline)
             .flatten();
         let sync_native_windows = self.update_primary_before_wait(
             primary_frames_enabled,
             needs_update,
-            needs_redraw,
-            waiting_for_frame_cap,
+            wait_plan.needs_redraw,
+            wait_plan.deferred,
             frame_interval,
         );
         self.sync_primary_size();
@@ -5252,19 +5248,16 @@ impl ApplicationHandler for App {
                 free_running: primary_frames_enabled
                     && free_running_frame(
                         frame_interval,
-                        needs_redraw,
+                        wait_plan.free_running,
                         self.primary_redraw_pending,
                     ),
                 primary_pointer_polled,
                 drag_poll_deadline: native.drag_poll,
                 position_poll_deadline: native.position_poll,
-                frame_cap_deadline: [
-                    next_frame_time.filter(|_| waiting_for_frame_cap),
-                    native.frame_cap,
-                ]
-                .into_iter()
-                .flatten()
-                .min(),
+                frame_cap_deadline: [wait_plan.frame_cap_deadline, native.frame_cap]
+                    .into_iter()
+                    .flatten()
+                    .min(),
                 has_active_animations,
                 next_event_time: [
                     webview_deadline,
