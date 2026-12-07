@@ -40,8 +40,8 @@ impl LinuxVideoConverter {
         // wgpu enables `VK_EXT_external_memory_dma_buf` wherever the adapter
         // supports it.
         // SAFETY: the hal device is only read for the extensions it enabled.
-        let supports_dmabuf = unsafe { gpu.device.as_hal::<wgpu::hal::api::Vulkan>() }
-            .is_some_and(|device| {
+        let supports_dmabuf =
+            unsafe { gpu.device.as_hal::<wgpu::hal::api::Vulkan>() }.is_some_and(|device| {
                 device
                     .enabled_device_extensions()
                     .contains(&c"VK_EXT_external_memory_dma_buf")

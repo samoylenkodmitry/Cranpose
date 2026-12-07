@@ -343,10 +343,11 @@ impl Analysis<'_> {
             }
             Expression::As {
                 expr,
-                target: Scalar {
-                    kind: ScalarKind::Bool,
-                    ..
-                },
+                target:
+                    Scalar {
+                        kind: ScalarKind::Bool,
+                        ..
+                    },
             } => format!("({} != 0)", self.text(arena, expr)?),
             _ => return None,
         })
@@ -500,10 +501,11 @@ impl Analysis<'_> {
             }
             Expression::As {
                 expr,
-                target: Scalar {
-                    kind: ScalarKind::Bool,
-                    ..
-                },
+                target:
+                    Scalar {
+                        kind: ScalarKind::Bool,
+                        ..
+                    },
             } => operand(expr).map(|value| format!("({value} != 0)")),
             Expression::Math {
                 fun: fun @ (MathFunction::Max | MathFunction::Min),
