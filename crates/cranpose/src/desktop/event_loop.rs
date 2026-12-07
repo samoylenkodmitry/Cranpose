@@ -479,7 +479,6 @@ struct App {
     last_redraw_empty: bool,
     primary_redraw_pending: bool,
     primary_surface_dirty: bool,
-    primary_gpu_deferred: bool,
     #[cfg(target_os = "macos")]
     application_menu: super::macos_menu::ApplicationMenu,
     integration: super::integration::Integration,
@@ -577,7 +576,6 @@ impl App {
             last_redraw_empty: false,
             primary_redraw_pending: false,
             primary_surface_dirty: false,
-            primary_gpu_deferred: false,
             #[cfg(target_os = "macos")]
             application_menu: super::macos_menu::ApplicationMenu::Owed,
             integration,
@@ -1630,7 +1628,7 @@ impl App {
                 crate::surface_format::display_surface_view_format(surface_config.format),
             ),
         );
-        self.configure_native_renderer(&mut renderer, options);
+        renderer.set_transparent_background(options.transparent);
         trace_native_window_timing!(
             "{} renderer {}ms",
             options.title,
@@ -5194,7 +5192,6 @@ impl ApplicationHandler for App {
             app,
             &primary_frame::PrimaryWaitInputs {
                 frames_enabled: primary_frames_enabled,
-                gpu_deferred: self.primary_gpu_deferred,
                 frame_needs_frame: frame_schedule.needs_frame,
                 last_frame_start_time,
                 frame_interval,
@@ -5208,7 +5205,7 @@ impl ApplicationHandler for App {
             primary_frames_enabled,
             needs_update,
             wait_plan.needs_redraw,
-            wait_plan.deferred,
+            wait_plan.waiting_for_frame_cap,
             frame_interval,
         );
         self.sync_primary_size();
@@ -5248,7 +5245,7 @@ impl ApplicationHandler for App {
                 free_running: primary_frames_enabled
                     && free_running_frame(
                         frame_interval,
-                        wait_plan.free_running,
+                        wait_plan.needs_redraw,
                         self.primary_redraw_pending,
                     ),
                 primary_pointer_polled,

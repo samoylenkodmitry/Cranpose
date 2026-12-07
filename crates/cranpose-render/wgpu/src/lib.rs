@@ -28,7 +28,6 @@ pub use fast_cores::pin_current_thread_to_fast_cores;
 #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
 mod first_screen_glsl;
 mod fixed_pipeline;
-mod frame_flight;
 mod frame_graph;
 mod frame_packet;
 mod frontend;
@@ -182,7 +181,6 @@ pub struct WgpuRenderer {
     #[cfg(target_arch = "wasm32")]
     on_submit_settled: Option<std::rc::Rc<dyn Fn()>>,
     atlas_viewport: gpu_target::AtlasViewportConfig,
-    frame_flight: frame_flight::FrameFlight,
 }
 
 /// What a host runs when the device it handed a [`WgpuRenderer`] is lost,
@@ -216,7 +214,6 @@ impl WgpuRenderer {
             #[cfg(target_arch = "wasm32")]
             on_submit_settled: None,
             atlas_viewport: gpu_target::AtlasViewportConfig::default(),
-            frame_flight: frame_flight::FrameFlight::new(),
         }
     }
 
@@ -246,7 +243,6 @@ impl WgpuRenderer {
     }
 
     fn retire_live_backend(&mut self) {
-        self.frame_flight.detach_live();
         #[allow(unused_mut, reason = "only native targets change the backend")]
         let mut backend = std::mem::replace(&mut self.backend, PresentBackend::None);
         #[cfg(not(target_arch = "wasm32"))]
@@ -295,7 +291,6 @@ impl WgpuRenderer {
                 .frame_txn
                 .set_waker(Some(std::rc::Rc::clone(waker)));
         }
-        self.frame_flight.reset_for_new_device();
         self.backend = PresentBackend::Sync(Box::new(SyncPresenter { renderer, submit }));
     }
 
@@ -465,7 +460,7 @@ impl WgpuRenderer {
     /// released without being shown.
     pub fn present(&self, frame: wgpu::SurfaceTexture) {
         apple_pool::drain_after(|| match self.sync_gpu_renderer() {
-            Some(gpu_renderer) => self.frame_flight.present(&gpu_renderer.queue, frame),
+            Some(gpu_renderer) => gpu_renderer.queue.present(frame),
             None => log::debug!("surface image released: the renderer has no GPU queue"),
         });
         #[cfg(not(target_arch = "wasm32"))]

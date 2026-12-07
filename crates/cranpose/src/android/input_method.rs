@@ -37,8 +37,6 @@ impl KeyboardWindow for AndroidWindow {
     const FRESH_FILL_LIMIT: Option<FreshFillLimit> =
         super::shell_creation::ANDROID_FRESH_FILL_LIMIT;
 
-    const MAX_FRAMES_IN_FLIGHT: Option<std::num::NonZeroU32> = None;
-
     fn same(&self, other: &Self) -> bool {
         self.0.ptr() == other.0.ptr()
     }

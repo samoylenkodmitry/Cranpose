@@ -379,35 +379,6 @@ impl Queue {
         self.inner.present(&surface_texture.detail);
     }
 
-    /// Presents `surface_texture` and, on Metal, invokes `on_stage` before
-    /// staging `on_complete` to run once the present command buffer completes
-    /// on the GPU (or immediately if `present` returns before reaching Metal).
-    #[cfg(all(wgpu_core, metal))]
-    pub fn present_with_completion(
-        &self,
-        surface_texture: SurfaceTexture,
-        on_stage: impl FnOnce(),
-        on_complete: alloc::sync::Arc<dyn Fn() + Send + Sync>,
-    ) {
-        struct StagedCancel<'a> {
-            queue: &'a Queue,
-            id: u64,
-        }
-        impl Drop for StagedCancel<'_> {
-            fn drop(&mut self) {
-                if let Some(hal_queue) = unsafe { self.queue.as_hal::<hal::api::Metal>() } {
-                    hal_queue.cancel_present_completion(self.id);
-                }
-            }
-        }
-        let staged_id = unsafe { self.as_hal::<hal::api::Metal>() }.map(|hal_queue| {
-            on_stage();
-            hal_queue.stage_present_completion(on_complete)
-        });
-        let _cancel = staged_id.map(|id| StagedCancel { queue: self, id });
-        self.present(surface_texture);
-    }
-
     /// Compact a BLAS, it must have had [`Blas::prepare_compaction_async`] called on it and had the
     /// callback provided called.
     ///

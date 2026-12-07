@@ -25,41 +25,6 @@ impl WgpuRenderer {
         }
     }
 
-    /// Bounds presented GPU frames in flight to `limit` on backends with
-    /// asynchronous completion notifications (Metal). Calls `on_ready` when a
-    /// frame deferred by [`Self::can_present_frame`] may proceed.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn bound_frames_in_flight(
-        &mut self,
-        limit: std::num::NonZeroU32,
-        on_ready: impl Fn() + Send + Sync + 'static,
-    ) {
-        self.frame_flight.set_bound(limit, on_ready);
-    }
-
-    /// Removes any bound set by [`Self::bound_frames_in_flight`].
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn clear_frame_flight_bound(&mut self) {
-        self.frame_flight.clear_bound();
-    }
-
-    /// Returns whether another presented frame fits under the bound set by
-    /// [`Self::bound_frames_in_flight`]. Returns `false` and arms `on_ready`
-    /// while `limit` submitted presents are still running on the GPU.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[inline]
-    pub fn can_present_frame(&self) -> bool {
-        self.frame_flight.can_present()
-    }
-
-    /// Returns whether a frame was deferred by [`Self::can_present_frame`] and
-    /// is still awaiting a GPU completion wake.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[inline]
-    pub fn is_waiting_for_frame_flight(&self) -> bool {
-        self.frame_flight.is_waiting()
-    }
-
     /// Loads previously persisted `CKP2` kept-pixel outputs (for example from
     /// browser IndexedDB) ahead of Frame 0 so offscreen shader layers upload
     /// their pixels without recompiling or re-running their shaders.

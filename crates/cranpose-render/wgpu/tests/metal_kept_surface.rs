@@ -43,10 +43,9 @@ pub(super) struct MetalSurfaceFixture {
     // Dropped before `layer` so the surface never outlives its CAMetalLayer.
     pub(super) surface: wgpu::Surface<'static>,
     layer: Retained<AnyObject>,
-    pub(super) adapter: wgpu::Adapter,
     pub(super) device: Arc<wgpu::Device>,
     pub(super) queue: Arc<wgpu::Queue>,
-    pub(super) renderer: WgpuRenderer,
+    renderer: WgpuRenderer,
 }
 
 impl MetalSurfaceFixture {
@@ -106,7 +105,6 @@ impl MetalSurfaceFixture {
         Self {
             layer,
             surface,
-            adapter,
             device,
             queue,
             renderer,
