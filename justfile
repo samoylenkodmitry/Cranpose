@@ -970,6 +970,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     {{benchmark_python}} scripts/android_benchmark_test.py
     {{benchmark_python}} scripts/android_visual_contract_test.py
     python3 scripts/perf_report_test.py
+    python3 scripts/native_bindings_test.py
     scripts/perf/steady_ledger_test.sh
     scripts/perf/minimal_submit_gate_test.sh
     python3 scripts/perf/effect_launch_gate_test.py
