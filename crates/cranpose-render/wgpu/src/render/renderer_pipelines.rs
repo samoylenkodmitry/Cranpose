@@ -281,16 +281,20 @@ impl RendererPipelines {
             .is_some_and(|landing| landing.in_flight())
     }
 
-    /// Readies the pipeline of each key `pipelines` holds and, in a pass
-    /// with a depth buffer, the one laying down its opaque interiors (see
-    /// [`ShapePipelines::ensure`]), leaving `pipelines` empty.
     pub(crate) fn ensure_run_pipelines(&mut self, pipelines: &mut PipelineDemand) {
+        let mut queued_any = false;
         for key in pipelines.drain() {
-            self.shape_pipelines.ensure(key);
+            queued_any |= self.shape_pipelines.ensure(key);
             if let Some(interior) = key.interior() {
-                self.shape_pipelines.ensure(interior);
+                queued_any |= self.shape_pipelines.ensure(interior);
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if queued_any {
+            self.queue_mesh_stand_in(PassDepth::Off);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _: bool = queued_any;
     }
 
     /// The lane a pass queues its image, glyph, shadow and composite
@@ -354,16 +358,31 @@ impl RendererPipelines {
             }),
         );
         #[cfg(not(target_arch = "wasm32"))]
-        awaited.extend(self.instant.pipeline(PassDepth::On).prefetch(
-            CompileLane::Demanded,
-            &self.compiler,
-            self.adapter_backend,
-            || {
-                let cache = self.pipeline_cache.clone();
-                self.instant
-                    .job(&self.device, cache, self.composition_format, PassDepth::On)
-            },
-        ));
+        {
+            awaited.extend(self.mesh_pipelines[PassDepth::On.index()].prefetch(
+                CompileLane::Demanded,
+                &self.compiler,
+                self.adapter_backend,
+                || {
+                    crate::mesh_fallback::mesh_pipeline_job(
+                        &self.device,
+                        self.pipeline_cache.clone(),
+                        self.composition_format,
+                        PassDepth::On,
+                    )
+                },
+            ));
+            awaited.extend(self.instant.pipeline(PassDepth::On).prefetch(
+                CompileLane::Demanded,
+                &self.compiler,
+                self.adapter_backend,
+                || {
+                    let cache = self.pipeline_cache.clone();
+                    self.instant
+                        .job(&self.device, cache, self.composition_format, PassDepth::On)
+                },
+            ));
+        }
     }
 
     /// See [`crate::WgpuRenderer::first_screen_pipelines`].
@@ -470,8 +489,9 @@ impl RendererPipelines {
             if last.replace(quads) == Some(quads) {
                 continue;
             }
+            let quad_lane = self.glyph_lane(depth, quads, lane);
             if let Some(pending) = self.glyph_atlas_pipeline_resource(depth, quads).prefetch(
-                lane,
+                quad_lane,
                 &self.compiler,
                 self.adapter_backend,
                 || self.glyph_atlas_pipeline_job(depth, quads),
@@ -520,6 +540,10 @@ impl RendererPipelines {
                 FixedDraw::Instant(stand_in)
             }
             _ => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if blend_mode == BlendMode::SrcOver && variant.depth == PassDepth::Off {
+                    self.queue_instant_stand_in(PassDepth::Off);
+                }
                 self.note_placeholder(stats, PendingPipeline::fixed(own, PendingKind::Image));
                 FixedDraw::LeftOut
             }
@@ -612,10 +636,14 @@ impl RendererPipelines {
         quads: GlyphQuads,
     ) -> Option<&wgpu::RenderPipeline> {
         let resource = self.glyph_atlas_pipeline_resource(depth, quads);
-        let ready =
-            resource.when_ready(&self.recorder, &self.compiler, self.adapter_backend, || {
-                self.glyph_atlas_pipeline_job(depth, quads)
-            });
+        let lane = self.glyph_lane(depth, quads, CompileLane::Demanded);
+        let ready = resource.when_ready_on_lane(
+            &self.recorder,
+            &self.compiler,
+            lane,
+            self.adapter_backend,
+            || self.glyph_atlas_pipeline_job(depth, quads),
+        );
         // Quads on whole pixels draw the same through the plain pipeline
         // while their own compiles.
         let ready = ready.or_else(|| {
@@ -624,66 +652,13 @@ impl RendererPipelines {
                 .built()
         });
         if ready.is_none() {
+            #[cfg(not(target_arch = "wasm32"))]
+            if quads == GlyphQuads::Turned && depth == PassDepth::Off {
+                self.queue_instant_stand_in(PassDepth::Off);
+            }
             self.note_placeholder(stats, PendingPipeline::fixed(resource, PendingKind::Glyph));
         }
         ready
-    }
-
-    /// Queues, ahead of every other pipeline, what draws take while their
-    /// own compile: see [`crate::instant_triangles`].
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn warm_instant_tier(
-        &self,
-        first_screen: crate::pipeline_disk_cache::FirstScreenPipelines,
-    ) {
-        let lane = match first_screen {
-            crate::pipeline_disk_cache::FirstScreenPipelines::Cold => CompileLane::StandIn,
-            crate::pipeline_disk_cache::FirstScreenPipelines::Cached
-            | crate::pipeline_disk_cache::FirstScreenPipelines::Compiled => CompileLane::Demanded,
-        };
-        let (compiler, backend) = (&self.compiler, self.adapter_backend);
-        let (device, format) = (&self.device, self.composition_format);
-        for depth in PassDepth::BOTH {
-            // A launch's first frames draw without a depth buffer: the depth
-            // twin never holds them.
-            let lane = match depth {
-                PassDepth::Off => lane,
-                PassDepth::On => CompileLane::Demanded,
-            };
-            self.mesh_pipelines[depth.index()].queue(
-                compiler,
-                lane,
-                backend,
-                crate::mesh_fallback::mesh_pipeline_job(
-                    device,
-                    self.pipeline_cache.clone(),
-                    format,
-                    depth,
-                ),
-            );
-        }
-        // With a depth buffer it is built as passes may start laying
-        // interiors first: see `demand_depth`.
-        let depth = PassDepth::Off;
-        self.instant.pipeline(depth).queue(
-            compiler,
-            lane,
-            backend,
-            self.instant
-                .job(device, self.pipeline_cache.clone(), format, depth),
-        );
-        // Horizontal text draws through the glyph atlas pipelines with no
-        // fallback stand-in; building them in the instant tier ensures key
-        // labels and UI text appear immediately while runtime shaders compile
-        // on hosts with one warm-up thread (such as iOS keyboard extensions).
-        for quads in [GlyphQuads::Aligned, GlyphQuads::Plain] {
-            self.glyph_atlas_pipeline_resource(depth, quads).queue(
-                compiler,
-                lane,
-                backend,
-                self.glyph_atlas_pipeline_job(depth, quads),
-            );
-        }
     }
 
     pub(super) fn rrect_shadow_pipeline_job(
@@ -702,12 +677,17 @@ impl RendererPipelines {
         stats: &FrameStats,
         depth: PassDepth,
     ) -> Option<&wgpu::RenderPipeline> {
-        self.ready_or_left_out(
+        let ready = self.ready_or_left_out(
             stats,
             &self.rrect_shadow_pipeline[depth.index()],
             PendingKind::RRectShadow,
             || self.rrect_shadow_pipeline_job(depth),
-        )
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        if ready.is_none() && depth == PassDepth::Off {
+            self.queue_instant_stand_in(PassDepth::Off);
+        }
+        ready
     }
 
     pub(crate) fn glyph_atlas_pipeline_resource(

@@ -225,16 +225,38 @@ pub(crate) fn activate_dormant_with_scratch(scratch: &mut Vec<Weak<DormantWatche
     CHANGES.activate_dormant_with_scratch(scratch);
 }
 
+// Activates any dirty dormant persistence watcher from an explicit off-frame
+// call outside rendering and presentation when no compiler worker is running.
+pub(crate) fn activate_dormant_off_frame() {
+    let mut scratch = Vec::new();
+    CHANGES.activate_dormant_with_scratch(&mut scratch);
+}
+
+struct DormantEntry {
+    watcher: Weak<DormantWatcher>,
+    dirty: bool,
+}
+
 struct SignalState {
     revision: u64,
-    dirty_dormant: bool,
-    dormant: Vec<Weak<DormantWatcher>>,
+    dormant: Vec<DormantEntry>,
 }
 
 static DIRTY_DORMANT: AtomicBool = AtomicBool::new(false);
 
+#[inline]
 pub(crate) fn has_dirty_dormant() -> bool {
     DIRTY_DORMANT.load(Ordering::Acquire)
+}
+
+fn sync_dirty_dormant(state: &mut SignalState) {
+    state
+        .dormant
+        .retain(|entry| entry.watcher.strong_count() > 0);
+    DIRTY_DORMANT.store(
+        state.dormant.iter().any(|entry| entry.dirty),
+        Ordering::Release,
+    );
 }
 
 struct PersistSignal {
@@ -252,7 +274,6 @@ impl PersistSignal {
         Self {
             state: Mutex::new(SignalState {
                 revision: 0,
-                dirty_dormant: false,
                 dormant: Vec::new(),
             }),
             changed: Condvar::new(),
@@ -275,29 +296,48 @@ impl PersistSignal {
             state: Mutex::new(WatcherState::Dormant(job)),
             spawn_done: Condvar::new(),
         });
-        state.dormant.retain(|existing| existing.strong_count() > 0);
-        state.dormant.push(Arc::downgrade(&watcher));
+        state.dormant.push(DormantEntry {
+            watcher: Arc::downgrade(&watcher),
+            dirty: false,
+        });
+        sync_dirty_dormant(&mut state);
         drop(state);
         watcher
     }
 
     fn requeue_dormant(&self, watcher: &Arc<DormantWatcher>) {
+        let entry = DormantEntry {
+            watcher: Arc::downgrade(watcher),
+            dirty: true,
+        };
         let mut state = self.lock();
-        state.dormant.retain(|existing| existing.strong_count() > 0);
-        state.dormant.push(Arc::downgrade(watcher));
-        DIRTY_DORMANT.store(true, Ordering::Release);
-        state.dirty_dormant = true;
+        state.dormant.push(entry);
+        sync_dirty_dormant(&mut state);
+        drop(state);
+    }
+
+    fn unregister_dormant(&self, watcher: &Arc<DormantWatcher>) {
+        let target = Arc::downgrade(watcher);
+        let mut state = self.lock();
+        state
+            .dormant
+            .retain(|entry| !Weak::ptr_eq(&entry.watcher, &target));
+        sync_dirty_dormant(&mut state);
+        drop(state);
     }
 
     fn note_change(&self) {
         let has_dormant = {
             let mut state = self.lock();
             state.revision += 1;
-            let dormant = !state.dormant.is_empty();
-            if dormant {
-                DIRTY_DORMANT.store(true, Ordering::Release);
-                state.dirty_dormant = true;
+            state
+                .dormant
+                .retain(|entry| entry.watcher.strong_count() > 0);
+            for entry in &mut state.dormant {
+                entry.dirty = true;
             }
+            let dormant = !state.dormant.is_empty();
+            DIRTY_DORMANT.store(dormant, Ordering::Release);
             drop(state);
             dormant
         };
@@ -308,29 +348,32 @@ impl PersistSignal {
     }
 
     fn dispatch_activation(&self) {
-        let (off_frame, background_frame) = crate::thread_state::with(|state| {
-            (state.off_frame_builds.get(), state.background_frame.get())
-        });
-        if off_frame {
-            return;
+        let off_frame = crate::thread_state::with(|state| state.off_frame_builds.get());
+        if !off_frame {
+            // Notify-only: never spawn `cranpose-pl-cache` during recording or
+            // rendering. A live compiler worker activates it in
+            // `service_off_frame`; inline and workerless renderers activate it
+            // via `start_pending_background_work` off-frame or flush on drop.
+            let _: bool = crate::pipeline_compiler::wake_worker_for_persist();
         }
-        if crate::pipeline_compiler::wake_worker_for_persist() || background_frame {
-            return;
-        }
-        let mut scratch = Vec::new();
-        self.activate_dormant_with_scratch(&mut scratch);
     }
 
     fn activate_dormant_with_scratch(&self, scratch: &mut Vec<Weak<DormantWatcher>>) {
         scratch.clear();
         {
             let mut state = self.lock();
-            DIRTY_DORMANT.store(false, Ordering::Release);
-            if !state.dirty_dormant {
-                return;
+            let mut idx = 0;
+            while idx < state.dormant.len() {
+                if state.dormant[idx].watcher.strong_count() == 0 {
+                    state.dormant.swap_remove(idx);
+                } else if state.dormant[idx].dirty {
+                    scratch.push(state.dormant.swap_remove(idx).watcher);
+                } else {
+                    idx += 1;
+                }
             }
-            state.dirty_dormant = false;
-            scratch.append(&mut state.dormant);
+            DIRTY_DORMANT.store(false, Ordering::Release);
+            drop(state);
         }
         for weak in scratch.drain(..) {
             if let Some(watcher) = weak.upgrade()
@@ -459,10 +502,10 @@ impl DormantWatcher {
         };
         let slot = Arc::new(Mutex::new(Some(job)));
         let thread_slot = Arc::clone(&slot);
-        let spawned = std::thread::Builder::new()
-            .name("cranpose-pl-cache".into())
-            .stack_size(PERSIST_STACK_BYTES)
-            .spawn(move || {
+        let spawned = crate::pipeline_compiler::spawn_named_thread_with_stack(
+            "cranpose-pl-cache",
+            Some(PERSIST_STACK_BYTES),
+            move || {
                 if let Some(job) = thread_slot
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -470,7 +513,8 @@ impl DormantWatcher {
                 {
                     run_watcher(job);
                 }
-            });
+            },
+        );
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let ok = match spawned {
             Ok(thread) => {
@@ -536,6 +580,7 @@ impl Drop for PersistWatcher {
                 .unwrap_or_else(PoisonError::into_inner);
             std::mem::replace(&mut *guard, WatcherState::Done)
         };
+        CHANGES.unregister_dormant(&self.dormant);
         CHANGES.stop(&self.dormant.stopped);
         match state {
             WatcherState::Active(thread) => {

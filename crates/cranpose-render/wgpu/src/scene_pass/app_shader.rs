@@ -86,15 +86,15 @@ pub(super) fn kept_shader_index<const N: usize>(
 // does not build.
 pub(crate) struct ShaderPipeline {
     resource: LazyGpuResource<Option<wgpu::RenderPipeline>>,
-    // Whether its build is queued, so it is queued once.
-    queued: Cell<bool>,
+    // Compiler epoch in which this build was last queued (`0` = never queued).
+    queued_epoch: Cell<u64>,
 }
 
 impl ShaderPipeline {
     fn new(label: &'static str) -> Self {
         Self {
             resource: LazyGpuResource::new(label),
-            queued: Cell::new(false),
+            queued_epoch: Cell::new(0),
         }
     }
 
@@ -109,24 +109,29 @@ impl ShaderPipeline {
     where
         J: FnOnce() -> Option<wgpu::RenderPipeline> + CompilerSend + 'static,
     {
+        use crate::pipeline_compiler::QueueState;
         if let Some(built) = self.resource.get() {
             return built
                 .as_ref()
                 .is_none_or(wgpu::RenderPipeline::await_ready)
                 .then_some(built);
         }
-        if !compiler.is_active() {
-            let built = self.resource.for_draw(recorder, backend, job());
-            return built
-                .as_ref()
-                .is_none_or(wgpu::RenderPipeline::await_ready)
-                .then_some(built);
+        match compiler.queue_state(self.queued_epoch.get()) {
+            QueueState::BuildInline => {
+                let built = self.resource.for_draw(recorder, backend, job());
+                built
+                    .as_ref()
+                    .is_none_or(wgpu::RenderPipeline::await_ready)
+                    .then_some(built)
+            }
+            QueueState::InFlight => None,
+            QueueState::Enqueue(epoch) => {
+                self.queued_epoch.set(epoch);
+                self.resource
+                    .queue(compiler, CompileLane::Demanded, backend, job());
+                None
+            }
         }
-        if !self.queued.replace(true) {
-            self.resource
-                .queue(compiler, CompileLane::Demanded, backend, job());
-        }
-        None
     }
 
     pub(crate) fn pending(&self) -> crate::lazy_resource::Pending<Option<wgpu::RenderPipeline>> {

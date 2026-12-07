@@ -146,6 +146,7 @@ pub(crate) fn drain_outcomes(renderer: &mut WgpuRenderer) -> Vec<(u64, PresentOu
     renderer.drain_present_returns_with(&mut |frame_id, outcome, _| {
         outcomes.push((frame_id, outcome));
     });
+    renderer.start_pending_background_work();
     outcomes
 }
 
@@ -329,6 +330,7 @@ fn needs_frame_warmup_reads_present_thread_atomic() {
     );
     runtime.pump();
     assert_eq!(renderer.drain_present_returns(), 1);
+    renderer.start_pending_background_work();
 
     // The shadow waits for its blur, or misses the shadow cache when the
     // blur was built: either asks for another frame, the first from the
@@ -367,6 +369,7 @@ fn needs_frame_warmup_reads_present_thread_atomic() {
             );
             runtime.pump();
             assert_eq!(renderer.drain_present_returns(), 1);
+            renderer.start_pending_background_work();
         } else {
             std::thread::sleep(Duration::from_millis(5));
         }

@@ -93,14 +93,11 @@ fn many_shapes(scope: &mut DrawScopeDefault) {
     }
 }
 
-/// The first frame of `graph` on a renderer that has built what every
-/// screen draws with, but none of the graph's own shape pipelines, with its
-/// statistics, and the frame once those landed.
+/// The first frame of `graph` on a renderer whose mesh stand-in landed on an
+/// earlier shape screen, with none of `graph`'s own shape pipelines ready yet.
 fn first_and_landed(graph: &LayerNode) -> (Vec<u8>, RenderStatsSnapshot, Vec<u8>) {
     let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
-    // The fallback pipelines and those of every screen build while an app
-    // composes its first screen.
-    support::wait_for_background_compiler_idle();
+    support::prime_mesh_fallback(&mut renderer, SIZE);
     let first = capture(&mut renderer, graph);
     let stats = renderer.last_frame_stats().expect("frame statistics");
     let landed = support::capture_settled(&mut renderer, |renderer| {
@@ -245,7 +242,7 @@ fn fractional_coverage_edge_preserves_unquantized_color_precision() {
         ..LayerNode::default()
     };
     let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
-    support::wait_for_background_compiler_idle();
+    support::prime_mesh_fallback(&mut renderer, side);
     renderer.scene_mut().describe(&scene);
     let fallback = renderer
         .capture_frame_with_scale(side, side, 1.0)

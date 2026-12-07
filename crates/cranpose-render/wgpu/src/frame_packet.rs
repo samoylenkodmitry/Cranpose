@@ -245,6 +245,8 @@ pub(crate) struct RenderReturns {
     pub(crate) retained_ready: Option<bool>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) timings: PresentTimings,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) needs_background_start: bool,
 }
 
 const _: () = {
