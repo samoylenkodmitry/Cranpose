@@ -21,6 +21,10 @@ bindings() {
             --language "$language" --no-format --config "$demo/uniffi.toml" \
             --out-dir "$demo/generated/$language"
     done
+    python3 "$root/scripts/native_bindings.py" "$demo/generated" \
+        --rust "$root/crates/cranpose-native/src" "$demo/src" \
+        --platform "$root/platforms/ios/Sources" "$root/platforms/android/src/main" \
+            "$demo/ios" "$demo/android/app/src"
 }
 
 case "${1:-}" in
