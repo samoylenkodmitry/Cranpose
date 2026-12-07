@@ -1397,11 +1397,6 @@ impl<T: Clone + 'static> MutableState<T> {
     }
 
     #[cfg(test)]
-    pub(crate) fn watcher_capacity(&self) -> usize {
-        self.with_inner(|inner| inner.watchers.scopes.borrow().capacity())
-    }
-
-    #[cfg(test)]
     pub(crate) fn state_id_for_test(&self) -> StateId {
         self.state_id()
     }
