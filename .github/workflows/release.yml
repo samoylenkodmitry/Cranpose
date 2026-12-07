@@ -179,6 +179,15 @@ jobs:
         with:
           ref: ${{ needs.create-release.outputs.tag }}
 
+      - name: Check out curl auth helper from workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .github-workflow-helpers
+          sparse-checkout: scripts/ci/with_github_curl_auth.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Provision the pinned toolchain and Windows target
         run: |
           # $HOME is not reliable here: actions/checkout temporarily overrides
@@ -209,7 +218,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: >
-          python3 scripts/ci/with_github_curl_auth.py --
+          python3 .github-workflow-helpers/scripts/ci/with_github_curl_auth.py --
           cargo xwin build
           --package desktop-app
           --bin desktop-app

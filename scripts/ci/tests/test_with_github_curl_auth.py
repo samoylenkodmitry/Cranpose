@@ -7,12 +7,14 @@ import http.server
 import json
 import os
 import shutil
+import signal
 import socket
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -96,6 +98,64 @@ class WithGithubCurlAuthCliTests(unittest.TestCase):
                     curl_home.exists(),
                     f"temporary CURL_HOME {curl_home} must be deleted on exit",
                 )
+
+    @unittest.skipIf(os.name == "nt", "POSIX signal test")
+    def test_termination_signals_stop_child_and_remove_token_file(self) -> None:
+        child_script = (
+            "import json, os, pathlib, sys, time; "
+            "print(json.dumps({'pid': os.getpid(), 'home': os.environ['CURL_HOME']}), flush=True); "
+            "time.sleep(60)"
+        )
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with tempfile.TemporaryDirectory() as runner_temp:
+                env = os.environ.copy()
+                env["GITHUB_TOKEN"] = "ghs_cancel_secret"
+                env["RUNNER_TEMP"] = runner_temp
+                wrapper = subprocess.Popen(
+                    [sys.executable, str(SCRIPT), "--", sys.executable, "-c", child_script],
+                    env=env,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                try:
+                    assert wrapper.stdout is not None
+                    line = wrapper.stdout.readline()
+                    self.assertTrue(line, f"child did not report readiness for {sig.name}")
+                    info = json.loads(line)
+                    child_pid = int(info["pid"])
+                    curl_home = Path(info["home"])
+                    token_file = curl_home / ".curlrc"
+                    self.assertTrue(token_file.is_file(), "expected .curlrc while running")
+
+                    wrapper.send_signal(sig)
+                    rc = wrapper.wait(timeout=10)
+                    self.assertEqual(rc, 128 + int(sig))
+                    self.assertFalse(
+                        token_file.exists(),
+                        f".curlrc must be removed after {sig.name}",
+                    )
+                    self.assertFalse(
+                        curl_home.exists(),
+                        f"CURL_HOME {curl_home} must be removed after {sig.name}",
+                    )
+                    deadline = time.monotonic() + 2.0
+                    while time.monotonic() < deadline:
+                        try:
+                            os.kill(child_pid, 0)
+                        except ProcessLookupError:
+                            break
+                        time.sleep(0.05)
+                    else:
+                        self.fail(f"child process {child_pid} survived {sig.name}")
+                finally:
+                    if wrapper.poll() is None:
+                        wrapper.kill()
+                        wrapper.wait(timeout=5)
+                    if wrapper.stdout is not None:
+                        wrapper.stdout.close()
+                    if wrapper.stderr is not None:
+                        wrapper.stderr.close()
 
     def test_curl_sends_auth_to_first_host_and_drops_on_cross_host_redirect(self) -> None:
         curl = shutil.which("curl")
