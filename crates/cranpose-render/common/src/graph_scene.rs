@@ -16,7 +16,7 @@ use crate::graph::LayerNode;
 use crate::{
     HitTestTarget, RenderScene, SceneUpdates,
     graph::ProjectiveTransform,
-    hit_graph::{point_in_quad, point_in_rounded_rect},
+    hit_graph::{HitWalk, point_in_quad, point_in_rounded_rect},
     left_nodes::LeftNodes,
     scene_pick::{ScenePick, SurfaceHolds},
     scene_store::{LayerRef, RecordEvents, SceneStore},
@@ -591,13 +591,19 @@ impl HitTargets<'_> {
     }
 }
 
+#[derive(Default)]
+struct SceneHits {
+    list: HitList,
+    walk: HitWalk,
+}
+
 /// The records a window draws together with the hit targets built from them.
 pub struct Scene {
     store: SceneStore,
     // Collected from the store when a query first needs them after it
     // changed: a frame that moves a target and takes no pointer input does
     // not walk the store for targets.
-    hits: RefCell<HitList>,
+    hits: RefCell<SceneHits>,
     // Kept through collections of the hit targets.
     pub(crate) holds: SurfaceHolds,
     diagnostics: Rc<RenderDiagnostics>,
@@ -670,7 +676,7 @@ impl Scene {
     #[cfg(feature = "layer-tree")]
     pub fn describe(&mut self, root: &LayerNode) {
         self.store.describe(root);
-        self.hits.get_mut().stale = true;
+        self.hits.get_mut().list.stale = true;
         self.layer_moves += 1;
     }
 
@@ -680,14 +686,14 @@ impl Scene {
         self.store.begin_update();
         edit(&mut self.store);
         self.store.finish_update();
-        self.hits.get_mut().stale = true;
+        self.hits.get_mut().list.stale = true;
         self.layer_moves += 1;
     }
 
     /// Lowers the layout tree below `root` again from the applier, its records
     /// reusing the scene's storage. The hit targets follow it.
     pub fn rebuild_from_applier(&mut self, applier: &MemoryApplier, root: NodeId) {
-        self.hits.get_mut().stale = true;
+        self.hits.get_mut().list.stale = true;
         self.layer_moves += 1;
         if crate::scene_builder::rebuild_from_applier(applier, root, &mut self.store) {
             crate::scene_builder::publish_space(applier, &self.store);
@@ -697,17 +703,17 @@ impl Scene {
     // The hit targets, collected from the records first when they changed since
     // they were.
     fn fresh_hits(&self) -> Ref<'_, HitList> {
-        if self.hits.borrow().stale {
-            let mut list = self.hits.borrow_mut();
-            list.clear();
-            list.stale = false;
+        if self.hits.borrow().list.stale {
+            let hits = &mut *self.hits.borrow_mut();
+            hits.list.clear();
+            hits.list.stale = false;
             self.holds.collect_again();
             if let Some(root) = self.store.root_layer() {
-                crate::hit_graph::collect_hits_from_graph(
+                hits.walk.collect(
                     root,
                     ProjectiveTransform::identity(),
                     &mut HitTargets {
-                        list: &mut list,
+                        list: &mut hits.list,
                         diagnostics: &self.diagnostics,
                         holds: &self.holds,
                     },
@@ -715,7 +721,7 @@ impl Scene {
                 );
             }
         }
-        self.hits.borrow()
+        Ref::map(self.hits.borrow(), |hits| &hits.list)
     }
 
     /// The hit targets in draw order, the last drawn at the end.
@@ -725,7 +731,8 @@ impl Scene {
 
     /// How much storage the hit targets take.
     pub fn hit_storage(&self) -> HitStorage {
-        let list = self.hits.borrow();
+        let hits = self.hits.borrow();
+        let list = &hits.list;
         HitStorage {
             hits_len: list.hits.len(),
             hits_capacity: list.hits.capacity(),
@@ -754,7 +761,7 @@ impl Scene {
         }
         crate::scene_builder::publish_space(applier, &self.store);
         if report.hit_graph_dirty {
-            self.hits.get_mut().stale = true;
+            self.hits.get_mut().list.stale = true;
         }
         self.layer_moves += u64::from(report.layers_moved);
         true
@@ -770,7 +777,7 @@ impl Scene {
         target: HitTargetSpec<'_>,
     ) {
         HitTargets {
-            list: self.hits.get_mut(),
+            list: &mut self.hits.get_mut().list,
             diagnostics: &self.diagnostics,
             holds: &self.holds,
         }
@@ -780,7 +787,7 @@ impl Scene {
     // Removes all hit targets and releases their handlers while retaining
     // their storage.
     fn clear_hits(&mut self) {
-        let list = self.hits.get_mut();
+        let list = &mut self.hits.get_mut().list;
         list.clear();
         list.stale = false;
     }
@@ -802,6 +809,7 @@ impl RenderScene for Scene {
 
     fn trim(&mut self) -> bool {
         crate::scene_builder::trim_dirty_room();
+        self.hits.get_mut().walk.trim();
         let rebuild = self.store.trim();
         if rebuild {
             self.clear();
@@ -842,17 +850,24 @@ impl RenderScene for Scene {
 
     fn find_target(&self, node_id: NodeId) -> Option<Self::HitTarget> {
         let hits = self.hits.borrow();
-        if !hits.stale {
+        if !hits.list.stale {
             return hits
+                .list
                 .node_index
                 .get(&node_id)
-                .and_then(|&index| hits.hits.get(index))
+                .and_then(|&index| hits.list.hits.get(index))
                 .cloned();
         }
         drop(hits);
         let root = self.store.root_layer()?;
-        let target = self.store.layer(self.store.record_of(node_id)?);
-        crate::hit_graph::find_hit_target_in_graph(root, target, &self.holds, &self.diagnostics)
+        let target = self.store.record_of(node_id)?;
+        self.hits.borrow_mut().walk.find_target(
+            &self.store,
+            root,
+            target,
+            &self.holds,
+            &self.diagnostics,
+        )
     }
 
     fn hit_test_ray(&self, scene: NodeId, ray: Ray) -> Vec<Self::HitTarget> {
