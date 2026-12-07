@@ -131,10 +131,6 @@ fi
 child_pid=""
 cancel_signal=""
 cancel_code=0
-survivor_file=""
-if [[ -n "${CRANPOSE_HOST_WORK_BUDGET_SECS:-}" ]]; then
-  survivor_file="${HOST_CAPACITY_LOCK_FILE}.survivor.$$.${RANDOM}"
-fi
 
 forward_cancel() {
   cancel_signal="$1"
@@ -162,7 +158,6 @@ set -m
     work_budget_file="${CRANPOSE_HOST_WORK_BUDGET_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP%/}/cranpose-host-work-secs}}"
     run_with_sccache_recovery \
       python3 "$SCRIPT_DIR/work_timeout.py" \
-      --survivor-file "$survivor_file" \
       "$CRANPOSE_HOST_WORK_BUDGET_SECS" "$work_budget_file" \
       -- "$@"
   else
@@ -190,12 +185,18 @@ while true; do
   fi
 done
 
-if [[ -n "$survivor_file" && -f "$survivor_file" ]]; then
-  python3 "$SCRIPT_DIR/work_timeout.py" --hold-lock-file "$survivor_file" 9 || true
-fi
-
 if [[ -n "$cancel_signal" ]]; then
+  grace_end=$((SECONDS + 5))
+  kill_end=$((SECONDS + 10))
+  killed_group=0
   while kill -0 -- "-$child_pid" 2>/dev/null; do
+    if (( !killed_group && SECONDS >= grace_end )); then
+      kill -KILL -- "-$child_pid" 2>/dev/null || true
+      killed_group=1
+    elif (( killed_group && SECONDS >= kill_end )); then
+      echo "with_host_lock: process group $child_pid survived SIGKILL after cancel drain; releasing lock" >&2
+      break
+    fi
     sleep 0.05 2>/dev/null || python3 -c 'import time; time.sleep(0.05)' 2>/dev/null || read -r -t 1 </dev/null || true
   done
   exit "$cancel_code"
