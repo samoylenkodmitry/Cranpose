@@ -1,8 +1,16 @@
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use cranpose_core::NodeId;
 use cranpose_foundation::{PointerEvent, PointerEventKind};
-use cranpose_render_common::{HitTestTarget, RenderScene};
+use cranpose_render_common::{
+    HitTestTarget, RenderScene,
+    graph::{HitTestNode, ProjectiveTransform},
+    graph_scene::HitGeometry,
+    hit_graph::{HitGraphSink, collect_hits_from_graph},
+};
 use cranpose_ui::{
     Modifier, Point, Size,
     space::{Camera, Mat4, Scene3d, Vec3},
@@ -231,5 +239,88 @@ fn doorway_siblings_restore_outer_surface_across_walks() {
             "after",
             Point::new(25.0, 12.0),
         );
+    }
+}
+
+struct CapturePathSink {
+    paths: Vec<(NodeId, Vec<NodeId>)>,
+}
+
+impl HitGraphSink for CapturePathSink {
+    fn push_hit(
+        &mut self,
+        node_id: NodeId,
+        capture_path: &[NodeId],
+        _geometry: HitGeometry<'_>,
+        _hit: &HitTestNode,
+    ) {
+        self.paths.push((node_id, capture_path.to_vec()));
+    }
+}
+
+fn nested_clickable_chain(remaining: usize, ids: &Rc<RefCell<Vec<NodeId>>>) {
+    let inner_ids = Rc::clone(ids);
+    let node_id = Box(
+        Modifier::empty()
+            .size(Size {
+                width: 80.0,
+                height: 80.0,
+            })
+            .clickable(|_| {}),
+        BoxSpec::default(),
+        move || {
+            if remaining > 1 {
+                nested_clickable_chain(remaining - 1, &inner_ids);
+            }
+        },
+    );
+    ids.borrow_mut().push(node_id);
+}
+
+fn assert_chain_paths(
+    scene: &cranpose_render_common::graph_scene::Scene,
+    chain: &[NodeId],
+    sink: &mut CapturePathSink,
+) {
+    sink.paths.clear();
+    collect_hits_from_graph(
+        scene.root_layer().expect("scene root"),
+        ProjectiveTransform::identity(),
+        sink,
+        None,
+    );
+    assert_eq!(sink.paths.len(), chain.len() + 1);
+    let (wall_id, wall_path) = &sink.paths[0];
+    assert_eq!(wall_path, &[*wall_id]);
+    for (depth, (node_id, path)) in sink.paths[1..].iter().enumerate() {
+        let mut expected: Vec<NodeId> = chain[..=depth].iter().copied().rev().collect();
+        expected.push(*wall_id);
+        assert_eq!(*node_id, chain[depth]);
+        assert_eq!(*path, expected);
+    }
+}
+
+#[test]
+fn public_collect_hits_keeps_inline_and_spilled_capture_paths_isolated() {
+    let deep_ids = Rc::new(RefCell::new(Vec::new()));
+    let deep_out = Rc::clone(&deep_ids);
+    let (deep_scene, _) = wall_scene_with_sink(move |_, _| {
+        nested_clickable_chain(10, &deep_out);
+    });
+    let mut deep_chain = deep_ids.borrow().clone();
+    deep_chain.reverse();
+
+    let shallow_ids = Rc::new(RefCell::new(Vec::new()));
+    let shallow_out = Rc::clone(&shallow_ids);
+    let (shallow_scene, _) = wall_scene_with_sink(move |_, _| {
+        nested_clickable_chain(3, &shallow_out);
+    });
+    let mut shallow_chain = shallow_ids.borrow().clone();
+    shallow_chain.reverse();
+
+    let mut sink = CapturePathSink { paths: Vec::new() };
+    for _ in 0..2 {
+        assert_chain_paths(&deep_scene, &deep_chain, &mut sink);
+        assert_chain_paths(&shallow_scene, &shallow_chain, &mut sink);
     }
 }
