@@ -2,7 +2,7 @@
 // frames come to rest, about the scene heap of a screen that never showed
 // them.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{MutableState, rememberMutableStateOf};
@@ -122,4 +122,91 @@ fn a_wall_shown_and_hidden_keeps_no_removed_node_at_rest() {
         "the recycle pools keep the hidden boxes until the rest: {hidden}"
     );
     assert_eq!(pooled(&mut shell), 0, "the trim at rest lets them go");
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test waits out the shell's rest as its platform does"
+)]
+#[test]
+fn set_viewport_after_rest_keeps_unread_scene_journal_across_next_update() {
+    let (mut shell, _) = checking_shell(false, || {
+        Column(
+            Modifier::empty().fill_max_size().background(Color::BLACK),
+            ColumnSpec::default(),
+            || {},
+        );
+    });
+    shell.update();
+    let seen = shell.primary().scene().store().version();
+    if let Some(due) = shell.frame_schedule().next_deadline {
+        std::thread::sleep(
+            due.saturating_duration_since(Instant::now()) + Duration::from_millis(5),
+        );
+    }
+    assert!(
+        shell.frame_schedule().needs_update,
+        "initial rest deadline elapsed before resize"
+    );
+
+    shell.set_viewport(360.0, 280.0);
+    shell.update();
+    assert!(
+        !matches!(
+            shell.primary().scene().store().changes_since(Some(seen)),
+            cranpose_render_common::scene_store::JournalRead::Lost
+        ),
+        "update after viewport resize must keep unread resize journal entries"
+    );
+    assert!(
+        !shell.frame_schedule().needs_update,
+        "viewport resize restarts the rest window instead of leaving a trim due"
+    );
+
+    let next_due = shell
+        .frame_schedule()
+        .next_deadline
+        .expect("resized shell still schedules a trim once it rests");
+    std::thread::sleep(
+        next_due.saturating_duration_since(Instant::now()) + Duration::from_millis(5),
+    );
+    shell.update();
+    assert!(
+        shell.frame_schedule().is_idle() && !shell.needs_update_without_frame(),
+        "shell trims cleanly once the post-resize rest finishes"
+    );
+}
+
+#[test]
+fn set_viewport_after_synthetic_clock_advance_keeps_unread_scene_journal() {
+    let (mut shell, _) = checking_shell(false, || {
+        Column(
+            Modifier::empty().fill_max_size().background(Color::BLACK),
+            ColumnSpec::default(),
+            || {},
+        );
+    });
+    shell.update_after_exact_interval(Duration::from_millis(16));
+    shell.update_after_exact_interval(Duration::from_millis(600));
+    assert!(
+        shell.frame_schedule().is_idle(),
+        "synthetic frame clock advances past the initial rest and trims"
+    );
+    let seen = shell.primary().scene().store().version();
+
+    shell.set_viewport(360.0, 280.0);
+    shell.update_after_exact_interval(Duration::from_millis(16));
+    assert!(
+        !matches!(
+            shell.primary().scene().store().changes_since(Some(seen)),
+            cranpose_render_common::scene_store::JournalRead::Lost
+        ),
+        "synthetic update right after resize must keep unread resize journal entries"
+    );
+
+    shell.update_after_exact_interval(Duration::from_millis(500));
+    assert!(
+        shell.frame_schedule().is_idle() && !shell.needs_update_without_frame(),
+        "synthetic frame clock trims once the post-resize rest finishes"
+    );
 }

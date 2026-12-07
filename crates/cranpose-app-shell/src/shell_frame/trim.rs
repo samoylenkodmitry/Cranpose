@@ -22,10 +22,45 @@ const REST_BEFORE_TRIM: Duration = Duration::from_millis(500);
 // When the trim at rest is due: `None` once the shell trimmed.
 pub(crate) struct RestTrim(Cell<Option<Instant>>);
 
+fn rest_instant(start_time: Instant, frame_time: Option<u64>) -> Instant {
+    frame_time.map_or_else(Instant::now, |nanos| {
+        start_time + Duration::from_nanos(nanos)
+    })
+}
+
 impl RestTrim {
-    // A rest that starts now, at the first build, a burst of its own.
-    pub(crate) fn begun() -> Self {
-        Self(Cell::new(Some(Instant::now() + REST_BEFORE_TRIM)))
+    // An unstarted rest, begun once the initial frame finishes.
+    pub(crate) fn empty() -> Self {
+        Self(Cell::new(None))
+    }
+
+    // Starts a fresh rest window from `at`.
+    fn restart_at(&self, at: Instant) {
+        self.0.set(Some(at + REST_BEFORE_TRIM));
+    }
+
+    // Restarts the rest window after work outside `update`, anchored on the
+    // later of the last frame clock and wall time.
+    #[inline(never)]
+    fn restart_from(&self, start_time: Instant, last_frame_time_nanos: u64) {
+        let at = rest_instant(start_time, Some(last_frame_time_nanos)).max(Instant::now());
+        self.restart_at(at);
+    }
+
+    // Advances the rest window for one update when it changed or a trim is
+    // pending, returning whether the shell should trim now.
+    #[inline(never)]
+    fn step(&self, start_time: Instant, changed: bool, frame_time: Option<u64>) -> bool {
+        let at = rest_instant(start_time, frame_time);
+        if changed {
+            self.restart_at(at);
+            false
+        } else if self.0.get().is_some_and(|due| due <= at) {
+            self.0.set(None);
+            true
+        } else {
+            false
+        }
     }
 
     // Whether the rest passed its end.
@@ -56,19 +91,34 @@ where
     R: Renderer,
     R::Error: Debug,
 {
+    // Runs the initial build frame and begins the first rest window afterward
+    // so a slow initial layout does not consume it.
+    pub(crate) fn run_initial_frame(&mut self) {
+        self.process_frame();
+        self.rest.restart_at(Instant::now());
+    }
+
+    // Runs one frame outside `update` (viewport resize) and restarts the rest
+    // window when it changed what the shell shows, so the following update
+    // cannot trim unread scene journal entries before render.
+    pub(crate) fn process_frame_restarting_rest(&mut self) {
+        let result = self.process_frame();
+        if result.visual_changed || result.structure_changed {
+            self.rest
+                .restart_from(self.app.start_time, self.app.last_frame_time_nanos);
+        }
+    }
+
     // Ends the update at `frame_time`, nanoseconds since the shell started,
     // that made `result`: one that changed what the shell shows starts the
     // rest anew, and one that changed nothing trims once the rest passed its
-    // end.
+    // end on that same clock.
     #[inline]
     pub(crate) fn trim_at_rest(&mut self, result: FrameUpdateResult, frame_time: Option<u64>) {
-        if result.visual_changed || result.structure_changed {
-            let at = frame_time.map_or_else(Instant::now, |nanos| {
-                self.app.start_time + Duration::from_nanos(nanos)
-            });
-            self.rest.0.set(Some(at + REST_BEFORE_TRIM));
-        } else if self.rest.passed() {
-            self.rest.0.set(None);
+        let changed = result.visual_changed || result.structure_changed;
+        if (changed || self.rest.0.get().is_some())
+            && self.rest.step(self.app.start_time, changed, frame_time)
+        {
             self.trim();
         }
     }

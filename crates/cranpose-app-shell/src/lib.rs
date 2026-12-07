@@ -475,9 +475,9 @@ where
             pending_dirty_nodes: Vec::new(),
             pending_lane_nodes: Vec::new(),
             geometry_scene_nodes: cranpose_ui::GeometrySceneNodes::default(),
-            rest: shell_frame::RestTrim::begun(),
+            rest: shell_frame::RestTrim::empty(),
         };
-        shell.process_frame();
+        shell.run_initial_frame();
         shell
     }
 
@@ -752,7 +752,7 @@ where
             return;
         }
         self.primary().set_viewport(width, height);
-        self.process_frame();
+        self.process_frame_restarting_rest();
     }
 
     /// Returns the width and height of the primary surface's viewport in logical pixels.

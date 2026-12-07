@@ -581,3 +581,60 @@ fn cold_background_pipelines_settle_to_identical_full_repaint() {
         frame0_stats.upload_writes,
     );
 }
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test waits past the shell rest deadline to reproduce a slow frame 0"
+)]
+#[test]
+fn resize_after_elapsed_rest_keeps_valid_chunks() {
+    let (_lock, renderer) = match support::headless_renderer_parts_with_display_format(FORMAT) {
+        Ok(parts) => parts,
+        Err(error) => {
+            eprintln!("skipping retained resize-after-rest test: {error}");
+            return;
+        }
+    };
+    let mut harness = Harness::new(renderer, BASE_WIDTH, BASE_HEIGHT);
+    let (_, frame0_stats) = harness.step(RepaintMode::Full);
+    if let Some(due) = harness.shell.frame_schedule().next_deadline {
+        std::thread::sleep(
+            due.saturating_duration_since(std::time::Instant::now()) + Duration::from_millis(5),
+        );
+    } else if !harness.shell.needs_update_without_frame() {
+        std::thread::sleep(Duration::from_millis(550));
+    }
+    assert!(
+        harness.shell.needs_update_without_frame(),
+        "rest deadline should have elapsed before resize"
+    );
+
+    let (grow_w, grow_h) = (BASE_WIDTH + 20, BASE_HEIGHT + 20);
+    harness.resize(grow_w, grow_h);
+    harness.shell.update();
+    harness
+        .shell
+        .renderer()
+        .render(
+            &harness.target.texture,
+            &harness.target.view,
+            grow_w,
+            grow_h,
+        )
+        .expect("grow frame renders");
+    let grow_stats = harness
+        .shell
+        .renderer()
+        .last_frame_stats()
+        .expect("grow frame statistics");
+    let grow_px = support::read_texture(&harness.device, &harness.queue, &harness.target.texture);
+    let (cold_grow_px, cold_grow_stats) = cold_capture(grow_w, grow_h, 0, [None, None], ROWS);
+    support::assert_same_bytes("resize after rest vs cold", grow_w, &grow_px, &cold_grow_px);
+    assert!(
+        grow_stats.upload_bytes * 5 < cold_grow_stats.upload_bytes,
+        "resize after rest should reuse unchanged retained chunks: grow={} cold={} frame0={}",
+        grow_stats.upload_bytes,
+        cold_grow_stats.upload_bytes,
+        frame0_stats.upload_bytes,
+    );
+}
