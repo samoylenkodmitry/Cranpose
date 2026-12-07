@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// The features whose use records ray tracing commands.
-pub(crate) const RAY_TRACING_FEATURES: wgt::Features = wgt::Features::from_parts(
+const RAY_TRACING_FEATURES: wgt::Features = wgt::Features::from_parts(
     wgt::FeaturesWGPU::EXPERIMENTAL_RAY_QUERY
         .union(wgt::FeaturesWGPU::EXPERIMENTAL_RAY_TRACING_PIPELINES)
         .union(wgt::FeaturesWGPU::EXPERIMENTAL_RAY_TRACING_PIPELINES_INDIRECT)
@@ -39,6 +39,16 @@ pub(crate) const RAY_TRACING_FEATURES: wgt::Features = wgt::Features::from_parts
         .union(wgt::FeaturesWGPU::ACCELERATION_STRUCTURE_BINDING_ARRAY),
     wgt::FeaturesWebGPU::empty(),
 );
+
+/// `features` without the ray tracing ones in a build without the
+/// `ray-tracing` feature, which cannot encode ray tracing commands.
+pub(crate) fn buildable_features(features: wgt::Features) -> wgt::Features {
+    if cfg!(feature = "ray-tracing") {
+        features
+    } else {
+        features - RAY_TRACING_FEATURES
+    }
+}
 
 #[derive(Clone, Debug, Error)]
 pub enum CreateBlasError {

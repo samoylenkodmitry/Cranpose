@@ -1,0 +1,19 @@
+[package]
+name = "cranpose-naga-alias-check"
+description = "A dependant crate that hands its naga module to the wgpu fork through the naga alias of forks/README.md."
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+# Both forks named as a crate outside the workspace names them
+# (forks/README.md). Default features stay off so that a workspace build does
+# not turn on the forks' `ray-tracing` and `hit-objects` for every crate.
+[dependencies]
+naga = { package = "cranpose-naga", version = "31.0.1", default-features = false }
+wgpu = { package = "cranpose-wgpu", version = "31.0.1", default-features = false, features = ["std", "naga-ir"] }

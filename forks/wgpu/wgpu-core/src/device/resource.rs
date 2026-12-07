@@ -704,6 +704,10 @@ impl Device {
                 raw.destroy_buffer(buffer)
             });
 
+        // A device imported from hal takes the features its caller names
+        // without the adapter's check, so it drops the unbuildable ones here.
+        let features = crate::ray_tracing::buildable_features(desc.required_features);
+
         // Cloned as we need them below anyway.
         let alignments = adapter.raw.capabilities.alignments.clone();
         let downlevel = adapter.raw.capabilities.downlevel.clone();
@@ -720,7 +724,7 @@ impl Device {
             let indirect_validation = crate::indirect_validation::IndirectValidation::new(
                 raw,
                 &desc.required_limits,
-                &desc.required_features,
+                &features,
                 instance_flags,
                 adapter.backend(),
             )?;
@@ -776,7 +780,7 @@ impl Device {
                 trace: Mutex::new(rank::DEVICE_TRACE, trace),
                 alignments,
                 limits: desc.required_limits.clone(),
-                features: desc.required_features,
+                features,
                 downlevel,
                 ordered_buffer_usages,
                 ordered_texture_usages,
