@@ -28,17 +28,18 @@ fn a_gles_swapchain_image_imports_as_a_texture_that_writes_into_the_image() {
     ));
     let wrapped = GlContext::wrap_image(&gpu.device, gl_name(&image), (WIDTH, 1), FORMAT, usage)
         .expect("the image imports");
+    let layout = wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(WIDTH * 4),
+        rows_per_image: Some(1),
+    };
+    // The runtime's image holds a frame of its own, so wgpu does not clear it before it is read.
+    let black = vec![0; (WIDTH * 4) as usize];
+    gpu.queue
+        .write_texture(image.as_image_copy(), &black, layout, image.size());
     let red = [255, 0, 0, 255].repeat(WIDTH as usize);
-    gpu.queue.write_texture(
-        wrapped.as_image_copy(),
-        &red,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(WIDTH * 4),
-            rows_per_image: Some(1),
-        },
-        wrapped.size(),
-    );
+    gpu.queue
+        .write_texture(wrapped.as_image_copy(), &red, layout, wrapped.size());
 
     let mut encoder = gpu
         .device
@@ -54,11 +55,7 @@ fn a_gles_swapchain_image_imports_as_a_texture_that_writes_into_the_image() {
         image.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
             buffer: &staging,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(WIDTH * 4),
-                rows_per_image: Some(1),
-            },
+            layout,
         },
         image.size(),
     );
