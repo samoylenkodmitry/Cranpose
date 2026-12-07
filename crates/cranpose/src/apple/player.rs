@@ -359,7 +359,7 @@ impl ApplePlayerWorker {
             sidecars,
             active_sidecar: None,
             metadata_published: false,
-            pending_frame_deadline: Some(Instant::now() + INITIAL_FRAME_WAIT_LIMIT),
+            pending_frame_deadline: None,
             pending_seek_target: (!target_start.is_zero()).then_some(target_start),
             seeks: u64::from(start_seek.is_some()),
             seek_in_flight: start_seek,
@@ -511,6 +511,9 @@ impl ApplePlayerWorker {
                 probe_item_metadata(&session.item, session.stated_duration, &session.sidecars);
             session.rotation = rotation;
             session.metadata_published = true;
+            // Start the initial paused-frame poll window once AVPlayerItem is ready,
+            // so slow asset loading cannot expire it before the first video frame arrives.
+            session.pending_frame_deadline = Some(Instant::now() + INITIAL_FRAME_WAIT_LIMIT);
             session.active_sidecar =
                 apply_track_selection(&session.item, track_selection, &session.sidecars);
             sink.set_media_properties(properties);
