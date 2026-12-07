@@ -2214,6 +2214,9 @@ impl BlockContext<'_> {
                 id
             }
             crate::Expression::HitObjectQuery { hit_object, query } => {
+                if !cfg!(feature = "hit-objects") {
+                    return Err(Error::FeatureNotImplemented("hit objects"));
+                }
                 self.write_hit_object_query(hit_object, query, block)?
             }
             crate::Expression::RayQueryVertexPositions { query, committed } => {
@@ -4317,6 +4320,9 @@ impl BlockContext<'_> {
                     hit_object,
                     ref fun,
                 } => {
+                    if !cfg!(feature = "hit-objects") {
+                        return Err(Error::FeatureNotImplemented("hit objects"));
+                    }
                     self.write_hit_object_function(hit_object, fun, &mut block)?;
                 }
                 Statement::DebugPrintf {

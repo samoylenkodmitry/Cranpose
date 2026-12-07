@@ -50,7 +50,7 @@ arbitrary = [
     "half/std",
     "naga-types/arbitrary",
 ]
-default = []
+default = ["hit-objects"]
 deserialize = [
     "dep:serde",
     "bitflags/serde",
@@ -62,6 +62,7 @@ dot-out = []
 fs = []
 glsl-in = ["dep:pp-rs"]
 glsl-out = []
+hit-objects = []
 hlsl-out = []
 hlsl-out-if-target-windows = []
 msl-out = []

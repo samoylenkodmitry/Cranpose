@@ -86,8 +86,9 @@ cranpose-localization = { path = "crates/cranpose-localization", version = "0.32
 # Cranpose's patched wgpu (forks/README.md), which every target takes. Its
 # library is still `wgpu`.
 wgpu = { package = "cranpose-wgpu", version = "31.0.1", default-features = false }
-# The naga of that fork. Its library is still `naga`.
-naga = { package = "cranpose-naga", version = "31.0.1" }
+# The naga of that fork. Its library is still `naga`; its default
+# `hit-objects` feature stays off with the fork's `ray-tracing`.
+naga = { package = "cranpose-naga", version = "31.0.1", default-features = false }
 # Force android-activity to use native-activity feature across all workspace crates
 android-activity = { version = "0.6", features = ["native-activity"] }
 bytemuck = { version = "1.25", features = ["derive"] }

@@ -84,7 +84,10 @@ portable-wgsl = [
     "naga/wgsl-in",
     "naga/wgsl-out",
 ]
-ray-tracing = ["wgpu-core?/ray-tracing"]
+ray-tracing = [
+    "wgpu-core?/ray-tracing",
+    "naga?/hit-objects",
+]
 serde = [
     "wgpu-core?/serde",
     "wgpu-types/serde",
@@ -191,6 +194,7 @@ package = "cranpose-naga"
 path = "../naga"
 version = "31.0.1"
 features = ["termcolor"]
+default-features = false
 optional = true
 
 [dependencies.profiling]

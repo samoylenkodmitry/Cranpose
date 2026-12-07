@@ -3957,6 +3957,11 @@ impl<'source, 'temp> Lowerer<'source, 'temp> {
                 | "hitObjectIsMiss"
                 | "hitObjectGetIntersection"
                 | "reorderThread" => {
+                    // A build without the `hit-objects` feature has no hit
+                    // object built-ins.
+                    if !cfg!(feature = "hit-objects") {
+                        return Err(Box::new(Error::UnknownIdent(function_span, function_name)));
+                    }
                     match self.call_hit_object_builtin(
                         function_name,
                         function_span,
