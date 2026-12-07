@@ -2,7 +2,7 @@
 //! the pointer rests on its control, while the control has keyboard focus,
 //! and for a moment after a long press that does not click the control; a
 //! screen reader asks for it by name; and it sits above the control, inside
-//! the window, or below the control and the pointer at the window's top.
+//! the window, below it and the pointer at the top, or beside it if short.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -24,10 +24,14 @@ struct Screen {
 
 /// A control with a tooltip at `at`, and another control below.
 fn screen(at: Point) -> Screen {
+    screen_of_height(at, 300)
+}
+
+fn screen_of_height(at: Point, height: u32) -> Screen {
     let clicks = Rc::new(Cell::new(0));
     let (control, other) = (FocusRequester::new(), FocusRequester::new());
     let (clicked, built, built_other) = (Rc::clone(&clicks), control.clone(), other.clone());
-    let mut robot = create_headless_robot_test(WIDTH as u32, 300, move || {
+    let mut robot = create_headless_robot_test(WIDTH as u32, height, move || {
         let clicked = Rc::clone(&clicked);
         let built = built.clone();
         let built_other = built_other.clone();
@@ -174,16 +178,37 @@ fn the_tooltip_stays_inside_the_window_and_goes_below_at_its_top() {
     assert!(tooltip.y >= CONTROL, "below the control: {tooltip:?}");
 }
 
-#[test]
-fn a_tooltip_below_its_control_stays_clear_of_the_pointer() {
+// The tooltip of the control in the window's top right corner, shown by the
+// pointer resting at the control's bottom edge.
+fn hovered_corner_tooltip(height: u32) -> (Rect, Point) {
     let corner = Point::new(WIDTH - CONTROL, 0.0);
-    let mut screen = screen(corner);
+    let mut screen = screen_of_height(corner, height);
     let pointer = Point::new(corner.x + CONTROL / 2.0, CONTROL - 1.0);
     screen.robot.mouse_move(pointer.x, pointer.y);
     screen.robot.wait_for_idle();
     let tooltip = screen
         .tooltip()
         .expect("the control under the pointer shows its tooltip");
+    (tooltip, pointer)
+}
+
+#[test]
+fn a_tooltip_below_its_control_stays_clear_of_the_pointer() {
+    let (tooltip, pointer) = hovered_corner_tooltip(300);
     // A system arrow reaches about 20 points below its tip.
     assert!(tooltip.y >= pointer.y + 20.0, "{tooltip:?}");
+}
+
+#[test]
+fn a_tooltip_in_a_window_too_short_for_it_below_sits_beside_its_control() {
+    let height = CONTROL + 24.0;
+    let (tooltip, pointer) = hovered_corner_tooltip(height as u32);
+    assert!(
+        tooltip.y >= 0.0 && tooltip.y + tooltip.height <= height,
+        "{tooltip:?}"
+    );
+    assert!(
+        tooltip.x + tooltip.width < pointer.x - CONTROL / 2.0,
+        "{tooltip:?}"
+    );
 }

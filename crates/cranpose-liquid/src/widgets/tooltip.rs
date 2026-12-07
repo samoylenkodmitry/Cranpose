@@ -24,9 +24,9 @@ use crate::theme::{liquid_colors, liquid_typography};
 const LONG_PRESS_SHOWN_NANOS: u64 = 1_500_000_000;
 /// The space between the tooltip and its control.
 const GAP: f32 = 4.0;
-// The space between a control and the tooltip below it while the pointer
-// rests on the control: a system arrow reaches about 20 points below its
-// tip, and the tooltip stays clear of it.
+// The space between a control and the tooltip below it or right of it while
+// the pointer rests on the control: a system arrow reaches about 20 points
+// below its tip and 12 right of it, and the tooltip stays clear of it.
 const POINTER_ROOM: f32 = 24.0;
 /// The space a tooltip keeps from the window's edges.
 const EDGE: f32 = 8.0;
@@ -118,7 +118,7 @@ fn Tooltip(tooltip: String, shown: Shown, anchor: MutableState<Rect>) {
     let placement = TooltipPlacement {
         anchor: anchor.get(),
         viewport: local_popup_viewport().current().get(),
-        below: if shown.hovered.value() {
+        pointer_room: if shown.hovered.value() {
             POINTER_ROOM
         } else {
             GAP
@@ -161,13 +161,13 @@ fn Tooltip(tooltip: String, shown: Shown, anchor: MutableState<Rect>) {
     });
 }
 
-/// Puts the tooltip above its control, centred on it and inside the
-/// window, or `below` the control when there is no room above it.
+/// Puts the tooltip above its control, centred on it and inside the window,
+/// else below the control, else beside it, `pointer_room` clear of a pointer.
 #[derive(Clone, Copy, PartialEq)]
 struct TooltipPlacement {
     anchor: Rect,
     viewport: Size,
-    below: f32,
+    pointer_room: f32,
 }
 
 impl MeasurePolicy for TooltipPlacement {
@@ -180,7 +180,7 @@ impl MeasurePolicy for TooltipPlacement {
         let Self {
             anchor,
             viewport,
-            below,
+            pointer_room,
         } = *self;
         let loose = Constraints {
             min_width: 0.0,
@@ -193,14 +193,32 @@ impl MeasurePolicy for TooltipPlacement {
             .map(|measurable| {
                 let placeable = measurable.measure(loose);
                 let (width, height) = (placeable.width(), placeable.height());
-                let x = (anchor.x + (anchor.width - width) * 0.5)
-                    .min(viewport.width - EDGE - width)
-                    .max(EDGE);
+                let inside =
+                    |start: f32, size: f32, extent: f32| start.min(extent - EDGE - size).max(EDGE);
+                let centred_x = inside(
+                    anchor.x + (anchor.width - width) * 0.5,
+                    width,
+                    viewport.width,
+                );
                 let above = anchor.y - GAP - height;
-                let y = if above >= EDGE {
-                    above
+                let under = anchor.y + anchor.height + pointer_room;
+                let (x, y) = if above >= EDGE {
+                    (centred_x, above)
+                } else if under + height <= viewport.height - EDGE {
+                    (centred_x, under)
                 } else {
-                    anchor.y + anchor.height + below
+                    let left = anchor.x - GAP - width;
+                    let x = if left >= EDGE {
+                        left
+                    } else {
+                        inside(
+                            anchor.x + anchor.width + pointer_room,
+                            width,
+                            viewport.width,
+                        )
+                    };
+                    let centred_y = anchor.y + (anchor.height - height) * 0.5;
+                    (x, inside(centred_y, height, viewport.height))
                 };
                 Placement::new(placeable.node_id(), x, y, 0.0)
             })
