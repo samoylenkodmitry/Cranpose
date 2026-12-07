@@ -473,12 +473,13 @@ impl AdapterShared {
     ) -> Self {
         let private_texture_format_caps = capabilities_query.private_texture_format_capabilities();
         let mut private_caps = capabilities_query.into_private_capabilities();
-        // Firefox and Deno set `STRICT_WEBGPU_COMPLIANCE`; for them the ICB
-        // lowering does no work at all, not even at device creation.
-        if instance_flags.contains(wgt::InstanceFlags::STRICT_WEBGPU_COMPLIANCE) {
-            private_caps.indirect_command_buffers_rendering = false;
-            private_caps.indirect_command_buffers_mesh = false;
-        }
+        // Cranpose: no device lowers multi-draws to ICBs. The lowering runs a
+        // GPU probe when a device opens and compiles a second state for every
+        // render pipeline, which misses the prebuilt binary archives, and
+        // Cranpose issues no multi-draws. Multi-draws take the per-draw loop,
+        // as before wgpu 31.
+        private_caps.indirect_command_buffers_rendering = false;
+        private_caps.indirect_command_buffers_mesh = false;
         log::debug!("{private_caps:#?}");
         log::debug!("{private_texture_format_caps:#?}");
 

@@ -30,7 +30,8 @@ that give a burst's memory back, the GL shaders without the branches their
 constants decide, the GL program status read only on failure, the GLSL
 templates, the GL link reads, the WebGL extensions, the GL varying minimum,
 the presentable image identities (with weak-referenced non-volatile Metal
-drawable tracking), the WebGL frames drawn into the canvas, the GL bindings a
+drawable tracking), the Metal multi-draws without indirect command buffers,
+the WebGL frames drawn into the canvas, the GL bindings a
 link already sets, the NUL after each GL debug string, the GL viewport limit,
 non-blocking parallel GL link polling (with single-atomic `unreported_links`
 early exit) and Metal prebuilt `MTLBinaryArchive` lookup/persistence (with
@@ -598,6 +599,19 @@ barrier vector and empty submit for normal frames. Uninitialized clears still
 submit. Kept-image acquire waits still submit. Pending `queue.write_texture`
 flushes still submit. Other backends stay unchanged and skip the
 `pending_writes` lookup.
+
+### Metal multi-draws keep the per-draw loop
+
+wgpu 31's `wgpu-hal` lowers Metal multi-draws to indirect command buffers.
+To decide whether a device can, `Adapter::open` compiles a probe shader,
+draws one triangle through a GPU-generated command and reads the pixel back.
+It then compiles the generation kernels. Every render pipeline compiles a
+second pipeline state that indirect command buffers accept, and that state
+is never in the prebuilt `MTLBinaryArchive`, so a cold start compiles it.
+Cranpose issues no multi-draws. The fork clears the lowering's capability
+in `AdapterShared::new`, as upstream does under `STRICT_WEBGPU_COMPLIANCE`:
+a device opens without the probe, a pipeline compiles one state, and a
+multi-draw takes the per-draw loop wgpu 30 took.
 
 ### Update the fork
 
