@@ -7,13 +7,14 @@ use std::{
 };
 
 use cranpose_core::{
-    OwnedMutableState, RuntimeCell, RuntimeHandle, State, collections::map::HashSet,
-    current_runtime_handle, remember, with_current_composer,
+    OwnedMutableState, RuntimeCell, RuntimeHandle, State, current_runtime_handle, remember,
+    with_current_composer,
 };
 use cranpose_foundation::{
     DRAG_THRESHOLD, DelegatableNode, InvalidationKind, ModifierNode, ModifierNodeContext,
     ModifierNodeElement, NodeCapabilities, NodeState, PointerId, PointerInputNode,
 };
+use smallvec::SmallVec;
 
 use crate::{
     composable,
@@ -29,8 +30,9 @@ pub struct MutableInteractionSource {
 
 struct MutableInteractionSourceInner {
     next_id: RefCell<u64>,
-    active_presses: RefCell<HashSet<u64>>,
-    active_hovers: RefCell<HashSet<u64>>,
+    // One control holds at most a couple of concurrent fingers or cursors.
+    active_presses: RefCell<SmallVec<[u64; 2]>>,
+    active_hovers: RefCell<SmallVec<[u64; 2]>>,
     pressed: OwnedMutableState<bool>,
     hovered: OwnedMutableState<bool>,
     last_interaction: OwnedMutableState<Option<Interaction>>,
@@ -113,8 +115,8 @@ impl MutableInteractionSource {
             inner: RuntimeCell::with_runtime(
                 MutableInteractionSourceInner {
                     next_id: RefCell::new(1),
-                    active_presses: RefCell::new(HashSet::default()),
-                    active_hovers: RefCell::new(HashSet::default()),
+                    active_presses: RefCell::new(SmallVec::new()),
+                    active_hovers: RefCell::new(SmallVec::new()),
                     pressed: OwnedMutableState::with_runtime(false, runtime.clone()),
                     hovered: OwnedMutableState::with_runtime(false, runtime.clone()),
                     last_interaction: OwnedMutableState::with_runtime(None, runtime.clone()),
@@ -211,9 +213,11 @@ impl MutableInteractionSource {
         let any = {
             let mut active = active.borrow_mut();
             if starts {
-                active.insert(id);
-            } else {
-                active.remove(&id);
+                if !active.contains(&id) {
+                    active.push(id);
+                }
+            } else if let Some(index) = active.iter().position(|held| *held == id) {
+                active.swap_remove(index);
             }
             !active.is_empty()
         };

@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 
 use super::*;
-use crate::collections::map::HashMap;
+use crate::{collections::map::HashMap, tests::snapshot_state_tests::SumPolicy};
 
 fn new_state(initial: i32) -> Rc<SnapshotMutableState<i32>> {
     SnapshotMutableState::new_in_rc(initial, Rc::new(NeverEqual))
@@ -12,20 +12,6 @@ fn new_state_with_policy(
     policy: Rc<dyn MutationPolicy<i32>>,
 ) -> Rc<SnapshotMutableState<i32>> {
     SnapshotMutableState::new_in_rc(initial, policy)
-}
-
-struct SummingPolicy;
-
-impl MutationPolicy<i32> for SummingPolicy {
-    fn equivalent(&self, a: &i32, b: &i32) -> bool {
-        a == b
-    }
-
-    fn merge(&self, previous: &i32, current: &i32, applied: &i32) -> Option<i32> {
-        let delta_current = *current - *previous;
-        let delta_applied = *applied - *previous;
-        Some(*previous + delta_current + delta_applied)
-    }
 }
 
 #[test]
@@ -174,7 +160,7 @@ fn conflicting_apply_then_optimistic_merge(
 #[test]
 fn test_optimistic_merges_success() {
     let _guard = reset_runtime();
-    let state = new_state_with_policy(0, Rc::new(SummingPolicy));
+    let state = new_state_with_policy(0, SumPolicy::plain());
     let (global, invalid, optimistic) = conflicting_apply_then_optimistic_merge(&state);
     let optimistic = optimistic.expect("expected optimistic merges");
 
@@ -204,29 +190,19 @@ fn test_optimistic_merges_failure_returns_none() {
     );
 }
 
-struct LockDetectPolicy;
-
-impl MutationPolicy<i32> for LockDetectPolicy {
-    fn equivalent(&self, a: &i32, b: &i32) -> bool {
-        a == b
-    }
-
-    fn merge(&self, previous: &i32, current: &i32, applied: &i32) -> Option<i32> {
-        assert_eq!(
-            runtime::runtime_lock_depth(),
-            0,
-            "optimistic merges should execute outside the runtime lock"
-        );
-        let delta_current = *current - *previous;
-        let delta_applied = *applied - *previous;
-        Some(*previous + delta_current + delta_applied)
-    }
-}
-
 #[test]
 fn test_optimistic_merges_runs_outside_runtime_lock() {
     let _guard = reset_runtime();
-    let state = new_state_with_policy(0, Rc::new(LockDetectPolicy));
+    let state = new_state_with_policy(
+        0,
+        SumPolicy::before_merge(|| {
+            assert_eq!(
+                runtime::runtime_lock_depth(),
+                0,
+                "optimistic merges should execute outside the runtime lock"
+            );
+        }),
+    );
     let (_global, _invalid, optimistic) = conflicting_apply_then_optimistic_merge(&state);
     let optimistic = optimistic.expect("expected optimistic merge entries");
 
@@ -304,7 +280,7 @@ fn test_observer_notifications_on_apply() {
 
 fn warmed_up_summing_state() -> (Rc<GlobalSnapshot>, Rc<SnapshotMutableState<i32>>) {
     let global = GlobalSnapshot::get_or_create();
-    let state = new_state_with_policy(0, Rc::new(SummingPolicy));
+    let state = new_state_with_policy(0, SumPolicy::plain());
 
     let warmup = global.take_nested_mutable_snapshot(None, None);
     warmup.enter(|| state.set(5));
