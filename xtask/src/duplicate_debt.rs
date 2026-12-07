@@ -59,7 +59,7 @@ pub(crate) const WORKSPACE_DUPLICATE_DEBT: &[DuplicateDebt] = &[
     },
     DuplicateDebt {
         family: "libloading",
-        reason: "openxr 0.22, which #2246 brought with cranpose-xr, needs libloading ^0.9 and x11rb 0.14 follows it, while ash 0.38, khronos-egl 6, dlib 0.5 and the wgpu-hal fork stay on ^0.8",
+        reason: "openxr 0.23, which #2246 brought with cranpose-xr, needs libloading ^0.9 and x11rb 0.14 follows it, while ash 0.38, khronos-egl 6, dlib 0.5 and the wgpu-hal fork stay on ^0.8",
     },
     DuplicateDebt {
         family: "mach2",
