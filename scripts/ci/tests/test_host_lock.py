@@ -537,37 +537,46 @@ class HostLockProcesses(unittest.TestCase):
         self.env.pop("CRANPOSE_SCCACHE_RECOVERY_ACTIVE", None)
         return server_stop
 
-    def assert_cancel_holds_lock_until_work_exits(self, label, recovery):
+    def grandchild_signal_scripts(self):
+        worker_code = (
+            "import signal, sys, time; from pathlib import Path\n"
+            "got, rel, done = map(Path, sys.argv[1:4])\n"
+            "def on_sig(_s, _f):\n"
+            "    got.touch()\n"
+            "    while not rel.exists(): time.sleep(0.02)\n"
+            "    done.touch()\n"
+            "    raise SystemExit(1)\n"
+            "signal.signal(int(sys.argv[5]), on_sig)\n"
+            "Path(sys.argv[4]).touch()\n"
+            "while True: time.sleep(0.05)\n"
+        )
+        launcher_code = (
+            "import signal, subprocess, sys; from pathlib import Path\n"
+            "att, wpid, wcode, got, rel, done, rdy, signum = sys.argv[1:9]\n"
+            "p = Path(att); p.write_text((p.read_text() if p.exists() else '') + 'x')\n"
+            "proc = subprocess.Popen([sys.executable, '-c', wcode, got, rel, done, rdy, signum])\n"
+            "Path(wpid).write_text(str(proc.pid))\n"
+            "signal.signal(int(signum), signal.SIG_DFL)\n"
+            "raise SystemExit(proc.wait())\n"
+        )
+        return worker_code, launcher_code
+
+    def assert_cancel_holds_lock_until_work_exits(
+        self, label, recovery, sig=signal.SIGTERM, budget_secs=None
+    ):
         ready = self.root / f"cancel-ready-{label}"
-        got_term = self.root / f"cancel-term-{label}"
+        got_sig = self.root / f"cancel-sig-{label}"
         release = self.root / f"cancel-release-{label}"
         cleaned = self.root / f"cancel-cleaned-{label}"
         attempts = self.root / f"cancel-attempts-{label}"
         worker_pid_file = self.root / f"cancel-worker-pid-{label}"
         queued_entered = self.root / f"cancel-queued-{label}"
-        # Spawn a non-detached grandchild in the same process group that traps
-        # SIGTERM until `release` appears, while the direct child records each
-        # attempt and waits on it (or exits immediately on SIGTERM).
-        worker_code = (
-            "import signal, sys, time; from pathlib import Path\n"
-            "got, rel, done = map(Path, sys.argv[1:4])\n"
-            "def on_term(_s, _f):\n"
-            "    got.touch()\n"
-            "    while not rel.exists(): time.sleep(0.02)\n"
-            "    done.touch()\n"
-            "    raise SystemExit(1)\n"
-            "signal.signal(signal.SIGTERM, on_term)\n"
-            "Path(sys.argv[4]).touch()\n"
-            "while True: time.sleep(0.05)\n"
-        )
-        launcher_code = (
-            "import subprocess, sys; from pathlib import Path\n"
-            "att, wpid, wcode, got, rel, done, rdy = sys.argv[1:8]\n"
-            "p = Path(att); p.write_text((p.read_text() if p.exists() else '') + 'x')\n"
-            "proc = subprocess.Popen([sys.executable, '-c', wcode, got, rel, done, rdy])\n"
-            "Path(wpid).write_text(str(proc.pid))\n"
-            "raise SystemExit(proc.wait())\n"
-        )
+        worker_code, launcher_code = self.grandchild_signal_scripts()
+        old_budget = self.env.pop("CRANPOSE_HOST_WORK_BUDGET_SECS", None)
+        old_budget_file = self.env.pop("CRANPOSE_HOST_WORK_BUDGET_FILE", None)
+        if budget_secs is not None:
+            self.env["CRANPOSE_HOST_WORK_BUDGET_SECS"] = str(budget_secs)
+            self.env["CRANPOSE_HOST_WORK_BUDGET_FILE"] = str(self.root / f"budget-{label}")
 
         def cleanup_worker():
             release.touch()
@@ -576,6 +585,14 @@ class HostLockProcesses(unittest.TestCase):
                     os.kill(int(worker_pid_file.read_text().strip()), signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+            if old_budget is None:
+                self.env.pop("CRANPOSE_HOST_WORK_BUDGET_SECS", None)
+            else:
+                self.env["CRANPOSE_HOST_WORK_BUDGET_SECS"] = old_budget
+            if old_budget_file is None:
+                self.env.pop("CRANPOSE_HOST_WORK_BUDGET_FILE", None)
+            else:
+                self.env["CRANPOSE_HOST_WORK_BUDGET_FILE"] = old_budget_file
 
         try:
             wrapper = self.start(
@@ -584,24 +601,29 @@ class HostLockProcesses(unittest.TestCase):
                 attempts,
                 worker_pid_file,
                 worker_code,
-                got_term,
+                got_sig,
                 release,
                 cleaned,
                 ready,
+                int(sig),
             )
             self.wait_file(ready)
             if recovery is not None:
                 # Kill fake sccache daemon so an uncancelled rc=1 would trigger a rerun.
                 recovery.touch()
                 time.sleep(0.1)
-            os.kill(wrapper.pid, signal.SIGTERM)
-            self.wait_file(got_term)
+            if sig is not None:
+                os.kill(wrapper.pid, sig)
+            self.wait_file(got_sig)
+            time.sleep(0.1)
             self.assertIsNone(wrapper.poll(), "wrapper exited while foreground grandchild was still stopping")
             with open(self.env["CRANPOSE_HOST_LOCK_FILE"], "a") as lock:
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             queued_env = dict(self.env, CRANPOSE_USE_SCCACHE="0")
             queued_env.pop("RUSTC_WRAPPER", None)
+            queued_env.pop("CRANPOSE_HOST_WORK_BUDGET_SECS", None)
+            queued_env.pop("CRANPOSE_HOST_WORK_BUDGET_FILE", None)
             queued = subprocess.Popen(
                 [
                     str(WRAPPER),
@@ -622,7 +644,7 @@ class HostLockProcesses(unittest.TestCase):
             self.assertFalse(queued_entered.exists(), "queued exclusive job started while cancelled work ran")
             release.touch()
             out, _ = wrapper.communicate(timeout=5)
-            self.assertEqual(wrapper.returncode, 143, out)
+            self.assertEqual(wrapper.returncode, 128 + int(sig), out)
             self.assertTrue(cleaned.exists(), "grandchild did not finish before wrapper released lock")
             self.assertEqual(attempts.read_text(), "x", "cancelled command triggered sccache recovery rerun")
             self.assert_success(queued)
@@ -653,15 +675,71 @@ class HostLockProcesses(unittest.TestCase):
                 self.assertEqual(fail_child.returncode, 19, fail_out)
 
     def test_cancel_forwards_to_process_group_and_holds_lock_until_work_exits(self):
+        cases = [
+            (signal.SIGTERM, None),
+            (signal.SIGINT, None),
+            (signal.SIGTERM, "30"),
+            (signal.SIGINT, "30"),
+        ]
         for label, real_flock in self.available_backends():
             self.select_backend(real_flock)
-            with self.subTest(backend=label, recovery=False):
-                self.assert_cancel_holds_lock_until_work_exits(f"{label}-plain", None)
+            for sig, budget in cases:
+                tag = f"{label}-plain-{sig.name}-b{budget or '0'}"
+                with self.subTest(backend=label, recovery=False, sig=sig.name, budget=budget):
+                    self.assert_cancel_holds_lock_until_work_exits(tag, None, sig=sig, budget_secs=budget)
         for label, real_flock in self.available_backends():
-            server_stop = self.enable_fake_sccache(f"cancel-{label}")
             self.select_backend(real_flock)
-            with self.subTest(backend=label, recovery=True):
-                self.assert_cancel_holds_lock_until_work_exits(f"{label}-scc", server_stop)
+            for sig, budget in cases:
+                tag = f"{label}-scc-{sig.name}-b{budget or '0'}"
+                server_stop = self.enable_fake_sccache(tag)
+                with self.subTest(backend=label, recovery=True, sig=sig.name, budget=budget):
+                    self.assert_cancel_holds_lock_until_work_exits(
+                        tag, server_stop, sig=sig, budget_secs=budget
+                    )
+
+    def test_work_budget_timeout_holds_lock_until_grandchild_exits(self):
+        ready = self.root / "to-ready"
+        got_term = self.root / "to-term"
+        release = self.root / "to-release"
+        cleaned = self.root / "to-cleaned"
+        attempts = self.root / "to-attempts"
+        worker_pid_file = self.root / "to-wpid"
+        worker_code, launcher_code = self.grandchild_signal_scripts()
+        self.env["CRANPOSE_HOST_WORK_BUDGET_SECS"] = "0.4"
+        self.env["CRANPOSE_HOST_WORK_BUDGET_FILE"] = str(self.root / "to-budget")
+        try:
+            wrapper = self.start(
+                "--exclusive",
+                launcher_code,
+                attempts,
+                worker_pid_file,
+                worker_code,
+                got_term,
+                release,
+                cleaned,
+                ready,
+                int(signal.SIGTERM),
+            )
+            self.wait_file(ready)
+            self.wait_file(got_term)
+            time.sleep(0.15)
+            self.assertIsNone(wrapper.poll(), "wrapper exited after timeout while grandchild still ran")
+            with open(self.env["CRANPOSE_HOST_LOCK_FILE"], "a") as lock:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            release.touch()
+            out, _ = wrapper.communicate(timeout=5)
+            self.assertEqual(wrapper.returncode, 124, out)
+            self.assertTrue(cleaned.exists())
+            with open(self.env["CRANPOSE_HOST_LOCK_FILE"], "a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            release.touch()
+            if worker_pid_file.exists():
+                try:
+                    os.kill(int(worker_pid_file.read_text().strip()), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
     def test_linux_self_hosted_heavy_steps_take_host_lock(self):
         import re
