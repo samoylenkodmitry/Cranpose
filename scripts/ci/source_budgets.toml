@@ -4,7 +4,7 @@
 
 [counts]
 too_many_arguments = 9
-private_docs = 11475
+private_docs = 11474
 for_test_fns = 38
 cranpose_env_names = 76
 source_text_checks = 324
@@ -81,4 +81,4 @@ limit = 1000
 "crates/cranpose/src/embed.rs" = 1010
 "crates/cranpose/src/robot.rs" = 1875
 "crates/cranpose/src/web/accessibility.rs" = 1254
-"xtask/src/main.rs" = 3777
+"xtask/src/main.rs" = 3770
