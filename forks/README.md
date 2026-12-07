@@ -39,18 +39,21 @@ archive-backed shader label filtering so non-archived `.metallib` modules
 never invalidate prebuilt archives, lazy writable archive creation,
 file-descriptor-backed temp archive reads and recovery without an in-RAM
 copy, and none on a device that names no GPU architecture: the iOS
-simulator's and a macOS virtual machine's paravirtual GPU) below.
+simulator's and a macOS virtual machine's paravirtual GPU), one Vulkan
+memory allocator and naga IR shared through `Arc` below.
 `cranpose-wgpu-core` requires those, makes template modules, allocates
 `zero_buffer` lazily on first zero-fill, lets Vulkan and Metal pipelines drop
 their shader modules, hands presented images back as they presented (and
 forgets them on occlusion or request), encodes a buffer copy without a heap
-list, exposes the GL viewport limit and non-blocking GL link polling.
+list, exposes the GL viewport limit and non-blocking GL link polling, hands
+each pipeline stage the shader module's IR without a copy and keeps ray
+tracing behind the `ray-tracing` feature.
 `cranpose-wgpu` carries the background compiles, the pipeline readiness, the
 kept swapchain images (`keep_presented_images` and
 `forget_presented_images`), the GL viewport limit, WebKit
 `TRANSIENT_ATTACHMENT` stripping, `RenderPipeline::await_ready`, serialized
-background compile pacing and non-blocking GL link polling below and requires
-them.
+background compile pacing, non-blocking GL link polling, the WebGPU feature
+name table and the `ray-tracing` feature below and requires them.
 
 | fork | upstream |
 | --- | --- |
@@ -612,6 +615,50 @@ Cranpose issues no multi-draws. The fork clears the lowering's capability
 in `AdapterShared::new`, as upstream does under `STRICT_WEBGPU_COMPLIANCE`:
 a device opens without the probe, a pipeline compiles one state, and a
 multi-draw takes the per-draw loop wgpu 30 took.
+
+### Vulkan sub-allocates every resource from one allocator
+
+wgpu 31's Vulkan device gives resources flagged `MemoryFlags::TRANSIENT`
+(staging and scratch buffers) and compacted acceleration structures a second
+`gpu-allocator` with blocks of a quarter of the smallest configured size.
+gpu-allocator keeps the last block of each memory type, so those blocks stay
+beside the free space of the general allocator's blocks. On a Mate 20 X the
+GPU memory Android reports rose by 4.1 MB in 7 of 8 paired runs. The fork
+sends every allocation to one allocator, as wgpu 30 did; `MemoryAllocation`
+is gpu-allocator's `Allocation` again.
+
+### Pipeline stages share the shader module's naga IR
+
+wgpu 31 makes a `wgpu-hal` shader module for each stage of each pipeline it
+creates. When the pipeline's override values change nothing, the stage
+compiler cloned the shader module's naga `Module` and `ModuleInfo` into
+the hal module and dropped the copy once the pipeline was made. Every
+Cranpose stage is such a stage. `NagaShader` holds both behind `Arc`, so the
+hal module takes the shader module's IR, and only a stage whose overrides
+rewrite the module holds a copy of its own. Upstream tracks the copy as
+wgpu#10543.
+
+### WebGPU maps features through a table of their names
+
+wgpu 31's WebGPU backend parses each feature name a browser reports with
+`Features::from_str` and names each required feature with `Features::as_str`.
+Both match against the names of every feature, native ones included; on the
+bench page they took 11,943 bytes of wasm. The fork maps the features
+`ALLOWED_ON_WEB_BACKEND` holds through a table of their WebGPU names, as
+wgpu 30 did, with `shader-primitive-index` read as `primitive-index`. A
+compile-time check keeps the table equal to `ALLOWED_ON_WEB_BACKEND`.
+
+### Ray tracing sits behind the `ray-tracing` feature
+
+wgpu 31 encodes ray tracing passes, and `encode_commands` reaches them and
+the acceleration structure builds whether or not a device can record them.
+`wgpu-core` gains a `ray-tracing` feature, which `wgpu` turns on in its
+default features. Without it an adapter exposes none of the ray tracing
+features (`EXPERIMENTAL_RAY_QUERY`, the ray tracing pipelines, invocation
+reorder, hit vertex return and acceleration structure binding arrays), and
+the two encoders leave the binary; a command that reaches them fails with
+`MissingFeatures`. Cranpose builds `wgpu` without default features and
+creates no acceleration structure.
 
 ### Update the fork
 
