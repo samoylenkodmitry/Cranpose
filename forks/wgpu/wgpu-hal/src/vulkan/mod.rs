@@ -63,7 +63,7 @@ use wgt::InternalCounter;
 use semaphore_list::SemaphoreList;
 
 pub use memory::MemoryAllocation;
-use memory::{MemoryAllocators, MemoryPool};
+use memory::MemoryAllocators;
 
 use crate::vulkan::semaphore_list::{SemaphoreListMode, SemaphoreType};
 

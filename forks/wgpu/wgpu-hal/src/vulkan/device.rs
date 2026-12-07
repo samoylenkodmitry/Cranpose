@@ -1145,9 +1145,7 @@ impl crate::Device for super::Device {
 
         let allocation = self
             .mem_allocator
-            .allocate(
-                super::MemoryPool::from_memory_flags(desc.memory_flags),
-                &gpu_allocator::vulkan::AllocationCreateDesc {
+            .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
                     name,
                     requirements: vk::MemoryRequirements {
                         memory_type_bits: requirements.memory_type_bits
@@ -1314,9 +1312,7 @@ impl crate::Device for super::Device {
 
         let allocation = self
             .mem_allocator
-            .allocate(
-                super::MemoryPool::from_memory_flags(desc.memory_flags),
-                &gpu_allocator::vulkan::AllocationCreateDesc {
+            .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
                     name,
                     requirements: vk::MemoryRequirements {
                         memory_type_bits: image.requirements.memory_type_bits
@@ -3110,15 +3106,9 @@ impl crate::Device for super::Device {
                 .label
                 .unwrap_or("Unlabeled acceleration structure buffer");
 
-            let pool = if desc.allow_compaction {
-                super::MemoryPool::Transient
-            } else {
-                super::MemoryPool::General
-            };
             let allocation = self
                 .mem_allocator
                 .allocate(
-                    pool,
                     &gpu_allocator::vulkan::AllocationCreateDesc {
                         name,
                         requirements,

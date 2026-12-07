@@ -511,17 +511,6 @@ impl AllocationSizes {
             }
         }
     }
-
-    /// Sizes for the transient pool. Minimum block sizes are reduced because
-    /// gpu-allocator never frees the last block of a memory type.
-    #[allow(dead_code, reason = "only the vulkan backend has a transient pool")]
-    pub(crate) fn transient(self) -> Self {
-        Self {
-            min_device_memblock_size: self.min_device_memblock_size / 4,
-            min_host_memblock_size: self.min_host_memblock_size / 4,
-            ..self
-        }
-    }
 }
 
 #[cfg(any(dx12, vulkan))]
