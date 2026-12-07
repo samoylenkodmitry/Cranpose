@@ -102,6 +102,7 @@ pub use slices::{
     ModifierNodeSlices, ModifierNodeSlicesDebugStats, OuterLayerSlice, SliceTextRef,
     collect_modifier_slices, collect_slices_from_modifier,
 };
+pub(crate) use window_root::WindowPopupLayer;
 pub use window_root::{
     WindowRootDescriptor, WindowRootElement, WindowRootEntry, WindowRootNode, WindowRootRegistry,
     WindowRootRoutingScratch, is_window_root, nearest_window_root, nearest_window_roots,

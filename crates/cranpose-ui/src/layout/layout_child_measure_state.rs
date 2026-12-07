@@ -13,11 +13,11 @@ use cranpose_ui_layout::{
 };
 
 use super::{
-    LayoutBuilderState, LayoutRuntimeState, MeasuredChild, MeasuredNode,
+    LayoutBuilderState, LayoutRuntimeState, MeasuredChild, MeasuredNode, ModifierChainInputs,
     layout_child_measurable::LayoutChildMeasurable,
 };
 use crate::{
-    modifier::{Point, SharedParentData},
+    modifier::{Point, SharedParentData, WindowPopupLayer},
     render_state::AppContext,
     subcompose_layout::SubcomposeLayoutNode,
     widgets::nodes::{
@@ -562,10 +562,31 @@ impl LayoutRuntimeState {
             .map_or(&[], |children| children.list.as_slice())
     }
 
-    pub(super) fn child_measurables(&self) -> Measurables<'_> {
-        self.children
+    // The children the node's measure policy measures: all of them but a
+    // window root's popup layer.
+    pub(super) fn child_measurables(&self, chain: &ModifierChainInputs) -> Measurables<'_> {
+        let children = self
+            .children
             .as_deref()
-            .map_or_else(Measurables::empty, |children| Measurables::new(children))
+            .map_or_else(Measurables::empty, |children| Measurables::new(children));
+        if chain.window_root && self.popup_layer().is_some() {
+            children.take(children.len() - 1)
+        } else {
+            children
+        }
+    }
+
+    // A window root's popup layer: its last child, when that child is one.
+    pub(super) fn popup_layer(&self) -> Option<&LayoutChildMeasurable> {
+        let last = self.child_states().last()?;
+        let is_layer = read_cell(&last.record().parent_data, |data| {
+            data.read(|data| {
+                data.layout_data
+                    .as_ref()
+                    .is_some_and(|layout_data| layout_data.as_any().is::<WindowPopupLayer>())
+            })
+        });
+        is_layer.then_some(last)
     }
 
     // Binds the children's frame of the node `parent` to `builder` for a
@@ -669,20 +690,7 @@ pub(super) fn inherited_alignment_lines(
     placements: &[Placement],
     placement_indices: &mut Vec<usize>,
 ) -> AlignmentLines {
-    placement_indices.clear();
-    let in_child_order = placements.len() == child_states.len()
-        && placements
-            .iter()
-            .zip(child_states)
-            .all(|(placement, child)| placement.node_id == child.record().child_id());
-    if !in_child_order {
-        placement_indices.extend(0..placements.len());
-        // The sort every caller shares: a sort of its own for these positions
-        // costs a 32-bit board 9.6 KB of flash.
-        sort_positions(placement_indices, &mut |a, b| {
-            (placements[a].node_id, a).cmp(&(placements[b].node_id, b))
-        });
-    }
+    index_placements(child_states, placements, placement_indices);
     let mut lines = AlignmentLines::default();
     for (index, child) in child_states.iter().enumerate() {
         let record = child.record();
@@ -699,6 +707,30 @@ pub(super) fn inherited_alignment_lines(
         });
     }
     lines
+}
+
+// Leaves `placement_indices` empty when `placements` follow the children
+// in their order, which `placement_for_child` then reads by position, and
+// otherwise fills it with the placements' positions by child id.
+pub(super) fn index_placements(
+    child_states: &[LayoutChildMeasurable],
+    placements: &[Placement],
+    placement_indices: &mut Vec<usize>,
+) {
+    placement_indices.clear();
+    let in_child_order = placements.len() == child_states.len()
+        && placements
+            .iter()
+            .zip(child_states)
+            .all(|(placement, child)| placement.node_id == child.record().child_id());
+    if !in_child_order {
+        placement_indices.extend(0..placements.len());
+        // The sort every caller shares: a sort of its own for these positions
+        // costs a 32-bit board 9.6 KB of flash.
+        sort_positions(placement_indices, &mut |a, b| {
+            (placements[a].node_id, a).cmp(&(placements[b].node_id, b))
+        });
+    }
 }
 
 pub(super) fn placement_for_child<'a>(

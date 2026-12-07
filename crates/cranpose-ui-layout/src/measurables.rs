@@ -123,12 +123,16 @@ impl<'a> Measurables<'a> {
 
     /// The child at `index`; `None` past the end.
     pub fn get(self, index: usize) -> Option<&'a dyn Measurable> {
-        self.list.get(index)
+        if index < self.len {
+            self.list.get(index)
+        } else {
+            None
+        }
     }
 
     /// The first child; `None` without children.
     pub fn first(self) -> Option<&'a dyn Measurable> {
-        self.list.get(0)
+        self.get(0)
     }
 
     /// The last child; `None` without children.
@@ -136,6 +140,15 @@ impl<'a> Measurables<'a> {
         self.len
             .checked_sub(1)
             .and_then(|index| self.list.get(index))
+    }
+
+    /// The first `count` children, or all of them when there are fewer, as
+    /// Kotlin's `List.take`.
+    pub fn take(self, count: usize) -> Self {
+        Self {
+            list: self.list,
+            len: self.len.min(count),
+        }
     }
 
     /// The children in their order.

@@ -132,7 +132,7 @@ fn popup_content_reads_the_composition_locals_of_its_call_site() {
                 CompositionLocalProvider([theme.provides(value.value())], move || {
                     let (reader, shown) = (reader.clone(), Rc::clone(&shown));
                     Popup(
-                        Rect::from_origin_size(Point::default(), cranpose_ui_graphics::Size::ZERO),
+                        Rect::from_origin_size(Point::default(), Size::ZERO),
                         Point::default(),
                         move || {
                             shown.borrow_mut().push(reader.current());

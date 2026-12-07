@@ -17,7 +17,10 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::{Applier, MemoryApplier, NodeId, collections::map::HashMap};
+use cranpose_core::{
+    Applier, MemoryApplier, NodeId, ProvidedValue, StaticCompositionLocal,
+    collections::map::HashMap, staticCompositionLocalOf,
+};
 use cranpose_foundation::{
     Constraints, DelegatableNode, InvalidationKind, LayoutModifierNode, Measurable, ModifierNode,
     ModifierNodeContext, ModifierNodeElement, NodeCapabilities, NodeState, Size,
@@ -41,6 +44,12 @@ pub trait WindowRootDescriptor: Any {
     /// The descriptor as `Any`, so the platform that made it can downcast it.
     fn as_any(&self) -> &dyn Any;
 }
+
+// The layout data of a window root's popup layer, its last child: the
+// window root lays the layer out over the whole window, outside its measure
+// policy.
+#[derive(Debug, PartialEq)]
+pub(crate) struct WindowPopupLayer;
 
 /// A window root the registry knows about.
 #[derive(Clone)]
@@ -417,6 +426,21 @@ impl ModifierNodeElement for WindowRootElement {
     fn inspector_name(&self) -> &'static str {
         "windowRoot"
     }
+
+    fn provided_composition_locals(&self) -> Vec<ProvidedValue> {
+        vec![window_content_local().provides(true)]
+    }
+}
+
+// Whether content composes inside a window root. The window root element
+// provides it, so a window root's layout node composes its children on the
+// path of modifiers that provide composition locals, which adds the
+// window's popup layer; every other node keeps its own path.
+fn window_content_local() -> StaticCompositionLocal<bool> {
+    crate::environment_locals::cached_local(
+        |locals| &locals.window_content,
+        || staticCompositionLocalOf(|| false),
+    )
 }
 
 impl Modifier {
