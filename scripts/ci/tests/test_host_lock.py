@@ -51,14 +51,11 @@ class HostLockProcesses(unittest.TestCase):
             child.wait(timeout=5)
             child.stdout.close()
 
-    def start(self, mode, code, *args):
+    def start(self, mode, code, *args, env=None):
         child = subprocess.Popen(
             [str(WRAPPER), mode, sys.executable, "-c", code, *map(str, args)],
-            env=self.env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            start_new_session=True,
+            env=self.env if env is None else env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
         )
         self.children.append(child)
         return child
@@ -136,29 +133,22 @@ class HostLockProcesses(unittest.TestCase):
                 child = self.start("--exclusive", code)
                 output, _ = child.communicate(timeout=5)
                 self.assertEqual(child.returncode, expected, output)
-                with open(self.env["CRANPOSE_HOST_LOCK_FILE"], "a") as lock:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assert_lock_free()
 
     def test_cancelled_process_group_releases_lock(self):
         child, _ = self.holder("--exclusive")
         os.killpg(child.pid, signal.SIGTERM)
         child.wait(timeout=5)
-        with open(self.env["CRANPOSE_HOST_LOCK_FILE"], "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assert_lock_free()
 
     def test_nested_covered_commands_keep_outer_lock(self):
-        for outer, inner in [
-            ("--shared", "--shared"),
-            ("--exclusive", "--shared"),
-            ("--exclusive", "--exclusive"),
-        ]:
+        for outer, inner in (("--shared", "--shared"), ("--exclusive", "--shared"), ("--exclusive", "--exclusive")):
             with self.subTest(outer=outer, inner=inner):
                 child = self.start(
                     outer,
                     "import subprocess,sys; raise SystemExit(subprocess.call("
                     "[sys.argv[1],sys.argv[2],sys.executable,'-c','raise SystemExit(37)']))",
-                    WRAPPER,
-                    inner,
+                    WRAPPER, inner,
                 )
                 output, _ = child.communicate(timeout=5)
                 self.assertEqual(child.returncode, 37, output)
@@ -220,11 +210,7 @@ class HostLockProcesses(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.faulty_backend(fault)
                 entered = self.root / fault
-                child = self.start(
-                    "--shared",
-                    "from pathlib import Path; import sys; Path(sys.argv[1]).touch()",
-                    entered,
-                )
+                child = self.start("--shared", "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", entered)
                 output, _ = child.communicate(timeout=5)
                 self.assertNotEqual(child.returncode, 0, output)
                 self.assertFalse(entered.exists(), output)
@@ -245,38 +231,24 @@ class HostLockProcesses(unittest.TestCase):
         cargo.chmod(0o755)
         # The host's temperature is not under test: a host above the guard's
         # limit would wait out a cooldown and overrun the timeout.
-        self.env.update(
-            CRANPOSE_ROBOT_PARALLEL="1",
-            CRANPOSE_USE_LOCAL_TMPDIR="0",
-            CARGO_BUILD_JOBS="1",
-            CRANPOSE_HOST_GUARD="0",
-        )
+        self.env.update(CRANPOSE_ROBOT_PARALLEL="1", CRANPOSE_USE_LOCAL_TMPDIR="0", CARGO_BUILD_JOBS="1", CRANPOSE_HOST_GUARD="0")
         for fault in ("none", "all", "shared"):
             with self.subTest(fault=fault):
                 self.faulty_backend(fault)
                 called.unlink(missing_ok=True)
                 result = subprocess.run(
                     [str(fixture / "run_robot_test.sh"), "--build-only"],
-                    cwd=fixture,
-                    env=self.env,
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
+                    cwd=fixture, env=self.env, capture_output=True, text=True, timeout=5,
                 )
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(called.exists(), fault == "none", result.stdout + result.stderr)
-
 
     def test_python_exclusive_lock_blocks_and_releases_shared_wrapper(self):
         entered = self.root / "entered-via-context"
         with patch.dict(os.environ, self.env, clear=True):
             with HOST_FLOCK.exclusive_lock(max_wait_seconds=2):
                 self.assertEqual(os.environ.get("CRANPOSE_HOST_LOCK_HELD"), "exclusive")
-                child = self.start(
-                    "--shared",
-                    "from pathlib import Path; import sys; Path(sys.argv[1]).touch()",
-                    entered,
-                )
+                child = self.start("--shared", "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", entered)
                 time.sleep(0.2)
                 self.assertFalse(entered.exists(), "Build overlapped Python exclusive_lock")
                 with HOST_FLOCK.exclusive_lock(max_wait_seconds=0.1):
@@ -326,8 +298,7 @@ class HostLockProcesses(unittest.TestCase):
         elapsed = time.monotonic() - started
         self.assertEqual(child.returncode, 124, output)
         self.assertLess(elapsed, 4.0, f"Runaway command was not stopped promptly ({elapsed:.2f}s)")
-        with open(self.env["CRANPOSE_HOST_LOCK_FILE"], "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assert_lock_free()
 
     def test_work_budget_accumulates_across_steps(self):
         runner_temp = self.root / "runner-temp"
@@ -428,28 +399,17 @@ class HostLockProcesses(unittest.TestCase):
 
         try:
             child = self.start(
-                mode,
-                launcher_code,
-                daemon_script,
-                ready,
-                stop,
-                pid_file,
-                self.env["CRANPOSE_HOST_LOCK_FILE"],
-                self.env["CRANPOSE_HOST_LOCK_TURNSTILE_FILE"],
-                leaked_file,
+                mode, launcher_code, daemon_script, ready, stop, pid_file,
+                self.env["CRANPOSE_HOST_LOCK_FILE"], self.env["CRANPOSE_HOST_LOCK_TURNSTILE_FILE"], leaked_file,
             )
             output, _ = child.communicate(timeout=5)
             self.assertEqual(child.returncode, 0, output)
             daemon_pid = int(pid_file.read_text().strip())
             os.kill(daemon_pid, 0)
             for key in ("CRANPOSE_HOST_LOCK_FILE", "CRANPOSE_HOST_LOCK_TURNSTILE_FILE"):
-                with open(self.env[key], "a") as lock:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.assertEqual(
-                leaked_file.read_text().strip(),
-                "",
-                f"detached daemon inherited lock fd(s): {leaked_file.read_text().strip()}",
-            )
+                self.assert_lock_free(self.env[key])
+            leaked = leaked_file.read_text().strip()
+            self.assertEqual(leaked, "", f"detached daemon inherited lock fd(s): {leaked}")
             followup = self.start("--exclusive", "raise SystemExit(0)")
             self.assert_success(followup)
         finally:
@@ -599,10 +559,13 @@ class HostLockProcesses(unittest.TestCase):
             except (ProcessLookupError, ValueError):
                 pass
 
-    def assert_lock_held(self, lock_path=None):
+    def assert_lock_free(self, lock_path=None):
         with open(lock_path or self.env["CRANPOSE_HOST_LOCK_FILE"], "a") as lock:
-            with self.assertRaises(BlockingIOError):
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def assert_lock_held(self, lock_path=None):
+        with self.assertRaises(BlockingIOError):
+            self.assert_lock_free(lock_path)
 
     def start_queued_exclusive(self, marker, max_wait=None):
         queued_env = dict(self.env, CRANPOSE_USE_SCCACHE="0")
@@ -680,27 +643,15 @@ class HostLockProcesses(unittest.TestCase):
                 self.assertEqual(fail_child.returncode, 19, fail_out)
 
     def test_cancel_forwards_to_process_group_and_holds_lock_until_work_exits(self):
-        cases = [
-            (signal.SIGTERM, None),
-            (signal.SIGINT, None),
-            (signal.SIGTERM, "30"),
-            (signal.SIGINT, "30"),
-        ]
-        for label, real_flock in self.available_backends():
-            self.select_backend(real_flock)
-            for sig, budget in cases:
-                tag = f"{label}-plain-{sig.name}-b{budget or '0'}"
-                with self.subTest(backend=label, recovery=False, sig=sig.name, budget=budget):
-                    self.assert_cancel_holds_lock_until_work_exits(tag, None, sig=sig, budget_secs=budget)
-        for label, real_flock in self.available_backends():
-            self.select_backend(real_flock)
-            for sig, budget in cases:
-                tag = f"{label}-scc-{sig.name}-b{budget or '0'}"
-                server_stop = self.enable_fake_sccache(tag)
-                with self.subTest(backend=label, recovery=True, sig=sig.name, budget=budget):
-                    self.assert_cancel_holds_lock_until_work_exits(
-                        tag, server_stop, sig=sig, budget_secs=budget
-                    )
+        cases = ((signal.SIGTERM, None), (signal.SIGINT, None), (signal.SIGTERM, "30"), (signal.SIGINT, "30"))
+        for recovery in (False, True):
+            for label, real_flock in self.available_backends():
+                self.select_backend(real_flock)
+                for sig, budget in cases:
+                    tag = f"{label}-{'scc' if recovery else 'plain'}-{sig.name}-b{budget or '0'}"
+                    server_stop = self.enable_fake_sccache(tag) if recovery else None
+                    with self.subTest(backend=label, recovery=recovery, sig=sig.name, budget=budget):
+                        self.assert_cancel_holds_lock_until_work_exits(tag, server_stop, sig=sig, budget_secs=budget)
 
     def test_work_budget_timeout_holds_lock_until_grandchild_exits(self):
         ready, got_term, release, cleaned, attempts, worker_pid_file = (
@@ -722,8 +673,7 @@ class HostLockProcesses(unittest.TestCase):
             out, _ = wrapper.communicate(timeout=5)
             self.assertEqual(wrapper.returncode, 124, out)
             self.assertTrue(cleaned.exists())
-            with open(self.env["CRANPOSE_HOST_LOCK_FILE"], "a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assert_lock_free()
         finally:
             release.touch()
             self.kill_pid_file(worker_pid_file)
@@ -799,6 +749,51 @@ class HostLockProcesses(unittest.TestCase):
                 )
                 if min_spent:
                     self.assertGreaterEqual(spent, min_spent)
+
+    def test_cancel_before_wait_drains_and_releases_lock(self):
+        worker_code, launcher_code = self.grandchild_signal_scripts(ignore=True, ignore_launcher=True)
+        runs = []
+        try:
+            for tag, pattern in (("before-child-pid", "child_pid=\\$!"), ("before-wait", "wait\\ *")):
+                stopped, ready, info, unused, attempts, wpid = (
+                    self.root / f"race-{tag}-{n}" for n in ("stop", "ready", "info", "u", "att", "wpid")
+                )
+                hook = self.root / f"hook-{tag}.sh"
+                hook.write_text(
+                    "unset BASH_ENV\n"
+                    f"trap 'if [[ \"$BASH_COMMAND\" == {pattern} ]]; then trap - DEBUG; : > \"{stopped}\"; kill -STOP $$; fi' DEBUG\n"
+                )
+                wrapper = self.start(
+                    "--shared", launcher_code, attempts, wpid,
+                    worker_code, info, unused, unused, ready, int(signal.SIGTERM),
+                    env=dict(self.env, BASH_ENV=str(hook)),
+                )
+                runs.append((tag, wrapper, stopped, ready, wpid))
+            for _, _, stopped, ready, _ in runs:
+                self.wait_file(stopped)
+                self.wait_file(ready)
+            time.sleep(0.05)
+            started = time.monotonic()
+            for _, wrapper, _, _, _ in runs:
+                os.kill(wrapper.pid, signal.SIGTERM)
+                os.kill(wrapper.pid, signal.SIGCONT)
+            queued_entered = self.root / "race-queued"
+            queued = self.start_queued_exclusive(queued_entered, max_wait=11)
+            for tag, wrapper, _, _, wpid in runs:
+                with self.subTest(point=tag):
+                    out, _ = wrapper.communicate(timeout=max(0.5, 9.0 - (time.monotonic() - started)))
+                    self.assertEqual(wrapper.returncode, 143, out)
+                    self.assertFalse(self.pid_is_live(int(wpid.read_text().strip())), f"{tag} leaked worker")
+            self.assert_success(queued)
+            self.assertTrue(queued_entered.exists())
+        finally:
+            for _, wrapper, _, _, wpid in runs:
+                if wrapper.poll() is None:
+                    try:
+                        os.kill(wrapper.pid, signal.SIGCONT)
+                    except ProcessLookupError:
+                        pass
+                self.kill_pid_file(wpid)
 
     def test_hanging_ps_probe_cannot_stretch_cleanup_bound(self):
         ps_log, fake_ps = self.root / "hanging-ps.log", self.bin / "ps"
@@ -887,20 +882,10 @@ class HostLockProcesses(unittest.TestCase):
         import re
 
         workflows = WRAPPER.parents[2] / ".github" / "workflows"
-        heavy_markers = (
-            "just ",
-            "cargo ",
-            "provision_toolchain.sh",
-            "build_apps.sh",
-            "vulkan_sync.sh",
-        )
+        heavy_markers = ("just ", "cargo ", "provision_toolchain.sh", "build_apps.sh", "vulkan_sync.sh")
         self_locking_markers = (
-            "with_host_lock.sh",
-            "run_robot_test.sh",
-            "just robot-linux",
-            "just robot-accessibility-linux",
-            "just perf-linux-measure",
-            "just perf-esp32",
+            "with_host_lock.sh", "run_robot_test.sh", "just robot-linux",
+            "just robot-accessibility-linux", "just perf-linux-measure", "just perf-esp32",
         )
         unlocked = []
         for path in sorted(workflows.glob("*.yml")):
