@@ -176,8 +176,14 @@ impl Queue {
             Some(TextureInner::Surface { raw }) => raw.awaits_acquire(),
             _ => false,
         };
-        let pending_for_texture = needs_clear || pending_writes.contains_texture(texture);
-        if pending.is_empty() && !awaits_acquire && !pending_for_texture {
+        // Non-Apple backends emit transition barriers into `pending` whenever
+        // a clear or `queue.write_texture` touched the image, so only backends
+        // that omit those barriers need the extra `pending_writes` lookup.
+        if pending.is_empty()
+            && !awaits_acquire
+            && (needs_transition_barrier
+                || (!needs_clear && !pending_writes.contains_texture(texture)))
+        {
             debug_assert!(!needs_clear);
             return Ok(());
         }

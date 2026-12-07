@@ -626,6 +626,18 @@ shares `pending_command_buffers` with the completion handler registered by
 `Queue::submit` and drains completed entries inside an `autoreleasepool` as
 soon as the GPU finishes them.
 
+### Metal and Noop skip empty present transition submits
+
+Upstream `wgpu-core`'s `Queue::prepare_surface_texture_for_present` collects
+`PRESENT` texture transitions and commits a second command buffer on every
+present. On `Metal` and `Noop`, `CommandEncoder::transition_textures` is empty.
+Every frame doubled its submitted command buffers (`2 * presents`). The fork
+keeps the tracker transition to `PRESENT` on `Metal` and `Noop`. It skips the
+barrier vector and empty submit for normal frames. Uninitialized clears still
+submit. Kept-image acquire waits still submit. Pending `queue.write_texture`
+flushes still submit. Other backends stay unchanged and skip the
+`pending_writes` lookup.
+
 ### Update the fork
 
 1. Copy the new upstream versions' crates.io sources over the crate

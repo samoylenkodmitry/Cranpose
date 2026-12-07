@@ -47,7 +47,7 @@ pub(super) fn native_window_wakes(
         if !native.presentable() {
             continue;
         }
-        let Some(mut surface) = native_surface(app, native) else {
+        let Some(surface) = native_surface(app, native) else {
             continue;
         };
 
@@ -66,7 +66,7 @@ pub(super) fn native_window_wakes(
         let waiting_for_frame_cap =
             needs_redraw && next_frame_time.is_some_and(|deadline| deadline > now);
 
-        if needs_redraw && !waiting_for_frame_cap && surface.renderer().can_present_frame() {
+        if needs_redraw && !waiting_for_frame_cap {
             native.window.request_redraw();
         }
         if let Some(next_poll_at) = native.active_drag.and_then(|active_drag| {

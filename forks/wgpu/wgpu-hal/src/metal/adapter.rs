@@ -11,6 +11,11 @@ use objc2_metal::{
 use wgt::{AstcBlock, AstcChannel};
 
 use alloc::{string::ToString as _, sync::Arc, vec::Vec};
+use core::sync::atomic;
+use parking_lot::Mutex;
+use std::sync::OnceLock;
+
+use crate::metal::QueueShared;
 
 use super::{OsFeatures, TimestampQuerySupport};
 
@@ -129,7 +134,13 @@ impl crate::Adapter for super::Adapter {
                     limits: limits.clone(),
                 },
                 queue: super::Queue {
-                    shared: Arc::new(super::QueueShared::new(queue)),
+                    shared: Arc::new(QueueShared {
+                        raw: queue,
+                        command_buffer_created_not_submitted: atomic::AtomicUsize::new(0),
+                        pending_waits: Mutex::new(Vec::new()),
+                        pending_signals: Mutex::new(Vec::new()),
+                        relay: OnceLock::new(),
+                    }),
                     timestamp_period,
                 },
             })
