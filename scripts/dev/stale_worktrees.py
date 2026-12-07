@@ -13,8 +13,8 @@ directory, or a `.git` file whose common dir names the repository) whose
 repository), lists its linked worktrees wherever they live, and hands each one
 idle for at least --max-idle-hours (default 24) to
 `worktree_done.sh --salvage`: uncommitted work and commits on no remote are
-saved first, and a locked worktree or one a live process uses stays. Ignored
-files are build output by the repository's own rules and are not saved.
+saved first (ignored files too, build and cache directories aside), and a
+locked worktree or one a live process uses stays.
 
 A worktree's last use is the newest of its index, HEAD and HEAD log (git
 rewrites them on status, checkout, add and commit), its top directory, and
@@ -106,7 +106,7 @@ def idle_hours(tree, now):
     paths.append(tree)
     status = subprocess.run(
         ["git", "--no-optional-locks", "-C", tree, "status", "--porcelain=v1", "-z",
-         "--untracked-files=normal"],
+         "--untracked-files=all", "--ignore-submodules=none"],
         capture_output=True, text=True, env=ENV,
     ).stdout
     entries = status.split("\0")

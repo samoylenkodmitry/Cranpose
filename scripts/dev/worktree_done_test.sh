@@ -186,6 +186,28 @@ check "a salvage ref holds the commit" \
 check "the bundle holds the commit" \
     "$(git -C "$main" bundle list-heads "$salvage"/left-unpushed-*/commits.bundle | cut -d' ' -f1)" "$kept"
 
+mkdir -p "$main/.git/info"
+printf 'review.md\nbuild/\n' >> "$main/.git/info/exclude"
+wt="$(new_worktree left-ignored)"
+echo findings > "$wt/review.md"
+mkdir -p "$wt/build"
+echo output > "$wt/build/out.bin"
+check "a clean worktree with ignored notes is salvaged" "$(status_of "$DONE" --salvage "$salvage" "$wt")" "0"
+check "the tarball holds the ignored notes and no build directory" \
+    "$(tar -tzf "$salvage"/left-ignored-*/ignored.tar.gz | tr '\n' ' ')" "review.md "
+
+wt="$(new_worktree same-group)"
+# No job control: the sleeper shares this shell's process group, as a build an
+# agent starts from the shell that later calls the script would.
+(cd "$wt" && exec sleep 30) &
+sleeper=$!
+sleep 1
+check "a process of the caller's own group still blocks removal" \
+    "$(status_of "$DONE" --salvage "$salvage" "$wt")" "1"
+kill "$sleeper" 2>/dev/null || true
+wait "$sleeper" 2>/dev/null || true
+sleeper=""
+
 mkdir -p "$root/a" "$root/b"
 git -C "$main" worktree add -q -b twin-a "$root/a/twin"
 git -C "$main" worktree add -q -b twin-b "$root/b/twin"

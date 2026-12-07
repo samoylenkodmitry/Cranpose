@@ -51,6 +51,11 @@ its local branch when a remote holds it. Refuses, and says why, otherwise.
 USAGE
 }
 
+# A caller's environment must not point git at another repository (a hook's
+# GIT_DIR) or change what counts as work (GIT_CONFIG_* overrides).
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
+
 dry_run=0
 fetch=1
 salvage=""
@@ -102,11 +107,25 @@ if git -C "$path" worktree list --porcelain | awk -v wt="$path" '
 fi
 
 # 3. A process in it: its command line names the worktree, or its working
-#    directory is inside it. This script's own process group is skipped, since
-#    its git and ps calls carry the path.
+#    directory is inside it. This script and the processes below it are
+#    skipped, since its git and ps calls carry the path; another process of
+#    the caller's group is not.
+own_processes() {
+    ps -A -o pid=,ppid= 2>/dev/null | awk -v root=$$ '
+        { parent[$1] = $2 }
+        END {
+            print root
+            for (pid in parent) {
+                p = parent[pid]
+                for (hops = 0; p != "" && p > 1 && hops < 64; hops++) {
+                    if (p == root) { print pid; break }
+                    p = parent[p]
+                }
+            }
+        }'
+}
 live_process() {
-    local pids pid pgid mine cwd named
-    mine="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')"
+    local pids pid mine cwd named
     # The path as a whole name: a sibling whose name extends it, such as
     # `<path>-web`, names another worktree.
     named="$(printf '%s' "$path" | sed 's/[][\.*^$+?(){}|]/\\&/g')"'($|[/[:space:]"'"'"'])'
@@ -116,12 +135,11 @@ live_process() {
             /^p/ { pid = substr($0, 2) }
             /^n/ { dir = substr($0, 2); if (dir == wt || index(dir, wt "/") == 1) print pid }')"
     fi
+    mine=" $(own_processes | tr '\n' ' ') "
     for pid in $pids; do
-        [ "$pid" = "$$" ] && continue
-        pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')"
-        [ -n "$pgid" ] || continue
-        [ "$pgid" = "$mine" ] && continue
+        case "$mine" in *" $pid "*) continue ;; esac
         cwd="$(ps -o command= -p "$pid" 2>/dev/null | cut -c1-80)"
+        [ -n "$cwd" ] || continue
         echo "$pid $cwd"
         return 0
     done
@@ -153,7 +171,8 @@ scan_dirty() {
             continue
         fi
         dirty+="  $line"$'\n'
-    done < <(git --no-optional-locks -C "$path" status --porcelain=v1 --untracked-files=normal)
+    done < <(git --no-optional-locks -C "$path" status --porcelain=v1 --untracked-files=normal \
+        --ignore-submodules=none)
 }
 scan_dirty
 # The process id keeps two salvages of same-named worktrees in one second apart.
@@ -214,6 +233,31 @@ if [ -z "$held_by" ]; then
         git -C "$path" bundle create --quiet "$slot/commits.bundle" HEAD --not --remotes
         git -C "$path" update-ref "$held_by" "$head"
         echo "kept commit $(git -C "$path" rev-parse --short HEAD) under $held_by and in $slot/commits.bundle"
+    fi
+fi
+
+# With --salvage, ignored files go too: the repository's rules ignore build
+# output, but also notes and recordings (review.md, raw clips) and whatever a
+# global excludes file hides. Build and cache directories and nested agent
+# worktrees stay out of the tarball.
+if [ -n "$salvage" ]; then
+    ignored=()
+    while IFS= read -r -d '' entry; do
+        case "$(basename "${entry%/}")" in
+            target|build|.gradle|.kotlin|.cxx|node_modules|__pycache__|.claude|.idea|.vscode|.DS_Store)
+                continue ;;
+        esac
+        [ -d "$path/$entry" ] && is_cargo_cache "$path/${entry%/}" && continue
+        ignored+=("$entry")
+    done < <(git -C "$path" ls-files -z --others --ignored --exclude-standard --directory)
+    if [ "${#ignored[@]}" -gt 0 ]; then
+        if [ "$dry_run" -eq 1 ]; then
+            echo "would save ${#ignored[@]} ignored entries in $slot/ignored.tar.gz"
+        else
+            make_slot
+            tar -czf "$slot/ignored.tar.gz" -C "$path" -- "${ignored[@]}"
+            echo "saved ${#ignored[@]} ignored entries in $slot/ignored.tar.gz"
+        fi
     fi
 fi
 

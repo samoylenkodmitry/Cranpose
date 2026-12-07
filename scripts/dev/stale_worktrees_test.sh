@@ -71,6 +71,12 @@ locked="$(new_worktree "$repo" locked)"
 git -C "$repo" worktree lock "$locked"
 edited="$(new_worktree "$repo" edited)"
 echo draft > "$edited/draft.txt"
+nested="$(new_worktree "$repo" nested)"
+mkdir -p "$nested/notes"
+echo one > "$nested/notes/plan.md"
+age "$nested"
+# An edit to a file already there leaves its directory's time alone.
+echo two >> "$nested/notes/plan.md"
 # Fresh: git's own automatic gc prunes a vanished worktree whose index is
 # three months old, and this case is about the sweep alone.
 gone="$(new_worktree "$repo" gone now)"
@@ -104,6 +110,7 @@ check "its work is in the stash" "$(git -C "$repo" stash list | grep -c 'salvage
 check "a fresh worktree stays" "$(present "$fresh")" "present"
 check "a locked worktree stays" "$(present "$locked")" "present"
 check "a worktree with a file edited without git stays" "$(present "$edited")" "present"
+check "a worktree with a nested untracked file edited stays" "$(present "$nested")" "present"
 check "a vanished worktree keeps its registration" \
     "$(git -C "$repo" worktree list --porcelain | grep -c "^worktree $gone\$" || true)" "1"
 check "a worktree of an Actions runner checkout stays" "$(present "$ci_tree")" "present"
