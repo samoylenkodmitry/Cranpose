@@ -105,6 +105,80 @@ mod macos {
         make_shutter_view(player, Color::rgb(0.2, 0.2, 0.9))
     }
 
+    fn wait_for_mp4_center_pixel(
+        view: &mut cranpose::embedded_view::EmbeddedView,
+        pixels: &mut Vec<u8>,
+        player: &Player,
+        label: &str,
+        mut matches: impl FnMut([u8; 4]) -> bool,
+    ) {
+        let mut last = [0_u8; 4];
+        let matched = wait_pumping(|| {
+            view.draw(pixels).expect(label);
+            let center = pixel_rgba(pixels, WIDTH, WIDTH / 2, HEIGHT / 2);
+            last = center;
+            matches(center)
+        });
+        assert!(
+            matched,
+            "{label}; last={last:?}, rendered_first_frame={}, pos={:?}, state={:?}, err={:?}, stats={:?}",
+            player.rendered_first_frame(),
+            player.current_position(),
+            player.playback_state(),
+            player.player_error(),
+            player.decoded_frames().map(|f| f.stats()),
+        );
+    }
+
+    fn assert_mp4_playback_advances(
+        view: &mut cranpose::embedded_view::EmbeddedView,
+        pixels: &mut Vec<u8>,
+        player: &Player,
+    ) {
+        let paused_decoded = player.decoded_frames().map_or(0, |f| f.stats().decoded);
+        player.play();
+        assert!(
+            wait_pumping(|| {
+                view.draw(pixels).expect("play draw");
+                let decoded = player.decoded_frames().map_or(0, |f| f.stats().decoded);
+                decoded > paused_decoded
+                    && (player.current_position() > Duration::ZERO
+                        || player.playback_state() == PlayerState::Ended)
+            }),
+            "expected active MP4 playback to advance; paused_decoded={paused_decoded}, stats={:?}, pos={:?}, state={:?}, err={:?}",
+            player.decoded_frames().map(|f| f.stats()),
+            player.current_position(),
+            player.playback_state(),
+            player.player_error(),
+        );
+    }
+
+    fn assert_mp4_metadata(player: &Player) {
+        assert_eq!(
+            (player.video_size().width, player.video_size().height),
+            (WIDTH, HEIGHT),
+            "reported video size must match MP4 dimensions"
+        );
+        let dur = player.duration().expect("mp4 duration");
+        assert!(
+            dur >= Duration::from_millis(1800) && dur <= Duration::from_millis(2500),
+            "expected ~2s MP4 duration, got {dur:?}"
+        );
+        let tracks = player.current_tracks();
+        assert!(
+            tracks.contains_type(TrackType::Video),
+            "expected video track"
+        );
+        assert!(
+            tracks.contains_type(TrackType::Audio),
+            "expected audio track"
+        );
+        assert!(
+            tracks.contains_type(TrackType::Text),
+            "expected sidecar text track"
+        );
+    }
+
     fn local_mp4_renders_to_metal_content_frame_with_seek_and_subtitles(ffmpeg: &Path) {
         assert!(
             video_surface_supported(),
@@ -144,16 +218,19 @@ mod macos {
         );
 
         let started = Instant::now();
+        // Prepare paused at 0s so cold shader compilation under parallel CI load
+        // cannot race AVPlayer past the 1s green half into the 1..2s red half.
         player.prepare();
-        player.play();
-
-        let saw_green = wait_pumping(|| {
-            view.draw(&mut pixels).expect("video draw");
-            let center = pixel_rgba(&pixels, WIDTH, WIDTH / 2, HEIGHT / 2);
-            player.rendered_first_frame() && center[1] > 160 && center[0] < 90 && center[2] < 90
-        });
+        wait_for_mp4_center_pixel(
+            &mut view,
+            &mut pixels,
+            &player,
+            "expected Metal zero-copy green frame",
+            |center| {
+                player.rendered_first_frame() && center[1] > 160 && center[0] < 90 && center[2] < 90
+            },
+        );
         let ttff = started.elapsed();
-        assert!(saw_green, "expected Metal zero-copy green frame");
         #[expect(
             clippy::print_stderr,
             reason = "records measured TTFF in harness-less test"
@@ -164,39 +241,20 @@ mod macos {
                 ttff.as_secs_f64() * 1000.0
             );
         }
-        assert_eq!(
-            (player.video_size().width, player.video_size().height),
-            (WIDTH, HEIGHT),
-            "reported video size must match MP4 dimensions"
-        );
-        let dur = player.duration().expect("mp4 duration");
-        assert!(
-            dur >= Duration::from_millis(1800) && dur <= Duration::from_millis(2500),
-            "expected ~2s MP4 duration, got {dur:?}"
-        );
-        let tracks = player.current_tracks();
-        assert!(
-            tracks.contains_type(TrackType::Video),
-            "expected video track"
-        );
-        assert!(
-            tracks.contains_type(TrackType::Audio),
-            "expected audio track"
-        );
-        assert!(
-            tracks.contains_type(TrackType::Text),
-            "expected sidecar text track"
-        );
+        assert_mp4_metadata(&player);
+
+        assert_mp4_playback_advances(&mut view, &mut pixels, &player);
 
         player.pause();
         player.set_playback_parameters(PlaybackParameters::with_speed(1.5));
         player.seek_to(Duration::from_millis(1400));
-        let saw_red = wait_pumping(|| {
-            view.draw(&mut pixels).expect("seek draw");
-            let center = pixel_rgba(&pixels, WIDTH, WIDTH / 2, HEIGHT / 2);
-            center[0] > 160 && center[1] < 90 && center[2] < 90
-        });
-        assert!(saw_red, "expected red GPU frame after seek to 1.4s");
+        wait_for_mp4_center_pixel(
+            &mut view,
+            &mut pixels,
+            &player,
+            "expected red GPU frame after seek to 1.4s",
+            |center| center[0] > 160 && center[1] < 90 && center[2] < 90,
+        );
         assert!(
             wait_pumping(|| {
                 player

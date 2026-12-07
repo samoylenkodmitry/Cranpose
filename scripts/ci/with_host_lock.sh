@@ -117,33 +117,88 @@ if ! host_capacity_flock_wait 9 "$flock_mode" "$max_wait_seconds" \
   exit 1
 fi
 
-[[ "$mode" == "exclusive" ]] && host_capacity_turnstile_release
+if [[ "$mode" == "exclusive" ]]; then
+  host_capacity_turnstile_release
+fi
 
-# Not `exec`: this process has to stay alive holding fd 9 for as long as the
-# wrapped command actually runs, or the lock's real duration is however long
-# bash takes to set up a redirect, not however long the build or measurement
-# takes. `exec "$@" 9>&-` replaces this process with $@ AS PART OF applying
-# this exec's own redirections, and those are applied -- fd 9 closed -- before
-# $@'s image loads, releasing the flock immediately. Proved on samarch-1:
-# `exec sleep 5 9>&-` released a held exclusive lock in 0.00s, four seconds
-# before the sleep it was supposedly still protecting finished. `"$@" 9>&-`
-# as a plain foreground command instead forks $@ as a child with fd 9 (and 7,
-# 8) closed in that CHILD ONLY -- so nothing it spawns, sccache's daemon
-# included, can inherit a copy either -- while this process keeps fd 9 open
-# until the child actually exits, then exits with its status.
+# Close lock descriptors with bare `exec` inside a forked subshell (not as a
+# redirection on the shell function `run_with_sccache_recovery`, which makes
+# Bash 3.2 duplicate fd 9 onto fd 10 without FD_CLOEXEC). Give the subshell
+# its own process group so TERM/INT cancels the whole foreground tree, and
+# keep fd 9 open until that tree exits.
 # When CRANPOSE_HOST_WORK_BUDGET_SECS is set, time the command AFTER acquiring
 # the host lock so waiting for the lock never consumes the job's work cap.
-# In GitHub Actions, RUNNER_TEMP is unique per job, so steps accumulate work
-# time there automatically without needing runner.temp in workflow YAML.
-if [[ -n "${CRANPOSE_HOST_WORK_BUDGET_SECS:-}" ]]; then
-  work_budget_file="${CRANPOSE_HOST_WORK_BUDGET_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP%/}/cranpose-host-work-secs}}"
-  CRANPOSE_HOST_LOCK_HELD="$mode" CRANPOSE_HOST_LOCK_HELD_FILE="$HOST_CAPACITY_LOCK_FILE" \
+child_pid=""
+cancel_signal=""
+cancel_code=0
+
+forward_cancel() {
+  cancel_signal="$1"
+  cancel_code="$2"
+  if [[ -n "$child_pid" ]]; then
+    kill "-$cancel_signal" -- "-$child_pid" 2>/dev/null || true
+    kill "-$cancel_signal" "$child_pid" 2>/dev/null || true
+  fi
+}
+
+trap 'forward_cancel TERM 143' TERM
+trap 'forward_cancel INT 130' INT
+
+set -m
+(
+  exec 7>&- 8>&- 9>&-
+  # Catch TERM/INT so the recovery shell waits for its foreground command to
+  # finish cleaning up before exiting and never starts an unwrapped rerun.
+  # execve(2) resets caught signals to SIG_DFL for the child command itself.
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  export CRANPOSE_HOST_LOCK_HELD="$mode"
+  export CRANPOSE_HOST_LOCK_HELD_FILE="$HOST_CAPACITY_LOCK_FILE"
+  if [[ -n "${CRANPOSE_HOST_WORK_BUDGET_SECS:-}" ]]; then
+    work_budget_file="${CRANPOSE_HOST_WORK_BUDGET_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP%/}/cranpose-host-work-secs}}"
     run_with_sccache_recovery \
-    python3 "$SCRIPT_DIR/work_timeout.py" \
-    "$CRANPOSE_HOST_WORK_BUDGET_SECS" "$work_budget_file" \
-    -- "$@" 7>&- 8>&- 9>&-
-else
-  CRANPOSE_HOST_LOCK_HELD="$mode" CRANPOSE_HOST_LOCK_HELD_FILE="$HOST_CAPACITY_LOCK_FILE" \
-    run_with_sccache_recovery \
-    "$@" 7>&- 8>&- 9>&-
+      python3 "$SCRIPT_DIR/work_timeout.py" \
+      "$CRANPOSE_HOST_WORK_BUDGET_SECS" "$work_budget_file" \
+      -- "$@"
+  else
+    run_with_sccache_recovery "$@"
+  fi
+) &
+child_pid=$!
+set +m
+
+if [[ -n "$cancel_signal" ]]; then
+  forward_cancel "$cancel_signal" "$cancel_code"
 fi
+
+child_status=0
+while true; do
+  if wait "$child_pid" 2>/dev/null; then
+    child_status=0
+    break
+  else
+    wait_rc=$?
+  fi
+  if [[ -z "$cancel_signal" ]] || ! kill -0 "$child_pid" 2>/dev/null; then
+    child_status="$wait_rc"
+    break
+  fi
+done
+
+if [[ -n "$cancel_signal" ]]; then
+  grace_end=$((SECONDS + 5))
+  kill_end=$((SECONDS + 10))
+  killed_group=0
+  while kill -0 -- "-$child_pid" 2>/dev/null; do
+    if (( !killed_group && SECONDS >= grace_end )); then
+      kill -KILL -- "-$child_pid" 2>/dev/null || true
+      killed_group=1
+    elif (( killed_group && SECONDS >= kill_end )); then
+      echo "with_host_lock: process group $child_pid survived SIGKILL after cancel drain; releasing lock" >&2
+      break
+    fi
+    sleep 0.05 2>/dev/null || python3 -c 'import time; time.sleep(0.05)' 2>/dev/null || read -r -t 1 </dev/null || true
+  done
+  exit "$cancel_code"
+fi
+exit "$child_status"

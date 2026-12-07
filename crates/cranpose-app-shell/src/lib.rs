@@ -25,6 +25,7 @@ mod surface;
 mod system_clipboard;
 mod touch_router;
 mod wheel;
+mod window_focus;
 use std::{
     cell::RefCell,
     fmt::{Debug, Write},
@@ -645,13 +646,6 @@ where
             }),
             None => target_in(source, point.local),
         }
-    }
-
-    /// Names the surface the platform considers focused, which is where the
-    /// soft keyboard belongs. Pointer presses activate their surface on
-    /// their own; a platform calls this for focus it grants otherwise.
-    pub fn set_active_root(&mut self, root: RootId) {
-        self.app.text_input_routes.borrow_mut().set_active(root);
     }
 
     /// The surface the platform considers focused.

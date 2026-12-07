@@ -10,9 +10,9 @@ script_dir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 disable_ci_sccache() {
     echo "sccache: $1; compiling without sccache" >&2
-    unset RUSTC_WRAPPER SCCACHE_IGNORE_SERVER_IO_ERROR
+    unset RUSTC_WRAPPER SCCACHE_CLIENT_SIDE SCCACHE_IGNORE_SERVER_IO_ERROR
     if [ -n "${GITHUB_ENV:-}" ]; then
-        printf 'RUSTC_WRAPPER=\nSCCACHE_IGNORE_SERVER_IO_ERROR=\n' >> "$GITHUB_ENV"
+        printf 'RUSTC_WRAPPER=\nSCCACHE_CLIENT_SIDE=\nSCCACHE_IGNORE_SERVER_IO_ERROR=\n' >> "$GITHUB_ENV"
     fi
     exit 0
 }
@@ -57,6 +57,11 @@ fi
 
 unset SCCACHE_SERVER_UDS SCCACHE_SERVER_PORT SCCACHE_IGNORE_SERVER_IO_ERROR
 export "$endpoint_var=$endpoint_val"
+# Client-side mode (>= 0.17.0) runs rustc inside the CLI process and uses the
+# daemon solely as a storage proxy, bypassing handle_compile_response's
+# unconditional UnexpectedEof local fallback so a daemon crash never spawns a
+# second compiler into the same --out-dir.
+export SCCACHE_CLIENT_SIDE=1
 export RUSTC_WRAPPER="$pinned_bin"
 
 if [ -n "${GITHUB_ENV:-}" ]; then
@@ -71,7 +76,7 @@ if [ -n "${GITHUB_ENV:-}" ]; then
     else
         printf 'SCCACHE_SERVER_UDS=\n' >> "$GITHUB_ENV"
     fi
-    printf 'SCCACHE_IGNORE_SERVER_IO_ERROR=\n%s=%s\nRUSTC_WRAPPER=%s\n' \
+    printf 'SCCACHE_IGNORE_SERVER_IO_ERROR=\nSCCACHE_CLIENT_SIDE=1\n%s=%s\nRUSTC_WRAPPER=%s\n' \
         "$endpoint_var" "$endpoint_val" "$pinned_bin" >> "$GITHUB_ENV"
 fi
 

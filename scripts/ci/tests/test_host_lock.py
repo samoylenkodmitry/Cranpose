@@ -346,6 +346,533 @@ class HostLockProcesses(unittest.TestCase):
         self.assertEqual(third.returncode, 124, output)
         self.assertNotIn("should not run", output)
 
+    def write_daemon_script(self, name):
+        script = self.root / name
+        script.write_text(
+            "import os, sys, time\n"
+            "from pathlib import Path\n"
+            "ready, stop, lock_path, turnstile_path, leaked_file = sys.argv[1:6]\n"
+            "targets = set()\n"
+            "for path in (lock_path, turnstile_path):\n"
+            "    try:\n"
+            "        st = os.stat(path)\n"
+            "        targets.add((st.st_dev, st.st_ino))\n"
+            "    except OSError:\n"
+            "        pass\n"
+            "leaked = []\n"
+            "for fd in range(3, 64):\n"
+            "    try:\n"
+            "        st = os.fstat(fd)\n"
+            "    except OSError:\n"
+            "        continue\n"
+            "    if (st.st_dev, st.st_ino) in targets:\n"
+            "        leaked.append(str(fd))\n"
+            "Path(leaked_file).write_text(','.join(leaked))\n"
+            "Path(ready).touch()\n"
+            "while not Path(stop).exists():\n"
+            "    time.sleep(0.02)\n"
+        )
+        return script
+
+    def assert_detached_daemon_does_not_keep_lock(self, label, mode):
+        ready = self.root / f"daemon-ready-{label}-{mode.strip('-')}"
+        stop = self.root / f"daemon-stop-{label}-{mode.strip('-')}"
+        pid_file = self.root / f"daemon-pid-{label}-{mode.strip('-')}"
+        leaked_file = self.root / f"daemon-leaked-{label}-{mode.strip('-')}"
+        daemon_script = self.write_daemon_script(f"daemon-{label}-{mode.strip('-')}.py")
+        launcher_code = (
+            "import fcntl, subprocess, sys, time\n"
+            "from pathlib import Path\n"
+            "script, ready, stop, pid_file, lock_path, turnstile_path, leaked_file = sys.argv[1:8]\n"
+            "proc = subprocess.Popen(\n"
+            "    [sys.executable, script, ready, stop, lock_path, turnstile_path, leaked_file],\n"
+            "    stdin=subprocess.DEVNULL,\n"
+            "    stdout=subprocess.DEVNULL,\n"
+            "    stderr=subprocess.DEVNULL,\n"
+            "    start_new_session=True,\n"
+            "    close_fds=False,\n"
+            ")\n"
+            "Path(pid_file).write_text(str(proc.pid))\n"
+            "deadline = time.monotonic() + 5\n"
+            "while not Path(ready).exists() and time.monotonic() < deadline:\n"
+            "    assert proc.poll() is None, f'daemon exited early with {proc.returncode}'\n"
+            "    time.sleep(0.02)\n"
+            "assert Path(ready).exists(), 'daemon did not start'\n"
+            "with open(turnstile_path, 'a') as turnstile:\n"
+            "    fcntl.flock(turnstile, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "with open(lock_path, 'a') as lock:\n"
+            "    try:\n"
+            "        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "    except BlockingIOError:\n"
+            "        pass\n"
+            "    else:\n"
+            "        raise AssertionError('lock was not held while command ran')\n"
+        )
+        daemon_pid = None
+
+        def cleanup_daemon():
+            stop.touch()
+            if daemon_pid is None:
+                return
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(daemon_pid, 0)
+                except ProcessLookupError:
+                    return
+                time.sleep(0.02)
+            try:
+                os.kill(daemon_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+        try:
+            child = self.start(
+                mode,
+                launcher_code,
+                daemon_script,
+                ready,
+                stop,
+                pid_file,
+                self.env["CRANPOSE_HOST_LOCK_FILE"],
+                self.env["CRANPOSE_HOST_LOCK_TURNSTILE_FILE"],
+                leaked_file,
+            )
+            output, _ = child.communicate(timeout=5)
+            self.assertEqual(child.returncode, 0, output)
+            daemon_pid = int(pid_file.read_text().strip())
+            os.kill(daemon_pid, 0)
+            for key in ("CRANPOSE_HOST_LOCK_FILE", "CRANPOSE_HOST_LOCK_TURNSTILE_FILE"):
+                with open(self.env[key], "a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(
+                leaked_file.read_text().strip(),
+                "",
+                f"detached daemon inherited lock fd(s): {leaked_file.read_text().strip()}",
+            )
+            followup = self.start("--exclusive", "raise SystemExit(0)")
+            self.assert_success(followup)
+        finally:
+            cleanup_daemon()
+
+    def available_backends(self):
+        backends = [("py", None)]
+        real_flock = shutil.which("flock")
+        if real_flock is not None:
+            backends.append(("flock", real_flock))
+        return backends
+
+    def select_backend(self, real_flock):
+        link = self.bin / "flock"
+        if link.exists() or link.is_symlink():
+            link.unlink()
+        if real_flock is not None:
+            link.symlink_to(real_flock)
+
+    def enable_fake_sccache(self, tag="default"):
+        for name in ("basename", "id", "uname", "env"):
+            path = shutil.which(name)
+            if path and not (self.bin / name).exists():
+                (self.bin / name).symlink_to(path)
+        fake_home = self.root / f"sccache-home-{tag}"
+        fake_home.mkdir(exist_ok=True)
+        server_stop = self.root / f"fake-sccache-stop-{tag}"
+        server_pid_file = self.root / f"fake-sccache-pid-{tag}"
+        server_uds_file = self.root / f"fake-sccache-uds-{tag}"
+        fake_sccache_dir = self.root / f"sccache-bin-{tag}"
+        fake_sccache_dir.mkdir(exist_ok=True)
+        fake_sccache = fake_sccache_dir / "sccache"
+        fake_sccache.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, socket, subprocess, sys, time\n"
+            "from pathlib import Path\n"
+            "arg = sys.argv[1] if len(sys.argv) > 1 else ''\n"
+            "if arg == '--version':\n"
+            "    print('sccache 0.17.0')\n"
+            "elif arg == '--start-server':\n"
+            "    uds = os.environ['SCCACHE_SERVER_UDS']\n"
+            "    Path(uds).parent.mkdir(parents=True, exist_ok=True)\n"
+            f"    Path({str(server_uds_file)!r}).write_text(uds)\n"
+            "    serve = (\n"
+            "        'import socket, sys, time; from pathlib import Path\\n'\n"
+            "        's = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\\n'\n"
+            "        's.bind(sys.argv[1]); s.listen(8); s.settimeout(0.05)\\n'\n"
+            "        'while not Path(sys.argv[2]).exists():\\n'\n"
+            "        '    try: s.accept()[0].close()\\n'\n"
+            "        '    except TimeoutError: pass\\n'\n"
+            "        's.close()\\n'\n"
+            "    )\n"
+            "    p = subprocess.Popen([sys.executable, '-c', serve, uds, "
+            f"{str(server_stop)!r}], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, "
+            "stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)\n"
+            f"    Path({str(server_pid_file)!r}).write_text(str(p.pid))\n"
+            "    for _ in range(50):\n"
+            "        if os.path.exists(uds): break\n"
+            "        time.sleep(0.02)\n"
+            "elif arg == '--show-stats':\n"
+            "    print(json.dumps({'version': '0.17.0', 'cache_location': 'Local disk'}))\n"
+        )
+        fake_sccache.chmod(0o755)
+
+        def cleanup():
+            server_stop.touch()
+            if server_pid_file.exists():
+                try:
+                    os.kill(int(server_pid_file.read_text().strip()), signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            if server_uds_file.exists():
+                uds = Path(server_uds_file.read_text().strip())
+                if uds.parent.name.startswith("cranpose-sccache-") and uds.parent.name.count("-") >= 3:
+                    shutil.rmtree(uds.parent, ignore_errors=True)
+                else:
+                    uds.unlink(missing_ok=True)
+
+        self.addCleanup(cleanup)
+        self.env.update(
+            CRANPOSE_USE_SCCACHE="1",
+            CRANPOSE_SCCACHE_HOME=str(fake_home),
+            RUSTC_WRAPPER=str(fake_sccache),
+        )
+        self.env.pop("CRANPOSE_SCCACHE_RECOVERY_ACTIVE", None)
+        return server_stop
+
+    def grandchild_signal_scripts(self, ignore=False):
+        if ignore:
+            worker_code = (
+                "import os, signal, sys, time; from pathlib import Path\n"
+                "signal.signal(int(sys.argv[5]), signal.SIG_IGN)\n"
+                "Path(sys.argv[1]).write_text(f'{os.getpid()} {os.getpgrp()}')\n"
+                "Path(sys.argv[4]).touch()\n"
+                "while True: time.sleep(0.1)\n"
+            )
+        else:
+            worker_code = (
+                "import signal, sys, time; from pathlib import Path\n"
+                "got, rel, done = map(Path, sys.argv[1:4])\n"
+                "def on_sig(_s, _f):\n"
+                "    got.touch()\n"
+                "    while not rel.exists(): time.sleep(0.02)\n"
+                "    done.touch()\n"
+                "    raise SystemExit(1)\n"
+                "signal.signal(int(sys.argv[5]), on_sig)\n"
+                "Path(sys.argv[4]).touch()\n"
+                "while True: time.sleep(0.05)\n"
+            )
+        launcher_code = (
+            "import signal, subprocess, sys; from pathlib import Path\n"
+            "att, wpid, wcode, got, rel, done, rdy, signum = sys.argv[1:9]\n"
+            "p = Path(att); p.write_text((p.read_text() if p.exists() else '') + 'x')\n"
+            "proc = subprocess.Popen([sys.executable, '-c', wcode, got, rel, done, rdy, signum])\n"
+            "Path(wpid).write_text(str(proc.pid))\n"
+            "signal.signal(int(signum), signal.SIG_DFL)\n"
+            "raise SystemExit(proc.wait())\n"
+        )
+        return worker_code, launcher_code
+
+    def set_budget_env(self, budget_secs, budget_file):
+        saved = (
+            self.env.pop("CRANPOSE_HOST_WORK_BUDGET_SECS", None),
+            self.env.pop("CRANPOSE_HOST_WORK_BUDGET_FILE", None),
+        )
+        if budget_secs is not None:
+            self.env["CRANPOSE_HOST_WORK_BUDGET_SECS"] = str(budget_secs)
+            self.env["CRANPOSE_HOST_WORK_BUDGET_FILE"] = str(budget_file)
+
+        def restore():
+            for key, val in zip(
+                ("CRANPOSE_HOST_WORK_BUDGET_SECS", "CRANPOSE_HOST_WORK_BUDGET_FILE"), saved
+            ):
+                if val is None:
+                    self.env.pop(key, None)
+                else:
+                    self.env[key] = val
+
+        return restore
+
+    @staticmethod
+    def kill_pid_file(pid_file):
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text().strip()), signal.SIGKILL)
+            except (ProcessLookupError, ValueError):
+                pass
+
+    def assert_lock_held(self, lock_path=None):
+        with open(lock_path or self.env["CRANPOSE_HOST_LOCK_FILE"], "a") as lock:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def start_queued_exclusive(self, marker, max_wait=None):
+        queued_env = dict(self.env, CRANPOSE_USE_SCCACHE="0")
+        if max_wait is not None:
+            queued_env["CRANPOSE_HOST_LOCK_MAX_WAIT_SECS"] = str(max_wait)
+        for key in ("RUSTC_WRAPPER", "CRANPOSE_HOST_WORK_BUDGET_SECS", "CRANPOSE_HOST_WORK_BUDGET_FILE"):
+            queued_env.pop(key, None)
+        queued = subprocess.Popen(
+            [str(WRAPPER), "--exclusive", sys.executable, "-c",
+             "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", str(marker)],
+            env=queued_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, start_new_session=True,
+        )
+        self.children.append(queued)
+        return queued
+
+    def assert_cancel_holds_lock_until_work_exits(
+        self, label, recovery, sig=signal.SIGTERM, budget_secs=None
+    ):
+        ready, got_sig, release, cleaned, attempts, worker_pid_file, queued_entered = (
+            self.root / f"cancel-{name}-{label}"
+            for name in ("ready", "sig", "release", "cleaned", "attempts", "wpid", "queued")
+        )
+        worker_code, launcher_code = self.grandchild_signal_scripts()
+        restore = self.set_budget_env(budget_secs, self.root / f"budget-{label}")
+        try:
+            wrapper = self.start(
+                "--shared", launcher_code, attempts, worker_pid_file,
+                worker_code, got_sig, release, cleaned, ready, int(sig),
+            )
+            self.wait_file(ready)
+            if recovery is not None:
+                recovery.touch()
+                time.sleep(0.1)
+            os.kill(wrapper.pid, sig)
+            self.wait_file(got_sig)
+            time.sleep(0.1)
+            self.assertIsNone(wrapper.poll(), "wrapper exited while foreground grandchild was still stopping")
+            self.assert_lock_held()
+            queued = self.start_queued_exclusive(queued_entered)
+            time.sleep(0.15)
+            self.assertFalse(queued_entered.exists(), "queued exclusive job started while cancelled work ran")
+            release.touch()
+            out, _ = wrapper.communicate(timeout=5)
+            self.assertEqual(wrapper.returncode, 128 + int(sig), out)
+            self.assertTrue(cleaned.exists(), "grandchild did not finish before wrapper released lock")
+            self.assertEqual(attempts.read_text(), "x", "cancelled command triggered sccache recovery rerun")
+            self.assert_success(queued)
+            self.assertTrue(queued_entered.exists())
+        finally:
+            release.touch()
+            self.kill_pid_file(worker_pid_file)
+            restore()
+
+    def test_daemon_does_not_keep_lock(self):
+        for label, real_flock in self.available_backends():
+            self.select_backend(real_flock)
+            for mode in ("--shared", "--exclusive"):
+                with self.subTest(backend=label, mode=mode, budget=False):
+                    self.assert_detached_daemon_does_not_keep_lock(label, mode)
+        self.select_backend(None)
+        self.env["CRANPOSE_HOST_WORK_BUDGET_SECS"] = "5"
+        self.env["CRANPOSE_HOST_WORK_BUDGET_FILE"] = str(self.root / "daemon-budget")
+        with self.subTest(backend="py", mode="--shared", budget=True):
+            self.assert_detached_daemon_does_not_keep_lock("py-budget", "--shared")
+
+    def test_sccache_recovery_active_exits_and_leaks_no_lock(self):
+        self.enable_fake_sccache()
+        for label, real_flock in self.available_backends():
+            self.select_backend(real_flock)
+            with self.subTest(backend=label):
+                self.assert_detached_daemon_does_not_keep_lock(f"scc-{label}", "--shared")
+                fail_child = self.start("--shared", "raise SystemExit(19)")
+                fail_out, _ = fail_child.communicate(timeout=5)
+                self.assertEqual(fail_child.returncode, 19, fail_out)
+
+    def test_cancel_forwards_to_process_group_and_holds_lock_until_work_exits(self):
+        cases = [
+            (signal.SIGTERM, None),
+            (signal.SIGINT, None),
+            (signal.SIGTERM, "30"),
+            (signal.SIGINT, "30"),
+        ]
+        for label, real_flock in self.available_backends():
+            self.select_backend(real_flock)
+            for sig, budget in cases:
+                tag = f"{label}-plain-{sig.name}-b{budget or '0'}"
+                with self.subTest(backend=label, recovery=False, sig=sig.name, budget=budget):
+                    self.assert_cancel_holds_lock_until_work_exits(tag, None, sig=sig, budget_secs=budget)
+        for label, real_flock in self.available_backends():
+            self.select_backend(real_flock)
+            for sig, budget in cases:
+                tag = f"{label}-scc-{sig.name}-b{budget or '0'}"
+                server_stop = self.enable_fake_sccache(tag)
+                with self.subTest(backend=label, recovery=True, sig=sig.name, budget=budget):
+                    self.assert_cancel_holds_lock_until_work_exits(
+                        tag, server_stop, sig=sig, budget_secs=budget
+                    )
+
+    def test_work_budget_timeout_holds_lock_until_grandchild_exits(self):
+        ready, got_term, release, cleaned, attempts, worker_pid_file = (
+            self.root / f"to-{name}" for name in ("ready", "term", "release", "cleaned", "attempts", "wpid")
+        )
+        worker_code, launcher_code = self.grandchild_signal_scripts()
+        restore = self.set_budget_env("0.4", self.root / "to-budget")
+        try:
+            wrapper = self.start(
+                "--exclusive", launcher_code, attempts, worker_pid_file,
+                worker_code, got_term, release, cleaned, ready, int(signal.SIGTERM),
+            )
+            self.wait_file(ready)
+            self.wait_file(got_term)
+            time.sleep(0.15)
+            self.assertIsNone(wrapper.poll(), "wrapper exited after timeout while grandchild still ran")
+            self.assert_lock_held()
+            release.touch()
+            out, _ = wrapper.communicate(timeout=5)
+            self.assertEqual(wrapper.returncode, 124, out)
+            self.assertTrue(cleaned.exists())
+            with open(self.env["CRANPOSE_HOST_LOCK_FILE"], "a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            release.touch()
+            self.kill_pid_file(worker_pid_file)
+            restore()
+
+    @staticmethod
+    def pid_is_live(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        proc_stat = Path(f"/proc/{pid}/stat")
+        if proc_stat.exists():
+            try:
+                text = proc_stat.read_text(encoding="ascii", errors="replace")
+            except OSError:
+                return False
+            fields = text[text.rfind(")") + 2 :].split() if ")" in text else ()
+            return not (fields and fields[0] in ("Z", "X", "x"))
+        ps_bin = "/bin/ps" if os.path.exists("/bin/ps") else "ps"
+        stat = subprocess.run([ps_bin, "-p", str(pid), "-o", "stat="], capture_output=True, text=True, check=False).stdout.strip()
+        return bool(stat) and not stat.startswith(("Z", "X"))
+
+    def assert_unresponsive_grandchild_escalates(
+        self, tag, budget_secs, sig, max_elapsed, cancel_after_timeout=False
+    ):
+        ready, info, unused, attempts, worker_pid_file, queued_entered, budget_file = (
+            self.root / f"ign-{name}-{tag}"
+            for name in ("ready", "info", "unused", "attempts", "wpid", "queued", "budget")
+        )
+        worker_code, launcher_code = self.grandchild_signal_scripts(ignore=True)
+        restore = self.set_budget_env(budget_secs, budget_file)
+        try:
+            started = time.monotonic()
+            wrapper = self.start(
+                "--shared", launcher_code, attempts, worker_pid_file,
+                worker_code, info, unused, unused, ready, int(sig or signal.SIGTERM),
+            )
+            self.wait_file(ready)
+            worker_pid = int(worker_pid_file.read_text().strip())
+            if sig is not None and not cancel_after_timeout:
+                os.kill(wrapper.pid, sig)
+                time.sleep(0.15)
+            else:
+                time.sleep(float(budget_secs) + 0.15)
+            self.assertIsNone(wrapper.poll(), "wrapper exited while unresponsive grandchild ran")
+            self.assertTrue(self.pid_is_live(worker_pid), "grandchild died before grace expired")
+            self.assert_lock_held()
+            queued = self.start_queued_exclusive(queued_entered, max_wait=int(max_elapsed) + 2)
+            time.sleep(0.1)
+            self.assertFalse(queued_entered.exists(), "queued job started before SIGKILL stopped work")
+            if cancel_after_timeout:
+                os.kill(wrapper.pid, sig)
+            out, _ = wrapper.communicate(timeout=max_elapsed)
+            self.assertLess(time.monotonic() - started, max_elapsed, out)
+            self.assertEqual(wrapper.returncode, 128 + int(sig) if sig is not None else 124, out)
+            self.assertFalse(self.pid_is_live(worker_pid), "wrapper released lock while grandchild stayed live")
+            self.assert_success(queued)
+            self.assertTrue(queued_entered.exists())
+            return float(budget_file.read_text().strip())
+        finally:
+            self.kill_pid_file(worker_pid_file)
+            restore()
+
+    def test_cancel_and_timeout_escalate_to_sigkill_for_signal_ignoring_grandchild(self):
+        for name, budget, sig, limit, after_to, min_spent in (
+            ("cancel-term-budget-cap", "1.0", signal.SIGTERM, 3.5, False, 0.8),
+            ("cancel-int-budget-cap", "1.0", signal.SIGINT, 3.5, False, 0.8),
+            ("cancel-during-timeout-cleanup", "0.3", signal.SIGTERM, 2.5, True, 0.3),
+            ("cancel-term-grace-cap", "30", signal.SIGTERM, 9.0, False, 0.0),
+            ("timeout-term-grace-cap", "0.3", None, 9.0, False, 0.0),
+        ):
+            with self.subTest(case=name):
+                spent = self.assert_unresponsive_grandchild_escalates(
+                    name, budget, sig, max_elapsed=limit, cancel_after_timeout=after_to
+                )
+                if min_spent:
+                    self.assertGreaterEqual(spent, min_spent)
+
+    def test_hanging_ps_probe_cannot_stretch_cleanup_bound(self):
+        ps_log, fake_ps = self.root / "hanging-ps.log", self.bin / "ps"
+        fake_ps.write_text(
+            f"#!{sys.executable}\nimport os, signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            f"open({str(ps_log)!r}, 'a').write(f'{{os.getpid()}} {{os.getpgrp()}}\\n')\ntime.sleep(60)\n"
+        )
+        fake_ps.chmod(0o755)
+        try:
+            if not os.path.isdir("/proc"):
+                self.assert_unresponsive_grandchild_escalates("hang-ps", "0.9", signal.SIGTERM, max_elapsed=3.0)
+            else:
+                import importlib.util
+                spec = importlib.util.spec_from_file_location("work_timeout", WRAPPER.with_name("work_timeout.py"))
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                old_path, os.environ["PATH"] = os.environ.get("PATH", ""), str(self.bin)
+                try:
+                    t0 = time.monotonic()
+                    self.assertEqual(mod.ps_live_members(os.getpgrp(), lambda: t0 + 0.25), (True, []))
+                    self.assertLess(time.monotonic() - t0, 1.0)
+                finally:
+                    os.environ["PATH"] = old_path
+            rows = [tuple(map(int, line.split())) for line in ps_log.read_text().splitlines() if line.strip()]
+            self.assertTrue(rows, "expected hanging ps probe to run")
+            for pid, pgid in rows:
+                self.assertEqual(pid, pgid, "probe did not run in its own session")
+                end = time.monotonic() + 0.5
+                while self.pid_is_live(pid) and time.monotonic() < end:
+                    time.sleep(0.02)
+                self.assertFalse(self.pid_is_live(pid), "overrunning ps probe was not SIGKILLed")
+        finally:
+            fake_ps.unlink(missing_ok=True)
+            for line in (ps_log.read_text().splitlines() if ps_log.exists() else ()):
+                try:
+                    os.kill(int(line.split()[0]), signal.SIGKILL)
+                except (ProcessLookupError, ValueError, IndexError):
+                    pass
+
+    def test_work_timeout_ignores_unreaped_zombie_grandchild(self):
+        if not os.path.isdir("/proc"):
+            self.skipTest("subreaper zombie check uses Linux /proc and PR_SET_CHILD_SUBREAPER")
+        worker_code, launcher_code = self.grandchild_signal_scripts(ignore=True)
+        ready, info, unused, attempts, wpid_file = (
+            self.root / f"zombie-{name}" for name in ("ready", "info", "unused", "attempts", "wpid")
+        )
+        subreaper_code = (
+            "import ctypes, os, signal, subprocess, sys, time; from pathlib import Path\n"
+            "assert ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0\n"
+            "wt_path, lcode, wcode, att, wpid_f, info_f, unused_f, rdy_f = sys.argv[1:9]\n"
+            "t0 = time.monotonic()\n"
+            "wt = subprocess.Popen([sys.executable, wt_path, '0.8', '', '--', sys.executable, '-c', "
+            "lcode, att, wpid_f, wcode, info_f, unused_f, unused_f, rdy_f, str(int(signal.SIGTERM))])\n"
+            "while not Path(rdy_f).exists(): time.sleep(0.02)\n"
+            "wpid, wpgid = map(int, Path(info_f).read_text().split())\n"
+            "os.kill(wt.pid, signal.SIGTERM)\n"
+            "rc = wt.wait(timeout=3.0)\n"
+            "elapsed = time.monotonic() - t0\n"
+            "stat = Path(f'/proc/{wpid}/stat').read_text(encoding='ascii', errors='replace')\n"
+            "state = stat[stat.rfind(')') + 2:].split()[0]\n"
+            "os.killpg(wpgid, 0); os.waitpid(wpid, 0)\n"
+            "assert rc == 143 and state == 'Z' and elapsed < 3.0, (rc, state, elapsed)\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", subreaper_code, str(WRAPPER.with_name("work_timeout.py")),
+             launcher_code, worker_code, str(attempts), str(wpid_file), str(info), str(unused), str(ready)],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
     def test_linux_self_hosted_heavy_steps_take_host_lock(self):
         import re
 

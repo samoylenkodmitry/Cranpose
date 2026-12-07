@@ -143,7 +143,7 @@ disable_local_sccache() {
     local restore_dir="${2:-0}"
     local restore_size="${3:-0}"
     echo "sccache: $reason; compiling without sccache" >&2
-    unset RUSTC_WRAPPER SCCACHE_IGNORE_SERVER_IO_ERROR
+    unset RUSTC_WRAPPER SCCACHE_CLIENT_SIDE SCCACHE_IGNORE_SERVER_IO_ERROR
     if [ "$restore_dir" = "1" ]; then
         unset SCCACHE_DIR
     fi
@@ -184,7 +184,7 @@ run_with_sccache_recovery() {
     fi
     echo "sccache: daemon stopped answering during step; rerunning once without RUSTC_WRAPPER" >&2
     rc=0
-    env -u RUSTC_WRAPPER -u SCCACHE_IGNORE_SERVER_IO_ERROR \
+    env -u RUSTC_WRAPPER -u SCCACHE_CLIENT_SIDE -u SCCACHE_IGNORE_SERVER_IO_ERROR \
         CRANPOSE_USE_SCCACHE=0 CRANPOSE_SCCACHE_RECOVERY_ACTIVE=1 "$@" || rc=$?
     return "$rc"
 }
@@ -292,6 +292,7 @@ enable_local_sccache() {
 
     unset SCCACHE_SERVER_UDS SCCACHE_SERVER_PORT SCCACHE_IGNORE_SERVER_IO_ERROR
     export "$endpoint_var=$endpoint_val"
+    export SCCACHE_CLIENT_SIDE=1
     export RUSTC_WRAPPER="$pinned_bin"
 
     # sccache cannot cache incremental builds; opt-out or failed verification
