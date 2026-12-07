@@ -588,12 +588,19 @@ echo "Free disk: ${start_free}G. Target: ${min_free_gb}G."
 # every session, so its mtime is the crate's last build. Targets with a live
 # build or process, and locked worktrees keep theirs; the
 # primary and current checkouts lose only idle state, never the target.
-idle_incremental_dirs() {
+incremental_dirs() {
     local target="$1" dir
     for dir in "$target"/*/incremental "$target"/*/*/incremental; do
         [ -d "$dir" ] || continue
-        find "$dir" -mindepth 1 -maxdepth 1 -type d -mmin "+$idle_incremental_minutes" 2>/dev/null
+        find "$dir" -mindepth 1 -maxdepth 1 -type d 2>/dev/null
     done
+}
+
+# Judged right before each removal: a rustc session that starts in a crate
+# directory creates its working directory there, which renews the crate
+# directory's time, and a pass over hundreds of them takes a while.
+is_idle_crate_dir() {
+    [ -n "$(find "$1" -maxdepth 0 -mmin "+$idle_incremental_minutes" 2>/dev/null)" ]
 }
 
 prune_idle_incremental() {
@@ -609,14 +616,14 @@ prune_idle_incremental() {
         dir_mb=0
         dirs=0
         while IFS= read -r dir; do
-            [ -n "$dir" ] || continue
+            [ -n "$dir" ] && is_idle_crate_dir "$dir" || continue
             if [ "$apply" -eq 1 ]; then
                 reclaim "$dir" || continue
             else
                 dir_mb=$(( dir_mb + $(dir_size_mb "$dir") ))
             fi
             dirs=$((dirs + 1))
-        done < <(idle_incremental_dirs "$target")
+        done < <(incremental_dirs "$target")
         [ "$dirs" -gt 0 ] || continue
         any=1
         pruned_dirs=$(( pruned_dirs + dirs ))
