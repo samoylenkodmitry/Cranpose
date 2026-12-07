@@ -1,74 +1,97 @@
 #!/usr/bin/env python3
-"""Checks that board_run.py takes the bootloader of the build it made from
-esp-idf-sys's out directory, for the esp-idf-sys that copies it into
-`release/build` (0.38) and the one that copies it beside the ELF (0.39),
-whichever stale copy the other left in the same target directory."""
+"""Checks that board_run.build_rust hands back the bootloader of the build it
+made, for the esp-idf-sys that copies it into `release/build` (0.38) and the
+one that copies it beside the ELF (0.39), whichever stale copy the other left
+in the same target directory. A cargo of the test's own stands in for the
+real one: it writes the bootloader that CMake would write into esp-idf-sys's
+out directory, copies it where its esp-idf-sys release copies it, and reports
+the build script's out directory as cargo's JSON messages do."""
 
-import json
+import os
 import pathlib
 import sys
 import tempfile
+import textwrap
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import board_run  # noqa: E402
 
+TARGET = "xtensa-esp32s3-espidf"
+FRESH = b"bootloader of this build"
 
-def write(path, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+CARGO = textwrap.dedent("""\
+    import json, os, pathlib, sys
+    args = sys.argv[1:]
+    release = pathlib.Path.cwd() / "target" / args[args.index("--target") + 1] / "release"
+    out_dir = release / "build" / "esp-idf-sys-0d3a" / "out"
+    version = os.environ["FAKE_ESP_IDF_SYS"]
+    if "--message-format=json" in args:
+        package = os.environ["FAKE_PACKAGE_ID"].format(version=version)
+        for message in ({"reason": "build-script-executed", "package_id": "path+file:///app#app@0.1.0",
+                         "out_dir": "/elsewhere"},
+                        {"reason": "build-script-executed", "package_id": package, "out_dir": str(out_dir)},
+                        {"reason": "build-finished", "success": True}):
+            print(json.dumps(message))
+        sys.exit(0)
+    built = out_dir / "build" / "bootloader" / "bootloader.bin"
+    built.parent.mkdir(parents=True, exist_ok=True)
+    if os.environ.get("FAKE_BUILDS_BOOTLOADER") != "no":
+        built.write_bytes(b"bootloader of this build")
+        copy = release / ("bootloader.bin" if version.startswith("0.39") else "build/bootloader.bin")
+        copy.write_bytes(built.read_bytes())
+    (release / "esp32-demo").write_bytes(b"elf")
+""")
 
 
-def messages(package_id, out_dir):
-    """Cargo's JSON lines for a build with esp-idf-sys's build script."""
-    lines = [
-        {"reason": "build-script-executed", "package_id": "path+file:///app#esp32-demo@0.1.0",
-         "out_dir": "/elsewhere"},
-        {"reason": "build-script-executed", "package_id": package_id, "out_dir": str(out_dir)},
-        {"reason": "build-finished", "success": True},
-    ]
-    return "\n".join(json.dumps(line) for line in lines) + "\n"
-
-
-class Bootloader(unittest.TestCase):
+class BuildRust(unittest.TestCase):
     def setUp(self):
-        self.root = pathlib.Path(tempfile.mkdtemp())
-        self.release = self.root / "target/xtensa-esp32s3-espidf/release"
-        # Both esp-idf-sys versions built in this target: each left its copy.
-        write(self.release / "bootloader.bin", "copy of 0.39")
-        write(self.release / "build" / "bootloader.bin", "copy of 0.38")
+        root = pathlib.Path(tempfile.mkdtemp())
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        cargo = bin_dir / "cargo"
+        cargo.write_text(f"#!{sys.executable}\n{CARGO}")
+        cargo.chmod(0o755)
+        self.app = root / "app"
+        self.demo = root / "demo"
+        self.demo.mkdir()
+        self.log = root / "logs" / "build"
+        self.log.parent.mkdir()
+        release = self.app / "target" / TARGET / "release"
+        (release / "build").mkdir(parents=True)
+        # Each esp-idf-sys release left its copy of an older build's bootloader here.
+        (release / "bootloader.bin").write_bytes(b"stale copy of 0.39")
+        (release / "build" / "bootloader.bin").write_bytes(b"stale copy of 0.38")
+        self.env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                    "FAKE_PACKAGE_ID": "registry+https://github.com/rust-lang/crates.io-index#esp-idf-sys@{version}"}
 
-    def built(self, package_id, out_dir):
-        write(out_dir / "build" / "bootloader" / "bootloader.bin", f"built in {out_dir.name}")
-        return board_run.bootloader_in(messages(package_id, out_dir))
+    def build(self, version, **env):
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_ESP_IDF_SYS": version, **env}):
+            elf, bootloader, partitions = board_run.build_rust(
+                self.app, "esp32-demo", "es3c35p", [], [], [], self.log, demo=self.demo)
+        self.assertEqual(elf.read_bytes(), b"elf")
+        self.assertEqual(partitions, self.demo / "partitions.csv")
+        return bootloader
 
-    def test_a_revision_on_esp_idf_sys_0_38_takes_the_bootloader_its_build_made(self):
-        out_dir = self.release / "build" / "esp-idf-sys" / "0d38" / "out"
-        bootloader = self.built("registry+https://github.com/rust-lang/crates.io-index#esp-idf-sys@0.38.1", out_dir)
-        self.assertEqual(bootloader.read_text(), "built in out")
-        self.assertTrue(bootloader.is_relative_to(out_dir))
+    def test_a_revision_on_esp_idf_sys_0_38_flashes_the_bootloader_it_built(self):
+        self.assertEqual(self.build("0.38.1").read_bytes(), FRESH)
 
-    def test_a_revision_on_esp_idf_sys_0_39_takes_the_bootloader_its_build_made(self):
-        out_dir = self.release / "build" / "esp-idf-sys" / "0d39" / "out"
-        bootloader = self.built("registry+https://github.com/rust-lang/crates.io-index#esp-idf-sys@0.39.0", out_dir)
-        self.assertTrue(bootloader.is_relative_to(out_dir))
+    def test_a_revision_on_esp_idf_sys_0_39_flashes_the_bootloader_it_built(self):
+        self.assertEqual(self.build("0.39.0").read_bytes(), FRESH)
 
     def test_cargo_s_older_package_id_names_esp_idf_sys_too(self):
-        out_dir = self.release / "build" / "esp-idf-sys-0d38" / "out"
-        bootloader = self.built(
-            "esp-idf-sys 0.38.1 (registry+https://github.com/rust-lang/crates.io-index)", out_dir)
-        self.assertTrue(bootloader.is_relative_to(out_dir))
+        bootloader = self.build("0.38.1", FAKE_PACKAGE_ID=(
+            "esp-idf-sys {version} (registry+https://github.com/rust-lang/crates.io-index)"))
+        self.assertEqual(bootloader.read_bytes(), FRESH)
 
     def test_a_build_without_esp_idf_sys_stops(self):
         with self.assertRaises(SystemExit):
-            board_run.bootloader_in(json.dumps({"reason": "build-finished", "success": True}) + "\n")
+            self.build("0.39.0", FAKE_PACKAGE_ID="registry+https://example.invalid#other-sys@{version}")
 
-    def test_an_out_directory_without_a_bootloader_stops(self):
-        out_dir = self.release / "build" / "esp-idf-sys" / "empty" / "out"
-        out_dir.mkdir(parents=True)
+    def test_a_build_that_made_no_bootloader_stops(self):
         with self.assertRaises(SystemExit):
-            board_run.bootloader_in(
-                messages("registry+https://github.com/rust-lang/crates.io-index#esp-idf-sys@0.39.0", out_dir))
+            self.build("0.39.0", FAKE_BUILDS_BOOTLOADER="no")
 
 
 if __name__ == "__main__":
