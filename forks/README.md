@@ -75,9 +75,10 @@ Every library keeps its upstream crate name (`wgpu`, `wgpu_core`,
 WebGPU backend of `wgpu` change; `wgpu-core` and `wgpu-naga-bridge` are forked
 because each crate depends on the one below it by name. Cranpose's crates
 take `naga` from the workspace's `naga` dependency, which names the fork.
-`wgpu-types`, `wgpu-sync` and `naga-types` stay upstream. Upstream's `wgpu-hal` 31.0.1 caps `mach-dxcompiler-rs` at 0.1.4,
-because 0.1.5 needs a newer MSVC toolset than Visual Studio 2022 has. The
-fork's `wgpu-hal` requires 0.1.7, the version Cranpose built with on wgpu 30.
+`wgpu-types`, `wgpu-sync` and `naga-types` stay upstream. Upstream's
+`wgpu-hal` 31.0.1 caps `mach-dxcompiler-rs` at 0.1.4, because 0.1.5 needs a
+newer MSVC toolset than Visual Studio 2022 has. The fork's `wgpu-hal`
+requires 0.1.7, the version Cranpose built with on wgpu 30.
 
 ### The patch: sampled textures wait only in the stages that read them
 
