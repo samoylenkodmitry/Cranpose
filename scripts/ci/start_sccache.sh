@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Builds and pins one immutable patched sccache client from its verified source
-# archive (no local fallback after CompileStarted) and derives its daemon
-# endpoint from that version and patch hash. Any uncertainty disables wrapping
-# so CI continues unwrapped instead of risking a mismatch or duplicate compiler.
+# Pins one immutable sccache client copy per version and derives its endpoint
+# from that version (ignoring inherited endpoint overrides). Any uncertainty
+# disables wrapping so CI continues unwrapped instead of risking a mismatch.
 set -euo pipefail
 
 script_dir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,11 +17,21 @@ disable_ci_sccache() {
     exit 0
 }
 
-if ! sccache_bin="$(sccache_install_patched 600)"; then
-    disable_ci_sccache "failed to prepare pinned patched sccache"
+sccache_home="$(sccache_real_home)"
+sccache_bin="$sccache_home/.cargo/bin/sccache"
+if [ ! -x "$sccache_bin" ] && [ -x "$sccache_home/.cargo/bin/sccache.exe" ]; then
+    sccache_bin="$sccache_home/.cargo/bin/sccache.exe"
 fi
-[ -x "$sccache_bin" ] && [ ! -d "$sccache_bin" ] && [ ! -L "$sccache_bin" ] \
-    || disable_ci_sccache "missing pinned patched sccache binary"
+
+if [ ! -x "$sccache_bin" ] || [ -d "$sccache_bin" ]; then
+    if ! RUSTC_WRAPPER='' cargo install sccache --locked; then
+        disable_ci_sccache "failed to install sccache"
+    fi
+    if [ ! -x "$sccache_bin" ] && [ -x "$sccache_home/.cargo/bin/sccache.exe" ]; then
+        sccache_bin="$sccache_home/.cargo/bin/sccache.exe"
+    fi
+fi
+[ -x "$sccache_bin" ] && [ ! -d "$sccache_bin" ] || disable_ci_sccache "missing sccache binary"
 
 had_sccache_dir="${SCCACHE_DIR:+1}"
 had_cache_size="${SCCACHE_CACHE_SIZE:+1}"
@@ -46,10 +55,13 @@ if [ -z "$pinned_bin" ] || [ ! -x "$pinned_bin" ] || [ -z "$client_version" ] ||
     disable_ci_sccache "incomplete daemon verification output"
 fi
 
-# Run daemon mode with the patched client (error after CompileStarted disconnect,
-# never local fallback). Clear SCCACHE_CLIENT_SIDE and SCCACHE_IGNORE_SERVER_IO_ERROR.
-unset SCCACHE_SERVER_UDS SCCACHE_SERVER_PORT SCCACHE_CLIENT_SIDE SCCACHE_IGNORE_SERVER_IO_ERROR
+unset SCCACHE_SERVER_UDS SCCACHE_SERVER_PORT SCCACHE_IGNORE_SERVER_IO_ERROR
 export "$endpoint_var=$endpoint_val"
+# Client-side mode (>= 0.17.0) runs rustc inside the CLI process and uses the
+# daemon solely as a storage proxy, bypassing handle_compile_response's
+# unconditional UnexpectedEof local fallback so a daemon crash never spawns a
+# second compiler into the same --out-dir.
+export SCCACHE_CLIENT_SIDE=1
 export RUSTC_WRAPPER="$pinned_bin"
 
 if [ -n "${GITHUB_ENV:-}" ]; then
@@ -64,7 +76,7 @@ if [ -n "${GITHUB_ENV:-}" ]; then
     else
         printf 'SCCACHE_SERVER_UDS=\n' >> "$GITHUB_ENV"
     fi
-    printf 'SCCACHE_IGNORE_SERVER_IO_ERROR=\nSCCACHE_CLIENT_SIDE=\n%s=%s\nRUSTC_WRAPPER=%s\n' \
+    printf 'SCCACHE_IGNORE_SERVER_IO_ERROR=\nSCCACHE_CLIENT_SIDE=1\n%s=%s\nRUSTC_WRAPPER=%s\n' \
         "$endpoint_var" "$endpoint_val" "$pinned_bin" >> "$GITHUB_ENV"
 fi
 

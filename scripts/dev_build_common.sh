@@ -58,18 +58,29 @@ is_sccache_wrapper() {
     esac
 }
 
-# Returns the host's pinned patched sccache binary when installed. Never falls
-# back to unpatched sccache on PATH, ~/.cargo/bin or Homebrew because upstream
-# compiles locally on UnexpectedEof after CompileStarted.
+# Picks one pinned sccache binary per host: canonical `~/.cargo/bin/sccache`
+# first so local builds and CI run the exact same client binary, falling back
+# to PATH or Homebrew only when the canonical path is absent.
 pinned_sccache_bin() {
-    local py probe candidate
-    py="$(sccache_python 2>/dev/null || true)"
-    probe="$(sccache_probe_path)"
-    [ -n "$py" ] && [ -f "$probe" ] || return 1
-    candidate="$("$py" "$probe" path "$(sccache_real_home)" 2>/dev/null || true)"
-    if [ -n "$candidate" ] && [ -x "$candidate" ] && [ ! -d "$candidate" ] && [ ! -L "$candidate" ]; then
+    local real_home candidate
+    real_home="$(sccache_real_home)"
+    for candidate in "$real_home/.cargo/bin/sccache" "$real_home/.cargo/bin/sccache.exe"; do
+        if [ -x "$candidate" ] && [ ! -d "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    if candidate="$(command -v sccache 2>/dev/null)" && [ -x "$candidate" ] && [ ! -d "$candidate" ]; then
         printf '%s\n' "$candidate"
         return 0
+    fi
+    if [ -z "${CRANPOSE_SCCACHE_HOME:-}" ]; then
+        for candidate in /opt/homebrew/bin/sccache /usr/local/bin/sccache; do
+            if [ -x "$candidate" ] && [ ! -d "$candidate" ]; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        done
     fi
     return 1
 }
@@ -107,25 +118,9 @@ is_ci_env() {
     [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]
 }
 
-# Ensures the pinned patched sccache binary is built and published atomically.
-sccache_install_patched() {
-    local wait_secs="${1:-600}"
-    local py probe
-    py="$(sccache_python)" || {
-        echo "sccache: python is required to install pinned sccache" >&2
-        return 1
-    }
-    probe="$(sccache_probe_path)"
-    [ -f "$probe" ] || {
-        echo "sccache: missing probe helper $probe" >&2
-        return 1
-    }
-    "$py" "$probe" install "$(sccache_real_home)" "$wait_secs"
-}
-
-# Verifies the pinned patched client and a matching live daemon on its
-# patch-tagged endpoint (ignoring inherited endpoint overrides) within one
-# monotonic deadline. Prints five lines:
+# Pins an immutable versioned copy of `bin` and verifies a matching live daemon
+# on its version-derived endpoint (ignoring inherited endpoint overrides) within
+# one monotonic deadline. Prints five lines:
 #   pinned_bin, client_ver, endpoint_var, endpoint_val, cache_loc.
 sccache_ensure_daemon() {
     local bin="$1"
@@ -254,11 +249,11 @@ enable_local_sccache() {
         [ -n "$sccache_bin" ] || return 0
     elif is_sccache_wrapper "$wrapper_env"; then
         case "$wrapper_env" in
-            */*|*\\*) sccache_bin="$wrapper_env" ;;
+            */*) sccache_bin="$wrapper_env" ;;
             *) sccache_bin="$(pinned_sccache_bin || true)" ;;
         esac
-        if [ -z "$sccache_bin" ] || [ ! -x "$sccache_bin" ] || [ -d "$sccache_bin" ] || [ -L "$sccache_bin" ]; then
-            disable_local_sccache "pinned patched sccache missing for ${wrapper_env}; run scripts/ci/start_sccache.sh"
+        if [ -z "$sccache_bin" ] || [ ! -x "$sccache_bin" ] || [ -d "$sccache_bin" ]; then
+            disable_local_sccache "configured wrapper ${wrapper_env} is not executable"
             return 0
         fi
     else
@@ -295,8 +290,9 @@ enable_local_sccache() {
         return 0
     fi
 
-    unset SCCACHE_SERVER_UDS SCCACHE_SERVER_PORT SCCACHE_CLIENT_SIDE SCCACHE_IGNORE_SERVER_IO_ERROR
+    unset SCCACHE_SERVER_UDS SCCACHE_SERVER_PORT SCCACHE_IGNORE_SERVER_IO_ERROR
     export "$endpoint_var=$endpoint_val"
+    export SCCACHE_CLIENT_SIDE=1
     export RUSTC_WRAPPER="$pinned_bin"
 
     # sccache cannot cache incremental builds; opt-out or failed verification
