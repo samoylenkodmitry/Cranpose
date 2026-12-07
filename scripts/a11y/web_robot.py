@@ -20,6 +20,8 @@ CHECKS = {
     'boot': ('scripts/a11y/tests/boot-messages.mjs', [], 120),
     'combined-floating': ('scripts/a11y/tests/combined-floating-fallback.mjs', [], 120),
     'shared-device': ('scripts/a11y/tests/shared-device-two-renderers.mjs', [], 180),
+    'effect-launch-webgpu': ('scripts/a11y/tests/effect-launch-web.mjs', ['webgpu'], 240),
+    'effect-launch-webgl': ('scripts/a11y/tests/effect-launch-web.mjs', ['gl'], 240),
 }
 
 
