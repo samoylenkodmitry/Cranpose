@@ -283,7 +283,7 @@ pub(crate) const INNER: Size = Size {
     width: 100.0,
     height: 80.0,
 };
-const INNER_AT: Vec3 = Vec3::new(450.0, 260.0, -200.0);
+pub(crate) const INNER_AT: Vec3 = Vec3::new(450.0, 260.0, -200.0);
 
 pub(crate) type Presses = Rc<RefCell<Vec<(&'static str, Point)>>>;
 
@@ -295,26 +295,35 @@ pub(crate) fn centered(size: Size, middle: Vec3) -> Mat4 {
 
 pub(crate) type Pressable = Rc<dyn Fn((&'static str, Size, Mat4)) -> Modifier>;
 
-fn wall_scene(inside: impl Fn(&Pressable) + 'static) -> (Scene, Presses) {
+pub(crate) fn wall_scene_with_sink(
+    inside: impl Fn(&Pressable, &Presses) + 'static,
+) -> (Scene, Presses) {
     let pressed: Presses = Rc::default();
     let sink = Rc::clone(&pressed);
     let inside = Rc::new(inside);
     let mut composition = cranpose_ui::run_test_composition(move || {
         let surface = pressable(Rc::clone(&sink));
         let wall = surface(("wall", WALL, centered(WALL, FAR)));
-        let inside = Rc::clone(&inside);
+        let (inside, sink) = (Rc::clone(&inside), Rc::clone(&sink));
         Box(
             Modifier::empty()
                 .fill_max_size()
                 .scene3d(|| Scene3d::new(camera())),
             BoxSpec::default(),
             move || {
-                let (inside, surface) = (Rc::clone(&inside), Rc::clone(&surface));
-                Box(wall.clone(), BoxSpec::default(), move || inside(&surface));
+                let (inside, surface, sink) =
+                    (Rc::clone(&inside), Rc::clone(&surface), Rc::clone(&sink));
+                Box(wall.clone(), BoxSpec::default(), move || {
+                    inside(&surface, &sink);
+                });
             },
         );
     });
     (with_scene(&mut composition, |scene, _, _| scene), pressed)
+}
+
+fn wall_scene(inside: impl Fn(&Pressable) + 'static) -> (Scene, Presses) {
+    wall_scene_with_sink(move |surface, _| inside(surface))
 }
 
 pub(crate) fn pressable(sink: Presses) -> Pressable {
@@ -354,7 +363,7 @@ fn wall_with_inner_panel() -> (Scene, Presses) {
     })
 }
 
-fn wall_content_shown(x: f32, y: f32, z: f32) -> Point {
+pub(crate) fn wall_content_shown(x: f32, y: f32, z: f32) -> Point {
     let scene = Vec3::new(
         FAR.x + x - WALL.width * 0.5,
         FAR.y + y - WALL.height * 0.5,
