@@ -264,6 +264,7 @@ pub(crate) async fn open_device(
             required_features: cranpose_render_wgpu::optional_device_features(&adapter)
                 | requirements.features_on(&adapter),
             required_limits,
+            default_queue: wgpu::QueueDescriptor::default(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::default(),
             trace: wgpu::Trace::Off,
@@ -300,6 +301,7 @@ async fn probe_atlas_viewport_bounds(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
+        texture_binding_view_dimension: None,
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],

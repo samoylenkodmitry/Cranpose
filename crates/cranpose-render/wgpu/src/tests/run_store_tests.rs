@@ -622,7 +622,7 @@ fn upload_frame(
     queue: &wgpu::Queue,
     store: &mut RunStore,
     runs: &[&RunDraw],
-) -> (Vec<wgpu::Buffer>, wgpu::SubmissionIndex) {
+) -> (Vec<wgpu::Buffer>, Option<wgpu::SubmissionIndex>) {
     store.begin_frame(false);
     let mut readbacks = Vec::new();
     let mut executor = crate::frame_graph::WgpuFrameGraphExecutor::new();

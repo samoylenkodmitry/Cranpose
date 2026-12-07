@@ -93,6 +93,7 @@ fn lazy_zero_buffer_clears_uninitialized_non_renderable_texture_to_zero() {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
+        texture_binding_view_dimension: None,
         format: wgpu::TextureFormat::R8Unorm,
         usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],

@@ -903,12 +903,13 @@ pub(super) fn encode_ray_tracing_pass(
     // If the ray tracing pass reads any surfaces that were discarded by a previous
     // render pass in the same command buffer, initialize them.
     fixup_discarded_surfaces(
-        pending_discard_init_fixups.into_iter(),
+        pending_discard_init_fixups,
         transit,
         &mut parent_state.tracker.textures,
         device,
         parent_state.snatch_guard,
-    );
+    )
+    .map_pass_err(pass_scope)?;
     CommandEncoder::insert_barriers_from_tracker(
         transit,
         parent_state.tracker,

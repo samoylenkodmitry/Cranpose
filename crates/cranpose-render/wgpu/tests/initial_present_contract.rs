@@ -9,6 +9,7 @@ fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         label: Some("initial-present-clear-test-device"),
         required_features: wgpu::Features::empty(),
         required_limits: wgpu::Limits::default(),
+        default_queue: wgpu::QueueDescriptor::default(),
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
         memory_hints: wgpu::MemoryHints::default(),
         trace: wgpu::Trace::Off,

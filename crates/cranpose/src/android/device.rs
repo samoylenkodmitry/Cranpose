@@ -7,6 +7,7 @@ pub(crate) fn android_device(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<
         required_features: cranpose_render_wgpu::optional_device_features(adapter)
             | (adapter.features() & wgpu::Features::VULKAN_GOOGLE_DISPLAY_TIMING),
         required_limits: crate::gpu_limits::mobile_device_limits(adapter.limits()),
+        default_queue: wgpu::QueueDescriptor::default(),
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
         memory_hints: crate::gpu_limits::mobile_memory_hints(),
         trace: wgpu::Trace::Off,

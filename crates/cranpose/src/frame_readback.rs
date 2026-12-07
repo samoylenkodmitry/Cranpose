@@ -31,6 +31,7 @@ impl FrameTarget {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
@@ -106,7 +107,7 @@ impl FrameTarget {
         let result = (|| {
             device
                 .poll(wgpu::PollType::Wait {
-                    submission_index: Some(submission),
+                    submission_index: submission,
                     timeout: Some(READBACK_TIMEOUT),
                 })
                 .map_err(|error| EmbeddedViewError::Readback(error.to_string()))?;

@@ -196,6 +196,7 @@ impl D3d12Converter {
                         mip_level_count: 1,
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
+                        texture_binding_view_dimension: None,
                         format: wgpu_format,
                         usage: wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],

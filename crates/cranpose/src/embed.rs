@@ -171,6 +171,7 @@ impl HeadlessGpu {
             label: Some("Embed Device"),
             required_features: cranpose_render_wgpu::optional_device_features(&adapter),
             required_limits: crate::gpu_limits::mobile_device_limits(adapter.limits()),
+            default_queue: wgpu::QueueDescriptor::default(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::default(),
             trace: wgpu::Trace::Off,

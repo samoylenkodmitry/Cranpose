@@ -171,6 +171,7 @@ impl PanelLayers {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
             format: self.format.wgpu,
             // The projection layer samples it for the panels that it draws
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT

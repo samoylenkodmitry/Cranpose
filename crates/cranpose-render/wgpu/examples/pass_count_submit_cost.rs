@@ -52,6 +52,7 @@ fn main() {
         label: Some("pass count submit cost"),
         required_features: cranpose_render_wgpu::optional_device_features(&adapter),
         required_limits: wgpu::Limits::default(),
+        default_queue: wgpu::QueueDescriptor::default(),
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
         memory_hints: wgpu::MemoryHints::default(),
         trace: wgpu::Trace::Off,
@@ -68,6 +69,7 @@ fn main() {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
+        texture_binding_view_dimension: None,
         format: wgpu::TextureFormat::Bgra8UnormSrgb,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
@@ -97,7 +99,7 @@ fn main() {
         let index = queue.submit(Some(encoder.finish()));
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(index),
+                submission_index: index,
                 timeout: None,
             })
             .expect("initial clear");
@@ -139,7 +141,7 @@ fn main() {
         let finish_start = Instant::now();
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(index),
+                submission_index: index,
                 timeout: None,
             })
             .expect("passes complete");

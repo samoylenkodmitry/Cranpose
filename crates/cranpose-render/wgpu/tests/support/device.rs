@@ -66,6 +66,7 @@ impl HeadlessDevice {
             label: Some(label),
             required_features: cranpose_render_wgpu::optional_device_features(&adapter) - features,
             required_limits: limits,
+            default_queue: wgpu::QueueDescriptor::default(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::default(),
             trace: wgpu::Trace::Off,

@@ -619,7 +619,7 @@ pub(crate) fn read_texture(
         let _ = tx.send(result);
     });
     let _ = device.poll(wgpu::PollType::Wait {
-        submission_index: Some(submission),
+        submission_index: submission,
         timeout: None,
     });
     rx.recv_timeout(Duration::from_secs(3))
@@ -651,6 +651,7 @@ pub(crate) fn render_target(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
+        texture_binding_view_dimension: None,
         format,
         usage,
         view_formats: &[],

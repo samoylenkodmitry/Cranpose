@@ -62,7 +62,7 @@ fn submit_and_wait(
     let start = Instant::now();
     let submission = queue.submit(std::iter::once(commands));
     let _ = device.poll(wgpu::PollType::Wait {
-        submission_index: Some(submission),
+        submission_index: submission,
         timeout: None,
     });
     start.elapsed().as_secs_f64() * 1000.0

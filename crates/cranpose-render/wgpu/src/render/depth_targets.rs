@@ -236,6 +236,7 @@ pub(super) fn transient_attachment(
             mip_level_count: 1,
             sample_count: samples,
             dimension: wgpu::TextureDimension::D2,
+            texture_binding_view_dimension: None,
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
