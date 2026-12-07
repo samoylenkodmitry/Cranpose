@@ -453,11 +453,9 @@ fn eval_expression(
             Some(Value::Bool(false)) => values[reject.index()],
             _ => None,
         },
-        Expression::As {
-            expr,
-            kind,
-            convert: Some(_),
-        } => values[expr.index()].and_then(|value| cast(value, kind)),
+        Expression::As { expr, target } => {
+            values[expr.index()].and_then(|value| cast(value, target.kind))
+        }
         Expression::Math {
             fun,
             arg,

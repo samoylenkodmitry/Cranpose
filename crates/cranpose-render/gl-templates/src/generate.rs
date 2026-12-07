@@ -333,15 +333,20 @@ impl Analysis<'_> {
                 symbol(op, self.is_bool(arena, left))?,
                 self.text(arena, right)?
             ),
+            Expression::As { expr, .. } | Expression::Bitcast { expr, .. }
+                if matches!(
+                    self.cast_kind(arena, expression),
+                    Some(ScalarKind::Sint | ScalarKind::Uint)
+                ) =>
+            {
+                self.text(arena, expr)?
+            }
             Expression::As {
                 expr,
-                kind: ScalarKind::Sint | ScalarKind::Uint,
-                ..
-            } => self.text(arena, expr)?,
-            Expression::As {
-                expr,
-                kind: ScalarKind::Bool,
-                ..
+                target: Scalar {
+                    kind: ScalarKind::Bool,
+                    ..
+                },
             } => format!("({} != 0)", self.text(arena, expr)?),
             _ => return None,
         })
@@ -369,9 +374,11 @@ impl Analysis<'_> {
                 symbol(op, self.is_bool(arena, left))?,
                 self.code(arena, right)?
             ),
-            Expression::As { expr, kind, .. } => {
-                format!("{}({})", cast(kind)?, self.code(arena, expr)?)
-            }
+            Expression::As { expr, .. } | Expression::Bitcast { expr, .. } => format!(
+                "{}({})",
+                cast(self.cast_kind(arena, expression)?)?,
+                self.code(arena, expr)?
+            ),
             _ => return None,
         })
     }
@@ -390,6 +397,22 @@ impl Analysis<'_> {
             return None;
         };
         Some(format!("{}(CP_{})", cast(kind)?, found.name.as_deref()?))
+    }
+
+    /// The scalar kind a conversion or a bitcast to a scalar makes.
+    fn cast_kind(
+        &self,
+        arena: &Arena<Expression>,
+        expression: Handle<Expression>,
+    ) -> Option<ScalarKind> {
+        match arena[expression] {
+            Expression::As { target, .. } => Some(target.kind),
+            Expression::Bitcast { ty, .. } => match self.module.types[ty].inner {
+                TypeInner::Scalar(Scalar { kind, .. }) => Some(kind),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// Whether `expression` is a bool, as the global expressions and the
@@ -419,7 +442,9 @@ impl Analysis<'_> {
                 | BinaryOperator::LogicalOr => true,
                 _ => self.is_bool(arena, left),
             },
-            Expression::As { kind, .. } => kind == ScalarKind::Bool,
+            Expression::As { .. } | Expression::Bitcast { .. } => {
+                self.cast_kind(arena, expression) == Some(ScalarKind::Bool)
+            }
             _ => false,
         }
     }
@@ -466,15 +491,20 @@ impl Analysis<'_> {
                 accept,
                 reject,
             } => operand(condition).select(operand(accept), operand(reject)),
+            Expression::As { expr, .. } | Expression::Bitcast { expr, .. }
+                if matches!(
+                    self.cast_kind(arena, expression),
+                    Some(ScalarKind::Sint | ScalarKind::Uint)
+                ) =>
+            {
+                operand(expr).clone()
+            }
             Expression::As {
                 expr,
-                kind: ScalarKind::Sint | ScalarKind::Uint,
-                ..
-            } => operand(expr).clone(),
-            Expression::As {
-                expr,
-                kind: ScalarKind::Bool,
-                ..
+                target: Scalar {
+                    kind: ScalarKind::Bool,
+                    ..
+                },
             } => operand(expr).map(|value| format!("({value} != 0)")),
             Expression::Math {
                 fun: fun @ (MathFunction::Max | MathFunction::Min),

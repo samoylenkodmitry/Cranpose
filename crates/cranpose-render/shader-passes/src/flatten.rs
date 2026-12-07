@@ -89,6 +89,7 @@ macro_rules! operands {
             Expression::Unary { $($binding)+ expr, .. }
             | Expression::Derivative { $($binding)+ expr, .. }
             | Expression::As { $($binding)+ expr, .. }
+            | Expression::Bitcast { $($binding)+ expr, .. }
             | Expression::ArrayLength($($binding)+ expr) => $visit(expr),
             Expression::Binary { $($binding)+ left, $($binding)+ right, .. } => {
                 $visit(left);
@@ -108,6 +109,7 @@ macro_rules! operands {
             }
             Expression::RayQueryVertexPositions { $($binding)+ query, .. }
             | Expression::RayQueryGetIntersection { $($binding)+ query, .. } => $visit(query),
+            Expression::HitObjectQuery { $($binding)+ hit_object, .. } => $visit(hit_object),
             Expression::CooperativeMultiplyAdd { $($binding)+ a, $($binding)+ b, $($binding)+ c } => {
                 $visit(a);
                 $visit(b);
