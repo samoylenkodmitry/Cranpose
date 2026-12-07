@@ -2,10 +2,7 @@
 pub(crate) fn android_device(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
     wgpu::DeviceDescriptor {
         label: Some("Android Device"),
-        // Display timing lets the frame pacer see when frames reach the
-        // screen; see `android_display_timing`.
-        required_features: cranpose_render_wgpu::optional_device_features(adapter)
-            | (adapter.features() & wgpu::Features::VULKAN_GOOGLE_DISPLAY_TIMING),
+        required_features: cranpose_render_wgpu::optional_device_features(adapter),
         required_limits: crate::gpu_limits::mobile_device_limits(adapter.limits()),
         default_queue: wgpu::QueueDescriptor::default(),
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
