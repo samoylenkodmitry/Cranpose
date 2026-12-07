@@ -39,7 +39,19 @@ def write_spent(budget_file: str, spent: float) -> None:
     path.write_text(f"{spent:.3f}\n")
 
 
-def group_alive(pgid: int) -> bool:
+STOP_GRACE_SECS = 5.0
+KILL_WAIT_SECS = 5.0
+POLL_INTERVAL_SECS = 0.05
+
+
+def signal_group(pgid: int, signum: int) -> None:
+    try:
+        os.killpg(pgid, signum)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def group_exists(pgid: int) -> bool:
     try:
         os.killpg(pgid, 0)
         return True
@@ -49,35 +61,116 @@ def group_alive(pgid: int) -> bool:
         return True
 
 
-def wait_group_exit(pgid: int, timeout: float | None = None) -> bool:
-    deadline = None if timeout is None else time.monotonic() + timeout
-    while group_alive(pgid):
-        if deadline is not None and time.monotonic() >= deadline:
-            return False
-        time.sleep(0.02)
-    return True
-
-
-def terminate_group(proc: subprocess.Popen[bytes]) -> None:
+def proc_group_has_live_work(pgid: int) -> bool:
+    unreadable = False
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    deadline = time.monotonic() + 5.0
-    try:
-        proc.wait(timeout=max(0.0, deadline - time.monotonic()))
-    except subprocess.TimeoutExpired:
-        pass
-    if proc.poll() is None or not wait_group_exit(
-        proc.pid, timeout=max(0.0, deadline - time.monotonic())
-    ):
+        entries = os.listdir("/proc")
+    except OSError:
+        return True
+    for name in entries:
+        if not name.isdigit():
+            continue
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+            stat = Path(f"/proc/{name}/stat").read_text(encoding="ascii", errors="replace")
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except PermissionError:
+            try:
+                if os.getpgid(int(name)) == pgid:
+                    return True
+            except ProcessLookupError:
+                pass
+            except OSError:
+                unreadable = True
+            continue
+        except OSError:
+            unreadable = True
+            continue
+        rparen = stat.rfind(")")
+        if rparen == -1:
+            continue
+        fields = stat[rparen + 2 :].split()
+        if len(fields) < 3:
+            continue
+        try:
+            proc_pgid = int(fields[2])
+        except ValueError:
+            continue
+        if proc_pgid == pgid and fields[0] not in ("Z", "X", "x"):
+            return True
+    return unreadable
+
+
+def ps_group_has_live_work(pgid: int) -> bool:
+    ps_bin = "/bin/ps" if os.path.exists("/bin/ps") else "ps"
+    try:
+        res = subprocess.run(
+            [ps_bin, "-ax", "-o", "pgid=,stat="],
+            capture_output=True,
+            text=True,
+            timeout=1.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if res.returncode != 0:
+        return True
+    for line in res.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        try:
+            proc_pgid = int(parts[0])
+        except ValueError:
+            continue
+        if proc_pgid == pgid and not parts[1].startswith(("Z", "X")):
+            return True
+    return False
+
+
+def group_has_live_work(pgid: int) -> bool:
+    if not group_exists(pgid):
+        return False
+    if os.path.isdir("/proc"):
+        return proc_group_has_live_work(pgid)
+    return ps_group_has_live_work(pgid)
+
+
+def wait_group_quiet(proc: subprocess.Popen[bytes], deadline: float) -> bool:
+    while True:
+        left = deadline - time.monotonic()
         if proc.poll() is None:
-            proc.wait()
-        wait_group_exit(proc.pid)
+            if left <= 0:
+                return False
+            try:
+                proc.wait(timeout=min(POLL_INTERVAL_SECS, left))
+            except subprocess.TimeoutExpired:
+                pass
+            continue
+        if not group_has_live_work(proc.pid):
+            return True
+        if left <= 0:
+            return False
+        time.sleep(min(POLL_INTERVAL_SECS, left))
+
+
+def stop_group(
+    proc: subprocess.Popen[bytes],
+    grace_deadline: float,
+    send_signal: int | None = None,
+) -> None:
+    if send_signal is not None:
+        signal_group(proc.pid, send_signal)
+    if wait_group_quiet(proc, grace_deadline):
+        return
+    signal_group(proc.pid, signal.SIGKILL)
+    kill_deadline = time.monotonic() + KILL_WAIT_SECS
+    if not wait_group_quiet(proc, kill_deadline):
+        print(
+            f"with_host_lock: process group {proc.pid} still has live processes "
+            f"{KILL_WAIT_SECS:.0f}s after SIGKILL; releasing lock",
+            file=sys.stderr,
+        )
 
 
 def main(argv: list[str]) -> int:
@@ -109,46 +202,60 @@ def main(argv: list[str]) -> int:
         return 124
 
     started = time.monotonic()
+    budget_deadline = started + remaining
     proc: subprocess.Popen[bytes] | None = None
     forwarded_signal = 0
+    cancelled_at: float | None = None
 
     def forward(signum: int, _frame: object) -> None:
-        nonlocal forwarded_signal
+        nonlocal forwarded_signal, cancelled_at
         forwarded_signal = signum
+        if cancelled_at is None:
+            cancelled_at = time.monotonic()
         if proc is not None:
-            try:
-                os.killpg(proc.pid, signum)
-            except ProcessLookupError:
-                pass
+            signal_group(proc.pid, signum)
 
     signal.signal(signal.SIGTERM, forward)
     signal.signal(signal.SIGINT, forward)
     proc = subprocess.Popen(command, start_new_session=True, close_fds=True)
     if forwarded_signal:
-        try:
-            os.killpg(proc.pid, forwarded_signal)
-        except ProcessLookupError:
-            pass
+        signal_group(proc.pid, forwarded_signal)
 
-    try:
-        rc = proc.wait(timeout=remaining)
-    except subprocess.TimeoutExpired:
+    rc: int | None = None
+    while not forwarded_signal:
+        left = budget_deadline - time.monotonic()
+        if left <= 0:
+            elapsed = time.monotonic() - started
+            write_spent(budget_file, spent + elapsed)
+            print(
+                f"with_host_lock: work budget of {budget_secs:.0f}s exhausted after "
+                f"{spent + elapsed:.1f}s of work (lock wait excluded); terminating step",
+                file=sys.stderr,
+            )
+            stop_group(
+                proc,
+                time.monotonic() + STOP_GRACE_SECS,
+                send_signal=signal.SIGTERM,
+            )
+            write_spent(budget_file, spent + (time.monotonic() - started))
+            return 124
+        try:
+            rc = proc.wait(timeout=min(POLL_INTERVAL_SECS, left))
+        except subprocess.TimeoutExpired:
+            continue
+        break
+
+    if forwarded_signal:
+        grace_start = cancelled_at if cancelled_at is not None else time.monotonic()
+        grace_deadline = min(grace_start + STOP_GRACE_SECS, budget_deadline)
+        stop_group(proc, grace_deadline)
         elapsed = time.monotonic() - started
         write_spent(budget_file, spent + elapsed)
-        print(
-            f"with_host_lock: work budget of {budget_secs:.0f}s exhausted after "
-            f"{spent + elapsed:.1f}s of work (lock wait excluded); terminating step",
-            file=sys.stderr,
-        )
-        terminate_group(proc)
-        return 124
+        return 128 + forwarded_signal
 
-    if forwarded_signal:
-        wait_group_exit(proc.pid)
     elapsed = time.monotonic() - started
     write_spent(budget_file, spent + elapsed)
-    if forwarded_signal:
-        return 128 + forwarded_signal
+    assert rc is not None
     if rc < 0:
         return 128 + (-rc)
     return rc
