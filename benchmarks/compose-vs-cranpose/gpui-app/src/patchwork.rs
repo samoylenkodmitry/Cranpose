@@ -961,7 +961,7 @@ pub fn open(load: Launch, cx: &mut App) {
     // The data thread starts before the window is built, so that the first
     // frame takes its tokens as every frame does.
     let chat = Chat::start();
-    cx.open_window(options, |_, cx| {
+    cx.open_window(options, move |_, cx| {
         // The first frame is frame 1, shown before any step.
         let mut frame = FrameIndex::new(load.freeze);
         frame.advance();

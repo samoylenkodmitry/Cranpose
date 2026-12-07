@@ -914,7 +914,7 @@ fn main() {
                 return;
             }
             let options = window_options(load, cx);
-            cx.open_window(options, |_, cx| {
+            cx.open_window(options, move |_, cx| {
                 cx.new(|_| Gauntlet::new(load, tier, glyphs))
             })
             .detach_and_log_err(cx);
