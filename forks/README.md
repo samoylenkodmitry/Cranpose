@@ -54,6 +54,8 @@ kept swapchain images (`keep_presented_images` and
 `TRANSIENT_ATTACHMENT` stripping, `RenderPipeline::await_ready`, serialized
 background compile pacing, non-blocking GL link polling, the WebGPU feature
 name table and the `ray-tracing` feature below and requires them.
+`cranpose-naga` carries the SPIR-V opcode message and the `hit-objects`
+feature below; `cranpose-wgpu-naga-bridge` only requires it.
 
 | fork | upstream |
 | --- | --- |
@@ -669,6 +671,19 @@ check's panic message formats the opcode with `Debug`. That message was the
 one use of `spirv::Op`'s `Debug` impl, which matches each of several hundred
 opcodes to its name. The fork's message prints the opcode's number. The
 Android library of the bench app lost 33,440 bytes.
+
+### naga's hit objects sit behind a default `hit-objects` feature
+
+naga 31 adds the hit objects of shader execution reordering: WGSL built-ins
+such as `hitObjectTraceRay` and their SPIR-V lowering. Cranpose's shaders use
+none of them, and no device of a Cranpose build has the ray tracing features
+they need. The fork's naga has a `hit-objects` feature in its default
+features. Without it the WGSL front end reads the built-ins as unknown names
+and the SPIR-V writer refuses hit object expressions and statements, so
+their lowering leaves the binary. The fork's crates take naga without its
+default features, and `wgpu-core`'s `ray-tracing` feature turns
+`hit-objects` on. The bench app's Android library lost 19,264 bytes and its
+wasm 6,065.
 
 ### Update the fork
 
