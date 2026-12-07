@@ -43,11 +43,10 @@ it.
   microcontrollers (without `std`), its glyphs pre-rendered from the demo's
   Noto Sans. On the ES3C35P it draws into a frame in PSRAM and sends the
   areas that changed, as Slint's ESP32-S3 boards do; on the E32R35T it draws
-  line by line. Its build needs three things the others do not: a one-call
-  fix in a copy of `i-slint-core` (1.18.1 calls `f32::rem_euclid` without
-  `std`; `board_run.py` makes it), no LTO (with fat or thin LTO it stops on
-  an integer division by zero in its gradient code on the ESP32-S3) and a
-  48 KB main task stack (a `Path` takes some 30 KB of it).
+  line by line. Its build needs two things the others do not: no LTO (with
+  fat or thin LTO it stops on an integer division by zero in its gradient
+  code on the ESP32-S3) and a 48 KB main task stack (a `Path` takes some
+  30 KB of it).
 - Cranpose builds with fat LTO and keeps its hottest per-frame code in IRAM
   (`cranpose_hot_code`, from profiles of the demo, its text lines and a
   busier screen; not of the dashboard).

@@ -21,11 +21,11 @@ log = "0.4"
 # Slint's settings for microcontrollers: without its std feature, which
 # would look for system fonts through memory maps ESP-IDF does not have, and
 # with its Path drawing, which that leaves out otherwise.
-slint = { version = "=1.18.1", default-features = false, features = ["compat-1-2", "unsafe-single-threaded", "libm", "renderer-software", "software-renderer-path"] }
+slint = { version = "=1.19.1", default-features = false, features = ["compat-1-2", "unsafe-single-threaded", "libm", "renderer-software", "software-renderer-path"] }
 
 [build-dependencies]
 embuild = "0.33.7"
-slint-build = "=1.18.1"
+slint-build = "=1.19.1"
 
 # The display of the benchmark boards, which the LVGL benchmark draws
 # through too.
@@ -33,12 +33,6 @@ slint-build = "=1.18.1"
 component_dirs = ["../panel"]
 
 [workspace]
-
-# Slint 1.18.1 calls f32::rem_euclid in FittedPath::sample_at, which needs
-# its std feature. scripts/esp32/board_run.py unpacks the crate here with
-# that one call made through num_traits::Euclid.
-[patch.crates-io]
-i-slint-core = { path = "target/i-slint-core-1.18.1" }
 
 # As the Cranpose demo builds (see its Cargo.toml), but without LTO: built
 # with fat or thin LTO, Slint stops on an integer division by zero in its
