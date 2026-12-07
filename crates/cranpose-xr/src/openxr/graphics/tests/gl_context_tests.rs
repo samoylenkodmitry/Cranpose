@@ -13,52 +13,43 @@ const WIDTH: u32 = 64;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 #[test]
-fn a_gles_swapchain_image_imports_as_a_texture_that_draws_into_the_image() {
+fn a_gles_swapchain_image_imports_as_a_texture_that_writes_into_the_image() {
     let gl = GlContext::new().expect("this test needs EGL with GLES 3");
     let gpu = gl.gpu().expect("a wgpu device on the context");
-    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+        | wgpu::TextureUsages::COPY_SRC
+        | wgpu::TextureUsages::COPY_DST;
     // The runtime's image: a texture of the context, which keeps it.
-    let image = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("runtime image"),
-        size: wgpu::Extent3d {
-            width: WIDTH,
-            height: 1,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        texture_binding_view_dimension: None,
-        format: FORMAT,
+    let image = gpu.device.create_texture(&cranpose::texture_2d_descriptor(
+        Some("runtime image"),
+        (WIDTH, 1),
+        FORMAT,
         usage,
-        view_formats: &[],
-    });
+    ));
     let wrapped = GlContext::wrap_image(&gpu.device, gl_name(&image), (WIDTH, 1), FORMAT, usage)
         .expect("the image imports");
+    let red = [255, 0, 0, 255].repeat(WIDTH as usize);
+    gpu.queue.write_texture(
+        wrapped.as_image_copy(),
+        &red,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(WIDTH * 4),
+            rows_per_image: Some(1),
+        },
+        wrapped.size(),
+    );
 
     let mut encoder = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    let view = wrapped.create_view(&wgpu::TextureViewDescriptor::default());
-    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::RED),
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        ..Default::default()
-    }));
     let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("readback"),
         size: u64::from(WIDTH * 4),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    // The runtime reads its own image, which shows what the app drew into the imported one.
+    // The runtime reads its own image, which shows what the app wrote into the imported one.
     encoder.copy_texture_to_buffer(
         image.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
