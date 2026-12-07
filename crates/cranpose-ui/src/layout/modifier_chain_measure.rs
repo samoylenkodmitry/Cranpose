@@ -206,7 +206,9 @@ fn place_popup_layer(
         return;
     };
     let child_id = layer.record().child_id();
-    // Through the trait object, as a measure policy measures a child.
+    // Through the trait object, as a measure policy measures a child: a
+    // direct call gives the child measure a caller that changes its inlining
+    // on every node's path (+0.07% instructions on a shrinking layout).
     let layer: &dyn Measurable = layer;
     let _placeable = layer.measure(Constraints::tight(
         measurement.size.width,
