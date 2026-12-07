@@ -641,21 +641,12 @@ pub(crate) fn render_target(
     format: wgpu::TextureFormat,
     usage: wgpu::TextureUsages,
 ) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Test Render Target"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        texture_binding_view_dimension: None,
+    let texture = device.create_texture(&cranpose_render_wgpu::texture_2d_descriptor(
+        Some("Test Render Target"),
+        (width, height),
         format,
         usage,
-        view_formats: &[],
-    });
+    ));
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     (texture, view)
 }

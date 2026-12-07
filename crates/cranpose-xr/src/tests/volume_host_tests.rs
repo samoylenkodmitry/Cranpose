@@ -244,21 +244,12 @@ impl Eye {
 
     fn sized(gpu: &GpuContext, (width, height): (u32, u32)) -> Self {
         let texture = |format, usage| {
-            gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("eye"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                texture_binding_view_dimension: None,
+            gpu.device.create_texture(&cranpose::texture_2d_descriptor(
+                Some("eye"),
+                (width, height),
                 format,
                 usage,
-                view_formats: &[],
-            })
+            ))
         };
         let color = texture(
             COLOR,

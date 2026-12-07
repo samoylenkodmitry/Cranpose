@@ -55,21 +55,12 @@ fn main() {
     }))
     .expect("device request failed");
 
-    let target = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("full surface attachment"),
-        size: wgpu::Extent3d {
-            width: WIDTH,
-            height: HEIGHT,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        texture_binding_view_dimension: None,
-        format: wgpu::TextureFormat::Bgra8UnormSrgb,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
+    let target = device.create_texture(&cranpose_render_wgpu::texture_2d_descriptor(
+        Some("full surface attachment"),
+        (WIDTH, HEIGHT),
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    ));
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
     {

@@ -4,10 +4,8 @@ pub(crate) fn android_device(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<
         label: Some("Android Device"),
         required_features: cranpose_render_wgpu::optional_device_features(adapter),
         required_limits: crate::gpu_limits::mobile_device_limits(adapter.limits()),
-        default_queue: wgpu::QueueDescriptor::default(),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
         memory_hints: crate::gpu_limits::mobile_memory_hints(),
-        trace: wgpu::Trace::Off,
+        ..Default::default()
     }
 }
 

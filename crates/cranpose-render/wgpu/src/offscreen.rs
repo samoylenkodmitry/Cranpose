@@ -24,21 +24,12 @@ pub(crate) fn create_2d_texture(
     usage: wgpu::TextureUsages,
     label: Option<&str>,
 ) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
+    device.create_texture(&crate::texture_2d_descriptor(
         label,
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        texture_binding_view_dimension: None,
+        (width, height),
         format,
         usage,
-        view_formats: &[],
-    })
+    ))
 }
 
 #[doc(hidden)]

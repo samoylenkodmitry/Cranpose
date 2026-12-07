@@ -116,7 +116,7 @@ mod guest_view;
 #[cfg(feature = "renderer-wgpu")]
 pub use cranpose_render_common::space::MeshVisit;
 #[cfg(feature = "renderer-wgpu")]
-pub use cranpose_render_wgpu::SCENE_DEPTH_FORMAT;
+pub use cranpose_render_wgpu::{SCENE_DEPTH_FORMAT, texture_2d_descriptor};
 #[cfg(feature = "renderer-wgpu")]
 pub use guest_view::{GuestView, GuestViewError};
 #[cfg(any(

@@ -97,6 +97,7 @@ mod test_support;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 mod test_target;
 mod text_system;
+mod texture_2d;
 mod thread_state;
 mod window_packets;
 
@@ -135,6 +136,7 @@ pub use scene::{HitRegion, Scene};
 pub use scene_pass::SCENE_DEPTH_FORMAT;
 pub use shared_shader::{shader_stages_flattened, shader_stages_folded};
 pub use text_system::WgpuTextSystem;
+pub use texture_2d::texture_2d_descriptor;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use {
     inline_present_runtime::InlinePresentRuntime,

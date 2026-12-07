@@ -7,12 +7,7 @@ fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let adapter = support::device::headless_adapter(wgpu::Backends::all()).ok()?;
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("initial-present-clear-test-device"),
-        required_features: wgpu::Features::empty(),
-        required_limits: wgpu::Limits::default(),
-        default_queue: wgpu::QueueDescriptor::default(),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        memory_hints: wgpu::MemoryHints::default(),
-        trace: wgpu::Trace::Off,
+        ..Default::default()
     }))
     .ok()
 }
