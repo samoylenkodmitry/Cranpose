@@ -33,101 +33,52 @@ sccache_python() {
     fi
 }
 
-# Lists installed sccache binaries in preference order with canonical
-# `~/.cargo/bin/sccache` ahead of PATH so local shells match CI daemons.
-list_sccache_candidates() {
-    local preferred="${1:-}"
-    local real_home seen="|" dir candidate
-    real_home="$(sccache_real_home)"
-
-    if [ -n "$preferred" ] && [ ! -e "$preferred" ]; then
-        preferred="$(command -v "$preferred" 2>/dev/null || true)"
-    fi
-
-    local old_ifs="$IFS"
-    local raw_candidates=()
-    raw_candidates+=("$preferred" "$real_home/.cargo/bin/sccache" "$real_home/.cargo/bin/sccache.exe")
-    IFS=:
-    for dir in ${PATH:-}; do
-        [ -n "$dir" ] || continue
-        raw_candidates+=("$dir/sccache" "$dir/sccache.exe")
-    done
-    IFS="$old_ifs"
-    if [ -z "${CRANPOSE_SCCACHE_HOME:-}" ]; then
-        raw_candidates+=("/opt/homebrew/bin/sccache" "/usr/local/bin/sccache")
-    fi
-
-    for candidate in "${raw_candidates[@]}"; do
-        [ -n "$candidate" ] || continue
-        [ -x "$candidate" ] && [ ! -d "$candidate" ] || continue
-        case "$seen" in
-            *"|$candidate|"*) continue ;;
+sccache_scripts_ci_dir() {
+    local src="${BASH_SOURCE[0]}"
+    while [ -L "$src" ]; do
+        local dir link
+        dir="$(cd -P "$(dirname "$src")" && pwd)"
+        link="$(readlink "$src")"
+        case "$link" in
+            /*) src="$link" ;;
+            *) src="$dir/$link" ;;
         esac
-        seen="${seen}${candidate}|"
-        printf '%s\n' "$candidate"
     done
+    printf '%s/ci\n' "$(cd -P "$(dirname "$src")" && pwd)"
 }
 
-default_sccache_bin() {
-    list_sccache_candidates | sed -n '1p'
+sccache_wrapper_path() {
+    printf '%s/sccache_wrapper.sh\n' "$(sccache_scripts_ci_dir)"
 }
 
-sccache_client_version() {
-    local bin="$1"
-    "$bin" --version 2>/dev/null | awk 'NR == 1 && $1 == "sccache" { print $2; exit }'
+sccache_probe_path() {
+    printf '%s/sccache_probe.py\n' "$(sccache_scripts_ci_dir)"
 }
 
-# Prints "<version>\t<cache_location>" from a running sccache daemon via `bin`.
-sccache_server_info() {
-    local bin="$1"
-    local py json
-    json="$("$bin" --show-stats --stats-format=json 2>/dev/null)" || return 1
-    [ -n "$json" ] || return 1
-    py="$(sccache_python)" || return 1
-    printf '%s' "$json" | "$py" -c '
-import json, sys
-try:
-    data = json.load(sys.stdin)
-except Exception:
-    sys.exit(1)
-if not isinstance(data, dict):
-    sys.exit(1)
-ver = data.get("version")
-loc = data.get("cache_location")
-print((ver if isinstance(ver, str) else "") + "\t" + (loc if isinstance(loc, str) else ""))
-'
-}
-
-# Queries a running sccache daemon across installed client binaries so a schema
-# shift in one client still discovers the running daemon version.
-probe_running_sccache_server() {
-    local preferred="${1:-}"
-    local candidates candidate info
-    candidates="$(list_sccache_candidates "$preferred")"
-    while IFS= read -r candidate; do
-        [ -n "$candidate" ] || continue
-        if info="$(sccache_server_info "$candidate")"; then
-            printf '%s\n' "$info"
-            return 0
-        fi
-    done <<< "$candidates"
-    return 1
-}
-
-find_matching_sccache_bin() {
-    local target_version="$1"
-    local preferred="${2:-}"
-    local candidates candidate ver
-    [ -n "$target_version" ] || return 1
-    candidates="$(list_sccache_candidates "$preferred")"
-    while IFS= read -r candidate; do
-        [ -n "$candidate" ] || continue
-        ver="$(sccache_client_version "$candidate")"
-        if [ "$ver" = "$target_version" ]; then
+# Picks one pinned sccache binary per host: canonical `~/.cargo/bin/sccache`
+# first so local builds and CI run the exact same client binary, falling back
+# to PATH or Homebrew only when the canonical path is absent.
+pinned_sccache_bin() {
+    local real_home candidate
+    real_home="$(sccache_real_home)"
+    for candidate in "$real_home/.cargo/bin/sccache" "$real_home/.cargo/bin/sccache.exe"; do
+        if [ -x "$candidate" ] && [ ! -d "$candidate" ]; then
             printf '%s\n' "$candidate"
             return 0
         fi
-    done <<< "$candidates"
+    done
+    if candidate="$(command -v sccache 2>/dev/null)" && [ -x "$candidate" ] && [ ! -d "$candidate" ]; then
+        printf '%s\n' "$candidate"
+        return 0
+    fi
+    if [ -z "${CRANPOSE_SCCACHE_HOME:-}" ]; then
+        for candidate in /opt/homebrew/bin/sccache /usr/local/bin/sccache; do
+            if [ -x "$candidate" ] && [ ! -d "$candidate" ]; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        done
+    fi
     return 1
 }
 
@@ -164,8 +115,38 @@ is_ci_env() {
     [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]
 }
 
-start_shared_sccache() {
-    env -u RUNNER_TRACKING_ID "$1" --start-server
+# Ensures a live sccache daemon matching `bin`'s exact version is listening on
+# its version-specific endpoint (detached from RUNNER_TRACKING_ID) within a
+# single monotonic deadline. Prints five lines:
+#   client_ver, server_ver, defaulted_var, defaulted_val, cache_loc.
+sccache_ensure_daemon() {
+    local bin="$1"
+    local wait_secs="$2"
+    local py probe
+    py="$(sccache_python)" || {
+        echo "sccache: python is required to verify daemon version" >&2
+        return 1
+    }
+    probe="$(sccache_probe_path)"
+    if [ ! -f "$probe" ]; then
+        echo "sccache: missing probe helper $probe" >&2
+        return 1
+    fi
+    "$py" "$probe" ensure "$bin" "$wait_secs"
+}
+
+disable_local_sccache() {
+    local reason="$1"
+    local restore_dir="${2:-0}"
+    local restore_size="${3:-0}"
+    echo "sccache: $reason; compiling without sccache" >&2
+    unset RUSTC_WRAPPER CRANPOSE_SCCACHE_BIN
+    if [ "$restore_dir" = "1" ]; then
+        unset SCCACHE_DIR
+    fi
+    if [ "$restore_size" = "1" ]; then
+        unset SCCACHE_CACHE_SIZE
+    fi
 }
 
 # Links with mold where it is installed, for builds whose output is run and
@@ -217,54 +198,95 @@ enable_fast_linker() {
 }
 
 enable_local_sccache() {
-    local sccache_bin="${RUSTC_WRAPPER:-}"
+    local wrapper_env="${RUSTC_WRAPPER:-}"
+    local sccache_bin=""
 
-    if [ -z "$sccache_bin" ]; then
+    if [ -z "$wrapper_env" ]; then
         if is_ci_env || [ "${CRANPOSE_USE_SCCACHE:-1}" = "0" ]; then
             return 0
         fi
-        sccache_bin="$(default_sccache_bin)"
+        sccache_bin="$(pinned_sccache_bin || true)"
         if [ -z "$sccache_bin" ]; then
             return 0
         fi
-        export RUSTC_WRAPPER="$sccache_bin"
-    fi
-
-    # Start the daemon now, on purpose, before any caller has a chance to
-    # open a lock fd: sccache spawns its server lazily on the first wrapped
-    # rustc call, and that server is a long-lived daemon that inherits
-    # whatever file descriptors its parent (cargo, and above it this script)
-    # happens to have open at that moment. A flock fd leaked into it that way
-    # stays held for the daemon's lifetime, which can be forever -- see
-    # run_robot_test.sh's host-capacity lock for why that matters. Starting
-    # the server here, before a caller's lock section begins, means the later
-    # build never needs to spawn it. --start-server is a no-op against an
-    # already-running server, so calling this more than once is harmless.
-    # Only ever touch a binary actually named sccache: RUSTC_WRAPPER can
-    # point at anything, and most wrappers do not understand this flag.
-    case "$(basename -- "$sccache_bin")" in
-        sccache|sccache.exe) ;;
-        *) return 0 ;;
-    esac
-    command -v "$sccache_bin" >/dev/null 2>&1 || return 0
-    configure_shared_sccache_env
-    start_shared_sccache "$sccache_bin" >/dev/null 2>&1 || true
-
-    local info tab=$'\t' server_version client_version matched
-    if info="$(probe_running_sccache_server "$sccache_bin")"; then
-        server_version="${info%%"$tab"*}"
-        client_version="$(sccache_client_version "$sccache_bin")"
-        if [ -n "$server_version" ] && [ -n "$client_version" ] && [ "$server_version" != "$client_version" ]; then
-            if matched="$(find_matching_sccache_bin "$server_version" "$sccache_bin")"; then
-                echo "sccache: running server is $server_version; matching via $matched (configured $sccache_bin is $client_version)" >&2
-                export RUSTC_WRAPPER="$matched"
-            else
-                echo "sccache: running server is $server_version and no installed client matches ($sccache_bin is $client_version); compiling without sccache" >&2
-                unset RUSTC_WRAPPER
+    else
+        # Only manage sccache or our own sccache_wrapper.sh: RUSTC_WRAPPER can
+        # point at any custom tool, and those must stay untouched.
+        case "$(basename -- "$wrapper_env")" in
+            sccache_wrapper.sh)
+                sccache_bin="${CRANPOSE_SCCACHE_BIN:-}"
+                if [ -z "$sccache_bin" ] || [ ! -x "$sccache_bin" ] || [ -d "$sccache_bin" ]; then
+                    disable_local_sccache "CRANPOSE_SCCACHE_BIN is missing or not executable"
+                    return 0
+                fi
+                ;;
+            sccache|sccache.exe)
+                case "$wrapper_env" in
+                    */*)
+                        sccache_bin="$wrapper_env"
+                        ;;
+                    *)
+                        sccache_bin="$(pinned_sccache_bin || true)"
+                        ;;
+                esac
+                if [ -z "$sccache_bin" ] || [ ! -x "$sccache_bin" ] || [ -d "$sccache_bin" ]; then
+                    disable_local_sccache "configured wrapper ${wrapper_env} is not executable"
+                    return 0
+                fi
+                ;;
+            *)
                 return 0
-            fi
-        fi
+                ;;
+        esac
     fi
+
+    local wrapper_bin
+    wrapper_bin="$(sccache_wrapper_path)"
+    if [ ! -x "$wrapper_bin" ]; then
+        disable_local_sccache "missing executable wrapper $wrapper_bin"
+        return 0
+    fi
+
+    # Start the daemon now, before any caller opens a lock fd, so a lazily
+    # spawned daemon never inherits and pins flock fds. Turn wrapping off
+    # whenever client and live daemon versions are not both known and equal.
+    local had_sccache_dir="${SCCACHE_DIR:+1}"
+    local had_cache_size="${SCCACHE_CACHE_SIZE:+1}"
+    local restore_dir=0 restore_size=0
+    configure_shared_sccache_env
+    if [ -z "$had_sccache_dir" ] && [ -n "${SCCACHE_DIR:-}" ]; then
+        restore_dir=1
+    fi
+    if [ -z "$had_cache_size" ] && [ -n "${SCCACHE_CACHE_SIZE:-}" ]; then
+        restore_size=1
+    fi
+
+    local wait_secs="${CRANPOSE_SCCACHE_WAIT_SECS:-5}"
+    local ensure_out=""
+    if ! ensure_out="$(sccache_ensure_daemon "$sccache_bin" "$wait_secs")"; then
+        disable_local_sccache "daemon verification failed within ${wait_secs}s" "$restore_dir" "$restore_size"
+        return 0
+    fi
+
+    local client_version="" server_version="" endpoint_var="" endpoint_val=""
+    {
+        IFS= read -r client_version || true
+        IFS= read -r server_version || true
+        IFS= read -r endpoint_var || true
+        IFS= read -r endpoint_val || true
+    } <<< "$ensure_out"
+    if [ -z "$client_version" ] || [ -z "$server_version" ] || [ "$client_version" != "$server_version" ]; then
+        disable_local_sccache \
+            "client/server version mismatch (${client_version:-unknown} vs ${server_version:-unknown})" \
+            "$restore_dir" "$restore_size"
+        return 0
+    fi
+
+    if [ -n "$endpoint_var" ] && [ -n "$endpoint_val" ]; then
+        export "$endpoint_var=$endpoint_val"
+    fi
+    export CRANPOSE_SCCACHE_BIN="$sccache_bin"
+    export RUSTC_WRAPPER="$wrapper_bin"
 
     # sccache cannot cache an incremental compile, and this workspace asks for
     # one: [profile.robot] sets `incremental = true` and [profile.ci] inherits
@@ -282,8 +304,9 @@ enable_local_sccache() {
     # incremental directories accumulating, which is the larger half of a target
     # dir on disk -- 37.3G of one 80.8G worktree target when this was written.
     #
-    # Opting out of sccache (CRANPOSE_USE_SCCACHE=0) leaves incremental alone,
-    # because then there is nothing to trade it against.
+    # Opting out of sccache (CRANPOSE_USE_SCCACHE=0) or disabling it on a failed
+    # version check leaves incremental alone, because then there is nothing to
+    # trade it against.
     export CARGO_INCREMENTAL=0
 }
 
