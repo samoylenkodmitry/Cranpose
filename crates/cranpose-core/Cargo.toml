@@ -24,9 +24,9 @@ workspace = true
 futures-task = "0.3"
 foldhash = "0.2.0"
 hashbrown = { version = "0.17", default-features = false, features = ["inline-more"] }
-smallvec = "1.16.5"
+smallvec = "1.16.6"
 log = "0.4"
-pollster = "1.0.1"
+pollster = "1.0.3"
 web-time = { workspace = true }
 thiserror = "2.0.21"
 portable-atomic.workspace = true

@@ -20,7 +20,7 @@ workspace = true
 cranpose = { workspace = true, features = ["renderer-wgpu", "embedded-default-font"] }
 cranpose-core.workspace = true
 cranpose-native.workspace = true
-uniffi = { version = "0.32.2", default-features = false }
+uniffi = { version = "0.33.0", default-features = false }
 
 [[bin]]
 name = "native-demo-bindgen"
@@ -28,7 +28,7 @@ path = "src/bin/bindgen.rs"
 required-features = ["bindings"]
 
 [dev-dependencies]
-pollster = "1.0.1"
+pollster = "1.0.3"
 
 [[test]]
 name = "integration"

@@ -29,7 +29,7 @@ cranpose-core = { path = "../../../../cranpose-core" }
 cranpose-render-common = { path = "../../../common", default-features = false, features = ["layer-tree"] }
 cranpose-render-wgpu = { path = "../..", default-features = false }
 cranpose-ui-graphics = { workspace = true }
-getrandom = { version = "0.4.3", features = ["wasm_js"] }
+getrandom = { version = "0.4.4", features = ["wasm_js"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4.80"
 wgpu = { workspace = true, features = ["fragile-send-sync-non-atomic-wasm"] }

@@ -6,38 +6,6 @@ pub(crate) struct DuplicateDebt {
 
 pub(crate) const WORKSPACE_DUPLICATE_DEBT: &[DuplicateDebt] = &[
     DuplicateDebt {
-        family: "bitflags",
-        reason: "Wry 0.57 requires webkit2gtk 2 and javascriptcore-rs 1, which use bitflags 1 while the workspace uses 2",
-    },
-    DuplicateDebt {
-        family: "heck",
-        reason: "Wry's GTK 3 stack uses glib-macros 0.18 with heck 0.4 while the workspace uses 0.5",
-    },
-    DuplicateDebt {
-        family: "proc-macro-crate",
-        reason: "Wry's GTK 3 stack requires gtk3-macros 0.18 and glib-macros 0.18, which use proc-macro-crate 1 and 2 while the workspace uses 3",
-    },
-    DuplicateDebt {
-        family: "serde_spanned",
-        reason: "Wry's GTK 3 system-deps 6 requires toml 0.8 and serde_spanned 0.6 while the workspace uses toml 1 and serde_spanned 1",
-    },
-    DuplicateDebt {
-        family: "toml",
-        reason: "Wry's GTK 3 sys crates require system-deps 6 with toml 0.8 while the workspace uses toml 1",
-    },
-    DuplicateDebt {
-        family: "toml_datetime",
-        reason: "Follows the GTK 3 toml 0.8 and proc-macro-crate 1/2 split",
-    },
-    DuplicateDebt {
-        family: "toml_edit",
-        reason: "GTK 3's proc-macro-crate 1/2 and toml 0.8 require toml_edit 0.19/0.20 while proc-macro-crate 3 uses 0.25",
-    },
-    DuplicateDebt {
-        family: "winnow",
-        reason: "Follows the GTK 3 toml_edit 0.19/0.20 split via winnow 0.5",
-    },
-    DuplicateDebt {
         family: "hashbrown",
         reason: "gpu-allocator 0.28.0 (latest, and on upstream main) holds ^0.16 for wgpu-hal 30 while wgpu, AccessKit and indexmap are on ^0.17",
     },
@@ -93,9 +61,29 @@ pub(crate) const WORKSPACE_DUPLICATE_DEBT: &[DuplicateDebt] = &[
         family: "libloading",
         reason: "openxr 0.22, which #2246 brought with cranpose-xr, needs libloading ^0.9 and x11rb 0.14 follows it, while ash 0.38, khronos-egl 6, dlib 0.5 and the wgpu-hal fork stay on ^0.8",
     },
+    DuplicateDebt {
+        family: "mach2",
+        reason: "cpal 0.18.2 (latest) holds mach2 ^0.6 while cranpose's Apple process_info is on 0.8",
+    },
+    DuplicateDebt {
+        family: "quick-xml",
+        reason: "wayland-scanner 0.31.11 (latest), a build-time proc macro of winit's Wayland backend, holds quick-xml ^0.41 while xtask is on 0.42",
+    },
+    DuplicateDebt {
+        family: "system-deps",
+        reason: "soup3-sys 0.9.0 (latest), under Wry's WebKitGTK, holds system-deps ^7 while the gtk-rs 0.19/0.22 sys crates are on 9; build scripts only",
+    },
+    DuplicateDebt {
+        family: "windows-sys",
+        reason: "anstyle-query 1.1.6, anstyle-wincon 3.0.12 and dirs-sys 0.5.0 (latest) resolve windows-sys 0.101 while winit-win32 0.31.0-beta.4, tokio, mio, socket2, arboard and the wgpu stack are on 0.61; global-hotkey 0.11.0 under cranpose's global-shortcuts feature adds 0.59",
+    },
+    DuplicateDebt {
+        family: "windows-link",
+        reason: "follows the windows-sys 0.61/0.101 split",
+    },
 ];
 
 pub(crate) const ALL_FEATURES_EXTRA_DUPLICATE_DEBT: &[DuplicateDebt] = &[DuplicateDebt {
-    family: "windows-sys",
-    reason: "global-hotkey 0.11.0 (latest), behind cranpose's global-shortcuts feature, holds windows-sys ^0.59 while the workspace is on 0.61",
+    family: "target-lexicon",
+    reason: "uniffi_parse_rs 0.33.0 (latest), in UniFFI's all-features graph, is on target-lexicon 0.13 while cfg-expr 0.17.2 under system-deps 7 and 9 holds 0.12",
 }];

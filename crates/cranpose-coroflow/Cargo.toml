@@ -25,7 +25,7 @@ workspace = true
 [dev-dependencies]
 cranpose-core = { workspace = true, features = ["internal"] }
 cranpose-foundation = { workspace = true }
-pollster = "1.0.1"
+pollster = "1.0.3"
 
 [[bench]]
 name = "persistence"

@@ -21,10 +21,10 @@ bench-frames = []
 
 [dependencies]
 cranpose = { path = "../../cranpose", default-features = false, features = ["framebuffer"] }
-esp-idf-svc = "0.53"
+esp-idf-svc = "0.54"
 # Its link arguments reach the build script, which checks that ESP-IDF
 # links this copy's components.
-esp-idf-sys = { version = "0.38", default-features = false }
+esp-idf-sys = { version = "0.39", default-features = false }
 log = "0.4"
 thiserror = "2.0.21"
 
