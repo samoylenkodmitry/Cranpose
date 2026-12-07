@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Removes the linked git worktrees of one owner's repositories that nobody
-has used for a day.
+has used for a day, then the build output of their checkouts unused as long.
 
 usage: stale_worktrees.py [--apply] [--max-idle-hours H] [--salvage-dir DIR]
                           [--owner NAME] --root DIR [--root DIR ...]
@@ -16,10 +16,18 @@ idle for at least --max-idle-hours (default 24) to
 saved first (ignored files too, build and cache directories aside), and a
 locked worktree or one a live process uses stays.
 
-A worktree's last use is the newest of its index, HEAD and HEAD log (git
-rewrites them on status, checkout, add and commit), its top directory, and
-every changed or untracked file in it, so an agent that edits files without
-running git still counts as using it.
+A checkout's last use is the newest of its index, HEAD, HEAD log and
+FETCH_HEAD (git rewrites them on status, checkout, add, commit and fetch), its
+list of worktrees, its top directory, and every changed or untracked file in
+it, so an agent that edits files without running git still counts as using
+it.
+
+Then `target_gc.sh --idle-only` reclaims the cargo and Gradle build output of
+every checkout left, primary checkouts included, that nobody used for as long
+and no build wrote for as long. An agent's separate clone of a repository
+holds as much build output as a worktree and outlives its task the same way.
+A new worktree's seeded target keeps the file times of the target it copies,
+so the checkout's own use decides. Registrations of vanished worktrees stay.
 
 Skipped: repositories and worktrees inside a GitHub Actions `_work` directory,
 whose workflows own them, and the worktree this runs from. One sweep runs at a
@@ -37,6 +45,7 @@ import time
 SKIPPED_DIRS = {"target", "build", "node_modules", "Library"}
 HERE = os.path.dirname(os.path.abspath(__file__))
 DONE = os.path.join(HERE, "worktree_done.sh")
+GC = os.path.join(HERE, "target_gc.sh")
 # A git hook exports the variables of its own repository, and a caller's
 # GIT_CONFIG_* overrides (an excludes file, say) would change what a status
 # reports in every repository below; none may reach these git runs.
@@ -102,7 +111,8 @@ def idle_hours(tree, now):
     git_dir = git(tree, "rev-parse", "--path-format=absolute", "--git-dir")
     if not git_dir:
         return None
-    paths = [os.path.join(git_dir, n) for n in ("index", "HEAD", os.path.join("logs", "HEAD"))]
+    names = ("index", "HEAD", os.path.join("logs", "HEAD"), "FETCH_HEAD", "worktrees")
+    paths = [os.path.join(git_dir, n) for n in names]
     paths.append(tree)
     status = subprocess.run(
         ["git", "--no-optional-locks", "-C", tree, "status", "--porcelain=v1", "-z",
@@ -149,8 +159,9 @@ def main():
     repos = set()
     for root in args.root:
         repos |= repositories(root, args.owner)
+    owned = sorted(r for r in repos if not in_actions_work(r))
     stale = 0
-    for repo in sorted(r for r in repos if not in_actions_work(r)):
+    for repo in owned:
         for tree, locked in linked_worktrees(repo):
             real = os.path.realpath(tree)
             if (locked or not os.path.isdir(tree) or in_actions_work(real)
@@ -164,15 +175,36 @@ def main():
             command = [DONE, "--salvage", args.salvage_dir, tree]
             if not args.apply:
                 command.insert(1, "--dry-run")
-            # Its own session: worktree_done.sh ignores its own process group
-            # when it looks for live users, and that must not hide this sweep's
-            # caller or a process that shares the caller's group.
-            result = subprocess.run(command, capture_output=True, text=True, env=ENV,
-                                    start_new_session=True)
+            result = subprocess.run(command, capture_output=True, text=True, env=ENV)
             for line in (result.stdout + result.stderr).splitlines():
                 print(f"  {line}")
     print(f"stale worktrees: {stale} idle {args.max_idle_hours:g} h or more "
           f"in {len(repos)} repositories of {args.owner}")
+
+    minutes = str(max(1, round(args.max_idle_hours * 60)))
+    idle_outputs = 0
+    for repo in owned:
+        trees = [repo] + [tree for tree, _ in linked_worktrees(repo) if os.path.isdir(tree)]
+        idle = [tree for tree in trees
+                if (hours := idle_hours(tree, now)) is not None and hours >= args.max_idle_hours]
+        if not idle:
+            continue
+        command = [GC, "--repo", repo, "--idle-only", "--min-size-mb", "0",
+                   "--max-idle-minutes", minutes]
+        for tree in idle:
+            command += ["--idle-checkout", tree]
+        if args.apply:
+            command.append("--apply")
+        result = subprocess.run(command, capture_output=True, text=True, env=ENV)
+        lines = [line for line in result.stdout.splitlines()
+                 if "(unused " in line or "FAILED" in line]
+        lines += result.stderr.splitlines()
+        idle_outputs += sum("(unused " in line for line in lines)
+        if lines:
+            print(f"{repo}:")
+        for line in lines:
+            print(f"  {line}")
+    print(f"idle build output: {idle_outputs} unused {args.max_idle_hours:g} h or more")
     return 0
 
 

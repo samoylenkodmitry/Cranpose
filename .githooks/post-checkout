@@ -8,7 +8,8 @@ if command -v cargo-seed >/dev/null 2>&1; then
     cargo-seed seed clone --hook || true
 fi
 # A new task is when the leftovers of earlier ones go: linked worktrees idle
-# for a day, swept in the background at most once an hour.
+# for a day and build output unused for a day, swept in the background at
+# most once an hour.
 sweep="$(pwd -P)/scripts/dev/stale_worktrees.py"
 state="${XDG_CACHE_HOME:-$HOME/.cache}/cranpose"
 [ -f "$sweep" ] && mkdir -p "$state" 2>/dev/null || exit 0

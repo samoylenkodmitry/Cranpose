@@ -1571,15 +1571,17 @@ rule-evals *args:
     claude plugin eval scripts/rule-evals --trust-plugin --ablation with-without --allow-tools Bash Write Edit {{args}}
 
 # The sweep covers cargo target dirs and Gradle build dirs of the worktrees
-# here and beside this checkout, and the linked worktrees of every repository
-# beside this checkout or in the home directory idle for a day.
+# here and beside this checkout. For every repository of the owner beside this
+# checkout or in the home directory, it also covers linked worktrees idle for a
+# day and the build output of any checkout unused for a day.
 # Report what the sweep would reclaim. Removes nothing.
 gc:
     python3 scripts/dev/stale_worktrees.py {{worktree_roots}}
     scripts/dev/target_gc.sh {{gc_roots}}
 
 # It also drops the registrations of worktrees whose directories are gone.
-# Idle worktrees go first, their work salvaged (see stale_worktrees.py).
+# Idle worktrees go first, their work salvaged, then unused build output (see
+# stale_worktrees.py).
 # Reclaim idle worktrees, then least-recently-built build output to the free-space target.
 gc-apply:
     python3 scripts/dev/stale_worktrees.py --apply {{worktree_roots}}
