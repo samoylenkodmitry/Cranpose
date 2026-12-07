@@ -42,14 +42,16 @@ pub(super) fn native_window_wakes(
         .then_some(position_poll_at);
     let mut native_frame_cap_deadline: Option<Instant> = None;
     let mut native_next_event_time: Option<Instant> = None;
+    crate::wgpu_surface::start_pending_background_work(app.renderer());
     let pacing_mode = app.frame_pacing_mode();
     for native in native_windows.values_mut() {
         if !native.presentable() {
             continue;
         }
-        let Some(surface) = native_surface(app, native) else {
+        let Some(mut surface) = native_surface(app, native) else {
             continue;
         };
+        crate::wgpu_surface::start_pending_background_work(surface.renderer());
 
         let frame_schedule = surface.frame_schedule();
         let needs_redraw = native_surface_needs_frame(

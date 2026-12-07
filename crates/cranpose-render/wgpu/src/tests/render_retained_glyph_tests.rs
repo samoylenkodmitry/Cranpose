@@ -38,6 +38,8 @@ fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
         atlas_viewport: crate::gpu_target::AtlasViewportConfig::default(),
         renderer_epoch: 0,
         pipeline_compilation: crate::PipelineCompilation::Inline,
+        #[cfg(not(target_arch = "wasm32"))]
+        startup_workers: crate::gpu_target::StartupWorkers::StartNow,
         device_errors,
     });
     renderer.text.glyph_atlas.prepare();

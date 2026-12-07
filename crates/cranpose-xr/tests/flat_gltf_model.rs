@@ -70,6 +70,7 @@ fn draw_until(view: &mut EmbeddedView, pixels: &mut Vec<u8>, ready: impl Fn(&[u8
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         view.draw(pixels).expect("frame");
+        view.start_pending_background_work();
         if !view.shell().needs_redraw() && ready(pixels) {
             return;
         }

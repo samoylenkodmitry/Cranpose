@@ -1155,33 +1155,6 @@ impl EffectRenderer {
         )
     }
 
-    /// Queues on the warm-up lane the composites most screens with layers
-    /// draw with: blits of either sampling and the projective blit of whole
-    /// texels, without a depth buffer.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn warm_composites(&self, device: &wgpu::Device) {
-        for sampling in [false, true] {
-            let variant = CompositeVariant::new(sampling, PassDepth::Off);
-            self.blit_pipeline_target(BlendMode::SrcOver, variant)
-                .0
-                .queue(
-                    &self.compiler,
-                    CompileLane::WarmUp,
-                    self.adapter_backend,
-                    self.blit_pipeline_job(device, BlendMode::SrcOver, variant),
-                );
-        }
-        let texels = CompositeVariant::new(true, PassDepth::Off);
-        self.projective_pipeline_target(BlendMode::SrcOver, texels)
-            .0
-            .queue(
-                &self.compiler,
-                CompileLane::WarmUp,
-                self.adapter_backend,
-                self.projective_pipeline_job(device, BlendMode::SrcOver, texels),
-            );
-    }
-
     /// The blit pipeline for a composite, or `None` while it compiles.
     fn blit_pipeline(
         &self,

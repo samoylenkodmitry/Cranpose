@@ -72,8 +72,7 @@ fn changing_shape_storage_compiles_nothing_on_the_frame_thread() {
     let _lock = support::gpu_test_lock();
     let mut renderer =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("Vulkan renderer");
-    // The fallback pipelines build while an app composes its first screen.
-    support::wait_for_background_compiler_idle();
+    support::prime_mesh_fallback(&mut renderer, SIZE);
     let first = capture(&mut renderer, &graph(false, 0.0));
     assert!(
         support::distinct_colors(&first) > 8,
@@ -124,7 +123,7 @@ fn check_transition(limits: &wgpu::Limits) {
             support::device::Pipelines::Background,
         )
         .expect("Vulkan renderer");
-        support::wait_for_background_compiler_idle();
+        support::prime_mesh_fallback(&mut renderer, SIZE);
         let first = capture(&mut renderer, &scene);
         let first_stats = renderer.last_frame_stats().expect("first frame statistics");
         assert!(
@@ -141,6 +140,9 @@ fn check_transition(limits: &wgpu::Limits) {
         let (stats, ready) = support::settle(|| {
             let current = capture(&mut renderer, &scene);
             let stats = renderer.last_frame_stats().expect("completion statistics");
+            if !stats.pipelines_settled() && renderer.has_pending_background_work() {
+                renderer.start_pending_background_work();
+            }
             (stats, (stats, current))
         });
         assert!(

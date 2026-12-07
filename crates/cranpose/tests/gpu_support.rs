@@ -46,6 +46,7 @@ pub(crate) fn draw_settled(view: &mut EmbeddedView, pixels: &mut Vec<u8>) -> boo
 // renderer say while it keeps asking for frames.
 pub(crate) trait Settling {
     fn state(&mut self) -> String;
+    fn start_pending_background_work(&mut self);
 }
 
 // The shell's own reasons for a frame and the last frame's counters, which
@@ -77,11 +78,19 @@ impl Settling for EmbeddedView {
     fn state(&mut self) -> String {
         shell_state!(self.shell())
     }
+
+    fn start_pending_background_work(&mut self) {
+        Self::start_pending_background_work(self);
+    }
 }
 
 impl Settling for GuestView {
     fn state(&mut self) -> String {
         shell_state!(self.shell())
+    }
+
+    fn start_pending_background_work(&mut self) {
+        Self::start_pending_background_work(self);
     }
 }
 
@@ -96,6 +105,7 @@ pub(crate) fn draw_until_settled<V: Settling>(view: &mut V, mut frame: impl FnMu
     let deadline = started + std::time::Duration::from_secs(30);
     let mut frames = 0_u32;
     while frame(view) {
+        view.start_pending_background_work();
         frames += 1;
         assert!(
             std::time::Instant::now() < deadline,

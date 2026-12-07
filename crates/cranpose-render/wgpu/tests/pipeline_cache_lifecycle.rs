@@ -156,6 +156,7 @@ fn a_cache_file_another_build_left_is_replaced_with_this_renderers_pipelines() {
     let frame = renderer
         .capture_frame(16, 16)
         .expect("frame over a stale cache");
+    renderer.start_pending_background_work();
     assert!(frame.pixels.as_chunks::<4>().0.contains(&[255; 4]));
     wait_until(
         "the renderer kept another build's pipeline cache",
@@ -189,6 +190,7 @@ fn dropping_a_renderer_stops_writing_its_previous_pipeline_cache() {
         return;
     };
     let original = renderer.capture_frame(16, 16).expect("original frame");
+    renderer.start_pending_background_work();
     assert!(original.pixels.as_chunks::<4>().0.contains(&[255; 4]));
     wait_for_cache(&previous_cache);
 
@@ -198,6 +200,7 @@ fn dropping_a_renderer_stops_writing_its_previous_pipeline_cache() {
     let mut renderer = support::LockedRenderer::beside_locked().expect("replacement GPU required");
     renderer.scene_mut().describe(&white_square());
     let replacement = renderer.capture_frame(16, 16).expect("replacement frame");
+    renderer.start_pending_background_work();
     assert_eq!(replacement.pixels, original.pixels);
     wait_for_cache(&replacement_cache);
     assert!(
@@ -223,6 +226,7 @@ fn cache_file_is_written_after_the_quiet_period_and_not_before() {
     let built_before = pipelines_created();
     renderer.scene_mut().describe(&squares());
     renderer.capture_frame(16, 16).expect("first frame");
+    renderer.start_pending_background_work();
     assert!(
         pipelines_created() > built_before,
         "first frame must compile new shape pipelines"
@@ -380,6 +384,9 @@ fn squares() -> LayerNode {
 /// a frame that waited for nothing shows its squares.
 fn first_frame_waits(renderer: &mut support::LockedRenderer) -> u64 {
     let (frame, _, waits) = support::capture_with_waits(renderer, &squares(), 16, 16);
+    if renderer.has_pending_background_work() {
+        renderer.start_pending_background_work();
+    }
     if waits == 0 {
         assert!(frame.pixels.as_chunks::<4>().0.contains(&[255; 4]));
     }
@@ -864,7 +871,20 @@ fn a_relaunch_draws_cached_glass_with_its_own_pipelines() {
                 stats.shader_pipeline_fallback_draws, 0,
                 "a cached glass draws with its own pipelines"
             );
-            assert_eq!(stats.placeholder_draws, 0);
+            assert_eq!(
+                stats.shader_specialized_draws, 2,
+                "both cached glass panes draw with their own specialized pipelines"
+            );
+            wait_for_warm_ups();
+            support::capture_graph(relaunch, &page(), FRAME_WIDTH, FRAME_HEIGHT);
+            let settled = relaunch
+                .last_frame_stats()
+                .expect("settled glass statistics");
+            assert_eq!(settled.shader_pipeline_fallback_draws, 0);
+            assert_eq!(
+                settled.placeholder_draws, 0,
+                "unexpected placeholder: {settled:?}"
+            );
         },
     );
 }
@@ -1050,6 +1070,7 @@ fn warm_up_lists_follow_presented_frames_across_process_restarts() {
                     .scene_mut()
                     .describe(&support::layer_node(None, 16.0, 16.0, Vec::new()));
                 renderer.capture_frame(16, 16).expect("empty screen");
+                renderer.start_pending_background_work();
                 wait_for_warm_ups();
             }
             "changed-screen" => {
@@ -1250,6 +1271,9 @@ fn settle_kept(
 ) {
     for _ in 0..64 {
         support::capture_graph(renderer, page, width, height);
+        if renderer.has_pending_background_work() {
+            renderer.start_pending_background_work();
+        }
         if !renderer.needs_frame_warmup() {
             return;
         }
@@ -1393,6 +1417,37 @@ fn warm_up_grid_shader() -> cranpose_ui_graphics::RuntimeShader {
     shader
 }
 
+fn translucent_square() -> LayerNode {
+    support::page_graph(
+        16,
+        16,
+        vec![RenderNode::Layer(Box::new(
+            shared_test_support::layer_node(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 16.0,
+                    height: 16.0,
+                },
+                ProjectiveTransform::identity(),
+                cranpose_ui_graphics::GraphicsLayer {
+                    alpha: 0.5,
+                    ..cranpose_ui_graphics::GraphicsLayer::default()
+                },
+                vec![support::solid_rect(
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 16.0,
+                        height: 16.0,
+                    },
+                    Color::WHITE,
+                )],
+            ),
+        ))],
+    )
+}
+
 // Preparing requested shader warm-ups without drawing any frame (as Android's
 // `MY_PACKAGE_REPLACED` receiver does) persists those shader records alongside
 // the compiled pipeline cache, so a later launch trusts them and renders an
@@ -1463,7 +1518,7 @@ fn prepared_shader_warm_ups_persist_records_and_fill_offscreen_grid_on_frame_zer
                     span: Duration::from_millis(200),
                     idle_bytes: 48 * 1024 * 1024,
                 }));
-                support::capture_graph_settled(&mut relaunch, &white_square(), 16, 16);
+                support::capture_graph_settled(&mut relaunch, &translucent_square(), 16, 16);
                 wait_for_warm_ups();
                 let frame = support::capture_graph(&mut relaunch, &page, 96, 96);
                 let stats = relaunch.last_frame_stats().expect("frame statistics");

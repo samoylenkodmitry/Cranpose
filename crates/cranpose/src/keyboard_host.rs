@@ -315,7 +315,9 @@ impl<W: KeyboardWindow> KeyboardState<W> {
         host.view.shell().renderer().note_surface_reconfigured();
         host.view.shell().renderer().release_kept_copy();
         host.view.mark_dirty();
-        draw(&mut host.view, target, &host.gpu) != DrawOutcome::Done
+        let retry = draw(&mut host.view, target, &host.gpu) != DrawOutcome::Done;
+        host.view.start_pending_background_work();
+        retry
     }
 
     // Draws a frame when the board changed and says when the next is due.
@@ -327,6 +329,7 @@ impl<W: KeyboardWindow> KeyboardState<W> {
         let outcome = host.target.as_mut().map_or(DrawOutcome::Done, |target| {
             draw(&mut host.view, target, &host.gpu)
         });
+        host.view.start_pending_background_work();
         if outcome == DrawOutcome::Backoff {
             return FrameRequest::After(Duration::from_millis(100));
         }

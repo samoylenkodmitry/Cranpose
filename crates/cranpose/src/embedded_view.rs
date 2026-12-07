@@ -172,6 +172,13 @@ impl EmbeddedView {
         Ok(true)
     }
 
+    /// Starts the first background compiler worker or dormant cache watcher
+    /// when a previous frame queued work without a live worker. Call outside
+    /// rendering and presentation.
+    pub fn start_pending_background_work(&mut self) {
+        self.view.start_pending_background_work();
+    }
+
     /// Physical dimensions of the image produced by [Self::draw].
     pub fn pixel_size(&self) -> (u32, u32) {
         self.view.pixel_size()

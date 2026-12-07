@@ -1,9 +1,9 @@
 use std::sync::{
     Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-use super::{FinishInFlight, Job, Landing, Queues, WorkerRole, note_jobs_skipped};
+use super::{FinishInFlight, Job, Landing, QueueState, Queues, WorkerRole, note_jobs_skipped};
 use crate::pipeline_persist::DormantWatcher;
 
 // How long the last handle waits for a lane to finish the pipeline it is
@@ -21,20 +21,60 @@ const WORKER_IDLE_EXIT: web_time::Duration = web_time::Duration::from_secs(2);
 #[cfg(feature = "test-support")]
 static FAIL_WORKER_SPAWNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Forces background pipeline compiler thread creation to fail while held,
-/// returning `WouldBlock` so integration tests can verify recovery through
-/// public renderer entry points.
+#[cfg(feature = "test-support")]
+struct SpawnFailureHook {
+    id: u64,
+    only_thread: Option<std::thread::ThreadId>,
+    rejected: Arc<AtomicU64>,
+}
+
+#[cfg(feature = "test-support")]
+static NEXT_FAILURE_HOOK_ID: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(feature = "test-support")]
+static SPAWN_FAILURE_HOOKS: Mutex<Vec<SpawnFailureHook>> = Mutex::new(Vec::new());
+
+/// Forces background compiler and cache-persistence thread creation to fail
+/// while held, returning `WouldBlock` so integration tests can verify recovery
+/// and render-thread non-spawning through public renderer entry points.
 #[cfg(feature = "test-support")]
 pub struct WorkerSpawnFailureGuard {
-    _private: (),
+    id: u64,
+    rejected: Arc<AtomicU64>,
 }
 
 #[cfg(feature = "test-support")]
 impl WorkerSpawnFailureGuard {
-    /// Installs an active spawn failure override until this guard is dropped.
+    /// Installs a process-wide spawn failure override until this guard is dropped.
     pub fn install() -> Self {
+        Self::install_scoped(None)
+    }
+
+    /// Installs a spawn failure override limited to the calling thread until
+    /// this guard is dropped, leaving background workers unaffected.
+    pub fn install_on_current_thread() -> Self {
+        Self::install_scoped(Some(std::thread::current().id()))
+    }
+
+    /// How many thread creation attempts this guard intercepted.
+    pub fn rejected_spawns(&self) -> u64 {
+        self.rejected.load(Ordering::Acquire)
+    }
+
+    fn install_scoped(only_thread: Option<std::thread::ThreadId>) -> Self {
+        let id = NEXT_FAILURE_HOOK_ID.fetch_add(1, Ordering::Relaxed);
+        let rejected = Arc::new(AtomicU64::new(0));
+        let mut hooks = SPAWN_FAILURE_HOOKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        hooks.push(SpawnFailureHook {
+            id,
+            only_thread,
+            rejected: Arc::clone(&rejected),
+        });
+        drop(hooks);
         FAIL_WORKER_SPAWNS.fetch_add(1, Ordering::AcqRel);
-        Self { _private: () }
+        Self { id, rejected }
     }
 }
 
@@ -42,7 +82,31 @@ impl WorkerSpawnFailureGuard {
 impl Drop for WorkerSpawnFailureGuard {
     fn drop(&mut self) {
         FAIL_WORKER_SPAWNS.fetch_sub(1, Ordering::AcqRel);
+        let mut hooks = SPAWN_FAILURE_HOOKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        hooks.retain(|hook| hook.id != self.id);
     }
+}
+
+#[cfg(feature = "test-support")]
+fn should_fail_spawn() -> bool {
+    if FAIL_WORKER_SPAWNS.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    let current = std::thread::current().id();
+    let hooks = SPAWN_FAILURE_HOOKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut blocked = false;
+    for hook in hooks.iter() {
+        if hook.only_thread.is_none_or(|thread| thread == current) {
+            hook.rejected.fetch_add(1, Ordering::AcqRel);
+            blocked = true;
+        }
+    }
+    drop(hooks);
+    blocked
 }
 
 // Live compiler pools whose first worker can activate dormant persistence
@@ -83,7 +147,23 @@ pub(crate) fn wake_worker_for_persist() -> bool {
     }
 }
 
-pub(crate) fn in_background_frame() -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CallContext {
+    OffFrame,
+    InFrame,
+}
+
+impl CallContext {
+    pub(super) fn current() -> Self {
+        if in_background_frame() {
+            Self::InFrame
+        } else {
+            Self::OffFrame
+        }
+    }
+}
+
+pub(super) fn in_background_frame() -> bool {
     crate::thread_state::with(|state| state.background_frame.get())
 }
 
@@ -118,7 +198,12 @@ pub(super) struct Pool {
     pub(super) queued: Condvar,
     done: Condvar,
     pub(super) spread: AtomicBool,
-    available: AtomicBool,
+    // Packed `(failure_epoch << 1) | u64::from(degraded)`. `failure_epoch`
+    // increments when spawning the first/sole worker fails and queued jobs are
+    // abandoned; `degraded` clears once a later off-frame launch succeeds.
+    epoch_state: AtomicU64,
+    live_workers: AtomicBool,
+    start_pending: AtomicBool,
     pub(super) max_warm_ups: usize,
     pub(super) landing: Arc<Landing>,
 }
@@ -130,15 +215,52 @@ impl Pool {
             queued: Condvar::new(),
             done: Condvar::new(),
             spread: AtomicBool::new(false),
-            available: AtomicBool::new(true),
+            epoch_state: AtomicU64::new(0),
+            live_workers: AtomicBool::new(false),
+            start_pending: AtomicBool::new(false),
             max_warm_ups,
             landing: Arc::default(),
         }
     }
 
     #[inline]
-    pub(super) fn is_available(&self) -> bool {
-        self.available.load(Ordering::Relaxed)
+    pub(super) fn queue_state(&self, queued_epoch: u64) -> QueueState {
+        let state = self.epoch_state.load(Ordering::Acquire);
+        let failure_epoch = state >> 1;
+        let degraded = (state & 1) != 0;
+        let live_epoch = failure_epoch.saturating_add(1);
+        if queued_epoch == live_epoch {
+            QueueState::InFlight
+        } else if queued_epoch > 0 && degraded {
+            QueueState::BuildInline
+        } else {
+            QueueState::Enqueue(live_epoch)
+        }
+    }
+
+    #[inline]
+    pub(super) fn is_in_flight(&self, queued_epoch: u64) -> bool {
+        let failure_epoch = self.epoch_state.load(Ordering::Acquire) >> 1;
+        queued_epoch == failure_epoch.saturating_add(1)
+    }
+
+    #[inline]
+    pub(super) fn has_live_worker(&self) -> bool {
+        self.live_workers.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(super) fn has_start_pending(&self) -> bool {
+        self.start_pending.load(Ordering::Acquire)
+    }
+
+    fn sync_flags(&self, queues: &Queues) {
+        self.live_workers.store(
+            queues.primary_alive || queues.warm_up_alive > 0,
+            Ordering::Release,
+        );
+        self.start_pending
+            .store(queues.start_pending, Ordering::Release);
     }
 
     fn primary_role(&self) -> WorkerRole {
@@ -167,20 +289,22 @@ impl Pool {
         }
     }
 
-    fn stand_in_landed(self: &Arc<Self>) {
-        let wake = {
+    fn stand_in_landed(&self) {
+        let notify = {
             let mut queues = self.queues();
             queues.stand_ins_pending = queues.stand_ins_pending.saturating_sub(1);
-            let wake = if queues.stand_ins_pending == 0 && !queues.closed {
+            let active = queues.stand_ins_pending == 0
+                && !queues.closed
+                && (queues.primary_alive || queues.warm_up_alive > 0);
+            if active {
                 queues.spawn_dirty = true;
-                self.decide_wake(&mut queues, in_background_frame())
-            } else {
-                CallerWake::None
-            };
+            }
             drop(queues);
-            wake
+            active
         };
-        self.wake(wake);
+        if notify {
+            self.queued.notify_all();
+        }
     }
 
     fn mark_worker_exited(&self, queues: &mut Queues, role: WorkerRole) {
@@ -193,30 +317,44 @@ impl Pool {
                 queues.warm_up_alive = queues.warm_up_alive.saturating_sub(1);
             }
         }
+        self.sync_flags(queues);
         if !queues.primary_alive && queues.warm_up_alive == 0 {
             self.done.notify_all();
         }
     }
 
-    fn decide_wake(&self, queues: &mut Queues, in_frame: bool) -> CallerWake {
+    fn decide_wake(&self, queues: &mut Queues, context: CallContext) -> CallerWake {
         if queues.closed {
+            queues.start_pending = false;
+            self.sync_flags(queues);
             return CallerWake::None;
         }
         let any_alive = queues.primary_alive || queues.warm_up_alive > 0;
+        if context == CallContext::InFrame {
+            if any_alive {
+                return CallerWake::Notify;
+            }
+            if queues.has_any_job() {
+                queues.start_pending = true;
+                self.start_pending.store(true, Ordering::Release);
+            }
+            return CallerWake::None;
+        }
         if !any_alive {
             if !queues.has_any_job() {
+                queues.start_pending = false;
+                self.sync_flags(queues);
                 return CallerWake::None;
             }
             queues.primary_alive = true;
             queues.primary_busy = false;
             queues.primary_fallback = false;
+            queues.start_pending = false;
             queues.spawn_dirty = true;
+            self.sync_flags(queues);
             return CallerWake::SpawnFirst;
         }
-        // During a frame, never spawn on the render thread: a live worker wakes
-        // and handles spawning further workers and persistence off-frame.
-        if !in_frame && (!queues.primary_alive || queues.primary_busy) && queues.idle_warm_ups == 0
-        {
+        if (!queues.primary_alive || queues.primary_busy) && queues.idle_warm_ups == 0 {
             let plan = self.plan_workers(queues);
             if !plan.is_empty() {
                 queues.spawn_dirty = false;
@@ -224,6 +362,51 @@ impl Pool {
             }
         }
         CallerWake::Notify
+    }
+
+    // Starts the sole first worker off-frame when queued jobs wait with no live
+    // worker. Returns whether a live compiler worker owns further spawning and
+    // persistence after this call.
+    pub(super) fn start_pending_off_frame(self: &Arc<Self>) -> bool {
+        debug_assert!(
+            !in_background_frame(),
+            "start_pending_off_frame must run outside rendering"
+        );
+        let wake = {
+            let mut queues = self.queues();
+            if queues.closed {
+                queues.start_pending = false;
+                self.sync_flags(&queues);
+                drop(queues);
+                return false;
+            }
+            if queues.primary_alive || queues.warm_up_alive > 0 {
+                queues.start_pending = false;
+                if queues.has_any_job() {
+                    queues.spawn_dirty = true;
+                }
+                self.sync_flags(&queues);
+                drop(queues);
+                self.queued.notify_all();
+                return true;
+            }
+            if !queues.has_any_job() {
+                queues.start_pending = false;
+                self.sync_flags(&queues);
+                drop(queues);
+                return false;
+            }
+            queues.primary_alive = true;
+            queues.primary_busy = false;
+            queues.primary_fallback = false;
+            queues.start_pending = false;
+            queues.spawn_dirty = true;
+            self.sync_flags(&queues);
+            drop(queues);
+            CallerWake::SpawnFirst
+        };
+        self.wake(wake);
+        self.has_live_worker()
     }
 
     // Waits for the next job or off-frame maintenance step. Marks the worker
@@ -249,7 +432,6 @@ impl Pool {
             if let Some(job) = queues.stand_ins.pop_front() {
                 if is_primary {
                     queues.primary_busy = true;
-                    queues.ran_demanded = true;
                 }
                 drop(queues);
                 return NextStep::Run(job);
@@ -316,12 +498,21 @@ impl Pool {
             plan.primary = true;
         }
         if self.max_warm_ups > 0 && queues.warm_up_alive < self.max_warm_ups {
-            let eligible = queues.stand_ins.len()
+            let primary_takes = usize::from(
+                queues.primary_alive
+                    && !queues.primary_busy
+                    && (!queues.stand_ins.is_empty()
+                        || (queues.stand_ins_pending == 0
+                            && spread
+                            && !queues.demanded.is_empty())),
+            );
+            let eligible = (queues.stand_ins.len()
                 + if queues.stand_ins_pending == 0 {
                     queues.warm_up.len() + if spread { queues.demanded.len() } else { 0 }
                 } else {
                     0
-                };
+                })
+            .saturating_sub(primary_takes);
             plan.warm_ups = eligible
                 .saturating_sub(queues.idle_warm_ups)
                 .min(self.max_warm_ups - queues.warm_up_alive);
@@ -342,6 +533,7 @@ impl Pool {
             queues.warm_up_alive += plan.warm_ups;
             queues.warm_up_fallback = false;
         }
+        self.sync_flags(queues);
         plan
     }
 
@@ -410,8 +602,21 @@ impl Pool {
                 queues.warm_up_alive = queues.warm_up_alive.saturating_sub(failed.warm_ups);
             }
             let outcome = if !queues.primary_alive && queues.warm_up_alive == 0 {
-                self.available.store(false, Ordering::Release);
+                let mut state = self.epoch_state.load(Ordering::Acquire);
+                loop {
+                    let next = ((state >> 1).saturating_add(1) << 1) | 1;
+                    match self.epoch_state.compare_exchange_weak(
+                        state,
+                        next,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => break,
+                        Err(actual) => state = actual,
+                    }
+                }
                 let (count, skipped) = queues.clear_pending();
+                self.sync_flags(&queues);
                 self.done.notify_all();
                 (false, count, Some(skipped))
             } else {
@@ -421,6 +626,7 @@ impl Pool {
                 if failed.warm_ups > 0 && queues.warm_up_alive == 0 {
                     queues.warm_up_fallback = true;
                 }
+                self.sync_flags(&queues);
                 (true, 0, None)
             };
             drop(queues);
@@ -437,9 +643,18 @@ impl Pool {
     }
 
     fn spawn_first_worker(self: &Arc<Self>) {
+        let state_before = self.epoch_state.load(Ordering::Acquire);
         match spawn_worker_thread("cranpose-pipelines", self.primary_role(), self) {
             Ok(()) => {
-                self.available.store(true, Ordering::Release);
+                if state_before & 1 != 0 {
+                    let cleared = self.epoch_state.compare_exchange(
+                        state_before,
+                        state_before & !1,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                    let _: Option<u64> = cleared.ok();
+                }
                 self.queued.notify_all();
             }
             Err(error) => {
@@ -452,14 +667,17 @@ impl Pool {
         }
     }
 
-    pub(super) fn update(&self, update: impl FnOnce(&mut Queues)) -> CallerWake {
-        let in_frame = in_background_frame();
+    pub(super) fn update(
+        &self,
+        context: CallContext,
+        update: impl FnOnce(&mut Queues),
+    ) -> CallerWake {
         let mut queues = self.queues();
         update(&mut queues);
         if !queues.closed {
             queues.spawn_dirty = true;
         }
-        let wake = self.decide_wake(&mut queues, in_frame);
+        let wake = self.decide_wake(&mut queues, context);
         drop(queues);
         wake
     }
@@ -473,8 +691,12 @@ impl Pool {
         }
     }
 
-    pub(super) fn update_and_wake(self: &Arc<Self>, update: impl FnOnce(&mut Queues)) {
-        let wake = self.update(update);
+    pub(super) fn update_and_wake(
+        self: &Arc<Self>,
+        context: CallContext,
+        update: impl FnOnce(&mut Queues),
+    ) {
+        let wake = self.update(context, update);
         self.wake(wake);
     }
 }
@@ -494,7 +716,7 @@ impl Drop for WorkerExit {
                 if !queues.closed {
                     queues.spawn_dirty = true;
                 }
-                let wake = self.pool.decide_wake(&mut queues, false);
+                let wake = self.pool.decide_wake(&mut queues, CallContext::OffFrame);
                 drop(queues);
                 wake
             };
@@ -526,6 +748,7 @@ impl Drop for Workers {
             let mut queues = self.pool.queues();
             queues.closed = true;
             let (count, pending) = queues.clear_pending();
+            self.pool.sync_flags(&queues);
             drop(queues);
             let later =
                 std::mem::take(self.later.get_mut().unwrap_or_else(PoisonError::into_inner));
@@ -560,18 +783,31 @@ impl Drop for Workers {
     }
 }
 
-fn spawn_named_thread(name: &str, body: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+pub(crate) fn spawn_named_thread_with_stack(
+    name: &str,
+    stack_size: Option<usize>,
+    body: impl FnOnce() + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    debug_assert!(
+        !in_background_frame(),
+        "thread {name} must never spawn during rendering"
+    );
     #[cfg(feature = "test-support")]
-    if FAIL_WORKER_SPAWNS.load(Ordering::Acquire) > 0 {
+    if should_fail_spawn() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::WouldBlock,
             "injected worker spawn failure",
         ));
     }
-    std::thread::Builder::new()
-        .name(name.into())
-        .spawn(body)
-        .map(drop)
+    let mut builder = std::thread::Builder::new().name(name.into());
+    if let Some(bytes) = stack_size {
+        builder = builder.stack_size(bytes);
+    }
+    builder.spawn(body)
+}
+
+fn spawn_named_thread(name: &str, body: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    spawn_named_thread_with_stack(name, None, body).map(drop)
 }
 
 fn spawn_worker_thread(name: &str, role: WorkerRole, pool: &Arc<Pool>) -> std::io::Result<()> {

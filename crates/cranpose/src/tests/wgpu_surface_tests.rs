@@ -43,7 +43,9 @@ fn a_surface_that_shows_the_scene_takes_no_image_unless_it_is_dirty() {
 // as presented, or its wait for the next present never ends.
 #[test]
 fn a_skipped_frame_says_whether_it_was_asked_for() {
-    let step = |dirty, changed, owes, shows| surface_present_step(dirty, changed, &mut surface(owes, shows));
+    let step = |dirty, changed, owes, shows| {
+        surface_present_step(dirty, changed, &mut surface(owes, shows))
+    };
     assert_eq!(step(false, true, false, true), PresentStep::Shown);
     assert_eq!(step(false, false, true, true), PresentStep::Shown);
     assert_eq!(step(false, false, false, true), PresentStep::Unasked);

@@ -277,6 +277,9 @@ fn capture_compile_span(renderer: &mut LockedRenderer, graph: &LayerNode) -> (Ve
     let frame = support::settle(|| {
         let frame = support::capture_graph(renderer, graph, WIDTH, HEIGHT);
         let stats = renderer.last_frame_stats().expect("frame statistics");
+        if !stats.pipelines_settled() && renderer.has_pending_background_work() {
+            renderer.start_pending_background_work();
+        }
         misses_per_frame.push(stats.layer_cache_misses);
         (stats, frame)
     });

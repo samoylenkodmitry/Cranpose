@@ -376,6 +376,7 @@ impl Immersive {
         let presented = self.present(frame.predicted_display_time, shown, &mut panels);
         self.panels = panels;
         presented?;
+        self.guest.start_pending_background_work();
         if let Err(error) = self.gpu.device.poll(wgpu::PollType::Poll) {
             log::warn!("cranpose xr: device poll: {error}");
         }

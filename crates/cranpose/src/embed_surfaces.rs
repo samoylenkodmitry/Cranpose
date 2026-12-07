@@ -225,6 +225,23 @@ impl SurfaceSlot {
         true
     }
 
+    pub(crate) fn produce_and_emit(
+        &mut self,
+        surface: &mut SurfaceMut<'_, WgpuRenderer>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        emit: &mut impl FnMut(FrameUpdate<'_>) -> std::io::Result<()>,
+    ) -> Result<(), EmbedError> {
+        if let Some(frame) = self.produce(surface, device, queue)? {
+            emit(frame)?;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if surface.renderer().has_pending_background_work() {
+            surface.renderer().start_pending_background_work();
+        }
+        Ok(())
+    }
+
     pub(crate) fn produce(
         &mut self,
         surface: &mut SurfaceMut<'_, WgpuRenderer>,

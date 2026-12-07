@@ -66,6 +66,7 @@ fn window() -> EmbeddedView {
 )]
 fn draw_settled(view: &mut EmbeddedView, pixels: &mut Vec<u8>) {
     view.draw(pixels).expect("frame");
+    view.start_pending_background_work();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while view.shell().needs_redraw() {
         assert!(
@@ -74,6 +75,7 @@ fn draw_settled(view: &mut EmbeddedView, pixels: &mut Vec<u8>) {
         );
         std::thread::sleep(std::time::Duration::from_millis(2));
         view.draw(pixels).expect("frame");
+        view.start_pending_background_work();
     }
 }
 

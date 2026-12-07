@@ -653,9 +653,7 @@ impl EmbeddedHost {
             let Some(mut target) = shell.surface(slot.root) else {
                 continue;
             };
-            if let Some(frame) = slot.produce(&mut target, &gpu.device, &gpu.queue)? {
-                emit(frame)?;
-            }
+            slot.produce_and_emit(&mut target, &gpu.device, &gpu.queue, &mut emit)?;
         }
         Ok(())
     }

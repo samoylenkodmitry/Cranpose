@@ -123,11 +123,6 @@ fn settled(graph: &LayerNode) -> CapturedFrame {
     support::capture_graph(&mut reference, graph, SIZE, SIZE)
 }
 
-/// An empty page, for a renderer's own first frame.
-fn empty_page() -> LayerNode {
-    support::page_graph(SIZE, SIZE, Vec::new())
-}
-
 /// The white page alone.
 fn white_page() -> LayerNode {
     support::page_graph(
@@ -149,16 +144,53 @@ fn white_page() -> LayerNode {
 /// background, asserted to have drawn one placeholder, and that renderer.
 fn first_frame(graph: &LayerNode) -> (support::LockedRenderer, CapturedFrame) {
     let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
-    // The pipelines every screen draws with land first, so only the
-    // effect waits: the page's fill, and the pane's composite, which the
-    // first frame of the page draws without the depth pre-pass.
-    support::capture_graph(&mut renderer, &empty_page(), SIZE, SIZE);
+    // Settle the page fill (non-covering rect so clear-color folding does not
+    // skip `SOLID_RECT`) and both layer composite sampling modes first, so only
+    // the effect waits.
+    let small_square = || {
+        support::solid_rect(
+            Rect {
+                x: 2.0,
+                y: 2.0,
+                width: PANE.width - 4.0,
+                height: PANE.height - 4.0,
+            },
+            Color(0.0, 1.0, 0.0, 1.0),
+        )
+    };
+    let primer_whole = page(
+        GraphicsLayer {
+            alpha: 0.5,
+            ..GraphicsLayer::default()
+        },
+        vec![small_square()],
+    );
+    let primer_linear = page_with(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: PANE.width,
+            height: PANE.height,
+        },
+        ProjectiveTransform::translation(PANE.x, PANE.y),
+        GraphicsLayer {
+            alpha: 0.5,
+            clip: true,
+            shape: cranpose_ui_graphics::LayerShape::Rounded(
+                cranpose_ui_graphics::RoundedCornerShape::uniform(4.0),
+            ),
+            ..GraphicsLayer::default()
+        },
+        vec![small_square()],
+    );
+    support::capture_graph_settled(&mut renderer, &primer_whole, SIZE, SIZE);
+    support::capture_graph_settled(&mut renderer, &primer_linear, SIZE, SIZE);
     support::wait_for_background_compiler_idle();
     let frame = support::capture_graph(&mut renderer, graph, SIZE, SIZE);
     let stats = renderer.last_frame_stats().expect("frame statistics");
     assert_eq!(
         stats.placeholder_draws, 1,
-        "the effect must wait for its pipeline"
+        "the effect must wait for its pipeline: {stats:?}"
     );
     assert!(
         renderer.needs_frame_warmup(),
