@@ -75,6 +75,11 @@ impl RayTracingPass {
         parent: Arc<CommandEncoder>,
         desc: RayTracingPassDescriptor,
     ) -> Result<Self, MissingFeatures> {
+        if !cfg!(feature = "ray-tracing") {
+            return Err(MissingFeatures(
+                wgt::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES,
+            ));
+        }
         parent
             .device
             .require_features(wgt::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES)?;

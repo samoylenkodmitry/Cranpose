@@ -26,6 +26,13 @@ use wgt::{Features, AABB_GEOMETRY_MIN_STRIDE};
 impl Device {
     /// Requires any feature that allows acceleration structures as they can be provided by multiple extensions.
     pub fn require_acceleration_structures(&self) -> Result<(), crate::device::MissingFeatures> {
+        // Without the `ray-tracing` feature no device has such a feature, and
+        // the code behind this check leaves the build.
+        if !cfg!(feature = "ray-tracing") {
+            return Err(crate::device::MissingFeatures(
+                Features::EXPERIMENTAL_RAY_QUERY,
+            ));
+        }
         self.require_features(Features::EXPERIMENTAL_RAY_QUERY)
             .or_else(|_| self.require_features(Features::EXPERIMENTAL_RAY_TRACING_PIPELINES))
     }
@@ -399,6 +406,12 @@ impl Device {
         use crate::validation;
 
         self.check_is_valid()?;
+        if !cfg!(feature = "ray-tracing") {
+            return Err(crate::device::MissingFeatures(
+                Features::EXPERIMENTAL_RAY_TRACING_PIPELINES,
+            )
+            .into());
+        }
         self.require_features(Features::EXPERIMENTAL_RAY_TRACING_PIPELINES)?;
 
         let io = validation::StageIo::default();
