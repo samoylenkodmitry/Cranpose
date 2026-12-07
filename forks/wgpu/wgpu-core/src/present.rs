@@ -10,15 +10,14 @@ extract it from the hub.
 !*/
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
-use core::{mem::ManuallyDrop, sync::atomic::Ordering};
+use core::mem::ManuallyDrop;
 
 #[cfg(feature = "trace")]
 use crate::device::trace::{Action, IntoTrace};
 use crate::{
     conv,
     device::{queue::Queue, Device, DeviceError, MissingDownlevelFlags, WaitIdleError},
-    global::Global,
-    hal_label, id,
+    hal_label,
     instance::Surface,
     resource::{self, Labeled},
 };
@@ -36,94 +35,6 @@ pub(crate) struct Presentation {
     pub(crate) device: Arc<Device>,
     pub(crate) config: wgt::SurfaceConfiguration<Vec<wgt::TextureFormat>>,
     pub(crate) acquired_texture: Option<Arc<resource::Texture>>,
-    /// The slot of the acquired texture's image in `images`, where the
-    /// backend tells its images apart.
-    pub(crate) acquired_image: Option<u32>,
-    /// The images the surface handed out since it was configured.
-    pub(crate) images: PresentedImages,
-}
-
-/// A presentable image a surface texture is (Cranpose fork).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SurfaceImage {
-    /// The image's slot, the same each time the surface hands the image out
-    /// again until it is configured anew.
-    pub index: u32,
-    /// Whether the texture holds what the image last presented: the surface
-    /// keeps presented images and this one was presented since the surface
-    /// was configured. Otherwise its contents are undefined.
-    pub kept: bool,
-    /// How many presentable images the surface hands out: until it has
-    /// handed out that many since it was configured, or one twice, the next
-    /// may be one it never handed out.
-    pub images: u32,
-}
-
-/// The images a surface followed at once; a surface with more hands the
-/// oldest followed one's slot to the next new image, which holds nothing.
-const IMAGE_SLOTS: usize = 8;
-
-/// The presentable images a surface handed out since it was configured, by
-/// the identity their backend gives them (`image_id`), and which of them
-/// hold what they last presented (Cranpose fork).
-#[derive(Debug, Default)]
-pub(crate) struct PresentedImages {
-    /// By slot, the identity of the image in it.
-    ids: [Option<u64>; IMAGE_SLOTS],
-    /// The slots, as bits, whose image holds what it last presented.
-    kept: u8,
-    /// The slot a new image takes once every slot is taken.
-    next: usize,
-}
-
-impl PresentedImages {
-    /// The slot of the image of `id`, and whether it holds what it last
-    /// presented; an image not seen before takes a slot and holds nothing.
-    fn acquire(&mut self, id: u64) -> (u32, bool) {
-        let slot = match self.ids.iter().position(|known| *known == Some(id)) {
-            Some(slot) => slot,
-            None => {
-                let slot = self
-                    .ids
-                    .iter()
-                    .position(Option::is_none)
-                    .unwrap_or(self.next);
-                self.next = (slot + 1) % IMAGE_SLOTS;
-                self.ids[slot] = Some(id);
-                self.kept &= !(1 << slot);
-                slot
-            }
-        };
-        (slot as u32, self.kept & (1 << slot) != 0)
-    }
-
-    /// Marks the image in `slot` as holding what it presented, or not.
-    fn keep(&mut self, slot: u32, kept: bool) {
-        let bit = 1u8 << slot;
-        if kept {
-            self.kept |= bit;
-        } else {
-            self.kept &= !bit;
-        }
-    }
-
-    /// Forgets what presented images hold; clears slot assignments too when
-    /// no image is currently acquired (`reset_slots`).
-    fn forget(&mut self, reset_slots: bool) {
-        if reset_slots {
-            *self = Self::default();
-        } else {
-            self.kept = 0;
-        }
-    }
-}
-
-/// Forgets the acquired image of a presentation, which goes back
-/// unpresented: its pixels and layout are whatever the frame left.
-fn forget_acquired_image(acquired_image: &mut Option<u32>, images: &mut PresentedImages) {
-    if let Some(slot) = acquired_image.take() {
-        images.keep(slot, false);
-    }
 }
 
 #[derive(Clone, Debug, Error)]
@@ -240,19 +151,31 @@ impl WebGpuError for ConfigureSurfaceError {
     }
 }
 
-pub type ResolvedSurfaceOutput = SurfaceOutput<Arc<resource::Texture>>;
-
 #[repr(C)]
 #[derive(Debug)]
-pub struct SurfaceOutput<T = id::TextureId> {
+pub struct SurfaceOutput<T = Arc<resource::Texture>> {
     pub status: Status,
     pub texture: Option<T>,
-    /// The swapchain image the texture is, where the backend numbers them.
-    pub image: Option<SurfaceImage>,
 }
 
 impl Surface {
-    pub fn get_current_texture(&self) -> Result<ResolvedSurfaceOutput, SurfaceError> {
+    pub fn get_current_texture(self: &Arc<Self>) -> Result<SurfaceOutput, SurfaceError> {
+        let output = self.get_current_texture_inner();
+        #[cfg(feature = "trace")]
+        if let Some(present) = self.presentation.lock().as_ref() {
+            if let Some(ref mut trace) = *present.device.trace.lock() {
+                if let Some(texture) = present.acquired_texture.as_ref() {
+                    trace.add(Action::GetSurfaceTexture {
+                        id: texture.to_trace(),
+                        parent: self.to_trace(),
+                    });
+                }
+            }
+        }
+        output
+    }
+
+    pub(crate) fn get_current_texture_inner(&self) -> Result<SurfaceOutput, SurfaceError> {
         profiling::scope!("Surface::get_current_texture");
 
         let (device, config) = if let Some(ref present) = *self.presentation.lock() {
@@ -263,7 +186,6 @@ impl Surface {
         };
 
         let suf = self.raw(device.backend()).unwrap();
-        let mut image = None;
         let (texture, status) = match unsafe {
             suf.acquire_texture(
                 Some(core::time::Duration::from_millis(FRAME_TIMEOUT_MS as u64)),
@@ -285,6 +207,7 @@ impl Surface {
                     mip_level_count: 1,
                     format: config.format,
                     dimension: wgt::TextureDimension::D2,
+                    texture_binding_view_dimension: None,
                     usage: config.usage,
                     view_formats: config.view_formats,
                 };
@@ -307,6 +230,7 @@ impl Surface {
                     dimension: wgt::TextureViewDimension::D2,
                     usage: wgt::TextureUses::COLOR_TARGET,
                     range: wgt::ImageSubresourceRange::default(),
+                    swizzle: wgt::TextureComponentSwizzle::default(),
                 };
                 let clear_view = unsafe {
                     device
@@ -315,15 +239,8 @@ impl Surface {
                 }
                 .map_err(|e| device.handle_hal_error(e))?;
 
-                let image_id = ast.texture.image_id();
                 let mut presentation = self.presentation.lock();
                 let present = presentation.as_mut().unwrap();
-                let slot = image_id.map(|id| present.images.acquire(id));
-                // An image that holds what it presented stays as it is: in
-                // the layout it was presented in, and initialized, so a pass
-                // that loads it reads those pixels instead of a clear.
-                let kept = self.keep_images.load(Ordering::Acquire)
-                    && slot.is_some_and(|(_, kept)| kept);
                 let texture = resource::Texture::new(
                     &device,
                     resource::TextureInner::Surface { raw: ast.texture },
@@ -333,30 +250,22 @@ impl Surface {
                     resource::TextureClearMode::Surface {
                         clear_view: ManuallyDrop::new(clear_view),
                     },
-                    !kept,
+                    true,
+                    None,
                 );
 
                 let texture = Arc::new(texture);
 
-                device.trackers.lock().textures.insert_single(
-                    &texture,
-                    if kept {
-                        wgt::TextureUses::PRESENT
-                    } else {
-                        wgt::TextureUses::UNINITIALIZED
-                    },
-                );
+                device
+                    .trackers
+                    .lock()
+                    .textures
+                    .insert_single(&texture, wgt::TextureUses::UNINITIALIZED);
 
                 if present.acquired_texture.is_some() {
                     return Err(SurfaceError::AlreadyAcquired);
                 }
                 present.acquired_texture = Some(texture.clone());
-                present.acquired_image = slot.map(|(index, _)| index);
-                image = slot.map(|(index, _)| SurfaceImage {
-                    index,
-                    kept,
-                    images: ast.images,
-                });
 
                 let status = if ast.suboptimal {
                     Status::Suboptimal
@@ -365,61 +274,48 @@ impl Surface {
                 };
                 (Some(texture), status)
             }
-            Err(err) => {
-                if matches!(
-                    err,
-                    hal::SurfaceError::Occluded
-                        | hal::SurfaceError::Lost
-                        | hal::SurfaceError::Outdated
-                ) {
-                    self.forget_presented_images();
-                }
-                (
-                    None,
-                    match err {
-                        hal::SurfaceError::Timeout => Status::Timeout,
-                        hal::SurfaceError::Occluded => Status::Occluded,
-                        hal::SurfaceError::Lost => Status::Lost,
-                        hal::SurfaceError::Device(err) => {
-                            return Err(device.handle_hal_error(err).into());
-                        }
-                        hal::SurfaceError::Outdated => Status::Outdated,
-                        hal::SurfaceError::Other(msg) => {
-                            log::error!("acquire error: {msg}");
-                            Status::Lost
-                        }
-                    },
-                )
+            Err(err) => (
+                None,
+                match err {
+                    hal::SurfaceError::Timeout => Status::Timeout,
+                    hal::SurfaceError::Occluded => Status::Occluded,
+                    hal::SurfaceError::Lost => Status::Lost,
+                    hal::SurfaceError::Device(err) => {
+                        return Err(device.handle_hal_error(err).into());
+                    }
+                    hal::SurfaceError::Outdated => Status::Outdated,
+                    hal::SurfaceError::Other(msg) => {
+                        log::error!("acquire error: {msg}");
+                        Status::Lost
+                    }
+                },
+            ),
+        };
+
+        Ok(SurfaceOutput { status, texture })
+    }
+
+    pub fn present(self: &Arc<Self>) -> Result<Status, SurfaceError> {
+        self.present_with_damage(&[])
+    }
+
+    pub fn present_with_damage(
+        self: &Arc<Self>,
+        damage_rects: &[wgt::Rect<u32>],
+    ) -> Result<Status, SurfaceError> {
+        #[cfg(feature = "trace")]
+        if let Some(present) = self.presentation.lock().as_ref() {
+            if let Some(ref mut trace) = *present.device.trace.lock() {
+                trace.add(Action::Present(self.to_trace()));
             }
-        };
-
-        Ok(ResolvedSurfaceOutput {
-            status,
-            texture,
-            image,
-        })
-    }
-
-    /// Marks the image in `slot` as holding what it presented.
-    fn keep_image(&self, slot: Option<u32>) {
-        let Some(slot) = slot else {
-            return;
-        };
-        if let Some(present) = self.presentation.lock().as_mut() {
-            present.images.keep(slot, true);
         }
+        self.present_inner(damage_rects)
     }
 
-    /// Forgets what every presented swapchain image holds so the next frame
-    /// into each image draws whole (Cranpose fork).
-    pub fn forget_presented_images(&self) {
-        if let Some(present) = self.presentation.lock().as_mut() {
-            let reset_slots = present.acquired_texture.is_none();
-            present.images.forget(reset_slots);
-        }
-    }
-
-    pub fn present(&self) -> Result<Status, SurfaceError> {
+    pub(crate) fn present_inner(
+        &self,
+        damage_rects: &[wgt::Rect<u32>],
+    ) -> Result<Status, SurfaceError> {
         profiling::scope!("Surface::present");
 
         let presentation = self.presentation.lock();
@@ -435,15 +331,23 @@ impl Surface {
             .ok_or(SurfaceError::Device(DeviceError::Lost))?;
         drop(presentation);
 
-        queue.present(self)
+        queue.present_with_damage(self, damage_rects)
     }
 }
 
 impl Queue {
     pub fn present(&self, surface: &Surface) -> Result<Status, SurfaceError> {
+        self.present_with_damage(surface, &[])
+    }
+
+    pub fn present_with_damage(
+        &self,
+        surface: &Surface,
+        damage_rects: &[wgt::Rect<u32>],
+    ) -> Result<Status, SurfaceError> {
         profiling::scope!("Queue::present");
 
-        let (texture, image) = {
+        let (texture, damage_rects) = {
             let mut presentation = surface.presentation.lock();
             let present = match presentation.as_mut() {
                 Some(present) => present,
@@ -468,10 +372,20 @@ impl Queue {
                 .acquired_texture
                 .take()
                 .ok_or(SurfaceError::NothingToPresent)?;
-            // Kept again only once it presented.
-            let image = present.acquired_image;
-            forget_acquired_image(&mut present.acquired_image, &mut present.images);
-            (texture, image)
+
+            // hal requires damage rects to be non-empty and within the surface.
+            let surface_rect = wgt::Rect {
+                x: 0,
+                y: 0,
+                w: present.config.width,
+                h: present.config.height,
+            };
+            let damage_rects = damage_rects
+                .iter()
+                .filter_map(|rect| rect.intersect(&surface_rect))
+                .collect::<Vec<_>>();
+
+            (texture, damage_rects)
         };
 
         // If the texture was never rendered to, clear it and transition to
@@ -483,9 +397,9 @@ impl Queue {
 
         let mut exclusive_snatch_guard = device.snatchable_lock.write();
         let inner = texture
-            .inner
-            .snatch(&mut exclusive_snatch_guard)
-            .maybe_valid();
+            .state()
+            .ok()
+            .and_then(|state| state.inner.snatch(&mut exclusive_snatch_guard));
         drop(exclusive_snatch_guard);
 
         let result = match inner {
@@ -497,13 +411,10 @@ impl Queue {
                 // other present calls. Locking command indices prevents submits which must increment the
                 // submission index, and by `write`ing prevents other present calls.
                 let _command_indices = device.command_indices.write();
-                unsafe { raw_queue.present(raw_surface, raw) }
+                unsafe { raw_queue.present(raw_surface, raw, &damage_rects) }
             }
             _ => unreachable!(),
         };
-        if result.is_ok() {
-            surface.keep_image(image);
-        }
 
         match result {
             Ok(()) => Ok(Status::Good),
@@ -525,7 +436,17 @@ impl Queue {
 }
 
 impl Surface {
-    pub fn discard(&self) -> Result<(), SurfaceError> {
+    pub fn discard(self: &Arc<Self>) -> Result<(), SurfaceError> {
+        #[cfg(feature = "trace")]
+        if let Some(present) = self.presentation.lock().as_ref() {
+            if let Some(ref mut trace) = *present.device.trace.lock() {
+                trace.add(Action::DiscardSurfaceTexture(self.to_trace()));
+            }
+        }
+        self.discard_inner()
+    }
+
+    pub(crate) fn discard_inner(&self) -> Result<(), SurfaceError> {
         profiling::scope!("Surface::discard");
 
         let mut presentation = self.presentation.lock();
@@ -542,13 +463,12 @@ impl Surface {
             .acquired_texture
             .take()
             .ok_or(SurfaceError::NothingToPresent)?;
-        forget_acquired_image(&mut present.acquired_image, &mut present.images);
 
         let mut exclusive_snatch_guard = device.snatchable_lock.write();
         let inner = texture
-            .inner
-            .snatch(&mut exclusive_snatch_guard)
-            .maybe_valid();
+            .state()
+            .ok()
+            .and_then(|state| state.inner.snatch(&mut exclusive_snatch_guard));
         drop(exclusive_snatch_guard);
 
         match inner {
@@ -563,9 +483,19 @@ impl Surface {
         Ok(())
     }
 
+    pub fn release(self: &Arc<Self>) -> Result<(), SurfaceError> {
+        #[cfg(feature = "trace")]
+        if let Some(present) = self.presentation.lock().as_ref() {
+            if let Some(ref mut trace) = *present.device.trace.lock() {
+                trace.add(Action::ReleaseSurfaceTexture(self.to_trace()));
+            }
+        }
+        self.release_inner()
+    }
+
     /// Like `discard`, drops the inner texture reference, but skips the
     /// HAL `discard_texture` call. Safe to call during unwinding
-    pub fn release(&self) -> Result<(), SurfaceError> {
+    pub(crate) fn release_inner(&self) -> Result<(), SurfaceError> {
         profiling::scope!("Surface::release");
 
         let mut presentation = self.presentation.lock();
@@ -581,101 +511,7 @@ impl Surface {
             .acquired_texture
             .take()
             .ok_or(SurfaceError::NothingToPresent)?;
-        forget_acquired_image(&mut present.acquired_image, &mut present.images);
 
         Ok(())
-    }
-}
-
-impl Global {
-    pub fn surface_get_current_texture(
-        &self,
-        surface_id: id::SurfaceId,
-        texture_id_in: Option<id::TextureId>,
-    ) -> Result<SurfaceOutput, SurfaceError> {
-        let surface = self.surfaces.get(surface_id);
-
-        let fid = self.hub.textures.prepare(texture_id_in);
-
-        let output = surface.get_current_texture()?;
-
-        #[cfg(feature = "trace")]
-        if let Some(present) = surface.presentation.lock().as_ref() {
-            if let Some(ref mut trace) = *present.device.trace.lock() {
-                if let Some(texture) = present.acquired_texture.as_ref() {
-                    trace.add(Action::GetSurfaceTexture {
-                        id: texture.to_trace(),
-                        parent: surface.to_trace(),
-                    });
-                }
-            }
-        }
-
-        let status = output.status;
-        let texture_id = output.texture.map(|texture| fid.assign(texture));
-
-        Ok(SurfaceOutput {
-            status,
-            texture: texture_id,
-            image: output.image,
-        })
-    }
-
-    /// Asks the surface to hand each presented swapchain image back as it
-    /// presented it, where the backend numbers images: an acquired image
-    /// presented since the surface was configured is then initialized and
-    /// holds its pixels, so a pass may load it and draw only what changed
-    /// (Cranpose fork). The platform must keep presented images' contents,
-    /// which Vulkan does not promise.
-    pub fn surface_keep_presented_images(&self, surface_id: id::SurfaceId, keep: bool) {
-        self.surfaces
-            .get(surface_id)
-            .keep_images
-            .store(keep, Ordering::Release);
-    }
-
-    /// Forgets what presented swapchain images of `surface_id` hold so the
-    /// next frame into each image draws whole (Cranpose fork).
-    pub fn surface_forget_presented_images(&self, surface_id: id::SurfaceId) {
-        self.surfaces.get(surface_id).forget_presented_images();
-    }
-
-    pub fn surface_present(&self, surface_id: id::SurfaceId) -> Result<Status, SurfaceError> {
-        let surface = self.surfaces.get(surface_id);
-
-        #[cfg(feature = "trace")]
-        if let Some(present) = surface.presentation.lock().as_ref() {
-            if let Some(ref mut trace) = *present.device.trace.lock() {
-                trace.add(Action::Present(surface.to_trace()));
-            }
-        }
-
-        surface.present()
-    }
-
-    pub fn surface_texture_discard(&self, surface_id: id::SurfaceId) -> Result<(), SurfaceError> {
-        let surface = self.surfaces.get(surface_id);
-
-        #[cfg(feature = "trace")]
-        if let Some(present) = surface.presentation.lock().as_ref() {
-            if let Some(ref mut trace) = *present.device.trace.lock() {
-                trace.add(Action::DiscardSurfaceTexture(surface.to_trace()));
-            }
-        }
-
-        surface.discard()
-    }
-
-    pub fn surface_texture_release(&self, surface_id: id::SurfaceId) -> Result<(), SurfaceError> {
-        let surface = self.surfaces.get(surface_id);
-
-        #[cfg(feature = "trace")]
-        if let Some(present) = surface.presentation.lock().as_ref() {
-            if let Some(ref mut trace) = *present.device.trace.lock() {
-                trace.add(Action::ReleaseSurfaceTexture(surface.to_trace()));
-            }
-        }
-
-        surface.release()
     }
 }

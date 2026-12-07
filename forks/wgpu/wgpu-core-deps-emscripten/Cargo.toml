@@ -11,22 +11,22 @@
 
 [package]
 edition = "2021"
-rust-version = "1.76"
-name = "cranpose-wgpu-core-deps-emscripten"
-version = "30.0.1"
-authors = ["gfx-rs developers"]
+rust-version = "1.87"
+name = "wgpu-core-deps-emscripten"
+version = "31.0.1"
 build = false
 autolib = false
 autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Cranpose's patched fork of wgpu-core-deps-emscripten 30.0.1 (forks/README.md in the Cranpose repository). Feature unification helper crate for the Emscripten platform"
-homepage = "https://github.com/samoylenkodmitry/Cranpose/tree/main/forks"
+description = "Feature unification helper crate for the Emscripten platform"
+homepage = "https://wgpu.rs/"
 readme = "README.md"
 keywords = ["graphics"]
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/samoylenkodmitry/Cranpose"
+repository = "https://github.com/gfx-rs/wgpu"
+resolver = "3"
 
 [features]
 gles = ["wgpu-hal/gles"]
@@ -36,9 +36,8 @@ name = "wgpu_core_deps_emscripten"
 path = "src/lib.rs"
 
 [target.'cfg(target_os = "emscripten")'.dependencies.wgpu-hal]
-package = "cranpose-wgpu-hal"
-path = "../wgpu-hal"
-version = "30.0.0"
+version = "31.0.0"
+default-features = true
 
 [lints.clippy]
 ref_as_ptr = "warn"

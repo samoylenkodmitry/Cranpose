@@ -1,34 +1,83 @@
 use alloc::{borrow::ToOwned as _, boxed::Box, string::String, sync::Arc, vec, vec::Vec};
-use core::{fmt, sync::atomic::AtomicBool};
+use core::{
+    fmt,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use hashbrown::HashMap;
 use thiserror::Error;
 
 use crate::{
     api_log, api_log_debug,
-    device::{queue::Queue, resource::Device, DeviceDescriptor, DeviceError},
-    global::Global,
-    id::{markers, AdapterId, DeviceId, QueueId, SurfaceId},
+    device::{
+        queue::Queue, resource::Device, DeviceDescriptor, DeviceError, UserClosures, WaitIdleError,
+    },
+    id::markers,
     limits::{self, check_limits, FailedLimit},
-    lock::{rank, Mutex},
-    present::Presentation,
+    lock::{rank, Mutex, MutexGuard},
+    present::{ConfigureSurfaceError, Presentation},
     resource::ResourceType,
     resource_log,
     timestamp_normalization::TimestampNormalizerInitError,
+    weak_vec::WeakVec,
     DOWNLEVEL_WARNING_MESSAGE,
 };
 
 use wgt::{Backend, Backends, InstanceFlags, PowerPreference};
 
-pub type RequestAdapterOptions = wgt::RequestAdapterOptions<SurfaceId>;
+#[derive(Debug)]
+pub(crate) struct InstanceDevices(Mutex<WeakVec<Device>>);
 
-#[test]
-fn downlevel_default_limits_less_than_default_limits() {
-    let res = check_limits(&wgt::Limits::downlevel_defaults(), &wgt::Limits::default());
-    assert!(
-        res.is_empty(),
-        "Downlevel limits are greater than default limits",
-    )
+impl Default for InstanceDevices {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl InstanceDevices {
+    pub(crate) fn new() -> Self {
+        Self(Mutex::new(rank::INSTANCE_DEVICES, WeakVec::new()))
+    }
+
+    pub(crate) fn push(&self, device: &Arc<Device>) {
+        self.0.lock().push(Arc::downgrade(device));
+    }
+
+    /// Poll all devices stored in this instance.
+    ///
+    /// If `force_wait` is true, block until all buffer mappings are done.
+    ///
+    /// Return `all_queue_empty` indicating whether there are more queue
+    /// submissions still in flight.
+    fn poll_all_devices(
+        &self,
+        force_wait: bool,
+        closure_list: &mut UserClosures,
+    ) -> Result<bool, WaitIdleError> {
+        let mut all_queue_empty = true;
+        {
+            let device_guard = self.0.lock();
+
+            for device in device_guard.iter().filter_map(|device| device.upgrade()) {
+                let poll_type = if force_wait {
+                    // TODO(#8286): Should expose timeout to poll_all.
+                    wgt::PollType::wait_indefinitely()
+                } else {
+                    wgt::PollType::Poll
+                };
+
+                let (closures, result) = device.poll_and_return_closures(poll_type);
+
+                let is_queue_empty = matches!(result, Ok(wgt::PollStatus::QueueEmpty));
+
+                all_queue_empty &= is_queue_empty;
+
+                closure_list.extend(closures);
+            }
+        }
+
+        Ok(all_queue_empty)
+    }
 }
 
 #[derive(Default)]
@@ -60,103 +109,46 @@ pub struct Instance {
     /// When used with `winit`, callers are expected to pass its `OwnedDisplayHandle` (created from
     /// the `EventLoop`) here.
     display: Option<Box<dyn wgt::WgpuHasDisplayHandle>>,
+
+    /// Keeps track of all devices created from this instance, so that they can be polled.
+    devices: InstanceDevices,
 }
 
 impl Instance {
     pub fn new(
         name: &str,
-        mut instance_desc: wgt::InstanceDescriptor,
+        instance_desc: wgt::InstanceDescriptor,
         telemetry: Option<hal::Telemetry>,
-    ) -> Self {
-        let mut this = Self {
-            _name: name.to_owned(),
-            instance_per_backend: Vec::new(),
-            requested_backends: instance_desc.backends,
-            supported_backends: Backends::empty(),
-            flags: instance_desc.flags,
-            // HACK: We must take ownership of the field here, without being able to pass it into
-            // try_add_hal(). Remove it from the mutable descriptor instead, while try_add_hal()
-            // borrows the handle from `this.display` instead.
-            display: instance_desc.display.take(),
-        };
+    ) -> Arc<Self> {
+        let mut this = InstanceBuilder::new(name, instance_desc, telemetry);
 
         #[cfg(all(vulkan, not(target_os = "netbsd")))]
-        this.try_add_hal(hal::api::Vulkan, &instance_desc, telemetry);
+        this.try_add_hal(hal::api::Vulkan);
         #[cfg(metal)]
-        this.try_add_hal(hal::api::Metal, &instance_desc, telemetry);
+        this.try_add_hal(hal::api::Metal);
         #[cfg(dx12)]
-        this.try_add_hal(hal::api::Dx12, &instance_desc, telemetry);
+        this.try_add_hal(hal::api::Dx12);
         #[cfg(gles)]
-        this.try_add_hal(hal::api::Gles, &instance_desc, telemetry);
+        this.try_add_hal(hal::api::Gles);
         #[cfg(feature = "noop")]
-        this.try_add_hal(hal::api::Noop, &instance_desc, telemetry);
+        this.try_add_hal(hal::api::Noop);
 
-        this
+        this.build()
     }
 
-    /// Helper for `Instance::new()`; attempts to add a single `wgpu-hal` backend to this instance.
-    fn try_add_hal<A: hal::Api>(
-        &mut self,
-        _: A,
-        instance_desc: &wgt::InstanceDescriptor,
-        telemetry: Option<hal::Telemetry>,
-    ) {
-        // Whether or not the backend was requested, and whether or not it succeeds,
-        // note that we *could* try it.
-        self.supported_backends |= A::VARIANT.into();
-
-        if !instance_desc.backends.contains(A::VARIANT.into()) {
-            log::trace!("Instance::new: backend {:?} not requested", A::VARIANT);
-            return;
-        }
-
-        // If this was Some, it was moved into self
-        assert!(instance_desc.display.is_none());
-
-        let hal_desc = hal::InstanceDescriptor {
-            name: "wgpu",
-            flags: self.flags,
-            memory_budget_thresholds: instance_desc.memory_budget_thresholds,
-            backend_options: instance_desc.backend_options.clone(),
-            telemetry,
-            // Pass a borrow, the core instance here keeps the owned handle alive already
-            // WARNING: Using self here, not instance_desc!
-            display: self.display.as_ref().map(|hdh| {
-                hdh.display_handle()
-                    .expect("Implementation did not provide a DisplayHandle")
-            }),
-        };
-
-        use hal::Instance as _;
-        // SAFETY: ???
-        match unsafe { A::Instance::init(&hal_desc) } {
-            Ok(instance) => {
-                log::debug!("Instance::new: created {:?} backend", A::VARIANT);
-                self.instance_per_backend
-                    .push((A::VARIANT, Box::new(instance)));
-            }
-            Err(err) => {
-                log::debug!(
-                    "Instance::new: failed to create {:?} backend: {:?}",
-                    A::VARIANT,
-                    err
-                );
-            }
-        }
-    }
-
-    pub(crate) fn from_hal_instance<A: hal::Api>(
+    pub fn from_hal_instance<A: hal::Api>(
         name: String,
         hal_instance: <A as hal::Api>::Instance,
-    ) -> Self {
-        Self {
+    ) -> Arc<Self> {
+        Arc::new(Self {
             _name: name,
             instance_per_backend: vec![(A::VARIANT, Box::new(hal_instance))],
             requested_backends: A::VARIANT.into(),
             supported_backends: A::VARIANT.into(),
             flags: InstanceFlags::default(),
             display: None, // TODO: Extract display from HAL instance if available?
-        }
+            devices: InstanceDevices::new(),
+        })
     }
 
     pub fn raw(&self, backend: Backend) -> Option<&dyn hal::DynInstance> {
@@ -194,12 +186,12 @@ impl Instance {
     /// - `display_handle` must be a valid object to create a surface upon,
     ///   falls back to the instance display handle otherwise.
     /// - `window_handle` must remain valid as long as the returned
-    ///   [`SurfaceId`] is being used.
+    ///   [`Surface`] is being used.
     pub unsafe fn create_surface(
         &self,
         display_handle: Option<raw_window_handle::RawDisplayHandle>,
         window_handle: raw_window_handle::RawWindowHandle,
-    ) -> Result<Surface, CreateSurfaceError> {
+    ) -> Result<Arc<Surface>, CreateSurfaceError> {
         profiling::scope!("Instance::create_surface");
 
         let instance_display_handle = self.display.as_ref().map(|d| {
@@ -245,11 +237,10 @@ impl Instance {
                 errors,
             ))
         } else {
-            let surface = Surface {
+            let surface = Arc::new(Surface {
                 presentation: Mutex::new(rank::SURFACE_PRESENTATION, None),
-                keep_images: AtomicBool::new(false),
                 surface_per_backend,
-            };
+            });
 
             Ok(surface)
         }
@@ -276,7 +267,7 @@ impl Instance {
         width: u32,
         height: u32,
         refresh_rate: u32,
-    ) -> Result<Surface, CreateSurfaceError> {
+    ) -> Result<Arc<Surface>, CreateSurfaceError> {
         profiling::scope!("Instance::create_surface_from_drm");
 
         let mut errors = HashMap::default();
@@ -313,11 +304,10 @@ impl Instance {
                 errors,
             ))
         } else {
-            let surface = Surface {
+            let surface = Arc::new(Surface {
                 presentation: Mutex::new(rank::SURFACE_PRESENTATION, None),
-                keep_images: AtomicBool::new(false),
                 surface_per_backend,
-            };
+            });
 
             Ok(surface)
         }
@@ -330,7 +320,7 @@ impl Instance {
     pub unsafe fn create_surface_metal(
         &self,
         layer: *mut core::ffi::c_void,
-    ) -> Result<Surface, CreateSurfaceError> {
+    ) -> Result<Arc<Surface>, CreateSurfaceError> {
         profiling::scope!("Instance::create_surface_metal");
 
         let instance = unsafe { self.as_hal::<hal::api::Metal>() }
@@ -352,11 +342,10 @@ impl Instance {
         let raw_surface: Box<dyn hal::DynSurface> =
             Box::new(instance.create_surface_from_layer(layer));
 
-        let surface = Surface {
+        let surface = Arc::new(Surface {
             presentation: Mutex::new(rank::SURFACE_PRESENTATION, None),
-            keep_images: AtomicBool::new(false),
             surface_per_backend: core::iter::once((Backend::Metal, raw_surface)).collect(),
-        };
+        });
 
         Ok(surface)
     }
@@ -365,16 +354,15 @@ impl Instance {
     fn create_surface_dx12(
         &self,
         create_surface_func: impl FnOnce(&hal::dx12::Instance) -> hal::dx12::Surface,
-    ) -> Result<Surface, CreateSurfaceError> {
+    ) -> Result<Arc<Surface>, CreateSurfaceError> {
         let instance = unsafe { self.as_hal::<hal::api::Dx12>() }
             .ok_or(CreateSurfaceError::BackendNotEnabled(Backend::Dx12))?;
         let surface: Box<dyn hal::DynSurface> = Box::new(create_surface_func(instance));
 
-        let surface = Surface {
+        let surface = Arc::new(Surface {
             presentation: Mutex::new(rank::SURFACE_PRESENTATION, None),
-            keep_images: AtomicBool::new(false),
             surface_per_backend: core::iter::once((Backend::Dx12, surface)).collect(),
-        };
+        });
 
         Ok(surface)
     }
@@ -386,7 +374,7 @@ impl Instance {
     pub unsafe fn create_surface_from_visual(
         &self,
         visual: *mut core::ffi::c_void,
-    ) -> Result<Surface, CreateSurfaceError> {
+    ) -> Result<Arc<Surface>, CreateSurfaceError> {
         profiling::scope!("Instance::instance_create_surface_from_visual");
         self.create_surface_dx12(|inst| unsafe { inst.create_surface_from_visual(visual) })
     }
@@ -398,7 +386,7 @@ impl Instance {
     pub unsafe fn create_surface_from_surface_handle(
         &self,
         surface_handle: *mut core::ffi::c_void,
-    ) -> Result<Surface, CreateSurfaceError> {
+    ) -> Result<Arc<Surface>, CreateSurfaceError> {
         profiling::scope!("Instance::instance_create_surface_from_surface_handle");
         self.create_surface_dx12(|inst| unsafe {
             inst.create_surface_from_surface_handle(surface_handle)
@@ -412,7 +400,7 @@ impl Instance {
     pub unsafe fn create_surface_from_swap_chain_panel(
         &self,
         swap_chain_panel: *mut core::ffi::c_void,
-    ) -> Result<Surface, CreateSurfaceError> {
+    ) -> Result<Arc<Surface>, CreateSurfaceError> {
         profiling::scope!("Instance::instance_create_surface_from_swap_chain_panel");
         self.create_surface_dx12(|inst| unsafe {
             inst.create_surface_from_swap_chain_panel(swap_chain_panel)
@@ -424,71 +412,38 @@ impl Instance {
             self.flags,
             &raw.info,
             &raw.capabilities.limits,
-            &raw.capabilities.downlevel,
+            raw.features,
         )
     }
 
     pub fn enumerate_adapters(
-        &self,
+        self: &Arc<Self>,
         backends: Backends,
         apply_limit_buckets: bool,
-    ) -> Vec<Adapter> {
+    ) -> Vec<Arc<Adapter>> {
         profiling::scope!("Instance::enumerate_adapters");
         api_log!("Instance::enumerate_adapters");
 
-        let mut adapters = Vec::new();
-        for (_backend, instance) in self
-            .instance_per_backend
-            .iter()
-            .filter(|(backend, _)| backends.contains(Backends::from(*backend)))
-        {
-            // NOTE: We might be using `profiling` without any features. The empty backend of this
-            // macro emits no code, so unused code linting changes depending on the backend.
-            profiling::scope!("enumerating", &*alloc::format!("{_backend:?}"));
-
-            let hal_adapters = unsafe { instance.enumerate_adapters(None) };
-
-            adapters.extend(
-                hal_adapters
-                    .into_iter()
-                    .map(|mut raw| {
-                        self.adjust_limits_for_indirect_validation(&mut raw.capabilities.limits);
-                        raw
-                    })
-                    .map(|mut raw| {
-                        filter_features_and_limits(
-                            self.flags,
-                            &mut raw.features,
-                            &mut raw.capabilities.limits,
-                        );
-                        raw
-                    })
-                    .filter(|raw| self.adapter_allowed(raw))
-                    .filter_map(|raw| {
-                        if apply_limit_buckets {
-                            limits::apply_limit_buckets(raw)
-                        } else {
-                            Some(raw)
-                        }
-                    })
-                    .map(|raw| {
-                        let adapter = Adapter::new(raw);
-                        api_log_debug!("Adapter {:?}", adapter.raw.info);
-                        adapter
-                    }),
-            );
-        }
-        adapters
+        self.request_adapters(
+            &wgt::RequestAdapterOptions {
+                power_preference: PowerPreference::None,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+                apply_limit_buckets,
+            },
+            backends,
+        )
+        .unwrap_or_default()
     }
 
-    pub fn request_adapter(
-        &self,
+    /// Returns a list of adapters that match the given request options and are compatible with the specified backends.
+    ///
+    /// On success at least one compatible adapter will be returned in the resulting vector.
+    pub fn request_adapters(
+        self: &Arc<Self>,
         desc: &wgt::RequestAdapterOptions<&Surface>,
         backends: Backends,
-    ) -> Result<Adapter, wgt::RequestAdapterError> {
-        profiling::scope!("Instance::request_adapter");
-        api_log!("Instance::request_adapter");
-
+    ) -> Result<Vec<Arc<Adapter>>, wgt::RequestAdapterError> {
         let mut adapters = Vec::new();
         let mut incompatible_surface_backends = Backends::empty();
         let mut no_fallback_backends = Backends::empty();
@@ -499,6 +454,8 @@ impl Instance {
             .iter()
             .filter(|&&(backend, _)| backends.contains(Backends::from(backend)))
         {
+            profiling::scope!("enumerating", &*alloc::format!("{backend:?}"));
+
             let compatible_hal_surface = desc
                 .compatible_surface
                 .and_then(|surface| surface.raw(backend));
@@ -610,21 +567,6 @@ impl Instance {
         // Shine some light on its decision in debug log.
         if adapters.is_empty() {
             log::debug!("Request adapter didn't find compatible adapters.");
-        } else {
-            log::debug!(
-                "Found {} compatible adapters. Sorted by preference:",
-                adapters.len()
-            );
-            for adapter in &adapters {
-                log::debug!("* {:?}", adapter.info);
-            }
-        }
-
-        if let Some(adapter) = adapters.into_iter().next() {
-            api_log_debug!("Request adapter result {:?}", adapter.info);
-            let adapter = Adapter::new(adapter);
-            Ok(adapter)
-        } else {
             Err(wgt::RequestAdapterError::NotFound {
                 supported_backends: self.supported_backends,
                 requested_backends: self.requested_backends,
@@ -633,7 +575,38 @@ impl Instance {
                 no_adapter_backends,
                 incompatible_surface_backends,
             })
+        } else {
+            log::debug!(
+                "Found {} compatible adapters. Sorted by preference:",
+                adapters.len()
+            );
+            for adapter in &adapters {
+                log::debug!("* {:?}", adapter.info);
+            }
+            Ok(adapters
+                .into_iter()
+                .map(|adapter| Adapter::new(adapter, self.clone()))
+                .collect::<Vec<_>>())
         }
+    }
+
+    pub fn request_adapter(
+        self: &Arc<Self>,
+        desc: &wgt::RequestAdapterOptions<&Surface>,
+        backends: Backends,
+    ) -> Result<Arc<Adapter>, wgt::RequestAdapterError> {
+        profiling::scope!("Instance::request_adapter");
+        api_log!("Instance::request_adapter");
+
+        let adapter = self
+            .request_adapters(desc, backends)?
+            .into_iter()
+            .next()
+            .expect(
+                "request_adapters should always return at least one compatible adapter on success",
+            );
+        api_log_debug!("Request adapter result {:?}", adapter.get_info());
+        Ok(adapter)
     }
 
     /// This is similar to wgpu-hal's `adjust_raw_limits` but tailored to
@@ -657,13 +630,143 @@ impl Instance {
             .map(|&(backend, _)| Backends::from(backend))
             .collect()
     }
+
+    /// Create an adapter from a HAL adapter.
+    ///
+    /// The HAL adapter may be obtained e.g. by calling `enumerate_adapters` on
+    /// the HAL directly.
+    ///
+    /// If [limit bucketing][lt] is desired, [`crate::limits::apply_limit_buckets`]
+    /// should be called with the HAL adapter before calling this function.
+    ///
+    /// # Safety
+    ///
+    /// `hal_adapter` must be created from this global internal instance handle.
+    ///
+    /// [lt]: crate::limits#Limit-bucketing
+    pub unsafe fn create_adapter_from_hal(
+        self: &Arc<Self>,
+        hal_adapter: hal::DynExposedAdapter,
+    ) -> Arc<Adapter> {
+        profiling::scope!("Instance::create_adapter_from_hal");
+
+        let adapter = Adapter::new(hal_adapter, self.clone());
+
+        resource_log!("Created Adapter {:?}", Arc::as_ptr(&adapter));
+        adapter
+    }
+
+    /// Poll all devices on all backends.
+    ///
+    /// This is the implementation of `wgpu::Instance::poll_all`.
+    ///
+    /// Return `all_queue_empty` indicating whether there are more queue
+    /// submissions still in flight.
+    pub fn poll_all_devices(&self, force_wait: bool) -> Result<bool, WaitIdleError> {
+        api_log!("poll_all_devices");
+        let mut closures = UserClosures::default();
+        let all_queue_empty = self.devices.poll_all_devices(force_wait, &mut closures)?;
+
+        closures.fire();
+
+        Ok(all_queue_empty)
+    }
+}
+
+pub struct InstanceBuilder {
+    instance: Instance,
+    instance_desc: wgt::InstanceDescriptor,
+    telemetry: Option<hal::Telemetry>,
+}
+
+impl InstanceBuilder {
+    pub fn new(
+        name: &str,
+        mut desc: wgt::InstanceDescriptor,
+        telemetry: Option<hal::Telemetry>,
+    ) -> Self {
+        Self {
+            instance: Instance {
+                _name: name.to_owned(),
+                instance_per_backend: Vec::new(),
+                requested_backends: desc.backends,
+                supported_backends: Backends::empty(),
+                flags: desc.flags,
+                // HACK: We must take ownership of the field here, without being able to pass it into
+                // try_add_hal(). Remove it from the mutable descriptor instead, while try_add_hal()
+                // borrows the handle from `this.display` instead.
+                display: desc.display.take(),
+                devices: InstanceDevices::new(),
+            },
+            instance_desc: desc,
+            telemetry,
+        }
+    }
+
+    pub fn try_add_hal<A: hal::Api>(&mut self, api: A) {
+        use hal::Instance as _;
+        self.try_add_custom_hal(api, |hal_desc| unsafe { A::Instance::init(hal_desc) });
+    }
+
+    pub fn try_add_custom_hal<A: hal::Api>(
+        &mut self,
+        _: A,
+        f: impl FnOnce(&hal::InstanceDescriptor) -> Result<A::Instance, hal::InstanceError>,
+    ) {
+        if self.instance.supported_backends.contains(A::VARIANT.into()) {
+            return;
+        }
+
+        // Whether or not the backend was requested, and whether or not it succeeds,
+        // note that we *could* try it.
+        self.instance.supported_backends |= A::VARIANT.into();
+
+        if !self.instance_desc.backends.contains(A::VARIANT.into()) {
+            log::trace!("Instance::new: backend {:?} not requested", A::VARIANT);
+            return;
+        }
+
+        // If this was Some, it was moved into self
+        assert!(self.instance_desc.display.is_none());
+
+        let hal_desc = hal::InstanceDescriptor {
+            name: "wgpu",
+            flags: self.instance.flags,
+            memory_budget_thresholds: self.instance_desc.memory_budget_thresholds,
+            backend_options: self.instance_desc.backend_options.clone(),
+            telemetry: self.telemetry,
+            // Pass a borrow, the core instance here keeps the owned handle alive already
+            // WARNING: Using self here, not instance_desc!
+            display: self.instance.display.as_ref().map(|hdh| {
+                hdh.display_handle()
+                    .expect("Implementation did not provide a DisplayHandle")
+            }),
+        };
+
+        match f(&hal_desc) {
+            Ok(instance) => {
+                log::debug!("Instance::new: created {:?} backend", A::VARIANT);
+                self.instance
+                    .instance_per_backend
+                    .push((A::VARIANT, Box::new(instance)));
+            }
+            Err(err) => {
+                log::debug!(
+                    "Instance::new: failed to create {:?} backend: {:?}",
+                    A::VARIANT,
+                    err
+                );
+            }
+        }
+    }
+
+    pub fn build(self) -> Arc<Instance> {
+        Arc::new(self.instance)
+    }
 }
 
 pub struct Surface {
     pub(crate) presentation: Mutex<Option<Presentation>>,
-    /// Whether an image acquired again holds what it presented, where the
-    /// backend keeps it (Cranpose fork; see `Global::surface_keep_presented_images`).
-    pub(crate) keep_images: AtomicBool,
     pub surface_per_backend: HashMap<Backend, Box<dyn hal::DynSurface>>,
 }
 
@@ -676,6 +779,44 @@ impl crate::storage::StorageItem for Surface {
 
 impl Surface {
     pub fn get_capabilities(
+        &self,
+        adapter: &Adapter,
+    ) -> Result<wgt::SurfaceCapabilities, GetSurfaceSupportError> {
+        profiling::scope!("Surface::get_capabilities");
+        let mut hal_caps = self.get_hal_capabilities(adapter)?;
+
+        hal_caps
+            .formats
+            .sort_by_key(|fc| !fc.format.has_srgb_suffix());
+
+        let usages = crate::conv::map_texture_usage_from_hal(hal_caps.usage);
+
+        // `SurfaceCapabilities::formats` lists only the formats a
+        // color-space-unaware application can configure via
+        // `SurfaceColorSpace::Auto`, i.e. those for which `Auto` resolves to a
+        // concrete color space. (The full `format_capabilities` still reports
+        // every color space, including HDR ones, for explicit opt-in.)
+        Ok(wgt::SurfaceCapabilities {
+            formats: hal_caps
+                .formats
+                .iter()
+                .filter(|fc| {
+                    crate::device::surface_config::resolve_auto_color_space(
+                        fc.format,
+                        fc.color_spaces,
+                    )
+                    .is_some()
+                })
+                .map(|fc| fc.format)
+                .collect(),
+            format_capabilities: hal_caps.formats,
+            present_modes: hal_caps.present_modes,
+            alpha_modes: hal_caps.composite_alpha_modes,
+            usages,
+        })
+    }
+
+    pub fn get_hal_capabilities(
         &self,
         adapter: &Adapter,
     ) -> Result<hal::SurfaceCapabilities, GetSurfaceSupportError> {
@@ -702,6 +843,7 @@ impl Surface {
     /// Falls back to [`wgt::DisplayHdrInfo::default`] (all fields `None`) when the
     /// surface is not on `adapter`'s backend or the backend reports nothing.
     pub fn display_hdr_info(&self, adapter: &Adapter) -> wgt::DisplayHdrInfo {
+        profiling::scope!("Surface::display_hdr_info");
         self.display_hdr_info_with_raw(&adapter.raw)
     }
 
@@ -722,27 +864,248 @@ impl Surface {
             .get(&backend)
             .map(|surface| surface.as_ref())
     }
+
+    /// Takes the current configuration, destroys its acquired texture and waits
+    /// for all work on its device to finish.
+    ///
+    /// Returns the device the surface was configured for. The raw surface is
+    /// still configured, so the caller must unconfigure it next.
+    fn take_presentation<'a>(
+        &self,
+        presentation: &mut MutexGuard<'a, Option<Presentation>>,
+    ) -> (Option<Arc<Device>>, UserClosures) {
+        let mut result = UserClosures::default();
+        let mut device = None;
+        if let Some(mut present) = presentation.take() {
+            if let Some(texture) = present.acquired_texture.take() {
+                texture.destroy();
+            }
+
+            let user_callbacks;
+            {
+                // Wait for all work that uses the surface texture to finish
+                let snatch_guard = present.device.snatchable_lock.read();
+
+                let result;
+                (user_callbacks, result) = present
+                    .device
+                    .maintain(wgt::PollType::wait_indefinitely(), snatch_guard);
+                match result {
+                    Ok(_) => {}
+                    Err(WaitIdleError::Device(_)) => {
+                        // we can ignore device lost errors here, since we are just cleaning up
+                    }
+                    Err(WaitIdleError::Timeout) if cfg!(target_family = "wasm") => {
+                        // On wasm, you cannot actually successfully wait for the surface.
+                        // However WebGL does not actually require you do this, so ignoring
+                        // the failure is totally fine. See https://github.com/gfx-rs/wgpu/issues/7363
+                    }
+                    Err(WaitIdleError::Timeout) => {
+                        unreachable!("wait_indefinitely() should never timeout")
+                    }
+                    Err(WaitIdleError::WrongSubmissionIndex(_, _)) => {
+                        unreachable!("no submission index was provided")
+                    }
+                }
+            }
+            result.extend(user_callbacks);
+            device = Some(present.device);
+        }
+        (device, result)
+    }
+
+    /// Unconfigures the raw surface from `device`.
+    ///
+    /// # Safety
+    ///
+    /// `device` must have been returned by [`Self::take_presentation`], and the
+    /// surface must not have been configured since.
+    unsafe fn unconfigure_raw(&self, device: &Device) {
+        if let Some(surface) = self.raw(device.backend()) {
+            let _command_indices = device.command_indices.write();
+            unsafe { surface.unconfigure(device.raw()) };
+        }
+    }
+
+    fn unconfigure_inner<'a>(
+        &self,
+        presentation: &mut MutexGuard<'a, Option<Presentation>>,
+    ) -> UserClosures {
+        let (device, user_callbacks) = self.take_presentation(presentation);
+        if let Some(device) = device {
+            unsafe { self.unconfigure_raw(&device) };
+        }
+        user_callbacks
+    }
+
+    pub fn unconfigure(self: &Arc<Self>) {
+        profiling::scope!("Surface::unconfigure");
+        let user_callbacks;
+        {
+            let mut presentation = self.presentation.lock();
+            user_callbacks = self.unconfigure_inner(&mut presentation);
+        }
+        user_callbacks.fire();
+    }
+
+    pub fn configure(
+        self: &Arc<Self>,
+        device: &Arc<Device>,
+        config: &wgt::SurfaceConfiguration<Vec<wgt::TextureFormat>>,
+    ) -> Result<(), ConfigureSurfaceError> {
+        use ConfigureSurfaceError as E;
+        profiling::scope!("Surface::configure");
+
+        #[cfg(feature = "trace")]
+        if let Some(ref mut trace) = *device.trace.lock() {
+            use crate::device::trace::{Action, IntoTrace};
+
+            trace.add(Action::ConfigureSurface(self.to_trace(), config.clone()));
+        }
+
+        log::debug!("configuring surface with {config:?}");
+
+        let caps = self
+            .get_hal_capabilities(&device.adapter)
+            .map_err(|_| E::UnsupportedQueueFamily)?;
+
+        let mut hal_view_formats = Vec::new();
+        for format in config.view_formats.iter() {
+            if *format == config.format {
+                continue;
+            }
+            if !caps.formats.iter().any(|fc| fc.format == config.format) {
+                return Err(E::UnsupportedFormat {
+                    requested: config.format,
+                    available: caps.texture_formats().collect(),
+                });
+            }
+            if config.format.remove_srgb_suffix() != format.remove_srgb_suffix() {
+                return Err(E::InvalidViewFormat(*format, config.format));
+            }
+            hal_view_formats.push(*format);
+        }
+
+        if !hal_view_formats.is_empty() {
+            device.require_downlevel_flags(wgt::DownlevelFlags::SURFACE_VIEW_FORMATS)?;
+        }
+
+        let maximum_frame_latency = config.desired_maximum_frame_latency.clamp(
+            *caps.maximum_frame_latency.start(),
+            *caps.maximum_frame_latency.end(),
+        );
+        let mut hal_config = hal::SurfaceConfiguration {
+            maximum_frame_latency,
+            present_mode: config.present_mode,
+            composite_alpha_mode: config.alpha_mode,
+            format: config.format,
+            color_space: config.color_space,
+            extent: wgt::Extent3d {
+                width: config.width,
+                height: config.height,
+                depth_or_array_layers: 1,
+            },
+            usage: crate::conv::map_texture_usage(
+                config.usage,
+                hal::FormatAspects::COLOR,
+                wgt::TextureFormatFeatureFlags::STORAGE_READ_ONLY
+                    | wgt::TextureFormatFeatureFlags::STORAGE_WRITE_ONLY
+                    | wgt::TextureFormatFeatureFlags::STORAGE_READ_WRITE,
+            ),
+            view_formats: hal_view_formats,
+        };
+
+        crate::device::surface_config::validate_surface_configuration(
+            &mut hal_config,
+            &caps,
+            device.limits.max_texture_dimension_2d,
+        )?;
+
+        device.check_is_valid()?;
+
+        let user_callbacks;
+        let result = {
+            // we keep presentation locked for the entire duration of the configure call,
+            // so that no change can happen in the middle of it.
+            let mut presentation = self.presentation.lock();
+
+            let previous_device;
+            (previous_device, user_callbacks) = self.take_presentation(&mut presentation);
+
+            let surface_raw = self.raw(device.backend()).unwrap();
+            // `command_indices` serializes these calls with other queue
+            // operations. For the same device, hold it across both calls.
+            let result = {
+                let same_device = match previous_device {
+                    Some(previous_device) if Arc::ptr_eq(&previous_device, device) => true,
+                    Some(previous_device) => {
+                        unsafe { self.unconfigure_raw(&previous_device) };
+                        false
+                    }
+                    None => false,
+                };
+                let _command_indices = device.command_indices.write();
+                if same_device {
+                    unsafe { surface_raw.unconfigure(device.raw()) };
+                }
+                unsafe { surface_raw.configure(device.raw(), &hal_config) }
+            };
+            match result {
+                Ok(()) => {
+                    *presentation = Some(Presentation {
+                        device: Arc::clone(device),
+                        config: config.clone(),
+                        acquired_texture: None,
+                    });
+                    Ok(())
+                }
+                Err(error) => Err(match error {
+                    hal::SurfaceError::Outdated
+                    | hal::SurfaceError::Lost
+                    | hal::SurfaceError::Occluded
+                    | hal::SurfaceError::Timeout => E::InvalidSurface,
+                    hal::SurfaceError::Device(error) => E::Device(device.handle_hal_error(error)),
+                    hal::SurfaceError::Other(message) => {
+                        log::error!("surface configuration failed: {message}");
+                        E::InvalidSurface
+                    }
+                }),
+            }
+        };
+        user_callbacks.fire();
+
+        result
+    }
 }
 
 impl Drop for Surface {
+    #[allow(trivial_casts)]
     fn drop(&mut self) {
-        if let Some(present) = self.presentation.lock().take() {
-            for (&backend, surface) in &self.surface_per_backend {
-                if backend == present.device.backend() {
-                    unsafe { surface.unconfigure(present.device.raw()) };
-                }
-            }
+        profiling::scope!("Surface::drop");
+
+        api_log!("Surface::drop {:?}", self as *const _);
+        let user_closures;
+        {
+            let mut presentation = self.presentation.lock();
+            user_closures = self.unconfigure_inner(&mut presentation);
         }
+        user_closures.fire();
     }
 }
 
 pub struct Adapter {
     pub(crate) raw: hal::DynExposedAdapter,
+    pub(crate) instance: Arc<Instance>,
+    consumed: AtomicBool,
 }
 
 impl Adapter {
-    pub fn new(raw: hal::DynExposedAdapter) -> Self {
-        Self { raw }
+    pub(crate) fn new(raw: hal::DynExposedAdapter, instance: Arc<Instance>) -> Arc<Self> {
+        Arc::new(Self {
+            raw,
+            instance,
+            consumed: AtomicBool::new(false),
+        })
     }
 
     /// Returns the backend this adapter is using.
@@ -755,7 +1118,7 @@ impl Adapter {
         //
         // This could occur if the user is running their app on Wayland but Vulkan does not support
         // VK_KHR_wayland_surface.
-        surface.get_capabilities(self).is_ok()
+        surface.get_hal_capabilities(self).is_ok()
     }
 
     pub fn get_info(&self) -> wgt::AdapterInfo {
@@ -782,13 +1145,26 @@ impl Adapter {
         self.raw.capabilities.cooperative_matrix_properties.clone()
     }
 
+    pub fn ray_tracing_invocation_reorder_mode(&self) -> wgt::RayTracingInvocationReorderMode {
+        self.raw.capabilities.ray_tracing_invocation_reorder_mode
+    }
+
     pub fn get_texture_format_features(
         &self,
         format: wgt::TextureFormat,
     ) -> wgt::TextureFormatFeatures {
         use hal::TextureFormatCapabilities as Tfc;
 
-        let caps = unsafe { self.raw.adapter.texture_format_capabilities(format) };
+        let mut caps = unsafe { self.raw.adapter.texture_format_capabilities(format) };
+
+        // Storage bindings of multi-planar textures are not supported.
+        if format.is_multi_planar_format() {
+            caps -= Tfc::STORAGE_READ_ONLY
+                | Tfc::STORAGE_WRITE_ONLY
+                | Tfc::STORAGE_READ_WRITE
+                | Tfc::STORAGE_ATOMIC;
+        }
+
         let mut allowed_usages = wgt::TextureUsages::empty();
 
         allowed_usages.set(wgt::TextureUsages::COPY_SRC, caps.contains(Tfc::COPY_SRC));
@@ -872,34 +1248,95 @@ impl Adapter {
         }
     }
 
-    fn create_device_and_queue_from_hal(
+    /// # Safety
+    ///
+    /// - `hal_device` must be created from this adapter.
+    /// - `desc` must be a subset of `hal_device` features and limits.
+    pub unsafe fn create_device_and_queue_from_hal(
         self: &Arc<Self>,
         hal_device: hal::DynOpenDevice,
         desc: &DeviceDescriptor,
-        instance_flags: InstanceFlags,
     ) -> Result<(Arc<Device>, Arc<Queue>), RequestDeviceError> {
-        api_log!("Adapter::create_device");
+        profiling::scope!("Adapter::create_device_and_queue_from_hal");
+        api_log!("Adapter::create_device_and_queue_from_hal");
 
-        let device = Device::new(hal_device.device, self, desc, instance_flags)?;
+        if self
+            .instance
+            .flags
+            .contains(InstanceFlags::STRICT_WEBGPU_COMPLIANCE)
+            && self.consumed.load(Ordering::SeqCst)
+        {
+            return Err(RequestDeviceError::AdapterConsumed);
+        }
+
+        let default_queue_desc = desc.default_queue.clone();
+
+        let device = Device::new(hal_device.device, self, desc, self.instance.flags)?;
         let device = Arc::new(device);
 
-        let queue = Queue::new(device.clone(), hal_device.queue, instance_flags)?;
+        let queue = Queue::new(
+            device.clone(),
+            hal_device.queue,
+            default_queue_desc,
+            self.instance.flags,
+        )?;
         let queue = Arc::new(queue);
 
         device.set_queue(&queue);
         device.late_init_resources_with_queue()?;
 
+        resource_log!("Created Device {:?}", Arc::as_ptr(&device));
+        resource_log!("Created Queue {:?}", Arc::as_ptr(&queue));
+
+        self.instance.devices.push(&device);
+
+        self.consumed.store(true, Ordering::SeqCst);
+
         Ok((device, queue))
     }
 
-    pub fn create_device_and_queue(
-        self: &Arc<Self>,
-        desc: &DeviceDescriptor,
-        instance_flags: InstanceFlags,
-    ) -> Result<(Arc<Device>, Arc<Queue>), RequestDeviceError> {
-        let mut desc = desc.clone();
+    /// Implements the part of <https://gpuweb.github.io/gpuweb/#a-new-device>
+    /// for applying the [default feature level](https://gpuweb.github.io/gpuweb/#feature-level-string)
+    /// to the requested features and limits of a device descriptor.
+    fn apply_default_feature_level(&self, features: &mut wgt::Features, limits: &mut wgt::Limits) {
+        if self
+            .raw
+            .features
+            .contains(wgt::Features::CORE_FEATURES_AND_LIMITS)
+        {
+            *features |= wgt::Features::CORE_FEATURES_AND_LIMITS;
+            // Apply default limits if strict WebGPU compliance is enabled.
+            // Sometimes it is useful to have lower limits than the default ones for testing.
+            if self
+                .instance
+                .flags
+                .contains(InstanceFlags::STRICT_WEBGPU_COMPLIANCE)
+            {
+                let mut default_limits = wgt::Limits::defaults();
+                default_limits.zero_native_only();
+                *limits = default_limits.or_better_values_from(limits);
+            }
+        } else {
+            // here we should apply compatibility mode default limits
+            // but we do not implement compatibility yet: https://github.com/gfx-rs/wgpu/issues/8124
+        }
+    }
+
+    /// Validate a device descriptor.
+    ///
+    /// This validates the provided device descriptor as if it were passed to
+    /// [`Self::request_device`]. If [`InstanceFlags::STRICT_WEBGPU_COMPLIANCE`] is active,
+    /// the requested extensions in the descriptor will be filtered to remove `wgpu`
+    /// extensions, except for those that are included in [`limits::EXEMPT_FEATURES`].
+    ///
+    /// This may be useful when it is necessary to obtain the device itself from a raw hal
+    /// API, but the rest of the `request_device` validation is still desired.
+    pub fn validate_device_descriptor(
+        &self,
+        desc: &mut DeviceDescriptor,
+    ) -> Result<(), RequestDeviceError> {
         filter_features_and_limits(
-            instance_flags,
+            self.instance.flags,
             &mut desc.required_features,
             &mut desc.required_limits,
         );
@@ -948,6 +1385,23 @@ impl Adapter {
             return Err(RequestDeviceError::LimitsExceeded(failed));
         }
 
+        self.apply_default_feature_level(&mut desc.required_features, &mut desc.required_limits);
+
+        normalize_max_resource_per_shader_stage_limits(&mut desc.required_limits);
+
+        Ok(())
+    }
+
+    pub fn request_device(
+        self: &Arc<Self>,
+        desc: &DeviceDescriptor,
+    ) -> Result<(Arc<Device>, Arc<Queue>), RequestDeviceError> {
+        profiling::scope!("Adapter::request_device");
+        api_log!("Adapter::request_device");
+
+        let mut desc = desc.clone();
+        self.validate_device_descriptor(&mut desc)?;
+
         let open = unsafe {
             self.raw.adapter.open(
                 desc.required_features,
@@ -957,7 +1411,15 @@ impl Adapter {
         }
         .map_err(DeviceError::from_hal)?;
 
-        self.create_device_and_queue_from_hal(open, &desc, instance_flags)
+        unsafe { self.create_device_and_queue_from_hal(open, &desc) }
+    }
+}
+
+impl Drop for Adapter {
+    #[allow(trivial_casts)]
+    fn drop(&mut self) {
+        profiling::scope!("Adapter::drop");
+        api_log!("Adapter::drop {:?}", self as *const _);
     }
 }
 
@@ -989,6 +1451,8 @@ pub enum RequestDeviceError {
         "Some experimental features, {0}, were requested, but experimental features are not enabled"
     )]
     ExperimentalFeaturesNotEnabled(wgt::Features),
+    #[error("The adapter has already been consumed.")]
+    AdapterConsumed,
 }
 
 #[derive(Clone, Debug, Error)]
@@ -1009,315 +1473,6 @@ pub enum CreateSurfaceError {
     MissingDisplayHandle,
 }
 
-impl Global {
-    /// Creates a new surface targeting the given display/window handles.
-    ///
-    /// Internally attempts to create hal surfaces for all enabled backends.
-    ///
-    /// Fails only if creation for surfaces for all enabled backends fails in which case
-    /// the error for each enabled backend is listed.
-    /// Vice versa, if creation for any backend succeeds, success is returned.
-    /// Surface creation errors are logged to the debug log in any case.
-    ///
-    /// id_in:
-    /// - If `Some`, the id to assign to the surface. A new one will be generated otherwise.
-    ///
-    /// # Safety
-    ///
-    /// - `display_handle` must be a valid object to create a surface upon,
-    ///   falls back to the instance display handle otherwise.
-    /// - `window_handle` must remain valid as long as the returned
-    ///   [`SurfaceId`] is being used.
-    pub unsafe fn instance_create_surface(
-        &self,
-        display_handle: Option<raw_window_handle::RawDisplayHandle>,
-        window_handle: raw_window_handle::RawWindowHandle,
-        id_in: Option<SurfaceId>,
-    ) -> Result<SurfaceId, CreateSurfaceError> {
-        let surface = unsafe { self.instance.create_surface(display_handle, window_handle) }?;
-        let id = self.surfaces.prepare(id_in).assign(Arc::new(surface));
-        Ok(id)
-    }
-
-    /// Creates a new surface from the given drm configuration.
-    ///
-    /// # Safety
-    ///
-    /// - All parameters must point to valid DRM values.
-    ///
-    /// # Platform Support
-    ///
-    /// This function requires the `"drm"` feature, and is only available on
-    /// non-apple Unix-like platforms (Linux, FreeBSD) and currently only works
-    /// with the Vulkan backend.
-    #[cfg(drm)]
-    pub unsafe fn instance_create_surface_from_drm(
-        &self,
-        fd: i32,
-        plane: u32,
-        connector_id: u32,
-        width: u32,
-        height: u32,
-        refresh_rate: u32,
-        id_in: Option<SurfaceId>,
-    ) -> Result<SurfaceId, CreateSurfaceError> {
-        let surface = unsafe {
-            self.instance.create_surface_from_drm(
-                fd,
-                plane,
-                connector_id,
-                width,
-                height,
-                refresh_rate,
-            )
-        }?;
-        let id = self.surfaces.prepare(id_in).assign(Arc::new(surface));
-
-        Ok(id)
-    }
-
-    /// # Safety
-    ///
-    /// `layer` must be a valid pointer.
-    #[cfg(metal)]
-    pub unsafe fn instance_create_surface_metal(
-        &self,
-        layer: *mut core::ffi::c_void,
-        id_in: Option<SurfaceId>,
-    ) -> Result<SurfaceId, CreateSurfaceError> {
-        let surface = unsafe { self.instance.create_surface_metal(layer) }?;
-        let id = self.surfaces.prepare(id_in).assign(Arc::new(surface));
-        Ok(id)
-    }
-
-    #[cfg(dx12)]
-    /// # Safety
-    ///
-    /// The visual must be valid and able to be used to make a swapchain with.
-    pub unsafe fn instance_create_surface_from_visual(
-        &self,
-        visual: *mut core::ffi::c_void,
-        id_in: Option<SurfaceId>,
-    ) -> Result<SurfaceId, CreateSurfaceError> {
-        let surface = unsafe { self.instance.create_surface_from_visual(visual) }?;
-        let id = self.surfaces.prepare(id_in).assign(Arc::new(surface));
-        Ok(id)
-    }
-
-    #[cfg(dx12)]
-    /// # Safety
-    ///
-    /// The surface_handle must be valid and able to be used to make a swapchain with.
-    pub unsafe fn instance_create_surface_from_surface_handle(
-        &self,
-        surface_handle: *mut core::ffi::c_void,
-        id_in: Option<SurfaceId>,
-    ) -> Result<SurfaceId, CreateSurfaceError> {
-        let surface = unsafe {
-            self.instance
-                .create_surface_from_surface_handle(surface_handle)
-        }?;
-        let id = self.surfaces.prepare(id_in).assign(Arc::new(surface));
-        Ok(id)
-    }
-
-    #[cfg(dx12)]
-    /// # Safety
-    ///
-    /// The swap_chain_panel must be valid and able to be used to make a swapchain with.
-    pub unsafe fn instance_create_surface_from_swap_chain_panel(
-        &self,
-        swap_chain_panel: *mut core::ffi::c_void,
-        id_in: Option<SurfaceId>,
-    ) -> Result<SurfaceId, CreateSurfaceError> {
-        let surface = unsafe {
-            self.instance
-                .create_surface_from_swap_chain_panel(swap_chain_panel)
-        }?;
-        let id = self.surfaces.prepare(id_in).assign(Arc::new(surface));
-        Ok(id)
-    }
-
-    pub fn surface_drop(&self, id: SurfaceId) {
-        profiling::scope!("Surface::drop");
-
-        api_log!("Surface::drop {id:?}");
-
-        self.surfaces.remove(id);
-    }
-
-    pub fn enumerate_adapters(
-        &self,
-        backends: Backends,
-        apply_limit_buckets: bool,
-    ) -> Vec<AdapterId> {
-        let adapters = self
-            .instance
-            .enumerate_adapters(backends, apply_limit_buckets);
-        adapters
-            .into_iter()
-            .map(|adapter| self.hub.adapters.prepare(None).assign(Arc::new(adapter)))
-            .collect()
-    }
-
-    pub fn request_adapter(
-        &self,
-        desc: &RequestAdapterOptions,
-        backends: Backends,
-        id_in: Option<AdapterId>,
-    ) -> Result<AdapterId, wgt::RequestAdapterError> {
-        let compatible_surface = desc.compatible_surface.map(|id| self.surfaces.get(id));
-        let desc = wgt::RequestAdapterOptions {
-            power_preference: desc.power_preference,
-            force_fallback_adapter: desc.force_fallback_adapter,
-            compatible_surface: compatible_surface.as_deref(),
-            apply_limit_buckets: desc.apply_limit_buckets,
-        };
-        let adapter = self.instance.request_adapter(&desc, backends)?;
-        let id = self.hub.adapters.prepare(id_in).assign(Arc::new(adapter));
-        Ok(id)
-    }
-
-    /// Create an adapter from a HAL adapter.
-    ///
-    /// The HAL adapter may be obtained e.g. by calling `enumerate_adapters` on
-    /// the HAL directly.
-    ///
-    /// If [limit bucketing][lt] is desired, [`crate::limits::apply_limit_buckets`]
-    /// should be called with the HAL adapter before calling this function.
-    ///
-    /// # Safety
-    ///
-    /// `hal_adapter` must be created from this global internal instance handle.
-    ///
-    /// [lt]: crate::limits#Limit-bucketing
-    pub unsafe fn create_adapter_from_hal(
-        &self,
-        hal_adapter: hal::DynExposedAdapter,
-        input: Option<AdapterId>,
-    ) -> AdapterId {
-        profiling::scope!("Instance::create_adapter_from_hal");
-
-        let fid = self.hub.adapters.prepare(input);
-        let id = fid.assign(Arc::new(Adapter::new(hal_adapter)));
-
-        resource_log!("Created Adapter {:?}", id);
-        id
-    }
-
-    pub fn adapter_get_info(&self, adapter_id: AdapterId) -> wgt::AdapterInfo {
-        let adapter = self.hub.adapters.get(adapter_id);
-        adapter.get_info()
-    }
-
-    pub fn adapter_get_texture_format_features(
-        &self,
-        adapter_id: AdapterId,
-        format: wgt::TextureFormat,
-    ) -> wgt::TextureFormatFeatures {
-        let adapter = self.hub.adapters.get(adapter_id);
-        adapter.get_texture_format_features(format)
-    }
-
-    pub fn adapter_features(&self, adapter_id: AdapterId) -> wgt::Features {
-        let adapter = self.hub.adapters.get(adapter_id);
-        adapter.features()
-    }
-
-    pub fn adapter_limits(&self, adapter_id: AdapterId) -> wgt::Limits {
-        let adapter = self.hub.adapters.get(adapter_id);
-        adapter.limits()
-    }
-
-    pub fn adapter_downlevel_capabilities(
-        &self,
-        adapter_id: AdapterId,
-    ) -> wgt::DownlevelCapabilities {
-        let adapter = self.hub.adapters.get(adapter_id);
-        adapter.downlevel_capabilities()
-    }
-
-    pub fn adapter_get_presentation_timestamp(
-        &self,
-        adapter_id: AdapterId,
-    ) -> wgt::PresentationTimestamp {
-        let adapter = self.hub.adapters.get(adapter_id);
-        adapter.get_presentation_timestamp()
-    }
-
-    pub fn adapter_cooperative_matrix_properties(
-        &self,
-        adapter_id: AdapterId,
-    ) -> Vec<wgt::CooperativeMatrixProperties> {
-        let adapter = self.hub.adapters.get(adapter_id);
-        adapter.cooperative_matrix_properties()
-    }
-
-    pub fn adapter_drop(&self, adapter_id: AdapterId) {
-        profiling::scope!("Adapter::drop");
-        api_log!("Adapter::drop {adapter_id:?}");
-
-        self.hub.adapters.remove(adapter_id);
-    }
-}
-
-impl Global {
-    pub fn adapter_request_device(
-        &self,
-        adapter_id: AdapterId,
-        desc: &DeviceDescriptor,
-        device_id_in: Option<DeviceId>,
-        queue_id_in: Option<QueueId>,
-    ) -> Result<(DeviceId, QueueId), RequestDeviceError> {
-        profiling::scope!("Adapter::request_device");
-        api_log!("Adapter::request_device");
-
-        let device_fid = self.hub.devices.prepare(device_id_in);
-        let queue_fid = self.hub.queues.prepare(queue_id_in);
-
-        let adapter = self.hub.adapters.get(adapter_id);
-        let (device, queue) = adapter.create_device_and_queue(desc, self.instance.flags)?;
-
-        let device_id = device_fid.assign(device);
-        resource_log!("Created Device {:?}", device_id);
-
-        let queue_id = queue_fid.assign(queue);
-        resource_log!("Created Queue {:?}", queue_id);
-
-        Ok((device_id, queue_id))
-    }
-
-    /// # Safety
-    ///
-    /// - `hal_device` must be created from `adapter_id` or its internal handle.
-    /// - `desc` must be a subset of `hal_device` features and limits.
-    pub unsafe fn create_device_from_hal(
-        &self,
-        adapter_id: AdapterId,
-        hal_device: hal::DynOpenDevice,
-        desc: &DeviceDescriptor,
-        device_id_in: Option<DeviceId>,
-        queue_id_in: Option<QueueId>,
-    ) -> Result<(DeviceId, QueueId), RequestDeviceError> {
-        profiling::scope!("Global::create_device_from_hal");
-
-        let devices_fid = self.hub.devices.prepare(device_id_in);
-        let queues_fid = self.hub.queues.prepare(queue_id_in);
-
-        let adapter = self.hub.adapters.get(adapter_id);
-        let (device, queue) =
-            adapter.create_device_and_queue_from_hal(hal_device, desc, self.instance.flags)?;
-
-        let device_id = devices_fid.assign(device);
-        resource_log!("Created Device {:?}", device_id);
-
-        let queue_id = queues_fid.assign(queue);
-        resource_log!("Created Queue {:?}", queue_id);
-
-        Ok((device_id, queue_id))
-    }
-}
-
 /// This function checks that the adapter obeys WebGPU's adapter capability
 /// guarantees. Most of the limits are adjusted in wgpu-hal's
 /// `adjust_raw_limits` fn. So we only check the remaining properties here.
@@ -1326,7 +1481,7 @@ fn adapter_allowed(
     flags: InstanceFlags,
     info: &impl fmt::Debug,
     limits: &wgt::Limits,
-    downlevel: &wgt::DownlevelCapabilities,
+    features: wgt::Features,
 ) -> bool {
     // Check "All alignment-class limits must be powers of 2."
     //
@@ -1357,25 +1512,11 @@ fn adapter_allowed(
         return true;
     }
 
-    // Check "All supported limits must be either the default value or better."
-    let mut min_limits = wgt::Limits::defaults();
-    min_limits.zero_native_only();
-    let failed_limits = check_limits(&min_limits, limits);
-    if !failed_limits.is_empty() {
+    if !features.contains(wgt::Features::CORE_FEATURES_AND_LIMITS) {
         log::debug!(
-            "Adapter {:?} is not WebGPU compliant due to limits: {:?}",
-            info,
-            failed_limits
-        );
-        return false;
-    }
-
-    if !downlevel.is_webgpu_compliant() {
-        let missing_flags = wgt::DownlevelFlags::compliant() - downlevel.flags;
-        log::debug!(
-            "Adapter {:?} is not WebGPU compliant due to missing downlevel flags: {:?}",
-            info,
-            missing_flags
+            "Adapter {:?} is not WebGPU compliant because it does not support \
+            CORE_FEATURES_AND_LIMITS",
+            info
         );
         return false;
     }
@@ -1394,16 +1535,56 @@ fn filter_features_and_limits(
     }
 }
 
+fn normalize_max_resource_per_shader_stage_limits(limits: &mut wgt::Limits) {
+    // The next steps are from <https://www.w3.org/TR/webgpu/#a-new-device>.
+
+    // > 7. Set `limits.maxStorageBuffersPerShaderStage` to
+    // >    `max(limits.maxStorageBuffersPerShaderStage, limits.maxStorageBuffersInVertexStage,
+    // >    limits.maxStorageBuffersInFragmentStage)`.
+
+    limits.max_storage_buffers_per_shader_stage = [
+        limits.max_storage_buffers_per_shader_stage,
+        limits.max_storage_buffers_in_vertex_stage,
+        limits.max_storage_buffers_in_fragment_stage,
+    ]
+    .into_iter()
+    .max()
+    .unwrap();
+
+    // > 8. Set `limits.maxStorageTexturesPerShaderStage` to
+    // >    `max(limits.maxStorageTexturesPerShaderStage, limits.maxStorageTexturesInVertexStage,
+    // >    limits.maxStorageTexturesInFragmentStage)`.
+
+    limits.max_storage_textures_per_shader_stage = [
+        limits.max_storage_textures_per_shader_stage,
+        limits.max_storage_textures_in_vertex_stage,
+        limits.max_storage_textures_in_fragment_stage,
+    ]
+    .into_iter()
+    .max()
+    .unwrap();
+
+    // > 9. If features contains "core-features-and-limits":
+    //
+    // NOTE: We don't implement compat (yet?), so we do this unconditionally. See also:
+    // <https://github.com/gfx-rs/wgpu/issues/8124>
+
+    // >   1. Set `limits.maxStorageBuffersInVertexStage` and
+    // >      `limits.maxStorageBuffersInFragmentStage` to
+    // >      `limits.maxStorageBuffersPerShaderStage`.
+    limits.max_storage_buffers_in_vertex_stage = limits.max_storage_buffers_per_shader_stage;
+    limits.max_storage_buffers_in_fragment_stage = limits.max_storage_buffers_per_shader_stage;
+
+    // >   2. Set `limits.maxStorageTexturesInVertexStage` and
+    // >      `limits.maxStorageTexturesInFragmentStage` to
+    // >      `limits.maxStorageTexturesPerShaderStage`.
+    limits.max_storage_textures_in_vertex_stage = limits.max_storage_textures_per_shader_stage;
+    limits.max_storage_textures_in_fragment_stage = limits.max_storage_textures_per_shader_stage;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn compliant_downlevel() -> wgt::DownlevelCapabilities {
-        wgt::DownlevelCapabilities {
-            flags: wgt::DownlevelFlags::compliant(),
-            ..Default::default()
-        }
-    }
 
     #[test]
     fn non_power_of_two_uniform_alignment_always_rejected() {
@@ -1415,13 +1596,13 @@ mod tests {
             InstanceFlags::empty(),
             &"",
             &limits,
-            &compliant_downlevel()
+            wgt::Features::CORE_FEATURES_AND_LIMITS
         ));
         assert!(!adapter_allowed(
             InstanceFlags::STRICT_WEBGPU_COMPLIANCE,
             &"",
             &limits,
-            &compliant_downlevel()
+            wgt::Features::CORE_FEATURES_AND_LIMITS
         ));
     }
 
@@ -1435,13 +1616,13 @@ mod tests {
             InstanceFlags::empty(),
             &"",
             &limits,
-            &compliant_downlevel()
+            wgt::Features::CORE_FEATURES_AND_LIMITS
         ));
         assert!(!adapter_allowed(
             InstanceFlags::STRICT_WEBGPU_COMPLIANCE,
             &"",
             &limits,
-            &compliant_downlevel()
+            wgt::Features::CORE_FEATURES_AND_LIMITS
         ));
     }
 
@@ -1455,7 +1636,7 @@ mod tests {
             InstanceFlags::empty(),
             &"",
             &limits,
-            &wgt::DownlevelCapabilities::default()
+            wgt::Features::empty()
         ));
     }
 
@@ -1469,21 +1650,17 @@ mod tests {
             InstanceFlags::STRICT_WEBGPU_COMPLIANCE,
             &"",
             &limits,
-            &compliant_downlevel()
+            wgt::Features::empty()
         ));
     }
 
     #[test]
-    fn missing_downlevel_flags_rejected_with_strict_compliance() {
-        let downlevel = wgt::DownlevelCapabilities {
-            flags: wgt::DownlevelFlags::empty(),
-            ..Default::default()
-        };
+    fn missing_core_features_and_limits_rejected_with_strict_compliance() {
         assert!(!adapter_allowed(
             InstanceFlags::STRICT_WEBGPU_COMPLIANCE,
             &"",
             &wgt::Limits::defaults(),
-            &downlevel
+            wgt::Features::empty()
         ));
     }
 
@@ -1493,7 +1670,125 @@ mod tests {
             InstanceFlags::STRICT_WEBGPU_COMPLIANCE,
             &"",
             &wgt::Limits::defaults(),
-            &compliant_downlevel()
+            wgt::Features::CORE_FEATURES_AND_LIMITS
         ));
+    }
+
+    mod storage_resource_limits {
+        use super::*;
+
+        #[track_caller]
+        fn assert_normalized_eq(non_normalized: &wgt::Limits, expected: &wgt::Limits) {
+            let mut normalized = non_normalized.clone();
+            normalize_max_resource_per_shader_stage_limits(&mut normalized);
+            assert_eq!(&normalized, expected);
+        }
+
+        #[test]
+        fn normalization_is_idempotent() {
+            let original = wgt::Limits {
+                max_storage_buffers_in_vertex_stage: 16,
+                max_storage_textures_in_vertex_stage: 9,
+                ..wgt::Limits::defaults()
+            };
+
+            let mut first_normalization = original.clone();
+            normalize_max_resource_per_shader_stage_limits(&mut first_normalization);
+            assert_ne!(original, first_normalization);
+
+            let mut second_normalization = first_normalization.clone();
+            normalize_max_resource_per_shader_stage_limits(&mut second_normalization);
+            assert_eq!(first_normalization, second_normalization);
+        }
+
+        #[test]
+        fn limits_presets_already_normalized() {
+            [
+                wgt::Limits::defaults(),
+                wgt::Limits::downlevel_defaults(),
+                wgt::Limits::downlevel_webgl2_defaults(),
+                wgt::Limits::unlimited(),
+            ]
+            .iter()
+            .for_each(|l| assert_normalized_eq(l, l))
+        }
+
+        #[test]
+        fn in_stage_raises_per_shader_stage() {
+            assert_normalized_eq(
+                &wgt::Limits {
+                    max_storage_buffers_per_shader_stage: 8,
+                    max_storage_buffers_in_vertex_stage: 16,
+                    max_storage_buffers_in_fragment_stage: 16,
+                    ..wgt::Limits::defaults()
+                },
+                &wgt::Limits {
+                    max_storage_buffers_per_shader_stage: 16,
+                    max_storage_buffers_in_vertex_stage: 16,
+                    max_storage_buffers_in_fragment_stage: 16,
+                    ..wgt::Limits::defaults()
+                },
+            );
+
+            assert_normalized_eq(
+                &wgt::Limits {
+                    max_storage_textures_per_shader_stage: 8,
+                    max_storage_textures_in_vertex_stage: 9,
+                    max_storage_textures_in_fragment_stage: 9,
+                    ..wgt::Limits::defaults()
+                },
+                &wgt::Limits {
+                    max_storage_textures_per_shader_stage: 9,
+                    max_storage_textures_in_vertex_stage: 9,
+                    max_storage_textures_in_fragment_stage: 9,
+                    ..wgt::Limits::defaults()
+                },
+            );
+        }
+
+        #[test]
+        fn per_shader_stage_raises_in_stage() {
+            assert_normalized_eq(
+                &wgt::Limits {
+                    max_storage_buffers_per_shader_stage: 16,
+                    max_storage_buffers_in_vertex_stage: 4,
+                    max_storage_buffers_in_fragment_stage: 4,
+                    max_storage_textures_per_shader_stage: 8,
+                    max_storage_textures_in_vertex_stage: 4,
+                    max_storage_textures_in_fragment_stage: 4,
+                    ..wgt::Limits::defaults()
+                },
+                &wgt::Limits {
+                    max_storage_buffers_per_shader_stage: 16,
+                    max_storage_buffers_in_vertex_stage: 16,
+                    max_storage_buffers_in_fragment_stage: 16,
+                    max_storage_textures_per_shader_stage: 8,
+                    max_storage_textures_in_vertex_stage: 8,
+                    max_storage_textures_in_fragment_stage: 8,
+                    ..wgt::Limits::defaults()
+                },
+            );
+        }
+
+        #[test]
+        fn lowering_per_shader_stage_noop() {
+            assert_normalized_eq(
+                &wgt::Limits {
+                    max_storage_buffers_per_shader_stage: 1,
+                    max_storage_textures_per_shader_stage: 1,
+                    ..wgt::Limits::defaults()
+                },
+                &wgt::Limits::defaults(),
+            );
+        }
+    }
+
+    #[test]
+    fn downlevel_default_limits_less_than_default_limits() {
+        let res = check_limits(&wgt::Limits::downlevel_defaults(), &wgt::Limits::default());
+        assert!(
+            res.is_empty(),
+            "Downlevel limits are greater than default limits",
+        )
     }
 }

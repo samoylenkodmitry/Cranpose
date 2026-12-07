@@ -12,9 +12,8 @@
 [package]
 edition = "2021"
 rust-version = "1.87.0"
-name = "cranpose-wgpu"
-version = "30.0.43"
-authors = ["gfx-rs developers"]
+name = "wgpu"
+version = "31.0.1"
 build = "build.rs"
 exclude = ["Cargo.lock"]
 autolib = false
@@ -22,12 +21,13 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Cranpose's patched fork of wgpu 30.0.1 (forks/README.md in the Cranpose repository). Cross-platform, safe, pure-rust graphics API"
-homepage = "https://github.com/samoylenkodmitry/Cranpose/tree/main/forks"
+description = "Cross-platform, safe, pure-rust graphics API"
+homepage = "https://wgpu.rs/"
 readme = "README.md"
 keywords = ["graphics"]
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/samoylenkodmitry/Cranpose"
+repository = "https://github.com/gfx-rs/wgpu"
+resolver = "3"
 
 [package.metadata.docs.rs]
 all-features = true
@@ -51,7 +51,6 @@ counters = ["wgpu-core?/counters"]
 custom = []
 default = [
     "std",
-    "parking_lot",
     "dx12",
     "metal",
     "gles",
@@ -78,13 +77,6 @@ noop = [
     "dep:wgpu-hal",
     "dep:smallvec",
 ]
-parking_lot = ["dep:parking_lot"]
-portable-wgsl = [
-    "wgsl",
-    "dep:naga",
-    "naga/wgsl-in",
-    "naga/wgsl-out",
-]
 serde = [
     "wgpu-core?/serde",
     "wgpu-types/serde",
@@ -95,7 +87,9 @@ spirv = [
 ]
 static-dxc = ["wgpu-core?/static-dxc"]
 std = [
+    "concurrent-queue/std",
     "raw-window-handle/std",
+    "wgpu-sync/std",
     "wgpu-types/std",
     "wgpu-core?/std",
     "js-sys?/std",
@@ -145,6 +139,10 @@ wgsl = ["wgpu-core?/wgsl"]
 name = "wgpu"
 path = "src/lib.rs"
 
+[[test]]
+name = "send_sync_recursion"
+path = "tests/send_sync_recursion.rs"
+
 [dependencies.arrayvec]
 version = "0.7.1"
 default-features = false
@@ -162,6 +160,10 @@ features = [
 [dependencies.cfg-if]
 version = "1"
 
+[dependencies.concurrent-queue]
+version = "2.5.0"
+default-features = false
+
 [dependencies.document-features]
 version = "0.2.10"
 
@@ -177,12 +179,8 @@ default-features = false
 version = "0.4.29"
 
 [dependencies.naga]
-version = "30.0.0"
+version = "31.0.0"
 features = ["termcolor"]
-optional = true
-
-[dependencies.parking_lot]
-version = "0.12.3"
 optional = true
 
 [dependencies.profiling]
@@ -197,14 +195,13 @@ default-features = false
 [dependencies.static_assertions]
 version = "1.1"
 
-[dependencies.wgpu-core]
-package = "cranpose-wgpu-core"
-path = "../wgpu-core"
-version = "30.0.39"
-optional = true
+[dependencies.wgpu-sync]
+version = "31.0.0"
+features = ["portable-atomic"]
+default-features = false
 
 [dependencies.wgpu-types]
-version = "30.0.0"
+version = "31.0.0"
 default-features = false
 
 [dev-dependencies.bytemuck]
@@ -217,26 +214,26 @@ features = [
 [build-dependencies.cfg_aliases]
 version = "0.2.2"
 
-[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))'.dependencies.js-sys]
+[target.'cfg(all(target_family = "wasm", not(target_os = "emscripten")))'.dependencies.js-sys]
 version = "0.3.104"
 optional = true
 default-features = false
 
-[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))'.dependencies.smallvec]
+[target.'cfg(all(target_family = "wasm", not(target_os = "emscripten")))'.dependencies.smallvec]
 version = "1.14"
 optional = true
 
-[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))'.dependencies.wasm-bindgen]
+[target.'cfg(all(target_family = "wasm", not(target_os = "emscripten")))'.dependencies.wasm-bindgen]
 version = "0.2.127"
 optional = true
 default-features = false
 
-[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))'.dependencies.wasm-bindgen-futures]
+[target.'cfg(all(target_family = "wasm", not(target_os = "emscripten")))'.dependencies.wasm-bindgen-futures]
 version = "0.4.77"
 optional = true
 default-features = false
 
-[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))'.dependencies.web-sys]
+[target.'cfg(all(target_family = "wasm", not(target_os = "emscripten")))'.dependencies.web-sys]
 version = "0.3.104"
 features = [
     "HtmlCanvasElement",
@@ -245,51 +242,45 @@ features = [
 optional = true
 default-features = false
 
-[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))'.dependencies.wgpu-core]
-package = "cranpose-wgpu-core"
-path = "../wgpu-core"
-version = "30.0.39"
+[target.'cfg(all(target_family = "wasm", not(target_os = "emscripten")))'.dependencies.wgpu-core]
+version = "31.0.0"
 optional = true
+default-features = true
 
-[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))'.dependencies.wgpu-hal]
-package = "cranpose-wgpu-hal"
-path = "../wgpu-hal"
-version = "30.0.33"
+[target.'cfg(all(target_family = "wasm", not(target_os = "emscripten")))'.dependencies.wgpu-hal]
+version = "31.0.0"
+features = ["portable-atomic"]
 optional = true
+default-features = true
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies.smallvec]
+[target.'cfg(not(target_family = "wasm"))'.dependencies.smallvec]
 version = "1.14"
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies.wgpu-core]
-package = "cranpose-wgpu-core"
-path = "../wgpu-core"
-version = "30.0.39"
+[target.'cfg(not(target_family = "wasm"))'.dependencies.wgpu-core]
+version = "31.0.0"
 features = [
     "renderdoc",
     "wgsl",
     "portable-atomic",
 ]
+default-features = true
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies.wgpu-hal]
-package = "cranpose-wgpu-hal"
-path = "../wgpu-hal"
-version = "30.0.33"
-
-[target.'cfg(not(target_has_atomic = "64"))'.dependencies.portable-atomic]
-version = "1.10"
+[target.'cfg(not(target_family = "wasm"))'.dependencies.wgpu-hal]
+version = "31.0.0"
+features = ["portable-atomic"]
+default-features = true
 
 [target.'cfg(target_os = "emscripten")'.dependencies.smallvec]
 version = "1.14"
 
 [target.'cfg(target_os = "emscripten")'.dependencies.wgpu-core]
-package = "cranpose-wgpu-core"
-path = "../wgpu-core"
-version = "30.0.39"
+version = "31.0.0"
+default-features = true
 
 [target.'cfg(target_os = "emscripten")'.dependencies.wgpu-hal]
-package = "cranpose-wgpu-hal"
-path = "../wgpu-hal"
-version = "30.0.33"
+version = "31.0.0"
+features = ["portable-atomic"]
+default-features = true
 
 [lints.clippy]
 ref_as_ptr = "warn"

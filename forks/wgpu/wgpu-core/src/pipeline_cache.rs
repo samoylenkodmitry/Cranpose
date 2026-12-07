@@ -162,7 +162,7 @@ struct PipelineCacheHeader {
     ///
     /// This should e.g. contain driver version and/or intermediate compiler versions
     validation_key: [u8; 16],
-    /// The length of the data which is sent to/recieved from the backend
+    /// The length of the data which is sent to/received from the backend
     data_size: u64,
     /// Space reserved for a hash of the data in future
     ///
@@ -232,30 +232,6 @@ fn adapter_key(adapter: &AdapterInfo) -> Result<[u8; 15], PipelineCacheValidatio
                 255, 255, 255, v[0], v[1], v[2], v[3], d[0], d[1], d[2], d[3], 255, 255, 255, 255,
             ];
             Ok(adapter)
-        }
-        wgt::Backend::Metal => {
-            // Key Metal binary archives by vendor, device, and a hash of the
-            // GPU/driver strings so switching hardware or driver invalidates
-            // cleanly via fallback.
-            let v: [u8; 4] = adapter.vendor.to_be_bytes();
-            let d: [u8; 4] = adapter.device.to_be_bytes();
-            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-            for b in adapter
-                .name
-                .bytes()
-                .chain(core::iter::once(0))
-                .chain(adapter.driver.bytes())
-                .chain(core::iter::once(0))
-                .chain(adapter.driver_info.bytes())
-            {
-                h ^= u64::from(b);
-                h = h.wrapping_mul(0x0000_0100_0000_01b3);
-            }
-            let hb = h.to_be_bytes();
-            Ok([
-                v[0], v[1], v[2], v[3], d[0], d[1], d[2], d[3], hb[0], hb[1], hb[2], hb[3], hb[4],
-                hb[5], hb[6],
-            ])
         }
         _ => Err(PipelineCacheValidationError::Unsupported),
     }

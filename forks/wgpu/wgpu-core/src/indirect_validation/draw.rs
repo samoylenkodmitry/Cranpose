@@ -7,7 +7,7 @@ use crate::{
     device::{queue::TempResource, Device, DeviceError},
     hal_label,
     lock::{rank, Mutex},
-    pipeline::{CreateComputePipelineError, CreateShaderModuleError},
+    pipeline::{CreatePipelineError, CreateShaderModuleError},
     resource::{RawResourceAccess as _, StagingBuffer, Trackable},
     snatch::SnatchGuard,
     track::TrackerIndex,
@@ -15,6 +15,7 @@ use crate::{
 };
 use alloc::{boxed::Box, string::ToString, sync::Arc, vec, vec::Vec};
 use core::{mem::size_of, num::NonZeroU64};
+use scopeguard::{guard, ScopeGuard};
 use wgt::Limits;
 
 /// Note: This needs to be under:
@@ -72,6 +73,9 @@ impl Draw {
         assert!(limits.max_buffer_size <= u32::MAX as u64);
 
         let module = create_validation_module(device, instance_flags)?;
+        let module = guard(module, |module| unsafe {
+            device.destroy_shader_module(module)
+        });
 
         let metadata_bind_group_layout = create_bind_group_layout(
             device,
@@ -83,6 +87,10 @@ impl Draw {
                 instance_flags,
             ),
         )?;
+        let metadata_bind_group_layout = guard(metadata_bind_group_layout, |bgl| unsafe {
+            device.destroy_bind_group_layout(bgl)
+        });
+
         let src_bind_group_layout = create_bind_group_layout(
             device,
             true,
@@ -93,6 +101,10 @@ impl Draw {
                 instance_flags,
             ),
         )?;
+        let src_bind_group_layout = guard(src_bind_group_layout, |bgl| unsafe {
+            device.destroy_bind_group_layout(bgl)
+        });
+
         let dst_bind_group_layout = create_bind_group_layout(
             device,
             false,
@@ -103,6 +115,9 @@ impl Draw {
                 instance_flags,
             ),
         )?;
+        let dst_bind_group_layout = guard(dst_bind_group_layout, |bgl| unsafe {
+            device.destroy_bind_group_layout(bgl)
+        });
 
         let pipeline_layout_desc = hal::PipelineLayoutDescriptor {
             label: hal_label(
@@ -122,6 +137,9 @@ impl Draw {
                 .create_pipeline_layout(&pipeline_layout_desc)
                 .map_err(DeviceError::from_hal)?
         };
+        let pipeline_layout = guard(pipeline_layout, |pipeline_layout| unsafe {
+            device.destroy_pipeline_layout(pipeline_layout)
+        });
 
         let supports_indirect_first_instance =
             required_features.contains(wgt::Features::INDIRECT_FIRST_INSTANCE);
@@ -134,14 +152,19 @@ impl Draw {
             write_d3d12_special_constants,
             instance_flags,
         )?;
+        let pipeline = guard(pipeline, |pipeline| unsafe {
+            device.destroy_compute_pipeline(pipeline)
+        });
 
+        // Error returns after we start consuming guards could bypass resource cleanup.
+        #[deny(clippy::question_mark_used)]
         Ok(Self {
-            module,
-            metadata_bind_group_layout,
-            src_bind_group_layout,
-            dst_bind_group_layout,
-            pipeline_layout,
-            pipeline,
+            module: ScopeGuard::into_inner(module),
+            metadata_bind_group_layout: ScopeGuard::into_inner(metadata_bind_group_layout),
+            src_bind_group_layout: ScopeGuard::into_inner(src_bind_group_layout),
+            dst_bind_group_layout: ScopeGuard::into_inner(dst_bind_group_layout),
+            pipeline_layout: ScopeGuard::into_inner(pipeline_layout),
+            pipeline: ScopeGuard::into_inner(pipeline),
 
             free_indirect_entries: Mutex::new(rank::BUFFER_POOL, Vec::new()),
             free_metadata_entries: Mutex::new(rank::BUFFER_POOL, Vec::new()),
@@ -244,7 +267,6 @@ impl Draw {
     }
 
     /// Injects a compute pass that will validate all indirect draws in the current render pass.
-    #[inline(never)]
     pub(crate) fn inject_validation_pass(
         &self,
         device: &Arc<Device>,
@@ -548,7 +570,7 @@ fn create_validation_module(
         CreateShaderModuleError::Validation(naga::error::ShaderError {
             source: src.to_string(),
             label: None,
-            inner: Box::new(inner),
+            inner,
         })
     })?;
     let hal_shader = hal::ShaderInput::Naga(hal::NagaShader {
@@ -609,19 +631,8 @@ fn create_validation_pipeline(
         },
         cache: None,
     };
-    let pipeline =
-        unsafe { device.create_compute_pipeline(&pipeline_desc) }.map_err(|err| match err {
-            hal::PipelineError::Device(error) => {
-                CreateComputePipelineError::Device(DeviceError::from_hal(error))
-            }
-            hal::PipelineError::Linkage(_stages, msg) => CreateComputePipelineError::Internal(msg),
-            hal::PipelineError::EntryPoint(_stage) => CreateComputePipelineError::Internal(
-                crate::device::ENTRYPOINT_FAILURE_ERROR.to_string(),
-            ),
-            hal::PipelineError::PipelineConstants(_, error) => {
-                CreateComputePipelineError::PipelineConstants(error)
-            }
-        })?;
+    let pipeline = unsafe { device.create_compute_pipeline(&pipeline_desc) }
+        .map_err(CreatePipelineError::from_hal_without_device_loss)?;
 
     Ok(pipeline)
 }
@@ -656,10 +667,17 @@ fn create_bind_group_layout(
     Ok(bind_group_layout)
 }
 
+/// Returns the alignment of the dynamic offsets into the source buffer.
+///
+/// The shader reads the source buffer as an array of `u32`, so the alignment is at least 4.
+fn src_dynamic_offset_alignment(limits: &Limits) -> u64 {
+    u64::from(limits.min_storage_buffer_offset_alignment).max(4)
+}
+
 /// Returns the largest binding size that when combined with dynamic offsets can address the whole buffer.
 fn calculate_src_buffer_binding_size(buffer_size: u64, limits: &Limits) -> u64 {
     let max_storage_buffer_binding_size = limits.max_storage_buffer_binding_size;
-    let min_storage_buffer_offset_alignment = limits.min_storage_buffer_offset_alignment as u64;
+    let min_storage_buffer_offset_alignment = src_dynamic_offset_alignment(limits);
 
     if buffer_size <= max_storage_buffer_binding_size {
         buffer_size
@@ -689,10 +707,9 @@ fn calculate_src_offsets(
 ) -> (u64, u64) {
     const MAX_DATA_SIZE: u64 = 20; // indexed indirect draw params are 20B
     let binding_size = calculate_src_buffer_binding_size(buffer_size, limits);
-    let min_storage_buffer_offset_alignment = limits.min_storage_buffer_offset_alignment as u64;
+    let min_storage_buffer_offset_alignment = src_dynamic_offset_alignment(limits);
 
     assert!([16, MAX_DATA_SIZE].contains(&data_size));
-    assert!([32, 64, 128, 256].contains(&min_storage_buffer_offset_alignment));
     assert!(buffer_size >= data_size);
     assert!(offset <= buffer_size - data_size);
     assert!(binding_size <= buffer_size);
@@ -748,7 +765,7 @@ fn create_buffer_and_bind_group(
         usage,
         memory_flags: hal::MemoryFlags::empty(),
     };
-    let buffer = unsafe { device.create_buffer(&buffer_desc) }?;
+    let (buffer, _) = unsafe { device.create_buffer(&buffer_desc) }?;
     let bind_group_desc = hal::BindGroupDescriptor {
         label: bind_group_label,
         layout: bind_group_layout,
@@ -1003,10 +1020,13 @@ impl DrawBatcher {
             .get_dst_subrange(stride, &mut self.current_dst_entry)?;
 
         let buffer_size = src_buffer.size;
-        let limits = device.adapter.limits();
         let data_size = get_src_stride_of_indirect_args(family);
-        let (src_dynamic_offset, src_offset) =
-            calculate_src_offsets(buffer_size, &limits, offset, data_size);
+        let (src_dynamic_offset, src_offset) = calculate_src_offsets(
+            buffer_size,
+            &device.adapter.raw.capabilities.limits,
+            offset,
+            data_size,
+        );
 
         let src_buffer_tracker_index = src_buffer.tracker_index();
 
@@ -1099,6 +1119,8 @@ mod tests {
             (512, 256, 128, 20, 236, 128, 108), // before middle
             (512, 256, 128, 20, 244, 128, 116), // straddling middle
             (512, 256, 128, 20, 252, 128, 124), // after middle
+            // alignment < 4 is raised to 4
+            (514, 256, 1,   16, 496, 260, 236),
         ];
 
         for &(
@@ -1127,6 +1149,7 @@ mod tests {
             );
             assert!(out_dynamic_offset + binding_size <= buffer_size);
             assert!(out_offset + data_size <= binding_size);
+            assert_eq!(out_offset % 4, 0);
             // check output matches
             assert_eq!(
                 (out_dynamic_offset, out_offset),

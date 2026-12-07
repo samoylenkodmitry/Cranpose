@@ -1,7 +1,9 @@
 /*!
 # OpenGL ES3 API (aka GLES3).
 
-Designed to work on Linux and Android, with context provided by EGL.
+Designed to work on platforms with context provided by EGL or WGL, including
+Linux and Android via EGL, and Windows via WGL by default or ANGLE/EGL with
+`cfg(windows_angle)`.
 
 ## Texture views
 
@@ -79,49 +81,44 @@ we don't bother with that combination.
 
 */
 
-///cbindgen:ignore
-#[cfg(not(any(windows, webgl)))]
-mod egl;
-#[cfg(Emscripten)]
-mod emscripten;
-#[cfg(webgl)]
-mod web;
-#[cfg(windows)]
-mod wgl;
-
 mod adapter;
 mod command;
 mod conv;
-mod debug_text;
 mod device;
+
+#[cfg(all(unix, native))]
+pub use device::ImportTextureError;
+
+///cbindgen:ignore
+#[cfg(all(not(webgl), any(not(windows), windows_angle)))]
+mod egl;
+#[cfg(all(not(webgl), any(not(windows), windows_angle)))]
+pub use self::egl::{AdapterContext, AdapterContextLock, Instance, Surface};
+
+#[cfg(Emscripten)]
+mod emscripten;
+
 mod fence;
-mod gl_state;
 mod queue;
+
+#[cfg(webgl)]
+mod web;
+#[cfg(webgl)]
+pub use self::web::{AdapterContext, Instance, Surface};
+
+#[cfg(all(windows, not(webgl), not(windows_angle)))]
+mod wgl;
+#[cfg(all(windows, not(webgl), not(windows_angle)))]
+pub use self::wgl::{AdapterContext, AdapterContextLock, Instance, Surface};
 
 pub use fence::Fence;
 
-#[cfg(not(any(windows, webgl)))]
-pub use self::egl::{AdapterContext, AdapterContextLock};
-#[cfg(not(any(windows, webgl)))]
-pub use self::egl::{Instance, Surface};
-
-#[cfg(webgl)]
-pub use self::web::AdapterContext;
-#[cfg(webgl)]
-pub use self::web::{Instance, Surface, ask_only_for_used_extensions};
-
-#[cfg(windows)]
-use self::wgl::AdapterContext;
-#[cfg(windows)]
-pub use self::wgl::{Instance, Surface};
-
-use alloc::{boxed::Box, string::String, string::ToString as _, sync::Arc, vec::Vec};
-use core::{
-    fmt,
-    ops::Range,
-    sync::atomic::{AtomicU32, AtomicU8, AtomicUsize},
+use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
+use core::{fmt, ops::Range};
+use wgpu_sync::{
+    atomic::{AtomicU32, AtomicU8},
+    Mutex,
 };
-use parking_lot::Mutex;
 
 use arrayvec::ArrayVec;
 use glow::HasContext;
@@ -251,8 +248,12 @@ bitflags::bitflags! {
         /// `GL_ARB_shader_image_load_store`; GLES needs `GL_NV_image_formats`
         /// (which itself depends on `GL_EXT_texture_norm16`).
         const TEXTURE_FORMAT_NORM16_STORAGE = 1 << 20;
-        /// Supports non-blocking link completion checks via `COMPLETION_STATUS_KHR`.
-        const PARALLEL_SHADER_COMPILE = 1 << 21;
+        /// Supports importing DMA-BUFs as EGL images via `EGL_EXT_image_dma_buf_import`.
+        #[cfg(all(unix, native))]
+        const EGL_IMAGE_DMA_BUF_IMPORT = 1 << 21;
+        /// Supports explicit DRM format modifiers via `EGL_EXT_image_dma_buf_import_modifiers`.
+        #[cfg(all(unix, native))]
+        const EGL_IMAGE_DMA_BUF_IMPORT_MODIFIERS = 1 << 22;
     }
 }
 
@@ -299,28 +300,12 @@ struct AdapterShared {
     shading_language_version: naga::back::glsl::Version,
     next_shader_id: AtomicU32,
     program_cache: Mutex<ProgramCache>,
-    /// Programs whose link no command read yet: while any, a submission
-    /// reads the links of the programs it uses before its commands.
-    unread_links: AtomicUsize,
-    /// Pending or recently finished links not yet reported to
-    /// `Device::read_program_links` (or cancelled on program deletion).
-    /// Checked as the single-load early return on every frame.
-    unreported_links: AtomicUsize,
-    /// Links completed outside `Device::read_program_links` (by
-    /// `render_pipeline_is_ready` or `Queue::submit`) and not yet reported to
-    /// the next `read_program_links` call. Accessed only under `context.lock()`.
-    completed_links: AtomicUsize,
     es: bool,
 
     /// Result of `gl.get_parameter_i32(glow::MAX_SAMPLES)`.
     /// Cached here so it doesn't need to be queried every time texture format capabilities are requested.
     /// (this has been shown to be a significant enough overhead)
     max_msaa_samples: i32,
-
-    /// Result of `gl.get_parameter_i32_slice(glow::MAX_VIEWPORT_DIMS, ...)`.
-    /// Cached once at adapter exposure so callers do not lock the GL context
-    /// again to read the viewport limit.
-    max_viewport_dims: [u32; 2],
 }
 
 impl fmt::Debug for AdapterShared {
@@ -335,12 +320,8 @@ impl fmt::Debug for AdapterShared {
             shading_language_version,
             next_shader_id,
             program_cache: _,
-            unread_links,
-            unreported_links,
-            completed_links,
             es,
             max_msaa_samples,
-            max_viewport_dims,
         } = self;
         f.debug_struct("AdapterShared")
             .field("private_caps", private_caps)
@@ -350,12 +331,8 @@ impl fmt::Debug for AdapterShared {
             .field("options", options)
             .field("shading_language_version", shading_language_version)
             .field("next_shader_id", next_shader_id)
-            .field("unread_links", unread_links)
-            .field("unreported_links", unreported_links)
-            .field("completed_links", completed_links)
             .field("es", es)
             .field("max_msaa_samples", max_msaa_samples)
-            .field("max_viewport_dims", max_viewport_dims)
             .finish_non_exhaustive()
     }
 }
@@ -402,9 +379,6 @@ pub struct Queue {
     temp_query_results: Mutex<Vec<u64>>,
     draw_buffer_count: AtomicU8,
     current_index_buffer: Mutex<Option<glow::Buffer>>,
-    /// The state each submitted command buffer's commands set, kept here so
-    /// its lists keep their storage from one command buffer to the next.
-    gl_state: Mutex<gl_state::GlState>,
 }
 
 impl Drop for Queue {
@@ -420,13 +394,12 @@ impl Drop for Queue {
 pub struct Buffer {
     raw: Option<glow::Buffer>,
     target: BindTarget,
-    size: wgt::BufferAddress,
     /// Flags to use within calls to [`Device::map_buffer`](crate::Device::map_buffer).
     map_flags: u32,
     /// Buffer mapping state.
     ///
     /// If locked concurrently with the GL context, the GL context should be locked first.
-    map_state: Arc<MaybeMutex<BufferMapState>>,
+    map_state: Arc<Mutex<BufferMapState>>,
     /// Set when the buffer wraps an externally-owned GL name created via
     /// [`Device::buffer_from_raw`](crate::gles::Device::buffer_from_raw).
     ///
@@ -506,24 +479,20 @@ pub struct Texture {
     pub format_desc: TextureFormatDesc,
     pub copy_size: CopyExtent,
 
-    // The `drop_guard` field must be the last field of this struct so it is dropped last.
-    // Do not add new fields after it.
+    /// `Some` marks the underlying GL object as externally owned: wgpu-hal
+    /// never deletes it (the guard's callback, if any, fires instead).
+    ///
+    /// On WebGL every handle also holds a slot in glow's resource tracker.
+    /// `destroy_texture` always releases that slot: by deleting the texture
+    /// when we own it, or by `unregister_external_texture` when we don't.
+    ///
+    /// The `drop_guard` field must be the last field of this struct so it is
+    /// dropped last. Do not add new fields after it.
     pub drop_guard: Option<crate::DropGuard>,
 }
 
 impl crate::DynTexture for Texture {}
-impl crate::DynSurfaceTexture for Texture {
-    /// A native GL surface draws every frame into its one texture or
-    /// renderbuffer, made at configure, and copies it to the window at
-    /// present. A web surface draws into its canvas's buffer, which the
-    /// browser hands back cleared.
-    fn image_id(&self) -> Option<u64> {
-        match self.inner {
-            TextureInner::DefaultRenderbuffer => None,
-            _ => Some(0),
-        }
-    }
-}
+impl crate::DynSurfaceTexture for Texture {}
 
 impl core::borrow::Borrow<dyn crate::DynTexture> for Texture {
     fn borrow(&self) -> &dyn crate::DynTexture {
@@ -552,73 +521,26 @@ impl Texture {
         }
     }
 
-    /// Returns the `target`, whether the image is 3d and whether the image is a cubemap.
+    /// Returns the GL texture bind target for a texture descriptor.
     fn get_info_from_desc(desc: &TextureDescriptor) -> u32 {
-        match desc.dimension {
-            // WebGL (1 and 2) as well as some GLES versions do not have 1D textures, so we are
-            // doing `TEXTURE_2D` instead
-            wgt::TextureDimension::D1 => glow::TEXTURE_2D,
-            wgt::TextureDimension::D2 => {
-                // HACK: detect a cube map; forces cube compatible textures to be cube textures
-                match (desc.is_cube_compatible(), desc.size.depth_or_array_layers) {
-                    (false, 1) => glow::TEXTURE_2D,
-                    (false, _) => glow::TEXTURE_2D_ARRAY,
-                    (true, 6) => glow::TEXTURE_CUBE_MAP,
-                    (true, _) => glow::TEXTURE_CUBE_MAP_ARRAY,
-                }
-            }
-            wgt::TextureDimension::D3 => glow::TEXTURE_3D,
-        }
+        Self::target_for_view_dimension(
+            desc.texture_binding_view_dimension
+                .expect("GLES requires a texture binding view dimension"),
+        )
     }
 
-    /// More information can be found in issues #1614 and #1574
-    fn log_failing_target_heuristics(view_dimension: wgt::TextureViewDimension, target: u32) {
-        let expected_target = match view_dimension {
-            wgt::TextureViewDimension::D1 => glow::TEXTURE_2D,
-            wgt::TextureViewDimension::D2 => glow::TEXTURE_2D,
+    /// GL bind target corresponding to a view dimension.
+    ///
+    /// 1D collapses to `TEXTURE_2D`: WebGL (1 and 2) as well as some GLES
+    /// versions do not have 1D textures.
+    fn target_for_view_dimension(view_dimension: wgt::TextureViewDimension) -> BindTarget {
+        match view_dimension {
+            wgt::TextureViewDimension::D1 | wgt::TextureViewDimension::D2 => glow::TEXTURE_2D,
             wgt::TextureViewDimension::D2Array => glow::TEXTURE_2D_ARRAY,
             wgt::TextureViewDimension::Cube => glow::TEXTURE_CUBE_MAP,
             wgt::TextureViewDimension::CubeArray => glow::TEXTURE_CUBE_MAP_ARRAY,
             wgt::TextureViewDimension::D3 => glow::TEXTURE_3D,
-        };
-
-        if expected_target == target {
-            return;
         }
-
-        let buffer;
-        let got = match target {
-            glow::TEXTURE_2D => "D2",
-            glow::TEXTURE_2D_ARRAY => "D2Array",
-            glow::TEXTURE_CUBE_MAP => "Cube",
-            glow::TEXTURE_CUBE_MAP_ARRAY => "CubeArray",
-            glow::TEXTURE_3D => "D3",
-            target => {
-                buffer = target.to_string();
-                &buffer
-            }
-        };
-
-        log::error!(
-            concat!(
-                "wgpu-hal heuristics assumed that ",
-                "the view dimension will be equal to `{}` rather than `{:?}`.\n",
-                "`D2` textures with ",
-                "`depth_or_array_layers == 1` ",
-                "are assumed to have view dimension `D2`\n",
-                "`D2` textures with ",
-                "`depth_or_array_layers > 1` ",
-                "are assumed to have view dimension `D2Array`\n",
-                "`D2` textures with ",
-                "`depth_or_array_layers == 6` ",
-                "are assumed to have view dimension `Cube`\n",
-                "`D2` textures with ",
-                "`depth_or_array_layers > 6 && depth_or_array_layers % 6 == 0` ",
-                "are assumed to have view dimension `CubeArray`\n",
-            ),
-            got,
-            view_dimension,
-        );
     }
 }
 
@@ -715,7 +637,6 @@ type ShaderId = u32;
 pub enum ShaderModuleSource {
     Naga(crate::NagaShader),
     Passthrough { source: String },
-    Templates(&'static [crate::GlslTemplate]),
 }
 
 #[derive(Debug)]
@@ -768,6 +689,7 @@ struct ImmediateDesc {
     location: glow::UniformLocation,
     ty: nt::glsl::GlslUniformType,
     offset: u32,
+    size_bytes: u32,
 }
 
 #[cfg(send_sync)]
@@ -783,24 +705,9 @@ type SamplerBindMap = [Option<u8>; MAX_TEXTURE_SLOTS];
 struct PipelineInner {
     program: glow::Program,
     sampler_map: SamplerBindMap,
-    clip_distance_count: u32,
-    /// The program's link, whose state the queue reads when a command
-    /// buffer first uses it (see [`PipelineInner::linked`]).
-    link: Mutex<ProgramLink>,
-}
-
-/// A program's link: pending until its first use, then what it tells.
-#[derive(Debug)]
-struct ProgramLink {
-    pending: Option<Box<device::PendingLink>>,
-    linked: Option<Arc<LinkedProgram>>,
-}
-
-/// What only the linked program tells: the uniforms its draws set.
-#[derive(Debug, Default)]
-struct LinkedProgram {
     first_instance_location: Option<glow::UniformLocation>,
     immediates_descs: ArrayVec<ImmediateDesc, MAX_IMMEDIATES_COMMANDS>,
+    clip_distance_count: u32,
 }
 
 #[cfg(send_sync)]
@@ -846,7 +753,6 @@ struct ProgramStage {
 struct ProgramCacheKey {
     stages: ArrayVec<ProgramStage, 3>,
     group_to_binding_to_slot: Box<[Option<Box<[u8]>>]>,
-    force_point_size: bool,
 }
 
 type ProgramCache = FastHashMap<ProgramCacheKey, Result<Arc<PipelineInner>, crate::PipelineError>>;
@@ -874,7 +780,11 @@ pub struct ComputePipeline {
     inner: Arc<PipelineInner>,
 }
 
-impl crate::DynComputePipeline for ComputePipeline {}
+impl crate::ComputePipeline for ComputePipeline {
+    fn get_subgroup_size(&self) -> Option<u32> {
+        None
+    }
+}
 
 #[derive(Debug)]
 pub struct RayTracingPipeline {}
@@ -957,96 +867,6 @@ struct PrimitiveState {
 type InvalidatedAttachments = ArrayVec<u32, { crate::MAX_COLOR_ATTACHMENTS + 2 }>;
 
 #[derive(Debug)]
-struct ClearBufferOp {
-    dst: Buffer,
-    dst_target: BindTarget,
-    range: crate::MemoryRange,
-}
-
-#[derive(Debug)]
-struct BufferToBufferCopy {
-    src: Buffer,
-    src_target: BindTarget,
-    dst: Buffer,
-    dst_target: BindTarget,
-    copy: crate::BufferCopy,
-}
-
-#[cfg(webgl)]
-#[derive(Debug)]
-struct ExternalImageToTextureCopy {
-    src: wgt::CopyExternalImageSourceInfo,
-    dst: glow::Texture,
-    dst_target: BindTarget,
-    dst_format: wgt::TextureFormat,
-    dst_premultiplication: bool,
-    copy: crate::TextureCopy,
-}
-
-#[derive(Debug)]
-struct TextureToTextureCopy {
-    src: glow::Texture,
-    src_target: BindTarget,
-    dst: glow::Texture,
-    dst_target: BindTarget,
-    copy: crate::TextureCopy,
-}
-
-/// A copy between a texture and the default framebuffer: the web canvas a
-/// surface draws into (`web::Surface`).
-#[derive(Debug)]
-struct CanvasCopy {
-    texture: glow::Texture,
-    target: BindTarget,
-    copy: crate::TextureCopy,
-}
-
-#[derive(Debug)]
-struct BufferToTextureCopy {
-    src: Buffer,
-    #[allow(unused)]
-    src_target: BindTarget,
-    dst: glow::Texture,
-    dst_target: BindTarget,
-    dst_format: wgt::TextureFormat,
-    copy: crate::BufferTextureCopy,
-}
-
-#[derive(Debug)]
-struct TextureToBufferCopy {
-    src: glow::Texture,
-    src_target: BindTarget,
-    src_format: wgt::TextureFormat,
-    dst: Buffer,
-    #[allow(unused)]
-    dst_target: BindTarget,
-    copy: crate::BufferTextureCopy,
-}
-
-#[derive(Debug)]
-struct QueryResultsCopy {
-    query_range: Range<u32>,
-    dst: Buffer,
-    dst_target: BindTarget,
-    dst_offset: wgt::BufferAddress,
-}
-
-#[derive(Debug)]
-struct AttachmentBinding {
-    attachment: u32,
-    view: TextureView,
-    depth_slice: Option<u32>,
-    sample_count: u32,
-}
-
-#[derive(Debug)]
-struct AttachmentResolve {
-    attachment: u32,
-    dst: TextureView,
-    size: wgt::Extent3d,
-}
-
-#[derive(Debug)]
 enum Command {
     Draw {
         topology: u32,
@@ -1054,6 +874,7 @@ enum Command {
         vertex_count: u32,
         first_instance: u32,
         instance_count: u32,
+        first_instance_location: Option<glow::UniformLocation>,
     },
     DrawIndexed {
         topology: u32,
@@ -1063,42 +884,96 @@ enum Command {
         base_vertex: i32,
         first_instance: u32,
         instance_count: u32,
+        first_instance_location: Option<glow::UniformLocation>,
     },
     DrawIndirect {
         topology: u32,
         indirect_buf: glow::Buffer,
         indirect_offset: wgt::BufferAddress,
+        first_instance_location: Option<glow::UniformLocation>,
     },
     DrawIndexedIndirect {
         topology: u32,
         index_type: u32,
         indirect_buf: glow::Buffer,
         indirect_offset: wgt::BufferAddress,
+        first_instance_location: Option<glow::UniformLocation>,
     },
     Dispatch([u32; 3]),
     DispatchIndirect {
         indirect_buf: glow::Buffer,
         indirect_offset: wgt::BufferAddress,
     },
-    ClearBuffer(Box<ClearBufferOp>),
-    CopyBufferToBuffer(Box<BufferToBufferCopy>),
+    ClearBuffer {
+        dst: Buffer,
+        dst_target: BindTarget,
+        range: crate::MemoryRange,
+    },
+    CopyBufferToBuffer {
+        src: Buffer,
+        src_target: BindTarget,
+        dst: Buffer,
+        dst_target: BindTarget,
+        copy: crate::BufferCopy,
+    },
     #[cfg(webgl)]
-    CopyExternalImageToTexture(Box<ExternalImageToTextureCopy>),
-    CopyTextureToTexture(Box<TextureToTextureCopy>),
-    CopyCanvasToTexture(Box<CanvasCopy>),
-    CopyTextureToCanvas(Box<CanvasCopy>),
-    CopyBufferToTexture(Box<BufferToTextureCopy>),
-    CopyTextureToBuffer(Box<TextureToBufferCopy>),
+    CopyExternalImageToTexture {
+        src: wgt::CopyExternalImageSourceInfo,
+        dst: glow::Texture,
+        dst_target: BindTarget,
+        dst_format: wgt::TextureFormat,
+        dst_premultiplication: bool,
+        copy: crate::TextureCopy,
+    },
+    CopyTextureToTexture {
+        src: glow::Texture,
+        src_target: BindTarget,
+        dst: glow::Texture,
+        dst_target: BindTarget,
+        copy: crate::TextureCopy,
+    },
+    CopyBufferToTexture {
+        src: Buffer,
+        #[allow(unused)]
+        src_target: BindTarget,
+        dst: glow::Texture,
+        dst_target: BindTarget,
+        dst_format: wgt::TextureFormat,
+        copy: crate::BufferTextureCopy,
+    },
+    CopyTextureToBuffer {
+        src: glow::Texture,
+        src_target: BindTarget,
+        src_format: wgt::TextureFormat,
+        dst: Buffer,
+        #[allow(unused)]
+        dst_target: BindTarget,
+        copy: crate::BufferTextureCopy,
+    },
     SetIndexBuffer(glow::Buffer),
     BeginQuery(glow::Query, BindTarget),
     EndQuery(BindTarget),
     TimestampQuery(glow::Query),
-    CopyQueryResults(Box<QueryResultsCopy>),
+    CopyQueryResults {
+        query_range: Range<u32>,
+        dst: Buffer,
+        dst_target: BindTarget,
+        dst_offset: wgt::BufferAddress,
+    },
     ResetFramebuffer {
         is_default: bool,
     },
-    BindAttachment(Box<AttachmentBinding>),
-    ResolveAttachment(Box<AttachmentResolve>),
+    BindAttachment {
+        attachment: u32,
+        view: TextureView,
+        depth_slice: Option<u32>,
+        sample_count: u32,
+    },
+    ResolveAttachment {
+        attachment: u32,
+        dst: TextureView,
+        size: wgt::Extent3d,
+    },
     InvalidateAttachments(InvalidatedAttachments),
     SetDrawColorBuffers(u8),
     ClearColorF {
@@ -1111,7 +986,7 @@ enum Command {
     ClearDepth(f32),
     ClearStencil(u32),
     // Clearing both the depth and stencil buffer individually appears to
-    // result in the stencil buffer failing to clear, atleast in WebGL.
+    // result in the stencil buffer failing to clear, at least in WebGL.
     // It is also more efficient to emit a single command instead of two for
     // this.
     ClearDepthAndStencil(f32, u32),
@@ -1148,7 +1023,7 @@ enum Command {
         buffer: BufferBinding,
         buffer_desc: VertexBufferDesc,
     },
-    SetProgram(Arc<PipelineInner>),
+    SetProgram(glow::Program),
     SetPrimitive(PrimitiveState),
     SetBlendConstant([f32; 4]),
     SetColorTarget {
@@ -1178,9 +1053,9 @@ enum Command {
     PushDebugGroup(Range<u32>),
     PopDebugGroup,
     SetImmediates {
-        /// The whole immediate data block in `data_bytes`, as the encoder
-        /// last set it.
-        data: Range<u32>,
+        uniform: ImmediateDesc,
+        /// Offset from the start of the `data_bytes`
+        offset: u32,
     },
     SetClipDistances {
         old_count: u32,
@@ -1190,8 +1065,7 @@ enum Command {
 
 #[derive(Default)]
 pub struct CommandBuffer {
-    // A NUL follows the label's text: a driver may read it up to the NUL (see debug_text.rs)
-    label: Option<alloc::ffi::CString>,
+    label: Option<String>,
     commands: Vec<Command>,
     data_bytes: Vec<u8>,
     queries: Vec<glow::Query>,
@@ -1280,30 +1154,9 @@ fn gl_debug_message_callback(source: u32, gltype: u32, id: u32, severity: u32, m
 
     #[cfg(feature = "validation_canary")]
     if cfg!(debug_assertions) && log_severity == log::Level::Error {
+        use alloc::string::ToString as _;
+
         // Set canary and continue
         crate::VALIDATION_CANARY.add(message.to_string());
-    }
-}
-
-// If we are using `std`, then use `Mutex` to provide `Send` and `Sync`
-cfg_if::cfg_if! {
-    if #[cfg(gles_with_std)] {
-        type MaybeMutex<T> = std::sync::Mutex<T>;
-
-        fn lock<T>(mutex: &MaybeMutex<T>) -> std::sync::MutexGuard<'_, T> {
-            mutex.lock().unwrap()
-        }
-    } else {
-        // It should be impossible for any build configuration to trigger this error
-        // It is intended only as a guard against changes elsewhere causing the use of
-        // `RefCell` here to become unsound.
-        #[cfg(all(send_sync, not(feature = "fragile-send-sync-non-atomic-wasm")))]
-        compile_error!("cannot provide non-fragile Send+Sync without std");
-
-        type MaybeMutex<T> = core::cell::RefCell<T>;
-
-        fn lock<T>(mutex: &MaybeMutex<T>) -> core::cell::RefMut<'_, T> {
-            mutex.borrow_mut()
-        }
     }
 }

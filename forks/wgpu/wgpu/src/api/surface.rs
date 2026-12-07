@@ -111,7 +111,6 @@ impl Surface<'_> {
     ///
     /// # Panics
     ///
-    /// - An old [`SurfaceTexture`] is still alive referencing an old surface.
     /// - Texture format requested is unsupported on the surface.
     /// - The requested color space is unsupported for the requested format
     ///   (see [`SurfaceCapabilities::format_capabilities`]).
@@ -135,24 +134,6 @@ impl Surface<'_> {
         self.config.lock().clone()
     }
 
-    /// Asks the surface to hand each presented image back as it presented
-    /// it, so a frame may load the image and draw only what changed since
-    /// (Cranpose fork). It takes effect on a backend whose images are
-    /// numbered (Vulkan), where [`SurfaceTexture::image`] then says whether
-    /// an acquired image holds its last presented frame. The platform must
-    /// keep presented images' contents, which Vulkan does not promise.
-    pub fn keep_presented_images(&self, keep: bool) {
-        self.inner.keep_presented_images(keep);
-    }
-
-    /// Forgets what presented swapchain images hold so the next frame into
-    /// each image draws whole (Cranpose fork). Call when the window system
-    /// may have purged or replaced backing stores without forcing a
-    /// reconfigure, such as returning from occlusion or backgrounding.
-    pub fn forget_presented_images(&self) {
-        self.inner.forget_presented_images();
-    }
-
     /// Returns the next texture to be presented by the surface for drawing.
     ///
     /// After rendering to the returned [`SurfaceTexture`], submit work via [`Queue::submit`]
@@ -164,7 +145,25 @@ impl Surface<'_> {
     /// See the documentation of [`CurrentSurfaceTexture`] for how each possible result
     /// should be handled.
     pub fn get_current_texture(&self) -> CurrentSurfaceTexture {
-        let (texture, status, detail) = self.inner.get_current_texture();
+        let desc = {
+            let guard = self.config.lock();
+            guard.as_ref().map(|config| TextureDescriptor {
+                label: None,
+                size: Extent3d {
+                    width: config.width,
+                    height: config.height,
+                    depth_or_array_layers: 1,
+                },
+                format: config.format,
+                usage: config.usage,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                texture_binding_view_dimension: None,
+                view_formats: &[],
+            })
+        };
+        let (texture, status, detail) = self.inner.get_current_texture(desc);
 
         let suboptimal = match status {
             SurfaceStatus::Good => false,
@@ -176,33 +175,10 @@ impl Surface<'_> {
             SurfaceStatus::Validation => return CurrentSurfaceTexture::Validation,
         };
 
-        let guard = self.config.lock();
-        let config = guard
-            .as_ref()
-            .expect("This surface has not been configured yet.");
-
-        let descriptor = TextureDescriptor {
-            label: None,
-            size: Extent3d {
-                width: config.width,
-                height: config.height,
-                depth_or_array_layers: 1,
-            },
-            format: config.format,
-            usage: config.usage,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            view_formats: &[],
-        };
-
         match texture {
             Some(texture) => {
                 let surface_texture = SurfaceTexture {
-                    texture: Texture {
-                        inner: texture,
-                        descriptor,
-                    },
+                    texture: Texture { inner: texture },
                     presented: false,
                     detail,
                 };
@@ -253,7 +229,7 @@ impl Surface<'_> {
     ) -> Option<impl Deref<Target = A::Surface> + WasmNotSendSync> {
         let core_surface = self.inner.as_core_opt()?;
 
-        unsafe { core_surface.context.surface_as_hal::<A>(core_surface) }
+        unsafe { core_surface.as_hal::<A>() }
     }
 
     #[cfg(custom)]

@@ -1,12 +1,17 @@
+use wgt::AccelerationStructureInstanceFlags;
 use windows::Win32::Graphics::{Direct3D, Direct3D12, Dxgi};
+
+pub fn buffer_usage_needs_uav(usage: wgt::BufferUses) -> bool {
+    usage.contains(wgt::BufferUses::STORAGE_READ_WRITE)
+        || usage.contains(wgt::BufferUses::ACCELERATION_STRUCTURE_QUERY)
+        || usage.contains(wgt::BufferUses::ACCELERATION_STRUCTURE_SCRATCH)
+}
 
 pub fn map_buffer_usage_to_resource_flags(
     usage: wgt::BufferUses,
 ) -> Direct3D12::D3D12_RESOURCE_FLAGS {
     let mut flags = Direct3D12::D3D12_RESOURCE_FLAG_NONE;
-    if usage.contains(wgt::BufferUses::STORAGE_READ_WRITE)
-        || usage.contains(wgt::BufferUses::ACCELERATION_STRUCTURE_QUERY)
-    {
+    if buffer_usage_needs_uav(usage) {
         flags |= Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     }
     flags
@@ -48,9 +53,12 @@ pub fn map_texture_usage_to_resource_flags(
     if usage.contains(wgt::TextureUses::COLOR_TARGET) {
         flags |= Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     }
-    if usage
-        .intersects(wgt::TextureUses::DEPTH_STENCIL_READ | wgt::TextureUses::DEPTH_STENCIL_WRITE)
-    {
+    if usage.intersects(
+        wgt::TextureUses::DEPTH_READ
+            | wgt::TextureUses::DEPTH_WRITE
+            | wgt::TextureUses::STENCIL_READ
+            | wgt::TextureUses::STENCIL_WRITE,
+    ) {
         flags |= Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
         if !usage.contains(wgt::TextureUses::RESOURCE) {
             flags |= Direct3D12::D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
@@ -165,7 +173,7 @@ pub fn map_buffer_usage_to_state(usage: wgt::BufferUses) -> Direct3D12::D3D12_RE
     if usage.intersects(Bu::VERTEX | Bu::UNIFORM) {
         state |= Direct3D12::D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
     }
-    if usage.intersects(Bu::STORAGE_READ_WRITE) {
+    if buffer_usage_needs_uav(usage) {
         state |= Direct3D12::D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     } else if usage.intersects(Bu::STORAGE_READ_ONLY) {
         state |= Direct3D12::D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
@@ -202,10 +210,10 @@ pub fn map_texture_usage_to_state(usage: wgt::TextureUses) -> Direct3D12::D3D12_
     if usage.intersects(Tu::COLOR_TARGET) {
         state |= Direct3D12::D3D12_RESOURCE_STATE_RENDER_TARGET;
     }
-    if usage.intersects(Tu::DEPTH_STENCIL_READ) {
+    if usage.intersects(Tu::DEPTH_READ | Tu::STENCIL_READ) {
         state |= Direct3D12::D3D12_RESOURCE_STATE_DEPTH_READ;
     }
-    if usage.intersects(Tu::DEPTH_STENCIL_WRITE) {
+    if usage.intersects(wgt::TextureUses::DEPTH_WRITE | wgt::TextureUses::STENCIL_WRITE) {
         state |= Direct3D12::D3D12_RESOURCE_STATE_DEPTH_WRITE;
     }
     if usage.intersects(Tu::STORAGE_READ_ONLY | Tu::STORAGE_WRITE_ONLY | Tu::STORAGE_READ_WRITE) {
@@ -435,6 +443,26 @@ pub(crate) fn map_acceleration_structure_geometry_flags(
     d3d_flags
 }
 
+pub(crate) fn map_acceleration_structure_instance_flags(
+    flags: &AccelerationStructureInstanceFlags,
+) -> Direct3D12::D3D12_RAYTRACING_INSTANCE_FLAGS {
+    let mut conv_flags = Direct3D12::D3D12_RAYTRACING_INSTANCE_FLAGS::default();
+
+    if flags.contains(AccelerationStructureInstanceFlags::FRONT_FACE_CCW) {
+        conv_flags |= Direct3D12::D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE;
+    }
+
+    if flags.contains(AccelerationStructureInstanceFlags::FORCE_OPAQUE) {
+        conv_flags |= Direct3D12::D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE;
+    }
+
+    if flags.contains(AccelerationStructureInstanceFlags::FORCE_NO_OPAQUE) {
+        conv_flags |= Direct3D12::D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE;
+    }
+
+    conv_flags
+}
+
 pub(crate) fn map_acceleration_structure_copy_mode(
     mode: wgt::AccelerationStructureCopy,
 ) -> Direct3D12::D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE {
@@ -463,5 +491,37 @@ pub(crate) const fn make_shader_component_mapping(
             | (src3.0 & M) << (S * 3)
             | Direct3D12::D3D12_SHADER_COMPONENT_MAPPING_ALWAYS_SET_BIT_AVOIDING_ZEROMEM_MISTAKES
                 as i32,
+    )
+}
+
+pub(crate) fn map_component_swizzle(
+    swizzle: wgt::ComponentSwizzle,
+) -> Direct3D12::D3D12_SHADER_COMPONENT_MAPPING {
+    match swizzle {
+        wgt::ComponentSwizzle::Zero => Direct3D12::D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0,
+        wgt::ComponentSwizzle::One => Direct3D12::D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1,
+        wgt::ComponentSwizzle::R => {
+            Direct3D12::D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0
+        }
+        wgt::ComponentSwizzle::G => {
+            Direct3D12::D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_1
+        }
+        wgt::ComponentSwizzle::B => {
+            Direct3D12::D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_2
+        }
+        wgt::ComponentSwizzle::A => {
+            Direct3D12::D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_3
+        }
+    }
+}
+
+pub(crate) fn map_texture_component_swizzle(
+    swizzle: wgt::TextureComponentSwizzle,
+) -> Direct3D12::D3D12_SHADER_COMPONENT_MAPPING {
+    make_shader_component_mapping(
+        map_component_swizzle(swizzle.r),
+        map_component_swizzle(swizzle.g),
+        map_component_swizzle(swizzle.b),
+        map_component_swizzle(swizzle.a),
     )
 }

@@ -137,12 +137,16 @@ pub trait AdapterInterface: CommonTraits {
     fn get_presentation_timestamp(&self) -> crate::PresentationTimestamp;
 
     fn cooperative_matrix_properties(&self) -> Vec<crate::wgt::CooperativeMatrixProperties>;
+
+    fn ray_tracing_invocation_reorder_mode(&self) -> crate::wgt::RayTracingInvocationReorderMode;
 }
 
 pub trait DeviceInterface: CommonTraits {
     fn features(&self) -> crate::Features;
     fn limits(&self) -> crate::Limits;
+    fn is_surface_supported(&self, surface: &DispatchSurface) -> bool;
     fn adapter_info(&self) -> crate::AdapterInfo;
+    fn queue(&self) -> DispatchQueue;
 
     fn create_shader_module(
         &self,
@@ -176,6 +180,10 @@ pub trait DeviceInterface: CommonTraits {
         &self,
         desc: &crate::ComputePipelineDescriptor<'_>,
     ) -> DispatchComputePipeline;
+    fn create_ray_tracing_pipeline(
+        &self,
+        desc: &crate::RayTracingPipelineDescriptor<'_>,
+    ) -> DispatchRayTracingPipeline;
     unsafe fn create_pipeline_cache(
         &self,
         desc: &crate::PipelineCacheDescriptor<'_>,
@@ -236,7 +244,7 @@ pub trait QueueInterface: CommonTraits {
         &self,
         buffer: &DispatchBuffer,
         offset: crate::BufferAddress,
-        staging_buffer: &DispatchQueueWriteBuffer,
+        staging_buffer: DispatchQueueWriteBuffer,
     );
 
     fn write_texture(
@@ -255,7 +263,10 @@ pub trait QueueInterface: CommonTraits {
     );
 
     /// Submit must always drain the iterator, even in the case of error.
-    fn submit(&self, command_buffers: &mut dyn Iterator<Item = DispatchCommandBuffer>) -> u64;
+    fn submit(
+        &self,
+        command_buffers: &mut dyn Iterator<Item = DispatchCommandBuffer>,
+    ) -> Option<u64>;
 
     fn get_timestamp_period(&self) -> f32;
     fn on_submitted_work_done(&self, callback: BoxSubmittedWorkDoneCallback);
@@ -263,6 +274,14 @@ pub trait QueueInterface: CommonTraits {
     fn compact_blas(&self, blas: &DispatchBlas) -> (Option<u64>, DispatchBlas);
 
     fn present(&self, detail: &DispatchSurfaceOutputDetail);
+
+    fn present_with_damage(
+        &self,
+        detail: &DispatchSurfaceOutputDetail,
+        _damage_rects: &[wgt::Rect<u32>],
+    ) {
+        self.present(detail);
+    }
 }
 
 pub trait ShaderModuleInterface: CommonTraits {
@@ -287,11 +306,40 @@ pub trait BufferInterface: CommonTraits {
     fn unmap(&self);
 
     fn destroy(&self);
+
+    fn size(&self) -> crate::BufferAddress;
+
+    fn usage(&self) -> crate::BufferUsages;
 }
 pub trait TextureInterface: CommonTraits {
     fn create_view(&self, desc: &crate::TextureViewDescriptor<'_>) -> DispatchTextureView;
 
     fn destroy(&self);
+
+    fn size(&self) -> wgt::Extent3d;
+
+    fn mip_level_count(&self) -> u32;
+
+    fn sample_count(&self) -> u32;
+
+    fn dimension(&self) -> wgt::TextureDimension;
+
+    fn format(&self) -> wgt::TextureFormat;
+
+    fn usage(&self) -> wgt::TextureUsages;
+
+    /// Marks this texture's contents as already initialized, skipping wgpu's
+    /// lazy zero-initialization of it.
+    ///
+    /// Defaults to a no-op, which is a valid implementation for backends
+    /// (such as WebGPU) that have no concept of lazy zero-initialization.
+    ///
+    /// # Safety
+    ///
+    /// The entire contents of the texture must already be initialized.
+    unsafe fn mark_externally_initialized(&self) {}
+
+    fn texture_binding_view_dimension(&self) -> Option<crate::TextureViewDimension>;
 }
 pub trait ExternalTextureInterface: CommonTraits {
     fn destroy(&self);
@@ -303,12 +351,20 @@ pub trait BlasInterface: CommonTraits {
 pub trait TlasInterface: CommonTraits {}
 pub trait QuerySetInterface: CommonTraits {
     fn destroy(&self);
+
+    fn ty(&self) -> crate::QueryType;
+
+    fn count(&self) -> u32;
 }
 pub trait PipelineLayoutInterface: CommonTraits {}
 pub trait RenderPipelineInterface: CommonTraits {
     fn get_bind_group_layout(&self, index: u32) -> DispatchBindGroupLayout;
 }
 pub trait ComputePipelineInterface: CommonTraits {
+    fn get_bind_group_layout(&self, index: u32) -> DispatchBindGroupLayout;
+    fn get_subgroup_size(&self) -> Option<u32>;
+}
+pub trait RayTracingPipelineInterface: CommonTraits {
     fn get_bind_group_layout(&self, index: u32) -> DispatchBindGroupLayout;
 }
 pub trait PipelineCacheInterface: CommonTraits {
@@ -344,6 +400,10 @@ pub trait CommandEncoderInterface: CommonTraits {
 
     fn begin_compute_pass(&self, desc: &crate::ComputePassDescriptor<'_>) -> DispatchComputePass;
     fn begin_render_pass(&self, desc: &crate::RenderPassDescriptor<'_>) -> DispatchRenderPass;
+    fn begin_ray_tracing_pass(
+        &self,
+        desc: &crate::RayTracingPassDescriptor<'_>,
+    ) -> DispatchRayTracingPass;
     fn finish(&mut self) -> DispatchCommandBuffer;
 
     fn clear_texture(
@@ -435,14 +495,14 @@ pub trait RenderPassInterface: CommonTraits + Drop {
         buffer: &DispatchBuffer,
         index_format: crate::IndexFormat,
         offset: crate::BufferAddress,
-        size: Option<crate::BufferSize>,
+        size: Option<crate::BufferAddress>,
     );
     fn set_vertex_buffer(
         &mut self,
         slot: u32,
         buffer: Option<&DispatchBuffer>,
         offset: crate::BufferAddress,
-        size: Option<crate::BufferSize>,
+        size: Option<crate::BufferAddress>,
     );
     fn set_immediates(&mut self, offset: u32, data: &[u8]);
     fn set_blend_constant(&mut self, color: crate::Color);
@@ -532,6 +592,27 @@ pub trait RenderPassInterface: CommonTraits + Drop {
 
     fn execute_bundles(&mut self, render_bundles: &mut dyn Iterator<Item = &DispatchRenderBundle>);
 }
+pub trait RayTracingPassInterface: CommonTraits + Drop {
+    fn set_pipeline(&mut self, pipeline: &DispatchRayTracingPipeline);
+    fn set_bind_group(
+        &mut self,
+        index: u32,
+        bind_group: Option<&DispatchBindGroup>,
+        offsets: &[crate::DynamicOffset],
+    );
+    fn set_immediates(&mut self, offset: u32, data: &[u8]);
+
+    fn insert_debug_marker(&mut self, label: &str);
+    fn push_debug_group(&mut self, group_label: &str);
+    fn pop_debug_group(&mut self);
+
+    fn trace_rays(&mut self, x: u32, y: u32, z: u32);
+    fn trace_rays_indirect(
+        &mut self,
+        indirect_buffer: &DispatchBuffer,
+        indirect_offset: crate::BufferAddress,
+    );
+}
 
 pub trait RenderBundleEncoderInterface: CommonTraits {
     fn set_pipeline(&mut self, pipeline: &DispatchRenderPipeline);
@@ -546,16 +627,20 @@ pub trait RenderBundleEncoderInterface: CommonTraits {
         buffer: &DispatchBuffer,
         index_format: crate::IndexFormat,
         offset: crate::BufferAddress,
-        size: Option<crate::BufferSize>,
+        size: Option<crate::BufferAddress>,
     );
     fn set_vertex_buffer(
         &mut self,
         slot: u32,
         buffer: Option<&DispatchBuffer>,
         offset: crate::BufferAddress,
-        size: Option<crate::BufferSize>,
+        size: Option<crate::BufferAddress>,
     );
     fn set_immediates(&mut self, offset: u32, data: &[u8]);
+
+    fn insert_debug_marker(&mut self, label: &str);
+    fn push_debug_group(&mut self, group_label: &str);
+    fn pop_debug_group(&mut self);
 
     fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>);
     fn draw_indexed(&mut self, indices: Range<u32>, base_vertex: i32, instances: Range<u32>);
@@ -609,31 +694,17 @@ pub trait SurfaceInterface: CommonTraits {
     fn configure(&self, device: &DispatchDevice, config: &crate::SurfaceConfiguration);
     fn get_current_texture(
         &self,
+        desc: Option<crate::TextureDescriptor<'static>>,
     ) -> (
         Option<DispatchTexture>,
         crate::SurfaceStatus,
         DispatchSurfaceOutputDetail,
     );
-
-    /// See [`crate::Surface::keep_presented_images`]; a backend whose
-    /// images are not numbered does nothing.
-    fn keep_presented_images(&self, keep: bool) {
-        let _ = keep;
-    }
-
-    /// See [`crate::Surface::forget_presented_images`]; a backend whose
-    /// images are not numbered does nothing.
-    fn forget_presented_images(&self) {}
 }
 
 pub trait SurfaceOutputDetailInterface: CommonTraits {
     fn texture_discard(&self);
     fn texture_release(&self);
-
-    /// See [`crate::SurfaceTexture::image`].
-    fn image(&self) -> Option<crate::SurfaceImage> {
-        None
-    }
 }
 
 pub trait QueueWriteBufferInterface: CommonTraits {
@@ -646,10 +717,6 @@ pub trait QueueWriteBufferInterface: CommonTraits {
 }
 
 pub trait BufferMappedRangeInterface: CommonTraits {
-    // Used only in wgpu_core's `impl QueueWriteBufferInterface`
-    #[cfg_attr(not(wgpu_core), expect(unused))]
-    fn len(&self) -> usize;
-
     /// # Safety
     ///
     /// Must only be used on read, not write, mappings.
@@ -662,6 +729,52 @@ pub trait BufferMappedRangeInterface: CommonTraits {
 
     #[cfg(webgpu)]
     fn as_uint8array(&self) -> &js_sys::Uint8Array;
+}
+
+/// Generates a `Send` and `Sync` implementation for a dispatch enum generated by `dispatch_types!`.
+macro_rules! explicit_send_sync_impl {
+    ($name:ident) => {
+        /// Implement [`Send`] + [`Sync`] for the dispatch type, and check that all of its fields
+        /// are [`Send`] + [`Sync`] so that that implementation is sound.
+        ///
+        /// This is identical to the “auto trait” implementation that Rust would provide, except
+        /// that it is eager rather than lazy: its requirements are checked now (in
+        /// `_fields_are_send_sync`), when this crate is compiled, rather than whenever a dependent
+        /// wants to know whether `$name: Send` holds.
+        ///
+        /// This improves compilation performance and avoids a risk of dependents running into the
+        /// default [`recursion_limit`] when checking types containing wgpu API types. This risk
+        /// will become greater when Rust’s “next solver” is stabilized.
+        ///
+        /// The effectiveness of this strategy is tested by
+        ///     ../tests/send_sync_recursion.rs.
+        #[cfg(send_sync)]
+        const _: () = {
+            // SAFETY: Bounds checked below
+            unsafe impl Send for $name {}
+            // SAFETY: Bounds checked below
+            unsafe impl Sync for $name {}
+
+            /// This code will fail to compile if any field is not `Send + Sync`, or if a new field
+            /// is added to the dispatch type.
+            ///
+            /// This technique is modeled after the macro library `non_structural_derive`, with
+            /// permission (see <https://github.com/fee1-dead/non_structural_derive/issues/1#issuecomment-5250905440>).
+            /// We only need it in this very narrow situation, so we can use a simpler macro.
+            fn _fields_are_send_sync(dispatch_enum: &$name) {
+                fn _check_bound<T: Send + Sync>(_: &T) {}
+                // Must dereference to handle the case where there are no enabled variants.
+                match *dispatch_enum {
+                    #[cfg(wgpu_core)]
+                    $name::Core(ref value) => _check_bound(value),
+                    #[cfg(webgpu)]
+                    $name::WebGPU(ref value) => _check_bound(value),
+                    #[cfg(custom)]
+                    $name::Custom(ref value) => _check_bound(value),
+                }
+            }
+        };
+    };
 }
 
 /// Generates a dispatch type for some `wgpu` API type.
@@ -687,8 +800,7 @@ pub trait BufferMappedRangeInterface: CommonTraits {
 /// a `DerefMut` implementation, and `as_*_mut` methods that return `&mut` references.
 /// This `D` does not implement `Clone`.
 ///
-/// The macro's `ref type` form defines `D` to hold an `Arc` pointing to the backend type,
-/// permitting `Clone` and `Deref`, but losing exclusive, mutable access.
+/// The macro's `ref type` form defines `D` to be `Clone` and `Deref`, but losing exclusive, mutable access.
 ///
 /// For example:
 ///
@@ -703,7 +815,7 @@ pub trait BufferMappedRangeInterface: CommonTraits {
 /// ```ignore
 /// pub enum DispatchBuffer {
 ///     #[cfg(wgpu_core)]
-///     Core(Arc<CoreBuffer>),
+///     Core(CoreBuffer),
 ///     #[cfg(webgpu)]
 ///     WebGPU(WebBuffer),
 ///     #[cfg(custom)]
@@ -742,7 +854,7 @@ macro_rules! dispatch_types {
         #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone)]
         pub enum $name {
             #[cfg(wgpu_core)]
-            Core(Arc<$core_type>),
+            Core($core_type),
             #[cfg(webgpu)]
             WebGPU($webgpu_type),
             #[allow(clippy::allow_attributes, private_interfaces)]
@@ -812,7 +924,7 @@ macro_rules! dispatch_types {
         impl From<$core_type> for $name {
             #[inline]
             fn from(value: $core_type) -> Self {
-                Self::Core(Arc::new(value))
+                Self::Core(value)
             }
         }
 
@@ -831,7 +943,7 @@ macro_rules! dispatch_types {
             fn deref(&self) -> &Self::Target {
                 match self {
                     #[cfg(wgpu_core)]
-                    Self::Core(value) => value.as_ref(),
+                    Self::Core(value) => value,
                     #[cfg(webgpu)]
                     Self::WebGPU(value) => value,
                     #[cfg(custom)]
@@ -841,6 +953,8 @@ macro_rules! dispatch_types {
                 }
             }
         }
+
+        explicit_send_sync_impl!($name);
     };
     (
         mut type $name:ident: $interface:ident = $core_type:ident,$webgpu_type:ident,$custom_type:ident
@@ -1007,6 +1121,8 @@ macro_rules! dispatch_types {
                 }
             }
         }
+
+        explicit_send_sync_impl!($name);
     };
 }
 
@@ -1028,10 +1144,12 @@ dispatch_types! {ref type DispatchQuerySet: QuerySetInterface = CoreQuerySet, We
 dispatch_types! {ref type DispatchPipelineLayout: PipelineLayoutInterface = CorePipelineLayout, WebPipelineLayout, DynPipelineLayout}
 dispatch_types! {ref type DispatchRenderPipeline: RenderPipelineInterface = CoreRenderPipeline, WebRenderPipeline, DynRenderPipeline}
 dispatch_types! {ref type DispatchComputePipeline: ComputePipelineInterface = CoreComputePipeline, WebComputePipeline, DynComputePipeline}
+dispatch_types! {ref type DispatchRayTracingPipeline: RayTracingPipelineInterface = CoreRayTracingPipeline, WebRayTracingPipeline, DynRayTracingPipeline}
 dispatch_types! {ref type DispatchPipelineCache: PipelineCacheInterface = CorePipelineCache, WebPipelineCache, DynPipelineCache}
 dispatch_types! {mut type DispatchCommandEncoder: CommandEncoderInterface = CoreCommandEncoder, WebCommandEncoder, DynCommandEncoder}
 dispatch_types! {mut type DispatchComputePass: ComputePassInterface = CoreComputePass, WebComputePassEncoder, DynComputePass}
 dispatch_types! {mut type DispatchRenderPass: RenderPassInterface = CoreRenderPass, WebRenderPassEncoder, DynRenderPass}
+dispatch_types! {mut type DispatchRayTracingPass: RayTracingPassInterface = CoreRayTracingPass, WebRayTracingPassEncoder, DynRayTracingPass}
 dispatch_types! {mut type DispatchCommandBuffer: CommandBufferInterface = CoreCommandBuffer, WebCommandBuffer, DynCommandBuffer}
 dispatch_types! {mut type DispatchRenderBundleEncoder: RenderBundleEncoderInterface = CoreRenderBundleEncoder, WebRenderBundleEncoder, DynRenderBundleEncoder}
 dispatch_types! {ref type DispatchRenderBundle: RenderBundleInterface = CoreRenderBundle, WebRenderBundle, DynRenderBundle}

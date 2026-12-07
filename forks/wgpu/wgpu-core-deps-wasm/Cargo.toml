@@ -11,22 +11,22 @@
 
 [package]
 edition = "2021"
-rust-version = "1.76"
-name = "cranpose-wgpu-core-deps-wasm"
-version = "30.0.1"
-authors = ["gfx-rs developers"]
+rust-version = "1.87"
+name = "wgpu-core-deps-wasm"
+version = "31.0.1"
 build = false
 autolib = false
 autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Cranpose's patched fork of wgpu-core-deps-wasm 30.0.1 (forks/README.md in the Cranpose repository). Feature unification helper crate for the WebAssembly platform"
-homepage = "https://github.com/samoylenkodmitry/Cranpose/tree/main/forks"
+description = "Feature unification helper crate for the WebAssembly platform"
+homepage = "https://wgpu.rs/"
 readme = "README.md"
 keywords = ["graphics"]
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/samoylenkodmitry/Cranpose"
+repository = "https://github.com/gfx-rs/wgpu"
+resolver = "3"
 
 [features]
 webgl = ["wgpu-hal/gles"]
@@ -35,10 +35,9 @@ webgl = ["wgpu-hal/gles"]
 name = "wgpu_core_deps_wasm"
 path = "src/lib.rs"
 
-[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))'.dependencies.wgpu-hal]
-package = "cranpose-wgpu-hal"
-path = "../wgpu-hal"
-version = "30.0.0"
+[target.'cfg(all(target_family = "wasm", not(target_os = "emscripten")))'.dependencies.wgpu-hal]
+version = "31.0.0"
+default-features = true
 
 [lints.clippy]
 ref_as_ptr = "warn"

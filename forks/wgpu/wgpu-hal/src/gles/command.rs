@@ -1,5 +1,4 @@
-use alloc::boxed::Box;
-use alloc::sync::Arc;
+use alloc::string::String;
 use core::{mem, ops::Range};
 
 use arrayvec::ArrayVec;
@@ -35,12 +34,12 @@ pub(super) struct State {
     instance_vbuf_mask: usize,
     dirty_vbuf_mask: usize,
     active_first_instance: u32,
+    first_instance_location: Option<glow::UniformLocation>,
+    immediates_descs: ArrayVec<super::ImmediateDesc, { super::MAX_IMMEDIATES_COMMANDS }>,
     // The current state of the immediate data block.
     current_immediates_data: [u32; super::MAX_IMMEDIATES],
     end_of_pass_timestamp: Option<glow::Query>,
     clip_distance_count: u32,
-    /// The buffer of the last attribute this encoder pointed.
-    last_attribute_buffer: Option<glow::Buffer>,
 }
 
 impl Default for State {
@@ -65,10 +64,11 @@ impl Default for State {
             instance_vbuf_mask: Default::default(),
             dirty_vbuf_mask: Default::default(),
             active_first_instance: Default::default(),
+            first_instance_location: Default::default(),
+            immediates_descs: Default::default(),
             current_immediates_data: [0; super::MAX_IMMEDIATES],
             end_of_pass_timestamp: Default::default(),
             clip_distance_count: Default::default(),
-            last_attribute_buffer: Default::default(),
         }
     }
 }
@@ -82,7 +82,9 @@ impl super::CommandBuffer {
     }
 
     fn add_marker(&mut self, marker: &str) -> Range<u32> {
-        super::debug_text::add_marker(&mut self.data_bytes, marker)
+        let start = self.data_bytes.len() as u32;
+        self.data_bytes.extend(marker.as_bytes());
+        start..self.data_bytes.len() as u32
     }
 
     fn add_immediates_data(&mut self, data: &[u32]) -> Range<u32> {
@@ -160,39 +162,29 @@ impl super::CommandEncoder {
             }
         } else {
             let mut vbuf_mask = 0;
-            // The buffer the last attribute was pointed into is likely still
-            // bound to `ARRAY_BUFFER`, so its attributes go first: the queue
-            // then binds each other buffer once.
-            let last_buffer = self.state.last_attribute_buffer;
-            for first in [true, false] {
-                for attribute in self.state.vertex_attributes.iter() {
-                    if self.state.dirty_vbuf_mask & (1 << attribute.buffer_index) == 0 {
-                        continue;
-                    }
-                    let (buffer_desc, vb) =
-                        match self.state.vertex_buffers[attribute.buffer_index as usize] {
-                            (Some(ref vb_desc), Some(ref vb)) => (vb_desc.clone(), vb),
-                            // Not all dirty bindings are necessarily filled. Some may be unused.
-                            (_, _) => continue,
-                        };
-                    if (last_buffer == Some(vb.raw)) != first {
-                        continue;
-                    }
-
-                    let mut attribute_desc = attribute.clone();
-                    attribute_desc.offset += vb.offset as u32;
-                    if buffer_desc.step == wgt::VertexStepMode::Instance {
-                        attribute_desc.offset += buffer_desc.stride * first_instance;
-                    }
-
-                    self.cmd_buffer.commands.push(C::SetVertexAttribute {
-                        buffer: Some(vb.raw),
-                        buffer_desc,
-                        attribute_desc,
-                    });
-                    self.state.last_attribute_buffer = Some(vb.raw);
-                    vbuf_mask |= 1 << attribute.buffer_index;
+            for attribute in self.state.vertex_attributes.iter() {
+                if self.state.dirty_vbuf_mask & (1 << attribute.buffer_index) == 0 {
+                    continue;
                 }
+                let (buffer_desc, vb) =
+                    match self.state.vertex_buffers[attribute.buffer_index as usize] {
+                        (Some(ref vb_desc), Some(ref vb)) => (vb_desc.clone(), vb),
+                        // Not all dirty bindings are necessarily filled. Some may be unused.
+                        (_, _) => continue,
+                    };
+
+                let mut attribute_desc = attribute.clone();
+                attribute_desc.offset += vb.offset as u32;
+                if buffer_desc.step == wgt::VertexStepMode::Instance {
+                    attribute_desc.offset += buffer_desc.stride * first_instance;
+                }
+
+                self.cmd_buffer.commands.push(C::SetVertexAttribute {
+                    buffer: Some(vb.raw),
+                    buffer_desc,
+                    attribute_desc,
+                });
+                vbuf_mask |= 1 << attribute.buffer_index;
             }
             self.state.dirty_vbuf_mask ^= vbuf_mask;
         }
@@ -237,8 +229,15 @@ impl super::CommandEncoder {
         }
     }
 
-    fn set_pipeline_inner(&mut self, inner: &Arc<super::PipelineInner>) {
-        self.cmd_buffer.commands.push(C::SetProgram(Arc::clone(inner)));
+    fn set_pipeline_inner(&mut self, inner: &super::PipelineInner) {
+        self.cmd_buffer.commands.push(C::SetProgram(inner.program));
+
+        self.state
+            .first_instance_location
+            .clone_from(&inner.first_instance_location);
+        self.state
+            .immediates_descs
+            .clone_from(&inner.immediates_descs);
 
         // rebind textures, if needed
         let mut dirty_textures = 0u32;
@@ -265,7 +264,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
     unsafe fn begin_encoding(&mut self, label: crate::Label) -> Result<(), crate::DeviceError> {
         self.state = State::default();
-        self.cmd_buffer.label = label.map(super::debug_text::label);
+        self.cmd_buffer.label = label.map(String::from);
         Ok(())
     }
     unsafe fn discard_encoding(&mut self) {
@@ -332,13 +331,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
     }
 
     unsafe fn clear_buffer(&mut self, buffer: &super::Buffer, range: crate::MemoryRange) {
-        self.cmd_buffer
-            .commands
-            .push(C::ClearBuffer(Box::new(super::ClearBufferOp {
-                dst: buffer.clone(),
-                dst_target: buffer.target,
-                range,
-            })));
+        self.cmd_buffer.commands.push(C::ClearBuffer {
+            dst: buffer.clone(),
+            dst_target: buffer.target,
+            range,
+        });
     }
 
     unsafe fn copy_buffer_to_buffer<T>(
@@ -355,15 +352,13 @@ impl crate::CommandEncoder for super::CommandEncoder {
             (src.target, dst.target)
         };
         for copy in regions {
-            self.cmd_buffer
-                .commands
-                .push(C::CopyBufferToBuffer(Box::new(super::BufferToBufferCopy {
-                    src: src.clone(),
-                    src_target,
-                    dst: dst.clone(),
-                    dst_target,
-                    copy,
-                })))
+            self.cmd_buffer.commands.push(C::CopyBufferToBuffer {
+                src: src.clone(),
+                src_target,
+                dst: dst.clone(),
+                dst_target,
+                copy,
+            })
         }
     }
 
@@ -381,16 +376,14 @@ impl crate::CommandEncoder for super::CommandEncoder {
         for copy in regions {
             self.cmd_buffer
                 .commands
-                .push(C::CopyExternalImageToTexture(Box::new(
-                    super::ExternalImageToTextureCopy {
-                        src: src.clone(),
-                        dst: dst_raw,
-                        dst_target,
-                        dst_format: dst.format,
-                        dst_premultiplication,
-                        copy,
-                    },
-                )))
+                .push(C::CopyExternalImageToTexture {
+                    src: src.clone(),
+                    dst: dst_raw,
+                    dst_target,
+                    dst_format: dst.format,
+                    dst_premultiplication,
+                    copy,
+                })
         }
     }
 
@@ -403,38 +396,17 @@ impl crate::CommandEncoder for super::CommandEncoder {
     ) where
         T: Iterator<Item = crate::TextureCopy>,
     {
+        let (src_raw, src_target) = src.inner.as_native();
+        let (dst_raw, dst_target) = dst.inner.as_native();
         for mut copy in regions {
             copy.clamp_size_to_virtual(&src.copy_size, &dst.copy_size);
-            let command = match (&src.inner, &dst.inner) {
-                (super::TextureInner::DefaultRenderbuffer, _) => {
-                    let (texture, target) = dst.inner.as_native();
-                    C::CopyCanvasToTexture(Box::new(super::CanvasCopy {
-                        texture,
-                        target,
-                        copy,
-                    }))
-                }
-                (_, super::TextureInner::DefaultRenderbuffer) => {
-                    let (texture, target) = src.inner.as_native();
-                    C::CopyTextureToCanvas(Box::new(super::CanvasCopy {
-                        texture,
-                        target,
-                        copy,
-                    }))
-                }
-                _ => {
-                    let (src_raw, src_target) = src.inner.as_native();
-                    let (dst_raw, dst_target) = dst.inner.as_native();
-                    C::CopyTextureToTexture(Box::new(super::TextureToTextureCopy {
-                        src: src_raw,
-                        src_target,
-                        dst: dst_raw,
-                        dst_target,
-                        copy,
-                    }))
-                }
-            };
-            self.cmd_buffer.commands.push(command);
+            self.cmd_buffer.commands.push(C::CopyTextureToTexture {
+                src: src_raw,
+                src_target,
+                dst: dst_raw,
+                dst_target,
+                copy,
+            })
         }
     }
 
@@ -450,18 +422,14 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
         for mut copy in regions {
             copy.clamp_size_to_virtual(&dst.copy_size);
-            self.cmd_buffer
-                .commands
-                .push(C::CopyBufferToTexture(Box::new(
-                    super::BufferToTextureCopy {
-                        src: src.clone(),
-                        src_target: src.target,
-                        dst: dst_raw,
-                        dst_target,
-                        dst_format: dst.format,
-                        copy,
-                    },
-                )))
+            self.cmd_buffer.commands.push(C::CopyBufferToTexture {
+                src: src.clone(),
+                src_target: src.target,
+                dst: dst_raw,
+                dst_target,
+                dst_format: dst.format,
+                copy,
+            })
         }
     }
 
@@ -477,18 +445,14 @@ impl crate::CommandEncoder for super::CommandEncoder {
         let (src_raw, src_target) = src.inner.as_native();
         for mut copy in regions {
             copy.clamp_size_to_virtual(&src.copy_size);
-            self.cmd_buffer
-                .commands
-                .push(C::CopyTextureToBuffer(Box::new(
-                    super::TextureToBufferCopy {
-                        src: src_raw,
-                        src_target,
-                        src_format: src.format,
-                        dst: dst.clone(),
-                        dst_target: dst.target,
-                        copy,
-                    },
-                )))
+            self.cmd_buffer.commands.push(C::CopyTextureToBuffer {
+                src: src_raw,
+                src_target,
+                src_format: src.format,
+                dst: dst.clone(),
+                dst_target: dst.target,
+                copy,
+            })
         }
     }
 
@@ -521,14 +485,12 @@ impl crate::CommandEncoder for super::CommandEncoder {
             .queries
             .extend_from_slice(&set.queries[range.start as usize..range.end as usize]);
         let query_range = start as u32..self.cmd_buffer.queries.len() as u32;
-        self.cmd_buffer
-            .commands
-            .push(C::CopyQueryResults(Box::new(super::QueryResultsCopy {
-                query_range,
-                dst: buffer.clone(),
-                dst_target: buffer.target,
-                dst_offset: offset,
-            })));
+        self.cmd_buffer.commands.push(C::CopyQueryResults {
+            query_range,
+            dst: buffer.clone(),
+            dst_target: buffer.target,
+            dst_offset: offset,
+        });
     }
 
     // render
@@ -581,20 +543,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
             .filter(|at| at.is_some())
             .and_then(|at| at.as_ref().map(|at| &at.target.view.inner))
         {
-            // default framebuffer (provided externally, or a web canvas a
-            // surface draws into, whose own depth and stencil the pass uses)
+            // default framebuffer (provided externally)
             Some(&super::TextureInner::DefaultRenderbuffer) => {
                 self.cmd_buffer
                     .commands
                     .push(C::ResetFramebuffer { is_default: true });
-                if let Some(ref dsat) = desc.depth_stencil_attachment {
-                    if dsat.depth_ops.contains(crate::AttachmentOps::STORE_DISCARD) {
-                        self.state.invalidate_attachments.push(glow::DEPTH);
-                    }
-                    if dsat.stencil_ops.contains(crate::AttachmentOps::STORE_DISCARD) {
-                        self.state.invalidate_attachments.push(glow::STENCIL);
-                    }
-                }
             }
             _ => {
                 // set the framebuffer
@@ -615,25 +568,21 @@ impl crate::CommandEncoder for super::CommandEncoder {
                                 // Extension specifies that only COLOR_ATTACHMENT0 is valid
                                 && i == 0
                             {
-                                self.cmd_buffer.commands.push(C::BindAttachment(Box::new(
-                                    super::AttachmentBinding {
-                                        attachment,
-                                        view: rat.view.clone(),
-                                        depth_slice: None,
-                                        sample_count: desc.sample_count,
-                                    },
-                                )));
+                                self.cmd_buffer.commands.push(C::BindAttachment {
+                                    attachment,
+                                    view: rat.view.clone(),
+                                    depth_slice: None,
+                                    sample_count: desc.sample_count,
+                                });
                                 continue;
                             }
                         }
-                        self.cmd_buffer.commands.push(C::BindAttachment(Box::new(
-                            super::AttachmentBinding {
-                                attachment,
-                                view: cat.target.view.clone(),
-                                depth_slice: cat.depth_slice,
-                                sample_count: 1,
-                            },
-                        )));
+                        self.cmd_buffer.commands.push(C::BindAttachment {
+                            attachment,
+                            view: cat.target.view.clone(),
+                            depth_slice: cat.depth_slice,
+                            sample_count: 1,
+                        });
                         if let Some(ref rat) = cat.resolve_target {
                             self.state
                                 .resolve_attachments
@@ -651,14 +600,12 @@ impl crate::CommandEncoder for super::CommandEncoder {
                         crate::FormatAspects::STENCIL => glow::STENCIL_ATTACHMENT,
                         _ => glow::DEPTH_STENCIL_ATTACHMENT,
                     };
-                    self.cmd_buffer.commands.push(C::BindAttachment(Box::new(
-                        super::AttachmentBinding {
-                            attachment,
-                            view: dsat.target.view.clone(),
-                            depth_slice: None,
-                            sample_count: 1,
-                        },
-                    )));
+                    self.cmd_buffer.commands.push(C::BindAttachment {
+                        attachment,
+                        view: dsat.target.view.clone(),
+                        depth_slice: None,
+                        sample_count: 1,
+                    });
                     if aspects.contains(crate::FormatAspects::DEPTH)
                         && dsat.depth_ops.contains(crate::AttachmentOps::STORE_DISCARD)
                     {
@@ -691,16 +638,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             depth: 0.0..1.0,
         });
 
-        // The default framebuffer draws into its back buffer, which
-        // `drawBuffers` cannot name as a color attachment.
-        let rendering_to_default_framebuffer = matches!(
-            desc.color_attachments
-                .first()
-                .and_then(|at| at.as_ref())
-                .map(|at| &at.target.view.inner),
-            Some(super::TextureInner::DefaultRenderbuffer)
-        );
-        if !rendering_to_external_framebuffer && !rendering_to_default_framebuffer {
+        if !rendering_to_external_framebuffer {
             // set the draw buffers and states
             self.cmd_buffer
                 .commands
@@ -721,7 +659,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                         wgt::TextureSampleType::Float { .. } => C::ClearColorF {
                             draw_buffer: i as u32,
                             color: [c.r as f32, c.g as f32, c.b as f32, c.a as f32],
-                            is_srgb: cat.target.view.format.is_srgb(),
+                            is_srgb: cat.target.view.format.has_srgb_suffix(),
                         },
                         wgt::TextureSampleType::Uint => C::ClearColorU(
                             i as u32,
@@ -760,13 +698,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
     }
     unsafe fn end_render_pass(&mut self) {
         for (attachment, dst) in self.state.resolve_attachments.drain(..) {
-            self.cmd_buffer.commands.push(C::ResolveAttachment(Box::new(
-                super::AttachmentResolve {
-                    attachment,
-                    dst,
-                    size: self.state.render_size,
-                },
-            )));
+            self.cmd_buffer.commands.push(C::ResolveAttachment {
+                attachment,
+                dst,
+                size: self.state.render_size,
+            });
         }
         if !self.state.invalidate_attachments.is_empty() {
             self.cmd_buffer.commands.push(C::InvalidateAttachments(
@@ -893,12 +829,32 @@ impl crate::CommandEncoder for super::CommandEncoder {
         self.state.current_immediates_data[start_words as usize..end_words as usize]
             .copy_from_slice(data);
 
-        // The program's uniforms are known once it links, when the queue
-        // runs this: it sets each of them from the whole block.
-        let data = self
-            .cmd_buffer
-            .add_immediates_data(&self.state.current_immediates_data);
-        self.cmd_buffer.commands.push(C::SetImmediates { data });
+        // We iterate over the uniform list as there may be multiple uniforms that need
+        // updating from the same immediate data memory (one for each shader stage).
+        //
+        // Additionally, any statically unused uniform descs will have been removed from this list
+        // by OpenGL, so the uniform list is not contiguous.
+        for uniform in self.state.immediates_descs.iter().cloned() {
+            let uniform_size_words = uniform.size_bytes / 4;
+            let uniform_start_words = uniform.offset / 4;
+            let uniform_end_words = uniform_start_words + uniform_size_words;
+
+            // Is true if any word within the uniform binding was updated
+            let needs_updating =
+                start_words < uniform_end_words || uniform_start_words <= end_words;
+
+            if needs_updating {
+                let uniform_data = &self.state.current_immediates_data
+                    [uniform_start_words as usize..uniform_end_words as usize];
+
+                let range = self.cmd_buffer.add_immediates_data(uniform_data);
+
+                self.cmd_buffer.commands.push(C::SetImmediates {
+                    uniform,
+                    offset: range.start,
+                });
+            }
+        }
     }
 
     unsafe fn insert_debug_marker(&mut self, label: &str) {
@@ -1067,7 +1023,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
     unsafe fn set_index_buffer<'a>(
         &mut self,
-        binding: crate::BufferBinding<'a, super::Buffer>,
+        binding: crate::BufferBinding<'a, super::Buffer, wgt::BufferAddress>,
         format: wgt::IndexFormat,
     ) {
         self.state.index_offset = binding.offset;
@@ -1079,7 +1035,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
     unsafe fn set_vertex_buffer<'a>(
         &mut self,
         index: u32,
-        binding: crate::BufferBinding<'a, super::Buffer>,
+        binding: crate::BufferBinding<'a, super::Buffer, wgt::BufferAddress>,
     ) {
         self.state.dirty_vbuf_mask |= 1 << index;
         let (_, ref mut vb) = self.state.vertex_buffers[index as usize];
@@ -1124,12 +1080,17 @@ impl crate::CommandEncoder for super::CommandEncoder {
         instance_count: u32,
     ) {
         self.prepare_draw(first_instance);
+        #[allow(
+            clippy::clone_on_copy,
+            reason = "False positive when cloning glow::UniformLocation"
+        )]
         self.cmd_buffer.commands.push(C::Draw {
             topology: self.state.topology,
             first_vertex,
             vertex_count,
             first_instance,
             instance_count,
+            first_instance_location: self.state.first_instance_location.clone(),
         });
     }
     unsafe fn draw_indexed(
@@ -1146,6 +1107,10 @@ impl crate::CommandEncoder for super::CommandEncoder {
             wgt::IndexFormat::Uint32 => (4, glow::UNSIGNED_INT),
         };
         let index_offset = self.state.index_offset + index_size * first_index as wgt::BufferAddress;
+        #[allow(
+            clippy::clone_on_copy,
+            reason = "False positive when cloning glow::UniformLocation"
+        )]
         self.cmd_buffer.commands.push(C::DrawIndexed {
             topology: self.state.topology,
             index_type,
@@ -1154,6 +1119,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             base_vertex,
             first_instance,
             instance_count,
+            first_instance_location: self.state.first_instance_location.clone(),
         });
     }
     unsafe fn draw_mesh_tasks(
@@ -1174,10 +1140,15 @@ impl crate::CommandEncoder for super::CommandEncoder {
         for draw in 0..draw_count as wgt::BufferAddress {
             let indirect_offset =
                 offset + draw * size_of::<wgt::DrawIndirectArgs>() as wgt::BufferAddress;
+            #[allow(
+                clippy::clone_on_copy,
+                reason = "False positive when cloning glow::UniformLocation"
+            )]
             self.cmd_buffer.commands.push(C::DrawIndirect {
                 topology: self.state.topology,
                 indirect_buf: buffer.raw.unwrap(),
                 indirect_offset,
+                first_instance_location: self.state.first_instance_location.clone(),
             });
         }
     }
@@ -1195,11 +1166,16 @@ impl crate::CommandEncoder for super::CommandEncoder {
         for draw in 0..draw_count as wgt::BufferAddress {
             let indirect_offset =
                 offset + draw * size_of::<wgt::DrawIndexedIndirectArgs>() as wgt::BufferAddress;
+            #[allow(
+                clippy::clone_on_copy,
+                reason = "False positive when cloning glow::UniformLocation"
+            )]
             self.cmd_buffer.commands.push(C::DrawIndexedIndirect {
                 topology: self.state.topology,
                 index_type,
                 indirect_buf: buffer.raw.unwrap(),
                 indirect_offset,
+                first_instance_location: self.state.first_instance_location.clone(),
             });
         }
     }
@@ -1360,6 +1336,17 @@ impl crate::CommandEncoder for super::CommandEncoder {
     unsafe fn trace_rays(
         &mut self,
         _count: [u32; 3],
+        _ray_generation_group_data: crate::PipelineGroupData<super::Buffer>,
+        _miss_group_data: crate::PipelineGroupData<super::Buffer>,
+        _intersection_group_data: crate::PipelineGroupData<super::Buffer>,
+    ) {
+        unimplemented!()
+    }
+
+    unsafe fn trace_rays_indirect(
+        &mut self,
+        _buffer: &super::Buffer,
+        _offset: wgt::BufferAddress,
         _ray_generation_group_data: crate::PipelineGroupData<super::Buffer>,
         _miss_group_data: crate::PipelineGroupData<super::Buffer>,
         _intersection_group_data: crate::PipelineGroupData<super::Buffer>,

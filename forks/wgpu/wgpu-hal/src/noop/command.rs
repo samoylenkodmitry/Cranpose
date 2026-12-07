@@ -172,14 +172,14 @@ impl crate::CommandEncoder for CommandBuffer {
 
     unsafe fn set_index_buffer<'a>(
         &mut self,
-        binding: crate::BufferBinding<'a, Buffer>,
+        binding: crate::BufferBinding<'a, Buffer, wgt::BufferAddress>,
         format: wgt::IndexFormat,
     ) {
     }
     unsafe fn set_vertex_buffer<'a>(
         &mut self,
         index: u32,
-        binding: crate::BufferBinding<'a, Buffer>,
+        binding: crate::BufferBinding<'a, Buffer, wgt::BufferAddress>,
     ) {
     }
     unsafe fn set_viewport(&mut self, rect: &crate::Rect<f32>, depth_range: Range<f32>) {}
@@ -314,6 +314,16 @@ impl crate::CommandEncoder for CommandBuffer {
     unsafe fn trace_rays(
         &mut self,
         _count: [u32; 3],
+        _ray_generation_group_data: crate::PipelineGroupData<Buffer>,
+        _miss_group_data: crate::PipelineGroupData<Buffer>,
+        _intersection_group_data: crate::PipelineGroupData<Buffer>,
+    ) {
+    }
+
+    unsafe fn trace_rays_indirect(
+        &mut self,
+        _buffer: &Buffer,
+        _offset: wgt::BufferAddress,
         _ray_generation_group_data: crate::PipelineGroupData<Buffer>,
         _miss_group_data: crate::PipelineGroupData<Buffer>,
         _intersection_group_data: crate::PipelineGroupData<Buffer>,

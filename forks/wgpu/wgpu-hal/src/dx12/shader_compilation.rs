@@ -3,6 +3,7 @@ use core::ffi::CStr;
 use std::path::PathBuf;
 
 use crate::auxil::dxgi::result::HResult;
+use crate::auxil::dyn_lib::DynLib;
 use thiserror::Error;
 use windows::{
     core::{Interface, PCSTR, PCWSTR},
@@ -93,14 +94,14 @@ impl CompilerContainer {
     }
 
     pub(super) fn max_shader_model(&self) -> Option<wgt::DxcShaderModel> {
-        match self {
+        match *self {
             CompilerContainer::Fxc(..) => None,
             CompilerContainer::DynamicDxc(CompilerDynamicDxc {
                 max_shader_model, ..
             })
             | CompilerContainer::StaticDxc(CompilerStaticDxc {
                 max_shader_model, ..
-            }) => Some(max_shader_model.clone()),
+            }) => Some(max_shader_model),
         }
     }
 
@@ -155,7 +156,7 @@ type D3DCompileFn = unsafe extern "system" fn(
 struct FxcLib {
     // `d3dcompile_fn` points into `_lib`, so `_lib` must be held for as long
     // as we want to keep compiling shaders with FXC.
-    _lib: crate::dx12::DynLib,
+    _lib: DynLib,
     d3dcompile_fn: D3DCompileFn,
 }
 
@@ -164,7 +165,7 @@ impl FxcLib {
 
     fn new_dynamic() -> Result<Self, GetContainerError> {
         unsafe {
-            let lib = crate::dx12::DynLib::new(Self::PATH)
+            let lib = DynLib::new(Self::PATH)
                 .map_err(|e| GetContainerError::FailedToLoad(FxcLib::PATH, e))?;
             let d3dcompile_fn: D3DCompileFn = *lib.get::<D3DCompileFn>(c"D3DCompile".to_bytes())?;
 
@@ -253,8 +254,8 @@ fn compile_fxc(
 
     match hr {
         Ok(()) => {
-            let shader_data = shader_data.unwrap();
-            Ok(super::CompiledShader::Fxc(shader_data))
+            let shader_data = super::D3DBlob(shader_data.unwrap());
+            Ok(unsafe { shader_data.as_slice() }.into())
         }
         Err(e) => {
             let mut full_msg = format!("FXC D3DCompile error ({e})");
@@ -288,12 +289,12 @@ impl DxcObj for Dxc::IDxcValidator {
 
 #[derive(Debug)]
 struct DxcLib {
-    lib: crate::dx12::DynLib,
+    lib: DynLib,
 }
 
 impl DxcLib {
     fn new_dynamic(lib_path: PathBuf) -> Result<Self, libloading::Error> {
-        unsafe { crate::dx12::DynLib::new(lib_path).map(|lib| Self { lib }) }
+        unsafe { DynLib::new(lib_path).map(|lib| Self { lib }) }
     }
 
     pub fn create_instance<T: DxcObj>(&self) -> Result<T, crate::DeviceError> {
@@ -373,9 +374,10 @@ fn compile_dxc(
 ) -> Result<crate::dx12::CompiledShader, crate::PipelineError> {
     profiling::scope!("compile_dxc");
 
-    let source_name = source_name.and_then(|cstr| cstr.to_str().ok());
-
-    let source_name = source_name.map(OPCWSTR::new);
+    let source_name = source_name
+        .and_then(|cstr| cstr.to_str().ok())
+        .and_then(sanitize_source_name);
+    let source_name = source_name.as_deref().map(OPCWSTR::new);
     let raw_ep = OPCWSTR::new(raw_ep);
     let full_stage = OPCWSTR::new(full_stage);
 
@@ -446,5 +448,97 @@ fn compile_dxc(
 
     let blob = get_output::<Dxc::IDxcBlob>(&compile_res, Dxc::DXC_OUT_OBJECT)?;
 
-    Ok(crate::dx12::CompiledShader::Dxc(blob))
+    let bytecode = unsafe {
+        core::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
+    };
+    Ok(bytecode.into())
+}
+
+/// Prepare a shader module label for use as DXC's input file name.
+///
+/// `compile_dxc` passes this as the first positional argument, which DXC reads
+/// as the input file's path. Characters that it would misread there are mapped
+/// to `-`: control characters and exotic whitespace, path separators, and
+/// colons, which DXC takes for a drive designator when the name has no
+/// separator.
+///
+/// The result is anchored to the current directory, so that a label starting
+/// with `-` cannot be parsed as a command-line flag. An empty label would leave
+/// a bare `./`, which would error since it is a directory, so we drop those.
+fn sanitize_source_name(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+
+    let name: String = name
+        .chars()
+        .map(|c| {
+            let unsafe_char = c.is_control()
+                || std::path::is_separator(c)
+                || c == ':'
+                || (c.is_whitespace() && c != ' ');
+            if unsafe_char {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+
+    Some(format!("./{name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_source_name;
+
+    #[test]
+    fn sanitize_source_name_anchors_to_current_dir() {
+        assert_eq!(sanitize_source_name("shader").as_deref(), Some("./shader"));
+        assert_eq!(
+            sanitize_source_name("shader with spaces").as_deref(),
+            Some("./shader with spaces")
+        );
+    }
+
+    #[test]
+    fn sanitize_source_name_replaces_path_syntax() {
+        assert_eq!(
+            sanitize_source_name("Renderer::shader").as_deref(),
+            Some("./Renderer--shader")
+        );
+        assert_eq!(
+            sanitize_source_name("renderer/shader").as_deref(),
+            Some("./renderer-shader")
+        );
+        assert_eq!(
+            sanitize_source_name("renderer\\shader").as_deref(),
+            Some("./renderer-shader")
+        );
+        assert_eq!(
+            sanitize_source_name("C:/shader").as_deref(),
+            Some("./C--shader")
+        );
+    }
+
+    #[test]
+    fn sanitize_source_name_defuses_command_line_flags() {
+        assert_eq!(sanitize_source_name("-foo").as_deref(), Some("./-foo"));
+        assert_eq!(sanitize_source_name("/foo").as_deref(), Some("./-foo"));
+    }
+
+    #[test]
+    fn sanitize_source_name_replaces_control_chars() {
+        assert_eq!(
+            sanitize_source_name("shader\twith\ttabs").as_deref(),
+            Some("./shader-with-tabs")
+        );
+        assert_eq!(sanitize_source_name("a\nb").as_deref(), Some("./a-b"));
+        assert_eq!(sanitize_source_name("a\u{7}b").as_deref(), Some("./a-b"));
+    }
+
+    #[test]
+    fn sanitize_source_name_drops_empty() {
+        assert_eq!(sanitize_source_name(""), None);
+    }
 }

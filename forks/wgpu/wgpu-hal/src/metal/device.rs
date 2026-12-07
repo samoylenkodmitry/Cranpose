@@ -1,9 +1,5 @@
-use alloc::{borrow::ToOwned as _, string::ToString as _, sync::Arc, vec::Vec};
-use core::{
-    mem::align_of,
-    ptr::NonNull,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
-};
+use alloc::{borrow::ToOwned as _, sync::Arc, vec::Vec};
+use core::{mem::align_of, ptr::NonNull, sync::atomic};
 
 use bytemuck::TransparentWrapper;
 use objc2::{
@@ -11,29 +7,23 @@ use objc2::{
     rc::{autoreleasepool, Retained},
     runtime::ProtocolObject,
 };
-#[cfg(not(target_os = "macos"))]
-use objc2_foundation::{NSSearchPathDirectory, NSSearchPathDomainMask};
-use objc2_foundation::{
-    ns_string, NSArray, NSError, NSFileManager, NSProcessInfo, NSRange, NSString, NSUInteger, NSURL,
-};
+use objc2_foundation::{ns_string, NSError, NSRange, NSString, NSUInteger};
 use objc2_metal::{
-    MTLAccelerationStructure, MTLAccelerationStructureInstanceOptions, MTLBinaryArchive,
-    MTLBinaryArchiveDescriptor, MTLBuffer,
-    MTLCaptureManager, MTLCaptureScope, MTLCompileOptions, MTLComputePipelineDescriptor,
-    MTLComputePipelineState, MTLCounterSampleBufferDescriptor, MTLCounterSet, MTLDepthClipMode,
-    MTLDepthStencilDescriptor, MTLDevice, MTLFunction,
+    MTLAccelerationStructure, MTLBuffer, MTLCaptureManager, MTLCaptureScope, MTLCompileOptions,
+    MTLComputePipelineDescriptor, MTLComputePipelineState, MTLCounterSampleBufferDescriptor,
+    MTLCounterSet, MTLDepthClipMode, MTLDepthStencilDescriptor, MTLDevice, MTLFunction,
     MTLIndirectAccelerationStructureInstanceDescriptor, MTLLanguageVersion, MTLLibrary,
     MTLMeshRenderPipelineDescriptor, MTLMutability, MTLPackedFloat3, MTLPackedFloat4x3,
     MTLPipelineBufferDescriptorArray, MTLPipelineOption, MTLPixelFormat, MTLPrimitiveTopologyClass,
     MTLRenderPipelineColorAttachmentDescriptorArray, MTLRenderPipelineDescriptor, MTLResource,
     MTLResourceID, MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor,
     MTLSamplerMipFilter, MTLSamplerState, MTLSize, MTLStencilDescriptor, MTLStorageMode,
-    MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTriangleFillMode, MTLVertexDescriptor,
-    MTLVertexStepFunction,
+    MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage, MTLTriangleFillMode,
+    MTLVertexDescriptor, MTLVertexStepFunction,
 };
-use parking_lot::{Condvar, Mutex, RwLock};
+use wgpu_sync::{Condvar, CondvarMutex};
 
-use super::{adapter::MAX_BUFFERS, conv, PassthroughShader, ShaderModuleSource};
+use super::{adapter::MAX_BUFFERS, conv, AttachmentInfo, PassthroughShader, ShaderModuleSource};
 use crate::{auxil::map_naga_stage, DropCallback, DropGuard, TlasInstance};
 
 type DeviceResult<T> = Result<T, crate::DeviceError>;
@@ -45,177 +35,6 @@ type DeviceResult<T> = Result<T, crate::DeviceError>;
 /// devices (Apple Watch S4–S9, SE, Ultra). Several AGXMetalS4 driver bugs
 /// require workarounds gated on this flag.
 const IS_WATCHOS_ILP32: bool = cfg!(target_pointer_width = "32");
-
-struct PrebuiltArchiveEntry {
-    path: std::path::PathBuf,
-    target_archs: Vec<alloc::string::String>,
-}
-
-static PREBUILT_ARCHIVES: Mutex<Vec<PrebuiltArchiveEntry>> = Mutex::new(Vec::new());
-static PREBUILT_ARCHIVE_HITS: AtomicU64 = AtomicU64::new(0);
-static PREBUILT_ARCHIVE_MISSES: AtomicU64 = AtomicU64::new(0);
-static PREBUILT_ARCHIVE_LOAD_FAILED: AtomicBool = AtomicBool::new(false);
-
-/// Registers a read-only offline-compiled `MTLBinaryArchive` file (for example
-/// produced by `xcrun metal-tt -pack-reflections`) so Metal devices attach it
-/// directly via `MTLBinaryArchiveDescriptor::setUrl` with zero heap copies.
-///
-/// When `target_archs` is non-empty, the archive is loaded only when the active
-/// `MTLDevice`'s GPU architecture name (e.g. `"applegpu_g18p"`) is listed.
-pub fn register_prebuilt_binary_archive_path(path: std::path::PathBuf, target_archs: &[&str]) {
-    let mut reg = PREBUILT_ARCHIVES.lock();
-    if reg.iter().any(|entry| entry.path == path) {
-        return;
-    }
-    reg.push(PrebuiltArchiveEntry {
-        path,
-        target_archs: target_archs.iter().map(|s| (*s).to_owned()).collect(),
-    });
-    PREBUILT_ARCHIVE_LOAD_FAILED.store(false, Ordering::Release);
-}
-
-/// Clears registered prebuilt binary archives and resets hit/miss counters.
-pub fn clear_prebuilt_binary_archives() {
-    PREBUILT_ARCHIVES.lock().clear();
-    PREBUILT_ARCHIVE_HITS.store(0, Ordering::Relaxed);
-    PREBUILT_ARCHIVE_MISSES.store(0, Ordering::Relaxed);
-    PREBUILT_ARCHIVE_LOAD_FAILED.store(false, Ordering::Release);
-}
-
-/// Returns `(hits, misses)` observed for passthrough shaders when at least one
-/// prebuilt `MTLBinaryArchive` is attached.
-pub fn prebuilt_binary_archive_stats() -> (u64, u64) {
-    (
-        PREBUILT_ARCHIVE_HITS.load(Ordering::Relaxed),
-        PREBUILT_ARCHIVE_MISSES.load(Ordering::Relaxed),
-    )
-}
-
-/// Returns the active Metal GPU architecture name (for example `"applegpu_g17g"`
-/// or `"applegpu_g18p"`) on macOS 14+ / iOS 17+. Returns `None` on older
-/// systems and on devices that name no GPU architecture: the iOS simulator's
-/// and the paravirtual GPU of a macOS virtual machine.
-pub fn device_gpu_architecture(device: &super::Device) -> Option<alloc::string::String> {
-    device
-        .shared
-        .private_caps
-        .gpu_architecture
-        .name()
-        .map(str::to_owned)
-}
-
-fn prebuilt_archive_matches(
-    entry: &PrebuiltArchiveEntry,
-    gpu_arch: &super::GpuArchitecture,
-) -> bool {
-    gpu_arch.supports_binary_archives()
-        && entry.path.is_file()
-        && (entry.target_archs.is_empty()
-            || gpu_arch
-                .name()
-                .is_some_and(|arch| entry.target_archs.iter().any(|a| a == arch)))
-}
-
-/// Returns whether at least one registered prebuilt `MTLBinaryArchive` covers
-/// `device`'s GPU architecture and has not been invalidated by an OS/driver miss.
-pub fn has_active_prebuilt_binary_archive(device: &super::Device) -> bool {
-    if !available!(macos = 11.0, ios = 14.0, tvos = 14.0, visionos = 1.0) {
-        return false;
-    }
-    if PREBUILT_ARCHIVE_LOAD_FAILED.load(Ordering::Acquire) {
-        return false;
-    }
-    if PREBUILT_ARCHIVE_MISSES.load(Ordering::Relaxed) > 0
-        && PREBUILT_ARCHIVE_HITS.load(Ordering::Relaxed) == 0
-    {
-        return false;
-    }
-    let gpu_arch = &device.shared.private_caps.gpu_architecture;
-    PREBUILT_ARCHIVES
-        .lock()
-        .iter()
-        .any(|entry| prebuilt_archive_matches(entry, gpu_arch))
-}
-
-fn load_prebuilt_binary_archives(
-    device: &super::Device,
-) -> Vec<Retained<ProtocolObject<dyn MTLBinaryArchive>>> {
-    let gpu_arch = &device.shared.private_caps.gpu_architecture;
-    let paths: Vec<std::path::PathBuf> = PREBUILT_ARCHIVES
-        .lock()
-        .iter()
-        .filter(|entry| prebuilt_archive_matches(entry, gpu_arch))
-        .map(|entry| entry.path.clone())
-        .collect();
-    if paths.is_empty() {
-        return Vec::new();
-    }
-    let mut loaded = Vec::with_capacity(paths.len());
-    for path in &paths {
-        let url = NSURL::fileURLWithPath_isDirectory(
-            &NSString::from_str(&path.to_string_lossy()),
-            false,
-        );
-        let desc = MTLBinaryArchiveDescriptor::new();
-        desc.setUrl(Some(&url));
-        match device
-            .shared
-            .device
-            .newBinaryArchiveWithDescriptor_error(&desc)
-        {
-            Ok(archive) => {
-                log::info!(
-                    "Loaded prebuilt Metal binary archive {} for {}",
-                    path.display(),
-                    gpu_arch.name().unwrap_or("unknown-arch"),
-                );
-                loaded.push(archive);
-            }
-            Err(err) => {
-                log::warn!(
-                    "Prebuilt Metal binary archive {} failed to load: {err}",
-                    path.display()
-                );
-            }
-        }
-    }
-    if loaded.is_empty() {
-        PREBUILT_ARCHIVE_LOAD_FAILED.store(true, Ordering::Release);
-    }
-    loaded
-}
-
-fn metal_archive_temp_path(kind: &str) -> std::path::PathBuf {
-    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-    let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let fm = NSFileManager::defaultManager();
-    #[cfg(not(target_os = "macos"))]
-    let base = fm
-        .URLsForDirectory_inDomains(
-            NSSearchPathDirectory::CachesDirectory,
-            NSSearchPathDomainMask::UserDomainMask,
-        )
-        .firstObject()
-        .and_then(|url| url.path().map(|p| std::path::PathBuf::from(p.to_string())));
-    #[cfg(target_os = "macos")]
-    let base = fm
-        .temporaryDirectory()
-        .path()
-        .map(|p| std::path::PathBuf::from(p.to_string()));
-    let dir = base
-        .or_else(|| {
-            fm.temporaryDirectory()
-                .path()
-                .map(|p| std::path::PathBuf::from(p.to_string()))
-        })
-        .unwrap_or_else(std::env::temp_dir)
-        .join("wgpu-mtl-archive");
-    let _ = std::fs::create_dir_all(&dir);
-    dir.join(format!(
-        "wgpu-mtl-archive-{kind}-{}-{seq}.metallib",
-        std::process::id()
-    ))
-}
 
 struct CompiledShader {
     library: Retained<ProtocolObject<dyn MTLLibrary>>,
@@ -327,6 +146,7 @@ const fn convert_vertex_format_to_naga(format: wgt::VertexFormat) -> nt::VertexF
         wgt::VertexFormat::Sint32x3 => nt::VertexFormat::Sint32x3,
         wgt::VertexFormat::Sint32x4 => nt::VertexFormat::Sint32x4,
         wgt::VertexFormat::Unorm10_10_10_2 => nt::VertexFormat::Unorm10_10_10_2,
+        wgt::VertexFormat::Snorm10_10_10_2 => nt::VertexFormat::Snorm10_10_10_2,
         wgt::VertexFormat::Unorm8x4Bgra => nt::VertexFormat::Unorm8x4Bgra,
 
         wgt::VertexFormat::Float64
@@ -336,6 +156,30 @@ const fn convert_vertex_format_to_naga(format: wgt::VertexFormat) -> nt::VertexF
             unimplemented!()
         }
     }
+}
+
+/// Compile MSL source with the options this backend uses for every library
+/// it builds itself, whether naga-generated or hand-written.
+pub(super) fn compile_msl_library(
+    device: &ProtocolObject<dyn MTLDevice>,
+    msl_version: MTLLanguageVersion,
+    enable_logging: bool,
+    source: &str,
+) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, Retained<NSError>> {
+    let options = MTLCompileOptions::new();
+    options.setLanguageVersion(msl_version);
+
+    // https://developer.apple.com/documentation/metal/mtlcompileoptions/preserveinvariance
+    if available!(macos = 11.0, ios = 13.0, tvos = 14.0, visionos = 1.0) {
+        options.setPreserveInvariance(true);
+    }
+
+    // Shader logging (`debugPrintf`) is only wanted for user shaders.
+    if enable_logging {
+        options.setEnableLogging(true);
+    }
+
+    device.newLibraryWithSource_options_error(&NSString::from_str(source), Some(&options))
 }
 
 impl super::Device {
@@ -443,31 +287,20 @@ impl super::Device {
                 .map_err(|e| crate::PipelineError::Linkage(stage_bit, format!("MSL: {e:?}")))?;
 
                 log::debug!(
-                    "Naga generated shader for entry point '{}' and stage {:?}\n{}",
-                    stage.entry_point,
-                    naga_stage,
-                    &source
+                    "Naga generated shader for entry point '{ep}' and stage {naga_stage:?}\n{source}",
+                    ep = stage.entry_point,
                 );
 
-                let options = MTLCompileOptions::new();
-                options.setLanguageVersion(self.shared.private_caps.msl_version);
-
-                // https://developer.apple.com/documentation/metal/mtlcompileoptions/preserveinvariance
-                if available!(macos = 11.0, ios = 13.0, tvos = 14.0, visionos = 1.0) {
-                    options.setPreserveInvariance(true);
-                }
-
-                let library = self
-                    .shared
-                    .device
-                    .newLibraryWithSource_options_error(
-                        &NSString::from_str(&source),
-                        Some(&options),
-                    )
-                    .map_err(|err| {
-                        log::debug!("Naga generated shader:\n{source}");
-                        crate::PipelineError::Linkage(stage_bit, format!("Metal: {err}"))
-                    })?;
+                let library = compile_msl_library(
+                    &self.shared.device,
+                    self.shared.private_caps.msl_version,
+                    self.shared.use_debug_printf.load(atomic::Ordering::Relaxed),
+                    &source,
+                )
+                .map_err(|err| {
+                    log::debug!("Naga generated shader:\n{source}");
+                    crate::PipelineError::Linkage(stage_bit, format!("Metal: {err}"))
+                })?;
 
                 let ep_index = module
                     .entry_points
@@ -499,11 +332,9 @@ impl super::Device {
                 let mut immutable_buffer_mask = 0;
                 for (var_handle, var) in module.global_variables.iter() {
                     match var.space {
-                        naga::AddressSpace::WorkGroup => {
-                            if !ep_info[var_handle].is_empty() {
-                                let size = module.types[var.ty].inner.size(module.to_ctx());
-                                wg_memory_sizes.push(size);
-                            }
+                        naga::AddressSpace::WorkGroup if !ep_info[var_handle].is_empty() => {
+                            let size = module.types[var.ty].inner.size(module.to_ctx());
+                            wg_memory_sizes.push(size);
                         }
                         naga::AddressSpace::Uniform | naga::AddressSpace::Storage { .. } => {
                             let br = match var.binding {
@@ -560,11 +391,7 @@ impl super::Device {
                 })
             }
             ShaderModuleSource::Passthrough(ref shader) => {
-                let size = shader
-                    .num_workgroups
-                    .get(stage.entry_point)
-                    .copied()
-                    .unwrap_or((0, 0, 0));
+                let size = shader.num_workgroups[stage.entry_point];
                 Ok(CompiledShader {
                     library: shader.library.clone(),
                     function: shader
@@ -607,6 +434,29 @@ impl super::Device {
     ) -> super::Texture {
         super::Texture {
             raw,
+            plane1: None,
+            format,
+            raw_type,
+            array_layers,
+            mip_levels,
+            copy_size,
+            _drop_guard: DropGuard::from_option(drop_callback),
+        }
+    }
+
+    pub unsafe fn texture_from_raw_planar(
+        planes: [Retained<ProtocolObject<dyn MTLTexture>>; 2],
+        format: wgt::TextureFormat,
+        raw_type: MTLTextureType,
+        array_layers: u32,
+        mip_levels: u32,
+        copy_size: crate::CopyExtent,
+        drop_callback: Option<DropCallback>,
+    ) -> super::Texture {
+        let [plane0, plane1] = planes;
+        super::Texture {
+            raw: plane0,
+            plane1: Some(plane1),
             format,
             raw_type,
             array_layers,
@@ -622,20 +472,23 @@ impl super::Device {
         limits: &wgt::Limits,
     ) -> super::Device {
         let capabilities_query = super::CapabilitiesQuery::new(&raw);
-        let shared = super::AdapterShared::new(raw, capabilities_query);
+        // A device wrapped from a raw handle has no instance behind it, so no
+        // instance flags apply.
+        let shared =
+            super::AdapterShared::new(raw, &capabilities_query, wgt::InstanceFlags::empty());
+        let counters = Arc::<wgt::HalCounters>::default();
+        let icb = super::icb::IcbContext::new(&shared, Arc::clone(&counters)).map(Arc::new);
         super::Device {
             shared: Arc::new(shared),
             features,
-            counters: Default::default(),
+            counters,
             limits: limits.clone(),
+            icb,
         }
     }
 
-    pub unsafe fn buffer_from_raw(
-        raw: Retained<ProtocolObject<dyn MTLBuffer>>,
-        size: wgt::BufferAddress,
-    ) -> super::Buffer {
-        super::Buffer { raw, size }
+    pub unsafe fn buffer_from_raw(raw: Retained<ProtocolObject<dyn MTLBuffer>>) -> super::Buffer {
+        super::Buffer { raw }
     }
 
     pub fn raw_device(&self) -> &Retained<ProtocolObject<dyn MTLDevice>> {
@@ -646,7 +499,10 @@ impl super::Device {
 impl crate::Device for super::Device {
     type A = super::Api;
 
-    unsafe fn create_buffer(&self, desc: &crate::BufferDescriptor) -> DeviceResult<super::Buffer> {
+    unsafe fn create_buffer(
+        &self,
+        desc: &crate::BufferDescriptor,
+    ) -> DeviceResult<(super::Buffer, wgt::BufferAddress)> {
         let map_read = desc.usage.contains(wgt::BufferUses::MAP_READ);
         let map_write = desc.usage.contains(wgt::BufferUses::MAP_WRITE);
 
@@ -671,10 +527,7 @@ impl crate::Device for super::Device {
                 raw.setLabel(Some(&NSString::from_str(label)));
             }
             self.counters.buffers.add(1);
-            Ok(super::Buffer {
-                raw,
-                size: desc.size,
-            })
+            Ok((super::Buffer { raw }, desc.size))
         })
     }
     unsafe fn destroy_buffer(&self, _buffer: super::Buffer) {
@@ -705,87 +558,127 @@ impl crate::Device for super::Device {
         &self,
         desc: &crate::TextureDescriptor,
     ) -> DeviceResult<super::Texture> {
-        let mtl_format = self
-            .shared
-            .private_texture_format_caps
-            .map_format(desc.format);
+        let raw_texture_with_format = |mtl_format,
+                                       width,
+                                       height|
+         -> DeviceResult<
+            Retained<ProtocolObject<dyn MTLTexture>>,
+        > {
+            autoreleasepool(|_| {
+                let descriptor = MTLTextureDescriptor::new();
 
-        autoreleasepool(|_| {
-            let descriptor = MTLTextureDescriptor::new();
+                let mtl_type = match desc.dimension {
+                    wgt::TextureDimension::D1 => MTLTextureType::Type1D,
+                    wgt::TextureDimension::D2 => {
+                        if desc.sample_count > 1 {
+                            unsafe { descriptor.setSampleCount(desc.sample_count as usize) };
 
-            let mtl_type = match desc.dimension {
-                wgt::TextureDimension::D1 => MTLTextureType::Type1D,
-                wgt::TextureDimension::D2 => {
-                    if desc.sample_count > 1 {
-                        unsafe { descriptor.setSampleCount(desc.sample_count as usize) };
-
-                        if desc.size.depth_or_array_layers > 1 {
+                            if desc.size.depth_or_array_layers > 1 {
+                                unsafe {
+                                    descriptor
+                                        .setArrayLength(desc.size.depth_or_array_layers as usize)
+                                };
+                                MTLTextureType::Type2DMultisampleArray
+                            } else {
+                                MTLTextureType::Type2DMultisample
+                            }
+                        } else if desc.size.depth_or_array_layers > 1 {
                             unsafe {
                                 descriptor.setArrayLength(desc.size.depth_or_array_layers as usize)
                             };
-                            MTLTextureType::Type2DMultisampleArray
+                            MTLTextureType::Type2DArray
                         } else {
-                            MTLTextureType::Type2DMultisample
+                            MTLTextureType::Type2D
                         }
-                    } else if desc.size.depth_or_array_layers > 1 {
-                        unsafe {
-                            descriptor.setArrayLength(desc.size.depth_or_array_layers as usize)
-                        };
-                        MTLTextureType::Type2DArray
-                    } else {
-                        MTLTextureType::Type2D
                     }
+                    wgt::TextureDimension::D3 => {
+                        unsafe { descriptor.setDepth(desc.size.depth_or_array_layers as usize) };
+                        MTLTextureType::Type3D
+                    }
+                };
+
+                let mtl_storage_mode = if desc.usage.contains(wgt::TextureUses::TRANSIENT)
+                    && self.shared.private_caps.supports_memoryless_storage
+                {
+                    MTLStorageMode::Memoryless
+                } else if IS_WATCHOS_ILP32 {
+                    // The AGXMetalS4 driver (A13/S6 GPU) crashes in
+                    // copyFromTexture:toBuffer: on Private textures — null deref at
+                    // offset 0x50 in the driver's internal texture state. Use Shared
+                    // storage which works correctly on Apple's unified memory
+                    // architecture and matches what native Swift Metal code uses on
+                    // these devices.
+                    MTLStorageMode::Shared
+                } else {
+                    MTLStorageMode::Private
+                };
+
+                descriptor.setTextureType(mtl_type);
+                unsafe { descriptor.setWidth(width) };
+                unsafe { descriptor.setHeight(height) };
+                unsafe { descriptor.setMipmapLevelCount(desc.mip_level_count as usize) };
+                descriptor.setPixelFormat(mtl_format);
+                descriptor.setUsage(conv::map_texture_usage(desc.format, desc.usage));
+                descriptor.setStorageMode(mtl_storage_mode);
+
+                let raw = self
+                    .shared
+                    .device
+                    .newTextureWithDescriptor(&descriptor)
+                    .ok_or(crate::DeviceError::OutOfMemory)?;
+                if let Some(label) = desc.label {
+                    raw.setLabel(Some(&NSString::from_str(label)));
                 }
-                wgt::TextureDimension::D3 => {
-                    unsafe { descriptor.setDepth(desc.size.depth_or_array_layers as usize) };
-                    MTLTextureType::Type3D
-                }
-            };
 
-            let mtl_storage_mode = if desc.usage.contains(wgt::TextureUses::TRANSIENT)
-                && self.shared.private_caps.supports_memoryless_storage
-            {
-                MTLStorageMode::Memoryless
-            } else if IS_WATCHOS_ILP32 {
-                // The AGXMetalS4 driver (A13/S6 GPU) crashes in
-                // copyFromTexture:toBuffer: on Private textures — null deref at
-                // offset 0x50 in the driver's internal texture state. Use Shared
-                // storage which works correctly on Apple's unified memory
-                // architecture and matches what native Swift Metal code uses on
-                // these devices.
-                MTLStorageMode::Shared
-            } else {
-                MTLStorageMode::Private
-            };
-
-            descriptor.setTextureType(mtl_type);
-            unsafe { descriptor.setWidth(desc.size.width as usize) };
-            unsafe { descriptor.setHeight(desc.size.height as usize) };
-            unsafe { descriptor.setMipmapLevelCount(desc.mip_level_count as usize) };
-            descriptor.setPixelFormat(mtl_format);
-            descriptor.setUsage(conv::map_texture_usage(desc.format, desc.usage));
-            descriptor.setStorageMode(mtl_storage_mode);
-
-            let raw = self
-                .shared
-                .device
-                .newTextureWithDescriptor(&descriptor)
-                .ok_or(crate::DeviceError::OutOfMemory)?;
-            if let Some(label) = desc.label {
-                raw.setLabel(Some(&NSString::from_str(label)));
-            }
-
-            self.counters.textures.add(1);
-
-            Ok(super::Texture {
-                raw,
-                format: desc.format,
-                raw_type: mtl_type,
-                mip_levels: desc.mip_level_count,
-                array_layers: desc.array_layer_count(),
-                copy_size: desc.copy_extent(),
-                _drop_guard: None,
+                Ok(raw)
             })
+        };
+
+        let (width, height) = (desc.size.width as usize, desc.size.height as usize);
+
+        if let Some(planes) = desc.format.planes() {
+            assert_eq!(planes, 2);
+        }
+
+        let (raw, plane1) = if let Some(2) = desc.format.planes() {
+            let format0 = desc
+                .format
+                .aspect_specific_format(wgt::TextureAspect::Plane0)
+                .unwrap();
+            let mtl_format0 = self.shared.private_texture_format_caps.map_format(format0);
+            let raw0 = raw_texture_with_format(mtl_format0, width, height)?;
+
+            let format1 = desc
+                .format
+                .aspect_specific_format(wgt::TextureAspect::Plane1)
+                .unwrap();
+            let mtl_format1 = self.shared.private_texture_format_caps.map_format(format1);
+            let raw1 = raw_texture_with_format(mtl_format1, width / 2, height / 2)?;
+
+            (raw0, Some(raw1))
+        } else {
+            let mtl_format = self
+                .shared
+                .private_texture_format_caps
+                .map_format(desc.format);
+
+            let raw = raw_texture_with_format(mtl_format, width, height)?;
+
+            (raw, None)
+        };
+
+        self.counters.textures.add(1);
+        let raw_type = raw.textureType();
+
+        Ok(super::Texture {
+            raw,
+            plane1,
+            format: desc.format,
+            raw_type,
+            mip_levels: desc.mip_level_count,
+            array_layers: desc.array_layer_count(),
+            copy_size: desc.copy_extent(),
+            _drop_guard: None,
         })
     }
 
@@ -817,20 +710,72 @@ impl crate::Device for super::Device {
             .private_texture_format_caps
             .map_view_format(desc.format, aspects);
 
+        let raw_source = if texture.format.is_multi_planar_format() {
+            texture.raw_plane(aspects)
+        } else {
+            &texture.raw
+        };
+
+        let texture_or_plane_format = if texture.format.is_multi_planar_format() {
+            texture
+                .format
+                .aspect_specific_format(desc.range.aspect)
+                .unwrap()
+        } else {
+            texture.format
+        };
+
         let format_equal = raw_format
             == self
                 .shared
                 .private_texture_format_caps
-                .map_format(texture.format);
+                .map_format(texture_or_plane_format);
         let type_equal = raw_type == texture.raw_type;
         let range_full_resource =
             desc.range
                 .is_full_resource(desc.format, texture.mip_levels, texture.array_layers);
 
-        let raw = if format_equal && type_equal && range_full_resource {
+        const R001_SWIZZLE: wgt::TextureComponentSwizzle = wgt::TextureComponentSwizzle {
+            r: wgt::ComponentSwizzle::R,
+            g: wgt::ComponentSwizzle::Zero,
+            b: wgt::ComponentSwizzle::Zero,
+            a: wgt::ComponentSwizzle::One,
+        };
+        let swizzle = 'b: {
+            if !self.shared.private_caps.texture_component_swizzle {
+                break 'b None;
+            }
+            if texture.format.is_depth_stencil_format() {
+                // Use r001 swizzle to make g,b,a channels well-defined.
+                break 'b Some(R001_SWIZZLE.compose(desc.swizzle));
+            }
+            if desc.swizzle != wgt::TextureComponentSwizzle::default() {
+                break 'b Some(desc.swizzle);
+            }
+            None
+        }
+        .map(conv::map_texture_component_swizzle);
+        let has_shader_usage = raw_source
+            .usage()
+            .intersects(MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite);
+        let needs_texture_view = 'b: {
+            if !format_equal {
+                break 'b true;
+            }
             // Some images are marked as framebuffer-only, and we can't create aliases of them.
             // Also helps working around Metal bugs with aliased array textures.
-            texture.raw.to_owned()
+            if !has_shader_usage {
+                break 'b false;
+            }
+            // Subresource doesn't need a texture view as we use `setLevel` and `setSlice` of `MTLRenderPassDescriptor`.
+            if !type_equal || !range_full_resource || swizzle.is_some() {
+                break 'b true;
+            }
+            false
+        };
+
+        let raw = if !needs_texture_view {
+            raw_source.to_owned()
         } else {
             let mip_level_count = desc
                 .range
@@ -841,7 +786,7 @@ impl crate::Device for super::Device {
                 .array_layer_count
                 .unwrap_or(texture.array_layers - desc.range.base_array_layer);
 
-            autoreleasepool(|_| {
+            autoreleasepool(|_| -> Result<_, crate::DeviceError> {
                 let level_range = NSRange {
                     location: desc.range.base_mip_level as _,
                     length: mip_level_count as _,
@@ -850,27 +795,91 @@ impl crate::Device for super::Device {
                     location: desc.range.base_array_layer as _,
                     length: array_layer_count as _,
                 };
-                let raw = unsafe {
-                    texture
-                        .raw
-                        .newTextureViewWithPixelFormat_textureType_levels_slices(
+                let raw_result = unsafe {
+                    if let Some(swizzle) = swizzle {
+                        raw_source.newTextureViewWithPixelFormat_textureType_levels_slices_swizzle(
+                            raw_format,
+                            raw_type,
+                            level_range,
+                            slice_range,
+                            swizzle,
+                        )
+                    } else {
+                        raw_source.newTextureViewWithPixelFormat_textureType_levels_slices(
                             raw_format,
                             raw_type,
                             level_range,
                             slice_range,
                         )
-                        .unwrap()
+                    }
                 };
+                let raw = raw_result.ok_or_else(|| {
+                    // Metal refuses some views of memoryless textures. Ideally such cases
+                    // would be rejected by `wpgu-core` validation, but at least until that
+                    // is implemented, we log a verbose error message.
+                    // Related: <https://github.com/gpuweb/gpuweb/issues/6876>.
+                    let storage_mode = raw_source.storageMode();
+                    let memoryless = if storage_mode == MTLStorageMode::Memoryless {
+                        "This may be because the texture is memoryless (has TRANSIENT_ATTACHMENT usage). "
+                    } else {
+                        ""
+                    };
+                    log::error!(
+                        "Error creating Metal texture view. {memoryless}\
+                         Texture: {:?}, {:?}, {}x{}x{}, {} mip level(s), \
+                         {} array layer(s), Metal usage {:?}, storage mode {:?}. \
+                         Requested view: {:?}. \
+                         Metal arguments: pixel format {:?}, texture type {:?}, \
+                         levels {}..{}, slices {}..{}.",
+                        texture.format,
+                        texture.raw_type,
+                        texture.copy_size.width,
+                        texture.copy_size.height,
+                        texture.copy_size.depth,
+                        texture.mip_levels,
+                        texture.array_layers,
+                        raw_source.usage(),
+                        storage_mode,
+                        desc,
+                        raw_format,
+                        raw_type,
+                        level_range.location,
+                        level_range.location + level_range.length,
+                        slice_range.location,
+                        slice_range.location + slice_range.length,
+                    );
+                    crate::DeviceError::Unexpected
+                })?;
                 if let Some(label) = desc.label {
                     raw.setLabel(Some(&NSString::from_str(label)));
                 }
-                raw
-            })
+                Ok(raw)
+            })?
         };
 
         self.counters.texture_views.add(1);
 
-        Ok(super::TextureView { raw, aspects })
+        Ok(super::TextureView {
+            // Texture view with swizzle isn't renderable but depth-stencil texture view uses r001 swizzle.
+            // This is a problem if depth-stencil texture has both `RENDER_ATTACHMENT` and `TEXTURE_BINDING`,
+            // so if the formats match, we use the original texture + `setLevel` and `setSlice` of `MTLRenderPassDescriptor`
+            // to avoid using the r001 view.
+            attachment: if format_equal {
+                AttachmentInfo {
+                    texture: raw_source.clone(),
+                    base_mip_level: desc.range.base_mip_level,
+                    base_array_layer: desc.range.base_array_layer,
+                }
+            } else {
+                AttachmentInfo {
+                    texture: raw.clone(),
+                    base_mip_level: 0,
+                    base_array_layer: 0,
+                }
+            },
+            raw,
+            aspects,
+        })
     }
 
     unsafe fn destroy_texture_view(&self, _view: super::TextureView) {
@@ -960,6 +969,9 @@ impl crate::Device for super::Device {
             state: super::CommandState::default(),
             temp: super::Temp::default(),
             counters: Arc::clone(&self.counters),
+            deferred_multi_draws: Vec::new(),
+            deferred_multi_draw_resources: Vec::new(),
+            icb: self.icb.clone(),
         })
     }
 
@@ -1260,12 +1272,7 @@ impl crate::Device for super::Device {
                                     }
 
                                     if let wgt::BufferBindingType::Storage { .. } = ty {
-                                        let remaining_size = wgt::BufferSize::new(
-                                            source.buffer.size - source.offset,
-                                        );
-                                        if let Some(binding_size) = source.size.or(remaining_size) {
-                                            array_element_sizes.push((idx as u32, binding_size));
-                                        }
+                                        array_element_sizes.push((idx as u32, source.size));
                                     }
 
                                     let use_info = bg
@@ -1354,14 +1361,9 @@ impl crate::Device for super::Device {
                                 let end = start + 1;
                                 bg.buffers
                                     .extend(desc.buffers[start..end].iter().map(|source| {
-                                        // Given the restrictions on `BufferBinding::offset`,
-                                        // this should never be `None`.
-                                        let remaining_size = wgt::BufferSize::new(
-                                            source.buffer.size - source.offset,
-                                        );
                                         let binding_size = match ty {
                                             wgt::BufferBindingType::Storage { .. } => {
-                                                source.size.or(remaining_size)
+                                                Some(source.size)
                                             }
                                             _ => None,
                                         };
@@ -1471,14 +1473,10 @@ impl crate::Device for super::Device {
                     file,
                 )
                 .map_err(|e| crate::ShaderError::Compilation(format!("Metallib: {e:?}")))?;
-                let expects_prebuilt_archive = desc
-                    .label
-                    .is_some_and(|label| label == super::PREBUILT_ARCHIVE_SHADER_LABEL);
                 Ok(super::ShaderModule {
                     source: ShaderModuleSource::Passthrough(PassthroughShader {
                         library,
                         num_workgroups,
-                        expects_prebuilt_archive,
                     }),
                     // This goes unused for passthrough shaders
                     runtime_checks: wgt::ShaderRuntimeChecks::unchecked(),
@@ -1489,6 +1487,7 @@ impl crate::Device for super::Device {
                 num_workgroups,
             } => {
                 let options = MTLCompileOptions::new();
+                options.setLanguageVersion(self.shared.private_caps.msl_version);
                 // Obtain the device from shared
                 let device = &self.shared.device;
                 let library = device
@@ -1499,7 +1498,6 @@ impl crate::Device for super::Device {
                     source: ShaderModuleSource::Passthrough(PassthroughShader {
                         library,
                         num_workgroups,
-                        expects_prebuilt_archive: false,
                     }),
                     runtime_checks: desc.runtime_checks,
                 })
@@ -1507,8 +1505,7 @@ impl crate::Device for super::Device {
             crate::ShaderInput::SpirV(_)
             | crate::ShaderInput::Dxil { .. }
             | crate::ShaderInput::Hlsl { .. }
-            | crate::ShaderInput::Glsl { .. }
-            | crate::ShaderInput::GlslTemplates(_) => unreachable!(),
+            | crate::ShaderInput::Glsl { .. } => unreachable!(),
         }
     }
 
@@ -1564,6 +1561,9 @@ impl crate::Device for super::Device {
                 }
                 fn setLabel(&self, label: Option<&NSString>) {
                     descriptor_fn!(self.setLabel(label));
+                }
+                fn setSupportIndirectCommandBuffers(&self, enabled: bool) {
+                    descriptor_fn!(self.setSupportIndirectCommandBuffers(enabled));
                 }
                 unsafe fn setMaxVertexAmplificationCount(&self, count: NSUInteger) {
                     unsafe { descriptor_fn!(self.setMaxVertexAmplificationCount(count)) }
@@ -1932,141 +1932,64 @@ impl crate::Device for super::Device {
                     descriptor.setMaxVertexAmplificationCount(mv.get().count_ones() as usize)
                 };
             }
-
-            // Create the pipeline from descriptor, consulting read-only prebuilt
-            // `MTLBinaryArchive`s (for shaders compiled into one) and the
-            // writable pipeline cache archive.
-            let expects_prebuilt = matches!(
-                desc.fragment_stage.as_ref().map(|s| &s.module.source),
-                Some(ShaderModuleSource::Passthrough(p)) if p.expects_prebuilt_archive
-            );
-            let raw = match descriptor {
-                MetalGenericRenderPipelineDescriptor::Standard(d) => {
-                    if fs_info.is_some() && desc.color_targets.iter().any(Option::is_some) {
-                        if let Some(cache) = desc
-                            .cache
-                            .filter(|c| c.enabled || (expects_prebuilt && !c.prebuilt.is_empty()))
-                        {
-                            let mut archive_refs: Vec<&ProtocolObject<dyn MTLBinaryArchive>> =
-                                Vec::with_capacity(cache.prebuilt.len() + 1);
-                            if expects_prebuilt {
-                                for prebuilt in &cache.prebuilt {
-                                    archive_refs.push(prebuilt.as_ref());
-                                }
-                            }
-                            if let Some(writable) = cache.loaded_raw() {
-                                archive_refs.push(writable);
-                            }
-                            let hit = if archive_refs.is_empty() {
-                                None
-                            } else {
-                                let archives = NSArray::from_slice(&archive_refs);
-                                d.setBinaryArchives(Some(&archives));
-                                let _guard = cache.lock.read();
-                                self.shared
-                                    .device
-                                    .newRenderPipelineStateWithDescriptor_options_reflection_error(
-                                        &d,
-                                        MTLPipelineOption::FailOnBinaryArchiveMiss,
-                                        None,
-                                    )
-                                    .ok()
-                            };
-                            match hit {
-                                Some(hit) => {
-                                    if expects_prebuilt && !cache.prebuilt.is_empty() {
-                                        PREBUILT_ARCHIVE_HITS.fetch_add(1, Ordering::Relaxed);
-                                    }
-                                    Ok(hit)
-                                }
-                                None => {
-                                    if expects_prebuilt && !cache.prebuilt.is_empty() {
-                                        let prev = PREBUILT_ARCHIVE_MISSES
-                                            .fetch_add(1, Ordering::Relaxed);
-                                        if prev == 0
-                                            && PREBUILT_ARCHIVE_HITS.load(Ordering::Relaxed) == 0
-                                        {
-                                            log::warn!(
-                                                "Prebuilt Metal binary archive missed passthrough \
-                                                 shader; falling back to writable pipeline cache"
-                                            );
-                                        }
-                                    }
-                                    // Compile once directly into the writable binary archive, then
-                                    // instantiate from it via FailOnBinaryArchiveMiss to avoid
-                                    // compiling every cache miss twice.
-                                    d.setBinaryArchives(None);
-                                    if let Some(writable) = cache.writable_raw(&self.shared.device)
-                                    {
-                                        let added = {
-                                            let _guard = cache.lock.read();
-                                            writable
-                                                .addRenderPipelineFunctionsWithDescriptor_error(&d)
-                                                .is_ok()
-                                        };
-                                        if added {
-                                            cache.dirty.store(true, Ordering::Release);
-                                            let writable_only = NSArray::from_slice(&[writable]);
-                                            d.setBinaryArchives(Some(&writable_only));
-                                            let from_archive = {
-                                                let _guard = cache.lock.read();
-                                                self.shared
-                                                    .device
-                                                    .newRenderPipelineStateWithDescriptor_options_reflection_error(
-                                                        &d,
-                                                        MTLPipelineOption::FailOnBinaryArchiveMiss,
-                                                        None,
-                                                    )
-                                            };
-                                            from_archive.or_else(|_| {
-                                                d.setBinaryArchives(None);
-                                                self.shared
-                                                    .device
-                                                    .newRenderPipelineStateWithDescriptor_error(&d)
-                                            })
-                                        } else {
-                                            self.shared
-                                                .device
-                                                .newRenderPipelineStateWithDescriptor_error(&d)
-                                        }
-                                    } else {
-                                        self.shared
-                                            .device
-                                            .newRenderPipelineStateWithDescriptor_error(&d)
-                                    }
-                                }
-                            }
-                        } else {
-                            self.shared
-                                .device
-                                .newRenderPipelineStateWithDescriptor_error(&d)
-                        }
-                    } else {
-                        self.shared
-                            .device
-                            .newRenderPipelineStateWithDescriptor_error(&d)
-                    }
-                }
+            // Direct draws always use `raw`, and the ICB-capable variant below
+            // only executes multi-draws lowered to ICBs. Using the variant for
+            // everything would break debugging under Metal's shader validation
+            // layer: on macOS 27 (M4 Max) with MTL_SHADER_VALIDATION=1, a
+            // pipeline created with `supportIndirectCommandBuffers` reads zeros
+            // from a program-scope `constant` array indexed at runtime, so a
+            // vertex shader that takes its positions from one draws nothing.
+            // Without that layer, and on the iOS and tvOS devices tested even
+            // with it, both states render identically. Multiview pipelines get
+            // no variant because ICB execution under vertex amplification is
+            // untested.
+            let request_icb_support = desc.multiview_mask.is_none()
+                && self.icb.as_ref().is_some_and(|icb| match descriptor {
+                    MetalGenericRenderPipelineDescriptor::Standard(_) => true,
+                    MetalGenericRenderPipelineDescriptor::Mesh(_) => icb.lowers_mesh_draws(),
+                });
+            // Create the pipeline from descriptor
+            let create = |descriptor: &MetalGenericRenderPipelineDescriptor| match descriptor {
+                MetalGenericRenderPipelineDescriptor::Standard(d) => self
+                    .shared
+                    .device
+                    .newRenderPipelineStateWithDescriptor_error(d),
                 MetalGenericRenderPipelineDescriptor::Mesh(d) => self
                     .shared
                     .device
                     .newRenderPipelineStateWithMeshDescriptor_options_reflection_error(
-                        &d,
+                        d,
                         MTLPipelineOption::empty(),
                         None,
                     ),
-            }
-            .map_err(|e| {
+            };
+            let raw = create(&descriptor).map_err(|e| {
                 crate::PipelineError::Linkage(
                     wgt::ShaderStages::VERTEX | wgt::ShaderStages::FRAGMENT,
                     format!("new_render_pipeline_state: {e:?}"),
                 )
             })?;
+            let icb_raw = if request_icb_support {
+                descriptor.setSupportIndirectCommandBuffers(true);
+                create(&descriptor)
+                    .inspect_err(|error| {
+                        log::debug!(
+                            "Metal rejected the ICB-capable variant of render pipeline {:?}, \
+                             so its multi-draws will use the per-draw loop. Fragment shaders \
+                             that access textures cause this. Metal error: {error:?}",
+                            desc.label,
+                        );
+                    })
+                    .ok()
+            } else {
+                None
+            };
 
             self.counters.render_pipelines.add(1);
 
             Ok(super::RenderPipeline {
                 raw,
+                icb_raw,
                 vs_info,
                 fs_info,
                 ts_info,
@@ -2153,84 +2076,14 @@ impl crate::Device for super::Device {
                 descriptor.setLabel(Some(&NSString::from_str(name)));
             }
 
-            let raw = if let Some(cache) = desc.cache.filter(|c| c.enabled) {
-                let hit = cache.loaded_raw().and_then(|archive| {
-                    let archives = NSArray::from_slice(&[archive]);
-                    descriptor.setBinaryArchives(Some(&archives));
-                    let _guard = cache.lock.read();
-                    self.shared
-                        .device
-                        .newComputePipelineStateWithDescriptor_options_reflection_error(
-                            &descriptor,
-                            MTLPipelineOption::FailOnBinaryArchiveMiss,
-                            None,
-                        )
-                        .ok()
-                });
-                match hit {
-                    Some(hit) => Ok(hit),
-                    None => {
-                        descriptor.setBinaryArchives(None);
-                        if let Some(archive) = cache.writable_raw(&self.shared.device) {
-                            let added = {
-                                let _guard = cache.lock.read();
-                                archive
-                                    .addComputePipelineFunctionsWithDescriptor_error(&descriptor)
-                                    .is_ok()
-                            };
-                            if added {
-                                cache.dirty.store(true, Ordering::Release);
-                                let archives = NSArray::from_slice(&[archive]);
-                                descriptor.setBinaryArchives(Some(&archives));
-                                let from_archive = {
-                                    let _guard = cache.lock.read();
-                                    self.shared
-                                        .device
-                                        .newComputePipelineStateWithDescriptor_options_reflection_error(
-                                            &descriptor,
-                                            MTLPipelineOption::FailOnBinaryArchiveMiss,
-                                            None,
-                                        )
-                                };
-                                from_archive.or_else(|_| {
-                                    descriptor.setBinaryArchives(None);
-                                    self.shared
-                                        .device
-                                        .newComputePipelineStateWithDescriptor_options_reflection_error(
-                                            &descriptor,
-                                            MTLPipelineOption::empty(),
-                                            None,
-                                        )
-                                })
-                            } else {
-                                self.shared
-                                    .device
-                                    .newComputePipelineStateWithDescriptor_options_reflection_error(
-                                        &descriptor,
-                                        MTLPipelineOption::empty(),
-                                        None,
-                                    )
-                            }
-                        } else {
-                            self.shared
-                                .device
-                                .newComputePipelineStateWithDescriptor_options_reflection_error(
-                                    &descriptor,
-                                    MTLPipelineOption::empty(),
-                                    None,
-                                )
-                        }
-                    }
-                }
-            } else {
-                self.shared
-                    .device
-                    .newComputePipelineStateWithDescriptor_options_reflection_error(
-                        &descriptor,
-                        MTLPipelineOption::empty(),
-                        None,
-                    )
-            };
+            let raw = self
+                .shared
+                .device
+                .newComputePipelineStateWithDescriptor_options_reflection_error(
+                    &descriptor,
+                    MTLPipelineOption::empty(),
+                    None,
+                );
 
             let raw: Retained<ProtocolObject<dyn MTLComputePipelineState>> =
                 raw.map_err(|e: Retained<NSError>| {
@@ -2275,154 +2128,11 @@ impl crate::Device for super::Device {
 
     unsafe fn create_pipeline_cache(
         &self,
-        desc: &crate::PipelineCacheDescriptor<'_>,
+        _desc: &crate::PipelineCacheDescriptor<'_>,
     ) -> Result<super::PipelineCache, crate::PipelineCacheError> {
-        if !available!(macos = 11.0, ios = 14.0, tvos = 14.0, visionos = 1.0)
-            || !self
-                .shared
-                .private_caps
-                .gpu_architecture
-                .supports_binary_archives()
-        {
-            return Ok(super::PipelineCache {
-                enabled: false,
-                raw: std::sync::OnceLock::new(),
-                prebuilt: Vec::new(),
-                lock: RwLock::new(()),
-                dirty: AtomicBool::new(false),
-                backing_files: Mutex::new(super::BackingArchives::new(None)),
-            });
-        }
-        autoreleasepool(|_| {
-            let prebuilt = load_prebuilt_binary_archives(self);
-            let raw = std::sync::OnceLock::new();
-            let mut backing_file = None;
-            if let Some(data) = desc.data.filter(|d| !d.is_empty()) {
-                let tmp = metal_archive_temp_path("load");
-                if std::fs::write(&tmp, data).is_ok() {
-                    let url = NSURL::fileURLWithPath_isDirectory(
-                        &NSString::from_str(&tmp.to_string_lossy()),
-                        false,
-                    );
-                    let archive_desc = MTLBinaryArchiveDescriptor::new();
-                    archive_desc.setUrl(Some(&url));
-                    match self
-                        .shared
-                        .device
-                        .newBinaryArchiveWithDescriptor_error(&archive_desc)
-                    {
-                        Ok(archive) => {
-                            let _ = raw.set(Some(archive));
-                            backing_file = super::BackingArchive::open(tmp);
-                        }
-                        Err(err) => {
-                            let _ = std::fs::remove_file(&tmp);
-                            log::warn!(
-                                "Metal binary archive failed to load ({} B), starting cold: {err}",
-                                data.len()
-                            );
-                        }
-                    }
-                }
-            }
-            Ok(super::PipelineCache {
-                enabled: true,
-                raw,
-                prebuilt,
-                lock: RwLock::new(()),
-                dirty: AtomicBool::new(false),
-                backing_files: Mutex::new(super::BackingArchives::new(backing_file)),
-            })
-        })
+        Ok(super::PipelineCache)
     }
     unsafe fn destroy_pipeline_cache(&self, _: super::PipelineCache) {}
-
-    unsafe fn pipeline_cache_get_data(&self, cache: &super::PipelineCache) -> Option<Vec<u8>> {
-        let read_backing = || cache.backing_files.lock().read_bytes();
-        if !cache.dirty.load(Ordering::Acquire) {
-            if let Some(bytes) = read_backing() {
-                return Some(bytes);
-            }
-            if cache.loaded_raw().is_none() {
-                return None;
-            }
-        }
-        let archive = cache.loaded_raw()?;
-        let _guard = cache.lock.write();
-        if !cache.dirty.load(Ordering::Acquire) {
-            if let Some(bytes) = read_backing() {
-                return Some(bytes);
-            }
-        }
-        cache.backing_files.lock().restore_source_if_missing();
-        autoreleasepool(|_| {
-            let tmp = metal_archive_temp_path("save");
-            let _ = std::fs::remove_file(&tmp);
-            let url = NSURL::fileURLWithPath_isDirectory(
-                &NSString::from_str(&tmp.to_string_lossy()),
-                false,
-            );
-            match archive.serializeToURL_error(&url) {
-                Ok(()) => {
-                    let saved = super::BackingArchive::open(tmp.clone())
-                        .and_then(|mut backing| backing.read_bytes().map(|bytes| (backing, bytes)));
-                    match saved {
-                        Some((backing, bytes)) => {
-                            cache.dirty.store(false, Ordering::Release);
-                            cache.backing_files.lock().set_saved(backing);
-                            Some(bytes)
-                        }
-                        None => {
-                            let _ = std::fs::remove_file(&tmp);
-                            read_backing()
-                        }
-                    }
-                }
-                Err(err) => {
-                    let _ = std::fs::remove_file(&tmp);
-                    log::warn!(
-                        "Metal binary archive failed to serialize to {}: {err}",
-                        tmp.display()
-                    );
-                    read_backing()
-                }
-            }
-        })
-    }
-
-    fn pipeline_cache_validation_key(&self) -> Option<[u8; 16]> {
-        if !available!(macos = 11.0, ios = 14.0, tvos = 14.0, visionos = 1.0)
-            || !self
-                .shared
-                .private_caps
-                .gpu_architecture
-                .supports_binary_archives()
-        {
-            return None;
-        }
-        autoreleasepool(|_| {
-            let device_name = self.shared.device.name().to_string();
-            let os_version = NSProcessInfo::processInfo()
-                .operatingSystemVersionString()
-                .to_string();
-            let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
-            let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
-            for b in device_name
-                .bytes()
-                .chain(core::iter::once(0))
-                .chain(os_version.bytes())
-            {
-                h1 ^= u64::from(b);
-                h1 = h1.wrapping_mul(0x0000_0100_0000_01b3);
-                h2 = h2.wrapping_mul(0x0000_0100_0000_01b3);
-                h2 ^= u64::from(b);
-            }
-            let mut key = [0u8; 16];
-            key[..8].copy_from_slice(&h1.to_le_bytes());
-            key[8..].copy_from_slice(&h2.to_le_bytes());
-            Some(key)
-        })
-    }
 
     unsafe fn create_query_set(
         &self,
@@ -2512,8 +2222,7 @@ impl crate::Device for super::Device {
             None
         };
         Ok(super::Fence {
-            sync: Arc::new((Mutex::new(0), Condvar::new())),
-            pending_command_buffers: Arc::new(RwLock::new(Vec::new())),
+            sync: Arc::new((CondvarMutex::new(0), Condvar::new())),
             shared_event,
         })
     }
@@ -2536,17 +2245,6 @@ impl crate::Device for super::Device {
 
         if wait_value <= *lock {
             return Ok(true);
-        }
-
-        {
-            let pending_command_buffers = fence.pending_command_buffers.read();
-            if !pending_command_buffers
-                .iter()
-                .any(|&(value, _)| value >= wait_value)
-            {
-                log::error!("No active command buffers for fence value {wait_value}");
-                return Err(crate::DeviceError::Lost);
-            }
         }
 
         if let Some(timeout) = timeout {
@@ -2631,7 +2329,7 @@ impl crate::Device for super::Device {
         // self.counters.acceleration_structures.sub(1);
     }
 
-    fn tlas_instance_to_bytes(&self, instance: TlasInstance) -> Vec<u8> {
+    fn tlas_instance_to_bytes(&self, instance: TlasInstance, to_extend: &mut Vec<u8>) {
         let temp = MTLIndirectAccelerationStructureInstanceDescriptor {
             transformationMatrix: MTLPackedFloat4x3 {
                 columns: [
@@ -2657,7 +2355,7 @@ impl crate::Device for super::Device {
                     },
                 ],
             },
-            options: MTLAccelerationStructureInstanceOptions::None,
+            options: conv::map_acceleration_structure_instance_flags(instance.flags),
             mask: instance.mask as u32,
             intersectionFunctionTableOffset: instance.pipeline_intersection_data_offset,
             userID: instance.custom_data,
@@ -2666,7 +2364,7 @@ impl crate::Device for super::Device {
 
         wgt::bytemuck_wrapper!(unsafe struct Desc(MTLIndirectAccelerationStructureInstanceDescriptor));
 
-        bytemuck::bytes_of(&Desc::wrap(temp)).to_vec()
+        to_extend.extend_from_slice(bytemuck::bytes_of(&Desc::wrap(temp)))
     }
 
     fn get_internal_counters(&self) -> wgt::HalCounters {

@@ -15,26 +15,27 @@ pub struct DynAcquiredSurfaceTexture {
     /// the surface properties exactly, but can still be used to present
     /// to the surface successfully.
     pub suboptimal: bool,
-    /// How many presentable images the surface hands out
-    /// ([`crate::AcquiredSurfaceTexture::images`]).
-    pub images: u32,
 }
 
 pub trait DynSurface: DynResource {
+    /// Dynamic version of [Surface::configure]
     unsafe fn configure(
         &self,
         device: &dyn DynDevice,
         config: &SurfaceConfiguration,
     ) -> Result<(), SurfaceError>;
 
+    /// Dynamic version of [Surface::unconfigure]
     unsafe fn unconfigure(&self, device: &dyn DynDevice);
 
+    /// Dynamic version of [Surface::acquire_texture]
     unsafe fn acquire_texture(
         &self,
         timeout: Option<Duration>,
         fence: &dyn DynFence,
     ) -> Result<DynAcquiredSurfaceTexture, SurfaceError>;
 
+    /// Dynamic version of [Surface::discard_texture]
     unsafe fn discard_texture(&self, texture: Box<dyn DynSurfaceTexture>);
 }
 
@@ -65,7 +66,6 @@ impl<S: Surface + DynResource> DynSurface for S {
             DynAcquiredSurfaceTexture {
                 texture,
                 suboptimal,
-                images: ast.images,
             }
         })
     }

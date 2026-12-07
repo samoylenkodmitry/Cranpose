@@ -29,43 +29,32 @@ impl RenderPipeline {
         BindGroupLayout { inner: layout }
     }
 
-    /// Whether draws with this pipeline can execute now without stalling:
-    /// `false` while the browser still compiles it in the background
-    /// ([`Device::compile_pipelines_in_background`]) or a parallel-compile GL
-    /// context is still linking its program; `true` otherwise.
-    pub fn is_ready(&self) -> bool {
-        #[cfg(webgpu)]
-        if let Some(pipeline) = self.inner.as_webgpu_opt() {
-            return pipeline.is_ready();
-        }
-        #[cfg(wgpu_core)]
-        if let Some(pipeline) = self.inner.as_core_opt() {
-            return pipeline.is_ready();
-        }
-        true
-    }
-
-    /// Like [`Self::is_ready`], and when this WebGPU pipeline is still
-    /// compiling in the background, marks it as awaited so
-    /// [`Device::take_background_pipelines`] reports its landing. Returns
-    /// `true` once the pipeline has settled (even if compilation failed) so
-    /// callers do not wait indefinitely.
-    pub fn await_ready(&self) -> bool {
-        #[cfg(webgpu)]
-        if let Some(pipeline) = self.inner.as_webgpu_opt() {
-            return pipeline.await_ready();
-        }
-        #[cfg(wgpu_core)]
-        if let Some(pipeline) = self.inner.as_core_opt() {
-            return pipeline.is_ready();
-        }
-        true
-    }
-
     #[cfg(custom)]
     /// Returns custom implementation of RenderPipeline (if custom backend and is internally T)
     pub fn as_custom<T: custom::RenderPipelineInterface>(&self) -> Option<&T> {
         self.inner.as_custom()
+    }
+}
+
+#[cfg(wgpu_core)]
+impl RenderPipeline {
+    /// Create a new render pipeline of wgpu from a wgpu-core render pipeline.
+    ///
+    /// # Arguments
+    ///
+    /// - `core_render_pipeline` - wgpu-core render pipeline.
+    pub fn from_core(
+        core_render_pipeline: alloc::sync::Arc<wgc::pipeline::RenderPipeline>,
+    ) -> Self {
+        Self {
+            inner: crate::backend::wgpu_core::CoreRenderPipeline::from_core(core_render_pipeline)
+                .into(),
+        }
+    }
+
+    /// Returns the underlying wgpu-core render pipeline if this `RenderPipeline` is on the wgpu-core backend, otherwise `None`.
+    pub fn as_core(&self) -> Option<alloc::sync::Arc<wgc::pipeline::RenderPipeline>> {
+        self.inner.as_core_opt().map(|rp| rp.as_core())
     }
 }
 
@@ -135,6 +124,7 @@ pub struct VertexState<'a> {
     /// selected.
     // NOTE: keep phrasing in sync. with `ComputePipelineDescriptor::entry_point`
     // NOTE: keep phrasing in sync. with `FragmentState::entry_point`
+    // NOTE: keep phrasing in sync. with `RayTracingStage::entry_point`
     pub entry_point: Option<&'a str>,
     /// Advanced options for when this pipeline is compiled
     ///

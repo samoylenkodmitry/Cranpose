@@ -1,7 +1,7 @@
 #[cfg(webgpu)]
 pub mod webgpu;
 #[cfg(webgpu)]
-pub(crate) use webgpu::{get_browser_gpu_property, ContextWebGpu, WebSubmitValidationPool};
+pub(crate) use webgpu::{get_browser_gpu_property, ContextWebGpu};
 
 #[cfg(wgpu_core)]
 pub mod wgpu_core;

@@ -196,11 +196,11 @@
 //!
 //! ## Debugging
 //!
-//! Most of the information on the wiki [Debugging wgpu Applications][wiki-debug]
-//! page still applies to this API, with the exception of API tracing/replay
-//! functionality, which is only available in `wgpu-core`.
+//! Most of the information in the [Debugging wgpu Applications][debug-docs]
+//! documentation still applies to this API, with the exception of API
+//! tracing/replay functionality, which is only available in `wgpu-core`.
 //!
-//! [wiki-debug]: https://github.com/gfx-rs/wgpu/wiki/Debugging-wgpu-Applications
+//! [debug-docs]: https://docs.rs/wgpu/latest/wgpu/documentation/debugging/debugging_applications/index.html
 
 #![no_std]
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -243,7 +243,7 @@ extern crate alloc;
 extern crate naga_types as nt;
 extern crate wgpu_types as wgt;
 // Each of these backends needs `std` in some fashion; usually `std::thread` functions.
-#[cfg(any(dx12, gles_with_std, metal, vulkan))]
+#[cfg(any(dx12, gles_with_std, metal, vulkan, test))]
 #[macro_use]
 extern crate std;
 
@@ -264,17 +264,6 @@ pub mod noop;
 pub mod vulkan;
 
 pub mod auxil;
-mod glsl_template;
-pub use glsl_template::{GlslBlock, GlslMacro, GlslMacroKind, GlslTemplate, GlslTexture};
-
-/// Progress of reading pending GL program links.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ProgramLinks {
-    /// Programs whose link finished since the previous read.
-    pub read: usize,
-    /// Programs still linking on background threads.
-    pub linking: usize,
-}
 pub mod api {
     #[cfg(dx12)]
     pub use super::dx12::Api as Dx12;
@@ -311,7 +300,7 @@ use core::{
     borrow::Borrow,
     error::Error,
     fmt,
-    num::{NonZeroU32, NonZeroU64},
+    num::NonZeroU32,
     ops::{Range, RangeInclusive},
     ptr::NonNull,
 };
@@ -319,15 +308,8 @@ use core::{
 use bitflags::bitflags;
 use raw_window_handle::DisplayHandle;
 use thiserror::Error;
+use wgpu_sync::Arc;
 use wgt::WasmNotSendSync;
-
-cfg_if::cfg_if! {
-    if #[cfg(supports_ptr_atomics)] {
-        use alloc::sync::Arc;
-    } else if #[cfg(feature = "portable-atomic")] {
-        use portable_atomic_util::Arc;
-    }
-}
 
 // - Vertex + Fragment
 // - Compute
@@ -341,30 +323,62 @@ pub const MAX_MIP_LEVELS: u32 = 16;
 /// Size of a single occlusion/timestamp query, when copied into a buffer, in bytes.
 /// cbindgen:ignore
 pub const QUERY_SIZE: wgt::BufferAddress = 8;
+// The struct itself is defined in core, but we need to know the size.
+// There is a const assert for correctness located with the struct definition.
+#[doc(hidden)]
+pub const EXTERNAL_TEXTURE_PARAMS_SIZE: wgt::BufferAddress = 208;
+/// Universally safe value for buffer size alignment.
+///
+/// This is determined by `D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT`.
+pub const UNIVERSAL_BUFFER_SIZE_ALIGNMENT: wgt::BufferAddress = 256;
 
 pub type Label<'a> = Option<&'a str>;
 pub type MemoryRange = Range<wgt::BufferAddress>;
 pub type FenceValue = u64;
-#[cfg(supports_64bit_atomics)]
-pub type AtomicFenceValue = core::sync::atomic::AtomicU64;
-#[cfg(not(supports_64bit_atomics))]
-pub type AtomicFenceValue = portable_atomic::AtomicU64;
+pub type AtomicFenceValue = wgpu_sync::atomic::AtomicU64;
 
 /// A callback to signal that wgpu is no longer using a resource.
-#[cfg(any(gles, vulkan, metal))]
+#[cfg(all(any(gles, vulkan, metal, dx12), not(webgl)))]
 pub type DropCallback = Box<dyn FnOnce() + Send + Sync + 'static>;
 
-#[cfg(any(gles, vulkan, metal))]
+/// A callback to signal that wgpu is no longer using a resource.
+///
+/// On WebGL the callback is not required to be `Send + Sync`, so it can
+/// capture JS handles — e.g. to `gl.deleteTexture` an imported
+/// `web_sys::WebGlTexture` once wgpu is done with it.
+#[cfg(webgl)]
+pub type DropCallback = Box<dyn FnOnce() + 'static>;
+
+#[cfg(any(gles, vulkan, metal, dx12))]
 pub struct DropGuard {
     callback: Option<DropCallback>,
 }
 
-#[cfg(all(any(gles, vulkan, metal), any(native, Emscripten)))]
+// SAFETY: On WebGL the callback may capture JS values, which are neither
+// `Send` nor `Sync`. Claiming both under the `send_sync` cfg follows the
+// `fragile-send-sync-non-atomic-wasm` contract: that feature promises the
+// program runs on a single thread (wasm without atomics).
+#[cfg(all(webgl, send_sync))]
+unsafe impl Send for DropGuard {}
+#[cfg(all(webgl, send_sync))]
+unsafe impl Sync for DropGuard {}
+
+#[cfg(any(gles, vulkan, metal, dx12))]
 impl DropGuard {
+    #[cfg(any(native, Emscripten))]
     fn from_option(callback: Option<DropCallback>) -> Option<Self> {
         callback.map(Self::new)
     }
 
+    /// A guard that may carry no callback, for resources that are externally
+    /// owned regardless of whether the caller wants a notification: the
+    /// guard's presence is what marks the resource as never-deleted-by-wgpu.
+    #[cfg(webgl)]
+    fn external(callback: Option<DropCallback>) -> Self {
+        Self { callback }
+    }
+
+    #[cfg(any(native, Emscripten))]
     fn new(callback: DropCallback) -> Self {
         Self {
             callback: Some(callback),
@@ -372,7 +386,7 @@ impl DropGuard {
     }
 }
 
-#[cfg(any(gles, vulkan, metal))]
+#[cfg(any(gles, vulkan, metal, dx12))]
 impl Drop for DropGuard {
     fn drop(&mut self) {
         if let Some(cb) = self.callback.take() {
@@ -381,7 +395,7 @@ impl Drop for DropGuard {
     }
 }
 
-#[cfg(any(gles, vulkan, metal))]
+#[cfg(any(gles, vulkan, metal, dx12))]
 impl fmt::Debug for DropGuard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DropGuard").finish()
@@ -438,6 +452,7 @@ impl From<gpu_allocator::AllocationError> for DeviceError {
 // and remove this type.
 // https://github.com/Traverse-Research/gpu-allocator/issues/295
 #[cfg_attr(not(any(dx12, vulkan)), expect(dead_code))]
+#[derive(Clone, Copy)]
 pub(crate) struct AllocationSizes {
     pub(crate) min_device_memblock_size: u64,
     pub(crate) max_device_memblock_size: u64,
@@ -483,6 +498,17 @@ impl AllocationSizes {
                     max_host_memblock_size: host_size.end.clamp(4 * MB, 256 * MB),
                 }
             }
+        }
+    }
+
+    /// Sizes for the transient pool. Minimum block sizes are reduced because
+    /// gpu-allocator never frees the last block of a memory type.
+    #[allow(dead_code, reason = "only the vulkan backend has a transient pool")]
+    pub(crate) fn transient(self) -> Self {
+        Self {
+            min_device_memblock_size: self.min_device_memblock_size / 4,
+            min_host_memblock_size: self.min_host_memblock_size / 4,
+            ..self
         }
     }
 }
@@ -581,7 +607,7 @@ impl InstanceError {
     #[allow(dead_code, reason = "may be unused on some platforms")]
     pub(crate) fn with_source(message: String, source: impl Error + Send + Sync + 'static) -> Self {
         cfg_if::cfg_if! {
-            if #[cfg(supports_ptr_atomics)] {
+            if #[cfg(target_has_atomic = "ptr")] {
                 let source = Arc::new(source);
             } else {
                 // TODO(https://github.com/rust-lang/rust/issues/18598): avoid indirection via Box once arbitrary types support unsized coercion
@@ -658,7 +684,7 @@ pub trait Api: Clone + fmt::Debug + Sized + WasmNotSendSync + 'static {
     type PipelineLayout: DynPipelineLayout;
     type ShaderModule: DynShaderModule;
     type RenderPipeline: DynRenderPipeline;
-    type ComputePipeline: DynComputePipeline;
+    type ComputePipeline: DynComputePipeline + ComputePipeline;
     type RayTracingPipeline: DynRayTracingPipeline;
     type PipelineCache: DynPipelineCache;
 
@@ -692,6 +718,9 @@ pub trait Surface: WasmNotSendSync {
     /// - All [`AcquiredSurfaceTexture`]s must have been destroyed.
     /// - All [`Api::TextureView`]s derived from the [`AcquiredSurfaceTexture`]s must have been destroyed.
     /// - The surface `self` must not currently be configured to use any other [`Device`].
+    /// - Must be externally synchronized with all other queue operations on
+    ///   `device`'s queue, including `configure` and `unconfigure` of other
+    ///   surfaces.
     unsafe fn configure(
         &self,
         device: &<Self::A as Api>::Device,
@@ -706,6 +735,9 @@ pub trait Surface: WasmNotSendSync {
     /// - All [`AcquiredSurfaceTexture`]s must have been destroyed.
     /// - All [`Api::TextureView`]s derived from the [`AcquiredSurfaceTexture`]s must have been destroyed.
     /// - The surface `self` must have been configured on `device`.
+    /// - Must be externally synchronized with all other queue operations on
+    ///   `device`'s queue, including `configure` and `unconfigure` of other
+    ///   surfaces.
     unsafe fn unconfigure(&self, device: &<Self::A as Api>::Device);
 
     /// Return the next texture to be presented by `self`, for the caller to draw on.
@@ -915,10 +947,22 @@ pub trait Device: WasmNotSendSync {
     /// Creates a new buffer.
     ///
     /// The initial usage is `wgt::BufferUses::empty()`.
+    ///
+    /// `wgpu_hal` may adjust the size in `desc` to a larger value if required
+    /// by the platform. On success, it returns a tuple of the buffer itself
+    /// and its actual allocated size. `wgpu-core` is responsible for
+    /// initializing any portion of the buffer that may be accessed, including
+    /// any padding added by `create_buffer`.
+    ///
+    /// Platform-dependent padding is currently required for uniform buffers on
+    /// dx12. Support for zero-size vertex and index bindings is also platform
+    /// dependent, but presently, `wgpu-core` adds padding to the end of all
+    /// buffers with vertex or index usage, and redirects all zero-size bindings
+    /// to that padding region, regardless of platform.
     unsafe fn create_buffer(
         &self,
         desc: &BufferDescriptor,
-    ) -> Result<<Self::A as Api>::Buffer, DeviceError>;
+    ) -> Result<(<Self::A as Api>::Buffer, wgt::BufferAddress), DeviceError>;
 
     /// Free `buffer` and any GPU resources it owns.
     ///
@@ -1081,6 +1125,12 @@ pub trait Device: WasmNotSendSync {
     ) -> Result<<Self::A as Api>::ShaderModule, ShaderError>;
     unsafe fn destroy_shader_module(&self, module: <Self::A as Api>::ShaderModule);
 
+    /// Create a render pipeline according to `desc`.
+    ///
+    /// The returned pipeline's lifetime is independent of that of
+    /// `desc.layout`, `desc.cache`, and all the shader modules in any
+    /// [`ProgrammableStage`] values in `desc`. The pipeline is safe to use even
+    /// after those resources have been destroyed.
     #[allow(clippy::type_complexity)]
     unsafe fn create_render_pipeline(
         &self,
@@ -1092,6 +1142,11 @@ pub trait Device: WasmNotSendSync {
     ) -> Result<<Self::A as Api>::RenderPipeline, PipelineError>;
     unsafe fn destroy_render_pipeline(&self, pipeline: <Self::A as Api>::RenderPipeline);
 
+    /// Create a compute pipeline according to `desc`.
+    ///
+    /// The returned pipeline's lifetime is independent of that of
+    /// `desc.layout`, `desc.stage.module`, and `desc.cache`. The pipeline is
+    /// safe to use even after those resources have been destroyed.
     #[allow(clippy::type_complexity)]
     unsafe fn create_compute_pipeline(
         &self,
@@ -1103,6 +1158,12 @@ pub trait Device: WasmNotSendSync {
     ) -> Result<<Self::A as Api>::ComputePipeline, PipelineError>;
     unsafe fn destroy_compute_pipeline(&self, pipeline: <Self::A as Api>::ComputePipeline);
 
+    /// Create a ray tracing pipeline according to `desc`.
+    ///
+    /// The returned pipeline's lifetime is independent of that of
+    /// `desc.layout`, `desc.cache`, and all the shader modules in any
+    /// [`ProgrammableStage`] values in `desc`. The pipeline is safe to use even
+    /// after those resources have been destroyed.
     #[allow(clippy::type_complexity)]
     unsafe fn create_ray_tracing_pipeline(
         &self,
@@ -1214,7 +1275,10 @@ pub trait Device: WasmNotSendSync {
         &self,
         acceleration_structure: <Self::A as Api>::AccelerationStructure,
     );
-    fn tlas_instance_to_bytes(&self, instance: TlasInstance) -> Vec<u8>;
+    /// Converts the `TlasInstance` into a implementation defined format, appending it to
+    /// `to_extend`. The vector must be have a length exactly the old length plus
+    /// `Alignments::raw_tlas_instance_size`
+    fn tlas_instance_to_bytes(&self, instance: TlasInstance, to_extend: &mut Vec<u8>);
 
     fn get_internal_counters(&self) -> wgt::HalCounters;
 
@@ -1306,6 +1370,10 @@ pub trait Queue: WasmNotSendSync {
     ///
     /// This consumes the surface texture, returning it to the swapchain.
     ///
+    /// `damage_rects` are the regions that changed since the last present, as a
+    /// hint for backends that support incremental presentation. An empty slice
+    /// means the whole surface changed.
+    ///
     /// # Safety
     ///
     /// - `texture` must have been acquired from `surface` via
@@ -1323,7 +1391,10 @@ pub trait Queue: WasmNotSendSync {
     ///   ordering between rendering and display.
     /// - Must be externally synchronized with all other queue operations
     ///   ([`submit`][s], [`present`][Queue::present],
-    ///   [`wait_for_idle`][Queue::wait_for_idle]) on the same queue.
+    ///   [`wait_for_idle`][Queue::wait_for_idle]) on the same queue, and with
+    ///   [`Surface::configure`] and [`Surface::unconfigure`] on its device.
+    /// - Every rect in `damage_rects` must be non-empty and lie within the
+    ///   surface's configured extent.
     ///
     /// [d]: Api::Device
     /// [s]: Queue::submit
@@ -1331,6 +1402,7 @@ pub trait Queue: WasmNotSendSync {
         &self,
         surface: &<Self::A as Api>::Surface,
         texture: <Self::A as Api>::SurfaceTexture,
+        damage_rects: &[wgt::Rect<u32>],
     ) -> Result<(), SurfaceError>;
     /// Block until all previously submitted work on this queue has completed,
     /// including any pending presentations.
@@ -1339,9 +1411,15 @@ pub trait Queue: WasmNotSendSync {
     ///
     /// - Must be externally synchronized with all other queue operations
     ///   ([`submit`][Queue::submit], [`present`][Queue::present],
-    ///   [`wait_for_idle`][Queue::wait_for_idle]) on the same queue.
+    ///   [`wait_for_idle`][Queue::wait_for_idle]) on the same queue, and with
+    ///   [`Surface::configure`] and [`Surface::unconfigure`] on its device.
     unsafe fn wait_for_idle(&self) -> Result<(), DeviceError>;
     unsafe fn get_timestamp_period(&self) -> f32;
+}
+
+pub trait ComputePipeline {
+    /// Returns the subgroup size this pipeline executes with, or `None` if the backend cannot determine it.
+    fn get_subgroup_size(&self) -> Option<u32>;
 }
 
 /// Encoder and allocation pool for `CommandBuffer`s.
@@ -1584,6 +1662,7 @@ pub trait CommandEncoder: WasmNotSendSync + fmt::Debug {
     /// # Safety
     ///
     /// - `offset_bytes` must be a multiple of 4.
+    /// - `data` must not be empty.
     /// - The range of immediates written must be valid for the pipeline layout at draw time.
     unsafe fn set_immediates(
         &mut self,
@@ -1665,15 +1744,43 @@ pub trait CommandEncoder: WasmNotSendSync + fmt::Debug {
 
     unsafe fn set_render_pipeline(&mut self, pipeline: &<Self::A as Api>::RenderPipeline);
 
+    /// Register an index buffer binding.
+    ///
+    /// The binding offset must be 4B-aligned and strictly less than the buffer
+    /// size. On some backends, the binding size is ignored. This means that
+    /// zero-size bindings must be simulated by binding a region of zeros
+    /// spanning from the provided offset to the end of the buffer. See
+    /// [`CommandEncoder::set_vertex_buffer`] for more detail.
     unsafe fn set_index_buffer<'a>(
         &mut self,
-        binding: BufferBinding<'a, <Self::A as Api>::Buffer>,
+        binding: BufferBinding<'a, <Self::A as Api>::Buffer, wgt::BufferAddress>,
         format: wgt::IndexFormat,
     );
+    /// Register a vertex buffer binding.
+    ///
+    /// The binding offset must be 4B-aligned and strictly less than the buffer
+    /// size. On some backends, the binding size is ignored. This means that
+    /// zero-size bindings must be simulated by binding a region of zeros
+    /// spanning from the provided offset to the end of the buffer.
+    ///
+    /// These restrictions arise from Vulkan's `vkCmdBindVertexBuffers` and
+    /// `vkCmdBindIndexBuffer`, which:
+    ///
+    ///  1. Do not support specifying the size of the binding.
+    ///  2. Require that the binding offset is strictly less than the buffer size.
+    ///
+    /// A read at any offset from a zero-size binding is out-of-bounds, and
+    /// should return zero. Because the binding size is not respected, this
+    /// means there may not be non-zero data between the binding offset and
+    /// the end of the buffer.
+    ///
+    /// Because the binding offset must be strictly less than the buffer size,
+    /// supporting zero-size bindings requires zero padding at the end of the
+    /// buffer.
     unsafe fn set_vertex_buffer<'a>(
         &mut self,
         index: u32,
-        binding: BufferBinding<'a, <Self::A as Api>::Buffer>,
+        binding: BufferBinding<'a, <Self::A as Api>::Buffer, wgt::BufferAddress>,
     );
     unsafe fn set_viewport(&mut self, rect: &Rect<f32>, depth_range: Range<f32>);
     unsafe fn set_scissor_rect(&mut self, rect: &Rect<u32>);
@@ -1695,12 +1802,20 @@ pub trait CommandEncoder: WasmNotSendSync + fmt::Debug {
         first_instance: u32,
         instance_count: u32,
     );
+    /// # Safety
+    ///
+    /// - If `draw_count > 1`, see the deferred-work obligation on
+    ///   [`encode_deferred_multi_draws`](CommandEncoder::encode_deferred_multi_draws).
     unsafe fn draw_indirect(
         &mut self,
         buffer: &<Self::A as Api>::Buffer,
         offset: wgt::BufferAddress,
         draw_count: u32,
     );
+    /// # Safety
+    ///
+    /// - If `draw_count > 1`, see the deferred-work obligation on
+    ///   [`encode_deferred_multi_draws`](CommandEncoder::encode_deferred_multi_draws).
     unsafe fn draw_indexed_indirect(
         &mut self,
         buffer: &<Self::A as Api>::Buffer,
@@ -1729,6 +1844,10 @@ pub trait CommandEncoder: WasmNotSendSync + fmt::Debug {
         group_count_y: u32,
         group_count_z: u32,
     );
+    /// # Safety
+    ///
+    /// - If `draw_count > 1`, see the deferred-work obligation on
+    ///   [`encode_deferred_multi_draws`](CommandEncoder::encode_deferred_multi_draws).
     unsafe fn draw_mesh_tasks_indirect(
         &mut self,
         buffer: &<Self::A as Api>::Buffer,
@@ -1743,6 +1862,39 @@ pub trait CommandEncoder: WasmNotSendSync + fmt::Debug {
         count_offset: wgt::BufferAddress,
         max_count: u32,
     );
+
+    /// Record any deferred setup work for indirect multi-draws of the most
+    /// recently ended render pass into the current command buffer.
+    ///
+    /// Some backends lower [`draw_indirect`]-family calls with `draw_count > 1`
+    /// to GPU-generated command lists (e.g. Metal indirect command buffers).
+    /// The generation work must execute *before* the render pass that consumes
+    /// it, but the pass contents are only known once the pass has been
+    /// recorded, so such backends queue the generation work at draw-record time
+    /// and encode it when this method is called.
+    ///
+    /// The default implementation does nothing; backends that don't defer any
+    /// multi-draw work don't need to override it.
+    ///
+    /// # Safety
+    ///
+    /// - Must be called outside of a render, compute, or ray-tracing pass.
+    /// - Between the [`end_render_pass`] for a pass that recorded indirect
+    ///   multi-draws and the submission of that pass's command buffer, this
+    ///   method must be called on this [`CommandEncoder`], while recording a
+    ///   command buffer that the queue will execute *before* the pass's
+    ///   command buffer. One call covers every pass ended since the previous
+    ///   call.
+    /// - The command buffer recorded here must not be reset until the pass's
+    ///   command buffer has completed.
+    /// - Any indirect (or count) buffer passed to a [`draw_indirect`]-family
+    ///   call in that pass must not be written between that call and the
+    ///   execution of the command buffer recorded here, other than by wgpu's
+    ///   own indirect validation.
+    ///
+    /// [`draw_indirect`]: CommandEncoder::draw_indirect
+    /// [`end_render_pass`]: CommandEncoder::end_render_pass
+    unsafe fn encode_deferred_multi_draws(&mut self) {}
 
     // compute passes
 
@@ -1844,6 +1996,29 @@ pub trait CommandEncoder: WasmNotSendSync + fmt::Debug {
     unsafe fn trace_rays<'a>(
         &mut self,
         count: [u32; 3],
+        ray_generation_group_data: PipelineGroupData<'a, <Self::A as Api>::Buffer>,
+        miss_group_data: PipelineGroupData<'a, <Self::A as Api>::Buffer>,
+        intersection_group_data: PipelineGroupData<'a, <Self::A as Api>::Buffer>,
+    );
+
+    /// Same as [`trace_rays`](CommandEncoder::trace_rays), but the ray counts are read
+    /// from `buffer` at `offset` as three `u32`s.
+    ///
+    /// # Safety
+    ///
+    /// - The device must have been created with
+    ///   [`wgt::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES_INDIRECT`].
+    /// - `buffer` must have been created with [`wgt::BufferUses::INDIRECT`] and must be in the
+    ///   [`wgt::BufferUses::INDIRECT`] state.
+    /// - If `buffer` was not created by [`Device::create_buffer`], it must meet the requirements
+    ///   in the backend's documentation for buffer import.
+    /// - `offset` must be a multiple of 4, and `offset + 12` must not exceed the buffer size.
+    /// - The ray counts in the buffer must not exceed the per-dimension and total ray dispatch
+    ///   limits of the device.
+    unsafe fn trace_rays_indirect<'a>(
+        &mut self,
+        buffer: &<Self::A as Api>::Buffer,
+        offset: wgt::BufferAddress,
         ray_generation_group_data: PipelineGroupData<'a, <Self::A as Api>::Buffer>,
         miss_group_data: PipelineGroupData<'a, <Self::A as Api>::Buffer>,
         intersection_group_data: PipelineGroupData<'a, <Self::A as Api>::Buffer>,
@@ -1956,6 +2131,22 @@ bitflags!(
     }
 );
 
+#[cfg(any(metal, vulkan))]
+impl TextureFormatCapabilities {
+    /// Capabilities that may be offered by multi-planar texture formats. It is generally
+    /// not possible to operate on a multi-planar texture as a whole. Presence of these
+    /// capabilities on a multi-planar format signifies that plane views support the
+    /// indicated usage.
+    ///
+    /// This constant omits `COPY_SRC` and `COPY_DST` because they are handled separately
+    /// in the code that uses it.
+    pub(crate) const VALID_FOR_MULTI_PLANAR: Self = Self::empty()
+        .union(Self::SAMPLED)
+        .union(Self::SAMPLED_LINEAR)
+        .union(Self::COLOR_ATTACHMENT)
+        .union(Self::COLOR_ATTACHMENT_BLEND);
+}
+
 bitflags!(
     /// Texture format capability flags.
     #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -1972,6 +2163,16 @@ bitflags!(
 );
 
 impl FormatAspects {
+    /// Computes a [`FormatAspects`] mask from a [`wgt::TextureFormat`] and [`wgt::TextureAspect`].
+    ///
+    /// When called from `wgpu-core`, additional validation of the return value is typically
+    /// required:
+    ///
+    /// - This function returns an empty mask, if `aspect` does not identify any
+    ///   valid aspect(s) of `format`.
+    /// - This function returns a mask of all valid aspects, if `aspect` is
+    ///   [`wgt::TextureAspect::All`], but some texture operations do not
+    ///   support that.
     pub fn new(format: wgt::TextureFormat, aspect: wgt::TextureAspect) -> Self {
         let aspect_mask = match aspect {
             wgt::TextureAspect::All => Self::all(),
@@ -2021,6 +2222,7 @@ impl From<wgt::TextureFormat> for FormatAspects {
 bitflags!(
     #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
     pub struct MemoryFlags: u32 {
+        /// The resource is short-lived and may be placed in a separate memory pool.
         const TRANSIENT = 1 << 0;
         const PREFER_COHERENT = 1 << 1;
     }
@@ -2113,6 +2315,14 @@ pub struct Capabilities {
     ///
     /// Empty if cooperative matrices are not supported.
     pub cooperative_matrix_properties: Vec<wgt::CooperativeMatrixProperties>,
+
+    /// Whether the implementation reports that it is likely to reorder ray tracing invocations.
+    ///
+    /// [`None`] if [`Features::EXPERIMENTAL_RAY_TRACING_INVOCATION_REORDER`] is not supported.
+    ///
+    /// [`None`]: wgt::RayTracingInvocationReorderMode::None
+    /// [`Features::EXPERIMENTAL_RAY_TRACING_INVOCATION_REORDER`]: wgt::Features::EXPERIMENTAL_RAY_TRACING_INVOCATION_REORDER
+    pub ray_tracing_invocation_reorder_mode: wgt::RayTracingInvocationReorderMode,
 }
 
 /// An adapter with all the information needed to reason about its capabilities.
@@ -2181,11 +2391,6 @@ pub struct AcquiredSurfaceTexture<A: Api> {
     /// the surface properties exactly, but can still be used to present
     /// to the surface successfully.
     pub suboptimal: bool,
-    /// How many presentable images the surface hands out, where the backend
-    /// tells them apart ([`DynSurfaceTexture::image_id`]): one for a GL
-    /// surface, which draws every frame into the same texture (Cranpose
-    /// fork).
-    pub images: u32,
 }
 
 /// An open connection to a device and a queue.
@@ -2207,6 +2412,15 @@ pub struct BufferMapping {
 #[derive(Clone, Debug)]
 pub struct BufferDescriptor<'a> {
     pub label: Label<'a>,
+
+    /// The requested size of the buffer.
+    ///
+    /// `wgpu-hal` may allocate more bytes than requested, if required by the
+    /// platform. The actual allocation size is returned by `create_buffer`.
+    /// Where platforms offer bounds checking, it will operate based on the
+    /// allocated size, not the requested size, so other means may be necessary
+    /// to prevent access beyond the original requested size. The content of
+    /// newly-created buffers is undefined.
     pub size: wgt::BufferAddress,
     pub usage: wgt::BufferUses,
     pub memory_flags: MemoryFlags,
@@ -2222,6 +2436,11 @@ pub struct TextureDescriptor<'a> {
     pub format: wgt::TextureFormat,
     pub usage: wgt::TextureUses,
     pub memory_flags: MemoryFlags,
+    /// The view dimension texture bindings will use.
+    /// Must be `Some` on devices without
+    /// [`ARBITRARY_BINDING_VIEW_DIMENSIONS`](wgt::DownlevelFlags::ARBITRARY_BINDING_VIEW_DIMENSIONS)
+    /// (GLES), ignored otherwise.
+    pub texture_binding_view_dimension: Option<wgt::TextureViewDimension>,
     /// Allows views of this texture to have a different format
     /// than the texture does.
     pub view_formats: Vec<wgt::TextureFormat>,
@@ -2261,6 +2480,7 @@ pub struct TextureViewDescriptor<'a> {
     pub dimension: wgt::TextureViewDimension,
     pub usage: wgt::TextureUses,
     pub range: wgt::ImageSubresourceRange,
+    pub swizzle: wgt::TextureComponentSwizzle,
 }
 
 #[derive(Clone, Debug)]
@@ -2335,16 +2555,18 @@ pub struct PipelineLayoutDescriptor<'a, B: DynBindGroupLayout + ?Sized> {
 ///
 /// ## Zero-length bindings
 ///
-/// Some back ends cannot tolerate zero-length regions; for example, see
-/// [VUID-VkDescriptorBufferInfo-offset-00340][340] and
+/// Some platform APIs do not accept zero-length regions; for example, see
+/// [VUID-VkDescriptorBufferInfo-offset-00340][340],
 /// [VUID-VkDescriptorBufferInfo-range-00341][341], or the
-/// documentation for GLES's [glBindBufferRange][bbr]. This documentation
-/// previously stated that a `BufferBinding` must have `offset` strictly less
-/// than the size of the buffer, but this restriction was not honored elsewhere
-/// in the code, so has been removed. However, it remains the case that
-/// some backends do not support zero-length bindings, so additional
-/// logic is needed somewhere to handle this properly. See
-/// [#3170](https://github.com/gfx-rs/wgpu/issues/3170).
+/// documentation for GLES's [glBindBufferRange][bbr]. For
+/// [VUID-VkCmdBindVertexBuffers-pOffsets-00626][626], no size is specified,
+/// the binding extends from the offset to the end of the buffer, and the offset
+/// must be strictly less than the buffer size.
+///
+/// WebGPU does not allow zero-length storage/uniform buffer bindings, but does
+/// allow zero-length vertex/index buffer bindings. `wgpu-core` ensures that
+/// buffers supporting vertex/index usage have 4B of naturally-aligned padding at
+/// the end, to enable simulating a zero-length binding at the end of the buffer.
 ///
 /// [`offset`]: BufferBinding::offset
 /// [`size`]: BufferBinding::size
@@ -2352,15 +2574,17 @@ pub struct PipelineLayoutDescriptor<'a, B: DynBindGroupLayout + ?Sized> {
 /// [`Uniform`]: wgt::BufferBindingType::Uniform
 /// [340]: https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#VUID-VkDescriptorBufferInfo-offset-00340
 /// [341]: https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#VUID-VkDescriptorBufferInfo-range-00341
+/// [626]: https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#VUID-vkCmdBindVertexBuffers-pOffsets-00626
 /// [bbr]: https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glBindBufferRange.xhtml
 /// [woob]: https://gpuweb.github.io/gpuweb/wgsl/#out-of-bounds-access-sec
 #[derive(Debug)]
-pub struct BufferBinding<'a, B: DynBuffer + ?Sized> {
+pub struct BufferBinding<'a, B: DynBuffer + ?Sized, S> {
     /// The buffer being bound.
     ///
     /// This is not fully `pub` to prevent direct construction of
     /// `BufferBinding`s, while still allowing public read access to the `offset`
-    /// and `size` properties.
+    /// and `size` properties. Read access to the buffer is available via
+    /// [`Self::buffer`].
     pub(crate) buffer: &'a B,
 
     /// The offset at which the bound region starts.
@@ -2369,15 +2593,11 @@ pub struct BufferBinding<'a, B: DynBuffer + ?Sized> {
     pub offset: wgt::BufferAddress,
 
     /// The size of the region bound, in bytes.
-    ///
-    /// If `None`, the region extends from `offset` to the end of the
-    /// buffer. Given the restrictions on `offset`, this means that
-    /// the size is always greater than zero.
-    pub size: Option<wgt::BufferSize>,
+    pub size: S,
 }
 
 // We must implement this manually because `B` is not necessarily `Clone`.
-impl<B: DynBuffer + ?Sized> Clone for BufferBinding<'_, B> {
+impl<B: DynBuffer + ?Sized, S: Copy> Clone for BufferBinding<'_, B, S> {
     fn clone(&self) -> Self {
         BufferBinding {
             buffer: self.buffer,
@@ -2387,35 +2607,7 @@ impl<B: DynBuffer + ?Sized> Clone for BufferBinding<'_, B> {
     }
 }
 
-/// Temporary convenience trait to let us call `.get()` on `u64`s in code that
-/// really wants to be using `NonZeroU64`.
-/// TODO(<https://github.com/gfx-rs/wgpu/issues/3170>): remove this
-pub trait ShouldBeNonZeroExt {
-    fn get(&self) -> u64;
-}
-
-impl ShouldBeNonZeroExt for NonZeroU64 {
-    fn get(&self) -> u64 {
-        NonZeroU64::get(*self)
-    }
-}
-
-impl ShouldBeNonZeroExt for u64 {
-    fn get(&self) -> u64 {
-        *self
-    }
-}
-
-impl ShouldBeNonZeroExt for Option<NonZeroU64> {
-    fn get(&self) -> u64 {
-        match *self {
-            Some(non_zero) => non_zero.get(),
-            None => 0,
-        }
-    }
-}
-
-impl<'a, B: DynBuffer + ?Sized> BufferBinding<'a, B> {
+impl<'a, B: DynBuffer + ?Sized, S> BufferBinding<'a, B, S> {
     /// Construct a `BufferBinding` with the given contents.
     ///
     /// When possible, use the `binding` method on a wgpu-core `Buffer` instead
@@ -2426,22 +2618,19 @@ impl<'a, B: DynBuffer + ?Sized> BufferBinding<'a, B> {
     /// not having direct access to the size of a `DynBuffer`.
     ///
     /// SAFETY: The caller is responsible for ensuring that a binding of `size`
-    /// bytes starting at `offset` is contained within the buffer.
-    ///
-    /// The `S` type parameter is a temporary convenience to allow callers to
-    /// pass a zero size. When the zero-size binding issue is resolved, the
-    /// argument should just match the type of the member.
-    /// TODO(<https://github.com/gfx-rs/wgpu/issues/3170>): remove the parameter
-    pub fn new_unchecked<S: Into<Option<NonZeroU64>>>(
-        buffer: &'a B,
-        offset: wgt::BufferAddress,
-        size: S,
-    ) -> Self {
+    /// bytes starting at `offset` is contained within the buffer. `size`
+    /// may be zero only for vertex/index buffer bindings.
+    pub fn new_unchecked(buffer: &'a B, offset: wgt::BufferAddress, size: S) -> Self {
         Self {
             buffer,
             offset,
-            size: size.into(),
+            size,
         }
+    }
+
+    /// The buffer being bound.
+    pub fn buffer(&self) -> &'a B {
+        self.buffer
     }
 }
 
@@ -2463,7 +2652,7 @@ impl<'a, T: DynTextureView + ?Sized> Clone for TextureBinding<'a, T> {
 #[derive(Debug)]
 pub struct ExternalTextureBinding<'a, B: DynBuffer + ?Sized, T: DynTextureView + ?Sized> {
     pub planes: [TextureBinding<'a, T>; 3],
-    pub params: BufferBinding<'a, B>,
+    pub params: BufferBinding<'a, B, wgt::BufferSize>,
 }
 
 impl<'a, B: DynBuffer + ?Sized, T: DynTextureView + ?Sized> Clone
@@ -2505,7 +2694,7 @@ pub struct BindGroupDescriptor<
 > {
     pub label: Label<'a>,
     pub layout: &'a Bgl,
-    pub buffers: &'a [BufferBinding<'a, B>],
+    pub buffers: &'a [BufferBinding<'a, B, wgt::BufferSize>],
     pub samplers: &'a [&'a S],
     pub textures: &'a [TextureBinding<'a, T>],
     pub entries: &'a [BindGroupEntry],
@@ -2559,8 +2748,6 @@ pub enum ShaderInput<'a> {
     Glsl {
         shader: &'a str,
     },
-    /// One template per entry point, for the GL backend.
-    GlslTemplates(&'static [GlslTemplate]),
 }
 
 impl fmt::Debug for ShaderInput<'_> {
@@ -2575,7 +2762,6 @@ impl fmt::Debug for ShaderInput<'_> {
             Self::Dxil { .. } => f.debug_tuple("Dxil").finish_non_exhaustive(),
             Self::Hlsl { .. } => f.debug_tuple("Hlsl").finish_non_exhaustive(),
             Self::Glsl { .. } => f.debug_tuple("Glsl").finish_non_exhaustive(),
-            Self::GlslTemplates(_) => f.debug_tuple("GlslTemplates").finish_non_exhaustive(),
         }
     }
 }
@@ -2758,11 +2944,6 @@ pub struct SurfaceConfiguration {
     /// Allows views of swapchain texture to have a different format
     /// than the texture does.
     pub view_formats: Vec<wgt::TextureFormat>,
-    /// Whether an image the surface hands out again must hold every pixel it
-    /// last presented, so a frame can draw only what changed (Cranpose
-    /// fork): a Vulkan swapchain then draws the pixels other windows cover
-    /// too, and a DXGI one keeps its buffers' contents.
-    pub keep_presented: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -2785,11 +2966,78 @@ pub struct BufferBarrier<'a, B: DynBuffer + ?Sized> {
     pub usage: StateTransition<wgt::BufferUses>,
 }
 
-#[derive(Debug, Clone)]
+/// One side of a [`QueueFamilyOwnershipTransfer`].
+///
+/// The named variants stand for the queue families that Vulkan reserves for
+/// resources shared outside the current device; [`Explicit`] carries an
+/// ordinary queue family index, such as the one returned by
+/// `vulkan::Device::queue_family_index`.
+///
+/// [`Explicit`]: QueueFamily::Explicit
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueFamily {
+    /// A specific queue family, identified by its index.
+    Explicit(u32),
+
+    /// The queue family of an external, non-Vulkan API
+    /// (`VK_QUEUE_FAMILY_EXTERNAL`).
+    External,
+
+    /// The queue family of a foreign consumer of the memory, such as a
+    /// different device or the kernel (`VK_QUEUE_FAMILY_FOREIGN_EXT`).
+    ///
+    /// Requires the `VK_EXT_queue_family_foreign` extension.
+    Foreign,
+}
+
+/// A queue family ownership transfer to perform as part of a [`TextureBarrier`].
+///
+/// This is only honored by the Vulkan backend; every other backend ignores it.
+/// It exists so that textures imported from external memory (for example via
+/// `VK_KHR_external_memory`) can have their backing image transferred between
+/// wgpu's queue family and a queue family outside of wgpu's control when the
+/// image is acquired for use and released afterwards.
+///
+/// `src` becomes `VkImageMemoryBarrier::srcQueueFamilyIndex` and `dst` becomes
+/// `VkImageMemoryBarrier::dstQueueFamilyIndex`. To acquire an externally owned
+/// image, set `src` to [`QueueFamily::External`] or [`QueueFamily::Foreign`]
+/// and `dst` to [`QueueFamily::Explicit`] with wgpu's own family, obtained from
+/// `vulkan::Device::queue_family_index`. To release it again, swap the two.
+///
+/// A queue family ownership transfer requires a matching barrier to be recorded
+/// on *both* queues; wgpu-hal only records the barrier on its own queue, so the
+/// owner of the other queue is responsible for recording the complementary one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueFamilyOwnershipTransfer {
+    /// The queue family that currently owns the image (`srcQueueFamilyIndex`).
+    pub src: QueueFamily,
+    /// The queue family that should own the image afterwards (`dstQueueFamilyIndex`).
+    pub dst: QueueFamily,
+}
+
+#[derive(Debug)]
 pub struct TextureBarrier<'a, T: DynTexture + ?Sized> {
     pub texture: &'a T,
     pub range: wgt::ImageSubresourceRange,
     pub usage: StateTransition<wgt::TextureUses>,
+    /// An optional Vulkan queue family ownership transfer to perform alongside
+    /// the layout/access transition described by `usage`.
+    ///
+    /// This is honored only by the Vulkan backend; all other backends ignore
+    /// it. Leave it as `None` for the common case where no ownership transfer
+    /// is required. See [`QueueFamilyOwnershipTransfer`] for details.
+    pub queue_family_ownership_transfer: Option<QueueFamilyOwnershipTransfer>,
+}
+
+impl<'a, T: DynTexture + ?Sized> Clone for TextureBarrier<'a, T> {
+    fn clone(&self) -> Self {
+        Self {
+            texture: self.texture,
+            range: self.range,
+            queue_family_ownership_transfer: self.queue_family_ownership_transfer,
+            usage: self.usage.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2882,6 +3130,8 @@ pub struct DepthStencilAttachment<'a, T: DynTextureView + ?Sized> {
     pub target: Attachment<'a, T>,
     pub depth_ops: AttachmentOps,
     pub stencil_ops: AttachmentOps,
+    pub depth_read_only: bool,
+    pub stencil_read_only: bool,
     pub clear_value: (f32, u32),
 }
 
@@ -2915,10 +3165,15 @@ pub struct RayTracingPassDescriptor<'a> {
     pub label: Label<'a>,
 }
 
-#[test]
-fn test_default_limits() {
-    let limits = wgt::Limits::default();
-    assert!(limits.max_bind_groups <= MAX_BIND_GROUPS as u32);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_limits() {
+        let limits = wgt::Limits::default();
+        assert!(limits.max_bind_groups <= MAX_BIND_GROUPS as u32);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -2926,6 +3181,8 @@ pub struct AccelerationStructureDescriptor<'a> {
     pub label: Label<'a>,
     pub size: wgt::BufferAddress,
     pub format: AccelerationStructureFormat,
+    /// Backends may allocate the structure as a short-lived resource, since it is
+    /// usually replaced by its compacted copy.
     pub allow_compaction: bool,
 }
 
@@ -3074,6 +3331,7 @@ pub struct TlasInstance {
     pub transform: [f32; 12],
     pub custom_data: u32,
     pub mask: u8,
+    pub flags: wgt::AccelerationStructureInstanceFlags,
     pub blas_address: u64,
     /// The offset for the index into the intersection hit
     /// group calculation. Number is in hit groups.

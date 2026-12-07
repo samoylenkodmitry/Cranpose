@@ -2,20 +2,14 @@ use alloc::{boxed::Box, string::String, sync::Arc, vec};
 #[cfg(wgpu_core)]
 use core::ops::Deref;
 use core::{error, fmt, future::Future, marker::PhantomData};
+use hashbrown::HashSet;
 
 use crate::api::blas::{Blas, BlasGeometrySizeDescriptors, CreateBlasDescriptor};
+use crate::api::ray_tracing_pipeline::{RayTracingPipeline, RayTracingPipelineDescriptor};
 use crate::api::tlas::{CreateTlasDescriptor, Tlas};
 use crate::util::Mutex;
 use crate::*;
-
-/// Progress of reading pending GL program links.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ProgramLinks {
-    /// Programs whose link finished since the previous read.
-    pub read: usize,
-    /// Programs still linking on background threads.
-    pub linking: usize,
-}
+pub use wgt::error::*;
 
 /// Open connection to a graphics and/or compute device.
 ///
@@ -28,6 +22,9 @@ pub struct ProgramLinks {
 #[derive(Debug, Clone)]
 pub struct Device {
     pub(crate) inner: dispatch::DispatchDevice,
+    /// The set of buffers that are currently alive on the device.
+    /// This is used to ensure that all buffers are unmapped before the device is destroyed.
+    pub(crate) buffers: Arc<Mutex<HashSet<WeakMapContext>>>,
 }
 #[cfg(send_sync)]
 static_assertions::assert_impl_all!(Device: Send, Sync);
@@ -43,6 +40,15 @@ crate::cmp::impl_eq_ord_hash_proxy!(Device => .inner);
 pub type DeviceDescriptor<'a> = wgt::DeviceDescriptor<Label<'a>>;
 static_assertions::assert_impl_all!(DeviceDescriptor<'_>: Send, Sync);
 
+/// Describes a [`Queue`].
+///
+/// For use within a [`DeviceDescriptor`].
+///
+/// Corresponds to [WebGPU `GPUQueueDescriptor`](
+/// https://gpuweb.github.io/gpuweb/#dictdef-gpuqueuedescriptor).
+pub type QueueDescriptor<'a> = wgt::QueueDescriptor<Label<'a>>;
+static_assertions::assert_impl_all!(QueueDescriptor<'_>: Send, Sync);
+
 impl Device {
     #[cfg(custom)]
     /// Returns custom implementation of Device (if custom backend and is internally T)
@@ -55,6 +61,7 @@ impl Device {
     pub fn from_custom<T: custom::DeviceInterface>(device: T) -> Self {
         Self {
             inner: dispatch::DispatchDevice::custom(device),
+            buffers: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -94,13 +101,12 @@ impl Device {
 
     /// Check for resource cleanups and mapping callbacks. Will block if [`PollType::Wait`] is passed.
     ///
-    /// Return `true` if the queue is empty, or `false` if there are more queue
-    /// submissions still in flight. (Note that, unless access to the [`Queue`] is
-    /// coordinated somehow, this information could be out of date by the time
-    /// the caller receives it. `Queue`s can be shared between threads, so
-    /// other threads could submit new work at any time.)
+    /// (Note that, unless access to the [`Queue`] is coordinated somehow,
+    /// the returned [`PollStatus`] could be out of date by the time the caller
+    /// receives it. `Queue`s can be shared between threads, so other threads
+    /// could submit new work at any time.)
     ///
-    /// When running on WebGPU, this is a no-op. `Device`s are automatically polled.
+    /// On the WebGPU backend, a call with [`PollType::Poll`] is a no-op since `Device`s are automatically polled. A call with [`PollType::Wait`] is not supported (always returns [`crate::PollError::CantWait`]).
     pub fn poll(&self, poll_type: PollType) -> Result<crate::PollStatus, crate::PollError> {
         self.inner.poll(poll_type.map_index(|s| s.index))
     }
@@ -125,9 +131,21 @@ impl Device {
         self.inner.limits()
     }
 
+    /// Returns whether this adapter may present to the passed surface.
+    pub fn is_surface_supported(&self, surface: &Surface<'_>) -> bool {
+        self.inner.is_surface_supported(&surface.inner)
+    }
+
     /// Get info about the adapter that this device was created from.
     pub fn adapter_info(&self) -> AdapterInfo {
         self.inner.adapter_info()
+    }
+
+    /// Get a primary [Queue] for this device
+    pub fn queue(&self) -> Queue {
+        Queue {
+            inner: self.inner.queue(),
+        }
     }
 
     /// Creates a shader module.
@@ -211,66 +229,6 @@ impl Device {
         ShaderModule { inner: module }
     }
 
-    /// Reads the link of every program this GL `Device` built that no
-    /// submission has drawn with yet, and counts links finished since the
-    /// previous call. When the GL context supports
-    /// `KHR_parallel_shader_compile`, programs still linking on background
-    /// threads are left unread without blocking and counted in
-    /// [`ProgramLinks::linking`]. Returns empty counts on other backends.
-    pub fn read_program_links(&self) -> ProgramLinks {
-        #[cfg(wgpu_core)]
-        if let Some(device) = self.inner.as_core_opt() {
-            return device.read_program_links();
-        }
-        ProgramLinks::default()
-    }
-
-    /// Whether this GL `Device` supports non-blocking link completion checks
-    /// (`KHR_parallel_shader_compile`); `false` on other backends.
-    pub fn has_parallel_shader_compile(&self) -> bool {
-        #[cfg(wgpu_core)]
-        if let Some(device) = self.inner.as_core_opt() {
-            return device.has_parallel_shader_compile();
-        }
-        false
-    }
-
-    /// The maximum viewport width and height the backend accepts when it can
-    /// be smaller than [`Limits::max_texture_dimension_2d`]: GL's
-    /// `MAX_VIEWPORT_DIMS` on the GL/GLES/WebGL backend, `None` on other
-    /// backends.
-    pub fn max_viewport_dims(&self) -> Option<[u32; 2]> {
-        #[cfg(wgpu_core)]
-        {
-            self.inner
-                .as_core_opt()
-                .and_then(crate::backend::wgpu_core::CoreDevice::max_viewport_dims)
-        }
-        #[cfg(not(wgpu_core))]
-        {
-            None
-        }
-    }
-
-    /// Creates a shader module from GLSL ES templates, one per entry point,
-    /// on a WebGL device; `None` on a device of another backend.
-    ///
-    /// A pipeline's constants are defined as the templates' macros, and the
-    /// browser compiles the GLSL: no naga runs. The browser checks the GLSL,
-    /// so unlike [`Device::create_shader_module_passthrough`] this is safe.
-    #[cfg(webgl)]
-    #[must_use]
-    pub fn create_shader_module_glsl_templates(
-        &self,
-        label: Label<'_>,
-        templates: &'static [hal::GlslTemplate],
-    ) -> Option<ShaderModule> {
-        let device = self.inner.as_core_opt()?;
-        Some(ShaderModule {
-            inner: device.create_shader_module_glsl_templates(label, templates),
-        })
-    }
-
     /// Creates an empty [`CommandEncoder`].
     #[must_use]
     pub fn create_command_encoder(&self, desc: &CommandEncoderDescriptor<'_>) -> CommandEncoder {
@@ -284,7 +242,6 @@ impl Device {
     }
 
     /// Creates an empty [`RenderBundleEncoder`].
-    #[must_use]
     pub fn create_render_bundle_encoder<'a>(
         &self,
         desc: &RenderBundleEncoderDescriptor<'_>,
@@ -341,18 +298,32 @@ impl Device {
         ComputePipeline { inner: pipeline }
     }
 
+    /// Creates a [`RayTracingPipeline`].
+    #[must_use]
+    pub fn create_ray_tracing_pipeline(
+        &self,
+        desc: &RayTracingPipelineDescriptor<'_>,
+    ) -> RayTracingPipeline {
+        let pipeline = self.inner.create_ray_tracing_pipeline(desc);
+        RayTracingPipeline { inner: pipeline }
+    }
+
     /// Creates a [`Buffer`].
     #[must_use]
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
-        let map_context = MapContext::new(desc.mapped_at_creation.then_some(0..desc.size));
+        let map_context = MapContext::new(
+            desc.mapped_at_creation.then_some(MappingInfo {
+                range: 0..desc.size,
+                kind: MapMode::Write,
+            }),
+            &self.buffers,
+        );
 
         let buffer = self.inner.create_buffer(desc);
 
         Buffer {
             inner: buffer,
-            map_context: Arc::new(Mutex::new(map_context)),
-            size: desc.size,
-            usage: desc.usage,
+            map_context,
         }
     }
 
@@ -363,14 +334,7 @@ impl Device {
     pub fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Texture {
         let texture = self.inner.create_texture(desc);
 
-        Texture {
-            inner: texture,
-            descriptor: TextureDescriptor {
-                label: None,
-                view_formats: &[],
-                ..desc.clone()
-            },
-        }
+        Texture { inner: texture }
     }
 
     /// Creates a [`Texture`] from a wgpu-hal Texture.
@@ -397,6 +361,20 @@ impl Device {
     /// may be discarded), `initial_state` may be set to
     /// `TextureUses::UNINITIALIZED`.
     ///
+    /// # `cleared`
+    ///
+    /// Whether the wrapped resource's contents are already valid/defined.
+    /// This drives wgpu's lazy-clear tracking, which otherwise clears a
+    /// texture's subresources on first use to avoid exposing undefined
+    /// memory. Set `cleared` to `true` if the contents are already valid
+    /// (e.g. just cleared or written to on the driver side), or `false` if
+    /// they're undefined, so wgpu clears them before they are read. Falsely
+    /// passing `true` skips that clear and exposes uninitialized/stale GPU
+    /// memory to subsequent reads.
+    ///
+    /// This is unrelated to `initial_state`, which only describes the
+    /// tracker's usage state, not the validity of the contents.
+    ///
     /// # Safety
     ///
     /// - `hal_texture` must be created from this device internal handle
@@ -405,6 +383,11 @@ impl Device {
     /// - `initial_state`, if it is not `TextureUses::UNINITIALIZED`, must
     ///   match the actual driver-side layout/state of the wrapped resource at
     ///   the moment of wrap.
+    /// - `cleared` must not be `true` unless the resource's contents are
+    ///   actually valid/defined
+    /// - On devices without [`ARBITRARY_BINDING_VIEW_DIMENSIONS`](crate::DownlevelFlags::ARBITRARY_BINDING_VIEW_DIMENSIONS),
+    ///   `hal_texture`'s GL target must match `desc.texture_binding_view_dimension`, or the
+    ///   one inferred from the texture's dimension and layer count if it is `None`.
     #[cfg(wgpu_core)]
     #[must_use]
     pub unsafe fn create_texture_from_hal<A: hal::Api>(
@@ -412,23 +395,14 @@ impl Device {
         hal_texture: A::Texture,
         desc: &TextureDescriptor<'_>,
         initial_state: wgt::TextureUses,
+        cleared: bool,
     ) -> Texture {
         let texture = unsafe {
             let core_device = self.inner.as_core();
-            core_device.context.create_texture_from_hal::<A>(
-                hal_texture,
-                core_device,
-                desc,
-                initial_state,
-            )
+            core_device.create_texture_from_hal::<A>(hal_texture, desc, initial_state, cleared)
         };
         Texture {
             inner: texture.into(),
-            descriptor: TextureDescriptor {
-                label: None,
-                view_formats: &[],
-                ..desc.clone()
-            },
         }
     }
 
@@ -478,119 +452,8 @@ impl Device {
         let inner = self
             .inner
             .as_webgpu()
-            .wrap_external_texture(texture, drop_callback);
-        Texture {
-            inner,
-            descriptor: TextureDescriptor {
-                label: None,
-                view_formats: &[],
-                ..desc.clone()
-            },
-        }
-    }
-
-    /// Compiles every render pipeline this `Device` creates from now on in
-    /// the background, when it is on the WebGPU backend, and returns whether
-    /// it does. The browser compiles each through `createRenderPipelineAsync`,
-    /// beside the others; until it has, the draws that use the pipeline are
-    /// left out, and from then on they draw. Created one after another
-    /// instead, new pipelines hold the browser's GPU process, and every
-    /// frame of the page, until each compiled.
-    #[cfg(webgpu)]
-    pub fn compile_pipelines_in_background(&self) -> bool {
-        self.inner
-            .as_webgpu_opt()
-            .map(crate::backend::webgpu::WebDevice::compile_pipelines_in_background)
-            .is_some()
-    }
-
-    /// Whether a pipeline compiling in the background
-    /// ([`Self::compile_pipelines_in_background`]) has neither compiled nor
-    /// failed yet; `false` on every other backend. The browser compiles
-    /// several beside each other, on threads the page's frames need too.
-    pub fn compiles_in_background(&self) -> bool {
-        #[cfg(webgpu)]
-        if let Some(device) = self.inner.as_webgpu_opt() {
-            return device.compiles_in_background();
-        }
-        false
-    }
-
-    /// Whether this WebGPU browser serializes `createRenderPipelineAsync` on
-    /// its GPU process queue (WebKit / Safari), where queueing many pipelines
-    /// at once blocks frame presentation until all of them finish; `false`
-    /// elsewhere.
-    pub fn serializes_background_compiles(&self) -> bool {
-        #[cfg(webgpu)]
-        if let Some(device) = self.inner.as_webgpu_opt() {
-            return device.serializes_background_compiles();
-        }
-        false
-    }
-
-    /// Returns a future that resolves once every pipeline currently compiling
-    /// in the background has settled; `None` when none is in flight.
-    #[cfg(webgpu)]
-    pub fn when_background_compiles_idle(
-        &self,
-    ) -> Option<impl core::future::Future<Output = ()> + 'static> {
-        self.inner
-            .as_webgpu_opt()
-            .and_then(crate::backend::webgpu::WebDevice::when_background_compiles_idle)
-    }
-
-    /// Takes the pipelines compiling in the background whose draws a pass
-    /// left out since the last call, with a future that resolves once each
-    /// compiled or failed; `None` when no pass left one out. A frame that
-    /// left their draws out draws again then. A pipeline created ahead of
-    /// its first draw, which compiles before any pass needs it, is never
-    /// taken.
-    #[cfg(webgpu)]
-    pub fn take_background_pipelines(
-        &self,
-    ) -> Option<impl core::future::Future<Output = ()> + 'static> {
-        self.inner
-            .as_webgpu_opt()
-            .and_then(crate::backend::webgpu::WebDevice::take_background_pipelines)
-    }
-
-    /// Asks the browser for the render pipelines that compile in the
-    /// background ([`Self::compile_pipelines_in_background`]). Returns a
-    /// future that resolves once the page holds every one of them compiled
-    /// before the browser's GPU process answered; `None` when none
-    /// compiles. Chrome hands the page a compiled pipeline only after the
-    /// page sent its GPU process a call. A frame drawn right after a long
-    /// task finds pipelines compiled long before still compiling, unless
-    /// the page awaited this future first.
-    #[cfg(webgpu)]
-    pub fn deliver_background_pipelines(
-        &self,
-    ) -> Option<impl core::future::Future<Output = ()> + 'static> {
-        self.inner
-            .as_webgpu_opt()
-            .and_then(crate::backend::webgpu::WebDevice::deliver_background_pipelines)
-    }
-
-    /// Creates a fixed-capacity pool of reusable WebGPU submit error-scope
-    /// watchers bound to this device. Each renderer owns its own pool handle
-    /// so multiple renderers sharing one device never overwrite each other's
-    /// slot state or completion callbacks. Returns `Some` on BrowserWebGpu and
-    /// `None` on other backends.
-    pub fn create_submit_validation_pool(
-        &self,
-        capacity: usize,
-        on_done: impl Fn(usize, Option<crate::Error>) + 'static,
-    ) -> Option<SubmitValidationPool> {
-        #[cfg(webgpu)]
-        if let Some(device) = self.inner.as_webgpu_opt() {
-            return Some(SubmitValidationPool {
-                inner: device.create_submit_validation_pool(capacity, alloc::rc::Rc::new(on_done)),
-                _phantom: PhantomData,
-            });
-        }
-        #[cfg(not(webgpu))]
-        let _ = (capacity, on_done);
-        None
+            .wrap_external_texture(texture, desc, drop_callback);
+        Texture { inner }
     }
 
     /// Returns the underlying [`webgpu::GpuDevice`] handle if this `Device`
@@ -600,7 +463,128 @@ impl Device {
         self.inner.as_webgpu_opt().map(|wd| &wd.inner)
     }
 
-    /// Creates a new [`ExternalTexture`].
+    /// Wrap an existing `web_sys::WebGlTexture` as a [`Texture`], without
+    /// copying. WebGL counterpart of
+    /// [`Self::create_texture_from_webgpu_handle`].
+    ///
+    /// `view_dimension` names the WebGL texture type of `texture` ([`D2`] →
+    /// `TEXTURE_2D`, [`D2Array`] → `TEXTURE_2D_ARRAY`, [`Cube`] →
+    /// `TEXTURE_CUBE_MAP`, [`D3`] → `TEXTURE_3D`); it cannot be inferred from
+    /// `desc`.
+    ///
+    /// Fails with [`NotWebGlBackendError`] if this device is not using the
+    /// GLES backend on WebGL.
+    ///
+    /// `texture` must have been created by the `WebGl2RenderingContext`
+    /// backing this device, match `desc` and `view_dimension`, and stay valid
+    /// until wgpu is done with it (or until `drop_callback` fires, if one is
+    /// supplied). Violations yield GL errors rather than memory unsafety,
+    /// which is why this method is not `unsafe`.
+    ///
+    /// The handle is always externally owned — wgpu never deletes it — and
+    /// `drop_callback` is purely a notification. To delete the texture once
+    /// wgpu is done with it, do so in the callback.
+    ///
+    /// [`D2`]: wgt::TextureViewDimension::D2
+    /// [`D2Array`]: wgt::TextureViewDimension::D2Array
+    /// [`Cube`]: wgt::TextureViewDimension::Cube
+    /// [`D3`]: wgt::TextureViewDimension::D3
+    #[cfg(webgl)]
+    pub fn create_texture_from_webgl_handle(
+        &self,
+        texture: web_sys::WebGlTexture,
+        desc: &TextureDescriptor<'_>,
+        view_dimension: wgt::TextureViewDimension,
+        drop_callback: Option<hal::DropCallback>,
+    ) -> Result<Texture, NotWebGlBackendError> {
+        use hal::api::Gles;
+
+        // `texture_from_webgl_handle` reads only format / dimension / size / mip
+        // from the hal descriptor; `usage` / `memory_flags` are placeholders
+        // (the real usage flows through `create_texture_from_hal`'s frontend
+        // `desc`).
+        let hal_desc = hal::TextureDescriptor {
+            label: desc.label,
+            size: desc.size,
+            mip_level_count: desc.mip_level_count,
+            sample_count: desc.sample_count,
+            dimension: desc.dimension,
+            format: desc.format,
+            usage: wgt::TextureUses::empty(),
+            memory_flags: hal::MemoryFlags::empty(),
+            view_formats: desc.view_formats.to_vec(),
+            texture_binding_view_dimension: Some(view_dimension),
+        };
+
+        let hal_texture = {
+            // SAFETY: the raw device is only borrowed to register the handle,
+            // never destroyed through the guard.
+            let hal_device = unsafe { self.as_hal::<Gles>() }.ok_or(NotWebGlBackendError)?;
+            hal_device.texture_from_webgl_handle(texture, &hal_desc, view_dimension, drop_callback)
+        };
+
+        // SAFETY: `hal_texture` was created on this device's raw handle
+        // respecting `desc` just above, carries no initial state, and WebGL
+        // guarantees that observable texture contents are initialized.
+        Ok(unsafe {
+            self.create_texture_from_hal::<Gles>(hal_texture, desc, wgt::TextureUses::empty(), true)
+        })
+    }
+
+    /// Borrow the underlying `web_sys::WebGlTexture` for a texture on the GLES
+    /// backend (WebGL platform), or `None` on other backends / non-GL textures
+    /// / textures that were not created on this device.
+    ///
+    /// WebGL counterpart of [`Texture::as_webgpu`]. Unlike WebGPU — where the
+    /// texture directly holds the JS handle — a GLES texture holds a glow
+    /// resource key, so resolving it to a `WebGlTexture` needs this device's
+    /// glow context. Hence this lives on [`Device`] and takes the texture,
+    /// rather than being a `&self` method on [`Texture`].
+    #[cfg(webgl)]
+    pub fn as_webgl_texture(&self, texture: &Texture) -> Option<web_sys::WebGlTexture> {
+        use hal::api::Gles;
+
+        // A glow resource key is only meaningful inside the glow context that
+        // issued it: a foreign texture's key could resolve to an unrelated
+        // `WebGlTexture` in this device's tracker, so reject textures that were
+        // not created on this device.
+        let core_device = self.inner.as_core_opt()?;
+        let core_texture = texture.inner.as_core_opt()?;
+        if !core_device.texture_belongs_to_device(core_texture) {
+            return None;
+        }
+
+        let hal_device = unsafe { self.as_hal::<Gles>() }?;
+        let hal_texture = unsafe { texture.as_hal::<Gles>() }?;
+        hal_device.webgl_texture_handle(&hal_texture)
+    }
+
+    /// Returns the underlying `web_sys::WebGl2RenderingContext` if this `Device`
+    /// is on the GLES backend (WebGL platform), otherwise `None`.
+    ///
+    /// WebGL counterpart of [`Self::as_webgpu`]. Unlike WebGPU — where the
+    /// device directly holds its JS `GPUDevice` — a GLES device holds a glow
+    /// context, so this reflects the `WebGl2RenderingContext` backing it: the
+    /// handle to `Object.is`-compare against a foreign context when deciding
+    /// whether a `WebGlTexture` can be wrapped same-context.
+    #[cfg(webgl)]
+    pub fn as_webgl_context(&self) -> Option<web_sys::WebGl2RenderingContext> {
+        use hal::api::Gles;
+        let hal_device = unsafe { self.as_hal::<Gles>() }?;
+        Some(hal_device.context().webgl2_context.clone())
+    }
+
+    /// Creates a new [`ExternalTexture`] from plane textures the caller
+    /// already has.
+    ///
+    /// The planes and the [`ExternalTextureDescriptor`]'s conversion
+    /// parameters (YCbCr matrix, gamut and transfer functions) are supplied by
+    /// the caller, and wgpu performs the conversion when the texture is
+    /// sampled. Works on every backend.
+    ///
+    /// Use this when the video data already lives in wgpu textures, e.g.
+    /// frames you decoded yourself. To bind a web media source directly on the
+    /// WebGPU backend, use `Device::import_external_texture` instead.
     #[must_use]
     pub fn create_external_texture(
         &self,
@@ -612,6 +596,33 @@ impl Device {
         ExternalTexture {
             inner: external_texture,
         }
+    }
+
+    /// Imports a video source as an [`ExternalTexture`] on the WebGPU backend,
+    /// without a copy.
+    ///
+    /// Unlike [`Self::create_external_texture`] — where the caller supplies
+    /// plane textures and conversion parameters — this hands `source` to the
+    /// browser's `importExternalTexture`, which performs the color conversion
+    /// internally. Use it whenever the frames come from a web media source
+    /// rather than from data you decoded yourself.
+    ///
+    /// The result is valid only while `source` is: a `VideoFrame` until it is
+    /// closed, an `HTMLVideoElement` for the current task.
+    /// [`ExternalTexture::destroy`] is a no-op.
+    ///
+    /// Returns an error if this device is not on the WebGPU backend.
+    #[cfg(webgpu)]
+    pub fn import_external_texture(
+        &self,
+        source: &webgpu::ExternalTextureSource,
+    ) -> Result<ExternalTexture, NotWebGpuBackendError> {
+        let inner = self
+            .inner
+            .as_webgpu_opt()
+            .ok_or(NotWebGpuBackendError)?
+            .import_external_texture(source);
+        Ok(ExternalTexture { inner })
     }
 
     /// Creates a [`Buffer`] from a wgpu-hal Buffer.
@@ -638,20 +649,22 @@ impl Device {
         hal_buffer: A::Buffer,
         desc: &BufferDescriptor<'_>,
     ) -> Buffer {
-        let map_context = MapContext::new(desc.mapped_at_creation.then_some(0..desc.size));
+        let map_context = MapContext::new(
+            desc.mapped_at_creation.then_some(MappingInfo {
+                range: 0..desc.size,
+                kind: MapMode::Write,
+            }),
+            &self.buffers,
+        );
 
         let buffer = unsafe {
             let core_device = self.inner.as_core();
-            core_device
-                .context
-                .create_buffer_from_hal::<A>(hal_buffer, core_device, desc)
+            core_device.create_buffer_from_hal::<A>(hal_buffer, desc)
         };
 
         Buffer {
             inner: buffer.into(),
-            map_context: Arc::new(Mutex::new(map_context)),
-            size: desc.size,
-            usage: desc.usage,
+            map_context,
         }
     }
 
@@ -668,14 +681,13 @@ impl Device {
     #[must_use]
     pub fn create_query_set(&self, desc: &QuerySetDescriptor<'_>) -> QuerySet {
         let query_set = self.inner.create_query_set(desc);
-        QuerySet {
-            inner: query_set,
-            ty: desc.ty,
-            count: desc.count,
-        }
+        QuerySet { inner: query_set }
     }
 
     /// Set a callback which will be called for all errors that are not handled in error scopes.
+    ///
+    /// Detailed shader creation errors will not be provided to handler;
+    /// they can be inspected via [`ShaderModule::get_compilation_info`].
     pub fn on_uncaptured_error(&self, handler: Arc<dyn UncapturedErrorHandler>) {
         self.inner.on_uncaptured_error(handler)
     }
@@ -842,11 +854,16 @@ impl Device {
         &self,
     ) -> Option<impl Deref<Target = A::Device> + WasmNotSendSync> {
         let device = self.inner.as_core_opt()?;
-        unsafe { device.context.device_as_hal::<A>(device) }
+        unsafe { device.as_hal::<A>() }
     }
 
     /// Destroy this device.
+    ///
+    /// Panics if there is any [`BufferView`] or [`BufferViewMut`] alive.
     pub fn destroy(&self) {
+        for buffer in self.buffers.lock().drain() {
+            buffer.unmap();
+        }
         self.inner.destroy()
     }
 
@@ -958,6 +975,66 @@ impl Device {
     }
 }
 
+#[cfg(wgpu_core)]
+impl Device {
+    /// Create a new device of wgpu from a wgpu-core device.
+    ///
+    /// Error scopes, the [uncaptured error handler](Device::on_uncaptured_error)
+    /// and the single [device lost callback](Device::set_device_lost_callback)
+    /// belong to the wgpu-core device, so they are shared with every other user
+    /// of `core_device`.
+    ///
+    /// # Arguments
+    ///
+    /// - `core_device` - wgpu-core device.
+    pub fn from_core(core_device: alloc::sync::Arc<wgc::device::Device>) -> Self {
+        Self {
+            inner: crate::backend::wgpu_core::CoreDevice::from_core(core_device).into(),
+            buffers: Default::default(),
+        }
+    }
+
+    /// Returns the underlying wgpu-core device if this `Device` is on the wgpu-core backend, otherwise `None`.
+    pub fn as_core(&self) -> Option<alloc::sync::Arc<wgc::device::Device>> {
+        self.inner.as_core_opt().map(|cd| cd.as_core())
+    }
+}
+
+/// The operation requires the GLES backend on WebGL, but this [`Device`] is
+/// using a different backend.
+///
+/// Returned by [`Device::create_texture_from_webgl_handle`]. With both the
+/// `webgpu` and `webgl` features enabled, the backend is chosen at runtime.
+#[cfg(webgl)]
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct NotWebGlBackendError;
+
+#[cfg(webgl)]
+impl fmt::Display for NotWebGlBackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "this device is not using the WebGL (GLES) backend")
+    }
+}
+
+#[cfg(webgl)]
+impl error::Error for NotWebGlBackendError {}
+/// The [`Device`] is not on the WebGPU backend.
+#[cfg(webgpu)]
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct NotWebGpuBackendError;
+
+#[cfg(webgpu)]
+impl fmt::Display for NotWebGpuBackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "this device is not using the WebGPU backend")
+    }
+}
+
+#[cfg(webgpu)]
+impl error::Error for NotWebGpuBackendError {}
+
 /// Requesting a device from an [`Adapter`] failed.
 #[derive(Clone, Debug)]
 pub struct RequestDeviceError {
@@ -1035,89 +1112,6 @@ impl From<wgc::instance::RequestDeviceError> for RequestDeviceError {
     }
 }
 
-/// The callback of [`Device::on_uncaptured_error()`].
-///
-/// It must be a function with this signature.
-pub trait UncapturedErrorHandler: Fn(Error) + Send + Sync + 'static {}
-impl<T> UncapturedErrorHandler for T where T: Fn(Error) + Send + Sync + 'static {}
-
-/// Kinds of [`Error`]s a [`Device::push_error_scope()`] may be configured to catch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd)]
-pub enum ErrorFilter {
-    /// Catch only out-of-memory errors.
-    OutOfMemory,
-    /// Catch only validation errors.
-    Validation,
-    /// Catch only internal errors.
-    Internal,
-}
-static_assertions::assert_impl_all!(ErrorFilter: Send, Sync);
-
-/// Lower level source of the error.
-///
-/// `Send + Sync` varies depending on configuration.
-#[cfg(send_sync)]
-#[cfg_attr(docsrs, doc(cfg(all())))]
-pub type ErrorSource = Box<dyn error::Error + Send + Sync + 'static>;
-/// Lower level source of the error.
-///
-/// `Send + Sync` varies depending on configuration.
-#[cfg(not(send_sync))]
-#[cfg_attr(docsrs, doc(cfg(all())))]
-pub type ErrorSource = Box<dyn error::Error + 'static>;
-
-/// Errors resulting from usage of GPU APIs.
-///
-/// By default, errors translate into panics. Depending on the backend and circumstances,
-/// errors may occur synchronously or asynchronously. When errors need to be handled, use
-/// [`Device::push_error_scope()`] or [`Device::on_uncaptured_error()`].
-#[derive(Debug)]
-pub enum Error {
-    /// Out of memory.
-    OutOfMemory {
-        /// Lower level source of the error.
-        source: ErrorSource,
-    },
-    /// Validation error, signifying a bug in code or data provided to `wgpu`.
-    Validation {
-        /// Lower level source of the error.
-        source: ErrorSource,
-        /// Description of the validation error.
-        description: String,
-    },
-    /// Internal error. Used for signalling any failures not explicitly expected by WebGPU.
-    ///
-    /// These could be due to internal implementation or system limits being reached.
-    Internal {
-        /// Lower level source of the error.
-        source: ErrorSource,
-        /// Description of the internal GPU error.
-        description: String,
-    },
-}
-#[cfg(send_sync)]
-static_assertions::assert_impl_all!(Error: Send, Sync);
-
-impl error::Error for Error {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
-        match self {
-            Error::OutOfMemory { source } => Some(source.as_ref()),
-            Error::Validation { source, .. } => Some(source.as_ref()),
-            Error::Internal { source, .. } => Some(source.as_ref()),
-        }
-    }
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::OutOfMemory { .. } => f.write_str("Out of Memory"),
-            Error::Validation { description, .. } => f.write_str(description),
-            Error::Internal { description, .. } => f.write_str(description),
-        }
-    }
-}
-
 /// Guard for an error scope pushed with [`Device::push_error_scope()`].
 ///
 /// Call [`pop()`] to pop the scope and get a future for the result. If
@@ -1144,6 +1138,9 @@ impl ErrorScopeGuard {
     ///
     /// Returns a future which resolves to the error captured by this scope, if any.
     /// The pop takes effect immediately; the future does not need to be awaited before doing work that is outside of this error scope.
+    ///
+    /// Detailed shader creation errors are not returned via this function;
+    /// they can be inspected via [`ShaderModule::get_compilation_info`].
     pub fn pop(mut self) -> impl Future<Output = Option<Error>> + WasmNotSend {
         self.popped = true;
         self.device.pop_error_scope(self.index)
@@ -1171,48 +1168,5 @@ impl fmt::Debug for ErrorScopeGuard {
             .field("index", index)
             .field("popped", popped)
             .finish()
-    }
-}
-
-/// Independent fixed-capacity pool of reusable BrowserWebGpu submit
-/// error-scope watchers returned by [`Device::create_submit_validation_pool`].
-///
-/// Each renderer holds its own pool so multiple renderers sharing one
-/// [`Device`] keep isolated callbacks and slot tracking.
-#[derive(Debug)]
-pub struct SubmitValidationPool {
-    #[cfg(webgpu)]
-    inner: crate::backend::WebSubmitValidationPool,
-    _phantom: PhantomData<*mut ()>,
-}
-
-static_assertions::assert_not_impl_any!(SubmitValidationPool: Send, Sync);
-
-impl SubmitValidationPool {
-    /// Pushes Validation, OutOfMemory, and Internal error scopes around a
-    /// WebGPU submission without allocating futures.
-    pub fn push_scopes(&self) {
-        #[cfg(webgpu)]
-        self.inner.push_scopes();
-    }
-
-    /// Pops the three WebGPU submit error scopes in LIFO order and binds them
-    /// to pre-allocated pool slot `slot_id`.
-    pub fn pop_scopes(&self, slot_id: usize) -> bool {
-        #[cfg(webgpu)]
-        {
-            self.inner.pop_scopes(slot_id)
-        }
-        #[cfg(not(webgpu))]
-        {
-            let _ = slot_id;
-            false
-        }
-    }
-
-    /// Pops the three WebGPU submit error scopes without binding a slot.
-    pub fn abort_scopes(&self) {
-        #[cfg(webgpu)]
-        self.inner.abort_scopes();
     }
 }
