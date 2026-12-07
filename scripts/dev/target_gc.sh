@@ -142,12 +142,19 @@ if [ -n "$max_idle_minutes" ] && ! [[ "$max_idle_minutes" =~ ^[1-9][0-9]*$ ]]; t
 fi
 
 # A directory is reclaimable only if cargo says it is a cache. This is the one
-# check that stands between this script and somebody's source tree.
+# check that stands between this script and somebody's source tree. The tag is
+# the generic cache tag: cargo's registry and git caches, ESP-IDF's tools and
+# pytest carry it too, so a target must also hold cargo's own records.
 is_cargo_target_dir() {
-    local dir="$1"
+    local dir="$1" profile
     [ -d "$dir" ] || return 1
     [ -f "$dir/CACHEDIR.TAG" ] || return 1
-    grep -qF "$CACHEDIR_SIGNATURE" "$dir/CACHEDIR.TAG" 2>/dev/null
+    grep -qF "$CACHEDIR_SIGNATURE" "$dir/CACHEDIR.TAG" 2>/dev/null || return 1
+    [ ! -f "$dir/.rustc_info.json" ] || return 0
+    for profile in "$dir"/*/.fingerprint; do
+        [ ! -d "$profile" ] || return 0
+    done
+    return 1
 }
 
 # A Gradle output directory: `build/` beside a build script or `.gradle/` beside
@@ -235,20 +242,32 @@ target_last_build() {
     printf '%s\n' "$newest"
 }
 
-# The newest of the checkout's top directory, index, HEAD and HEAD log: git
-# rewrites them on status, checkout and commit, and `git worktree add` writes
-# them fresh.
+# The newest of the checkout's top directory, index, HEAD, HEAD log and
+# FETCH_HEAD, and of a primary checkout's list of worktrees: git rewrites them
+# on status, checkout, commit and fetch, `git worktree add` writes them fresh,
+# and a clone that only serves as the base of new worktrees changes its list.
 checkout_last_use() {
     local wt="$1" git_dir newest candidate file
     newest="$(mtime_of "$wt")"
     git_dir="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null || true)"
     [ -n "$git_dir" ] || { printf '%s\n' "$newest"; return 0; }
-    for file in "$git_dir/index" "$git_dir/HEAD" "$git_dir/logs/HEAD"; do
+    for file in "$git_dir/index" "$git_dir/HEAD" "$git_dir/logs/HEAD" "$git_dir/FETCH_HEAD" \
+        "$git_dir/worktrees"; do
         [ -e "$file" ] || continue
         candidate="$(mtime_of "$file")"
         if [ "$candidate" -gt "$newest" ]; then newest="$candidate"; fi
     done
     printf '%s\n' "$newest"
+}
+
+# Whether the idle rule may judge TARGET by the clock of checkout WT: TARGET
+# lies in WT itself, not in a clone or submodule nested in it, and in no
+# GitHub Actions `_work` directory, whose workflows own their checkouts.
+idle_rule_applies() {
+    local target="$1" wt="$2" own
+    case "/$target/" in */_work/*) return 1 ;; esac
+    own="$(git -C "$(dirname "$target")" rev-parse --show-toplevel 2>/dev/null)" || return 1
+    [ "$(cd "$own" 2>/dev/null && pwd -P)" = "$(cd "$wt" 2>/dev/null && pwd -P)" ]
 }
 
 # Whether WT is a linked worktree git reports as locked.
@@ -467,9 +486,10 @@ emit_candidate() {
 
     last="$(target_last_build "$target")"
     now="$(date +%s)"
-    used="$last"
+    used="$now"
     idle=0
-    if [ -n "$max_idle_minutes" ]; then
+    if [ -n "$max_idle_minutes" ] && idle_rule_applies "$target_real" "$wt"; then
+        used="$last"
         use="$(checkout_last_use "$wt")"
         if [ "$use" -gt "$used" ]; then used="$use"; fi
         if [ $(( (now - used) / 60 )) -ge "$max_idle_minutes" ]; then idle=1; fi
@@ -642,7 +662,7 @@ while IFS=$'\t' read -r last used size_mb protect target; do
     idle_m=$(( (now - used) / 60 ))
     reason=""
     if [ -n "$max_idle_minutes" ] && [ "$idle_m" -ge "$max_idle_minutes" ]; then
-        reason=" (unused $(( idle_m / 60 ))h)"
+        reason=" (unused $(( idle_m / 60 ))h, $target)"
     elif [ "$free_now" -ge "$min_free_gb" ]; then
         printf '%-38s %8s  %-14s %s\n' "$label" "$size_label" "$age" "keep: budget already met"
         continue

@@ -53,7 +53,7 @@ new_worktree() {
 age() {
     local git_dir
     git_dir="$(git -C "$1" rev-parse --path-format=absolute --git-dir)"
-    touch -t 202001010000 "$git_dir/index" "$git_dir/HEAD" "$git_dir/logs/HEAD"
+    touch -t 202001010000 "$git_dir" "$git_dir/index" "$git_dir/HEAD" "$git_dir/logs/HEAD"
     find "$1" -path "$1/.git" -prune -o -exec touch -t 202001010000 {} +
 }
 # A cargo target directory, as cargo tags one.
@@ -89,7 +89,7 @@ echo two >> "$nested/notes/plan.md"
 gone="$(new_worktree "$repo" gone now)"
 mv "$gone" "$root/moved-away"
 
-runner="$projects/actions-runner/_work/app/app"
+runner="$projects/runner/_work/app"
 mkdir -p "$(dirname "$runner")"
 new_repo "$runner"
 ci_tree="$root/trees/ci-tree"

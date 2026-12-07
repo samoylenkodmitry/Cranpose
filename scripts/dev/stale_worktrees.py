@@ -156,8 +156,9 @@ def main():
     repos = set()
     for root in args.root:
         repos |= repositories(root, args.owner)
+    owned = sorted(r for r in repos if not in_actions_work(r))
     stale = 0
-    for repo in sorted(r for r in repos if not in_actions_work(r)):
+    for repo in owned:
         for tree, locked in linked_worktrees(repo):
             real = os.path.realpath(tree)
             if (locked or not os.path.isdir(tree) or in_actions_work(real)
@@ -183,9 +184,9 @@ def main():
 
     minutes = str(max(1, round(args.max_idle_hours * 60)))
     idle_outputs = 0
-    for repo in sorted(r for r in repos if not in_actions_work(r)):
-        command = [GC, "--repo", repo, "--min-free-gb", "0", "--max-idle-minutes", minutes,
-                   "--no-prune"]
+    for repo in owned:
+        command = [GC, "--repo", repo, "--min-free-gb", "0", "--min-size-mb", "0",
+                   "--max-idle-minutes", minutes, "--no-prune"]
         if args.apply:
             command.append("--apply")
         result = subprocess.run(command, capture_output=True, text=True, env=ENV,

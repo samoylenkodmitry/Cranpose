@@ -256,28 +256,49 @@ echo
 # --max-idle-minutes reclaims the build output of a checkout nobody built in
 # or used for that long, a primary checkout's too, whatever the budget. A
 # checkout used since keeps it even when its target's files are old, as a
-# seeded worktree's are; a locked worktree and the caller's own keep theirs.
+# seeded worktree's are, and so does a clone only fetched into. A locked
+# worktree, the caller's own, an Actions checkout and a clone nested in the
+# checkout keep theirs, and caches that only carry the cache tag are no
+# build output at all.
 age_checkout() {
-    local git_dir
+    local git_dir file
     git_dir="$(git -C "$1" rev-parse --absolute-git-dir)"
-    touch -t 202001010000 "$git_dir/index" "$git_dir/HEAD" "$git_dir/logs/HEAD" "$1"
+    for file in "$git_dir" "$git_dir/index" "$git_dir/HEAD" "$git_dir/logs/HEAD" \
+        "$git_dir/FETCH_HEAD" "$git_dir/worktrees" "$1"; do
+        [ ! -e "$file" ] || touch -t 202001010000 "$file"
+    done
+}
+new_fixture_repo() {
+    mkdir -p "$1"
+    git -C "$1" init -q
+    git -C "$1" config user.email t@t
+    git -C "$1" config user.name t
+    echo seed > "$1/seed.txt"
+    git -C "$1" add -A
+    git -c commit.gpgsign=false -C "$1" commit -qm seed
+}
+tagged_cache() {
+    mkdir -p "$1/$2"
+    printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$1/CACHEDIR.TAG"
+    echo cache > "$1/$2/file"
 }
 idle_main="$root/idle-main"
-mkdir -p "$idle_main"
-git -C "$idle_main" init -q
-git -C "$idle_main" config user.email t@t
-git -C "$idle_main" config user.name t
-echo seed > "$idle_main/seed.txt"
-git -C "$idle_main" add -A
-git -c commit.gpgsign=false -C "$idle_main" commit -qm seed
+new_fixture_repo "$idle_main"
 for name in seeded built kept standing vanished; do
     git -C "$idle_main" worktree add -q -b "$name" "$root/$name"
 done
-for tree in "$idle_main" "$root/seeded" "$root/built" "$root/kept" "$root/standing"; do
+git -C "$idle_main" worktree add -q -b ci "$root/runner/_work/app"
+for tree in "$idle_main" "$root/seeded" "$root/built" "$root/kept" "$root/standing" "$root/runner/_work/app"; do
     make_target "$tree/target" 202001010000 1 2>/dev/null
 done
 touch "$root/built/target/ci/.fingerprint"
-for tree in "$idle_main" "$root/built" "$root/kept" "$root/standing"; do
+new_fixture_repo "$idle_main/vendor/foreign"
+make_target "$idle_main/vendor/foreign/target" 202001010000 1 2>/dev/null
+tagged_cache "$idle_main/cargo-home/registry" index
+tagged_cache "$idle_main/cargo-home/git" db
+tagged_cache "$idle_main/esp/.espressif" tools
+for tree in "$idle_main/vendor/foreign" "$idle_main" "$root/built" "$root/kept" "$root/standing" \
+    "$root/runner/_work/app"; do
     age_checkout "$tree"
 done
 git -C "$idle_main" worktree lock "$root/kept"
@@ -287,6 +308,8 @@ idle_gc() { ( cd "$root/standing" && "$GC" --repo "$idle_main" --min-free-gb 0 -
 listing="$(idle_gc 2>&1)"
 check "an unused primary checkout's build output is reported" \
     "$(printf '%s\n' "$listing" | grep -c '^idle-main/target .*would reclaim (unused')" "1"
+check "caches with only the cache tag are no build output" \
+    "$(printf '%s\n' "$listing" | grep -c 'registry\|/git \|espressif' || true)" "0"
 check "a report keeps unused build output" "$([ -d "$idle_main/target" ] && echo present || echo gone)" "present"
 idle_gc --apply --no-prune >/dev/null 2>&1
 check "an unused primary checkout loses its build output" \
@@ -299,10 +322,26 @@ check "a locked worktree keeps unused build output" \
     "$([ -d "$root/kept/target" ] && echo present || echo gone)" "present"
 check "the caller's worktree keeps unused build output" \
     "$([ -d "$root/standing/target" ] && echo present || echo gone)" "present"
+check "an Actions checkout keeps unused build output" \
+    "$([ -d "$root/runner/_work/app/target" ] && echo present || echo gone)" "present"
+check "a clone nested in the checkout keeps its build output" \
+    "$([ -d "$idle_main/vendor/foreign/target" ] && echo present || echo gone)" "present"
+check "cargo's registry and git caches and the ESP-IDF tools stay" \
+    "$(ls -d "$idle_main/cargo-home/registry/index" "$idle_main/cargo-home/git/db" \
+        "$idle_main/esp/.espressif/tools" 2>/dev/null | wc -l | tr -d ' ')" "3"
 check "--no-prune keeps a vanished worktree's registration" \
     "$(git -C "$idle_main" worktree list --porcelain | grep -c "^worktree $resolved/vanished\$" || true)" "1"
 check "--max-idle-minutes rejects zero" \
     "$("$GC" --repo "$idle_main" --max-idle-minutes 0 >/dev/null 2>&1; echo $?)" "2"
+
+fetched="$root/fetched"
+new_fixture_repo "$fetched"
+make_target "$fetched/target" 202001010000 1 2>/dev/null
+age_checkout "$fetched"
+git -C "$fetched" fetch -q "$fetched" HEAD 2>/dev/null
+"$GC" --repo "$fetched" --apply --min-free-gb 0 --busy-minutes 0 --max-idle-minutes 1440 --no-prune >/dev/null 2>&1
+check "a clone fetched into within the limit keeps its build output" \
+    "$([ -d "$fetched/target" ] && echo present || echo gone)" "present"
 
 # A locked worktree of another repository, found under --root, is protected
 # as one of this repository's is.
