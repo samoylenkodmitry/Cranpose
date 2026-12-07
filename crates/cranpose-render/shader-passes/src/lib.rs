@@ -7,6 +7,7 @@
 mod facts;
 mod flatten;
 mod fold;
+mod operands;
 
 pub use facts::{fragment_position_independent, queries_input_size};
 pub use flatten::{Unsupported, flatten};
