@@ -29,25 +29,27 @@ while True:
         time.sleep(0.05)
 PY
 
-cat > "$scratch/sccache" <<'SH'
+pinned_fake="$(python3 "$script_dir/sccache_probe.py" path "$scratch/home")"
+mkdir -p "$(dirname "$pinned_fake")"
+cat > "$pinned_fake" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 case "${1:-}" in
-    --version) printf 'sccache 0.17.0\n' ;;
+    --version) printf 'sccache 0.21.0\n' ;;
     --start-server)
         printf '%s\n' "${RUNNER_TRACKING_ID-absent}" > "$SCCACHE_TEST_OUTPUT/start"
         python3 -c 'import subprocess, sys; subprocess.Popen([sys.executable, *sys.argv[1:]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)' \
             "$SCCACHE_TEST_OUTPUT/listen.py" "$SCCACHE_SERVER_UDS" "$SCCACHE_TEST_OUTPUT/daemon.pid"
         ;;
-    --show-stats) printf '{"version":"0.17.0","cache_location":"Local disk: \\"test\\""}\n' ;;
+    --show-stats) printf '{"version":"0.21.0","cache_location":"Local disk: \\"test\\""}\n' ;;
     *) printf '%s\n' "${RUNNER_TRACKING_ID-absent}" > "$SCCACHE_TEST_OUTPUT/compile" ;;
 esac
 SH
-chmod +x "$scratch/sccache"
+chmod 0555 "$pinned_fake"
 
 export CRANPOSE_SCCACHE_HOME="$scratch/home"
 export SCCACHE_TEST_OUTPUT="$scratch"
-export RUSTC_WRAPPER="$scratch/sccache"
+export RUSTC_WRAPPER="$pinned_fake"
 export RUNNER_TRACKING_ID=cranpose-test-job
 
 enable_local_sccache

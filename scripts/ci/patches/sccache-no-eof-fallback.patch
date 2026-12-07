@@ -1,0 +1,137 @@
+From: Cranpose <noreply@github.com>
+Subject: [PATCH] Fail instead of running a local compiler after CompileStarted disconnect
+
+Base: mozilla/sccache v0.21.0 (3d067ceb5b50bdfdc4a9f3151fea852965d8fe20)
+
+Once the daemon answers CompileStarted, it may already have spawned the
+compiler writing into the caller's output directory. Falling back to a
+second local compiler when the IPC connection closes on UnexpectedEof
+(or under SCCACHE_IGNORE_SERVER_IO_ERROR=1) races two writers on the
+same object files and corrupts or deletes CGU objects during rlib
+archiving.
+
+Return an error after CompileStarted on any IPC read failure (or missing
+CompileFinished) so callers can drain in-flight compilers before
+retrying.
+
+---
+diff --git a/src/commands.rs b/src/commands.rs
+--- a/src/commands.rs
++++ b/src/commands.rs
+@@ -522,8 +522,9 @@
+ /// Handle `response`, the response from sending a `Compile` request to the server.
+ ///
+ /// If the server returned `CompileStarted`, reads the follow-up `CompileFinished`
+-/// from `conn`, falling back to local execution if the server disconnects
+-/// unexpectedly.  Delegates to `handle_compile_result` for the final dispatch.
++/// from `conn`, returning an error if the server disconnects unexpectedly so no
++/// second compiler runs into the same output directory.  Delegates to
++/// `handle_compile_result` for the final dispatch.
+ #[allow(clippy::too_many_arguments)]
+ fn handle_compile_response<T>(
+     creator: T,
+@@ -553,27 +554,9 @@
+                     Ok(Response::CompileFinished(result)) => break Some(result),
+                     Ok(_) => bail!("unexpected response from server"),
+                     Err(e) => {
+-                        match e.downcast_ref::<io::Error>() {
+-                            Some(io_e) if io_e.kind() == io::ErrorKind::UnexpectedEof => {
+-                                eprintln!(
+-                                    "sccache: warning: The server looks like it shut down \
+-                                     unexpectedly, compiling locally instead"
+-                                );
+-                            }
+-                            _ => {
+-                                //TODO: something better here?
+-                                if ignore_all_server_io_errors() {
+-                                    eprintln!(
+-                                        "sccache: warning: error reading compile response from server \
+-                                         compiling locally instead"
+-                                    );
+-                                } else {
+-                                    return Err(e)
+-                                        .context("error reading compile response from server");
+-                                }
+-                            }
+-                        }
+-                        break None;
++                        return Err(e).context(
++                            "server disconnected after CompileStarted; refusing local fallback",
++                        );
+                     }
+                 }
+             }
+@@ -619,13 +602,13 @@
+ {
+     match response {
+         CompileResponse::CompileStarted => {
+-            if let Some(mut finished) = finished {
+-                if forwarded_notification {
+-                    finished.stderr = without_rmeta_artifact_notifications(&finished.stderr);
+-                }
+-                return handle_compile_finished(finished, stdout, stderr);
++            let Some(mut finished) = finished else {
++                bail!("server disconnected after CompileStarted without CompileFinished");
++            };
++            if forwarded_notification {
++                finished.stderr = without_rmeta_artifact_notifications(&finished.stderr);
+             }
+-            // Server disconnected before sending CompileFinished; fall back to local compilation.
++            return handle_compile_finished(finished, stdout, stderr);
+         }
+         CompileResponse::UnsupportedCompiler(s) => {
+             debug!("Server sent UnsupportedCompiler: {:?}", s);
+@@ -1238,24 +1221,13 @@
+     }
+ 
+     /// A mid-compile server disconnect: the server sends CompileStarted then drops the
+-    /// connection before CompileFinished.  handle_compile_response must fall back to
+-    /// local compilation rather than panic.
++    /// connection before CompileFinished.  handle_compile_response must return an error
++    /// rather than spawn a second local compiler into the same output directory.
+     #[test]
+-    fn test_handle_compile_response_disconnect_falls_back_to_local() {
++    fn test_handle_compile_response_disconnect_returns_error() {
+         let mut runtime = make_runtime();
+         let client = Client::new_num(1);
+         let creator = Arc::new(Mutex::new(MockCommandCreator::new(&client)));
+-        // exit_status takes a raw platform value: on Unix the wait(2) encoding
+-        // puts the exit code in bits 15:8, so exit code 1 is `1 << 8`.
+-        // On Windows the raw value is the exit code directly.
+-        #[cfg(unix)]
+-        let exit_val: ExitStatusValue = 1 << 8;
+-        #[cfg(windows)]
+-        let exit_val: ExitStatusValue = 1;
+-        creator
+-            .lock()
+-            .unwrap()
+-            .next_command_spawns(Ok(MockChild::new(exit_status(exit_val), "", "")));
+ 
+         let mut conn = ServerConnection::new(Box::new(DisconnectedConnection)).unwrap();
+         let exe = Path::new("cc");
+@@ -1264,7 +1236,7 @@
+         let mut stdout = vec![];
+         let mut stderr = vec![];
+ 
+-        let code = handle_compile_response(
++        let err = handle_compile_response(
+             creator,
+             &mut runtime,
+             &mut conn,
+@@ -1275,8 +1247,11 @@
+             &mut stdout,
+             &mut stderr,
+         )
+-        .unwrap();
+-
+-        assert_eq!(code, 1);
+-    }
+-}
++        .unwrap_err();
++
++        assert!(
++            err.to_string().contains("CompileStarted"),
++            "unexpected error: {err:#}"
++        );
++    }
++}

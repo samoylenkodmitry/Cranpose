@@ -4,6 +4,7 @@ set -euo pipefail
 script_dir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 start_script="$script_dir/start_sccache.sh"
 common_script="$script_dir/../dev_build_common.sh"
+probe_script="$script_dir/sccache_probe.py"
 
 scratch="$(mktemp -d /tmp/sccache-test.XXXXXX)"
 pids_file="$scratch/pids"
@@ -14,6 +15,9 @@ sock_dirs_file="$scratch/sock_dirs"
 : > "$sock_dirs_file"
 
 cleanup() {
+    : > "$scratch/k.killed" 2>/dev/null || true
+    : > "$scratch/r.release" 2>/dev/null || true
+    : > "$scratch/to.release" 2>/dev/null || true
     while IFS=$'\t' read -r sbin spath; do
         [ -n "$sbin" ] && [ -n "$spath" ] || continue
         SCCACHE_SERVER_UDS="$spath" "$sbin" --stop-server >/dev/null 2>&1 || true
@@ -41,6 +45,19 @@ register_home() {
     printf '%s\n' "$d" >> "$sock_dirs_file"
     printf '%s\n' "$d"
 }
+
+pinned_path_for() {
+    python3 "$probe_script" path "$1"
+}
+
+patch_tag="$(python3 -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("sccache_probe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print(mod.patch_tag())
+' "$probe_script")"
+pinned_ver="0.21.0"
 
 find_unix_listener_pid() {
     local sock_path="$1"
@@ -105,11 +122,6 @@ while True:
         conn, _ = srv.accept()
         if mode == "stall":
             held.append(conn)
-        elif mode == "drop_once":
-            conn.close()
-            srv.close()
-            os.unlink(sock_path)
-            break
         else:
             conn.close()
     except OSError:
@@ -129,6 +141,7 @@ start_listener() {
 make_fake_sccache() {
     local path="$1" version="$2"
     mkdir -p "$(dirname "$path")"
+    rm -f "$path"
     {
         printf '#!/usr/bin/env bash\nset -euo pipefail\nversion=%q\nsock_srv=%q\npids_file=%q\n' \
             "$version" "$scratch/sock_server.py" "$pids_file"
@@ -159,7 +172,7 @@ case "${1:-}" in
 esac
 SH
     } > "$path"
-    chmod +x "$path"
+    chmod 0555 "$path"
 }
 
 py_bin="$scratch/pybin"
@@ -170,87 +183,109 @@ base_path="$py_bin:/usr/bin:/bin"
 # 1. Synthetic empty JSON stats with stale socket turn wrapping off in CI & local.
 h1="$scratch/h1"
 sdir1="$(register_home "$h1")"
-make_fake_sccache "$h1/.cargo/bin/sccache" "0.17.0"
+make_fake_sccache "$(pinned_path_for "$h1")" "$pinned_ver"
 mkdir -p "$sdir1" && chmod 0700 "$sdir1"
-python3 -c 'import socket, sys; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(sys.argv[1]); s.close()' "$sdir1/0.17.0.sock"
+python3 -c 'import socket, sys; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(sys.argv[1]); s.close()' "$sdir1/${patch_tag}.sock"
 env1="$scratch/env1"; : > "$env1"
-env -i HOME="$h1" CRANPOSE_SCCACHE_HOME="$h1" PATH="$h1/.cargo/bin:$base_path" \
+env -i HOME="$h1" CRANPOSE_SCCACHE_HOME="$h1" PATH="$base_path" \
     GITHUB_ENV="$env1" CRANPOSE_SCCACHE_WAIT_SECS=1 FAKE_MODE=no_start \
     bash "$start_script" >/dev/null 2>&1
 assert_eq "$(grep '^RUSTC_WRAPPER=' "$env1" | tail -n1)" "RUSTC_WRAPPER=" "ci clears RUSTC_WRAPPER"
 assert_eq "$(grep '^SCCACHE_CLIENT_SIDE=' "$env1" | tail -n1)" "SCCACHE_CLIENT_SIDE=" "ci clears SCCACHE_CLIENT_SIDE"
 
 # shellcheck disable=SC2016
-got1="$(env -i HOME="$h1" CRANPOSE_SCCACHE_HOME="$h1" PATH="$h1/.cargo/bin:$base_path" \
+got1="$(env -i HOME="$h1" CRANPOSE_SCCACHE_HOME="$h1" PATH="$base_path" \
     CRANPOSE_SCCACHE_WAIT_SECS=1 FAKE_MODE=no_start \
     bash -c '. "$1"; enable_local_sccache 2>/dev/null; printf "%s|%s|%s" "${RUSTC_WRAPPER-unset}" "${SCCACHE_CLIENT_SIDE-unset}" "${CARGO_INCREMENTAL-unset}"' _ "$common_script")"
 assert_eq "$got1" "unset|unset|unset" "local fails closed on synthetic stats"
 
-# 2. Immutable per-version client copy (single atomic publish, inode never replaced),
-#    SCCACHE_CLIENT_SIDE=1 exported, inherited endpoint overrides ignored, <0.17.0 rejected.
+# 2. Pinned patched client runs in daemon mode (SCCACHE_CLIENT_SIDE cleared),
+#    ignores inherited endpoint overrides and unpatched binaries, and never stops daemons.
 h2="$scratch/h2"
 sdir2="$(register_home "$h2")"
-brew_bin="$scratch/brew/bin"
-make_fake_sccache "$h2/.cargo/bin/sccache" "0.17.0"
-make_fake_sccache "$brew_bin/sccache" "0.20.0"
+pinned_h2="$(pinned_path_for "$h2")"
+make_fake_sccache "$pinned_h2" "$pinned_ver"
+make_fake_sccache "$h2/.cargo/bin/sccache" "$pinned_ver"
 env2="$scratch/env2"; log2="$scratch/log2"; : > "$env2"
-env -i HOME="$h2" CRANPOSE_SCCACHE_HOME="$h2" PATH="$brew_bin:$h2/.cargo/bin:$base_path" \
+env -i HOME="$h2" CRANPOSE_SCCACHE_HOME="$h2" PATH="$h2/.cargo/bin:$base_path" \
     SCCACHE_SERVER_UDS="/tmp/must-be-ignored.sock" SCCACHE_SERVER_PORT="4226" \
-    SCCACHE_IGNORE_SERVER_IO_ERROR="1" GITHUB_ENV="$env2" FAKE_LOG="$log2" \
+    SCCACHE_CLIENT_SIDE="1" SCCACHE_IGNORE_SERVER_IO_ERROR="1" \
+    GITHUB_ENV="$env2" FAKE_LOG="$log2" \
     CRANPOSE_SCCACHE_WAIT_SECS=2 bash "$start_script" >/dev/null
-pinned_017="$h2/.cache/cranpose/sccache-clients/0.17.0/sccache"
-assert_eq "$(grep '^RUSTC_WRAPPER=' "$env2" | tail -n1)" "RUSTC_WRAPPER=$pinned_017" "ci pins immutable 0.17.0 copy"
-assert_eq "$(grep '^SCCACHE_CLIENT_SIDE=' "$env2" | tail -n1)" "SCCACHE_CLIENT_SIDE=1" "ci enables client-side mode"
-assert_eq "$(grep '^SCCACHE_SERVER_UDS=' "$env2" | tail -n1)" "SCCACHE_SERVER_UDS=$sdir2/0.17.0.sock" "ci ignores inherited UDS"
+assert_eq "$(grep '^RUSTC_WRAPPER=' "$env2" | tail -n1)" "RUSTC_WRAPPER=$pinned_h2" "ci selects pinned patched client"
+assert_eq "$(grep '^SCCACHE_CLIENT_SIDE=' "$env2" | tail -n1)" "SCCACHE_CLIENT_SIDE=" "ci clears client-side flag for daemon mode"
+assert_eq "$(grep '^SCCACHE_SERVER_UDS=' "$env2" | tail -n1)" "SCCACHE_SERVER_UDS=$sdir2/${patch_tag}.sock" "ci uses patch-tagged UDS"
 assert_eq "$(grep '^SCCACHE_SERVER_PORT=' "$env2" | tail -n1)" "SCCACHE_SERVER_PORT=" "ci clears inherited port"
 assert_eq "$(grep '^SCCACHE_IGNORE_SERVER_IO_ERROR=' "$env2" | tail -n1)" "SCCACHE_IGNORE_SERVER_IO_ERROR=" "ci clears IO error flag"
-[ ! -L "$pinned_017" ] && [ -x "$pinned_017" ] || { echo "FAIL: pinned client must be regular executable" >&2; exit 1; }
+[ ! -L "$pinned_h2" ] && [ -x "$pinned_h2" ] || { echo "FAIL: pinned client must be regular executable" >&2; exit 1; }
 [ ! -s "$log2" ] || { echo "FAIL: must never call --stop-server" >&2; exit 1; }
 
-# Overwriting ~/.cargo/bin/sccache leaves pinned 0.17.0 inode and contents intact.
-ino_before="$(python3 -c 'import os, sys; print(os.lstat(sys.argv[1]).st_ino)' "$pinned_017")"
-make_fake_sccache "$h2/.cargo/bin/sccache" "0.20.0"
-assert_eq "$("$pinned_017" --version)" "sccache 0.17.0" "upgrade leaves pinned 0.17.0 immutable"
-assert_eq "$(python3 -c 'import os, sys; print(os.lstat(sys.argv[1]).st_ino)' "$pinned_017")" "$ino_before" "pinned 0.17.0 inode unchanged"
+# Local build runs daemon mode and clears inherited SCCACHE_CLIENT_SIDE=1.
 # shellcheck disable=SC2016
-got_020="$(env -i HOME="$h2" CRANPOSE_SCCACHE_HOME="$h2" PATH="$h2/.cargo/bin:$base_path" \
-    SCCACHE_SERVER_UDS="$sdir2/0.17.0.sock" \
-    bash -c '. "$1"; enable_local_sccache; printf "%s|%s|%s|%s" "$RUSTC_WRAPPER" "$SCCACHE_SERVER_UDS" "$SCCACHE_CLIENT_SIDE" "$CARGO_INCREMENTAL"' _ "$common_script")"
-assert_eq "$got_020" "$h2/.cache/cranpose/sccache-clients/0.20.0/sccache|$sdir2/0.20.0.sock|1|0" "0.20.0 gets own copy, socket and client-side mode"
+got_loc="$(env -i HOME="$h2" CRANPOSE_SCCACHE_HOME="$h2" PATH="$h2/.cargo/bin:$base_path" \
+    SCCACHE_CLIENT_SIDE="1" SCCACHE_IGNORE_SERVER_IO_ERROR="1" \
+    SCCACHE_SERVER_UDS="/tmp/must-be-ignored.sock" \
+    bash -c '. "$1"; enable_local_sccache; printf "%s|%s|%s|%s" "$RUSTC_WRAPPER" "$SCCACHE_SERVER_UDS" "${SCCACHE_CLIENT_SIDE-unset}" "$CARGO_INCREMENTAL"' _ "$common_script")"
+assert_eq "$got_loc" "$pinned_h2|$sdir2/${patch_tag}.sock|unset|0" "local uses pinned patched client in daemon mode"
 
-# sccache < 0.17.0 (no SCCACHE_CLIENT_SIDE) disables wrapping in local & CI.
-h_old="$scratch/h_old"
-register_home "$h_old" >/dev/null
-make_fake_sccache "$h_old/.cargo/bin/sccache" "0.16.0"
-env_old="$scratch/env_old"; : > "$env_old"
-env -i HOME="$h_old" CRANPOSE_SCCACHE_HOME="$h_old" PATH="$h_old/.cargo/bin:$base_path" \
-    GITHUB_ENV="$env_old" CRANPOSE_SCCACHE_WAIT_SECS=1 bash "$start_script" >/dev/null 2>&1
-assert_eq "$(grep '^RUSTC_WRAPPER=' "$env_old" | tail -n1)" "RUSTC_WRAPPER=" "ci disables sccache < 0.17.0"
+# Explicit unpatched binary (even matching version 0.21.0) is refused.
+# shellcheck disable=SC2016
+got_unpinned="$(env -i HOME="$h2" CRANPOSE_SCCACHE_HOME="$h2" PATH="$base_path" \
+    RUSTC_WRAPPER="$h2/.cargo/bin/sccache" \
+    bash -c '. "$1"; enable_local_sccache 2>/dev/null; printf "%s|%s" "${RUSTC_WRAPPER-unset}" "${CARGO_INCREMENTAL-unset}"' _ "$common_script")"
+assert_eq "$got_unpinned" "unset|unset" "local refuses explicit unpatched binary"
 
-# Mismatch, empty server version and empty client version all disable wrapping.
+# Missing pinned patched client disables wrapping without falling back to ~/.cargo/bin/sccache.
+h_unp="$scratch/h_unp"
+register_home "$h_unp" >/dev/null
+make_fake_sccache "$h_unp/.cargo/bin/sccache" "$pinned_ver"
+# shellcheck disable=SC2016
+got_unp="$(env -i HOME="$h_unp" CRANPOSE_SCCACHE_HOME="$h_unp" PATH="$h_unp/.cargo/bin:$base_path" \
+    bash -c '. "$1"; enable_local_sccache 2>/dev/null; printf "%s|%s" "${RUSTC_WRAPPER-unset}" "${CARGO_INCREMENTAL-unset}"' _ "$common_script")"
+assert_eq "$got_unp" "unset|unset" "local ignores unpatched ~/.cargo/bin/sccache"
+env_unp="$scratch/env_unp"; : > "$env_unp"
+nocargo_bin="$scratch/nocargo_bin"
+mkdir -p "$nocargo_bin"
+for tool in python3 bash sh dirname basename uname id readlink; do
+    tpath="$(command -v "$tool" || true)"
+    [ -n "$tpath" ] && ln -s "$tpath" "$nocargo_bin/$tool"
+done
+env -i HOME="$h_unp" CRANPOSE_SCCACHE_HOME="$h_unp" PATH="$nocargo_bin" \
+    GITHUB_ENV="$env_unp" CRANPOSE_SCCACHE_WAIT_SECS=1 bash "$start_script" >/dev/null 2>&1
+assert_eq "$(grep '^RUSTC_WRAPPER=' "$env_unp" | tail -n1)" "RUSTC_WRAPPER=" "ci disables wrapping when install cannot build"
+
+# Wrong version, mismatch, empty server version and empty client version all disable wrapping.
 h3="$scratch/h3"
 sdir3="$(register_home "$h3")"
-make_fake_sccache "$h3/.cargo/bin/sccache" "0.17.0"
+make_fake_sccache "$(pinned_path_for "$h3")" "$pinned_ver"
 mkdir -p "$sdir3" && chmod 0700 "$sdir3"
-printf '0.19.0\n' > "$sdir3/0.17.0.sock.meta"
-start_listener accept "$sdir3/0.17.0.sock"
+printf '0.19.0\n' > "$sdir3/${patch_tag}.sock.meta"
+start_listener accept "$sdir3/${patch_tag}.sock"
 for mode in normal empty_srv empty_cli; do
     # shellcheck disable=SC2016
-    got="$(env -i HOME="$h3" CRANPOSE_SCCACHE_HOME="$h3" PATH="$h3/.cargo/bin:$base_path" \
+    got="$(env -i HOME="$h3" CRANPOSE_SCCACHE_HOME="$h3" PATH="$base_path" \
         CRANPOSE_SCCACHE_WAIT_SECS=1 FAKE_MODE="$mode" \
         bash -c '. "$1"; enable_local_sccache 2>/dev/null; printf "%s|%s" "${RUSTC_WRAPPER-unset}" "${CARGO_INCREMENTAL-unset}"' _ "$common_script")"
     assert_eq "$got" "unset|unset" "local disables wrapper ($mode)"
 done
 
-# Windows incomplete scan & separator-normalization corner cases, plus no rename fallback.
-python3 - "$script_dir/sccache_probe.py" "$scratch" <<'PY'
+# Tampered source archive fails SHA-256 verification before extraction.
+bad_crate="$scratch/bad.crate"
+printf 'not a valid sccache archive\n' > "$bad_crate"
+if python3 "$probe_script" install "$scratch/h_bad" 10 "$bad_crate" >/dev/null 2>&1; then
+    echo "FAIL: tampered archive passed sha256 verification" >&2
+    exit 1
+fi
+[ ! -e "$(pinned_path_for "$scratch/h_bad")" ] || { echo "FAIL: tampered archive published binary" >&2; exit 1; }
+
+# Windows incomplete scan, separator normalization, and atomic os.link fail-closed checks.
+python3 - "$probe_script" "$scratch" <<'PY'
 import errno, importlib.util, os, sys
 spec = importlib.util.spec_from_file_location("sccache_probe", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 scratch = sys.argv[2]
 
-# Incomplete Windows scans refuse recovery (return None).
 for bad in [
     "",
     "not json",
@@ -263,9 +298,7 @@ for bad in [
 ]:
     assert mod._parse_windows_scan(bad, [r"C:\repo\target"]) is None, f"expected None for {bad!r}"
 
-# Empty clean scan returns [].
 assert mod._parse_windows_scan('{"ok":true,"procs":[]}', [r"C:\repo\target"]) == []
-# Mixed slash / backslash and case differences still detect active compiler.
 assert mod._parse_windows_scan(
     '{"ok":true,"procs":{"ProcessId":42,"Name":"rustc.exe","CommandLine":"rustc.exe --out-dir c:/Repo/Target/debug/deps"}}',
     [r"C:\repo\target"],
@@ -275,19 +308,18 @@ assert mod._parse_windows_scan(
     ["C:/repo/target/"],
 ) == [99]
 
-# Atomic publish must fail closed (no rename fallback) when os.link raises EPERM.
 if os.name != "nt":
     home = os.path.join(scratch, "nolink_home")
     src = os.path.join(scratch, "nolink_src")
-    open(src, "wb").write(b"#!/bin/sh\necho sccache 0.17.0\n")
+    open(src, "wb").write(b"#!/bin/sh\necho sccache 0.21.0\n")
     os.chmod(src, 0o755)
     orig_link = os.link
     def deny_link(_a, _b):
         raise OSError(errno.EPERM, "hardlinks unsupported")
     os.link = deny_link
     try:
-        assert mod.pin_immutable_client(src, "0.17.0", home) is None
-        dest = os.path.join(home, ".cache", "cranpose", "sccache-clients", "0.17.0", "sccache")
+        assert mod.pin_immutable_client(src, "0.21.0-ptest", home) is None
+        dest = os.path.join(home, ".cache", "cranpose", "sccache-clients", "0.21.0-ptest", "sccache")
         assert not os.path.lexists(dest)
     finally:
         os.link = orig_link
@@ -299,23 +331,36 @@ got_custom="$(env -i HOME="$h3" CRANPOSE_SCCACHE_HOME="$h3" RUSTC_WRAPPER=/custo
     bash -c '. "$1"; enable_local_sccache; printf "%s" "$RUSTC_WRAPPER"' _ "$common_script")"
 assert_eq "$got_custom" "/custom/wrap" "custom wrapper untouched"
 
-# 3. Real sccache + real rustc integration tests.
+# 3. Real patched sccache 0.21.0 + real rustc integration tests.
 # shellcheck disable=SC1090
 . "$common_script"
-real_sccache="${CRANPOSE_TEST_REAL_SCCACHE:-$(pinned_sccache_bin || true)}"
+host_home="$(eval echo "~$(id -un)")"
+real_sccache="$(pinned_path_for "$host_home")"
+if [ ! -x "$real_sccache" ] || [ -L "$real_sccache" ]; then
+    real_sccache="$(python3 "$probe_script" install "$host_home" 600)"
+fi
 real_rustc="$(command -v rustc || true)"
-[ -n "$real_sccache" ] && [ -x "$real_sccache" ] || { echo "FAIL: real sccache required" >&2; exit 1; }
+[ -n "$real_sccache" ] && [ -x "$real_sccache" ] || { echo "FAIL: patched sccache required" >&2; exit 1; }
 [ -n "$real_rustc" ] && [ -x "$real_rustc" ] || { echo "FAIL: real rustc required" >&2; exit 1; }
 sysroot_rustc="$("$real_rustc" --print sysroot)/bin/rustc"
 [ -x "$sysroot_rustc" ] && real_rustc="$sysroot_rustc"
 real_ver="$("$real_sccache" --version | awk 'NR == 1 && $1 == "sccache" { print $2; exit }')"
+assert_eq "$real_ver" "$pinned_ver" "real patched sccache version"
 
-# 3a. Stalling AF_UNIX socket against real sccache respects deadline and turns wrapping off.
+seed_isolated_client() {
+    local target_home="$1" dst
+    dst="$(pinned_path_for "$target_home")"
+    mkdir -p "$(dirname "$dst")"
+    cp "$real_sccache" "$dst"
+    chmod 0555 "$dst"
+    printf '%s\n' "$dst"
+}
+
+# 3a. Stalling AF_UNIX socket against real patched sccache respects deadline and turns wrapping off.
 h_stall="$scratch/h_stall"
 sdir_stall="$(register_home "$h_stall")"
-mkdir -p "$h_stall/.cargo/bin"
-cp -p "$real_sccache" "$h_stall/.cargo/bin/sccache"
-start_listener stall "$sdir_stall/${real_ver}.sock"
+seed_isolated_client "$h_stall" >/dev/null
+start_listener stall "$sdir_stall/${patch_tag}.sock"
 env_st="$scratch/env_st"; : > "$env_st"
 t0="$(python3 -c 'import time; print(int(time.monotonic()*1000))')"
 CRANPOSE_SCCACHE_HOME="$h_stall" SCCACHE_DIR="$scratch/rcache" GITHUB_ENV="$env_st" \
@@ -324,23 +369,21 @@ elapsed=$(( $(python3 -c 'import time; print(int(time.monotonic()*1000))') - t0 
 assert_eq "$(grep '^RUSTC_WRAPPER=' "$env_st" | tail -n1)" "RUSTC_WRAPPER=" "real stall disables wrapper"
 [ "$elapsed" -le 4000 ] || { printf 'FAIL: real stall took %dms\n' "$elapsed" >&2; exit 1; }
 
-# 3b. Real daemon start, immutable client surviving source deletion, client-side
-#     mode 4-CGU .rlib miss + cache hit + downstream execution.
+# 3b. Real daemon start in daemon mode (SCCACHE_CLIENT_SIDE cleared),
+#     4-CGU .rlib miss + cache hit + downstream execution.
 h_real="$scratch/h_real"
 sdir_real="$(register_home "$h_real")"
-mkdir -p "$h_real/.cargo/bin" "$scratch/rcache" "$scratch/src" "$scratch/out" "$scratch/bin"
-cp -p "$real_sccache" "$h_real/.cargo/bin/sccache"
+mkdir -p "$scratch/rcache" "$scratch/src" "$scratch/out" "$scratch/bin"
+real_pinned="$(seed_isolated_client "$h_real")"
 env_r="$scratch/env_r"; : > "$env_r"
 CRANPOSE_SCCACHE_HOME="$h_real" SCCACHE_DIR="$scratch/rcache" \
-    SCCACHE_SERVER_UDS="/tmp/ignored-real.sock" GITHUB_ENV="$env_r" \
+    SCCACHE_CLIENT_SIDE="1" SCCACHE_SERVER_UDS="/tmp/ignored-real.sock" GITHUB_ENV="$env_r" \
     CRANPOSE_SCCACHE_WAIT_SECS=15 bash "$start_script" >/dev/null
-real_pinned="$h_real/.cache/cranpose/sccache-clients/${real_ver}/sccache"
-real_sock="$sdir_real/${real_ver}.sock"
+real_sock="$sdir_real/${patch_tag}.sock"
 printf '%s\t%s\n' "$real_pinned" "$real_sock" >> "$socks_file"
-assert_eq "$(grep '^RUSTC_WRAPPER=' "$env_r" | tail -n1)" "RUSTC_WRAPPER=$real_pinned" "real start pins immutable client"
-assert_eq "$(grep '^SCCACHE_CLIENT_SIDE=' "$env_r" | tail -n1)" "SCCACHE_CLIENT_SIDE=1" "real start enables client-side mode"
-assert_eq "$(grep '^SCCACHE_SERVER_UDS=' "$env_r" | tail -n1)" "SCCACHE_SERVER_UDS=$real_sock" "real start uses versioned UDS"
-rm -f "$h_real/.cargo/bin/sccache"
+assert_eq "$(grep '^RUSTC_WRAPPER=' "$env_r" | tail -n1)" "RUSTC_WRAPPER=$real_pinned" "real start selects pinned patched client"
+assert_eq "$(grep '^SCCACHE_CLIENT_SIDE=' "$env_r" | tail -n1)" "SCCACHE_CLIENT_SIDE=" "real start clears client-side flag"
+assert_eq "$(grep '^SCCACHE_SERVER_UDS=' "$env_r" | tail -n1)" "SCCACHE_SERVER_UDS=$real_sock" "real start uses patch-tagged UDS"
 
 cat > "$scratch/src/lib.rs" <<'RS'
 pub mod a { pub fn v() -> u32 { 20 } }
@@ -348,8 +391,9 @@ pub mod b { pub fn v() -> u32 { 22 } }
 pub fn answer() -> u32 { a::v() + b::v() }
 RS
 export CRANPOSE_SCCACHE_HOME="$h_real" SCCACHE_DIR="$scratch/rcache" SCCACHE_SERVER_UDS="$real_sock"
-export RUSTC_WRAPPER="$real_pinned" SCCACHE_CLIENT_SIDE=1
-unset SCCACHE_SERVER_PORT SCCACHE_IGNORE_SERVER_IO_ERROR
+export RUSTC_WRAPPER="$real_pinned"
+unset SCCACHE_SERVER_PORT SCCACHE_CLIENT_SIDE SCCACHE_IGNORE_SERVER_IO_ERROR \
+    CRANPOSE_SCCACHE_RECOVERY_ACTIVE CRANPOSE_SCCACHE_STEP_ID
 
 compile_rlib() {
     "$real_pinned" "$real_rustc" "$scratch/src/lib.rs" --edition=2021 \
@@ -363,8 +407,11 @@ python3 -c 'import sys; assert open(sys.argv[1], "rb").read(8) == b"!<arch>\n"' 
 test -s "$scratch/out/libdemo_lib-aa11.rmeta"
 rm -rf -- "$scratch/out" && mkdir -p "$scratch/out"
 compile_rlib
-hits="$("$real_pinned" --show-stats --stats-format=json | python3 -c 'import json, sys; print(sum(json.load(sys.stdin).get("stats",{}).get("cache_hits",{}).get("counts",{}).values()))')"
-[ "$hits" -ge 1 ] || { printf 'FAIL: expected real client-side cache hit, got %s\n' "$hits" >&2; exit 1; }
+stats_pair="$("$real_pinned" --show-stats --stats-format=json | python3 -c 'import json, sys; s=json.load(sys.stdin).get("stats",{}); print(s.get("compile_requests",0), sum(s.get("cache_hits",{}).get("counts",{}).values()))')"
+req_cnt="${stats_pair%% *}"
+hit_cnt="${stats_pair#* }"
+[ "$req_cnt" -ge 2 ] || { printf 'FAIL: expected daemon-mode compile_requests >= 2, got %s\n' "$req_cnt" >&2; exit 1; }
+[ "$hit_cnt" -ge 1 ] || { printf 'FAIL: expected real daemon cache hit, got %s\n' "$hit_cnt" >&2; exit 1; }
 printf 'fn main() { assert_eq!(demo_lib::answer(), 42); }\n' > "$scratch/src/main.rs"
 "$real_rustc" "$scratch/src/main.rs" --edition=2021 --extern "demo_lib=$scratch/out/libdemo_lib-aa11.rlib" -o "$scratch/bin/demo"
 "$scratch/bin/demo"
@@ -407,6 +454,7 @@ t_end = time.monotonic_ns()
 if log_path and out_dir and not is_print:
     with open(log_path, "a", encoding="utf-8") as fh:
         fh.write(f"{os.getpid()}\t{os.getppid()}\t{t_start}\t{t_end}\t{out_dir}\t{rc}\n")
+        fh.flush()
 raise SystemExit(rc)
 PY
 chmod +x "$timed_rustc"
@@ -431,13 +479,11 @@ pub fn emit(_: TokenStream) -> TokenStream {
         }
         if let Ok(wf) = std::env::var("PM_WAIT_FOR") {
             let p = PathBuf::from(wf);
-            let dl = Instant::now() + Duration::from_secs(10);
+            let dl = Instant::now() + Duration::from_secs(15);
             while !p.exists() && Instant::now() < dl {
                 thread::sleep(Duration::from_millis(10));
             }
         }
-        let ms: u64 = std::env::var("PM_DELAY_MS").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
-        if ms > 0 { thread::sleep(Duration::from_millis(ms)); }
     }
     "pub mod m1 { pub fn v() -> u32 { 19 } } pub mod m2 { pub fn v() -> u32 { 23 } } pub fn answer() -> u32 { m1::v() + m2::v() }".parse().unwrap()
 }
@@ -446,58 +492,43 @@ RS
 pm_lib="$(find "$pm_dir" -maxdepth 1 -type f \( -name 'libgate_pm.so' -o -name 'libgate_pm.dylib' \) | sed -n '1p')"
 printf 'gate_pm::emit!();\n' > "$scratch/src/gated.rs"
 
-assert_no_overlap() {
-    local log_file="$1" min_count="$2"
-    python3 -c '
-import sys
-rows = []
-for line in open(sys.argv[1], encoding="utf-8"):
-    if not line.strip():
-        continue
-    pid, ppid, s, e, out_d, rc = line.strip().split("\t")
-    rows.append((int(pid), int(ppid), int(s), int(e), out_d, int(rc)))
-min_n = int(sys.argv[2])
-assert len(rows) >= min_n, f"expected >= {min_n} compiler runs, got {rows}"
-rows.sort(key=lambda r: r[2])
-for a, b in zip(rows, rows[1:]):
-    if a[4] == b[4]:
-        assert a[3] <= b[2], f"OVERLAP in {a[4]}: pid {a[0]} [{a[2]},{a[3]}] vs pid {b[0]} [{b[2]},{b[3]}]"
-' "$log_file" "$min_count"
-}
-
-# 3d. SIGKILL the REAL sccache daemon mid-compile during a REAL wrapped compile:
-#     under SCCACHE_CLIENT_SIDE=1 only one compiler executes (owned by the CLI,
-#     zero daemon-side orphan, zero EOF fallback overlap).
+# 3d. SIGKILL the REAL patched 0.21.0 daemon mid-compile in daemon mode:
+#     patched client must return an error immediately (refusing local fallback)
+#     while the orphaned daemon-spawned rustc is still held on the barrier.
 out_k="$scratch/out_kill"; log_k="$scratch/kill.log"; mkdir -p "$out_k"
 dpid="$(find_unix_listener_pid "$real_sock")"
 [ -n "$dpid" ] || { echo "FAIL: could not locate isolated sccache daemon pid" >&2; exit 1; }
 TIMED_REAL_RUSTC="$real_rustc" TIMED_LOG="$log_k" \
-    PM_STARTED="$scratch/k.started" PM_WAIT_FOR="$scratch/k.killed" PM_DELAY_MS=200 \
+    PM_STARTED="$scratch/k.started" PM_WAIT_FOR="$scratch/k.killed" \
     "$real_pinned" "$timed_rustc" "$scratch/src/gated.rs" --edition=2021 \
     --crate-name kill_demo --crate-type rlib --emit=dep-info,metadata,link \
     -C codegen-units=4 --extern "gate_pm=$pm_lib" \
     --error-format=json --json=diagnostic-rendered-ansi,artifacts \
-    --out-dir "$out_k" 2>/dev/null &
+    --out-dir "$out_k" >"$scratch/k.out" 2>"$scratch/k.err" &
 cpid=$!
 for ((i = 0; i < 200; i++)); do [ -f "$scratch/k.started" ] && break; kill -0 "$cpid" 2>/dev/null || break; sleep 0.02; done
-[ -f "$scratch/k.started" ] || { wait "$cpid" || true; echo "FAIL: wrapped compile never started" >&2; exit 1; }
+[ -f "$scratch/k.started" ] || { wait "$cpid" || true; echo "FAIL: wrapped compile never started" >&2; cat "$scratch/k.err" >&2; exit 1; }
+k_rustc_pid="$(cat "$scratch/k.started")"
 kill -9 "$dpid"
 for ((i = 0; i < 100; i++)); do kill -0 "$dpid" 2>/dev/null || break; sleep 0.01; done
-: > "$scratch/k.killed"
+set +e
 wait "$cpid"
-assert_eq "$(wc -l < "$log_k" | tr -d ' ')" "1" "mid-compile SIGKILL runs exactly one compiler"
-assert_eq "$(cut -f2 "$log_k")" "$cpid" "compiler owned by sccache client, not daemon"
-assert_no_overlap "$log_k" 1
-python3 -c 'import sys; assert open(sys.argv[1], "rb").read(8) == b"!<arch>\n"' "$out_k/libkill_demo.rlib"
-printf 'fn main() { assert_eq!(kill_demo::answer(), 42); }\n' > "$scratch/src/use_kill.rs"
-"$real_rustc" "$scratch/src/use_kill.rs" --edition=2021 -L "dependency=$pm_dir" --extern "kill_demo=$out_k/libkill_demo.rlib" -o "$scratch/bin/use_kill"
-"$scratch/bin/use_kill"
+k_rc=$?
+set -e
+[ "$k_rc" -ne 0 ] || { echo "FAIL: patched sccache must fail after CompileStarted disconnect" >&2; exit 1; }
+grep -q "CompileStarted" "$scratch/k.err" || { echo "FAIL: missing CompileStarted error message" >&2; cat "$scratch/k.err" >&2; exit 1; }
+kill -0 "$k_rustc_pid" 2>/dev/null || { echo "FAIL: orphaned daemon rustc exited before barrier release" >&2; exit 1; }
+[ ! -s "$log_k" ] || { echo "FAIL: patched sccache spawned a local fallback compiler while orphan ran" >&2; exit 1; }
+: > "$scratch/k.killed"
+for ((i = 0; i < 250; i++)); do [ -s "$log_k" ] && ! kill -0 "$k_rustc_pid" 2>/dev/null && break; sleep 0.02; done
+assert_eq "$(wc -l < "$log_k" | tr -d ' ')" "1" "mid-compile SIGKILL runs exactly one compiler (zero local fallback)"
+[ "$(cut -f2 "$log_k")" != "$cpid" ] || { echo "FAIL: expected daemon-owned compiler, not client-owned" >&2; exit 1; }
 
-# 3e. Step-level daemon-loss recovery on a REAL wrapped sccache failing path:
-#     a parallel wrapped compile is active in $out_rec when SIGKILL hits the
-#     daemon and a second real wrapped sccache compile hits handshake EOF (rc=2).
-#     run_with_sccache_recovery drains the active compiler's full lifetime and
-#     reruns once unwrapped with zero overlap in $out_rec.
+# 3e. Step-level daemon-loss recovery with a controlled barrier held ACROSS the failed step:
+#     the real daemon is killed mid-compile, patched sccache fails rc!=0 and rec_step.sh exits
+#     while the orphaned daemon-spawned rustc is STILL blocked on r.release. A separate barrier
+#     controller waits until rec_step.sh has exited, confirms recovery still holds at attempt 1
+#     and rustc is still alive, records release_ns, and releases r.release.
 "$real_pinned" --start-server >/dev/null
 dpid2="$(find_unix_listener_pid "$real_sock")"
 [ -n "$dpid2" ] || { echo "FAIL: could not locate restarted daemon pid" >&2; exit 1; }
@@ -509,21 +540,21 @@ cat > "$scratch/rec_step.sh" <<'SH'
 set -euo pipefail
 echo "${RUSTC_WRAPPER-unset}|${SCCACHE_CLIENT_SIDE-unset}" >> "$REC_ATTEMPTS"
 if [ -n "${RUSTC_WRAPPER:-}" ]; then
-    PM_STARTED="$SCRATCH/r.started" PM_WAIT_FOR="$SCRATCH/r.killed" PM_DELAY_MS=250 \
+    printf '%s\n' "$$" > "$SCRATCH/r.step_pid"
+    PM_STARTED="$SCRATCH/r.started" PM_WAIT_FOR="$SCRATCH/r.release" \
         "$RUSTC_WRAPPER" "$TIMED_RUSTC" "$SCRATCH/src/gated.rs" --edition=2021 \
         --crate-name rec_demo --crate-type rlib --emit=dep-info,metadata,link \
-        -C codegen-units=4 --extern "gate_pm=$PM_LIB" --out-dir "$OUT_REC" >/dev/null 2>&1 &
-    for ((i = 0; i < 200; i++)); do [ -f "$SCRATCH/r.started" ] && break; sleep 0.02; done
+        -C codegen-units=4 --extern "gate_pm=$PM_LIB" --out-dir "$OUT_REC" \
+        >/dev/null 2>"$SCRATCH/r.err" &
+    cpid=$!
+    for ((i = 0; i < 200; i++)); do [ -f "$SCRATCH/r.started" ] && break; kill -0 "$cpid" 2>/dev/null || break; sleep 0.02; done
+    [ -f "$SCRATCH/r.started" ] || exit 91
     kill -9 "$DPID2"
     for ((i = 0; i < 100; i++)); do kill -0 "$DPID2" 2>/dev/null || break; sleep 0.01; done
-    # One-shot socket drops StorageHandshake on a second real sccache compile, then unlinks.
-    python3 -c 'import subprocess, sys; subprocess.Popen([sys.executable, *sys.argv[1:]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)' \
-        "$SCRATCH/sock_server.py" drop_once "$SCCACHE_SERVER_UDS" "$SCRATCH/drop.ready"
-    for ((i = 0; i < 100; i++)); do [ -f "$SCRATCH/drop.ready" ] && break; sleep 0.01; done
-    : > "$SCRATCH/r.killed"
-    "$RUSTC_WRAPPER" "$TIMED_RUSTC" "$SCRATCH/src/lib.rs" --edition=2021 \
-        --crate-name rec_peer --crate-type rlib --out-dir "$OUT_REC" >/dev/null 2>&1
-    exit 0
+    rc=0
+    wait "$cpid" || rc=$?
+    printf '%s\n' "$rc" > "$SCRATCH/r.step_failed"
+    exit "$rc"
 fi
 "$TIMED_RUSTC" "$SCRATCH/src/gated.rs" --edition=2021 \
     --crate-name rec_demo --crate-type rlib --emit=dep-info,metadata,link \
@@ -531,35 +562,103 @@ fi
 SH
 chmod +x "$scratch/rec_step.sh"
 
+barrier_pid="$(python3 -c 'import subprocess, sys; p=subprocess.Popen([sys.executable, "-c", sys.argv[1], *sys.argv[2:]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True); print(p.pid)' '
+import os, sys, time
+scratch, attempts_path = sys.argv[1], sys.argv[2]
+step_pid_f = os.path.join(scratch, "r.step_pid")
+step_fail_f = os.path.join(scratch, "r.step_failed")
+started_f = os.path.join(scratch, "r.started")
+release_f = os.path.join(scratch, "r.release")
+release_ns_f = os.path.join(scratch, "r.release_ns")
+ok_f = os.path.join(scratch, "r.barrier_ok")
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+deadline = time.monotonic() + 12.0
+status = "timeout"
+try:
+    while time.monotonic() < deadline:
+        if os.path.isfile(step_fail_f) and os.path.isfile(step_pid_f) and os.path.isfile(started_f):
+            step_pid = int(open(step_pid_f).read().strip())
+            if not pid_alive(step_pid):
+                rustc_pid = int(open(started_f).read().strip())
+                # Hold barrier across the failed step while recovery polls wait-compilers.
+                time.sleep(0.25)
+                att_lines = sum(1 for line in open(attempts_path) if line.strip())
+                if att_lines != 1:
+                    status = f"early_rerun_attempts={att_lines}"
+                elif not pid_alive(rustc_pid):
+                    status = f"orphan_died_early={rustc_pid}"
+                else:
+                    status = "ok"
+                break
+        time.sleep(0.01)
+finally:
+    open(release_ns_f, "w", encoding="utf-8").write(f"{time.monotonic_ns()}\n")
+    open(ok_f, "w", encoding="utf-8").write(f"{status}\n")
+    open(release_f, "w", encoding="utf-8").close()
+' "$scratch" "$attempts")"
+printf '%s\n' "$barrier_pid" >> "$pids_file"
+
 CRANPOSE_SCCACHE_STEP_DIR="$out_rec" TIMED_REAL_RUSTC="$real_rustc" TIMED_RUSTC="$timed_rustc" \
     TIMED_LOG="$log_rec" \
     REC_ATTEMPTS="$attempts" SCRATCH="$scratch" PM_LIB="$pm_lib" OUT_REC="$out_rec" DPID2="$dpid2" \
     run_with_sccache_recovery "$scratch/rec_step.sh" 2>/dev/null
 
-assert_eq "$(wc -l < "$attempts" | tr -d ' ')" "2" "real wrapped failure reruns once"
+for ((i = 0; i < 100; i++)); do [ -f "$scratch/r.barrier_ok" ] && break; sleep 0.01; done
+assert_eq "$(cat "$scratch/r.barrier_ok")" "ok" "barrier held orphan across failed step before rerun"
+assert_eq "$(wc -l < "$attempts" | tr -d ' ')" "2" "real daemon-loss failure reruns once"
 assert_eq "$(sed -n '2p' "$attempts")" "unset|unset" "rerun clears wrapper and client-side var"
-assert_no_overlap "$log_rec" 2
+python3 - "$log_rec" "$scratch/r.release_ns" "$out_rec" <<'PY'
+import sys
+rows = []
+for line in open(sys.argv[1], encoding="utf-8"):
+    if not line.strip():
+        continue
+    pid, ppid, s, e, out_d, rc = line.strip().split("\t")
+    rows.append((int(pid), int(ppid), int(s), int(e), out_d, int(rc)))
+release_ns = int(open(sys.argv[2], encoding="utf-8").read().strip())
+target_out = sys.argv[3]
+same = sorted((r for r in rows if r[4] == target_out), key=lambda r: r[2])
+assert len(same) == 2, f"expected 2 compilers in {target_out}, got {same}"
+first, second = same
+assert first[2] < release_ns <= first[3], (
+    f"first compiler [{first[2]}, {first[3]}] did not span barrier release {release_ns}"
+)
+assert first[3] <= second[2], (
+    f"OVERLAP in {target_out}: first end {first[3]} > second start {second[2]}"
+)
+PY
 python3 -c 'import sys; assert open(sys.argv[1], "rb").read(8) == b"!<arch>\n"' "$out_rec/librec_demo.rlib"
 printf 'fn main() { assert_eq!(rec_demo::answer(), 42); }\n' > "$scratch/src/use_rec.rs"
 "$real_rustc" "$scratch/src/use_rec.rs" --edition=2021 -L "dependency=$pm_dir" --extern "rec_demo=$out_rec/librec_demo.rlib" -o "$scratch/bin/use_rec"
 "$scratch/bin/use_rec"
 
-# 3f. Fail-closed drain timeout: refuses unwrapped rerun while a real rustc still runs.
+# 3f. Fail-closed drain timeout: refuses unwrapped rerun while a real rustc is held on a barrier.
 out_to="$scratch/out_to"; mkdir -p "$out_to"
 to_attempts="$scratch/to_attempts"; to_pid="$scratch/to.pid"; : > "$to_attempts"
 set +e
 # shellcheck disable=SC2016
-CRANPOSE_SCCACHE_STEP_DIR="$out_to" CRANPOSE_SCCACHE_DRAIN_SECS=0.15 PM_DELAY_MS=500 \
+CRANPOSE_SCCACHE_STEP_DIR="$out_to" CRANPOSE_SCCACHE_DRAIN_SECS=0.2 \
+    PM_STARTED="$scratch/to.started" PM_WAIT_FOR="$scratch/to.release" \
     run_with_sccache_recovery bash -c \
-    'echo x >> "$1"; "$2" "$3" --edition=2021 --crate-name to_demo --crate-type rlib --extern "gate_pm=$4" --out-dir "$5" >/dev/null 2>&1 & echo $! > "$6"; exit 2' \
-    _ "$to_attempts" "$real_rustc" "$scratch/src/gated.rs" "$pm_lib" "$out_to" "$to_pid" 2>/dev/null
+    'echo x >> "$1"; "$2" "$3" --edition=2021 --crate-name to_demo --crate-type rlib --extern "gate_pm=$4" --out-dir "$5" >/dev/null 2>&1 & echo $! > "$6"; for ((i=0;i<200;i++)); do [ -f "$7" ] && break; sleep 0.01; done; exit 2' \
+    _ "$to_attempts" "$real_rustc" "$scratch/src/gated.rs" "$pm_lib" "$out_to" "$to_pid" "$scratch/to.started" 2>/dev/null
 to_rc=$?
 set -e
 assert_eq "$to_rc" "2" "drain timeout keeps original exit code"
 assert_eq "$(wc -l < "$to_attempts" | tr -d ' ')" "1" "drain timeout refuses rerun"
+: > "$scratch/to.release"
 if [ -f "$to_pid" ]; then
     tpid="$(cat "$to_pid")"
     for ((i = 0; i < 100; i++)); do kill -0 "$tpid" 2>/dev/null || break; sleep 0.05; done
 fi
 
-echo "start_sccache_test: all scenarios passed (real sccache $real_ver)"
+echo "start_sccache_test: all scenarios passed (real patched sccache $real_ver, tag $patch_tag)"
