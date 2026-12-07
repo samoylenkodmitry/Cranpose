@@ -164,6 +164,8 @@ impl Graphics {
                 raw,
                 &descriptor,
                 TextureUses::UNINITIALIZED,
+                // The decoder or runtime wrote the contents.
+                true,
             ))
         }
     }

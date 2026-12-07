@@ -122,6 +122,8 @@ impl RawDevice {
                     view_formats: &[],
                 },
                 wgpu::TextureUses::RESOURCE,
+                // The decoder or runtime wrote the contents.
+                true,
             )
         };
         let image = {

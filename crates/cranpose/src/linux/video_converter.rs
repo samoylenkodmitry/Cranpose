@@ -172,6 +172,8 @@ impl LinuxVideoConverter {
                         view_formats: &[],
                     },
                     wgpu::TextureUses::RESOURCE | wgpu::TextureUses::COPY_SRC,
+                    // The decoder or runtime wrote the contents.
+                    true,
                 )
         };
         Some(texture)

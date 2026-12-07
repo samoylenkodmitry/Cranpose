@@ -136,7 +136,7 @@ impl ExternalFrames {
             .get_downlevel_capabilities()
             .flags
             .contains(wgpu::DownlevelFlags::VIEW_FORMATS);
-        let encoder = (format.is_srgb() && !views_in_two_formats)
+        let encoder = (format.has_srgb_suffix() && !views_in_two_formats)
             .then(|| SrgbEncoder::new(gpu, format.remove_srgb_suffix()));
         Self::with(gpu, format, Textures::Made(usage), opaque, encoder)
     }

@@ -200,6 +200,8 @@ impl Nv12Converter {
                             view_formats: &[],
                         },
                         wgpu::TextureUses::RESOURCE,
+                        // The decoder or runtime wrote the contents.
+                        true,
                     ),
             )
         }

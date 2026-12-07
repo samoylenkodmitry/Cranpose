@@ -202,6 +202,8 @@ impl D3d12Converter {
                         view_formats: &[],
                     },
                     wgpu::TextureUses::RESOURCE,
+                    // The decoder or runtime wrote the contents.
+                    true,
                 )
         };
         let luma_view = texture.create_view(&wgpu::TextureViewDescriptor {

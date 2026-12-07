@@ -236,6 +236,8 @@ impl Graphics {
                 raw,
                 &descriptor,
                 wgpu::wgt::TextureUses::UNINITIALIZED,
+                // The decoder or runtime wrote the contents.
+                true,
             ))
         }
     }
