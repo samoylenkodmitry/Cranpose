@@ -170,7 +170,7 @@ fn a_window_that_becomes_active_again_takes_back_its_focus() {
 #[test]
 fn an_inactive_window_does_not_take_the_keys_of_the_active_one() {
     let pressed = Pressed::default();
-    let (mut shell, first, second) = second_window_opened(&pressed);
+    let (mut shell, first, _) = second_window_opened(&pressed);
 
     assert!(
         !escape(&mut shell, first),
