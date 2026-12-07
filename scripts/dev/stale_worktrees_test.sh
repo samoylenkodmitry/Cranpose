@@ -71,7 +71,9 @@ locked="$(new_worktree "$repo" locked)"
 git -C "$repo" worktree lock "$locked"
 edited="$(new_worktree "$repo" edited)"
 echo draft > "$edited/draft.txt"
-gone="$(new_worktree "$repo" gone)"
+# Fresh: git's own automatic gc prunes a vanished worktree whose index is
+# three months old, and this case is about the sweep alone.
+gone="$(new_worktree "$repo" gone now)"
 mv "$gone" "$root/moved-away"
 
 runner="$projects/actions-runner/_work/app/app"
