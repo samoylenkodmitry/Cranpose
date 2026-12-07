@@ -24,6 +24,10 @@ use crate::theme::{liquid_colors, liquid_typography};
 const LONG_PRESS_SHOWN_NANOS: u64 = 1_500_000_000;
 /// The space between the tooltip and its control.
 const GAP: f32 = 4.0;
+// The space between a control and the tooltip below it while the pointer
+// rests on the control: a system arrow reaches about 20 points below its
+// tip, and the tooltip stays clear of it.
+const POINTER_ROOM: f32 = 24.0;
 /// The space a tooltip keeps from the window's edges.
 const EDGE: f32 = 8.0;
 const CORNER_RADIUS: f32 = 6.0;
@@ -114,6 +118,11 @@ fn Tooltip(tooltip: String, shown: Shown, anchor: MutableState<Rect>) {
     let placement = TooltipPlacement {
         anchor: anchor.get(),
         viewport: local_popup_viewport().current().get(),
+        below: if shown.hovered.value() {
+            POINTER_ROOM
+        } else {
+            GAP
+        },
     };
     let colors = liquid_colors();
     // Inverse colors, as a tooltip stands apart from the screen under it.
@@ -153,11 +162,12 @@ fn Tooltip(tooltip: String, shown: Shown, anchor: MutableState<Rect>) {
 }
 
 /// Puts the tooltip above its control, centred on it and inside the
-/// window, or below the control when there is no room above it.
+/// window, or `below` the control when there is no room above it.
 #[derive(Clone, Copy, PartialEq)]
 struct TooltipPlacement {
     anchor: Rect,
     viewport: Size,
+    below: f32,
 }
 
 impl MeasurePolicy for TooltipPlacement {
@@ -167,7 +177,11 @@ impl MeasurePolicy for TooltipPlacement {
         measurables: Measurables<'_>,
         _constraints: Constraints,
     ) -> MeasureResult {
-        let Self { anchor, viewport } = *self;
+        let Self {
+            anchor,
+            viewport,
+            below,
+        } = *self;
         let loose = Constraints {
             min_width: 0.0,
             max_width: (viewport.width - EDGE * 2.0).max(0.0),
@@ -186,7 +200,7 @@ impl MeasurePolicy for TooltipPlacement {
                 let y = if above >= EDGE {
                     above
                 } else {
-                    anchor.y + anchor.height + GAP
+                    anchor.y + anchor.height + below
                 };
                 Placement::new(placeable.node_id(), x, y, 0.0)
             })

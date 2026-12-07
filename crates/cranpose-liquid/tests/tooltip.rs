@@ -2,7 +2,7 @@
 //! the pointer rests on its control, while the control has keyboard focus,
 //! and for a moment after a long press that does not click the control; a
 //! screen reader asks for it by name; and it sits above the control, inside
-//! the window, or below the control at the window's top.
+//! the window, or below the control and the pointer at the window's top.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -172,4 +172,18 @@ fn the_tooltip_stays_inside_the_window_and_goes_below_at_its_top() {
     let tooltip = tooltip_at(corner);
     assert!(tooltip.x + tooltip.width <= WIDTH, "{tooltip:?}");
     assert!(tooltip.y >= CONTROL, "below the control: {tooltip:?}");
+}
+
+#[test]
+fn a_tooltip_below_its_control_stays_clear_of_the_pointer() {
+    let corner = Point::new(WIDTH - CONTROL, 0.0);
+    let mut screen = screen(corner);
+    let pointer = Point::new(corner.x + CONTROL / 2.0, CONTROL - 1.0);
+    screen.robot.mouse_move(pointer.x, pointer.y);
+    screen.robot.wait_for_idle();
+    let tooltip = screen
+        .tooltip()
+        .expect("the control under the pointer shows its tooltip");
+    // A system arrow reaches about 20 points below its tip.
+    assert!(tooltip.y >= pointer.y + 20.0, "{tooltip:?}");
 }
