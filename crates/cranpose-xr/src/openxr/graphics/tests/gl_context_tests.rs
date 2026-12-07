@@ -78,13 +78,12 @@ fn a_gles_swapchain_image_imports_as_a_texture_that_draws_into_the_image() {
     gpu.device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");
-    let pixels = staging.slice(..).get_mapped_range().expect("mapped range");
+    let bytes = staging.slice(..).get_mapped_range().expect("mapped range");
+    let (pixels, _) = bytes.as_chunks::<4>();
     assert!(
-        pixels
-            .chunks_exact(4)
-            .all(|pixel| pixel == [255, 0, 0, 255]),
+        pixels.iter().all(|pixel| *pixel == [255, 0, 0, 255]),
         "{:?}",
-        &pixels[..8]
+        &pixels[..2]
     );
 }
 
