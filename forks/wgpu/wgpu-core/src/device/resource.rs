@@ -2791,8 +2791,8 @@ impl Device {
         let module = pipeline::ShaderModule {
             state: ResourceState::Valid(pipeline::ShaderModuleState::NagaModule {
                 shader: hal::NagaShader {
-                    module,
-                    info,
+                    module: Arc::new(module.into_owned()),
+                    info: Arc::new(info),
                     debug_source,
                 },
                 runtime_checks: desc.runtime_checks,

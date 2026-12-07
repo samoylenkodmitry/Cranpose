@@ -2717,9 +2717,9 @@ pub struct CommandEncoderDescriptor<'a, Q: DynQueue + ?Sized> {
 #[derive(Default)]
 pub struct NagaShader {
     /// Shader module IR.
-    pub module: Cow<'static, naga::Module>,
+    pub module: Arc<naga::Module>,
     /// Analysis information of the module.
-    pub info: naga::valid::ModuleInfo,
+    pub info: Arc<naga::valid::ModuleInfo>,
     /// Source codes for debug
     pub debug_source: Option<DebugSource>,
 }

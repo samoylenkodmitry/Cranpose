@@ -164,8 +164,8 @@ impl TimestampNormalizer {
                 })
             })?;
             let hal_shader = hal::ShaderInput::Naga(hal::NagaShader {
-                module: alloc::borrow::Cow::Owned(module),
-                info,
+                module: alloc::sync::Arc::new(module),
+                info: alloc::sync::Arc::new(info),
                 debug_source: None,
             });
             let hal_desc = hal::ShaderModuleDescriptor {

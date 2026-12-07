@@ -7,7 +7,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use glam::{Affine3A, Vec3};
 use std::{
-    borrow::{Borrow, Cow},
+    borrow::Borrow,
     iter, ptr,
     time::Instant,
 };
@@ -379,8 +379,8 @@ impl<A: hal::Api> Example<A> {
             .validate(&module)
             .unwrap();
             hal::NagaShader {
-                module: Cow::Owned(module),
-                info,
+                module: std::sync::Arc::new(module),
+                info: std::sync::Arc::new(info),
                 debug_source: None,
             }
         };

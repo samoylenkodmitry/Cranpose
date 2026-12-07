@@ -15,7 +15,7 @@ use winit::{
 };
 
 use std::{
-    borrow::{Borrow, Cow},
+    borrow::Borrow,
     iter,
     num::NonZeroU64,
     ptr,
@@ -178,8 +178,8 @@ impl<A: hal::Api> Example<A> {
             .validate(&module)
             .unwrap();
             hal::NagaShader {
-                module: Cow::Owned(module),
-                info,
+                module: std::sync::Arc::new(module),
+                info: std::sync::Arc::new(info),
                 debug_source: None,
             }
         };

@@ -1,5 +1,5 @@
 use alloc::{borrow::ToOwned, string::ToString, vec::Vec};
-use std::{borrow::Cow, collections::BTreeSet, path::PathBuf};
+use std::{collections::BTreeSet, path::PathBuf};
 
 use objc2_foundation::NSFileManager;
 
@@ -125,8 +125,8 @@ fn metal_pipeline_cache_stays_empty_until_pipeline_build_and_recovers_if_temp_fi
                 runtime_checks: wgt::ShaderRuntimeChecks::default(),
             },
             ShaderInput::Naga(crate::NagaShader {
-                module: Cow::Owned(module),
-                info,
+                module: std::sync::Arc::new(module),
+                info: std::sync::Arc::new(info),
                 debug_source: None,
             }),
         )

@@ -186,14 +186,17 @@ impl<'d> StageCompiler<'d> {
                 self.validated |= stage_bit;
 
                 // `process_overrides` returns a fresh copy when the module has overrides
-                // or more than one entry point; otherwise these `into_owned` calls clone
-                // it. That's not ideal: `wgpu_hal` doesn't actually need the `Module` or
-                // `ModuleInfo` any more once it's created the pipeline, so it should be
-                // satisfied with a borrow. But since `wgpu_hal::ShaderModule` owns its
-                // contents, we can't avoid this until wgpu#10543 is fixed.
+                // or more than one entry point. Otherwise the hal module shares the
+                // shader module's IR.
                 let hal_shader = hal::ShaderInput::Naga(hal::NagaShader {
-                    module: Cow::Owned(module.into_owned()),
-                    info: info.into_owned(),
+                    module: match module {
+                        Cow::Borrowed(_) => Arc::clone(&shader.module),
+                        Cow::Owned(module) => Arc::new(module),
+                    },
+                    info: match info {
+                        Cow::Borrowed(_) => Arc::clone(&shader.info),
+                        Cow::Owned(info) => Arc::new(info),
+                    },
                     debug_source: shader.debug_source.clone(),
                 });
                 let hal_desc = hal::ShaderModuleDescriptor {
