@@ -12,7 +12,7 @@ plugins {
 }
 
 dependencies {
-    compileOnly("com.android.tools.build:gradle:9.5.0")
+    compileOnly("com.android.tools.build:gradle:9.5.3")
 }
 
 // The plugin contributes the framework's Java sources, manifest fragments and

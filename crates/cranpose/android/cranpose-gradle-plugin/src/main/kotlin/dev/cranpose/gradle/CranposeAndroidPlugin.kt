@@ -710,7 +710,7 @@ class CranposeAndroidPlugin : Plugin<Project> {
             "meta-entitlement" to listOf("com.meta.horizon.platform.ovr:android-platform-sdk:77.0.1"),
             "wearable" to listOf(
                 "com.google.android.gms:play-services-wearable:20.0.1",
-                "androidx.wear:wear-remote-interactions:1.1.0",
+                "androidx.wear:wear-remote-interactions:1.2.0",
             ),
             // The Khronos loader, which finds the headset's OpenXR runtime
             "xr" to listOf("org.khronos.openxr:openxr_loader_for_android:1.1.65"),
