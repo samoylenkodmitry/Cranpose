@@ -5,29 +5,36 @@
     reason = "a benchmark prints its measurements"
 )]
 
-use std::io::{self, Read as _, Write as _};
+use std::{
+    io::{self, Read as _, Write as _},
+    time::{Duration, Instant},
+};
 
 use cranpose::{SystemTheme, framebuffer::Framebuffer};
 use effect_layers_bench::{
-    DEFAULT_DENSITY, DEFAULT_LAYERS, DEFAULT_SHADER_VARIANTS, EffectLayersScreen, EffectLayersSpec,
+    DEFAULT_DENSITY, DEFAULT_DENSITY_SCALE, DEFAULT_LAYERS, DEFAULT_SHADER_VARIANTS,
+    DEFAULT_SPAN_SECS, EffectLayersScreen, EffectLayersSpec, FootprintSnapshot, FramePhase,
     FrameSample, LaunchMetadata, LaunchTracker, WATCH_LOGICAL_HEIGHT, WATCH_LOGICAL_WIDTH,
-    distinct_rgba_samples, has_flag, parse_arg, proc_status_footprint, str_arg,
+    distinct_rgba_samples, elapsed_ms_u64, has_flag, parse_arg, proc_status_footprint, str_arg,
 };
 
-const FRAME_NANOS: u64 = 16_666_667;
+const STARTUP_FRAMES: usize = 3;
+const MEMORY_POLL_INTERVAL_MS: u64 = 100;
 
 fn main() {
+    let process_start = Instant::now();
     let platform = str_arg("platform").unwrap_or_else(|| "watchos-sim-pixels".to_owned());
     let start = str_arg("start").unwrap_or_else(|| "first".to_owned());
     let layers = parse_arg("layers", DEFAULT_LAYERS);
     let shader_variants = parse_arg("shader-variants", DEFAULT_SHADER_VARIANTS);
-    let rest_frames = parse_arg("rest-frames", 6).max(3);
+    let rest_frames = parse_arg("rest-frames", 6).max(STARTUP_FRAMES);
+    let span_secs = parse_arg("span-secs", DEFAULT_SPAN_SECS);
+    assert!(span_secs >= 1, "span-secs must be at least 1");
     let hold_for_stdin = has_flag("hold-for-stdin");
     let verify_pixels = has_flag("verify-pixels");
 
-    let scale = DEFAULT_DENSITY as u32;
-    let width = WATCH_LOGICAL_WIDTH * scale;
-    let height = WATCH_LOGICAL_HEIGHT * scale;
+    let width = WATCH_LOGICAL_WIDTH * DEFAULT_DENSITY_SCALE;
+    let height = WATCH_LOGICAL_HEIGHT * DEFAULT_DENSITY_SCALE;
     let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
     let spec = EffectLayersSpec {
         layers,
@@ -45,10 +52,22 @@ fn main() {
     .expect("create CPU framebuffer");
     framebuffer.set_active(true);
 
-    let tracker = run_pixels_frames(&mut framebuffer, &mut pixels, width, rest_frames);
+    let (tracker, span_elapsed_ms) = run_pixels_span(
+        process_start,
+        &mut framebuffer,
+        &mut pixels,
+        width,
+        span_secs,
+        rest_frames,
+    );
     let (resting_fp, peak_fp, source) = match proc_status_footprint() {
         Some((rss, hwm)) => (Some(rss), Some(hwm), "proc_status_rss_hwm"),
         None => (None, None, "external"),
+    };
+    let inline_colors = if verify_pixels && !hold_for_stdin {
+        Some(check_distinct_colors(&pixels, width, height))
+    } else {
+        None
     };
     let report = tracker.finish(
         LaunchMetadata {
@@ -62,44 +81,60 @@ fn main() {
             layers,
             shader_variants,
             rest_frames,
+            span_secs,
             pid: std::process::id(),
         },
-        resting_fp,
-        peak_fp,
-        source,
-        Some(0),
+        span_elapsed_ms,
+        &FootprintSnapshot {
+            resting_bytes: resting_fp,
+            kernel_peak_bytes: peak_fp,
+            source,
+            gpu_resting_override: Some(0),
+        },
+        inline_colors,
     );
     println!("{}", report.to_json_line());
-    let _ = io::stdout().flush();
+    drop(io::stdout().flush());
 
     if hold_for_stdin {
         let mut buf = [0u8; 1];
-        let _ = io::stdin().read(&mut buf);
-    }
-
-    if verify_pixels {
-        let colors = distinct_rgba_samples(&pixels, width, height, (width as usize) * 4);
-        assert!(
-            colors >= 8,
-            "effect-layers-launch-pixels rendered too few distinct colors ({colors})"
-        );
-        eprintln!("pixel_verify distinct_sample_colors={colors}");
+        drop(io::stdin().read(&mut buf));
+        if verify_pixels {
+            let colors = check_distinct_colors(&pixels, width, height);
+            eprintln!("pixel_verify distinct_sample_colors={colors}");
+        }
     }
 }
 
-fn run_pixels_frames(
+fn check_distinct_colors(pixels: &[u8], width: u32, height: u32) -> usize {
+    let colors = distinct_rgba_samples(pixels, width, height, (width as usize) * 4);
+    assert!(
+        colors >= 8,
+        "effect-layers-launch-pixels rendered too few distinct colors ({colors})"
+    );
+    colors
+}
+
+fn run_pixels_span(
+    process_start: Instant,
     framebuffer: &mut Framebuffer,
     pixels: &mut [u8],
     width: u32,
+    span_secs: u32,
     rest_frames: usize,
-) -> LaunchTracker {
+) -> (LaunchTracker, u64) {
+    let span = Duration::from_secs(u64::from(span_secs));
+    let span_ms = u64::from(span_secs) * 1000;
     let mut scratch = vec![0u8; pixels.len()];
     let mut areas = Vec::new();
-    let mut tracker = LaunchTracker::new();
-    let total_frames = 3 + rest_frames;
-    for frame in 0..total_frames {
+    let mut tracker = LaunchTracker::new(span_secs, rest_frames);
+    let mut frame = 0usize;
+    let mut last_mem_poll_ms = 0u64;
+
+    while process_start.elapsed() < span {
+        let tick_ns = u64::try_from(process_start.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let mut passes = 0u32;
-        if framebuffer.tick((frame as u64) * FRAME_NANOS) {
+        if framebuffer.tick(tick_ns) {
             framebuffer.changed_areas(&mut areas);
             for area in &areas {
                 let area_bytes = (area.width as usize) * (area.height as usize) * 4;
@@ -109,14 +144,30 @@ fn run_pixels_frames(
             }
         }
         framebuffer.run_pending_tasks();
-        if let Some((rss, hwm)) = proc_status_footprint() {
-            tracker.note_footprint_sample(rss.max(hwm));
+        let elapsed_ms = elapsed_ms_u64(process_start.elapsed());
+        if elapsed_ms >= span_ms {
+            break;
+        }
+        let phase = if frame >= STARTUP_FRAMES {
+            FramePhase::Resting
+        } else {
+            FramePhase::Settling
+        };
+        if frame == 0
+            || (phase == FramePhase::Settling && passes > 0)
+            || (phase == FramePhase::Resting && tracker.resting_frame_count < rest_frames as u64)
+            || elapsed_ms.saturating_sub(last_mem_poll_ms) >= MEMORY_POLL_INTERVAL_MS
+        {
+            last_mem_poll_ms = elapsed_ms;
+            if let Some((rss, hwm)) = proc_status_footprint() {
+                tracker.note_footprint_sample(rss.max(hwm));
+            }
         }
         if frame == 0 {
-            tracker.settled_frame = Some(0);
+            tracker.mark_settled_candidate(0, elapsed_ms);
         }
         tracker.record(
-            FrameSample {
+            &FrameSample {
                 pass_count: passes,
                 layer_cache_misses: 0,
                 layer_cache_hits: 0,
@@ -129,14 +180,23 @@ fn run_pixels_frames(
                 gpu_allocated_bytes: 0,
                 wasm_memory_bytes: 0,
             },
-            if frame >= 3 {
-                effect_layers_bench::FramePhase::Resting
-            } else {
-                effect_layers_bench::FramePhase::Settling
-            },
+            phase,
+            elapsed_ms,
         );
+        frame += 1;
     }
-    tracker
+
+    let span_elapsed_ms = elapsed_ms_u64(process_start.elapsed()).max(span_ms);
+    assert!(
+        tracker.settled_frame.is_some(),
+        "effect-layers-launch-pixels drew no frames within {span_secs}s"
+    );
+    assert!(
+        tracker.resting_frame_count >= rest_frames as u64,
+        "effect-layers-launch-pixels recorded only {} resting frames within {span_secs}s (need {rest_frames})",
+        tracker.resting_frame_count
+    );
+    (tracker, span_elapsed_ms)
 }
 
 fn blit_area(dst: &mut [u8], dst_width: usize, area: cranpose::framebuffer::PixelRect, src: &[u8]) {

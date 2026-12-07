@@ -259,26 +259,41 @@ fn enter_source(
 /// Captures the active composable definitions, outermost first.
 #[cfg(feature = "inspection")]
 pub fn current_source_trace() -> std::rc::Rc<[SourceLocation]> {
-    crate::thread_state::runtimes(|state| std::rc::Rc::from(state.source_stack.borrow().as_slice()))
+    crate::thread_state::runtimes(|state| {
+        let stack = state.source_stack.borrow();
+        let base = state.source_stack_base.get().min(stack.len());
+        std::rc::Rc::from(&stack[base..])
+    })
 }
 
 #[cfg(feature = "inspection")]
-pub(crate) struct SourceContext(Vec<SourceLocation>);
+pub(crate) struct SourceContext {
+    prev_base: usize,
+    prev_len: usize,
+}
 
 #[cfg(feature = "inspection")]
 impl Drop for SourceContext {
     fn drop(&mut self) {
         crate::thread_state::runtimes(|state| {
-            *state.source_stack.borrow_mut() = std::mem::take(&mut self.0);
+            state.source_stack.borrow_mut().truncate(self.prev_len);
+            state.source_stack_base.set(self.prev_base);
         });
     }
 }
 
 #[cfg(feature = "inspection")]
 pub(crate) fn restore_source_trace(trace: &[SourceLocation]) -> SourceContext {
-    SourceContext(crate::thread_state::runtimes(|state| {
-        state.source_stack.replace(trace.to_vec())
-    }))
+    crate::thread_state::runtimes(|state| {
+        let mut stack = state.source_stack.borrow_mut();
+        let prev_len = stack.len();
+        let prev_base = state.source_stack_base.replace(prev_len);
+        stack.extend_from_slice(trace);
+        SourceContext {
+            prev_base,
+            prev_len,
+        }
+    })
 }
 
 #[cfg(all(test, feature = "inspection"))]

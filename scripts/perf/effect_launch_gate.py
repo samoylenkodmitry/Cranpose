@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Run and gate the many-effect-layers launch pass and footprint benchmark (#2513).
 
-Each launch records the pass count of every first frame through pipeline settle,
-the resting frame pass count, and the peak and resting process footprint across
-separate cold (`first`) and warm (`second`) starts.
+Each launch runs over a fixed wall-clock span from process start (warm-up
+included), keeps per-second FPS for every second of the span, records pass
+counts through pipeline settle and resting frames, and measures peak and resting
+process footprint across separate cold (`first`) and warm (`second`) processes.
 
 Row format:    PLATFORM START METRIC VALUE
 Budget format: PLATFORM START METRIC BUDGET SPREAD
@@ -29,6 +30,7 @@ METRICS = (
     "frame0_passes",
     "peak_passes",
     "resting_passes",
+    "launch_duration_ms",
     "peak_footprint_bytes",
     "resting_footprint_bytes",
     "resting_retained_bytes",
@@ -37,20 +39,33 @@ FOOTPRINT_METRICS = frozenset({
     "peak_footprint_bytes",
     "resting_footprint_bytes",
 })
+TIME_METRICS = frozenset({
+    "launch_duration_ms",
+})
 BYTE_METRICS = frozenset({
     "peak_footprint_bytes",
     "resting_footprint_bytes",
     "resting_retained_bytes",
 })
+MIN_DISTINCT_COLORS = 8
+DEFAULT_SPAN_SECS = 10
 # OS kernel and driver memory accounting drifts slightly across runs and runner states.
+# Wall-clock launch duration also shifts under shared CI runner contention.
 # Pass counts and resting_retained_bytes keep zero percentage slack.
 FOOTPRINT_SHARE = 0.05
+TIME_SHARE = 0.25
+TIME_MIN_SLACK_MS = 100
+WEB_FOOTPRINT_SOURCE = "chrome_process_tree_rss"
 
 
 def metric_slack(metric: str, budget: int) -> int:
     if metric in FOOTPRINT_METRICS:
         return int(budget * FOOTPRINT_SHARE)
+    if metric in TIME_METRICS:
+        return max(TIME_MIN_SLACK_MS, int(budget * TIME_SHARE))
     return 0
+
+
 DEFAULT_BUDGET = Path(__file__).resolve().with_name("effect_launch_budget.txt")
 WATCHOS_SCRATCH_ROOT = "/Users/Shared"
 WATCHOS_SET_PREFIX = "cranpose-watch-bench-"
@@ -125,6 +140,181 @@ class ProcessMemoryCountersEx(ctypes.Structure):
     ]
 
 
+def require_int(entry: dict, field: str, label: str, *, minimum: int = 0) -> int:
+    value = entry.get(field)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise RuntimeError(f"{label} field '{field}' must be an integer (got {value!r})")
+    if value < minimum:
+        raise RuntimeError(f"{label} field '{field}' must be >= {minimum} (got {value})")
+    return value
+
+
+def require_int_list(entry: dict, field: str, label: str, *, non_empty: bool = True) -> list[int]:
+    value = entry.get(field)
+    if not isinstance(value, list):
+        raise RuntimeError(f"{label} field '{field}' must be a list")
+    if non_empty and not value:
+        raise RuntimeError(f"{label} field '{field}' must not be empty")
+    for idx, item in enumerate(value):
+        if isinstance(item, bool) or not isinstance(item, int) or item < 0:
+            raise RuntimeError(
+                f"{label} field '{field}[{idx}]' must be a non-negative integer (got {item!r})"
+            )
+    return value
+
+
+def validate_start_entry(platform: str, start: str, entry: object) -> None:
+    label = f"report for {platform} {start}"
+    if not isinstance(entry, dict):
+        raise RuntimeError(f"{label} must be a JSON object")
+    if entry.get("benchmark") != "effect_layers_launch":
+        raise RuntimeError(f"{label} has unexpected benchmark {entry.get('benchmark')!r}")
+    if entry.get("platform") != platform:
+        raise RuntimeError(f"{label} platform {entry.get('platform')!r} != {platform!r}")
+    if entry.get("start") != start:
+        raise RuntimeError(f"{label} start {entry.get('start')!r} != {start!r}")
+    require_int(entry, "pid", label, minimum=1)
+
+    passes = require_int_list(entry, "first_frame_passes", label, non_empty=True)
+    if sum(passes) <= 0:
+        raise RuntimeError(f"{label} has zero total passes in first_frame_passes")
+    frame0_passes = require_int(entry, "frame0_passes", label, minimum=0)
+    if frame0_passes != passes[0]:
+        raise RuntimeError(
+            f"{label} frame0_passes ({frame0_passes}) != first_frame_passes[0] ({passes[0]})"
+        )
+    rest_frames = require_int(entry, "rest_frames", label, minimum=1)
+    resting_trace_start = require_int(entry, "resting_trace_start", label, minimum=1)
+    if resting_trace_start >= len(passes):
+        raise RuntimeError(
+            f"{label} resting_trace_start ({resting_trace_start}) leaves no resting passes "
+            f"in first_frame_passes (len={len(passes)})"
+        )
+    resting_tail = passes[resting_trace_start:]
+    if len(resting_tail) != rest_frames:
+        raise RuntimeError(
+            f"{label} resting trace length ({len(resting_tail)}) != rest_frames ({rest_frames})"
+        )
+    settled_frame = require_int(entry, "settled_frame", label, minimum=0)
+    if settled_frame >= resting_trace_start:
+        raise RuntimeError(
+            f"{label} settled_frame ({settled_frame}) must precede resting_trace_start "
+            f"({resting_trace_start})"
+        )
+
+    span_secs = require_int(entry, "span_secs", label, minimum=1)
+    span_elapsed_ms = require_int(entry, "span_elapsed_ms", label, minimum=span_secs * 1000)
+    first_frame_ms = require_int(entry, "first_frame_ms", label, minimum=0)
+    launch_duration_ms = require_int(entry, "launch_duration_ms", label, minimum=1)
+    if first_frame_ms > launch_duration_ms:
+        raise RuntimeError(
+            f"{label} first_frame_ms ({first_frame_ms}) > launch_duration_ms ({launch_duration_ms})"
+        )
+    if launch_duration_ms > span_elapsed_ms:
+        raise RuntimeError(
+            f"{label} launch_duration_ms ({launch_duration_ms}) > span_elapsed_ms ({span_elapsed_ms})"
+        )
+
+    fps_by_second = require_int_list(entry, "fps_by_second", label, non_empty=True)
+    if len(fps_by_second) != span_secs:
+        raise RuntimeError(
+            f"{label} fps_by_second length ({len(fps_by_second)}) != span_secs ({span_secs})"
+        )
+    total_frames = require_int(entry, "total_frames", label, minimum=len(passes))
+    if sum(fps_by_second) != total_frames:
+        raise RuntimeError(
+            f"{label} sum(fps_by_second) ({sum(fps_by_second)}) != total_frames ({total_frames})"
+        )
+    resting_frame_count = require_int(entry, "resting_frame_count", label, minimum=rest_frames)
+    if resting_frame_count > total_frames - resting_trace_start:
+        raise RuntimeError(
+            f"{label} resting_frame_count ({resting_frame_count}) exceeds frames after "
+            f"resting_trace_start ({total_frames - resting_trace_start})"
+        )
+
+    resting_passes = require_int(entry, "resting_passes", label, minimum=0)
+    tail_max = max(resting_tail)
+    if resting_passes < tail_max:
+        raise RuntimeError(
+            f"{label} resting_passes ({resting_passes}) < max(resting trace) ({tail_max})"
+        )
+    if total_frames == len(passes) and resting_passes != tail_max:
+        raise RuntimeError(
+            f"{label} resting_passes ({resting_passes}) != max(resting trace) ({tail_max})"
+        )
+    peak_passes = require_int(entry, "peak_passes", label, minimum=1)
+    expected_peak = max(max(passes), resting_passes)
+    if peak_passes != expected_peak:
+        raise RuntimeError(
+            f"{label} peak_passes ({peak_passes}) != max(first_frame_passes, resting_passes) "
+            f"({expected_peak})"
+        )
+
+    require_int(entry, "distinct_sample_colors", label, minimum=MIN_DISTINCT_COLORS)
+    peak_fp = require_int(entry, "peak_footprint_bytes", label, minimum=1)
+    rest_fp = require_int(entry, "resting_footprint_bytes", label, minimum=1)
+    if peak_fp < rest_fp:
+        raise RuntimeError(
+            f"{label} peak_footprint_bytes ({peak_fp}) < resting_footprint_bytes ({rest_fp})"
+        )
+    source = entry.get("footprint_source")
+    if not isinstance(source, str) or not source or source == "external":
+        raise RuntimeError(f"{label} has invalid footprint_source {source!r}")
+    if platform.startswith("web-"):
+        if source != WEB_FOOTPRINT_SOURCE:
+            raise RuntimeError(
+                f"{label} must report browser process-tree memory "
+                f"(expected footprint_source={WEB_FOOTPRINT_SOURCE!r}, got {source!r})"
+            )
+        require_int(entry, "browser_process_count", label, minimum=2)
+        require_int(entry, "gpu_process_peak_rss_bytes", label, minimum=1)
+
+    require_int(entry, "resting_retained_texture_bytes", label, minimum=0)
+    gpu_peak = require_int(entry, "gpu_peak_bytes", label, minimum=0)
+    gpu_rest = require_int(entry, "gpu_resting_bytes", label, minimum=0)
+    if gpu_peak < gpu_rest:
+        raise RuntimeError(
+            f"{label} gpu_peak_bytes ({gpu_peak}) < gpu_resting_bytes ({gpu_rest})"
+        )
+
+
+def validate_report(report: object, expected_platform: str | None = None) -> dict:
+    """Validate report structure, frame evidence, wall-clock span, and footprint."""
+    if not isinstance(report, dict):
+        raise RuntimeError("report root must be a JSON object")
+    platform = report.get("platform")
+    if not isinstance(platform, str) or not platform:
+        raise RuntimeError(f"report platform must be a non-empty string (got {platform!r})")
+    if expected_platform is not None and platform != expected_platform:
+        raise RuntimeError(
+            f"report platform {platform!r} does not match expected platform {expected_platform!r}"
+        )
+    starts = report.get("starts")
+    if not isinstance(starts, dict):
+        raise RuntimeError(f"report for {platform} is missing 'starts' object")
+    for start in STARTS:
+        if start not in starts:
+            raise RuntimeError(f"report for {platform} is missing start '{start}'")
+    extra = sorted(set(starts.keys()) - set(STARTS))
+    if extra:
+        raise RuntimeError(f"report for {platform} has unexpected starts: {', '.join(extra)}")
+    for start in STARTS:
+        validate_start_entry(platform, start, starts[start])
+    if platform.startswith("web-") and starts["first"]["pid"] == starts["second"]["pid"]:
+        raise RuntimeError(
+            f"report for {platform} reused browser pid {starts['first']['pid']} across starts"
+        )
+    return report
+
+
+def load_report(path: Path, expected_platform: str | None = None) -> dict:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise RuntimeError(f"failed to read report {path}: {error}") from error
+    return validate_report(raw, expected_platform)
+
+
 def read_darwin_footprint(pid: int) -> tuple[int, int, str]:
     """Return (resting_bytes, peak_bytes, source) via proc_pid_rusage RUSAGE_INFO_V4."""
     libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
@@ -179,40 +369,33 @@ def extract_json_line(text: str) -> dict:
 def format_value(metric: str, value: int) -> str:
     if metric in BYTE_METRICS:
         return f"{value:>12d} ({value / (1024 * 1024):6.2f} MiB)"
+    if metric in TIME_METRICS:
+        return f"{value:>12d} ms          "
     return f"{value:>12d}             "
 
 
 def format_delta(metric: str, delta: int) -> str:
     if metric in BYTE_METRICS:
         return f"{delta:+11d} ({delta / (1024 * 1024):+6.2f} MiB)"
+    if metric in TIME_METRICS:
+        return f"{delta:+11d} ms          "
     return f"{delta:+11d}             "
 
 
-def rows_from_report(report: dict) -> dict[tuple[str, str, str], int]:
-    platform = report["platform"]
-    starts = report["starts"]
+def rows_from_report(report: dict, expected_platform: str | None = None) -> dict[tuple[str, str, str], int]:
+    validated = validate_report(report, expected_platform)
+    platform = validated["platform"]
+    starts = validated["starts"]
     rows: dict[tuple[str, str, str], int] = {}
     for start in STARTS:
-        if start not in starts:
-            raise RuntimeError(f"report for {platform} is missing start '{start}'")
         entry = starts[start]
-        peak_fp = entry.get("peak_footprint_bytes")
-        rest_fp = entry.get("resting_footprint_bytes")
-        if peak_fp is None or rest_fp is None:
-            raise RuntimeError(f"report for {platform} {start} has null footprint bytes")
-        if int(peak_fp) <= 0 or int(rest_fp) <= 0:
-            raise RuntimeError(
-                f"report for {platform} {start} has non-positive footprint "
-                f"(peak={peak_fp}, resting={rest_fp})"
-            )
-        rows[(platform, start, "frame0_passes")] = int(entry["frame0_passes"])
-        rows[(platform, start, "peak_passes")] = int(entry["peak_passes"])
-        rows[(platform, start, "resting_passes")] = int(entry["resting_passes"])
-        rows[(platform, start, "peak_footprint_bytes")] = int(peak_fp)
-        rows[(platform, start, "resting_footprint_bytes")] = int(rest_fp)
-        rows[(platform, start, "resting_retained_bytes")] = int(
-            entry["resting_retained_texture_bytes"]
-        )
+        rows[(platform, start, "frame0_passes")] = entry["frame0_passes"]
+        rows[(platform, start, "peak_passes")] = entry["peak_passes"]
+        rows[(platform, start, "resting_passes")] = entry["resting_passes"]
+        rows[(platform, start, "launch_duration_ms")] = entry["launch_duration_ms"]
+        rows[(platform, start, "peak_footprint_bytes")] = entry["peak_footprint_bytes"]
+        rows[(platform, start, "resting_footprint_bytes")] = entry["resting_footprint_bytes"]
+        rows[(platform, start, "resting_retained_bytes")] = entry["resting_retained_texture_bytes"]
     return rows
 
 
@@ -319,20 +502,35 @@ def print_launch_summary(report: dict) -> None:
     for start in STARTS:
         entry = report["starts"][start]
         passes = entry["first_frame_passes"]
+        passes_preview = (
+            str(passes)
+            if len(passes) <= 24
+            else f"[{', '.join(str(p) for p in passes[:12])}, ...({len(passes)} total)..., "
+                 f"{', '.join(str(p) for p in passes[-6:])}]"
+        )
         peak_mib = entry["peak_footprint_bytes"] / (1024 * 1024)
         rest_mib = entry["resting_footprint_bytes"] / (1024 * 1024)
         gpu_peak_mib = entry["gpu_peak_bytes"] / (1024 * 1024)
         gpu_rest_mib = entry["gpu_resting_bytes"] / (1024 * 1024)
         ret_mib = entry["resting_retained_texture_bytes"] / (1024 * 1024)
+        fps_by_s = entry["fps_by_second"]
+        mean_fps = entry["total_frames"] / entry["span_secs"]
+        extra = ""
+        if "gpu_process_rss_bytes" in entry:
+            extra = (
+                f" procs={entry.get('browser_process_count', 0)}"
+                f" gpu_proc={entry['gpu_process_rss_bytes'] / (1024 * 1024):.2f}MiB"
+            )
         print(
-            f"[{platform} {start}] adapter={entry['adapter']} backend={entry['backend']} "
-            f"source={entry['footprint_source']} layers={entry['layers']} "
-            f"variants={entry['shader_variants']} settled_frame={entry['settled_frame']} "
-            f"passes={passes} misses={entry['total_layer_cache_misses']} "
-            f"pipelines={entry['pipelines_created']} "
+            f"[{platform} {start}] pid={entry['pid']} adapter={entry.get('adapter', '?')} "
+            f"backend={entry.get('backend', '?')} source={entry['footprint_source']} "
+            f"span={entry['span_secs']}s first_ms={entry['first_frame_ms']} "
+            f"launch_ms={entry['launch_duration_ms']} fps_by_s={fps_by_s} "
+            f"mean_fps={mean_fps:.1f} settled_frame={entry['settled_frame']} "
+            f"passes={passes_preview} colors={entry['distinct_sample_colors']} "
             f"peak={peak_mib:.2f}MiB rest={rest_mib:.2f}MiB "
             f"gpu_peak={gpu_peak_mib:.2f}MiB gpu_rest={gpu_rest_mib:.2f}MiB "
-            f"retained={ret_mib:.2f}MiB cache_entries={entry['layer_cache_size']}"
+            f"retained={ret_mib:.2f}MiB{extra}"
         )
 
 
@@ -460,7 +658,7 @@ def run_pair_native(args: argparse.Namespace) -> dict:
         f"--layers={args.layers}",
         f"--shader-variants={args.shader_variants}",
         f"--rest-frames={args.rest_frames}",
-        f"--settle-timeout-ms={args.settle_timeout_ms}",
+        f"--span-secs={args.span_secs}",
     ]
     if args.android_serial:
         serial = args.android_serial
@@ -599,6 +797,7 @@ def run_watchos_sim_session(args: argparse.Namespace, count: int) -> list[dict]:
                         f"--layers={args.layers}",
                         f"--shader-variants={args.shader_variants}",
                         f"--rest-frames={args.rest_frames}",
+                        f"--span-secs={args.span_secs}",
                         "--verify-pixels",
                         "--hold-for-stdin",
                     ]
@@ -651,13 +850,14 @@ def cmd_run_native(args: argparse.Namespace) -> int:
     else:
         reports = [run_pair_native(args) for _ in range(count)]
     for rep, report in enumerate(reports, start=1):
+        validate_report(report, args.platform)
         print_launch_summary(report)
         if output is not None and count > 1:
             (output / f"report-{rep}.json").write_text(
                 json.dumps(report, indent=2) + "\n", encoding="utf-8"
             )
     latest = reports[-1]
-    rows = rows_from_report(latest)
+    rows = rows_from_report(latest, args.platform)
     rows_text = render_rows_text(rows)
     if output is not None:
         (output / "report.json").write_text(json.dumps(latest, indent=2) + "\n", encoding="utf-8")
@@ -674,16 +874,16 @@ def cmd_run_native(args: argparse.Namespace) -> int:
 
 
 def cmd_rows(args: argparse.Namespace) -> int:
-    report = json.loads(Path(args.report).read_text(encoding="utf-8"))
+    report = load_report(Path(args.report))
     sys.stdout.write(render_rows_text(rows_from_report(report)))
     return 0
 
 
 def cmd_check_report(args: argparse.Namespace) -> int:
-    report = json.loads(Path(args.report).read_text(encoding="utf-8"))
-    print_launch_summary(report)
+    report = load_report(Path(args.report), args.platform)
     platform = args.platform or report["platform"]
-    rows = rows_from_report(report)
+    rows = rows_from_report(report, platform)
+    print_launch_summary(report)
     if args.rows_out:
         Path(args.rows_out).write_text(render_rows_text(rows), encoding="utf-8")
     if args.no_compare:
@@ -703,7 +903,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
 
 
 def cmd_budget(args: argparse.Namespace) -> int:
-    reports = [json.loads(Path(p).read_text(encoding="utf-8")) for p in args.reports]
+    reports = [load_report(Path(p)) for p in args.reports]
     print("\n".join(compute_budget_lines(reports)))
     return 0
 
@@ -732,7 +932,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--layers", type=int, default=64)
     run_p.add_argument("--shader-variants", type=int, default=16)
     run_p.add_argument("--rest-frames", type=int, default=6)
-    run_p.add_argument("--settle-timeout-ms", type=int, default=30_000)
+    run_p.add_argument("--span-secs", type=int, default=DEFAULT_SPAN_SECS)
     run_p.add_argument("--timeout", type=int, default=120)
     run_p.add_argument("--repeats", type=int, default=1)
     run_p.add_argument("--print-budget", action="store_true")

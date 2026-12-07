@@ -1,5 +1,7 @@
 use std::{collections::BTreeSet, fmt::Write};
 
+pub const DEFAULT_SPAN_SECS: u32 = 10;
+
 pub struct LaunchMetadata {
     pub platform: String,
     pub start: String,
@@ -11,7 +13,15 @@ pub struct LaunchMetadata {
     pub layers: usize,
     pub shader_variants: usize,
     pub rest_frames: usize,
+    pub span_secs: u32,
     pub pid: u32,
+}
+
+pub struct FootprintSnapshot {
+    pub resting_bytes: Option<u64>,
+    pub kernel_peak_bytes: Option<u64>,
+    pub source: &'static str,
+    pub gpu_resting_override: Option<u64>,
 }
 
 pub struct FrameSample {
@@ -65,6 +75,12 @@ impl MemorySummary {
 
 pub struct LaunchTracker {
     pub first_frame_passes: Vec<u32>,
+    pub resting_trace_start: Option<usize>,
+    pub resting_frame_count: u64,
+    pub total_frames: u64,
+    pub fps_by_second: Vec<u32>,
+    pub first_frame_ms: Option<u64>,
+    pub launch_duration_ms: Option<u64>,
     pub peak_passes: u32,
     pub resting_passes: u32,
     pub settled_frame: Option<usize>,
@@ -72,13 +88,8 @@ pub struct LaunchTracker {
     pub total_layer_cache_hits: u64,
     pub pipelines_created: u64,
     pub memory: MemorySummary,
+    rest_trace_limit: usize,
     peak_footprint_seen: Option<u64>,
-}
-
-impl Default for LaunchTracker {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -88,9 +99,15 @@ pub enum FramePhase {
 }
 
 impl LaunchTracker {
-    pub fn new() -> Self {
+    pub fn new(span_secs: u32, rest_trace_limit: usize) -> Self {
         Self {
-            first_frame_passes: Vec::with_capacity(24),
+            first_frame_passes: Vec::with_capacity(64),
+            resting_trace_start: None,
+            resting_frame_count: 0,
+            total_frames: 0,
+            fps_by_second: vec![0; span_secs as usize],
+            first_frame_ms: None,
+            launch_duration_ms: None,
             peak_passes: 0,
             resting_passes: 0,
             settled_frame: None,
@@ -98,6 +115,7 @@ impl LaunchTracker {
             total_layer_cache_hits: 0,
             pipelines_created: 0,
             memory: MemorySummary::default(),
+            rest_trace_limit,
             peak_footprint_seen: None,
         }
     }
@@ -106,12 +124,31 @@ impl LaunchTracker {
         self.peak_footprint_seen = Some(self.peak_footprint_seen.map_or(bytes, |p| p.max(bytes)));
     }
 
-    pub fn record(&mut self, sample: FrameSample, phase: FramePhase) {
-        self.first_frame_passes.push(sample.pass_count);
-        self.peak_passes = self.peak_passes.max(sample.pass_count);
-        if phase == FramePhase::Resting {
-            self.resting_passes = self.resting_passes.max(sample.pass_count);
+    pub fn record(&mut self, sample: &FrameSample, phase: FramePhase, elapsed_ms: u64) {
+        let bucket = (elapsed_ms / 1000) as usize;
+        if let Some(slot) = self.fps_by_second.get_mut(bucket) {
+            *slot = slot.saturating_add(1);
         }
+        if self.first_frame_ms.is_none() {
+            self.first_frame_ms = Some(elapsed_ms);
+        }
+        self.total_frames = self.total_frames.saturating_add(1);
+        match phase {
+            FramePhase::Settling => {
+                self.first_frame_passes.push(sample.pass_count);
+            }
+            FramePhase::Resting => {
+                if self.resting_trace_start.is_none() {
+                    self.resting_trace_start = Some(self.first_frame_passes.len());
+                }
+                if self.resting_frame_count < self.rest_trace_limit as u64 {
+                    self.first_frame_passes.push(sample.pass_count);
+                }
+                self.resting_frame_count = self.resting_frame_count.saturating_add(1);
+                self.resting_passes = self.resting_passes.max(sample.pass_count);
+            }
+        }
+        self.peak_passes = self.peak_passes.max(sample.pass_count);
         self.total_layer_cache_misses = self
             .total_layer_cache_misses
             .saturating_add(u64::from(sample.layer_cache_misses));
@@ -119,35 +156,57 @@ impl LaunchTracker {
             .total_layer_cache_hits
             .saturating_add(u64::from(sample.layer_cache_hits));
         self.pipelines_created = self.pipelines_created.max(sample.pipelines_created);
-        self.memory.record(&sample);
+        self.memory.record(sample);
+    }
+
+    pub fn mark_settled_candidate(&mut self, frame_index: usize, elapsed_ms: u64) {
+        if self.settled_frame.is_none() {
+            self.settled_frame = Some(frame_index);
+            self.launch_duration_ms = Some(elapsed_ms.max(1));
+        }
+    }
+
+    pub fn clear_settled_candidate(&mut self) {
+        self.settled_frame = None;
+        self.launch_duration_ms = None;
     }
 
     pub fn finish(
         mut self,
         meta: LaunchMetadata,
-        resting_footprint_bytes: Option<u64>,
-        kernel_peak_footprint_bytes: Option<u64>,
-        footprint_source: &'static str,
-        gpu_resting_override: Option<u64>,
+        span_elapsed_ms: u64,
+        footprint: &FootprintSnapshot,
+        distinct_sample_colors: Option<usize>,
     ) -> LaunchReport {
         let peak_footprint_bytes = match (
-            kernel_peak_footprint_bytes,
+            footprint.kernel_peak_bytes,
             self.peak_footprint_seen,
-            resting_footprint_bytes,
+            footprint.resting_bytes,
         ) {
             (None, None, None) => None,
             (a, b, c) => Some(a.unwrap_or(0).max(b.unwrap_or(0)).max(c.unwrap_or(0))),
         };
-        if let Some(gpu_resting) = gpu_resting_override {
+        if let Some(gpu_resting) = footprint.gpu_resting_override {
             self.memory.gpu_resting_bytes = gpu_resting;
         }
         self.memory.gpu_peak_bytes = self
             .memory
             .gpu_peak_bytes
             .max(self.memory.gpu_resting_bytes);
+        let first_frame_ms = self.first_frame_ms.unwrap_or(0);
+        let launch_duration_ms = self.launch_duration_ms.unwrap_or(0).max(first_frame_ms);
         LaunchReport {
             meta,
             frame0_passes: self.first_frame_passes.first().copied().unwrap_or(0),
+            resting_trace_start: self
+                .resting_trace_start
+                .unwrap_or(self.first_frame_passes.len()),
+            resting_frame_count: self.resting_frame_count,
+            total_frames: self.total_frames,
+            span_elapsed_ms,
+            first_frame_ms,
+            launch_duration_ms,
+            fps_by_second: self.fps_by_second,
             first_frame_passes: self.first_frame_passes,
             peak_passes: self.peak_passes,
             resting_passes: self.resting_passes,
@@ -156,10 +215,10 @@ impl LaunchTracker {
             total_layer_cache_hits: self.total_layer_cache_hits,
             pipelines_created: self.pipelines_created,
             peak_footprint_bytes,
-            resting_footprint_bytes,
-            footprint_source: footprint_source.to_owned(),
+            resting_footprint_bytes: footprint.resting_bytes,
+            footprint_source: footprint.source.to_owned(),
             memory: self.memory,
-            distinct_sample_colors: None,
+            distinct_sample_colors,
         }
     }
 }
@@ -167,6 +226,13 @@ impl LaunchTracker {
 pub struct LaunchReport {
     pub meta: LaunchMetadata,
     pub first_frame_passes: Vec<u32>,
+    pub resting_trace_start: usize,
+    pub resting_frame_count: u64,
+    pub total_frames: u64,
+    pub span_elapsed_ms: u64,
+    pub first_frame_ms: u64,
+    pub launch_duration_ms: u64,
+    pub fps_by_second: Vec<u32>,
     pub frame0_passes: u32,
     pub peak_passes: u32,
     pub resting_passes: u32,
@@ -183,33 +249,44 @@ pub struct LaunchReport {
 
 impl LaunchReport {
     pub fn to_json_line(&self) -> String {
-        let mut out = String::with_capacity(512);
+        let mut out = String::with_capacity(768);
+        self.write_json(&mut out)
+            .expect("formatting JSON into String cannot fail");
+        out
+    }
+
+    fn write_json(&self, out: &mut String) -> std::fmt::Result {
         out.push_str("{\"benchmark\":\"effect_layers_launch\"");
-        push_str(&mut out, "platform", &self.meta.platform);
-        push_str(&mut out, "start", &self.meta.start);
-        push_str(&mut out, "adapter", &self.meta.adapter);
-        push_str(&mut out, "backend", &self.meta.backend);
-        let _ = write!(
+        push_str(out, "platform", &self.meta.platform)?;
+        push_str(out, "start", &self.meta.start)?;
+        push_str(out, "adapter", &self.meta.adapter)?;
+        push_str(out, "backend", &self.meta.backend)?;
+        write!(
             out,
-            ",\"width\":{},\"height\":{},\"density\":{:.2},\"layers\":{},\"shader_variants\":{},\"rest_frames\":{},\"pid\":{}",
+            ",\"width\":{},\"height\":{},\"density\":{:.2},\"layers\":{},\"shader_variants\":{},\
+             \"rest_frames\":{},\"span_secs\":{},\"span_elapsed_ms\":{},\"first_frame_ms\":{},\
+             \"launch_duration_ms\":{},\"total_frames\":{},\"resting_trace_start\":{},\
+             \"resting_frame_count\":{},\"pid\":{}",
             self.meta.width,
             self.meta.height,
             self.meta.density,
             self.meta.layers,
             self.meta.shader_variants,
             self.meta.rest_frames,
+            self.meta.span_secs,
+            self.span_elapsed_ms,
+            self.first_frame_ms,
+            self.launch_duration_ms,
+            self.total_frames,
+            self.resting_trace_start,
+            self.resting_frame_count,
             self.meta.pid,
-        );
-        out.push_str(",\"first_frame_passes\":[");
-        for (i, passes) in self.first_frame_passes.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            let _ = write!(out, "{passes}");
-        }
-        let _ = write!(
+        )?;
+        push_u32_array(out, "fps_by_second", &self.fps_by_second)?;
+        push_u32_array(out, "first_frame_passes", &self.first_frame_passes)?;
+        write!(
             out,
-            "],\"frame0_passes\":{},\"peak_passes\":{},\"resting_passes\":{},\"settled_frame\":{},\
+            ",\"frame0_passes\":{},\"peak_passes\":{},\"resting_passes\":{},\"settled_frame\":{},\
              \"total_layer_cache_misses\":{},\"total_layer_cache_hits\":{},\"pipelines_created\":{}",
             self.frame0_passes,
             self.peak_passes,
@@ -218,16 +295,12 @@ impl LaunchReport {
             self.total_layer_cache_misses,
             self.total_layer_cache_hits,
             self.pipelines_created,
-        );
-        push_opt_u64(&mut out, "peak_footprint_bytes", self.peak_footprint_bytes);
-        push_opt_u64(
-            &mut out,
-            "resting_footprint_bytes",
-            self.resting_footprint_bytes,
-        );
-        push_str(&mut out, "footprint_source", &self.footprint_source);
+        )?;
+        push_opt_u64(out, "peak_footprint_bytes", self.peak_footprint_bytes)?;
+        push_opt_u64(out, "resting_footprint_bytes", self.resting_footprint_bytes)?;
+        push_str(out, "footprint_source", &self.footprint_source)?;
         let mem = &self.memory;
-        let _ = write!(
+        write!(
             out,
             ",\"gpu_peak_bytes\":{},\"gpu_resting_bytes\":{},\"wasm_peak_bytes\":{},\"wasm_resting_bytes\":{},\
              \"peak_retained_texture_bytes\":{},\"resting_retained_texture_bytes\":{},\
@@ -244,30 +317,38 @@ impl LaunchReport {
             mem.layer_cache_bytes,
             mem.layer_cache_size,
             mem.offscreen_pool_bytes,
-        );
+        )?;
         push_opt_u64(
-            &mut out,
+            out,
             "distinct_sample_colors",
             self.distinct_sample_colors.map(|n| n as u64),
-        );
+        )?;
         out.push('}');
-        out
+        Ok(())
     }
 }
 
-fn push_opt_u64(out: &mut String, key: &str, value: Option<u64>) {
+fn push_u32_array(out: &mut String, key: &str, values: &[u32]) -> std::fmt::Result {
+    write!(out, ",\"{key}\":[")?;
+    for (i, value) in values.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        write!(out, "{value}")?;
+    }
+    out.push(']');
+    Ok(())
+}
+
+fn push_opt_u64(out: &mut String, key: &str, value: Option<u64>) -> std::fmt::Result {
     match value {
-        Some(v) => {
-            let _ = write!(out, ",\"{key}\":{v}");
-        }
-        None => {
-            let _ = write!(out, ",\"{key}\":null");
-        }
+        Some(v) => write!(out, ",\"{key}\":{v}"),
+        None => write!(out, ",\"{key}\":null"),
     }
 }
 
-fn push_str(out: &mut String, key: &str, value: &str) {
-    let _ = write!(out, ",\"{key}\":\"");
+fn push_str(out: &mut String, key: &str, value: &str) -> std::fmt::Result {
+    write!(out, ",\"{key}\":\"")?;
     for ch in value.chars() {
         match ch {
             '"' => out.push_str("\\\""),
@@ -275,13 +356,16 @@ fn push_str(out: &mut String, key: &str, value: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
+            c if (c as u32) < 0x20 => write!(out, "\\u{:04x}", c as u32)?,
             c => out.push(c),
         }
     }
     out.push('"');
+    Ok(())
+}
+
+pub fn elapsed_ms_u64(elapsed: std::time::Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }
 
 pub fn proc_status_footprint() -> Option<(u64, u64)> {

@@ -49,7 +49,7 @@ pub fn init_effect_shell(
         renderer.begin_first_frame();
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = first_frame;
+    let _: FirstFrameMode = first_frame;
     AppShell::new_with_size_and_density(
         renderer,
         location_key(file!(), line!(), column!()),

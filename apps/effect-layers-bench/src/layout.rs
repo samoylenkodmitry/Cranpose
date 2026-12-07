@@ -11,7 +11,8 @@ pub const GPU_LOGICAL_WIDTH: u32 = 400;
 pub const GPU_LOGICAL_HEIGHT: u32 = 440;
 pub const WATCH_LOGICAL_WIDTH: u32 = 198;
 pub const WATCH_LOGICAL_HEIGHT: u32 = 242;
-pub const DEFAULT_DENSITY: f32 = 2.0;
+pub const DEFAULT_DENSITY_SCALE: u32 = 2;
+pub const DEFAULT_DENSITY: f32 = DEFAULT_DENSITY_SCALE as f32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EffectLayersSpec {

@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 // Runs the standalone many-effect-layers launch benchmark wasm probe in headless
-// Chrome on WebGPU or WebGL2 for separate `first` (cold) and `second` (warm)
-// launches, asserts zero GPU validation errors and a populated canvas, and writes
-// report.json for scripts/perf/effect_launch_gate.py (#2513).
+// Chrome on WebGPU or WebGL2. Each start runs in its own Chrome process: `first`
+// uses a fresh user-data directory and shuts down completely; `second` launches a
+// new Chrome process against that same user-data directory so on-disk caches stay
+// warm with no live browser or GPU process memory carried over (#2513).
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { GPU_FLAGS, launchChrome } from "../chrome.mjs";
 
 const url = process.argv[2];
@@ -38,15 +42,172 @@ const HEIGHT = 440;
 const LAYERS = Number(process.env.EFFECT_LAUNCH_LAYERS ?? 64);
 const VARIANTS = Number(process.env.EFFECT_LAUNCH_VARIANTS ?? 16);
 const REST_FRAMES = Number(process.env.EFFECT_LAUNCH_REST_FRAMES ?? 6);
-const TIMEOUT_MS = Number(process.env.EFFECT_LAUNCH_TIMEOUT_MS ?? 30000);
+const SPAN_SECS = Number(process.env.EFFECT_LAUNCH_SPAN_SECS ?? 10);
+const RSS_POLL_MS = 100;
 const MIN_COLORS = 8;
 
-const { cdp, close } = await launchChrome(
-    [`--window-size=${WIDTH},${HEIGHT}`, ...GPU_FLAGS],
-    output
-);
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function distinctCanvasColors(shotName) {
+function classifyRole(pid, rootPid, cmdline) {
+    if (pid === rootPid) return "browser";
+    if (cmdline.includes("--type=gpu-process")) return "gpu";
+    if (cmdline.includes("--type=renderer")) return "renderer";
+    return "other";
+}
+
+function collectTreePids(rootPid, profileDir, childrenByParent, cmdlineByPid) {
+    const marker = `--user-data-dir=${profileDir}`;
+    const seen = new Set();
+    const queue = [];
+    if (cmdlineByPid.has(rootPid) || childrenByParent.has(rootPid)) {
+        seen.add(rootPid);
+        queue.push(rootPid);
+    }
+    for (const [pid, cmd] of cmdlineByPid) {
+        if (cmd.includes(marker) && !seen.has(pid)) {
+            seen.add(pid);
+            queue.push(pid);
+        }
+    }
+    while (queue.length > 0) {
+        const cur = queue.pop();
+        const kids = childrenByParent.get(cur);
+        if (!kids) continue;
+        for (const kid of kids) {
+            if (!seen.has(kid)) {
+                seen.add(kid);
+                queue.push(kid);
+            }
+        }
+    }
+    return seen;
+}
+
+function summarizeTree(rootPid, pids, rssBytesByPid, cmdlineByPid) {
+    let totalBytes = 0;
+    let browserBytes = 0;
+    let gpuBytes = 0;
+    let rendererBytes = 0;
+    let otherBytes = 0;
+    let count = 0;
+    const alive = [];
+    for (const pid of pids) {
+        const bytes = rssBytesByPid.get(pid);
+        if (bytes === undefined) continue;
+        count += 1;
+        alive.push(pid);
+        totalBytes += bytes;
+        const role = classifyRole(pid, rootPid, cmdlineByPid.get(pid) ?? "");
+        if (role === "browser") browserBytes += bytes;
+        else if (role === "gpu") gpuBytes += bytes;
+        else if (role === "renderer") rendererBytes += bytes;
+        else otherBytes += bytes;
+    }
+    return { count, pids: alive, totalBytes, browserBytes, gpuBytes, rendererBytes, otherBytes };
+}
+
+function readLinuxProcessTreeRss(rootPid, profileDir) {
+    const childrenByParent = new Map();
+    const cmdlineByPid = new Map();
+    const entries = readdirSync("/proc");
+    for (const name of entries) {
+        if (!/^\d+$/.test(name)) continue;
+        const pid = Number(name);
+        try {
+            const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+            const closeParen = stat.lastIndexOf(")");
+            if (closeParen < 0) continue;
+            const fields = stat.slice(closeParen + 2).split(" ");
+            const ppid = Number(fields[1]);
+            if (Number.isFinite(ppid)) {
+                let kids = childrenByParent.get(ppid);
+                if (!kids) {
+                    kids = [];
+                    childrenByParent.set(ppid, kids);
+                }
+                kids.push(pid);
+            }
+            const rawCmd = readFileSync(`/proc/${pid}/cmdline`);
+            cmdlineByPid.set(pid, rawCmd.toString("utf8").replaceAll("\0", " "));
+        } catch {
+            // Ignore short-lived processes that exited while scanning /proc.
+        }
+    }
+    const pids = collectTreePids(rootPid, profileDir, childrenByParent, cmdlineByPid);
+    const rssBytesByPid = new Map();
+    for (const pid of pids) {
+        try {
+            const status = readFileSync(`/proc/${pid}/status`, "utf8");
+            const match = /^VmRSS:\s+(\d+)\s+kB$/m.exec(status);
+            if (match) {
+                rssBytesByPid.set(pid, Number(match[1]) * 1024);
+            }
+        } catch {
+            // Process exited between stat and status read.
+        }
+    }
+    return summarizeTree(rootPid, pids, rssBytesByPid, cmdlineByPid);
+}
+
+function readPsProcessTreeRss(rootPid, profileDir) {
+    const text = execFileSync("ps", ["-axo", "pid=,ppid=,rss=,command="], {
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+    });
+    const childrenByParent = new Map();
+    const cmdlineByPid = new Map();
+    const rssBytesByPid = new Map();
+    for (const line of text.split("\n")) {
+        const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+        if (!match) continue;
+        const pid = Number(match[1]);
+        const ppid = Number(match[2]);
+        const rssKb = Number(match[3]);
+        const cmd = match[4];
+        let kids = childrenByParent.get(ppid);
+        if (!kids) {
+            kids = [];
+            childrenByParent.set(ppid, kids);
+        }
+        kids.push(pid);
+        cmdlineByPid.set(pid, cmd);
+        rssBytesByPid.set(pid, rssKb * 1024);
+    }
+    const pids = collectTreePids(rootPid, profileDir, childrenByParent, cmdlineByPid);
+    return summarizeTree(rootPid, pids, rssBytesByPid, cmdlineByPid);
+}
+
+function readChromeProcessTreeRss(rootPid, profileDir) {
+    if (process.platform === "linux") {
+        return readLinuxProcessTreeRss(rootPid, profileDir);
+    }
+    return readPsProcessTreeRss(rootPid, profileDir);
+}
+
+async function waitForTreeExit(rootPid, profileDir) {
+    const deadline = performance.now() + 6000;
+    const killAfter = performance.now() + 3000;
+    let signaled = false;
+    while (performance.now() < deadline) {
+        const snap = readChromeProcessTreeRss(rootPid, profileDir);
+        if (snap.count === 0) return;
+        if (!signaled && performance.now() >= killAfter) {
+            signaled = true;
+            for (const pid of snap.pids) {
+                try {
+                    process.kill(pid, "SIGKILL");
+                } catch {}
+            }
+        }
+        await pause(50);
+    }
+    const left = readChromeProcessTreeRss(rootPid, profileDir);
+    if (left.count > 0) {
+        throw new Error(`Chrome helper processes did not exit: ${left.pids.join(", ")}`);
+    }
+}
+
+async function distinctCanvasColors(cdp, shotName) {
     const { data } = await cdp.send("Page.captureScreenshot", {
         format: "png",
         clip: { x: 0, y: 0, width: WIDTH, height: HEIGHT, scale: 0.5 },
@@ -63,73 +224,129 @@ async function distinctCanvasColors(shotName) {
     })()`);
 }
 
-async function runStart(startName) {
-    const pageUrl = new URL(`index.html?backend=${SPEC.arg}&start=${startName}`, url).href;
-    const logStart = cdp.logs.length;
-    await cdp.send("Page.navigate", { url: pageUrl });
-    await cdp.until(`location.href === ${JSON.stringify(pageUrl)} && document.readyState === 'complete'`);
-    const rawJson = await cdp.evaluate(`(async () => {
-        const mod = await import('./pkg/effect_layers_bench.js');
-        await mod.default();
-        return await mod.run_effect_launch(
-            ${JSON.stringify(SPEC.arg)},
-            ${JSON.stringify(startName)},
-            ${LAYERS},
-            ${VARIANTS},
-            ${REST_FRAMES},
-            ${TIMEOUT_MS}
-        );
-    })()`);
-    const entry = JSON.parse(rawJson);
-    const colors = await distinctCanvasColors(`${SPEC.platform}-${startName}.png`);
-    entry.distinct_sample_colors = colors;
+async function runStart(startName, profileDir) {
+    const spawnMonoMs = performance.now();
+    const { cdp, close, pid } = await launchChrome(
+        [`--window-size=${WIDTH},${HEIGHT}`, ...GPU_FLAGS],
+        output,
+        { profileDir, logName: `chrome-${startName}.log` }
+    );
+    let peakTotalBytes = 0;
+    let peakGpuBytes = 0;
+    let peakProcessCount = 0;
+    const samplePeak = () => {
+        const snap = readChromeProcessTreeRss(pid, profileDir);
+        if (snap.totalBytes > peakTotalBytes) peakTotalBytes = snap.totalBytes;
+        if (snap.gpuBytes > peakGpuBytes) peakGpuBytes = snap.gpuBytes;
+        if (snap.count > peakProcessCount) peakProcessCount = snap.count;
+        return snap;
+    };
+    samplePeak();
+    const timer = setInterval(samplePeak, RSS_POLL_MS);
     try {
-        const { metrics } = await cdp.send("Performance.getMetrics");
-        const heap = metrics.find(m => m.name === "JSHeapUsedSize");
-        if (heap) {
-            entry.js_heap_used_bytes = Math.round(heap.value);
+        await cdp.send("Performance.enable");
+        const pageUrl = new URL(`index.html?backend=${SPEC.arg}&start=${startName}`, url).href;
+        const logStart = cdp.logs.length;
+        await cdp.send("Page.navigate", { url: pageUrl });
+        await cdp.until(`location.href === ${JSON.stringify(pageUrl)} && document.readyState === 'complete'`);
+        const beforeCallElapsedMs = Math.max(0, performance.now() - spawnMonoMs);
+        const rawJson = await cdp.evaluate(`(async () => {
+            const offsetMs = Math.max(0, ${beforeCallElapsedMs} - performance.now());
+            const mod = await import('./pkg/effect_layers_bench.js');
+            await mod.default();
+            return await mod.run_effect_launch(
+                ${JSON.stringify(SPEC.arg)},
+                ${JSON.stringify(startName)},
+                ${LAYERS},
+                ${VARIANTS},
+                ${REST_FRAMES},
+                ${SPAN_SECS},
+                offsetMs
+            );
+        })()`);
+        clearInterval(timer);
+        // Read resting memory across Chrome's full process tree while the GPU surface rests,
+        // before captureScreenshot allocates readback buffers.
+        const restingSnap = samplePeak();
+        const entry = JSON.parse(rawJson);
+        entry.pid = pid;
+        entry.resting_footprint_bytes = restingSnap.totalBytes;
+        entry.peak_footprint_bytes = Math.max(peakTotalBytes, restingSnap.totalBytes);
+        entry.footprint_source = "chrome_process_tree_rss";
+        entry.browser_process_count = restingSnap.count;
+        entry.browser_peak_process_count = Math.max(peakProcessCount, restingSnap.count);
+        entry.browser_rss_bytes = restingSnap.browserBytes;
+        entry.gpu_process_rss_bytes = restingSnap.gpuBytes;
+        entry.gpu_process_peak_rss_bytes = Math.max(peakGpuBytes, restingSnap.gpuBytes);
+        entry.renderer_rss_bytes = restingSnap.rendererBytes;
+        entry.other_process_rss_bytes = restingSnap.otherBytes;
+
+        const colors = await distinctCanvasColors(cdp, `${SPEC.platform}-${startName}.png`);
+        entry.distinct_sample_colors = colors;
+        try {
+            const { metrics } = await cdp.send("Performance.getMetrics");
+            const heap = metrics.find(m => m.name === "JSHeapUsedSize");
+            if (heap) {
+                entry.js_heap_used_bytes = Math.round(heap.value);
+            }
+        } catch {
+            // Performance.getMetrics is optional telemetry.
         }
-    } catch {
-        // Performance.getMetrics is optional telemetry.
+        const lines = cdp.logs.slice(logStart);
+        const errors = lines.filter(line => FAILURE.test(line));
+        if (entry.backend !== SPEC.expected) {
+            errors.push(`expected backend ${SPEC.expected}, got ${entry.backend}`);
+        }
+        if (colors < MIN_COLORS) {
+            errors.push(`canvas rendered only ${colors} distinct colors (min ${MIN_COLORS})`);
+        }
+        if (entry.resting_footprint_bytes <= 0 || entry.peak_footprint_bytes <= 0) {
+            errors.push("failed to read positive Chrome process-tree RSS");
+        }
+        if (entry.gpu_process_peak_rss_bytes <= 0) {
+            errors.push("Chrome GPU process RSS was missing from process-tree sample");
+        }
+        return { entry, errors };
+    } finally {
+        clearInterval(timer);
+        await close();
+        await waitForTreeExit(pid, profileDir);
     }
-    await cdp.send("Page.navigate", { url: "about:blank" });
-    await cdp.until("location.href === 'about:blank'");
-    const lines = cdp.logs.slice(logStart);
-    const errors = lines.filter(line => FAILURE.test(line));
-    if (entry.backend !== SPEC.expected) {
-        errors.push(`expected backend ${SPEC.expected}, got ${entry.backend}`);
-    }
-    if (colors < MIN_COLORS) {
-        errors.push(`canvas rendered only ${colors} distinct colors (min ${MIN_COLORS})`);
-    }
-    return { entry, errors };
 }
 
+const profileDir = mkdtempSync(join(tmpdir(), "effect-launch-chrome-"));
 let status = 1;
 try {
-    await cdp.send("Performance.enable");
-    const first = await runStart("first");
-    const second = await runStart("second");
+    const first = await runStart("first", profileDir);
+    const second = await runStart("second", profileDir);
+    const allErrors = [
+        ...first.errors.map(e => `first: ${e}`),
+        ...second.errors.map(e => `second: ${e}`),
+    ];
+    if (first.entry.pid === second.entry.pid) {
+        allErrors.push(`first and second shared browser pid ${first.entry.pid}`);
+    }
     const report = {
         platform: SPEC.platform,
         starts: { first: first.entry, second: second.entry },
     };
     writeFileSync(join(output, "report.json"), JSON.stringify(report, null, 2) + "\n");
-    const allErrors = [
-        ...first.errors.map(e => `first: ${e}`),
-        ...second.errors.map(e => `second: ${e}`),
-    ];
     if (allErrors.length > 0) {
         for (const err of allErrors) console.error(`FAIL (${SPEC.platform}): ${err}`);
     } else {
         console.log(
-            `ok   (${SPEC.platform}) first_passes=${JSON.stringify(first.entry.first_frame_passes)} ` +
-            `second_passes=${JSON.stringify(second.entry.first_frame_passes)} ` +
+            `ok   (${SPEC.platform}) pids=${first.entry.pid}/${second.entry.pid} ` +
+            `launch_ms=${first.entry.launch_duration_ms}/${second.entry.launch_duration_ms} ` +
+            `fps=${JSON.stringify(first.entry.fps_by_second)}/${JSON.stringify(second.entry.fps_by_second)} ` +
+            `rss_mib=${(first.entry.peak_footprint_bytes / 1048576).toFixed(1)}/` +
+            `${(second.entry.peak_footprint_bytes / 1048576).toFixed(1)} ` +
+            `gpu_rss_mib=${(first.entry.gpu_process_rss_bytes / 1048576).toFixed(1)}/` +
+            `${(second.entry.gpu_process_rss_bytes / 1048576).toFixed(1)} ` +
             `colors=${first.entry.distinct_sample_colors}/${second.entry.distinct_sample_colors}`
         );
         status = 0;
     }
 } finally {
-    await close();
+    rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 process.exit(status);

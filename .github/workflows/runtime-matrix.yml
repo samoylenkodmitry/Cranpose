@@ -67,13 +67,17 @@ jobs:
       - name: Chromium focus, accessibility and composition
         run: just robot-accessibility-web "$RUNNER_TEMP/site" "$RUNNER_TEMP/web-results/chromium"
 
+      - name: Build many-effect-layers launch wasm probe
+        if: ${{ !cancelled() }}
+        run: just build-effect-launch-web "$RUNNER_TEMP/effect-launch-site"
+
       - name: Many-effect-layers launch passes and footprint gate (WebGPU)
         if: ${{ !cancelled() }}
-        run: just effect-launch-web webgpu "$RUNNER_TEMP/web-results/effect-launch-webgpu"
+        run: just effect-launch-web webgpu "$RUNNER_TEMP/web-results/effect-launch-webgpu" "$RUNNER_TEMP/effect-launch-site"
 
       - name: Many-effect-layers launch passes and footprint gate (WebGL2)
         if: ${{ !cancelled() }}
-        run: just effect-launch-web webgl "$RUNNER_TEMP/web-results/effect-launch-webgl"
+        run: just effect-launch-web webgl "$RUNNER_TEMP/web-results/effect-launch-webgl" "$RUNNER_TEMP/effect-launch-site"
 
       - name: Firefox keyboard checks
         if: ${{ !cancelled() }}
@@ -281,8 +285,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           chmod 755 "$RUNNER_TEMP/apks/effect-layers-launch"
-          command -v just >/dev/null || cargo install just --locked
-          just effect-launch-android "$RUNNER_TEMP/apks/effect-layers-launch" emulator-5554 "$RUNNER_TEMP/android/effect-launch"
+          python3 scripts/perf/effect_launch_gate.py run-native --platform android-emu \
+            --binary "$RUNNER_TEMP/apks/effect-layers-launch" \
+            --android-serial emulator-5554 \
+            --output "$RUNNER_TEMP/android/effect-launch"
       - name: Keep the emulator report
         if: always()
         run: |
@@ -397,9 +403,11 @@ jobs:
       - name: Many-effect-layers launch passes and footprint gate (iOS simulator)
         if: ${{ !cancelled() }}
         run: |
-          command -v just >/dev/null || brew install just
           tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/ios-effect-launch.tar"
-          just effect-launch-ios-sim "$RUNNER_TEMP/effect-layers-launch" "$IOS_SIM_DEVICE" "$RUNNER_TEMP/ios/effect-launch"
+          python3 scripts/perf/effect_launch_gate.py run-native --platform ios-sim-metal \
+            --binary "$RUNNER_TEMP/effect-layers-launch" \
+            --sim-device "$IOS_SIM_DEVICE" \
+            --output "$RUNNER_TEMP/ios/effect-launch"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

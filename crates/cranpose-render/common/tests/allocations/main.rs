@@ -630,7 +630,11 @@ fn public_collect_hits_reuses_scratch_and_keeps_short_capture_paths_inline() {
         None,
     );
     let cold_allocs = cold_region.change().allocations;
-    assert_eq!((sink.hits, sink.max_path), (1, 1));
+    assert_eq!(
+        (sink.hits, sink.max_path),
+        (1, 1),
+        "single clickable box hit count and inline path depth"
+    );
     assert_eq!(cold_allocs, 0, "cold inline capture_path allocated");
 
     let deep = build_clickable_scene(10, ClipMode::Clipped);
@@ -643,7 +647,11 @@ fn public_collect_hits_reuses_scratch_and_keeps_short_capture_paths_inline() {
         collect_hits_from_graph(deep_root, ProjectiveTransform::identity(), &mut sink, None);
     }
     let warm_allocs = warm_region.change().allocations;
-    assert_eq!((sink.hits, sink.max_path), (200, 10));
+    assert_eq!(
+        (sink.hits, sink.max_path),
+        (200, 10),
+        "20 deep walks hit count and spilled path depth"
+    );
     assert_eq!(warm_allocs, 0, "repeated collect_hits_from_graph allocated");
 }
 

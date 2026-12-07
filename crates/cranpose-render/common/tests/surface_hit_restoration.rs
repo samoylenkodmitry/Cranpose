@@ -67,7 +67,7 @@ fn assert_target_press_near(
     let Some(&(name, local)) = hits.first() else {
         panic!("expected press on {expected_name}, hit nothing");
     };
-    assert_eq!(name, expected_name);
+    assert_eq!(name, expected_name, "expected press on {expected_name}");
     assert!(
         (local.x - expected_local.x).abs() < 0.5 && (local.y - expected_local.y).abs() < 0.5,
         "expected {expected_name} at {expected_local:?}, got {local:?}"
@@ -289,14 +289,18 @@ fn assert_chain_paths(
         sink,
         None,
     );
-    assert_eq!(sink.paths.len(), chain.len() + 1);
+    assert_eq!(
+        sink.paths.len(),
+        chain.len() + 1,
+        "expected wall plus all nested chain hits"
+    );
     let (wall_id, wall_path) = &sink.paths[0];
-    assert_eq!(wall_path, &[*wall_id]);
+    assert_eq!(wall_path, &[*wall_id], "wall path should hold only wall id");
     for (depth, (node_id, path)) in sink.paths[1..].iter().enumerate() {
         let mut expected: Vec<NodeId> = chain[..=depth].iter().copied().rev().collect();
         expected.push(*wall_id);
-        assert_eq!(*node_id, chain[depth]);
-        assert_eq!(*path, expected);
+        assert_eq!(*node_id, chain[depth], "chain hit node id at depth {depth}");
+        assert_eq!(*path, expected, "chain capture path at depth {depth}");
     }
 }
 

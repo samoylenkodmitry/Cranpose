@@ -459,7 +459,7 @@ impl<'w> Walk<'w> {
                 self.scrollable_depth -= 1;
             }
             if ancestor.pointer_input {
-                let _ = self.buf.pointer_input_ancestors.pop();
+                let _: Option<NodeId> = self.buf.pointer_input_ancestors.pop();
             }
         }
 

@@ -41,9 +41,9 @@ impl HitGraphSink for TestSink {
     }
 }
 
-fn handlers(modifier: Modifier) -> Rc<ModifierNodeSlices> {
+fn handlers(modifier: &Modifier) -> Rc<ModifierNodeSlices> {
     let app_context = cranpose_ui::AppContext::new();
-    Rc::new(app_context.enter(|| collect_slices_from_modifier(&modifier)))
+    Rc::new(app_context.enter(|| collect_slices_from_modifier(modifier)))
 }
 
 fn clickable() -> Modifier {
@@ -52,7 +52,7 @@ fn clickable() -> Modifier {
 
 fn capture_pointer(layer: &mut LayerNode) {
     layer.hit_test.as_mut().expect("hit test").handlers =
-        handlers(clickable().pointer_input((), |_scope| async {}));
+        handlers(&clickable().pointer_input((), |_scope| async {}));
 }
 
 fn hits_of(layer: &LayerNode) -> Vec<RecordedHit> {
@@ -74,7 +74,7 @@ fn test_layer(node_id: NodeId, transform_to_parent: ProjectiveTransform) -> Laye
         transform_to_parent,
         clip_to_bounds: true,
         hit_test: Some(HitTestNode {
-            handlers: handlers(clickable()),
+            handlers: handlers(&clickable()),
         }),
         ..Default::default()
     }
