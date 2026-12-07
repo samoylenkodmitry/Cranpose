@@ -1,38 +1,35 @@
 #!/usr/bin/env python3
-"""Bounded endpoint, listener, start and version verification for sccache."""
+"""Bounded sccache client pinning, versioned endpoint setup and step draining."""
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 
-DEFAULT_PORT = 4226
 PORT_BASE = 4300
 PORT_SPAN = 10000
 MAX_UNIX_PATH_BYTES = 100
-POLL_INTERVAL_SECS = 0.05
+POLL_SECS = 0.05
 CONNECT_CAP_SECS = 0.5
+COMPILERS = ("rustc", "rustc.exe", "clippy-driver", "clippy-driver.exe", "rustdoc", "rustdoc.exe")
 
 
-def is_windows_platform() -> bool:
-    if os.name == "nt":
-        return True
-    if os.environ.get("OS") == "Windows_NT":
+def is_windows() -> bool:
+    if os.name == "nt" or os.environ.get("OS") == "Windows_NT":
         return True
     uname = getattr(os, "uname", None)
-    if uname is not None:
-        sysname = uname().sysname.upper()
-        if sysname.startswith(("MINGW", "MSYS", "CYGWIN")):
-            return True
-    return False
+    return uname is not None and uname().sysname.upper().startswith(("MINGW", "MSYS", "CYGWIN"))
 
 
 def sanitize_version(version: str) -> str:
@@ -45,14 +42,11 @@ def clean_field(value: object) -> str:
     return value.replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
 
 
-def kill_process_group(proc: subprocess.Popen) -> None:
+def kill_group(proc: subprocess.Popen) -> None:
     if proc.poll() is not None:
         return
     try:
-        if os.name != "nt":
-            os.killpg(proc.pid, signal.SIGKILL)
-        else:
-            proc.kill()
+        os.killpg(proc.pid, signal.SIGKILL) if os.name != "nt" else proc.kill()
     except OSError:
         try:
             proc.kill()
@@ -64,115 +58,85 @@ def kill_process_group(proc: subprocess.Popen) -> None:
         pass
 
 
-def run_bounded(cmd: list[str], env: dict[str, str], timeout: float) -> tuple[int, str, str, bool]:
+def run_bounded(cmd: list[str], env: dict[str, str], timeout: float) -> tuple[int, str, bool]:
     if timeout <= 0:
-        return 1, "", "", True
-    popen_kwargs: dict[str, object] = {
+        return 124, "", True
+    kw: dict[str, object] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
-        "stderr": subprocess.PIPE,
+        "stderr": subprocess.DEVNULL,
         "env": env,
         "close_fds": True,
     }
     if os.name != "nt":
-        popen_kwargs["start_new_session"] = True
+        kw["start_new_session"] = True
     try:
-        proc = subprocess.Popen(cmd, **popen_kwargs)
-    except OSError as exc:
-        return 127, "", str(exc), False
+        proc = subprocess.Popen(cmd, **kw)
+    except OSError:
+        return 127, "", False
     try:
-        out_b, err_b = proc.communicate(timeout=timeout)
+        out_b, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        kill_process_group(proc)
-        return 124, "", "", True
-    return (
-        proc.returncode,
-        out_b.decode("utf-8", errors="replace"),
-        err_b.decode("utf-8", errors="replace"),
-        False,
-    )
+        kill_group(proc)
+        return 124, "", True
+    return proc.returncode, out_b.decode("utf-8", errors="replace"), False
 
 
-def ensure_private_socket_dir(sock_dir: str) -> bool:
-    if os.path.islink(sock_dir):
-        sys.stderr.write(f"sccache: refusing symlink socket dir {sock_dir}\n")
+def ensure_owned_dir(path: str, mode: int) -> bool:
+    if os.path.islink(path):
+        sys.stderr.write(f"sccache: refusing symlink directory {path}\n")
         return False
-    if not os.path.exists(sock_dir):
-        try:
-            os.makedirs(sock_dir, mode=0o700, exist_ok=True)
-        except OSError as exc:
-            sys.stderr.write(f"sccache: failed to create socket dir {sock_dir}: {exc}\n")
-            return False
     try:
-        st = os.lstat(sock_dir)
+        os.makedirs(path, mode=mode, exist_ok=True)
+        st = os.lstat(path)
     except OSError as exc:
-        sys.stderr.write(f"sccache: failed to stat socket dir {sock_dir}: {exc}\n")
+        sys.stderr.write(f"sccache: failed to prepare {path}: {exc}\n")
         return False
     if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
-        sys.stderr.write(f"sccache: socket dir {sock_dir} is not a real directory\n")
         return False
     if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
-        sys.stderr.write(f"sccache: socket dir {sock_dir} is not owned by current user\n")
+        sys.stderr.write(f"sccache: directory {path} is not owned by current user\n")
         return False
-    if stat.S_IMODE(st.st_mode) & 0o077:
+    if os.name != "nt" and mode == 0o700 and (stat.S_IMODE(st.st_mode) & 0o077):
         try:
-            os.chmod(sock_dir, 0o700)
-        except OSError as exc:
-            sys.stderr.write(f"sccache: failed to tighten permissions on {sock_dir}: {exc}\n")
+            os.chmod(path, 0o700)
+        except OSError:
             return False
     return True
 
 
-def derive_default_endpoint(version: str) -> tuple[str, str] | None:
+def derive_endpoint(version: str, real_home: str) -> tuple[str, str, tuple[str, str | int]] | None:
     safe_ver = sanitize_version(version)
     if not safe_ver:
         return None
-    if is_windows_platform():
-        user = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
-        digest = zlib.crc32(f"{user}:{safe_ver}".encode("utf-8"))
-        return "SCCACHE_SERVER_PORT", str(PORT_BASE + (digest % PORT_SPAN))
+    isolated = os.environ.get("CRANPOSE_SCCACHE_HOME", "")
+    if is_windows():
+        scope = real_home if isolated else (os.environ.get("USERNAME") or os.environ.get("USER") or "user")
+        port = PORT_BASE + (zlib.crc32(f"{scope}:{safe_ver}".encode("utf-8")) % PORT_SPAN)
+        return "SCCACHE_SERVER_PORT", str(port), ("tcp", port)
     uid = os.geteuid() if hasattr(os, "geteuid") else 0
-    sock_dir = os.environ.get("CRANPOSE_SCCACHE_SOCKET_DIR") or f"/tmp/cranpose-sccache-{uid}"
-    if not ensure_private_socket_dir(sock_dir):
+    suffix = f"-{zlib.crc32(real_home.encode('utf-8')):08x}" if isolated else ""
+    sock_dir = f"/tmp/cranpose-sccache-{uid}{suffix}"
+    if not ensure_owned_dir(sock_dir, 0o700):
         return None
     sock_path = os.path.join(sock_dir, f"{safe_ver}.sock")
     if len(sock_path.encode("utf-8")) > MAX_UNIX_PATH_BYTES:
-        sys.stderr.write(
-            f"sccache: socket path exceeds {MAX_UNIX_PATH_BYTES} bytes: {sock_path}\n"
-        )
+        sys.stderr.write(f"sccache: socket path too long: {sock_path}\n")
         return None
-    return "SCCACHE_SERVER_UDS", sock_path
-
-
-def resolve_endpoint(env: dict[str, str]) -> tuple[str, str | int] | None:
-    uds = env.get("SCCACHE_SERVER_UDS", "")
-    if uds:
-        return ("unix", uds)
-    port_raw = env.get("SCCACHE_SERVER_PORT", "")
-    if port_raw:
-        try:
-            port = int(port_raw)
-        except ValueError:
-            sys.stderr.write(f"sccache: invalid SCCACHE_SERVER_PORT={port_raw!r}\n")
-            return None
-        if not (1 <= port <= 65535):
-            sys.stderr.write(f"sccache: out-of-range SCCACHE_SERVER_PORT={port}\n")
-            return None
-        return ("tcp", port)
-    return ("tcp", DEFAULT_PORT)
+    return "SCCACHE_SERVER_UDS", sock_path, ("unix", sock_path)
 
 
 def listener_alive(endpoint: tuple[str, str | int], timeout: float) -> bool:
     if timeout <= 0:
         return False
     kind, target = endpoint
-    bounded = min(timeout, CONNECT_CAP_SECS)
+    cap = min(timeout, CONNECT_CAP_SECS)
     if kind == "unix":
         if not hasattr(socket, "AF_UNIX"):
             return False
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            sock.settimeout(bounded)
+            sock.settimeout(cap)
             sock.connect(str(target))
             return True
         except OSError:
@@ -180,56 +144,102 @@ def listener_alive(endpoint: tuple[str, str | int], timeout: float) -> bool:
         finally:
             sock.close()
     try:
-        conn = socket.create_connection(("127.0.0.1", int(target)), timeout=bounded)
+        conn = socket.create_connection(("127.0.0.1", int(target)), timeout=cap)
     except OSError:
         return False
     conn.close()
     return True
 
 
-def read_client_version(bin_path: str, env: dict[str, str], deadline: float) -> tuple[str | None, bool]:
-    remaining = deadline - time.monotonic()
-    rc, stdout, _, timed_out = run_bounded([bin_path, "--version"], env, remaining)
-    if timed_out:
-        return None, True
-    if rc != 0:
-        return None, False
-    first_line = stdout.splitlines()[0] if stdout.splitlines() else ""
-    parts = first_line.split()
+def read_version(bin_path: str, env: dict[str, str], deadline: float) -> tuple[str | None, bool]:
+    rc, stdout, timed_out = run_bounded([bin_path, "--version"], env, deadline - time.monotonic())
+    if timed_out or rc != 0:
+        return None, timed_out
+    lines = stdout.splitlines()
+    parts = lines[0].split() if lines else []
     if len(parts) >= 2 and parts[0] == "sccache":
         ver = clean_field(parts[1])
-        return (ver if ver else None), False
+        return (ver or None), False
     return None, False
 
 
-def daemon_env(base_env: dict[str, str]) -> dict[str, str]:
-    env = dict(base_env)
-    env.pop("RUNNER_TRACKING_ID", None)
+def pin_immutable_client(src_bin: str, version: str, real_home: str) -> str | None:
+    safe_ver = sanitize_version(version)
+    ext = ".exe" if src_bin.lower().endswith(".exe") else ""
+    # Put the version in the directory, keeping basename `sccache`: real sccache
+    # treats any other argv[0] basename as a masqueraded compiler and recurses.
+    clients_dir = os.path.join(real_home, ".cache", "cranpose", "sccache-clients", safe_ver)
+    if not ensure_owned_dir(clients_dir, 0o700):
+        return None
+    dest = os.path.join(clients_dir, f"sccache{ext}")
+    if os.path.islink(dest):
+        sys.stderr.write(f"sccache: refusing symlink pinned client {dest}\n")
+        return None
+    if not os.path.exists(dest):
+        fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=clients_dir)
+        try:
+            with os.fdopen(fd, "wb") as dst_fh, open(src_bin, "rb") as src_fh:
+                shutil.copyfileobj(src_fh, dst_fh)
+            os.chmod(tmp, 0o755 if os.name == "nt" else 0o555)
+            try:
+                os.link(tmp, dest) if os.name != "nt" else os.rename(tmp, dest)
+            except FileExistsError:
+                pass
+            except OSError as exc:
+                if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP):
+                    raise
+                if not os.path.lexists(dest):
+                    os.rename(tmp, dest)
+        except OSError as exc:
+            sys.stderr.write(f"sccache: failed to copy client to {dest}: {exc}\n")
+            return None
+        finally:
+            if os.path.lexists(tmp):
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+    try:
+        st = os.lstat(dest)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or not os.access(dest, os.X_OK):
+        return None
+    return dest
+
+
+def clean_env_for_endpoint(var: str, val: str) -> dict[str, str]:
+    env = dict(os.environ)
+    env.pop("SCCACHE_SERVER_UDS", None)
+    env.pop("SCCACHE_SERVER_PORT", None)
     env.pop("SCCACHE_IGNORE_SERVER_IO_ERROR", None)
+    env[var] = val
     return env
 
 
-def start_daemon_bounded(bin_path: str, env: dict[str, str], deadline: float) -> bool:
+def start_daemon(bin_path: str, env: dict[str, str], deadline: float) -> bool:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return False
-    popen_kwargs: dict[str, object] = {
+    denv = dict(env)
+    denv.pop("RUNNER_TRACKING_ID", None)
+    kw: dict[str, object] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
-        "env": daemon_env(env),
+        "env": denv,
         "close_fds": True,
     }
     if os.name != "nt":
-        popen_kwargs["start_new_session"] = True
+        kw["start_new_session"] = True
     try:
-        proc = subprocess.Popen([bin_path, "--start-server"], **popen_kwargs)
+        proc = subprocess.Popen([bin_path, "--start-server"], **kw)
     except OSError:
         return True
     try:
         proc.wait(timeout=remaining)
     except subprocess.TimeoutExpired:
-        kill_process_group(proc)
+        kill_group(proc)
         return False
     return True
 
@@ -237,15 +247,8 @@ def start_daemon_bounded(bin_path: str, env: dict[str, str], deadline: float) ->
 def query_stats(
     bin_path: str, env: dict[str, str], endpoint: tuple[str, str | int], deadline: float
 ) -> tuple[str, str, str]:
-    """Returns (status, server_version, cache_location).
-
-    status is one of: 'ok', 'retry', 'timeout', 'empty_version', 'bad_json'.
-    """
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        return "timeout", "", ""
-    rc, stdout, _, timed_out = run_bounded(
-        [bin_path, "--show-stats", "--stats-format=json"], env, remaining
+    rc, stdout, timed_out = run_bounded(
+        [bin_path, "--show-stats", "--stats-format=json"], env, deadline - time.monotonic()
     )
     if timed_out:
         return "timeout", "", ""
@@ -254,136 +257,285 @@ def query_stats(
     try:
         data = json.loads(stdout)
     except json.JSONDecodeError:
-        return "bad_json", "", ""
+        return "retry", "", ""
     if not isinstance(data, dict):
-        return "bad_json", "", ""
-    # Real sccache exits 0 with synthetic empty stats when no daemon answers.
-    # Re-verify the listener right after stats return so a crash mid-query
-    # cannot slip synthetic client-version JSON past the match check.
-    post_remaining = deadline - time.monotonic()
-    if post_remaining <= 0:
-        return "timeout", "", ""
-    if not listener_alive(endpoint, post_remaining):
+        return "retry", "", ""
+    # Real sccache exits 0 with synthetic empty stats when no daemon listens.
+    if not listener_alive(endpoint, deadline - time.monotonic()):
         return "retry", "", ""
     ver = clean_field(data.get("version"))
     loc = clean_field(data.get("cache_location"))
-    if not ver:
-        return "empty_version", "", loc
-    return "ok", ver, loc
+    return ("ok", ver, loc) if ver else ("empty", "", loc)
 
 
-def cmd_ensure(bin_path: str, wait_raw: str) -> int:
+def parse_wait(raw: str) -> float | None:
     try:
-        wait_secs = float(wait_raw)
+        val = float(raw)
     except ValueError:
-        sys.stderr.write(f"sccache: invalid wait deadline {wait_raw!r}\n")
-        return 1
-    if wait_secs <= 0:
-        sys.stderr.write(f"sccache: wait deadline must be positive (got {wait_raw!r})\n")
-        return 1
+        return None
+    return val if val > 0 else None
 
+
+def cmd_ensure(src_bin: str, real_home: str, wait_raw: str, allow_start: bool) -> int:
+    wait_secs = parse_wait(wait_raw)
+    if wait_secs is None:
+        sys.stderr.write(f"sccache: invalid deadline {wait_raw!r}\n")
+        return 1
     deadline = time.monotonic() + wait_secs
-    env = dict(os.environ)
-    env.pop("SCCACHE_IGNORE_SERVER_IO_ERROR", None)
+    base_env = dict(os.environ)
+    base_env.pop("SCCACHE_IGNORE_SERVER_IO_ERROR", None)
 
-    client_ver, timed_out = read_client_version(bin_path, env, deadline)
-    if timed_out:
-        sys.stderr.write(f"sccache: --version timed out after {wait_raw}s\n")
-        return 1
-    if not client_ver:
-        sys.stderr.write(f"sccache: could not read client version from {bin_path}\n")
+    client_ver, timed_out = read_version(src_bin, base_env, deadline)
+    if timed_out or not client_ver:
         return 1
 
-    defaulted_var = ""
-    defaulted_val = ""
-    if not env.get("SCCACHE_SERVER_UDS") and not env.get("SCCACHE_SERVER_PORT"):
-        derived = derive_default_endpoint(client_ver)
-        if derived is None:
+    pinned = src_bin
+    if allow_start:
+        pinned = pin_immutable_client(src_bin, client_ver, real_home) or ""
+        if not pinned:
             return 1
-        defaulted_var, defaulted_val = derived
-        env[defaulted_var] = defaulted_val
+        if os.path.realpath(pinned) != os.path.realpath(src_bin):
+            pinned_ver, p_to = read_version(pinned, base_env, deadline)
+            if p_to or pinned_ver != client_ver:
+                sys.stderr.write(f"sccache: pinned copy {pinned} version mismatch\n")
+                return 1
 
-    endpoint = resolve_endpoint(env)
-    if endpoint is None:
+    derived = derive_endpoint(client_ver, real_home)
+    if derived is None:
         return 1
+    ep_var, ep_val, endpoint = derived
+    env = clean_env_for_endpoint(ep_var, ep_val)
 
-    started = False
-    last_reason = "no live sccache daemon on endpoint"
+    started = not allow_start
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            sys.stderr.write(
-                f"sccache: {last_reason} within {wait_raw}s\n"
-            )
             return 1
         if not listener_alive(endpoint, remaining):
             if not started:
                 started = True
-                if not start_daemon_bounded(bin_path, env, deadline):
-                    sys.stderr.write(
-                        f"sccache: --start-server timed out after {wait_raw}s\n"
-                    )
+                if not start_daemon(pinned, env, deadline):
                     return 1
                 continue
-            sleep_for = min(POLL_INTERVAL_SECS, deadline - time.monotonic())
-            if sleep_for > 0:
-                time.sleep(sleep_for)
+            if not allow_start:
+                return 1
+            time.sleep(min(POLL_SECS, max(0.0, deadline - time.monotonic())))
             continue
 
-        status, server_ver, cache_loc = query_stats(bin_path, env, endpoint, deadline)
-        if status == "timeout":
-            sys.stderr.write(f"sccache: --show-stats timed out after {wait_raw}s\n")
-            return 1
-        if status == "empty_version":
-            sys.stderr.write("sccache: server answered without a version field\n")
+        status, server_ver, cache_loc = query_stats(pinned, env, endpoint, deadline)
+        if status in ("timeout", "empty"):
             return 1
         if status == "ok":
             if server_ver != client_ver:
                 sys.stderr.write(
-                    f"sccache: running server is {server_ver}, client {bin_path} is {client_ver}\n"
+                    f"sccache: daemon version {server_ver} differs from client {client_ver}\n"
                 )
                 return 2
-            sys.stdout.write(
-                f"{client_ver}\n{server_ver}\n{defaulted_var}\n{defaulted_val}\n{cache_loc}\n"
-            )
+            if allow_start:
+                sys.stdout.write(f"{pinned}\n{client_ver}\n{ep_var}\n{ep_val}\n{cache_loc}\n")
             return 0
-        last_reason = "server stats probe did not succeed"
-        sleep_for = min(POLL_INTERVAL_SECS, deadline - time.monotonic())
-        if sleep_for > 0:
-            time.sleep(sleep_for)
+        if not allow_start:
+            return 1
+        time.sleep(min(POLL_SECS, max(0.0, deadline - time.monotonic())))
 
 
-def cmd_respawn(bin_path: str) -> int:
-    env = dict(os.environ)
-    endpoint = resolve_endpoint(env)
-    if endpoint is None:
-        return 0
-    if listener_alive(endpoint, 0.2):
-        return 0
-    popen_kwargs: dict[str, object] = {
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
-        "env": daemon_env(env),
-        "close_fds": True,
-    }
-    if os.name != "nt":
-        popen_kwargs["start_new_session"] = True
+def _scope_variants(scope_dir: str) -> list[str]:
+    if not scope_dir or scope_dir in ("/", "\\"):
+        return []
+    cleaned = scope_dir.rstrip("/\\")
+    return sorted({cleaned, os.path.abspath(cleaned), os.path.realpath(cleaned)})
+
+
+def _is_compiler_in_scope(args_line: str, scopes: list[str]) -> bool:
+    if not scopes or not any(name in args_line for name in COMPILERS):
+        return False
+    for scope in scopes:
+        esc = re.escape(scope)
+        if re.search(rf"(?:^|\s)(?:--out-dir(?:=|\s+)|-o(?:=|\s+)?){esc}(?:[/\\]|\s|$)", args_line):
+            return True
+    return False
+
+
+def _ancestors_from_map(my_pid: int, ppid_map: dict[int, int]) -> set[int]:
+    out = {my_pid}
+    cur = my_pid
+    for _ in range(128):
+        parent = ppid_map.get(cur, 0)
+        if parent <= 1 or parent in out:
+            break
+        out.add(parent)
+        cur = parent
+    return out
+
+
+def scan_step_linux(step_id: str, scopes: list[str]) -> list[int] | None:
+    my_uid = os.geteuid()
+    needle = f"CRANPOSE_SCCACHE_STEP_ID={step_id}".encode("utf-8")
     try:
-        subprocess.Popen([bin_path, "--start-server"], **popen_kwargs)
+        entries = os.listdir("/proc")
     except OSError:
-        pass
-    return 0
+        return None
+    ppid_map: dict[int, int] = {}
+    alive_pids: list[int] = []
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != my_uid:
+                continue
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as sfh:
+                stat_txt = sfh.read()
+        except OSError:
+            continue
+        rp = stat_txt.rfind(")")
+        fields = stat_txt[rp + 2 :].split() if rp >= 0 else []
+        if len(fields) < 2 or fields[0] in ("Z", "X"):
+            continue
+        ppid_map[pid] = int(fields[1])
+        alive_pids.append(pid)
+
+    excluded = _ancestors_from_map(os.getpid(), ppid_map)
+    hits: list[int] = []
+    for pid in alive_pids:
+        if pid in excluded:
+            continue
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as efh:
+                env_raw = efh.read()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except PermissionError:
+            try:
+                with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as cfh:
+                    comm = cfh.read().strip()
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except OSError:
+                return None
+            if comm in COMPILERS:
+                return None
+            continue
+        except OSError:
+            return None
+        if needle in env_raw.split(b"\x00"):
+            hits.append(pid)
+            continue
+        if scopes:
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as cmd_fh:
+                    cmd_raw = cmd_fh.read()
+            except OSError:
+                continue
+            cmd_line = cmd_raw.replace(b"\x00", b" ").decode("utf-8", errors="replace")
+            if _is_compiler_in_scope(cmd_line, scopes):
+                hits.append(pid)
+    return hits
+
+
+def scan_step_ps(step_id: str, scopes: list[str], timeout: float) -> list[int] | None:
+    if timeout <= 0:
+        return None
+    try:
+        proc = subprocess.run(
+            ["ps", "-U", str(os.geteuid()), "-Eww", "-o", "pid=,ppid=,state=,command="],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=min(timeout, 5.0),
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    rows: list[tuple[int, str, str]] = []
+    ppid_map: dict[int, int] = {}
+    for line in proc.stdout.splitlines():
+        m = re.match(r"^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$", line)
+        if not m:
+            continue
+        pid, ppid, state, cmd = int(m.group(1)), int(m.group(2)), m.group(3), m.group(4)
+        ppid_map[pid] = ppid
+        rows.append((pid, state, cmd))
+    excluded = _ancestors_from_map(os.getpid(), ppid_map)
+    token_re = re.compile(rf"(?:^|\s)CRANPOSE_SCCACHE_STEP_ID={re.escape(step_id)}(?:\s|$)")
+    hits: list[int] = []
+    for pid, state, cmd in rows:
+        if pid in excluded or state.startswith(("Z", "X")):
+            continue
+        if token_re.search(cmd) or _is_compiler_in_scope(cmd, scopes):
+            hits.append(pid)
+    return hits
+
+
+def scan_step_windows(scopes: list[str], timeout: float) -> list[int] | None:
+    if timeout <= 0 or not scopes:
+        return None
+    ps_cmd = (
+        "Get-CimInstance Win32_Process | "
+        "Where-Object { $_.Name -in @('rustc.exe','clippy-driver.exe','rustdoc.exe') } | "
+        "ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=min(timeout, 5.0),
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    low_scopes = [s.lower() for s in scopes]
+    hits: list[int] = []
+    for line in proc.stdout.splitlines():
+        if "\t" not in line:
+            continue
+        pid_s, cmd = line.split("\t", 1)
+        if pid_s.isdigit() and any(s in cmd.lower() for s in low_scopes):
+            hits.append(int(pid_s))
+    return hits
+
+
+def cmd_wait_compilers(step_id: str, scope_dir: str, wait_raw: str) -> int:
+    wait_secs = parse_wait(wait_raw)
+    if wait_secs is None:
+        return 1
+    deadline = time.monotonic() + wait_secs
+    scopes = _scope_variants(scope_dir)
+    while True:
+        remaining = deadline - time.monotonic()
+        if os.name == "nt":
+            pids = scan_step_windows(scopes, remaining)
+        elif os.path.isdir("/proc"):
+            pids = scan_step_linux(step_id, scopes)
+        else:
+            pids = scan_step_ps(step_id, scopes, remaining)
+        if pids is None:
+            sys.stderr.write("sccache: process scan failed; refusing unwrapped rerun\n")
+            return 1
+        if not pids:
+            return 0
+        if time.monotonic() >= deadline:
+            sys.stderr.write(
+                f"sccache: compilers still running after {wait_raw}s ({pids}); refusing rerun\n"
+            )
+            return 1
+        time.sleep(min(POLL_SECS, max(0.0, deadline - time.monotonic())))
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) == 4 and argv[1] == "ensure":
-        return cmd_ensure(argv[2], argv[3])
-    if len(argv) == 3 and argv[1] == "respawn":
-        return cmd_respawn(argv[2])
-    sys.stderr.write(
-        "usage: sccache_probe.py ensure <sccache_bin> <wait_secs> | respawn <sccache_bin>\n"
-    )
+    if len(argv) == 5 and argv[1] == "ensure":
+        return cmd_ensure(argv[2], argv[3], argv[4], allow_start=True)
+    if len(argv) == 5 and argv[1] == "alive":
+        return cmd_ensure(argv[2], argv[3], argv[4], allow_start=False)
+    if len(argv) == 5 and argv[1] == "wait-compilers":
+        return cmd_wait_compilers(argv[2], argv[3], argv[4])
+    sys.stderr.write("usage: sccache_probe.py <ensure|alive|wait-compilers> ...\n")
     return 2
 
 

@@ -22,4 +22,4 @@ if [ -n "${CARGO_BUILD_JOBS:-}" ]; then
     echo "Using local cargo build jobs: $CARGO_BUILD_JOBS" >&2
 fi
 
-exec cargo "$@"
+run_with_sccache_recovery cargo "$@"

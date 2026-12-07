@@ -138,10 +138,12 @@ fi
 if [[ -n "${CRANPOSE_HOST_WORK_BUDGET_SECS:-}" ]]; then
   work_budget_file="${CRANPOSE_HOST_WORK_BUDGET_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP%/}/cranpose-host-work-secs}}"
   CRANPOSE_HOST_LOCK_HELD="$mode" CRANPOSE_HOST_LOCK_HELD_FILE="$HOST_CAPACITY_LOCK_FILE" \
+    run_with_sccache_recovery \
     python3 "$SCRIPT_DIR/work_timeout.py" \
     "$CRANPOSE_HOST_WORK_BUDGET_SECS" "$work_budget_file" \
     -- "$@" 7>&- 8>&- 9>&-
 else
   CRANPOSE_HOST_LOCK_HELD="$mode" CRANPOSE_HOST_LOCK_HELD_FILE="$HOST_CAPACITY_LOCK_FILE" \
+    run_with_sccache_recovery \
     "$@" 7>&- 8>&- 9>&-
 fi
