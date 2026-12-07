@@ -900,7 +900,7 @@ impl<T: Clone + 'static> MutableStateInner<T> {
         Self {
             state: SnapshotMutableState::new_in_rc(value, policy),
             watchers: StateWatchers {
-                scopes: RefCell::new(HashMap::default()),
+                scopes: RefCell::default(),
                 runtime,
                 state_id: Cell::new(None),
             },

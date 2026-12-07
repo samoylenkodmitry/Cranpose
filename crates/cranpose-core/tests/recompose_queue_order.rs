@@ -116,8 +116,59 @@ fn a_state_that_many_scopes_read_invalidates_each_on_every_change() {
         composition
             .process_invalid_scopes()
             .expect("the readers recompose");
-        let mut read = log.borrow().clone();
-        read.sort_unstable();
-        assert_eq!(read, (0..READERS).collect::<Vec<_>>(), "change {change}");
+        assert_eq!(
+            *log.borrow(),
+            (0..READERS).collect::<Vec<_>>(),
+            "change {change}"
+        );
+    }
+}
+
+#[test]
+fn indexed_state_watchers_recompose_in_registration_order_after_churn() {
+    const INITIAL: usize = 36;
+    const EXTRA: usize = 6;
+    let mut composition = Composition::new(MemoryApplier::new());
+    let log: Log = Rc::new(RefCell::new(Vec::new()));
+    let shared = Rc::new(RefCell::new(None));
+    let active: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new((0..INITIAL).collect()));
+    let key = location_key(file!(), line!(), column!());
+    let mut content = {
+        let (log, shared, active) = (Rc::clone(&log), Rc::clone(&shared), Rc::clone(&active));
+        move || {
+            let state = rememberMutableStateOf(|| 0u32);
+            shared.replace(Some(state));
+            let mut ballast = Vec::new();
+            for &index in active.borrow().iter() {
+                ballast.push(vec![index; (index % 7) + 1]);
+                cranpose_core::with_key(&index, || Reader(index, state, Rc::clone(&log)));
+            }
+            drop(ballast);
+        }
+    };
+    composition.render(key, &mut content).expect("first render");
+    let state = shared.borrow().expect("the shared state");
+
+    log.borrow_mut().clear();
+    state.set(1);
+    composition
+        .process_invalid_scopes()
+        .expect("initial readers recompose");
+    assert_eq!(*log.borrow(), (0..INITIAL).collect::<Vec<_>>());
+
+    // Drop every third reader and register latecomers; surviving readers keep
+    // their original registration order ahead of the new readers.
+    let mut next: Vec<usize> = (0..INITIAL).filter(|index| index % 3 != 0).collect();
+    next.extend(INITIAL..INITIAL + EXTRA);
+    *active.borrow_mut() = next.clone();
+    composition.render(key, &mut content).expect("churn render");
+
+    for change in 2..4 {
+        log.borrow_mut().clear();
+        state.set(change);
+        composition
+            .process_invalid_scopes()
+            .expect("remaining readers recompose");
+        assert_eq!(*log.borrow(), next, "change {change}");
     }
 }

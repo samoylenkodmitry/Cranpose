@@ -125,3 +125,46 @@ fn a_node_that_is_not_interactive_has_no_touch_box() {
         "nothing that cannot receive pointer input carries a touch box"
     );
 }
+
+#[cranpose_macros::composable]
+fn NestedClickable(depth: usize, remaining: usize) {
+    let modifier = Modifier::empty()
+        .size(Size::new(120.0, 120.0))
+        .clickable(|_| {})
+        .semantics(move |config| {
+            config.content_description = Some(format!("level {}", depth - remaining));
+        });
+    cranpose_ui::widgets::Box(modifier, BoxSpec::default(), move || {
+        if remaining > 1 {
+            NestedClickable(depth, remaining - 1);
+        }
+    });
+}
+
+#[test]
+fn repeated_placed_semantics_collection_preserves_touch_bounds_across_depths() {
+    let mut rule = ComposeTestRule::new();
+    rule.set_content(|| {
+        NestedClickable(10, 10);
+    })
+    .expect("deep clickable tree renders");
+    let first = rule
+        .placed_semantics(Size::new(200.0, 200.0))
+        .expect("first layout")
+        .expect("placed root");
+    let list_root = tappable_list(WATCH);
+    let second = rule
+        .placed_semantics(Size::new(200.0, 200.0))
+        .expect("second layout")
+        .expect("placed root");
+
+    assert_eq!(first, second);
+    assert_eq!(first.controls().len(), 10);
+    assert!(
+        first
+            .controls()
+            .iter()
+            .all(|node| node.touch_bounds == Some(node.layout_bounds))
+    );
+    assert_eq!(list_root.controls().len(), ROWS);
+}

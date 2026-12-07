@@ -1,5 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
+    hash::BuildHasher,
+    num::NonZeroU32,
     rc::Weak,
 };
 
@@ -8,28 +10,280 @@ use smallvec::SmallVec;
 use super::Subscribers;
 use crate::{
     RecomposeScope, RecomposeScopeInner, RuntimeHandle, ScopeId, StateId,
-    collections::map::HashMap, debug_trace::debug_record_scope_invalidation, runtime::StateArena,
-    with_current_composer_opt,
+    collections::map::RandomState, debug_trace::debug_record_scope_invalidation,
+    runtime::StateArena, with_current_composer_opt,
 };
 
 // How many readers a state invalidates from a list on the stack.
 const INLINE_READERS: usize = 4;
+// Below this reader count a linear scan beats allocating a slot index.
+const INDEX_THRESHOLD: usize = 16;
+
+type Watcher = (ScopeId, Weak<RecomposeScopeInner>);
+
+#[derive(Clone, Copy)]
+enum RemoveWhen {
+    Always,
+    IfDead,
+}
+
+impl RemoveWhen {
+    fn matches(self, watcher: &Weak<RecomposeScopeInner>) -> bool {
+        match self {
+            Self::Always => true,
+            Self::IfDead => watcher.strong_count() == 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CompactMode {
+    HolesOnly,
+    LiveOnly,
+}
+
+fn encode_slot(slot: usize) -> NonZeroU32 {
+    let one_based = u32::try_from(slot + 1).expect("watcher count exceeds u32::MAX");
+    NonZeroU32::new(one_based).expect("one-based slot is non-zero")
+}
+
+fn decode_slot(token: NonZeroU32) -> usize {
+    (token.get() - 1) as usize
+}
+
+// Open-addressed backward-shift index keyed by ScopeId; allocated only once a
+// state exceeds `INDEX_THRESHOLD` live watchers.
+struct SlotIndex {
+    buckets: Vec<Option<NonZeroU32>>,
+    hasher: RandomState,
+}
+
+impl SlotIndex {
+    fn build(entries: &[Option<Watcher>], cap: usize) -> Self {
+        let mut table = Self {
+            buckets: vec![None; cap],
+            hasher: RandomState::default(),
+        };
+        for (slot, entry) in entries.iter().enumerate() {
+            if let Some((id, _)) = entry {
+                table.insert(entries, *id, slot);
+            }
+        }
+        table
+    }
+
+    fn bucket_of(&self, id: ScopeId) -> usize {
+        (self.hasher.hash_one(id) as usize) & (self.buckets.len() - 1)
+    }
+
+    fn find_bucket(&self, entries: &[Option<Watcher>], id: ScopeId) -> (usize, Option<usize>) {
+        let mask = self.buckets.len() - 1;
+        let mut pos = self.bucket_of(id);
+        loop {
+            let Some(token) = self.buckets[pos] else {
+                return (pos, None);
+            };
+            let slot = decode_slot(token);
+            if entries[slot].as_ref().is_some_and(|(key, _)| *key == id) {
+                return (pos, Some(slot));
+            }
+            pos = (pos + 1) & mask;
+        }
+    }
+
+    fn insert(&mut self, entries: &[Option<Watcher>], id: ScopeId, slot: usize) {
+        let (pos, _) = self.find_bucket(entries, id);
+        self.buckets[pos] = Some(encode_slot(slot));
+    }
+
+    fn remove_bucket(&mut self, entries: &[Option<Watcher>], mut empty: usize) {
+        let mask = self.buckets.len() - 1;
+        let mut cur = (empty + 1) & mask;
+        while let Some(token) = self.buckets[cur] {
+            let Some((key, _)) = entries[decode_slot(token)].as_ref() else {
+                break;
+            };
+            let home = self.bucket_of(*key);
+            if (empty.wrapping_sub(home) & mask) < (cur.wrapping_sub(home) & mask) {
+                self.buckets[empty] = Some(token);
+                empty = cur;
+            }
+            cur = (cur + 1) & mask;
+        }
+        self.buckets[empty] = None;
+    }
+}
+
+// Watchers stored in registration order so invalidation never depends on
+// pointer-keyed hash bucket order while large fan-out states stay O(1).
+#[derive(Default)]
+pub(super) struct WatcherList {
+    entries: Vec<Option<Watcher>>,
+    live: usize,
+    index: Option<Box<SlotIndex>>,
+}
+
+impl WatcherList {
+    pub(super) fn len(&self) -> usize {
+        self.live
+    }
+
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> usize {
+        self.entries.capacity()
+    }
+
+    fn is_sparse(&self) -> bool {
+        self.entries.capacity() > self.live.saturating_mul(4).max(32)
+    }
+
+    fn find_slot(&self, id: ScopeId) -> Option<usize> {
+        if let Some(index) = self.index.as_deref() {
+            return index.find_bucket(&self.entries, id).1;
+        }
+        self.entries
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|(key, _)| *key == id))
+    }
+
+    fn clear_slot(&mut self, id: ScopeId, slot: usize) {
+        if let Some(index) = self.index.as_deref_mut()
+            && let (bucket, Some(_)) = index.find_bucket(&self.entries, id)
+        {
+            index.remove_bucket(&self.entries, bucket);
+        }
+        self.entries[slot] = None;
+        self.live -= 1;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn sync_index(&mut self) {
+        if self.live <= INDEX_THRESHOLD {
+            self.index = None;
+            return;
+        }
+        let cap = self.live.saturating_mul(2).next_power_of_two();
+        self.index = Some(Box::new(SlotIndex::build(&self.entries, cap)));
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn compact(&mut self, mode: CompactMode) -> usize {
+        let before = self.live;
+        let shrink = self.is_sparse();
+        self.entries.retain(|slot| match slot {
+            None => false,
+            Some((_, w)) => matches!(mode, CompactMode::HolesOnly) || w.strong_count() > 0,
+        });
+        self.live = self.entries.len();
+        if self.live == 0 {
+            self.entries = Vec::new();
+            self.index = None;
+            return before;
+        }
+        if shrink {
+            let mut tight = Vec::with_capacity(self.live);
+            tight.append(&mut self.entries);
+            self.entries = tight;
+        }
+        self.sync_index();
+        before - self.live
+    }
+
+    fn register(&mut self, id: ScopeId, weak: Weak<RecomposeScopeInner>) -> Option<usize> {
+        let mut removed = 0;
+        if let Some(slot) = self.find_slot(id) {
+            if self.entries[slot]
+                .as_ref()
+                .is_some_and(|(_, w)| w.strong_count() > 0)
+            {
+                return None;
+            }
+            self.clear_slot(id, slot);
+            removed += 1;
+        }
+        let any_live = self.live > 0
+            && self
+                .entries
+                .iter()
+                .any(|slot| slot.as_ref().is_some_and(|(_, w)| w.strong_count() > 0));
+        let full = !self.entries.is_empty() && self.entries.len() >= self.entries.capacity();
+        let holey = self.entries.len() > self.live.saturating_mul(2).max(INDEX_THRESHOLD);
+        if (self.live > 0 && !any_live) || full || holey {
+            removed += self.compact(CompactMode::LiveOnly);
+        }
+        let slot = self.entries.len();
+        self.entries.push(Some((id, weak)));
+        self.live += 1;
+        if let Some(index) = self.index.as_deref_mut() {
+            if self.live.saturating_mul(2) > index.buckets.len() {
+                self.sync_index();
+            } else {
+                index.insert(&self.entries, id, slot);
+            }
+        } else if self.live > INDEX_THRESHOLD {
+            self.sync_index();
+        }
+        Some(removed)
+    }
+
+    fn remove(&mut self, scope_id: ScopeId, when: RemoveWhen) -> bool {
+        let Some(slot) = self.find_slot(scope_id) else {
+            return false;
+        };
+        if !self.entries[slot]
+            .as_ref()
+            .is_some_and(|(_, w)| when.matches(w))
+        {
+            return false;
+        }
+        if self.index.is_none() {
+            self.entries.remove(slot);
+            self.live -= 1;
+            return true;
+        }
+        self.clear_slot(scope_id, slot);
+        if self.is_sparse() {
+            let _ = self.compact(CompactMode::HolesOnly);
+        }
+        true
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_removed_live(&mut self, removed: usize) {
+        self.live -= removed;
+        let _ = self.compact(CompactMode::HolesOnly);
+    }
+
+    fn retain_live(&mut self, mut on_live: impl FnMut(RecomposeScope)) -> usize {
+        let mut removed = 0;
+        for entry in &mut self.entries {
+            let Some((_, scope)) = entry.as_ref() else {
+                continue;
+            };
+            if let Some(inner) = scope.upgrade() {
+                on_live(RecomposeScope { inner });
+            } else {
+                *entry = None;
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            self.finish_removed_live(removed);
+        }
+        removed
+    }
+}
 
 // The scopes that read a state and the runtime they recompose in, whatever
 // the state's value type, so that registering a reader and invalidating the
 // readers are compiled once for every state type.
 pub(super) struct StateWatchers {
-    pub(super) scopes: RefCell<HashMap<ScopeId, Weak<RecomposeScopeInner>>>,
+    pub(super) scopes: RefCell<WatcherList>,
     pub(super) runtime: RuntimeHandle,
     pub(super) state_id: Cell<Option<StateId>>,
-}
-
-fn shrink_watchers_if_sparse(watchers: &mut HashMap<ScopeId, Weak<RecomposeScopeInner>>) {
-    let len = watchers.len();
-    let capacity = watchers.capacity();
-    if capacity > len.saturating_mul(4).max(32) {
-        watchers.shrink_to_fit();
-    }
 }
 
 impl StateWatchers {
@@ -47,58 +301,36 @@ impl StateWatchers {
         subscribers: &Subscribers,
         scope: &RecomposeScope,
     ) -> (bool, bool) {
-        let mut watchers = self.scopes.borrow_mut();
-        let id = scope.id();
-        match watchers.get(&id) {
-            Some(existing) if existing.strong_count() > 0 => return (false, false),
-            Some(_) => {
-                watchers.remove(&id);
-                subscribers.remove_scope_observers(1);
-            }
-            None => {}
-        }
-        let any_live = watchers.values().any(|watcher| watcher.strong_count() > 0);
-        if !any_live || watchers.len() >= watchers.capacity() {
-            let before = watchers.len();
-            watchers.retain(|_, watcher| watcher.strong_count() > 0);
-            subscribers.remove_scope_observers(before - watchers.len());
-        }
-        watchers.insert(id, scope.downgrade());
-        drop(watchers);
+        let Some(removed) = self
+            .scopes
+            .borrow_mut()
+            .register(scope.id(), scope.downgrade())
+        else {
+            return (false, false);
+        };
+        subscribers.remove_scope_observers(removed);
         (true, subscribers.add_scope_observer())
     }
 
     pub(super) fn has_subscribers(&self, subscribers: &Subscribers) -> bool {
-        let mut watchers = self.scopes.borrow_mut();
-        let before = watchers.len();
-        watchers.retain(|_, existing| existing.upgrade().is_some());
-        subscribers.remove_scope_observers(before - watchers.len());
+        let removed = self.scopes.borrow_mut().retain_live(|_| {});
+        subscribers.remove_scope_observers(removed);
         subscribers.has_subscribers()
     }
 
     pub(super) fn forget_scope(&self, subscribers: &Subscribers, scope_id: ScopeId) {
-        let mut watchers = self.scopes.borrow_mut();
-        let removed = watchers.remove(&scope_id).is_some();
-        if removed {
-            shrink_watchers_if_sparse(&mut watchers);
-        }
-        drop(watchers);
+        let removed = self
+            .scopes
+            .borrow_mut()
+            .remove(scope_id, RemoveWhen::Always);
         subscribers.remove_scope_observers(usize::from(removed));
     }
 
     pub(super) fn unregister_scope(&self, subscribers: &Subscribers, scope_id: ScopeId) {
-        let mut watchers = self.scopes.borrow_mut();
-        let removed = if watchers
-            .get(&scope_id)
-            .is_some_and(|weak| weak.upgrade().is_none())
-        {
-            watchers.remove(&scope_id);
-            shrink_watchers_if_sparse(&mut watchers);
-            true
-        } else {
-            false
-        };
-        drop(watchers);
+        let removed = self
+            .scopes
+            .borrow_mut()
+            .remove(scope_id, RemoveWhen::IfDead);
         subscribers.remove_scope_observers(usize::from(removed));
     }
 
@@ -109,7 +341,7 @@ impl StateWatchers {
     pub(super) fn invalidate(&self, subscribers: &Subscribers, type_name: &'static str) {
         if self.scopes.borrow().len() <= INLINE_READERS {
             let mut live = SmallVec::<[RecomposeScope; INLINE_READERS]>::new();
-            self.copy_live(subscribers, &mut live);
+            self.copy_live(subscribers, |scope| live.push(scope));
             self.invalidate_each(&live, type_name);
             return;
         }
@@ -117,30 +349,16 @@ impl StateWatchers {
             .runtime
             .try_with_state_arena(StateArena::take_reader_list)
             .unwrap_or_default();
-        self.copy_live(subscribers, &mut live);
+        self.copy_live(subscribers, |scope| live.push(scope));
         self.invalidate_each(&live, type_name);
         self.runtime
             .try_with_state_arena(|arena| arena.recycle_reader_list(live));
     }
 
-    // Copies the live watchers to `live` and drops the dead ones.
-    fn copy_live(&self, subscribers: &Subscribers, live: &mut impl Extend<RecomposeScope>) {
-        let removed_count = {
-            let mut watchers = self.scopes.borrow_mut();
-            let before = watchers.len();
-            watchers.retain(|_, scope| {
-                if let Some(inner) = scope.upgrade() {
-                    live.extend([RecomposeScope { inner }]);
-                    true
-                } else {
-                    false
-                }
-            });
-            let removed_count = before - watchers.len();
-            shrink_watchers_if_sparse(&mut watchers);
-            removed_count
-        };
-        subscribers.remove_scope_observers(removed_count);
+    // Copies the live watchers to `on_live` in registration order and drops the dead ones.
+    fn copy_live(&self, subscribers: &Subscribers, on_live: impl FnMut(RecomposeScope)) {
+        let removed = self.scopes.borrow_mut().retain_live(on_live);
+        subscribers.remove_scope_observers(removed);
     }
 
     fn invalidate_each(&self, live: &[RecomposeScope], type_name: &'static str) {

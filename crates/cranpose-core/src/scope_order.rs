@@ -23,8 +23,12 @@ impl ScopeOrder {
     ) {
         self.keys.clear();
         self.ends.clear();
+        let mut sorted = true;
+        let mut prev = 0;
         for scope in scopes.iter() {
             let key = key_of(scope);
+            sorted &= key >= prev;
+            prev = key;
             if key >= self.ends.len() {
                 self.ends.resize(key + 1, 0);
             }
@@ -32,6 +36,13 @@ impl ScopeOrder {
             self.keys.push(key);
         }
         let mut start = 0;
+        if sorted {
+            for place in &mut self.ends {
+                start += *place;
+                *place = start;
+            }
+            return;
+        }
         for place in &mut self.ends {
             let count = *place;
             *place = start;

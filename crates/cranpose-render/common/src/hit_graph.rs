@@ -111,7 +111,46 @@ pub fn collect_hits_from_graph<S: HitGraphSink>(
     sink: &mut S,
     parent_hit_clip: Option<Rect>,
 ) {
-    HitWalk::default().collect(layer, parent_transform, sink, parent_hit_clip);
+    if !layer.has_hit_targets() {
+        return;
+    }
+    let mut walk =
+        crate::thread_state::with(|state| state.hit_walk_scratch.take()).unwrap_or_default();
+    walk.collect(layer, parent_transform, sink, parent_hit_clip);
+    walk.trim();
+    crate::thread_state::with(|state| state.hit_walk_scratch.set(Some(walk)));
+}
+
+const INLINE_CAPTURE_PATH: usize = 8;
+
+fn fill_capture_path<'a>(
+    node_id: NodeId,
+    ancestors: &[NodeId],
+    inline: &'a mut [NodeId; INLINE_CAPTURE_PATH],
+    spill: &'a mut Vec<NodeId>,
+) -> &'a [NodeId] {
+    let len = 1 + ancestors.len();
+    if len <= INLINE_CAPTURE_PATH {
+        for (slot, &ancestor) in inline[1..len].iter_mut().zip(ancestors.iter().rev()) {
+            *slot = ancestor;
+        }
+        return &inline[..len];
+    }
+    fill_capture_path_spill(node_id, ancestors, spill)
+}
+
+#[cold]
+#[inline(never)]
+fn fill_capture_path_spill<'a>(
+    node_id: NodeId,
+    ancestors: &[NodeId],
+    spill: &'a mut Vec<NodeId>,
+) -> &'a [NodeId] {
+    spill.clear();
+    spill.reserve(1 + ancestors.len());
+    spill.push(node_id);
+    spill.extend(ancestors.iter().rev().copied());
+    spill.as_slice()
 }
 
 // Reusable scratch buffers for hit-graph walks so `Scene` queries allocate
@@ -233,7 +272,7 @@ impl HitWalk {
     #[cold]
     #[inline(never)]
     pub(crate) fn trim(&mut self) {
-        const MAX_DEPTH: usize = 16;
+        const MAX_DEPTH: usize = 32;
         const MAX_SURFACES: usize = 4;
         drop_if_over(&mut self.hit_clips, MAX_DEPTH);
         drop_if_over(&mut self.pointer_input_ancestors, MAX_DEPTH);
@@ -396,28 +435,32 @@ impl<'w> Walk<'w> {
             self.push_node(sink, node_id, hit);
         }
 
-        let ancestor = self.push_ancestor(layer);
-        let next_space = if self.needs_child_space(layer, &step, space) {
-            Some(self.child_space(layer, &step, space))
-        } else {
-            None
-        };
-        let child_space = next_space.as_ref().unwrap_or(space);
-        for child_layer in layer.children() {
-            self.visit(
-                sink,
-                child_layer,
-                &step.transform,
-                step.hit_clip_bounds,
-                child_space,
-            );
-        }
-
-        if ancestor.scrollable {
-            self.scrollable_depth -= 1;
-        }
-        if ancestor.pointer_input {
-            let _ = self.buf.pointer_input_ancestors.pop();
+        let mut children = layer.children();
+        if let Some(first_child) = children.next() {
+            let ancestor = self.push_ancestor(layer);
+            let next_space = if self.needs_child_space(layer, &step, space) {
+                Some(self.child_space(layer, &step, space))
+            } else {
+                None
+            };
+            let child_space = next_space.as_ref().unwrap_or(space);
+            let mut next = Some(first_child);
+            while let Some(child_layer) = next {
+                self.visit(
+                    sink,
+                    child_layer,
+                    &step.transform,
+                    step.hit_clip_bounds,
+                    child_space,
+                );
+                next = children.next();
+            }
+            if ancestor.scrollable {
+                self.scrollable_depth -= 1;
+            }
+            if ancestor.pointer_input {
+                let _ = self.buf.pointer_input_ancestors.pop();
+            }
         }
 
         if step.pushed_clip {
@@ -462,11 +505,13 @@ impl<'w> Walk<'w> {
     }
 
     fn push_node<S: HitGraphSink>(&mut self, sink: &mut S, node_id: NodeId, hit: &HitTestNode) {
-        self.buf.capture_path.clear();
-        self.buf.capture_path.push(node_id);
-        for &ancestor in self.buf.pointer_input_ancestors.iter().rev() {
-            self.buf.capture_path.push(ancestor);
-        }
+        let mut inline = [node_id; INLINE_CAPTURE_PATH];
+        let capture_path = fill_capture_path(
+            node_id,
+            &self.buf.pointer_input_ancestors,
+            &mut inline,
+            &mut self.buf.capture_path,
+        );
         let node = &self.placed;
         let content_to_local = node.content.and_then(ProjectiveTransform::inverse);
         let surface =
@@ -481,7 +526,7 @@ impl<'w> Walk<'w> {
                 });
         sink.push_hit(
             node_id,
-            &self.buf.capture_path,
+            capture_path,
             HitGeometry {
                 rect: node.rect,
                 quad: node.quad,

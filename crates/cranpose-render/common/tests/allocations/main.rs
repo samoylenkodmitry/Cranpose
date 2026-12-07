@@ -11,7 +11,9 @@ use cranpose_core::{MemoryApplier, MutableState, NodeId, rememberMutableStateOf}
 use cranpose_foundation::lazy::{LazyListScope, LazyListState, rememberLazyListState};
 use cranpose_render_common::{
     NodeUpdate,
-    graph_scene::Scene,
+    graph::{HitTestNode, ProjectiveTransform},
+    graph_scene::{HitGeometry, Scene},
+    hit_graph::{HitGraphSink, collect_hits_from_graph},
     scene_store::{ItemRef, LayerRef},
 };
 use cranpose_ui::{
@@ -562,9 +564,93 @@ fn redraws_reuse_their_recordings(draws: fn(Modifier, Rc<Cell<f32>>) -> Modifier
     assert_eq!(allocations, 0, "a redraw {what} allocates");
 }
 
+struct CountingHitSink {
+    hits: usize,
+    max_path: usize,
+}
+
+impl HitGraphSink for CountingHitSink {
+    fn push_hit(
+        &mut self,
+        _node_id: NodeId,
+        capture_path: &[NodeId],
+        _geometry: HitGeometry<'_>,
+        _hit: &HitTestNode,
+    ) {
+        self.hits += 1;
+        self.max_path = self.max_path.max(capture_path.len());
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ClipMode {
+    Unclipped,
+    Clipped,
+}
+
+fn build_clickable_scene(depth: usize, clip: ClipMode) -> Scene {
+    fn build(remaining: usize, clip: ClipMode) {
+        let mut modifier = Modifier::empty()
+            .size(Size::new(100.0, 100.0))
+            .clickable(|_| {});
+        if matches!(clip, ClipMode::Clipped) {
+            modifier = modifier.clip_to_bounds();
+        }
+        Box(modifier, BoxSpec::default(), move || {
+            if remaining > 1 {
+                build(remaining - 1, clip);
+            }
+        });
+    }
+    let mut composition = cranpose_ui::run_test_composition(move || build(depth, clip));
+    let root = composition.root().expect("composed root");
+    let handle = composition.runtime_handle();
+    let mut applier = composition.applier_mut();
+    applier.set_runtime_handle(handle);
+    measure_layout_with_options(&mut applier, root, Size::new(200.0, 200.0), FRAME_LAYOUT)
+        .expect("layout");
+    let mut scene = Scene::new();
+    scene.rebuild_from_applier(&applier, root);
+    applier.clear_runtime_handle();
+    scene
+}
+
+fn public_collect_hits_reuses_scratch_and_keeps_short_capture_paths_inline() {
+    let single = build_clickable_scene(1, ClipMode::Unclipped);
+    let single_root = single.root_layer().expect("single root");
+    let mut sink = CountingHitSink {
+        hits: 0,
+        max_path: 0,
+    };
+    let cold_region = Region::new(GLOBAL);
+    collect_hits_from_graph(
+        single_root,
+        ProjectiveTransform::identity(),
+        &mut sink,
+        None,
+    );
+    let cold_allocs = cold_region.change().allocations;
+    assert_eq!((sink.hits, sink.max_path), (1, 1));
+    assert_eq!(cold_allocs, 0, "cold inline capture_path allocated");
+
+    let deep = build_clickable_scene(10, ClipMode::Clipped);
+    let deep_root = deep.root_layer().expect("deep root");
+    collect_hits_from_graph(deep_root, ProjectiveTransform::identity(), &mut sink, None);
+    sink.hits = 0;
+    sink.max_path = 0;
+    let warm_region = Region::new(GLOBAL);
+    for _ in 0..20 {
+        collect_hits_from_graph(deep_root, ProjectiveTransform::identity(), &mut sink, None);
+    }
+    let warm_allocs = warm_region.change().allocations;
+    assert_eq!((sink.hits, sink.max_path), (200, 10));
+    assert_eq!(warm_allocs, 0, "repeated collect_hits_from_graph allocated");
+}
+
 /// One test, so no other test's allocations land in these regions: the
 /// counting allocator counts every thread.
 fn scene_rebuilds_stay_within_their_allocation_budgets() {
+    public_collect_hits_reuses_scratch_and_keeps_short_capture_paths_inline();
     rebuilding_a_cell_reuses_the_cell_it_replaces();
     rebuilding_the_graph_reuses_the_graph_it_replaces();
     updating_one_cell_reuses_the_dirty_node_map();

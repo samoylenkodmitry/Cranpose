@@ -323,7 +323,7 @@ impl RuntimeInner {
         // scope that a recomposing parent removes or composes again does not
         // run first with the arguments it had.
         // Scopes of one depth keep their queue order.
-        if !scopes.is_sorted_by_key(RecomposeScope::depth) {
+        if scopes.len() > 1 {
             let mut order = self.scope_order.borrow_mut();
             order.order_by(&mut scopes, RecomposeScope::depth);
         }
