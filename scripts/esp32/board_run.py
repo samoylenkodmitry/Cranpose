@@ -14,6 +14,7 @@ build takes ESP-IDF from ~/.espressif, where the demo's first build put it.
 import argparse
 import fcntl
 import glob
+import json
 import os
 import pathlib
 import pty
@@ -86,8 +87,33 @@ def build_rust(app, binary, board, components, extra_sdkconfig, features, log, d
         command += ["--features", ",".join(features)]
     run(command, app, env, log.with_suffix(".build"))
     release = app / "target" / target / "release"
-    # esp-idf-sys copies the bootloader beside the ELF.
-    return release / binary, release / "bootloader.bin", demo / config["partitions"]
+    return release / binary, built_bootloader(command, app, env), demo / config["partitions"]
+
+
+def built_bootloader(command, cwd, env):
+    """The bootloader ESP-IDF built for the build `command` just made. Each
+    esp-idf-sys copies it to a place of its own (0.39 beside the ELF, 0.38
+    into `release/build`), so this reads it where CMake wrote it, in the out
+    directory cargo reports for esp-idf-sys's build script."""
+    messages = subprocess.run([*command, "--message-format=json"], cwd=cwd, env=env,
+                              capture_output=True, text=True, check=True).stdout
+    return bootloader_in(messages)
+
+
+def bootloader_in(messages):
+    """The bootloader in the out directory of esp-idf-sys's build script, as
+    cargo's JSON `messages` name it."""
+    for line in messages.splitlines():
+        if not line.startswith("{"):
+            continue
+        message = json.loads(line)
+        if message.get("reason") == "build-script-executed" and re.search(
+                r"(^|#)esp-idf-sys[@ ]", message["package_id"]):
+            bootloader = pathlib.Path(message["out_dir"]) / "build" / "bootloader" / "bootloader.bin"
+            if not bootloader.exists():
+                sys.exit(f"esp-idf-sys built no bootloader at {bootloader}")
+            return bootloader
+    sys.exit("cargo reported no esp-idf-sys build script")
 
 
 def idf_environment():
