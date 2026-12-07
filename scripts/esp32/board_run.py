@@ -86,9 +86,8 @@ def build_rust(app, binary, board, components, extra_sdkconfig, features, log, d
         command += ["--features", ",".join(features)]
     run(command, app, env, log.with_suffix(".build"))
     release = app / "target" / target / "release"
-    # esp-idf-sys copies the bootloader three directories above its out directory,
-    # which cargo's per-unit build layout makes `<profile>/build`.
-    return release / binary, release / "build" / "bootloader.bin", demo / config["partitions"]
+    # esp-idf-sys copies the bootloader beside the ELF.
+    return release / binary, release / "bootloader.bin", demo / config["partitions"]
 
 
 def idf_environment():
