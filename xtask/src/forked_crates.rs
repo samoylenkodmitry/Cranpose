@@ -3,7 +3,6 @@
 /// the release crates instead of in lockstep with them.
 pub(crate) const FORKED_CRATES: &[&str] = &[
     "cranpose-basisu",
-    "cranpose-opus-pure",
     "cranpose-tiny-skia",
     "cranpose-wgpu",
     "cranpose-wgpu-core",

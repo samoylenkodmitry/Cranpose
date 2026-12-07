@@ -89,7 +89,6 @@ jobs:
             wgpu/wgpu-core-deps-linux-android-bsd \
             wgpu/wgpu-core \
             wgpu/wgpu \
-            opus-pure/opus-pure \
             basisu/basisu \
             tiny-skia/tiny-skia; do
             manifest="forks/${fork}/Cargo.toml"

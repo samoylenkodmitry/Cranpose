@@ -13,7 +13,7 @@
 
 use std::{
     rc::Rc,
-    sync::{Mutex, Once, PoisonError},
+    sync::{Arc, Mutex, Once, PoisonError},
 };
 
 mod accelerator;
@@ -525,9 +525,9 @@ impl NativeMenus {
     ) {
         *WAKER.lock().unwrap_or_else(PoisonError::into_inner) = Some(proxy.clone());
         HANDLERS.call_once(|| {
-            muda::MenuEvent::set_event_handler(Some(|event: muda::MenuEvent| {
+            muda::MenuEvent::set_event_handler(Some(Arc::new(|event: muda::MenuEvent| {
                 queue(NativeEvent::Menu(event.id));
-            }));
+            })));
             TrayIconEvent::set_event_handler(Some(|event: TrayIconEvent| {
                 if let TrayIconEvent::Click {
                     button: MouseButton::Left,

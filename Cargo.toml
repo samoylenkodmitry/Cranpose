@@ -230,7 +230,6 @@ multiple_inherent_impl = "deny"
 # a published crate takes the same forks from crates.io.
 [patch.crates-io]
 cranpose-wgpu = { path = "forks/wgpu/wgpu" }
-cranpose-opus-pure = { path = "forks/opus-pure/opus-pure" }
 cranpose-tiny-skia = { path = "forks/tiny-skia/tiny-skia" }
 cranpose-basisu = { path = "forks/basisu/basisu" }
 
