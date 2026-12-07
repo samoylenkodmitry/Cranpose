@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import errno
 import json
 import os
 import re
@@ -22,7 +21,15 @@ PORT_SPAN = 10000
 MAX_UNIX_PATH_BYTES = 100
 POLL_SECS = 0.05
 CONNECT_CAP_SECS = 0.5
+MIN_CLIENT_SIDE_VERSION = (0, 17, 0)
 COMPILERS = ("rustc", "rustc.exe", "clippy-driver", "clippy-driver.exe", "rustdoc", "rustdoc.exe")
+
+
+def parse_semver(version: str) -> tuple[int, int, int] | None:
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)", version.strip())
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2)), int(m.group(3))
 
 
 def is_windows() -> bool:
@@ -181,15 +188,11 @@ def pin_immutable_client(src_bin: str, version: str, real_home: str) -> str | No
             with os.fdopen(fd, "wb") as dst_fh, open(src_bin, "rb") as src_fh:
                 shutil.copyfileobj(src_fh, dst_fh)
             os.chmod(tmp, 0o755 if os.name == "nt" else 0o555)
+            # Single atomic publish that fails when dest exists; never replace in place.
             try:
                 os.link(tmp, dest) if os.name != "nt" else os.rename(tmp, dest)
             except FileExistsError:
                 pass
-            except OSError as exc:
-                if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP):
-                    raise
-                if not os.path.lexists(dest):
-                    os.rename(tmp, dest)
         except OSError as exc:
             sys.stderr.write(f"sccache: failed to copy client to {dest}: {exc}\n")
             return None
@@ -204,6 +207,9 @@ def pin_immutable_client(src_bin: str, version: str, real_home: str) -> str | No
     except OSError:
         return None
     if not stat.S_ISREG(st.st_mode) or not os.access(dest, os.X_OK):
+        return None
+    if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+        sys.stderr.write(f"sccache: pinned client {dest} is not owned by current user\n")
         return None
     return dest
 
@@ -287,6 +293,12 @@ def cmd_ensure(src_bin: str, real_home: str, wait_raw: str, allow_start: bool) -
 
     client_ver, timed_out = read_version(src_bin, base_env, deadline)
     if timed_out or not client_ver:
+        return 1
+    semver = parse_semver(client_ver)
+    if semver is None or semver < MIN_CLIENT_SIDE_VERSION:
+        sys.stderr.write(
+            f"sccache: version {client_ver} does not support SCCACHE_CLIENT_SIDE (requires >= 0.17.0)\n"
+        )
         return 1
 
     pinned = src_bin
@@ -386,8 +398,10 @@ def scan_step_linux(step_id: str, scopes: list[str]) -> list[int] | None:
                 continue
             with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as sfh:
                 stat_txt = sfh.read()
-        except OSError:
+        except (FileNotFoundError, ProcessLookupError):
             continue
+        except OSError:
+            return None
         rp = stat_txt.rfind(")")
         fields = stat_txt[rp + 2 :].split() if rp >= 0 else []
         if len(fields) < 2 or fields[0] in ("Z", "X"):
@@ -418,6 +432,15 @@ def scan_step_linux(step_id: str, scopes: list[str]) -> list[int] | None:
             continue
         except OSError:
             return None
+        if not env_raw:
+            try:
+                with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as cfh:
+                    if cfh.read().strip() in COMPILERS:
+                        return None
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except OSError:
+                return None
         if needle in env_raw.split(b"\x00"):
             hits.append(pid)
             continue
@@ -425,8 +448,10 @@ def scan_step_linux(step_id: str, scopes: list[str]) -> list[int] | None:
             try:
                 with open(f"/proc/{pid}/cmdline", "rb") as cmd_fh:
                     cmd_raw = cmd_fh.read()
-            except OSError:
+            except (FileNotFoundError, ProcessLookupError):
                 continue
+            except OSError:
+                return None
             cmd_line = cmd_raw.replace(b"\x00", b" ").decode("utf-8", errors="replace")
             if _is_compiler_in_scope(cmd_line, scopes):
                 hits.append(pid)
@@ -447,7 +472,7 @@ def scan_step_ps(step_id: str, scopes: list[str], timeout: float) -> list[int] |
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if proc.returncode != 0:
+    if proc.returncode != 0 or not proc.stdout.strip():
         return None
     rows: list[tuple[int, str, str]] = []
     ppid_map: dict[int, int] = {}
@@ -469,13 +494,52 @@ def scan_step_ps(step_id: str, scopes: list[str], timeout: float) -> list[int] |
     return hits
 
 
+def _norm_win_path(path: str) -> str:
+    return re.sub(r"[\\/]+", "/", path.strip()).rstrip("/").lower()
+
+
+def _parse_windows_scan(stdout: str, scopes: list[str]) -> list[int] | None:
+    if not scopes or not stdout.strip():
+        return None
+    try:
+        payload = json.loads(stdout)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict) or payload.get("ok") is not True or "procs" not in payload:
+        return None
+    procs = payload.get("procs")
+    if isinstance(procs, dict):
+        procs = [procs]
+    elif procs is None:
+        procs = []
+    if not isinstance(procs, list):
+        return None
+    norm_scopes = [_norm_win_path(s) for s in scopes if _norm_win_path(s)]
+    if not norm_scopes:
+        return None
+    hits: list[int] = []
+    for entry in procs:
+        if not isinstance(entry, dict):
+            return None
+        pid = entry.get("ProcessId")
+        cmd = entry.get("CommandLine")
+        # Missing or empty CommandLine means incomplete inspection: refuse recovery.
+        if not isinstance(pid, int) or isinstance(pid, bool) or not isinstance(cmd, str) or not cmd.strip():
+            return None
+        norm_cmd = _norm_win_path(cmd)
+        if any(s in norm_cmd for s in norm_scopes):
+            hits.append(pid)
+    return hits
+
+
 def scan_step_windows(scopes: list[str], timeout: float) -> list[int] | None:
     if timeout <= 0 or not scopes:
         return None
     ps_cmd = (
-        "Get-CimInstance Win32_Process | "
+        "$p = @(Get-CimInstance Win32_Process -ErrorAction Stop | "
         "Where-Object { $_.Name -in @('rustc.exe','clippy-driver.exe','rustdoc.exe') } | "
-        "ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"
+        "Select-Object ProcessId,Name,CommandLine); "
+        "@{ ok = $true; procs = $p } | ConvertTo-Json -Depth 3 -Compress"
     )
     try:
         proc = subprocess.run(
@@ -490,15 +554,7 @@ def scan_step_windows(scopes: list[str], timeout: float) -> list[int] | None:
         return None
     if proc.returncode != 0:
         return None
-    low_scopes = [s.lower() for s in scopes]
-    hits: list[int] = []
-    for line in proc.stdout.splitlines():
-        if "\t" not in line:
-            continue
-        pid_s, cmd = line.split("\t", 1)
-        if pid_s.isdigit() and any(s in cmd.lower() for s in low_scopes):
-            hits.append(int(pid_s))
-    return hits
+    return _parse_windows_scan(proc.stdout, scopes)
 
 
 def cmd_wait_compilers(step_id: str, scope_dir: str, wait_raw: str) -> int:
