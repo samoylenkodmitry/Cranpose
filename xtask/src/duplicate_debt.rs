@@ -78,18 +78,6 @@ pub(crate) const WORKSPACE_DUPLICATE_DEBT: &[DuplicateDebt] = &[
         reason: "cranpose, cranpose-xr, anstyle-query 1.1.6, anstyle-wincon 3.0.12 and dirs-sys 0.5.0 are on windows-sys 0.101 while winit-win32 0.31.0-beta.4, tokio, mio, socket2, arboard and gpu-allocator 0.28.0 (latest) are on 0.61; global-hotkey 0.11.0 under cranpose's global-shortcuts feature adds 0.59",
     },
     DuplicateDebt {
-        family: "parking_lot",
-        reason: "the wgpu fork holds parking_lot ^0.12, as upstream wgpu 31.0.1 (latest) does through wgpu-sync (gfx-rs/wgpu#11247), while cranpose-services, cranpose-audio and cranpose-media are on 0.13",
-    },
-    DuplicateDebt {
-        family: "parking_lot_core",
-        reason: "follows the parking_lot 0.12/0.13 split",
-    },
-    DuplicateDebt {
-        family: "lock_api",
-        reason: "follows the parking_lot 0.12/0.13 split",
-    },
-    DuplicateDebt {
         family: "windows-link",
         reason: "follows the windows-sys 0.61/0.101 split",
     },
