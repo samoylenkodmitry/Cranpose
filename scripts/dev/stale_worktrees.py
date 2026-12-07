@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Removes the linked git worktrees of one owner's repositories that nobody
-has used for a day.
+has used for a day, then the build output of their checkouts unused as long.
 
 usage: stale_worktrees.py [--apply] [--max-idle-hours H] [--salvage-dir DIR]
                           [--owner NAME] --root DIR [--root DIR ...]
@@ -21,6 +21,12 @@ rewrites them on status, checkout, add and commit), its top directory, and
 every changed or untracked file in it, so an agent that edits files without
 running git still counts as using it.
 
+Then `target_gc.sh --max-idle-minutes` takes each of these repositories and
+reclaims the cargo and Gradle build output of every checkout left, primary
+checkouts included, that nobody built in or used for as long. An agent's
+separate clone of a repository holds as much build output as a worktree and
+outlives its task the same way. Registrations of vanished worktrees stay.
+
 Skipped: repositories and worktrees inside a GitHub Actions `_work` directory,
 whose workflows own them, and the worktree this runs from. One sweep runs at a
 time on a host. Without --apply it only reports. It always exits 0, so a sweep
@@ -37,6 +43,7 @@ import time
 SKIPPED_DIRS = {"target", "build", "node_modules", "Library"}
 HERE = os.path.dirname(os.path.abspath(__file__))
 DONE = os.path.join(HERE, "worktree_done.sh")
+GC = os.path.join(HERE, "target_gc.sh")
 # A git hook exports the variables of its own repository, and a caller's
 # GIT_CONFIG_* overrides (an excludes file, say) would change what a status
 # reports in every repository below; none may reach these git runs.
@@ -173,6 +180,25 @@ def main():
                 print(f"  {line}")
     print(f"stale worktrees: {stale} idle {args.max_idle_hours:g} h or more "
           f"in {len(repos)} repositories of {args.owner}")
+
+    minutes = str(max(1, round(args.max_idle_hours * 60)))
+    idle_outputs = 0
+    for repo in sorted(r for r in repos if not in_actions_work(r)):
+        command = [GC, "--repo", repo, "--min-free-gb", "0", "--max-idle-minutes", minutes,
+                   "--no-prune"]
+        if args.apply:
+            command.append("--apply")
+        result = subprocess.run(command, capture_output=True, text=True, env=ENV,
+                                start_new_session=True)
+        lines = [line for line in result.stdout.splitlines()
+                 if "(unused " in line or "FAILED" in line]
+        lines += result.stderr.splitlines()
+        idle_outputs += sum("(unused " in line for line in lines)
+        if lines:
+            print(f"{repo}:")
+        for line in lines:
+            print(f"  {line}")
+    print(f"idle build output: {idle_outputs} unused {args.max_idle_hours:g} h or more")
     return 0
 
 

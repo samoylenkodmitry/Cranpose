@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # What stale_worktrees.py removes and what it leaves, on throwaway
 # repositories: a worktree idle past the limit goes (its work salvaged), and
-# a fresh, locked or Actions-owned one stays.
+# a fresh, locked or Actions-owned one stays. An unused clone loses its build
+# output; another owner's and an Actions checkout's keep theirs.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,6 +56,12 @@ age() {
     touch -t 202001010000 "$git_dir/index" "$git_dir/HEAD" "$git_dir/logs/HEAD"
     find "$1" -path "$1/.git" -prune -o -exec touch -t 202001010000 {} +
 }
+# A cargo target directory, as cargo tags one.
+make_target() {
+    mkdir -p "$1/debug/.fingerprint"
+    printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$1/CACHEDIR.TAG"
+    echo build > "$1/debug/blob"
+}
 
 projects="$root/projects"
 repo="$projects/app"
@@ -98,10 +105,24 @@ foreign_tree="$root/trees/foreign-tree"
 git -C "$foreign" worktree add -q --detach "$foreign_tree"
 age "$foreign_tree"
 
+# Build output: a separate clone's goes once unused for a day, while another
+# owner's, an Actions checkout's and a new worktree's seeded copy stay.
+clone="$projects/clone"
+new_repo "$clone"
+make_target "$clone/target"
+age "$clone"
+make_target "$foreign/target"
+age "$foreign"
+make_target "$runner/target"
+age "$runner"
+make_target "$fresh/target"
+find "$fresh/target" -exec touch -t 202001010000 {} +
+
 salvage="$root/salvage"
 echo "stale_worktrees.py"
 python3 "$SWEEP" --owner "$owner" --root "$projects" --salvage-dir "$salvage" >/dev/null
-check "a report removes nothing" "$(present "$clean")/$(present "$dirty")" "present/present"
+check "a report removes nothing" "$(present "$clean")/$(present "$dirty")/$(present "$clone/target")" \
+    "present/present/present"
 
 python3 "$SWEEP" --apply --owner "$owner" --root "$projects" --salvage-dir "$salvage" > "$root/sweep.log"
 check "an idle pushed worktree is removed" "$(present "$clean")" "gone"
@@ -115,6 +136,11 @@ check "a vanished worktree keeps its registration" \
     "$(git -C "$repo" worktree list --porcelain | grep -c "^worktree $gone\$" || true)" "1"
 check "a worktree of an Actions runner checkout stays" "$(present "$ci_tree")" "present"
 check "a worktree of another owner's repository stays" "$(present "$foreign_tree")" "present"
+check "an unused clone loses its build output" "$(present "$clone/target")" "gone"
+check "the clone itself stays" "$([ -f "$clone/seed.txt" ] && echo present || echo gone)" "present"
+check "another owner's build output stays" "$(present "$foreign/target")" "present"
+check "an Actions checkout's build output stays" "$(present "$runner/target")" "present"
+check "a fresh worktree keeps its seeded target" "$(present "$fresh/target")" "present"
 
 lock="$XDG_CACHE_HOME/cranpose/stale-worktrees.lock"
 waiting="$(new_worktree "$repo" waiting)"
@@ -132,7 +158,7 @@ echo "post-checkout hook"
 hooked="$projects/hooked"
 new_repo "$hooked"
 mkdir -p "$hooked/scripts/dev"
-cp "$SWEEP" "$SCRIPT_DIR/worktree_done.sh" "$hooked/scripts/dev/"
+cp "$SWEEP" "$SCRIPT_DIR/worktree_done.sh" "$SCRIPT_DIR/target_gc.sh" "$hooked/scripts/dev/"
 git -C "$hooked" add -A
 git -C "$hooked" commit -qm "carry the sweep"
 git -C "$hooked" push -q origin main:hooked-main
@@ -141,7 +167,7 @@ log="$XDG_CACHE_HOME/cranpose/stale-worktrees.log"
 idle="$(new_worktree "$hooked" idle)"
 # Creating it ran the hook once; let that sweep end before the measured one.
 for _ in $(seq 1 30); do
-    grep -q '^stale worktrees:' "$log" 2>/dev/null && break
+    grep -q '^idle build output:' "$log" 2>/dev/null && break
     sleep 1
 done
 git -C "$idle" push -q origin idle
@@ -155,7 +181,7 @@ done
 check "a new worktree sweeps an idle one in the background" "$(present "$idle")" "gone"
 check "the new worktree stays" "$(present "$projects/hooked-next")" "present"
 for _ in $(seq 1 30); do
-    grep -q '^stale worktrees:' "$log" 2>/dev/null && break
+    grep -q '^idle build output:' "$log" 2>/dev/null && break
     sleep 1
 done
 sleep 1

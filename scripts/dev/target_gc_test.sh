@@ -57,10 +57,10 @@ git -C "$main_wt" worktree add -q -b wt-new "$root/new"
 # A target dir cargo would recognise: the CACHEDIR.TAG signature is the only
 # thing that makes a directory eligible for removal.
 make_target() {
-    local dir="$1" stamp="$2"
+    local dir="$1" stamp="$2" mb="${3:-120}"
     mkdir -p "$dir/ci/.fingerprint" "$dir/ci/deps"
     printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$dir/CACHEDIR.TAG"
-    dd if=/dev/zero of="$dir/ci/deps/blob" bs=1048576 count=120
+    dd if=/dev/zero of="$dir/ci/deps/blob" bs=1048576 count="$mb"
     touch -t "$stamp" "$dir/ci/.fingerprint" "$dir/ci" "$dir"
 }
 
@@ -251,6 +251,67 @@ check "the primary checkout keeps its target" "$([ -d "$main_wt/target" ] && ech
 check "a locked worktree keeps its incremental state" \
     "$([ -d "$root/new/target/ci/incremental/locked_crate-3" ] && echo present || echo gone)" "present"
 git -C "$main_wt" worktree unlock "$root/new"
+
+echo
+# --max-idle-minutes reclaims the build output of a checkout nobody built in
+# or used for that long, a primary checkout's too, whatever the budget. A
+# checkout used since keeps it even when its target's files are old, as a
+# seeded worktree's are; a locked worktree and the caller's own keep theirs.
+age_checkout() {
+    local git_dir
+    git_dir="$(git -C "$1" rev-parse --absolute-git-dir)"
+    touch -t 202001010000 "$git_dir/index" "$git_dir/HEAD" "$git_dir/logs/HEAD" "$1"
+}
+idle_main="$root/idle-main"
+mkdir -p "$idle_main"
+git -C "$idle_main" init -q
+git -C "$idle_main" config user.email t@t
+git -C "$idle_main" config user.name t
+echo seed > "$idle_main/seed.txt"
+git -C "$idle_main" add -A
+git -c commit.gpgsign=false -C "$idle_main" commit -qm seed
+for name in seeded built kept standing vanished; do
+    git -C "$idle_main" worktree add -q -b "$name" "$root/$name"
+done
+for tree in "$idle_main" "$root/seeded" "$root/built" "$root/kept" "$root/standing"; do
+    make_target "$tree/target" 202001010000 1 2>/dev/null
+done
+touch "$root/built/target/ci/.fingerprint"
+for tree in "$idle_main" "$root/built" "$root/kept" "$root/standing"; do
+    age_checkout "$tree"
+done
+git -C "$idle_main" worktree lock "$root/kept"
+rm -rf "$root/vanished"
+idle_gc() { ( cd "$root/standing" && "$GC" --repo "$idle_main" --min-free-gb 0 --busy-minutes 0 \
+    --min-size-mb 0 --max-idle-minutes 1440 "$@" ); }
+listing="$(idle_gc 2>&1)"
+check "an unused primary checkout's build output is reported" \
+    "$(printf '%s\n' "$listing" | grep -c '^idle-main/target .*would reclaim (unused')" "1"
+check "a report keeps unused build output" "$([ -d "$idle_main/target" ] && echo present || echo gone)" "present"
+idle_gc --apply --no-prune >/dev/null 2>&1
+check "an unused primary checkout loses its build output" \
+    "$([ -d "$idle_main/target" ] && echo present || echo gone)" "gone"
+check "its source stays" "$([ -f "$idle_main/seed.txt" ] && echo present || echo gone)" "present"
+check "a fresh checkout keeps its seeded target" \
+    "$([ -d "$root/seeded/target" ] && echo present || echo gone)" "present"
+check "a recently built target stays" "$([ -d "$root/built/target" ] && echo present || echo gone)" "present"
+check "a locked worktree keeps unused build output" \
+    "$([ -d "$root/kept/target" ] && echo present || echo gone)" "present"
+check "the caller's worktree keeps unused build output" \
+    "$([ -d "$root/standing/target" ] && echo present || echo gone)" "present"
+check "--no-prune keeps a vanished worktree's registration" \
+    "$(git -C "$idle_main" worktree list --porcelain | grep -c "^worktree $resolved/vanished\$" || true)" "1"
+check "--max-idle-minutes rejects zero" \
+    "$("$GC" --repo "$idle_main" --max-idle-minutes 0 >/dev/null 2>&1; echo $?)" "2"
+
+# A locked worktree of another repository, found under --root, is protected
+# as one of this repository's is.
+git -C "$idle_main" worktree add -q -b rooted "$root/elsewhere/rooted"
+git -C "$idle_main" worktree lock "$root/elsewhere/rooted"
+make_target "$root/elsewhere/rooted/target" 202001010000 1 2>/dev/null
+listing="$(gc --root "$root/elsewhere" --min-free-gb 999999 --busy-minutes 0 --min-size-mb 0 2>&1)"
+check "a locked worktree found under --root is protected" \
+    "$(printf '%s\n' "$listing" | grep '^rooted/target ' | grep -c 'protected: git-locked')" "1"
 
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]

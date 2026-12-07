@@ -31,6 +31,13 @@
 # neither problem: it always has a candidate, it stops as soon as the disk is
 # healthy, and it never consults branch topology.
 #
+# --max-idle-minutes adds a second rule on top: build output nobody used for
+# that long goes whatever the disk holds, a primary checkout's too. Its clock
+# is the newer of the last build and the checkout's own use (its index, HEAD,
+# HEAD log and top directory), because a new worktree's seeded target keeps
+# the file times of the target it copies. stale_worktrees.py runs it for the
+# checkouts of the owner's repositories.
+#
 # Safety, in order of how much it matters:
 #
 #   1. The only things this ever removes are build output its tool marked as
@@ -66,6 +73,8 @@ idle_incremental_minutes=60
 include_locked=0
 include_self=0
 include_main=0
+prune=1
+max_idle_minutes=""
 min_size_mb=100
 repo_arg=""
 extra_roots=()
@@ -83,7 +92,13 @@ usage: target_gc.sh [options]
   --idle-incremental-minutes N
                       Under the budget, first remove the incremental state of
                       crates no build touched for N minutes (default: 60).
-  --repo DIR          Sweep this repository's worktrees rather than the one
+  --max-idle-minutes N
+                      Also reclaim, whatever the budget, build output whose
+                      checkout nobody built in or used for N minutes, in a
+                      primary checkout too. Off by default.
+  --no-prune          Keep the registrations of worktrees whose directories
+                      are gone.
+  --repo DIR         Sweep this repository's worktrees rather than the one
                       containing the current directory. Always pass this from a
                       script: defaulting to wherever the caller happens to be
                       standing is fine for a human typing `just gc` and a loaded
@@ -112,6 +127,8 @@ while [ $# -gt 0 ]; do
         --busy-minutes) busy_minutes="${2:?--busy-minutes needs a value}"; shift ;;
         --min-size-mb) min_size_mb="${2:?--min-size-mb needs a value}"; shift ;;
         --idle-incremental-minutes) idle_incremental_minutes="${2:?--idle-incremental-minutes needs a value}"; shift ;;
+        --max-idle-minutes) max_idle_minutes="${2:?--max-idle-minutes needs a value}"; shift ;;
+        --no-prune) prune=0 ;;
         --repo) repo_arg="${2:?--repo needs a value}"; shift ;;
         --root) extra_roots+=("${2:?--root needs a value}"); shift ;;
         -h|--help) usage; exit 0 ;;
@@ -119,6 +136,10 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+if [ -n "$max_idle_minutes" ] && ! [[ "$max_idle_minutes" =~ ^[1-9][0-9]*$ ]]; then
+    echo "target_gc.sh: --max-idle-minutes takes a positive whole number" >&2
+    exit 2
+fi
 
 # A directory is reclaimable only if cargo says it is a cache. This is the one
 # check that stands between this script and somebody's source tree.
@@ -212,6 +233,29 @@ target_last_build() {
         fi
     done
     printf '%s\n' "$newest"
+}
+
+# The newest of the checkout's top directory, index, HEAD and HEAD log: git
+# rewrites them on status, checkout and commit, and `git worktree add` writes
+# them fresh.
+checkout_last_use() {
+    local wt="$1" git_dir newest candidate file
+    newest="$(mtime_of "$wt")"
+    git_dir="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null || true)"
+    [ -n "$git_dir" ] || { printf '%s\n' "$newest"; return 0; }
+    for file in "$git_dir/index" "$git_dir/HEAD" "$git_dir/logs/HEAD"; do
+        [ -e "$file" ] || continue
+        candidate="$(mtime_of "$file")"
+        if [ "$candidate" -gt "$newest" ]; then newest="$candidate"; fi
+    done
+    printf '%s\n' "$newest"
+}
+
+# Whether WT is a linked worktree git reports as locked.
+is_locked_worktree() {
+    local git_dir
+    git_dir="$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
+    [ -f "$git_dir/locked" ]
 }
 
 # `du` exits non-zero when a file disappears under it, which happens constantly
@@ -395,14 +439,16 @@ EOF
         while IFS= read -r target; do
             [ -n "$target" ] || continue
             wt="$(git -C "$(dirname "$target")" rev-parse --show-toplevel 2>/dev/null || dirname "$target")"
-            emit_candidate "$target" "$wt" 0
+            locked=0
+            if is_locked_worktree "$wt"; then locked=1; fi
+            emit_candidate "$target" "$wt" "$locked"
         done < <(discover_build_output "$root" 7)
     done
 }
 
 emit_candidate() {
     local target="$1" wt="$2" locked="$3" size_mb last protect="" wt_real now
-    local target_real
+    local target_real used idle use
     target_real="$(cd "$target" 2>/dev/null && pwd -P || echo "$target")"
     case $'\n'"$seen_targets"$'\n' in
         *$'\n'"$target_real"$'\n'*) return 0 ;;
@@ -421,6 +467,13 @@ emit_candidate() {
 
     last="$(target_last_build "$target")"
     now="$(date +%s)"
+    used="$last"
+    idle=0
+    if [ -n "$max_idle_minutes" ]; then
+        use="$(checkout_last_use "$wt")"
+        if [ "$use" -gt "$used" ]; then used="$use"; fi
+        if [ $(( (now - used) / 60 )) -ge "$max_idle_minutes" ]; then idle=1; fi
+    fi
 
     if [ "$live" -eq 1 ]; then
         protect="live process using this worktree"
@@ -432,7 +485,7 @@ emit_candidate() {
         wt_real="$(cd "$wt" 2>/dev/null && pwd -P || echo "$wt")"
         if [ "$include_self" -eq 0 ] && [ "$wt_real" = "$self_root" ]; then
             protect="current worktree"
-        elif [ "$include_main" -eq 0 ] && { { [ -n "$main_worktree" ] \
+        elif [ "$include_main" -eq 0 ] && [ "$idle" -eq 0 ] && { { [ -n "$main_worktree" ] \
             && [ "$wt_real" = "$main_worktree" ]; } || is_primary_checkout "$wt_real"; }; then
             protect="primary checkout (--include-main to override)"
         fi
@@ -444,14 +497,14 @@ emit_candidate() {
     # $target empty, which the display loop then skips -- every genuine eviction
     # candidate disappears and only protected ones survive, which reads exactly
     # like "nothing is reclaimable".
-    printf '%s\t%s\t%s\t%s\n' "$last" "$size_mb" "${protect:--}" "$target_real"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$last" "$used" "$size_mb" "${protect:--}" "$target_real"
 }
 
 collapse_candidates() {
     local minimum="$min_size_mb"
     [ "$apply" -eq 0 ] || minimum=0
     awk -F '\t' -v minimum="$minimum" '
-        { last[NR] = $1; size[NR] = $2; protect[NR] = $3; path[NR] = $4 }
+        { last[NR] = $1; used[NR] = $2; size[NR] = $3; protect[NR] = $4; path[NR] = $5 }
         END {
             for (i = 1; i <= NR; i++) {
                 owner[i] = i
@@ -463,11 +516,12 @@ collapse_candidates() {
             for (i = 1; i <= NR; i++) {
                 root = owner[i]
                 if (last[i] > last[root]) last[root] = last[i]
+                if (used[i] > used[root]) used[root] = used[i]
                 if (protect[i] != "-" && protect[root] == "-") protect[root] = protect[i]
             }
             for (i = 1; i <= NR; i++) {
                 if (owner[i] == i && size[i] >= minimum)
-                    printf "%s\t%s\t%s\t%s\n", last[i], size[i], protect[i], path[i]
+                    printf "%s\t%s\t%s\t%s\t%s\n", last[i], used[i], size[i], protect[i], path[i]
             }
         }
     '
@@ -487,7 +541,7 @@ prune_dead_worktrees() {
 
 if [ "$apply" -eq 1 ]; then
     reap_orphans
-    prune_dead_worktrees
+    [ "$prune" -eq 0 ] || prune_dead_worktrees
 fi
 
 candidates="$(collect_candidates | collapse_candidates | sort -n)"
@@ -517,8 +571,8 @@ idle_incremental_dirs() {
 }
 
 prune_idle_incremental() {
-    local last size_mb protect target label dir dir_mb dirs pruned_mb=0 pruned_dirs=0 any=0
-    while IFS=$'\t' read -r last size_mb protect target; do
+    local last used size_mb protect target label dir dir_mb dirs pruned_mb=0 pruned_dirs=0 any=0
+    while IFS=$'\t' read -r last used size_mb protect target; do
         [ -n "$target" ] || continue
         case "$protect" in
             -|"current worktree"|"primary checkout"*) ;;
@@ -572,7 +626,7 @@ would_mb=0
 now="$(date +%s)"
 free_now="$start_free"
 
-while IFS=$'\t' read -r last size_mb protect target; do
+while IFS=$'\t' read -r last used size_mb protect target; do
     [ -n "$target" ] || continue
     label="$(basename "$(dirname "$target")")/$(basename "$target")"
     age_h=$(( (now - last) / 3600 ))
@@ -585,8 +639,11 @@ while IFS=$'\t' read -r last size_mb protect target; do
         continue
     fi
 
-    projected=$(( free_now + size_mb / 1024 ))
-    if [ "$free_now" -ge "$min_free_gb" ]; then
+    idle_m=$(( (now - used) / 60 ))
+    reason=""
+    if [ -n "$max_idle_minutes" ] && [ "$idle_m" -ge "$max_idle_minutes" ]; then
+        reason=" (unused $(( idle_m / 60 ))h)"
+    elif [ "$free_now" -ge "$min_free_gb" ]; then
         printf '%-38s %8s  %-14s %s\n' "$label" "$size_label" "$age" "keep: budget already met"
         continue
     fi
@@ -595,14 +652,14 @@ while IFS=$'\t' read -r last size_mb protect target; do
         before="$free_now"
         if reclaim "$target"; then
             free_now="$(free_gb "$self_root")"
-            printf '%-38s %8s  %-14s %s\n' "$label" "$(( free_now - before ))G" "$age" "RECLAIMED -> ${free_now}G free"
+            printf '%-38s %8s  %-14s %s\n' "$label" "$(( free_now - before ))G" "$age" "RECLAIMED${reason} -> ${free_now}G free"
         else
             printf '%-38s %8s  %-14s %s\n' "$label" "$size_label" "$age" "FAILED to reclaim"
         fi
     else
         would_mb=$(( would_mb + size_mb ))
-        free_now="$projected"
-        printf '%-38s %8s  %-14s %s\n' "$label" "$(human_gb "$size_mb")" "$age" "would reclaim -> ~${free_now}G free"
+        free_now=$(( free_now + size_mb / 1024 ))
+        printf '%-38s %8s  %-14s %s\n' "$label" "$(human_gb "$size_mb")" "$age" "would reclaim${reason} -> ~${free_now}G free"
     fi
 done <<EOF
 $candidates
