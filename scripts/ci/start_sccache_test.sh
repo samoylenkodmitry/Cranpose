@@ -229,6 +229,12 @@ env_old="$scratch/env_old"; : > "$env_old"
 env -i HOME="$h_old" CRANPOSE_SCCACHE_HOME="$h_old" PATH="$h_old/.cargo/bin:$base_path" \
     GITHUB_ENV="$env_old" CRANPOSE_SCCACHE_WAIT_SECS=1 bash "$start_script" >/dev/null 2>&1
 assert_eq "$(grep '^RUSTC_WRAPPER=' "$env_old" | tail -n1)" "RUSTC_WRAPPER=" "ci disables sccache < 0.17.0"
+assert_eq "$(grep '^SCCACHE_CLIENT_SIDE=' "$env_old" | tail -n1)" "SCCACHE_CLIENT_SIDE=" "ci clears client-side for sccache < 0.17.0"
+# shellcheck disable=SC2016
+got_old="$(env -i HOME="$h_old" CRANPOSE_SCCACHE_HOME="$h_old" PATH="$h_old/.cargo/bin:$base_path" \
+    CRANPOSE_SCCACHE_WAIT_SECS=1 \
+    bash -c '. "$1"; enable_local_sccache 2>/dev/null; printf "%s|%s|%s" "${RUSTC_WRAPPER-unset}" "${SCCACHE_CLIENT_SIDE-unset}" "${CARGO_INCREMENTAL-unset}"' _ "$common_script")"
+assert_eq "$got_old" "unset|unset|unset" "local disables sccache < 0.17.0"
 
 # Mismatch, empty server version and empty client version all disable wrapping.
 h3="$scratch/h3"
@@ -303,15 +309,121 @@ got_custom="$(env -i HOME="$h3" CRANPOSE_SCCACHE_HOME="$h3" RUSTC_WRAPPER=/custo
 assert_eq "$got_custom" "/custom/wrap" "custom wrapper untouched"
 
 # 3. Real sccache + real rustc integration tests.
+#    Keep old-version fallback checks separate from the compiler cases so
+#    runners with sccache < 0.17.0 (e.g. samarch 0.14.0) exercise both cleanly.
 # shellcheck disable=SC1090
 . "$common_script"
-real_sccache="${CRANPOSE_TEST_REAL_SCCACHE:-$(pinned_sccache_bin || true)}"
+
+sccache_version_of() {
+    "$1" --version 2>/dev/null | awk 'NR == 1 && $1 == "sccache" { print $2; exit }'
+}
+
+sccache_supports_client_side() {
+    python3 - "$script_dir/sccache_probe.py" "$1" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("sccache_probe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+sv = mod.parse_semver(sys.argv[2])
+raise SystemExit(0 if sv is not None and sv >= mod.MIN_CLIENT_SIDE_VERSION else 1)
+PY
+}
+
+provision_supported_sccache() {
+    local real_home ver cached lock_file
+    real_home="$(sccache_real_home)"
+    ver="0.21.0"
+    cached="$real_home/.cache/cranpose/sccache-clients/${ver}/sccache"
+    if [ -x "$cached" ] && [ ! -L "$cached" ] && [ "$(sccache_version_of "$cached")" = "$ver" ]; then
+        printf '%s\n' "$cached"
+        return 0
+    fi
+    command -v cargo >/dev/null 2>&1 || { echo "FAIL: cargo required to provision sccache $ver" >&2; return 1; }
+    mkdir -p "$real_home/.cache/cranpose/sccache-clients"
+    chmod 0700 "$real_home/.cache/cranpose/sccache-clients"
+    lock_file="$real_home/.cache/cranpose/sccache-clients/.test-install-${ver}.lock"
+    python3 - "$script_dir/sccache_probe.py" "$real_home" "$ver" "$lock_file" <<'PY'
+import fcntl, importlib.util, os, shutil, subprocess, sys, tempfile
+probe_path, real_home, ver, lock_file = sys.argv[1:5]
+spec = importlib.util.spec_from_file_location("sccache_probe", probe_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+dest = os.path.join(real_home, ".cache", "cranpose", "sccache-clients", ver, "sccache")
+with open(lock_file, "a+b") as lfh:
+    fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
+    if os.path.isfile(dest) and not os.path.islink(dest) and os.access(dest, os.X_OK):
+        cur_ver, _ = mod.read_version(dest, dict(os.environ), mod.time.monotonic() + 5.0)
+        if cur_ver == ver:
+            print(dest)
+            raise SystemExit(0)
+        raise SystemExit(1)
+    tmp_dir = tempfile.mkdtemp(prefix=f"sccache-test-inst-{ver}-")
+    try:
+        env = dict(os.environ)
+        for k in ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "SCCACHE_SERVER_UDS",
+                  "SCCACHE_SERVER_PORT", "SCCACHE_CLIENT_SIDE", "SCCACHE_IGNORE_SERVER_IO_ERROR"):
+            env.pop(k, None)
+        env["CARGO_INCREMENTAL"] = "0"
+        root = os.path.join(tmp_dir, "root")
+        tdir = os.path.join(tmp_dir, "target")
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(probe_path))))
+        cmd = ["cargo", "install", "--locked", "--no-default-features",
+               "--version", ver, "--root", root, "--target-dir", tdir, "sccache"]
+        res = subprocess.run(cmd, cwd=repo_root, env=env, stdout=subprocess.DEVNULL, check=False)
+        if res.returncode != 0:
+            raise SystemExit(res.returncode)
+        built = os.path.join(root, "bin", "sccache")
+        pinned = mod.pin_immutable_client(built, ver, real_home)
+        if not pinned:
+            raise SystemExit(1)
+        print(pinned)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+PY
+}
+
+host_sccache="$(pinned_sccache_bin || true)"
+host_ver=""
+if [ -n "$host_sccache" ] && [ -x "$host_sccache" ]; then
+    host_ver="$(sccache_version_of "$host_sccache")"
+fi
+
+# 3.0 Real old-version fallback check when the runner ships sccache < 0.17.0.
+if [ -n "$host_sccache" ] && [ -n "$host_ver" ] && ! sccache_supports_client_side "$host_ver"; then
+    h_real_old="$scratch/h_real_old"
+    register_home "$h_real_old" >/dev/null
+    mkdir -p "$h_real_old/.cargo/bin"
+    cp -p "$host_sccache" "$h_real_old/.cargo/bin/sccache"
+    env_ro="$scratch/env_ro"; : > "$env_ro"
+    CRANPOSE_SCCACHE_HOME="$h_real_old" SCCACHE_DIR="$scratch/rcache_old" GITHUB_ENV="$env_ro" \
+        CRANPOSE_SCCACHE_WAIT_SECS=2 bash "$start_script" >/dev/null 2>&1
+    assert_eq "$(grep '^RUSTC_WRAPPER=' "$env_ro" | tail -n1)" "RUSTC_WRAPPER=" "real old sccache ($host_ver) clears RUSTC_WRAPPER in ci"
+    assert_eq "$(grep '^SCCACHE_CLIENT_SIDE=' "$env_ro" | tail -n1)" "SCCACHE_CLIENT_SIDE=" "real old sccache ($host_ver) clears SCCACHE_CLIENT_SIDE in ci"
+    # shellcheck disable=SC2016
+    got_ro="$(env -i HOME="$h_real_old" CRANPOSE_SCCACHE_HOME="$h_real_old" PATH="$h_real_old/.cargo/bin:$base_path" \
+        CRANPOSE_SCCACHE_WAIT_SECS=2 \
+        bash -c '. "$1"; enable_local_sccache 2>/dev/null; printf "%s|%s|%s" "${RUSTC_WRAPPER-unset}" "${SCCACHE_CLIENT_SIDE-unset}" "${CARGO_INCREMENTAL-unset}"' _ "$common_script")"
+    assert_eq "$got_ro" "unset|unset|unset" "real old sccache ($host_ver) disables local wrapper"
+    printf 'start_sccache_test: real old sccache %s disabled wrapping in CI and local\n' "$host_ver"
+fi
+
+if [ -n "${CRANPOSE_TEST_REAL_SCCACHE:-}" ]; then
+    real_sccache="$CRANPOSE_TEST_REAL_SCCACHE"
+elif [ -n "$host_sccache" ] && [ -n "$host_ver" ] && sccache_supports_client_side "$host_ver"; then
+    real_sccache="$host_sccache"
+else
+    real_sccache="$(provision_supported_sccache)"
+fi
 real_rustc="$(command -v rustc || true)"
-[ -n "$real_sccache" ] && [ -x "$real_sccache" ] || { echo "FAIL: real sccache required" >&2; exit 1; }
+[ -n "$real_sccache" ] && [ -x "$real_sccache" ] || { echo "FAIL: real sccache >= 0.17.0 required" >&2; exit 1; }
 [ -n "$real_rustc" ] && [ -x "$real_rustc" ] || { echo "FAIL: real rustc required" >&2; exit 1; }
 sysroot_rustc="$("$real_rustc" --print sysroot)/bin/rustc"
 [ -x "$sysroot_rustc" ] && real_rustc="$sysroot_rustc"
-real_ver="$("$real_sccache" --version | awk 'NR == 1 && $1 == "sccache" { print $2; exit }')"
+real_ver="$(sccache_version_of "$real_sccache")"
+if [ -z "$real_ver" ] || ! sccache_supports_client_side "$real_ver"; then
+    printf 'FAIL: real compiler tests require sccache >= 0.17.0, got %s (%s)\n' "${real_ver:-unknown}" "$real_sccache" >&2
+    exit 1
+fi
 
 # 3a. Stalling AF_UNIX socket against real sccache respects deadline and turns wrapping off.
 h_stall="$scratch/h_stall"
