@@ -1494,6 +1494,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cranpose-naga-alias-check"
+version = "0.32.0"
+dependencies = [
+ "cranpose-naga",
+ "cranpose-wgpu",
+]
+
+[[package]]
 name = "cranpose-native"
 version = "0.32.0"
 dependencies = [

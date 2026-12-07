@@ -14,16 +14,22 @@ updates Cranpose cannot keep the old crate in its lockfile. The repository's
 formatting, spelling and diff gates skip the forks.
 
 Every target builds with the wgpu fork: one wgpu, with the same fixes, on
-Android, iOS, watchOS, macOS, Windows, Linux and the web. A game engine that
-shares Cranpose's device, such as Bevy, takes the fork too through a
-`[patch.crates-io]` of `wgpu` in the app's workspace, and of `naga` when it
-names naga's types itself, as for `ShaderSource::Naga`:
-`naga = { package = "cranpose-naga" }`.
-A workspace that builds Cranpose from a checkout patches `cranpose-naga` to
-`forks/wgpu/naga` beside `cranpose-wgpu`, and a profile key
-`[profile.*.package.naga]` becomes `[profile.*.package.cranpose-naga]`. A
-patch stays only while it gains enough to justify the fork; each one is
-offered upstream.
+Android, iOS, watchOS, macOS, Windows, Linux and the web. A crate that names
+naga's types beside the fork, such as one that hands a `naga::Module` to
+`wgpu::ShaderSource::Naga`, takes naga through a dependency alias:
+`naga = { package = "cranpose-naga", version = "31.0.1" }`. Its `naga` is
+then the fork's, so the module fits. A `[patch]` of upstream `naga` cannot do
+this: a patch replaces a package only with one of the same name.
+`crates/cranpose-render/wgpu/tests/naga-alias` is such a crate, which every
+workspace build compiles. A game engine that shares Cranpose's device, such
+as Bevy, names `wgpu` and `naga` in crates it does not own. The app's
+workspace patches each with a shim crate of the upstream name that
+re-exports the fork and forwards its features, as the cranpose-engines
+repository does for `wgpu`. A workspace that builds Cranpose from a checkout
+patches `cranpose-naga` to `forks/wgpu/naga` beside `cranpose-wgpu`, and a
+profile key `[profile.*.package.naga]` becomes
+`[profile.*.package.cranpose-naga]`. A patch stays only while it gains enough
+to justify the fork; each one is offered upstream.
 
 ## wgpu 31.0.1
 
@@ -666,8 +672,10 @@ the acceleration structure builds whether or not a device can record them.
 `wgpu-core` gains a `ray-tracing` feature, which `wgpu` turns on in its
 default features. Without it an adapter exposes none of the ray tracing
 features (`EXPERIMENTAL_RAY_QUERY`, the ray tracing pipelines, invocation
-reorder, hit vertex return and acceleration structure binding arrays), and
-the two encoders leave the binary; a command that reaches them fails with
+reorder, hit vertex return and acceleration structure binding arrays). A
+device drops them too, also one imported from `wgpu-hal` with them enabled,
+which `create_device_from_hal` takes without the adapter's check. The two
+encoders leave the binary; a command that reaches them fails with
 `MissingFeatures`. Cranpose builds `wgpu` without default features and
 creates no acceleration structure. An engine that builds the fork without
 `wgpu`'s default features, as Cranpose does, gets ray queries and
