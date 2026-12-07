@@ -170,11 +170,7 @@ fn main() {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Pass Timing Profile Device"),
         required_features: cranpose_render_wgpu::optional_device_features(&adapter),
-        required_limits: wgpu::Limits::default(),
-        default_queue: wgpu::QueueDescriptor::default(),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        memory_hints: wgpu::MemoryHints::default(),
-        trace: wgpu::Trace::Off,
+        ..Default::default()
     }))
     .expect("device");
 
