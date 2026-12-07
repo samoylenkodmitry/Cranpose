@@ -583,6 +583,7 @@ features:
       --exclude desktop-app --exclude desktop-app-platform --exclude xtask \
       --exclude coroflow-demo --exclude coroflow-demo-web --exclude coroflow-demo-android \
       --exclude cranpose-render-wgpu-shared-device-web \
+      --exclude effect-layers-bench \
       --exclude cranpose-native-demo --exclude perf-compare-cranpose --exclude perf-data \
       --exclude-features android,ios,watchos,web,web-shell,cranpose-platform-android,cranpose-platform-web,native-windows,uri-android,uri-web,file-picker-web,preferences-web,system-theme-web,web-http,wearable,heart-rate,device-auth,device-motion,storekit,playbilling,aaudio,avaudio
 
@@ -715,6 +716,114 @@ bench-wall-full-repaint *args:
 # scripts/perf/minimal_submit_budget.txt. Linux with valgrind; nightly runs it.
 minimal-submit-gate *args:
     scripts/perf/minimal_submit_gate.sh {{args}}
+
+# Many-effect-layers launch pass count and footprint gate (#2513) for Linux and macOS.
+# Measures separate cold (`first`) and warm (`second`) launches against
+# scripts/perf/effect_launch_budget.txt. Nightly runs it.
+effect-launch-gate output="target/effect-launch" *args:
+    cargo build --locked --release -p effect-layers-bench --features renderer-wgpu --bin effect-layers-launch
+    python3 scripts/perf/effect_launch_gate.py run-native --binary "${CARGO_TARGET_DIR:-target}/release/effect-layers-launch" --output {{quote(output)}} {{args}}
+
+# Windows variant of `effect-launch-gate` (#2513). Runtime matrix runs it nightly.
+effect-launch-windows output="target/effect-launch" *args:
+    cargo build --locked --release -p effect-layers-bench --features renderer-wgpu --bin effect-layers-launch
+    python scripts/perf/effect_launch_gate.py run-native --platform windows-dx12 --binary target/release/effect-layers-launch.exe --output {{quote(output)}} {{args}}
+
+# Build the iOS simulator binary of the many-effect-layers launch bench (#2513).
+build-effect-launch-ios-sim output:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+    SDKROOT="$sdk" IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+        cargo build --locked --release --target aarch64-apple-ios-sim \
+            -p effect-layers-bench --features renderer-wgpu --bin effect-layers-launch
+    mkdir -p "$(dirname {{quote(output)}})"
+    cp "${CARGO_TARGET_DIR:-target}/aarch64-apple-ios-sim/release/effect-layers-launch" {{quote(output)}}
+
+# Run the prebuilt iOS simulator many-effect-layers launch bench against its budget (#2513).
+effect-launch-ios-sim binary device output *args:
+    python3 scripts/perf/effect_launch_gate.py run-native --platform ios-sim-metal --binary {{quote(binary)}} --sim-device {{quote(device)}} --output {{quote(output)}} {{args}}
+
+# Build the Android binary of the many-effect-layers launch bench (#2513).
+build-effect-launch-android output abi="x86_64":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{abi}}" in
+        x86_64)
+            triple="x86_64-linux-android"
+            clang_prefix="x86_64-linux-android24-clang"
+            env_key="X86_64_LINUX_ANDROID"
+            cc_key="x86_64_linux_android"
+            ;;
+        arm64-v8a|aarch64)
+            triple="aarch64-linux-android"
+            clang_prefix="aarch64-linux-android24-clang"
+            env_key="AARCH64_LINUX_ANDROID"
+            cc_key="aarch64_linux_android"
+            ;;
+        *)
+            echo "unsupported Android ABI: {{abi}} (expected x86_64 or arm64-v8a)" >&2
+            exit 2
+            ;;
+    esac
+    ndk="${ANDROID_NDK_HOME:-}"
+    if [[ -z "$ndk" ]]; then
+        sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}"
+        ndk="$(ls -d "$sdk/ndk/"* 2>/dev/null | sort -V | tail -1 || true)"
+    fi
+    test -d "$ndk" || { echo "Android NDK not found (set ANDROID_NDK_HOME)" >&2; exit 2; }
+    case "$(uname -s)" in
+        Darwin) host_tag="darwin-x86_64" ;;
+        Linux) host_tag="linux-x86_64" ;;
+        *) echo "unsupported host OS for NDK build: $(uname -s)" >&2; exit 2 ;;
+    esac
+    bin_dir="$ndk/toolchains/llvm/prebuilt/$host_tag/bin"
+    env "CARGO_TARGET_${env_key}_LINKER=$bin_dir/$clang_prefix" \
+        "CC_${cc_key}=$bin_dir/$clang_prefix" \
+        "AR_${cc_key}=$bin_dir/llvm-ar" \
+        cargo build --locked --release --target "$triple" \
+            -p effect-layers-bench --features backend-gles --bin effect-layers-launch
+    mkdir -p "$(dirname {{quote(output)}})"
+    cp "${CARGO_TARGET_DIR:-target}/$triple/release/effect-layers-launch" {{quote(output)}}
+
+# Run the prebuilt Android many-effect-layers launch bench over adb against its budget (#2513).
+effect-launch-android binary serial output *args:
+    python3 scripts/perf/effect_launch_gate.py run-native --platform android-emu --binary {{quote(binary)}} --android-serial {{quote(serial)}} --output {{quote(output)}} {{args}}
+
+# Build the standalone wasm many-effect-layers launch bench and gate WebGPU or WebGL2 (#2513).
+effect-launch-web backend output *args: _disk-guard
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{backend}}" in
+        webgpu|webgl) ;;
+        *) echo "unsupported web backend: {{backend}} (expected webgpu or webgl)" >&2; exit 2 ;;
+    esac
+    stage="$(mktemp -d "${TMPDIR:-/tmp}/effect-launch-web.XXXXXX")"
+    trap 'rm -rf "$stage"' EXIT
+    cp apps/effect-layers-bench/web/index.html "$stage/index.html"
+    CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-z}" \
+    CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-thin}" \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}" \
+    WASM_PACK_SKIP_UPDATE_CHECK=1 WASM_PACK_DISABLE_UPDATE_CHECK=1 \
+        wasm-pack --log-level error build --release --target web \
+            --out-dir "$stage/pkg" apps/effect-layers-bench \
+            -- --locked --no-default-features --features web
+    python3 scripts/a11y/web_robot.py --check "effect-launch-{{backend}}" --site "$stage" --output {{quote(output)}}
+    python3 scripts/perf/effect_launch_gate.py check-report {{quote(output)}}/report.json --rows-out {{quote(output)}}/rows.txt {{args}}
+
+# Build and run the watchOS simulator CPU framebuffer many-effect-layers launch gate (#2513).
+effect-launch-watchos output="target/watchos/evidence/effect-launch" *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    scripts/ci/rustup_locked.sh target add aarch64-apple-watchos-sim
+    sdk="$(xcrun --sdk watchsimulator --show-sdk-path)"
+    SDKROOT="$sdk" WATCHOS_DEPLOYMENT_TARGET=10.0 \
+        cargo build --locked --release --target aarch64-apple-watchos-sim \
+            -p effect-layers-bench --features renderer-pixels --bin effect-layers-launch-pixels
+    python3 scripts/perf/effect_launch_gate.py run-native \
+        --platform watchos-sim-pixels --watchos-sim \
+        --binary "${CARGO_TARGET_DIR:-target}/aarch64-apple-watchos-sim/release/effect-layers-launch-pixels" \
+        --output {{quote(output)}} {{args}}
 
 # Video playback steady-frame 0-allocation and 100-swipe vertical feed memory gate.
 test-player-memory:
@@ -863,6 +972,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/perf_report_test.py
     scripts/perf/steady_ledger_test.sh
     scripts/perf/minimal_submit_gate_test.sh
+    python3 scripts/perf/effect_launch_gate_test.py
     python3 benchmarks/compose-vs-cranpose/tests/test_surfaceflinger_report.py
     python3 benchmarks/compose-vs-cranpose/tests/test_clock_samples.py
     python3 benchmarks/compose-vs-cranpose/tests/test_run_samples.py
@@ -950,11 +1060,11 @@ test-property-stress frames="10000":
 
 # Build the docs for the published crates, denying every rustdoc warning.
 doc:
-    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --all-features --exclude desktop-app --exclude desktop-app-platform --exclude xtask
+    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --all-features --exclude desktop-app --exclude desktop-app-platform --exclude effect-layers-bench --exclude xtask
 
 # Open the docs locally.
 doc-open:
-    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --all-features --exclude desktop-app --exclude desktop-app-platform --exclude xtask --open
+    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --all-features --exclude desktop-app --exclude desktop-app-platform --exclude effect-layers-bench --exclude xtask --open
 
 # --- architecture budgets --------------------------------------------------
 

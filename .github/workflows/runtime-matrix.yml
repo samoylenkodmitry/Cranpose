@@ -67,6 +67,14 @@ jobs:
       - name: Chromium focus, accessibility and composition
         run: just robot-accessibility-web "$RUNNER_TEMP/site" "$RUNNER_TEMP/web-results/chromium"
 
+      - name: Many-effect-layers launch passes and footprint gate (WebGPU)
+        if: ${{ !cancelled() }}
+        run: just effect-launch-web webgpu "$RUNNER_TEMP/web-results/effect-launch-webgpu"
+
+      - name: Many-effect-layers launch passes and footprint gate (WebGL2)
+        if: ${{ !cancelled() }}
+        run: just effect-launch-web webgl "$RUNNER_TEMP/web-results/effect-launch-webgl"
+
       - name: Firefox keyboard checks
         if: ${{ !cancelled() }}
         run: xvfb-run -a just test-web-ime firefox "$RUNNER_TEMP/site" "$RUNNER_TEMP/web-results/firefox"
@@ -174,6 +182,9 @@ jobs:
       - name: Power readings from PowerManager
         if: ${{ !cancelled() }}
         run: cargo test --locked --profile ci -p cranpose --lib --features desktop,renderer-wgpu desktop_power
+      - name: Many-effect-layers launch passes and footprint gate (Windows)
+        if: ${{ !cancelled() }}
+        run: just effect-launch-windows target/windows-accessibility/effect-launch
       - name: Keep Windows robot evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -209,6 +220,8 @@ jobs:
         env:
           ORG_GRADLE_PROJECT_cranposeReleaseAbis: x86_64
         run: just android-robot-build
+      - name: Build the many-effect-layers launch bench for x86_64
+        run: just build-effect-launch-android apps/android-demo/android/app/build/outputs/apk/effect-layers-launch x86_64
       - name: Upload runtime Android APKs
         uses: ./.github/actions/upload-artifact-retry
         with:
@@ -216,6 +229,7 @@ jobs:
           path: |
             apps/android-demo/android/app/build/outputs/apk/release/app-release.apk
             apps/android-demo/android/app/build/outputs/apk/androidTest/release/app-release-androidTest.apk
+            apps/android-demo/android/app/build/outputs/apk/effect-layers-launch
           retention-days: "1"
           if-no-files-found: error
           compression-level: "0"
@@ -263,6 +277,12 @@ jobs:
             --output "$RUNNER_TEMP/android" \
             --app-apk "$RUNNER_TEMP/apks/release/app-release.apk" \
             --test-apk "$RUNNER_TEMP/apks/androidTest/release/app-release-androidTest.apk"
+      - name: Many-effect-layers launch passes and footprint gate (Android emulator)
+        if: ${{ !cancelled() }}
+        run: |
+          chmod 755 "$RUNNER_TEMP/apks/effect-layers-launch"
+          command -v just >/dev/null || cargo install just --locked
+          just effect-launch-android "$RUNNER_TEMP/apks/effect-layers-launch" emulator-5554 "$RUNNER_TEMP/android/effect-launch"
       - name: Keep the emulator report
         if: always()
         run: |
@@ -297,6 +317,10 @@ jobs:
         run: |
           app="$(just ios-sim)"
           tar -C "$(dirname "$app")" -cf "$RUNNER_TEMP/ios-app.tar" "$(basename "$app")"
+      - name: Build and pack the iOS simulator effect-layers launch bench
+        run: |
+          just build-effect-launch-ios-sim "$RUNNER_TEMP/effect-layers-launch"
+          tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/ios-effect-launch.tar" effect-layers-launch
       - name: Build and pack the desktop demo and its robots
         # The robots build without debug info: with it, macOS ld cannot fit
         # the binary's unwind table (`__eh_frame` over 16 MB).
@@ -310,6 +334,7 @@ jobs:
           name: runtime-apple-apps
           path: |
             ${{ runner.temp }}/ios-app.tar
+            ${{ runner.temp }}/ios-effect-launch.tar
             ${{ runner.temp }}/macos-app.tar
           retention-days: 1
           if-no-files-found: error
@@ -366,8 +391,15 @@ jobs:
           groups = json.load(sys.stdin)["devices"]
           print(next(d["udid"] for runtime, devices in sorted(groups.items(), reverse=True)
                      if "iOS" in runtime for d in devices if d["name"].startswith("iPhone")))')"
+          echo "IOS_SIM_DEVICE=$device" >> "$GITHUB_ENV"
           python3 scripts/a11y/ios_robot.py --app "$RUNNER_TEMP/CranposeDemo.app" \
             --device "$device" --output "$RUNNER_TEMP/ios"
+      - name: Many-effect-layers launch passes and footprint gate (iOS simulator)
+        if: ${{ !cancelled() }}
+        run: |
+          command -v just >/dev/null || brew install just
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/ios-effect-launch.tar"
+          just effect-launch-ios-sim "$RUNNER_TEMP/effect-layers-launch" "$IOS_SIM_DEVICE" "$RUNNER_TEMP/ios/effect-launch"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

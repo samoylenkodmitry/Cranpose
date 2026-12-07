@@ -49,6 +49,7 @@ members = [
     "apps/xr-demo",
     "apps/player-demo",
     "apps/player-demo/android",
+    "apps/effect-layers-bench",
 ]
 # Upstream crates Cranpose ships patched under its own names; see
 # forks/README.md. They build as path dependencies, outside the workspace.
