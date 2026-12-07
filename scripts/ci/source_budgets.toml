@@ -4,7 +4,7 @@
 
 [counts]
 too_many_arguments = 9
-private_docs = 11476
+private_docs = 11475
 for_test_fns = 38
 cranpose_env_names = 76
 source_text_checks = 324
@@ -52,8 +52,8 @@ limit = 1000
 "crates/cranpose-liquid/src/material.rs" = 1944
 "crates/cranpose-liquid/src/widgets/menu.rs" = 1579
 "crates/cranpose-macros/src/branch_groups.rs" = 1193
-"crates/cranpose-render/gl-templates/src/generate.rs" = 1343
-"crates/cranpose-render/shader-passes/src/flatten.rs" = 1726
+"crates/cranpose-render/gl-templates/src/generate.rs" = 1323
+"crates/cranpose-render/shader-passes/src/flatten.rs" = 1580
 "crates/cranpose-render/wgpu/src/draw_pass.rs" = 1057
 "crates/cranpose-render/wgpu/src/effect_renderer.rs" = 2681
 "crates/cranpose-render/wgpu/src/frame.rs" = 4723
@@ -77,8 +77,8 @@ limit = 1000
 "crates/cranpose/src/accessibility.rs" = 2067
 "crates/cranpose/src/android/event_loop.rs" = 2158
 "crates/cranpose/src/app_launcher.rs" = 1361
-"crates/cranpose/src/desktop/event_loop.rs" = 5417
-"crates/cranpose/src/embed.rs" = 1012
+"crates/cranpose/src/desktop/event_loop.rs" = 5415
+"crates/cranpose/src/embed.rs" = 1010
 "crates/cranpose/src/robot.rs" = 1875
 "crates/cranpose/src/web/accessibility.rs" = 1254
 "xtask/src/main.rs" = 3777

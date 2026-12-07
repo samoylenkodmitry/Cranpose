@@ -5337,10 +5337,7 @@ fn request_primary_device(
         required_features: cranpose_render_wgpu::optional_device_features(adapter)
             | requirements.features_on(adapter),
         required_limits: requirements.limits_on(adapter, wgpu::Limits::default()),
-        default_queue: wgpu::QueueDescriptor::default(),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        memory_hints: wgpu::MemoryHints::default(),
-        trace: wgpu::Trace::Off,
+        ..Default::default()
     }))
 }
 

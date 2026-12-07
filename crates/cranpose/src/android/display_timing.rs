@@ -48,9 +48,7 @@ pub(crate) struct DisplayTimingObserver {
 
 impl DisplayTimingObserver {
     /// An observer for presents made with `device`, sending the frames it
-    /// learns about to `frames`, or `None` when the device has no
-    /// `VK_GOOGLE_display_timing`, which wgpu enables wherever the adapter
-    /// supports it.
+    /// learns about to `frames`, or `None` without `VK_GOOGLE_display_timing`.
     pub(crate) fn new(device: Arc<wgpu::Device>, frames: Sender<DisplayedFrame>) -> Option<Self> {
         // SAFETY: the raw handles only load the extension's function
         // pointers, and the observer keeps `device` alive as long as it

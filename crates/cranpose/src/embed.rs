@@ -171,10 +171,7 @@ impl HeadlessGpu {
             label: Some("Embed Device"),
             required_features: cranpose_render_wgpu::optional_device_features(&adapter),
             required_limits: crate::gpu_limits::mobile_device_limits(adapter.limits()),
-            default_queue: wgpu::QueueDescriptor::default(),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::default(),
-            trace: wgpu::Trace::Off,
+            ..Default::default()
         }))
         .map_err(EmbedError::DeviceCreate)?;
         log::info!("embed: drawing on {:?}", adapter.get_info());
