@@ -10,9 +10,9 @@ mod device_motion;
 mod device_unlock;
 pub(super) use device_unlock::WorkAndUnlock;
 
-// What the line says while a fetch runs. A browser page has one thread, and
-// `launch_background` runs its work there.
-const FETCHING: &str = if cfg!(target_arch = "wasm32") {
+// What the line says while a fetch runs. Single-threaded targets run
+// `launch_background` work inline without spawning an OS thread.
+const FETCHING: &str = if cfg!(any(target_arch = "wasm32", target_os = "zkvm")) {
     "Fetching value..."
 } else {
     "Fetching value on background thread..."
@@ -35,7 +35,7 @@ pub(super) fn FetchAsyncValue() {
                 if token.is_cancelled() {
                     return String::new();
                 }
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
                 {
                     use std::{thread, time::Duration};
                     for _ in 0..5 {

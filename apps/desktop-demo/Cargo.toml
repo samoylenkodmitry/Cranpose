@@ -35,7 +35,10 @@ required-features = ["ios"]
 default = ["renderer-wgpu", "desktop-http"]
 renderer-pixels = ["cranpose/renderer-pixels"]
 renderer-wgpu = ["cranpose/renderer-wgpu"]
-desktop = ["cranpose/desktop", "cranpose-audio/cpal-backend"]
+webview = ["cranpose/webview"]
+video = ["cranpose/video"]
+localization = ["cranpose/localization"]
+desktop = ["cranpose/desktop", "cranpose-audio/cpal-backend", "webview", "video", "localization"]
 desktop-http = ["desktop", "cranpose-services/http-native"]
 ios = [
     "renderer-wgpu",
@@ -45,17 +48,26 @@ ios = [
     "cranpose/device-motion",
     "cranpose-audio/cpal-backend",
     "cranpose-services/http-native",
+    "webview",
+    "video",
+    "localization",
 ]
 android = [
     "cranpose/android",
     "cranpose/release-log-info",
     "cranpose-audio/aaudio",
     "cranpose-services/http-native",
+    "webview",
+    "video",
+    "localization",
 ]
 web-shell = [
     "cranpose/web-shell",
     "cranpose-audio/web-audio",
     "cranpose-services/web-http",
+    "webview",
+    "video",
+    "localization",
 ]
 web = [
     "web-shell",
@@ -67,7 +79,7 @@ robot-app = ["logging", "cranpose-ui/test-helpers", "cranpose/desktop-menus", "c
 logging = ["dep:env_logger"]
 
 [dependencies]
-cranpose = { path = "../../crates/cranpose", default-features = false, features = ["webview", "localization", "video"] }
+cranpose = { path = "../../crates/cranpose", default-features = false }
 cranpose-animation = { path = "../../crates/cranpose-animation" }
 cranpose-core = { path = "../../crates/cranpose-core" }
 cranpose-ui = { path = "../../crates/cranpose-ui" }
@@ -75,7 +87,6 @@ cranpose-foundation = { path = "../../crates/cranpose-foundation" }
 log = "0.4"
 portable-atomic = { workspace = true }
 web-time = { workspace = true }
-getrandom = { version = "0.4.4", features = ["wasm_js"] }
 anyhow = "1.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
@@ -95,6 +106,10 @@ cranpose-text = { path = "../../crates/cranpose-text" }
 # Non-WASM dependencies
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 env_logger = { version = "0.11", optional = true }
+
+# Bare-metal `zkvm` hosts (such as CranOS) use the deterministic fallback PRNG.
+[target.'cfg(not(target_os = "zkvm"))'.dependencies]
+getrandom = { version = "0.4.4", features = ["wasm_js"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 wgpu = { workspace = true, optional = true }
@@ -175,6 +190,11 @@ required-features = ["desktop", "robot-app"]
 [[test]]
 name = "integration"
 path = "tests/integration.rs"
+
+[[test]]
+name = "pixels_fallback"
+path = "tests/pixels_fallback.rs"
+required-features = ["renderer-pixels"]
 
 [[bench]]
 name = "explainer_scroll"

@@ -1331,7 +1331,7 @@ async fn send_web(request: &HttpRequest, _control: HttpControl) -> Result<HttpRe
 /// therefore ends in an error, and [`HttpClient::download_to`] resumes from the
 /// bytes already on disk at the next attempt.
 pub fn default_http_client() -> HttpClientRef {
-    Arc::new(DefaultHttpClient::new())
+    crate::http_registry::current().unwrap_or_else(|| Arc::new(DefaultHttpClient::new()))
 }
 
 /// The HTTP client a composable reads. It is the platform client unless a composition local

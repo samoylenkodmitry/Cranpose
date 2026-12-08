@@ -9,9 +9,10 @@
 //! decodes a track into the same kind of callback. One device per platform,
 //! several things to put through it.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use cranpose_services::AudioError;
+use parking_lot::Mutex;
 
 use crate::mixer::{Mixer, MixerSeed, RenderStatus};
 
@@ -205,9 +206,31 @@ pub trait AudioSink: Send + Sync {
     }
 }
 
-/// Whether this build has a real output device compiled in.
+/// Host-supplied audio output backend for platforms without a built-in OS audio
+/// driver (for example bare-metal HD Audio).
+pub trait AudioOutputBackend: Send + Sync {
+    /// Opens an output stream driving `renderer` and returns its live handle.
+    fn open(&self, renderer: Box<dyn Renderer>) -> Result<Box<dyn AudioSink>, AudioError>;
+}
+
+static PLATFORM_OUTPUT: Mutex<Option<Arc<dyn AudioOutputBackend>>> = Mutex::new(None);
+
+/// Installs a custom process-wide audio output backend checked by [`open`] and
+/// [`is_compiled`] ahead of compiled OS backends.
+pub fn set_platform_output(backend: Arc<dyn AudioOutputBackend>) {
+    *PLATFORM_OUTPUT.lock() = Some(backend);
+}
+
+/// Removes a custom audio output backend installed via [`set_platform_output`].
+pub fn clear_platform_output() {
+    *PLATFORM_OUTPUT.lock() = None;
+}
+
+/// Whether this build has a real output device compiled in or registered via
+/// [`set_platform_output`].
 pub fn is_compiled() -> bool {
-    cfg!(all(feature = "aaudio", target_os = "android"))
+    PLATFORM_OUTPUT.lock().is_some()
+        || cfg!(all(feature = "aaudio", target_os = "android"))
         || cfg!(all(
             feature = "avaudio",
             any(target_os = "ios", target_os = "watchos")
@@ -234,6 +257,9 @@ pub fn is_compiled() -> bool {
     reason = "each cfg arm returns when a platform audio backend is enabled, and falls through otherwise"
 )]
 pub fn open(renderer: Box<dyn Renderer>) -> Result<Box<dyn AudioSink>, AudioError> {
+    if let Some(custom) = PLATFORM_OUTPUT.lock().clone() {
+        return custom.open(renderer);
+    }
     #[cfg(all(feature = "aaudio", target_os = "android"))]
     {
         return aaudio::open(renderer);

@@ -14,6 +14,7 @@ impl Language {
     pub(super) const ALL: [Self; 4] = [Self::English, Self::Spanish, Self::Japanese, Self::Arabic];
 
     // The BCP 47 tag of the language's catalog.
+    #[cfg(feature = "localization")]
     pub(super) fn tag(self) -> &'static str {
         match self {
             Self::English => "en",

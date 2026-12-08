@@ -8,6 +8,15 @@ pub mod accent_field;
 pub mod app;
 pub mod fonts;
 
+// Embedded demo font slices for windowless hosts initializing a renderer.
+pub use crate::fonts::DEMO_FONTS;
+
+// Windowless root composable for custom hosts without argv or process exit.
+#[cranpose::composable]
+pub fn EmbeddedDemoApp(initial_tab: Option<app::DemoTab>) {
+    app::combined_app_with_initial_tab(initial_tab);
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -21,15 +30,6 @@ pub mod test_screens;
     not(target_arch = "wasm32")
 ))]
 use cranpose::{AppFonts, AppLauncher};
-
-#[cfg(all(
-    feature = "desktop",
-    feature = "renderer-wgpu",
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
-use crate::fonts::DEMO_FONTS;
 
 #[cfg(all(
     feature = "desktop",

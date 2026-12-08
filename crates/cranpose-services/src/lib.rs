@@ -35,6 +35,7 @@ pub mod host_messages;
 pub mod host_surface;
 /// HTTP requests, downloads and the client that sends them.
 pub mod http;
+mod http_registry;
 #[cfg(feature = "image-loading")]
 pub mod image_loading;
 pub mod image_picker;
@@ -218,6 +219,7 @@ pub use http::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use http::{PlatformDownloader, downloaded_length, set_platform_downloader};
+pub use http_registry::{clear_platform_http_client, set_platform_http_client};
 #[cfg(feature = "image-loading")]
 pub use image_loading::{
     ImageCacheLimits, ImageLoadError, ImageLoadState, ImageLoader, ImageRequest, image_loader,
