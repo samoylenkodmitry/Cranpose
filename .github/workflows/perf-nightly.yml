@@ -132,7 +132,81 @@ jobs:
     needs: [decide, build]
     if: needs.decide.outputs.run == 'true' && needs.build.outputs.measured != 'yes'
     runs-on: [self-hosted, macOS, ARM64, recent-repo]
-    timeout-minutes: 120
+    # The apps hold the host lock 26 minutes in all; between two takes the
+    # job waits for the CI steps and builds that took the lock. With the
+    # build and one take for each app and screen (75), that came to 37
+    # minutes on a quiet night (2026-12-06), 114 on 2026-12-08 (63 of its 89
+    # measuring minutes between takes), and past 120 twice on 2026-12-07,
+    # when the job's limit ended the measure and nothing was published.
+    # desktop.py now takes the lock once for each app on all its screens (26).
+    timeout-minutes: 180
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Use the same triggering revision as the board jobs, with its release tags.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Configure machine-local SDK and cache paths
+        env:
+          RUNNER_NAME: ${{ runner.name }}
+          RUNNER_OS: ${{ runner.os }}
+        run: scripts/ci/android_env.sh
+
+      - name: Build the desktop apps
+        run: |
+          export PERF_BUILD_CACHE="$(dirname "$SCCACHE_DIR")/gauntlet"
+          command -v macmon >/dev/null || brew install macmon
+          benchmarks/compose-vs-cranpose/build_apps.sh desktop
+          benchmarks/compose-vs-cranpose/build_apps.sh release
+
+      - name: Measure the desktop apps
+        # Outside the job's shared lock: desktop.py takes the exclusive host
+        # lock around each app's screens and releases it between apps so
+        # 20-minute CI jobs pass between measurements (#2417).
+        # desktop.py also asks the display for its state and for how often
+        # the window server composites it with nothing but a quiet window on
+        # it; a display that is asleep or not at 60 Hz, or that something
+        # moves on (a video, a permission prompt), ends the step with an error
+        # before it measures, or after it ran, and nothing is published.
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: |
+          release="$(python3 scripts/perf/release_tag.py --baseline)"
+          python3 benchmarks/compose-vs-cranpose/desktop.py --host-lock \
+            --output "$RUNNER_TEMP/desktop" --scenario gauntlet:16 --scenario wall:20 --scenario patchwork:17 --main "$(git rev-parse HEAD)" \
+            ${release:+--release "$release"}
+
+      - name: Publish the desktop run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: just perf-publish "$RUNNER_TEMP/desktop/report.json"
+
+      - name: Keep the run
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: perf-nightly-desktop
+          # The apps' own logs too: a leg that failed says why there.
+          path: |
+            ${{ runner.temp }}/desktop/**/*.json
+            ${{ runner.temp }}/desktop/**/*.log
+          retention-days: 30
+
+  # A job of its own, after the desktop apps': a desktop measure that waits
+  # for CI past its limit no longer takes the browser run with it (2026-12-07
+  # and 08), and the two still hold one of macm3's runners at a time.
+  desktop-browser:
+    name: frameworks in Chrome on a Mac desktop (macm3)
+    needs: [decide, build, desktop]
+    if: ${{ !cancelled() && needs.decide.outputs.run == 'true' && needs.build.outputs.browser == 'success' }}
+    runs-on: [self-hosted, macOS, ARM64, recent-repo]
+    # The pages hold the host lock about 8 minutes in all (2026-12-05 and 06).
+    timeout-minutes: 60
     permissions:
       contents: write
     defaults:
@@ -155,35 +229,9 @@ jobs:
         with:
           name: gauntlet-browser
           path: ${{ runner.temp }}/gauntlet-browser
-      - name: Build the desktop apps
-        run: |
-          export PERF_BUILD_CACHE="$(dirname "$SCCACHE_DIR")/gauntlet"
-          command -v macmon >/dev/null || brew install macmon
-          benchmarks/compose-vs-cranpose/build_apps.sh desktop
-          benchmarks/compose-vs-cranpose/build_apps.sh release
-
-      - name: Measure the desktop apps
-        # Outside the job's shared lock: desktop.py takes the exclusive host
-        # lock around each subject and releases it between subjects so 20-minute
-        # CI jobs pass between measurements (#2417).
-        # desktop.py also asks the display for its state and for how often
-        # the window server composites it with nothing but a quiet window on
-        # it; a display that is asleep or not at 60 Hz, or that something
-        # moves on (a video, a permission prompt), ends the step with an error
-        # before it measures, or after it ran, and nothing is published.
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: |
-          release="$(python3 scripts/perf/release_tag.py --baseline)"
-          python3 benchmarks/compose-vs-cranpose/desktop.py --host-lock \
-            --output "$RUNNER_TEMP/desktop" --scenario gauntlet:16 --scenario wall:20 --scenario patchwork:17 --main "$(git rev-parse HEAD)" \
-            ${release:+--release "$release"}
-
-      - name: Publish the desktop run
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: just perf-publish "$RUNNER_TEMP/desktop/report.json"
 
       - name: Measure the browser apps in Chrome
+        # Outside the job's shared lock, as the desktop apps' measure.
         shell: bash --noprofile --norc -eo pipefail {0}
         run: |
           python3 benchmarks/compose-vs-cranpose/desktop.py --host-lock \
@@ -199,11 +247,11 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: perf-nightly-desktop
-          # The apps' own logs too: a leg that failed says why there.
+          name: perf-nightly-desktop-browser
+          # The pages' own logs too: a leg that failed says why there.
           path: |
-            ${{ runner.temp }}/desktop*/**/*.json
-            ${{ runner.temp }}/desktop*/**/*.log
+            ${{ runner.temp }}/desktop-browser/**/*.json
+            ${{ runner.temp }}/desktop-browser/**/*.log
           retention-days: 30
 
   esp32:

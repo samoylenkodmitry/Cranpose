@@ -588,7 +588,8 @@ release (`cranpose-release`, once a release draws the gauntlet) and main.
    It builds the Android and browser apps first. The Android runner downloads
    those artifacts while macm3 builds and measures the desktop apps. The Android release comparison reuses the Cranpose APK pair when available.
    The M3 Pro uses tier 16 for Gauntlet, tier 20 for Still Wall and tier 17 for Patchwork.
-   The desktop and Chrome measurements hold the host lock during capture. The build
+   The desktop and Chrome measurements hold the host lock for one app at a
+   time, on all its screens, and run in jobs of their own. The build
    cache reuses apps with matching sources and toolchains. A failed build
    retries its previous pin. The nightly proposes working updates in
    `perf/framework-versions`.
