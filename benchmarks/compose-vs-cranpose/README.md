@@ -1058,7 +1058,10 @@ same span. Over the span both cover, a leg whose presents outnumber its
 updates by more than two frames and 1% is marked `presents_exceed_updates`,
 one whose updates outnumber its presents so is marked
 `updates_exceed_presents`, and the dashboard shows the mark with the rate of
-the updates beside MangoHud's. A page (Chrome, Electron, Tauri) gives each
+the updates beside MangoHud's. On a screen paced at the display's refresh,
+a leg whose updates before MangoHud's first row outnumber the refreshes in
+that span is marked `updates_exceed_presents` too, as a display shows at most
+one frame a refresh. A page (Chrome, Electron, Tauri) gives each
 frame to `window.__perfUpdate`; the script the harness's server adds to the
 page sends them once a second at the page's clock, which the harness puts on
 its own by the least gap between a report's arrival and its clock, and a
