@@ -185,11 +185,16 @@ define_lock_ranks! {
     rank COMMAND_BUFFER_DATA "CommandBuffer::data" followed by {
         BUFFER_MAP_STATE,
         COMMAND_ALLOCATOR_FREE_ENCODERS,
+        BLAS_BUILT_INDEX,
         BLAS_COMPACTION_STATE,
         BUFFER_POOL,
         DEVICE_TRACE,
         DEVICE_USAGE_SCOPES,
         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
+        TLAS_BUILT_INDEX,
+        TLAS_DEPENDENCIES,
+        TLAS_MAX_INTERSECTION_IDX,
+        TLAS_REQUIRED_INTERSECTION_TYPES,
     }
     rank QUEUE_PENDING_WRITES "Queue::pending_writes" followed by {
         BUFFER_MAP_STATE,
@@ -200,6 +205,7 @@ define_lock_ranks! {
         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
     }
     rank DEVICE_TRACKERS "Device::trackers" followed by {
+        COMMAND_BUFFER_DATA,
         BUFFER_BIND_GROUPS,
         BUFFER_INITIALIZATION_STATUS,
         DEVICE_DEFERRED_DESTROY,

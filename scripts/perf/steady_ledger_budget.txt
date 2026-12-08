@@ -63,11 +63,17 @@
 # deep, deep-layer, dashboard, movable-lazy and movable-heavy, and the copied
 # budgets of gauntlet-t12, dashboard and movable-context-menu, were lowered
 # after the 32 B packed Modifier and const packed chains on main bc0f0a98a.
+# The ticker-present rows and the rows the ledger read as fallen (the
+# copied rows of wall-t20, particles, deep and charts, the realloc row of
+# patchwork-t17 and the malloc row of dashboard) come from the ledger A/Bs of
+# the fork's command buffer submission (forks/README.md) on mains ff7c05056
+# and 1e68915ef: the higher of the two runs; spreads as before. The dashboard
+# realloc row moves to the low end of the range above, 0.30.
 # row             metric                    budget     spread   (3 runs)
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
-wall-t20         copied                        484          0
+wall-t20         copied                        300          0
 wall-t20         realloc_bytes                  68          0
 wall-t20-start   malloc                       9.13       0.01
 wall-t20-start   realloc                      0.03       0.00
@@ -82,7 +88,7 @@ wall-t20-start   group:text                   1.05       0.01
 wall-t20-start   group:app                    0.40       0.00
 wall-t20-start   group:other                  0.31       0.00
 patchwork-t17    malloc                    8527.18       3.58
-patchwork-t17    realloc                     19.88       0.29
+patchwork-t17    realloc                     17.73       0.29
 patchwork-t17    live                       206.17       6.27
 patchwork-t17    copied                     676837      28084
 patchwork-t17    realloc_bytes               10248       6256
@@ -106,15 +112,15 @@ ticker           realloc                      0.05       0.00
 ticker           live                        16.18       0.53
 ticker           copied                      26001       2920
 ticker           realloc_bytes                1783          0
-ticker-present   malloc                     315.07       0.07
-ticker-present   realloc                     29.00       0.00
-ticker-present   live                        16.92       0.47
-ticker-present   copied                     258437          0
-ticker-present   realloc_bytes               35417          0
+ticker-present   malloc                     307.62       0.07
+ticker-present   realloc                     25.48       0.00
+ticker-present   live                        16.42       0.47
+ticker-present   copied                     256391          0
+ticker-present   realloc_bytes               30197          0
 particles        malloc                       0.05       0.00
 particles        realloc                      0.02       0.00
 particles        live                         0.00       0.00
-particles        copied                        350          0
+particles        copied                        174          0
 particles        realloc_bytes                   2          0
 layers           malloc                       0.05       0.00
 layers           realloc                      0.27       0.00
@@ -134,7 +140,7 @@ grid-layer       realloc_bytes                1597          0
 deep             malloc                       2.05       0.00
 deep             realloc                      0.33       0.00
 deep             live                         0.00       0.00
-deep             copied                       8440          0
+deep             copied                       8264          0
 deep             realloc_bytes                1009          0
 deep-layer       malloc                       2.05       0.00
 deep-layer       realloc                      0.22       0.00
@@ -144,10 +150,10 @@ deep-layer       realloc_bytes                 482          0
 charts           malloc                      28.05       0.00
 charts           realloc                      0.13       0.00
 charts           live                         0.00       0.00
-charts           copied                        876          0
+charts           copied                        700          0
 charts           realloc_bytes                  76          0
-dashboard        malloc                      27.17       0.05
-dashboard        realloc                      0.50       0.20
+dashboard        malloc                      27.10       0.05
+dashboard        realloc                      0.30       0.20
 dashboard        live                         0.00       0.00
 dashboard        copied                      19361          0
 dashboard        realloc_bytes                 334          1

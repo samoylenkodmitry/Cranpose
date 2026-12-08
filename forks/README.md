@@ -59,9 +59,10 @@ on first `BufferUsages::INDIRECT` buffer, skips empty `PendingWrites` buffer
 transit encoders on `Metal` and `Noop`, lets Vulkan and Metal pipelines drop
 their shader modules, hands presented images back as they presented (and
 forgets them on occlusion or request), encodes a buffer copy without a heap
-list, exposes the GL viewport limit and non-blocking GL link polling, hands
-each pipeline stage the shader module's IR without a copy and keeps ray
-tracing behind the `ray-tracing` feature.
+list, validates each submitted command buffer where it lies, exposes the GL
+viewport limit and non-blocking GL link polling, hands each pipeline stage
+the shader module's IR without a copy and keeps ray tracing behind the
+`ray-tracing` feature.
 `cranpose-wgpu` carries the background compiles, the pipeline readiness, the
 kept swapchain images (`keep_presented_images` and
 `forget_presented_images`), the GL viewport limit, WebKit
@@ -748,6 +749,33 @@ submission finishes.
 Together with lazy `IndirectValidation`, hosted `ios-sim-metal` run `48034405477`
 restored first-start `first_frame_ms` to 547 ms (peak 18.16 MB) and second-start
 peak footprint to 16.75 MB (`peak_passes` 33, resting 13.90 MB).
+
+### A submission validates each command buffer where it lies
+
+`Queue::submit` in `wgpu-core` 31 moved the recorded state of each command
+buffer (`CommandBufferMutable`) out of its lock, validated it, turned it
+into `BakedCommands` and pushed that into a list of the batch. A second
+loop read each entry back out of the list to process it. In a steady frame
+of the `ticker-present` ledger scenario these moves copied about 6,000
+bytes more than wgpu 30 did.
+
+The fork validates each finished buffer under its lock, where it lies, and
+marks it claimed by the submission. The processing loop then takes each
+claimed buffer once, at its place in the batch, and turns it into
+`BakedCommands` there. The submission builds no list of the batch. A buffer
+that appears twice in one batch reports `Submitted` at its second place, as
+upstream does. A batch with an invalid buffer still fails whole. Every
+buffer of it ends submitted, none of it runs and the device stays.
+`wgpu/tests/queue_submit_batch.rs` checks this on the noop backend with the
+invalid buffer before and after a valid one. Validation now runs under the
+buffer's lock, so the lock ranks let `CommandBuffer::data` come before the
+acceleration structure locks that validation takes. The processing loop
+takes each buffer while it holds `Device::trackers`, so the ranks also let
+`CommandBuffer::data` come after `Device::trackers`.
+
+The steady-frame ledger's `ticker-present` scenario copied 265,607 bytes
+per steady frame before the patch and 256,391 after it, with one `malloc`
+call less. On wgpu 30 it copied 259,581.
 
 ### Update the fork
 
