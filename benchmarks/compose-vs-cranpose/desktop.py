@@ -1311,7 +1311,7 @@ def measure_screens(screens, apps, server, stage, window):
         skipped = [name for name in apps if not shows(name, args.scenario)]
         if skipped:
             print(f'{args.scenario}: not drawn by {", ".join(skipped)}', flush=True)
-    found = [{'legs': [], 'failures': []} for _ in screens]
+    found = [(args, {'legs': [], 'failures': []}) for args in screens]
     max_idle = getattr(first, 'max_idle', MAX_IDLE_OTHERS)
     max_idle_wait = getattr(first, 'max_idle_wait', MAX_IDLE_WAIT_S)
     for round_index in range(first.rounds):
@@ -1319,11 +1319,11 @@ def measure_screens(screens, apps, server, stage, window):
             with host_lock(getattr(first, 'host_lock', False)):
                 idle, idle_waited = quiet_idle(max_idle, max_idle_wait)
                 print(f'round {round_index + 1} {name}: the machine idles at {idle:.2f} cores', flush=True)
-                for args, screen in zip(screens, found, strict=True):
+                for args, screen in found:
                     if shows(name, args.scenario):
                         idle, idle_waited = measure_starts(name, args, server, stage, round_index, idle,
                                                            idle_waited, screen)
-    return [screen_entry(args, apps, screen, window) for args, screen in zip(screens, found, strict=True)]
+    return [screen_entry(args, apps, screen, window) for args, screen in found]
 
 
 def measure_starts(name, args, server, stage, round_index, idle, idle_waited, screen):
