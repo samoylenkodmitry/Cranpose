@@ -591,7 +591,7 @@ class AppStateTest(unittest.TestCase):
                 (root / path).write_text('x')
             state = [(root / 'cache', 'com.apple.metal'), (root / 'cache', 'dev.perfcompare.*'),
                      (root / 'support', 'perf-compare*')]
-            with patch.object(desktop, 'APP_STATE', state):
+            with patch.object(desktop, 'app_state', lambda: state):
                 desktop.clear_app_state(root / 'profile')
             left = sorted(str(path.relative_to(root)) for path in root.rglob('*') if path.is_file())
             self.assertEqual(left, ['cache/dev.other/kept', 'support/Code/kept'])

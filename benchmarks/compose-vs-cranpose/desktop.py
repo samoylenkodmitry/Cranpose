@@ -15,7 +15,7 @@ they hold and `macmon` the clocks the chip ran at. The apps are measured in
 turn, round after round, as `frameworks.py` measures phones, and the run is a
 `frameworks` run `scripts/perf/publish.py` publishes. In a round each app
 starts twice: first after what the apps keep between launches is removed, as
-an install leaves them (`APP_STATE`; in the browser, a new Chrome profile),
+an install leaves them (`app_state`; in the browser, a new Chrome profile),
 from an install of its program that macOS never ran (`fresh_install`), then
 a second time. In the browser, Chrome opens once on no app's page before the
 first round (`warm_chrome`), so no app's leg is Chrome's first launch of the
@@ -111,30 +111,32 @@ DESKTOP_WINDOW = (1280, 820)
 # The window's title bar at the display's 2x scale, which pictures leave out.
 TITLE_BAR_PIXELS = 64
 
-# What the apps keep between launches, found by listing the files each wrote
-# in a launch on macm3: compiled Metal shaders, in the cache unbundled apps
-# share and in each bundle's own; the WebKit caches of the web view apps;
-# Chrome's compiled Metal shaders (its profile, with its GPU and HTTP caches,
-# is the round's own); and the Cranpose app's pipeline cache. Removed before
-# every first start.
-USER_CACHE = Path(subprocess.run(['getconf', 'DARWIN_USER_CACHE_DIR'], capture_output=True,
-                                 text=True).stdout.strip() or tempfile.gettempdir())
-LIBRARY = Path.home() / 'Library'
-APP_STATE = [
-    (USER_CACHE, 'com.apple.metal'),
-    (USER_CACHE, 'dev.perfcompare.*'),
-    (USER_CACHE, 'com.apple.WebKit.*+perf_compare_*'),
-    (USER_CACHE, 'com.google.Chrome*'),
-    (LIBRARY / 'Caches', 'perf-compare*'),
-    (LIBRARY / 'Application Support', 'perf-compare*'),
-    (LIBRARY / 'WebKit', 'perf-compare*'),
-]
+def app_state():
+    """What the apps keep between launches, each a folder and a pattern of
+    the names in it, found by listing the files each wrote in a launch on
+    macm3: compiled Metal shaders, in the cache unbundled apps share and in
+    each bundle's own; the WebKit caches of the web view apps; Chrome's
+    compiled Metal shaders (its profile, with its GPU and HTTP caches, is the
+    round's own); and the Cranpose app's pipeline cache. Removed before every
+    first start."""
+    cache = Path(subprocess.run(['getconf', 'DARWIN_USER_CACHE_DIR'], capture_output=True,
+                                text=True).stdout.strip() or tempfile.gettempdir())
+    library = Path.home() / 'Library'
+    return [
+        (cache, 'com.apple.metal'),
+        (cache, 'dev.perfcompare.*'),
+        (cache, 'com.apple.WebKit.*+perf_compare_*'),
+        (cache, 'com.google.Chrome*'),
+        (library / 'Caches', 'perf-compare*'),
+        (library / 'Application Support', 'perf-compare*'),
+        (library / 'WebKit', 'perf-compare*'),
+    ]
 
 
 def clear_app_state(profile):
     """Removes what the apps keep between launches, and Chrome's `profile`,
     so the next launch is an app's first after its install."""
-    for root, pattern in APP_STATE:
+    for root, pattern in app_state():
         for path in root.glob(pattern):
             if path.is_dir() and not path.is_symlink():
                 shutil.rmtree(path, ignore_errors=True)
@@ -951,7 +953,9 @@ def account(readings, folder):
     # ended within the run counts for neither.
     wall = ended - launched
     spent = {pid: cpu - before.get(pid, 0.0) for pid, cpu in after.items()}
-    server_cores = sum(spent[pid] for pid in window_server) / wall
+    # A process the readings leave out spent nothing in the run, the window
+    # server too.
+    server_cores = sum(value for pid, value in spent.items() if pid in window_server) / wall
     # The window server's work counts toward the app in front: its layers
     # are what the window server renders.
     cores = sum(value for pid, value in spent.items() if pid in mine) / wall + server_cores

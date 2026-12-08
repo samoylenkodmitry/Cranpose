@@ -213,7 +213,7 @@ PRESENT = {
 CONTROL_POLL_S = 0.01
 
 # What the apps keep between launches in the user's folders, as `desktop.py`'s
-# `APP_STATE` names it on a Mac: the apps' own caches, data and settings.
+# `app_state` names it on a Mac: the apps' own caches, data and settings.
 # Mesa's shader cache and Chrome's profile sit in each app's state folder.
 # Removed before every first start; a fresh cache folder of the user's own
 # crashes Avalonia 12.2 on Linux, so the folders themselves stay.
@@ -427,15 +427,6 @@ def logged_present_mode(lines, hooks, system):
     if graphics_api(hooks, system) == 'gl':
         return LOGGED_GL_MODES.get(chosen)
     return LOGGED_VULKAN_MODES.get(chosen)
-
-
-def present_mode_for(lines, hooks, system, presents_by_second, interval_p50_ms, display_hz, is_cpu_drawn):
-    """The observed present mode of one Linux leg, derived solely from
-    evidence (never from the requested MangoHud setting): `'CPU'` for a leg
-    drawn on the CPU, its `pacing` otherwise."""
-    if is_cpu_drawn:
-        return 'CPU'
-    return pacing(lines, hooks, system, presents_by_second, interval_p50_ms, display_hz)
 
 
 def pacing(lines, hooks, system, presents_by_second, interval_p50_ms, display_hz):
