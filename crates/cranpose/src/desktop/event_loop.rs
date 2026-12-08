@@ -958,22 +958,6 @@ impl App {
         }
     }
 
-    fn present_before_the_desktop_composites(
-        app: &mut AppShell<WgpuRenderer>,
-        native: &mut NativeWindowSurface,
-        registry: &Rc<native_window::NativeWindowRegistry>,
-        why: &str,
-    ) {
-        let started = Instant::now();
-        let presented = Self::redraw_native_window(app, native, registry);
-        trace_native_window_timing!(
-            "{} {} presented={presented} in {}ms",
-            native.options.title,
-            why,
-            started.elapsed().as_millis()
-        );
-    }
-
     fn let_go_of_windows_no_longer_declared(
         &mut self,
         app: &mut AppShell<WgpuRenderer>,
@@ -2931,7 +2915,7 @@ impl App {
                 if defer_window_redraw(event_loop, native.presentable(), frame_cap_deadline) {
                     return (true, NativeWindowEventSettlement::default());
                 }
-                Self::redraw_native_window(app, native, &self.native_window_registry);
+                Self::draw_native(app, native, &self.native_window_registry, &self.device_loss);
             }
             event => {
                 if pointer_icon_is_owed_again(&event)
@@ -4710,7 +4694,7 @@ impl ApplicationHandler for App {
             device,
             queue,
         };
-        let content = crate::gpu_context::provide_current_gpu_context(
+        let content = crate::gpu_context::provide_gpu_context_slot(
             self.device_loss.share(gpu.clone()),
             content,
         );

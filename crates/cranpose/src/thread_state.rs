@@ -33,8 +33,12 @@ pub(crate) struct CranposeThreadState {
     pub(crate) system_languages_local:
         OnceCell<CompositionLocal<std::rc::Rc<[cranpose_ui::Locale]>>>,
     #[cfg(feature = "renderer-wgpu")]
-    pub(crate) gpu_context_local:
-        OnceCell<cranpose_core::StaticCompositionLocal<Option<crate::GpuContext>>>,
+    pub(crate) gpu_contexts: RefCell<
+        Vec<(
+            cranpose_core::runtime::RuntimeId,
+            std::rc::Rc<crate::gpu_context::GpuContextCell>,
+        )>,
+    >,
     #[cfg(debug_assertions)]
     #[cfg_attr(
         not(any(
@@ -112,7 +116,7 @@ impl CranposeThreadState {
             #[cfg(feature = "localization")]
             system_languages_local: OnceCell::new(),
             #[cfg(feature = "renderer-wgpu")]
-            gpu_context_local: OnceCell::new(),
+            gpu_contexts: RefCell::new(Vec::new()),
             #[cfg(debug_assertions)]
             unlabeled_controls_warned: RefCell::new(
                 cranpose_core::collections::map::HashSet::default(),

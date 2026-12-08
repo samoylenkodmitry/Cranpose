@@ -146,13 +146,30 @@ impl GuestView {
     }
 
     /// What the view asks its host for: the shell's schedule while visible,
-    /// and nothing while hidden, as a hidden view neither updates nor draws.
+    /// with `needs_frame` set whenever a frame is still owed, and nothing
+    /// while hidden, as a hidden view neither updates nor draws.
     pub fn frame_schedule(&self) -> FrameSchedule {
         if self.visible {
-            self.shell.frame_schedule()
+            let mut schedule = self.shell.frame_schedule();
+            schedule.needs_frame |= self.dirty;
+            schedule
         } else {
             FrameSchedule::default()
         }
+    }
+
+    #[cfg_attr(
+        not(any(
+            all(feature = "android", target_os = "android"),
+            all(feature = "ios", target_os = "ios")
+        )),
+        expect(
+            dead_code,
+            reason = "only keyboard_host checks dirty after draw_surface"
+        )
+    )]
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.dirty
     }
 
     /// Advances the composition and, when it looks different, draws it into
@@ -188,12 +205,25 @@ impl GuestView {
             ..Default::default()
         });
         let renderer = self.shell.renderer();
-        let outcome = renderer
-            .render_surface_texture(&frame, &view, width, height)
-            .map_err(|error| GuestViewError::Render(format!("{error:?}")))?;
-        if outcome == cranpose_render_wgpu::PresentOutcome::Presented {
-            renderer.present(frame);
-            self.dirty = false;
+        let outcome = match renderer.render_surface_texture(&frame, &view, width, height) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.dirty = true;
+                return Err(GuestViewError::Render(format!("{error:?}")));
+            }
+        };
+        match outcome {
+            cranpose_render_wgpu::PresentOutcome::Presented => {
+                renderer.present(frame);
+                self.dirty = false;
+            }
+            cranpose_render_wgpu::PresentOutcome::Unchanged => {
+                self.dirty = false;
+            }
+            cranpose_render_wgpu::PresentOutcome::NotRun
+            | cranpose_render_wgpu::PresentOutcome::Cancelled(_) => {
+                self.dirty = true;
+            }
         }
         Ok(())
     }

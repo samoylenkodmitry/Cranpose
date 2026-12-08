@@ -1,6 +1,10 @@
-use std::sync::Arc;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
-use cranpose_core::{CompositionLocalProvider, StaticCompositionLocal, staticCompositionLocalOf};
+use cranpose_core::{MutableState, RuntimeHandle, runtime::RuntimeId};
 
 /// The GPU objects a Cranpose renderer draws with, for code that draws into
 /// textures Cranpose shows, such as a game engine rendering into an
@@ -56,13 +60,94 @@ impl GpuRequirements {
     }
 }
 
-fn local_gpu_context() -> StaticCompositionLocal<Option<GpuContext>> {
-    crate::thread_state::with(|state| {
-        state
-            .gpu_context_local
-            .get_or_init(|| staticCompositionLocalOf(|| None))
-            .clone()
-    })
+#[derive(Clone)]
+pub(crate) struct GpuContextSlot {
+    inner: Rc<GpuContextCell>,
+}
+
+pub(crate) struct GpuContextCell {
+    current: RefCell<Option<GpuContext>>,
+    state: Cell<Option<MutableState<Option<GpuContext>>>>,
+    replaceable: bool,
+}
+
+impl GpuContextSlot {
+    pub(crate) fn fixed(gpu: GpuContext) -> Self {
+        Self {
+            inner: Rc::new(GpuContextCell {
+                current: RefCell::new(Some(gpu)),
+                state: Cell::new(None),
+                replaceable: false,
+            }),
+        }
+    }
+}
+
+#[cfg(any(
+    feature = "desktop-shell",
+    all(feature = "android", target_os = "android"),
+    all(feature = "ios", target_os = "ios"),
+    cranpose_web_runtime,
+    test
+))]
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "replacement methods only compile on hosts that recover lost devices"
+)]
+impl GpuContextSlot {
+    pub(crate) fn replaceable(gpu: Option<GpuContext>) -> Self {
+        Self {
+            inner: Rc::new(GpuContextCell {
+                current: RefCell::new(gpu),
+                state: Cell::new(None),
+                replaceable: true,
+            }),
+        }
+    }
+
+    pub(crate) fn set(&self, gpu: GpuContext) -> bool {
+        {
+            let mut current = self.inner.current.borrow_mut();
+            if current.as_ref() == Some(&gpu) {
+                return false;
+            }
+            *current = Some(gpu.clone());
+        }
+        if let Some(state) = self.inner.state.get() {
+            state.set(Some(gpu));
+        }
+        true
+    }
+}
+
+impl GpuContextCell {
+    fn read(&self, runtime: RuntimeHandle) -> Option<GpuContext> {
+        if let Some(state) = self.state.get() {
+            return state.get();
+        }
+        let initial = self.current.borrow().clone();
+        if self.replaceable {
+            let state = MutableState::with_runtime(initial, runtime);
+            self.state.set(Some(state));
+            return state.get();
+        }
+        initial
+    }
+}
+
+struct SlotRegistration {
+    id: RuntimeId,
+}
+
+impl Drop for SlotRegistration {
+    fn drop(&mut self) {
+        crate::thread_state::with(|state| {
+            let mut slots = state.gpu_contexts.borrow_mut();
+            if let Some(index) = slots.iter().position(|(id, _)| *id == self.id) {
+                slots.swap_remove(index);
+            }
+        });
+    }
 }
 
 /// The GPU context of the window this composition draws into. `None` on
@@ -70,32 +155,53 @@ fn local_gpu_context() -> StaticCompositionLocal<Option<GpuContext>> {
 /// replaced and this returns the new one, so code that made GPU resources
 /// on the old device keys them on the context and makes them again.
 pub fn gpu_context() -> Option<GpuContext> {
-    local_gpu_context().current()
+    let runtime = cranpose_core::composer_context::try_with_composer(
+        cranpose_core::Composer::runtime_handle,
+    )?;
+    let id = runtime.id();
+    let cell = crate::thread_state::with(|state| {
+        state
+            .gpu_contexts
+            .borrow()
+            .iter()
+            .find(|(entry_id, _)| *entry_id == id)
+            .map(|(_, cell)| Rc::clone(cell))
+    })?;
+    cell.read(runtime)
 }
 
 pub(crate) fn provide_gpu_context(
     context: GpuContext,
     content: impl FnMut() + 'static,
 ) -> impl FnMut() + 'static {
-    provide_current_gpu_context(move || context.clone(), content)
+    provide_gpu_context_slot(GpuContextSlot::fixed(context), content)
 }
 
-/// Gives `content` the GPU context `context` returns at each composition of
-/// it, so a host that replaces its device hands content the new one.
-pub(crate) fn provide_current_gpu_context(
-    context: impl Fn() -> GpuContext + 'static,
-    content: impl FnMut() + 'static,
-) -> impl FnMut() + 'static {
-    provide_optional_gpu_context(move || Some(context()), content)
-}
-
-// Gives `content` what `context` returns at each composition of it, for a
-// host whose device does not exist yet when its first composition starts.
-pub(crate) fn provide_optional_gpu_context(
-    context: impl Fn() -> Option<GpuContext> + 'static,
+// Gives `content` the GPU context stored in `slot` once per composition
+// runtime, so root recompositions do not clone the context or allocate a
+// provider entry; only `GpuContextSlot::set` publishes a replacement.
+pub(crate) fn provide_gpu_context_slot(
+    slot: GpuContextSlot,
     mut content: impl FnMut() + 'static,
 ) -> impl FnMut() + 'static {
+    let mut registration = None;
     move || {
-        CompositionLocalProvider([local_gpu_context().provides(context())], &mut content);
+        if registration.is_none()
+            && let Some(id) = cranpose_core::composer_context::try_with_composer(|composer| {
+                composer.runtime_handle().id()
+            })
+        {
+            crate::thread_state::with(|state| {
+                let mut slots = state.gpu_contexts.borrow_mut();
+                if let Some((_, existing)) = slots.iter_mut().find(|(entry_id, _)| *entry_id == id)
+                {
+                    *existing = Rc::clone(&slot.inner);
+                } else {
+                    slots.push((id, Rc::clone(&slot.inner)));
+                }
+            });
+            registration = Some(SlotRegistration { id });
+        }
+        content();
     }
 }

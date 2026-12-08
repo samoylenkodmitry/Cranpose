@@ -353,3 +353,199 @@ fn hiding_and_reshowing_repaints_a_fresh_target_whole() {
         "reshown target stayed blank: {middle:?}"
     );
 }
+
+fn destroyed_external_texture(gpu: &GpuContext) -> ExternalTexture {
+    let descriptor = cranpose::texture_2d_descriptor(
+        Some("guest-destroyed-fault"),
+        (2, 2),
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let destroyed = gpu.device.create_texture(&descriptor);
+    let view = destroyed.create_view(&wgpu::TextureViewDescriptor::default());
+    let external = ExternalTexture::new(2, 2, true, view).expect("2x2 external texture");
+    destroyed.destroy();
+    external
+}
+
+type FaultGuest = (
+    GuestView,
+    MutableState<bool>,
+    Rc<std::cell::RefCell<Option<ExternalTexture>>>,
+);
+
+fn faultable_guest(gpu: &GpuContext, format: wgpu::TextureFormat, side: u32) -> FaultGuest {
+    let fault_active: Rc<OnceCell<MutableState<bool>>> = Rc::new(OnceCell::new());
+    let fault_texture: Rc<std::cell::RefCell<Option<ExternalTexture>>> =
+        Rc::new(std::cell::RefCell::new(None));
+    let flag_for_ui = Rc::clone(&fault_active);
+    let tex_for_ui = Rc::clone(&fault_texture);
+    let guest = GuestView::new(
+        &AppSettings::default(),
+        gpu,
+        format,
+        side,
+        side,
+        1.0,
+        move || {
+            let active = rememberMutableStateOf(|| false);
+            flag_for_ui.get_or_init(|| active);
+            let texture = active.get().then(|| tex_for_ui.borrow().clone()).flatten();
+            Box(
+                Modifier::empty()
+                    .fill_max_size()
+                    .background(Color(0.2, 0.5, 0.8, 1.0))
+                    .draw_behind(move |scope| {
+                        if let Some(external) = &texture {
+                            scope.draw_image_at(
+                                Rect::from_size(scope.size()),
+                                external.frame(1),
+                                1.0,
+                                None,
+                            );
+                        }
+                    }),
+                BoxSpec::default(),
+                || {},
+            );
+        },
+    )
+    .expect("guest view");
+    let active = *fault_active.get().expect("fault flag initialized");
+    (guest, active, fault_texture)
+}
+
+#[test]
+fn frame_schedule_preserves_dirty_and_retry_demand_until_drawn() {
+    let gpu = gpu_context_for_test();
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let side = 32;
+    let (mut guest, active, fault_texture) = faultable_guest(&gpu, format, side);
+    assert!(
+        guest.frame_schedule().needs_frame,
+        "a freshly created GuestView must advertise its initial frame"
+    );
+    let (target_tex, target_view) = solid_target(&gpu, format, side, "schedule");
+    draw_until_settled(&mut guest, |guest| {
+        guest.draw(&target_tex, &target_view).expect("initial draw");
+        guest.frame_schedule().needs_frame
+    });
+    assert!(
+        !guest.frame_schedule().needs_frame,
+        "a settled GuestView should not request another frame"
+    );
+    assert!(
+        !guest.resize(side, side, 2.0).expect("density resize"),
+        "density-only resize keeps pixel size"
+    );
+    assert!(
+        guest.frame_schedule().needs_frame,
+        "density resize must keep retry demand in frame_schedule"
+    );
+    guest.set_visible(false);
+    assert!(
+        !guest.frame_schedule().needs_frame,
+        "hidden GuestView must request no frame"
+    );
+    guest.set_visible(true);
+    assert!(
+        guest.frame_schedule().needs_frame,
+        "becoming visible must restore frame demand in frame_schedule"
+    );
+    draw_until_settled(&mut guest, |guest| {
+        guest.draw(&target_tex, &target_view).expect("reshown draw");
+        guest.frame_schedule().needs_frame
+    });
+
+    *fault_texture.borrow_mut() = Some(destroyed_external_texture(&gpu));
+    active.set(true);
+    assert!(
+        guest.draw(&target_tex, &target_view).is_err(),
+        "sampling a destroyed external texture should report a render error"
+    );
+    assert!(
+        guest.frame_schedule().needs_frame,
+        "a failed draw must leave needs_frame set for retry"
+    );
+
+    *fault_texture.borrow_mut() = None;
+    active.set(false);
+    assert!(
+        guest
+            .draw(&target_tex, &target_view)
+            .expect("recovery draw"),
+        "clearing the fault should draw the owed frame"
+    );
+    draw_until_settled(&mut guest, |guest| {
+        guest.draw(&target_tex, &target_view).expect("settle draw");
+        guest.frame_schedule().needs_frame
+    });
+    assert!(
+        !guest.frame_schedule().needs_frame,
+        "frame_schedule should clear once the recovery frame draws"
+    );
+}
+
+#[test]
+fn gpu_context_returns_the_views_context_during_subtree_recomposition() {
+    assert!(
+        gpu_context().is_none(),
+        "gpu_context outside composition must be None"
+    );
+    let gpu = gpu_context_for_test();
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let tick_slot: Rc<OnceCell<MutableState<u32>>> = Rc::new(OnceCell::new());
+    let seen = Rc::new(Cell::new(0u32));
+    let seen_match = Rc::new(Cell::new(true));
+    let expected = gpu.clone();
+    let tick_out = Rc::clone(&tick_slot);
+    let seen_ui = Rc::clone(&seen);
+    let match_ui = Rc::clone(&seen_match);
+
+    #[composable]
+    fn Reader(
+        tick: MutableState<u32>,
+        expected: GpuContext,
+        seen: Rc<Cell<u32>>,
+        matched: Rc<Cell<bool>>,
+    ) {
+        tick.get();
+        seen.set(seen.get() + 1);
+        if gpu_context().as_ref() != Some(&expected) {
+            matched.set(false);
+        }
+    }
+
+    let mut guest = GuestView::new(
+        &AppSettings::default(),
+        &gpu,
+        format,
+        16,
+        16,
+        1.0,
+        move || {
+            let tick = rememberMutableStateOf(|| 0u32);
+            tick_out.get_or_init(|| tick);
+            Reader(
+                tick,
+                expected.clone(),
+                Rc::clone(&seen_ui),
+                Rc::clone(&match_ui),
+            );
+        },
+    )
+    .expect("guest view");
+    assert_eq!(seen.get(), 1, "initial composition reads gpu_context once");
+    assert!(seen_match.get(), "initial composition matches view GPU");
+
+    tick_slot.get().expect("tick state").set(1);
+    guest.update();
+    assert!(
+        seen.get() >= 2,
+        "updating child state must recompose the reader"
+    );
+    assert!(
+        seen_match.get(),
+        "subtree recomposition must still see the view GPU context"
+    );
+}

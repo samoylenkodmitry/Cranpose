@@ -59,27 +59,34 @@ impl LossSignal {
         self.lost.swap(0, Ordering::SeqCst) == self.generation
     }
 
-    // Checks the async loss flag first, then falls back to `device.is_valid()`
-    // so a destroyed device with submissions still in flight is detected
-    // without blocking the frame loop.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn take_loss_of(&self, device: Option<&wgpu::Device>) -> bool {
-        if self.take_loss() {
-            return true;
-        }
-        let Some(device) = device else {
+    // Called on surface acquire or render failure paths so a destroyed device
+    // with queued submissions still triggers recovery without blocking or
+    // adding an extra load to healthy checks.
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        any(
+            feature = "desktop-shell",
+            all(feature = "android", target_os = "android"),
+            all(feature = "ios", target_os = "ios"),
+            test
+        )
+    ))]
+    pub(crate) fn note_if_device_invalid(&self, device: Option<&wgpu::Device>) -> bool {
+        if !poll_if_device_invalid(device) {
             return false;
-        };
-        if device.is_valid() {
-            return false;
         }
-        drop(device.poll(wgpu::PollType::Poll));
-        self.take_loss();
+        self.report_loss();
         true
     }
 
     /// Marks the current device lost, as its loss callback does.
-    #[cfg(all(feature = "web-shell", target_arch = "wasm32"))]
+    #[cfg(any(
+        feature = "desktop-shell",
+        all(feature = "android", target_os = "android"),
+        all(feature = "ios", target_os = "ios"),
+        all(feature = "web-shell", target_arch = "wasm32"),
+        test
+    ))]
     pub(crate) fn report_loss(&self) {
         self.lost.store(self.generation, Ordering::SeqCst);
     }
@@ -95,6 +102,24 @@ impl LossSignal {
         self.generation += 1;
         true
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(
+    feature = "desktop-shell",
+    all(feature = "android", target_os = "android"),
+    all(feature = "ios", target_os = "ios"),
+    test
+))]
+pub(crate) fn poll_if_device_invalid(device: Option<&wgpu::Device>) -> bool {
+    let Some(device) = device else {
+        return false;
+    };
+    if device.is_valid() {
+        return false;
+    }
+    drop(device.poll(wgpu::PollType::Poll));
+    true
 }
 
 /// How long after its first presented frame a drill reports its device lost.

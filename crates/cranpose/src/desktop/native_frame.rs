@@ -21,11 +21,18 @@ use crate::{
     },
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NativeRedraw {
+    Presented,
+    Settled,
+    DeviceInvalid,
+}
+
 fn render_native_output(
     renderer: &mut WgpuRenderer,
     output: &wgpu::SurfaceTexture,
     native: &mut NativeWindowSurface,
-) -> bool {
+) -> NativeRedraw {
     let config = &native.surface_config;
     let result = render_surface_frame(
         renderer,
@@ -34,16 +41,22 @@ fn render_native_output(
         (config.width, config.height),
     );
     match surface_render_action(result, renderer.try_device(), "native window") {
-        SurfaceRenderAction::Present => true,
+        SurfaceRenderAction::Present => NativeRedraw::Presented,
         SurfaceRenderAction::Unchanged => {
             native.surface_dirty = false;
-            false
+            NativeRedraw::Settled
         }
         SurfaceRenderAction::Retry => {
             native.window.request_redraw();
-            false
+            NativeRedraw::Settled
         }
-        SurfaceRenderAction::WaitForRecovery => false,
+        SurfaceRenderAction::WaitForRecovery => {
+            if crate::gpu_loss::poll_if_device_invalid(renderer.try_device()) {
+                NativeRedraw::DeviceInvalid
+            } else {
+                NativeRedraw::Settled
+            }
+        }
     }
 }
 
@@ -89,29 +102,45 @@ pub(super) fn show_native_surface_cleared(
 )]
 impl App {
     // Updates `app`, then takes the next image of the surface `native`
-    // holds, draws the frame it owes into it and presents it. True when a
-    // frame went.
+    // holds, draws the frame it owes into it and presents it.
     pub(super) fn redraw_native_window(
         app: &mut AppShell<WgpuRenderer>,
         native: &mut NativeWindowSurface,
         registry: &Rc<native_window::NativeWindowRegistry>,
-    ) -> bool {
+    ) -> NativeRedraw {
         apple_pool::drain_after(|| Self::redraw_native_window_inner(app, native, registry))
+    }
+
+    pub(super) fn present_before_the_desktop_composites(
+        app: &mut AppShell<WgpuRenderer>,
+        native: &mut NativeWindowSurface,
+        registry: &Rc<native_window::NativeWindowRegistry>,
+        why: &str,
+    ) {
+        let started = Instant::now();
+        let presented =
+            Self::redraw_native_window(app, native, registry) == NativeRedraw::Presented;
+        trace_native_window_timing!(
+            "{} {} presented={presented} in {}ms",
+            native.options.title,
+            why,
+            started.elapsed().as_millis()
+        );
     }
 
     fn redraw_native_window_inner(
         app: &mut AppShell<WgpuRenderer>,
         native: &mut NativeWindowSurface,
         registry: &Rc<native_window::NativeWindowRegistry>,
-    ) -> bool {
+    ) -> NativeRedraw {
         if native_window_redraw_held_while_hidden(native.presentable()) {
-            return false;
+            return NativeRedraw::Settled;
         }
         let frame_started_at = Instant::now();
         update_app_with_native_window_registry(app, registry);
         let after_update = Instant::now();
         let Some(mut surface) = native_surface(app, native) else {
-            return false;
+            return NativeRedraw::Settled;
         };
         let frame_owed = surface.take_frame_owed();
         let present = surface_present_step(native.surface_dirty, frame_owed, &mut surface);
@@ -122,40 +151,23 @@ impl App {
             present == PresentStep::Present,
         );
         if present != PresentStep::Present {
-            return false;
+            return NativeRedraw::Settled;
         }
         native.surface_dirty = true;
 
         let acquire_started_at = Instant::now();
-        let output = match current_surface_texture(&native.surface, "native window") {
-            SurfaceFrame::Ready(output) => output,
-            SurfaceFrame::Reconfigure => {
-                trace_native_window!("redraw surface outdated key={:?}", native.key);
-                let size = native.window.surface_size();
-                Self::resize_native_surface(app, native, size.width, size.height);
-                if surface_reconfigure_requires_redraw(size.width, size.height) {
-                    native.window.request_redraw();
-                }
-                return false;
-            }
-            SurfaceFrame::Skip => {
-                trace_native_window!("redraw surface unavailable key={:?}", native.key);
-                pace_after_empty_redraw(
-                    &mut native.last_frame_start_time,
-                    &mut native.last_redraw_empty,
-                    frame_started_at,
-                    false,
-                );
-                return false;
-            }
+        let output = match Self::acquire_native_frame(app, native, frame_started_at) {
+            Ok(output) => output,
+            Err(outcome) => return outcome,
         };
         let after_acquire = Instant::now();
 
         let Some(mut surface) = native_surface(app, native) else {
-            return false;
+            return NativeRedraw::Settled;
         };
-        if !render_native_output(surface.renderer(), &output, native) {
-            return false;
+        let outcome = render_native_output(surface.renderer(), &output, native);
+        if outcome != NativeRedraw::Presented {
+            return outcome;
         }
         let after_render = Instant::now();
 
@@ -191,6 +203,46 @@ impl App {
         {
             native.window.request_redraw();
         }
-        true
+        NativeRedraw::Presented
+    }
+
+    fn acquire_native_frame(
+        app: &mut AppShell<WgpuRenderer>,
+        native: &mut NativeWindowSurface,
+        frame_started_at: Instant,
+    ) -> Result<wgpu::SurfaceTexture, NativeRedraw> {
+        let device_invalid = |app: &mut AppShell<WgpuRenderer>| {
+            native_surface(app, native).is_some_and(|mut s| {
+                crate::gpu_loss::poll_if_device_invalid(s.renderer().try_device())
+            })
+        };
+        match current_surface_texture(&native.surface, "native window") {
+            SurfaceFrame::Ready(output) => Ok(output),
+            SurfaceFrame::Reconfigure => {
+                if device_invalid(app) {
+                    return Err(NativeRedraw::DeviceInvalid);
+                }
+                trace_native_window!("redraw surface outdated key={:?}", native.key);
+                let size = native.window.surface_size();
+                Self::resize_native_surface(app, native, size.width, size.height);
+                if surface_reconfigure_requires_redraw(size.width, size.height) {
+                    native.window.request_redraw();
+                }
+                Err(NativeRedraw::Settled)
+            }
+            SurfaceFrame::Skip => {
+                if device_invalid(app) {
+                    return Err(NativeRedraw::DeviceInvalid);
+                }
+                trace_native_window!("redraw surface unavailable key={:?}", native.key);
+                pace_after_empty_redraw(
+                    &mut native.last_frame_start_time,
+                    &mut native.last_redraw_empty,
+                    frame_started_at,
+                    false,
+                );
+                Err(NativeRedraw::Settled)
+            }
+        }
     }
 }

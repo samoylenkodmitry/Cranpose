@@ -489,5 +489,11 @@ fn draw<W>(view: &mut GuestView, target: &mut Target<W>, gpu: &GpuContext) -> Dr
     if let Err(error) = view.draw_surface(frame) {
         log::error!("the keyboard did not draw: {error}");
     }
-    DrawOutcome::Done
+    if !view.is_dirty() {
+        DrawOutcome::Done
+    } else if gpu.device.is_valid() {
+        DrawOutcome::RetryNext
+    } else {
+        DrawOutcome::Backoff
+    }
 }

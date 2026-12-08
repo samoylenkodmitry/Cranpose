@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 import ios_robot
 from desktop_access import LinuxAdapter, MacAdapter, NativeAdapter
 from desktop_robot import run_checks, wait_for
-from ios_robot import verify_summary
+from ios_robot import verify_recovery_log, verify_summary
 
 
 class FixtureAdapter(NativeAdapter):
@@ -178,8 +178,32 @@ class IosContractTests(unittest.TestCase):
 
     @staticmethod
     def summary():
-        return {'passedTests': 6, 'failedTests': 0, 'skippedTests': 0,
-                'expectedFailures': 0, 'totalTestCount': 6, 'result': 'Passed'}
+        return {'passedTests': 7, 'failedTests': 0, 'skippedTests': 0,
+                'expectedFailures': 0, 'totalTestCount': 7, 'result': 'Passed'}
+
+    @staticmethod
+    def valid_recovery_log(pid=42, recoveries=6):
+        lines = [
+            f'2026-12-08 06:00:0{i}.000 Df LiquidReference[{pid}:1] {ios_robot.RECOVERY_LINE}'
+            for i in range(recoveries)
+        ]
+        lines.append(f'2026-12-08 06:00:09.000 E  LiquidReference[{pid}:1] {ios_robot.LIMIT_ABORT_LINE}')
+        return '\n'.join(lines)
+
+    def test_accepts_recovery_log_with_full_limit_sequence(self):
+        verify_recovery_log(self.valid_recovery_log())
+
+    def test_rejects_early_termination_or_crash_in_recovery_log(self):
+        with self.assertRaisesRegex(AssertionError, 'recovery-limit termination'):
+            verify_recovery_log('')
+        with self.assertRaisesRegex(AssertionError, 'at least 6 GPU recoveries'):
+            verify_recovery_log(self.valid_recovery_log(recoveries=3))
+        other_pid = '\n'.join([
+            f'2026-12-08 06:00:0{i}.000 Df LiquidReference[11:1] {ios_robot.RECOVERY_LINE}'
+            for i in range(6)
+        ])
+        with self.assertRaisesRegex(AssertionError, 'at least 6 GPU recoveries'):
+            verify_recovery_log(f'{other_pid}\n{self.valid_recovery_log(pid=22, recoveries=3)}')
 
 
 class IosRepeatTests(unittest.TestCase):
@@ -206,7 +230,7 @@ class IosRepeatTests(unittest.TestCase):
             argv = ['ios_robot.py', '--app', str(app), '--device', 'UDID', '--output', str(output)]
             raised = None
             with patch.object(sys, 'argv', argv), patch.object(ios_robot, 'boot'), \
-                    patch.object(ios_robot, 'command', return_value=''), \
+                    patch.object(ios_robot, 'command', return_value=IosContractTests.valid_recovery_log()), \
                     patch.object(ios_robot, 'run_tests', side_effect=canned) as run_tests, \
                     contextlib.redirect_stdout(io.StringIO()):
                 try:
@@ -233,7 +257,7 @@ class IosRepeatTests(unittest.TestCase):
         self.assertEqual((report['status'], runs), ('failed', 2))
 
     def test_a_run_that_exits_cleanly_with_a_skipped_test_is_repeated(self):
-        skipped = dict(IosContractTests.summary(), passedTests=5, skippedTests=1)
+        skipped = dict(IosContractTests.summary(), passedTests=6, skippedTests=1)
         report, runs, raised = self.run_main([(0, skipped), (0, IosContractTests.summary())])
         self.assertIsNone(raised)
         self.assertEqual((report['status'], runs), ('passed', 2))

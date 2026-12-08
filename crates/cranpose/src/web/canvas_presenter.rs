@@ -5,7 +5,7 @@ use std::{
 
 use cranpose_app_shell::{AppShell, FrameUpdateResult, SurfaceMut};
 
-use super::{pipeline_landing::PipelineLanding, renderer::WebRenderer};
+use super::{device_loss::WebDeviceLoss, pipeline_landing::PipelineLanding, renderer::WebRenderer};
 use crate::wgpu_surface::{
     PresentStep, PresentSurface, SurfaceFrame, SurfaceRenderAction, current_surface_texture,
     render_surface_frame, surface_present_step, surface_render_action, surface_view,
@@ -32,6 +32,7 @@ pub(crate) struct CanvasPresenter {
     dirty: Rc<Cell<bool>>,
     request_frame: Rc<dyn Fn()>,
     landing: Rc<PipelineLanding>,
+    device_loss: Rc<WebDeviceLoss>,
     app: std::rc::Weak<RefCell<AppShell<WebRenderer>>>,
     // Asks for a frame that draws again.
     redraw: Rc<dyn Fn()>,
@@ -49,6 +50,7 @@ impl CanvasPresenter {
         dirty: Rc<Cell<bool>>,
         request_frame: Rc<dyn Fn()>,
         landing: Rc<PipelineLanding>,
+        device_loss: Rc<WebDeviceLoss>,
         app: std::rc::Weak<RefCell<AppShell<WebRenderer>>>,
     ) -> Rc<Self> {
         let redraw: Rc<dyn Fn()> = {
@@ -77,6 +79,7 @@ impl CanvasPresenter {
                 dirty,
                 request_frame,
                 landing,
+                device_loss,
                 app,
                 redraw,
                 draw_now,
@@ -161,12 +164,20 @@ impl CanvasPresenter {
                     action,
                     SurfaceRenderAction::Retry | SurfaceRenderAction::WaitForRecovery
                 ));
-                if action == SurfaceRenderAction::Retry && !deferred {
+                if (action == SurfaceRenderAction::Retry && !deferred)
+                    || (action == SurfaceRenderAction::WaitForRecovery
+                        && self.device_loss.note_if_device_invalid())
+                {
                     (self.request_frame)();
                 }
                 action == SurfaceRenderAction::Present
             }
             SurfaceFrame::Reconfigure => {
+                self.dirty.set(true);
+                if self.device_loss.note_if_device_invalid() {
+                    (self.request_frame)();
+                    return false;
+                }
                 {
                     let mut app_mut = app.borrow_mut();
                     if let Some(device) = app_mut.renderer().as_wgpu().and_then(|r| r.try_device())
@@ -178,12 +189,14 @@ impl CanvasPresenter {
                         );
                     }
                 }
-                self.dirty.set(true);
                 (self.request_frame)();
                 false
             }
             SurfaceFrame::Skip => {
                 self.dirty.set(true);
+                if self.device_loss.note_if_device_invalid() {
+                    (self.request_frame)();
+                }
                 false
             }
         }
