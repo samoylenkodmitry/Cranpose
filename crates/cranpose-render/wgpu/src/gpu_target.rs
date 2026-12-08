@@ -88,7 +88,10 @@ impl GpuTarget {
         on_device_lost: Option<crate::DeviceLostHandler>,
         atlas_viewport: AtlasViewportConfig,
     ) -> GpuRendererInit {
-        let pipeline_compilation = if crate::host_gl::on_host_gl_context(&self.device) {
+        let inline_only = crate::host_gl::on_host_gl_context(&self.device)
+            || cfg!(target_os = "zkvm")
+            || self.adapter_backend == wgpu::Backend::Noop;
+        let pipeline_compilation = if inline_only {
             crate::pipeline_compiler::PipelineCompilation::Inline
         } else {
             pipeline_compilation
@@ -103,7 +106,11 @@ impl GpuTarget {
             renderer_epoch,
             pipeline_compilation,
             #[cfg(not(target_arch = "wasm32"))]
-            startup_workers: StartupWorkers::StartNow,
+            startup_workers: if inline_only {
+                StartupWorkers::Defer
+            } else {
+                StartupWorkers::StartNow
+            },
         }
     }
 }

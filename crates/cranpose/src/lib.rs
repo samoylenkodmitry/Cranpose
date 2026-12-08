@@ -116,9 +116,12 @@ mod guest_view;
 #[cfg(feature = "renderer-wgpu")]
 pub use cranpose_render_common::space::MeshVisit;
 #[cfg(feature = "renderer-wgpu")]
-pub use cranpose_render_wgpu::{SCENE_DEPTH_FORMAT, texture_2d_descriptor};
+pub use cranpose_render_wgpu::{GpuTarget, SCENE_DEPTH_FORMAT, texture_2d_descriptor};
 #[cfg(feature = "renderer-wgpu")]
 pub use guest_view::{GuestView, GuestViewError};
+/// Custom `wgpu` backend dispatch traits for external GPU stacks.
+#[cfg(feature = "wgpu-custom")]
+pub use wgpu::custom as wgpu_custom;
 #[cfg(any(
     test,
     all(feature = "ios", feature = "renderer-wgpu", target_os = "ios")
