@@ -8,7 +8,8 @@ from pathlib import Path
 import unittest
 
 
-SPEC = importlib.util.spec_from_file_location('publish', Path(__file__).resolve().parent / 'publish.py')
+PUBLISH = Path(__file__).resolve().parents[1] / 'publish.py'
+SPEC = importlib.util.spec_from_file_location('publish', PUBLISH)
 publish = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(publish)
 
@@ -156,7 +157,7 @@ def scratch_repo(root):
     git('init', '-q', '--bare', str(origin), cwd=root)
     git('init', '-q', '-b', 'main', str(repo), cwd=root)
     (repo / 'scripts/perf').mkdir(parents=True)
-    shutil.copy(Path(__file__).resolve().parent / 'publish.py', repo / 'scripts/perf/publish.py')
+    shutil.copy(PUBLISH, repo / 'scripts/perf/publish.py')
     git('add', '-A', cwd=repo)
     git('commit', '-q', '-m', 'start', cwd=repo)
     git('remote', 'add', 'origin', str(origin), cwd=repo)
