@@ -482,7 +482,11 @@ fn draw<W>(view: &mut GuestView, target: &mut Target<W>, gpu: &GpuContext) -> Dr
             view.shell().renderer().note_surface_reconfigured();
             view.shell().renderer().release_kept_copy();
             view.mark_dirty();
-            return DrawOutcome::RetryNext;
+            return if gpu.device.is_valid() {
+                DrawOutcome::RetryNext
+            } else {
+                DrawOutcome::Backoff
+            };
         }
         SurfaceFrame::Skip => return DrawOutcome::Backoff,
     };

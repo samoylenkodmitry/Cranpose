@@ -69,6 +69,7 @@ kept swapchain images (`keep_presented_images` and
 `TRANSIENT_ATTACHMENT` stripping, `RenderPipeline::await_ready`, serialized
 background compile pacing, non-blocking GL link polling, the WebGPU feature
 name table and the `ray-tracing` feature below and requires them.
+`cranpose-wgpu` also tracks lost configuration failures on `CoreSurface`.
 `cranpose-naga` carries the SPIR-V opcode message and the `hit-objects`
 feature below; `cranpose-wgpu-naga-bridge` only requires it.
 
@@ -776,6 +777,17 @@ takes each buffer while it holds `Device::trackers`, so the ranks also let
 The steady-frame ledger's `ticker-present` scenario copied 265,607 bytes
 per steady frame before the patch and 256,391 after it, with one `malloc`
 call less. On wgpu 30 it copied 259,581.
+
+### CoreSurface reports lost device configuration failures
+
+In upstream `wgpu`, `CoreSurface` stores `configured_device: Option<Arc<Device>>`.
+When `Surface::configure` fails on a lost device before any prior configuration succeeds, `configured_device` stays `None`.
+The next `Surface::get_current_texture` call then panics through `handle_error_fatal`.
+`CoreSurface` now stores `ConfiguredDevice` (`Unconfigured` / `Ready(Arc<Device>)` / `Lost`).
+A failed `configure` with `DeviceError::Lost` or an invalid device stores `Lost`.
+`get_current_texture` returns `SurfaceStatus::Lost` when `configured_device` is `Lost`. That matches `WebSurface`.
+A later successful `configure` replaces `Lost` with `Ready(device)`.
+Never-configured surfaces still keep upstream fatal behavior.
 
 ### Update the fork
 

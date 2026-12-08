@@ -4637,7 +4637,7 @@ impl ApplicationHandler for App {
 
         let device = Arc::new(device);
         let queue = Arc::new(queue);
-        surface.configure(&device, &surface_config);
+        crate::wgpu_surface::configure_initial_surface(&surface, &device, &surface_config);
         present_initial_placeholder_frame(
             &surface,
             &device,

@@ -61,6 +61,26 @@ fn withhold_loss_callback() -> bool {
             .unwrap_or(false)
 }
 
+// A debuggable build launched with `cranpose_lose_initial_gpu_device` destroys
+// its first device right before the primary surface's initial configuration so
+// integration tests can cover startup recovery without private hooks.
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "desktop-shell", all(feature = "ios", target_os = "ios"))
+))]
+pub(crate) fn lose_initial_device_if_requested(device: &wgpu::Device) {
+    static LOST_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if cranpose_services::is_debuggable()
+        && cranpose_services::launch_args()
+            .boolean("cranpose_lose_initial_gpu_device")
+            .unwrap_or(false)
+        && !LOST_ONCE.swap(true, Ordering::AcqRel)
+    {
+        device.destroy();
+        drop(device.poll(wgpu::PollType::wait_indefinitely()));
+    }
+}
+
 impl Default for LossSignal {
     fn default() -> Self {
         Self {

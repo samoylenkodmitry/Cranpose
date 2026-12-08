@@ -627,7 +627,7 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
 
         let device = Arc::new(device);
         let queue = Arc::new(queue);
-        surface.configure(&device, &config);
+        crate::wgpu_surface::configure_initial_surface(&surface, &device, &config);
         present_initial_placeholder_frame(
             &surface,
             &device,
