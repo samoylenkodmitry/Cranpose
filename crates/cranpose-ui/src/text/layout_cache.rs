@@ -114,7 +114,7 @@ impl LayoutCache {
         };
         let Some(held) = widths
             .iter()
-            .find(|prepared| prepared.layout.holds(frame.min_width, frame.max_width))
+            .find(|prepared| prepared.holds(frame))
             .map(Rc::clone)
         else {
             return Cached::Missed(Miss::OtherWidths);
@@ -245,7 +245,7 @@ impl DrawnLayouts {
         let index = self.slots.iter().position(|slot| slot.key == key)?;
         let pass = self.pass;
         let slot = self.slots.get_mut(index)?;
-        if !slot.prepared.layout.holds(frame.min_width, frame.max_width) {
+        if !slot.prepared.holds(frame) {
             self.slots.swap_remove(index);
             return None;
         }

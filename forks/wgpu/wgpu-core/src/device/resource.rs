@@ -310,7 +310,9 @@ pub struct Device {
     /// This closures were created in [`Buffer::drop`] where we do not run them to prevent locking problems.
     pub(crate) deferred_buffer_map_pending_closures: DeferredBufferMapPendingClosures,
     pub(crate) usage_scopes: UsageScopePool,
-    pub(crate) indirect_validation: Option<crate::indirect_validation::IndirectValidation>,
+    indirect_validation_enabled: bool,
+    pub(crate) indirect_validation: OnceCell<crate::indirect_validation::IndirectValidation>,
+    pub(crate) naga_shader_modules: wgt::InternalCounter,
     // Optional so that we can late-initialize this after the queue is created.
     pub(crate) timestamp_normalizer: OnceCell<crate::timestamp_normalization::TimestampNormalizer>,
     /// Uniform buffer containing [`ExternalTextureParams`] with values such
@@ -369,7 +371,9 @@ const _: () = {
             deferred_destroy,
             deferred_buffer_map_pending_closures,
             usage_scopes,
+            indirect_validation_enabled,
             indirect_validation,
+            naga_shader_modules,
             timestamp_normalizer,
             default_external_texture_params_buffer,
             raw,
@@ -403,7 +407,9 @@ const _: () = {
         _check_bound(deferred_destroy);
         _check_bound(deferred_buffer_map_pending_closures);
         _check_bound(usage_scopes);
+        _check_bound(indirect_validation_enabled);
         _check_bound(indirect_validation);
+        _check_bound(naga_shader_modules);
         _check_bound(timestamp_normalizer);
         _check_bound(default_external_texture_params_buffer);
         _check_bound(raw);
@@ -713,27 +719,12 @@ impl Device {
         let downlevel = adapter.raw.capabilities.downlevel.clone();
         let limits = &adapter.raw.capabilities.limits;
 
-        let enable_indirect_validation = instance_flags
+        let indirect_validation_enabled = instance_flags
             .contains(wgt::InstanceFlags::VALIDATION_INDIRECT_CALL)
             && downlevel.flags.contains(
                 wgt::DownlevelFlags::INDIRECT_EXECUTION | wgt::DownlevelFlags::COMPUTE_SHADERS,
             )
             && limits.max_storage_buffers_per_shader_stage >= 2;
-
-        let indirect_validation = if enable_indirect_validation {
-            let indirect_validation = crate::indirect_validation::IndirectValidation::new(
-                raw,
-                &desc.required_limits,
-                &features,
-                instance_flags,
-                adapter.backend(),
-            )?;
-            Some(guard(indirect_validation, |indirect_validation| {
-                indirect_validation.dispose(raw)
-            }))
-        } else {
-            None
-        };
 
         // Error returns after we start consuming guards could bypass resource cleanup.
         #[deny(clippy::question_mark_used)]
@@ -742,7 +733,6 @@ impl Device {
             let default_external_texture_params_buffer =
                 ScopeGuard::into_inner(default_external_texture_params_buffer);
             let fence = ScopeGuard::into_inner(fence);
-            let indirect_validation = indirect_validation.map(ScopeGuard::into_inner);
 
             Ok(Self {
                 raw: raw_device,
@@ -788,7 +778,9 @@ impl Device {
                 deferred_destroy: Mutex::new(rank::DEVICE_DEFERRED_DESTROY, Vec::new()),
                 usage_scopes: Mutex::new(rank::DEVICE_USAGE_SCOPES, Default::default()),
                 timestamp_normalizer: OnceCell::new(),
-                indirect_validation,
+                indirect_validation_enabled,
+                indirect_validation: OnceCell::new(),
+                naga_shader_modules: wgt::InternalCounter::new(),
                 deferred_buffer_map_pending_closures: DeferredBufferMapPendingClosures::new(),
             })
         }
@@ -1409,6 +1401,11 @@ impl Device {
             usage,
             memory_flags: hal::MemoryFlags::empty(),
         };
+        if desc.usage.contains(wgt::BufferUsages::INDIRECT) {
+            let _ = self
+                .get_or_init_indirect_validation()
+                .map_err(resource::CreateBufferError::IndirectValidationBindGroup)?;
+        }
         let (buffer, final_size) = unsafe { self.raw().create_buffer(&hal_desc) }
             .map_err(|e| self.handle_hal_error_with_nonfatal_oom(e))?;
 
@@ -1840,6 +1837,25 @@ impl Device {
     /// from `raw_buffer`.
     ///
     /// `buffer_size` is the user-requested size of the buffer.
+    fn get_or_init_indirect_validation(
+        &self,
+    ) -> Result<Option<&crate::indirect_validation::IndirectValidation>, DeviceError> {
+        if !self.indirect_validation_enabled {
+            return Ok(None);
+        }
+        self.indirect_validation
+            .get_or_try_init(|| {
+                crate::indirect_validation::IndirectValidation::new(
+                    self.raw(),
+                    &self.limits,
+                    &self.features,
+                    self.instance_flags,
+                    self.adapter.backend(),
+                )
+            })
+            .map(Some)
+    }
+
     fn create_indirect_validation_bind_groups(
         &self,
         raw_buffer: &dyn hal::DynBuffer,
@@ -1851,7 +1867,10 @@ impl Device {
             return Ok(Snatchable::empty());
         }
 
-        let Some(ref indirect_validation) = self.indirect_validation else {
+        let Some(indirect_validation) = self
+            .get_or_init_indirect_validation()
+            .map_err(resource::CreateBufferError::IndirectValidationBindGroup)?
+        else {
             return Ok(Snatchable::empty());
         };
 
@@ -2807,6 +2826,7 @@ impl Device {
         };
 
         let module = Arc::new(module);
+        self.naga_shader_modules.add(1);
 
         Ok(module)
     }
@@ -4591,7 +4611,7 @@ impl Device {
             .map(|bgl| bgl.map(|bgl| bgl.try_raw()).transpose())
             .collect::<Result<ArrayVec<_, { hal::MAX_BIND_GROUPS }>, _>>()?;
 
-        let additional_flags = if self.indirect_validation.is_some() {
+        let additional_flags = if self.indirect_validation_enabled {
             hal::PipelineLayoutFlags::INDIRECT_BUILTIN_UPDATE
         } else {
             hal::PipelineLayoutFlags::empty()
@@ -5941,8 +5961,10 @@ impl Device {
     }
 
     pub fn get_internal_counters(&self) -> wgt::InternalCounters {
+        let hal = self.get_hal_counters();
+        hal.shader_modules.add(self.naga_shader_modules.read());
         wgt::InternalCounters {
-            hal: self.get_hal_counters(),
+            hal,
             core: wgt::CoreCounters {},
         }
     }

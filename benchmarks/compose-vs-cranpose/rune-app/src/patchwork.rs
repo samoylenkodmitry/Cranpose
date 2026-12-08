@@ -26,6 +26,7 @@ use rune::{
 
 use super::{
     chat::Chat,
+    drawn_frames::DrawnFrames,
     rgb, roboto,
     wall::{tile, tile_parts},
 };
@@ -58,6 +59,7 @@ impl Grid {
 }
 
 pub(crate) struct Patchwork {
+    drawn: DrawnFrames,
     frame: FrameIndex,
     clock: LiveText,
     grid: Grid,
@@ -82,6 +84,7 @@ impl Patchwork {
             height,
         };
         let mut patchwork = Self {
+            drawn: DrawnFrames::default(),
             frame: FrameIndex::new(perf_data::launch().freeze),
             clock: LiveText::new(wall_clock(0)),
             grid,
@@ -118,6 +121,11 @@ impl Patchwork {
 
 /// Moves every patch and the chat to the next frame.
 pub(crate) fn poll(patchwork: &mut Patchwork, _seconds: f64, tx: &mut Tx) -> bool {
+    if !patchwork.drawn.next() {
+        // Rune drew no frame since the screen last moved on: poll again soon.
+        tx.wake_after(Duration::from_millis(1));
+        return false;
+    }
     let before = patchwork.frame.get();
     patchwork.frame.advance();
     let frame = patchwork.frame.get();

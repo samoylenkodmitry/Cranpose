@@ -58,7 +58,7 @@ jobs:
     # Only samarch-1's two GPU runners carry `samarch1`; the overflow runner
     # on samarch, which takes `cranpose-linux` jobs, has no GPU.
     runs-on: [self-hosted, Linux, samarch1]
-    # The apps hold the host lock about 15 minutes in all, one app at a time;
+    # The apps hold the host lock about 35 minutes in all, one app at a time;
     # between apps the job waits for the CI steps, builds and board measures
     # that took the lock, which on 2026-11-28 came to 43 minutes in 55 and to
     # 103 in 117.

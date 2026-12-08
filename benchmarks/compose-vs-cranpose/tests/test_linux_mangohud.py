@@ -584,9 +584,8 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
     fractional durations, legs stopped early on the slow-second rule, and
     multi-monitor window placement."""
 
-    def _run_measure(self, script, run_s, refresh_hz=200.0, slow_seconds=None,
-                     xrandr=None, window_geom=(100, 100, 1280, 820), sleep_hook=None,
-                     xwininfo_output=None):
+    def _run_measure(self, script, run_s, refresh_hz=200.0,
+                     xrandr=None, window_geom=(100, 100, 1280, 820), xwininfo_output=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             out = root / 'out'
@@ -656,10 +655,6 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
                 stack.enter_context(patch.object(linux, 'outputs', lambda *_: {}))
                 stack.enter_context(patch.object(linux, 'scans_out', lambda *_: True))
                 stack.enter_context(patch.object(linux, 'Control', FakeControl))
-                if slow_seconds is not None:
-                    stack.enter_context(patch.object(linux, 'SLOW_SECONDS', slow_seconds))
-                if sleep_hook is not None:
-                    stack.enter_context(patch.object(linux.time, 'sleep', sleep_hook))
                 return linux.measure('testapp', args, None, stage, 'leg-1', home)
 
     def test_fractional_duration_keeps_its_partial_second_in_shown_fps(self):
@@ -672,7 +667,6 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
         )
         # 1.6 s run: one whole second plus a 0.6 s partial tail that MUST hold frames.
         leg = self._run_measure(script, run_s=1.6, refresh_hz=200.0)
-        self.assertFalse(leg['stopped'])
         self.assertEqual(len(leg['fps_by_second']), 1)
         tail_frames = [t for t in leg['frame_ms'] if t >= 1000.0]
         self.assertGreaterEqual(len(tail_frames), 5, f'expected tail frames in partial second: {leg["frame_ms"]}')
@@ -695,44 +689,6 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
         self.assertGreater(leg['fps'], 200.0)
         self.assertGreater(leg['shown_fps'], 0.0)
         self.assertLessEqual(leg['shown_fps'], 200.0)
-
-    def test_leg_stopped_early_keeps_frames_in_final_partial_second(self):
-        # Emit first_frame + update 1 at ~0.25 s, then emit updates every 50 ms
-        # starting at ~2.05 s so every whole second from first ([0.25, 1.25) and
-        # [1.25, 2.25)) stays below SLOW_FPS=10. A single 0.45 s poll delay lands
-        # the slow-stop deadline at ~2.4 s, guaranteeing ~6-7 tail frames in [2.0, 2.4).
-        script = (
-            'import sys, time\n'
-            'start = time.monotonic()\n'
-            'time.sleep(0.25)\n'
-            'print("PERF first_frame 250 ms", flush=True)\n'
-            'print("PERF update 1", flush=True)\n'
-            'while time.monotonic() - start < 2.05:\n'
-            '    time.sleep(0.02)\n'
-            'for frame in range(2, 200):\n'
-            '    print(f"PERF update {frame}", flush=True)\n'
-            '    time.sleep(0.05)\n'
-        )
-        real_sleep = linux.time.sleep
-        started_at = linux.time.monotonic()
-        delayed = [False]
-
-        def delay_poll(seconds):
-            if not delayed[0] and seconds == 0.05 and linux.time.monotonic() - started_at >= 1.9:
-                delayed[0] = True
-                real_sleep(0.45)
-                return
-            real_sleep(seconds)
-
-        leg = self._run_measure(script, run_s=10.0, refresh_hz=200.0, slow_seconds=1, sleep_hook=delay_poll)
-        self.assertTrue(leg['stopped'])
-        self.assertLess(leg['run_s'], 5.0)
-        whole_s = int(leg['run_s'])
-        tail_frames = [t for t in leg['frame_ms'] if t >= whole_s * 1000.0]
-        self.assertGreater(len(tail_frames), 0, f'expected tail frames >= {whole_s * 1000} ms in {leg["frame_ms"]}')
-        dropped_tail_shown = round(sum(leg['fps_by_second']) / leg['run_s'], 1)
-        self.assertGreater(leg['shown_fps'], dropped_tail_shown)
-        self.assertEqual(leg['shown_fps'], leg['fps'])
 
     def test_dual_monitor_leg_uses_windows_output_or_omits_shown_fps_when_unknown(self):
         script = (

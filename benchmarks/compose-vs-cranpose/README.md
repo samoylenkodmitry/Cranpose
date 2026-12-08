@@ -558,11 +558,10 @@ In a round each app starts twice: first with its data cleared, as its install
 leaves it, then a second time. Every leg is one launch measured from its start
 command for 10 s (`--run`), the same span for every app, and keeps the frames
 of every second from the launch; the dashboard charts those seconds for every
-framework, the first starts and the second starts apart. A leg whose app
-presented fewer than 10 frames in each of 5 seconds in a row ends there,
-marked `stopped`, on every harness, `ab.py` and `desktop.py` too: the rest of
-it would only repeat that the app is slow. Seconds in a row, not an average,
-so a slow start that the app then outruns does not end it. Native framework comparisons on both Android devices use the full ten seconds. In Chrome a first start begins with
+framework, the first starts and the second starts apart. A slow app runs the
+whole span too, on every harness: `ab.py` and `frameworks.py` on the phones,
+`desktop.py` on the Mac and `linux.py` measure every app for the same ten
+seconds, and an app that failed a start is tried again at the next. In Chrome a first start begins with
 Chrome's data cleared (`pm clear com.android.chrome`, then its first-run
 screen passed with "Stay signed out"): only that empties its compiled GPU
 programs, which DevTools' cache clearing and `pm trim-caches` leave. The
@@ -588,7 +587,8 @@ release (`cranpose-release`, once a release draws the gauntlet) and main.
    It builds the Android and browser apps first. The Android runner downloads
    those artifacts while macm3 builds and measures the desktop apps. The Android release comparison reuses the Cranpose APK pair when available.
    The M3 Pro uses tier 16 for Gauntlet, tier 20 for Still Wall and tier 17 for Patchwork.
-   The desktop and Chrome measurements hold the host lock during capture. The build
+   The desktop and Chrome measurements hold the host lock for one app at a
+   time, on all its screens, and run in jobs of their own. The build
    cache reuses apps with matching sources and toolchains. A failed build
    retries its previous pin. The nightly proposes working updates in
    `perf/framework-versions`.
@@ -764,7 +764,7 @@ mean clocks of the performance cores and the GPU over the window, from the
 chip's own counters and without root. Each round, one by default, measures
 each app twice:
 its first start after what the apps keep between launches is removed
-(`APP_STATE`: compiled Metal shaders, in the cache unbundled apps share and
+(`app_state`: compiled Metal shaders, in the cache unbundled apps share and
 in each bundle's own, the web views' WebKit caches, Chrome's Metal shaders and
 the Cranpose app's pipeline cache; a browser app gets a new Chrome profile),
 from a fresh copy of its program, as installing it leaves one (its bundle,
@@ -923,7 +923,12 @@ no app: it shares its browser's processes, its renderer is the browser's, and
 its memory is the browser's. So these runs are of kind `browser`, on a device
 named for the browser (`Apple M3 Pro · Chrome 154`, `EVR-AL00 · Chrome 154`),
 and the dashboard shows them beside the native comparison, not in place of
-it. `build_apps.sh browser DIR` makes `DIR/APP/index.html`:
+it. Each publish drops from `perf-data` the earlier browser runs of any
+other version than the latest run of that browser on that machine the
+dashboard can show (both starts kept, a launch measured), and publishes no
+such run that comes late (`scripts/perf/publish.py --prune` drops them
+without a new run).
+`build_apps.sh browser DIR` makes `DIR/APP/index.html`:
 
 | App | In the browser |
 | --- | --- |
@@ -1057,7 +1062,13 @@ same span. Over the span both cover, a leg whose presents outnumber its
 updates by more than two frames and 1% is marked `presents_exceed_updates`,
 one whose updates outnumber its presents so is marked
 `updates_exceed_presents`, and the dashboard shows the mark with the rate of
-the updates beside MangoHud's. A page (Chrome, Electron, Tauri) gives each
+the updates beside MangoHud's. A leg whose presents show them held to the
+display's refresh (the app's log names Vulkan FIFO or GL swap interval 1, or
+MangoHud's presents keep the refresh's rate and period), drawn on the GPU or
+the CPU, and whose updates before MangoHud's first row outnumber the
+refreshes in that span is marked `updates_exceed_presents` too, as such a
+display shows at most one frame a refresh; a leg whose pacing is unverified
+is not. A page (Chrome, Electron, Tauri) gives each
 frame to `window.__perfUpdate`; the script the harness's server adds to the
 page sends them once a second at the page's clock, which the harness puts on
 its own by the least gap between a report's arrival and its clock, and a

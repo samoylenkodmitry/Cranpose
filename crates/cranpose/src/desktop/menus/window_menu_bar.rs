@@ -63,9 +63,11 @@ pub(super) fn bar_frame(menus: Rc<Vec<Menu>>, content: impl FnMut() + 'static) {
     // accelerators do.
     UnhandledKeyEvents(move |event| run_shortcut(&unfocused, open, event));
     let content = Rc::new(RefCell::new(content));
+    // The frame takes the size of the bar and of what the content lays out
+    // in its share: an empty frame gives the primary window nothing to show,
+    // so an app whose every node is in a window of its own keeps it hidden.
     Column(
         Modifier::empty()
-            .fill_max_size()
             .on_preview_key_event(move |event| close_on_escape(open, event))
             .on_key_event(move |event| run_shortcut(&shortcuts, open, event)),
         ColumnSpec::default(),
@@ -75,7 +77,9 @@ pub(super) fn bar_frame(menus: Rc<Vec<Menu>>, content: impl FnMut() + 'static) {
             }
             let content = Rc::clone(&content);
             Box(
-                Modifier::empty().weight(1.0).fill_max_width(),
+                Modifier::empty()
+                    .weight_with_fill(1.0, false)
+                    .fill_max_width(),
                 BoxSpec::default(),
                 move || (content.borrow_mut())(),
             );
@@ -481,3 +485,7 @@ fn shortcut_label(shortcut: KeyShortcut) -> String {
     label.push_str(key.strip_prefix("Digit").unwrap_or(&key));
     label
 }
+
+#[cfg(test)]
+#[path = "tests/window_menu_bar.rs"]
+mod tests;

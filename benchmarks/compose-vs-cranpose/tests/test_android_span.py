@@ -1,0 +1,121 @@
+"""`measure.measure_run` with the real `perf_window.sh`, run by `sh` on this
+host as the phone runs it, for an app that presents 4 frames a second: the
+leg lasts its whole span, slow or not. Stand-ins answer for the phone:
+`am` starts nothing and notes the start, `pidof` and `ps` name a sleeping
+process of this host as the app's, and `dumpsys` lists the app's layer and
+its presents since the start. The script's folder on the phone is a scratch
+folder of this host. Linux alone keeps `/proc/uptime` and `/proc/PID/stat`,
+which the script reads."""
+
+import importlib.util
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+BENCHMARK = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BENCHMARK))
+SPEC = importlib.util.spec_from_file_location('measure', BENCHMARK / 'measure.py')
+measure = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(measure)
+
+APP = 'cranpose'
+PACKAGE = measure.APPS[APP]['package']
+LAYER = f'{measure.APPS[APP]["activity"]}#0'
+FPS = 4
+RUN_S = 7.0
+
+AM = '''#!PYTHON
+import os, time
+with open(os.path.join(os.environ['FIXTURE_STATE'], 'started'), 'w') as started:
+    started.write(repr(time.monotonic()))
+print('Status: ok')
+print('LaunchState: COLD')
+print('TotalTime: 300')
+print('WaitTime: 305')
+print('Complete')
+'''
+
+# The app's first frame 0.3 s after the start, then one every 1/FPS s, on
+# SurfaceFlinger's clock; a poll lists the last 128 of them.
+DUMPSYS = '''#!PYTHON
+import os, sys, time
+command = sys.argv[1:]
+if command[:2] == ['SurfaceFlinger', '--list']:
+    print(os.environ['FIXTURE_LAYER'])
+elif command[:2] == ['SurfaceFlinger', '--latency']:
+    print(16666666)
+    started_file = os.path.join(os.environ['FIXTURE_STATE'], 'started')
+    if os.path.exists(started_file):
+        first = float(open(started_file).read()) + 0.3
+        rate, now = float(os.environ['FIXTURE_FPS']), time.monotonic()
+        shown = [first + n / rate for n in range(max(0, int((now - first) * rate) + 1))]
+        for at in [at for at in shown if at <= now][-128:]:
+            actual = int(at * 1e9)
+            print(actual - 1000000, actual, actual - 2000000)
+'''
+
+PIDOF = '#!/bin/sh\necho "$FIXTURE_PID"\n'
+PS = '#!/bin/sh\necho "PID NAME"\necho "$FIXTURE_PID $FIXTURE_PACKAGE"\n'
+
+
+class Phone(measure.Device):
+    """The phone: `perf_window.sh`, as `measure` pushes it, runs on this
+    host with the stand-ins in `tools`, its phone folder in `folder`; the app
+    is the process `pid`, focused."""
+
+    def __init__(self, folder, tools, pid):
+        super().__init__('serial')
+        self.folder, self.tools, self.pid = folder, tools, pid
+
+    def shell(self, *args, timeout=120, check=True):
+        if args[:2] == ('sh', measure.REMOTE_WINDOW):
+            script = self.folder / 'perf_window.sh'
+            script.write_text((BENCHMARK / 'perf_window.sh').read_text().replace('/data/local/tmp', str(self.folder)))
+            env = dict(os.environ, PATH=f'{self.tools}{os.pathsep}{os.environ["PATH"]}', FIXTURE_PID=str(self.pid),
+                       FIXTURE_PACKAGE=PACKAGE, FIXTURE_LAYER=LAYER, FIXTURE_FPS=str(FPS),
+                       FIXTURE_STATE=str(self.folder))
+            return subprocess.run(['sh', str(script), *args[2:]], capture_output=True, text=True, env=env,
+                                  timeout=timeout).stdout
+        if args[:1] == ('pidof',):
+            return str(self.pid)
+        if args == ('dumpsys', 'window'):
+            return f'mCurrentFocus=Window{{1a2b u0 {PACKAGE}/dev.cranpose.android.CranposeActivity}}'
+        return ''
+
+    def adb(self, *args, **kwargs):
+        return ''
+
+
+@unittest.skipUnless(Path('/proc/uptime').exists(), 'perf_window.sh reads /proc')
+class WholeSpanTest(unittest.TestCase):
+    def test_an_app_that_presents_4_frames_a_second_is_measured_for_its_whole_span(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            tools = scratch / 'tools'
+            tools.mkdir()
+            for name, text in (('am', AM), ('dumpsys', DUMPSYS), ('pidof', PIDOF), ('ps', PS)):
+                (tools / name).write_text(text.replace('PYTHON', sys.executable))
+                (tools / name).chmod(0o755)
+            app = subprocess.Popen(['sleep', '60'])
+            try:
+                args = SimpleNamespace(run=RUN_S, interval=0.25, load='default', extra='', started=time.monotonic(),
+                                       clock_ticks=100, screenshots=False)
+                with patch.object(measure.time, 'sleep'):
+                    run = measure.measure_run(Phone(scratch, tools, app.pid), APP, 'gauntlet', args, scratch)
+            finally:
+                app.kill()
+                app.wait()
+        self.assertGreaterEqual(run['run_s'], RUN_S)
+        # Every present of the span counts: the first 0.3 s after the start,
+        # then one each 1/4 s up to its end.
+        self.assertGreaterEqual(run['frames'], int((RUN_S - 0.3) * FPS))
+
+
+if __name__ == '__main__':
+    unittest.main()

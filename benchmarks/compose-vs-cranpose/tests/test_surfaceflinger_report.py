@@ -1,6 +1,5 @@
 import importlib.util
 import json
-import re
 from pathlib import Path
 import subprocess
 import sys
@@ -103,87 +102,6 @@ LAT_END
         self.assertIn('| Desired timestamp → ready p50 (ms) | n/a | n/a |', result.stdout)
         self.assertIn('producer-selected', result.stdout)
         self.assertNotIn('GPU done', result.stdout)
-
-
-class DevicePresentCountTest(unittest.TestCase):
-    """The poller of `perf_window.sh` counts a layer's new presents at each
-    poll, which ends a run that stays slow."""
-
-    def count(self, poll, newest='0', total='0'):
-        source = (BENCHMARK / 'perf_window.sh').read_text()
-        program = re.search(r"""counted=\$\(awk -v newest="\$newest" -v total="\$total" '(.*?)' "\$POLL"\)""",
-                            source, re.S).group(1)
-        with tempfile.NamedTemporaryFile('w', suffix='.txt', delete=False) as handle:
-            handle.write(poll)
-        result = subprocess.run(['awk', '-v', f'newest={newest}', '-v', f'total={total}', program, handle.name],
-                                capture_output=True, text=True, check=True)
-        Path(handle.name).unlink()
-        newest, total = result.stdout.split()
-        return newest, int(total)
-
-    def test_a_layer_whose_desired_times_read_minus_one_counts_every_present(self):
-        # Chrome's layer on the Huawei Mate 20 X: no desired time, and the
-        # newest frame's present still pending.
-        poll = ('LAT_BEGIN 732746.26 5383872.46\n16666666\n0\t0\t0\n'
-                '-1\t732744180206419\t732744158416836\n-1\t732744196857461\t732744173556419\n'
-                '-1\t9223372036854775807\t732744185897565\nLAT_END\n')
-        self.assertEqual(self.count(poll), ('732744196857461', 2))
-
-    def test_a_present_an_earlier_poll_counted_counts_once(self):
-        poll = 'LAT_BEGIN 1.0 2.0\n16666666\n1\t1000\t900\n1\t2000\t1900\n1\t3000\t2900\nLAT_END\n'
-        self.assertEqual(self.count(poll, newest='2000', total='5'), ('3000', 6))
-
-
-class SlowRunTest(unittest.TestCase):
-    """`perf_window.sh` ends a run once each of the last five whole seconds
-    since its first frame held fewer presents than the threshold."""
-
-    def slow(self, polls):
-        source = (BENCHMARK / 'perf_window.sh').read_text()
-        program = re.search(r'awk -v fps="\$SLOW_FPS" -v seconds="\$SLOW_SECONDS" ' + r"'(.*?)' " + r'"\$COUNTS"',
-                            source, re.S).group(1)
-        with tempfile.NamedTemporaryFile('w', suffix='.txt', delete=False) as handle:
-            handle.write(''.join(f'{at} {total}\n' for at, total in polls))
-        result = subprocess.run(['awk', '-v', 'fps=30', '-v', 'seconds=5', program, handle.name],
-                                capture_output=True, text=True)
-        Path(handle.name).unlink()
-        return result.returncode == 0
-
-    @staticmethod
-    def polls(per_second, start=100.0):
-        """A poll every half second, presenting `per_second[k]` frames in second `k`."""
-        polls, total = [], 0
-        for second, frames in enumerate(per_second):
-            for half in (0.5, 1.0):
-                total += frames // 2 if half == 0.5 else frames - frames // 2
-                polls.append((start + second + half, total))
-        return polls
-
-    def test_a_slow_start_the_app_then_outruns_runs_on(self):
-        # Cranpose in Chrome on the Mate 20 X: content in its fourth second.
-        self.assertFalse(self.slow(self.polls([1, 1, 6, 58, 61, 60, 60])))
-
-    def test_five_slow_seconds_in_a_row_end_the_run(self):
-        # The first poll, half a second in, finds the first frame.
-        self.assertFalse(self.slow(self.polls([2, 15, 20, 25, 28])))
-        self.assertTrue(self.slow(self.polls([2, 15, 20, 25, 28, 28])))
-
-    def test_one_fast_second_among_slow_ones_runs_on(self):
-        self.assertFalse(self.slow(self.polls([20, 20, 31, 20, 20])))
-        self.assertTrue(self.slow(self.polls([20, 20, 31, 20, 20, 20, 20, 20])))
-
-    def test_a_run_younger_than_five_seconds_runs_on(self):
-        self.assertFalse(self.slow(self.polls([2, 2, 2, 2])))
-
-    def test_an_app_that_shows_its_first_frame_late_runs_five_seconds_past_it(self):
-        # Nothing for four and a half seconds, then a slow app: the launch
-        # does not count toward the slow seconds.
-        late = [0, 0, 0, 0, 4, 20, 20, 20, 20]
-        self.assertFalse(self.slow(self.polls(late)))
-        self.assertTrue(self.slow(self.polls(late + [20])))
-
-    def test_an_app_that_shows_nothing_runs_on(self):
-        self.assertFalse(self.slow(self.polls([0] * 8)))
 
 
 if __name__ == '__main__':

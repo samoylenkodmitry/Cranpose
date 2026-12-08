@@ -10,7 +10,9 @@ gauntlet source is, and moving each framework to its latest stable release.
                                     as well; without it they stay where they are
   versions.py revert PIN --record FILE
                                     puts the pin back, as a build of the
-                                    moved pin failed
+                                    moved pin failed, when `bump` moved it
+                                    and nothing put it back since; exits 1
+                                    when there is nothing to put back
   versions.py write FILE --platform android|desktop
                                     the version every app was built with, as
                                     the nightly hands it to the phone's job
@@ -18,18 +20,22 @@ gauntlet source is, and moving each framework to its latest stable release.
 A framework without a pin of ours follows its platform instead: the WebView
 or Chrome the device has, the macOS SwiftUI ships with, and the Flutter SDK
 and .NET MAUI workload `build_apps.sh` keeps current.
+
+The apps' folders are the one this file is in, or `PERF_APPS_DIR`.
 """
 
 import argparse
+import fcntl
 import json
+import os
 import re
 import subprocess
 import sys
 import urllib.request
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-REPO = HERE.parent.parent
+HERE = Path(os.environ.get('PERF_APPS_DIR') or Path(__file__).resolve().parent)
+REPO = Path(__file__).resolve().parents[2]
 
 # The file each app draws the gauntlet in, from the repository's root.
 SOURCES = {
@@ -404,6 +410,33 @@ def subject(app, platform, versions=None, release=None):
     return {'name': app, 'label': f'{NAMES[app]} {found}', 'version': found, 'source': SOURCES[app]}
 
 
+def put_back(name, record_path):
+    """Puts pin `name` back where it was when `bump`'s record says it moved
+    and nothing put it back since. build_apps.sh builds apps side by side,
+    and two of them can fail at once: the check and the change both hold the
+    record's lock, so each reads a whole record and keeps the other's change.
+    Returns whether it put the pin back."""
+    try:
+        handle = open(record_path, 'r+')
+    except FileNotFoundError:
+        print(f'{name}: no record at {record_path}, so nothing to put back')
+        return False
+    with handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        record = json.load(handle)
+        moved = record.get(name)
+        if not moved or moved['reverted']:
+            print(f'{name}: nothing to put back')
+            return False
+        PINS[name].set(moved['from'])
+        moved['reverted'] = True
+        handle.seek(0)
+        handle.truncate()
+        json.dump(record, handle, indent=1)
+    print(f'{name}: back to {moved["from"]}, as {moved["to"]} did not build')
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('command', choices=['check', 'bump', 'revert', 'write'])
@@ -420,14 +453,10 @@ def main():
                                                 indent=1))
         return
 
-    record = json.loads(args.record.read_text()) if args.record and args.record.exists() else {}
     if args.command == 'revert':
-        moved = record[args.target]
-        PINS[args.target].set(moved['from'])
-        moved['reverted'] = True
-        args.record.write_text(json.dumps(record, indent=1))
-        print(f'{args.target}: back to {moved["from"]}, as {moved["to"]} did not build')
-        return
+        sys.exit(0 if put_back(args.target, args.record) else 1)
+
+    record = json.loads(args.record.read_text()) if args.record and args.record.exists() else {}
 
     for name, pin in PINS.items():
         current = pin.current()

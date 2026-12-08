@@ -39,6 +39,24 @@ pub struct TextModifierNode {
 
 const PREPARED_LAYOUT_CACHE_CAPACITY: usize = 4;
 
+// The widths a text lays out between, and the height a text that scales
+// down fits in: no limit for any other text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TextBounds {
+    widths: (f32, f32),
+    max_height: f32,
+}
+
+impl TextBounds {
+    // Between `widths`, with no height limit, as an intrinsic size asks.
+    fn between(widths: (f32, f32)) -> Self {
+        Self {
+            widths,
+            max_height: f32::INFINITY,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct TextPreparedLayoutCacheEntry {
     min_width: f32,
@@ -65,12 +83,14 @@ impl TextPreparedLayoutCacheEntry {
         }
     }
 
-    // Whether the layout stands for the text laid out between `min_width`
-    // and `max_width` as it is: its lines and size the same.
-    fn keeps(&self, (min_width, max_width): (f32, f32), stamp: (u64, u32)) -> bool {
+    // Whether the layout stands for the text laid out in `bounds` as it is:
+    // its lines and size the same.
+    fn keeps(&self, bounds: TextBounds, stamp: (u64, u32)) -> bool {
+        let (min_width, max_width) = bounds.widths;
         self.min_width.to_bits() == min_width.to_bits()
             && (self.text_generation.get(), self.font_scale_fingerprint) == stamp
             && self.max_widths.contains(max_width)
+            && self.layout.fitted_in(bounds.max_height)
     }
 }
 
@@ -80,7 +100,7 @@ impl TextPreparedLayoutCacheEntry {
 #[derive(Debug)]
 struct TextPreparedLayoutOwner {
     source: RefCell<TextLayoutSource>,
-    measured_widths: Cell<Option<(f32, f32)>>,
+    measured_bounds: Cell<Option<TextBounds>>,
     cache: RefCell<SmallVec<[TextPreparedLayoutCacheEntry; 1]>>,
     // Whether the text changed in place since a hold was last asked of it:
     // a text that changes as a ticker's does measures again each frame,
@@ -102,11 +122,13 @@ struct TextLayoutSource {
 }
 
 impl TextLayoutSource {
-    // The frame the text is laid out in between `widths`.
-    fn frame(&self, (min_width, max_width): (f32, f32)) -> crate::text::measure::TextFrame {
+    // The frame the text is laid out in within `bounds`.
+    fn frame(&self, bounds: TextBounds) -> crate::text::measure::TextFrame {
+        let (min_width, max_width) = bounds.widths;
         crate::text::measure::TextFrame {
             min_width,
             max_width,
+            max_height: bounds.max_height,
             options: self.options,
         }
     }
@@ -128,7 +150,7 @@ impl TextPreparedLayoutOwner {
                 options: options.normalized(),
                 admission: CacheAdmission::First,
             }),
-            measured_widths: Cell::new(None),
+            measured_bounds: Cell::new(None),
             changed: Cell::new(false),
             cache: RefCell::new(SmallVec::new()),
         }
@@ -180,38 +202,40 @@ impl TextPreparedLayoutOwner {
         self.source.borrow().options
     }
 
-    // The layout at `widths`, which the cache holds first: the latest one
-    // when it keeps the widths, else a cached one that takes them, else a
+    // The layout in `bounds`, which the cache holds first: the latest one
+    // when it keeps the bounds, else a cached one that takes them, else a
     // new one. The reader holds the cache borrowed, and no callback runs
     // while it is.
-    fn prepared(&self, widths: (f32, f32)) -> Ref<'_, Rc<crate::text::PreparedTextLayout>> {
+    fn prepared(&self, bounds: TextBounds) -> Ref<'_, Rc<crate::text::PreparedTextLayout>> {
         let stamp = crate::render_state::text_layout_stamp();
         {
             let cache = self.cache.borrow();
             if cache
                 .first()
-                .is_some_and(|latest| latest.keeps(widths, stamp))
+                .is_some_and(|latest| latest.keeps(bounds, stamp))
             {
                 return Ref::map(cache, |cache| &cache[0].layout);
             }
         }
-        if !self.bring_kept(widths, stamp) {
-            self.prepare(widths, stamp);
+        if !self.bring_kept(bounds, stamp) {
+            self.prepare(bounds, stamp);
         }
         Ref::map(self.cache.borrow(), |cache| &cache[0].layout)
     }
 
-    // Puts first a cached layout that takes `widths`: the latest one, which
+    // Puts first a cached layout that takes `bounds`: the latest one, which
     // nothing else holds, realigned in place where it breaks into the same
     // lines there, as a width that animates asks for each frame, or one the
     // cache keeps. False when none does.
-    fn bring_kept(&self, widths: (f32, f32), stamp: (u64, u32)) -> bool {
+    fn bring_kept(&self, bounds: TextBounds, stamp: (u64, u32)) -> bool {
+        let widths = bounds.widths;
         let mut cache = self.cache.borrow_mut();
         let Some(latest) = cache.first_mut() else {
             return false;
         };
         // Its style, equal to the source's, gives the alignment.
         if (latest.text_generation.get(), latest.font_scale_fingerprint) == stamp
+            && latest.layout.fitted_in(bounds.max_height)
             && let Some(prepared) = Rc::get_mut(&mut latest.layout)
             && prepared.try_realign(widths, prepared.visual_style.paragraph_style.text_align)
         {
@@ -219,19 +243,20 @@ impl TextPreparedLayoutOwner {
             latest.max_widths = prepared.max_widths_kept(widths.0);
             return true;
         }
-        let Some(index) = cache.iter().position(|entry| entry.keeps(widths, stamp)) else {
+        let Some(index) = cache.iter().position(|entry| entry.keeps(bounds, stamp)) else {
             return false;
         };
         cache[..=index].rotate_right(1);
         true
     }
 
-    // Prepares a layout at `widths` that no cached one keeps, which the
+    // Prepares a layout in `bounds` that no cached one keeps, which the
     // cache then holds first. Out of line: most reads take a cached layout.
     #[inline(never)]
-    fn prepare(&self, widths: (f32, f32), stamp: (u64, u32)) {
+    fn prepare(&self, bounds: TextBounds, stamp: (u64, u32)) {
         let source = self.source.borrow();
-        let frame = source.frame(widths);
+        let frame = source.frame(bounds);
+        let widths = bounds.widths;
         let align = source.style.paragraph_style.text_align;
         // A layout at new widths takes the allocation of the one the full
         // cache lets go, as a width that animates asks for one every frame.
@@ -254,7 +279,7 @@ impl TextPreparedLayoutOwner {
                     (entry.text_generation.get(), entry.font_scale_fingerprint) == stamp
                 })
                 .map(|entry| &entry.layout);
-            match latest.filter(|latest| latest.layout.holds(widths.0, widths.1)) {
+            match latest.filter(|latest| latest.holds(frame)) {
                 Some(latest) => latest.at_widths(widths, align, spare),
                 None => {
                     let text = crate::text::measure::SharedText {
@@ -280,12 +305,12 @@ impl TextPreparedLayoutOwner {
         cache.truncate(PREPARED_LAYOUT_CACHE_CAPACITY);
     }
 
-    /// The size of the layout the cache holds for `widths` and the max widths
-    /// that keep it; `None` when the cache holds none.
-    fn cached_widths(&self, widths: (f32, f32)) -> Option<(Size, cranpose_ui_layout::BoundRange)> {
+    // The size of the layout the cache holds for `bounds` and the max widths
+    // that keep it; `None` when the cache holds none.
+    fn cached_widths(&self, bounds: TextBounds) -> Option<(Size, cranpose_ui_layout::BoundRange)> {
         let stamp = crate::render_state::text_layout_stamp();
         let cache = self.cache.borrow();
-        let entry = cache.iter().find(|entry| entry.keeps(widths, stamp))?;
+        let entry = cache.iter().find(|entry| entry.keeps(bounds, stamp))?;
         Some((entry.layout.size(), entry.max_widths))
     }
 
@@ -296,19 +321,19 @@ impl TextPreparedLayoutOwner {
     }
 
     fn measure_text_content(&self, widths: (f32, f32)) -> Size {
-        self.prepared(widths).size()
+        self.prepared(TextBounds::between(widths)).size()
     }
 
-    fn measure_layout(&self, widths: (f32, f32)) -> (Size, cranpose_ui_layout::AlignmentLines) {
-        self.measured_widths.set(Some(widths));
-        let prepared = self.prepared(widths);
+    fn measure_layout(&self, bounds: TextBounds) -> (Size, cranpose_ui_layout::AlignmentLines) {
+        self.measured_bounds.set(Some(bounds));
+        let prepared = self.prepared(bounds);
         (prepared.size(), prepared.alignment_lines())
     }
 
     fn measured_layout(&self) -> Option<Rc<crate::text::PreparedTextLayout>> {
-        self.measured_widths
+        self.measured_bounds
             .get()
-            .map(|widths| Rc::clone(&self.prepared(widths)))
+            .map(|bounds| Rc::clone(&self.prepared(bounds)))
     }
 }
 
@@ -385,6 +410,19 @@ impl TextModifierNode {
         Size {
             width: self.density.ceil(size.width),
             height: self.density.ceil(size.height),
+        }
+    }
+
+    // The bounds the text lays out in under `constraints`: Compose's
+    // `finalConstraints` read the min and the max width, and a text that
+    // scales down fits the max height.
+    fn bounds(&self, constraints: Constraints) -> TextBounds {
+        TextBounds {
+            widths: (constraints.min_width.max(0.0), constraints.max_width),
+            max_height: crate::text::measure::TextFrame::fitted_height(
+                self.layout.options(),
+                constraints.max_height,
+            ),
         }
     }
 
@@ -470,17 +508,25 @@ impl LayoutModifierNode for TextModifierNode {
         if self.layout.changed.take() {
             return None;
         }
-        let (text_size, max_widths) = self.layout.cached_widths(text_widths(constraints))?;
+        let bounds = self.bounds(constraints);
+        let (text_size, max_widths) = self.layout.cached_widths(bounds)?;
         let text_size = self.pixel_size(text_size);
         if size != text_size {
             return None;
+        }
+        let mut height = cranpose_ui_layout::AxisHold::sized(text_size.height);
+        // A text that scales down fits the max height it was given.
+        if bounds.max_height.is_finite() {
+            height.max = height
+                .max
+                .intersect(cranpose_ui_layout::BoundRange::exactly(bounds.max_height))?;
         }
         Some(cranpose_ui_layout::ConstraintsHold {
             width: cranpose_ui_layout::AxisHold {
                 min: cranpose_ui_layout::BoundRange::exactly(constraints.min_width),
                 max: cranpose_ui_layout::BoundRange::from(text_size.width).intersect(max_widths)?,
             },
-            height: cranpose_ui_layout::AxisHold::sized(text_size.height),
+            height,
         })
     }
 
@@ -490,7 +536,7 @@ impl LayoutModifierNode for TextModifierNode {
         _measurable: &dyn Measurable,
         constraints: Constraints,
     ) -> cranpose_ui_layout::LayoutModifierMeasureResult {
-        let (text_size, alignment_lines) = self.layout.measure_layout(text_widths(constraints));
+        let (text_size, alignment_lines) = self.layout.measure_layout(self.bounds(constraints));
         let text_size = self.pixel_size(text_size);
 
         let width = text_size
@@ -532,12 +578,6 @@ impl LayoutModifierNode for TextModifierNode {
         self.pixel_size(self.measure_text_content((0.0, intrinsic_width(width))))
             .height
     }
-}
-
-// The widths a text lays out between under `constraints`: Compose's
-// `finalConstraints` read the min and the max width.
-fn text_widths(constraints: Constraints) -> (f32, f32) {
-    (constraints.min_width.max(0.0), constraints.max_width)
 }
 
 // The max width an intrinsic height is asked at; a width that is not positive

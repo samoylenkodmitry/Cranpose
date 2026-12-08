@@ -39,7 +39,6 @@ from pathlib import Path
 
 from measure import (APPS, load_extras, REMOTE_WINDOW, HERE, STARTS, AppTarget, Device, device_lock, figure,
                      measure_run, memory_mb)
-from timelines import slow_rule
 
 # Metric: (threshold, whether the threshold is relative, whether more is better).
 DECIDING = {
@@ -83,7 +82,6 @@ def leg_record(run, subject, order, start):
         'fps': run['fps'],
         'frames': run['frames'],
         'run_s': run['run_s'],
-        'stopped': run['stopped'],
         'first_frame_s': run['first_frame_s'],
         # What `am start -W` reported, in milliseconds: TotalTime, from the
         # start command to the window the system counts as drawn, and
@@ -205,7 +203,7 @@ def compare_builds(args):
                    ['ro.product.model', 'ro.build.version.release', 'ro.hardware']},
         'subjects': [{'name': name, 'package': APPS[name]['package'], 'label': label}
                      for name, label in ((args.a, args.label_a), (args.b, args.label_b))],
-        'protocol': {'run_s': args.run, 'starts': list(STARTS), 'max_pairs': args.max_pairs, **slow_rule(),
+        'protocol': {'run_s': args.run, 'starts': list(STARTS), 'max_pairs': args.max_pairs,
                      'deciding': {metric: rule[0] for metric, rule in DECIDING.items()}},
         'scenarios': [],
     }

@@ -76,15 +76,15 @@ step() {
 }
 
 # Runs a build; when it fails after `versions.py bump` moved its pin, puts the
-# pin back and runs it once more.
+# pin back and runs it once more. `versions.py revert` reads the record and
+# puts the pin back under one lock, as lanes can fail at once.
 attempt() {
     local pin=$1
     shift
     if "$@"; then
         return
     fi
-    if [[ -n ${PERF_BUMPS:-} ]] && python3 -c "import json, sys; moved = json.load(open(sys.argv[1])).get(sys.argv[2]); sys.exit(0 if moved and not moved['reverted'] else 1)" "$PERF_BUMPS" "$pin"; then
-        python3 "$here/versions.py" revert "$pin" --record "$PERF_BUMPS"
+    if [[ -n ${PERF_BUMPS:-} ]] && python3 "$here/versions.py" revert "$pin" --record "$PERF_BUMPS"; then
         "$@"
     else
         return 1
@@ -150,6 +150,58 @@ rust_target() {
 
 cargo_app() {
     (cd "$here/$1" && env -u CARGO_TARGET_DIR cargo build --release)
+}
+
+# Cranpose's app reads the whole workspace, which moves every night.
+cranpose_app() {
+    step cranpose
+    rust_target cranpose-app
+    cargo_app cranpose-app
+}
+
+# Each other Rust app, unless what it reads did not change. perf-data holds
+# the pictures of the patchwork's chat; Dioxus draws with the web page's CSS.
+rust_app() {
+    local app=$1
+    rust_target "$app-app"
+    local reads=("$app-app" perf-data chat-assets)
+    case "$app" in
+        freya) reads+=(wall-canvas fonts) ;;
+        vizia|makepad) reads+=(wall-canvas native-canvas fonts) ;;
+        dioxus) reads+=(web-app/www/style.css) ;;
+    esac
+    build "$app" "$app-app/target/release/perf-compare-$app" "${reads[@]}" -- \
+        attempt "$app" cargo_app "$app-app"
+}
+
+# The Rust apps build with one codegen unit and fat LTO, so each build spends
+# most of its time on one core: PERF_BUILD_LANES of them (a third of the
+# cores by default) build at once, each in a target of its own. A lane's
+# output follows when it ends.
+lanes=${PERF_BUILD_LANES:-$(( ($(getconf _NPROCESSORS_ONLN) + 2) / 3 ))}
+lane_jobs=()
+
+# usage: in_lane NAME COMMAND...
+in_lane() {
+    local name=$1
+    shift
+    while (( $(jobs -rp | wc -l) >= lanes )); do
+        sleep 1
+    done
+    mkdir -p "$cache/lanes"
+    "$@" > "$cache/lanes/$name.out" 2>&1 &
+    lane_jobs+=("$name:$!")
+}
+
+# Waits for every lane, prints each one's output and fails when one failed.
+lanes_done() {
+    local entry failed=0
+    for entry in ${lane_jobs[@]+"${lane_jobs[@]}"}; do
+        wait "${entry##*:}" || failed=1
+        cat "$cache/lanes/${entry%%:*}.out"
+    done
+    lane_jobs=()
+    return "$failed"
 }
 
 # An app built to WebAssembly: wasm-pack puts its module in pkg/, and the page
@@ -292,25 +344,11 @@ case $mode in
 desktop)
     prepare_sdks
     tools=$(toolchains)
-    # Cranpose's app reads the whole workspace, which moves every night.
-    step cranpose
-    rust_target cranpose-app
-    cargo_app cranpose-app
+    in_lane cranpose cranpose_app
     for app in egui slint iced gpui tauri dioxus xilem rune bui ferro zgui floem freya vizia makepad; do
-        rust_target "$app-app"
-        # perf-data holds the pictures of the patchwork's chat.
-        reads=("$app-app" perf-data chat-assets)
-        case "$app" in
-            freya) reads+=(wall-canvas fonts) ;;
-            vizia|makepad) reads+=(wall-canvas native-canvas fonts) ;;
-        esac
-        # Dioxus draws with the web page's CSS.
-        if [[ $app == dioxus ]]; then
-            reads+=(web-app/www/style.css)
-        fi
-        build "$app" "$app-app/target/release/perf-compare-$app" "${reads[@]}" -- \
-            attempt "$app" cargo_app "$app-app"
+        in_lane "$app" rust_app "$app"
     done
+    lanes_done
     # Rune and BUI open no window when a process outside the login session
     # starts their programs, as the nightly's runner does: Launch Services
     # starts a bundle, so desktop.py opens each from one.
@@ -488,21 +526,11 @@ linux)
     fi
     tools=$(toolchains)
     : > "$unbuilt_file"
-    # Cranpose's app reads the whole workspace, which moves every night.
-    step cranpose
-    rust_target cranpose-app
-    cargo_app cranpose-app
+    in_lane cranpose cranpose_app
     for app in gpui egui slint iced dioxus xilem rune bui ferro zgui floem freya vizia makepad tauri; do
-        rust_target "$app-app"
-        reads=("$app-app" perf-data chat-assets)
-        case "$app" in
-            freya) reads+=(wall-canvas fonts) ;;
-            vizia|makepad) reads+=(wall-canvas native-canvas fonts) ;;
-            dioxus) reads+=(web-app/www/style.css) ;;
-        esac
-        build "$app" "$app-app/target/release/perf-compare-$app" "${reads[@]}" -- \
-            attempt "$app" cargo_app "$app-app"
+        in_lane "$app" rust_app "$app"
     done
+    lanes_done
     # Makepad opens its resources relative to where it runs, which linux.py
     # makes its program's folder.
     if [[ -e $here/makepad-app/target/release/perf-compare-makepad ]]; then

@@ -93,7 +93,7 @@ class ChromeResetTest(unittest.TestCase):
 
 def leg(fps):
     """What `measure_run` reports of a leg, at `fps`."""
-    return {'fps': fps, 'frames': int(fps * 10), 'run_s': 10.0, 'stopped': False, 'first_frame_s': 0.4,
+    return {'fps': fps, 'frames': int(fps * 10), 'run_s': 10.0, 'first_frame_s': 0.4,
             'launch': {'TotalTime': 150, 'WaitTime': 152, 'uptime_s': 1000.0},
             'frame_ms': [400.0],
             'fps_by_second': [fps] * 10, 'first_poll_full': False, 'janky_pct': 0.0, 'interval_p99_ms': 20.0,

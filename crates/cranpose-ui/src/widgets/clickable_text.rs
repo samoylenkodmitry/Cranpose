@@ -59,7 +59,7 @@ pub fn ClickableText(
                 &text_for_click,
                 &style_for_click,
                 options,
-                size.get().width,
+                size.get(),
                 point,
             ));
         });

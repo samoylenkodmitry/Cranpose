@@ -1106,8 +1106,8 @@ fn trace_rays_indirect(
         ),
     );
 
-    let (indirect_buffer, indirect_offset) = if let Some(ref indirect_validation) =
-        state.pass.base.device.indirect_validation
+    let (indirect_buffer, indirect_offset) = if let Some(indirect_validation) =
+        state.pass.base.device.indirect_validation.get()
     {
         let params = indirect_validation
             .dispatch
