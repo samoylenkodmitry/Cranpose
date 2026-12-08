@@ -460,10 +460,10 @@ pub fn combined_app_with_initial_tab(initial_tab: Option<DemoTab>) {
 
 #[composable]
 pub fn combined_app_with_startup(startup: StartupSelection) {
-    if cranpose::launch_args().string("test_screen") == Some("accessibility_robot") {
-        crate::test_screens::accessibility_robot::AccessibilityRobotScreen();
+    if crate::test_screens::robot_screen::run_requested_test_screen() {
         return;
     }
+
     let initial_tab = startup
         .initial_tab
         .or_else(|| {

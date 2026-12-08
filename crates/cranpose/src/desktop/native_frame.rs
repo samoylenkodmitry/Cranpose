@@ -15,10 +15,37 @@ use crate::{
     desktop::apple_pool,
     native_window::{self, NativeWindowOptions},
     wgpu_surface::{
-        PresentStep, SurfaceFrame, current_surface_texture,
-        present_initial_placeholder_frame_cleared_to, surface_present_step,
+        PresentStep, SurfaceFrame, SurfaceRenderAction, current_surface_texture,
+        present_initial_placeholder_frame_cleared_to, render_surface_frame, surface_present_step,
+        surface_render_action,
     },
 };
+
+fn render_native_output(
+    renderer: &mut WgpuRenderer,
+    output: &wgpu::SurfaceTexture,
+    native: &mut NativeWindowSurface,
+) -> bool {
+    let config = &native.surface_config;
+    let result = render_surface_frame(
+        renderer,
+        output,
+        config.format,
+        (config.width, config.height),
+    );
+    match surface_render_action(result, renderer.try_device(), "native window") {
+        SurfaceRenderAction::Present => true,
+        SurfaceRenderAction::Unchanged => {
+            native.surface_dirty = false;
+            false
+        }
+        SurfaceRenderAction::Retry => {
+            native.window.request_redraw();
+            false
+        }
+        SurfaceRenderAction::WaitForRecovery => false,
+    }
+}
 
 pub(super) fn present_native_frame_owed_while_hidden(
     native: &mut NativeWindowSurface,
@@ -127,14 +154,7 @@ impl App {
         let Some(mut surface) = native_surface(app, native) else {
             return false;
         };
-        let config = &native.surface_config;
-        if let Err(error) = crate::wgpu_surface::render_surface_frame(
-            surface.renderer(),
-            &output,
-            config.format,
-            (config.width, config.height),
-        ) {
-            log::error!("native window render failed: {error:?}");
+        if !render_native_output(surface.renderer(), &output, native) {
             return false;
         }
         let after_render = Instant::now();

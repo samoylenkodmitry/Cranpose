@@ -70,11 +70,16 @@ def run_tests(device_id, output, attempt):
     return result, summary
 
 
+EXPECTED_TESTS = 6
+
+
 def verify_summary(summary):
-    if (summary.get('passedTests') != 4 or summary.get('failedTests') != 0
+    if (summary.get('passedTests') != EXPECTED_TESTS or summary.get('failedTests') != 0
             or summary.get('skippedTests') != 0 or summary.get('expectedFailures') != 0
-            or summary.get('totalTestCount') != 4 or summary.get('result') != 'Passed'):
-        raise AssertionError(f'Four iOS accessibility and lifecycle tests must execute and pass: {summary}')
+            or summary.get('totalTestCount') != EXPECTED_TESTS or summary.get('result') != 'Passed'):
+        raise AssertionError(
+            f'{EXPECTED_TESTS} iOS accessibility, lifecycle and GPU recovery tests must execute and pass: {summary}'
+        )
 
 
 def main():

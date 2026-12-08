@@ -178,8 +178,8 @@ class IosContractTests(unittest.TestCase):
 
     @staticmethod
     def summary():
-        return {'passedTests': 4, 'failedTests': 0, 'skippedTests': 0,
-                'expectedFailures': 0, 'totalTestCount': 4, 'result': 'Passed'}
+        return {'passedTests': 6, 'failedTests': 0, 'skippedTests': 0,
+                'expectedFailures': 0, 'totalTestCount': 6, 'result': 'Passed'}
 
 
 class IosRepeatTests(unittest.TestCase):
@@ -188,7 +188,7 @@ class IosRepeatTests(unittest.TestCase):
     FAILURE = {'failureText': 'Failed to launch io.cranpose.demo: Timed out attempting to launch app.'}
 
     def failed_summary(self):
-        return dict(IosContractTests.summary(), passedTests=2, failedTests=2, result='Failed',
+        return dict(IosContractTests.summary(), passedTests=4, failedTests=2, result='Failed',
                     testFailures=[self.FAILURE])
 
     @staticmethod
@@ -233,7 +233,7 @@ class IosRepeatTests(unittest.TestCase):
         self.assertEqual((report['status'], runs), ('failed', 2))
 
     def test_a_run_that_exits_cleanly_with_a_skipped_test_is_repeated(self):
-        skipped = dict(IosContractTests.summary(), passedTests=3, skippedTests=1)
+        skipped = dict(IosContractTests.summary(), passedTests=5, skippedTests=1)
         report, runs, raised = self.run_main([(0, skipped), (0, IosContractTests.summary())])
         self.assertIsNone(raised)
         self.assertEqual((report['status'], runs), ('passed', 2))

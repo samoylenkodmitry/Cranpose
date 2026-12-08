@@ -685,16 +685,17 @@ impl RendererFrontend {
         (renderer_epoch, surface_epoch): (u64, u64),
         image: ImageContent,
         mut draw: impl FnMut(FramePacket, &mut RenderReturns) -> Result<(), String>,
-    ) -> Option<Result<(), String>> {
+    ) -> Option<Result<PresentOutcome, String>> {
         self.uncull_next |= image == ImageContent::Untracked;
         loop {
             let packet = self.take_packet(width, height, renderer_epoch, surface_epoch)?;
             let mut returns = RenderReturns::default();
             let result = draw(packet, &mut returns);
-            let refused = returns.outcome == PresentOutcome::Cancelled(CancelReason::NeedsWhole);
+            let outcome = returns.outcome;
+            let refused = outcome == PresentOutcome::Cancelled(CancelReason::NeedsWhole);
             self.apply_returns(returns);
             if !refused {
-                return Some(result);
+                return Some(result.map(|()| outcome));
             }
         }
     }

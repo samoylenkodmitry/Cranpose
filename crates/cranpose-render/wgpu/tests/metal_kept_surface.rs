@@ -202,9 +202,12 @@ impl MetalSurfaceFixture {
             let view = frame
                 .texture
                 .create_view(&wgpu::TextureViewDescriptor::default());
-            self.renderer
-                .render_surface_texture(&frame, &view, WIDTH, HEIGHT)
-                .expect("warm-up frame should render");
+            assert_eq!(
+                self.renderer
+                    .render_surface_texture(&frame, &view, WIDTH, HEIGHT)
+                    .expect("warm-up frame should render"),
+                cranpose_render_wgpu::PresentOutcome::Presented,
+            );
             self.renderer.present(frame);
         }
         saw_kept
@@ -357,10 +360,13 @@ fn reclaimed_and_forgotten_metal_drawables_repaint_whole_without_black_backgroun
     let view = frame
         .texture
         .create_view(&wgpu::TextureViewDescriptor::default());
-    fixture
-        .renderer
-        .render_surface_texture(&frame, &view, WIDTH, HEIGHT)
-        .expect("post-reclaim frame should render");
+    assert_eq!(
+        fixture
+            .renderer
+            .render_surface_texture(&frame, &view, WIDTH, HEIGHT)
+            .expect("post-reclaim frame should render"),
+        cranpose_render_wgpu::PresentOutcome::Presented,
+    );
     assert_eq!(
         support::read_texture(&fixture.device, &fixture.queue, &frame.texture),
         reference_pixels,
@@ -385,10 +391,13 @@ fn reclaimed_and_forgotten_metal_drawables_repaint_whole_without_black_backgroun
     let view = frame
         .texture
         .create_view(&wgpu::TextureViewDescriptor::default());
-    fixture
-        .renderer
-        .render_surface_texture(&frame, &view, WIDTH, HEIGHT)
-        .expect("post-forget frame should render");
+    assert_eq!(
+        fixture
+            .renderer
+            .render_surface_texture(&frame, &view, WIDTH, HEIGHT)
+            .expect("post-forget frame should render"),
+        cranpose_render_wgpu::PresentOutcome::Presented,
+    );
     assert_eq!(
         support::read_texture(&fixture.device, &fixture.queue, &frame.texture),
         reference_pixels,

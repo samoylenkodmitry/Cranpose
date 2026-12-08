@@ -21,8 +21,9 @@ use winit::{
 use crate::{
     app_launcher::{AppSettings, LaunchError},
     wgpu_surface::{
-        PresentStep, SurfaceFrame, current_surface_texture, present_initial_placeholder_frame,
-        surface_present_step,
+        PresentStep, SurfaceFrame, SurfaceRenderAction, current_surface_texture,
+        present_initial_placeholder_frame, render_surface_frame, surface_present_step,
+        surface_render_action,
     },
     winit_pointer::{
         is_primary_pointer_button, other_mouse_button, pointer_source_from_button,
@@ -32,6 +33,7 @@ use crate::{
 };
 
 struct GpuResources {
+    instance: wgpu::Instance,
     surface: wgpu::Surface<'static>,
     /// Where a lost device's successor opens.
     adapter: wgpu::Adapter,
@@ -59,6 +61,7 @@ struct IosApp<F: FnMut() + 'static> {
     content: Option<Rc<RefCell<F>>>,
     window: Option<Arc<dyn Window>>,
     gpu: Option<GpuResources>,
+    gpu_content: Option<Rc<RefCell<crate::GpuContext>>>,
     shell: Option<AppShell<WgpuRenderer>>,
     accessibility: Option<super::accessibility::IosAccessibilityBridge>,
     platform: DesktopWinitPlatform,
@@ -150,6 +153,7 @@ impl<F: FnMut() + 'static> IosApp<F> {
             content: Some(Rc::new(RefCell::new(content))),
             window: None,
             gpu: None,
+            gpu_content: None,
             shell: None,
             accessibility: None,
             platform: DesktopWinitPlatform::default(),
@@ -247,6 +251,7 @@ impl<F: FnMut() + 'static> IosApp<F> {
             return;
         };
         let device = Arc::new(device);
+        let queue = Arc::new(queue);
         gpu.surface.configure(&device, &gpu.config);
         let loss_proxy = self.event_proxy.clone();
         let renderer = shell.renderer();
@@ -254,18 +259,35 @@ impl<F: FnMut() + 'static> IosApp<F> {
         renderer.init_gpu(cranpose_render_wgpu::GpuTarget::on_adapter(
             &gpu.adapter,
             Arc::clone(&device),
-            Arc::new(queue),
+            Arc::clone(&queue),
             crate::surface_format::display_surface_view_format(gpu.config.format),
         ));
-        gpu.device = device;
+        gpu.device = Arc::clone(&device);
         gpu.surface_dirty = true;
-        shell.mark_dirty();
+        if let Some(content) = &self.gpu_content {
+            *content.borrow_mut() = crate::GpuContext {
+                instance: gpu.instance.clone(),
+                adapter: gpu.adapter.clone(),
+                device,
+                queue,
+            };
+        }
+        shell.request_root_render();
+        // `about_to_wait` runs inside `ProcessingRedraws` on `winit-uikit`,
+        // where `window.request_redraw()` trips an internal state assertion.
+        self.event_proxy.wake_up();
         log::warn!("[gpu-device] opened a new device after the last one was lost");
     }
 
     fn abort(&self, event_loop: &dyn ActiveEventLoop, error: LaunchError) {
+        log::error!("iOS launch error: {error}");
         *self.launch_error.borrow_mut() = Some(error);
         event_loop.exit();
+        // `winit-uikit` ignores `ActiveEventLoop::exit`, so end the process
+        // directly when the loop does not start exiting.
+        if !event_loop.exiting() {
+            std::process::exit(1);
+        }
     }
 
     fn refresh_environment(&mut self, window: &Arc<dyn Window>) {
@@ -385,33 +407,59 @@ impl<F: FnMut() + 'static> IosApp<F> {
             return Redraw::Settled;
         };
 
+        self.present_surface()
+    }
+
+    fn present_surface(&mut self) -> Redraw {
+        let (Some(gpu), Some(shell)) = (self.gpu.as_mut(), self.shell.as_mut()) else {
+            return Redraw::Settled;
+        };
         match current_surface_texture(&gpu.surface, "ios") {
             SurfaceFrame::Ready(frame) => {
                 let size = shell.buffer_size();
-                if let Err(error) = crate::wgpu_surface::render_surface_frame(
-                    shell.renderer(),
-                    &frame,
-                    gpu.config.format,
-                    size,
-                ) {
-                    log::error!("iOS render error: {error:?}");
-                    return Redraw::Settled;
+                let result =
+                    render_surface_frame(shell.renderer(), &frame, gpu.config.format, size);
+                match surface_render_action(result, Some(&gpu.device), "ios") {
+                    SurfaceRenderAction::Present => {
+                        shell.renderer().present(frame);
+                        gpu.surface_dirty = false;
+                        self.device_loss.presented();
+                        self.device_loss_drill.presented();
+                        Redraw::Presented
+                    }
+                    SurfaceRenderAction::Unchanged => {
+                        gpu.surface_dirty = false;
+                        if shell.frame_schedule().needs_frame {
+                            Redraw::Owed
+                        } else {
+                            Redraw::Settled
+                        }
+                    }
+                    SurfaceRenderAction::Retry => {
+                        gpu.surface_dirty = true;
+                        Redraw::Owed
+                    }
+                    SurfaceRenderAction::WaitForRecovery => {
+                        gpu.surface_dirty = true;
+                        Redraw::Settled
+                    }
                 }
-                shell.renderer().present(frame);
-                gpu.surface_dirty = false;
-                self.device_loss.presented();
-                self.device_loss_drill.presented();
-                Redraw::Presented
             }
             SurfaceFrame::Reconfigure => {
-                gpu.surface.configure(&gpu.device, &gpu.config);
                 gpu.surface_dirty = true;
+                if !gpu.device.is_valid() {
+                    return Redraw::Settled;
+                }
+                gpu.surface.configure(&gpu.device, &gpu.config);
                 shell.mark_dirty();
                 Redraw::Owed
             }
             SurfaceFrame::Skip => {
-                log::warn!("iOS surface gave no image in a second; drawing the frame again");
                 gpu.surface_dirty = true;
+                if !gpu.device.is_valid() {
+                    return Redraw::Settled;
+                }
+                log::warn!("iOS surface gave no image in a second; drawing the frame again");
                 Redraw::Owed
             }
         }
@@ -435,6 +483,51 @@ impl<F: FnMut() + 'static> IosApp<F> {
             }
             window.request_redraw();
         }
+    }
+
+    fn init_shell(
+        &mut self,
+        window: &Arc<dyn Window>,
+        renderer: WgpuRenderer,
+        content: Rc<RefCell<F>>,
+        shared_gpu: &Rc<RefCell<crate::GpuContext>>,
+        size: (u32, u32),
+        density: f32,
+    ) -> (
+        AppShell<WgpuRenderer>,
+        Option<super::accessibility::IosAccessibilityBridge>,
+    ) {
+        let gpu_for_shell = Rc::clone(shared_gpu);
+        let env_for_shell = Rc::clone(&self.platform_env);
+        let (width, height) = size;
+        let mut shell = AppShell::new_with_display_scale(
+            renderer,
+            default_root_key(),
+            crate::gpu_context::provide_current_gpu_context(
+                move || gpu_for_shell.borrow().clone(),
+                move || env_for_shell.compose_root(|| content.borrow_mut()()),
+            ),
+            (width, height),
+            (width as f32 / density, height as f32 / density),
+            super::accessibility::initial_display_scale(density),
+        );
+        shell.app_context().enter(super::clipboard::register);
+        shell.app_context().enter(super::keyboard::register);
+        self.install_gesture_recognizers(&**window);
+        shell.set_semantics_enabled(true);
+        crate::accessibility::install_inspector(&mut shell, self.settings.developer_inspector);
+        shell.set_safe_area(self.platform_env.safe_area());
+        let mut accessibility =
+            super::accessibility::IosAccessibilityBridge::new(self.event_proxy.clone());
+        if let Some(accessibility) = accessibility.as_mut() {
+            accessibility.sync(
+                &mut shell,
+                #[cfg(feature = "webview")]
+                &self.webviews,
+            );
+        }
+        install_ios_wakers(&mut shell, &self.event_proxy);
+        (shell, accessibility)
     }
 
     fn request_owed_frame(&self) {
@@ -462,15 +555,14 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
         }
     }
 
-    fn proxy_wake_up(&mut self, _event_loop: &dyn ActiveEventLoop) {
-        self.recover_lost_device(_event_loop);
+    fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
         if let Some(shell) = self.shell.as_mut() {
             shell.run_pending_tasks();
         }
         if let Some(window) = &self.window {
             window.request_redraw();
         }
-        self.pump_off_screen(_event_loop);
+        self.pump_off_screen(event_loop);
     }
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
@@ -503,7 +595,7 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
             }
         };
 
-        let (_instance, surface, adapter) =
+        let (instance, surface, adapter) =
             match crate::wgpu_surface::create_wgpu_surface_and_adapter(&window) {
                 Ok(triple) => triple,
                 Err(error) => {
@@ -562,45 +654,30 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
             self.abort(event_loop, LaunchError::ContentUnavailable);
             return;
         };
-        let content_for_shell = Rc::clone(&content);
-        let env_for_shell = Rc::clone(&self.platform_env);
-        let mut shell = AppShell::new_with_display_scale(
+        let shared_gpu = Rc::new(RefCell::new(crate::GpuContext {
+            instance: instance.clone(),
+            adapter: adapter.clone(),
+            device: Arc::clone(&device),
+            queue,
+        }));
+        let (shell, accessibility) = self.init_shell(
+            &window,
             renderer,
-            default_root_key(),
-            move || {
-                env_for_shell.compose_root(|| content_for_shell.borrow_mut()());
-            },
+            content,
+            &shared_gpu,
             (width, height),
-            (width as f32 / density, height as f32 / density),
-            super::accessibility::initial_display_scale(density),
+            density,
         );
 
-        shell.app_context().enter(super::clipboard::register);
-        shell.app_context().enter(super::keyboard::register);
-        self.install_gesture_recognizers(&*window);
-        shell.set_semantics_enabled(true);
-        crate::accessibility::install_inspector(&mut shell, self.settings.developer_inspector);
-        shell.set_safe_area(self.platform_env.safe_area());
-
-        let mut accessibility =
-            super::accessibility::IosAccessibilityBridge::new(self.event_proxy.clone());
-        if let Some(accessibility) = accessibility.as_mut() {
-            accessibility.sync(
-                &mut shell,
-                #[cfg(feature = "webview")]
-                &self.webviews,
-            );
-        }
-
-        install_ios_wakers(&mut shell, &self.event_proxy);
-
         self.gpu = Some(GpuResources {
+            instance,
             surface,
             adapter,
             device,
             config,
             surface_dirty: true,
         });
+        self.gpu_content = Some(shared_gpu);
         self.shell = Some(shell);
         self.accessibility = accessibility;
         self.window = Some(Arc::clone(&window));
