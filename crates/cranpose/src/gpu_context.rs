@@ -1,10 +1,6 @@
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-    sync::Arc,
-};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use cranpose_core::{MutableState, RuntimeHandle, runtime::RuntimeId};
+use cranpose_core::{OwnedMutableState, RuntimeHandle, runtime::RuntimeId};
 
 /// The GPU objects a Cranpose renderer draws with, for code that draws into
 /// textures Cranpose shows, such as a game engine rendering into an
@@ -67,7 +63,7 @@ pub(crate) struct GpuContextSlot {
 
 pub(crate) struct GpuContextCell {
     current: RefCell<Option<GpuContext>>,
-    state: Cell<Option<MutableState<Option<GpuContext>>>>,
+    state: RefCell<Option<OwnedMutableState<Option<GpuContext>>>>,
     replaceable: bool,
 }
 
@@ -76,7 +72,7 @@ impl GpuContextSlot {
         Self {
             inner: Rc::new(GpuContextCell {
                 current: RefCell::new(Some(gpu)),
-                state: Cell::new(None),
+                state: RefCell::new(None),
                 replaceable: false,
             }),
         }
@@ -99,7 +95,7 @@ impl GpuContextSlot {
         Self {
             inner: Rc::new(GpuContextCell {
                 current: RefCell::new(gpu),
-                state: Cell::new(None),
+                state: RefCell::new(None),
                 replaceable: true,
             }),
         }
@@ -113,8 +109,14 @@ impl GpuContextSlot {
             }
             *current = Some(gpu.clone());
         }
-        if let Some(state) = self.inner.state.get() {
-            state.set(Some(gpu));
+        let handle = self
+            .inner
+            .state
+            .borrow()
+            .as_ref()
+            .map(OwnedMutableState::handle);
+        if let Some(handle) = handle {
+            handle.set(Some(gpu));
         }
         true
     }
@@ -122,14 +124,15 @@ impl GpuContextSlot {
 
 impl GpuContextCell {
     fn read(&self, runtime: RuntimeHandle) -> Option<GpuContext> {
-        if let Some(state) = self.state.get() {
-            return state.get();
+        if let Some(handle) = self.state.borrow().as_ref().map(OwnedMutableState::handle) {
+            return handle.get();
         }
         let initial = self.current.borrow().clone();
         if self.replaceable {
-            let state = MutableState::with_runtime(initial, runtime);
-            self.state.set(Some(state));
-            return state.get();
+            let owned = OwnedMutableState::with_runtime(initial, runtime);
+            let handle = owned.handle();
+            *self.state.borrow_mut() = Some(owned);
+            return handle.get();
         }
         initial
     }
@@ -205,3 +208,7 @@ pub(crate) fn provide_gpu_context_slot(
         content();
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "tests/gpu_context_tests.rs"]
+mod tests;

@@ -549,3 +549,83 @@ fn gpu_context_returns_the_views_context_during_subtree_recomposition() {
         "subtree recomposition must still see the view GPU context"
     );
 }
+
+#[cfg(all(target_os = "macos", feature = "desktop-shell"))]
+#[path = "support/macos_metal_surface.rs"]
+mod macos_surface;
+
+#[cfg(all(target_os = "macos", feature = "desktop-shell"))]
+#[test]
+fn draw_surface_keeps_needs_frame_after_cancellation_and_retries() {
+    let side = 32;
+    let host = macos_surface::OffscreenSurface::new(side);
+    let mut guest = GuestView::new(
+        &AppSettings::default(),
+        &host.gpu,
+        host.format,
+        side,
+        side,
+        1.0,
+        || {
+            Box(
+                Modifier::empty()
+                    .fill_max_size()
+                    .background(Color(0.2, 0.6, 0.3, 1.0)),
+                BoxSpec::default(),
+                || {},
+            );
+        },
+    )
+    .expect("guest view");
+
+    draw_until_settled(&mut guest, |guest| {
+        if guest.update() {
+            guest.draw_surface(host.acquire()).expect("initial draw");
+        }
+        guest.frame_schedule().needs_frame
+    });
+    assert!(!guest.frame_schedule().needs_frame);
+
+    // Poison the device with one uncaptured validation error so `draw_surface`
+    // hits `PresentOutcome::Cancelled(CancelReason::DeviceError)`.
+    guest.mark_dirty();
+    assert!(guest.update());
+    drop(host.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("deliberate validation error"),
+        size: 4,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::UNIFORM,
+        mapped_at_creation: false,
+    }));
+    guest
+        .draw_surface(host.acquire())
+        .expect("cancelled draw_surface returns Ok");
+    assert!(
+        guest.frame_schedule().needs_frame,
+        "a cancelled draw_surface must retain needs_frame for retry"
+    );
+
+    draw_until_settled(&mut guest, |guest| {
+        if guest.update() {
+            guest.draw_surface(host.acquire()).expect("retry draw");
+        }
+        guest.frame_schedule().needs_frame
+    });
+    assert!(
+        !guest.frame_schedule().needs_frame,
+        "retrying draw_surface after a transient cancellation must clear needs_frame"
+    );
+
+    // Destroying the device causes `PresentOutcome::Cancelled(CancelReason::DeviceLost)`.
+    guest.mark_dirty();
+    assert!(guest.update());
+    let frame = host.acquire();
+    host.gpu.device.destroy();
+    drop(host.gpu.device.poll(wgpu::PollType::wait_indefinitely()));
+    guest
+        .draw_surface(frame)
+        .expect("device-lost draw_surface returns Ok");
+    assert!(
+        guest.frame_schedule().needs_frame,
+        "a device-lost cancellation must keep needs_frame set"
+    );
+}

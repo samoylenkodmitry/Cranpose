@@ -570,7 +570,7 @@ impl App {
             robot,
             recorder,
             launch_error,
-            event_proxy,
+            event_proxy: event_proxy.clone(),
             applied_frame_pacing_mode,
             last_frame_start_time: None,
             last_redraw_empty: false,
@@ -588,7 +588,7 @@ impl App {
                 )
             ))]
             native_menus: super::menus::NativeMenus::default(),
-            device_loss: device_loss::DeviceLoss::default(),
+            device_loss: device_loss::DeviceLoss::new(event_proxy),
             primary_initial_present_pending: false,
             #[cfg(target_os = "macos")]
             primary_staged: false,
@@ -908,11 +908,11 @@ impl App {
 
     fn refresh_native_window(
         platform_probe: &NativeWindowPlatformProbe,
-        registry: &Rc<native_window::NativeWindowRegistry>,
         headless: bool,
         app: &mut AppShell<WgpuRenderer>,
         native: &mut NativeWindowSurface,
         request: &NativeWindowRequest,
+        target: &mut native_frame::NativeDrawTarget<'_>,
     ) {
         native.events = request.events.clone();
         native.state = request.state;
@@ -954,7 +954,7 @@ impl App {
             native.window.request_redraw();
         }
         if resized {
-            Self::present_before_the_desktop_composites(app, native, registry, "resize");
+            Self::present_before_the_desktop_composites(app, native, target, "resize");
         }
     }
 
@@ -1177,13 +1177,14 @@ impl App {
             if let Some(window_id) = self.native_window_ids.get(&request.key).copied() {
                 if let Some(native) = self.native_windows.get_mut(&window_id) {
                     let was_hidden = !native.options.visible;
+                    let mut target = self.device_loss.native_target(&self.native_window_registry);
                     Self::refresh_native_window(
                         &self.native_window_platform_probe,
-                        &self.native_window_registry,
                         self.settings.headless,
                         app,
                         native,
                         &request,
+                        &mut target,
                     );
                     if window_shown_again_takes_a_held_press(was_hidden, native.options.visible) {
                         trace_native_window!(
@@ -1559,7 +1560,7 @@ impl App {
     }
 
     fn create_native_window(
-        &self,
+        &mut self,
         app: &mut AppShell<WgpuRenderer>,
         shell: NativeWindowShell,
     ) -> Result<NativeWindowSurface, LaunchError> {
@@ -1622,7 +1623,6 @@ impl App {
             surface_config.width as f32 / scale_factor as f32,
             surface_config.height as f32 / scale_factor as f32,
         );
-        let registry = Rc::clone(&self.native_window_registry);
         let root_id = request.key.node();
         request
             .root
@@ -1675,7 +1675,7 @@ impl App {
             active_drag: None,
             held_press: None,
         };
-        Self::present_before_the_desktop_composites(app, &mut native, &registry, "first frame");
+        self.present_first_native_frame(app, &mut native);
         Ok(native)
     }
 
@@ -2641,12 +2641,8 @@ impl App {
             }
             WindowEvent::SurfaceResized(new_size) => {
                 Self::apply_native_window_resize(app, native, new_size.width, new_size.height);
-                Self::present_before_the_desktop_composites(
-                    app,
-                    native,
-                    &self.native_window_registry,
-                    "resize",
-                );
+                let mut target = self.device_loss.native_target(&self.native_window_registry);
+                Self::present_before_the_desktop_composites(app, native, &mut target, "resize");
                 sync_after_event = true;
             }
             WindowEvent::ScaleFactorChanged {
@@ -2915,7 +2911,8 @@ impl App {
                 if defer_window_redraw(event_loop, native.presentable(), frame_cap_deadline) {
                     return (true, NativeWindowEventSettlement::default());
                 }
-                Self::draw_native(app, native, &self.native_window_registry, &self.device_loss);
+                let mut target = self.device_loss.native_target(&self.native_window_registry);
+                Self::draw_native(app, native, &mut target);
             }
             event => {
                 if pointer_icon_is_owed_again(&event)
