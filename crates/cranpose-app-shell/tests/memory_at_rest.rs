@@ -210,3 +210,93 @@ fn set_viewport_after_synthetic_clock_advance_keeps_unread_scene_journal() {
         "synthetic frame clock trims once the post-resize rest finishes"
     );
 }
+
+#[test]
+fn alternating_frame_clock_and_update_without_frame_keeps_unread_scene_journal() {
+    let captured: Shown = Rc::new(RefCell::new(None));
+    let (mut shell, _) = checking_shell(false, {
+        let captured = Rc::clone(&captured);
+        move || {
+            let dark = rememberMutableStateOf(|| true);
+            *captured.borrow_mut() = Some(dark);
+            let color = if dark.value() {
+                Color::BLACK
+            } else {
+                Color::WHITE
+            };
+            Column(
+                Modifier::empty().fill_max_size().background(color),
+                ColumnSpec::default(),
+                || {},
+            );
+        }
+    });
+    let dark = captured.borrow().expect("state initialized during build");
+
+    shell.update_after_exact_interval(Duration::from_millis(16));
+    shell.update_after_exact_interval(Duration::from_millis(600));
+    assert!(
+        shell.frame_schedule().is_idle(),
+        "synthetic frame clock finishes the initial rest"
+    );
+
+    let before_wall_change = shell.primary().scene().store().version();
+    dark.set(false);
+    let wall_res = shell.update_without_frame();
+    assert!(wall_res.visual_changed, "state flip changes the scene");
+    assert!(
+        !shell.needs_update() && !shell.needs_update_without_frame(),
+        "wall-clock visual update keeps the rest window open past the frame clock"
+    );
+    shell.update_after_exact_interval(Duration::from_millis(16));
+    assert!(
+        !matches!(
+            shell
+                .primary()
+                .scene()
+                .store()
+                .changes_since(Some(before_wall_change)),
+            cranpose_render_common::scene_store::JournalRead::Lost
+        ),
+        "frame-clock update after update_without_frame must keep unread journal entries"
+    );
+
+    let before_frame_change = shell.primary().scene().store().version();
+    dark.set(true);
+    let frame_res = shell.update_after_exact_interval(Duration::from_millis(200));
+    assert!(
+        frame_res.visual_changed,
+        "second state flip changes the scene"
+    );
+    shell.update_without_frame();
+    assert!(
+        !matches!(
+            shell
+                .primary()
+                .scene()
+                .store()
+                .changes_since(Some(before_frame_change)),
+            cranpose_render_common::scene_store::JournalRead::Lost
+        ),
+        "update_without_frame after frame-clock change must keep unread journal entries"
+    );
+
+    shell.update_after_exact_interval(Duration::from_millis(400));
+    assert!(
+        !shell.needs_update_without_frame() && !shell.frame_schedule().needs_update,
+        "scheduling guards stay false before the 500 ms rest elapses"
+    );
+
+    shell.dispatch_frame_at(Instant::now() + Duration::from_secs(2));
+    assert!(
+        shell.needs_update()
+            && shell.needs_update_without_frame()
+            && shell.frame_schedule().needs_update,
+        "scheduling guards observe expiry once the frame clock passes the deadline"
+    );
+    shell.update_without_frame();
+    assert!(
+        shell.frame_schedule().is_idle() && !shell.needs_update_without_frame(),
+        "update_without_frame trims once the shared monotonic clock passes the deadline"
+    );
+}

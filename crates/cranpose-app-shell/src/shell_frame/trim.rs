@@ -7,7 +7,7 @@
 // asks for a wake at the end of the rest, and the update checks report the
 // trim due once it passed.
 
-use std::{cell::Cell, fmt::Debug, time::Duration};
+use std::{cell::Cell, fmt::Debug, num::NonZeroU64, time::Duration};
 
 use cranpose_core::collections::growth_slack::GrowthSlack;
 use cranpose_render_common::{RenderScene, Renderer};
@@ -17,70 +17,91 @@ use crate::{AppShell, FrameSchedule, FrameUpdateResult, RootSurface, ShellApp};
 
 // How long the shell rests before it trims: a frame within it, such as the
 // next frame of a hover, finds the room of the last one.
-const REST_BEFORE_TRIM: Duration = Duration::from_millis(500);
+const REST_BEFORE_TRIM_NANOS: u64 = 500_000_000;
 
-// When the trim at rest is due: `None` once the shell trimmed.
-pub(crate) struct RestTrim(Cell<Option<Instant>>);
-
-fn rest_instant(start_time: Instant, frame_time: Option<u64>) -> Instant {
-    frame_time.map_or_else(Instant::now, |nanos| {
-        start_time + Duration::from_nanos(nanos)
-    })
+// When the trim at rest is due, tracked on one monotonic nanosecond clock from
+// `ShellApp::start_time` that never trails `last_frame_time_nanos` or observed
+// wall time. `due_nanos` is `None` once the shell trimmed.
+pub(crate) struct RestTrim {
+    clock_nanos: Cell<u64>,
+    due_nanos: Cell<Option<NonZeroU64>>,
 }
 
 impl RestTrim {
     // An unstarted rest, begun once the initial frame finishes.
     pub(crate) fn empty() -> Self {
-        Self(Cell::new(None))
+        Self {
+            clock_nanos: Cell::new(0),
+            due_nanos: Cell::new(None),
+        }
     }
 
-    // Starts a fresh rest window from `at`.
-    fn restart_at(&self, at: Instant) {
-        self.0.set(Some(at + REST_BEFORE_TRIM));
+    #[inline]
+    fn advance(&self, app: &ShellApp, sample: u64) -> u64 {
+        let now = self
+            .clock_nanos
+            .get()
+            .max(app.last_frame_time_nanos)
+            .max(sample);
+        self.clock_nanos.set(now);
+        now
     }
 
-    // Restarts the rest window after work outside `update`, anchored on the
-    // later of the last frame clock and wall time.
+    // Current monotonic rest clock read from wall time (shared cold path).
     #[inline(never)]
-    fn restart_from(&self, start_time: Instant, last_frame_time_nanos: u64) {
-        let at = rest_instant(start_time, Some(last_frame_time_nanos)).max(Instant::now());
-        self.restart_at(at);
+    fn now_wall(&self, app: &ShellApp) -> u64 {
+        self.advance(app, app.frame_time_nanos_at(Instant::now()))
     }
 
-    // Advances the rest window for one update when it changed or a trim is
-    // pending, returning whether the shell should trim now.
+    // Current monotonic rest clock in nanoseconds since `start_time`.
+    #[inline]
+    fn now(&self, app: &ShellApp, frame_time: Option<u64>) -> u64 {
+        match frame_time {
+            Some(nanos) => self.advance(app, nanos),
+            None => self.now_wall(app),
+        }
+    }
+
+    // Starts a fresh rest window from `now` (`due >= REST_BEFORE_TRIM_NANOS > 0`).
+    #[inline]
+    fn restart_at(&self, now: u64) {
+        self.due_nanos
+            .set(NonZeroU64::new(now.saturating_add(REST_BEFORE_TRIM_NANOS)));
+    }
+
+    // Checks and clears a pending deadline on an unchanged update.
     #[inline(never)]
-    fn step(&self, start_time: Instant, changed: bool, frame_time: Option<u64>) -> bool {
-        let at = rest_instant(start_time, frame_time);
-        if changed {
-            self.restart_at(at);
-            false
-        } else if self.0.get().is_some_and(|due| due <= at) {
-            self.0.set(None);
+    fn expire(&self, app: &ShellApp, due: NonZeroU64, frame_time: Option<u64>) -> bool {
+        if due.get() <= self.now(app, frame_time) {
+            self.due_nanos.set(None);
             true
         } else {
             false
         }
     }
 
-    // Whether the rest passed its end.
-    pub(crate) fn passed(&self) -> bool {
-        self.0.get().is_some_and(|due| due <= Instant::now())
+    // Whether the rest passed its end on the shared monotonic clock.
+    pub(crate) fn passed(&self, app: &ShellApp) -> bool {
+        self.due_nanos
+            .get()
+            .is_some_and(|due| due.get() <= self.now_wall(app))
     }
 
     // `schedule`, which asks while a trim waits for a wake at its time, and
     // once that time passed for an update.
-    pub(crate) fn schedule(&self, mut schedule: FrameSchedule) -> FrameSchedule {
-        let Some(due) = self.0.get() else {
+    #[inline(never)]
+    pub(crate) fn schedule(&self, app: &ShellApp, mut schedule: FrameSchedule) -> FrameSchedule {
+        let Some(due) = self.due_nanos.get() else {
             return schedule;
         };
         if schedule.needs_frame || schedule.needs_update {
             return schedule;
         }
-        if due <= Instant::now() {
+        if due.get() <= self.now_wall(app) {
             schedule.needs_update = true;
         } else {
-            schedule.next_deadline = Some(schedule.next_deadline.map_or(due, |at| at.min(due)));
+            let at = app.start_time + Duration::from_nanos(due.get());
+            schedule.next_deadline = Some(schedule.next_deadline.map_or(at, |cur| cur.min(at)));
         }
         schedule
     }
@@ -95,7 +116,8 @@ where
     // so a slow initial layout does not consume it.
     pub(crate) fn run_initial_frame(&mut self) {
         self.process_frame();
-        self.rest.restart_at(Instant::now());
+        let now = self.rest.now_wall(&self.app);
+        self.rest.restart_at(now);
     }
 
     // Runs one frame outside `update` (viewport resize) and restarts the rest
@@ -104,20 +126,22 @@ where
     pub(crate) fn process_frame_restarting_rest(&mut self) {
         let result = self.process_frame();
         if result.visual_changed || result.structure_changed {
-            self.rest
-                .restart_from(self.app.start_time, self.app.last_frame_time_nanos);
+            let now = self.rest.now_wall(&self.app);
+            self.rest.restart_at(now);
         }
     }
 
     // Ends the update at `frame_time`, nanoseconds since the shell started,
-    // that made `result`: one that changed what the shell shows starts the
-    // rest anew, and one that changed nothing trims once the rest passed its
-    // end on that same clock.
+    // that made `result`: one that changed what the shell shows restarts the
+    // rest inline on the shared monotonic clock, and one that changed nothing
+    // trims once that clock reaches the deadline.
     #[inline]
     pub(crate) fn trim_at_rest(&mut self, result: FrameUpdateResult, frame_time: Option<u64>) {
-        let changed = result.visual_changed || result.structure_changed;
-        if (changed || self.rest.0.get().is_some())
-            && self.rest.step(self.app.start_time, changed, frame_time)
+        if result.visual_changed || result.structure_changed {
+            let now = self.rest.now(&self.app, frame_time);
+            self.rest.restart_at(now);
+        } else if let Some(due) = self.rest.due_nanos.get()
+            && self.rest.expire(&self.app, due, frame_time)
         {
             self.trim();
         }
