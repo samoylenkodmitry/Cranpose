@@ -3,6 +3,7 @@
 //! it: `PERF_TIER=16 PERF_FONTS=../fonts cargo run --release`.
 
 mod chat;
+mod drawn_frames;
 mod gauntlet;
 mod patchwork;
 mod wall;
@@ -11,7 +12,7 @@ use std::sync::OnceLock;
 
 use patchwork::Patchwork;
 use perf_data::*;
-use rune::{AppSpec, Color, Family, TextStyle, color::srgb_decode};
+use rune::{App, AppSpec, Color, Family, TextStyle, color::srgb_decode};
 
 /// An sRGB byte color as Rune holds it, in linear light.
 pub(crate) fn rgb(value: [u8; 3]) -> Color {
@@ -66,25 +67,31 @@ fn main() {
     let size = (width as f32, height as f32);
     let title: &'static str = Box::leak(perf_data::launch().window_title("Rune").into_boxed_str());
     match perf_data::launch().scenario {
-        Scenario::Wall => rune::run(AppSpec {
+        Scenario::Wall => App::new(AppSpec {
             fonts: fonts(),
             families: ("Roboto", "Roboto"),
             poll: Some(wall::poll),
             ..AppSpec::new(title, size, wall::Wall::new, wall::view)
-        }),
-        Scenario::Gauntlet => rune::run(AppSpec {
+        })
+        .on_frame_drawn(|_| drawn_frames::count())
+        .run(),
+        Scenario::Gauntlet => App::new(AppSpec {
             fonts: fonts(),
             families: ("Roboto", "Roboto"),
             setup: Some(|app: &mut gauntlet::App, wake| app.setup(wake)),
             poll: Some(gauntlet::poll),
             ..AppSpec::new(title, size, gauntlet::App::new, gauntlet::view)
-        }),
-        Scenario::Patchwork => rune::run(AppSpec {
+        })
+        .on_frame_drawn(|_| drawn_frames::count())
+        .run(),
+        Scenario::Patchwork => App::new(AppSpec {
             fonts: fonts(),
             families: ("Roboto", "DejaVu Sans Mono"),
             setup: Some(|patchwork: &mut Patchwork, wake| patchwork.setup(wake)),
             poll: Some(patchwork::poll),
             ..AppSpec::new(title, size, Patchwork::new, patchwork::view)
-        }),
+        })
+        .on_frame_drawn(|_| drawn_frames::count())
+        .run(),
     }
 }
