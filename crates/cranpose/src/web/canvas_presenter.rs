@@ -7,8 +7,8 @@ use cranpose_app_shell::{AppShell, FrameUpdateResult, SurfaceMut};
 
 use super::{pipeline_landing::PipelineLanding, renderer::WebRenderer};
 use crate::wgpu_surface::{
-    PresentStep, PresentSurface, SurfaceFrame, current_surface_texture, surface_present_step,
-    surface_view,
+    PresentStep, PresentSurface, SurfaceFrame, SurfaceRenderAction, current_surface_texture,
+    render_surface_frame, surface_present_step, surface_render_action, surface_view,
 };
 
 impl PresentSurface for SurfaceMut<'_, WebRenderer> {
@@ -132,30 +132,39 @@ impl CanvasPresenter {
         match current_surface_texture(&self.surface, "web") {
             SurfaceFrame::Ready(output) => {
                 let size = (output.texture.width(), output.texture.height());
-                {
+                let (action, deferred) = {
                     let mut app_mut = app.borrow_mut();
                     let Some(wgpu_renderer) = app_mut.renderer().as_wgpu() else {
                         return false;
                     };
                     self.landing.begin_frame(wgpu_renderer);
-                    if let Err(err) = crate::wgpu_surface::render_surface_frame(
-                        wgpu_renderer,
-                        &output,
-                        config.format,
-                        size,
-                    ) {
-                        log::error!("render failed: {err:?}");
+                    let result = render_surface_frame(wgpu_renderer, &output, config.format, size);
+                    let deferred = matches!(
+                        result,
+                        Ok(cranpose_render_wgpu::PresentOutcome::Cancelled(
+                            cranpose_render_wgpu::CancelReason::SubmitQueueFull
+                        ))
+                    );
+                    let action = surface_render_action(result, wgpu_renderer.try_device(), "web");
+                    if action == SurfaceRenderAction::Present {
+                        if self.landing.end_frame(&self.redraw, &self.draw_now) {
+                            wgpu_renderer.hide_drawn_frame(&surface_view(&output, config.format));
+                        }
+                        self.landing.persist_caches(wgpu_renderer);
+                        self.landing.schedule_quiet_cache_save(&self.app);
+                        wgpu_renderer.present(output);
+                        app_mut.record_presented_frame(started_at, web_time::Instant::now());
                     }
-                    if self.landing.end_frame(&self.redraw, &self.draw_now) {
-                        wgpu_renderer.hide_drawn_frame(&surface_view(&output, config.format));
-                    }
-                    self.landing.persist_caches(wgpu_renderer);
-                    self.landing.schedule_quiet_cache_save(&self.app);
-                    wgpu_renderer.present(output);
-                    app_mut.record_presented_frame(started_at, web_time::Instant::now());
+                    (action, deferred)
+                };
+                self.dirty.set(matches!(
+                    action,
+                    SurfaceRenderAction::Retry | SurfaceRenderAction::WaitForRecovery
+                ));
+                if action == SurfaceRenderAction::Retry && !deferred {
+                    (self.request_frame)();
                 }
-                self.dirty.set(false);
-                true
+                action == SurfaceRenderAction::Present
             }
             SurfaceFrame::Reconfigure => {
                 {

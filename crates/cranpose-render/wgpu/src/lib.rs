@@ -108,10 +108,8 @@ pub use cpu_allocation_stats::DebugCpuAllocationStats;
 use cranpose_render_common::text_fonts::TextFonts;
 pub use fill_budget::FreshFillLimit;
 pub use frame_graph::pass_timing::{GpuPassTimingEntry, GpuPassTimingReport};
-pub use frame_packet::PresentTimings;
 use frame_packet::RenderReturns;
-#[doc(hidden)]
-pub use frame_packet::{CancelReason, PresentOutcome};
+pub use frame_packet::{CancelReason, PresentOutcome, PresentTimings};
 use frontend::RendererFrontend;
 pub(crate) use geometry::rect_to_quad;
 pub use gpu_stats::{
@@ -410,7 +408,7 @@ impl WgpuRenderer {
             self.render_frame(texture, view, width, height, frame::ImageContent::Untracked);
         #[cfg(not(target_arch = "wasm32"))]
         self.service_pending_background_work();
-        result
+        result.map(|_| ())
     }
 
     /// Renders the frame into a surface's presentable image `frame`, through
@@ -423,13 +421,14 @@ impl WgpuRenderer {
     /// small part of a window drawn over more than twice, the renderer keeps
     /// the frame in a texture of its own, draws only what changed there and
     /// copies it into the image; see [`release_kept_copy`](Self::release_kept_copy).
+    /// Callers must only present `frame` when [`PresentOutcome::Presented`] is returned.
     pub fn render_surface_texture(
         &mut self,
         frame: &wgpu::SurfaceTexture,
         view: &wgpu::TextureView,
         width: u32,
         height: u32,
-    ) -> Result<(), WgpuRendererError> {
+    ) -> Result<PresentOutcome, WgpuRendererError> {
         let image = frame::ImageContent::of(frame);
         self.render_frame(&frame.texture, view, width, height, image)
     }
@@ -501,7 +500,7 @@ impl WgpuRenderer {
         );
         #[cfg(not(target_arch = "wasm32"))]
         self.service_pending_background_work();
-        result
+        result.map(|_| ())
     }
 
     /// Draws an image the way a surface that hands out its images cleared,
@@ -521,7 +520,7 @@ impl WgpuRenderer {
         );
         #[cfg(not(target_arch = "wasm32"))]
         self.service_pending_background_work();
-        result
+        result.map(|_| ())
     }
 
     /// Lets go of the texture that keeps the last frame for a surface whose
@@ -543,7 +542,7 @@ impl WgpuRenderer {
         width: u32,
         height: u32,
         image: frame::ImageContent,
-    ) -> Result<(), WgpuRendererError> {
+    ) -> Result<PresentOutcome, WgpuRendererError> {
         #[cfg(target_arch = "wasm32")]
         self.settle_ready_pending();
         self.frontend.landings = self.landings();

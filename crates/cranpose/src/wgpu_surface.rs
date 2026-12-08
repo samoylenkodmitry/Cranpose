@@ -84,8 +84,54 @@ pub(crate) fn render_surface_frame(
     frame: &wgpu::SurfaceTexture,
     format: wgpu::TextureFormat,
     (width, height): (u32, u32),
-) -> Result<(), cranpose_render_wgpu::WgpuRendererError> {
+) -> Result<cranpose_render_wgpu::PresentOutcome, cranpose_render_wgpu::WgpuRendererError> {
     renderer.render_surface_texture(frame, &surface_view(frame, format), width, height)
+}
+
+// What a synchronous host should do with an acquired surface image after
+// `render_surface_frame`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SurfaceRenderAction {
+    // The image holds the drawn frame and is ready to present.
+    Present,
+    // The surface already held the frame; drop the acquired image without presenting.
+    Unchanged,
+    // Nothing was drawn, the device is still valid, and the frame stays owed.
+    Retry,
+    // Nothing was drawn because the device is lost or missing; wait for recovery.
+    WaitForRecovery,
+}
+
+// Classifies `result` from `render_surface_frame`, logging cancellations and
+// errors under `context`.
+pub(crate) fn surface_render_action(
+    result: Result<cranpose_render_wgpu::PresentOutcome, cranpose_render_wgpu::WgpuRendererError>,
+    device: Option<&wgpu::Device>,
+    context: &str,
+) -> SurfaceRenderAction {
+    use cranpose_render_wgpu::{CancelReason, PresentOutcome};
+    let retry_or_wait = || {
+        if device.is_some_and(wgpu::Device::is_valid) {
+            SurfaceRenderAction::Retry
+        } else {
+            SurfaceRenderAction::WaitForRecovery
+        }
+    };
+    match result {
+        Ok(PresentOutcome::Presented) => SurfaceRenderAction::Present,
+        Ok(PresentOutcome::Unchanged) => SurfaceRenderAction::Unchanged,
+        Ok(PresentOutcome::NotRun | PresentOutcome::Cancelled(CancelReason::DeviceLost)) => {
+            SurfaceRenderAction::WaitForRecovery
+        }
+        Ok(PresentOutcome::Cancelled(reason)) => {
+            log::debug!("{context} frame cancelled: {reason:?}");
+            retry_or_wait()
+        }
+        Err(error) => {
+            log::error!("{context} render error: {error:?}");
+            retry_or_wait()
+        }
+    }
 }
 
 // The view a frame draws into the surface `frame` through: in the display

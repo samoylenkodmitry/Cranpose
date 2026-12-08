@@ -3,15 +3,18 @@ import XCTest
 
 @MainActor
 final class AccessibilityRobotTests: XCTestCase {
-    private func launch() -> XCUIApplication {
+    private func launch(
+        screen: String = "accessibility_robot",
+        title: String = "Accessibility robot"
+    ) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "io.cranpose.demo")
-        app.launchArguments = ["--test_screen=accessibility_robot"]
+        app.launchArguments = ["--test_screen=\(screen)"]
         app.launch()
         // The hosted runner's simulator starts with a cold Metal compiler. In two nightlies the first
         // launch's pipelines landed 18 and 33 seconds after it, and the screen stays dark until they do.
         // Each wait returns as soon as its state is reached.
-        XCTAssertTrue(named("Accessibility robot", in: app).waitForExistence(timeout: 60))
+        XCTAssertTrue(named(title, in: app).waitForExistence(timeout: 60))
         XCTAssertTrue(
             drawsScreen(app),
             "The app drew no screen in 90 seconds: the first frame it drew while its pipelines compiled stays on the display until something asks for another."
@@ -150,5 +153,39 @@ final class AccessibilityRobotTests: XCTestCase {
         notes.tap()
         notes.typeText(" robot")
         XCTAssertTrue(named("Edited: initial robot", in: app).waitForExistence(timeout: 5))
+    }
+
+    func testTransientGpuErrorResumesDrawing() {
+        let app = launch(screen: "gpu_recovery_robot", title: "GPU recovery robot")
+        defer { capture(app, "transient-gpu-error") }
+        app.buttons["Trigger transient error"].tap()
+        XCTAssertTrue(named("Error injected", in: app).waitForExistence(timeout: 10))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        let afterFault = content(app)
+        XCTAssertTrue(
+            drawsChange(from: afterFault, in: app),
+            "Animation stopped after a transient GPU submission error on a valid device."
+        )
+        let resumed = content(app)
+        XCTAssertTrue(
+            drawsChange(from: resumed, in: app),
+            "Animation did not keep presenting after recovering from a transient GPU error."
+        )
+        XCTAssertTrue(named("Error cleared", in: app).waitForExistence(timeout: 5))
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    func testRepeatedGpuLossesEndApp() {
+        let app = launch(screen: "gpu_recovery_robot", title: "GPU recovery robot")
+        defer {
+            if app.state != .notRunning {
+                capture(app, "repeated-gpu-losses")
+            }
+        }
+        app.buttons["Lose device repeatedly"].tap()
+        XCTAssertTrue(
+            app.wait(for: .notRunning, timeout: 30),
+            "Repeated GPU device losses without a presented frame did not terminate the iOS app."
+        )
     }
 }

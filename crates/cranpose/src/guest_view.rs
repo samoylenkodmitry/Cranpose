@@ -188,11 +188,13 @@ impl GuestView {
             ..Default::default()
         });
         let renderer = self.shell.renderer();
-        renderer
+        let outcome = renderer
             .render_surface_texture(&frame, &view, width, height)
             .map_err(|error| GuestViewError::Render(format!("{error:?}")))?;
-        renderer.present(frame);
-        self.dirty = false;
+        if outcome == cranpose_render_wgpu::PresentOutcome::Presented {
+            renderer.present(frame);
+            self.dirty = false;
+        }
         Ok(())
     }
 

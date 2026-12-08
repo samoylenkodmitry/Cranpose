@@ -17,7 +17,39 @@ use super::{
     should_chain_no_vsync_redraw, surface_reconfigure_requires_redraw,
     update_declaration_host_frame, window_frame_waker,
 };
-use crate::desktop::apple_pool;
+use crate::{
+    desktop::apple_pool,
+    wgpu_surface::{SurfaceRenderAction, render_surface_frame, surface_render_action},
+};
+
+fn render_primary_output(
+    renderer: &mut WgpuRenderer,
+    output: &wgpu::SurfaceTexture,
+    config: &wgpu::SurfaceConfiguration,
+    device: Option<&wgpu::Device>,
+    window: &Arc<dyn Window>,
+    surface_dirty: &mut bool,
+    redraw_pending: &mut bool,
+) -> bool {
+    let result = render_surface_frame(
+        renderer,
+        output,
+        config.format,
+        (config.width, config.height),
+    );
+    match surface_render_action(result, device, "primary window") {
+        SurfaceRenderAction::Present => true,
+        SurfaceRenderAction::Unchanged => {
+            *surface_dirty = false;
+            false
+        }
+        SurfaceRenderAction::Retry => {
+            request_redraw_once(window, redraw_pending);
+            false
+        }
+        SurfaceRenderAction::WaitForRecovery => false,
+    }
+}
 
 pub(super) struct PrimaryWaitInputs {
     pub(super) frames_enabled: bool,
@@ -139,13 +171,16 @@ impl App {
         let after_acquire = Instant::now();
 
         let config = &primary.config;
-        if let Err(err) = crate::wgpu_surface::render_surface_frame(
+        let device = self.gpu_context.as_ref().map(|c| c.gpu.device.as_ref());
+        if !render_primary_output(
             app.renderer(),
             &output,
-            config.format,
-            (config.width, config.height),
+            config,
+            device,
+            window,
+            &mut self.primary_surface_dirty,
+            &mut self.primary_redraw_pending,
         ) {
-            log::error!("render failed: {err:?}");
             return ControlFlow::Break(());
         }
         let after_render = Instant::now();

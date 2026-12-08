@@ -39,6 +39,7 @@ desktop = ["cranpose/desktop", "cranpose-audio/cpal-backend"]
 desktop-http = ["desktop", "cranpose-services/http-native"]
 ios = [
     "renderer-wgpu",
+    "dep:wgpu",
     "cranpose/ios",
     "cranpose/device-auth",
     "cranpose/device-motion",
@@ -94,6 +95,9 @@ cranpose-text = { path = "../../crates/cranpose-text" }
 # Non-WASM dependencies
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 env_logger = { version = "0.11", optional = true }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+wgpu = { workspace = true, optional = true }
 
 [dev-dependencies]
 cranpose-app-shell = { path = "../../crates/cranpose-app-shell", features = ["test-support"] }

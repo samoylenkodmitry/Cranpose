@@ -53,6 +53,9 @@ impl LossSignal {
 
     /// Whether the current device was lost since the last call.
     pub(crate) fn take_loss(&self) -> bool {
+        if self.lost.load(Ordering::Acquire) == 0 {
+            return false;
+        }
         self.lost.swap(0, Ordering::SeqCst) == self.generation
     }
 
@@ -70,8 +73,8 @@ impl LossSignal {
         if device.is_valid() {
             return false;
         }
-        let _ = device.poll(wgpu::PollType::Poll);
-        let _ = self.take_loss();
+        drop(device.poll(wgpu::PollType::Poll));
+        self.take_loss();
         true
     }
 

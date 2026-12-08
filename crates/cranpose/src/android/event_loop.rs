@@ -37,8 +37,9 @@ use crate::{
     app_launcher::{AndroidGpuBackend, AppSettings},
     frame_pacer::FramePacer,
     wgpu_surface::{
-        PresentStep, SurfaceFrame, current_surface_texture, present_initial_placeholder_frame,
-        surface_present_step,
+        PresentStep, SurfaceFrame, SurfaceRenderAction, current_surface_texture,
+        present_initial_placeholder_frame, render_surface_frame, surface_present_step,
+        surface_render_action,
     },
 };
 
@@ -698,14 +699,13 @@ fn render_once(
     match current_surface_texture(surface, "android") {
         SurfaceFrame::Ready(frame) => {
             timings.after_acquire_ns = super::frame_telemetry::monotonic_nanos();
-            let size = shell.buffer_size();
-            if let Err(e) = crate::wgpu_surface::render_surface_frame(
-                shell.renderer(),
-                &frame,
-                resources.config.format,
-                size,
-            ) {
-                log::error!("Render error: {e:?}");
+            let (format, size) = (resources.config.format, shell.buffer_size());
+            let result = render_surface_frame(shell.renderer(), &frame, format, size);
+            let action = surface_render_action(result, Some(&resources.device), "android");
+            if action != SurfaceRenderAction::Present {
+                telemetry.note_idle_iteration();
+                resources.surface_dirty = action != SurfaceRenderAction::Unchanged;
+                return false;
             }
 
             timings.after_render_ns = telemetry.now();

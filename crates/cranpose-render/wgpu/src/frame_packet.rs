@@ -18,9 +18,6 @@ pub(crate) const MAX_FRAMES_IN_FLIGHT: usize = 2;
 /// Why the present stage refused a packet without drawing it. Each reason
 /// names the expectation the packet no longer matches; the frame is not an
 /// error, its scene travels back through `RenderReturns` for recycling.
-/// `pub` (not `pub(crate)`) because the cancellation-protocol tests in
-/// `tests/` observe outcomes through `#[doc(hidden)]` hooks; the module is
-/// private, so the only public path is the hidden re-export in `lib.rs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CancelReason {
     /// The packet was built against a different `GpuRenderer` instance.
@@ -52,7 +49,6 @@ pub enum CancelReason {
 
 /// What the present stage did with a packet. `NotRun` is the `Default` so a
 /// draw that never happened can never be reported `Presented`.
-/// `pub` like [`CancelReason`], for the same hidden test re-export.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PresentOutcome {
     /// No packet was consumed (the default of an untouched returns value).
