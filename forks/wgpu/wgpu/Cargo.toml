@@ -159,6 +159,11 @@ name = "hal_import_ray_tracing"
 path = "tests/hal_import_ray_tracing.rs"
 required-features = ["noop"]
 
+[[test]]
+name = "hal_import_buffer_cleanup"
+path = "tests/hal_import_buffer_cleanup.rs"
+required-features = ["std"]
+
 [dependencies.arrayvec]
 version = "0.7.1"
 default-features = false

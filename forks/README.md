@@ -730,6 +730,10 @@ the first `BufferUsages::INDIRECT` buffer (including zero-sized ones). Every
 indirect draw and dispatch command already checks `BufferUsages::INDIRECT` first.
 Devices that never create an indirect buffer compile zero validation pipelines.
 Callers that create indirect buffers get full upstream validation.
+`create_buffer_from_hal` registers and guards the imported buffer before
+fallible setup. `create_buffer` and internal bind group setup guard their HAL
+handles too. A failed setup destroys those handles in reverse order and marks
+the device lost when lazy initialization fails.
 
 ### Metal and Noop skip empty `PendingWrites` buffer transit encoders
 
