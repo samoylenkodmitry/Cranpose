@@ -287,6 +287,11 @@ impl CoreDevice {
         self.wgpu_device.clone()
     }
 
+    /// Whether this device has not been lost or destroyed.
+    pub fn is_valid(&self) -> bool {
+        self.wgpu_device.is_valid()
+    }
+
     /// Reads the links of the GL programs no submission read yet.
     pub fn read_program_links(&self) -> crate::ProgramLinks {
         let links = self.wgpu_device.read_program_links();

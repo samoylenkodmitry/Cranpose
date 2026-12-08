@@ -191,8 +191,18 @@ impl WebDeviceLoss {
     /// [`crate::gpu_loss::MAX_RECOVERIES`] recoveries in a row without a
     /// frame, it stops trying.
     pub(crate) fn recover(self: &Rc<Self>, recovery: &Rc<Recovery>) {
-        if self.recovering.get() || !self.signal.borrow().take_loss() {
+        if self.recovering.get() {
             return;
+        }
+        if !self.signal.borrow().take_loss() {
+            if self.paused.get() || self.gpu.borrow().device.is_valid() {
+                return;
+            }
+            // Release `RefCell` borrows before polling so callbacks never
+            // re-enter a live borrow.
+            let device = Arc::clone(&self.gpu.borrow().device);
+            let _ = device.poll(wgpu::PollType::Poll);
+            let _ = self.signal.borrow().take_loss();
         }
         self.paused.set(true);
         if !self.signal.borrow_mut().begin_recovery() {

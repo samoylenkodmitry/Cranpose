@@ -170,19 +170,34 @@ impl DeviceErrorSentry {
         let loss = Arc::downgrade(self);
         device.set_device_lost_callback(move |reason, message| {
             log::error!("[gpu-device] device lost ({reason:?}): {message}");
-            let Some(loss) = loss.upgrade() else {
-                return;
-            };
-            loss.state.fetch_or(LOST_BIT, Ordering::Release);
-            let handlers = loss
-                .on_device_lost
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
-            for on_device_lost in handlers.iter().filter_map(Weak::upgrade) {
-                on_device_lost();
+            if let Some(loss) = loss.upgrade() {
+                loss.notify_lost();
             }
         });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn mark_lost(&self) {
+        if self.notify_lost() {
+            log::error!("[gpu-device] device is invalid with queued work still in flight");
+        }
+    }
+
+    fn notify_lost(&self) -> bool {
+        if self.state.fetch_or(LOST_BIT, Ordering::AcqRel) & LOST_BIT != 0 {
+            return false;
+        }
+        let handlers = self
+            .on_device_lost
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        for on_device_lost in handlers.iter().filter_map(Weak::upgrade) {
+            on_device_lost();
+        }
+        true
     }
 
     fn record(&self, error: &wgpu::Error) {

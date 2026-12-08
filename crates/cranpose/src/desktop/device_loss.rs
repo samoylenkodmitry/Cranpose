@@ -73,6 +73,9 @@ impl App {
                 crate::gpu_loss::lose_device(&context.gpu.device);
             }
             self.recover_lost_device(event_loop);
+            if self.exiting {
+                break;
+            }
         }
         if let Some(controller) = &self.robot.controller {
             controller.respond(crate::robot::RobotResponse::Ok);
@@ -81,7 +84,8 @@ impl App {
 
     /// Replaces a lost device, or ends the app when that keeps failing.
     pub(super) fn recover_lost_device(&mut self, event_loop: &dyn ActiveEventLoop) {
-        if !self.device_loss.signal.take_loss() || self.exiting {
+        let device = self.gpu_context.as_ref().map(|c| c.gpu.device.as_ref());
+        if self.exiting || !self.device_loss.signal.take_loss_of(device) {
             return;
         }
         if !self.device_loss.signal.begin_recovery() {

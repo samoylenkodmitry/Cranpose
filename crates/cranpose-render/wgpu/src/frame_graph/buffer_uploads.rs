@@ -116,19 +116,39 @@ impl BufferUploads {
         let belt = self.belt.get_or_insert_with(|| {
             wgpu::util::StagingBelt::new(device.clone(), STAGING_CHUNK_BYTES)
         });
+        const ALIGNMENT: wgpu::BufferSize = match wgpu::BufferSize::new(wgpu::COPY_BUFFER_ALIGNMENT)
+        {
+            Some(size) => size,
+            None => unreachable!(),
+        };
         // A write larger than a chunk would get a chunk of its own size,
         // which later writes of other sizes rarely fit: the belt kept every
         // such chunk, so pieces of one chunk keep all chunks reusable.
         let mut piece_offset = offset;
+        let mut written = 0u64;
         for piece in bytes.chunks(STAGING_CHUNK_BYTES as usize) {
             let Some(size) = wgpu::BufferSize::new(piece.len() as u64) else {
                 continue;
             };
-            belt.write_buffer(encoder, destination, piece_offset, size)
-                .copy_from_slice(piece);
+            let slice = belt.allocate(size, ALIGNMENT);
+            // A lost or destroyed device yields an invalid staging buffer whose
+            // mapped range returns `Err`; skip the copy so the frame reports
+            // the device failure instead of panicking inside `StagingBelt`.
+            let Ok(mut mapped) = slice.get_mapped_range_mut() else {
+                break;
+            };
+            mapped.copy_from_slice(piece);
+            drop(mapped);
+            encoder.copy_buffer_to_buffer(
+                slice.buffer(),
+                slice.offset(),
+                destination,
+                piece_offset,
+                size.get(),
+            );
             piece_offset += size.get();
+            written += size.get();
         }
-        let written = bytes.len() as u64;
         self.frame_bytes += written;
         written
     }

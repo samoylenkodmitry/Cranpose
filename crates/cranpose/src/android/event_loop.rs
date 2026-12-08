@@ -899,7 +899,7 @@ fn recover_lost_device<F>(
 ) where
     F: FnMut() + 'static,
 {
-    if !device_loss.take_loss() {
+    if !device_loss.take_loss_of(gpu_resources.as_ref().map(|gpu| gpu.device.as_ref())) {
         return;
     }
     if !device_loss.begin_recovery() {
