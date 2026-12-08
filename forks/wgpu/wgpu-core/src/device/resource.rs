@@ -1397,6 +1397,11 @@ impl Device {
             usage,
             memory_flags: hal::MemoryFlags::empty(),
         };
+        if desc.usage.contains(wgt::BufferUsages::INDIRECT) {
+            let _ = self
+                .get_or_init_indirect_validation()
+                .map_err(resource::CreateBufferError::IndirectValidationBindGroup)?;
+        }
         let (buffer, final_size) = unsafe { self.raw().create_buffer(&hal_desc) }
             .map_err(|e| self.handle_hal_error_with_nonfatal_oom(e))?;
 

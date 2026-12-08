@@ -54,7 +54,9 @@ copy, and none on a device that names no GPU architecture: the iOS
 simulator's and a macOS virtual machine's paravirtual GPU), one Vulkan
 memory allocator and naga IR shared through `Arc` below.
 `cranpose-wgpu-core` requires those, makes template modules, allocates
-`zero_buffer` lazily on first zero-fill, lets Vulkan and Metal pipelines drop
+`zero_buffer` lazily on first zero-fill, initializes `IndirectValidation` lazily
+on first `BufferUsages::INDIRECT` buffer, skips empty `PendingWrites` buffer
+transit encoders on `Metal` and `Noop`, lets Vulkan and Metal pipelines drop
 their shader modules, hands presented images back as they presented (and
 forgets them on occlusion or request), encodes a buffer copy without a heap
 list, exposes the GL viewport limit and non-blocking GL link polling, hands
@@ -702,6 +704,40 @@ their lowering leaves the binary. The fork's crates take naga without its
 default features, and `wgpu-core`'s `ray-tracing` feature turns
 `hit-objects` on. The bench app's Android library lost 19,264 bytes and its
 wasm 6,065.
+
+### Indirect call validation initializes on first indirect buffer
+
+`wgpu-core`'s `Device::new` eagerly compiled two internal compute pipelines
+(`Indirect dispatch validation` and `Indirect draw validation`) whenever the
+adapter exposed `INDIRECT_EXECUTION | COMPUTE_SHADERS`. In `wgpu 31`, Metal enabled
+`indirect_draw_dispatch` on the iOS simulator (`cfg!(target_abi = "sim")`). That
+made every device open on the simulator parse WGSL and compile both compute
+pipelines synchronously before frame zero. On `ios-sim-metal` effect-layers
+launches, first-start `first_frame_ms` rose from 154–791 ms to 1697–3487 ms and
+second-start peak footprint rose from 17.11 MB to 20.50–23.25 MB.
+
+The fork keeps `indirect_validation` inside a `OnceCell` on `Device` and leaves
+`indirect_validation_enabled` set at device creation so `PipelineLayout` flags
+(`INDIRECT_BUILTIN_UPDATE`) match upstream even before any indirect buffer
+exists. Both `create_buffer` and `create_buffer_from_hal` initialize the cell on
+the first `BufferUsages::INDIRECT` buffer (including zero-sized ones). Every
+indirect draw and dispatch command already checks `BufferUsages::INDIRECT` first.
+Devices that never create an indirect buffer compile zero validation pipelines.
+Callers that create indirect buffers get full upstream validation.
+
+### Metal and Noop skip empty `PendingWrites` buffer transit encoders
+
+`wgpu 31` added `PendingWrites::record_hoisted_barriers`, which clones written
+`Arc<Buffer>` handles during recording and opens an extra
+`(wgpu internal) PendingWrites Transit` command buffer before each batch of
+staged writes. On `Metal` and `Noop`, `CommandEncoder::transition_buffers` is
+empty. `PendingWrites` now skips hoisting and the empty transit command buffer
+on those backends. Staging buffers still move into `temp_resources` until the
+submission finishes.
+
+Together with lazy `IndirectValidation`, hosted `ios-sim-metal` run `48034405477`
+restored first-start `first_frame_ms` to 547 ms (peak 18.16 MB) and second-start
+peak footprint to 16.75 MB (`peak_passes` 33, resting 13.90 MB).
 
 ### Update the fork
 

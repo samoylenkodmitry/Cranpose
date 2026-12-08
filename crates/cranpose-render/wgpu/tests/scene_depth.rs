@@ -137,37 +137,8 @@ impl HostGpu {
                 ) / 255.0;
             }
         ";
-        let shader = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("depth bits"),
-                source: wgpu::ShaderSource::Wgsl(WGSL.into()),
-            });
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-        let targets = [Some(format.into())];
-        let pipeline = self
-            .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("depth bits"),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &targets,
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            });
+        let pipeline =
+            support::device::fullscreen_rgba8_pipeline(&self.device, "depth bits", None, WGSL);
         let (packed, packed_view) = self.color_target();
         let depth_only = depth.create_view(&wgpu::TextureViewDescriptor {
             aspect: wgpu::TextureAspect::DepthOnly,
