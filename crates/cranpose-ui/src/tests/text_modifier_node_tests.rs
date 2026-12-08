@@ -77,7 +77,9 @@ fn hash_matches_for_equal_elements() {
 fn a_measured_node_exposes_the_layout_it_measured() {
     let (measured, prepared) = in_app(|| {
         let node = text_node("reuse", TextStyle::default(), TextLayoutOptions::default());
-        let (measured, _) = node.layout.measure_layout((0.0, 120.0));
+        let (measured, _) = node
+            .layout
+            .measure_layout(TextBounds::between((0.0, 120.0)));
         let prepared = node
             .prepared_layout_handle()
             .measured_layout()
@@ -108,7 +110,7 @@ fn a_text_laid_out_after_new_fonts_takes_their_glyphs() {
     // The glyphs of each line of the layout the node measured at `widths`,
     // and where they draw.
     fn glyphs(node: &TextModifierNode, widths: (f32, f32)) -> Vec<Vec<(u32, u32)>> {
-        node.layout.measure_layout(widths);
+        node.layout.measure_layout(TextBounds::between(widths));
         let prepared = node
             .prepared_layout_handle()
             .measured_layout()
@@ -202,11 +204,13 @@ fn lines_at(
         widths
             .iter()
             .map(|width| {
-                node.layout.measure_layout((0.0, *width));
+                node.layout
+                    .measure_layout(TextBounds::between((0.0, *width)));
                 let measured = node.layout.measured_layout().expect("a measured layout");
                 let fresh = in_app(move || {
                     let node = text_node(text, TextStyle::default(), options);
-                    node.layout.measure_layout((0.0, *width));
+                    node.layout
+                        .measure_layout(TextBounds::between((0.0, *width)));
                     lines(&node.layout.measured_layout().expect("a measured layout"))
                 });
                 (lines(&measured), fresh)
@@ -272,7 +276,8 @@ fn an_update_to_an_equal_style_keeps_the_layout_and_a_new_style_lays_out_again()
         let first = element(TextStyle::default());
         let mut node = first.create();
         let layout = |node: &TextModifierNode| {
-            node.layout.measure_layout((0.0, 200.0));
+            node.layout
+                .measure_layout(TextBounds::between((0.0, 200.0)));
             node.layout.measured_layout().expect("a measured layout")
         };
         let before = layout(&node);
@@ -315,7 +320,11 @@ fn a_text_changed_in_place_gives_no_hold_until_it_measures_unchanged() {
         let mut node = element("12.50").create();
         let constraints = Constraints::loose(200.0, f32::INFINITY);
         let holds = |node: &TextModifierNode| {
-            let size = node.pixel_size(node.layout.measure_layout((0.0, 200.0)).0);
+            let size = node.pixel_size(
+                node.layout
+                    .measure_layout(TextBounds::between((0.0, 200.0)))
+                    .0,
+            );
             let wrapped = cranpose_ui_layout::WrappedHold { size, hold: None };
             node.measure_hold(1.0, constraints, size, wrapped).is_some()
         };
@@ -326,4 +335,58 @@ fn a_text_changed_in_place_gives_no_hold_until_it_measures_unchanged() {
         (fresh, changed, unchanged)
     });
     assert_eq!(holds, (true, false, true));
+}
+
+// Words that wrap into more lines at 20 sp than 100 wide and 30 high hold.
+const LONG_WORDS: &str = "Words that wrap into many more lines than the box has room for";
+
+fn scaling_down() -> TextLayoutOptions {
+    TextLayoutOptions {
+        overflow: crate::text::TextOverflow::ScaleDown {
+            min_font_size_sp: 1.0,
+        },
+        soft_wrap: true,
+        max_lines: usize::MAX,
+        min_lines: 1,
+    }
+}
+
+fn height_at(node: &TextModifierNode, max_height: f32) -> f32 {
+    let constraints = Constraints::loose(100.0, max_height);
+    node.layout
+        .measure_layout(node.bounds(constraints))
+        .0
+        .height
+}
+
+#[test]
+fn a_text_that_scales_down_fits_the_height_it_is_given() {
+    let (free, short, tall) = in_app(|| {
+        let node = text_node(LONG_WORDS, sized(20.0), scaling_down());
+        let free = height_at(&node, f32::INFINITY);
+        let short = height_at(&node, 30.0);
+        let tall = height_at(&node, 60.0);
+        (free, short, tall)
+    });
+    assert!(free > 60.0, "unbounded, the text keeps its size: {free}");
+    assert!(short <= 30.0, "the text fits 30: {short}");
+    assert!(
+        tall <= 60.0 && tall > short,
+        "more room, larger: {tall} {short}"
+    );
+}
+
+#[test]
+fn a_text_that_scales_down_gives_no_hold_for_another_max_height() {
+    let holds = in_app(|| {
+        let node = text_node(LONG_WORDS, sized(20.0), scaling_down());
+        let short = Constraints::loose(100.0, 30.0);
+        let size = node.pixel_size(node.layout.measure_layout(node.bounds(short)).0);
+        let wrapped = cranpose_ui_layout::WrappedHold { size, hold: None };
+        let same = node.measure_hold(1.0, short, size, wrapped).is_some();
+        let taller = Constraints::loose(100.0, 60.0);
+        let other = node.measure_hold(1.0, taller, size, wrapped).is_some();
+        (same, other)
+    });
+    assert_eq!(holds, (true, false));
 }

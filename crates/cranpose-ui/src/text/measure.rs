@@ -11,7 +11,7 @@ use cranpose_text::{
     LayoutInput, ParagraphIntrinsics, RenderString, Retired, TextLayout, TextLayouter,
     paragraph_line_box,
 };
-use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, MemoryHeadroom, Point};
+use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, MemoryHeadroom, Point, Size};
 
 pub use super::prepared_text_layout::PreparedTextLayout;
 use super::{
@@ -106,11 +106,13 @@ impl LayoutSource<'_> {
     }
 }
 
-/// The widths a text lays out between, and its options.
+// The widths a text lays out between, the height a text that scales down
+// fits in, and its options.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TextFrame {
     pub(crate) min_width: f32,
     pub(crate) max_width: f32,
+    pub(crate) max_height: f32,
     pub(crate) options: TextLayoutOptions,
 }
 
@@ -120,7 +122,20 @@ impl TextFrame {
         Self {
             min_width: 0.0,
             max_width: f32::INFINITY,
+            max_height: f32::INFINITY,
             options,
+        }
+    }
+
+    // The height a text under `options` fits in when `max_height` is the
+    // most it may take: that height for a text that scales down, and no
+    // limit for any other, whose layout does not depend on it.
+    pub(crate) fn fitted_height(options: TextLayoutOptions, max_height: f32) -> f32 {
+        let scales = options.overflow.scale_down_min_font_size_sp().is_some();
+        if scales && max_height.is_finite() && max_height > 0.0 {
+            max_height
+        } else {
+            f32::INFINITY
         }
     }
 
@@ -135,13 +150,15 @@ impl TextFrame {
         }
     }
 
-    // Exactly `width`, the width of a node's content, which the renderer
-    // draws its text at. A node not laid out yet has no width, and no limit.
-    pub(crate) fn drawn(width: f32, options: TextLayoutOptions) -> Self {
-        if width.is_finite() && width > 0.0 {
+    // Exactly the width of a node's content of `size`, which the renderer
+    // draws its text at, and its height for a text that scales down. A node
+    // not laid out yet has no width, and no limit.
+    pub(crate) fn drawn(size: Size, options: TextLayoutOptions) -> Self {
+        if size.width.is_finite() && size.width > 0.0 {
             Self {
-                min_width: width,
-                max_width: width,
+                min_width: size.width,
+                max_width: size.width,
+                max_height: Self::fitted_height(options, size.height),
                 options,
             }
         } else {
@@ -346,10 +363,9 @@ impl TextService {
         (units, shaped): (TextUnits, Option<&TextLayout>),
     ) -> PreparedTextLayout {
         let options = frame.options.normalized();
-        let min_lines = options.min_lines;
         let Some(min_font_size_sp) = options.overflow.scale_down_min_font_size_sp() else {
             let layout = self.layout(text, &style, frame, (units, shaped));
-            return PreparedTextLayout::new(text, style, layout, (frame.max_width, min_lines));
+            return PreparedTextLayout::new(text, style, layout, frame);
         };
         self.lay_out_scaled_down(text, style, frame, (units, shaped), min_font_size_sp)
     }
@@ -367,7 +383,6 @@ impl TextService {
         min_font_size_sp: f32,
     ) -> PreparedTextLayout {
         let options = frame.options.normalized();
-        let min_lines = options.min_lines;
         let frame = TextFrame {
             options: TextLayoutOptions {
                 overflow: TextOverflow::Clip,
@@ -375,13 +390,17 @@ impl TextService {
             },
             ..frame
         };
-        let fits =
-            |layout: &TextLayout| !layout.did_overflow_height() && !layout.did_overflow_width();
+        let fits = |layout: &TextLayout| {
+            !layout.did_overflow_height()
+                && !layout.did_overflow_width()
+                && layout.height() <= frame.max_height
+        };
         let full = self.layout(text, &style, frame, (units, shaped));
         let base = style.resolve_font_size(DEFAULT_FONT_SIZE);
         let min_factor = (min_font_size_sp.min(base) / base).clamp(0.0, 1.0);
-        if fits(&full) || !frame.max_width.is_finite() || min_factor >= 1.0 {
-            return PreparedTextLayout::new(text, style, full, (frame.max_width, min_lines));
+        let bounded = frame.max_width.is_finite() || frame.max_height.is_finite();
+        if fits(&full) || !bounded || min_factor >= 1.0 {
+            return PreparedTextLayout::new(text, style, full, frame);
         }
         // Each size takes the glyphs of the first: shaping is the same at
         // every size.
@@ -407,7 +426,7 @@ impl TextService {
             }
         }
         let (text, style) = scaled_drawing(text, &style, factor);
-        PreparedTextLayout::new(&text, style, best, (frame.max_width, min_lines))
+        PreparedTextLayout::new(&text, style, best, frame)
     }
 
     // One layout of `text` in `style` in `frame`, with sizes in `units`, with
@@ -752,16 +771,16 @@ pub fn get_offset_for_position(text: &AnnotatedString, style: &TextStyle, x: f32
     .offset_for_position(x, y)
 }
 
-// The byte offset nearest `point` of `text` as a node's content `width`
-// wide draws it, in the content's coordinates.
+// The byte offset nearest `point` of `text` as a node's content of `size`
+// draws it, in the content's coordinates.
 pub(crate) fn offset_in_drawn_text(
     text: &AnnotatedString,
     style: &TextStyle,
     options: TextLayoutOptions,
-    width: f32,
+    size: Size,
     point: Point,
 ) -> usize {
-    prepare_borrowed(text, style, TextFrame::drawn(width, options), host_units())
+    prepare_borrowed(text, style, TextFrame::drawn(size, options), host_units())
         .layout
         .offset_for_position(point.x, point.y)
 }

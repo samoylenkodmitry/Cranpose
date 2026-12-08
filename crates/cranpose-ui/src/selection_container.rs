@@ -111,7 +111,7 @@ impl Selectable {
 
     // The text laid out as the renderer draws it: as wide as its content.
     fn layout(&self) -> Rc<PreparedTextLayout> {
-        let frame = TextFrame::drawn(self.geometry.content_size.get().width, self.options);
+        let frame = TextFrame::drawn(self.geometry.content_size.get(), self.options);
         let text = SharedText {
             text: &self.text,
             style: &self.style,
