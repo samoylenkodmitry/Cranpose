@@ -200,7 +200,7 @@ impl WebDeviceLoss {
             }
             // Release `RefCell` borrows before polling so callbacks never
             // re-enter a live borrow.
-            let device = std::sync::Arc::clone(&self.gpu.borrow().device);
+            let device = Arc::clone(&self.gpu.borrow().device);
             let _ = device.poll(wgpu::PollType::Poll);
             let _ = self.signal.borrow().take_loss();
         }
