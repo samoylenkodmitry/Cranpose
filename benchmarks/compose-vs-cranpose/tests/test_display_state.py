@@ -122,7 +122,7 @@ class DisplayLegTest(unittest.TestCase):
         legs = iter([leg(stopped), leg([])])
         measured = []
 
-        def measure(name, args, work, page, stage, label, earlier, profile, program=None):
+        def measure(name, args, work, page, stage, label, earlier, profile, program=None, context=None):
             measured.append(label)
             return next(legs)
 
