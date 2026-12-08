@@ -1,7 +1,8 @@
 //! Whether the headset's compositor sharpens a surface's pictures.
 
 /// Whether the headset's compositor sharpens the pictures of a
-/// [`SpatialExternalSurface`](crate::SpatialExternalSurface) as it samples them onto the display's
+/// [`SpatialExternalSurface`](crate::SpatialExternalSurface) or
+/// [`StreamedViews`](crate::StreamedViews) projection layer as it samples them onto the display's
 /// pixels. Jetpack XR has no such API: it leaves the choice to the system.
 ///
 /// Sharpening raises the contrast of edges, which counters the blur of a picture that the display

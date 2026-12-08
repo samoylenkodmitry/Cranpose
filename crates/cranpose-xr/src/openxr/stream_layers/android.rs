@@ -285,6 +285,7 @@ impl Stream {
                 projection_eye(left, &views.left, sw[0]),
                 projection_eye(right, &views.right, sw[1]),
             ],
+            sharpening: views.sharpening,
         })
     }
 

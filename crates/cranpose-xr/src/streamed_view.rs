@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use cranpose::CropRect;
 
-use crate::{FieldOfView, FoveatedEncoding, Pose, SpaceWarp, SuperResolution};
+use crate::{FieldOfView, FoveatedEncoding, Pose, Sharpening, SpaceWarp, SuperResolution};
 
 #[cfg_attr(
     all(target_arch = "wasm32", not(test)),
@@ -55,6 +55,10 @@ pub struct StreamedViews {
     /// Optional OpenXR Application SpaceWarp (`XR_FB_space_warp`) parameters for this frame, or
     /// `None` when SpaceWarp is inactive.
     pub space_warp: Option<SpaceWarp>,
+    /// Optional compositor sharpening (`XR_FB_composition_layer_settings`) applied when the
+    /// runtime projects this frame onto the display, keeping zero-copy direct surface streams free
+    /// of an intermediate GPU pass.
+    pub sharpening: Sharpening,
 }
 
 impl StreamedViews {
