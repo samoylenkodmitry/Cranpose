@@ -302,12 +302,44 @@ pub trait RenderScene {
     }
 }
 
+/// Optional visual capabilities accelerated by a [`Renderer`] backend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct RendererCapabilities {
+    /// Whether custom WGSL runtime shaders (`RuntimeShader`) execute.
+    pub runtime_shaders: bool,
+    /// Whether live backdrop blur and render effects execute.
+    pub backdrop_blur: bool,
+    /// Whether hardware-accelerated 3D scenes (`Scene3d`) execute.
+    pub scene_3d: bool,
+}
+
+impl RendererCapabilities {
+    /// Software fallback capabilities where optional GPU effects are unavailable.
+    pub const SOFTWARE: Self = Self {
+        runtime_shaders: false,
+        backdrop_blur: false,
+        scene_3d: false,
+    };
+
+    /// Full GPU capabilities covering runtime shaders, backdrop blur, and 3D scenes.
+    pub const GPU: Self = Self {
+        runtime_shaders: true,
+        backdrop_blur: true,
+        scene_3d: true,
+    };
+}
+
 /// Abstraction implemented by concrete renderer backends.
 pub trait Renderer {
     /// The scene type that holds the records and the hit targets of this renderer.
     type Scene: RenderScene;
     /// Error returned when the scene cannot be rebuilt or updated.
     type Error;
+
+    /// Reports which optional visual features this renderer accelerates.
+    fn capabilities(&self) -> RendererCapabilities {
+        RendererCapabilities::SOFTWARE
+    }
 
     /// Installs renderer-provided app services into the target AppContext.
     ///

@@ -113,6 +113,7 @@ pub use gpu_context::{GpuContext, GpuRequirements, gpu_context};
 mod gpu_loss;
 #[cfg(feature = "renderer-wgpu")]
 mod guest_view;
+pub use cranpose_render_common::RendererCapabilities;
 #[cfg(feature = "renderer-wgpu")]
 pub use cranpose_render_common::space::MeshVisit;
 #[cfg(feature = "renderer-wgpu")]

@@ -101,6 +101,11 @@ pub(crate) fn frame_bytes(width: u32, height: u32, density: f32) -> Result<usize
 }
 
 impl Framebuffer {
+    /// Reports which optional visual features the CPU framebuffer accelerates.
+    pub fn capabilities(&mut self) -> cranpose_render_common::RendererCapabilities {
+        cranpose_render_common::Renderer::capabilities(self.shell.renderer())
+    }
+
     // Out of line: inlined, the renderer and shell it builds kept their room
     // on the host's stack under every frame its loop runs.
     /// Composes `content` for a display of `width` by `height` physical
