@@ -1015,7 +1015,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_release_tree.py
     python3 benchmarks/compose-vs-cranpose/tests/test_git_pins.py
     {{benchmark_python}} benchmarks/compose-vs-cranpose/tests/test_parity_compare.py
-    python3 scripts/perf/publish_test.py
+    python3 scripts/perf/tests/test_publish.py
     python3 scripts/perf/release_tag_test.py
     python3 scripts/perf/nightly_test.py
     python3 scripts/perf/propose_versions_test.py
