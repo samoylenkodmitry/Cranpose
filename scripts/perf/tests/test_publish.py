@@ -495,11 +495,12 @@ class PublishPushTest(unittest.TestCase):
         self.assertNotIn('present_mode', entry['scenarios']['wall']['starts']['second'])
 
 
-def measured(kind, device, started_at):
-    """The index entry of a run of `kind` on `device`, named as publish.py
-    names its file."""
+def measured(kind, device, started_at, starts=('first', 'second')):
+    """The index entry of a run of `kind` on `device` that kept `starts` and
+    measured a launch, named as publish.py names its file."""
     file = f"runs/{started_at[:10]}-{kind}-abc123def-{device.replace(' ', '-')}.json"
-    return {'file': file, 'kind': kind, 'started_at': started_at, 'device': device}
+    return {'file': file, 'kind': kind, 'started_at': started_at, 'device': device,
+            'protocol': {'starts': list(starts)}, 'scenarios': {'gauntlet': {'legs': 2 * len(starts)}}}
 
 
 def seed_data(root, origin, entries):
@@ -564,6 +565,41 @@ class SupersededBrowserTest(unittest.TestCase):
             self.assertEqual(data_files(origin)[0],
                              ['runs/earlier.json', 'runs/2026-10-05-browser-abc123def-Apple-M3-Pro-·-Chrome-157.json'],
                              "the dashboard shows the machine's latest run, so the newer version's runs go")
+
+    def test_a_later_run_the_dashboard_cannot_show_drops_no_run_of_the_version_it_shows(self):
+        # The dashboard shows a machine's latest run that kept both starts.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            origin, repo = scratch_repo(root)
+            seed_data(root, origin, [MAC_157_OLD, MAC_157])
+            browser = {**run(), 'kind': 'browser', 'release': None,
+                       'protocol': {**run()['protocol'], 'starts': ['first']},
+                       'device': {'ro.product.model': 'Apple M3 Pro · Chrome 158'}}
+            (root / 'run.json').write_text(json.dumps(browser))
+            published = publish_run(root, repo)
+            self.assertEqual(published.returncode, 0, published.stderr)
+            new = 'runs/2026-10-05-browser-abc123def-Apple-M3-Pro-·-Chrome-158.json'
+            index, files = data_files(origin)
+            self.assertEqual(index, [MAC_157_OLD['file'], MAC_157['file'], 'runs/earlier.json', new])
+            self.assertEqual(files, sorted([MAC_157_OLD['file'], MAC_157['file'], new]))
+            self.assertNotIn('dropped', git('log', '-1', '--format=%s', 'perf-data', cwd=origin))
+
+    def test_an_earlier_run_of_a_superseded_version_published_late_publishes_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            origin, repo = scratch_repo(root)
+            seed_data(root, origin, [MAC_158])
+            head = git('rev-parse', 'perf-data', cwd=origin)
+            browser = {**run(), 'kind': 'browser', 'release': None, 'started_at': '2026-10-02T05:00:00+00:00',
+                       'device': {'ro.product.model': 'Apple M3 Pro · Chrome 157'}}
+            (root / 'run.json').write_text(json.dumps(browser))
+            published = publish_run(root, repo)
+            self.assertEqual(published.returncode, 0, published.stderr)
+            self.assertIn('nothing to publish: a later Chrome run of another version on Apple M3 Pro supersedes',
+                          published.stdout)
+            self.assertNotIn('published runs/', published.stdout)
+            self.assertEqual(git('rev-parse', 'perf-data', cwd=origin), head, 'no commit, no file left behind')
+            self.assertEqual(data_files(origin), ([MAC_158['file'], 'runs/earlier.json'], [MAC_158['file']]))
 
     def test_prune_drops_the_superseded_runs_once_without_a_run(self):
         with tempfile.TemporaryDirectory() as folder:

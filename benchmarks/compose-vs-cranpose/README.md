@@ -924,9 +924,11 @@ no app: it shares its browser's processes, its renderer is the browser's, and
 its memory is the browser's. So these runs are of kind `browser`, on a device
 named for the browser (`Apple M3 Pro · Chrome 154`, `EVR-AL00 · Chrome 154`),
 and the dashboard shows them beside the native comparison, not in place of
-it. Each publish drops from `perf-data` the browser runs of any other version
-than the latest run of that browser on that machine measured
-(`scripts/perf/publish.py --prune` drops them without a new run).
+it. Each publish drops from `perf-data` the earlier browser runs of any
+other version than the latest run of that browser on that machine the
+dashboard can show (both starts kept, a launch measured), and publishes no
+such run that comes late (`scripts/perf/publish.py --prune` drops them
+without a new run).
 `build_apps.sh browser DIR` makes `DIR/APP/index.html`:
 
 | App | In the browser |
