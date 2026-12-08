@@ -2,6 +2,7 @@
 // records to the children before a pass over them.
 
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
@@ -577,13 +578,16 @@ impl LayoutRuntimeState {
     }
 
     // A window root's popup layer: its last child, when that child is one.
+    // The child's data is read through `Any`, whose methods run no code of
+    // the app: callers look for the layer under the runtime state's borrow.
     pub(super) fn popup_layer(&self) -> Option<&LayoutChildMeasurable> {
         let last = self.child_states().last()?;
         let is_layer = read_cell(&last.record().parent_data, |data| {
             data.read(|data| {
-                data.layout_data
-                    .as_ref()
-                    .is_some_and(|layout_data| layout_data.as_any().is::<WindowPopupLayer>())
+                data.layout_data.as_deref().is_some_and(|layout_data| {
+                    let layout_data: &dyn Any = layout_data;
+                    layout_data.is::<WindowPopupLayer>()
+                })
             })
         });
         is_layer.then_some(last)
