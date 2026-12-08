@@ -51,9 +51,15 @@ export XRT_COMPOSITOR_NULL_FPS=60
 # service reads a pipe that never carries data.
 mkfifo "$workdir/stdin"
 exec 3<>"$workdir/stdin"
+# The service and the demo find each other through the pidfile and the socket in
+# XDG_RUNTIME_DIR. Without that variable Monado takes the literal path "~/.cache", which
+# a CI runner with no login session cannot create. The run's own directory also keeps a
+# service that an earlier, killed run left from refusing this one as already running.
+export XDG_RUNTIME_DIR="$workdir/runtime"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
 monado-service <&3 >"$workdir/monado.log" 2>&1 &
 service=$!
-socket="${XDG_RUNTIME_DIR:-/tmp}/monado_comp_ipc"
+socket="$XDG_RUNTIME_DIR/monado_comp_ipc"
 for _ in $(seq 1 50); do
   [[ -S "$socket" ]] && break
   kill -0 "$service" 2>/dev/null || { cat "$workdir/monado.log" >&2; exit 1; }
