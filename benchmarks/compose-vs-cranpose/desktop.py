@@ -883,9 +883,10 @@ def measure(name, args, work, server, stage, label, earlier, profile, program, c
 
 def read_leg(name, args, work, server, stage, label, earlier, profile, program):
     """What the machine reads of one launch of `name`: the CPU of every
-    process that spent any in it, before and after it, the app's usage and the chip's clocks through it,
-    the app's memory at its end, what the page said and the frames
-    FrameCount counted, kept in `work` as `LABEL-frames.json`."""
+    process that spent any in it, before and after it, the app's usage and
+    the chip's clocks through it, the app's memory at its end, what the page
+    said and the frames FrameCount counted, kept in `work` as
+    `LABEL-frames.json`."""
     # Every process's CPU before the launch: the app's processes start at
     # zero, so what they hold at the end is the run's.
     before = processes()
