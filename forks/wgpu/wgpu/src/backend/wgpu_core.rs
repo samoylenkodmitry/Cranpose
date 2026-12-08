@@ -3196,10 +3196,21 @@ impl dispatch::SurfaceInterface for CoreSurface {
         crate::SurfaceStatus,
         dispatch::DispatchSurfaceOutputDetail,
     ) {
-        let (error_sink, configure_lost) = match &*self.configured_device.lock() {
-            ConfiguredDevice::Ready(error_sink) => (ErrorSink::Actual(error_sink.clone()), false),
-            ConfiguredDevice::Lost => (ErrorSink::new(), true),
-            ConfiguredDevice::Unconfigured => (ErrorSink::new(), false),
+        let error_sink = match &*self.configured_device.lock() {
+            ConfiguredDevice::Ready(error_sink) => ErrorSink::Actual(error_sink.clone()),
+            ConfiguredDevice::Lost => {
+                return (
+                    None,
+                    crate::SurfaceStatus::Lost,
+                    CoreSurfaceOutputDetail {
+                        wgpu_surface: self.wgpu_surface.clone(),
+                        error_sink: ErrorSink::new(),
+                        image: None,
+                    }
+                    .into(),
+                );
+            }
+            ConfiguredDevice::Unconfigured => ErrorSink::new(),
         };
 
         let output_detail = move |image: Option<wgc::present::SurfaceImage>| {
@@ -3214,10 +3225,6 @@ impl dispatch::SurfaceInterface for CoreSurface {
             }
             .into()
         };
-
-        if configure_lost {
-            return (None, crate::SurfaceStatus::Lost, output_detail(None));
-        }
 
         match self.wgpu_surface.get_current_texture() {
             Ok(wgc::present::SurfaceOutput {
