@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 
 
@@ -70,7 +71,11 @@ def run_tests(device_id, output, attempt):
     return result, summary
 
 
-EXPECTED_TESTS = 6
+EXPECTED_TESTS = 7
+RECOVERY_LINE = '[gpu-device] opened a new device after the last one was lost'
+LIMIT_ABORT_LINE = 'iOS launch error: the GPU device was lost and could not be replaced'
+EXPECTED_LIMIT_TEST_RECOVERIES = 6
+PID_PATTERN = re.compile(r'\[(\d+):')
 
 
 def verify_summary(summary):
@@ -80,6 +85,37 @@ def verify_summary(summary):
         raise AssertionError(
             f'{EXPECTED_TESTS} iOS accessibility, lifecycle and GPU recovery tests must execute and pass: {summary}'
         )
+
+
+def verify_recovery_log(app_log):
+    lines = app_log.splitlines()
+    abort_indices = [index for index, line in enumerate(lines) if LIMIT_ABORT_LINE in line]
+    if not abort_indices:
+        raise AssertionError(
+            f'app log did not record recovery-limit termination ({LIMIT_ABORT_LINE})'
+        )
+    abort_index = abort_indices[-1]
+    pid_match = PID_PATTERN.search(lines[abort_index])
+    start = abort_indices[-2] + 1 if len(abort_indices) >= 2 else 0
+    window = lines[start:abort_index]
+    if pid_match:
+        pid = pid_match.group(1)
+        recoveries = sum(
+            1 for line in window
+            if RECOVERY_LINE in line and (m := PID_PATTERN.search(line)) and m.group(1) == pid
+        )
+    else:
+        recoveries = sum(1 for line in window if RECOVERY_LINE in line)
+    if recoveries < EXPECTED_LIMIT_TEST_RECOVERIES:
+        raise AssertionError(
+            f'expected at least {EXPECTED_LIMIT_TEST_RECOVERIES} GPU recoveries before limit exit, saw {recoveries}'
+        )
+
+
+def read_app_log(device_id, bundle_id):
+    return command(
+        'xcrun', 'simctl', 'spawn', device_id, 'log', 'show', '--last', '1h', '--style', 'compact',
+        '--predicate', f'subsystem == "{bundle_id}"')
 
 
 def main():
@@ -93,6 +129,7 @@ def main():
     binary = args.app / info['CFBundleExecutable']
     report = {'platform': 'ios-simulator', 'device': args.device, 'status': 'running',
               'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest()}
+    app_log = None
     try:
         prepare(args.device, args.app.resolve(), report)
         earlier_failures = []
@@ -102,6 +139,8 @@ def main():
             try:
                 result.check_returncode()
                 verify_summary(summary)
+                app_log = read_app_log(args.device, info['CFBundleIdentifier'])
+                verify_recovery_log(app_log)
                 break
             except (subprocess.CalledProcessError, AssertionError):
                 if attempt == ATTEMPTS:
@@ -118,9 +157,9 @@ def main():
     finally:
         # The app's own log: its pipeline builds and frames it could not draw.
         try:
-            (args.output / 'app.log').write_text(command(
-                'xcrun', 'simctl', 'spawn', args.device, 'log', 'show', '--last', '1h', '--style', 'compact',
-                '--predicate', f'subsystem == "{info["CFBundleIdentifier"]}"'))
+            if app_log is None:
+                app_log = read_app_log(args.device, info['CFBundleIdentifier'])
+            (args.output / 'app.log').write_text(app_log)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             report['app_log_error'] = str(error)
         (args.output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')

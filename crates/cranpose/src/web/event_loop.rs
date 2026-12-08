@@ -537,16 +537,13 @@ pub async fn run(
     super::frame_host::follow(&canvas);
 
     #[cfg(feature = "renderer-wgpu")]
-    let gpu_share = match &started {
-        BackendStart::Wgpu(wgpu) => Some(Rc::clone(&wgpu.device_loss)),
+    let gpu_slot = match &started {
+        BackendStart::Wgpu(wgpu) => wgpu.device_loss.slot(),
         #[cfg(feature = "renderer-pixels")]
-        BackendStart::Pixels { .. } => None,
+        BackendStart::Pixels { .. } => crate::gpu_context::GpuContextSlot::replaceable(None),
     };
     #[cfg(feature = "renderer-wgpu")]
-    let content = crate::gpu_context::provide_optional_gpu_context(
-        move || gpu_share.as_ref().map(|loss| loss.share()()),
-        content,
-    );
+    let content = crate::gpu_context::provide_gpu_context_slot(gpu_slot, content);
 
     let unpacked = unpack_started(started);
 

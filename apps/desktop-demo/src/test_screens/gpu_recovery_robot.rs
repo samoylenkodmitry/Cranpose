@@ -15,7 +15,8 @@ enum FaultPhase {
     Cleared,
 }
 
-type TextureSlot = RefCell<Option<(wgpu::Texture, ExternalTexture)>>;
+type TextureSlot = RefCell<Option<(cranpose::GpuContext, wgpu::Texture, ExternalTexture)>>;
+type DeviceHistory = RefCell<(Option<cranpose::GpuContext>, u32)>;
 type SharedGpu = Rc<RefCell<Option<cranpose::GpuContext>>>;
 type SharedExternal = Rc<RefCell<Option<ExternalTexture>>>;
 
@@ -49,16 +50,36 @@ fn create_sample_texture(device: &wgpu::Device, label: &str) -> (wgpu::Texture, 
     (texture, external)
 }
 
-fn destroy_if_repeating(repeat_loss: MutableState<bool>, gpu: Option<&cranpose::GpuContext>) {
-    if !repeat_loss.get() {
+fn record_device_generation(history: &DeviceHistory, gpu: Option<&cranpose::GpuContext>) -> u32 {
+    let mut guard = history.borrow_mut();
+    if let Some(context) = gpu {
+        if guard.0.as_ref() != Some(context) {
+            guard.0 = Some(context.clone());
+            guard.1 = guard.1.saturating_add(1);
+        }
+    }
+    guard.1
+}
+
+fn destroy_if_scheduled(
+    losses_remaining: MutableState<u32>,
+    last_destroyed: &SharedGpu,
+    gpu: Option<&cranpose::GpuContext>,
+) {
+    let remaining = losses_remaining.get();
+    if remaining == 0 {
         return;
     }
     let Some(context) = gpu else {
         return;
     };
-    if context.device.is_valid() {
-        context.device.destroy();
+    let mut destroyed = last_destroyed.borrow_mut();
+    if destroyed.as_ref() == Some(context) || !context.device.is_valid() {
+        return;
     }
+    *destroyed = Some(context.clone());
+    losses_remaining.set(remaining - 1);
+    context.device.destroy();
 }
 
 fn ensure_warm_texture(
@@ -67,9 +88,15 @@ fn ensure_warm_texture(
 ) -> Option<ExternalTexture> {
     let context = gpu.filter(|context| context.device.is_valid())?;
     let mut guard = slot.borrow_mut();
-    let (_, external) = guard
-        .get_or_insert_with(|| create_sample_texture(&context.device, "gpu-recovery-robot-warm"));
-    Some(external.clone())
+    let stale = match guard.as_ref() {
+        Some((owner, _, _)) => owner != context,
+        None => true,
+    };
+    if stale {
+        let (texture, external) = create_sample_texture(&context.device, "gpu-recovery-robot-warm");
+        *guard = Some((context.clone(), texture, external));
+    }
+    guard.as_ref().map(|(_, _, external)| external.clone())
 }
 
 fn step_fault_phase(
@@ -101,7 +128,7 @@ fn step_fault_phase(
 fn ActionButton(label: &'static str, action: impl FnMut() + 'static) {
     Button(
         Modifier::empty()
-            .height(48.0)
+            .height(44.0)
             .padding_horizontal(12.0)
             .background(Color::from_rgb_u8(220, 228, 240)),
         ButtonSpec::default(),
@@ -173,25 +200,49 @@ fn MotionPreview(step: u64, active_texture: Option<ExternalTexture>) {
 }
 
 #[composable]
+fn RecoveryControls(fault_phase: MutableState<FaultPhase>, losses_remaining: MutableState<u32>) {
+    ActionButton("Trigger transient error", move || {
+        fault_phase.set(FaultPhase::Armed);
+    });
+    ActionButton("Lose device once", move || {
+        losses_remaining.set(1);
+    });
+    ActionButton("Lose device 3 times", move || {
+        losses_remaining.set(3);
+    });
+    ActionButton("Lose device 4 times", move || {
+        losses_remaining.set(4);
+    });
+}
+
+#[composable]
 pub fn GpuRecoveryRobotScreen() {
     let tick = rememberMutableStateOf(|| 0u64);
     let fault_phase = rememberMutableStateOf(|| FaultPhase::Idle);
-    let repeat_loss = rememberMutableStateOf(|| false);
+    let losses_remaining = rememberMutableStateOf(|| 0u32);
     let broken_texture = remember(|| Rc::new(RefCell::new(None::<ExternalTexture>)));
-    let warm_texture = remember(|| RefCell::new(None::<(wgpu::Texture, ExternalTexture)>));
+    let warm_texture = remember(|| TextureSlot::new(None));
+    let device_history = remember(|| RefCell::new((None::<cranpose::GpuContext>, 0u32)));
+    let last_destroyed = remember(|| Rc::new(RefCell::new(None::<cranpose::GpuContext>)));
     let current_gpu = remember(|| Rc::new(RefCell::new(None::<cranpose::GpuContext>)));
     let gpu = cranpose::gpu_context();
+    let generation = device_history.with(|history| record_device_generation(history, gpu.as_ref()));
 
     let shared_gpu = current_gpu.with(Rc::clone);
+    let destroyed_slot = last_destroyed.with(Rc::clone);
     let gpu_for_effect = gpu.clone();
     SideEffect(move || {
-        destroy_if_repeating(repeat_loss, gpu_for_effect.as_ref());
+        destroy_if_scheduled(losses_remaining, &destroyed_slot, gpu_for_effect.as_ref());
         (*shared_gpu.borrow_mut()).clone_from(&gpu_for_effect);
     });
 
+    let pending_losses = losses_remaining.get() > 0;
+    if pending_losses {
+        broken_texture.with(|slot| *slot.borrow_mut() = None);
+    }
     // Keep one valid external texture drawn during steady frames so the image
     // pipeline is already compiled before the transient submission fault runs.
-    let steady_external = (!repeat_loss.get())
+    let steady_external = (!pending_losses)
         .then(|| warm_texture.with(|slot| ensure_warm_texture(slot, gpu.as_ref())))
         .flatten();
 
@@ -214,15 +265,15 @@ pub fn GpuRecoveryRobotScreen() {
             .fill_max_size()
             .background(Color::WHITE)
             .padding_each(16.0, 72.0, 16.0, 16.0),
-        ColumnSpec::default().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
+        ColumnSpec::default().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
             Text("GPU recovery robot", Modifier::empty(), label_style());
-            ActionButton("Trigger transient error", move || {
-                fault_phase.set(FaultPhase::Armed);
-            });
-            ActionButton("Lose device repeatedly", move || {
-                repeat_loss.set(true);
-            });
+            Text(
+                format!("Device generation: {generation}"),
+                Modifier::empty(),
+                label_style(),
+            );
+            RecoveryControls(fault_phase, losses_remaining);
             FaultLabels(phase);
             MotionPreview(step, active_texture.clone());
         },

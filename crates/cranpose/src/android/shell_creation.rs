@@ -1,4 +1,4 @@
-use std::{cell::RefCell, num::NonZeroU32, rc::Rc, sync::Arc, time::Duration};
+use std::{num::NonZeroU32, rc::Rc, sync::Arc, time::Duration};
 
 use cranpose_app_shell::{AppShell, DisplayScale, default_root_key};
 use cranpose_render_wgpu::{FreshFillLimit, WgpuRenderer};
@@ -24,11 +24,9 @@ pub(super) fn create<F: FnMut() + 'static>(
     density: f32,
 ) -> AppShell<WgpuRenderer> {
     let content_clone = Rc::clone(inputs.content);
-    let gpu = Rc::clone(inputs.gpu);
-    let mut content = crate::gpu_context::provide_optional_gpu_context(
-        move || gpu.borrow().clone(),
-        move || content_clone.borrow_mut()(),
-    );
+    let mut content = crate::gpu_context::provide_gpu_context_slot(inputs.gpu.clone(), move || {
+        content_clone.borrow_mut()();
+    });
     let density = density.max(f32::EPSILON);
     let platform_env = android_platform_env();
     // The frame loop runs idle prefetch passes while it waits for a frame
@@ -67,7 +65,7 @@ pub(super) fn create<F: FnMut() + 'static>(
 // Gives the composition the device in use, so a replaced device reaches it, and has a shell that
 // exists draw its content again with it.
 pub(super) fn share_gpu_context(
-    shared: &RefCell<Option<crate::GpuContext>>,
+    shared: &crate::gpu_context::GpuContextSlot,
     instance: &wgpu::Instance,
     resources: &GpuResources,
     shell: Option<&mut AppShell<WgpuRenderer>>,
@@ -78,11 +76,9 @@ pub(super) fn share_gpu_context(
         device: Arc::clone(&resources.device),
         queue: Arc::clone(&resources.queue),
     };
-    if shared.borrow().as_ref() == Some(&gpu) {
-        return;
-    }
-    *shared.borrow_mut() = Some(gpu);
-    if let Some(shell) = shell {
+    if shared.set(gpu)
+        && let Some(shell) = shell
+    {
         shell.request_root_render();
     }
 }

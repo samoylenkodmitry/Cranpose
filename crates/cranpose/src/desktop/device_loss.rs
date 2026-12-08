@@ -5,7 +5,7 @@
 //! [`GpuContext`](crate::GpuContext). The composition, its state and the
 //! input it holds stay as they were.
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::sync::Arc;
 
 use cranpose_render_wgpu::DeviceLostHandler;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
@@ -20,7 +20,7 @@ use crate::{app_launcher::LaunchError, gpu_loss::LossSignal};
 pub(super) struct DeviceLoss {
     signal: LossSignal,
     /// The GPU context the composition reads.
-    content: Option<Rc<RefCell<crate::GpuContext>>>,
+    content: Option<crate::gpu_context::GpuContextSlot>,
     /// The losses in a row a robot asked for, which the next pass before
     /// the event loop waits makes.
     #[cfg(feature = "robot")]
@@ -36,13 +36,14 @@ impl DeviceLoss {
 
     /// The GPU context for the composition: `gpu` until a recovery gives it
     /// the new device's.
-    pub(super) fn share(
-        &mut self,
-        gpu: crate::GpuContext,
-    ) -> impl Fn() -> crate::GpuContext + 'static {
-        let shared = Rc::new(RefCell::new(gpu));
-        self.content = Some(Rc::clone(&shared));
-        move || shared.borrow().clone()
+    pub(super) fn share(&mut self, gpu: crate::GpuContext) -> crate::gpu_context::GpuContextSlot {
+        let shared = crate::gpu_context::GpuContextSlot::replaceable(Some(gpu));
+        self.content = Some(shared.clone());
+        shared
+    }
+
+    pub(super) fn note_if_device_invalid(&self, device: Option<&wgpu::Device>) -> bool {
+        self.signal.note_if_device_invalid(device)
     }
 
     /// A frame reached the screen, so the device works.
@@ -59,6 +60,18 @@ impl DeviceLoss {
 }
 
 impl App {
+    pub(super) fn draw_native(
+        app: &mut cranpose_app_shell::AppShell<cranpose_render_wgpu::WgpuRenderer>,
+        native: &mut super::NativeWindowSurface,
+        registry: &std::rc::Rc<crate::native_window::NativeWindowRegistry>,
+        device_loss: &DeviceLoss,
+    ) {
+        if Self::redraw_native_window(app, native, registry)
+            == super::native_frame::NativeRedraw::DeviceInvalid
+        {
+            device_loss.signal.report_loss();
+        }
+    }
     /// Destroys the device the times a robot asked for, as driver resets
     /// would lose it, and recovers after each loss before any frame; then
     /// answers the robot.
@@ -71,6 +84,8 @@ impl App {
         for _ in 0..times {
             if let Some(context) = &self.gpu_context {
                 crate::gpu_loss::lose_device(&context.gpu.device);
+                self.device_loss
+                    .note_if_device_invalid(Some(&context.gpu.device));
             }
             self.recover_lost_device(event_loop);
             if self.exiting {
@@ -84,8 +99,7 @@ impl App {
 
     /// Replaces a lost device, or ends the app when that keeps failing.
     pub(super) fn recover_lost_device(&mut self, event_loop: &dyn ActiveEventLoop) {
-        let device = self.gpu_context.as_ref().map(|c| c.gpu.device.as_ref());
-        if self.exiting || !self.device_loss.signal.take_loss_of(device) {
+        if self.exiting || !self.device_loss.signal.take_loss() {
             return;
         }
         if !self.device_loss.signal.begin_recovery() {
@@ -93,7 +107,9 @@ impl App {
             return;
         }
         if let Err(error) = self.replace_device() {
-            self.abort_launch(event_loop, error);
+            log::error!("[gpu-device] no new device after a loss: {error}");
+            self.device_loss.signal.report_loss();
+            self.event_proxy.wake_up();
         }
     }
 
@@ -148,7 +164,7 @@ impl App {
             }
         }
         if let Some(content) = &self.device_loss.content {
-            *content.borrow_mut() = gpu.clone();
+            content.set(gpu.clone());
         }
         app.request_root_render();
         if let Some(window) = &self.window {

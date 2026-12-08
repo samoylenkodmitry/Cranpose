@@ -175,6 +175,41 @@ final class AccessibilityRobotTests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    func testFiniteGpuLossesResumeDrawing() {
+        let app = launch(screen: "gpu_recovery_robot", title: "GPU recovery robot")
+        defer { capture(app, "finite-gpu-losses") }
+        XCTAssertTrue(named("Device generation: 1", in: app).waitForExistence(timeout: 5))
+
+        app.buttons["Lose device once"].tap()
+        XCTAssertTrue(
+            named("Device generation: 2", in: app).waitForExistence(timeout: 15),
+            "App did not open a replacement GPU device after a single loss."
+        )
+        XCTAssertEqual(app.state, .runningForeground)
+        let afterSingle = content(app)
+        XCTAssertTrue(
+            drawsChange(from: afterSingle, in: app),
+            "Animation did not resume after a single GPU device loss."
+        )
+
+        app.buttons["Lose device 3 times"].tap()
+        XCTAssertTrue(
+            named("Device generation: 5", in: app).waitForExistence(timeout: 15),
+            "App did not survive three consecutive GPU device losses up to the recovery limit."
+        )
+        XCTAssertEqual(app.state, .runningForeground)
+        let afterBurst = content(app)
+        XCTAssertTrue(
+            drawsChange(from: afterBurst, in: app),
+            "Animation stopped after recovering from three consecutive GPU device losses."
+        )
+        let resumed = content(app)
+        XCTAssertTrue(
+            drawsChange(from: resumed, in: app),
+            "Animation did not keep presenting after three consecutive GPU device losses."
+        )
+    }
+
     func testRepeatedGpuLossesEndApp() {
         let app = launch(screen: "gpu_recovery_robot", title: "GPU recovery robot")
         defer {
@@ -182,10 +217,24 @@ final class AccessibilityRobotTests: XCTestCase {
                 capture(app, "repeated-gpu-losses")
             }
         }
-        app.buttons["Lose device repeatedly"].tap()
+        XCTAssertTrue(named("Device generation: 1", in: app).waitForExistence(timeout: 5))
+
+        app.buttons["Lose device 3 times"].tap()
+        XCTAssertTrue(
+            named("Device generation: 4", in: app).waitForExistence(timeout: 15),
+            "App ended before reaching the recovery limit of three consecutive GPU losses."
+        )
+        XCTAssertEqual(app.state, .runningForeground)
+        let beforeLimit = content(app)
+        XCTAssertTrue(
+            drawsChange(from: beforeLimit, in: app),
+            "App did not present after surviving three consecutive GPU losses."
+        )
+
+        app.buttons["Lose device 4 times"].tap()
         XCTAssertTrue(
             app.wait(for: .notRunning, timeout: 30),
-            "Repeated GPU device losses without a presented frame did not terminate the iOS app."
+            "Four consecutive GPU device losses without a presented frame did not end the iOS app."
         )
     }
 }

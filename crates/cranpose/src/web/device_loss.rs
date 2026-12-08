@@ -27,7 +27,7 @@ use super::{
     pipeline_landing::{GpuTarget, PipelineLanding},
     renderer::WebRenderer,
 };
-use crate::{GpuContext, GpuRequirements, gpu_loss::LossSignal};
+use crate::{GpuContext, GpuRequirements, gpu_context::GpuContextSlot, gpu_loss::LossSignal};
 
 /// How long the page draws before the drill loses its device.
 const DRILL_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
@@ -44,7 +44,8 @@ pub(crate) struct WebDeviceLoss {
     /// A recovery is opening the next device.
     recovering: Cell<bool>,
     /// The GPU context the composition reads.
-    gpu: Rc<RefCell<GpuContext>>,
+    gpu: RefCell<GpuContext>,
+    slot: GpuContextSlot,
     requirements: GpuRequirements,
     backend: Cell<wgpu::Backend>,
     /// The `WEBGL_lose_context` extension that lost the context for the
@@ -59,11 +60,13 @@ impl WebDeviceLoss {
         requirements: GpuRequirements,
         backend: wgpu::Backend,
     ) -> Rc<Self> {
+        let slot = GpuContextSlot::replaceable(Some(gpu.clone()));
         Rc::new(Self {
             signal: RefCell::new(LossSignal::default()),
             paused: Cell::new(false),
             recovering: Cell::new(false),
-            gpu: Rc::new(RefCell::new(gpu)),
+            gpu: RefCell::new(gpu),
+            slot,
             requirements,
             backend: Cell::new(backend),
             restoring: RefCell::new(None),
@@ -78,9 +81,23 @@ impl WebDeviceLoss {
     }
 
     /// The GPU context for the composition, which a recovery replaces.
-    pub(crate) fn share(&self) -> impl Fn() -> GpuContext + 'static {
-        let gpu = Rc::clone(&self.gpu);
-        move || gpu.borrow().clone()
+    pub(crate) fn slot(&self) -> GpuContextSlot {
+        self.slot.clone()
+    }
+
+    pub(crate) fn note_if_device_invalid(&self) -> bool {
+        if self.paused.get() {
+            return true;
+        }
+        let device = Arc::clone(&self.gpu.borrow().device);
+        if device.is_valid() {
+            return false;
+        }
+        // Release `RefCell` borrows before polling so callbacks never
+        // re-enter a live borrow.
+        drop(device.poll(wgpu::PollType::Poll));
+        self.signal.borrow().report_loss();
+        true
     }
 
     /// Whether the page draws no frame: the device is lost and the next one
@@ -191,18 +208,8 @@ impl WebDeviceLoss {
     /// [`crate::gpu_loss::MAX_RECOVERIES`] recoveries in a row without a
     /// frame, it stops trying.
     pub(crate) fn recover(self: &Rc<Self>, recovery: &Rc<Recovery>) {
-        if self.recovering.get() {
+        if self.recovering.get() || !self.signal.borrow().take_loss() {
             return;
-        }
-        if !self.signal.borrow().take_loss() {
-            if self.paused.get() || self.gpu.borrow().device.is_valid() {
-                return;
-            }
-            // Release `RefCell` borrows before polling so callbacks never
-            // re-enter a live borrow.
-            let device = Arc::clone(&self.gpu.borrow().device);
-            drop(device.poll(wgpu::PollType::Poll));
-            self.signal.borrow().take_loss();
         }
         self.paused.set(true);
         if !self.signal.borrow_mut().begin_recovery() {
@@ -266,10 +273,14 @@ impl WebDeviceLoss {
             app.request_root_render();
         }
         recovery.surface_dirty.set(true);
-        let mut gpu = self.gpu.borrow_mut();
-        gpu.adapter = adapter;
-        gpu.device = device;
-        gpu.queue = queue;
+        let next = {
+            let mut gpu = self.gpu.borrow_mut();
+            gpu.adapter = adapter;
+            gpu.device = device;
+            gpu.queue = queue;
+            gpu.clone()
+        };
+        self.slot.set(next);
         self.backend.set(backend);
         self.paused.set(false);
         log::warn!("[gpu-device] opened a new device after the last one was lost");

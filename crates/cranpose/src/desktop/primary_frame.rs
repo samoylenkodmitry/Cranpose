@@ -30,25 +30,20 @@ fn render_primary_output(
     window: &Arc<dyn Window>,
     surface_dirty: &mut bool,
     redraw_pending: &mut bool,
-) -> bool {
+) -> SurfaceRenderAction {
     let result = render_surface_frame(
         renderer,
         output,
         config.format,
         (config.width, config.height),
     );
-    match surface_render_action(result, device, "primary window") {
-        SurfaceRenderAction::Present => true,
-        SurfaceRenderAction::Unchanged => {
-            *surface_dirty = false;
-            false
-        }
-        SurfaceRenderAction::Retry => {
-            request_redraw_once(window, redraw_pending);
-            false
-        }
-        SurfaceRenderAction::WaitForRecovery => false,
+    let action = surface_render_action(result, device, "primary window");
+    match action {
+        SurfaceRenderAction::Unchanged => *surface_dirty = false,
+        SurfaceRenderAction::Retry => request_redraw_once(window, redraw_pending),
+        SurfaceRenderAction::Present | SurfaceRenderAction::WaitForRecovery => {}
     }
+    action
 }
 
 pub(super) struct PrimaryWaitInputs {
@@ -142,10 +137,14 @@ impl App {
             viewport_override,
         };
         self.primary_surface_dirty = true;
+        let device = self.gpu_context.as_ref().map(|c| c.gpu.device.as_ref());
         let acquire_started_at = Instant::now();
         let output = match current_surface_texture(primary.surface, "primary window") {
             SurfaceFrame::Ready(output) => output,
             SurfaceFrame::Reconfigure => {
+                if self.device_loss.note_if_device_invalid(device) {
+                    return ControlFlow::Break(());
+                }
                 let size = window.surface_size();
                 primary.configure(app, size.width, size.height);
                 if surface_reconfigure_requires_redraw(size.width, size.height) {
@@ -154,6 +153,9 @@ impl App {
                 return ControlFlow::Break(());
             }
             SurfaceFrame::Skip => {
+                if self.device_loss.note_if_device_invalid(device) {
+                    return ControlFlow::Break(());
+                }
                 // No texture: the window is minimized, occluded or
                 // timed out. The next attempt waits a frame
                 // interval, as after an empty redraw, or the loop
@@ -171,8 +173,7 @@ impl App {
         let after_acquire = Instant::now();
 
         let config = &primary.config;
-        let device = self.gpu_context.as_ref().map(|c| c.gpu.device.as_ref());
-        if !render_primary_output(
+        let action = render_primary_output(
             app.renderer(),
             &output,
             config,
@@ -180,14 +181,36 @@ impl App {
             window,
             &mut self.primary_surface_dirty,
             &mut self.primary_redraw_pending,
-        ) {
+        );
+        if action != SurfaceRenderAction::Present {
+            if action == SurfaceRenderAction::WaitForRecovery {
+                self.device_loss.note_if_device_invalid(device);
+            }
             return ControlFlow::Break(());
         }
         let after_render = Instant::now();
-
         window.pre_present_notify();
         app.renderer().present(output);
         let after_present = Instant::now();
+        self.finish_primary_present(
+            (frame_started_at, after_update),
+            (acquire_started_at, after_acquire),
+            (after_render, after_present),
+            frame_interval,
+        );
+        ControlFlow::Continue(())
+    }
+
+    fn finish_primary_present(
+        &mut self,
+        (frame_started_at, after_update): (Instant, Instant),
+        (acquire_started_at, after_acquire): (Instant, Instant),
+        (after_render, after_present): (Instant, Instant),
+        frame_interval: Option<Duration>,
+    ) {
+        let (Some(app), Some(window)) = (self.app.as_mut(), self.window.as_ref()) else {
+            return;
+        };
         record_pacing_event(|diag| &mut diag.presents);
         self.primary_surface_dirty = false;
         self.primary_initial_present_pending = false;
@@ -221,7 +244,6 @@ impl App {
         {
             request_redraw_once(window, &mut self.primary_redraw_pending);
         }
-        ControlFlow::Continue(())
     }
 
     pub(super) fn handle_primary_frame_requested(&mut self, event_loop: &dyn ActiveEventLoop) {

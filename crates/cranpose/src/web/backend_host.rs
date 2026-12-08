@@ -341,6 +341,7 @@ pub(super) fn build_presenter(
                 Rc::clone(surface_dirty),
                 Rc::clone(request_frame),
                 landing,
+                Rc::clone(&device_loss),
                 Rc::downgrade(app),
             );
             if let Some(wgpu) = app.borrow_mut().renderer().as_wgpu() {

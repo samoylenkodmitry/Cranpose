@@ -689,61 +689,57 @@ fn apply_initialized_android_rendering(
 fn render_once(
     resources: &mut GpuResources,
     shell: &mut AppShell<WgpuRenderer>,
+    device_loss: &crate::gpu_loss::LossSignal,
     telemetry: &mut super::frame_telemetry::AndroidFrameTelemetry,
     timings: &mut super::frame_telemetry::FrameTimings,
-) -> bool {
+) {
+    timings.handed_off_ns = super::frame_telemetry::monotonic_nanos();
     let Some(surface) = resources.surface.as_ref() else {
         telemetry.note_idle_iteration();
-        return false;
+        return;
     };
+    let device = Some(resources.device.as_ref());
     match current_surface_texture(surface, "android") {
         SurfaceFrame::Ready(frame) => {
             timings.after_acquire_ns = super::frame_telemetry::monotonic_nanos();
-            let (format, size) = (resources.config.format, shell.buffer_size());
-            let result = render_surface_frame(shell.renderer(), &frame, format, size);
-            let action = surface_render_action(result, Some(&resources.device), "android");
-            if action != SurfaceRenderAction::Present {
-                telemetry.note_idle_iteration();
-                resources.surface_dirty = action != SurfaceRenderAction::Unchanged;
-                return false;
+            let (fmt, size) = (resources.config.format, shell.buffer_size());
+            let res = render_surface_frame(shell.renderer(), &frame, fmt, size);
+            let action = surface_render_action(res, device, "android");
+            if action == SurfaceRenderAction::Present {
+                timings.after_render_ns = telemetry.now();
+                shell.renderer().present(frame);
+                timings.after_present_ns = super::frame_telemetry::monotonic_nanos();
+                telemetry.record_frame(timings);
+                resources.surface_dirty = false;
+                return;
             }
-
-            timings.after_render_ns = telemetry.now();
-            shell.renderer().present(frame);
-            timings.after_present_ns = super::frame_telemetry::monotonic_nanos();
-            telemetry.record_frame(timings);
-            resources.surface_dirty = false;
-            false
+            if action == SurfaceRenderAction::WaitForRecovery {
+                device_loss.note_if_device_invalid(device);
+            }
+            resources.surface_dirty = action != SurfaceRenderAction::Unchanged;
         }
-        SurfaceFrame::Reconfigure => {
-            telemetry.note_idle_iteration();
-            let (width, height) = shell.buffer_size();
-            resources.config.width = width;
-            resources.config.height = height;
-            surface.configure(&resources.device, &resources.config);
+        frame @ (SurfaceFrame::Reconfigure | SurfaceFrame::Skip) => {
             resources.surface_dirty = true;
-            shell.mark_dirty();
-            false
-        }
-        SurfaceFrame::Skip => {
-            telemetry.note_idle_iteration();
-            resources.surface_dirty = true;
-            false
+            let reconfigure = matches!(frame, SurfaceFrame::Reconfigure);
+            if !device_loss.note_if_device_invalid(device) && reconfigure {
+                (resources.config.width, resources.config.height) = shell.buffer_size();
+                surface.configure(&resources.device, &resources.config);
+                shell.mark_dirty();
+            }
         }
     }
+    telemetry.note_idle_iteration();
 }
 
 fn drain_present_returns_into_loop(
-    shell: &mut AppShell<WgpuRenderer>,
-    gpu_resources: &mut Option<GpuResources>,
+    app_shell: Option<&mut AppShell<WgpuRenderer>>,
+    (gpu_resources, device_loss): (&mut Option<GpuResources>, &crate::gpu_loss::LossSignal),
     telemetry: &mut super::frame_telemetry::AndroidFrameTelemetry,
     pending_present_timings: &mut Vec<(u64, super::frame_telemetry::FrameTimings)>,
 ) -> Option<PresentedFrame> {
-    let mut presented = false;
-    let mut refused = false;
-    let mut frame_started_at_ns = 0i64;
-    let mut presented_at_ns = 0i64;
-    let mut work_ns = None;
+    let shell = app_shell?;
+    let (mut presented, mut refused) = (false, false);
+    let (mut frame_started_at_ns, mut presented_at_ns, mut work_ns) = (0i64, 0i64, None);
     shell
         .renderer()
         .drain_present_returns_with(&mut |frame_id, outcome, timings| {
@@ -777,28 +773,27 @@ fn drain_present_returns_into_loop(
         && (presented || refused)
     {
         resources.surface_dirty = refused;
+        if refused {
+            device_loss.note_if_device_invalid(Some(&resources.device));
+        }
     }
     presented.then(|| {
-        let now = Instant::now();
-        let now_ns = telemetry.now();
-        let instant_at = |timestamp_ns: i64| {
-            let age_ns = now_ns.saturating_sub(timestamp_ns);
-            if timestamp_ns > 0 && age_ns > 0 {
-                now.checked_sub(Duration::from_nanos(age_ns as u64))
-                    .unwrap_or(now)
-            } else {
-                now
-            }
+        let (now, now_ns) = (Instant::now(), telemetry.now());
+        let instant_at = |ts: i64| {
+            let age = u64::try_from(now_ns.saturating_sub(ts)).ok();
+            age.filter(|&a| ts > 0 && a > 0)
+                .and_then(|a| now.checked_sub(Duration::from_nanos(a)))
+                .unwrap_or(now)
         };
-        let frame_finished_at = instant_at(presented_at_ns);
-        let frame_started_at = if frame_started_at_ns > 0 {
-            instant_at(frame_started_at_ns).min(frame_finished_at)
+        let finished_at = instant_at(presented_at_ns);
+        let started_at = if frame_started_at_ns > 0 {
+            instant_at(frame_started_at_ns).min(finished_at)
         } else {
-            frame_finished_at
+            finished_at
         };
         PresentedFrame {
-            started_at: frame_started_at,
-            finished_at: frame_finished_at,
+            started_at,
+            finished_at,
             work_ns,
         }
     })
@@ -869,7 +864,7 @@ fn init_gpu_threaded_for_android(
 // of host windows and whether frames present on their own thread.
 pub(super) struct ShellInputs<'a, F> {
     pub(super) content: &'a Rc<RefCell<F>>,
-    pub(super) gpu: &'a Rc<RefCell<Option<crate::GpuContext>>>,
+    pub(super) gpu: &'a crate::gpu_context::GpuContextSlot,
     pub(super) settings: &'a AppSettings,
     frame_driver: &'a AndroidFrameDriver,
     pub(super) host_window_registry: &'a Rc<android_host_window::AndroidHostWindowRegistry>,
@@ -899,7 +894,7 @@ fn recover_lost_device<F>(
 ) where
     F: FnMut() + 'static,
 {
-    if !device_loss.take_loss_of(gpu_resources.as_ref().map(|gpu| gpu.device.as_ref())) {
+    if !device_loss.take_loss() {
         return;
     }
     if !device_loss.begin_recovery() {
@@ -1410,7 +1405,7 @@ pub fn run(
     let host_window_registry = Rc::new(android_host_window::AndroidHostWindowRegistry::default());
     let shell_inputs = ShellInputs {
         content: &content,
-        gpu: &Rc::default(),
+        gpu: &crate::gpu_context::GpuContextSlot::replaceable(None),
         settings: &settings,
         frame_driver: &android_frame_driver,
         host_window_registry: &host_window_registry,
@@ -1477,15 +1472,12 @@ pub fn run(
             ..Default::default()
         };
 
-        let drained_presented = match app_shell.as_mut() {
-            Some(shell) => drain_present_returns_into_loop(
-                shell,
-                &mut gpu_resources,
-                &mut frame_telemetry,
-                &mut pending_present_timings,
-            ),
-            None => None,
-        };
+        let drained_presented = drain_present_returns_into_loop(
+            app_shell.as_mut(),
+            (&mut gpu_resources, &device_loss),
+            &mut frame_telemetry,
+            &mut pending_present_timings,
+        );
         android_frame_driver.pace_displayed_frames(&mut frame_pacer, &mut frame_telemetry);
         recover_lost_device(
             &app,
@@ -2098,10 +2090,13 @@ pub fn run(
                             }
                         }
                     } else {
-                        frame_timings.handed_off_ns = super::frame_telemetry::monotonic_nanos();
-                        if render_once(resources, shell, &mut frame_telemetry, &mut frame_timings) {
-                            break;
-                        }
+                        render_once(
+                            resources,
+                            shell,
+                            &device_loss,
+                            &mut frame_telemetry,
+                            &mut frame_timings,
+                        );
                     }
                 } else {
                     frame_pacer.note_empty_frame(
