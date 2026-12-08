@@ -1019,6 +1019,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_shared_apks.py
     python3 benchmarks/compose-vs-cranpose/tests/test_android_devices.py
     python3 benchmarks/compose-vs-cranpose/tests/test_starts.py
+    python3 benchmarks/compose-vs-cranpose/tests/test_android_span.py
     python3 benchmarks/compose-vs-cranpose/tests/test_window_launch.py
     python3 benchmarks/compose-vs-cranpose/tests/test_window_titles.py
     python3 benchmarks/compose-vs-cranpose/tests/test_release_tree.py
