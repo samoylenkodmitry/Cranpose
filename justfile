@@ -1003,6 +1003,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_ab_decisions.py
     python3 benchmarks/compose-vs-cranpose/tests/test_desktop_accounting.py
     python3 benchmarks/compose-vs-cranpose/tests/test_linux_mangohud.py
+    python3 benchmarks/compose-vs-cranpose/tests/test_linux_cli.py
     cargo test --manifest-path benchmarks/compose-vs-cranpose/perf-data/Cargo.toml
     python3 scripts/esp32/board_ab_test.py
     python3 scripts/esp32/board_run_test.py
@@ -1830,7 +1831,7 @@ perf-measure-frameworks-at output apks tier serial:
 # The apps that target the browser, open in Chrome on the phone: the pages in
 # `pages` (from `build_apps.sh browser`), at the browser's tiers on the phone.
 perf-browser serial output pages:
-    python3 benchmarks/compose-vs-cranpose/frameworks.py --serial {{serial}} --output {{output}} --browser {{pages}} --main "$(git rev-parse HEAD)"
+    python3 benchmarks/compose-vs-cranpose/frameworks.py --serial {{serial}} --output {{output}} --browser {{pages}} --full-run --main "$(git rev-parse HEAD)"
 
 # Every desktop app that builds on Linux, on this machine's X display, with
 # MangoHud counting each app's presents from outside it beside the frames the

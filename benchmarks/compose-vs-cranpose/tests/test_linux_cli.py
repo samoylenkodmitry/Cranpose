@@ -1,0 +1,135 @@
+"""linux.py through its command line, with stand-ins for what it starts and
+asks: `mangohud` runs the program it is given, and the program, a script in
+the place `build_apps.sh` puts an app, prints PERF lines, answers MangoHud's
+control socket and writes MangoHud's log; `xrandr`, `xdotool` and `xwininfo`
+describe a 60 Hz display with the app's window on it, and `xset` and `xrdb`
+leave the host's X servers alone. The display's number is one no X server
+of the host holds. The harness's files
+are copied beside that program, in the repository's layout with its
+`scripts` beside them, so the run finds it as a built app."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BENCHMARK = Path(__file__).resolve().parents[1]
+
+# A Rust app's program: it moves on to `FIXTURE_BURST` frames at once before
+# MangoHud's control socket is there, then to a frame and a present
+# `FIXTURE_RATE` times a second, each present a row of MangoHud's log from
+# the moment the harness starts the log through the socket.
+PROGRAM = '''#!{python}
+import os, socket, threading, time
+config = dict(item.split('=', 1) for item in os.environ['MANGOHUD_CONFIG'].split(',') if '=' in item)
+rate, burst = float(os.environ['FIXTURE_RATE']), int(os.environ['FIXTURE_BURST'])
+frame = 0
+print('PERF first_frame', flush=True)
+for _ in range(burst):
+    frame += 1
+    print(f'PERF update {{frame}}', flush=True)
+listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+listener.bind(f'\\0mangohud-{{os.getpid()}}')
+listener.listen(1)
+logging = threading.Event()
+
+def control():
+    connection, _ = listener.accept()
+    while data := connection.recv(64):
+        if b':logging=1;' in data:
+            logging.set()
+
+threading.Thread(target=control, daemon=True).start()
+logging.wait()
+log = None
+while True:
+    frame += 1
+    print(f'PERF update {{frame}}', flush=True)
+    if log is None:
+        # MangoHud makes its log as it writes the first row.
+        log = open(os.path.join(config['output_folder'], 'perf-compare-fixture_2026-12-08_01-00-00.csv'), 'w',
+                   buffering=1)
+        log.write('os,cpu,gpu\\nLinux,Fixture CPU,Fixture GPU\\nfps,frametime,elapsed\\n')
+        began = time.monotonic()
+    log.write(f'{{rate}},{{1000 / rate}},{{int((time.monotonic() - began) * 1e9)}}\\n')
+    time.sleep(1 / rate)
+'''
+
+TOOLS = {
+    'mangohud': '#!/bin/sh\nif [ "$1" = --version ]; then echo v0.8.4; exit 0; fi\nexec "$@"\n',
+    'xrandr': ('#!/bin/sh\ncat <<EOF\nScreen 0: minimum 8 x 8, current 1920 x 1080, maximum 32767 x 32767\n'
+               'DP-1 connected primary 1920x1080+0+0 597mm x 336mm\n   1920x1080     60.00*+\nEOF\n'),
+    'xdotool': '#!/bin/sh\nif [ "$1" = search ]; then echo 0x1; else echo Fixture; fi\n',
+    'xwininfo': ('#!/bin/sh\ncat <<EOF\nAbsolute upper-left X:  0\nAbsolute upper-left Y:  0\n'
+                 'Width: 1280\nHeight: 820\nEOF\n'),
+    'xset': '#!/bin/sh\n',
+    'xrdb': '#!/bin/sh\n',
+}
+DISPLAY = ':4271'
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'linux.py reads /proc and inotify')
+class LinuxCommandLineTest(unittest.TestCase):
+    def run_linux(self, rate, burst, run_s):
+        """Runs `linux.py --apps rune` on the patchwork for `run_s` seconds a
+        leg with vsync requested; returns the run's Rune legs."""
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        here, tools = scratch / 'repo/benchmarks/compose-vs-cranpose', scratch / 'tools'
+        here.mkdir(parents=True)
+        tools.mkdir()
+        (scratch / 'repo/scripts').symlink_to(BENCHMARK.parents[1] / 'scripts')
+        for module in BENCHMARK.glob('*.py'):
+            shutil.copy(module, here / module.name)
+        for data in ('fonts', 'chat-assets'):
+            (here / data).symlink_to(BENCHMARK / data)
+        program = here / 'rune-app/target/release/perf-compare-rune'
+        program.parent.mkdir(parents=True)
+        program.write_text(PROGRAM.format(python=sys.executable))
+        program.chmod(0o755)
+        for name, text in TOOLS.items():
+            (tools / name).write_text(text)
+            (tools / name).chmod(0o755)
+        environment = {**os.environ, 'PATH': f"{tools}:{os.environ['PATH']}", 'HOME': str(scratch),
+                       'FIXTURE_RATE': str(rate), 'FIXTURE_BURST': str(burst)}
+        output = scratch / 'output'
+        run = subprocess.run(
+            [sys.executable, str(here / 'linux.py'), '--output', str(output), '--apps', 'rune',
+             '--scenario', 'patchwork:11', '--run', str(run_s), '--presents', 'vsync', '--display', DISPLAY,
+             '--xauthority', str(scratch / 'Xauthority'), '--no-host-lock', '--max-others', '1000',
+             '--max-idle-others', '1000'],
+            env=environment, capture_output=True, text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, run.stdout[-3000:] + run.stderr[-3000:])
+        report = json.loads((output / 'report.json').read_text())
+        legs = [leg for scenario in report['scenarios'] for leg in scenario['legs'] if leg['subject'] == 'rune']
+        self.assertEqual(len(legs), 2, run.stdout[-3000:])
+        return report, legs
+
+    def test_a_slow_app_runs_the_whole_span_as_every_app_does(self):
+        # Four frames a second stay under any early stop's line for its
+        # whole run; the run still measures it for every second of the span.
+        report, legs = self.run_linux(rate=4, burst=0, run_s=7)
+        for leg in legs:
+            self.assertEqual(leg['run_s'], 7.0, leg['start'])
+            self.assertGreater(leg['frame_ms'][-1], 6000.0, leg['start'])
+            self.assertEqual(len(leg['fps_by_second']), 7, leg['start'])
+            self.assertNotIn('stopped', leg)
+        self.assertNotIn('stop_below_fps', report['protocol'])
+
+    def test_frames_before_mangohuds_log_mark_no_leg_whose_presents_show_no_pacing(self):
+        # The program draws on no GPU, so its legs read as drawn on the CPU:
+        # nothing says the display paced them, and frames before MangoHud's
+        # first row are no evidence of frames the display dropped.
+        _, legs = self.run_linux(rate=30, burst=600, run_s=2)
+        for leg in legs:
+            self.assertEqual(leg['present_mode'], 'CPU', leg['start'])
+            # The update just before the log's first row may count on either side of it.
+            self.assertIn(leg['updates_before_mangohud'], (599, 600), leg['start'])
+            self.assertFalse(leg['updates_exceed_presents'], leg['start'])
+
+
+if __name__ == '__main__':
+    unittest.main()

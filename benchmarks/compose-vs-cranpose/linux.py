@@ -41,9 +41,10 @@ its last frame. `fps` and
 the span both cover, a leg whose presents outnumber its updates is marked
 `presents_exceed_updates`: it presented pictures that held no new frame; one
 whose updates outnumber its presents is marked `updates_exceed_presents`:
-it moved on to frames it never showed. On a screen paced at the display's
-refresh, so is one whose updates before MangoHud's first row outnumber the
-refreshes in that span. A leg whose window the window manager
+it moved on to frames it never showed. On a leg whose presents show it
+paced at the display's refresh (`present_mode`), so is one whose updates
+before MangoHud's first row outnumber the refreshes in that span. A leg whose
+window the window manager
 left at another size than 1280 x 820 is marked `window_mismatch`. A start of
 an app whose legs MangoHud logged no present of names what MangoHud did in
 its processes (`no_presents`), and an app that did not build stays a subject
@@ -57,8 +58,7 @@ Every launch is measured from its start for `--run` seconds, the same span for
 every app, in rounds of two starts as `desktop.py` measures: the first after
 what the app keeps between launches is removed (`APP_STATE`, and Mesa's
 shader cache and Chrome's profile, which sit in a folder of the app's own),
-the second after it. A leg ends early after
-`SLOW_SECONDS` seconds in a row under `SLOW_FPS` updates, marked `stopped`.
+the second after it. A slow app runs the whole span too.
 A leg in which other processes spent more than `--max-others` cores above the
 machine's idle load is measured again, up to three times, and marked
 `disturbed` when it stays so.
@@ -100,7 +100,7 @@ from typing import NamedTuple
 from app_size import artifact_bytes
 import desktop
 import versions
-from timelines import SLOW_FPS, SLOW_SECONDS, STARTS, per_second, slow_rule
+from timelines import STARTS, per_second
 
 HERE = Path(__file__).resolve().parent
 CHROME = shutil.which('google-chrome-stable') or shutil.which('google-chrome') or 'google-chrome'
@@ -397,6 +397,8 @@ LOGGED_GL_MODES = {
 # verify vsync from MangoHud presents alone.
 VSYNC_PEAK_SHARE = 0.95
 VSYNC_PERIOD_TOLERANCE = 0.05
+# The observed present modes that hold presents to the display's refresh.
+PACED_MODES = {'vsync', 'Vulkan FIFO', 'Vulkan FIFO_RELAXED', 'GL swap interval 1'}
 
 
 def graphics_api(hooks, system):
@@ -1119,16 +1121,6 @@ class Control:
             self.socket.close()
 
 
-def slow(updates, first, now):
-    """Whether the last `SLOW_SECONDS` whole seconds since the first update each
-    held fewer than `SLOW_FPS` updates."""
-    whole = int(now - first)
-    if whole < SLOW_SECONDS:
-        return False
-    counts = per_second([stamp for stamp, _ in updates], first, whole)
-    return all(count < SLOW_FPS for count in counts[-SLOW_SECONDS:])
-
-
 # How long past its run a page's report may come: a page reports once a
 # second, each report holding the frames before it.
 PAGE_REPORT_WAIT_S = 2.0
@@ -1166,7 +1158,7 @@ def measure(name, args, server, stage, label, home):
     # A page tells its frames to the server, a program on its output.
     paged = server is not None and name in PAGE_APPS
     try:
-        deadline, stopped, judged, sampled = launched + args.run, False, launched, launched
+        deadline, sampled = launched + args.run, launched
         while (now := time.monotonic()) < deadline:
             if app.read_error is not None:
                 raise RuntimeError(f'{name} output reader failed: {app.read_error}')
@@ -1176,16 +1168,9 @@ def measure(name, args, server, stage, label, home):
                 sampled = now
                 mine_seen.update(tree(app.pid))
                 snapshots.append(snapshot_processes())
-            # The slow rule speaks of whole seconds: it is read once a second.
-            if now - judged >= 1.0:
-                judged = now
-                counted = server.page_updates(since)[0] if paged else app.updates
-                if counted and slow(counted, counted[0][0], now):
-                    deadline, stopped = now, True
-                    break
             time.sleep(0.05)
         ended = time.monotonic()
-        run_s = deadline - launched
+        run_s = args.run
         if app.read_error is not None:
             raise RuntimeError(f'{name} output reader failed: {app.read_error}')
         first = app.first_frame or (app.updates[0][0] if app.updates else None) or \
@@ -1232,7 +1217,7 @@ def measure(name, args, server, stage, label, home):
     disturbers = top_disturbers(snapshots, excluded, wall)
     is_cpu_drawn = drawn_on_cpu(render_ms, system.get('gpu'))
     leg = {
-        'run_s': round(run_s, 3), 'stopped': stopped, 'first_frame_s': round(first - launched, 3),
+        'run_s': round(run_s, 3), 'first_frame_s': round(first - launched, 3),
         'cpu_cores': round(cores, 2), 'server_cores': round(server_cpu / wall, 2),
         'other_cores': round(max(0.0, busy - cores), 2), 'ram_mb': ram,
         'gpu_ram_mb': None if is_cpu_drawn else gpu_ram_mb,
@@ -1255,13 +1240,14 @@ def measure(name, args, server, stage, label, home):
     xrandr = getattr(args, 'xrandr', None)
     leg_refresh_hz = current_refresh_hz(xrandr, geom) if xrandr is not None else getattr(args, 'refresh_hz', None)
     leg.update(update_counts(updates, launched, run_s))
-    leg.update(present_counts(presents, launched, run_s, updates,
-                              leg_refresh_hz if getattr(args, 'present', None) == 'vsync' else None))
+    leg.update(present_counts(presents, launched, run_s, updates))
     leg.update(clock_readings(rows, created.at, launched, run_s, cpu_drawn=is_cpu_drawn))
     leg['display_hz'] = leg_refresh_hz
     leg['present_mode'] = present_mode_for(
         app.lines, hooks, system, leg['mangohud_fps_by_second'], leg['interval_p50_ms'], leg_refresh_hz, is_cpu_drawn,
     )
+    if leg['present_mode'] in PACED_MODES and unshown_before_mangohud(leg):
+        leg['updates_exceed_presents'] = True
     leg['shown_fps'] = shown_fps_for(updates, launched, first, run_s, leg_refresh_hz)
     rate = leg['fps'] or leg['mangohud_fps']
     leg['cpu_ms_per_frame'] = round(cores * 1000 / rate, 2) if rate else None
@@ -1305,13 +1291,10 @@ def update_counts(updates, launched, run_s):
     }
 
 
-def present_counts(presents, launched, run_s, updates, vsync_hz=None):
+def present_counts(presents, launched, run_s, updates):
     """What MangoHud's presents say of the leg over the same span from the
     launch as the updates, and how the two compare over the span both cover:
-    from MangoHud's first row to the end. Before that row MangoHud's log holds
-    no present, but on a screen paced at the display's refresh (`vsync_hz`)
-    the display shows at most one frame a refresh: updates past that there
-    moved on to frames it never showed too."""
+    from MangoHud's first row to the end."""
     if not presents:
         return {'mangohud_fps': None, 'mangohud_fps_by_second': [], 'mangohud_from_s': None, 'present_ms': [],
                 'presents': 0, 'updates_in_presents_span': None, 'updates_before_mangohud': None,
@@ -1322,7 +1305,6 @@ def present_counts(presents, launched, run_s, updates, vsync_hz=None):
     # before MangoHud's first present is the frame that present showed.
     first = max(bisect.bisect_left([stamp for stamp, _ in updates], start) - 1, 0)
     covered = len(updates) - first if updates else None
-    unshown = bool(vsync_hz) and first > 0 and exceeds(first, vsync_hz * (start - updates[0][0]))
     intervals = sorted((later - earlier) * 1000 for earlier, later in zip(presents, presents[1:]))
     return {
         'mangohud_fps': round(len(presents) / run_s, 1),
@@ -1335,10 +1317,22 @@ def present_counts(presents, launched, run_s, updates, vsync_hz=None):
         'presents_exceed_updates': None if covered is None else exceeds(len(presents), covered),
         # Frames the app moved on to and never presented: content that should
         # have moved on the screen and did not.
-        'updates_exceed_presents': None if covered is None else exceeds(covered, len(presents)) or unshown,
+        'updates_exceed_presents': None if covered is None else exceeds(covered, len(presents)),
         'interval_p50_ms': round(desktop.percentile(intervals, 0.50), 2),
         'interval_p99_ms': round(desktop.percentile(intervals, 0.99), 2),
     }
+
+
+def unshown_before_mangohud(leg):
+    """Whether the leg's updates before MangoHud's first row outnumber the
+    display's refreshes from its first update to that row. MangoHud's log
+    holds no present before that row, but a display paced at its refresh
+    shows at most one frame a refresh: the rest moved on to frames it never
+    showed."""
+    before = leg['updates_before_mangohud']
+    if not before or not leg['display_hz']:
+        return False
+    return exceeds(before, leg['display_hz'] * (leg['mangohud_from_s'] - leg['frame_ms'][0] / 1000))
 
 
 def format_disturbers(disturbers):
@@ -1639,8 +1633,7 @@ def main():
                      'display': mode, 'display_hz': report_refresh_hz(legs, xrandr), 'driver': driver_name(legs),
                      'update_reader': UPDATE_READER_VERSION,
                      'scale': args.scale, 'mangohud': mangohud_version(),
-                     'mangohud_config': {present: mangohud_config('LEG_FOLDER', present) for present in args.presents},
-                     **slow_rule()},
+                     'mangohud_config': {present: mangohud_config('LEG_FOLDER', present) for present in args.presents}},
         'display': {'name': args.display, 'mode': mode, 'outputs': found, 'scanout': scans_out(found)},
         'scenarios': scenarios,
         # The longest each app held the host lock, on all its screens.

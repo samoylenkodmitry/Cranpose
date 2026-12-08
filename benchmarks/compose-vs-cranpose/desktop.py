@@ -27,9 +27,8 @@ once more, with a picture of its window kept beside the results. Every leg
 is one launch measured from its start for `--run` seconds, the same span for
 every app, with nothing left out: the launch, the first frame and the first
 seconds count as the rest of the run does, and the frames of every second
-are kept. A leg whose app presented fewer than `SLOW_FPS` frames in each of
-`SLOW_SECONDS` seconds in a row since its first frame ends there, marked
-`stopped`. A disturbed leg stays in the run, marked, out of the medians.
+are kept. A slow app runs the whole span too. A disturbed leg stays in the
+run, marked, out of the medians.
 A page's leg keeps what the page said of itself as `page`
 (`BrowserServer.page_record`); a page that loses its GPU device after its
 first frame is measured as it drew.
@@ -83,7 +82,7 @@ from pathlib import Path
 import versions
 from app_size import artifact_bytes
 from browser import BrowserServer
-from timelines import SLOW_FPS, SLOW_SECONDS, STARTS, per_second, slow_rule
+from timelines import STARTS, per_second
 
 
 HERE = Path(__file__).resolve().parent
@@ -870,8 +869,7 @@ def measure(name, args, work, server, stage, label, earlier, profile, program=No
         usage = Usage(app.pid, server_pid, launched)
         out = stage / f'{label}-frames.json'
         try:
-            frames = framecount(app.pid, out, '--until', f'{launched + args.run:.3f}',
-                                '--slow-fps', str(SLOW_FPS), '--slow-seconds', str(SLOW_SECONDS), '--out', str(out))
+            frames = framecount(app.pid, out, '--until', f'{launched + args.run:.3f}', '--out', str(out))
         except RuntimeError as failure:
             # What the app was doing says why it showed nothing: still
             # starting, or ended, with its last words.
@@ -879,8 +877,7 @@ def measure(name, args, work, server, stage, label, earlier, profile, program=No
         after, ended = processes(), time.monotonic()
         taken = usage.stop()
         clocked, clock_samples = clocks.stop()
-        # A slow run ends where FrameCount stopped it.
-        run_s = frames['stopped'] - launched if 'stopped' in frames else args.run
+        run_s = args.run
         log = app.log.read_text(errors='replace')
         if 'PERF first_frame' not in log:
             raise RuntimeError(f'{name} logged no first frame within its {run_s:.0f} s run')
@@ -936,7 +933,6 @@ def frame_stats(name, frames, launched, run_s, drawn):
     captured = launched + run_s - frames['capture_start']
     return times, {
         'fps': round(len(times) / run_s, 1), 'frames': len(times), 'run_s': round(run_s, 3),
-        'stopped': 'stopped' in frames,
         'first_frame_s': round(times[first] - launched, 3),
         # The times a second the window server composited the display
         # while the window was counted, which `fps` counts only the ones
@@ -1269,8 +1265,7 @@ def run(args, apps, server, stage):
         'protocol': {'run_s': args.run, 'starts': list(STARTS), 'rounds': args.rounds,
                      'max_other_cores': args.max_others,
                      'max_idle_other_cores': getattr(args, 'max_idle', MAX_IDLE_OTHERS),
-                     'max_idle_wait_s': getattr(args, 'max_idle_wait', MAX_IDLE_WAIT_S),
-                     **slow_rule()},
+                     'max_idle_wait_s': getattr(args, 'max_idle_wait', MAX_IDLE_WAIT_S)},
         'scenarios': scenarios,
     }
 
