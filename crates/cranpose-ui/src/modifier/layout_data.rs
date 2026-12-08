@@ -1,4 +1,5 @@
 use std::{
+    any::Any,
     hash::{Hash, Hasher},
     rc::Rc,
 };
@@ -66,7 +67,8 @@ impl PartialEq for LayoutDataElement {
 impl Hash for LayoutDataElement {
     /// Equal data has the same type, so the type is a hash equal elements share.
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.data.as_any().type_id().hash(state);
+        let data: &dyn Any = &*self.data;
+        data.type_id().hash(state);
     }
 }
 
