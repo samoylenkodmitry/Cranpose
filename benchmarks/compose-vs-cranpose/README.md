@@ -588,7 +588,8 @@ release (`cranpose-release`, once a release draws the gauntlet) and main.
    It builds the Android and browser apps first. The Android runner downloads
    those artifacts while macm3 builds and measures the desktop apps. The Android release comparison reuses the Cranpose APK pair when available.
    The M3 Pro uses tier 16 for Gauntlet, tier 20 for Still Wall and tier 17 for Patchwork.
-   The desktop and Chrome measurements hold the host lock during capture. The build
+   The desktop and Chrome measurements hold the host lock for one app at a
+   time, on all its screens, and run in jobs of their own. The build
    cache reuses apps with matching sources and toolchains. A failed build
    retries its previous pin. The nightly proposes working updates in
    `perf/framework-versions`.
@@ -1060,7 +1061,10 @@ same span. Over the span both cover, a leg whose presents outnumber its
 updates by more than two frames and 1% is marked `presents_exceed_updates`,
 one whose updates outnumber its presents so is marked
 `updates_exceed_presents`, and the dashboard shows the mark with the rate of
-the updates beside MangoHud's. A page (Chrome, Electron, Tauri) gives each
+the updates beside MangoHud's. On a screen paced at the display's refresh,
+a leg whose updates before MangoHud's first row outnumber the refreshes in
+that span is marked `updates_exceed_presents` too, as a display shows at most
+one frame a refresh. A page (Chrome, Electron, Tauri) gives each
 frame to `window.__perfUpdate`; the script the harness's server adds to the
 page sends them once a second at the page's clock, which the harness puts on
 its own by the least gap between a report's arrival and its clock, and a

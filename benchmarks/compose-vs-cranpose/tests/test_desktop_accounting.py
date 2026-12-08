@@ -175,8 +175,10 @@ class DesktopRoundsTest(unittest.TestCase):
         self.assertEqual({leg['subject'] for leg in gauntlet['legs']}, {'egui', 'cranpose-release'})
         self.assertEqual({leg['subject'] for leg in wall['legs']}, {'egui'},
                          'a release that knows no wall would show another screen under its name')
-        self.assertEqual(self.screens, [('gauntlet', 16, Path('results/gauntlet'))] * 4
-                         + [('wall', 20, Path('results/wall'))] * 2)
+        self.assertEqual(self.screens, [('gauntlet', 16, Path('results/gauntlet'))] * 2
+                         + [('wall', 20, Path('results/wall'))] * 2
+                         + [('gauntlet', 16, Path('results/gauntlet'))] * 2,
+                         'each app draws every screen before the next app starts')
         self.assertTrue(wall['extras'].startswith('tier 20, '))
         self.assertEqual(set(gauntlet['app_bytes']), {'egui', 'cranpose-release'})
         self.assertEqual(set(wall['app_bytes']), {'egui'})
@@ -461,6 +463,50 @@ class DesktopRoundsTest(unittest.TestCase):
                     self.assertEqual(child.returncode, 0, output)
             self.assertFalse(seen_by_subject['during_egui'], 'shared CI overlapped egui')
             self.assertTrue(seen_by_subject['during_fyne'], 'shared CI did not pass between egui and fyne')
+
+    def test_ci_waits_for_an_app_on_all_its_screens_and_takes_the_host_lock_between_apps(self):
+        with tempfile.TemporaryDirectory(prefix='cranpose-desktop-lock-') as folder:
+            root = Path(folder)
+            entered = root / 'shared-entered'
+            env = host_lock_env(root)
+            children = []
+            seen = {}
+
+            def measure(name, args, work, page, stage, label, earlier, profile, program=None):
+                if name == 'egui' and args.scenario == 'gauntlet' and not children:
+                    child, queued = queue_on_host_lock('--shared', entered, env)
+                    children.append(child)
+                    self.assertTrue(queued, 'shared CI took the host lock during egui')
+                seen.setdefault((name, args.scenario), entered.exists())
+                return {'fps': 30.0, 'frames': 90, 'run_s': 3.0, 'first_frame_s': 0.4,
+                        'frame_ms': [400.0, 416.7, 433.3], 'fps_by_second': [15.0, 30.0, 30.0],
+                        'interval_p50_ms': 16.7, 'interval_p99_ms': 20.0, 'cpu_cores': 1.0,
+                        'server_cores': 0.2, 'other_cores': 0.4, 'cpu_ms_per_frame': 40.0}
+
+            args = SimpleNamespace(parity=False, output=root / 'results', rounds=1, max_others=1.5,
+                                   max_idle=desktop.MAX_IDLE_OTHERS, max_idle_wait=15.0, host_lock=True,
+                                   main=None, release=None, tier=16, run=3.0, browser=None,
+                                   screens=[('gauntlet', 16), ('wall', 20)])
+            try:
+                with patch.dict(os.environ, env, clear=True), \
+                        patch.object(desktop, 'measure', measure), \
+                        patch.object(desktop, 'clear_app_state', lambda _: None), \
+                        patch.object(desktop, 'app_bytes', return_value=2048), \
+                        patch.object(desktop, 'fresh_install', lambda name, stage, label: name), \
+                        patch.object(desktop, 'wait_for_program_checks', lambda stage: 0.0), \
+                        patch.object(desktop, 'idle_others', return_value=0.4), \
+                        patch.object(desktop, 'HOST_LOCK_YIELD_S', 0.5), \
+                        patch.object(desktop.subprocess, 'run', return_value=SimpleNamespace(stdout='Apple M3 Pro')):
+                    report = desktop.run(args, ['egui', 'fyne'], 'page', root / 'stage')
+            finally:
+                for child in children:
+                    output, _ = child.communicate(timeout=5)
+                    self.assertEqual(child.returncode, 0, output)
+            self.assertEqual(seen, {('egui', 'gauntlet'): False, ('egui', 'wall'): False,
+                                    ('fyne', 'gauntlet'): True, ('fyne', 'wall'): True},
+                             'CI passes between apps, not between the screens of one app')
+            self.assertEqual([{leg['subject'] for leg in screen['legs']} for screen in report['scenarios']],
+                             [{'egui', 'fyne'}] * 2)
 
     def test_every_frame_time_from_the_launch_is_kept_in_the_run(self):
         _, scenario = self.rounds([24.0, 26.0])

@@ -12,7 +12,7 @@ use rune::{
     Color, Cx, El, Image, ImageCache, Shape, Span, Tx, Waker, col, el, memo, rich, row, text,
 };
 
-use super::{rgb, roboto};
+use super::{drawn_frames::DrawnFrames, rgb, roboto};
 
 const INK: [u8; 3] = [0x11, 0x18, 0x27];
 const BODY: [u8; 3] = [0x37, 0x41, 0x51];
@@ -36,6 +36,7 @@ fn palette(index: usize) -> [u8; 3] {
 
 /// What the screen reads, which each frame advances.
 pub(crate) struct App {
+    drawn: DrawnFrames,
     frame: u32,
     frozen: bool,
     /// Where the list starts.
@@ -51,6 +52,7 @@ impl App {
     pub(crate) fn new() -> Self {
         let s = desktop_gauntlet().tier.scale;
         Self {
+            drawn: DrawnFrames::default(),
             frame: 0,
             frozen: false,
             anchor: ListAnchor {
@@ -94,6 +96,11 @@ impl App {
 /// Advances the frame unless frozen.
 pub(crate) fn poll(app: &mut App, _seconds: f64, tx: &mut Tx) -> bool {
     if app.frozen {
+        return false;
+    }
+    if !app.drawn.next() {
+        // Rune drew no frame since the screen last moved on: poll again soon.
+        tx.wake_after(std::time::Duration::from_millis(1));
         return false;
     }
     app.frame += 1;

@@ -1007,8 +1007,8 @@ def main():
     parser.add_argument('--max-idle-wait', dest='max_idle_wait', type=float, default=MAX_IDLE_WAIT_S,
                         help='maximum seconds to wait for host idle load to drop to --max-idle-others')
     parser.add_argument('--host-lock', action=argparse.BooleanOptionalAction, default=True,
-                        help='take the exclusive host capacity lock around each subject and release it between '
-                             'subjects so builds and measurements do not overlap')
+                        help='take the exclusive host capacity lock around each subject on all its screens and '
+                             'release it between subjects so builds and measurements do not overlap')
     parser.add_argument('--parity', action='store_true')
     parser.add_argument('--freeze', type=int, default=120)
     parser.add_argument('--shift', type=int, default=8)
@@ -1090,7 +1090,8 @@ HOST_FLOCK = _load_host_flock()
 @contextlib.contextmanager
 def host_lock(enabled):
     """Takes the shared/exclusive host capacity lock exclusively while measuring
-    one subject, releasing it between subjects so CI jobs pass (#2417)."""
+    one subject on all its screens, releasing it between subjects so CI jobs
+    pass (#2417)."""
     if not enabled:
         yield
         return
@@ -1249,7 +1250,7 @@ def run(args, apps, server, stage):
             warm_chrome(args, server, stage)
     width, height = DESKTOP_WINDOW
     window = f'{width} x {height} {"browser " if args.browser else ""}window'
-    scenarios = [measure_screen(screen_args(args, screen), apps, server, stage, window) for screen in args.screens]
+    scenarios = measure_screens([screen_args(args, screen) for screen in args.screens], apps, server, stage, window)
     sizes = {name: app_bytes(name, args.browser) for name in apps}
     for scenario in scenarios:
         scenario['app_bytes'] = {name: size for name, size in sizes.items() if shows(name, scenario['scenario'])}
@@ -1299,59 +1300,81 @@ def shows(name, scenario):
     return scenario in known
 
 
-def measure_screen(args, apps, server, stage, window):
-    """The rounds of every app that draws the screen `args` names: the run's
-    entry for that screen."""
-    skipped = [name for name in apps if not shows(name, args.scenario)]
-    if skipped:
-        print(f'{args.scenario}: not drawn by {", ".join(skipped)}', flush=True)
-    apps = [name for name in apps if name not in skipped]
-    legs, failures = [], []
-    use_lock = getattr(args, 'host_lock', False)
-    max_idle = getattr(args, 'max_idle', MAX_IDLE_OTHERS)
-    max_idle_wait = getattr(args, 'max_idle_wait', MAX_IDLE_WAIT_S)
-    for round_index in range(args.rounds):
+def measure_screens(screens, apps, server, stage, window):
+    """Every app's rounds on every screen, `screens` holding each screen's
+    arguments: one app at a time under the host lock, on all the screens it
+    draws, so CI jobs on the host take the lock between apps and a run waits
+    for them once an app, not once a screen. The run's entry for each
+    screen."""
+    first = screens[0]
+    for args in screens:
+        skipped = [name for name in apps if not shows(name, args.scenario)]
+        if skipped:
+            print(f'{args.scenario}: not drawn by {", ".join(skipped)}', flush=True)
+    found = [(args, {'legs': [], 'failures': []}) for args in screens]
+    max_idle = getattr(first, 'max_idle', MAX_IDLE_OTHERS)
+    max_idle_wait = getattr(first, 'max_idle_wait', MAX_IDLE_WAIT_S)
+    for round_index in range(first.rounds):
         for name in apps:
-            with host_lock(use_lock):
+            with host_lock(getattr(first, 'host_lock', False)):
                 idle, idle_waited = quiet_idle(max_idle, max_idle_wait)
                 print(f'round {round_index + 1} {name}: the machine idles at {idle:.2f} cores', flush=True)
-                # Chrome's profile of the round: made by the first start, kept
-                # for the second.
-                profile = stage / f'chrome-profile-{name}-{round_index + 1}'
-                # The program the first start installs, which the second runs.
-                install = []
-                for start in STARTS:
-                    earlier = [leg['fps'] for leg in legs
-                               if leg['subject'] == name and leg['start'] == start and not leg['disturbed']]
-                    label = f'{name}-{round_index + 1}-{start}'
-                    measured = undisturbed_leg(name, args, server, stage, label, earlier, failures, profile, start,
-                                               idle, install, idle_waited, round_index=round_index)
-                    if not measured:
-                        # No second start without a first one.
-                        break
-                    legs += [{'subject': name, 'round': round_index, 'start': start, **leg} for leg in measured]
-                    idle = measured[-1]['idle_other_cores']
-                    idle_waited = measured[-1]['idle_waited_s']
-                    kept = [leg for leg in measured if not leg['disturbed']]
-                    if kept and disagrees(kept[-1]['fps'], earlier):
-                        print(f'{name}: {kept[-1]["fps"]} fps disagrees with its earlier legs; measuring once more',
-                              flush=True)
-                        prior_attempts = max(
-                            (entry['attempt'] for entry in (
-                                *measured,
-                                *(f for f in failures
-                                  if f['subject'] == name and f['start'] == start and f.get('round') == round_index),
-                            )),
-                            default=0,
-                        )
-                        again = undisturbed_leg(name, args, server, stage, f'{label}-again', earlier, failures,
-                                                profile, start, idle, install, idle_waited,
-                                                round_index=round_index, attempt_offset=prior_attempts)
-                        legs += [{'subject': name, 'round': round_index, 'start': start, **leg} for leg in again]
+                for args, screen in found:
+                    if shows(name, args.scenario):
+                        idle, idle_waited = measure_starts(name, args, server, stage, round_index, idle,
+                                                           idle_waited, screen)
+    return [screen_entry(args, apps, screen, window) for args, screen in found]
+
+
+def measure_starts(name, args, server, stage, round_index, idle, idle_waited, screen):
+    """One round of the app `name` on the screen `args` names: its first
+    start, then its second, into `screen`'s legs and failures. The host's
+    idle load and wait the last leg read."""
+    legs, failures = screen['legs'], screen['failures']
+    # Chrome's profile of the round: made by the first start, kept for the
+    # second.
+    profile = stage / f'chrome-profile-{name}-{round_index + 1}'
+    # The program the first start installs, which the second runs.
+    install = []
+    for start in STARTS:
+        earlier = [leg['fps'] for leg in legs
+                   if leg['subject'] == name and leg['start'] == start and not leg['disturbed']]
+        label = f'{name}-{round_index + 1}-{start}'
+        measured = undisturbed_leg(name, args, server, stage, label, earlier, failures, profile, start,
+                                   idle, install, idle_waited, round_index=round_index)
+        if not measured:
+            # No second start without a first one.
+            break
+        legs += [{'subject': name, 'round': round_index, 'start': start, **leg} for leg in measured]
+        idle = measured[-1]['idle_other_cores']
+        idle_waited = measured[-1]['idle_waited_s']
+        kept = [leg for leg in measured if not leg['disturbed']]
+        if kept and disagrees(kept[-1]['fps'], earlier):
+            print(f'{name}: {kept[-1]["fps"]} fps disagrees with its earlier legs; measuring once more', flush=True)
+            prior_attempts = max(
+                (entry['attempt'] for entry in (
+                    *measured,
+                    *(f for f in failures
+                      if f['subject'] == name and f['start'] == start and f.get('round') == round_index),
+                )),
+                default=0,
+            )
+            again = undisturbed_leg(name, args, server, stage, f'{label}-again', earlier, failures,
+                                    profile, start, idle, install, idle_waited,
+                                    round_index=round_index, attempt_offset=prior_attempts)
+            legs += [{'subject': name, 'round': round_index, 'start': start, **leg} for leg in again]
+    return idle, idle_waited
+
+
+def screen_entry(args, apps, screen, window):
+    """The run's entry for the screen `args` names: the legs and failures of
+    the apps that draw it, and each start's medians."""
+    shown = [name for name in apps if shows(name, args.scenario)]
+    legs, failures = screen['legs'], screen['failures']
     return {'scenario': args.scenario, 'extras': f'tier {args.tier}, {window}', 'legs': legs, 'failures': failures,
-            'unimplemented': skipped,
-            'starts': {start: {'summary': summarize(legs, apps, start),
-                               'attempts': retried_attempts(legs, apps, start, failures),
+            'unimplemented': [name for name in apps if name not in shown],
+            'starts': {start: {'summary': summarize(legs, shown, start),
+                               'attempts': retried_attempts(legs, shown, start, failures),
                                'verdicts': {}} for start in STARTS}}
 
 

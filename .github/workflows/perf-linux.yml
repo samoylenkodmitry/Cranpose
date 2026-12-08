@@ -58,11 +58,13 @@ jobs:
     # Only samarch-1's two GPU runners carry `samarch1`; the overflow runner
     # on samarch, which takes `cranpose-linux` jobs, has no GPU.
     runs-on: [self-hosted, Linux, samarch1]
-    # The apps hold the host lock about 15 minutes in all, one app at a time;
+    # The apps hold the host lock about 35 minutes in all, one app at a time;
     # between apps the job waits for the CI steps, builds and board measures
     # that took the lock, which on 2026-11-28 came to 43 minutes in 55 and to
-    # 103 in 117.
-    timeout-minutes: 120
+    # 103 in 117, and on 2026-12-07 to 51 in 86. With its build, the job ran
+    # past 120 minutes on 2026-12-06 and 07, when the limit ended the measure
+    # and nothing was published.
+    timeout-minutes: 180
     # One measure at a time on the one display.
     concurrency:
       group: perf-linux

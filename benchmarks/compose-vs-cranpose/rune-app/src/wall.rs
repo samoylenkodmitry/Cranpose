@@ -5,9 +5,10 @@
 use perf_data::*;
 use rune::{Color, Cx, El, Live, LiveText, Tx, col, el, row, text};
 
-use super::{rgb, roboto};
+use super::{drawn_frames::DrawnFrames, rgb, roboto};
 
 pub(crate) struct Wall {
+    drawn: DrawnFrames,
     frame: FrameIndex,
     clock: LiveText,
     cursor: Live<[f32; 2]>,
@@ -22,6 +23,7 @@ impl Wall {
         let (columns, rows) =
             wall_grid(tier, width as f32, height as f32 - 56.0 - WALL_CLOCK_HEIGHT);
         Self {
+            drawn: DrawnFrames::default(),
             frame: FrameIndex::new(perf_data::launch().freeze),
             clock: LiveText::new(wall_clock(0)),
             cursor: Live::new([0.0; 2]),
@@ -33,6 +35,11 @@ impl Wall {
 
 /// Moves the clock and the cursor to the next frame.
 pub(crate) fn poll(wall: &mut Wall, _seconds: f64, tx: &mut Tx) -> bool {
+    if !wall.drawn.next() {
+        // Rune drew no frame since the screen last moved on: poll again soon.
+        tx.wake_after(std::time::Duration::from_millis(1));
+        return false;
+    }
     let before = wall.frame.get();
     wall.frame.advance();
     let frame = wall.frame.get();

@@ -41,7 +41,9 @@ its last frame. `fps` and
 the span both cover, a leg whose presents outnumber its updates is marked
 `presents_exceed_updates`: it presented pictures that held no new frame; one
 whose updates outnumber its presents is marked `updates_exceed_presents`:
-it moved on to frames it never showed. A leg whose window the window manager
+it moved on to frames it never showed. On a screen paced at the display's
+refresh, so is one whose updates before MangoHud's first row outnumber the
+refreshes in that span. A leg whose window the window manager
 left at another size than 1280 x 820 is marked `window_mismatch`. A start of
 an app whose legs MangoHud logged no present of names what MangoHud did in
 its processes (`no_presents`), and an app that did not build stays a subject
@@ -1250,11 +1252,12 @@ def measure(name, args, server, stage, label, home):
     if server and name in PAGE_APPS:
         # What the page said of itself, its frame requests among it.
         leg['page'] = server.page_record(since, launched, ended)
-    leg.update(update_counts(updates, launched, run_s))
-    leg.update(present_counts(presents, launched, run_s, updates))
-    leg.update(clock_readings(rows, created.at, launched, run_s, cpu_drawn=is_cpu_drawn))
     xrandr = getattr(args, 'xrandr', None)
     leg_refresh_hz = current_refresh_hz(xrandr, geom) if xrandr is not None else getattr(args, 'refresh_hz', None)
+    leg.update(update_counts(updates, launched, run_s))
+    leg.update(present_counts(presents, launched, run_s, updates,
+                              leg_refresh_hz if getattr(args, 'present', None) == 'vsync' else None))
+    leg.update(clock_readings(rows, created.at, launched, run_s, cpu_drawn=is_cpu_drawn))
     leg['display_hz'] = leg_refresh_hz
     leg['present_mode'] = present_mode_for(
         app.lines, hooks, system, leg['mangohud_fps_by_second'], leg['interval_p50_ms'], leg_refresh_hz, is_cpu_drawn,
@@ -1302,10 +1305,13 @@ def update_counts(updates, launched, run_s):
     }
 
 
-def present_counts(presents, launched, run_s, updates):
+def present_counts(presents, launched, run_s, updates, vsync_hz=None):
     """What MangoHud's presents say of the leg over the same span from the
     launch as the updates, and how the two compare over the span both cover:
-    from MangoHud's first row to the end."""
+    from MangoHud's first row to the end. Before that row MangoHud's log holds
+    no present, but on a screen paced at the display's refresh (`vsync_hz`)
+    the display shows at most one frame a refresh: updates past that there
+    moved on to frames it never showed too."""
     if not presents:
         return {'mangohud_fps': None, 'mangohud_fps_by_second': [], 'mangohud_from_s': None, 'present_ms': [],
                 'presents': 0, 'updates_in_presents_span': None, 'updates_before_mangohud': None,
@@ -1316,6 +1322,7 @@ def present_counts(presents, launched, run_s, updates):
     # before MangoHud's first present is the frame that present showed.
     first = max(bisect.bisect_left([stamp for stamp, _ in updates], start) - 1, 0)
     covered = len(updates) - first if updates else None
+    unshown = bool(vsync_hz) and first > 0 and exceeds(first, vsync_hz * (start - updates[0][0]))
     intervals = sorted((later - earlier) * 1000 for earlier, later in zip(presents, presents[1:]))
     return {
         'mangohud_fps': round(len(presents) / run_s, 1),
@@ -1328,7 +1335,7 @@ def present_counts(presents, launched, run_s, updates):
         'presents_exceed_updates': None if covered is None else exceeds(len(presents), covered),
         # Frames the app moved on to and never presented: content that should
         # have moved on the screen and did not.
-        'updates_exceed_presents': None if covered is None else exceeds(covered, len(presents)),
+        'updates_exceed_presents': None if covered is None else exceeds(covered, len(presents)) or unshown,
         'interval_p50_ms': round(desktop.percentile(intervals, 0.50), 2),
         'interval_p99_ms': round(desktop.percentile(intervals, 0.99), 2),
     }
