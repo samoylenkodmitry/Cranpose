@@ -283,9 +283,15 @@ jobs:
           cargo install wasm-pack --version 0.15.0 --locked
           wasm-opt --version || echo "no system binaryen; wasm-pack supplies its own"
 
+      # The checks read nothing the web build makes and build into a target
+      # of their own, so they run beside it: `web checks` waits for this job.
       - name: Build web demo, wasm clippy and the Emscripten checks beside it
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        run: just wasm-build
+        run: |
+          scripts/ci/side_by_side.sh -- \
+            just clippy-wasm -- \
+            just test-emscripten -- \
+            just web
 
       - name: Check the web demo's wasm size
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
