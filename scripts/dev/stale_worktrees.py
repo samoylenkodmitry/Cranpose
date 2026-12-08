@@ -30,9 +30,12 @@ A new worktree's seeded target keeps the file times of the target it copies,
 so the checkout's own use decides. Registrations of vanished worktrees stay.
 
 Skipped: repositories and worktrees inside a GitHub Actions `_work` directory,
-whose workflows own them, and the worktree this runs from. One sweep runs at a
-time on a host. Without --apply it only reports. It always exits 0, so a sweep
-never fails the command it runs in.
+whose workflows own them, and the worktree this runs from. The walk never
+lists the home folders whose listing waits on a macOS privacy prompt
+(Desktop, Documents, Downloads, Movies, Music, Pictures, Public) and never
+crosses a mount point below a root, as a network volume can hang a listing
+as long. One sweep runs at a time on a host. Without --apply it only
+reports. It always exits 0, so a sweep never fails the command it runs in.
 """
 import argparse
 import fcntl
@@ -43,6 +46,8 @@ import sys
 import time
 
 SKIPPED_DIRS = {"target", "build", "node_modules", "Library"}
+# The home folders whose listing waits on a macOS privacy consent prompt.
+PRIVATE_HOME_DIRS = {"Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Public"}
 HERE = os.path.dirname(os.path.abspath(__file__))
 DONE = os.path.join(HERE, "worktree_done.sh")
 GC = os.path.join(HERE, "target_gc.sh")
@@ -75,6 +80,7 @@ def in_actions_work(path):
 
 def repositories(root, owner, depth=3):
     found = set()
+    home = os.path.realpath(os.path.expanduser("~"))
     stack = [(os.path.realpath(os.path.expanduser(root)), 0)]
     while stack:
         path, level = stack.pop()
@@ -92,7 +98,9 @@ def repositories(root, owner, depth=3):
             continue
         for name in names:
             child = os.path.join(path, name)
-            if name.startswith(".") or name in SKIPPED_DIRS or os.path.islink(child):
+            if (name.startswith(".") or name in SKIPPED_DIRS
+                    or (path == home and name in PRIVATE_HOME_DIRS)
+                    or os.path.islink(child) or os.path.ismount(child)):
                 continue
             if os.path.isdir(child):
                 stack.append((child, level + 1))

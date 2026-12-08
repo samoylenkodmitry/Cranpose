@@ -155,6 +155,25 @@ check "a fresh worktree keeps its seeded target" "$(present "$fresh/target")" "p
 check "a clone fetched into keeps its build output" "$(present "$fetched/target")" "present"
 check "a clone with an edited file keeps its build output" "$(present "$touched/target")" "present"
 
+# The walk of the home never lists a home folder whose listing waits on a
+# macOS privacy prompt; a folder of that name deeper down it lists.
+private="$HOME/Documents/private"
+new_repo "$private"
+private_tree="$(new_worktree "$private" private-tree)"
+git -C "$private_tree" push -q origin private-tree
+beside="$HOME/beside"
+new_repo "$beside"
+beside_tree="$(new_worktree "$beside" beside-tree)"
+git -C "$beside_tree" push -q origin beside-tree
+deeper="$HOME/work/Documents/deeper"
+new_repo "$deeper"
+deeper_tree="$(new_worktree "$deeper" deeper-tree)"
+git -C "$deeper_tree" push -q origin deeper-tree
+python3 "$SWEEP" --apply --owner "$owner" --root "$HOME" --salvage-dir "$salvage" >/dev/null
+check "a repository in the home's Documents is never walked into" "$(present "$private_tree")" "present"
+check "a repository beside it is swept" "$(present "$beside_tree")" "gone"
+check "a Documents folder below the home level is walked" "$(present "$deeper_tree")" "gone"
+
 lock="$XDG_CACHE_HOME/cranpose/stale-worktrees.lock"
 waiting="$(new_worktree "$repo" waiting)"
 python3 -c 'import fcntl, sys, time; f = open(sys.argv[1], "w"); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(5)' "$lock" &
