@@ -178,13 +178,16 @@ def scratch_repo(root):
 SIGNING = '[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n'
 
 
-def publish_run(root, repo, environment=None):
+def publish_run(root, repo, environment=None, mode=None):
+    """Runs publish.py in `repo` in `mode`, by default publishing the run
+    of `run.json`."""
     if environment is None:
         machine = root / 'machine-gitconfig'
         machine.write_text(SIGNING)
         environment = {**ENV, 'GIT_CONFIG_GLOBAL': str(machine)}
     return subprocess.run(
-        ['python3', 'scripts/perf/publish.py', '--run', str(root / 'run.json'), '--tree', str(root / 'tree')],
+        ['python3', 'scripts/perf/publish.py', *(mode or ['--run', str(root / 'run.json')]),
+         '--tree', str(root / 'tree')],
         cwd=repo, capture_output=True, text=True, env=environment)
 
 
@@ -490,6 +493,92 @@ class PublishPushTest(unittest.TestCase):
             {'cranpose': 'Vulkan FIFO', 'vizia': 'GL swap interval 1'},
         )
         self.assertNotIn('present_mode', entry['scenarios']['wall']['starts']['second'])
+
+
+def measured(kind, device, started_at):
+    """The index entry of a run of `kind` on `device`, named as publish.py
+    names its file."""
+    file = f"runs/{started_at[:10]}-{kind}-abc123def-{device.replace(' ', '-')}.json"
+    return {'file': file, 'kind': kind, 'started_at': started_at, 'device': device}
+
+
+def seed_data(root, origin, entries):
+    """Adds `entries` to the data branch's index, with a file for each."""
+    seed = root / 'seed'
+    git('clone', '-q', '-b', 'perf-data', str(origin), str(seed), cwd=root)
+    index = json.loads((seed / 'index.json').read_text())
+    for entry in entries:
+        (seed / entry['file']).parent.mkdir(parents=True, exist_ok=True)
+        (seed / entry['file']).write_text('{}\n')
+    index['runs'] = sorted(index['runs'] + entries, key=lambda entry: entry['started_at'])
+    (seed / 'index.json').write_text(json.dumps(index))
+    git('add', '-A', cwd=seed)
+    git('commit', '-q', '-m', 'seed', cwd=seed)
+    git('push', '-q', 'origin', 'perf-data', cwd=seed)
+
+
+def data_files(origin):
+    """The files of the data branch's index, and the run files on the branch."""
+    index = [entry['file'] for entry in json.loads(git('show', 'perf-data:index.json', cwd=origin))['runs']]
+    return index, sorted(git('-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', 'perf-data', 'runs', cwd=origin).splitlines())
+
+
+MAC_157_OLD = measured('browser', 'Apple M3 Pro · Chrome 157', '2026-10-01T02:00:00+00:00')
+MAC_157 = measured('browser', 'Apple M3 Pro · Chrome 157', '2026-10-02T02:00:00+00:00')
+PHONE_157 = measured('browser', 'EVR-AL00 · Chrome 157', '2026-10-02T03:00:00+00:00')
+MAC_DESKTOP = measured('frameworks', 'Apple M3 Pro', '2026-10-02T04:00:00+00:00')
+MAC_158 = measured('browser', 'Apple M3 Pro · Chrome 158', '2026-10-03T02:00:00+00:00')
+LINUX = measured('frameworks', '12th Gen Intel Core i5-12400 · Intel(R) UHD Graphics 730 (ADL-S GT1) · Linux',
+                 '2026-10-03T03:00:00+00:00')
+
+
+class SupersededBrowserTest(unittest.TestCase):
+    def test_a_browser_update_drops_that_machines_older_version_runs_and_nothing_else(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            origin, repo = scratch_repo(root)
+            seed_data(root, origin, [MAC_157_OLD, MAC_157, PHONE_157, MAC_DESKTOP, MAC_158, LINUX])
+            browser = {**run(), 'kind': 'browser', 'release': None,
+                       'device': {'ro.product.model': 'Apple M3 Pro · Chrome 158'}}
+            (root / 'run.json').write_text(json.dumps(browser))
+            published = publish_run(root, repo)
+            self.assertEqual(published.returncode, 0, published.stderr)
+            new = 'runs/2026-10-05-browser-abc123def-Apple-M3-Pro-·-Chrome-158.json'
+            kept = [PHONE_157['file'], MAC_DESKTOP['file'], MAC_158['file'], LINUX['file']]
+            index, files = data_files(origin)
+            self.assertEqual(index, [*kept, 'runs/earlier.json', new])
+            self.assertEqual(files, sorted([*kept, new]), 'the dropped runs leave the branch with their entries')
+            self.assertIn('dropped 2 runs of superseded browsers: Apple M3 Pro · Chrome 157',
+                          git('log', '-1', '--format=%s', 'perf-data', cwd=origin))
+
+    def test_a_browser_put_back_to_an_older_version_drops_the_newer_versions_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            origin, repo = scratch_repo(root)
+            seed_data(root, origin, [MAC_158])
+            browser = {**run(), 'kind': 'browser', 'release': None, 'started_at': '2026-10-05T02:00:00+00:00',
+                       'device': {'ro.product.model': 'Apple M3 Pro · Chrome 157'}}
+            (root / 'run.json').write_text(json.dumps(browser))
+            published = publish_run(root, repo)
+            self.assertEqual(published.returncode, 0, published.stderr)
+            self.assertEqual(data_files(origin)[0],
+                             ['runs/earlier.json', 'runs/2026-10-05-browser-abc123def-Apple-M3-Pro-·-Chrome-157.json'],
+                             "the dashboard shows the machine's latest run, so the newer version's runs go")
+
+    def test_prune_drops_the_superseded_runs_once_without_a_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            origin, repo = scratch_repo(root)
+            seed_data(root, origin, [MAC_157_OLD, MAC_157, PHONE_157, MAC_DESKTOP, MAC_158, LINUX])
+            pruned = publish_run(root, repo, mode=['--prune'])
+            self.assertEqual(pruned.returncode, 0, pruned.stderr)
+            kept = [PHONE_157['file'], MAC_DESKTOP['file'], MAC_158['file'], LINUX['file']]
+            self.assertEqual(data_files(origin), ([*kept, 'runs/earlier.json'], sorted(kept)))
+            head = git('rev-parse', 'perf-data', cwd=origin)
+            again = publish_run(root, repo, mode=['--prune'])
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertIn('no superseded browser run', again.stdout)
+            self.assertEqual(git('rev-parse', 'perf-data', cwd=origin), head, 'nothing left to drop, nothing pushed')
 
 
 if __name__ == '__main__':

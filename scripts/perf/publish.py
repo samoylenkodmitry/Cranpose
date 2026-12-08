@@ -6,7 +6,12 @@ each scenario's medians and verdicts for each start (an app's first start
 after its install, and its second), so the dashboard draws its trends from
 the index and opens a run's file only for its legs. A run that was skipped
 publishes nothing; a run that measured no launch publishes nothing and fails.
+A browser run's device names its browser's version. Each publish drops the
+browser runs of any other version than the latest run of the same browser on
+the same machine measured, so a browser update leaves no older results behind.
 Usage: publish.py --run RUN_JSON [--tree DIR] [--no-push]
+       publish.py --prune [--tree DIR] [--no-push]  drops those browser runs
+                                                  without adding a run
        publish.py --published KIND DEVICE COMMIT   exits 0 when such a run is in
                                                   the index, 1 when not
 """
@@ -14,6 +19,7 @@ Usage: publish.py --run RUN_JSON [--tree DIR] [--no-push]
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -25,6 +31,11 @@ SUMMARY_METRICS = ['fps', 'shown_fps', 'frame_period_ms', 'mangohud_fps', 'prese
                    'updates_exceed_presents_legs',
                    'first_frame_s', 'cpu_ms_per_frame', 'gpu_ms_per_frame', 'cpu_cores', 'desired_to_present_p50_ms',
                    'janky_pct', 'ram_mb', 'gpu_ram_mb', 'cpu_mhz', 'gpu_mhz']
+
+
+# A browser run's device: the machine, the browser and its major version, as
+# `Apple M3 Pro · Chrome 158` names them.
+BROWSER_DEVICE = re.compile(r'(?P<machine>.+) · (?P<browser>\S+) (?P<version>\d+)')
 
 
 # Attempts at a push GitHub refuses, and the seconds between them, times the
@@ -236,6 +247,7 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--run', type=Path)
     parser.add_argument('--published', nargs=3, metavar=('KIND', 'DEVICE', 'COMMIT'))
+    parser.add_argument('--prune', action='store_true')
     parser.add_argument('--tree', type=Path, default=Path.home() / 'perf-nightly' / 'data-tree')
     parser.add_argument('--no-push', action='store_true')
     args = parser.parse_args()
@@ -245,8 +257,11 @@ def main():
                     for run in published_runs())
         print(f'{kind} on {device} at {commit[:9]}:', 'published' if found else 'not published')
         raise SystemExit(0 if found else 1)
+    if args.prune:
+        print(publish(args.tree, stage_pruning, args.no_push) or 'no superseded browser run')
+        return
     if not args.run:
-        parser.error('--run or --published is required')
+        parser.error('--run, --prune or --published is required')
     run = json.loads(args.run.read_text())
     if run.get('skipped'):
         print('nothing to publish:', run['skipped'])
@@ -262,23 +277,36 @@ def main():
     stamp = run['started_at'][:10]
     device = run['device']['ro.product.model'].replace(' ', '-')
     file = f"runs/{stamp}-{run['kind']}-{(run.get('main') or 'manual')[:9]}-{device}.json"
-    # A refused push commits again on the branch's latest commit and tries
-    # once more.
     logs = raw_logs(run, file, args.run.parent)
+    publish(args.tree, lambda tree: stage_run(tree, run, file, stamp, device, logs), args.no_push)
+    print('published', file)
+
+
+def publish(tree_path, stage, no_push):
+    """Lets `stage` change a data tree at the branch's latest commit, commits
+    what it staged under the message it returns and pushes the commit. A
+    `stage` that returns no message changes nothing. A refused push stages
+    again on the branch's latest commit and tries once more. Returns the
+    message."""
     for attempt in range(1, PUSH_ATTEMPTS + 1):
-        tree = data_tree(args.tree)
-        commit_run(tree, run, file, stamp, device, logs)
-        if args.no_push:
-            break
+        tree = data_tree(tree_path)
+        message = stage(tree)
+        if not message:
+            return None
+        # Unsigned: a Mac that signs the user's commits has no one to answer
+        # its pinentry at night (macm3, 2026-10-08), and the data holds no
+        # user's work.
+        git('-c', 'commit.gpgsign=false', 'commit', '-q', '-m', message, cwd=tree)
+        if no_push:
+            return message
         try:
             git('push', '-q', 'origin', f'HEAD:{DATA_BRANCH}', cwd=tree)
-            break
+            return message
         except RuntimeError as refused:
             if attempt == PUSH_ATTEMPTS:
                 raise
             print(f'{refused}; trying again', flush=True)
             time.sleep(PUSH_DELAY_S * attempt)
-    print('published', file)
 
 
 def raw_logs(run, file, source):
@@ -296,9 +324,10 @@ def raw_logs(run, file, source):
     return logs
 
 
-def commit_run(tree, run, file, stamp, device, logs):
+def stage_run(tree, run, file, stamp, device, logs):
     """Adds `run` as `file`, the raw `logs` of its legs, and the run to the
-    index, and commits them."""
+    index, drops the browser runs it supersedes, and returns the commit's
+    message."""
     for found, kept in logs:
         (tree / kept).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(found, tree / kept)
@@ -309,15 +338,60 @@ def commit_run(tree, run, file, stamp, device, logs):
     index['runs'] = [entry for entry in index['runs'] if entry['file'] != file]
     index['runs'].append(index_entry(run, file))
     index['runs'].sort(key=lambda entry: entry['started_at'])
-    (tree / 'index.json').write_text(json.dumps(index, indent=1) + '\n')
+    dropped = drop_superseded_browser_runs(tree, index)
+    write_index(tree, index)
     git('add', 'index.json', file, *(kept for _, kept in logs), cwd=tree)
     if run.get('release'):
         what = f"{run['release']} against main {(run.get('main') or '')[:9]}"
     else:
         what = ', '.join(subject['name'] for subject in run['subjects'])
-    # Unsigned: a Mac that signs the user's commits has no one to answer its
-    # pinentry at night (macm3, 2026-10-08), and the data holds no user's work.
-    git('-c', 'commit.gpgsign=false', 'commit', '-q', '-m', f"{run['kind']} {stamp}: {what} on {device}", cwd=tree)
+    return f"{run['kind']} {stamp}: {what} on {device}" + (f'; {dropped}' if dropped else '')
+
+
+def stage_pruning(tree):
+    """Drops the superseded browser runs; returns the commit's message, or
+    None when there is none."""
+    index = json.loads((tree / 'index.json').read_text())
+    dropped = drop_superseded_browser_runs(tree, index)
+    if dropped:
+        write_index(tree, index)
+        git('add', 'index.json', cwd=tree)
+    return dropped
+
+
+def write_index(tree, index):
+    (tree / 'index.json').write_text(json.dumps(index, indent=1) + '\n')
+
+
+def browser_of(entry):
+    """The machine, the browser and its major version of a browser run's
+    index entry; None for any other run."""
+    found = BROWSER_DEVICE.fullmatch(entry['device']) if entry.get('kind') == 'browser' else None
+    return (found['machine'], found['browser'], int(found['version'])) if found else None
+
+
+def superseded_browser_runs(runs):
+    """The browser runs of another version than the latest run of the same
+    browser on the same machine measured. An update supersedes the older
+    version's runs, and a browser put back to an older version supersedes
+    the newer one's, as the dashboard shows only each machine's latest run."""
+    measured = sorted(((entry, found) for entry in runs if (found := browser_of(entry))),
+                      key=lambda pair: pair[0]['started_at'])
+    latest = {(machine, browser): version for _, (machine, browser, version) in measured}
+    return [entry for entry, (machine, browser, version) in measured if version != latest[(machine, browser)]]
+
+
+def drop_superseded_browser_runs(tree, index):
+    """Takes the superseded browser runs out of `index` and their files out
+    of `tree`; says what it dropped, or None."""
+    dropped = superseded_browser_runs(index['runs'])
+    if not dropped:
+        return None
+    files = {entry['file'] for entry in dropped}
+    index['runs'] = [entry for entry in index['runs'] if entry['file'] not in files]
+    git('--literal-pathspecs', 'rm', '-q', '--ignore-unmatch', *sorted(files), cwd=tree)
+    devices = sorted({entry['device'] for entry in dropped})
+    return f"dropped {len(dropped)} runs of superseded browsers: {', '.join(devices)}"
 
 
 if __name__ == '__main__':
