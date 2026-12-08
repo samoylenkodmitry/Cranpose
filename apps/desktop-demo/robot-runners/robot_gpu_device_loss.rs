@@ -58,7 +58,10 @@ impl DeviceTracker {
 }
 
 fn red_box_shows(robot: &Robot) -> bool {
-    let _ = robot.wait_for_idle();
+    if let Err(error) = robot.wait_for_idle() {
+        eprintln!("FAIL: wait_for_idle failed before screenshot: {error}");
+        return false;
+    }
     robot.screenshot().is_ok_and(|shot| {
         robot_pixels::color_close(robot_pixels::pixel_at_logical(&shot, 50.0, 30.0), RED, 8)
     })
@@ -419,13 +422,31 @@ fn drive_initial_loss_robot(robot: Robot) {
             "initial device loss before first surface configure did not replace device",
         );
     }
+    if let Err(error) = robot.wait_for_present_frame() {
+        robot_exit::fail(
+            &robot,
+            &format!("primary window did not present recovered initial frame: {error}"),
+        );
+    }
+    if !click_and_wait(&robot, "Count 0", "Count 1") {
+        robot_exit::fail(
+            &robot,
+            "counter did not respond after initial device loss recovery",
+        );
+    }
+    if let Err(error) = robot.wait_for_present_frame() {
+        robot_exit::fail(
+            &robot,
+            &format!("primary window did not present after post-recovery click: {error}"),
+        );
+    }
     if !red_box_shows(&robot) {
         robot_exit::fail(
             &robot,
             "primary window did not present after initial device loss recovery",
         );
     }
-    let _ = robot.exit();
+    drop(robot.exit());
 }
 
 fn run_initial_loss_scenario() {
@@ -434,7 +455,8 @@ fn run_initial_loss_scenario() {
         .with_headless(false)
         .with_test_driver(drive_initial_loss_robot)
         .try_run(move || {
-            let count = tracker.borrow_mut().note(gpu_context());
+            let count = remember(|| mutableStateOf(0u32)).with(|c| *c);
+            let devices = tracker.borrow_mut().note(gpu_context());
             Column(Modifier::empty(), ColumnSpec::default(), move || {
                 Box(
                     Modifier::empty()
@@ -444,8 +466,15 @@ fn run_initial_loss_scenario() {
                     || {},
                 );
                 Text(
-                    format!("Devices {count}"),
+                    format!("Devices {devices}"),
                     Modifier::empty().padding(4.0),
+                    TextStyle::default(),
+                );
+                Text(
+                    format!("Count {}", count.get()),
+                    Modifier::empty()
+                        .padding(8.0)
+                        .clickable(move |_| count.set(count.get() + 1)),
                     TextStyle::default(),
                 );
             });
