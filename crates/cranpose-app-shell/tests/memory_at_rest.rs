@@ -300,3 +300,35 @@ fn alternating_frame_clock_and_update_without_frame_keeps_unread_scene_journal()
         "update_without_frame trims once the shared monotonic clock passes the deadline"
     );
 }
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test waits out the shell's rest as its platform does"
+)]
+#[test]
+fn wall_clock_trim_fires_when_frame_time_trails_deadline() {
+    let (mut shell, _) = checking_shell(false, || {
+        Column(
+            Modifier::empty().fill_max_size().background(Color::BLACK),
+            ColumnSpec::default(),
+            || {},
+        );
+    });
+    shell.update_at_frame_time_nanos(1);
+    let due = shell
+        .frame_schedule()
+        .next_deadline
+        .expect("a still shell schedules a trim deadline");
+    std::thread::sleep(due.saturating_duration_since(Instant::now()));
+    assert!(
+        shell.frame_schedule().needs_update,
+        "schedule reports trim due once wall clock reaches the deadline"
+    );
+    shell.update_at_frame_time_nanos(16_000_001);
+    assert!(
+        shell.frame_schedule().is_idle()
+            && !shell.needs_update()
+            && !shell.needs_update_without_frame(),
+        "trimmed host sleeps even when tick frame_time trails the wall-clock deadline"
+    );
+}
