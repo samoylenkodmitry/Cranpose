@@ -10,8 +10,13 @@ name: perf linux
 # schedule checks before it runs the night again.
 
 on:
+  # A crontab on samarch-1 dispatches this workflow at 01:00 UTC, while the
+  # host is quiet. GitHub's schedule fires 8 to 10 hours late, when CI and
+  # builds hold the host lock between apps and the job ran past its limit
+  # (2026-12-06 and 2026-12-07), so a scheduled run skips once tonight's
+  # dispatch succeeded.
   schedule:
-    - cron: '0 3 * * *'
+    - cron: '0 1 * * *'
   workflow_dispatch:
     inputs:
       presents:
@@ -32,13 +37,24 @@ env:
   GIT_CONFIG_VALUE_0: "false"
 
 jobs:
+  # Only the late schedule is a duplicate; a dispatch always measures.
+  decide:
+    uses: ./.github/workflows/nightly-decide.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      workflow: perf-linux.yml
+      force: ${{ github.event_name != 'schedule' }}
+
   linux:
     name: frameworks on a Linux desktop with MangoHud (samarch-1)
+    needs: decide
     # The repository variable SAMARCH_DISPLAY turns the job on (`on`) once
     # samarch-1's GPU drives a connected display: on an X screen whose GPU
     # scans nothing out, linux.py marks every leg no_scanout and publish.py
     # refuses the run.
-    if: vars.SAMARCH_DISPLAY == 'on'
+    if: vars.SAMARCH_DISPLAY == 'on' && needs.decide.outputs.run == 'true'
     # Only samarch-1's two GPU runners carry `samarch1`; the overflow runner
     # on samarch, which takes `cranpose-linux` jobs, has no GPU.
     runs-on: [self-hosted, Linux, samarch1]

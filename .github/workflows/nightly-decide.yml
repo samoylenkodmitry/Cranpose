@@ -1,0 +1,57 @@
+name: nightly decide
+
+# The night boards have two triggers: GitHub's schedule, which is free, fires
+# hours late and is sometimes dropped, and a dispatch from samarch-1's
+# crontab, which is reliable while that box is up. Whichever arrives second
+# asks scripts/ci/nightly_should_run.sh whether tonight is already covered
+# and becomes a fifteen-second no-op. A failed run is not covered: a retry is
+# what should happen.
+
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        description: the calling workflow's file, whose runs count
+        type: string
+        required: true
+      force:
+        description: run regardless of what already ran
+        type: boolean
+        default: false
+    outputs:
+      run:
+        description: "`true` when the board should run tonight"
+        value: ${{ jobs.check.outputs.run }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  check:
+    name: decide whether tonight already ran
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check whether tonight already ran
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+          WORKFLOW: ${{ inputs.workflow }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          args=(--repo "$REPO" --sha "$SHA" --run-id "$RUN_ID" --workflow "$WORKFLOW" --event "$EVENT")
+          if [ "$FORCE" = "true" ]; then
+            args+=(--force)
+          fi
+          bash scripts/ci/nightly_should_run.sh "${args[@]}" >> "$GITHUB_OUTPUT"

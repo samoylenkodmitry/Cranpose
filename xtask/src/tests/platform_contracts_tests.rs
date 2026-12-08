@@ -74,7 +74,7 @@ fn problems_after_edit(file: &str, after: &str, from: &str, to: &str) -> String 
 
 // Each edit breaks one rule: the file, the text the edit comes after, the text
 // it replaces, its replacement, and a part of the problem that names the rule.
-const EDITS: [(&str, &str, &str, &str, &str); 22] = [
+const EDITS: [(&str, &str, &str, &str, &str); 25] = [
     (
         ".github/workflows/rust.yml",
         "concurrency:",
@@ -137,6 +137,27 @@ const EDITS: [(&str, &str, &str, &str, &str); 22] = [
         "if: needs.decide.outputs.run == 'true'",
         "if: always()",
         "msrv must need decide",
+    ),
+    (
+        ".github/workflows/perf-linux.yml",
+        "  linux:",
+        "needs: decide",
+        "needs: []",
+        "perf-linux.yml: linux must need decide",
+    ),
+    (
+        ".github/workflows/perf-nightly.yml",
+        "  decide:",
+        "workflow: perf-nightly.yml",
+        "workflow: nightly.yml",
+        "perf-nightly.yml: decide must call nightly-decide.yml",
+    ),
+    (
+        ".github/workflows/nightly-decide.yml",
+        "  check:",
+        "runs-on: ubuntu-latest",
+        "runs-on: [self-hosted, Linux, samarch1]",
+        "check must run on ubuntu-latest",
     ),
     (
         ".github/workflows/rust.yml",

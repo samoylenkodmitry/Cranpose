@@ -9,6 +9,9 @@ const DEFAULT_BRANCH: &str = "${{ github.event.repository.default_branch }}";
 const RESOLVED_TAG: &str = "${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}";
 const FINALIZED_TAG: &str = "${{ needs.create-release.outputs.tag }}";
 const NIGHTLY_GATE: &str = "needs.decide.outputs.run == 'true'";
+const NIGHTLY_DECIDE: &str = "nightly-decide.yml";
+// The workflows a samarch-1 crontab dispatches beside their GitHub schedule.
+const NIGHT_BOARDS: [&str; 3] = ["nightly.yml", "perf-nightly.yml", "perf-linux.yml"];
 // scripts/ci/pr_budget_test.sh reads these exact conditions as "no normal pull
 // request waits for this job".
 const NOT_ON_PULL_REQUESTS: &str = "github.event_name != 'pull_request'";
@@ -462,9 +465,9 @@ fn release_assets(
     Ok(())
 }
 
-// The nightly board has two triggers: GitHub's schedule, which once came late
-// and then never, and a crontab on samarch-1. Every job waits on `decide`, or
-// two triggers run the suite twice (#716).
+// The night boards have two triggers: GitHub's schedule, which comes hours
+// late or never, and a crontab on samarch-1. Every job waits on `decide`, or
+// two triggers run a board twice (#716).
 fn nightly_duplicate_check(
     workflows: &Workflows,
     _root: &Path,
@@ -477,29 +480,43 @@ fn nightly_duplicate_check(
                 .to_owned(),
         );
     }
-    let decide = nightly.job("decide")?;
-    if decide["runs-on"].as_str() != Some("ubuntu-latest") {
-        problems.push(
-            "nightly.yml: decide must run on ubuntu-latest, not on a self-hosted runner".to_owned(),
-        );
+    let shared = workflows.named(NIGHTLY_DECIDE)?;
+    let check = shared.job("check")?;
+    if check["runs-on"].as_str() != Some("ubuntu-latest") {
+        problems.push(format!(
+            "{NIGHTLY_DECIDE}: check must run on ubuntu-latest, not on a self-hosted runner"
+        ));
     }
-    if decide["outputs"]["run"].as_str() != Some("${{ steps.check.outputs.run }}")
-        || !runs(decide).any(|run| run.contains("scripts/ci/nightly_should_run.sh"))
+    if check["outputs"]["run"].as_str() != Some("${{ steps.check.outputs.run }}")
+        || shared.yaml["on"]["workflow_call"]["outputs"]["run"]["value"].as_str()
+            != Some("${{ jobs.check.outputs.run }}")
+        || !runs(check).any(|run| run.contains("scripts/ci/nightly_should_run.sh"))
     {
-        problems.push(
-            "nightly.yml: decide must publish the answer of scripts/ci/nightly_should_run.sh"
-                .to_owned(),
-        );
+        problems.push(format!(
+            "{NIGHTLY_DECIDE} must publish the answer of scripts/ci/nightly_should_run.sh"
+        ));
     }
-    for (name, job) in nightly.jobs().filter(|(name, _)| *name != "decide") {
-        let gated = needs(job).contains(&"decide")
-            && job["if"]
-                .as_str()
-                .is_some_and(|condition| condition.contains(NIGHTLY_GATE));
-        if !gated {
+    let shared_path = format!("./{WORKFLOWS}/{NIGHTLY_DECIDE}");
+    for board in NIGHT_BOARDS {
+        let workflow = workflows.named(board)?;
+        let decide = workflow.job("decide")?;
+        if decide["uses"].as_str() != Some(shared_path.as_str())
+            || decide["with"]["workflow"].as_str() != Some(board)
+        {
             problems.push(format!(
-                "nightly.yml: {name} must need decide and run only if `{NIGHTLY_GATE}`"
+                "{board}: decide must call {NIGHTLY_DECIDE} with `workflow: {board}`"
             ));
+        }
+        for (name, job) in workflow.jobs().filter(|(name, _)| *name != "decide") {
+            let gated = needs(job).contains(&"decide")
+                && job["if"]
+                    .as_str()
+                    .is_some_and(|condition| condition.contains(NIGHTLY_GATE));
+            if !gated {
+                problems.push(format!(
+                    "{board}: {name} must need decide and run only if `{NIGHTLY_GATE}`"
+                ));
+            }
         }
     }
     Ok(())
