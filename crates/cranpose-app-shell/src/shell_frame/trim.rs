@@ -53,31 +53,11 @@ impl RestTrim {
         self.advance(app, app.frame_time_nanos_at(Instant::now()))
     }
 
-    // Current monotonic rest clock in nanoseconds since `start_time`.
-    #[inline]
-    fn now(&self, app: &ShellApp, frame_time: Option<u64>) -> u64 {
-        match frame_time {
-            Some(nanos) => self.advance(app, nanos),
-            None => self.now_wall(app),
-        }
-    }
-
     // Starts a fresh rest window from `now` (`due >= REST_BEFORE_TRIM_NANOS > 0`).
     #[inline]
     fn restart_at(&self, now: u64) {
         self.due_nanos
             .set(NonZeroU64::new(now.saturating_add(REST_BEFORE_TRIM_NANOS)));
-    }
-
-    // Checks and clears a pending deadline on an unchanged update.
-    #[inline(never)]
-    fn expire(&self, app: &ShellApp, due: NonZeroU64, frame_time: Option<u64>) -> bool {
-        if due.get() <= self.now(app, frame_time) {
-            self.due_nanos.set(None);
-            true
-        } else {
-            false
-        }
     }
 
     // Whether the rest passed its end on the shared monotonic clock.
@@ -144,16 +124,20 @@ where
 
     // Ends the update at `frame_time`, nanoseconds since the shell started,
     // that made `result`: one that changed what the shell shows restarts the
-    // rest inline on the shared monotonic clock, and one that changed nothing
-    // trims once that clock reaches the deadline.
+    // rest inline on the shared monotonic clock (`update_with_frame_time`
+    // already raised `app.last_frame_time_nanos` to any supplied `frame_time`),
+    // and one that changed nothing trims once `passed` observes expiry against
+    // both `last_frame_time_nanos` and wall time.
     #[inline]
     pub(crate) fn trim_at_rest(&mut self, result: FrameUpdateResult, frame_time: Option<u64>) {
         if result.visual_changed || result.structure_changed {
-            let now = self.rest.now(&self.app, frame_time);
+            let now = match frame_time {
+                Some(_) => self.rest.advance(&self.app, self.app.last_frame_time_nanos),
+                None => self.rest.now_wall(&self.app),
+            };
             self.rest.restart_at(now);
-        } else if let Some(due) = self.rest.due_nanos.get()
-            && self.rest.expire(&self.app, due, frame_time)
-        {
+        } else if self.rest.passed(&self.app) {
+            self.rest.due_nanos.set(None);
             self.trim();
         }
     }
