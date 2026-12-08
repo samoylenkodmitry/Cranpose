@@ -32,3 +32,25 @@ See the [`WgpuRenderer` API](https://docs.rs/cranpose-render-wgpu/latest/cranpos
 the [renderer architecture guide](https://github.com/samoylenkodmitry/Cranpose/blob/main/docs/render_arch.md),
 the [feature list](https://docs.rs/crate/cranpose/latest/features)
 and the [crate source](https://github.com/samoylenkodmitry/Cranpose/tree/main/crates/cranpose-render/wgpu).
+
+## External GPU Backends (`wgpu-custom`)
+
+Enable the opt-in `wgpu-custom` feature (or `cranpose/wgpu-custom`) to supply a
+driver implementing `wgpu::custom` without OS windowing or native Vulkan,
+Metal, DX12, or OpenGL backends. Targets reporting `wgpu::Backend::Noop` (and
+single-threaded `target_os = "zkvm"` hosts) compile pipelines inline without
+spawning background worker threads and forward `PrecompiledShader` payloads
+through `DeviceInterface::create_shader_module_passthrough` when
+`Features::PASSTHROUGH_SHADERS` is advertised (4-byte little-endian binary
+words via `spirv`, or WGSL text via `wgsl`).
+
+`WgpuRenderer` exercises these `wgpu::custom` dispatch traits:
+`InstanceInterface`, `AdapterInterface`, `DeviceInterface`, `QueueInterface`,
+`BufferInterface`, `TextureInterface`, `TextureViewInterface`,
+`SamplerInterface`, `ShaderModuleInterface`, `BindGroupLayoutInterface`,
+`BindGroupInterface`, `PipelineLayoutInterface`, `RenderPipelineInterface`,
+`ComputePipelineInterface`, `CommandEncoderInterface`, `RenderPassInterface`,
+`ComputePassInterface`, and `CommandBufferInterface` (plus
+`QueueWriteBufferInterface` / `BufferMappedRangeInterface` for staged uploads
+and readbacks). Ray-tracing, mesh-shader, BLAS/TLAS, and swapchain surface
+methods are unused by headless `GuestView` and `WgpuRenderer::render`.

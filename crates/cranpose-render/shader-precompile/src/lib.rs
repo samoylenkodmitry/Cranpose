@@ -9,6 +9,7 @@
 //! module in `OUT_DIR` whose helpers return precompiled `RuntimeShader`s.
 
 mod analyze;
+mod external;
 mod framework;
 mod metal;
 mod metal_archive;
@@ -22,6 +23,7 @@ use std::{
 
 use analyze::analyze_runtime_shader;
 use cranpose_ui_graphics::FxHashSet;
+pub use external::{ExternalShaderInput, ExternalShaderOutput};
 use metal::AppleSdk;
 use metal_archive::BinaryArchiveOutput;
 
@@ -63,6 +65,8 @@ pub enum PrecompileTarget {
     WebWgsl,
     /// Emit static analysis facts only (no backend bytecode; uses WGSL at runtime).
     WgslOnly,
+    /// Delegate each validated, specialized shader to a caller-supplied offline compiler.
+    External,
 }
 
 /// Summary returned by [`RuntimeShaderBundle::build`].
@@ -288,6 +292,26 @@ impl RuntimeShaderBundle {
         }
     }
 
+    /// Validates, specializes, and compiles each shader with `compile` in memory.
+    pub fn compile_with_external(
+        &self,
+        mut compile: impl FnMut(&ExternalShaderInput<'_>) -> Result<ExternalShaderOutput, String>,
+    ) -> Result<CompiledBundle, String> {
+        let analyzed = self.analyze_all()?;
+        external::compile_in_memory(&analyzed, &mut compile)
+    }
+
+    /// Validates, specializes, compiles each shader with `compile`, and writes
+    /// `<out_dir>/<name>.rs` plus generated binary/WGSL artifacts.
+    pub fn build_into_with_external(
+        &self,
+        out_dir: &Path,
+        mut compile: impl FnMut(&ExternalShaderInput<'_>) -> Result<ExternalShaderOutput, String>,
+    ) -> Result<PrecompileReport, String> {
+        let analyzed = self.analyze_all()?;
+        external::build_into(&self.name, out_dir, &analyzed, &mut compile)
+    }
+
     /// Validates, precompiles, and writes `$OUT_DIR/<name>.rs`.
     #[expect(
         clippy::disallowed_methods,
@@ -387,6 +411,10 @@ impl RuntimeShaderBundle {
                 emit_wgsl_only_rs(analyzed),
                 None,
             )),
+            PrecompileTarget::External => Err(
+                "PrecompileTarget::External requires calling build_into_with_external or compile_with_external"
+                    .to_owned(),
+            ),
         }
     }
 }
@@ -418,7 +446,7 @@ fn stage_binary_archive(
     Ok(dest)
 }
 
-fn compiled_bundle_from_variants(
+pub(crate) fn compiled_bundle_from_variants(
     variants: Vec<(String, u64, u64, cranpose_ui_graphics::PrecompiledShader)>,
     binary_archive: Option<PathBuf>,
     binary_archive_archs: Vec<String>,
@@ -644,7 +672,7 @@ fn emit_apple(
     Ok((target, code, archive))
 }
 
-fn emit_no_archive_consts(out: &mut String) {
+pub(crate) fn emit_no_archive_consts(out: &mut String) {
     out.push_str(
         "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
          pub const BINARY_ARCHIVE_FILE: Option<&str> = None;\n\
@@ -653,7 +681,7 @@ fn emit_no_archive_consts(out: &mut String) {
     );
 }
 
-fn emit_empty_rs() -> String {
+pub(crate) fn emit_empty_rs() -> String {
     let mut out = String::new();
     emit_no_archive_consts(&mut out);
     out.push_str(
@@ -667,14 +695,14 @@ fn emit_empty_rs() -> String {
     out
 }
 
-struct GeneratedEntry {
+pub(crate) struct GeneratedEntry {
     name: String,
     source_hash: u64,
     overrides_hash: u64,
     expr: String,
 }
 
-fn emit_lookup_fns(out: &mut String, entries: &[GeneratedEntry]) {
+pub(crate) fn emit_lookup_fns(out: &mut String, entries: &[GeneratedEntry]) {
     out.push_str(
         "const ENTRIES: &[(&str, u64, u64, cranpose_ui_graphics::PrecompiledShader)] = &[\n",
     );
@@ -713,14 +741,14 @@ fn emit_lookup_fns(out: &mut String, entries: &[GeneratedEntry]) {
     );
 }
 
-struct PrecompiledExpr<'a> {
-    vertex_entry: &'a str,
-    fragment_entry: &'a str,
-    metallib: &'a str,
-    spirv: &'a str,
-    wgsl: &'a str,
-    library_hash: u64,
-    metal_binary_archive: bool,
+pub(crate) struct PrecompiledExpr<'a> {
+    pub(crate) vertex_entry: &'a str,
+    pub(crate) fragment_entry: &'a str,
+    pub(crate) metallib: &'a str,
+    pub(crate) spirv: &'a str,
+    pub(crate) wgsl: &'a str,
+    pub(crate) library_hash: u64,
+    pub(crate) metal_binary_archive: bool,
 }
 
 fn format_precompiled_expr(
@@ -751,7 +779,7 @@ fn format_precompiled_expr(
     )
 }
 
-fn generated_entry(
+pub(crate) fn generated_entry(
     shader: &analyze::AnalyzedShader,
     fields: &PrecompiledExpr<'_>,
 ) -> GeneratedEntry {

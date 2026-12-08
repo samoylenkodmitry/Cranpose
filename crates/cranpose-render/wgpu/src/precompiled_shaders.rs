@@ -202,6 +202,13 @@ fn precompiled_module_key(
                 .spirv
                 .as_deref()
                 .is_some_and(|b| b.len() >= 20 && b.len().is_multiple_of(4)),
+            wgpu::Backend::Noop => {
+                precompiled
+                    .spirv
+                    .as_deref()
+                    .is_some_and(|b| !b.is_empty() && b.len().is_multiple_of(4))
+                    || precompiled.wgsl.as_deref().is_some_and(|w| !w.is_empty())
+            }
             _ => false,
         };
         has_blob.then_some(precompiled.library_hash ^ u64::from(precompiled.metal_binary_archive))

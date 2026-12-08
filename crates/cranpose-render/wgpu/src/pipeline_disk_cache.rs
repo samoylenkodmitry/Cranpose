@@ -312,6 +312,15 @@ pub use crate::precompiled_shaders::{
     register_precompiled_shader_variants,
 };
 
+fn bytes_to_le_words(bytes: &[u8]) -> Vec<u32> {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&chunk| u32::from_le_bytes(chunk))
+        .collect()
+}
+
 pub(crate) fn create_passthrough_shader_module(
     device: &wgpu::Device,
     backend: wgpu::Backend,
@@ -348,16 +357,30 @@ pub(crate) fn create_passthrough_shader_module(
                 .spirv
                 .as_deref()
                 .filter(|b| b.len() >= 20 && b.len().is_multiple_of(4))?;
-            let words: Vec<u32> = bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|&chunk| u32::from_le_bytes(chunk))
-                .collect();
             wgpu::ShaderModuleDescriptorPassthrough {
                 label: Some("RuntimeShader Precompiled SPIR-V"),
-                spirv: Some(Cow::Owned(words)),
+                spirv: Some(Cow::Owned(bytes_to_le_words(bytes))),
                 ..Default::default()
+            }
+        }
+        wgpu::Backend::Noop => {
+            if let Some(bytes) = precompiled
+                .spirv
+                .as_deref()
+                .filter(|b| !b.is_empty() && b.len().is_multiple_of(4))
+            {
+                wgpu::ShaderModuleDescriptorPassthrough {
+                    label: Some("RuntimeShader Precompiled Custom Binary"),
+                    spirv: Some(Cow::Owned(bytes_to_le_words(bytes))),
+                    ..Default::default()
+                }
+            } else {
+                let wgsl = precompiled.wgsl.as_deref().filter(|s| !s.is_empty())?;
+                wgpu::ShaderModuleDescriptorPassthrough {
+                    label: Some("RuntimeShader Precompiled Custom WGSL"),
+                    wgsl: Some(Cow::Borrowed(wgsl)),
+                    ..Default::default()
+                }
             }
         }
         _ => return None,

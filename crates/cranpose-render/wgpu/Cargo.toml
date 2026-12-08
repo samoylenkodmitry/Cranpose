@@ -22,6 +22,9 @@ workspace = true
 
 [features]
 default = []
+# Exposes `wgpu`'s custom backend dispatch traits so hosts without an OS
+# graphics stack can supply their own driver.
+wgpu-custom = ["wgpu/custom"]
 # GL-class fallback backend (GLES/OpenGL) for native targets. Pulls naga's
 # GLSL writer for runtime-shader portability validation. Web always compiles
 # the WebGL fallback and does not need this feature.
@@ -94,7 +97,7 @@ wgpu = { workspace = true, features = [
     "naga-ir",
 ] }
 
-[target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios", target_os = "linux", target_os = "windows", target_os = "macos")))'.dependencies]
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios", target_os = "linux", target_os = "windows", target_os = "macos", target_os = "zkvm")))'.dependencies]
 wgpu = { workspace = true, features = [
     "std",
     "vulkan",
@@ -102,6 +105,16 @@ wgpu = { workspace = true, features = [
     # Pipelines take their stages specialized and folded as naga modules
     # (`cranpose_shader_passes::fold`).
     "naga-ir",
+] }
+
+# Single-threaded bare-metal `std` targets (such as CranOS) supply a driver
+# through `wgpu::custom` without Vulkan.
+[target.'cfg(target_os = "zkvm")'.dependencies]
+wgpu = { workspace = true, features = [
+    "std",
+    "wgsl",
+    "naga-ir",
+    "custom",
 ] }
 
 [target.'cfg(target_os = "android")'.dependencies]
@@ -180,8 +193,8 @@ stats_alloc = "0.1.10"
 wgpu-hal = { package = "cranpose-wgpu-hal", path = "../../../forks/wgpu/wgpu-hal" }
 cranpose-foundation = { workspace = true }
 cranpose-shader-precompile = { workspace = true }
-# The tests count the shader modules a device holds.
-wgpu = { workspace = true, features = ["counters"] }
+# The tests count the shader modules a device holds and run the inline `Backend::Noop` test.
+wgpu = { workspace = true, features = ["counters", "noop"] }
 
 [[test]]
 name = "integration"
@@ -198,6 +211,11 @@ path = "tests/renderer_startup.rs"
 name = "installed_fonts"
 path = "tests/installed_fonts.rs"
 required-features = ["installed-fonts", "cranpose-app-shell/installed-fonts"]
+
+[[test]]
+name = "wgpu_custom_backend"
+path = "tests/wgpu_custom_backend.rs"
+required-features = ["wgpu-custom", "test-support"]
 
 [[bench]]
 name = "occlusion_cut_scan"
