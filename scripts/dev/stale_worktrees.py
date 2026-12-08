@@ -46,8 +46,11 @@ import sys
 import time
 
 SKIPPED_DIRS = {"target", "build", "node_modules", "Library"}
-# The home folders whose listing waits on a macOS privacy consent prompt.
+# The home folders whose listing waits on a macOS privacy consent prompt. A
+# mounted volume's listing can wait on its server or a prompt there too. Linux
+# has neither wait, and its Btrfs subvolumes read as mount points.
 PRIVATE_HOME_DIRS = {"Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Public"}
+MACOS = sys.platform == "darwin"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DONE = os.path.join(HERE, "worktree_done.sh")
 GC = os.path.join(HERE, "target_gc.sh")
@@ -98,9 +101,9 @@ def repositories(root, owner, depth=3):
             continue
         for name in names:
             child = os.path.join(path, name)
-            if (name.startswith(".") or name in SKIPPED_DIRS
-                    or (path == home and name in PRIVATE_HOME_DIRS)
-                    or os.path.islink(child) or os.path.ismount(child)):
+            if (name.startswith(".") or name in SKIPPED_DIRS or os.path.islink(child)
+                    or (MACOS and ((path == home and name in PRIVATE_HOME_DIRS)
+                                   or os.path.ismount(child)))):
                 continue
             if os.path.isdir(child):
                 stack.append((child, level + 1))

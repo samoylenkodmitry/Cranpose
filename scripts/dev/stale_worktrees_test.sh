@@ -155,8 +155,9 @@ check "a fresh worktree keeps its seeded target" "$(present "$fresh/target")" "p
 check "a clone fetched into keeps its build output" "$(present "$fetched/target")" "present"
 check "a clone with an edited file keeps its build output" "$(present "$touched/target")" "present"
 
-# The walk of the home never lists a home folder whose listing waits on a
-# macOS privacy prompt; a folder of that name deeper down it lists.
+# On macOS the walk of the home never lists a home folder whose listing waits
+# on a privacy prompt; a folder of that name deeper down it lists. Linux has no
+# such prompt, so there the walk lists every one.
 private="$HOME/Documents/private"
 new_repo "$private"
 private_tree="$(new_worktree "$private" private-tree)"
@@ -170,7 +171,12 @@ new_repo "$deeper"
 deeper_tree="$(new_worktree "$deeper" deeper-tree)"
 git -C "$deeper_tree" push -q origin deeper-tree
 python3 "$SWEEP" --apply --owner "$owner" --root "$HOME" --salvage-dir "$salvage" >/dev/null
-check "a repository in the home's Documents is never walked into" "$(present "$private_tree")" "present"
+if [ "$(uname -s)" = Darwin ]; then
+    check "a repository in the home's Documents is never walked into on macOS" \
+        "$(present "$private_tree")" "present"
+else
+    check "a repository in the home's Documents is swept off macOS" "$(present "$private_tree")" "gone"
+fi
 check "a repository beside it is swept" "$(present "$beside_tree")" "gone"
 check "a Documents folder below the home level is walked" "$(present "$deeper_tree")" "gone"
 
