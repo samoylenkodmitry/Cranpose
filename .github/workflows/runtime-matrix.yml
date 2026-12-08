@@ -73,11 +73,13 @@ jobs:
 
       - name: Many-effect-layers launch passes and footprint gate (WebGPU)
         if: ${{ !cancelled() }}
-        run: just effect-launch-web webgpu "$RUNNER_TEMP/web-results/effect-launch-webgpu" "$RUNNER_TEMP/effect-launch-site"
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-web webgpu "$RUNNER_TEMP/web-results/effect-launch-webgpu" "$RUNNER_TEMP/effect-launch-site"
 
       - name: Many-effect-layers launch passes and footprint gate (WebGL2)
         if: ${{ !cancelled() }}
-        run: just effect-launch-web webgl "$RUNNER_TEMP/web-results/effect-launch-webgl" "$RUNNER_TEMP/effect-launch-site"
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-web webgl "$RUNNER_TEMP/web-results/effect-launch-webgl" "$RUNNER_TEMP/effect-launch-site"
 
       - name: Firefox keyboard checks
         if: ${{ !cancelled() }}
@@ -310,7 +312,8 @@ jobs:
   apple-apps:
     name: iOS simulator and macOS apps (self-hosted)
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'apple' }}
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    # macm3 runners carry `recent-repo` and the iOS simulator runtime used for ios-sim-metal calibration.
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac, recent-repo]
     timeout-minutes: 30
     defaults:
       run:
@@ -325,10 +328,8 @@ jobs:
         run: |
           app="$(just ios-sim)"
           tar -C "$(dirname "$app")" -cf "$RUNNER_TEMP/ios-app.tar" "$(basename "$app")"
-      - name: Build and pack the iOS simulator effect-layers launch bench
-        run: |
-          just build-effect-launch-ios-sim "$RUNNER_TEMP/effect-layers-launch"
-          tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/ios-effect-launch.tar" effect-layers-launch
+      - name: Build the iOS simulator effect-layers launch bench
+        run: just build-effect-launch-ios-sim "$RUNNER_TEMP/effect-layers-launch"
       - name: Build and pack the desktop demo and its robots
         # The robots build without debug info: with it, macOS ld cannot fit
         # the binary's unwind table (`__eh_frame` over 16 MB).
@@ -342,10 +343,19 @@ jobs:
           name: runtime-apple-apps
           path: |
             ${{ runner.temp }}/ios-app.tar
-            ${{ runner.temp }}/ios-effect-launch.tar
             ${{ runner.temp }}/macos-app.tar
           retention-days: 1
           if-no-files-found: error
+      - name: Many-effect-layers launch passes and footprint gate (iOS simulator)
+        if: ${{ !cancelled() }}
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-ios-sim "$RUNNER_TEMP/effect-layers-launch" "$RUNNER_TEMP/ios-effect-launch"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: runtime-ios-effect-launch
+          path: ${{ runner.temp }}/ios-effect-launch
+          if-no-files-found: ignore
 
   # The desktop demo under the macOS accessibility API on a hosted Mac, whose
   # runner may drive other apps' accessibility.
@@ -402,14 +412,6 @@ jobs:
           echo "IOS_SIM_DEVICE=$device" >> "$GITHUB_ENV"
           python3 scripts/a11y/ios_robot.py --app "$RUNNER_TEMP/CranposeDemo.app" \
             --device "$device" --output "$RUNNER_TEMP/ios"
-      - name: Many-effect-layers launch passes and footprint gate (iOS simulator)
-        if: ${{ !cancelled() }}
-        run: |
-          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/ios-effect-launch.tar"
-          python3 scripts/perf/effect_launch_gate.py run-native --platform ios-sim-metal \
-            --binary "$RUNNER_TEMP/effect-layers-launch" \
-            --sim-device "$IOS_SIM_DEVICE" \
-            --output "$RUNNER_TEMP/ios/effect-launch"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

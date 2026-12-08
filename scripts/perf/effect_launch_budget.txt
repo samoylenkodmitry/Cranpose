@@ -10,7 +10,7 @@
 # second's FPS in `fps_by_second`: `first` uses cleared/fresh caches and `second`
 # reuses the on-disk caches left by `first`.
 #
-# Format: PLATFORM START METRIC BUDGET SPREAD
+# Format: `span_secs <N>` followed by `PLATFORM START METRIC BUDGET SPREAD`
 # BUDGET is the max of repeated runs on one build; SPREAD is max minus min.
 # Pass counts (`frame0_passes`, `peak_passes`, `resting_passes`) and
 # `resting_retained_bytes` fail past BUDGET + SPREAD (zero percentage slack).
@@ -18,6 +18,8 @@
 # and driver allocation jitter across nightly runs. `launch_duration_ms` allows
 # 25% slack (minimum 100 ms) for shared CI runner scheduling contention. Lower a
 # budget in the commit that earns the cut.
+
+span_secs 10
 
 # Linux x86_64 Vulkan: samarch-1, Intel UHD Graphics 730 (ADL-S GT1),
 # /proc/self/status VmHWM/VmRSS, 3 repeats (10 s wall-clock span).
@@ -37,11 +39,13 @@ linux-vulkan       second resting_footprint_bytes     58589184    577536
 linux-vulkan       second resting_retained_bytes             0         0
 
 # macOS ARM64 Metal: macm3, Apple M3 Pro, proc_pid_rusage RUSAGE_INFO_V4
-# ri_lifetime_max_phys_footprint / ri_phys_footprint, 3 repeats (10 s wall-clock span).
+# ri_lifetime_max_phys_footprint / ri_phys_footprint, 3 repeats (10 s wall-clock span);
+# first launch_duration_ms covers cold/warm MTLCompilerService daemon from the
+# exclusive pre-#2835 (53ec0c8c9) pair (430 ms cold, 107 ms warm).
 macos-metal        first  frame0_passes                      4         0
 macos-metal        first  peak_passes                        9         0
 macos-metal        first  resting_passes                     0         0
-macos-metal        first  launch_duration_ms               137        50
+macos-metal        first  launch_duration_ms               430       323
 macos-metal        first  peak_footprint_bytes       304644816   4227072
 macos-metal        first  resting_footprint_bytes     80528080  38305792
 macos-metal        first  resting_retained_bytes             0         0
@@ -72,9 +76,11 @@ web-webgpu         second resting_footprint_bytes   1033904128   3530752
 web-webgpu         second resting_retained_bytes       2816000         0
 
 # Web WebGL2: samarch-1, headless Chromium ANGLE Intel Vulkan (Gl backend),
-# separate Chrome process per start, full Chrome process-tree VmRSS, 3 repeats (10 s span).
+# separate Chrome process per start, full Chrome process-tree VmRSS, 3 repeats (10 s span);
+# first peak_passes toggles between 10 (gpu_peak 16.37 MB) and 36 (gpu_peak 12.12 MB) based on
+# ANGLE parallel blur-shader link order across exclusive repeats ([36, 10, 36]; 48107327135=10, 48129486397=36).
 web-webgl          first  frame0_passes                      4         0
-web-webgl          first  peak_passes                       10         0
+web-webgl          first  peak_passes                       36        26
 web-webgl          first  resting_passes                     1         0
 web-webgl          first  launch_duration_ms              1170         7
 web-webgl          first  peak_footprint_bytes      1225957376   4681728
@@ -88,21 +94,25 @@ web-webgl          second peak_footprint_bytes      1036845056   3100672
 web-webgl          second resting_footprint_bytes   1035202560   2768896
 web-webgl          second resting_retained_bytes       2816000         0
 
-# iOS simulator ARM64 Metal: macos-26 hosted runner, proc_pid_rusage RUSAGE_INFO_V4,
-# runtime-matrix run 47930893866 (10 s wall-clock span).
+# iOS simulator ARM64 Metal: macm3, Apple M3 Pro (iOS 26.5, iPhone 16 isolated sim set),
+# proc_pid_rusage RUSAGE_INFO_V4, fresh simulator per repeat (10 s wall-clock span);
+# calibrated from exclusive pre-#2835 (53ec0c8c9) pair (4470/4237 ms first, 66/56 ms second;
+# head ABAB faster at 4298/3961 ms and lower peak 15.30/18.11 MiB vs 15.74/18.22 MiB).
+# first launch_duration_ms keeps 6882 ms for cold CoreSimulator boot (6221 ms observed);
+# first peak_passes 35 2 covers pre-#2835 33..35 (run 48057244601 hit 35; head 33/35/35).
 ios-sim-metal      first  frame0_passes                      4         0
-ios-sim-metal      first  peak_passes                       33         0
+ios-sim-metal      first  peak_passes                       35         2
 ios-sim-metal      first  resting_passes                     0         0
 ios-sim-metal      first  launch_duration_ms              6882         0
-ios-sim-metal      first  peak_footprint_bytes        18961536         0
-ios-sim-metal      first  resting_footprint_bytes     16061568         0
+ios-sim-metal      first  peak_footprint_bytes        16582576    147432
+ios-sim-metal      first  resting_footprint_bytes     14501808    180200
 ios-sim-metal      first  resting_retained_bytes             0         0
 ios-sim-metal      second frame0_passes                      4         0
-ios-sim-metal      second peak_passes                       33         0
+ios-sim-metal      second peak_passes                       36         1
 ios-sim-metal      second resting_passes                     0         0
-ios-sim-metal      second launch_duration_ms               958         0
-ios-sim-metal      second peak_footprint_bytes        16618624         0
-ios-sim-metal      second resting_footprint_bytes     13866112         0
+ios-sim-metal      second launch_duration_ms                66        10
+ios-sim-metal      second peak_footprint_bytes        19793840   1376256
+ios-sim-metal      second resting_footprint_bytes     14583728     81920
 ios-sim-metal      second resting_retained_bytes             0         0
 
 # watchOS simulator ARM64 CPU framebuffer (cranpose-render-pixels),
@@ -124,16 +134,17 @@ watchos-sim-pixels second resting_footprint_bytes      4539184         0
 watchos-sim-pixels second resting_retained_bytes             0         0
 
 # Windows x86_64 DX12: windows-2025 hosted runner, Microsoft Basic Render Driver (Cpu),
-# win32_working_set, runtime-matrix run 47930880699 (10 s wall-clock span).
+# win32_working_set, baseline run 47930880699 with pre-#2835 (53ec0c8c9) corrected-gate
+# pair 47970525012 / 47977428410 for rows shifted by yielding on idle polls (10 s span).
 windows-dx12       first  frame0_passes                      4         0
 windows-dx12       first  peak_passes                       37         0
 windows-dx12       first  resting_passes                     0         0
-windows-dx12       first  launch_duration_ms               416         0
-windows-dx12       first  peak_footprint_bytes       191209472         0
-windows-dx12       first  resting_footprint_bytes    147832832         0
+windows-dx12       first  launch_duration_ms               403       133
+windows-dx12       first  peak_footprint_bytes       244965376  31969280
+windows-dx12       first  resting_footprint_bytes    160849920   5939200
 windows-dx12       first  resting_retained_bytes             0         0
 windows-dx12       second frame0_passes                      4         0
-windows-dx12       second peak_passes                       35         0
+windows-dx12       second peak_passes                       37         2
 windows-dx12       second resting_passes                     0         0
 windows-dx12       second launch_duration_ms               265         0
 windows-dx12       second peak_footprint_bytes       188309504         0
@@ -141,7 +152,8 @@ windows-dx12       second resting_footprint_bytes    134856704         0
 windows-dx12       second resting_retained_bytes             0         0
 
 # Android x86_64 API 35 emulator: ubuntu-latest hosted KVM, SwiftShader Device (Subzero) (Cpu),
-# proc_status_rss_hwm, runtime-matrix run 47930887737 (10 s wall-clock span).
+# proc_status_rss_hwm, baseline run 47930887737 with pre-#2835 (53ec0c8c9) corrected-gate
+# run 47970528814 for second launch_duration_ms (10 s wall-clock span).
 android-emu        first  frame0_passes                      4         0
 android-emu        first  peak_passes                       38         0
 android-emu        first  resting_passes                     0         0
@@ -152,7 +164,7 @@ android-emu        first  resting_retained_bytes             0         0
 android-emu        second frame0_passes                     10         0
 android-emu        second peak_passes                       10         0
 android-emu        second resting_passes                     0         0
-android-emu        second launch_duration_ms               357         0
+android-emu        second launch_duration_ms               815         0
 android-emu        second peak_footprint_bytes        76644352         0
 android-emu        second resting_footprint_bytes     72417280         0
 android-emu        second resting_retained_bytes             0         0

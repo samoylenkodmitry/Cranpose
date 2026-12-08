@@ -28,6 +28,7 @@ def sample_start(
     *,
     platform: str = "linux-vulkan",
     pid: int = 1234,
+    span_secs: int = 4,
     frame0: int = 4,
     peak: int = 8,
     resting: int = 0,
@@ -38,8 +39,19 @@ def sample_start(
     colors: int = 42,
 ) -> dict:
     passes = [frame0, peak, 2, 1, resting, resting, resting, resting, resting, resting]
-    fps_by_second = [48, 60, 60, 60]
-    total_frames = sum(fps_by_second)
+    settling_frames = 4
+    if resting > 0:
+        fps_by_second = [48, *([60] * (span_secs - 1))]
+        total_frames = sum(fps_by_second)
+        resting_frame_count = total_frames - settling_frames
+        idle_polls = 0
+        resting_idle_polls = 0
+    else:
+        fps_by_second = [settling_frames, *([0] * (span_secs - 1))]
+        total_frames = settling_frames
+        resting_frame_count = 0
+        idle_polls = 200
+        resting_idle_polls = 196
     is_web = platform.startswith("web-")
     entry = {
         "benchmark": "effect_layers_launch",
@@ -53,13 +65,15 @@ def sample_start(
         "layers": 64,
         "shader_variants": 16,
         "rest_frames": 6,
-        "span_secs": 4,
-        "span_elapsed_ms": 4002,
+        "span_secs": span_secs,
+        "span_elapsed_ms": span_secs * 1000 + 2,
         "first_frame_ms": min(45, launch_ms),
         "launch_duration_ms": launch_ms,
         "total_frames": total_frames,
-        "resting_trace_start": 4,
-        "resting_frame_count": total_frames - 4,
+        "idle_polls": idle_polls,
+        "resting_trace_start": settling_frames,
+        "resting_frame_count": resting_frame_count,
+        "resting_idle_polls": resting_idle_polls,
         "pid": pid,
         "fps_by_second": fps_by_second,
         "first_frame_passes": passes,
@@ -103,6 +117,7 @@ def sample_report(platform: str = "linux-vulkan", **overrides: int) -> dict:
         "second",
         platform=platform,
         pid=1002,
+        span_secs=overrides.get("span_secs", 4),
         frame0=overrides.get("frame0", 4),
         peak=overrides.get("peak", 6),
         resting=overrides.get("resting", 0),
@@ -136,7 +151,9 @@ class EffectLaunchGateCliTests(unittest.TestCase):
 
             rows_res = run_gate("rows", str(rep_path))
             self.assertEqual(rows_res.returncode, 0, rows_res.stderr)
-            self.assertEqual(len(rows_res.stdout.strip().splitlines()), 14)
+            rows_lines = rows_res.stdout.strip().splitlines()
+            self.assertEqual(rows_lines[0], "span_secs 4")
+            self.assertEqual(len(rows_lines), 15)
 
             rows_out = root / "rows.txt"
             chk = run_gate(
@@ -149,7 +166,7 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             )
             self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
             self.assertTrue(rows_out.is_file())
-            self.assertIn("fps_by_s=[48, 60, 60, 60]", chk.stdout)
+            self.assertIn("presented=4 idle_polls=200 fps_by_s=[4, 0, 0, 0]", chk.stdout)
             verdict_lines = [
                 line for line in chk.stdout.splitlines() if line.startswith("linux-vulkan")
             ]
@@ -164,9 +181,11 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             r3 = write_json(root / "r3.json", sample_report("android-emu", peak=7, launch_ms=350, peak_fp=52_000_000, rest_fp=40_000_000))
             res = run_gate("budget", str(r1), str(r2), str(r3))
             self.assertEqual(res.returncode, 0, res.stderr)
+            bud_lines = res.stdout.strip().splitlines()
+            self.assertEqual(bud_lines[0], "span_secs 4")
             by_key = {
                 (p.split()[0], p.split()[1], p.split()[2]): (int(p.split()[3]), int(p.split()[4]))
-                for p in res.stdout.strip().splitlines()
+                for p in bud_lines[1:]
             }
             self.assertEqual(by_key[("android-emu", "first", "peak_passes")], (8, 2))
             self.assertEqual(by_key[("android-emu", "first", "launch_duration_ms")], (420, 120))
@@ -241,8 +260,14 @@ class EffectLaunchGateCliTests(unittest.TestCase):
         base = sample_report("linux-vulkan")
         cases: list[tuple[str, object, str]] = []
 
-        def add_case(name: str, mutate, needle: str, platform: str = "linux-vulkan") -> None:
-            rep = copy.deepcopy(sample_report(platform))
+        def add_case(
+            name: str,
+            mutate,
+            needle: str,
+            platform: str = "linux-vulkan",
+            **report_overrides: int,
+        ) -> None:
+            rep = copy.deepcopy(sample_report(platform, **report_overrides))
             mutate(rep)
             cases.append((name, rep, needle))
 
@@ -305,7 +330,36 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             lambda r: r["starts"]["first"].update(
                 {"first_frame_passes": [4, 8, 2, 1, 2, 2, 2, 2, 2, 2], "resting_passes": 1}
             ),
-            "resting_passes",
+            "< max(resting trace)",
+            platform="web-webgpu",
+            resting=1,
+        )
+        add_case(
+            "resting_passes_without_resting_presentations",
+            lambda r: r["starts"]["first"].update({"resting_passes": 1}),
+            "resting_frame_count is 0",
+        )
+        add_case(
+            "resting_idle_polls_exceed_idle_polls",
+            lambda r: r["starts"]["first"].update({"resting_idle_polls": 201}),
+            "resting_idle_polls",
+        )
+        add_case(
+            "total_frames_includes_idle_polls",
+            lambda r: r["starts"]["first"].update(
+                {"fps_by_second": [204, 0, 0, 0], "total_frames": 204}
+            ),
+            "resting_trace_start",
+        )
+        add_case(
+            "too_few_resting_checks",
+            lambda r: r["starts"]["first"].update({"resting_idle_polls": 5}),
+            "resting checks",
+        )
+        add_case(
+            "unequal_start_spans",
+            lambda r: r["starts"].__setitem__("first", sample_start("first", pid=1001, span_secs=1)),
+            "unequal start spans",
         )
         add_case(
             "zero_fps_by_second",
@@ -329,7 +383,7 @@ class EffectLaunchGateCliTests(unittest.TestCase):
         )
         add_case(
             "bool_in_fps_by_second",
-            lambda r: r["starts"]["first"].update({"fps_by_second": [True, 60, 60, 60]}),
+            lambda r: r["starts"]["first"].update({"fps_by_second": [True, 0, 0, 0]}),
             "fps_by_second[0]",
         )
         add_case(
@@ -381,15 +435,12 @@ class EffectLaunchGateCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             valid_linux = write_json(root / "valid-linux.json", base)
-            valid_webgpu = write_json(root / "valid-webgpu.json", sample_report("web-webgpu"))
-            valid_webgl = write_json(root / "valid-webgl.json", sample_report("web-webgl"))
+            valid_webgpu = write_json(root / "valid-webgpu.json", sample_report("web-webgpu", resting=1))
+            valid_webgl = write_json(root / "valid-webgl.json", sample_report("web-webgl", resting=1))
+            bud_res = run_gate("budget", str(valid_linux), str(valid_webgpu), str(valid_webgl))
+            self.assertEqual(bud_res.returncode, 0, bud_res.stderr)
             bud_path = root / "budget.txt"
-            bud_path.write_text(
-                run_gate("budget", str(valid_linux)).stdout
-                + run_gate("budget", str(valid_webgpu)).stdout
-                + run_gate("budget", str(valid_webgl)).stdout,
-                encoding="utf-8",
-            )
+            bud_path.write_text(bud_res.stdout, encoding="utf-8")
             for name, bad_report, needle in cases:
                 with self.subTest(case=name):
                     bad_path = write_json(root / f"{name}.json", bad_report)
@@ -416,6 +467,64 @@ class EffectLaunchGateCliTests(unittest.TestCase):
             res = run_gate("check-report", str(rep_path), "--budget", str(bud_path))
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("gpu_proc=20.00MiB", res.stdout)
+
+    def test_span_must_match_budget_across_cli_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rep_10s = write_json(root / "rep10.json", sample_report("linux-vulkan", span_secs=10))
+            rep_1s = write_json(root / "rep1.json", sample_report("linux-vulkan", span_secs=1))
+            mixed = {
+                "platform": "linux-vulkan",
+                "starts": {
+                    "first": sample_start("first", pid=1001, span_secs=1),
+                    "second": sample_start("second", pid=1002, span_secs=10),
+                },
+            }
+            rep_mixed = write_json(root / "mixed.json", mixed)
+            bud_10s = root / "budget10.txt"
+            bud_res = run_gate("budget", str(rep_10s))
+            self.assertEqual(bud_res.returncode, 0, bud_res.stderr)
+            bud_10s.write_text(bud_res.stdout, encoding="utf-8")
+
+            bad_mixed = run_gate("check-report", str(rep_mixed), "--budget", str(bud_10s))
+            self.assertEqual(bad_mixed.returncode, 2, bad_mixed.stdout + bad_mixed.stderr)
+            self.assertIn("unequal start spans", bad_mixed.stderr)
+
+            bad_short = run_gate("check-report", str(rep_1s), "--budget", str(bud_10s))
+            self.assertEqual(bad_short.returncode, 2, bad_short.stdout + bad_short.stderr)
+            self.assertIn("!= budget span_secs (10)", bad_short.stderr)
+
+            rows_1s = root / "rows1.txt"
+            rows_1s.write_text(run_gate("rows", str(rep_1s)).stdout, encoding="utf-8")
+            bad_cmp = run_gate("compare", str(rows_1s), str(bud_10s), "--platform", "linux-vulkan")
+            self.assertEqual(bad_cmp.returncode, 2, bad_cmp.stdout + bad_cmp.stderr)
+            self.assertIn("rows span_secs (1) != budget span_secs (10)", bad_cmp.stderr)
+
+            bad_bud = run_gate("budget", str(rep_1s), str(rep_10s))
+            self.assertEqual(bad_bud.returncode, 2, bad_bud.stdout + bad_bud.stderr)
+            self.assertIn("disagree on span_secs", bad_bud.stderr)
+
+            no_span_bud = root / "no-span-budget.txt"
+            no_span_bud.write_text(
+                "\n".join(bud_res.stdout.splitlines()[1:]) + "\n", encoding="utf-8"
+            )
+            bad_missing = run_gate("check-report", str(rep_10s), "--budget", str(no_span_bud))
+            self.assertEqual(bad_missing.returncode, 2, bad_missing.stdout + bad_missing.stderr)
+            self.assertIn("missing span_secs directive", bad_missing.stderr)
+
+            bad_run = run_gate(
+                "run-native",
+                "--platform",
+                "linux-vulkan",
+                "--binary",
+                str(root / "unused-bin"),
+                "--budget",
+                str(bud_10s),
+                "--span-secs",
+                "1",
+            )
+            self.assertEqual(bad_run.returncode, 2, bad_run.stdout + bad_run.stderr)
+            self.assertIn("requested --span-secs (1) != budget span_secs (10)", bad_run.stderr)
 
 
 if __name__ == "__main__":

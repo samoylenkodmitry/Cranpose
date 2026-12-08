@@ -77,7 +77,9 @@ pub struct LaunchTracker {
     pub first_frame_passes: Vec<u32>,
     pub resting_trace_start: Option<usize>,
     pub resting_frame_count: u64,
+    pub resting_idle_polls: u64,
     pub total_frames: u64,
+    pub idle_polls: u64,
     pub fps_by_second: Vec<u32>,
     pub first_frame_ms: Option<u64>,
     pub launch_duration_ms: Option<u64>,
@@ -98,13 +100,21 @@ pub enum FramePhase {
     Resting,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StepOutcome {
+    Presented,
+    IdlePoll,
+}
+
 impl LaunchTracker {
     pub fn new(span_secs: u32, rest_trace_limit: usize) -> Self {
         Self {
             first_frame_passes: Vec::with_capacity(64),
             resting_trace_start: None,
             resting_frame_count: 0,
+            resting_idle_polls: 0,
             total_frames: 0,
+            idle_polls: 0,
             fps_by_second: vec![0; span_secs as usize],
             first_frame_ms: None,
             launch_duration_ms: None,
@@ -120,31 +130,58 @@ impl LaunchTracker {
         }
     }
 
+    pub fn resting_checks(&self) -> u64 {
+        self.resting_frame_count
+            .saturating_add(self.resting_idle_polls)
+    }
+
     pub fn note_footprint_sample(&mut self, bytes: u64) {
         self.peak_footprint_seen = Some(self.peak_footprint_seen.map_or(bytes, |p| p.max(bytes)));
     }
 
-    pub fn record(&mut self, sample: &FrameSample, phase: FramePhase, elapsed_ms: u64) {
-        let bucket = (elapsed_ms / 1000) as usize;
-        if let Some(slot) = self.fps_by_second.get_mut(bucket) {
-            *slot = slot.saturating_add(1);
+    pub fn record(
+        &mut self,
+        sample: &FrameSample,
+        phase: FramePhase,
+        outcome: StepOutcome,
+        elapsed_ms: u64,
+    ) {
+        match outcome {
+            StepOutcome::Presented => {
+                let bucket = (elapsed_ms / 1000) as usize;
+                if let Some(slot) = self.fps_by_second.get_mut(bucket) {
+                    *slot = slot.saturating_add(1);
+                }
+                if self.first_frame_ms.is_none() {
+                    self.first_frame_ms = Some(elapsed_ms);
+                }
+                self.total_frames = self.total_frames.saturating_add(1);
+            }
+            StepOutcome::IdlePoll => {
+                self.idle_polls = self.idle_polls.saturating_add(1);
+            }
         }
-        if self.first_frame_ms.is_none() {
-            self.first_frame_ms = Some(elapsed_ms);
-        }
-        self.total_frames = self.total_frames.saturating_add(1);
         match phase {
             FramePhase::Settling => {
-                self.first_frame_passes.push(sample.pass_count);
+                if outcome == StepOutcome::Presented {
+                    self.first_frame_passes.push(sample.pass_count);
+                }
             }
             FramePhase::Resting => {
                 if self.resting_trace_start.is_none() {
                     self.resting_trace_start = Some(self.first_frame_passes.len());
                 }
-                if self.resting_frame_count < self.rest_trace_limit as u64 {
+                if self.resting_checks() < self.rest_trace_limit as u64 {
                     self.first_frame_passes.push(sample.pass_count);
                 }
-                self.resting_frame_count = self.resting_frame_count.saturating_add(1);
+                match outcome {
+                    StepOutcome::Presented => {
+                        self.resting_frame_count = self.resting_frame_count.saturating_add(1);
+                    }
+                    StepOutcome::IdlePoll => {
+                        self.resting_idle_polls = self.resting_idle_polls.saturating_add(1);
+                    }
+                }
                 self.resting_passes = self.resting_passes.max(sample.pass_count);
             }
         }
@@ -202,7 +239,9 @@ impl LaunchTracker {
                 .resting_trace_start
                 .unwrap_or(self.first_frame_passes.len()),
             resting_frame_count: self.resting_frame_count,
+            resting_idle_polls: self.resting_idle_polls,
             total_frames: self.total_frames,
+            idle_polls: self.idle_polls,
             span_elapsed_ms,
             first_frame_ms,
             launch_duration_ms,
@@ -228,7 +267,9 @@ pub struct LaunchReport {
     pub first_frame_passes: Vec<u32>,
     pub resting_trace_start: usize,
     pub resting_frame_count: u64,
+    pub resting_idle_polls: u64,
     pub total_frames: u64,
+    pub idle_polls: u64,
     pub span_elapsed_ms: u64,
     pub first_frame_ms: u64,
     pub launch_duration_ms: u64,
@@ -265,8 +306,8 @@ impl LaunchReport {
             out,
             ",\"width\":{},\"height\":{},\"density\":{:.2},\"layers\":{},\"shader_variants\":{},\
              \"rest_frames\":{},\"span_secs\":{},\"span_elapsed_ms\":{},\"first_frame_ms\":{},\
-             \"launch_duration_ms\":{},\"total_frames\":{},\"resting_trace_start\":{},\
-             \"resting_frame_count\":{},\"pid\":{}",
+             \"launch_duration_ms\":{},\"total_frames\":{},\"idle_polls\":{},\"resting_trace_start\":{},\
+             \"resting_frame_count\":{},\"resting_idle_polls\":{},\"pid\":{}",
             self.meta.width,
             self.meta.height,
             self.meta.density,
@@ -278,8 +319,10 @@ impl LaunchReport {
             self.first_frame_ms,
             self.launch_duration_ms,
             self.total_frames,
+            self.idle_polls,
             self.resting_trace_start,
             self.resting_frame_count,
+            self.resting_idle_polls,
             self.meta.pid,
         )?;
         push_u32_array(out, "fps_by_second", &self.fps_by_second)?;

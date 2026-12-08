@@ -14,8 +14,9 @@ use cranpose::{SystemTheme, framebuffer::Framebuffer};
 use effect_layers_bench::{
     DEFAULT_DENSITY, DEFAULT_DENSITY_SCALE, DEFAULT_LAYERS, DEFAULT_SHADER_VARIANTS,
     DEFAULT_SPAN_SECS, EffectLayersScreen, EffectLayersSpec, FootprintSnapshot, FramePhase,
-    FrameSample, LaunchMetadata, LaunchTracker, WATCH_LOGICAL_HEIGHT, WATCH_LOGICAL_WIDTH,
-    distinct_rgba_samples, elapsed_ms_u64, has_flag, parse_arg, proc_status_footprint, str_arg,
+    FrameSample, LaunchMetadata, LaunchTracker, StepOutcome, WATCH_LOGICAL_HEIGHT,
+    WATCH_LOGICAL_WIDTH, distinct_rgba_samples, elapsed_ms_u64, has_flag, parse_arg,
+    proc_status_footprint, str_arg,
 };
 
 const STARTUP_FRAMES: usize = 3;
@@ -128,7 +129,7 @@ fn run_pixels_span(
     let mut scratch = vec![0u8; pixels.len()];
     let mut areas = Vec::new();
     let mut tracker = LaunchTracker::new(span_secs, rest_frames);
-    let mut frame = 0usize;
+    let mut iterations = 0usize;
     let mut last_mem_poll_ms = 0u64;
 
     while process_start.elapsed() < span {
@@ -148,23 +149,25 @@ fn run_pixels_span(
         if elapsed_ms >= span_ms {
             break;
         }
-        let phase = if frame >= STARTUP_FRAMES {
+        let outcome = if passes > 0 {
+            StepOutcome::Presented
+        } else {
+            StepOutcome::IdlePoll
+        };
+        let phase = if iterations >= STARTUP_FRAMES && tracker.total_frames > 0 {
             FramePhase::Resting
         } else {
             FramePhase::Settling
         };
-        if frame == 0
-            || (phase == FramePhase::Settling && passes > 0)
-            || (phase == FramePhase::Resting && tracker.resting_frame_count < rest_frames as u64)
+        if iterations == 0
+            || (phase == FramePhase::Settling && outcome == StepOutcome::Presented)
+            || (phase == FramePhase::Resting && tracker.resting_checks() < rest_frames as u64)
             || elapsed_ms.saturating_sub(last_mem_poll_ms) >= MEMORY_POLL_INTERVAL_MS
         {
             last_mem_poll_ms = elapsed_ms;
             if let Some((rss, hwm)) = proc_status_footprint() {
                 tracker.note_footprint_sample(rss.max(hwm));
             }
-        }
-        if frame == 0 {
-            tracker.mark_settled_candidate(0, elapsed_ms);
         }
         tracker.record(
             &FrameSample {
@@ -181,9 +184,16 @@ fn run_pixels_span(
                 wasm_memory_bytes: 0,
             },
             phase,
+            outcome,
             elapsed_ms,
         );
-        frame += 1;
+        if outcome == StepOutcome::Presented && tracker.settled_frame.is_none() {
+            tracker.mark_settled_candidate(0, elapsed_ms);
+        }
+        if outcome == StepOutcome::IdlePoll {
+            std::thread::yield_now();
+        }
+        iterations += 1;
     }
 
     let span_elapsed_ms = elapsed_ms_u64(process_start.elapsed()).max(span_ms);
@@ -192,9 +202,9 @@ fn run_pixels_span(
         "effect-layers-launch-pixels drew no frames within {span_secs}s"
     );
     assert!(
-        tracker.resting_frame_count >= rest_frames as u64,
-        "effect-layers-launch-pixels recorded only {} resting frames within {span_secs}s (need {rest_frames})",
-        tracker.resting_frame_count
+        tracker.resting_checks() >= rest_frames as u64,
+        "effect-layers-launch-pixels recorded only {} resting checks within {span_secs}s (need {rest_frames})",
+        tracker.resting_checks()
     );
     (tracker, span_elapsed_ms)
 }

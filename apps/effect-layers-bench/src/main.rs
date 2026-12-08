@@ -19,8 +19,8 @@ use cranpose_render_wgpu::{
 use effect_layers_bench::{
     DEFAULT_DENSITY, DEFAULT_DENSITY_SCALE, DEFAULT_LAYERS, DEFAULT_SHADER_VARIANTS,
     DEFAULT_SPAN_SECS, EffectLayersSpec, FootprintSnapshot, FramePhase, GPU_LOGICAL_HEIGHT,
-    GPU_LOGICAL_WIDTH, LaunchMetadata, LaunchTracker, distinct_rgba_samples, elapsed_ms_u64,
-    has_flag, parse_arg, proc_status_footprint, str_arg,
+    GPU_LOGICAL_WIDTH, LaunchMetadata, LaunchTracker, StepOutcome, distinct_rgba_samples,
+    elapsed_ms_u64, has_flag, parse_arg, proc_status_footprint, str_arg,
 };
 
 const SWAPCHAIN_IMAGES: usize = 3;
@@ -230,8 +230,40 @@ fn read_distinct_colors(
 
 struct SpanOutcome {
     tracker: LaunchTracker,
-    presented: usize,
+    last_presented_image: usize,
     span_elapsed_ms: u64,
+}
+
+fn advance_span_phase(
+    phase: &mut FramePhase,
+    settled_streak: &mut usize,
+    tracker: &mut LaunchTracker,
+    stats: &RenderStatsSnapshot,
+    elapsed_ms: u64,
+    settle_target: usize,
+) {
+    match *phase {
+        FramePhase::Settling => {
+            if stats.pipelines_settled() && tracker.total_frames > 0 {
+                let frame_idx = usize::try_from(tracker.total_frames - 1)
+                    .expect("presented frame count fits in usize");
+                tracker.mark_settled_candidate(frame_idx, elapsed_ms);
+                *settled_streak += 1;
+                if *settled_streak >= settle_target {
+                    *phase = FramePhase::Resting;
+                }
+            } else {
+                *settled_streak = 0;
+                tracker.clear_settled_candidate();
+            }
+        }
+        FramePhase::Resting => {
+            assert!(
+                stats.pipelines_settled(),
+                "resting frame lost pipeline readiness: {stats:?}"
+            );
+        }
+    }
 }
 
 fn run_launch_span(
@@ -245,15 +277,17 @@ fn run_launch_span(
     let span = Duration::from_secs(u64::from(span_secs));
     let span_ms = u64::from(span_secs) * 1000;
     let mut tracker = LaunchTracker::new(span_secs, rest_count);
-    let mut presented = 0usize;
+    let mut slot = 0usize;
+    let mut image_drawn = vec![false; images.len()];
+    let mut last_presented_image = None;
     let mut phase = FramePhase::Settling;
     let mut settled_streak = 0usize;
     let mut last_mem_poll_ms = 0u64;
     let mut cached_gpu_bytes = 0u64;
 
     while process_start.elapsed() < span {
-        let index = presented % images.len();
-        let kept = presented >= images.len();
+        let index = slot % images.len();
+        let kept = image_drawn[index];
         let (texture, view) = &images[index];
         let image_index = u32::try_from(index).expect("swapchain index fits in u32");
         let image_count = u32::try_from(images.len()).expect("swapchain length fits in u32");
@@ -273,11 +307,16 @@ fn run_launch_span(
         if elapsed_ms >= span_ms {
             break;
         }
-        let frame_index = presented;
-        presented += 1;
-        let sample_memory = frame_index == 0
-            || (phase == FramePhase::Settling && stats.pass_count > 0)
-            || (phase == FramePhase::Resting && tracker.resting_frame_count < rest_count as u64)
+        let outcome = effect_layers_bench::step_outcome_from_stats(&stats);
+        let first_iteration = slot == 0;
+        slot += 1;
+        if outcome == StepOutcome::Presented {
+            image_drawn[index] = true;
+            last_presented_image = Some(index);
+        }
+        let sample_memory = first_iteration
+            || (phase == FramePhase::Settling && outcome == StepOutcome::Presented)
+            || (phase == FramePhase::Resting && tracker.resting_checks() < rest_count as u64)
             || elapsed_ms.saturating_sub(last_mem_poll_ms) >= MEMORY_POLL_INTERVAL_MS;
         if sample_memory {
             last_mem_poll_ms = elapsed_ms;
@@ -287,30 +326,18 @@ fn run_launch_span(
             cached_gpu_bytes = gpu_allocated_bytes(device, Some(&stats));
         }
         let sample = effect_layers_bench::frame_sample_from_stats(&stats, cached_gpu_bytes, 0);
-        tracker.record(&sample, phase, elapsed_ms);
-        match phase {
-            FramePhase::Settling => {
-                if stats.pipelines_settled() {
-                    tracker.mark_settled_candidate(frame_index, elapsed_ms);
-                    settled_streak += 1;
-                    if settled_streak >= SWAPCHAIN_IMAGES {
-                        phase = FramePhase::Resting;
-                    }
-                } else {
-                    settled_streak = 0;
-                    tracker.clear_settled_candidate();
-                    if stats.pass_count == 0 {
-                        // Let background shader compiler threads run on low-core CI VMs.
-                        std::thread::yield_now();
-                    }
-                }
-            }
-            FramePhase::Resting => {
-                assert!(
-                    stats.pipelines_settled(),
-                    "resting frame lost pipeline readiness: {stats:?}"
-                );
-            }
+        tracker.record(&sample, phase, outcome, elapsed_ms);
+        advance_span_phase(
+            &mut phase,
+            &mut settled_streak,
+            &mut tracker,
+            &stats,
+            elapsed_ms,
+            images.len(),
+        );
+        if outcome == StepOutcome::IdlePoll {
+            // Yield during unchanged polls so background compilers and the OS make progress.
+            std::thread::yield_now();
         }
     }
 
@@ -318,17 +345,21 @@ fn run_launch_span(
     assert_eq!(
         phase,
         FramePhase::Resting,
-        "effect-layers-launch did not settle within {span_secs}s (presented={presented}, settled_streak={settled_streak}): {:?}",
+        "effect-layers-launch did not settle within {span_secs}s (presented={}, idle_polls={}, settled_streak={settled_streak}): {:?}",
+        tracker.total_frames,
+        tracker.idle_polls,
         shell.renderer().last_frame_stats()
     );
     assert!(
-        tracker.resting_frame_count >= rest_count as u64,
-        "effect-layers-launch recorded only {} resting frames within {span_secs}s (need {rest_count})",
-        tracker.resting_frame_count
+        tracker.resting_checks() >= rest_count as u64,
+        "effect-layers-launch recorded only {} resting checks within {span_secs}s (need {rest_count})",
+        tracker.resting_checks()
     );
+    let last_presented_image = last_presented_image
+        .expect("effect-layers-launch must present at least one frame before resting");
     SpanOutcome {
         tracker,
-        presented,
+        last_presented_image,
         span_elapsed_ms,
     }
 }
@@ -337,11 +368,11 @@ fn verify_rendered_pixels(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     images: &[(wgpu::Texture, wgpu::TextureView)],
-    presented: usize,
+    image_index: usize,
     phys_w: u32,
     phys_h: u32,
 ) -> usize {
-    let last_tex = &images[(presented - 1) % images.len()].0;
+    let last_tex = &images[image_index].0;
     let colors = read_distinct_colors(device, queue, last_tex, phys_w, phys_h);
     assert!(
         colors >= 8,
@@ -400,7 +431,7 @@ fn main() {
             &device,
             &queue,
             &images,
-            outcome.presented,
+            outcome.last_presented_image,
             phys_w,
             phys_h,
         ))
@@ -440,8 +471,14 @@ fn main() {
         let mut buf = [0u8; 1];
         drop(io::stdin().read(&mut buf));
         if args.verify_pixels {
-            let colors =
-                verify_rendered_pixels(&device, &queue, &images, outcome.presented, phys_w, phys_h);
+            let colors = verify_rendered_pixels(
+                &device,
+                &queue,
+                &images,
+                outcome.last_presented_image,
+                phys_w,
+                phys_h,
+            );
             eprintln!("pixel_verify distinct_sample_colors={colors}");
         }
     }
