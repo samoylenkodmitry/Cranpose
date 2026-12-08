@@ -4,7 +4,9 @@
 //! buffer commands on the buffers' memory), the failure loses no device, and
 //! the queue takes the next submission as before. The invalid buffer either
 //! uses a buffer destroyed after it was recorded or comes from an encoder
-//! that failed.
+//! that failed. Every buffer of the failed batch is submitted: submitted
+//! again, it reports so and does not run. The same buffer twice in one batch
+//! fails the batch the same way.
 
 use std::future::Future;
 use std::pin::pin;
@@ -115,6 +117,12 @@ fn from_a_failed_encoder(device: &wgpu::Device) -> wgpu::CommandBuffer {
     commands
 }
 
+/// A second handle of the wgpu-core command buffer behind `commands`:
+/// submitting it submits `commands` again.
+fn again(commands: &wgpu::CommandBuffer) -> wgpu::CommandBuffer {
+    wgpu::CommandBuffer::from_core(commands.as_core().expect("the noop backend runs on wgpu-core"))
+}
+
 /// The validation errors that submitting `batch` reports.
 fn submit(
     device: &wgpu::Device,
@@ -126,47 +134,80 @@ fn submit(
     ready(scope.pop()).map(|error| error.to_string())
 }
 
-fn assert_the_batch_fails_whole(
-    invalid: fn(&wgpu::Device) -> wgpu::CommandBuffer,
-    invalid_first: bool,
+const SUBMITTED: &str = "This command buffer has already been submitted";
+
+/// Submits `batch`, which clears `target` if it runs, and checks that it
+/// fails with `expected`, runs none of it and loses no device.
+fn assert_fails_without_running(
+    (device, queue, lost): &(wgpu::Device, wgpu::Queue, Arc<AtomicBool>),
+    target: &wgpu::Buffer,
+    batch: impl IntoIterator<Item = wgpu::CommandBuffer>,
     expected: &str,
 ) {
-    let (device, queue, lost) = noop_device();
-    let target = patterned(&device);
-    let valid = clearing(&device, &target);
-    let invalid = invalid(&device);
-    let batch = if invalid_first {
-        [invalid, valid]
-    } else {
-        [valid, invalid]
-    };
-    let error = submit(&device, &queue, batch).expect("the batch fails");
-    assert!(
-        error.contains(expected),
-        "the batch reports the invalid buffer's error: {error}"
-    );
+    let error = submit(device, queue, batch).expect("the batch fails");
+    assert!(error.contains(expected), "the batch reports `{expected}`: {error}");
     assert!(
         !lost.load(Ordering::SeqCst),
         "a batch that fails its validation loses no device"
     );
     assert!(
-        contents(&device, &target).iter().all(|&byte| byte == PATTERN),
-        "the valid buffer of the failed batch does not run"
+        contents(device, target).iter().all(|&byte| byte == PATTERN),
+        "no buffer of the failed batch runs"
     );
+}
+
+/// Checks that the queue takes the next submission and runs it.
+fn assert_the_queue_goes_on(
+    (device, queue, lost): &(wgpu::Device, wgpu::Queue, Arc<AtomicBool>),
+    target: &wgpu::Buffer,
+) {
     assert_eq!(
-        submit(&device, &queue, [clearing(&device, &target)]),
+        submit(device, queue, [clearing(device, target)]),
         None,
         "the queue takes the next submission"
     );
     assert!(
-        contents(&device, &target).iter().all(|&byte| byte == 0),
+        contents(device, target).iter().all(|&byte| byte == 0),
         "the next submission runs"
     );
     assert!(!lost.load(Ordering::SeqCst));
 }
 
+fn assert_the_batch_fails_whole(
+    invalid: fn(&wgpu::Device) -> wgpu::CommandBuffer,
+    invalid_first: bool,
+    expected: &str,
+) {
+    let noop = noop_device();
+    let device = &noop.0;
+    let target = patterned(device);
+    let valid = clearing(device, &target);
+    let invalid = invalid(device);
+    let resubmitted = [again(&valid), again(&invalid)];
+    let batch = if invalid_first {
+        [invalid, valid]
+    } else {
+        [valid, invalid]
+    };
+    assert_fails_without_running(&noop, &target, batch, expected);
+    for commands in resubmitted {
+        assert_fails_without_running(&noop, &target, [commands], SUBMITTED);
+    }
+    assert_the_queue_goes_on(&noop, &target);
+}
+
 const DESTROYED: &str = "has been destroyed";
 const FAILED_ENCODER: &str = "Copy size 3 does not respect `COPY_BUFFER_ALIGNMENT`";
+
+#[test]
+fn the_same_buffer_twice_in_a_batch_fails_the_batch_whole() {
+    let noop = noop_device();
+    let target = patterned(&noop.0);
+    let commands = clearing(&noop.0, &target);
+    let twice = again(&commands);
+    assert_fails_without_running(&noop, &target, [commands, twice], SUBMITTED);
+    assert_the_queue_goes_on(&noop, &target);
+}
 
 #[test]
 fn a_buffer_using_a_destroyed_buffer_after_a_valid_one_fails_the_batch_whole() {
