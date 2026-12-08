@@ -2722,7 +2722,7 @@ pub(super) fn encode_render_pass(
             parent_state.snatch_guard,
         );
 
-        if let Some(ref indirect_validation) = device.indirect_validation {
+        if let Some(indirect_validation) = device.indirect_validation.get() {
             indirect_validation
                 .draw
                 .inject_validation_pass(
@@ -3244,7 +3244,7 @@ fn multi_draw_indirect(
         }
     };
 
-    let validate_indirect = state.pass.base.device.indirect_validation.is_some()
+    let validate_indirect = state.pass.base.device.indirect_validation.get().is_some()
         && family != DrawCommandFamily::DrawMeshTasks;
     state.pass.scope.buffers.merge_single(
         &indirect_buffer,

@@ -579,6 +579,13 @@ impl PendingWrites {
         let staging_buffers = mem::take(&mut self.hoisted_staging_buffers);
         let buffer_barriers = mem::take(&mut self.hoisted_buffer_barriers);
 
+        if matches!(
+            encoder.inner.device.backend(),
+            wgt::Backend::Metal | wgt::Backend::Noop
+        ) {
+            return Ok(staging_buffers);
+        }
+
         let barriers = staging_buffers
             .iter()
             .map(|staging_buffer| hal::BufferBarrier {
