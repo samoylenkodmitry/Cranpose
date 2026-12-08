@@ -1408,30 +1408,27 @@ impl Device {
         }
         let (buffer, final_size) = unsafe { self.raw().create_buffer(&hal_desc) }
             .map_err(|e| self.handle_hal_error_with_nonfatal_oom(e))?;
+        let buffer = guard(buffer, |raw| unsafe {
+            self.raw().destroy_buffer(raw);
+        });
 
         debug_assert!(final_size >= padded_size);
 
-        let timestamp_normalization_bind_group = Snatchable::new(unsafe {
+        let (timestamp_normalization_bind_group, indirect_validation_bind_groups) = unsafe {
             // SAFETY: The size passed here must be 4B aligned, >= the application size, and
             // <= the buffer size.
-            self.timestamp_normalizer
-                .get()
-                .unwrap()
-                .create_normalization_bind_group(
-                    self,
-                    &*buffer,
-                    desc.label.as_deref(),
-                    wgt::BufferSize::new(hal_desc.size).unwrap(),
-                    desc.usage,
-                )
-        }?);
-
-        let indirect_validation_bind_groups =
-            self.create_indirect_validation_bind_groups(buffer.as_ref(), desc.size, desc.usage)?;
+            self.create_buffer_internal_bind_groups(
+                buffer.as_ref(),
+                desc.label.as_deref(),
+                wgt::BufferSize::new(hal_desc.size).unwrap(),
+                desc.size,
+                desc.usage,
+            )?
+        };
 
         let buffer = Buffer {
             state: ResourceState::Valid(BufferState {
-                raw: Snatchable::new(buffer),
+                raw: Snatchable::new(ScopeGuard::into_inner(buffer)),
             }),
             device: self.clone(),
             usage: desc.usage,
@@ -1778,32 +1775,28 @@ impl Device {
         hal_buffer: Box<dyn hal::DynBuffer>,
         desc: &resource::BufferDescriptor,
     ) -> Result<Arc<Buffer>, resource::CreateBufferError> {
-        let timestamp_normalization_bind_group = Snatchable::new(unsafe {
-            // SAFETY: The size passed here must be 4B aligned, >= the application size, and
-            // <= the buffer size.
-            self.timestamp_normalizer
-                .get()
-                .unwrap()
-                .create_normalization_bind_group(
-                    self,
-                    &*hal_buffer,
-                    desc.label.as_deref(),
-                    wgt::BufferSize::new(desc.size).unwrap(),
-                    desc.usage,
-                )?
+        // Count the raw buffer before fallible setup so the guard below can
+        // hand it back through `destroy_buffer` on error.
+        unsafe { self.raw().add_raw_buffer(&*hal_buffer) };
+        let hal_buffer = guard(hal_buffer, |raw| unsafe {
+            self.raw().destroy_buffer(raw);
         });
 
-        let indirect_validation_bind_groups = self.create_indirect_validation_bind_groups(
-            hal_buffer.as_ref(),
-            desc.size,
-            desc.usage,
-        )?;
-
-        unsafe { self.raw().add_raw_buffer(&*hal_buffer) };
+        let (timestamp_normalization_bind_group, indirect_validation_bind_groups) = unsafe {
+            // SAFETY: The size passed here must be 4B aligned, >= the application size, and
+            // <= the buffer size.
+            self.create_buffer_internal_bind_groups(
+                hal_buffer.as_ref(),
+                desc.label.as_deref(),
+                wgt::BufferSize::new(desc.size).unwrap(),
+                desc.size,
+                desc.usage,
+            )?
+        };
 
         let buffer = Buffer {
             state: ResourceState::Valid(BufferState {
-                raw: Snatchable::new(hal_buffer),
+                raw: Snatchable::new(ScopeGuard::into_inner(hal_buffer)),
             }),
             device: self.clone(),
             usage: desc.usage,
@@ -1833,29 +1826,71 @@ impl Device {
         Ok(buffer)
     }
 
-    /// If needed, creates the bind groups for indirect validation shaders to read
-    /// from `raw_buffer`.
-    ///
-    /// `buffer_size` is the user-requested size of the buffer.
+    unsafe fn create_buffer_internal_bind_groups(
+        &self,
+        raw_buffer: &dyn hal::DynBuffer,
+        label: Option<&str>,
+        normalization_size: wgt::BufferSize,
+        buffer_size: u64,
+        usage: wgt::BufferUsages,
+    ) -> Result<
+        (
+            Snatchable<crate::timestamp_normalization::TimestampNormalizationBindGroup>,
+            Snatchable<crate::indirect_validation::BindGroups>,
+        ),
+        resource::CreateBufferError,
+    > {
+        let timestamp_normalization_bind_group = unsafe {
+            self.timestamp_normalizer
+                .get()
+                .unwrap()
+                .create_normalization_bind_group(
+                    self,
+                    raw_buffer,
+                    label,
+                    normalization_size,
+                    usage,
+                )?
+        };
+        let timestamp_normalization_bind_group =
+            guard(timestamp_normalization_bind_group, |bind_group| {
+                bind_group.dispose(self.raw());
+            });
+
+        let indirect_validation_bind_groups =
+            self.create_indirect_validation_bind_groups(raw_buffer, buffer_size, usage)?;
+
+        Ok((
+            Snatchable::new(ScopeGuard::into_inner(timestamp_normalization_bind_group)),
+            indirect_validation_bind_groups,
+        ))
+    }
+
     fn get_or_init_indirect_validation(
         &self,
     ) -> Result<Option<&crate::indirect_validation::IndirectValidation>, DeviceError> {
         if !self.indirect_validation_enabled {
             return Ok(None);
         }
-        self.indirect_validation
-            .get_or_try_init(|| {
-                crate::indirect_validation::IndirectValidation::new(
-                    self.raw(),
-                    &self.limits,
-                    &self.features,
-                    self.instance_flags,
-                    self.adapter.backend(),
-                )
-            })
-            .map(Some)
+        let result = self.indirect_validation.get_or_try_init(|| {
+            crate::indirect_validation::IndirectValidation::new(
+                self.raw(),
+                &self.limits,
+                &self.features,
+                self.instance_flags,
+                self.adapter.backend(),
+            )
+        });
+        if matches!(result, Err(DeviceError::Lost)) {
+            self.lose("Failed to initialize indirect call validation");
+        }
+        result.map(Some)
     }
 
+    /// If needed, creates the bind groups for indirect validation shaders to read
+    /// from `raw_buffer`.
+    ///
+    /// `buffer_size` is the user-requested size of the buffer.
     fn create_indirect_validation_bind_groups(
         &self,
         raw_buffer: &dyn hal::DynBuffer,
