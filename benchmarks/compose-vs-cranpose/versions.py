@@ -21,6 +21,7 @@ and .NET MAUI workload `build_apps.sh` keeps current.
 """
 
 import argparse
+import fcntl
 import json
 import re
 import subprocess
@@ -420,14 +421,23 @@ def main():
                                                 indent=1))
         return
 
-    record = json.loads(args.record.read_text()) if args.record and args.record.exists() else {}
     if args.command == 'revert':
-        moved = record[args.target]
-        PINS[args.target].set(moved['from'])
-        moved['reverted'] = True
-        args.record.write_text(json.dumps(record, indent=1))
+        # build_apps.sh builds the Rust apps side by side, and two of them
+        # can put their pins back at once: each reads and writes the record
+        # under its lock.
+        with open(args.record, 'r+') as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            record = json.load(handle)
+            moved = record[args.target]
+            PINS[args.target].set(moved['from'])
+            moved['reverted'] = True
+            handle.seek(0)
+            handle.truncate()
+            json.dump(record, handle, indent=1)
         print(f'{args.target}: back to {moved["from"]}, as {moved["to"]} did not build')
         return
+
+    record = json.loads(args.record.read_text()) if args.record and args.record.exists() else {}
 
     for name, pin in PINS.items():
         current = pin.current()

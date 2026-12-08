@@ -12,6 +12,8 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -28,6 +30,36 @@ def unresolvable():
 
 
 class BumpResolveTest(unittest.TestCase):
+    def test_two_pins_put_back_at_once_both_stay_put_back_in_the_record(self):
+        # build_apps.sh builds the Rust apps side by side, so two failed
+        # builds can put their pins back at the same time.
+        with tempfile.TemporaryDirectory() as folder:
+            record = Path(folder) / 'bumps.json'
+            pins, moved = {}, {}
+            for name in ('first', 'second'):
+                manifest = Path(folder) / f'{name}.toml'
+                manifest.write_text(f'{name} = "2.0.0"\n')
+                pins[name] = versions.Pin([str(manifest)], rf'{name} = "([^"]+)"', lambda: '2.0.0',
+                                          refresh=lambda: time.sleep(0.3))
+                moved[name] = {'from': '1.0.0', 'to': '2.0.0', 'files': [str(manifest)], 'reverted': False}
+            record.write_text(json.dumps(moved))
+
+            def revert(name):
+                with patch.object(sys, 'argv', ['versions.py', 'revert', name, '--record', str(record)]), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    versions.main()
+
+            with patch.object(versions, 'PINS', pins):
+                both = [threading.Thread(target=revert, args=(name,)) for name in pins]
+                for thread in both:
+                    thread.start()
+                for thread in both:
+                    thread.join()
+            reverted = json.loads(record.read_text())
+            self.assertEqual({name: entry['reverted'] for name, entry in reverted.items()},
+                             {'first': True, 'second': True})
+            self.assertEqual((Path(folder) / 'first.toml').read_text(), 'first = "1.0.0"\n')
+
     def test_a_release_that_does_not_resolve_keeps_its_pin_and_the_night_goes_on(self):
         with tempfile.TemporaryDirectory() as folder:
             broken, fine, record = Path(folder) / 'broken.toml', Path(folder) / 'fine.toml', Path(folder) / 'bumps.json'

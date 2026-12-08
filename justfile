@@ -140,17 +140,22 @@ _dylint-tools:
 # A plain build does not catch `Arc<dyn Trait>` values that pay for
 # synchronisation the single-threaded wasm target cannot use; only clippy does.
 
+# Wasm clippy and the Emscripten checks build into a target of their own, so
+# the `wasm build` job runs them beside `web`, which builds into the
+# workspace's.
+wasm_checks_target := env("CARGO_TARGET_DIR", "target") / "wasm-checks"
+
 # Lint the exact package and feature sets the web demo ships, plus the
 # single-module web+wgpu configuration third-party web apps use.
 clippy-wasm:
     scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
-    scripts/ci/with_host_lock.sh --shared \
+    CARGO_TARGET_DIR={{quote(wasm_checks_target)}} scripts/ci/with_host_lock.sh --shared \
       cargo clippy --target wasm32-unknown-unknown -p desktop-app-platform --no-default-features --features web-shell,renderer-wgpu -- -D warnings
-    scripts/ci/with_host_lock.sh --shared \
+    CARGO_TARGET_DIR={{quote(wasm_checks_target)}} scripts/ci/with_host_lock.sh --shared \
       cargo clippy --target wasm32-unknown-unknown -p desktop-app-platform --no-default-features --features web-shell,renderer-pixels -- -D warnings
-    scripts/ci/with_host_lock.sh --shared \
+    CARGO_TARGET_DIR={{quote(wasm_checks_target)}} scripts/ci/with_host_lock.sh --shared \
       cargo clippy --target wasm32-unknown-unknown -p desktop-app-platform --no-default-features --features web,renderer-wgpu -- -D warnings
-    scripts/ci/with_host_lock.sh --shared \
+    CARGO_TARGET_DIR={{quote(wasm_checks_target)}} scripts/ci/with_host_lock.sh --shared \
       cargo clippy --target wasm32-unknown-unknown -p desktop-app-platform --no-default-features --features web,renderer-wgpu,cranpose/localization -- -D warnings
 
 # Type-check the Emscripten build an engine's web export loads, such as a
@@ -158,7 +163,7 @@ clippy-wasm:
 # no prebuilt std, so a nightly with rust-src builds it.
 check-emscripten:
     scripts/ci/rustup_locked.sh toolchain install nightly-2026-10-03 --profile minimal --component rust-src
-    RUSTFLAGS="-D warnings" cargo +nightly-2026-10-03 check -Zbuild-std=std,panic_abort --target wasm32-unknown-emscripten -p cranpose --features renderer-wgpu,embedded-default-font
+    CARGO_TARGET_DIR={{quote(wasm_checks_target)}} RUSTFLAGS="-D warnings" cargo +nightly-2026-10-03 check -Zbuild-std=std,panic_abort --target wasm32-unknown-emscripten -p cranpose --features renderer-wgpu,embedded-default-font
 
 # Run in Node the core tests whose paths differ under Emscripten: delays the
 # host's drains fire and work launched on the runtime. Installs Emscripten
@@ -166,6 +171,7 @@ check-emscripten:
 test-emscripten: check-emscripten
     #!/usr/bin/env bash
     set -euo pipefail
+    export CARGO_TARGET_DIR={{quote(wasm_checks_target)}}
     source "$(scripts/ci/emsdk_env.sh 4.0.20)" >/dev/null
     CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUNNER=node cargo +nightly-2026-10-03 test -Zbuild-std --target wasm32-unknown-emscripten -p cranpose-core --test integration -- a_delay_resolves a_coroutine_scope
 
@@ -970,6 +976,7 @@ _benchmark-python:
 test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/ci/tests/test_rustup_lock.py
     python3 scripts/ci/tests/test_wasm_feature_floor.py
+    python3 scripts/ci/tests/test_side_by_side.py
     python3 scripts/ci/tests/test_with_github_curl_auth.py
     python3 benchmarks/layout-parity/tests/test_compare.py
     scripts/ci/clippy_budget_test.sh
@@ -1014,6 +1021,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_window_titles.py
     python3 benchmarks/compose-vs-cranpose/tests/test_release_tree.py
     python3 benchmarks/compose-vs-cranpose/tests/test_git_pins.py
+    python3 benchmarks/compose-vs-cranpose/tests/test_bump_resolve.py
     {{benchmark_python}} benchmarks/compose-vs-cranpose/tests/test_parity_compare.py
     python3 scripts/perf/tests/test_publish.py
     python3 scripts/perf/release_tag_test.py
