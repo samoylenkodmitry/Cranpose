@@ -74,7 +74,7 @@ impl Queue {
             }
         };
 
-        let pending_writes = PendingWrites::new(pending_encoder, instance_flags);
+        let pending_writes = PendingWrites::new(pending_encoder, instance_flags, device.backend());
 
         Ok(Queue {
             raw,
@@ -438,12 +438,14 @@ pub(crate) struct PendingWrites {
     /// [`pre_submit`]: PendingWrites::pre_submit
     /// [`hoist_buffer_barrier`]: PendingWrites::hoist_buffer_barrier
     hoisted_buffer_barriers: Vec<(Arc<Buffer>, hal::StateTransition<wgt::BufferUses>)>,
+    needs_buffer_barriers: bool,
 }
 
 impl PendingWrites {
     pub fn new(
         command_encoder: Box<dyn hal::DynCommandEncoder>,
         instance_flags: wgt::InstanceFlags,
+        backend: wgt::Backend,
     ) -> Self {
         Self {
             command_encoder,
@@ -456,6 +458,7 @@ impl PendingWrites {
             hoisted_staging_buffers: Vec::new(),
             hoisted_buffer_barriers: Vec::new(),
             written_shader_binding_data: Vec::new(),
+            needs_buffer_barriers: !matches!(backend, wgt::Backend::Metal | wgt::Backend::Noop),
         }
     }
 
@@ -518,6 +521,9 @@ impl PendingWrites {
         buffer: &Arc<Buffer>,
         transition: Option<track::PendingTransition<wgt::BufferUses>>,
     ) -> Option<track::PendingTransition<wgt::BufferUses>> {
+        if !self.needs_buffer_barriers {
+            return None;
+        }
         let transition = transition?;
 
         // `dst_buffers` is only populated once a copy has been recorded, so
@@ -577,6 +583,9 @@ impl PendingWrites {
         snatch_guard: &SnatchGuard,
     ) -> Result<Vec<FlushedStagingBuffer>, DeviceError> {
         let staging_buffers = mem::take(&mut self.hoisted_staging_buffers);
+        if !self.needs_buffer_barriers {
+            return Ok(staging_buffers);
+        }
         let buffer_barriers = mem::take(&mut self.hoisted_buffer_barriers);
 
         let barriers = staging_buffers

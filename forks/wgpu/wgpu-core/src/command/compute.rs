@@ -1018,7 +1018,7 @@ fn dispatch_workgroups_indirect(
         ),
     );
 
-    if let Some(ref indirect_validation) = state.pass.base.device.indirect_validation {
+    if let Some(indirect_validation) = state.pass.base.device.indirect_validation.get() {
         let params = indirect_validation.dispatch.params(
             &state.pass.base.device.limits,
             offset,

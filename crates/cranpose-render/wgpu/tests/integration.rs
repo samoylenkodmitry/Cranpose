@@ -68,6 +68,7 @@ mod instant_draws;
 mod kept_effect_output;
 mod kept_frames;
 mod layer_effect_cache;
+mod lazy_indirect_validation;
 mod line_coverage;
 mod liquid_control_tone;
 mod liquid_modifier_order;

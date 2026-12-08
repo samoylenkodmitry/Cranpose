@@ -137,37 +137,8 @@ impl HostGpu {
                 ) / 255.0;
             }
         ";
-        let shader = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("depth bits"),
-                source: wgpu::ShaderSource::Wgsl(WGSL.into()),
-            });
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-        let targets = [Some(format.into())];
-        let pipeline = self
-            .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("depth bits"),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &targets,
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            });
+        let pipeline =
+            support::device::fullscreen_rgba8_pipeline(&self.device, "depth bits", None, WGSL);
         let (packed, packed_view) = self.color_target();
         let depth_only = depth.create_view(&wgpu::TextureViewDescriptor {
             aspect: wgpu::TextureAspect::DepthOnly,
@@ -184,15 +155,8 @@ impl HostGpu {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let color_attachment = wgpu::RenderPassColorAttachment {
-            view: &packed_view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                store: wgpu::StoreOp::Store,
-            },
-        };
+        let color_attachment =
+            support::device::clear_attachment(&packed_view, wgpu::Color::TRANSPARENT);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth bits"),
