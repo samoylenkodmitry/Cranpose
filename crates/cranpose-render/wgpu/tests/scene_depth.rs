@@ -155,15 +155,8 @@ impl HostGpu {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let color_attachment = wgpu::RenderPassColorAttachment {
-            view: &packed_view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                store: wgpu::StoreOp::Store,
-            },
-        };
+        let color_attachment =
+            support::device::clear_attachment(&packed_view, wgpu::Color::TRANSPARENT);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth bits"),

@@ -145,3 +145,18 @@ pub(crate) fn fullscreen_rgba8_pipeline(
         cache: None,
     })
 }
+
+pub(crate) fn clear_attachment(
+    view: &wgpu::TextureView,
+    color: wgpu::Color,
+) -> wgpu::RenderPassColorAttachment<'_> {
+    wgpu::RenderPassColorAttachment {
+        view,
+        depth_slice: None,
+        resolve_target: None,
+        ops: wgpu::Operations {
+            load: wgpu::LoadOp::Clear(color),
+            store: wgpu::StoreOp::Store,
+        },
+    }
+}

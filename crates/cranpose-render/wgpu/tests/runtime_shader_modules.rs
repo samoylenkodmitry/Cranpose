@@ -165,7 +165,24 @@ fn assert_modules_do_not_grow(mut renderer: support::LockedRenderer) {
         return;
     }
     let two = modules_after(&mut renderer, &page(0..2));
-    assert!(two > 0, "the device counts its shader modules");
+    let device = renderer.try_device().expect("a device");
+    let probe = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("shader-module-counter-probe"),
+        source: wgpu::ShaderSource::Wgsl(
+            "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }".into(),
+        ),
+    });
+    assert_eq!(
+        device.get_internal_counters().hal.shader_modules.read(),
+        two + 1,
+        "the device counts its shader modules"
+    );
+    drop(probe);
+    assert_eq!(
+        device.get_internal_counters().hal.shader_modules.read(),
+        two,
+        "dropping a shader module lowers the counter"
+    );
     let twelve = modules_after(&mut renderer, &page(2..14));
     drop(renderer);
     assert_eq!(

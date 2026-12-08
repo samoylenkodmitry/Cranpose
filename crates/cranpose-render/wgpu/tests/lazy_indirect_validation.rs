@@ -118,48 +118,20 @@ fn run_indirect_draw_pixel(
     ));
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let indirect = indirect_args_buffer(device, queue, "indirect-draw-args", &[3, 1, 0, 0]);
-    let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("indirect-draw-readback"),
-        size: u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("indirect-draw-pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(pipeline);
-        pass.draw_indirect(&indirect, 0);
-    }
-    encoder.copy_texture_to_buffer(
-        target.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &readback,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
-                rows_per_image: Some(1),
-            },
-        },
-        wgpu::Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: 1,
-        },
-    );
+    let attachment = crate::support::device::clear_attachment(&view, wgpu::Color::BLACK);
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("indirect-draw-pass"),
+        color_attachments: &[Some(attachment)],
+        ..Default::default()
+    });
+    pass.set_pipeline(pipeline);
+    pass.draw_indirect(&indirect, 0);
+    drop(pass);
     queue.submit([encoder.finish()]);
-    map_first_four_bytes(device, &readback)
+    crate::support::read_texture(device, queue, &target)[..4]
+        .try_into()
+        .expect("single RGBA8 pixel")
 }
 
 #[test]

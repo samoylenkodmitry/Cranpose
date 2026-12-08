@@ -503,6 +503,12 @@ modules. The renderer's shader cache now lets its own handles go on these
 backends too. Other backends keep the modules: their pipelines
 may need them.
 
+wgpu 31 defers `wgpu-hal` shader module creation for WGSL and naga inputs until
+pipeline creation. `wgpu_core::device::Device::get_internal_counters` includes
+live deferred `NagaModule` shader modules in `hal.shader_modules` through
+`wgt::InternalCounter` (zero-sized without the `counters` feature). Tests can
+still detect retained shader IR.
+
 ### Swapchain images come back as they presented
 
 `wgpu-core` hands out every acquired surface texture as uninitialized, so

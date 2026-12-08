@@ -312,6 +312,7 @@ pub struct Device {
     pub(crate) usage_scopes: UsageScopePool,
     indirect_validation_enabled: bool,
     pub(crate) indirect_validation: OnceCell<crate::indirect_validation::IndirectValidation>,
+    pub(crate) naga_shader_modules: wgt::InternalCounter,
     // Optional so that we can late-initialize this after the queue is created.
     pub(crate) timestamp_normalizer: OnceCell<crate::timestamp_normalization::TimestampNormalizer>,
     /// Uniform buffer containing [`ExternalTextureParams`] with values such
@@ -372,6 +373,7 @@ const _: () = {
             usage_scopes,
             indirect_validation_enabled,
             indirect_validation,
+            naga_shader_modules,
             timestamp_normalizer,
             default_external_texture_params_buffer,
             raw,
@@ -407,6 +409,7 @@ const _: () = {
         _check_bound(usage_scopes);
         _check_bound(indirect_validation_enabled);
         _check_bound(indirect_validation);
+        _check_bound(naga_shader_modules);
         _check_bound(timestamp_normalizer);
         _check_bound(default_external_texture_params_buffer);
         _check_bound(raw);
@@ -777,6 +780,7 @@ impl Device {
                 timestamp_normalizer: OnceCell::new(),
                 indirect_validation_enabled,
                 indirect_validation: OnceCell::new(),
+                naga_shader_modules: wgt::InternalCounter::new(),
                 deferred_buffer_map_pending_closures: DeferredBufferMapPendingClosures::new(),
             })
         }
@@ -2822,6 +2826,7 @@ impl Device {
         };
 
         let module = Arc::new(module);
+        self.naga_shader_modules.add(1);
 
         Ok(module)
     }
@@ -5956,8 +5961,10 @@ impl Device {
     }
 
     pub fn get_internal_counters(&self) -> wgt::InternalCounters {
+        let hal = self.get_hal_counters();
+        hal.shader_modules.add(self.naga_shader_modules.read());
         wgt::InternalCounters {
-            hal: self.get_hal_counters(),
+            hal,
             core: wgt::CoreCounters {},
         }
     }
