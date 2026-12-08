@@ -135,7 +135,7 @@ class DesktopRoundsTest(unittest.TestCase):
                 return idle[min(self.idle_calls - 1, len(idle) - 1)]
             return idle
 
-        def measure(name, args, work, page, stage, label, earlier, profile, program=None):
+        def measure(name, args, work, page, stage, label, earlier, profile, program=None, context=None):
             measured.append(label)
             self.screens.append((args.scenario, args.tier, work))
             self.programs.append(program)
@@ -429,7 +429,7 @@ class DesktopRoundsTest(unittest.TestCase):
             child_holder = []
             seen_by_subject = {}
 
-            def measure(name, args, work, page, stage, label, earlier, profile, program=None):
+            def measure(name, args, work, page, stage, label, earlier, profile, program=None, context=None):
                 if name == 'egui' and not child_holder:
                     child, queued = queue_on_host_lock('--shared', entered, env)
                     child_holder.append(child)
@@ -472,7 +472,7 @@ class DesktopRoundsTest(unittest.TestCase):
             children = []
             seen = {}
 
-            def measure(name, args, work, page, stage, label, earlier, profile, program=None):
+            def measure(name, args, work, page, stage, label, earlier, profile, program=None, context=None):
                 if name == 'egui' and args.scenario == 'gauntlet' and not children:
                     child, queued = queue_on_host_lock('--shared', entered, env)
                     children.append(child)

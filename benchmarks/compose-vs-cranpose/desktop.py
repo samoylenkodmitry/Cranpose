@@ -45,10 +45,20 @@ changed the window's picture; `composited_fps` counts every composite.
   python3 desktop.py --output results/desktop --scenario gauntlet:16 --scenario wall:20
   python3 desktop.py --output results/desktop-parity --parity --tier 5
   python3 desktop.py --output results/browser --browser DIST --tier 6
+  python3 desktop.py --output results/replay --replay results/desktop
 
 `--browser DIST` runs the apps `build_apps.sh browser DIST` built for the
 browser, each in a Chrome window of a profile of its own for the round, at the
 browser's own tier.
+
+Each leg keeps what the machine read of it beside its frames, in
+`LABEL-readings.json`: the CPU of every process that spent any in the leg,
+before and after the launch, the app's processes, the window server's, the
+app's usage and the chip's clocks through the run and its memory at the end,
+or why the leg failed. `--replay RUN` accounts for the legs of the run whose
+`--output` was RUN again from those readings alone, as the run accounted for
+them, and reports each screen's legs, failures and medians: it reads nothing
+of the machine and runs anywhere.
 
 `--parity` freezes every app on frame 120, takes a picture of each window
 with `FrameCount.app` and compares each with Compose's picture, as
@@ -847,19 +857,40 @@ def disagrees(fps, earlier):
     return max(fps, reference) > DISAGREEMENT * min(fps, reference)
 
 
-def measure(name, args, work, server, stage, label, earlier, profile, program=None):
+def measure(name, args, work, server, stage, label, earlier, profile, program, context):
     """One launch, measured from its start for `--run` seconds: every frame
     its window presented in each second, the CPU the app and every process it
     started spent, the clocks the chip ran at and the memory the app held at
     the end. Nothing is left out: the launch, the first frame and the first
     seconds count as the rest of the run does. The frames, the app's output
     and, for a rate that disagrees with the app's `earlier` legs, the window's
-    picture are kept under `label`. Chrome runs on `profile`."""
+    picture are kept under `label`. Chrome runs on `profile`. What the
+    machine read of the launch, or why it could not, is kept with the round's
+    `context` in `LABEL-readings.json`, from which `--replay` accounts for
+    the leg again."""
+    work.mkdir(parents=True, exist_ok=True)
+    kept = work / f'{label}-readings.json'
+    try:
+        readings = read_leg(name, args, work, server, stage, label, earlier, profile, program)
+    except (RuntimeError, subprocess.SubprocessError) as failure:
+        kept.write_text(json.dumps({'label': label, 'context': context, 'ended': time.monotonic(),
+                                    'error': str(failure)}))
+        raise
+    readings.update(label=label, context=context)
+    kept.write_text(json.dumps(readings))
+    return account(readings, work)
+
+
+def read_leg(name, args, work, server, stage, label, earlier, profile, program):
+    """What the machine reads of one launch of `name`: the CPU of every
+    process that spent any in it, before and after it, the app's usage and
+    the chip's clocks through it, the app's memory at its end, what the page
+    said and the frames FrameCount counted, kept in `work` as
+    `LABEL-frames.json`."""
     # Every process's CPU before the launch: the app's processes start at
     # zero, so what they hold at the end is the run's.
     before = processes()
     since = server.mark()
-    work.mkdir(parents=True, exist_ok=True)
     launched = time.monotonic()
     app = App(name, args, 0, work, server, stage, label, profile, program)
     try:
@@ -877,28 +908,49 @@ def measure(name, args, work, server, stage, label, earlier, profile, program=No
         after, ended = processes(), time.monotonic()
         taken = usage.stop()
         clocked, clock_samples = clocks.stop()
-        run_s = args.run
-        log = app.log.read_text(errors='replace')
-        if 'PERF first_frame' not in log:
-            raise RuntimeError(f'{name} logged no first frame within its {run_s:.0f} s run')
+        logged = 'PERF first_frame' in app.log.read_text(errors='replace')
         page = server.page_record(since, launched, ended)
         mine = tree(app.pid, after, ended - app.started + 1)
         held = memory(mine, stage)
         shutil.copy(out, work / out.name)
-        times, counted = frame_stats(name, frames, launched, run_s, server.heard_at('PERF first_frame', since))
-        fps = len(times) / run_s
-        if disagrees(fps, earlier):
-            shown = stage / f'{label}.png'
-            framecount(app.pid, shown, '--screenshot', str(shown))
-            shutil.copy(shown, work / shown.name)
+        shown = sum(1 for time in frames['times'] if launched <= time < launched + args.run)
+        if logged and disagrees(shown / args.run, earlier):
+            screenshot = stage / f'{label}.png'
+            framecount(app.pid, screenshot, '--screenshot', str(screenshot))
+            shutil.copy(screenshot, work / screenshot.name)
     finally:
         app.stop()
+    # A process that spent nothing in the run adds nothing to any share.
+    moved = {pid: cpu for pid, (_, cpu, _, _) in after.items() if pid not in before or before[pid][1] != cpu}
+    return {'name': name, 'run_s': args.run, 'launched': launched, 'ended': ended, 'first_frame_logged': logged,
+            'first_frame_heard': server.heard_at('PERF first_frame', since), 'frames': out.name,
+            'cpu_before': {pid: before[pid][1] for pid in moved if pid in before}, 'cpu_after': moved,
+            'window_server': [pid for pid, (_, _, _, command) in after.items() if command.endswith(WINDOW_SERVER)],
+            'mine': sorted(mine), 'usage': taken, 'clocks': clocked, 'clock_samples': clock_samples,
+            'memory': held, 'page': page}
+
+
+def account(readings, folder):
+    """The leg `readings` of `read_leg` say, with the frames they name in
+    `folder`: the frames and what they say of the launch, the cores the app,
+    the window server and every other process kept busy, the samples through
+    the run and the memory at its end. Reads nothing of the machine."""
+    name, run_s, launched, ended = readings['name'], readings['run_s'], readings['launched'], readings['ended']
+    if not readings['first_frame_logged']:
+        raise RuntimeError(f'{name} logged no first frame within its {run_s:.0f} s run')
+    frames = json.loads((folder / readings['frames']).read_text())
+    times, counted = frame_stats(name, frames, launched, run_s, readings['first_frame_heard'])
+    fps = len(times) / run_s
+    # Readings read back from a file key their processes by text.
+    before = {int(pid): cpu for pid, cpu in readings['cpu_before'].items()}
+    after = {int(pid): cpu for pid, cpu in readings['cpu_after'].items()}
+    mine, window_server = set(readings['mine']), set(readings['window_server'])
+    page = readings['page']
     # What every other process spent in the run, FrameCount's capture
     # included, tells a run that something else disturbed; a process that
     # ended within the run counts for neither.
     wall = ended - launched
-    spent = {pid: cpu - before.get(pid, (0, 0.0))[1] for pid, (_, cpu, _, _) in after.items()}
-    window_server = {pid for pid, (_, _, _, command) in after.items() if command.endswith(WINDOW_SERVER)}
+    spent = {pid: cpu - before.get(pid, 0.0) for pid, cpu in after.items()}
     server_cores = sum(spent[pid] for pid in window_server) / wall
     # The window server's work counts toward the app in front: its layers
     # are what the window server renders.
@@ -907,8 +959,8 @@ def measure(name, args, work, server, stage, label, earlier, profile, program=No
     return {**counted, 'cpu_cores': round(cores, 2), 'server_cores': round(server_cores, 2),
             'other_cores': round(others, 2), 'cpu_ms_per_frame': round(cores * 1000 / fps, 2),
             # The run at each interval of `Usage`.
-            'samples': run_samples(taken, clock_samples, launched, times),
-            **held, **clocked, **({'page': page} if page else {})}
+            'samples': run_samples(readings['usage'], readings['clock_samples'], launched, times),
+            **readings['memory'], **readings['clocks'], **({'page': page} if page else {})}
 
 
 def frame_stats(name, frames, launched, run_s, drawn):
@@ -1011,7 +1063,14 @@ def main():
     parser.add_argument('--drift', type=int, default=160)
     parser.add_argument('--tile', type=int, default=48)
     parser.add_argument('--tile-delta', type=float, default=12.0)
+    parser.add_argument('--replay', type=Path, metavar='RUN',
+                        help="account for the legs of the run whose --output was RUN again from the readings "
+                             "they kept, without the machine's, and report them in --output")
     args = parser.parse_args()
+    if args.replay:
+        args.output.mkdir(parents=True, exist_ok=True)
+        (args.output / 'report.json').write_text(json.dumps(replay(args.replay), indent=1))
+        return
     args.release = args.release or None
     args.screens = [(name, tier or args.tier) for name, tier in args.scenario or [('gauntlet', None)]]
     if args.browser and any(name in DESKTOP_SCREENS for name, _ in args.screens):
@@ -1159,29 +1218,44 @@ def undisturbed_leg(name, args, server, stage, label, earlier, failures, profile
             if not args.browser and APPS[name][0] != CHROME:
                 checks_waited = wait_for_program_checks(stage)
                 install[:] = [fresh_install(name, stage, f'{label}-{attempt + 1}')]
+        context = {'subject': name, 'round': round_index, 'start': start, 'attempt': attempt_number,
+                   'idle_other_cores': current_idle, 'idle_waited_s': current_waited,
+                   'program_checks_waited_s': checks_waited, 'max_other_cores': args.max_others,
+                   'max_idle_other_cores': max_idle}
         try:
-            leg = measure(name, args, args.output, server, stage, f'{label}-{attempt + 1}', earlier, profile,
-                          install[0] if install else None)
+            leg = judged(measure(name, args, args.output, server, stage, f'{label}-{attempt + 1}', earlier,
+                                 profile, install[0] if install else None, context), context)
         except (RuntimeError, subprocess.SubprocessError) as failure:
             print(f'{label:16} failed: {failure}', flush=True)
-            failures.append({'subject': name, 'round': round_index, 'start': start,
-                             'attempt': attempt_number, 'label': f'{label}-{attempt + 1}',
-                             'error': str(failure)[:600]})
+            failures.append(failed(context, f'{label}-{attempt + 1}', failure))
             continue
-        leg['round'] = round_index
-        leg['attempt'] = attempt_number
-        leg['idle_other_cores'] = round(current_idle, 2)
-        leg['idle_waited_s'] = round(current_waited, 2)
-        if checks_waited is not None:
-            leg['program_checks_waited_s'] = checks_waited
-        limit = disturbed_limit(current_idle, args.max_others, max_idle)
-        leg['disturbed'] = leg['other_cores'] > limit or bool(leg.get('display_problems'))
         legs.append(leg)
         print(f'{label:16} fps {leg["fps"]:6.1f} cpu/f {leg["cpu_ms_per_frame"]} first frame '
               f'{leg["first_frame_s"]} s p99 {leg["interval_p99_ms"]} others {leg["other_cores"]}', flush=True)
         if not leg['disturbed']:
             break
     return legs
+
+
+def judged(leg, context):
+    """`leg` in its run: the app, round, start and attempt its `context`
+    names, the cores other processes spent while the machine idled before it,
+    and `disturbed` when other processes spent more than `disturbed_limit`
+    allows over that or the display was not as the run is calibrated for."""
+    idle, waited = context['idle_other_cores'], context['program_checks_waited_s']
+    limit = disturbed_limit(idle, context['max_other_cores'], context['max_idle_other_cores'])
+    return {'subject': context['subject'], 'round': context['round'], 'start': context['start'], **leg,
+            'attempt': context['attempt'], 'idle_other_cores': round(idle, 2),
+            'idle_waited_s': round(context['idle_waited_s'], 2),
+            **({'program_checks_waited_s': waited} if waited is not None else {}),
+            'disturbed': leg['other_cores'] > limit or bool(leg.get('display_problems'))}
+
+
+def failed(context, label, failure):
+    """The run's record of the attempt `label` of `context` that `failure`
+    ended."""
+    return {'subject': context['subject'], 'round': context['round'], 'start': context['start'],
+            'attempt': context['attempt'], 'label': label, 'error': str(failure)[:600]}
 
 
 def retried_attempts(legs, apps, start, failures=()):
@@ -1340,7 +1414,7 @@ def measure_starts(name, args, server, stage, round_index, idle, idle_waited, sc
         if not measured:
             # No second start without a first one.
             break
-        legs += [{'subject': name, 'round': round_index, 'start': start, **leg} for leg in measured]
+        legs += measured
         idle = measured[-1]['idle_other_cores']
         idle_waited = measured[-1]['idle_waited_s']
         kept = [leg for leg in measured if not leg['disturbed']]
@@ -1357,7 +1431,7 @@ def measure_starts(name, args, server, stage, round_index, idle, idle_waited, sc
             again = undisturbed_leg(name, args, server, stage, f'{label}-again', earlier, failures,
                                     profile, start, idle, install, idle_waited,
                                     round_index=round_index, attempt_offset=prior_attempts)
-            legs += [{'subject': name, 'round': round_index, 'start': start, **leg} for leg in again]
+            legs += again
     return idle, idle_waited
 
 
@@ -1368,9 +1442,41 @@ def screen_entry(args, apps, screen, window):
     legs, failures = screen['legs'], screen['failures']
     return {'scenario': args.scenario, 'extras': f'tier {args.tier}, {window}', 'legs': legs, 'failures': failures,
             'unimplemented': [name for name in apps if name not in shown],
-            'starts': {start: {'summary': summarize(legs, shown, start),
-                               'attempts': retried_attempts(legs, shown, start, failures),
-                               'verdicts': {}} for start in STARTS}}
+            'starts': screen_starts(legs, failures, shown)}
+
+
+def screen_starts(legs, failures, apps):
+    """Each start's medians of the `apps` on a screen and the attempts their
+    legs needed."""
+    return {start: {'summary': summarize(legs, apps, start),
+                    'attempts': retried_attempts(legs, apps, start, failures),
+                    'verdicts': {}} for start in STARTS}
+
+
+def replay(run):
+    """The legs, failures and each start's medians of every screen of the
+    run whose `--output` was `run`, accounted again from the readings its
+    legs kept there: what `run` reports of them, read from the machine
+    no more."""
+    scenarios = []
+    for folder in sorted(path for path in run.iterdir() if path.is_dir()):
+        kept = sorted((json.loads(path.read_text()) for path in folder.glob('*-readings.json')),
+                      key=lambda readings: readings['ended'])
+        if not kept:
+            continue
+        legs, failures = [], []
+        for readings in kept:
+            context = readings['context']
+            try:
+                if 'error' in readings:
+                    raise RuntimeError(readings['error'])
+                legs.append(judged(account(readings, folder), context))
+            except RuntimeError as failure:
+                failures.append(failed(context, readings['label'], failure))
+        apps = list(dict.fromkeys(readings['context']['subject'] for readings in kept))
+        scenarios.append({'scenario': folder.name, 'legs': legs, 'failures': failures,
+                          'starts': screen_starts(legs, failures, apps)})
+    return {'kind': 'replay', 'scenarios': scenarios}
 
 
 if __name__ == '__main__':

@@ -22,7 +22,8 @@ BENCHMARK = Path(__file__).resolve().parents[1]
 # A Rust app's program: it moves on to `FIXTURE_BURST` frames at once before
 # MangoHud's control socket is there, then to a frame and a present
 # `FIXTURE_RATE` times a second, each present a row of MangoHud's log from
-# the moment the harness starts the log through the socket.
+# the moment the harness starts the log through the socket, one period of
+# that rate after the one before.
 PROGRAM = '''#!{python}
 import os, socket, threading, time
 config = dict(item.split('=', 1) for item in os.environ['MANGOHUD_CONFIG'].split(',') if '=' in item)
@@ -46,6 +47,7 @@ def control():
 threading.Thread(target=control, daemon=True).start()
 logging.wait()
 log = None
+row = 0
 while True:
     frame += 1
     print(f'PERF update {{frame}}', flush=True)
@@ -55,8 +57,9 @@ while True:
                    buffering=1)
         log.write('os,cpu,gpu\\nLinux,Fixture CPU,Fixture GPU\\nfps,frametime,elapsed\\n')
         began = time.monotonic()
-    log.write(f'{{rate}},{{1000 / rate}},{{int((time.monotonic() - began) * 1e9)}}\\n')
-    time.sleep(1 / rate)
+    log.write(f'{{rate}},{{1000 / rate}},{{round(row * 1e9 / rate)}}\\n')
+    row += 1
+    time.sleep(max(0.0, began + row / rate - time.monotonic()))
 '''
 
 TOOLS = {
@@ -119,14 +122,24 @@ class LinuxCommandLineTest(unittest.TestCase):
             self.assertNotIn('stopped', leg)
         self.assertNotIn('stop_below_fps', report['protocol'])
 
-    def test_frames_before_mangohuds_log_mark_no_leg_whose_presents_show_no_pacing(self):
-        # The program draws on no GPU, so its legs read as drawn on the CPU:
-        # nothing says the display paced them, and frames before MangoHud's
-        # first row are no evidence of frames the display dropped.
-        _, legs = self.run_linux(rate=30, burst=600, run_s=2)
+    def test_frames_before_mangohuds_log_mark_a_leg_whose_presents_hold_to_the_refresh(self):
+        # A present every refresh of the 60 Hz display: the display held the
+        # program, which draws on the CPU, to its refresh, so it showed at
+        # most one frame a refresh of the 600 before MangoHud's first row.
+        _, legs = self.run_linux(rate=60, burst=600, run_s=3)
         for leg in legs:
             self.assertEqual(leg['present_mode'], 'CPU', leg['start'])
             # The update just before the log's first row may count on either side of it.
+            self.assertIn(leg['updates_before_mangohud'], (599, 600), leg['start'])
+            self.assertTrue(leg['updates_exceed_presents'], leg['start'])
+
+    def test_frames_before_mangohuds_log_mark_no_leg_whose_presents_show_no_pacing(self):
+        # A present every other refresh says nothing of how the display paced
+        # the program: frames before MangoHud's first row are no evidence of
+        # frames the display dropped.
+        _, legs = self.run_linux(rate=30, burst=600, run_s=3)
+        for leg in legs:
+            self.assertEqual(leg['present_mode'], 'CPU', leg['start'])
             self.assertIn(leg['updates_before_mangohud'], (599, 600), leg['start'])
             self.assertFalse(leg['updates_exceed_presents'], leg['start'])
 

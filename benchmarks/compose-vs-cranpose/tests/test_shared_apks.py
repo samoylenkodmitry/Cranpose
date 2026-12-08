@@ -32,7 +32,7 @@ class SharedApksTest(unittest.TestCase):
             (root / 'versions.json').write_text('{"compose":"test","views":"test"}')
             for serial, tier in (('mate', 12), ('stick', 3)):
                 output = root / serial
-                argv = ['frameworks.py', '--serial', serial, '--install', folder, '--output', str(output), '--full-run', '--tier', str(tier)]
+                argv = ['frameworks.py', '--serial', serial, '--install', folder, '--output', str(output), '--tier', str(tier)]
                 launches = [leg(25.0), leg(25.0)]
                 if serial == 'mate':
                     launches.extend([RuntimeError('first launch failed'), leg(25.0)])

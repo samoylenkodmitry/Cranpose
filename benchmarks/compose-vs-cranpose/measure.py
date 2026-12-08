@@ -32,7 +32,7 @@ HERE = Path(__file__).resolve().parent
 # file by its path.
 sys.path[:0] = [str(HERE), str(HERE.parent.parent / 'scripts')]
 from android_robot_device import device_lock  # noqa: E402  (the shared per-device lock)
-from timelines import SLOW_FPS, SLOW_SECONDS, STARTS  # noqa: E402,F401  (STARTS: the harnesses' starts)
+from timelines import STARTS  # noqa: E402,F401  (STARTS: the harnesses' starts)
 import versions  # noqa: E402
 APPS = {
     'cranpose': {
@@ -907,8 +907,7 @@ def checked_start(device, target, output):
 
 def measure_run(device, app, scenario, args, destination, run_s=None):
     """One cold launch, measured from the start command for `run_s` seconds
-    (`args.run` unless given), or until it presented fewer than `SLOW_FPS`
-    frames in each of `SLOW_SECONDS` seconds in a row since its first frame: every frame the layer presented,
+    (`args.run` unless given), slow or not: every frame the layer presented,
     the CPU every process of the app spent since it started, the clocks and
     the memory held at the end. Nothing of the run is left out: its first
     seconds, the launch and the first frames included, count as the rest do.
@@ -924,7 +923,7 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     sent = time.monotonic()
     output = device.shell('sh', REMOTE_WINDOW, target.package, target.processes, target.layer_pattern,
                           f'{run_s:.2f}', str(args.interval), '1' if target.gfx else '0',
-                          str(0 if getattr(args, 'full_run', False) else SLOW_FPS), str(SLOW_SECONDS), *target.start_args(scenario, extras.split()),
+                          *target.start_args(scenario, extras.split()),
                           timeout=run_s + 60)
     returned = time.monotonic()
     (destination / f'{target.name}-{scenario}-{int(time.time())}.txt').write_text(output)
@@ -963,8 +962,6 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     run.update(
         pid=pids[0],
         run_s=elapsed,
-        # Whether the run ended early, too slow to go on.
-        stopped=any(line.startswith('SLOW ') for line in lines),
         layer=layer,
         clock_offset_s=offset if calibration else None,
         clock_offset_spread_s=max(calibration) - offset if calibration else None,

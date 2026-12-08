@@ -559,11 +559,9 @@ leaves it, then a second time. Every leg is one launch measured from its start
 command for 10 s (`--run`), the same span for every app, and keeps the frames
 of every second from the launch; the dashboard charts those seconds for every
 framework, the first starts and the second starts apart. A slow app runs the
-whole span too: the comparisons on both Android devices, native and in
-Chrome (`--full-run`), `desktop.py` on the Mac and `linux.py` measure every
-app for the same ten seconds. Only `ab.py` and `frameworks.py` without
-`--full-run` still end a leg whose app presented fewer than 10 frames in each
-of 5 seconds in a row there, marked `stopped`. In Chrome a first start begins with
+whole span too, on every harness: `ab.py` and `frameworks.py` on the phones,
+`desktop.py` on the Mac and `linux.py` measure every app for the same ten
+seconds, and an app that failed a start is tried again at the next. In Chrome a first start begins with
 Chrome's data cleared (`pm clear com.android.chrome`, then its first-run
 screen passed with "Stay signed out"): only that empties its compiled GPU
 programs, which DevTools' cache clearing and `pm trim-caches` leave. The
@@ -1064,11 +1062,13 @@ same span. Over the span both cover, a leg whose presents outnumber its
 updates by more than two frames and 1% is marked `presents_exceed_updates`,
 one whose updates outnumber its presents so is marked
 `updates_exceed_presents`, and the dashboard shows the mark with the rate of
-the updates beside MangoHud's. A leg whose observed `present_mode` holds it
-to the display's refresh (vsync, Vulkan FIFO, GL swap interval 1) and whose
-updates before MangoHud's first row outnumber the refreshes in that span is
-marked `updates_exceed_presents` too, as such a display shows at most one
-frame a refresh; a leg drawn on the CPU or with its pacing unverified is not. A page (Chrome, Electron, Tauri) gives each
+the updates beside MangoHud's. A leg whose presents show them held to the
+display's refresh (the app's log names Vulkan FIFO or GL swap interval 1, or
+MangoHud's presents keep the refresh's rate and period), drawn on the GPU or
+the CPU, and whose updates before MangoHud's first row outnumber the
+refreshes in that span is marked `updates_exceed_presents` too, as such a
+display shows at most one frame a refresh; a leg whose pacing is unverified
+is not. A page (Chrome, Electron, Tauri) gives each
 frame to `window.__perfUpdate`; the script the harness's server adds to the
 page sends them once a second at the page's clock, which the harness puts on
 its own by the least gap between a report's arrival and its clock, and a
