@@ -24,6 +24,43 @@ pub(crate) struct LossSignal {
     recoveries: u32,
 }
 
+// Whether an asynchronous present completed on the current device before the
+// loop checks for device loss. Passed into `LossSignal::begin_recovery` so a
+// drained frame is always credited to the device that drew it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DrainedPresent {
+    #[default]
+    None,
+    Presented,
+}
+
+impl DrainedPresent {
+    #[cfg(all(feature = "android", target_os = "android"))]
+    pub(crate) fn of<T>(frame: Option<&T>) -> Self {
+        match frame {
+            Some(_) => Self::Presented,
+            None => Self::None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RecoveryStep {
+    Healthy,
+    Recover,
+    Exhausted,
+}
+
+// A debuggable build launched with `cranpose_withhold_gpu_loss_callback`
+// ignores wgpu's asynchronous loss callback so drills can prove synchronous
+// draw paths start recovery on their own.
+fn withhold_loss_callback() -> bool {
+    cranpose_services::is_debuggable()
+        && cranpose_services::launch_args()
+            .boolean("cranpose_withhold_gpu_loss_callback")
+            .unwrap_or(false)
+}
+
 impl Default for LossSignal {
     fn default() -> Self {
         Self {
@@ -39,6 +76,9 @@ impl LossSignal {
     /// marks the loss and calls `wake`, from whatever thread wgpu reports it
     /// on.
     pub(crate) fn handler(&self, wake: impl Fn() + Send + Sync + 'static) -> DeviceLostHandler {
+        if withhold_loss_callback() {
+            return Arc::new(|| {});
+        }
         let (lost, generation) = (Arc::clone(&self.lost), self.generation);
         Arc::new(move || {
             lost.store(generation, Ordering::SeqCst);
@@ -51,8 +91,8 @@ impl LossSignal {
         self.recoveries = 0;
     }
 
-    /// Whether the current device was lost since the last call.
-    pub(crate) fn take_loss(&self) -> bool {
+    // Whether the current device was lost since the last call.
+    fn take_loss(&self) -> bool {
         if self.lost.load(Ordering::Acquire) == 0 {
             return false;
         }
@@ -91,16 +131,22 @@ impl LossSignal {
         self.lost.store(self.generation, Ordering::SeqCst);
     }
 
-    /// Starts replacing the lost device, whose successor takes the next
-    /// generation. False once [`MAX_RECOVERIES`] in a row brought no frame:
-    /// the host stops then.
-    pub(crate) fn begin_recovery(&mut self) -> bool {
+    // Credits any frame drained from the current device before checking for
+    // loss, then advances to the next generation when recovery starts. Returns
+    // `RecoveryStep::Exhausted` once `MAX_RECOVERIES` in a row brought no frame.
+    pub(crate) fn begin_recovery(&mut self, drained: DrainedPresent) -> RecoveryStep {
+        if drained == DrainedPresent::Presented {
+            self.presented();
+        }
+        if !self.take_loss() {
+            return RecoveryStep::Healthy;
+        }
         if self.recoveries >= MAX_RECOVERIES {
-            return false;
+            return RecoveryStep::Exhausted;
         }
         self.recoveries += 1;
         self.generation += 1;
-        true
+        RecoveryStep::Recover
     }
 }
 
@@ -164,6 +210,14 @@ impl LossDrill {
         Self {
             lose: asked.then(|| signal.handler(wake)),
         }
+    }
+
+    #[cfg(all(feature = "android", target_os = "android"))]
+    pub(crate) fn note_drained(&mut self, drained: DrainedPresent) -> DrainedPresent {
+        if drained == DrainedPresent::Presented {
+            self.presented();
+        }
+        drained
     }
 
     /// A frame presented; the first one starts the drill's timer.

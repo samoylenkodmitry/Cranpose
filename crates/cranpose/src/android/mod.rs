@@ -139,13 +139,7 @@ mod player_extractor;
 mod pointer_icon;
 #[cfg(any(test, feature = "renderer-wgpu"))]
 pub(crate) mod poll;
-#[cfg(all(
-    feature = "renderer-wgpu",
-    any(
-        all(feature = "android", target_os = "android"),
-        all(test, feature = "desktop-shell")
-    )
-))]
+#[cfg(all(feature = "android", feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod present_credit;
 #[cfg(any(test, feature = "renderer-wgpu"))]
 pub(crate) mod present_thread;

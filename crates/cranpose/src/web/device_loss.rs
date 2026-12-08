@@ -208,13 +208,26 @@ impl WebDeviceLoss {
     /// [`crate::gpu_loss::MAX_RECOVERIES`] recoveries in a row without a
     /// frame, it stops trying.
     pub(crate) fn recover(self: &Rc<Self>, recovery: &Rc<Recovery>) {
-        if self.recovering.get() || !self.signal.borrow().take_loss() {
+        use crate::gpu_loss::{DrainedPresent, RecoveryStep};
+        if self.recovering.get() {
             return;
         }
-        self.paused.set(true);
-        if !self.signal.borrow_mut().begin_recovery() {
-            log::error!("[gpu-device] the device keeps getting lost without a frame; giving up");
-            return;
+        match self
+            .signal
+            .borrow_mut()
+            .begin_recovery(DrainedPresent::None)
+        {
+            RecoveryStep::Healthy => return,
+            RecoveryStep::Exhausted => {
+                self.paused.set(true);
+                log::error!(
+                    "[gpu-device] the device keeps getting lost without a frame; giving up"
+                );
+                return;
+            }
+            RecoveryStep::Recover => {
+                self.paused.set(true);
+            }
         }
         self.recovering.set(true);
         let (loss, recovery) = (Rc::clone(self), Rc::clone(recovery));

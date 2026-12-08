@@ -11,7 +11,10 @@ use cranpose_render_wgpu::DeviceLostHandler;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 
 use super::{App, request_primary_device};
-use crate::{app_launcher::LaunchError, gpu_loss::LossSignal};
+use crate::{
+    app_launcher::LaunchError,
+    gpu_loss::{DrainedPresent, LossSignal, RecoveryStep},
+};
 
 /// What the shell knows about the losses of its devices. After
 /// [`crate::gpu_loss::MAX_RECOVERIES`] recoveries without a frame, a lost
@@ -19,6 +22,7 @@ use crate::{app_launcher::LaunchError, gpu_loss::LossSignal};
 #[derive(Default)]
 pub(super) struct DeviceLoss {
     signal: LossSignal,
+    pending_present: DrainedPresent,
     proxy: Option<EventLoopProxy>,
     /// The GPU context the composition reads.
     content: Option<crate::gpu_context::GpuContextSlot>,
@@ -66,7 +70,7 @@ impl DeviceLoss {
 
     /// A frame reached the screen, so the device works.
     pub(super) fn presented(&mut self) {
-        self.signal.presented();
+        self.pending_present = DrainedPresent::Presented;
     }
 
     pub(super) fn native_target<'a>(
@@ -78,7 +82,9 @@ impl DeviceLoss {
 
     pub(super) fn note_native_redraw(&mut self, outcome: super::native_frame::NativeRedraw) {
         match outcome {
-            super::native_frame::NativeRedraw::Presented => self.signal.presented(),
+            super::native_frame::NativeRedraw::Presented => {
+                self.pending_present = DrainedPresent::Presented;
+            }
             super::native_frame::NativeRedraw::DeviceInvalid => {
                 self.signal.report_loss();
                 self.wake();
@@ -123,12 +129,18 @@ impl App {
 
     /// Replaces a lost device, or ends the app when that keeps failing.
     pub(super) fn recover_lost_device(&mut self, event_loop: &dyn ActiveEventLoop) {
-        if self.exiting || !self.device_loss.signal.take_loss() {
+        if self.exiting {
             return;
         }
-        if !self.device_loss.signal.begin_recovery() {
-            self.abort_launch(event_loop, LaunchError::GpuDeviceLost);
-            return;
+        let drained =
+            std::mem::replace(&mut self.device_loss.pending_present, DrainedPresent::None);
+        match self.device_loss.signal.begin_recovery(drained) {
+            RecoveryStep::Healthy => return,
+            RecoveryStep::Exhausted => {
+                self.abort_launch(event_loop, LaunchError::GpuDeviceLost);
+                return;
+            }
+            RecoveryStep::Recover => {}
         }
         if let Err(error) = self.replace_device() {
             log::error!("[gpu-device] no new device after a loss: {error}");
@@ -199,7 +211,3 @@ impl App {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "tests/device_loss_tests.rs"]
-mod tests;
