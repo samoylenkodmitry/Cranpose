@@ -140,25 +140,28 @@ _dylint-tools:
 # A plain build does not catch `Arc<dyn Trait>` values that pay for
 # synchronisation the single-threaded wasm target cannot use; only clippy does.
 
+# Wasm clippy and the Emscripten checks build into a target of their own, so
+# `wasm-build` runs them beside `web`, which builds into the workspace's.
+wasm_checks_target := env("CARGO_TARGET_DIR", "target") / "wasm-checks"
+
 # Lint the exact package and feature sets the web demo ships, plus the
 # single-module web+wgpu configuration third-party web apps use.
 clippy-wasm:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export CARGO_TARGET_DIR={{quote(wasm_checks_target)}}
     scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
-    scripts/ci/with_host_lock.sh --shared \
-      cargo clippy --target wasm32-unknown-unknown -p desktop-app-platform --no-default-features --features web-shell,renderer-wgpu -- -D warnings
-    scripts/ci/with_host_lock.sh --shared \
-      cargo clippy --target wasm32-unknown-unknown -p desktop-app-platform --no-default-features --features web-shell,renderer-pixels -- -D warnings
-    scripts/ci/with_host_lock.sh --shared \
-      cargo clippy --target wasm32-unknown-unknown -p desktop-app-platform --no-default-features --features web,renderer-wgpu -- -D warnings
-    scripts/ci/with_host_lock.sh --shared \
-      cargo clippy --target wasm32-unknown-unknown -p desktop-app-platform --no-default-features --features web,renderer-wgpu,cranpose/localization -- -D warnings
+    for features in web-shell,renderer-wgpu web-shell,renderer-pixels web,renderer-wgpu web,renderer-wgpu,cranpose/localization; do
+        scripts/ci/with_host_lock.sh --shared \
+          cargo clippy --target wasm32-unknown-unknown -p desktop-app-platform --no-default-features --features "$features" -- -D warnings
+    done
 
 # Type-check the Emscripten build an engine's web export loads, such as a
 # Godot extension: wasm32 without the browser's wasm-bindgen. The target has
 # no prebuilt std, so a nightly with rust-src builds it.
 check-emscripten:
     scripts/ci/rustup_locked.sh toolchain install nightly-2026-10-03 --profile minimal --component rust-src
-    RUSTFLAGS="-D warnings" cargo +nightly-2026-10-03 check -Zbuild-std=std,panic_abort --target wasm32-unknown-emscripten -p cranpose --features renderer-wgpu,embedded-default-font
+    CARGO_TARGET_DIR={{quote(wasm_checks_target)}} RUSTFLAGS="-D warnings" cargo +nightly-2026-10-03 check -Zbuild-std=std,panic_abort --target wasm32-unknown-emscripten -p cranpose --features renderer-wgpu,embedded-default-font
 
 # Run in Node the core tests whose paths differ under Emscripten: delays the
 # host's drains fire and work launched on the runtime. Installs Emscripten
@@ -166,8 +169,36 @@ check-emscripten:
 test-emscripten: check-emscripten
     #!/usr/bin/env bash
     set -euo pipefail
+    export CARGO_TARGET_DIR={{quote(wasm_checks_target)}}
     source "$(scripts/ci/emsdk_env.sh 4.0.20)" >/dev/null
     CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUNNER=node cargo +nightly-2026-10-03 test -Zbuild-std --target wasm32-unknown-emscripten -p cranpose-core --test integration -- a_delay_resolves a_coroutine_scope
+
+# The `wasm build` job: wasm clippy and the Emscripten checks beside `web`,
+# which reads none of their output, so the job takes the longer of the two in
+# place of their sum.
+wasm-build:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    checks_log="$(mktemp "${TMPDIR:-/tmp}/wasm-checks.XXXXXX")"
+    (
+        just clippy-wasm
+        clippy=$?
+        just test-emscripten
+        emscripten=$?
+        exit $(( clippy != 0 || emscripten != 0 ))
+    ) > "$checks_log" 2>&1 &
+    checks_pid=$!
+    just web
+    web=$?
+    wait "$checks_pid"
+    checks=$?
+    echo "--- wasm clippy and the Emscripten checks"
+    cat "$checks_log"
+    rm -f "$checks_log"
+    if (( web != 0 || checks != 0 )); then
+        echo "wasm-build: web exited $web, wasm clippy and the Emscripten checks $checks" >&2
+        exit 1
+    fi
 
 # Lint the iOS simulator binary.
 clippy-ios:
@@ -1250,7 +1281,7 @@ web-chrome-lifeline:
 
 # Build and package the web demo, then open every page on WebGPU and on WebGL2,
 # play the Music tab and open the page without WebAssembly and without scripts.
-web-backends: web
+web-backends: wasm-build
     #!/usr/bin/env bash
     set -euo pipefail
     run="$(mktemp -d "${TMPDIR:-/tmp}/web-backends.XXXXXX")"
@@ -1768,7 +1799,7 @@ ci: fmt-check typos workflow-lint versions twin-matrix-check check-forks test-fo
 # Needs a Linux box with the X11 stack, an Android SDK and (on macOS) Xcode.
 
 # Every gate, including the platform builds and the robot suite.
-ci-full: ci clippy-ios clippy-android web-backends web-size-budget wasm-feature-floor android watchos robot vulkan-sync test-emscripten
+ci-full: ci clippy-ios clippy-android web-backends web-size-budget wasm-feature-floor android watchos robot vulkan-sync
 
 liquid-reference-traces output bundle="io.cranpose.liquid-reference" device="booted":
     python3 apps/liquid-reference/collect-traces.py '{{output}}' --bundle '{{bundle}}' --device '{{device}}'
