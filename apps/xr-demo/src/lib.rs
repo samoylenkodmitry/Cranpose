@@ -643,6 +643,7 @@ fn clip_views(index: u64, base: Duration) -> StreamedViews {
         right: eye(0.032, 320),
         target_display_time: Some(target_display_time(base, index)),
         space_warp: None,
+        sharpening: Sharpening::None,
     }
 }
 

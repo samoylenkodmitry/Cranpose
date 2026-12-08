@@ -187,9 +187,10 @@ impl FrameLayers {
             match stage {
                 Stage::Streams => {
                     for stream in streams.take().into_iter().flatten() {
+                        let settings = stream.settings();
                         self.projections.push(stream.to_raw(space));
                         let layer = RawLayer::Projection(self.projections.len() - 1);
-                        self.layers.push(raw(layer));
+                        self.layers.push(Raw::new(layer, depth, settings));
                     }
                 }
                 Stage::Volumes => {
@@ -267,16 +268,20 @@ impl FrameLayers {
             settings,
         } in &mut self.layers
         {
-            let chain = if *depth == Depth::Tested {
+            let base_chain = if *depth == Depth::Tested {
                 chains.tested
             } else {
                 chains.plain
             };
-            let chain = if chains.layer_settings && !settings.layer_flags.is_empty() {
-                settings.next = chain;
-                ptr::from_ref(&*settings).cast()
-            } else {
-                chain
+            let attach_settings = |next: *const c_void,
+                                   settings: &mut xr::sys::CompositionLayerSettingsFB|
+             -> *const c_void {
+                if chains.layer_settings && !settings.layer_flags.is_empty() {
+                    settings.next = next;
+                    ptr::from_ref(&*settings).cast()
+                } else {
+                    next
+                }
             };
             let header = match layer {
                 RawLayer::Projection(index) => {
@@ -304,21 +309,22 @@ impl FrameLayers {
                         view.next = next;
                     }
                     layer.views = views.as_ptr();
-                    layer.next = if *depth == Depth::Written {
+                    let proj_next = if *depth == Depth::Written {
                         chains.written
                     } else if *origin == RowOrigin::TopDown {
                         chains.plain
                     } else {
                         ptr::null()
                     };
+                    layer.next = attach_settings(proj_next, settings);
                     ptr::from_ref(&*layer).cast()
                 }
                 RawLayer::Quad(quad) => {
-                    quad.next = chain;
+                    quad.next = attach_settings(base_chain, settings);
                     ptr::from_ref(&*quad).cast()
                 }
                 RawLayer::Cylinder(cylinder) => {
-                    cylinder.next = chain;
+                    cylinder.next = attach_settings(base_chain, settings);
                     ptr::from_ref(&*cylinder).cast()
                 }
             };

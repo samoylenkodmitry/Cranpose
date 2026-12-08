@@ -41,5 +41,6 @@ pub(crate) fn query(xr_session: &XrSession) -> Result<HeadsetProperties, String>
         eye_image_sizes: [size(0), size(1)],
         refresh_rates,
         space_warp: xr_session.space_warp_size().is_some(),
+        layer_settings: xr_session.layer_settings,
     })
 }

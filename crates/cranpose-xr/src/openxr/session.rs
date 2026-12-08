@@ -302,6 +302,7 @@ pub(crate) struct ProjectionLayer<'a> {
     pub(crate) eyes: [ProjectionEye<'a>; 2],
     pub(crate) alpha: Alpha,
     pub(crate) origin: RowOrigin,
+    pub(crate) sharpening: Sharpening,
 }
 
 // The structs of a projection layer's views and of their depth, which the layer's `views` pointer
@@ -315,6 +316,11 @@ pub(crate) struct RawProjection {
 }
 
 impl ProjectionLayer<'_> {
+    // The filters that the layer asks of the compositor (`XR_FB_composition_layer_settings`).
+    pub(crate) fn settings(&self) -> xr::sys::CompositionLayerSettingsFlagsFB {
+        layer_settings(SuperSamplingPattern::None, self.sharpening)
+    }
+
     // The compositor's structs for the layer in `space`. They name the swapchains by their
     // handles, so they are valid for as long as the swapchains live. The pointers between the
     // structs are set when the structs have their place in the frame's list.
@@ -407,7 +413,7 @@ pub(crate) struct XrSession {
     layer_depth: bool,
     depth_test: bool,
     // Whether a layer can ask the compositor to super sample or sharpen its image
-    layer_settings: bool,
+    pub(crate) layer_settings: bool,
     // Whether layers say that their images start with the top row, because the API's own first
     // row is the bottom one and the runtime can flip it
     flips_layers: bool,

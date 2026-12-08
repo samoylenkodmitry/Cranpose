@@ -129,6 +129,7 @@ impl DirectState {
             alpha: Alpha::Ignored,
             origin: RowOrigin::TopDown,
             eyes,
+            sharpening: views.sharpening,
         })
     }
 

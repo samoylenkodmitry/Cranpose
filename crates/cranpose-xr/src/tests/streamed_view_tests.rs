@@ -28,6 +28,7 @@ fn views(left: StreamedView) -> StreamedViews {
         },
         target_display_time: None,
         space_warp: None,
+        sharpening: Sharpening::None,
     }
 }
 
@@ -145,7 +146,11 @@ fn stereo_views_validate_each_eye_against_its_own_decoded_picture() {
         right: view(),
         target_display_time: None,
         space_warp: None,
+        sharpening: Sharpening::Quality,
     };
-    assert!(stereo.checked_stereo((320, 360), (320, 360)).is_ok());
+    let checked = stereo
+        .checked_stereo((320, 360), (320, 360))
+        .expect("valid stereo views");
+    assert_eq!(checked.sharpening, Sharpening::Quality);
     assert!(stereo.checked_stereo((320, 360), (319, 360)).is_err());
 }

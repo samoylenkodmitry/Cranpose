@@ -33,6 +33,8 @@ pub struct HeadsetProperties {
     pub refresh_rates: Vec<f32>,
     /// Whether the runtime supports Application SpaceWarp (`XR_FB_space_warp`).
     pub space_warp: bool,
+    /// Whether the runtime supports compositor layer filtering (`XR_FB_composition_layer_settings`).
+    pub layer_settings: bool,
 }
 
 /// The composition local that holds the [`HeadsetProperties`], or `None` outside a headset. The

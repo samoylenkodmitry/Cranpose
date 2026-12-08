@@ -19,7 +19,7 @@ use super::{
     session::{Alpha, EyeDepth, ProjectionEye, ProjectionLayer, RowOrigin, XrSession},
 };
 use crate::{
-    Pose, RenderViewpoint,
+    Pose, RenderViewpoint, Sharpening,
     eye_camera::{EyeCamera, FirstRow},
     projected_pass::{EyeTarget, ProjectedLayer, ProjectedPass},
     projection_crop::{Content, LayerSize, RoomBox, crop},
@@ -416,6 +416,7 @@ impl VolumeLayers {
             eyes: [eye(0), eye(1)],
             alpha: Alpha::Premultiplied,
             origin: RowOrigin::BottomUp,
+            sharpening: Sharpening::None,
         })
     }
 
