@@ -162,7 +162,7 @@ required-features = ["noop"]
 [[test]]
 name = "hal_import_buffer_cleanup"
 path = "tests/hal_import_buffer_cleanup.rs"
-required-features = ["std"]
+required-features = ["std", "noop"]
 
 [dependencies.arrayvec]
 version = "0.7.1"
