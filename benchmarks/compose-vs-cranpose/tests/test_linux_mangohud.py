@@ -105,6 +105,26 @@ class PresentsAgainstUpdatesTest(unittest.TestCase):
         self.assertFalse(counted['presents_exceed_updates'])
         self.assertTrue(counted['updates_exceed_presents'])
 
+    def test_frames_a_vsync_display_could_not_show_before_mangohuds_first_row_are_marked(self):
+        # Rune's patchwork, 2026-12-08: its poll ran while its window was
+        # still hidden and moved on to 1347 frames before the first present.
+        launched, run_s = 0.0, 3.0
+        hidden = [(0.2 + index * 0.0005, index + 1) for index in range(1347)]
+        shown = [(1.0 + index / 15, 1348 + index) for index in range(30)]
+        presents = [stamp + 0.001 for stamp, _ in shown]
+        counted = linux.present_counts(presents, launched, run_s, hidden + shown, vsync_hz=200.0)
+        self.assertEqual(counted['updates_before_mangohud'], 1347)
+        self.assertTrue(counted['updates_exceed_presents'])
+        self.assertFalse(linux.present_counts(presents, launched, run_s, hidden + shown)['updates_exceed_presents'],
+                         'a screen with no wait for the display sets no limit before the first row')
+
+    def test_frames_before_mangohuds_first_row_at_the_refresh_are_no_excess(self):
+        launched, run_s = 100.0, 3.0
+        updates = [(launched + 0.5 + index / 60, index + 1) for index in range(150)]
+        presents = [stamp + 0.001 for stamp, _ in updates[3:]]
+        counted = linux.present_counts(presents, launched, run_s, updates, vsync_hz=60.0)
+        self.assertFalse(counted['updates_exceed_presents'])
+
     def test_two_frames_the_edges_split_differently_are_no_excess(self):
         self.assertFalse(linux.exceeds(102, 100))
         self.assertTrue(linux.exceeds(104, 100))
