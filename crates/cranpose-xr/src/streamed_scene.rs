@@ -7,7 +7,7 @@ use cranpose::{DecodedFrames, ExternalSurface, prelude::*};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::flat_stream::FlatStream;
 use crate::{
-    StreamStats, StreamedViews,
+    CompressedFrames, StreamStats, StreamedViews,
     space::local_space,
     stream_source::{StreamFrames, StreamSource},
 };
@@ -134,6 +134,25 @@ pub fn DirectStereoStreamedScene(
         views,
         stats,
     );
+}
+
+/// Like [`StreamedScene`], accepting GPU-compressed 11-bit Khronos `EAC-NV12` frames directly
+/// without running a hardware video decoder.
+///
+/// Each [`CompressedFrame`](crate::CompressedFrame) holds `GL_COMPRESSED_R11_EAC` luma blocks and
+/// `GL_COMPRESSED_RG11_EAC` half-resolution chroma blocks for both eyes. The headset uploads only
+/// the dirty horizontal bands via `glCompressedTexSubImage2D`, draws each eye through the normal
+/// `GL_SRGB8_ALPHA8` swapchain pipeline (preserving foveated unwarping, SGSR, and compositor
+/// sharpening), and recycles the frame buffer back into `frames` immediately after upload.
+///
+/// Outside an Android headset this composable renders nothing.
+#[composable]
+pub fn CompressedStreamedScene(
+    frames: CompressedFrames,
+    views: impl Fn(u64) -> StreamedViews + 'static,
+    stats: StreamStats,
+) {
+    register_stream(StreamFrames::Compressed(frames), views, stats);
 }
 
 #[composable]

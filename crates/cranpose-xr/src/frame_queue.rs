@@ -42,10 +42,21 @@ impl<T> FrameQueue<T> {
 
     // Adds a frame that came out of the decoder. A full queue drops its oldest frame.
     pub(crate) fn push(&mut self, frame: T, target: Option<Duration>) {
-        if self.waiting.len() == QUEUE_FRAMES && self.waiting.pop_front().is_some() {
-            self.counts.skipped += 1;
-        }
+        let _ = self.push_evicting(frame, target);
+    }
+
+    // Adds a frame and returns any oldest frame evicted because the queue was full.
+    pub(crate) fn push_evicting(&mut self, frame: T, target: Option<Duration>) -> Option<T> {
+        let evicted = if self.waiting.len() == QUEUE_FRAMES {
+            self.waiting.pop_front().map(|waiting| {
+                self.counts.skipped += 1;
+                waiting.frame
+            })
+        } else {
+            None
+        };
         self.waiting.push_back(Waiting { frame, target });
+        evicted
     }
 
     // Counts a frame that never reached the queue and that the caller dropped: its views were
@@ -56,19 +67,39 @@ impl<T> FrameQueue<T> {
 
     // Drops every waiting frame, while the runtime shows none of the app's layers.
     pub(crate) fn clear(&mut self) {
-        self.counts.skipped += self.waiting.drain(..).count() as u64;
+        self.clear_dropping(|_| {});
+    }
+
+    // Drops every waiting frame, forwarding each removed frame to `on_drop`.
+    pub(crate) fn clear_dropping(&mut self, mut on_drop: impl FnMut(T)) {
+        for waiting in self.waiting.drain(..) {
+            self.counts.skipped += 1;
+            on_drop(waiting.frame);
+        }
     }
 
     // The frame to show at `display_time`, or `None` when the frame shown last stays. The frames
     // that came before the chosen one are dropped, so the picture never goes back.
     pub(crate) fn choose(&mut self, display_time: Duration) -> Option<T> {
+        self.choose_dropping(display_time, |_| {})
+    }
+
+    // Like `choose`, passing each skipped earlier frame to `on_drop`.
+    pub(crate) fn choose_dropping(
+        &mut self,
+        display_time: Duration,
+        mut on_drop: impl FnMut(T),
+    ) -> Option<T> {
         let Some(index) = self.closest(display_time) else {
             if self.shown.is_some() {
                 self.counts.repeated += 1;
             }
             return None;
         };
-        self.counts.skipped += self.waiting.drain(..index).count() as u64;
+        for waiting in self.waiting.drain(..index) {
+            self.counts.skipped += 1;
+            on_drop(waiting.frame);
+        }
         let chosen = self.waiting.pop_front()?;
         self.shown = Some(chosen.target);
         self.counts.shown += 1;

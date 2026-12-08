@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use cranpose::{DecodedFrames, ExternalSurface};
 
-use crate::{StreamStats, StreamedViews};
+use crate::{CompressedFrames, StreamStats, StreamedViews};
 
 // Whether a streamed scene decodes into `AHardwareBuffer` frames or straight into OpenXR Android
 // surface swapchains (`XR_KHR_android_surface_swapchain`) with zero GPU copy pass.
@@ -20,6 +20,17 @@ pub(crate) enum StreamFrames {
     Combined(DecodedFrames),
     // Two decoders output `[left, right]` eye frames tagged with matching metadata.
     Stereo([DecodedFrames; 2]),
+    // GPU-compressed 11-bit Khronos `EAC-NV12` frames holding both eyes side by side.
+    Compressed(
+        #[cfg_attr(
+            not(all(headset, target_os = "android")),
+            expect(
+                dead_code,
+                reason = "only Android OpenXR uploads compressed EAC-NV12 frames"
+            )
+        )]
+        CompressedFrames,
+    ),
     // One decoder renders straight into a single OpenXR Android surface swapchain holding both eyes.
     Direct {
         #[cfg_attr(

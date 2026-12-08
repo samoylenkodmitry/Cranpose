@@ -1,8 +1,11 @@
 //! The backend for headsets through OpenXR.
 
 mod clock;
+mod color_space;
 mod controllers;
 mod cylinder_layers;
+#[cfg(target_os = "android")]
+mod eac_texture;
 mod entitlement_run;
 #[cfg(target_os = "android")]
 mod external_texture;

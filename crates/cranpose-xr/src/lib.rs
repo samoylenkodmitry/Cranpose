@@ -81,6 +81,7 @@ mod body_state;
 mod callback_slot;
 #[cfg(any(test, headset))]
 mod carry;
+mod compressed_frames;
 mod content_ray;
 mod controller;
 #[cfg(any(test, headset))]
@@ -394,6 +395,7 @@ pub use anchors::{Anchors, local_anchors};
 pub use body_joint::BodyJoint;
 pub use body_joint_type::BodyJointType;
 pub use body_state::BodyState;
+pub use compressed_frames::{CompressedFrame, CompressedFrames};
 pub use controller::{Button, Controller, Squeeze, Thumbstick, TrackedPose, Trigger};
 pub use controller_input::ControllerInput;
 pub use controller_model::ControllerModel;
@@ -510,7 +512,8 @@ pub use spatial_volume::{SpatialVolume, SpatialVolumeScope};
 pub use stereo_mode::StereoMode;
 pub use stream_stats::{StreamCounts, StreamStats};
 pub use streamed_scene::{
-    DirectStereoStreamedScene, DirectStreamedScene, StereoStreamedScene, StreamedScene,
+    CompressedStreamedScene, DirectStereoStreamedScene, DirectStreamedScene, StereoStreamedScene,
+    StreamedScene,
 };
 pub use streamed_view::{StreamedView, StreamedViews};
 pub use subspace::Subspace;
