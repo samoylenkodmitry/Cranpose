@@ -132,14 +132,7 @@ jobs:
     needs: [decide, build]
     if: needs.decide.outputs.run == 'true' && needs.build.outputs.measured != 'yes'
     runs-on: [self-hosted, macOS, ARM64, recent-repo]
-    # The apps hold the host lock 26 minutes in all; between two takes the
-    # job waits for the CI steps and builds that took the lock. With the
-    # build and one take for each app and screen (75), that came to 37
-    # minutes on a quiet night (2026-12-06), 114 on 2026-12-08 (63 of its 89
-    # measuring minutes between takes), and past 120 twice on 2026-12-07,
-    # when the job's limit ended the measure and nothing was published.
-    # desktop.py now takes the lock once for each app on all its screens (26).
-    timeout-minutes: 180
+    timeout-minutes: 120
     # The browser apps' job measures on the same display: one of the two at
     # a time, and the waiting one holds no runner.
     concurrency:
