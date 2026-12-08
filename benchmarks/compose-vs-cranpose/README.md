@@ -1064,11 +1064,13 @@ same span. Over the span both cover, a leg whose presents outnumber its
 updates by more than two frames and 1% is marked `presents_exceed_updates`,
 one whose updates outnumber its presents so is marked
 `updates_exceed_presents`, and the dashboard shows the mark with the rate of
-the updates beside MangoHud's. A leg whose observed `present_mode` holds it
-to the display's refresh (vsync, Vulkan FIFO, GL swap interval 1) and whose
-updates before MangoHud's first row outnumber the refreshes in that span is
-marked `updates_exceed_presents` too, as such a display shows at most one
-frame a refresh; a leg drawn on the CPU or with its pacing unverified is not. A page (Chrome, Electron, Tauri) gives each
+the updates beside MangoHud's. A leg whose presents show them held to the
+display's refresh (the app's log names Vulkan FIFO or GL swap interval 1, or
+MangoHud's presents keep the refresh's rate and period), drawn on the GPU or
+the CPU, and whose updates before MangoHud's first row outnumber the
+refreshes in that span is marked `updates_exceed_presents` too, as such a
+display shows at most one frame a refresh; a leg whose pacing is unverified
+is not. A page (Chrome, Electron, Tauri) gives each
 frame to `window.__perfUpdate`; the script the harness's server adds to the
 page sends them once a second at the page's clock, which the harness puts on
 its own by the least gap between a report's arrival and its clock, and a

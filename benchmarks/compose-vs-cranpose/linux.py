@@ -41,9 +41,9 @@ its last frame. `fps` and
 the span both cover, a leg whose presents outnumber its updates is marked
 `presents_exceed_updates`: it presented pictures that held no new frame; one
 whose updates outnumber its presents is marked `updates_exceed_presents`:
-it moved on to frames it never showed. On a leg whose presents show it
-paced at the display's refresh (`present_mode`), so is one whose updates
-before MangoHud's first row outnumber the refreshes in that span. A leg whose
+it moved on to frames it never showed. On a leg whose presents show them held
+to the display's refresh, drawn on the GPU or the CPU, so is one whose
+updates before MangoHud's first row outnumber the refreshes in that span. A leg whose
 window the window manager
 left at another size than 1280 x 820 is marked `window_mismatch`. A start of
 an app whose legs MangoHud logged no present of names what MangoHud did in
@@ -431,15 +431,21 @@ def logged_present_mode(lines, hooks, system):
 
 def present_mode_for(lines, hooks, system, presents_by_second, interval_p50_ms, display_hz, is_cpu_drawn):
     """The observed present mode of one Linux leg, derived solely from
-    evidence (never from the requested MangoHud setting):
-    1. CPU-drawn legs report `'CPU'`.
-    2. Any second of MangoHud presents above `display_hz` proves `'no vsync'`.
-    3. Otherwise, the swapchain mode printed by the app's own log.
-    4. Otherwise, presents held at `display_hz` with median present interval at
-       `1000 / display_hz` prove `'vsync'`.
-    5. Anything else is `'unverified'`."""
+    evidence (never from the requested MangoHud setting): `'CPU'` for a leg
+    drawn on the CPU, its `pacing` otherwise."""
     if is_cpu_drawn:
         return 'CPU'
+    return pacing(lines, hooks, system, presents_by_second, interval_p50_ms, display_hz)
+
+
+def pacing(lines, hooks, system, presents_by_second, interval_p50_ms, display_hz):
+    """How the leg's presents were paced, by evidence alone, whatever drew
+    them:
+    1. Any second of MangoHud presents above `display_hz` proves `'no vsync'`.
+    2. Otherwise, the swapchain mode printed by the app's own log.
+    3. Otherwise, presents held at `display_hz` with median present interval at
+       `1000 / display_hz` prove `'vsync'`.
+    4. Anything else is `'unverified'`."""
     if display_hz and display_hz > 0 and presents_by_second:
         peak = max(presents_by_second)
         period_ms = 1000.0 / display_hz
@@ -1243,10 +1249,11 @@ def measure(name, args, server, stage, label, home):
     leg.update(present_counts(presents, launched, run_s, updates))
     leg.update(clock_readings(rows, created.at, launched, run_s, cpu_drawn=is_cpu_drawn))
     leg['display_hz'] = leg_refresh_hz
-    leg['present_mode'] = present_mode_for(
-        app.lines, hooks, system, leg['mangohud_fps_by_second'], leg['interval_p50_ms'], leg_refresh_hz, is_cpu_drawn,
-    )
-    if leg['present_mode'] in PACED_MODES and unshown_before_mangohud(leg):
+    paced = pacing(app.lines, hooks, system, leg['mangohud_fps_by_second'], leg['interval_p50_ms'], leg_refresh_hz)
+    leg['present_mode'] = 'CPU' if is_cpu_drawn else paced
+    # A display held to its refresh shows at most one frame a refresh, drawn
+    # on the GPU or the CPU.
+    if paced in PACED_MODES and unshown_before_mangohud(leg):
         leg['updates_exceed_presents'] = True
     leg['shown_fps'] = shown_fps_for(updates, launched, first, run_s, leg_refresh_hz)
     rate = leg['fps'] or leg['mangohud_fps']
