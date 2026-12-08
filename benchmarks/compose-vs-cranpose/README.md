@@ -764,7 +764,7 @@ mean clocks of the performance cores and the GPU over the window, from the
 chip's own counters and without root. Each round, one by default, measures
 each app twice:
 its first start after what the apps keep between launches is removed
-(`APP_STATE`: compiled Metal shaders, in the cache unbundled apps share and
+(`app_state`: compiled Metal shaders, in the cache unbundled apps share and
 in each bundle's own, the web views' WebKit caches, Chrome's Metal shaders and
 the Cranpose app's pipeline cache; a browser app gets a new Chrome profile),
 from a fresh copy of its program, as installing it leaves one (its bundle,
