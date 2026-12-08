@@ -140,6 +140,11 @@ jobs:
     # when the job's limit ended the measure and nothing was published.
     # desktop.py now takes the lock once for each app on all its screens (26).
     timeout-minutes: 180
+    # The browser apps' job measures on the same display: one of the two at
+    # a time, and the waiting one holds no runner.
+    concurrency:
+      group: perf-nightly-mac-display
+      cancel-in-progress: false
     permissions:
       contents: write
     defaults:
@@ -197,16 +202,18 @@ jobs:
             ${{ runner.temp }}/desktop/**/*.log
           retention-days: 30
 
-  # A job of its own, after the desktop apps': a desktop measure that waits
-  # for CI past its limit no longer takes the browser run with it (2026-12-07
-  # and 08), and the two still hold one of macm3's runners at a time.
+  # A job of its own: a desktop measure that waits for CI past its limit no
+  # longer takes the browser run with it (2026-12-07 and 08).
   desktop-browser:
     name: frameworks in Chrome on a Mac desktop (macm3)
-    needs: [decide, build, desktop]
-    if: ${{ !cancelled() && needs.decide.outputs.run == 'true' && needs.build.outputs.browser == 'success' }}
+    needs: [decide, build]
+    if: needs.decide.outputs.run == 'true' && needs.build.outputs.browser == 'success'
     runs-on: [self-hosted, macOS, ARM64, recent-repo]
     # The pages hold the host lock about 8 minutes in all (2026-12-05 and 06).
     timeout-minutes: 60
+    concurrency:
+      group: perf-nightly-mac-display
+      cancel-in-progress: false
     permissions:
       contents: write
     defaults:
