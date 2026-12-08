@@ -36,7 +36,8 @@ const RAY_TRACING_FEATURES: wgt::Features = wgt::Features::from_parts(
         .union(wgt::FeaturesWGPU::EXPERIMENTAL_RAY_TRACING_PIPELINES_INDIRECT)
         .union(wgt::FeaturesWGPU::EXPERIMENTAL_RAY_TRACING_INVOCATION_REORDER)
         .union(wgt::FeaturesWGPU::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN)
-        .union(wgt::FeaturesWGPU::ACCELERATION_STRUCTURE_BINDING_ARRAY),
+        .union(wgt::FeaturesWGPU::ACCELERATION_STRUCTURE_BINDING_ARRAY)
+        .union(wgt::FeaturesWGPU::EXTENDED_ACCELERATION_STRUCTURE_VERTEX_FORMATS),
     wgt::FeaturesWebGPU::empty(),
 );
 
