@@ -16,17 +16,26 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cranpose::{gpu_context, GpuContext, LaunchError, Robot, WindowConfig, WindowModifierExt};
+use cranpose::{
+    gpu_context, rememberWindowState, GpuContext, LaunchError, Robot, WindowConfig,
+    WindowModifierExt, WindowState,
+};
 use cranpose_core::{mutableStateOf, remember, MutableState};
 use cranpose_testing::{find_in_semantics, find_text};
-use cranpose_ui::{composable, Box, BoxSpec, Color, Column, ColumnSpec, Modifier, Text, TextStyle};
+use cranpose_ui::{
+    composable, Box, BoxSpec, Color, Column, ColumnSpec, Modifier, Size, Text, TextStyle,
+};
 
 use crate::{robot_exit, robot_launch, robot_pixels, text_input_robot_helpers};
 
 const RED: [u8; 4] = [220, 40, 40, 255];
 const NATIVE_ONLY_ENV: &str = "CRANPOSE_GPU_LOSS_NATIVE_ONLY";
-const HOOK_DESTROY_AND_RESIZE: &str = "destroy_and_resize";
-const HOOK_DESTROY_AND_OPEN: &str = "destroy_and_open";
+const WITHHOLD_CALLBACK_ARG: &str = "--cranpose_withhold_gpu_loss_callback";
+const HOOK_CLEAR_PRESENTED: &str = "clear_presented";
+const HOOK_CHECK_PRESENTED: &str = "check_presented";
+const HOOK_DESTROY_IDLE: &str = "destroy_idle";
+const HOOK_RESIZE_ONLY: &str = "resize_only";
+const HOOK_OPEN_EXTRA: &str = "open_extra";
 
 #[derive(Default, PartialEq)]
 struct DeviceTracker {
@@ -193,8 +202,79 @@ fn run_primary_window_scenario() {
 
 struct NativeOnlyHandles {
     tracker: DeviceTracker,
-    width: Option<MutableState<f32>>,
+    main_window: Option<WindowState>,
+    extra_window: Option<WindowState>,
     show_extra: Option<MutableState<bool>>,
+}
+
+impl NativeOnlyHandles {
+    fn clear_presented(&self) {
+        if let Some(window) = self.main_window {
+            window.set_presented(false);
+        }
+        if let Some(window) = self.extra_window {
+            window.set_presented(false);
+        }
+    }
+
+    fn handle_hook(&self, name: &str) -> Result<Option<String>, String> {
+        match name {
+            HOOK_CLEAR_PRESENTED => {
+                self.clear_presented();
+                Ok(Some("cleared".to_string()))
+            }
+            HOOK_CHECK_PRESENTED => {
+                let main_ok = self
+                    .main_window
+                    .is_some_and(WindowState::presented_non_reactive);
+                let extra_ok = self
+                    .extra_window
+                    .is_some_and(WindowState::presented_non_reactive);
+                Ok(Some(format!("{}:{}", u8::from(main_ok), u8::from(extra_ok))))
+            }
+            HOOK_DESTROY_IDLE => {
+                let gpu = self
+                    .tracker
+                    .last
+                    .clone()
+                    .ok_or("no GPU context recorded yet")?;
+                gpu.device.destroy();
+                let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+                Ok(Some("destroyed".to_string()))
+            }
+            HOOK_RESIZE_ONLY => {
+                let window = self.main_window.ok_or("missing main window state")?;
+                window.set_presented(false);
+                let size = window.size_non_reactive();
+                window.set_size(Size::new(size.width + 40.0, size.height));
+                Ok(Some("resized".to_string()))
+            }
+            HOOK_OPEN_EXTRA => {
+                let show_extra = self.show_extra.ok_or("missing extra window toggle")?;
+                self.clear_presented();
+                show_extra.set(true);
+                Ok(Some("opened".to_string()))
+            }
+            _ => Err(format!("unknown hook {name:?}")),
+        }
+    }
+}
+
+fn wait_for_presented(robot: &Robot, expected: &str, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    let is_expected = || {
+        matches!(
+            robot.invoke_app_hook(HOOK_CHECK_PRESENTED, ""),
+            Ok(Some(status)) if status == expected
+        )
+    };
+    while Instant::now() < deadline {
+        if is_expected() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    is_expected()
 }
 
 fn drive_native_only_robot(robot: Robot, devices_seen: Arc<AtomicU32>) {
@@ -202,11 +282,16 @@ fn drive_native_only_robot(robot: Robot, devices_seen: Arc<AtomicU32>) {
     if !wait_for_atomic(&devices_seen, 1, Duration::from_secs(10)) {
         robot_exit::fail(&robot, "native-only window never saw initial GPU context");
     }
+    if !wait_for_presented(&robot, "1:0", Duration::from_secs(10)) {
+        robot_exit::fail(&robot, "native-only window never presented initial frame");
+    }
     let _ = robot.wait_for_idle();
-    std::thread::sleep(Duration::from_millis(250));
     // Four separated losses prove native `Presented` resets the recovery counter
-    // while the primary window stays hidden and never draws.
+    // through `begin_recovery(drained)` while the primary window stays hidden.
     for loss in 1..=4u32 {
+        if let Err(error) = robot.invoke_app_hook(HOOK_CLEAR_PRESENTED, "") {
+            robot_exit::fail(&robot, &format!("clear presented {loss} failed: {error}"));
+        }
         if let Err(error) = robot.lose_gpu_device(1) {
             robot_exit::fail(&robot, &format!("native loss {loss} failed: {error}"));
         }
@@ -216,24 +301,50 @@ fn drive_native_only_robot(robot: Robot, devices_seen: Arc<AtomicU32>) {
                 &format!("native loss {loss} did not replace device"),
             );
         }
+        if !wait_for_presented(&robot, "1:0", Duration::from_secs(10)) {
+            robot_exit::fail(
+                &robot,
+                &format!("native-only window did not present after loss {loss}"),
+            );
+        }
         let _ = robot.wait_for_idle();
-        std::thread::sleep(Duration::from_millis(250));
     }
-    for (hook, expected, what) in [
-        (HOOK_DESTROY_AND_RESIZE, 6u32, "resize draw"),
-        (HOOK_DESTROY_AND_OPEN, 7u32, "first-frame draw"),
+    // With the async device-lost callback withheld, destroying the idle device
+    // must not recover until a draw reports `DeviceInvalid`.
+    for (hook, before, expected, expected_presented, what) in [
+        (HOOK_RESIZE_ONLY, 5u32, 6u32, "1:0", "resize draw"),
+        (HOOK_OPEN_EXTRA, 6u32, 7u32, "1:1", "first-frame draw"),
     ] {
+        if let Err(error) = robot.invoke_app_hook(HOOK_DESTROY_IDLE, "") {
+            robot_exit::fail(&robot, &format!("{HOOK_DESTROY_IDLE} failed: {error}"));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let during_idle = devices_seen.load(Ordering::Acquire);
+        if during_idle != before {
+            robot_exit::fail(
+                &robot,
+                &format!(
+                    "withheld loss callback unexpectedly recovered before {what} \
+                     (expected device count {before}, saw {during_idle})"
+                ),
+            );
+        }
         if let Err(error) = robot.invoke_app_hook(hook, "") {
             robot_exit::fail(&robot, &format!("{hook} failed: {error}"));
         }
         if !wait_for_atomic(&devices_seen, expected, Duration::from_secs(10)) {
             robot_exit::fail(
                 &robot,
-                &format!("native {what} did not recover after destroy"),
+                &format!("native {what} did not recover after destroy with callback withheld"),
+            );
+        }
+        if !wait_for_presented(&robot, expected_presented, Duration::from_secs(10)) {
+            robot_exit::fail(
+                &robot,
+                &format!("native frames did not come back after {what} recovery"),
             );
         }
         let _ = robot.wait_for_idle();
-        std::thread::sleep(Duration::from_millis(200));
     }
     let _ = robot.exit();
 }
@@ -243,47 +354,30 @@ fn run_native_only_scenario() {
     let devices_for_driver = Arc::clone(&devices_seen);
     let handles = Rc::new(RefCell::new(NativeOnlyHandles {
         tracker: DeviceTracker::default(),
-        width: None,
+        main_window: None,
+        extra_window: None,
         show_extra: None,
     }));
     let hook_handles = Rc::clone(&handles);
     let outcome = robot_launch::launch("GPU Native Loss", 240, 140)
         .with_headless(false)
-        .with_robot_app_hook(move |name, _| {
-            let borrowed = hook_handles.borrow();
-            let Some(gpu) = borrowed.tracker.last.clone() else {
-                return Err("no GPU context recorded yet".to_string());
-            };
-            match name.as_str() {
-                HOOK_DESTROY_AND_RESIZE => {
-                    let width = borrowed.width.ok_or("missing width state")?;
-                    gpu.device.destroy();
-                    width.set(width.get() + 40.0);
-                    Ok(Some("resized".to_string()))
-                }
-                HOOK_DESTROY_AND_OPEN => {
-                    let show_extra = borrowed.show_extra.ok_or("missing extra window state")?;
-                    gpu.device.destroy();
-                    show_extra.set(true);
-                    Ok(Some("opened".to_string()))
-                }
-                _ => Err(format!("unknown hook {name:?}")),
-            }
-        })
+        .with_robot_app_hook(move |name, _| hook_handles.borrow().handle_hook(&name))
         .with_test_driver(move |robot| drive_native_only_robot(robot, devices_for_driver))
         .try_run(move || {
-            let width = remember(|| mutableStateOf(200.0f32)).with(|w| *w);
+            let main_window = rememberWindowState(200.0, 120.0);
+            let extra_window = rememberWindowState(160.0, 100.0);
             let show_extra = remember(|| mutableStateOf(false)).with(|s| *s);
             let seen = {
                 let mut state = handles.borrow_mut();
-                state.width = Some(width);
+                state.main_window = Some(main_window);
+                state.extra_window = Some(extra_window);
                 state.show_extra = Some(show_extra);
                 state.tracker.note(gpu_context())
             };
             devices_seen.store(seen, Ordering::Release);
             Box(
                 Modifier::empty()
-                    .window(WindowConfig::new("GPU Native Only", width.get(), 120.0))
+                    .window(WindowConfig::new("GPU Native Only", 200.0, 120.0).with_state(main_window))
                     .fill_max_size()
                     .background(Color::from_rgb_u8(RED[0], RED[1], RED[2])),
                 BoxSpec::default(),
@@ -298,7 +392,10 @@ fn run_native_only_scenario() {
             if show_extra.get() {
                 Box(
                     Modifier::empty()
-                        .window(WindowConfig::new("GPU Native Extra", 160.0, 100.0))
+                        .window(
+                            WindowConfig::new("GPU Native Extra", 160.0, 100.0)
+                                .with_state(extra_window),
+                        )
                         .fill_max_size()
                         .background(Color::from_rgb_u8(40, 140, 220)),
                     BoxSpec::default(),
@@ -321,6 +418,7 @@ pub(crate) fn main() {
     run_primary_window_scenario();
     let status = Command::new(std::env::current_exe().expect("robot executable"))
         .arg("robot_gpu_device_loss")
+        .arg(WITHHOLD_CALLBACK_ARG)
         .env(NATIVE_ONLY_ENV, "1")
         .status()
         .expect("spawn native-only GPU device loss check");

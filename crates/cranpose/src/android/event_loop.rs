@@ -885,9 +885,9 @@ fn recover_lost_device<F>(
 ) where
     F: FnMut() + 'static,
 {
-    use super::present_credit::{DrainedPresent, RecoveryStep, step_drained_turn};
-    let drained = DrainedPresent::of(drained);
-    match step_drained_turn(device_loss, drained, || device_loss_drill.presented()) {
+    use crate::gpu_loss::{DrainedPresent, RecoveryStep};
+    let drained = device_loss_drill.note_drained(DrainedPresent::of(drained));
+    match device_loss.begin_recovery(drained) {
         RecoveryStep::Healthy => return,
         RecoveryStep::Exhausted => {
             log::error!("[gpu-device] device keeps getting lost without a frame; finishing");

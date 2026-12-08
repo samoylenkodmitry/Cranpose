@@ -196,6 +196,11 @@ pub(crate) fn present_initial_placeholder_frame_cleared_to(
     context: &str,
     clear: wgpu::Color,
 ) -> bool {
+    // A failed `surface.configure` on a lost device leaves the surface without
+    // a configured error sink, where `get_current_texture` panics fatally.
+    if !device.is_valid() {
+        return false;
+    }
     let SurfaceFrame::Ready(frame) = current_surface_texture(surface, context) else {
         return false;
     };

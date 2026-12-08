@@ -226,12 +226,14 @@ impl<F: FnMut() + 'static> IosApp<F> {
     /// renderer, keeping the composition, its state and its input; ends the
     /// app when devices keep getting lost without a frame.
     fn recover_lost_device(&mut self, event_loop: &dyn ActiveEventLoop) {
-        if !self.device_loss.take_loss() {
-            return;
-        }
-        if !self.device_loss.begin_recovery() {
-            self.abort(event_loop, LaunchError::GpuDeviceLost);
-            return;
+        use crate::gpu_loss::{DrainedPresent, RecoveryStep};
+        match self.device_loss.begin_recovery(DrainedPresent::None) {
+            RecoveryStep::Healthy => return,
+            RecoveryStep::Exhausted => {
+                self.abort(event_loop, LaunchError::GpuDeviceLost);
+                return;
+            }
+            RecoveryStep::Recover => {}
         }
         let Some(adapter) = self.gpu.as_ref().map(|gpu| &gpu.adapter) else {
             return;
