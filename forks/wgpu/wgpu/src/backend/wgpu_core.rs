@@ -143,12 +143,20 @@ fn map_pass_channel<V: Copy>(ops: Option<&Operations<V>>) -> wgc::command::PassC
     }
 }
 
+#[derive(Debug, Default)]
+enum ConfiguredDevice {
+    #[default]
+    Unconfigured,
+    Ready(Arc<wgc::device::Device>),
+    Lost,
+}
+
 #[derive(Clone)]
 pub struct CoreSurface {
     pub(crate) wgpu_surface: Arc<wgc::instance::Surface>,
     /// Configured device is needed to know which backend
     /// code to execute when acquiring a new frame.
-    configured_device: Arc<Mutex<Option<Arc<wgc::device::Device>>>>,
+    configured_device: Arc<Mutex<ConfiguredDevice>>,
 }
 
 impl fmt::Debug for CoreSurface {
@@ -3165,11 +3173,18 @@ impl dispatch::SurfaceInterface for CoreSurface {
 
         let result = self.wgpu_surface.configure(&device.wgpu_device, config);
         if let Some(e) = result.err() {
+            if matches!(
+                e,
+                wgc::present::ConfigureSurfaceError::Device(wgc::device::DeviceError::Lost)
+            ) || !device.wgpu_device.is_valid()
+            {
+                *self.configured_device.lock() = ConfiguredDevice::Lost;
+            }
             device
                 .wgpu_device
                 .handle_error_nolabel(e, "Surface::configure");
         } else {
-            *self.configured_device.lock() = Some(device.wgpu_device.clone());
+            *self.configured_device.lock() = ConfiguredDevice::Ready(device.wgpu_device.clone());
         }
     }
 
@@ -3181,10 +3196,10 @@ impl dispatch::SurfaceInterface for CoreSurface {
         crate::SurfaceStatus,
         dispatch::DispatchSurfaceOutputDetail,
     ) {
-        let error_sink = if let Some(error_sink) = self.configured_device.lock().as_ref() {
-            ErrorSink::Actual(error_sink.clone())
-        } else {
-            ErrorSink::new()
+        let (error_sink, configure_lost) = match &*self.configured_device.lock() {
+            ConfiguredDevice::Ready(error_sink) => (ErrorSink::Actual(error_sink.clone()), false),
+            ConfiguredDevice::Lost => (ErrorSink::new(), true),
+            ConfiguredDevice::Unconfigured => (ErrorSink::new(), false),
         };
 
         let output_detail = move |image: Option<wgc::present::SurfaceImage>| {
@@ -3199,6 +3214,10 @@ impl dispatch::SurfaceInterface for CoreSurface {
             }
             .into()
         };
+
+        if configure_lost {
+            return (None, crate::SurfaceStatus::Lost, output_detail(None));
+        }
 
         match self.wgpu_surface.get_current_texture() {
             Ok(wgc::present::SurfaceOutput {
@@ -3215,13 +3234,15 @@ impl dispatch::SurfaceInterface for CoreSurface {
             }
             Err(err) => {
                 let output_detail = output_detail(None);
-                let error_sink = self.configured_device.lock();
-                match error_sink.as_ref() {
-                    Some(error_sink) => {
+                match &*self.configured_device.lock() {
+                    ConfiguredDevice::Ready(error_sink) => {
                         error_sink.handle_error_nolabel(err, "Surface::get_current_texture_view");
                         (None, crate::SurfaceStatus::Validation, output_detail)
                     }
-                    None => handle_error_fatal(err, "Surface::get_current_texture_view"),
+                    ConfiguredDevice::Lost => (None, crate::SurfaceStatus::Lost, output_detail),
+                    ConfiguredDevice::Unconfigured => {
+                        handle_error_fatal(err, "Surface::get_current_texture_view")
+                    }
                 }
             }
         }

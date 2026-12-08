@@ -98,9 +98,6 @@ pub(super) fn show_native_surface_cleared(
     config: &wgpu::SurfaceConfiguration,
     options: &NativeWindowOptions,
 ) {
-    if !context.gpu.device.is_valid() {
-        return;
-    }
     surface.configure(&context.gpu.device, config);
     let placeholder_presented = present_initial_placeholder_frame_cleared_to(
         surface,
@@ -254,11 +251,6 @@ impl App {
                 crate::gpu_loss::poll_if_device_invalid(s.renderer().try_device())
             })
         };
-        // Avoid calling `get_current_texture` on a surface whose initial
-        // `configure` failed or was skipped because the device is already lost.
-        if device_invalid(app) {
-            return Err(NativeRedraw::DeviceInvalid);
-        }
         match current_surface_texture(&native.surface, "native window") {
             SurfaceFrame::Ready(output) => Ok(output),
             SurfaceFrame::Reconfigure => {

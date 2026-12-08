@@ -30,7 +30,9 @@ use crate::{robot_exit, robot_launch, robot_pixels, text_input_robot_helpers};
 
 const RED: [u8; 4] = [220, 40, 40, 255];
 const NATIVE_ONLY_ENV: &str = "CRANPOSE_GPU_LOSS_NATIVE_ONLY";
+const INITIAL_LOSS_ENV: &str = "CRANPOSE_GPU_LOSS_INITIAL";
 const WITHHOLD_CALLBACK_ARG: &str = "--cranpose_withhold_gpu_loss_callback";
+const LOSE_INITIAL_ARG: &str = "--cranpose_lose_initial_gpu_device";
 const HOOK_CLEAR_PRESENTED: &str = "clear_presented";
 const HOOK_CHECK_PRESENTED: &str = "check_presented";
 const HOOK_DESTROY_IDLE: &str = "destroy_idle";
@@ -409,24 +411,79 @@ fn run_native_only_scenario() {
     }
 }
 
+fn drive_initial_loss_robot(robot: Robot) {
+    robot_exit::arm_timeout(60);
+    if !wait_for_label(&robot, "Devices 2") {
+        robot_exit::fail(
+            &robot,
+            "initial device loss before first surface configure did not replace device",
+        );
+    }
+    if !red_box_shows(&robot) {
+        robot_exit::fail(
+            &robot,
+            "primary window did not present after initial device loss recovery",
+        );
+    }
+    let _ = robot.exit();
+}
+
+fn run_initial_loss_scenario() {
+    let tracker = Rc::new(RefCell::new(DeviceTracker::default()));
+    let outcome = robot_launch::launch("GPU Initial Loss", 300, 220)
+        .with_headless(false)
+        .with_test_driver(drive_initial_loss_robot)
+        .try_run(move || {
+            let count = tracker.borrow_mut().note(gpu_context());
+            Column(Modifier::empty(), ColumnSpec::default(), move || {
+                Box(
+                    Modifier::empty()
+                        .size_points(100.0, 60.0)
+                        .background(Color::from_rgb_u8(RED[0], RED[1], RED[2])),
+                    BoxSpec::default(),
+                    || {},
+                );
+                Text(
+                    format!("Devices {count}"),
+                    Modifier::empty().padding(4.0),
+                    TextStyle::default(),
+                );
+            });
+        });
+    if let Err(error) = outcome {
+        eprintln!("FAIL: initial device loss recovery exited with error: {error:?}");
+        std::process::exit(1);
+    }
+}
+
+fn run_subprocess(env_key: &str, extra_args: &[&str], label: &str) {
+    let status = Command::new(std::env::current_exe().expect("robot executable"))
+        .arg("robot_gpu_device_loss")
+        .arg(WITHHOLD_CALLBACK_ARG)
+        .args(extra_args)
+        .env(env_key, "1")
+        .status()
+        .unwrap_or_else(|error| panic!("spawn {label} GPU device loss check: {error}"));
+    if !status.success() {
+        eprintln!("FAIL: {label} GPU device loss subprocess exited with {status}");
+        std::process::exit(1);
+    }
+}
+
 pub(crate) fn main() {
     env_logger::init();
     if std::env::var_os(NATIVE_ONLY_ENV).is_some() {
         run_native_only_scenario();
         return;
     }
-    run_primary_window_scenario();
-    let status = Command::new(std::env::current_exe().expect("robot executable"))
-        .arg("robot_gpu_device_loss")
-        .arg(WITHHOLD_CALLBACK_ARG)
-        .env(NATIVE_ONLY_ENV, "1")
-        .status()
-        .expect("spawn native-only GPU device loss check");
-    if !status.success() {
-        eprintln!("FAIL: native-only GPU device loss subprocess exited with {status}");
-        std::process::exit(1);
+    if std::env::var_os(INITIAL_LOSS_ENV).is_some() {
+        run_initial_loss_scenario();
+        return;
     }
+    run_primary_window_scenario();
+    run_subprocess(INITIAL_LOSS_ENV, &[LOSE_INITIAL_ARG], "initial");
+    run_subprocess(NATIVE_ONLY_ENV, &[], "native-only");
     println!(
-        "PASS: GPU device loss covered remembered first-read unmount, replacement updates, native-only recovery across four losses, resize/first-frame DeviceInvalid, and four consecutive losses"
+        "PASS: GPU device loss covered remembered first-read unmount, replacement updates, initial pre-configure loss recovery, native-only recovery across four losses, resize/first-frame DeviceInvalid, and four consecutive losses"
     );
 }

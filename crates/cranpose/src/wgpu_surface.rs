@@ -171,6 +171,19 @@ pub(crate) fn current_surface_texture(surface: &wgpu::Surface<'_>, context: &str
     }
 }
 
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "desktop-shell", all(feature = "ios", target_os = "ios"))
+))]
+pub(crate) fn configure_initial_surface(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+) {
+    crate::gpu_loss::lose_initial_device_if_requested(device);
+    surface.configure(device, config);
+}
+
 pub(crate) fn present_initial_placeholder_frame(
     surface: &wgpu::Surface<'_>,
     device: &wgpu::Device,
@@ -196,11 +209,6 @@ pub(crate) fn present_initial_placeholder_frame_cleared_to(
     context: &str,
     clear: wgpu::Color,
 ) -> bool {
-    // A failed `surface.configure` on a lost device leaves the surface without
-    // a configured error sink, where `get_current_texture` panics fatally.
-    if !device.is_valid() {
-        return false;
-    }
     let SurfaceFrame::Ready(frame) = current_surface_texture(surface, context) else {
         return false;
     };
