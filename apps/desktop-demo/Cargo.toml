@@ -38,6 +38,7 @@ renderer-wgpu = ["cranpose/renderer-wgpu"]
 webview = ["cranpose/webview"]
 video = ["cranpose/video"]
 localization = ["cranpose/localization"]
+shader-manifest = []
 desktop = ["cranpose/desktop", "cranpose-audio/cpal-backend", "webview", "video", "localization"]
 desktop-http = ["desktop", "cranpose-services/http-native"]
 ios = [
@@ -195,6 +196,11 @@ path = "tests/integration.rs"
 name = "pixels_fallback"
 path = "tests/pixels_fallback.rs"
 required-features = ["renderer-pixels"]
+
+[[test]]
+name = "shader_manifest"
+path = "tests/shader_manifest.rs"
+required-features = ["shader-manifest"]
 
 [[bench]]
 name = "explainer_scroll"

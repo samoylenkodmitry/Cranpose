@@ -87,6 +87,11 @@ impl GuestView {
         })
     }
 
+    /// Reports which optional visual features the GPU guest view accelerates.
+    pub fn capabilities(&mut self) -> cranpose_render_common::RendererCapabilities {
+        Renderer::capabilities(self.shell.renderer())
+    }
+
     /// Accesses input, scheduling, semantics, text input and the app context.
     pub fn shell(&mut self) -> &mut AppShell<WgpuRenderer> {
         &mut self.shell

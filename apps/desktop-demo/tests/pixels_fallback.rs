@@ -27,6 +27,10 @@ const HEIGHT: u32 = 240;
 #[test]
 fn demo_tabs_render_cpu_fallback_without_panicking() {
     assert!(!DEMO_FONTS.is_empty());
+    assert_eq!(
+        cranpose_render_common::Renderer::capabilities(&PixelsRenderer::new()),
+        cranpose::RendererCapabilities::SOFTWARE,
+    );
 
     let tabs = [
         DemoTab::Counter,

@@ -1,5 +1,7 @@
 use cranpose_core::{MemoryApplier, NodeId};
-use cranpose_render_common::{Renderer, scene_store::OverlayLayer, text_fonts::TextFonts};
+use cranpose_render_common::{
+    Renderer, RendererCapabilities, scene_store::OverlayLayer, text_fonts::TextFonts,
+};
 use cranpose_ui_graphics::Size;
 
 use crate::{
@@ -161,6 +163,10 @@ impl WgpuRenderer {
 impl Renderer for WgpuRenderer {
     type Scene = Scene;
     type Error = WgpuRendererError;
+
+    fn capabilities(&self) -> RendererCapabilities {
+        RendererCapabilities::GPU
+    }
 
     fn attach_app_context_services(&mut self, app_context: &cranpose_ui::AppContext) {
         install_text_fonts(app_context, &self.frontend.text_fonts);

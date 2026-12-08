@@ -80,6 +80,10 @@ fn render_box_with_shader(
     let spawn_guard = WorkerSpawnFailureGuard::install_on_current_thread();
 
     let mut renderer = WgpuRenderer::new(&[]);
+    assert_eq!(
+        cranpose_render_common::Renderer::capabilities(&renderer),
+        cranpose_render_common::RendererCapabilities::GPU,
+    );
     renderer.init_gpu(GpuTarget::on_adapter(
         adapter,
         Arc::clone(&device),

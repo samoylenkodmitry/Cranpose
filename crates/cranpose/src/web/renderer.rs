@@ -1,5 +1,7 @@
 use cranpose_core::{MemoryApplier, NodeId};
-use cranpose_render_common::{Renderer, SceneUpdates, graph_scene::Scene, scene_store};
+use cranpose_render_common::{
+    Renderer, RendererCapabilities, SceneUpdates, graph_scene::Scene, scene_store,
+};
 use cranpose_ui_graphics::Size;
 
 #[cfg(feature = "renderer-wgpu")]
@@ -84,6 +86,10 @@ impl WebRenderer {
 impl Renderer for WebRenderer {
     type Scene = Scene;
     type Error = WebRendererError;
+
+    fn capabilities(&self) -> RendererCapabilities {
+        delegate_renderer!(self, r => r.capabilities())
+    }
 
     fn attach_app_context_services(&mut self, app_context: &cranpose_ui::AppContext) {
         delegate_renderer!(self, r => r.attach_app_context_services(app_context));

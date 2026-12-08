@@ -11,6 +11,10 @@ pub mod fonts;
 // Embedded demo font slices for windowless hosts initializing a renderer.
 pub use crate::fonts::DEMO_FONTS;
 
+// Optional build-time manifest of WGSL files and inline RuntimeShader modules.
+#[cfg(feature = "shader-manifest")]
+include!(concat!(env!("OUT_DIR"), "/shader_manifest.rs"));
+
 // Windowless root composable for custom hosts without argv or process exit.
 #[cranpose::composable]
 pub fn EmbeddedDemoApp(initial_tab: Option<app::DemoTab>) {
