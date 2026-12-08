@@ -736,7 +736,7 @@ fn drain_present_returns_into_loop(
     (gpu_resources, device_loss): (&mut Option<GpuResources>, &crate::gpu_loss::LossSignal),
     telemetry: &mut super::frame_telemetry::AndroidFrameTelemetry,
     pending_present_timings: &mut Vec<(u64, super::frame_telemetry::FrameTimings)>,
-) -> Option<PresentedFrame> {
+) -> Option<super::present_credit::PresentedFrame> {
     let shell = app_shell?;
     let (mut presented, mut refused) = (false, false);
     let (mut frame_started_at_ns, mut presented_at_ns, mut work_ns) = (0i64, 0i64, None);
@@ -778,42 +778,29 @@ fn drain_present_returns_into_loop(
         }
     }
     presented.then(|| {
-        let (now, now_ns) = (Instant::now(), telemetry.now());
-        let instant_at = |ts: i64| {
-            let age = u64::try_from(now_ns.saturating_sub(ts)).ok();
-            age.filter(|&a| ts > 0 && a > 0)
-                .and_then(|a| now.checked_sub(Duration::from_nanos(a)))
-                .unwrap_or(now)
-        };
-        let finished_at = instant_at(presented_at_ns);
-        let started_at = if frame_started_at_ns > 0 {
-            instant_at(frame_started_at_ns).min(finished_at)
-        } else {
-            finished_at
-        };
-        PresentedFrame {
-            started_at,
-            finished_at,
+        super::present_credit::PresentedFrame::from_drained(
+            Instant::now(),
+            telemetry.now(),
+            frame_started_at_ns,
+            presented_at_ns,
             work_ns,
-        }
+        )
     })
 }
 
-/// A frame that reached the display: when the loop started it, when its
-/// present returned, and its work for the scheduler's performance hints.
-struct PresentedFrame {
-    started_at: Instant,
-    finished_at: Instant,
-    work_ns: Option<i64>,
-}
-
-fn record_presented_frame(
-    shell: Option<&mut AppShell<WgpuRenderer>>,
-    frame_started_at: Instant,
-    frame_finished_at: Instant,
+fn report_presented_frame(
+    mut shell: Option<&mut AppShell<WgpuRenderer>>,
+    hints: &mut super::perf_hint::FrameWorkHints,
+    frame: super::present_credit::PresentedFrame,
 ) {
+    if let Some(work_ns) = frame.work_ns {
+        let thread = shell
+            .as_deref_mut()
+            .and_then(|s| s.renderer().present_thread_id());
+        hints.report(work_ns, vsync_period_ns(), thread);
+    }
     if let Some(shell) = shell {
-        shell.record_presented_frame(frame_started_at, frame_finished_at);
+        shell.record_presented_frame(frame.started_at, frame.finished_at);
     }
 }
 
@@ -884,7 +871,11 @@ struct WindowTarget {
 
 fn recover_lost_device<F>(
     app: &android_activity::AndroidApp,
-    device_loss: &mut crate::gpu_loss::LossSignal,
+    (device_loss, device_loss_drill, drained): (
+        &mut crate::gpu_loss::LossSignal,
+        &mut crate::gpu_loss::LossDrill,
+        Option<&super::present_credit::PresentedFrame>,
+    ),
     wgpu_context: &mut AndroidWgpuContext,
     (gpu_resources, app_shell): (
         &mut Option<GpuResources>,
@@ -894,13 +885,16 @@ fn recover_lost_device<F>(
 ) where
     F: FnMut() + 'static,
 {
-    if !device_loss.take_loss() {
-        return;
-    }
-    if !device_loss.begin_recovery() {
-        log::error!("[gpu-device] the device keeps getting lost without a frame; finishing");
-        super::finish::finish_activity(app);
-        return;
+    use super::present_credit::{DrainedPresent, RecoveryStep, step_drained_turn};
+    let drained = DrainedPresent::of(drained);
+    match step_drained_turn(device_loss, drained, || device_loss_drill.presented()) {
+        RecoveryStep::Healthy => return,
+        RecoveryStep::Exhausted => {
+            log::error!("[gpu-device] device keeps getting lost without a frame; finishing");
+            super::finish::finish_activity(app);
+            return;
+        }
+        RecoveryStep::Recover => {}
     }
     // Without a window the next one opens a device of its own.
     let Some(lost) = gpu_resources.as_mut() else {
@@ -909,6 +903,9 @@ fn recover_lost_device<F>(
     let (window, owner) = (lost.native_window_ptr, lost._native_window.take());
     let (width, height) = (lost.config.width, lost.config.height);
     drop_android_surface(gpu_resources, app_shell, inputs.present_thread);
+    if let Some(shell) = app_shell.as_mut() {
+        shell.renderer().drain_present_returns();
+    }
     *gpu_resources = None;
     let Some(window) = window else {
         return;
@@ -1481,7 +1478,11 @@ pub fn run(
         android_frame_driver.pace_displayed_frames(&mut frame_pacer, &mut frame_telemetry);
         recover_lost_device(
             &app,
-            &mut device_loss,
+            (
+                &mut device_loss,
+                &mut device_loss_drill,
+                drained_presented.as_ref(),
+            ),
             &mut wgpu_context,
             (&mut gpu_resources, &mut app_shell),
             &shell_inputs,
@@ -2124,26 +2125,18 @@ pub fn run(
             frame_telemetry.note_idle_iteration();
         }
 
-        let presented = if frame_timings.after_present_ns != 0 {
-            let finished_at = Instant::now();
-            Some(PresentedFrame {
-                started_at: frame_started_at.unwrap_or(finished_at),
-                finished_at,
-                work_ns: frame_timings.work_ns(),
+        let presented = (frame_timings.after_present_ns != 0)
+            .then(|| {
+                device_loss.presented();
+                device_loss_drill.presented();
+                super::present_credit::PresentedFrame::sync_now(
+                    frame_started_at,
+                    frame_timings.work_ns(),
+                )
             })
-        } else {
-            drained_presented
-        };
+            .or(drained_presented);
         if let Some(frame) = presented {
-            device_loss.presented();
-            device_loss_drill.presented();
-            if let Some(work_ns) = frame.work_ns {
-                let present_thread = app_shell
-                    .as_mut()
-                    .and_then(|shell| shell.renderer().present_thread_id());
-                frame_work_hints.report(work_ns, vsync_period_ns(), present_thread);
-            }
-            record_presented_frame(app_shell.as_mut(), frame.started_at, frame.finished_at);
+            report_presented_frame(app_shell.as_mut(), &mut frame_work_hints, frame);
         }
     }
 

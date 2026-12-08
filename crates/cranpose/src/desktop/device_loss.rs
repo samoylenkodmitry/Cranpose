@@ -19,6 +19,7 @@ use crate::{app_launcher::LaunchError, gpu_loss::LossSignal};
 #[derive(Default)]
 pub(super) struct DeviceLoss {
     signal: LossSignal,
+    proxy: Option<EventLoopProxy>,
     /// The GPU context the composition reads.
     content: Option<crate::gpu_context::GpuContextSlot>,
     /// The losses in a row a robot asked for, which the next pass before
@@ -28,6 +29,13 @@ pub(super) struct DeviceLoss {
 }
 
 impl DeviceLoss {
+    pub(super) fn new(proxy: EventLoopProxy) -> Self {
+        Self {
+            proxy: Some(proxy),
+            ..Self::default()
+        }
+    }
+
     /// What a renderer of the current device runs when that device is lost.
     pub(super) fn handler(&self, proxy: &EventLoopProxy) -> DeviceLostHandler {
         let proxy = proxy.clone();
@@ -43,12 +51,40 @@ impl DeviceLoss {
     }
 
     pub(super) fn note_if_device_invalid(&self, device: Option<&wgpu::Device>) -> bool {
-        self.signal.note_if_device_invalid(device)
+        if !self.signal.note_if_device_invalid(device) {
+            return false;
+        }
+        self.wake();
+        true
+    }
+
+    fn wake(&self) {
+        if let Some(proxy) = &self.proxy {
+            proxy.wake_up();
+        }
     }
 
     /// A frame reached the screen, so the device works.
     pub(super) fn presented(&mut self) {
         self.signal.presented();
+    }
+
+    pub(super) fn native_target<'a>(
+        &'a mut self,
+        registry: &'a std::rc::Rc<crate::native_window::NativeWindowRegistry>,
+    ) -> super::native_frame::NativeDrawTarget<'a> {
+        super::native_frame::NativeDrawTarget::new(registry, self)
+    }
+
+    pub(super) fn note_native_redraw(&mut self, outcome: super::native_frame::NativeRedraw) {
+        match outcome {
+            super::native_frame::NativeRedraw::Presented => self.signal.presented(),
+            super::native_frame::NativeRedraw::DeviceInvalid => {
+                self.signal.report_loss();
+                self.wake();
+            }
+            super::native_frame::NativeRedraw::Settled => {}
+        }
     }
 
     /// Asks the next pass before the event loop waits to lose the device
@@ -60,18 +96,6 @@ impl DeviceLoss {
 }
 
 impl App {
-    pub(super) fn draw_native(
-        app: &mut cranpose_app_shell::AppShell<cranpose_render_wgpu::WgpuRenderer>,
-        native: &mut super::NativeWindowSurface,
-        registry: &std::rc::Rc<crate::native_window::NativeWindowRegistry>,
-        device_loss: &DeviceLoss,
-    ) {
-        if Self::redraw_native_window(app, native, registry)
-            == super::native_frame::NativeRedraw::DeviceInvalid
-        {
-            device_loss.signal.report_loss();
-        }
-    }
     /// Destroys the device the times a robot asked for, as driver resets
     /// would lose it, and recovers after each loss before any frame; then
     /// answers the robot.
@@ -155,13 +179,15 @@ impl App {
             surface.configure(&gpu.device, config);
             hand_over(app.renderer(), config.format);
         }
-        for native in self.native_windows.values() {
+        for native in self.native_windows.values_mut() {
             native
                 .surface
                 .configure(&gpu.device, &native.surface_config);
             if let Some(mut surface) = super::native_surface(app, native) {
                 hand_over(surface.renderer(), native.surface_config.format);
             }
+            native.surface_dirty = true;
+            native.window.request_redraw();
         }
         if let Some(content) = &self.device_loss.content {
             content.set(gpu.clone());
@@ -173,3 +199,7 @@ impl App {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "tests/device_loss_tests.rs"]
+mod tests;

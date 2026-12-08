@@ -28,6 +28,23 @@ pub(super) enum NativeRedraw {
     DeviceInvalid,
 }
 
+pub(super) struct NativeDrawTarget<'a> {
+    registry: &'a Rc<native_window::NativeWindowRegistry>,
+    device_loss: &'a mut super::device_loss::DeviceLoss,
+}
+
+impl<'a> NativeDrawTarget<'a> {
+    pub(super) fn new(
+        registry: &'a Rc<native_window::NativeWindowRegistry>,
+        device_loss: &'a mut super::device_loss::DeviceLoss,
+    ) -> Self {
+        Self {
+            registry,
+            device_loss,
+        }
+    }
+}
+
 fn render_native_output(
     renderer: &mut WgpuRenderer,
     output: &wgpu::SurfaceTexture,
@@ -103,7 +120,7 @@ pub(super) fn show_native_surface_cleared(
 impl App {
     // Updates `app`, then takes the next image of the surface `native`
     // holds, draws the frame it owes into it and presents it.
-    pub(super) fn redraw_native_window(
+    fn redraw_native_window(
         app: &mut AppShell<WgpuRenderer>,
         native: &mut NativeWindowSurface,
         registry: &Rc<native_window::NativeWindowRegistry>,
@@ -111,21 +128,39 @@ impl App {
         apple_pool::drain_after(|| Self::redraw_native_window_inner(app, native, registry))
     }
 
+    pub(super) fn draw_native(
+        app: &mut AppShell<WgpuRenderer>,
+        native: &mut NativeWindowSurface,
+        target: &mut NativeDrawTarget<'_>,
+    ) -> bool {
+        let outcome = Self::redraw_native_window(app, native, target.registry);
+        target.device_loss.note_native_redraw(outcome);
+        outcome == NativeRedraw::Presented
+    }
+
     pub(super) fn present_before_the_desktop_composites(
         app: &mut AppShell<WgpuRenderer>,
         native: &mut NativeWindowSurface,
-        registry: &Rc<native_window::NativeWindowRegistry>,
+        target: &mut NativeDrawTarget<'_>,
         why: &str,
     ) {
         let started = Instant::now();
-        let presented =
-            Self::redraw_native_window(app, native, registry) == NativeRedraw::Presented;
+        let presented = Self::draw_native(app, native, target);
         trace_native_window_timing!(
             "{} {} presented={presented} in {}ms",
             native.options.title,
             why,
             started.elapsed().as_millis()
         );
+    }
+
+    pub(super) fn present_first_native_frame(
+        &mut self,
+        app: &mut AppShell<WgpuRenderer>,
+        native: &mut NativeWindowSurface,
+    ) {
+        let mut target = NativeDrawTarget::new(&self.native_window_registry, &mut self.device_loss);
+        Self::present_before_the_desktop_composites(app, native, &mut target, "first frame");
     }
 
     fn redraw_native_window_inner(
