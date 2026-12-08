@@ -274,6 +274,7 @@ impl CompressedFrames {
         };
         state.dropped_dirty = 0;
         state.dropped_size = None;
+        drop(state);
         frame.dirty_bands = (frame.dirty_bands | extra) & CompressedFrame::all_bands(frame.height);
         Some(frame)
     }
@@ -286,10 +287,18 @@ impl CompressedFrames {
 
     /// Drops and recycles every waiting frame, forcing a full upload on the next frame.
     pub fn clear(&self) {
-        let mut state = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
-        while let Some(frame) = state.pending.pop_front() {
-            note_dropped(&mut state, frame.size(), u64::MAX);
-            return_to_pool(&mut state.pool, frame);
+        self.shared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+}
+
+impl QueueState {
+    fn clear(&mut self) {
+        while let Some(frame) = self.pending.pop_front() {
+            note_dropped(self, frame.size(), u64::MAX);
+            return_to_pool(&mut self.pool, frame);
         }
     }
 }
