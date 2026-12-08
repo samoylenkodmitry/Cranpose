@@ -78,8 +78,8 @@ fn external_precompile_emits_binary_words_and_folded_wgsl() {
             .is_some_and(|s| s.contains("effect_fs"))
     );
 
-    let out_dir =
-        std::env::temp_dir().join(format!("cranpose_ext_precompile_{}", std::process::id()));
+    let out_dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cranpose_ext_precompile_{}", std::process::id()));
     let report = bundle
         .build_into_with_external(&out_dir, |input| {
             if input.name == "bin_shader" {
@@ -121,7 +121,8 @@ fn external_precompile_rejects_unaligned_binary_and_direct_build() {
         .expect_err("unaligned payload must fail");
     assert!(err.contains("4-byte aligned"));
 
-    let out_dir = std::env::temp_dir().join(format!("cranpose_ext_bad_{}", std::process::id()));
+    let out_dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cranpose_ext_bad_{}", std::process::id()));
     let direct_err = bundle
         .build_into(&out_dir)
         .expect_err("PrecompileTarget::External without callback must fail");
