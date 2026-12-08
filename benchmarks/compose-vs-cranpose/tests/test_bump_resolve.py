@@ -3,16 +3,16 @@ pin stays where it was, the record says so, and the other pins still move.
 `bump` and `write` on small fixture apps: a pin that builds in several places
 (egui's targets and `egui_extras`, Avalonia and Compose Multiplatform on the
 desktop and in the browser) moves them all, and the versions the nightly
-reports are the moved ones. build_apps.sh's lanes and `attempt`, with
-`versions.py revert` through its command line: builds that fail at once at
-their moved pins each build again at the pin put back."""
+reports are the moved ones. `build_apps.sh linux` through its command line:
+builds that fail at their moved pins while another writer holds bump's
+record half written each build again at the pin put back."""
 
 import contextlib
 import importlib.util
 import io
 import json
 import os
-import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -152,91 +152,116 @@ class BumpPlacesTest(unittest.TestCase):
                 self.assertEqual(json.loads(reported.read_text()), names, platform)
 
 
-# Two Rust apps of the fixture, each with the version it was pinned at and
-# the one `bump` moved it to.
-LANE_APPS = {'xilem': ('0.4.0', '0.5.0'), 'dioxus': ('0.7.0', '0.8.0')}
+# Two Rust apps of the fixture whose pins `bump` moved, with the version each
+# was pinned at and the one it moved to.
+MOVED = {'xilem': ('0.4.0', '0.5.0'), 'dioxus': ('0.7.0', '0.8.0')}
+# Every app folder `build_apps.sh linux` links a target into.
+RUST_APPS = ('cranpose', 'gpui', 'egui', 'slint', 'iced', 'dioxus', 'xilem', 'rune', 'bui', 'ferro', 'zgui',
+             'floem', 'freya', 'vizia', 'makepad', 'tauri')
+# The commit a framework that publishes no release is pinned at, which the
+# versions the night reports read.
+GIT_PINS = {'rune': 'rune = { git = "https://github.com/anomalyco/rune", rev = "5b1deb98847c" }\n',
+            'zgui': 'zgui = { git = "https://github.com/zortax/zgui", rev = "e5ee44fb3c2b" }\n'}
 
-# Stands in for cargo on the path: `revert`'s `cargo update` takes half a
-# second, as a real one takes a while, and changes nothing.
-SLOW_CARGO = '#!/bin/sh\nsleep 0.5\n'
-
-# Runs a fixture build of an app: it fails while the app pins the version
-# that moved, and otherwise records the pin it built with. The builds of both
-# fixture apps fail at the same moment, so their pins go back at once.
-FIXTURE_BUILD = """
-fixture_build() {
-    local manifest=$PERF_APPS_DIR/$1-app/Cargo.toml
-    if grep -q "\\"$2\\"" "$manifest"; then
-        touch "$PERF_APPS_DIR/$1-app/failed"
-        until [ "$(ls "$PERF_APPS_DIR"/*-app/failed | wc -l)" -ge 2 ]; do sleep 0.01; done
-        echo "$1 does not build at $2"
-        return 1
-    fi
-    grep "^$1 = " "$manifest" > "$PERF_APPS_DIR/$1-app/built"
-}
+# Holds bump's record locked, as `versions.py revert` does, with half of it
+# written for a second, then writes it whole again: what a lane reads of the
+# record while another writes it.
+WRITER = """import fcntl, pathlib, sys, time
+record, held = sys.argv[1], pathlib.Path(sys.argv[2])
+with open(record, 'r+') as handle:
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    text = handle.read()
+    handle.seek(0)
+    handle.truncate()
+    handle.write(text[:len(text) // 2])
+    handle.flush()
+    held.touch()
+    time.sleep(1.0)
+    handle.seek(0)
+    handle.truncate()
+    handle.write(text)
 """
 
+# Stands in for cargo: `update` changes nothing; `build` in an app's folder
+# writes the app's program, holding the pin it built with, unless the app
+# pins the version `bump` moved it to. Such a build starts WRITER, waits
+# until it holds the record half written, and fails.
+CARGO = """#!/bin/sh
+[ "$1" = build ] || exit 0
+app=$(basename "$PWD")
+app=${app%-app}
+for moved in $FIXTURE_MOVED; do
+    if [ "${moved%%=*}" = "$app" ] && grep -q "\\"${moved#*=}\\"" Cargo.toml; then
+        python3 "$FIXTURE_WRITER" "$PERF_BUMPS" "$PWD/held" > /dev/null 2>&1 &
+        until [ -e "$PWD/held" ]; do sleep 0.01; done
+        echo "error: $app does not build at ${moved#*=}"
+        exit 1
+    fi
+done
+program=perf-compare-$app
+[ "$app" = cranpose ] && program=perf-compare
+mkdir -p target/release
+grep "^$app = " Cargo.toml > "target/release/$program" || echo built > "target/release/$program"
+"""
 
-def script_functions(*names):
-    """The shell functions `names` as build_apps.sh defines them."""
-    text = (BENCHMARK / 'build_apps.sh').read_text()
-    return '\n'.join(re.search(rf'^{name}\(\) {{\n.*?^}}\n', text, re.M | re.S).group(0) for name in names)
+# What `build_apps.sh linux` asks besides cargo: the .NET installer's
+# download and its checksum, Flutter (absent, so its app does not build)
+# and Makepad's resources.
+TOOLS = {
+    'cargo': CARGO,
+    'curl': '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && echo "exit 0" > "$2"; shift; done\n',
+    'shasum': ('#!/bin/sh\ncase " $* " in *" --check "*) cat > /dev/null; exit 0;; esac\n'
+               'exec python3 -c "import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())"\n'),
+    'flutter': '#!/bin/sh\nexit 1\n',
+}
 
 
-class LaneRevertTest(unittest.TestCase):
-    def lanes(self, folder, moved):
-        """Builds every fixture app in a lane of its own at once, with `bump`'s
-        record naming `moved`; returns the script's run and the record."""
-        apps, tools = folder / 'apps', folder / 'tools'
-        for app, (old, new) in LANE_APPS.items():
-            (apps / f'{app}-app').mkdir(parents=True)
-            (apps / f'{app}-app/Cargo.toml').write_text(f'{app} = {{ version = "{new}" }}\n')
-        tools.mkdir()
-        (tools / 'cargo').write_text(SLOW_CARGO)
-        (tools / 'cargo').chmod(0o755)
-        record = folder / 'bumps.json'
-        record.write_text(json.dumps({app: {'from': LANE_APPS[app][0], 'to': LANE_APPS[app][1],
-                                            'files': [f'{app}-app/Cargo.toml'], 'reverted': False}
-                                      for app in moved}))
-        lines = [f'in_lane {app} attempt {app} fixture_build {app} {new}' for app, (_, new) in LANE_APPS.items()]
-        script = '\n'.join([
-            'set -euo pipefail',
-            f'here={BENCHMARK}',
-            f'cache={folder / "cache"}',
-            'lanes=2',
-            'lane_jobs=()',
-            script_functions('attempt', 'in_lane', 'lanes_done'),
-            FIXTURE_BUILD,
-            *lines,
-            'lanes_done',
-        ])
-        environment = dict(os.environ, PERF_BUMPS=str(record), PERF_APPS_DIR=str(apps),
-                           PATH=f"{tools}:{os.environ['PATH']}")
-        run = subprocess.run(['bash', '-c', script], env=environment, capture_output=True, text=True, timeout=120)
-        return run, json.loads(record.read_text()), apps
+class BuildAppsRevertTest(unittest.TestCase):
+    """`build_apps.sh linux` through its command line on fixture apps, with
+    stand-ins for the tools it starts."""
 
-    def test_lanes_that_fail_at_once_at_their_moved_pins_both_build_at_the_pins_put_back(self):
+    def test_builds_that_fail_while_another_writer_holds_the_record_build_again_at_the_pins_put_back(self):
         with tempfile.TemporaryDirectory() as scratch:
-            run, record, apps = self.lanes(Path(scratch), moved=LANE_APPS)
-            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            for app, (old, new) in LANE_APPS.items():
+            root = Path(scratch)
+            here, tools = root / 'repo/benchmarks/compose-vs-cranpose', root / 'tools'
+            here.mkdir(parents=True)
+            tools.mkdir()
+            for name in ('build_apps.sh', 'versions.py'):
+                shutil.copy(BENCHMARK / name, here / name)
+            for app in RUST_APPS:
+                (here / f'{app}-app').mkdir()
+                pin = MOVED.get(app, (None, None))[1]
+                (here / f'{app}-app/Cargo.toml').write_text(
+                    f'[package]\nname = "{app}"\n' + (f'{app} = {{ version = "{pin}" }}\n' if pin else '')
+                    + GIT_PINS.get(app, ''))
+            (here / 'makepad-app/resources.py').write_text('import os, sys\nos.makedirs(sys.argv[1])\n')
+            for name, text in TOOLS.items():
+                (tools / name).write_text(text)
+                (tools / name).chmod(0o755)
+            (tools / 'writer.py').write_text(WRITER)
+            identity = {'GIT_AUTHOR_NAME': 'fixture', 'GIT_AUTHOR_EMAIL': 'fixture@localhost',
+                        'GIT_COMMITTER_NAME': 'fixture', 'GIT_COMMITTER_EMAIL': 'fixture@localhost'}
+            for command in (['init', '-q'], ['add', '-A'], ['commit', '-q', '-m', 'fixture']):
+                subprocess.run(['git', *command], cwd=root / 'repo', check=True, env={**os.environ, **identity})
+            record = root / 'bumps.json'
+            record.write_text(json.dumps({app: {'from': old, 'to': new, 'files': [f'{app}-app/Cargo.toml'],
+                                                'reverted': False} for app, (old, new) in MOVED.items()}))
+            environment = {**os.environ, 'HOME': str(root), 'PATH': f"{tools}:{os.environ['PATH']}",
+                           'PERF_BUILD_CACHE': str(root / 'cache'), 'PERF_BUMPS': str(record),
+                           'FIXTURE_WRITER': str(tools / 'writer.py'),
+                           'FIXTURE_MOVED': ' '.join(f'{app}={new}' for app, (_, new) in MOVED.items())}
+            environment.pop('PERF_APPS_DIR', None)
+            run = subprocess.run(['bash', str(here / 'build_apps.sh'), 'linux'], env=environment,
+                                 capture_output=True, text=True, timeout=300)
+            self.assertEqual(run.returncode, 0, run.stdout[-3000:] + run.stderr[-3000:])
+            for app, (old, new) in MOVED.items():
                 self.assertIn(f'{app} does not build at {new}', run.stdout)
-                self.assertIn(f'{app}: back to {old}, as {new} did not build', run.stdout)
-                self.assertEqual((apps / f'{app}-app/built').read_text(), f'{app} = {{ version = "{old}" }}\n')
-            self.assertEqual({app: entry['reverted'] for app, entry in record.items()},
-                             {app: True for app in LANE_APPS})
-
-    def test_a_lane_whose_pin_did_not_move_fails_once_and_the_other_builds_again(self):
-        with tempfile.TemporaryDirectory() as scratch:
-            run, record, apps = self.lanes(Path(scratch), moved=['xilem'])
-            self.assertNotEqual(run.returncode, 0)
-            self.assertIn('dioxus: nothing to put back', run.stdout)
-            self.assertEqual(run.stdout.count('dioxus does not build at 0.8.0'), 1)
-            self.assertFalse((apps / 'dioxus-app/built').exists())
-            self.assertEqual((apps / 'xilem-app/built').read_text(), 'xilem = { version = "0.4.0" }\n')
-            self.assertEqual(record, {'xilem': {'from': '0.4.0', 'to': '0.5.0',
-                                                'files': ['xilem-app/Cargo.toml'], 'reverted': True}})
-
+                program = here / f'{app}-app/target/release/perf-compare-{app}'
+                self.assertTrue(program.exists(), f'{app} did not build again:\n{run.stdout[-3000:]}')
+                self.assertEqual(program.read_text(), f'{app} = {{ version = "{old}" }}\n')
+            self.assertEqual({app: entry['reverted'] for app, entry in json.loads(record.read_text()).items()},
+                             {app: True for app in MOVED})
+            self.assertTrue((here / 'egui-app/target/release/perf-compare-egui').exists())
 
 if __name__ == '__main__':
     unittest.main()
