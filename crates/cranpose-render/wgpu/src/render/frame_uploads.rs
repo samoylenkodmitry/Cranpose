@@ -134,12 +134,38 @@ impl GpuRenderer {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let _: &FrameSubmit = submit;
-        self.device_errors
-            .begin_frame()
-            .map_err(|failure| match failure {
+        self.device_errors.begin_frame().map_err(|failure| {
+            #[cfg(not(target_arch = "wasm32"))]
+            let failure = self.resolve_submit_failure(failure);
+            match failure {
                 crate::device_error_sentry::SubmitDeviceFailure::Lost => CancelReason::DeviceLost,
                 crate::device_error_sentry::SubmitDeviceFailure::Error => CancelReason::DeviceError,
-            })
+            }
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cold]
+    #[inline(never)]
+    fn resolve_submit_failure(
+        &self,
+        failure: crate::device_error_sentry::SubmitDeviceFailure,
+    ) -> crate::device_error_sentry::SubmitDeviceFailure {
+        if failure == crate::device_error_sentry::SubmitDeviceFailure::Error {
+            // `Device::destroy` suppresses uncaptured errors and withholds its
+            // loss callback until a poll sees an empty queue; polling without
+            // blocking and checking validity wakes host recovery with no frame
+            // wait and zero cost on healthy frames.
+            crate::apple_pool::drain_after(|| drop(self.device.poll(wgpu::PollType::Poll)));
+            if self.device_errors.lost() {
+                return crate::device_error_sentry::SubmitDeviceFailure::Lost;
+            }
+            if !self.device.is_valid() {
+                self.device_errors.mark_lost();
+                return crate::device_error_sentry::SubmitDeviceFailure::Lost;
+            }
+        }
+        failure
     }
 
     // Records and submits the frame; stages all cache writes in `frame_txn` and
@@ -426,7 +452,15 @@ impl GpuRenderer {
             (Err(FrameEncodeError::RetainedMiss), _) => Ok(FrameGraphSubmit::RetainedMiss),
             (Ok(()), Ok(execution)) => {
                 if let Err(failure) = self.device_errors.verify_since(target.error_state) {
-                    return Err(failure.message().to_owned());
+                    return Err(self.resolve_submit_failure(failure).message().to_owned());
+                }
+                if execution.submission.is_none() {
+                    return Err(self
+                        .resolve_submit_failure(
+                            crate::device_error_sentry::SubmitDeviceFailure::Error,
+                        )
+                        .message()
+                        .to_owned());
                 }
                 if execution.stats.pass_count > 0 {
                     self.frame_stats.record_command_stats(execution.stats);

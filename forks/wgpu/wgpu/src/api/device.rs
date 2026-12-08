@@ -252,6 +252,20 @@ impl Device {
         ProgramLinks::default()
     }
 
+    /// Whether this device has not been lost or destroyed.
+    ///
+    /// Reads `wgpu-core`'s validity flag without locking or polling, so callers
+    /// notice a destroyed device even while earlier queue submissions keep its
+    /// loss callback pending. Returns `true` on backends whose loss arrives
+    /// only through their asynchronous callback.
+    pub fn is_valid(&self) -> bool {
+        #[cfg(wgpu_core)]
+        if let Some(device) = self.inner.as_core_opt() {
+            return device.is_valid();
+        }
+        true
+    }
+
     /// Whether this GL `Device` supports non-blocking link completion checks
     /// (`KHR_parallel_shader_compile`); `false` on other backends.
     pub fn has_parallel_shader_compile(&self) -> bool {

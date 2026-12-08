@@ -222,7 +222,10 @@ impl<F: FnMut() + 'static> IosApp<F> {
     /// renderer, keeping the composition, its state and its input; ends the
     /// app when devices keep getting lost without a frame.
     fn recover_lost_device(&mut self, event_loop: &dyn ActiveEventLoop) {
-        if !self.device_loss.take_loss() {
+        if !self
+            .device_loss
+            .take_loss_of(self.gpu.as_ref().map(|gpu| gpu.device.as_ref()))
+        {
             return;
         }
         if !self.device_loss.begin_recovery() {
@@ -392,6 +395,7 @@ impl<F: FnMut() + 'static> IosApp<F> {
                     size,
                 ) {
                     log::error!("iOS render error: {error:?}");
+                    return Redraw::Settled;
                 }
                 shell.renderer().present(frame);
                 gpu.surface_dirty = false;
@@ -467,6 +471,10 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
             window.request_redraw();
         }
         self.pump_off_screen(_event_loop);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.recover_lost_device(event_loop);
     }
 
     fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, cause: winit::event::StartCause) {

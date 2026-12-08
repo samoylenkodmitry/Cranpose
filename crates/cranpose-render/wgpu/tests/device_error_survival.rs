@@ -1,3 +1,8 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
 use cranpose_core::NodeId;
 use cranpose_render_common::{
     Renderer,
@@ -8,7 +13,7 @@ use cranpose_render_common::{
 use cranpose_render_wgpu::{CancelReason, PresentOutcome};
 use cranpose_ui_graphics::{Brush, Color, Rect};
 
-use crate::support;
+use crate::{present_runtime_contract, support};
 
 const WIDTH: u32 = 128;
 const HEIGHT: u32 = 96;
@@ -170,5 +175,92 @@ fn uncaptured_device_error_poisons_one_frame_then_recovers() {
         outcome,
         PresentOutcome::Presented,
         "one skipped frame per poisoning — the next packet must present"
+    );
+}
+
+#[test]
+fn destroyed_device_reports_loss_on_next_frame_without_external_poll() {
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let (_lock, mut renderer, target) = match present_runtime_contract::threaded_parts(format) {
+        Ok(parts) => parts,
+        Err(err) => {
+            eprintln!("skipping destroyed-device loss test: headless WGPU init failed: {err}");
+            return;
+        }
+    };
+    let losses = Arc::new(AtomicUsize::new(0));
+    let losses_for_handler = Arc::clone(&losses);
+    renderer.set_device_lost_handler(Arc::new(move || {
+        losses_for_handler.fetch_add(1, Ordering::SeqCst);
+    }));
+    renderer.init_gpu_compiling_inline_for_tests(target.clone());
+
+    let (texture, view) = support::render_target(
+        &target.device,
+        WIDTH,
+        HEIGHT,
+        format,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    renderer.scene_mut().describe(&direct_graph());
+    let first_packet = renderer
+        .build_frame_packet_for_tests(WIDTH, HEIGHT)
+        .expect("direct graph must lower into a packet");
+    let first_outcome = renderer
+        .render_held_packet_for_tests(&texture, &view, WIDTH, HEIGHT, first_packet)
+        .expect("the initial frame must draw");
+    assert_eq!(first_outcome, PresentOutcome::Presented);
+
+    target.device.destroy();
+
+    let changed = support::layer_node(
+        Some(NodeId(9_400)),
+        WIDTH as f32,
+        HEIGHT as f32,
+        vec![solid_rect(
+            Rect {
+                x: 16.0,
+                y: 12.0,
+                width: 64.0,
+                height: 48.0,
+            },
+            Color(0.6, 0.7, 0.3, 1.0),
+        )],
+    );
+    renderer.scene_mut().describe(&changed);
+    let second_packet = renderer
+        .build_frame_packet_for_tests(WIDTH, HEIGHT)
+        .expect("changed graph must lower into a packet");
+    let second_result =
+        renderer.render_held_packet_for_tests(&texture, &view, WIDTH, HEIGHT, second_packet);
+    assert!(
+        second_result.is_err(),
+        "a frame submitted after device.destroy() must fail, got {second_result:?}"
+    );
+    assert_eq!(
+        losses.load(Ordering::SeqCst),
+        1,
+        "a frame attempted after device.destroy() must notify the loss handler once without an external poll"
+    );
+
+    let third_packet = renderer
+        .build_frame_packet_for_tests(WIDTH, HEIGHT)
+        .expect("post-loss graph must lower into a packet");
+    let third_outcome = renderer
+        .render_held_packet_for_tests(&texture, &view, WIDTH, HEIGHT, third_packet)
+        .expect("subsequent frame after loss cancels cleanly");
+    assert_eq!(
+        third_outcome,
+        PresentOutcome::Cancelled(CancelReason::DeviceLost)
+    );
+
+    // Draining the earlier submission afterward must not invoke the handler a
+    // second time.
+    let _ = target.device.poll(wgpu::PollType::wait_indefinitely());
+    drop(renderer);
+    assert_eq!(
+        losses.load(Ordering::SeqCst),
+        1,
+        "draining queued work after early loss detection must not double-notify"
     );
 }

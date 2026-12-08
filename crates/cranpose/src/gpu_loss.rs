@@ -56,6 +56,25 @@ impl LossSignal {
         self.lost.swap(0, Ordering::SeqCst) == self.generation
     }
 
+    // Checks the async loss flag first, then falls back to `device.is_valid()`
+    // so a destroyed device with submissions still in flight is detected
+    // without blocking the frame loop.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_loss_of(&self, device: Option<&wgpu::Device>) -> bool {
+        if self.take_loss() {
+            return true;
+        }
+        let Some(device) = device else {
+            return false;
+        };
+        if device.is_valid() {
+            return false;
+        }
+        let _ = device.poll(wgpu::PollType::Poll);
+        let _ = self.take_loss();
+        true
+    }
+
     /// Marks the current device lost, as its loss callback does.
     #[cfg(all(feature = "web-shell", target_arch = "wasm32"))]
     pub(crate) fn report_loss(&self) {
@@ -144,7 +163,8 @@ impl LossDrill {
 #[cfg(feature = "robot")]
 pub(crate) fn lose_device(device: &wgpu::Device) {
     device.destroy();
-    // A device reports its loss when it is polled, as the next frame's
-    // submission would.
-    let _ = device.poll(wgpu::PollType::Poll);
+    // `Device::destroy` withholds its loss callback until queued submissions
+    // complete, so a non-blocking poll misses the loss while a frame is in
+    // flight.
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
 }
