@@ -820,7 +820,7 @@ where
         self.app.app_context.enter(|| {
             self.app
                 .needs_ui_update_in_context(self.any_surface_dirty())
-        }) || self.rest.passed()
+        }) || self.rest.passed(&self.app)
     }
 
     /// Returns whether queued UI, state, layout, semantics, due cursor work or a due trim at rest can
@@ -837,7 +837,7 @@ where
                     .surfaces
                     .iter()
                     .any(|surface| surface.renderer_warmup_due(&self.app))
-        }) || self.rest.passed()
+        }) || self.rest.passed(&self.app)
     }
 
     /// Returns true when the runtime holds work for the UI thread: posted tasks,
@@ -970,7 +970,7 @@ where
 
     fn compute_frame_schedule(&self) -> FrameSchedule {
         let schedule = self.surfaces[0].compute_frame_schedule(&self.app, self.any_surface_dirty());
-        self.rest.schedule(schedule)
+        self.rest.schedule(&self.app, schedule)
     }
 
     /// Computes the frame schedule of the primary surface, stores it in the surface's scheduler and
