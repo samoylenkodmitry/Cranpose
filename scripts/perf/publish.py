@@ -6,9 +6,11 @@ each scenario's medians and verdicts for each start (an app's first start
 after its install, and its second), so the dashboard draws its trends from
 the index and opens a run's file only for its legs. A run that was skipped
 publishes nothing; a run that measured no launch publishes nothing and fails.
-A browser run's device names its browser's version. Each publish drops the
-browser runs of any other version than the latest run of the same browser on
-the same machine measured, so a browser update leaves no older results behind.
+A browser run's device names its browser's version. The latest browser run
+the dashboard can show (both starts kept, a launch measured) names the
+current version of its browser on its machine. Each publish drops the earlier
+runs of any other version, so a browser update leaves no older results
+behind, and publishes no such run that comes late.
 Usage: publish.py --run RUN_JSON [--tree DIR] [--no-push]
        publish.py --prune [--tree DIR] [--no-push]  drops those browser runs
                                                   without adding a run
@@ -36,6 +38,10 @@ SUMMARY_METRICS = ['fps', 'shown_fps', 'frame_period_ms', 'mangohud_fps', 'prese
 # A browser run's device: the machine, the browser and its major version, as
 # `Apple M3 Pro · Chrome 158` names them.
 BROWSER_DEVICE = re.compile(r'(?P<machine>.+) · (?P<browser>\S+) (?P<version>\d+)')
+
+# The starts a run must keep for the dashboard to show it (`STARTS` of its
+# runs.rs).
+SHOWN_STARTS = ('first', 'second')
 
 
 # Attempts at a push GitHub refuses, and the seconds between them, times the
@@ -278,8 +284,8 @@ def main():
     device = run['device']['ro.product.model'].replace(' ', '-')
     file = f"runs/{stamp}-{run['kind']}-{(run.get('main') or 'manual')[:9]}-{device}.json"
     logs = raw_logs(run, file, args.run.parent)
-    publish(args.tree, lambda tree: stage_run(tree, run, file, stamp, device, logs), args.no_push)
-    print('published', file)
+    if publish(args.tree, lambda tree: stage_run(tree, run, file, stamp, device, logs), args.no_push):
+        print('published', file)
 
 
 def publish(tree_path, stage, no_push):
@@ -327,18 +333,24 @@ def raw_logs(run, file, source):
 def stage_run(tree, run, file, stamp, device, logs):
     """Adds `run` as `file`, the raw `logs` of its legs, and the run to the
     index, drops the browser runs it supersedes, and returns the commit's
-    message."""
+    message. A browser run that a later run of another version supersedes
+    stages nothing and returns None."""
+    index = json.loads((tree / 'index.json').read_text())
+    index['runs'] = [entry for entry in index['runs'] if entry['file'] != file]
+    index['runs'].append(index_entry(run, file))
+    index['runs'].sort(key=lambda entry: entry['started_at'])
+    superseded = superseded_browser_runs(index['runs'])
+    if any(entry['file'] == file for entry in superseded):
+        machine, browser, _ = browser_of(index_entry(run, file))
+        print(f'nothing to publish: a later {browser} run of another version on {machine} supersedes {file}')
+        return None
     for found, kept in logs:
         (tree / kept).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(found, tree / kept)
     (tree / file).parent.mkdir(parents=True, exist_ok=True)
     # Compact: every leg keeps the time of each of its frames since the launch.
     (tree / file).write_text(json.dumps(run, separators=(',', ':')) + '\n')
-    index = json.loads((tree / 'index.json').read_text())
-    index['runs'] = [entry for entry in index['runs'] if entry['file'] != file]
-    index['runs'].append(index_entry(run, file))
-    index['runs'].sort(key=lambda entry: entry['started_at'])
-    dropped = drop_superseded_browser_runs(tree, index)
+    dropped = drop_browser_runs(tree, index, superseded)
     write_index(tree, index)
     git('add', 'index.json', file, *(kept for _, kept in logs), cwd=tree)
     if run.get('release'):
@@ -352,7 +364,7 @@ def stage_pruning(tree):
     """Drops the superseded browser runs; returns the commit's message, or
     None when there is none."""
     index = json.loads((tree / 'index.json').read_text())
-    dropped = drop_superseded_browser_runs(tree, index)
+    dropped = drop_browser_runs(tree, index, superseded_browser_runs(index['runs']))
     if dropped:
         write_index(tree, index)
         git('add', 'index.json', cwd=tree)
@@ -370,21 +382,33 @@ def browser_of(entry):
     return (found['machine'], found['browser'], int(found['version'])) if found else None
 
 
+def shown(entry):
+    """Whether the dashboard can show the run of index entry `entry`: it kept
+    every start and measured a launch (`keeps_starts` and `measured` of its
+    runs.rs)."""
+    starts = entry.get('protocol', {}).get('starts', [])
+    return (all(start in starts for start in SHOWN_STARTS)
+            and any(scenario.get('legs') for scenario in entry.get('scenarios', {}).values()))
+
+
 def superseded_browser_runs(runs):
-    """The browser runs of another version than the latest run of the same
-    browser on the same machine measured. An update supersedes the older
-    version's runs, and a browser put back to an older version supersedes
-    the newer one's, as the dashboard shows only each machine's latest run."""
+    """The browser runs of another version that started before the latest
+    run of the same browser on the same machine the dashboard can show. An
+    update supersedes the older version's runs, and a browser put back to an
+    older version supersedes the newer one's, as the dashboard shows each
+    machine's latest such run. A later run it cannot show supersedes none."""
     measured = sorted(((entry, found) for entry in runs if (found := browser_of(entry))),
                       key=lambda pair: pair[0]['started_at'])
-    latest = {(machine, browser): version for _, (machine, browser, version) in measured}
-    return [entry for entry, (machine, browser, version) in measured if version != latest[(machine, browser)]]
+    latest = {(machine, browser): (version, entry['started_at'])
+              for entry, (machine, browser, version) in measured if shown(entry)}
+    return [entry for entry, (machine, browser, version) in measured
+            if (current := latest.get((machine, browser)))
+            and version != current[0] and entry['started_at'] < current[1]]
 
 
-def drop_superseded_browser_runs(tree, index):
-    """Takes the superseded browser runs out of `index` and their files out
-    of `tree`; says what it dropped, or None."""
-    dropped = superseded_browser_runs(index['runs'])
+def drop_browser_runs(tree, index, dropped):
+    """Takes the browser runs `dropped` out of `index` and their files out of
+    `tree`; says what it dropped, or None."""
     if not dropped:
         return None
     files = {entry['file'] for entry in dropped}
