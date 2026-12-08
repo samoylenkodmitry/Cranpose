@@ -54,7 +54,9 @@ pub(crate) fn FlatStream(
     let primary = match &source.frames {
         StreamFrames::Combined(frames) => frames.clone(),
         StreamFrames::Stereo([left, _]) => left.clone(),
-        StreamFrames::Direct { .. } | StreamFrames::DirectStereo { .. } => return,
+        StreamFrames::Compressed(_)
+        | StreamFrames::Direct { .. }
+        | StreamFrames::DirectStereo { .. } => return,
     };
     // The effect that takes the frames reads the latest views and stats, as the headset does
     *flat.source.borrow_mut() = source;
@@ -101,9 +103,9 @@ impl Flat {
         let crop = frame.crop();
         let picture = (crop.width, crop.height);
         let views = match &source.frames {
-            StreamFrames::Combined(_) | StreamFrames::Direct { .. } => {
-                (source.views)(frame.info().metadata).checked(picture)
-            }
+            StreamFrames::Combined(_)
+            | StreamFrames::Compressed(_)
+            | StreamFrames::Direct { .. } => (source.views)(frame.info().metadata).checked(picture),
             StreamFrames::Stereo(_) | StreamFrames::DirectStereo { .. } => {
                 (source.views)(frame.info().metadata).checked_stereo(picture, picture)
             }

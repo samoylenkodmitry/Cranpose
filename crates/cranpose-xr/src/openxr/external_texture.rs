@@ -61,17 +61,23 @@ precision highp float;
 uniform samplerExternalOES picture;
 in vec2 uv;
 out vec4 color;
+vec3 sample_rgb(vec2 pos) {
+    return texture(picture, pos).rgb;
+}
+";
+
 // The picture's values are encoded like an sRGB picture. The swapchain holds linear light:
 // the compositor reads a plain format as linear, and an sRGB format encodes what the pass
 // writes.
+pub(super) const FRAGMENT_LINEAR_FN: &str = r"
 vec3 linear(vec3 encoded) {
     return mix(encoded / 12.92, pow((encoded + 0.055) / 1.055, vec3(2.4)), step(0.04045, encoded));
 }
 ";
 
-const FRAGMENT_PLAIN: &str = r"
+pub(super) const FRAGMENT_PLAIN: &str = r"
 void main() {
-    color = vec4(linear(texture(picture, uv).rgb), 1.0);
+    color = vec4(linear(sample_rgb(uv)), 1.0);
 }
 ";
 
@@ -104,27 +110,27 @@ vec2 foveated_uv(vec2 view_uv) {
 }
 ";
 
-const FRAGMENT_FOVEATED: &str = r"
+pub(super) const FRAGMENT_FOVEATED: &str = r"
 void main() {
-    color = vec4(linear(texture(picture, foveated_uv(uv)).rgb), 1.0);
+    color = vec4(linear(sample_rgb(foveated_uv(uv))), 1.0);
 }
 ";
 
-// Shared single-pass 5-tap contrast-adaptive sharpening over `samplerExternalOES`.
+// Shared single-pass 5-tap contrast-adaptive sharpening over `sample_rgb`.
 // Clamps every tap inside `clamp_bounds` so side-by-side stereo eyes never bleed across their
 // boundary, and clamps output to the local min/max to prevent ringing or halos.
-const FRAGMENT_SGSR_COMMON: &str = r"
+pub(super) const FRAGMENT_SGSR_COMMON: &str = r"
 uniform vec4 clamp_bounds;
 uniform vec2 inv_tex_size;
 uniform float sharpness;
 vec3 sgsr_sample(vec2 pos) {
     vec2 lo = clamp_bounds.xy;
     vec2 hi = clamp_bounds.zw;
-    vec3 e = texture(picture, clamp(pos, lo, hi)).rgb;
-    vec3 b = texture(picture, clamp(pos + vec2(0.0, -inv_tex_size.y), lo, hi)).rgb;
-    vec3 d = texture(picture, clamp(pos + vec2(-inv_tex_size.x, 0.0), lo, hi)).rgb;
-    vec3 f = texture(picture, clamp(pos + vec2( inv_tex_size.x, 0.0), lo, hi)).rgb;
-    vec3 h = texture(picture, clamp(pos + vec2(0.0,  inv_tex_size.y), lo, hi)).rgb;
+    vec3 e = sample_rgb(clamp(pos, lo, hi));
+    vec3 b = sample_rgb(clamp(pos + vec2(0.0, -inv_tex_size.y), lo, hi));
+    vec3 d = sample_rgb(clamp(pos + vec2(-inv_tex_size.x, 0.0), lo, hi));
+    vec3 f = sample_rgb(clamp(pos + vec2( inv_tex_size.x, 0.0), lo, hi));
+    vec3 h = sample_rgb(clamp(pos + vec2(0.0,  inv_tex_size.y), lo, hi));
     vec3 mn = min(e, min(min(b, d), min(f, h)));
     vec3 mx = max(e, max(max(b, d), max(f, h)));
     vec3 contrast = mx - mn;
@@ -138,13 +144,13 @@ vec3 sgsr_sample(vec2 pos) {
 }
 ";
 
-const FRAGMENT_SGSR: &str = r"
+pub(super) const FRAGMENT_SGSR: &str = r"
 void main() {
     color = vec4(linear(sgsr_sample(uv)), 1.0);
 }
 ";
 
-const FRAGMENT_FOVEATED_SGSR: &str = r"
+pub(super) const FRAGMENT_FOVEATED_SGSR: &str = r"
 void main() {
     color = vec4(linear(sgsr_sample(foveated_uv(uv))), 1.0);
 }
@@ -167,6 +173,12 @@ pub(crate) struct Pass<'a> {
 // A texture that a pass draws into, with the framebuffer that holds it.
 pub(crate) struct Target(glow::Framebuffer);
 
+impl Target {
+    pub(super) fn framebuffer(&self) -> glow::Framebuffer {
+        self.0
+    }
+}
+
 pub(crate) struct ExternalTexture {
     gl: glow::Context,
     display: *mut c_void,
@@ -186,8 +198,8 @@ pub(crate) struct ExternalTexture {
 }
 
 // A linked program with the locations of its uniforms.
-struct Shader {
-    program: glow::Program,
+pub(super) struct Shader {
+    pub(super) program: glow::Program,
     origin: Option<glow::UniformLocation>,
     step: Option<glow::UniformLocation>,
     // The uniforms of the foveated unwarp, which only foveated programs have
@@ -367,17 +379,7 @@ impl ExternalTexture {
             let array = gl.get_parameter_i32(glow::VERTEX_ARRAY_BINDING);
             let unit = gl.get_parameter_i32(glow::ACTIVE_TEXTURE);
             self.bind_external_image(0, self.texture, image);
-            for state in [
-                glow::BLEND,
-                glow::SCISSOR_TEST,
-                glow::DEPTH_TEST,
-                glow::STENCIL_TEST,
-                glow::CULL_FACE,
-            ] {
-                gl.disable(state);
-            }
-            gl.color_mask(true, true, true, true);
-            gl.bind_vertex_array(Some(self.array));
+            begin_fullscreen_state(gl, self.array);
             for pass in passes {
                 let [left, top, width, height] = pass.part.map(|pixels| pixels as f32);
                 let part = [
@@ -391,43 +393,16 @@ impl ExternalTexture {
                 // The shader maps a target's first row to the lowest value of the vertical
                 // coordinate. The buffer's first row is the picture's top at a coordinate of
                 // zero.
-                match (pass.unwarp, pass.sharpness) {
-                    (Some(unwarp), Some(sharp)) => {
-                        if let Some(shader) = &self.foveated_sgsr {
-                            bind_foveated_uniforms(gl, shader, &part, unwarp);
-                            bind_sgsr_uniforms(
-                                gl,
-                                shader,
-                                &part,
-                                buffer_width,
-                                buffer_height,
-                                sharp,
-                            );
-                        }
-                    }
-                    (Some(unwarp), None) => {
-                        if let Some(shader) = &self.foveated {
-                            bind_foveated_uniforms(gl, shader, &part, unwarp);
-                        }
-                    }
-                    (None, Some(sharp)) => {
-                        if let Some(shader) = &self.sgsr {
-                            bind_plain_uniforms(gl, shader, &part);
-                            bind_sgsr_uniforms(
-                                gl,
-                                shader,
-                                &part,
-                                buffer_width,
-                                buffer_height,
-                                sharp,
-                            );
-                        }
-                    }
-                    (None, None) => {
-                        bind_plain_uniforms(gl, &self.plain, &part);
-                    }
+                let shader = match (pass.unwarp, pass.sharpness) {
+                    (Some(_), Some(_)) => self.foveated_sgsr.as_ref(),
+                    (Some(_), None) => self.foveated.as_ref(),
+                    (None, Some(_)) => self.sgsr.as_ref(),
+                    (None, None) => Some(&self.plain),
+                };
+                if let Some(shader) = shader {
+                    bind_pass_uniforms(gl, shader, &part, buffer_width, buffer_height, pass);
+                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
                 }
-                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             }
             gl.bind_vertex_array(NonZeroU32::new(array as u32).map(glow::NativeVertexArray));
             gl.use_program(None);
@@ -441,15 +416,7 @@ impl ExternalTexture {
 
     // Lazily compiles any optional shader variants required by `passes`.
     fn ensure_shaders(&mut self, passes: &[Pass<'_>]) -> Result<(), String> {
-        let need_foveated = passes
-            .iter()
-            .any(|pass| pass.unwarp.is_some() && pass.sharpness.is_none());
-        let need_sgsr = passes
-            .iter()
-            .any(|pass| pass.unwarp.is_none() && pass.sharpness.is_some());
-        let need_foveated_sgsr = passes
-            .iter()
-            .any(|pass| pass.unwarp.is_some() && pass.sharpness.is_some());
+        let (need_foveated, need_sgsr, need_foveated_sgsr) = needed_variants(passes);
         if need_foveated && self.foveated.is_none() {
             let started = std::time::Instant::now();
             // SAFETY: the context is current on this thread.
@@ -669,6 +636,56 @@ unsafe fn bind_sgsr_uniforms(
     }
 }
 
+pub(super) unsafe fn begin_fullscreen_state(gl: &glow::Context, array: glow::VertexArray) {
+    // SAFETY: the caller has the GL context current and owns `array`.
+    unsafe {
+        for state in [
+            glow::BLEND,
+            glow::SCISSOR_TEST,
+            glow::DEPTH_TEST,
+            glow::STENCIL_TEST,
+            glow::CULL_FACE,
+        ] {
+            gl.disable(state);
+        }
+        gl.color_mask(true, true, true, true);
+        gl.bind_vertex_array(Some(array));
+    }
+}
+
+pub(super) fn needed_variants(passes: &[Pass<'_>]) -> (bool, bool, bool) {
+    let foveated = passes
+        .iter()
+        .any(|pass| pass.unwarp.is_some() && pass.sharpness.is_none());
+    let sgsr = passes
+        .iter()
+        .any(|pass| pass.unwarp.is_none() && pass.sharpness.is_some());
+    let foveated_sgsr = passes
+        .iter()
+        .any(|pass| pass.unwarp.is_some() && pass.sharpness.is_some());
+    (foveated, sgsr, foveated_sgsr)
+}
+
+pub(super) unsafe fn bind_pass_uniforms(
+    gl: &glow::Context,
+    shader: &Shader,
+    part: &[f32; 4],
+    buffer_width: f32,
+    buffer_height: f32,
+    pass: &Pass<'_>,
+) {
+    // SAFETY: the caller has the context current and owns `shader`.
+    unsafe {
+        match pass.unwarp {
+            Some(unwarp) => bind_foveated_uniforms(gl, shader, part, unwarp),
+            None => bind_plain_uniforms(gl, shader, part),
+        }
+        if let Some(sharp) = pass.sharpness {
+            bind_sgsr_uniforms(gl, shader, part, buffer_width, buffer_height, sharp);
+        }
+    }
+}
+
 impl Shader {
     // Compiles and links the vertex shader with the fragment shader pieces that follow `FRAGMENT_HEAD`.
     //
@@ -676,7 +693,19 @@ impl Shader {
     //
     // The caller has the context current.
     unsafe fn new(gl: &glow::Context, parts: &[&str]) -> Result<Self, String> {
-        let mut fragment = String::from(FRAGMENT_HEAD);
+        let mut all = Vec::with_capacity(parts.len() + 1);
+        all.push(FRAGMENT_LINEAR_FN);
+        all.extend_from_slice(parts);
+        // SAFETY: the caller has the context current.
+        unsafe { Self::with_head(gl, FRAGMENT_HEAD, &all) }
+    }
+
+    pub(super) unsafe fn with_head(
+        gl: &glow::Context,
+        head: &str,
+        parts: &[&str],
+    ) -> Result<Self, String> {
+        let mut fragment = String::from(head);
         for piece in parts {
             fragment.push_str(piece);
         }
@@ -699,23 +728,32 @@ impl Shader {
     }
 }
 
-// Allocates a linear-filtered `GL_TEXTURE_EXTERNAL_OES` texture.
-pub(super) unsafe fn create_external_texture(gl: &glow::Context) -> Result<glow::Texture, String> {
+// Allocates a linear-filtered, edge-clamped texture for `target`.
+pub(super) unsafe fn create_linear_texture(
+    gl: &glow::Context,
+    target: u32,
+) -> Result<glow::Texture, String> {
     // SAFETY: the caller has the context current.
     unsafe {
         let texture = gl.create_texture()?;
-        gl.bind_texture(TEXTURE_EXTERNAL_OES, Some(texture));
+        gl.bind_texture(target, Some(texture));
         for (parameter, value) in [
             (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
             (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
             (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
             (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
         ] {
-            gl.tex_parameter_i32(TEXTURE_EXTERNAL_OES, parameter, value as i32);
+            gl.tex_parameter_i32(target, parameter, value as i32);
         }
-        gl.bind_texture(TEXTURE_EXTERNAL_OES, None);
+        gl.bind_texture(target, None);
         Ok(texture)
     }
+}
+
+// Allocates a linear-filtered `GL_TEXTURE_EXTERNAL_OES` texture.
+pub(super) unsafe fn create_external_texture(gl: &glow::Context) -> Result<glow::Texture, String> {
+    // SAFETY: the caller has the context current.
+    unsafe { create_linear_texture(gl, TEXTURE_EXTERNAL_OES) }
 }
 
 // Compiles and links a shader program from vertex and fragment sources.

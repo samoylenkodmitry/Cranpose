@@ -101,7 +101,7 @@ impl DirectState {
                     self.drain_reports(left, Some(right), *eye_size, *eye_size, source, views);
                 }
             }
-            StreamFrames::Combined(_) | StreamFrames::Stereo(_) => {}
+            StreamFrames::Combined(_) | StreamFrames::Stereo(_) | StreamFrames::Compressed(_) => {}
         }
         Ok(())
     }

@@ -14,6 +14,7 @@ use cranpose::CropRect;
 use openxr as xr;
 
 use super::{
+    color_space,
     frame_layers::{Chains, Counts, FrameLayers, Layer, Stages},
     graphics::{Api, Graphics},
     passthrough::Passthrough,
@@ -667,6 +668,7 @@ impl XrSession {
                     .begin(VIEW_CONFIGURATION)
                     .map_err(|error| format!("OpenXR begin: {error}"))?;
                 refresh_rate::request_highest(&self.instance, &self.session);
+                color_space::request_rec709(&self.instance, &self.session);
             }
             xr::SessionState::STOPPING => {
                 self.performance.reset();

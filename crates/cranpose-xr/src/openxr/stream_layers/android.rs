@@ -11,7 +11,10 @@ use std::{rc::Rc, time::Duration};
 use cranpose::{CropRect, VideoFrame};
 use openxr as xr;
 
-use super::direct::DirectState;
+use super::{
+    compressed::{CompressedDraw, CompressedState},
+    direct::DirectState,
+};
 use crate::{
     SpaceWarp, StreamedView, StreamedViews,
     foveated_unwarp::FoveatedUnwarp,
@@ -33,8 +36,8 @@ use crate::{
     stream_source::{StreamFrames, StreamSource},
 };
 
-// One eye's color swapchain for hardware-buffer streams.
-struct EyeTarget {
+// One eye's color swapchain for hardware-buffer and compressed EAC streams.
+pub(super) struct EyeTarget {
     swapchain: xr::Swapchain<Api>,
     size: (u32, u32),
     targets: Vec<Target>,
@@ -73,6 +76,7 @@ struct Stream {
     eyes: [Option<EyeTarget>; 2],
     space_warp_eyes: [Option<SpaceWarpEye>; 2],
     space_warp_params: Option<SpaceWarp>,
+    compressed: CompressedState,
     direct: DirectState,
     views: Option<StreamedViews>,
     failed: bool,
@@ -159,6 +163,31 @@ impl StreamLayers {
                 source.stats.publish(stream.direct.counts());
                 continue;
             }
+            if let StreamFrames::Compressed(frames) = &source.frames {
+                if let (Some(importer), false) = (self.importer.as_mut(), stream.failed) {
+                    let draw = CompressedDraw {
+                        importer,
+                        color_format: self.formats.color,
+                        xr_session,
+                        eyes: &mut stream.eyes,
+                        shown_views: &mut stream.views,
+                    };
+                    if let Err(error) =
+                        stream
+                            .compressed
+                            .update(draw, frames, &source, display_time)
+                    {
+                        log::error!(
+                            "cranpose xr: the compressed streamed scene {id} ends: {error}"
+                        );
+                        stream.failed = true;
+                    }
+                } else {
+                    stream.compressed.clear_without_importer(frames);
+                }
+                source.stats.publish(stream.compressed.counts());
+                continue;
+            }
             stream.intake(&source);
             if let (Some(importer), false) = (self.importer.as_mut(), stream.failed) {
                 if let Some(ready) = stream.queue.choose(display_time) {
@@ -210,6 +239,7 @@ impl StreamLayers {
                     eyes: [None, None],
                     space_warp_eyes: [None, None],
                     space_warp_params: None,
+                    compressed: CompressedState::default(),
                     direct: DirectState::default(),
                     views: None,
                     failed: false,
@@ -251,6 +281,7 @@ impl Drop for StreamLayers {
 }
 
 fn delete_targets(importer: &ExternalTexture, stream: &mut Stream) {
+    stream.compressed.destroy(importer);
     for eye in stream.eyes.iter_mut().filter_map(Option::take) {
         for target in eye.targets {
             importer.delete_target(target);
@@ -305,6 +336,10 @@ impl Stream {
                 for _ in 0..self.pair.clear() {
                     self.queue.skipped();
                 }
+            }
+            StreamFrames::Compressed(frames) => {
+                self.compressed.skip(frames, source);
+                return;
             }
             StreamFrames::Direct { .. } | StreamFrames::DirectStereo { .. } => {
                 self.direct.skip(source);
@@ -372,7 +407,9 @@ impl Stream {
                     }
                 }
             }
-            StreamFrames::Direct { .. } | StreamFrames::DirectStereo { .. } => {}
+            StreamFrames::Compressed(_)
+            | StreamFrames::Direct { .. }
+            | StreamFrames::DirectStereo { .. } => {}
         }
     }
 
@@ -395,17 +432,7 @@ fn draw_frame(
 ) -> Result<(), String> {
     let Ready { frames, views } = ready;
     let eyes = [views.left, views.right];
-    for (slot, view) in stream.eyes.iter_mut().zip(eyes) {
-        let size = view.output_size();
-        if slot.as_ref().is_none_or(|eye| eye.size != size) {
-            if let Some(old) = slot.take() {
-                for target in old.targets {
-                    importer.delete_target(target);
-                }
-            }
-            *slot = Some(make_eye(importer, formats.color, xr_session, size)?);
-        }
-    }
+    ensure_eye_targets(importer, formats.color, xr_session, &mut stream.eyes, eyes)?;
     let [Some(left), Some(right)] = &mut stream.eyes else {
         return Ok(());
     };
@@ -780,8 +807,37 @@ fn make_space_warp_eye(
     })
 }
 
+pub(super) fn ensure_eye_targets(
+    importer: &ExternalTexture,
+    color_format: u32,
+    xr_session: &XrSession,
+    slots: &mut [Option<EyeTarget>; 2],
+    eyes: [StreamedView; 2],
+) -> Result<(), String> {
+    for (slot, view) in slots.iter_mut().zip(eyes) {
+        let size = view.output_size();
+        if slot.as_ref().is_none_or(|eye| eye.size != size) {
+            if let Some(old) = slot.take() {
+                for target in old.targets {
+                    importer.delete_target(target);
+                }
+            }
+            *slot = Some(make_eye(importer, color_format, xr_session, size)?);
+        }
+    }
+    Ok(())
+}
+
 impl EyeTarget {
-    fn acquire(&mut self) -> Result<usize, String> {
+    pub(super) fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    pub(super) fn target_at(&self, index: usize) -> Option<&Target> {
+        self.targets.get(index)
+    }
+
+    pub(super) fn acquire(&mut self) -> Result<usize, String> {
         let index = self
             .swapchain
             .acquire_image()
@@ -792,7 +848,7 @@ impl EyeTarget {
         Ok(index as usize)
     }
 
-    fn release(&mut self) -> Result<(), String> {
+    pub(super) fn release(&mut self) -> Result<(), String> {
         self.swapchain
             .release_image()
             .map_err(|error| format!("OpenXR stream release: {error}"))?;

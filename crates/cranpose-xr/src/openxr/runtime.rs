@@ -79,13 +79,14 @@ impl Runtime {
             return Err("the activity ended before the runtime started".into());
         }
         log::info!(
-            "cranpose xr: cylinder layers {}, passthrough extension {}, layer depth {}, depth test {}, image layout {}, layer settings {}",
+            "cranpose xr: cylinder layers {}, passthrough extension {}, layer depth {}, depth test {}, image layout {}, layer settings {}, color space {}",
             extensions.khr_composition_layer_cylinder,
             extensions.fb_passthrough,
             extensions.khr_composition_layer_depth,
             extensions.fb_composition_layer_depth_test,
             extensions.fb_composition_layer_image_layout,
             extensions.fb_composition_layer_settings,
+            extensions.fb_color_space,
         );
         log::info!(
             "cranpose xr: controller models: asked {}, XR_FB_render_model listed {} and enabled {}, XR_EXT_render_model listed {}, XR_EXT_interaction_render_model listed {}",
@@ -180,6 +181,8 @@ fn wanted_extensions(available: &xr::ExtensionSet) -> xr::ExtensionSet {
     }
     // The highest refresh rate the runtime offers
     extensions.fb_display_refresh_rate = available.fb_display_refresh_rate;
+    // Declares sRGB / Rec. 709 swapchains so wide-gamut defaults do not oversaturate colors
+    extensions.fb_color_space = available.fb_color_space;
     // CPU and GPU clock hints so live streamed scenes avoid extra compositor latency stages
     extensions.ext_performance_settings = available.ext_performance_settings;
     // Hands tracked by cameras point and pinch as controllers do. The controllers of other
