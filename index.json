@@ -222943,6 +222943,142 @@
      }
     }
    }
+  },
+  {
+   "file": "runs/2026-12-08-esp32-80c15cfc8-E32R35T.json",
+   "kind": "esp32",
+   "started_at": "2026-12-08T09:25:53+00:00",
+   "device": "E32R35T",
+   "main": "80c15cfc81e252654f7332f18485a31cb9699e0e",
+   "release": null,
+   "subjects": [
+    {
+     "name": "cranpose",
+     "label": "Cranpose 80c15cfc8",
+     "source": "apps/esp32-demo/src/main.rs"
+    },
+    {
+     "name": "lvgl",
+     "label": "LVGL 9.3.0",
+     "source": "benchmarks/esp32/lvgl-app/main/main.c"
+    },
+    {
+     "name": "slint",
+     "label": "Slint 1.19.1",
+     "source": "benchmarks/esp32/slint-app/ui/dashboard.slint"
+    }
+   ],
+   "duration_s": null,
+   "protocol": {
+    "run_s": 5,
+    "starts": [
+     "first",
+     "second"
+    ],
+    "panel_hz": 60.06
+   },
+   "scenarios": {
+    "demo": {
+     "legs": 4,
+     "app_bytes": {
+      "cranpose": 3201952,
+      "lvgl": 488528
+     },
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "cranpose": {
+         "fps": 56.4,
+         "shown_fps": 56.396,
+         "frame_period_ms": 16.667,
+         "first_frame_s": 0.301
+        },
+        "lvgl": {
+         "fps": 58.6,
+         "shown_fps": 56.348,
+         "frame_period_ms": 16.0,
+         "first_frame_s": 0.309
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      },
+      "second": {
+       "summary": {
+        "cranpose": {
+         "fps": 56.4,
+         "shown_fps": 56.396,
+         "frame_period_ms": 16.667,
+         "first_frame_s": 0.301
+        },
+        "lvgl": {
+         "fps": 58.6,
+         "shown_fps": 56.348,
+         "frame_period_ms": 16.0,
+         "first_frame_s": 0.309
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      }
+     }
+    },
+    "dashboard": {
+     "legs": 4,
+     "app_bytes": {
+      "lvgl": 535040,
+      "slint": 1090112
+     },
+     "unimplemented": [],
+     "starts": {
+      "first": {
+       "summary": {
+        "lvgl": {
+         "fps": 7.4,
+         "shown_fps": 7.4,
+         "frame_period_ms": 16.0,
+         "first_frame_s": 0.63
+        },
+        "slint": {
+         "fps": 8.6,
+         "shown_fps": 8.6,
+         "frame_period_ms": 16.667,
+         "first_frame_s": 0.467
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      },
+      "second": {
+       "summary": {
+        "lvgl": {
+         "fps": 7.4,
+         "shown_fps": 7.4,
+         "frame_period_ms": 16.0,
+         "first_frame_s": 0.63
+        },
+        "slint": {
+         "fps": 8.6,
+         "shown_fps": 8.6,
+         "frame_period_ms": 16.667,
+         "first_frame_s": 0.467
+        }
+       },
+       "verdicts": {},
+       "failures": {},
+       "disturbed": [],
+       "confirmed": []
+      }
+     }
+    }
+   }
   }
  ]
 }
