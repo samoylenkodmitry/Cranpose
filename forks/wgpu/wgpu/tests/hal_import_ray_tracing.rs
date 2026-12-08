@@ -28,14 +28,32 @@ fn noop_adapter() -> wgpu::Adapter {
         .expect("the noop backend has an adapter")
 }
 
+// The features whose use records ray tracing commands.
+fn ray_tracing_features() -> wgpu::Features {
+    wgpu::Features::EXPERIMENTAL_RAY_QUERY
+        | wgpu::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES
+        | wgpu::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES_INDIRECT
+        | wgpu::Features::EXPERIMENTAL_RAY_TRACING_INVOCATION_REORDER
+        | wgpu::Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN
+        | wgpu::Features::ACCELERATION_STRUCTURE_BINDING_ARRAY
+        | wgpu::Features::EXTENDED_ACCELERATION_STRUCTURE_VERTEX_FORMATS
+}
+
+fn assert_ray_tracing_only_with_the_feature(features: wgpu::Features, holder: &str) {
+    for feature in ray_tracing_features().iter() {
+        assert_eq!(
+            features.contains(feature),
+            cfg!(feature = "ray-tracing"),
+            "{holder} and {feature:?}"
+        );
+    }
+}
+
 #[test]
 fn a_hal_import_has_ray_tracing_features_only_in_a_ray_tracing_build() {
-    let ray_query = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+    let ray_tracing = ray_tracing_features();
     let adapter = noop_adapter();
-    assert_eq!(
-        adapter.features().contains(ray_query),
-        cfg!(feature = "ray-tracing")
-    );
+    assert_ray_tracing_only_with_the_feature(adapter.features(), "the adapter");
 
     // SAFETY: the hal device is opened from this adapter with the features
     // and limits the descriptor names.
@@ -44,7 +62,7 @@ fn a_hal_import_has_ray_tracing_features_only_in_a_ray_tracing_build() {
             .as_hal::<wgpu::hal::api::Noop>()
             .expect("a noop adapter")
             .open(
-                ray_query,
+                ray_tracing,
                 &wgpu::Limits::default(),
                 &wgpu::MemoryHints::default(),
             )
@@ -52,15 +70,12 @@ fn a_hal_import_has_ray_tracing_features_only_in_a_ray_tracing_build() {
         adapter.create_device_from_hal(
             open,
             &wgpu::DeviceDescriptor {
-                required_features: ray_query,
+                required_features: ray_tracing,
                 experimental_features: wgpu::ExperimentalFeatures::enabled(),
                 ..Default::default()
             },
         )
     }
     .expect("the noop device imports");
-    assert_eq!(
-        device.features().contains(ray_query),
-        cfg!(feature = "ray-tracing")
-    );
+    assert_ray_tracing_only_with_the_feature(device.features(), "the imported device");
 }
