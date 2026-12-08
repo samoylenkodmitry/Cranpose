@@ -42,7 +42,7 @@ impl<T> FrameQueue<T> {
 
     // Adds a frame that came out of the decoder. A full queue drops its oldest frame.
     pub(crate) fn push(&mut self, frame: T, target: Option<Duration>) {
-        let _ = self.push_evicting(frame, target);
+        drop(self.push_evicting(frame, target));
     }
 
     // Adds a frame and returns any oldest frame evicted because the queue was full.
