@@ -38,6 +38,7 @@ cleanup() {
     kill "$service" 2>/dev/null || true
     wait "$service" 2>/dev/null || true
   fi
+  rm -rf "$workdir"
 }
 trap cleanup EXIT
 
