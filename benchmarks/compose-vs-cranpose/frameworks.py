@@ -7,8 +7,8 @@ order reversed each round so heat and time fall on all alike. In a round an
 app starts twice: first with its data cleared, as its install leaves it (in
 the browser, Chrome's data, its compiled GPU programs among them), then a
 second time. Legs are `ab.py`'s: one launch measured from its start command
-for `--run` seconds, the same span for every app, with nothing left out, or
-until it ran too slow (`timelines.SLOW_FPS`). Writes
+for `--run` seconds, the same span for every app, slow or not, with nothing
+left out. Writes
 `frameworks.json` in the dashboard's run format, kind `frameworks`: device,
 subjects, every leg with the time of each of its frames since the launch, and
 per start the per-app medians.
@@ -36,7 +36,6 @@ from app_size import artifact_bytes
 from browser import BrowserServer
 from measure import (APPS, CHROME, load_extras, HERE, REMOTE_WINDOW, STARTS, AppTarget, Device, PageTarget,
                      RunFailure, device_lock, figure, measure_run)
-from timelines import slow_rule
 import versions
 
 DEFAULT_APPS = 'compose,cranpose,views,flutter,rn,nativescript,lynx,maui,avalonia,egui,slint,web'
@@ -52,7 +51,7 @@ def measure_scenario(device, name, extras, targets, args, install_errors):
                 for app, error in install_errors.items() for start in STARTS]
     running = [app for app in targets if app not in install_errors]
     for round_index in range(args.rounds):
-        for app in list(running if round_index % 2 == 0 else running[::-1]):
+        for app in running if round_index % 2 == 0 else running[::-1]:
             target = targets[app]
             try:
                 target.reset(device)
@@ -71,15 +70,11 @@ def measure_scenario(device, name, extras, targets, args, install_errors):
                                      'error': str(failure)[:300],
                                      **({'page': failure.page} if isinstance(failure, RunFailure) and failure.page
                                         else {})})
-                    if args.full_run:
-                        continue
-                    if round_index == 0:
-                        running.remove(app)
-                    break
+                    continue
                 legs.append(leg_record(run, app, len(legs), start))
                 print(f'{app:10} {start:6} fps {run["fps"]:5.1f} cpu/f {figure(run["cpu_ms_per_frame"], "6.1f")} '
                       f'frames {run["frames"]:4d} first frame {figure(run["first_frame_s"], "4.1f")} s '
-                      f'run {run["run_s"]:4.1f} s{" stopped, slow" if run["stopped"] else ""}'
+                      f'run {run["run_s"]:4.1f} s'
                       f'{" disturbed, the page was hidden" if legs[-1].get("disturbed") else ""}', flush=True)
     return {
         'scenario': name,
@@ -162,8 +157,7 @@ def measure_frameworks(args):
         'release': args.release,
         'device': identity,
         'subjects': subjects,
-        'protocol': {'run_s': args.run, 'starts': list(STARTS), 'rounds': args.rounds,
-                     **({} if args.full_run else slow_rule())},
+        'protocol': {'run_s': args.run, 'starts': list(STARTS), 'rounds': args.rounds},
         'scenarios': scenarios,
         'duration_s': round(time.monotonic() - args.started),
     }
@@ -174,7 +168,6 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--serial', required=True)
     parser.add_argument('--output', required=True, type=Path)
-    parser.add_argument('--full-run', action='store_true', help='measure the full span even on a slow device')
     parser.add_argument('--apps', help='by default every app built, or every page in `--browser`')
     parser.add_argument('--scenario', default='gauntlet')
     parser.add_argument('--rounds', type=int, default=1,

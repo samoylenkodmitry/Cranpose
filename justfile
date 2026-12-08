@@ -1826,12 +1826,12 @@ perf-measure-frameworks output apks serial:
     just perf-measure-frameworks-at {{quote(output)}} {{quote(apks)}} 12 {{quote(serial)}}
 
 perf-measure-frameworks-at output apks tier serial:
-    release="$(python3 scripts/perf/release_tag.py --baseline)" && python3 benchmarks/compose-vs-cranpose/frameworks.py --tier {{quote(tier)}} --serial {{quote(serial)}} --output {{quote(output)}} --install {{quote(apks)}} --full-run --main "$(git rev-parse HEAD)" ${release:+--release "$release"}
+    release="$(python3 scripts/perf/release_tag.py --baseline)" && python3 benchmarks/compose-vs-cranpose/frameworks.py --tier {{quote(tier)}} --serial {{quote(serial)}} --output {{quote(output)}} --install {{quote(apks)}} --main "$(git rev-parse HEAD)" ${release:+--release "$release"}
 
 # The apps that target the browser, open in Chrome on the phone: the pages in
 # `pages` (from `build_apps.sh browser`), at the browser's tiers on the phone.
 perf-browser serial output pages:
-    python3 benchmarks/compose-vs-cranpose/frameworks.py --serial {{serial}} --output {{output}} --browser {{pages}} --full-run --main "$(git rev-parse HEAD)"
+    python3 benchmarks/compose-vs-cranpose/frameworks.py --serial {{serial}} --output {{output}} --browser {{pages}} --main "$(git rev-parse HEAD)"
 
 # Every desktop app that builds on Linux, on this machine's X display, with
 # MangoHud counting each app's presents from outside it beside the frames the

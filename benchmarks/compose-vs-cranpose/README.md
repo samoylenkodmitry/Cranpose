@@ -559,11 +559,9 @@ leaves it, then a second time. Every leg is one launch measured from its start
 command for 10 s (`--run`), the same span for every app, and keeps the frames
 of every second from the launch; the dashboard charts those seconds for every
 framework, the first starts and the second starts apart. A slow app runs the
-whole span too: the comparisons on both Android devices, native and in
-Chrome (`--full-run`), `desktop.py` on the Mac and `linux.py` measure every
-app for the same ten seconds. Only `ab.py` and `frameworks.py` without
-`--full-run` still end a leg whose app presented fewer than 10 frames in each
-of 5 seconds in a row there, marked `stopped`. In Chrome a first start begins with
+whole span too, on every harness: `ab.py` and `frameworks.py` on the phones,
+`desktop.py` on the Mac and `linux.py` measure every app for the same ten
+seconds, and an app that failed a start is tried again at the next. In Chrome a first start begins with
 Chrome's data cleared (`pm clear com.android.chrome`, then its first-run
 screen passed with "Stay signed out"): only that empties its compiled GPU
 programs, which DevTools' cache clearing and `pm trim-caches` leave. The

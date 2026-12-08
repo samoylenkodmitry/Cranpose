@@ -15,10 +15,6 @@
 // (`CACurrentMediaTime`, the clock the frames are stamped with), waiting for
 // its window to appear:
 //        open -W -n FrameCount.app --args --pid PID --until T --out FILE.json
-// With `--slow-fps F --slow-seconds S` as well, the capture ends early, its
-// end written as `stopped`, once the app presented fewer than F frames in
-// each of the last S whole seconds since its first frame: the first picture
-// that shows more than the window's background.
 // or, for a picture of the window at its full resolution:
 //        open -W -n FrameCount.app --args --pid PID --screenshot FILE.png
 // or, for the state of every display the window server knows and the rate at
@@ -45,8 +41,6 @@ struct Options {
     var pid: pid_t = 0
     var seconds = 5.0
     var until = 0.0
-    var slowFps = 0.0
-    var slowSeconds = 0
     var out = ""
     var screenshot = ""
     var display = ""
@@ -61,8 +55,6 @@ struct Options {
             case "--pid": pid = pid_t(value) ?? 0
             case "--seconds": seconds = Double(value) ?? 0
             case "--until": until = Double(value) ?? 0
-            case "--slow-fps": slowFps = Double(value) ?? 0
-            case "--slow-seconds": slowSeconds = Int(value) ?? 0
             case "--out": out = value
             case "--screenshot": screenshot = value
             case "--display": display = value
@@ -94,20 +86,6 @@ struct Options {
         if !screenshot.isEmpty { return 0 }
         return until > 0 ? max(0, until - CACurrentMediaTime()) : seconds
     }
-
-    /// Whether, at `now`, each of the last `slowSeconds` whole seconds since
-    /// the app's first frame at `first` held fewer than `slowFps` of the
-    /// frames `frames` counts between two times. Before its first frame the
-    /// app is still starting, which every run measures whole.
-    func slow(at now: Double, since first: Double?, frames: (Double, Double) -> Int) -> Bool {
-        guard let first, slowFps > 0, slowSeconds > 0 else { return false }
-        let done = Int(now - first)
-        guard done >= slowSeconds else { return false }
-        return (done - slowSeconds..<done).allSatisfy { second in
-            let start = first + Double(second)
-            return Double(frames(start, start + 1)) < slowFps
-        }
-    }
 }
 
 enum Failure: Error, CustomStringConvertible {
@@ -121,7 +99,7 @@ enum Failure: Error, CustomStringConvertible {
         switch self {
         case .usage:
             return "usage: FrameCount --pid PID (--seconds S --out FILE.json | --until T --out FILE.json"
-                + " [--slow-fps F --slow-seconds S] | --screenshot FILE.png)"
+                + " | --screenshot FILE.png)"
                 + " | FrameCount --display FILE.json [--link-seconds S]"
                 + " | FrameCount --ambient FILE.json [--seconds S]"
         case .noPermission: return "FrameCount has no Screen Recording permission"
@@ -260,13 +238,6 @@ final class Frames: NSObject, SCStreamOutput {
         lock.lock()
         defer { lock.unlock() }
         return content
-    }
-
-    /// The frames presented from `start` until `end`, counted from the newest.
-    func count(from start: Double, until end: Double) -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return (hashing ? changed : times).reversed().prefix { $0 >= start }.count { $0 < end }
     }
 
     /// Every frame composited.
@@ -533,15 +504,9 @@ func measure(_ options: Options) async throws -> [String: Any] {
     let captureStart = CACurrentMediaTime()
     let seconds = options.until > 0 ? max(0, options.until - captureStart) : options.seconds
     let end = captureStart + seconds
-    var stopped: Double?
     while CACurrentMediaTime() < end {
         let left = end - CACurrentMediaTime()
         try await Task.sleep(nanoseconds: UInt64(max(0, min(0.25, left)) * 1_000_000_000))
-        let now = CACurrentMediaTime()
-        if options.slow(at: now, since: frames.firstContent(), frames: frames.count(from:until:)) {
-            stopped = now
-            break
-        }
     }
     let linkTicks = link?.stop() ?? []
     let captured = CACurrentMediaTime() - captureStart
@@ -569,7 +534,6 @@ func measure(_ options: Options) async throws -> [String: Any] {
         "display": describe(shown),
         "link": linkRate(linkTicks, over: captured).merging(["nominal_hz": link?.nominalHz ?? 0]) { $1 },
     ]
-    if let stopped { result["stopped"] = stopped }
     if let content = frames.firstContent() { result["first_content"] = content }
     return result
 }

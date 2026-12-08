@@ -1,17 +1,14 @@
 #!/system/bin/sh
 # One launch and its measurement window, run on the device so no adb round
 # trip lands inside them.
-# Usage: perf_window.sh PACKAGE PROCESSES LAYER RUN_S INTERVAL_S GFXINFO(0|1) SLOW_FPS SLOW_SECONDS START...
+# Usage: perf_window.sh PACKAGE PROCESSES LAYER RUN_S INTERVAL_S GFXINFO(0|1) START...
 # The script reads the clock (a LAUNCH line), runs `am start -W START...`,
 # finds the app's processes (a PIDS line) and its buffer layer (LAYER lines),
 # and measures until RUN_S seconds after the start command on /proc/uptime's
 # clock, so every run lasts the same from its launch. A start the system
 # refused ends the script with LAUNCH_FAILED; an app whose processes or layer
 # are not there FIND_S seconds after the start command returned, with
-# NO_PROCESS or NO_LAYER. A run whose layer presented fewer than SLOW_FPS
-# frames in each of SLOW_SECONDS seconds in a row since its first frame ends
-# there, with a SLOW line: the rest of it would only repeat that the app is
-# slow.
+# NO_PROCESS or NO_LAYER. A slow app runs the whole span as every app does.
 # PROCESSES is `main`, the process named PACKAGE, or `every`, every process
 # whose name starts with PACKAGE but its zygote, the one named PACKAGE first
 # (a browser): the first is the one that must stay alive.
@@ -40,9 +37,7 @@ LAYER_PATTERN=$3
 RUN_S=$4
 INTERVAL=$5
 GFX=$6
-SLOW_FPS=$7
-SLOW_SECONDS=$8
-shift 8
+shift 6
 FIND_S=10
 
 read -r LAUNCHED idle < /proc/uptime
@@ -82,8 +77,8 @@ while :; do
   [ -n "$LAYERS" ] || LAYERS=$(app_layers)
   if [ -n "$PIDS" ] && [ -n "$LAYERS" ]; then break; fi
   # Android still shows the system splash when the app has drawn no buffer by
-  # the full run's deadline. Keep the live process's CPU and its zero frames.
-  if [ "$SLOW_FPS" = 0 ] && [ -n "$PIDS" ] && ! before "$END"; then
+  # the run's deadline. Keep the live process's CPU and its zero frames.
+  if [ -n "$PIDS" ] && ! before "$END"; then
     case "$started" in
       *"Status: timeout"*)
         if dumpsys SurfaceFlinger --list | grep -Fq "Splash Screen $PKG#"; then
@@ -107,8 +102,6 @@ MALI_CLOCK=/sys/class/misc/mali0/device/cur_freq
 LATENCY_LOG=/data/local/tmp/perf_window_latency.$$
 STOP=/data/local/tmp/perf_window_stop.$$
 POLL=/data/local/tmp/perf_window_poll.$$
-# One "UPTIME TOTAL" line per poll: the frames the layer presented so far.
-COUNTS=/data/local/tmp/perf_window_counts.$$
 
 snap() {
   for pid in $PIDS; do
@@ -135,21 +128,9 @@ latency() {
 }
 
 (
-  # The newest present counted, and the presents counted so far. A frame
-  # whose present is still pending reads INT64_MAX and is counted later; a
-  # frame's desired time may read -1 (Chrome's layer), so only the present
-  # column decides.
-  newest=0
-  total=0
   while [ -n "$LAYER" ] && [ ! -e "$STOP" ]; do
     latency > "$POLL"
     cat "$POLL"
-    counted=$(awk -v newest="$newest" -v total="$total" '
-      NF == 3 && $2 ~ /^[0-9]+$/ && $2 > newest && $2 < 9e18 { total++; if ($2 > last) last = $2 }
-      END { printf "%.0f %d", (last > newest ? last : newest), total }' "$POLL")
-    newest=${counted% *}
-    total=${counted#* }
-    echo "$(cut -d' ' -f1 /proc/uptime) $total" >> "$COUNTS"
     sleep "$INTERVAL"
   done
 ) > "$LATENCY_LOG" &
@@ -158,33 +139,10 @@ if [ "$GFX" = 1 ]; then dumpsys gfxinfo $PKG reset > /dev/null; fi
 thermal
 i=0
 read_node() { cat "$1" 2>/dev/null || echo -; }
-# Whether, at the newest poll, each of the last SLOW_SECONDS whole seconds
-# since the first frame held fewer presents than SLOW_FPS. The first poll that
-# found a present stands for the first frame. A second's presents are the
-# count of the newest poll at or before its end less that at or before its
-# start. Before the first frame the app is still starting, which every run
-# measures whole.
-slow() {
-  awk -v fps="$SLOW_FPS" -v seconds="$SLOW_SECONDS" '
-    function total_at(t,    i) { for (i = NR; i > 0; i--) if (at[i] <= t) return total[i]; return 0 }
-    { at[NR] = $1; total[NR] = $2; if (!started && $2 > 0) { started = 1; start = $1 } }
-    END {
-      if (!started) exit 1
-      done = int(at[NR] - start)
-      if (done < seconds) exit 1
-      for (s = done - seconds; s < done; s++)
-        if (total_at(start + s + 1) - total_at(start + s) >= fps) exit 1
-      exit 0
-    }' "$COUNTS" 2>/dev/null
-}
 while before "$END"; do
   sleep $INTERVAL
   read -r up idle < /proc/uptime
   echo "PU $up"
-  if slow; then
-    echo "SLOW $up"
-    break
-  fi
   for pid in $PIDS; do
     if [ -r /proc/$pid/stat ]; then
       read -r stat < /proc/$pid/stat
@@ -214,7 +172,7 @@ touch "$STOP"
 wait "$POLLER"
 latency >> "$LATENCY_LOG"
 cat "$LATENCY_LOG"
-rm -f "$LATENCY_LOG" "$STOP" "$POLL" "$COUNTS"
+rm -f "$LATENCY_LOG" "$STOP" "$POLL"
 thermal
 if [ "$GFX" = 1 ]; then
   echo GFX_BEGIN
