@@ -36,35 +36,15 @@ env:
   GIT_CONFIG_VALUE_0: "false"
 
 jobs:
+  # Only the late schedule is a duplicate; a dispatch always measures.
   decide:
-    name: decide whether tonight's nightly already ran
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    uses: ./.github/workflows/nightly-decide.yml
     permissions:
       contents: read
       actions: read
-    outputs:
-      run: ${{ steps.check.outputs.run }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check whether tonight's nightly already ran
-        id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-          RUN_ID: ${{ github.run_id }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          args=(--repo "$REPO" --sha "$SHA" --run-id "$RUN_ID" --workflow perf-nightly.yml --event "$EVENT")
-          # Only the late schedule is a duplicate; a dispatch always measures.
-          if [ "$EVENT" != "schedule" ]; then
-            args+=(--force)
-          fi
-          bash scripts/ci/nightly_should_run.sh "${args[@]}" >> "$GITHUB_OUTPUT"
+    with:
+      workflow: perf-nightly.yml
+      force: ${{ github.event_name != 'schedule' }}
 
   build:
     name: build Android and browser apps (macm3)
@@ -149,8 +129,8 @@ jobs:
 
   desktop:
     name: frameworks on a Mac desktop (macm3)
-    needs: build
-    if: needs.build.outputs.measured != 'yes'
+    needs: [decide, build]
+    if: needs.decide.outputs.run == 'true' && needs.build.outputs.measured != 'yes'
     runs-on: [self-hosted, macOS, ARM64, recent-repo]
     timeout-minutes: 120
     permissions:

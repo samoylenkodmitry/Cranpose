@@ -139,6 +139,27 @@ const EDITS: [(&str, &str, &str, &str, &str); 22] = [
         "msrv must need decide",
     ),
     (
+        ".github/workflows/perf-linux.yml",
+        "  linux:",
+        "needs: decide",
+        "needs: []",
+        "perf-linux.yml: linux must need decide",
+    ),
+    (
+        ".github/workflows/perf-nightly.yml",
+        "  decide:",
+        "workflow: perf-nightly.yml",
+        "workflow: nightly.yml",
+        "perf-nightly.yml: decide must call nightly-decide.yml",
+    ),
+    (
+        ".github/workflows/nightly-decide.yml",
+        "  check:",
+        "runs-on: ubuntu-latest",
+        "runs-on: [self-hosted, Linux, samarch1]",
+        "check must run on ubuntu-latest",
+    ),
+    (
         ".github/workflows/rust.yml",
         "jobs:",
         "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
