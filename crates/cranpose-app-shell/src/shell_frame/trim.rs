@@ -88,15 +88,26 @@ impl RestTrim {
     }
 
     // `schedule`, which asks while a trim waits for a wake at its time, and
-    // once that time passed for an update.
-    #[inline(never)]
-    pub(crate) fn schedule(&self, app: &ShellApp, mut schedule: FrameSchedule) -> FrameSchedule {
-        let Some(due) = self.due_nanos.get() else {
-            return schedule;
-        };
+    // once that time passed for an update. Active and trimmed guards stay
+    // inline so production frame scheduling skips any call on hot frames.
+    #[inline]
+    pub(crate) fn schedule(&self, app: &ShellApp, schedule: FrameSchedule) -> FrameSchedule {
         if schedule.needs_frame || schedule.needs_update {
             return schedule;
         }
+        let Some(due) = self.due_nanos.get() else {
+            return schedule;
+        };
+        self.schedule_due(app, due, schedule)
+    }
+
+    #[inline(never)]
+    fn schedule_due(
+        &self,
+        app: &ShellApp,
+        due: NonZeroU64,
+        mut schedule: FrameSchedule,
+    ) -> FrameSchedule {
         if due.get() <= self.now_wall(app) {
             schedule.needs_update = true;
         } else {
