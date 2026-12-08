@@ -76,15 +76,15 @@ step() {
 }
 
 # Runs a build; when it fails after `versions.py bump` moved its pin, puts the
-# pin back and runs it once more.
+# pin back and runs it once more. `versions.py revert` reads the record and
+# puts the pin back under one lock, as lanes can fail at once.
 attempt() {
     local pin=$1
     shift
     if "$@"; then
         return
     fi
-    if [[ -n ${PERF_BUMPS:-} ]] && python3 -c "import json, sys; moved = json.load(open(sys.argv[1])).get(sys.argv[2]); sys.exit(0 if moved and not moved['reverted'] else 1)" "$PERF_BUMPS" "$pin"; then
-        python3 "$here/versions.py" revert "$pin" --record "$PERF_BUMPS"
+    if [[ -n ${PERF_BUMPS:-} ]] && python3 "$here/versions.py" revert "$pin" --record "$PERF_BUMPS"; then
         "$@"
     else
         return 1

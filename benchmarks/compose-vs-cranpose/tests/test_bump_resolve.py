@@ -3,17 +3,19 @@ pin stays where it was, the record says so, and the other pins still move.
 `bump` and `write` on small fixture apps: a pin that builds in several places
 (egui's targets and `egui_extras`, Avalonia and Compose Multiplatform on the
 desktop and in the browser) moves them all, and the versions the nightly
-reports are the moved ones."""
+reports are the moved ones. build_apps.sh's lanes and `attempt`, with
+`versions.py revert` through its command line: builds that fail at once at
+their moved pins each build again at the pin put back."""
 
 import contextlib
 import importlib.util
 import io
 import json
+import os
+import re
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -30,36 +32,6 @@ def unresolvable():
 
 
 class BumpResolveTest(unittest.TestCase):
-    def test_two_pins_put_back_at_once_both_stay_put_back_in_the_record(self):
-        # build_apps.sh builds the Rust apps side by side, so two failed
-        # builds can put their pins back at the same time.
-        with tempfile.TemporaryDirectory() as folder:
-            record = Path(folder) / 'bumps.json'
-            pins, moved = {}, {}
-            for name in ('first', 'second'):
-                manifest = Path(folder) / f'{name}.toml'
-                manifest.write_text(f'{name} = "2.0.0"\n')
-                pins[name] = versions.Pin([str(manifest)], rf'{name} = "([^"]+)"', lambda: '2.0.0',
-                                          refresh=lambda: time.sleep(0.3))
-                moved[name] = {'from': '1.0.0', 'to': '2.0.0', 'files': [str(manifest)], 'reverted': False}
-            record.write_text(json.dumps(moved))
-
-            def revert(name):
-                with patch.object(sys, 'argv', ['versions.py', 'revert', name, '--record', str(record)]), \
-                        contextlib.redirect_stdout(io.StringIO()):
-                    versions.main()
-
-            with patch.object(versions, 'PINS', pins):
-                both = [threading.Thread(target=revert, args=(name,)) for name in pins]
-                for thread in both:
-                    thread.start()
-                for thread in both:
-                    thread.join()
-            reverted = json.loads(record.read_text())
-            self.assertEqual({name: entry['reverted'] for name, entry in reverted.items()},
-                             {'first': True, 'second': True})
-            self.assertEqual((Path(folder) / 'first.toml').read_text(), 'first = "1.0.0"\n')
-
     def test_a_release_that_does_not_resolve_keeps_its_pin_and_the_night_goes_on(self):
         with tempfile.TemporaryDirectory() as folder:
             broken, fine, record = Path(folder) / 'broken.toml', Path(folder) / 'fine.toml', Path(folder) / 'bumps.json'
@@ -178,6 +150,92 @@ class BumpPlacesTest(unittest.TestCase):
                 reported = folder / f'{platform}.json'
                 self.command(folder, 'write', str(reported), '--platform', platform)
                 self.assertEqual(json.loads(reported.read_text()), names, platform)
+
+
+# Two Rust apps of the fixture, each with the version it was pinned at and
+# the one `bump` moved it to.
+LANE_APPS = {'xilem': ('0.4.0', '0.5.0'), 'dioxus': ('0.7.0', '0.8.0')}
+
+# Stands in for cargo on the path: `revert`'s `cargo update` takes half a
+# second, as a real one takes a while, and changes nothing.
+SLOW_CARGO = '#!/bin/sh\nsleep 0.5\n'
+
+# Runs a fixture build of an app: it fails while the app pins the version
+# that moved, and otherwise records the pin it built with. The builds of both
+# fixture apps fail at the same moment, so their pins go back at once.
+FIXTURE_BUILD = """
+fixture_build() {
+    local manifest=$PERF_APPS_DIR/$1-app/Cargo.toml
+    if grep -q "\\"$2\\"" "$manifest"; then
+        touch "$PERF_APPS_DIR/$1-app/failed"
+        until [ "$(ls "$PERF_APPS_DIR"/*-app/failed | wc -l)" -ge 2 ]; do sleep 0.01; done
+        echo "$1 does not build at $2"
+        return 1
+    fi
+    grep "^$1 = " "$manifest" > "$PERF_APPS_DIR/$1-app/built"
+}
+"""
+
+
+def script_functions(*names):
+    """The shell functions `names` as build_apps.sh defines them."""
+    text = (BENCHMARK / 'build_apps.sh').read_text()
+    return '\n'.join(re.search(rf'^{name}\(\) {{\n.*?^}}\n', text, re.M | re.S).group(0) for name in names)
+
+
+class LaneRevertTest(unittest.TestCase):
+    def lanes(self, folder, moved):
+        """Builds every fixture app in a lane of its own at once, with `bump`'s
+        record naming `moved`; returns the script's run and the record."""
+        apps, tools = folder / 'apps', folder / 'tools'
+        for app, (old, new) in LANE_APPS.items():
+            (apps / f'{app}-app').mkdir(parents=True)
+            (apps / f'{app}-app/Cargo.toml').write_text(f'{app} = {{ version = "{new}" }}\n')
+        tools.mkdir()
+        (tools / 'cargo').write_text(SLOW_CARGO)
+        (tools / 'cargo').chmod(0o755)
+        record = folder / 'bumps.json'
+        record.write_text(json.dumps({app: {'from': LANE_APPS[app][0], 'to': LANE_APPS[app][1],
+                                            'files': [f'{app}-app/Cargo.toml'], 'reverted': False}
+                                      for app in moved}))
+        lines = [f'in_lane {app} attempt {app} fixture_build {app} {new}' for app, (_, new) in LANE_APPS.items()]
+        script = '\n'.join([
+            'set -euo pipefail',
+            f'here={BENCHMARK}',
+            f'cache={folder / "cache"}',
+            'lanes=2',
+            'lane_jobs=()',
+            script_functions('attempt', 'in_lane', 'lanes_done'),
+            FIXTURE_BUILD,
+            *lines,
+            'lanes_done',
+        ])
+        environment = dict(os.environ, PERF_BUMPS=str(record), PERF_APPS_DIR=str(apps),
+                           PATH=f"{tools}:{os.environ['PATH']}")
+        run = subprocess.run(['bash', '-c', script], env=environment, capture_output=True, text=True, timeout=120)
+        return run, json.loads(record.read_text()), apps
+
+    def test_lanes_that_fail_at_once_at_their_moved_pins_both_build_at_the_pins_put_back(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            run, record, apps = self.lanes(Path(scratch), moved=LANE_APPS)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            for app, (old, new) in LANE_APPS.items():
+                self.assertIn(f'{app} does not build at {new}', run.stdout)
+                self.assertIn(f'{app}: back to {old}, as {new} did not build', run.stdout)
+                self.assertEqual((apps / f'{app}-app/built').read_text(), f'{app} = {{ version = "{old}" }}\n')
+            self.assertEqual({app: entry['reverted'] for app, entry in record.items()},
+                             {app: True for app in LANE_APPS})
+
+    def test_a_lane_whose_pin_did_not_move_fails_once_and_the_other_builds_again(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            run, record, apps = self.lanes(Path(scratch), moved=['xilem'])
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn('dioxus: nothing to put back', run.stdout)
+            self.assertEqual(run.stdout.count('dioxus does not build at 0.8.0'), 1)
+            self.assertFalse((apps / 'dioxus-app/built').exists())
+            self.assertEqual((apps / 'xilem-app/built').read_text(), 'xilem = { version = "0.4.0" }\n')
+            self.assertEqual(record, {'xilem': {'from': '0.4.0', 'to': '0.5.0',
+                                                'files': ['xilem-app/Cargo.toml'], 'reverted': True}})
 
 
 if __name__ == '__main__':
