@@ -27,23 +27,28 @@ pub struct PreparedTextLayout {
     // which its metrics follow from with its layout.
     max_width: f32,
     min_lines: u32,
+    // The height a text that scales down was fitted in; no limit for any
+    // other.
+    max_height: f32,
     pub(crate) visual_style_hash: OnceCell<PackedU64>,
     // The layout as a draw scope carries it, made on first use.
     layout_handle: OnceCell<TextLayoutHandle>,
 }
 
 impl PreparedTextLayout {
-    // The prepared layout of `text` in `style` laid out as `layout`, `max_width`
-    // the widest it could be.
+    // The prepared layout of `text` in `style` laid out as `layout` in
+    // `frame`.
     pub(super) fn new(
         text: &AnnotatedString,
         style: Arc<TextStyle>,
         layout: TextLayout,
-        (max_width, min_lines): (f32, usize),
+        frame: TextFrame,
     ) -> Self {
+        let min_lines = frame.options.normalized().min_lines;
         Self {
-            max_width,
+            max_width: frame.max_width,
             min_lines: u32::try_from(min_lines).unwrap_or(u32::MAX),
+            max_height: frame.max_height,
             text: Arc::clone(text.render_string()),
             visual_style: style,
             layout,
@@ -62,6 +67,7 @@ impl PreparedTextLayout {
     ) {
         let min_lines = frame.options.normalized().min_lines;
         self.max_width = frame.max_width;
+        self.max_height = frame.max_height;
         self.min_lines = u32::try_from(min_lines).unwrap_or(u32::MAX);
         self.text = Arc::clone(text.render_string());
         self.visual_style = style;
@@ -87,6 +93,18 @@ impl PreparedTextLayout {
             self.layout.width().min(self.max_width),
             self.layout.height(),
         )
+    }
+
+    // Whether the layout was fitted in `max_height`, which a text that
+    // scales down depends on.
+    pub(crate) fn fitted_in(&self, max_height: f32) -> bool {
+        self.max_height.to_bits() == max_height.to_bits()
+    }
+
+    // Whether the layout breaks into the same lines in `frame`: between its
+    // widths, fitted in its height.
+    pub(crate) fn holds(&self, frame: TextFrame) -> bool {
+        self.fitted_in(frame.max_height) && self.layout.holds(frame.min_width, frame.max_width)
     }
 
     // The max widths at which the text laid out from `min_width` gives this
@@ -174,6 +192,7 @@ impl PreparedTextLayout {
             layout: self.layout.clone(),
             max_width: self.max_width,
             min_lines: self.min_lines,
+            max_height: self.max_height,
             visual_style_hash: self.visual_style_hash.clone(),
             layout_handle: OnceCell::new(),
         };
