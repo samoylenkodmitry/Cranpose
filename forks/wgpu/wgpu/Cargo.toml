@@ -164,6 +164,11 @@ name = "hal_import_buffer_cleanup"
 path = "tests/hal_import_buffer_cleanup.rs"
 required-features = ["std", "noop"]
 
+[[test]]
+name = "queue_submit_batch"
+path = "tests/queue_submit_batch.rs"
+required-features = ["std", "noop"]
+
 [dependencies.arrayvec]
 version = "0.7.1"
 default-features = false

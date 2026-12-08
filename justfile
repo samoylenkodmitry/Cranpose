@@ -451,7 +451,7 @@ test-forks base="origin/main":
     fi
     cargo test --manifest-path forks/wgpu/wgpu-hal/Cargo.toml --features metal,gles --target-dir target/forks --lib
     for features in std,noop std,noop,ray-tracing; do
-        cargo test --manifest-path forks/wgpu/wgpu/Cargo.toml --no-default-features --features "$features" --target-dir target/forks --test hal_import_ray_tracing --test hal_import_buffer_cleanup
+        cargo test --manifest-path forks/wgpu/wgpu/Cargo.toml --no-default-features --features "$features" --target-dir target/forks --test hal_import_ray_tracing --test hal_import_buffer_cleanup --test queue_submit_batch
     done
 
 # Copy-paste budget for a block the diff adds, at either end of the copy.
