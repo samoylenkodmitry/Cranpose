@@ -372,3 +372,35 @@ fn a_custom_layout_reads_the_outermost_layout_data_of_its_children() {
     assert_eq!(position(&layout, "outer wins"), (40.0, 0.0));
     assert_eq!(position(&layout, "no data"), (0.0, 0.0));
 }
+
+#[test]
+fn a_child_whose_layout_data_changes_takes_the_new_place() {
+    let state = Rc::new(Cell::new(None));
+    let slot = Rc::clone(&state);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let column = cranpose_core::rememberMutableStateOf(|| 40.0);
+        slot.set(Some(column));
+        cranpose_ui::Layout(
+            Modifier::empty().fill_max_size(),
+            ColumnsPolicy,
+            move || {
+                Box(
+                    Modifier::empty()
+                        .layout_data(Column(column.get()))
+                        .size_points(10.0, 10.0)
+                        .content_description("moving"),
+                    BoxSpec::default(),
+                    || {},
+                );
+            },
+        );
+    });
+    let viewport = Size::new(200.0, 100.0);
+    let layout = layout_composition(&mut composition, viewport);
+    assert_eq!(position(&layout, "moving"), (40.0, 0.0));
+
+    state.get().expect("column state").set(90.0);
+    while composition.process_invalid_scopes().expect("recompose") {}
+    let layout = layout_composition(&mut composition, viewport);
+    assert_eq!(position(&layout, "moving"), (90.0, 0.0));
+}

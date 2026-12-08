@@ -41,21 +41,12 @@ pub trait LayoutData: Any + fmt::Debug {
     /// Whether `other` holds the same data, so a parent can keep its last
     /// measure.
     fn same_as(&self, other: &dyn LayoutData) -> bool;
-
-    /// The data as `Any`, to read it by its type.
-    fn as_any(&self) -> &dyn Any;
 }
 
 impl<T: Any + fmt::Debug + PartialEq> LayoutData for T {
     fn same_as(&self, other: &dyn LayoutData) -> bool {
-        other
-            .as_any()
-            .downcast_ref::<T>()
-            .is_some_and(|other| other == self)
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
+        let other: &dyn Any = other;
+        other.downcast_ref::<T>().is_some_and(|other| other == self)
     }
 }
 
@@ -124,7 +115,8 @@ impl ParentData {
 
     /// The child's [`LayoutData`] when it is a `T`.
     pub fn layout_data<T: Any>(&self) -> Option<&T> {
-        self.layout_data.as_deref()?.as_any().downcast_ref()
+        let data: &dyn Any = self.layout_data.as_deref()?;
+        data.downcast_ref()
     }
 }
 
