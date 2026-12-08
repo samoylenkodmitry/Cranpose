@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 use cranpose_animation::{
     animateFloatAsState, infiniteRepeatable, rememberInfiniteTransition, AnimationSpec,
@@ -24,6 +24,7 @@ mod backrooms;
 mod bench_tab;
 pub mod chrome_tabs;
 pub(crate) mod controls_ui;
+mod demo_random;
 mod demo_tab;
 mod demo_text;
 mod demo_theme;
@@ -65,10 +66,12 @@ mod ticking;
 pub mod tool_windows;
 mod tv;
 mod url_resolve;
+#[cfg(feature = "video")]
 mod video_playground;
 mod walk_keys;
 pub mod wear;
 mod web_fetch;
+#[cfg(feature = "webview")]
 mod webview;
 mod window_snap;
 mod wrapped_field;
@@ -199,28 +202,10 @@ fn local_holder() -> CompositionLocal<Holder> {
     })
 }
 
+use demo_random::demo_random_u32;
+
 fn random() -> i32 {
     (demo_random_u32() % 10000) as i32
-}
-
-fn demo_random_u32() -> u32 {
-    let mut buf = [0u8; 4];
-    match getrandom::fill(&mut buf) {
-        Ok(()) => u32::from_le_bytes(buf),
-        Err(_) => fallback_demo_random_u32(),
-    }
-}
-
-fn fallback_demo_random_u32() -> u32 {
-    thread_local! {
-        static FALLBACK_RANDOM_STATE: Cell<u32> = const { Cell::new(0x9E37_79B9) };
-    }
-
-    FALLBACK_RANDOM_STATE.with(|state| {
-        let next = state.get().wrapping_add(0x9E37_79B9);
-        state.set(next);
-        next ^ next.rotate_left(13) ^ next.rotate_right(9)
-    })
 }
 
 fn cached_recursive_static_text(value: &'static str) -> cranpose_ui::text::AnnotatedString {

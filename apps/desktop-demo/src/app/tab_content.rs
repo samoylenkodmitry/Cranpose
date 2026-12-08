@@ -5,6 +5,8 @@ use cranpose_ui::{
     composable, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, ScrollState,
 };
 
+#[cfg(feature = "webview")]
+use super::webview;
 use super::{
     animations::AnimationsTab,
     async_runtime_example,
@@ -33,7 +35,6 @@ use super::{
     text_showcase::TextShowcaseTab,
     wear,
     web_fetch::web_fetch_example,
-    webview,
     xkcd::xkcd_tab,
     ControlsUiTab, DemoTab, HackerNewsTab, StartupSelection, WszTab, WszTabState, DEMO_TAB_INFO,
 };
@@ -139,7 +140,12 @@ pub(super) fn render_active_tab(
         DemoTab::Animations => AnimationsTab(),
         DemoTab::InteractiveAnim => InteractiveAnimTab(),
         DemoTab::WebFetch => web_fetch_example(),
-        DemoTab::WebView => webview::WebViewTab(),
+        DemoTab::WebView => {
+            #[cfg(feature = "webview")]
+            webview::WebViewTab();
+            #[cfg(not(feature = "webview"))]
+            UnsupportedTabPlaceholder("WebView", "webview");
+        }
         DemoTab::TextInput => text_input_example(),
         DemoTab::Layout => recursive_layout_example(),
         DemoTab::ModifierShowcase => modifier_showcase_tab(),
@@ -193,7 +199,44 @@ fn render_scene_tab(active: DemoTab) {
         DemoTab::Tv => super::tv::TvTab(),
         DemoTab::Music => super::music::MusicTab(),
         DemoTab::Explainer => super::explainer::ExplainerTab(),
-        DemoTab::VideoPlayground => super::video_playground::VideoPlaygroundTab(),
+        DemoTab::VideoPlayground => {
+            #[cfg(feature = "video")]
+            super::video_playground::VideoPlaygroundTab();
+            #[cfg(not(feature = "video"))]
+            UnsupportedTabPlaceholder("Video Playground", "video");
+        }
         _ => {}
     }
+}
+
+#[cfg(not(all(feature = "webview", feature = "video")))]
+#[composable]
+fn UnsupportedTabPlaceholder(title: &'static str, feature: &'static str) {
+    use cranpose_ui::{Alignment, Color, Text, TextStyle};
+
+    cranpose_ui::Box(
+        Modifier::empty().fill_max_size().padding(24.0),
+        BoxSpec::default().content_alignment(Alignment::CENTER),
+        move || {
+            Column(
+                Modifier::empty()
+                    .background(Color::rgba(0.11, 0.14, 0.21, 0.92))
+                    .rounded_corners(16.0)
+                    .padding(24.0),
+                ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
+                move || {
+                    Text(
+                        format!("{title} is unavailable on this host"),
+                        Modifier::empty(),
+                        TextStyle::default(),
+                    );
+                    Text(
+                        format!("Rebuild with feature `{feature}` to enable this tab."),
+                        Modifier::empty(),
+                        TextStyle::default(),
+                    );
+                },
+            );
+        },
+    );
 }

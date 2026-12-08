@@ -20,12 +20,24 @@ use cranpose_ui::{
     text::{
         measure_text_with_options, AnnotatedString, TextDecoration, TextLayoutOptions, TextUnit,
     },
-    tr, translations,
     widgets::{FlowRow, FlowSpec, SelectionContainer, Slider, SliderSpec},
-    Box, BoxSpec, Catalog, Color, Column, ColumnSpec, LinearArrangement, LinkAnnotation,
-    LinkedText, Locale, Modifier, ProvideLocalization, RoundedCornerShape, Row, RowSpec, Size,
-    Text, TextSelectionColors, TextStyle, VerticalAlignment,
+    Box, BoxSpec, Color, Column, ColumnSpec, LinearArrangement, LinkAnnotation, LinkedText,
+    Modifier, RoundedCornerShape, Row, RowSpec, Size, Text, TextSelectionColors, TextStyle,
+    VerticalAlignment,
 };
+#[cfg(feature = "localization")]
+use cranpose_ui::{tr, translations, Catalog, Locale, ProvideLocalization};
+
+#[cfg(not(feature = "localization"))]
+#[derive(Clone, Default)]
+struct Catalog;
+
+#[cfg(not(feature = "localization"))]
+macro_rules! tr {
+    ($default:expr $(, id = $id:expr)? $(,)?) => {
+        String::from($default)
+    };
+}
 
 use super::{
     language::Language,
@@ -156,8 +168,11 @@ impl Measures {
 // The section, playing while `moving`.
 #[composable(no_skip)]
 pub(super) fn PageSection(size: Size, moving: bool) {
+    #[cfg(feature = "localization")]
     let catalog =
         remember(|| translations!("src/app/explainer/locales", fallback = "en")).with(Clone::clone);
+    #[cfg(not(feature = "localization"))]
+    let catalog = Catalog;
     let reading = rememberMutableStateOf(|| Reading {
         language: Language::English,
         size: 0.5,
@@ -235,18 +250,31 @@ fn Sheet(
             ),
         BoxSpec::default(),
         move || {
-            // Only the words take the language's direction: the stage and
-            // the tree over it stay where they are.
-            let locale = Locale::parse(measures.language.tag())
-                .expect("the page's languages have valid tags");
-            ProvideLocalization(&catalog, locale, move || {
+            #[cfg(feature = "localization")]
+            {
+                // Only the words take the language's direction: the stage and
+                // the tree over it stay where they are.
+                let locale = Locale::parse(measures.language.tag())
+                    .expect("the page's languages have valid tags");
+                ProvideLocalization(&catalog, locale, move || {
+                    CompositionLocalProvider(
+                        [local_text_selection_colors().provides(wash)],
+                        move || {
+                            SheetWords(size, measures, reading);
+                        },
+                    );
+                });
+            }
+            #[cfg(not(feature = "localization"))]
+            {
+                let _ = &catalog;
                 CompositionLocalProvider(
                     [local_text_selection_colors().provides(wash)],
                     move || {
                         SheetWords(size, measures, reading);
                     },
                 );
-            });
+            }
         },
     );
 }

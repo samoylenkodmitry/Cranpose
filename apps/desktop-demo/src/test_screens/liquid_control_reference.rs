@@ -947,11 +947,15 @@ fn ReferenceStatusBar() {
                 "Worker light",
                 GlassButtonSpec::glass().with_size(GlassButtonSize::Large),
                 || {
-                    drop(std::thread::spawn(|| {
+                    let apply = || {
                         if let Some(host) = cranpose::host_controller() {
                             host.set_system_bar_icons(cranpose::SystemBarIcons::Light);
                         }
-                    }));
+                    };
+                    #[cfg(not(target_os = "zkvm"))]
+                    drop(std::thread::spawn(apply));
+                    #[cfg(target_os = "zkvm")]
+                    apply();
                 },
             );
         },
