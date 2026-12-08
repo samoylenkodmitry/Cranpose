@@ -15,8 +15,10 @@ use crate::{
         DEFAULT_DENSITY, DEFAULT_DENSITY_SCALE, EffectLayersSpec, GPU_LOGICAL_HEIGHT,
         GPU_LOGICAL_WIDTH,
     },
-    report::{FootprintSnapshot, FramePhase, LaunchMetadata, LaunchTracker},
-    wgpu_shell::{FirstFrameMode, frame_sample_from_stats, init_effect_shell},
+    report::{FootprintSnapshot, FramePhase, LaunchMetadata, LaunchTracker, StepOutcome},
+    wgpu_shell::{
+        FirstFrameMode, frame_sample_from_stats, init_effect_shell, step_outcome_from_stats,
+    },
 };
 
 const WASM_PAGE_BYTES: u64 = 64 * 1024;
@@ -94,24 +96,31 @@ fn draw_web_frame(
             .render_cleared_image_for_tests(&frame.texture, &view)
     };
     render_res.map_err(|e| JsValue::from_str(&format!("render failed: {e:?}")))?;
-    ctx.queue.present(frame);
+    let stats = shell
+        .renderer()
+        .last_frame_stats()
+        .ok_or_else(|| JsValue::from_str("missing frame stats"))?;
+    let outcome = step_outcome_from_stats(&stats);
+    if outcome == StepOutcome::Presented {
+        ctx.queue.present(frame);
+    } else {
+        drop(frame);
+    }
 
     let elapsed_ms = process_elapsed_ms(ctx.performance, ctx.launch_offset_ms) as u64;
     if elapsed_ms >= ctx.span_ms {
         return Ok(WebFrameStep::SpanEnded);
     }
-    *presented += 1;
+    if outcome == StepOutcome::Presented {
+        *presented += 1;
+    }
 
-    let stats = shell
-        .renderer()
-        .last_frame_stats()
-        .ok_or_else(|| JsValue::from_str("missing frame stats"))?;
     let wasm_bytes = wasm_linear_bytes();
     let gpu_bytes = stats
         .retained_texture_bytes
         .saturating_add(stats.transient_texture_bytes);
     let sample = frame_sample_from_stats(&stats, gpu_bytes, wasm_bytes);
-    tracker.record(&sample, phase, elapsed_ms);
+    tracker.record(&sample, phase, outcome, elapsed_ms);
     Ok(WebFrameStep::Recorded {
         settled: stats.pipelines_settled(),
         elapsed_ms,
@@ -268,7 +277,7 @@ async fn run_web_span(
         };
         match phase {
             FramePhase::Settling => {
-                if settled {
+                if settled && presented > 0 {
                     tracker.mark_settled_candidate(presented - 1, elapsed_ms);
                     settled_streak += 1;
                     if settled_streak >= WEB_SETTLED_STREAK {
@@ -310,10 +319,12 @@ async fn run_web_span(
             shell.renderer().last_frame_stats()
         )));
     }
-    if tracker.resting_frame_count < opts.rest_count as u64 {
+    if tracker.resting_checks() < opts.rest_count as u64 {
         return Err(JsValue::from_str(&format!(
-            "web effect launch recorded only {} resting frames within {}s (need {})",
-            tracker.resting_frame_count, opts.span_secs, opts.rest_count
+            "web effect launch recorded only {} resting checks within {}s (need {})",
+            tracker.resting_checks(),
+            opts.span_secs,
+            opts.rest_count
         )));
     }
     Ok(span_elapsed_ms)

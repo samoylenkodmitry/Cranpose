@@ -7,8 +7,16 @@ use crate::{
         DEFAULT_DENSITY, EffectLayersScreen, EffectLayersSpec, GPU_LOGICAL_HEIGHT,
         GPU_LOGICAL_WIDTH,
     },
-    report::FrameSample,
+    report::{FrameSample, StepOutcome},
 };
+
+pub fn step_outcome_from_stats(stats: &RenderStatsSnapshot) -> StepOutcome {
+    if stats.submits > 0 || stats.pass_count > 0 || stats.copy_count > 0 {
+        StepOutcome::Presented
+    } else {
+        StepOutcome::IdlePoll
+    }
+}
 
 pub fn frame_sample_from_stats(
     stats: &RenderStatsSnapshot,

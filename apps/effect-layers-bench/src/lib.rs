@@ -16,9 +16,12 @@ pub use layout::{
 };
 pub use report::{
     DEFAULT_SPAN_SECS, FootprintSnapshot, FramePhase, FrameSample, LaunchMetadata, LaunchReport,
-    LaunchTracker, MemorySummary, distinct_rgba_samples, elapsed_ms_u64, proc_status_footprint,
+    LaunchTracker, MemorySummary, StepOutcome, distinct_rgba_samples, elapsed_ms_u64,
+    proc_status_footprint,
 };
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 pub use web::run_effect_launch;
 #[cfg(any(feature = "renderer-wgpu", feature = "web"))]
-pub use wgpu_shell::{FirstFrameMode, frame_sample_from_stats, init_effect_shell};
+pub use wgpu_shell::{
+    FirstFrameMode, frame_sample_from_stats, init_effect_shell, step_outcome_from_stats,
+};

@@ -408,7 +408,8 @@ jobs:
   watchos-build:
     name: watchOS device and simulator
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    # macm3 runners carry `recent-repo` and the watchOS simulator runtime; mac-idle-Cranpose has none.
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac, recent-repo]
     timeout-minutes: 65
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"

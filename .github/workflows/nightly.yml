@@ -167,7 +167,64 @@ jobs:
         run: just test-forks
 
   feature-tests-mac:
-    name: feature tests (mac)
+    name: feature tests, localization and watchOS (mac)
+    needs: decide
+    if: needs.decide.outputs.run == 'true'
+    # macm3 runners carry `recent-repo`; macos-metal launch budgets calibrate M3 Pro.
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac, recent-repo]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision toolchain
+        id: provision
+        run: scripts/ci/provision_toolchain.sh
+      - name: Run watchOS and framebuffer feature tests
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just test-watchos
+      - name: Run localization feature tests
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just test-localization
+      - name: Run the deterministic slot-table model check
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just test-property
+      - name: Run the slot-table Criterion smoke
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just bench-smoke
+      - name: Build many-effect-layers launch bench (macOS)
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just build-effect-launch
+      - name: Many-effect-layers launch passes and footprint gate (macOS)
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-gate
+
+  feature-tests-ui-mac:
+    name: feature tests, core and UI (mac)
+    needs: decide
+    if: needs.decide.outputs.run == 'true'
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision toolchain
+        id: provision
+        run: scripts/ci/provision_toolchain.sh
+      - name: Run core and UI feature permutations
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just test-features-ui
+
+  feature-tests-platform-mac:
+    name: feature tests, platform and IDE (mac)
     needs: decide
     if: needs.decide.outputs.run == 'true'
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
@@ -184,21 +241,12 @@ jobs:
         run: |
           scripts/ci/provision_toolchain.sh
           scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
-      - name: Run feature permutations the default build skips
+      - name: Run render, platform and services feature permutations
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just test-features
+        run: just test-features-platform
       - name: Test the inspection and preview features the IDE uses
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just test-ide
-      - name: Run the deterministic slot-table model check
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just test-property
-      - name: Run the slot-table Criterion smoke
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just bench-smoke
-      - name: Many-effect-layers launch passes and footprint gate (macOS)
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just effect-launch-gate
 
   clippy-mac:
     name: clippy + docs (mac)
@@ -279,7 +327,8 @@ jobs:
     name: watchOS device and simulator
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    # macm3 runners carry `recent-repo` and the watchOS simulator runtime; mac-idle-Cranpose has none.
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac, recent-repo]
     timeout-minutes: 60
     defaults:
       run:
@@ -446,7 +495,7 @@ jobs:
     name: workspace on the declared minimum Rust (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-heavy]
+    runs-on: [self-hosted, Linux, cranpose-linux]
     timeout-minutes: 30
     defaults:
       run:
@@ -466,7 +515,7 @@ jobs:
     name: dylint lints (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-heavy]
+    runs-on: [self-hosted, Linux, cranpose-linux]
     timeout-minutes: 30
     defaults:
       run:
@@ -485,7 +534,7 @@ jobs:
     name: benchmark app lints and tests (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-heavy]
+    runs-on: [self-hosted, Linux, cranpose-linux]
     timeout-minutes: 30
     defaults:
       run:
@@ -551,6 +600,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Provision toolchain
+        id: provision
         run: scripts/ci/provision_toolchain.sh
       - name: Measure the steady frames against their budgets
         run: just steady-ledger
@@ -570,14 +620,20 @@ jobs:
         run: just bench-wall-full-repaint --screen=long-text --tier=20 --frames=6
       - name: Minimal single-node per-frame submit overhead and instruction gate
         run: just minimal-submit-gate
+      - name: Build many-effect-layers launch bench (Linux)
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just build-effect-launch
       - name: Many-effect-layers launch passes and footprint gate (Linux)
-        run: just effect-launch-gate
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-gate
       - name: Video player steady-frame allocations and 100-swipe feed memory gate
         run: just test-player-memory
 
-  # Each feature of the framework crates built alone (cargo-hack, about 12
-  # minutes), and the generic functions that copy most IR into the desktop
-  # binary, as a report.
+  # Each feature of the framework crates built alone (cargo-hack, ~13 min on
+  # macOS). Kept on self-hosted macOS with `llvm-lines` and `mutants` moved off
+  # to `cranpose-linux` so both pools finish under an hour without hitting
+  # hosted macos-15 queue timeouts.
   features:
     name: each feature alone (macOS)
     needs: decide
@@ -589,13 +645,30 @@ jobs:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Provision toolchain
-        id: provision
         run: scripts/ci/provision_toolchain.sh
       - name: Check each feature alone
         run: just features
+
+  # The generic functions that copy most IR into the desktop binary, as a
+  # report. Runs on cranpose-linux (compile-only, no GPU required) alongside
+  # msrv, dylint and bench-app so it stays off the Mac and heavy Linux pools.
+  llvm-lines:
+    name: largest generic functions (linux)
+    needs: decide
+    if: needs.decide.outputs.run == 'true'
+    runs-on: [self-hosted, Linux, cranpose-linux]
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Provision toolchain
+        run: scripts/ci/provision_toolchain.sh
       - name: Report the largest generic functions
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         continue-on-error: true
         run: |
           {
@@ -607,14 +680,14 @@ jobs:
 
   # Mutation testing of the last day's Rust changes (cargo-mutants): the job
   # summary lists the mutants no test caught. A report, stopped after 25
-  # minutes. The Linux runner already carries the robot suite, so both of
-  # these run on the Macs to keep the nightly under an hour.
+  # minutes, placed on cranpose-linux so the overflow Linux runner shares load
+  # without queueing behind Mac-only jobs or hosted macos-15 capacity limits.
   mutants:
-    name: mutants of the last day's changes (macOS)
+    name: mutants of the last day's changes (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 35
+    runs-on: [self-hosted, Linux, cranpose-linux]
+    timeout-minutes: 45
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}

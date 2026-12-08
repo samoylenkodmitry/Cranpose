@@ -6,8 +6,8 @@ included), keeps per-second FPS for every second of the span, records pass
 counts through pipeline settle and resting frames, and measures peak and resting
 process footprint across separate cold (`first`) and warm (`second`) processes.
 
-Row format:    PLATFORM START METRIC VALUE
-Budget format: PLATFORM START METRIC BUDGET SPREAD
+Row format:    span_secs <N>, then PLATFORM START METRIC VALUE
+Budget format: span_secs <N>, then PLATFORM START METRIC BUDGET SPREAD
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import NamedTuple
 
 STARTS = ("first", "second")
 METRICS = (
@@ -58,6 +59,30 @@ TIME_MIN_SLACK_MS = 100
 WEB_FOOTPRINT_SOURCE = "chrome_process_tree_rss"
 
 
+class RowsSpec(NamedTuple):
+    span_secs: int
+    rows: dict[tuple[str, str, str], int]
+
+
+class BudgetSpec(NamedTuple):
+    span_secs: int
+    rows: dict[tuple[str, str, str], tuple[int, int]]
+
+
+def parse_span_directive(parts: list[str], path: Path, current: int | None) -> int:
+    if len(parts) != 2:
+        raise RuntimeError(f"bad span_secs directive in {path}: {' '.join(parts)}")
+    if current is not None:
+        raise RuntimeError(f"duplicate span_secs directive in {path}")
+    try:
+        span_secs = int(parts[1])
+    except ValueError as error:
+        raise RuntimeError(f"invalid span_secs directive in {path}: {parts[1]!r}") from error
+    if span_secs < 1:
+        raise RuntimeError(f"span_secs in {path} must be >= 1 (got {span_secs})")
+    return span_secs
+
+
 def metric_slack(metric: str, budget: int) -> int:
     if metric in FOOTPRINT_METRICS:
         return int(budget * FOOTPRINT_SHARE)
@@ -66,11 +91,34 @@ def metric_slack(metric: str, budget: int) -> int:
     return 0
 
 
+class AppleSimSpec(NamedTuple):
+    label: str
+    runtime_token: str
+    preferred_device_type: str
+    device_family_prefix: str
+    set_prefix: str
+    use_cache_file: bool
+
+
 DEFAULT_BUDGET = Path(__file__).resolve().with_name("effect_launch_budget.txt")
-WATCHOS_SCRATCH_ROOT = "/Users/Shared"
-WATCHOS_SET_PREFIX = "cranpose-watch-bench-"
-WATCHOS_STALE_SET_SECONDS = 3600
-WATCHOS_DEVICE_TYPE = "com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-9-45mm"
+APPLE_SIM_SCRATCH_ROOT = "/Users/Shared"
+APPLE_SIM_STALE_SET_SECONDS = 3600
+WATCHOS_SIM_SPEC = AppleSimSpec(
+    label="watchOS",
+    runtime_token=".watchOS-",
+    preferred_device_type="com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-9-45mm",
+    device_family_prefix="Apple Watch",
+    set_prefix="cranpose-watch-bench-",
+    use_cache_file=False,
+)
+IOS_SIM_SPEC = AppleSimSpec(
+    label="iOS",
+    runtime_token=".iOS-",
+    preferred_device_type="com.apple.CoreSimulator.SimDeviceType.iPhone-16",
+    device_family_prefix="iPhone",
+    set_prefix="cranpose-ios-bench-",
+    use_cache_file=True,
+)
 CORESIMULATOR_DIED = (
     "Mach error -308",
     "device is not booted",
@@ -220,25 +268,40 @@ def validate_start_entry(platform: str, start: str, entry: object) -> None:
         raise RuntimeError(
             f"{label} fps_by_second length ({len(fps_by_second)}) != span_secs ({span_secs})"
         )
-    total_frames = require_int(entry, "total_frames", label, minimum=len(passes))
+    total_frames = require_int(entry, "total_frames", label, minimum=1)
     if sum(fps_by_second) != total_frames:
         raise RuntimeError(
             f"{label} sum(fps_by_second) ({sum(fps_by_second)}) != total_frames ({total_frames})"
         )
-    resting_frame_count = require_int(entry, "resting_frame_count", label, minimum=rest_frames)
-    if resting_frame_count > total_frames - resting_trace_start:
+    idle_polls = require_int(entry, "idle_polls", label, minimum=0)
+    resting_frame_count = require_int(entry, "resting_frame_count", label, minimum=0)
+    resting_idle_polls = require_int(entry, "resting_idle_polls", label, minimum=0)
+    if resting_idle_polls > idle_polls:
         raise RuntimeError(
-            f"{label} resting_frame_count ({resting_frame_count}) exceeds frames after "
-            f"resting_trace_start ({total_frames - resting_trace_start})"
+            f"{label} resting_idle_polls ({resting_idle_polls}) > idle_polls ({idle_polls})"
+        )
+    if resting_trace_start + resting_frame_count != total_frames:
+        raise RuntimeError(
+            f"{label} resting_trace_start ({resting_trace_start}) + resting_frame_count "
+            f"({resting_frame_count}) != total_frames ({total_frames})"
+        )
+    resting_checks = resting_frame_count + resting_idle_polls
+    if resting_checks < rest_frames:
+        raise RuntimeError(
+            f"{label} resting checks ({resting_checks}) < rest_frames ({rest_frames})"
         )
 
     resting_passes = require_int(entry, "resting_passes", label, minimum=0)
+    if resting_frame_count == 0 and resting_passes != 0:
+        raise RuntimeError(
+            f"{label} resting_passes ({resting_passes}) must be 0 when resting_frame_count is 0"
+        )
     tail_max = max(resting_tail)
     if resting_passes < tail_max:
         raise RuntimeError(
             f"{label} resting_passes ({resting_passes}) < max(resting trace) ({tail_max})"
         )
-    if total_frames == len(passes) and resting_passes != tail_max:
+    if resting_checks == rest_frames and resting_passes != tail_max:
         raise RuntimeError(
             f"{label} resting_passes ({resting_passes}) != max(resting trace) ({tail_max})"
         )
@@ -278,7 +341,11 @@ def validate_start_entry(platform: str, start: str, entry: object) -> None:
         )
 
 
-def validate_report(report: object, expected_platform: str | None = None) -> dict:
+def validate_report(
+    report: object,
+    expected_platform: str | None = None,
+    expected_span_secs: int | None = None,
+) -> dict:
     """Validate report structure, frame evidence, wall-clock span, and footprint."""
     if not isinstance(report, dict):
         raise RuntimeError("report root must be a JSON object")
@@ -300,6 +367,16 @@ def validate_report(report: object, expected_platform: str | None = None) -> dic
         raise RuntimeError(f"report for {platform} has unexpected starts: {', '.join(extra)}")
     for start in STARTS:
         validate_start_entry(platform, start, starts[start])
+    first_span = starts["first"]["span_secs"]
+    second_span = starts["second"]["span_secs"]
+    if first_span != second_span:
+        raise RuntimeError(
+            f"report for {platform} has unequal start spans: first={first_span}s second={second_span}s"
+        )
+    if expected_span_secs is not None and first_span != expected_span_secs:
+        raise RuntimeError(
+            f"report for {platform} span_secs ({first_span}) != budget span_secs ({expected_span_secs})"
+        )
     if platform.startswith("web-") and starts["first"]["pid"] == starts["second"]["pid"]:
         raise RuntimeError(
             f"report for {platform} reused browser pid {starts['first']['pid']} across starts"
@@ -307,12 +384,16 @@ def validate_report(report: object, expected_platform: str | None = None) -> dic
     return report
 
 
-def load_report(path: Path, expected_platform: str | None = None) -> dict:
+def load_report(
+    path: Path,
+    expected_platform: str | None = None,
+    expected_span_secs: int | None = None,
+) -> dict:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
         raise RuntimeError(f"failed to read report {path}: {error}") from error
-    return validate_report(raw, expected_platform)
+    return validate_report(raw, expected_platform, expected_span_secs)
 
 
 def read_darwin_footprint(pid: int) -> tuple[int, int, str]:
@@ -382,8 +463,12 @@ def format_delta(metric: str, delta: int) -> str:
     return f"{delta:+11d}             "
 
 
-def rows_from_report(report: dict, expected_platform: str | None = None) -> dict[tuple[str, str, str], int]:
-    validated = validate_report(report, expected_platform)
+def rows_from_report(
+    report: dict,
+    expected_platform: str | None = None,
+    expected_span_secs: int | None = None,
+) -> dict[tuple[str, str, str], int]:
+    validated = validate_report(report, expected_platform, expected_span_secs)
     platform = validated["platform"]
     starts = validated["starts"]
     rows: dict[tuple[str, str, str], int] = {}
@@ -399,15 +484,17 @@ def rows_from_report(report: dict, expected_platform: str | None = None) -> dict
     return rows
 
 
-def render_rows_text(rows: dict[tuple[str, str, str], int]) -> str:
-    lines = [
+def render_rows_text(rows: dict[tuple[str, str, str], int], span_secs: int) -> str:
+    lines = [f"span_secs {span_secs}"]
+    lines.extend(
         f"{platform} {start} {metric} {value}"
         for (platform, start, metric), value in rows.items()
-    ]
-    return "\n".join(lines) + ("\n" if lines else "")
+    )
+    return "\n".join(lines) + "\n"
 
 
-def load_rows(path: Path) -> dict[tuple[str, str, str], int]:
+def load_rows(path: Path) -> RowsSpec:
+    span_secs: int | None = None
     rows: dict[tuple[str, str, str], int] = {}
     with path.open(encoding="utf-8") as handle:
         for raw in handle:
@@ -415,18 +502,22 @@ def load_rows(path: Path) -> dict[tuple[str, str, str], int]:
             if not line:
                 continue
             parts = line.split()
+            if parts[0] == "span_secs":
+                span_secs = parse_span_directive(parts, path, span_secs)
+                continue
             if len(parts) != 4:
                 raise RuntimeError(f"bad row line in {path}: {raw.rstrip()}")
             key = (parts[0], parts[1], parts[2])
             if key in rows:
                 raise RuntimeError(f"duplicate row key {key} in {path}")
             rows[key] = int(parts[3])
-    return rows
+    if span_secs is None:
+        raise RuntimeError(f"missing span_secs directive in {path}")
+    return RowsSpec(span_secs, rows)
 
 
-def load_budget(
-    path: Path, platform_filter: str | None = None
-) -> dict[tuple[str, str, str], tuple[int, int]]:
+def load_budget(path: Path, platform_filter: str | None = None) -> BudgetSpec:
+    span_secs: int | None = None
     budgets: dict[tuple[str, str, str], tuple[int, int]] = {}
     with path.open(encoding="utf-8") as handle:
         for raw in handle:
@@ -434,6 +525,9 @@ def load_budget(
             if not line:
                 continue
             parts = line.split()
+            if parts[0] == "span_secs":
+                span_secs = parse_span_directive(parts, path, span_secs)
+                continue
             if len(parts) != 5:
                 raise RuntimeError(f"bad budget line in {path}: {raw.rstrip()}")
             platform, start, metric = parts[0], parts[1], parts[2]
@@ -447,7 +541,9 @@ def load_budget(
             if key in budgets:
                 raise RuntimeError(f"duplicate budget key {key} in {path}")
             budgets[key] = (budget, spread)
-    return budgets
+    if span_secs is None:
+        raise RuntimeError(f"missing span_secs directive in {path}")
+    return BudgetSpec(span_secs, budgets)
 
 
 def compare_rows(
@@ -525,7 +621,8 @@ def print_launch_summary(report: dict) -> None:
             f"[{platform} {start}] pid={entry['pid']} adapter={entry.get('adapter', '?')} "
             f"backend={entry.get('backend', '?')} source={entry['footprint_source']} "
             f"span={entry['span_secs']}s first_ms={entry['first_frame_ms']} "
-            f"launch_ms={entry['launch_duration_ms']} fps_by_s={fps_by_s} "
+            f"launch_ms={entry['launch_duration_ms']} presented={entry['total_frames']} "
+            f"idle_polls={entry['idle_polls']} fps_by_s={fps_by_s} "
             f"mean_fps={mean_fps:.1f} settled_frame={entry['settled_frame']} "
             f"passes={passes_preview} colors={entry['distinct_sample_colors']} "
             f"peak={peak_mib:.2f}MiB rest={rest_mib:.2f}MiB "
@@ -726,7 +823,7 @@ def run_pair_native(args: argparse.Namespace) -> dict:
         return {"platform": args.platform, "starts": starts_out}
 
 
-def retire_watchos_set(scratch: Path | str, devices: str) -> None:
+def retire_apple_sim_set(scratch: Path | str, devices: str) -> None:
     for verb in ("shutdown", "delete"):
         try:
             subprocess.run(
@@ -738,21 +835,38 @@ def retire_watchos_set(scratch: Path | str, devices: str) -> None:
             pass
 
 
-def sweep_stale_watchos_sets() -> None:
-    oldest = time.time() - WATCHOS_STALE_SET_SECONDS
-    for scratch in Path(WATCHOS_SCRATCH_ROOT).glob(f"{WATCHOS_SET_PREFIX}*"):
+def sweep_stale_apple_sim_sets(spec: AppleSimSpec) -> None:
+    oldest = time.time() - APPLE_SIM_STALE_SET_SECONDS
+    for scratch in Path(APPLE_SIM_SCRATCH_ROOT).glob(f"{spec.set_prefix}*"):
         try:
             if scratch.stat().st_mtime > oldest:
                 continue
         except FileNotFoundError:
             continue
-        retire_watchos_set(scratch, "all")
+        retire_apple_sim_set(scratch, "all")
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def run_watchos_sim_session(args: argparse.Namespace, count: int) -> list[dict]:
+def select_apple_sim_device_type(runtime: dict, spec: AppleSimSpec) -> str:
+    supported = runtime.get("supportedDeviceTypes") or []
+    for entry in supported:
+        if entry.get("identifier") == spec.preferred_device_type:
+            return spec.preferred_device_type
+    for entry in reversed(supported):
+        name = entry.get("name", "")
+        ident = entry.get("identifier", "")
+        if name.startswith(spec.device_family_prefix) and ident:
+            return ident
+    return spec.preferred_device_type
+
+
+def run_apple_sim_session(
+    args: argparse.Namespace, count: int, spec: AppleSimSpec
+) -> list[dict]:
     binary = Path(args.binary).resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix=WATCHOS_SET_PREFIX, dir=WATCHOS_SCRATCH_ROOT) as scratch:
+    with tempfile.TemporaryDirectory(
+        prefix=spec.set_prefix, dir=APPLE_SIM_SCRATCH_ROOT
+    ) as scratch:
         # Stage on the internal volume so dyld_sim never blocks on external-volume TCC.
         staged = Path(scratch) / binary.name
         shutil.copy2(binary, staged)
@@ -771,17 +885,23 @@ def run_watchos_sim_session(args: argparse.Namespace, count: int) -> list[dict]:
             return done.stdout.strip()
 
         runtimes = json.loads(sim("list", "runtimes", "--json"))["runtimes"]
-        watches = [
-            r for r in runtimes if r.get("isAvailable") and ".watchOS-" in r.get("identifier", "")
+        matching = [
+            r
+            for r in runtimes
+            if r.get("isAvailable") and spec.runtime_token in r.get("identifier", "")
         ]
-        if not watches:
-            raise RuntimeError("no available watchOS simulator runtime found")
-        runtime = max(watches, key=lambda r: tuple(map(int, r["version"].split("."))))
-        device = sim("create", "Cranpose Effect Bench", WATCHOS_DEVICE_TYPE, runtime["identifier"])
+        if not matching:
+            raise RuntimeError(f"no available {spec.label} simulator runtime found")
+        runtime = max(matching, key=lambda r: tuple(map(int, r["version"].split("."))))
+        device_type = select_apple_sim_device_type(runtime, spec)
+        device = sim("create", "Cranpose Effect Bench", device_type, runtime["identifier"])
         try:
             sim("bootstatus", device, "-b")
             reports: list[dict] = []
-            for _ in range(count):
+            for rep in range(count):
+                cache_dir = Path(scratch) / f"cache-{rep}"
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                cache_file = cache_dir / "pipelines.cache"
                 starts_out: dict[str, dict] = {}
                 for start in STARTS:
                     cmd = [
@@ -794,6 +914,10 @@ def run_watchos_sim_session(args: argparse.Namespace, count: int) -> list[dict]:
                         str(staged),
                         f"--platform={args.platform}",
                         f"--start={start}",
+                    ]
+                    if spec.use_cache_file:
+                        cmd.append(f"--cache-file={cache_file}")
+                    cmd += [
                         f"--layers={args.layers}",
                         f"--shader-variants={args.shader_variants}",
                         f"--rest-frames={args.rest_frames}",
@@ -805,32 +929,54 @@ def run_watchos_sim_session(args: argparse.Namespace, count: int) -> list[dict]:
                 reports.append({"platform": args.platform, "starts": starts_out})
             return reports
         finally:
-            retire_watchos_set(scratch, device)
+            retire_apple_sim_set(scratch, device)
 
 
-def run_watchos_sim_repeats(args: argparse.Namespace, count: int) -> list[dict]:
-    sweep_stale_watchos_sets()
-    try:
-        return run_watchos_sim_session(args, count)
-    except RuntimeError as error:
-        if not any(token in str(error) for token in CORESIMULATOR_DIED):
-            raise
-        print("CoreSimulator died; retrying watchOS bench once in a new device set", flush=True)
-        return run_watchos_sim_session(args, count)
+def run_apple_sim_repeats(
+    args: argparse.Namespace, count: int, spec: AppleSimSpec
+) -> list[dict]:
+    sweep_stale_apple_sim_sets(spec)
+    # GPU simulators keep compiled shaders inside the device's OS cache across
+    # processes, so each repeat needs a fresh simulator device for a true cold
+    # `first` start.
+    batch_sizes = [1] * count if spec.use_cache_file else [count]
+    reports: list[dict] = []
+    for batch in batch_sizes:
+        try:
+            reports.extend(run_apple_sim_session(args, batch, spec))
+        except RuntimeError as error:
+            if not any(token in str(error) for token in CORESIMULATOR_DIED):
+                raise
+            print(
+                f"CoreSimulator died; retrying {spec.label} bench once in a new device set",
+                flush=True,
+            )
+            reports.extend(run_apple_sim_session(args, batch, spec))
+    return reports
 
 
 def compute_budget_lines(reports: list[dict]) -> list[str]:
     if not reports:
         raise RuntimeError("budget requires at least one report.json path")
+    span_secs: int | None = None
     series: dict[tuple[str, str, str], list[int]] = {}
     order: list[tuple[str, str, str]] = []
     for report in reports:
-        for key, value in rows_from_report(report).items():
+        validated = validate_report(report)
+        rep_span = validated["starts"]["first"]["span_secs"]
+        if span_secs is None:
+            span_secs = rep_span
+        elif rep_span != span_secs:
+            raise RuntimeError(
+                f"budget reports disagree on span_secs: {span_secs}s vs {rep_span}s"
+            )
+        for key, value in rows_from_report(validated, expected_span_secs=span_secs).items():
             if key not in series:
                 series[key] = []
                 order.append(key)
             series[key].append(value)
-    lines: list[str] = []
+    assert span_secs is not None
+    lines = [f"span_secs {span_secs}"]
     for key in order:
         platform, start, metric = key
         nums = series[key]
@@ -841,63 +987,83 @@ def compute_budget_lines(reports: list[dict]) -> list[str]:
 
 
 def cmd_run_native(args: argparse.Namespace) -> int:
+    if args.span_secs < 1:
+        raise RuntimeError(f"--span-secs must be >= 1 (got {args.span_secs})")
+    budget: BudgetSpec | None = None
+    if not args.print_budget and not args.no_compare:
+        budget = load_budget(Path(args.budget), args.platform)
+        if args.span_secs != budget.span_secs:
+            raise RuntimeError(
+                f"requested --span-secs ({args.span_secs}) != budget span_secs ({budget.span_secs})"
+            )
     output = Path(args.output) if args.output else None
     if output is not None:
         output.mkdir(parents=True, exist_ok=True)
     count = max(1, args.repeats)
+    if args.watchos_sim and args.ios_sim:
+        raise RuntimeError("--watchos-sim and --ios-sim are mutually exclusive")
     if args.watchos_sim:
-        reports = run_watchos_sim_repeats(args, count)
+        reports = run_apple_sim_repeats(args, count, WATCHOS_SIM_SPEC)
+    elif args.ios_sim:
+        reports = run_apple_sim_repeats(args, count, IOS_SIM_SPEC)
     else:
         reports = [run_pair_native(args) for _ in range(count)]
+    expected_span = budget.span_secs if budget is not None else args.span_secs
     for rep, report in enumerate(reports, start=1):
-        validate_report(report, args.platform)
+        validate_report(report, args.platform, expected_span_secs=expected_span)
         print_launch_summary(report)
         if output is not None and count > 1:
             (output / f"report-{rep}.json").write_text(
                 json.dumps(report, indent=2) + "\n", encoding="utf-8"
             )
     latest = reports[-1]
-    rows = rows_from_report(latest, args.platform)
-    rows_text = render_rows_text(rows)
+    rows = rows_from_report(latest, args.platform, expected_span_secs=expected_span)
+    rows_text = render_rows_text(rows, latest["starts"]["first"]["span_secs"])
     if output is not None:
         (output / "report.json").write_text(json.dumps(latest, indent=2) + "\n", encoding="utf-8")
         (output / "rows.txt").write_text(rows_text, encoding="utf-8")
     if args.print_budget:
         print("\n".join(compute_budget_lines(reports)))
         return 0
-    if args.no_compare:
+    if budget is None:
         return 0
-    budgets = load_budget(Path(args.budget), args.platform)
-    ok, lines = compare_rows(rows, budgets, args.platform)
+    ok, lines = compare_rows(rows, budget.rows, args.platform)
     print("\n".join(lines))
     return 0 if ok else 1
 
 
 def cmd_rows(args: argparse.Namespace) -> int:
     report = load_report(Path(args.report))
-    sys.stdout.write(render_rows_text(rows_from_report(report)))
+    span_secs = report["starts"]["first"]["span_secs"]
+    sys.stdout.write(render_rows_text(rows_from_report(report), span_secs))
     return 0
 
 
 def cmd_check_report(args: argparse.Namespace) -> int:
-    report = load_report(Path(args.report), args.platform)
+    budget = None if args.no_compare else load_budget(Path(args.budget), args.platform)
+    expected_span = budget.span_secs if budget is not None else None
+    report = load_report(Path(args.report), args.platform, expected_span_secs=expected_span)
     platform = args.platform or report["platform"]
-    rows = rows_from_report(report, platform)
+    rows = rows_from_report(report, platform, expected_span_secs=expected_span)
     print_launch_summary(report)
     if args.rows_out:
-        Path(args.rows_out).write_text(render_rows_text(rows), encoding="utf-8")
-    if args.no_compare:
+        span_secs = report["starts"]["first"]["span_secs"]
+        Path(args.rows_out).write_text(render_rows_text(rows, span_secs), encoding="utf-8")
+    if budget is None:
         return 0
-    budgets = load_budget(Path(args.budget), platform)
-    ok, lines = compare_rows(rows, budgets, platform)
+    ok, lines = compare_rows(rows, budget.rows, platform)
     print("\n".join(lines))
     return 0 if ok else 1
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
-    rows = load_rows(Path(args.rows))
-    budgets = load_budget(Path(args.budget), args.platform)
-    ok, lines = compare_rows(rows, budgets, args.platform)
+    rows_spec = load_rows(Path(args.rows))
+    budget = load_budget(Path(args.budget), args.platform)
+    if rows_spec.span_secs != budget.span_secs:
+        raise RuntimeError(
+            f"rows span_secs ({rows_spec.span_secs}) != budget span_secs ({budget.span_secs})"
+        )
+    ok, lines = compare_rows(rows_spec.rows, budget.rows, args.platform)
     print("\n".join(lines))
     return 0 if ok else 1
 
@@ -928,6 +1094,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--sim-device")
     run_p.add_argument("--sim-set")
     run_p.add_argument("--watchos-sim", action="store_true")
+    run_p.add_argument("--ios-sim", action="store_true")
     run_p.add_argument("--android-serial")
     run_p.add_argument("--layers", type=int, default=64)
     run_p.add_argument("--shader-variants", type=int, default=16)

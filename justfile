@@ -727,11 +727,14 @@ bench-wall-full-repaint *args:
 minimal-submit-gate *args:
     scripts/perf/minimal_submit_gate.sh {{args}}
 
+# Build the native many-effect-layers launch bench (#2513).
+build-effect-launch:
+    cargo build --locked --release -p effect-layers-bench --features renderer-wgpu --bin effect-layers-launch
+
 # Many-effect-layers launch pass count and footprint gate (#2513) for Linux and macOS.
 # Measures separate cold (`first`) and warm (`second`) launches against
 # scripts/perf/effect_launch_budget.txt. Nightly runs it.
-effect-launch-gate output="target/effect-launch" *args:
-    cargo build --locked --release -p effect-layers-bench --features renderer-wgpu --bin effect-layers-launch
+effect-launch-gate output="target/effect-launch" *args: build-effect-launch
     python3 scripts/perf/effect_launch_gate.py run-native --binary "${CARGO_TARGET_DIR:-target}/release/effect-layers-launch" --output {{quote(output)}} {{args}}
 
 # Windows variant of `effect-launch-gate` (#2513). Runtime matrix runs it nightly.
@@ -750,9 +753,9 @@ build-effect-launch-ios-sim output:
     mkdir -p "$(dirname {{quote(output)}})"
     cp "${CARGO_TARGET_DIR:-target}/aarch64-apple-ios-sim/release/effect-layers-launch" {{quote(output)}}
 
-# Run the prebuilt iOS simulator many-effect-layers launch bench against its budget (#2513).
-effect-launch-ios-sim binary device output *args:
-    python3 scripts/perf/effect_launch_gate.py run-native --platform ios-sim-metal --binary {{quote(binary)}} --sim-device {{quote(device)}} --output {{quote(output)}} {{args}}
+# Run the prebuilt iOS simulator many-effect-layers launch bench in an isolated device set (#2513).
+effect-launch-ios-sim binary output="target/ios/evidence/effect-launch" *args:
+    python3 scripts/perf/effect_launch_gate.py run-native --platform ios-sim-metal --ios-sim --binary {{quote(binary)}} --output {{quote(output)}} {{args}}
 
 # Build the Android binary of the many-effect-layers launch bench (#2513).
 build-effect-launch-android output abi="x86_64":
