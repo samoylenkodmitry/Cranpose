@@ -320,10 +320,8 @@ fn wall_clock_trim_fires_when_frame_time_trails_deadline() {
         .next_deadline
         .expect("a still shell schedules a trim deadline");
     std::thread::sleep(due.saturating_duration_since(Instant::now()));
-    assert!(
-        shell.frame_schedule().needs_update,
-        "schedule reports trim due once wall clock reaches the deadline"
-    );
+    // Tick directly without querying `frame_schedule()` first so the test does
+    // not advance the shared monotonic clock before `update_at_frame_time_nanos`.
     shell.update_at_frame_time_nanos(16_000_001);
     assert!(
         shell.frame_schedule().is_idle()
