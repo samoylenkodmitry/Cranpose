@@ -672,7 +672,8 @@ the acceleration structure builds whether or not a device can record them.
 `wgpu-core` gains a `ray-tracing` feature, which `wgpu` turns on in its
 default features. Without it an adapter exposes none of the ray tracing
 features (`EXPERIMENTAL_RAY_QUERY`, the ray tracing pipelines, invocation
-reorder, hit vertex return and acceleration structure binding arrays). A
+reorder, hit vertex return, acceleration structure binding arrays and the
+extended acceleration structure vertex formats). A
 device drops them too, also one imported from `wgpu-hal` with them enabled,
 which `create_device_from_hal` takes without the adapter's check. The two
 encoders leave the binary; a command that reaches them fails with
