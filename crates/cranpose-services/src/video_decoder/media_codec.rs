@@ -161,8 +161,15 @@ impl Backend {
             color,
         } = config;
         let input_limit = (width as usize) * (height as usize);
-        let (reader, depth, codec, surface_size) =
-            open_codec_and_reader(kind, width, height, input_limit, order, &output)?;
+        let spec = CodecSpec {
+            kind,
+            width,
+            height,
+            input_limit,
+            order,
+            color,
+        };
+        let (reader, depth, codec, surface_size) = open_codec_and_reader(spec, &output)?;
         let codec = Arc::new(Codec(Mutex::new(codec)));
         let shared = Arc::new(Shared {
             pending: Mutex::new(PendingUnits::new()),
@@ -421,18 +428,24 @@ type OpenedCodec = (
     Option<Arc<AtomicU64>>,
 );
 
-fn open_codec_and_reader(
+#[derive(Clone, Copy)]
+struct CodecSpec {
     kind: VideoCodec,
     width: u32,
     height: u32,
     input_limit: usize,
     order: DecodeOrder,
+    color: Option<VideoColorInfo>,
+}
+
+fn open_codec_and_reader(
+    spec: CodecSpec,
     output: &DecoderOutput,
 ) -> Result<OpenedCodec, DecoderError> {
     match output {
         DecoderOutput::Surface(surface) => {
-            let codec = configure(kind, width, height, input_limit, order, surface.window())?;
-            surface.set_buffer_size(width, height);
+            let codec = configure(spec, surface.window())?;
+            surface.set_buffer_size(spec.width, spec.height);
             Ok((None, 0, codec, Some(surface.buffer_size_slot())))
         }
         DecoderOutput::Frames { depth } => {
@@ -445,8 +458,8 @@ fn open_codec_and_reader(
                     continue;
                 }
                 prev = try_depth;
-                let reader = Arc::new(Reader::new(width, height, try_depth)?);
-                match configure(kind, width, height, input_limit, order, reader.window()) {
+                let reader = Arc::new(Reader::new(spec.width, spec.height, try_depth)?);
+                match configure(spec, reader.window()) {
                     Ok(codec) => return Ok((Some(reader), try_depth, codec, None)),
                     Err(err) => {
                         log::warn!(
@@ -461,32 +474,50 @@ fn open_codec_and_reader(
     }
 }
 
+// Writes Android `MediaFormat` color keys so the hardware codec initializes its output pool
+// with the stream's primaries, range and transfer before the first frame allocates buffers.
+fn apply_color_format(format: &mut MediaFormat, color: VideoColorInfo) {
+    let standard = match color.primaries {
+        ColorPrimaries::Bt709 => 1,
+        ColorPrimaries::Bt601 => 2,
+        ColorPrimaries::Bt2020 => 6,
+    };
+    let range = match color.range {
+        ColorRange::Full => 1,
+        ColorRange::Limited => 2,
+    };
+    let transfer = match color.transfer {
+        ColorTransfer::Sdr => 3,
+        ColorTransfer::Pq => 6,
+        ColorTransfer::Hlg => 7,
+    };
+    format.set_i32("color-standard", standard);
+    format.set_i32("color-range", range);
+    format.set_i32("color-transfer", transfer);
+}
+
 // Makes a started decoder that renders into `window`. A codec that refuses the operating rate
 // is made again without it.
-fn configure(
-    kind: VideoCodec,
-    width: u32,
-    height: u32,
-    input_limit: usize,
-    order: DecodeOrder,
-    window: &NativeWindow,
-) -> Result<MediaCodec, DecoderError> {
+fn configure(spec: CodecSpec, window: &NativeWindow) -> Result<MediaCodec, DecoderError> {
     let mut failure = String::new();
-    let attempts: &[(bool, bool)] = match order {
+    let attempts: &[(bool, bool)] = match spec.order {
         DecodeOrder::LowLatency => &[(true, true), (true, false), (false, false)],
         DecodeOrder::Presentation => &[(false, false)],
     };
     for &(with_rate, with_vendor_ll) in attempts {
-        let codec =
-            MediaCodec::from_decoder_type(kind.mime()).ok_or(DecoderError::NoDecoder(kind))?;
+        let codec = MediaCodec::from_decoder_type(spec.kind.mime())
+            .ok_or(DecoderError::NoDecoder(spec.kind))?;
         let mut format = MediaFormat::new();
-        format.set_str("mime", kind.mime());
-        format.set_i32("width", width as i32);
-        format.set_i32("height", height as i32);
-        format.set_i32("max-input-size", input_limit as i32);
-        let low_latency = i32::from(order == DecodeOrder::LowLatency);
+        format.set_str("mime", spec.kind.mime());
+        format.set_i32("width", spec.width as i32);
+        format.set_i32("height", spec.height as i32);
+        format.set_i32("max-input-size", spec.input_limit as i32);
+        let low_latency = i32::from(spec.order == DecodeOrder::LowLatency);
         format.set_i32("low-latency", low_latency);
         format.set_i32("priority", 0);
+        if let Some(color) = spec.color {
+            apply_color_format(&mut format, color);
+        }
         if with_rate {
             format.set_i32("operating-rate", OPERATING_RATE);
         }
