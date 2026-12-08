@@ -256,7 +256,7 @@ fn destroyed_device_reports_loss_on_next_frame_without_external_poll() {
 
     // Draining the earlier submission afterward must not invoke the handler a
     // second time.
-    let _ = target.device.poll(wgpu::PollType::wait_indefinitely());
+    drop(target.device.poll(wgpu::PollType::wait_indefinitely()));
     drop(renderer);
     assert_eq!(
         losses.load(Ordering::SeqCst),

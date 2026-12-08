@@ -73,8 +73,8 @@ impl LossSignal {
         if device.is_valid() {
             return false;
         }
-        let _ = device.poll(wgpu::PollType::Poll);
-        let _ = self.take_loss();
+        drop(device.poll(wgpu::PollType::Poll));
+        self.take_loss();
         true
     }
 

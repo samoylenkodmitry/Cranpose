@@ -207,6 +207,7 @@ impl MetalSurfaceFixture {
                     .render_surface_texture(&frame, &view, WIDTH, HEIGHT)
                     .expect("warm-up frame should render"),
                 cranpose_render_wgpu::PresentOutcome::Presented,
+                "warm-up frame should present",
             );
             self.renderer.present(frame);
         }
@@ -366,6 +367,7 @@ fn reclaimed_and_forgotten_metal_drawables_repaint_whole_without_black_backgroun
             .render_surface_texture(&frame, &view, WIDTH, HEIGHT)
             .expect("post-reclaim frame should render"),
         cranpose_render_wgpu::PresentOutcome::Presented,
+        "post-reclaim frame should present",
     );
     assert_eq!(
         support::read_texture(&fixture.device, &fixture.queue, &frame.texture),
@@ -397,6 +399,7 @@ fn reclaimed_and_forgotten_metal_drawables_repaint_whole_without_black_backgroun
             .render_surface_texture(&frame, &view, WIDTH, HEIGHT)
             .expect("post-forget frame should render"),
         cranpose_render_wgpu::PresentOutcome::Presented,
+        "post-forget frame should present",
     );
     assert_eq!(
         support::read_texture(&fixture.device, &fixture.queue, &frame.texture),
