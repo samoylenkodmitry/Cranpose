@@ -872,6 +872,11 @@ pub struct CommandBufferMutable {
     pub(crate) query_set_writes: query::QuerySetWrites,
     /// Query set resolves that had to be deferred to submit time.
     pub(crate) deferred_query_set_resolves: Vec<query::DeferredQuerySetResolve>,
+
+    /// Whether a submission validated this finished buffer where it lies and
+    /// will take it to process it. A later place in the same batch finds it
+    /// submitted.
+    submission_claimed: bool,
 }
 
 impl CommandBufferMutable {
@@ -945,6 +950,7 @@ impl CommandEncoder {
                     commands: Vec::new(),
                     query_set_writes: Default::default(),
                     deferred_query_set_resolves: Default::default(),
+                    submission_claimed: false,
                     #[cfg(feature = "trace")]
                     trace_commands: if device.trace.lock().is_some() {
                         Some(Vec::new())
@@ -1452,20 +1458,75 @@ impl CommandBuffer {
         encoder.finish(&wgt::CommandBufferDescriptor { label: None })
     }
 
-    pub fn take_finished(&self) -> Result<CommandBufferMutable, CommandEncoderError> {
+    /// Validates the finished buffer for a submission where it lies, under
+    /// its lock, and claims it for that submission: a later place in the
+    /// batch finds it submitted. The buffer's
+    /// recorded state moves once, when [`Self::take_claimed`] takes it to be
+    /// processed, instead of into a list of the batch and out again.
+    ///
+    /// The outer error is the buffer's own state: one an encoder error left,
+    /// which the buffer gives up for the submitted state, or the submitted
+    /// state itself. The inner result is `validate`'s.
+    pub(crate) fn validate_for_submission<E>(
+        &self,
+        validate: impl FnOnce(&mut CommandBufferMutable) -> Result<(), E>,
+    ) -> Result<Result<(), E>, CommandEncoderError> {
         use CommandEncoderStatus as St;
-        match mem::replace(
-            &mut *self.data.lock(),
-            make_error_state(EncoderStateError::Submitted),
-        ) {
-            St::Finished(command_buffer_mutable) => Ok(command_buffer_mutable),
-            St::Error(EncoderErrorState {
-                #[cfg(feature = "trace")]
-                    trace_commands: _,
-                error,
-            }) => Err(error),
+        let mut status = self.data.lock();
+        match &mut *status {
+            St::Finished(data) if !data.submission_claimed => {
+                data.submission_claimed = true;
+                Ok(validate(data))
+            }
+            St::Finished(_) => Err(EncoderStateError::Submitted.into()),
+            St::Error(_) => {
+                let given_up =
+                    mem::replace(&mut *status, make_error_state(EncoderStateError::Submitted));
+                drop(status);
+                let St::Error(EncoderErrorState { error, .. }) = given_up else {
+                    unreachable!("the buffer was in the error state")
+                };
+                Err(error)
+            }
             St::Recording(_) | St::Locked(_) | St::Consumed | St::Transitioning => unreachable!(),
         }
+    }
+
+    /// Takes the buffer that [`Self::validate_for_submission`] claimed for
+    /// this submission, to be processed, and leaves it submitted.
+    pub(crate) fn take_claimed(&self) -> BakedCommands {
+        use CommandEncoderStatus as St;
+        let taken = mem::replace(
+            &mut *self.data.lock(),
+            make_error_state(EncoderStateError::Submitted),
+        );
+        match taken {
+            St::Finished(data) => data.into_baked_commands(),
+            _ => unreachable!("a claimed buffer stays finished until its submission takes it"),
+        }
+    }
+
+    /// Leaves the buffer submitted, as a submission that failed leaves every
+    /// buffer of its batch.
+    pub(crate) fn leave_submitted(&self) {
+        let given_up = mem::replace(
+            &mut *self.data.lock(),
+            make_error_state(EncoderStateError::Submitted),
+        );
+        drop(given_up);
+    }
+
+    /// Leaves the buffer submitted unless the batch claimed it at an earlier
+    /// place, which the failed submission leaves submitted after.
+    pub(crate) fn leave_submitted_unless_claimed(&self) {
+        use CommandEncoderStatus as St;
+        let mut status = self.data.lock();
+        if matches!(&*status, St::Finished(data) if data.submission_claimed) {
+            return;
+        }
+        let given_up = mem::replace(&mut *status, make_error_state(EncoderStateError::Submitted));
+        drop(status);
+        drop(given_up);
     }
 }
 

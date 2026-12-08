@@ -1682,18 +1682,26 @@ impl Queue {
         // potentially inaccurate resource state.
         let mut lose_device_on_error = false;
         let mut successfully_submitted = false;
+        // The claimed buffers taken to be processed.
+        let mut taken = 0;
 
         let res = 'error: {
             let mut used_surface_textures = track::TextureUsageScope::default();
-            let mut baked_command_buffers = Vec::with_capacity(command_buffers.len());
 
             if !command_buffers.is_empty() {
                 profiling::scope!("prepare");
 
                 let mut first_error = None;
+                // The buffers before the first error, which this submission
+                // claimed and validated, and whether it claimed the buffer
+                // that failed.
+                let mut claimed = 0;
+                let mut failed_claimed = false;
 
-                // We are required to invalidate all command buffers in both the success and
-                // failure paths, so we `continue` after errors, and disallow `?`.
+                // Every buffer of the batch leaves it submitted, after an
+                // error as after success, so we `continue` after errors, and
+                // disallow `?`. Each buffer is validated where it lies and
+                // moves once, when it is processed below.
                 #[deny(clippy::question_mark_used)]
                 for command_buffer in command_buffers {
                     profiling::scope!("process command buffer");
@@ -1702,69 +1710,63 @@ impl Queue {
                     // it, so make sure to set_size on it.
                     used_surface_textures.set_size(self.device.tracker_indices.textures.size());
 
-                    // Anything other than our own submission work in the remainder of this
-                    // function that attempts to use the WebGPU command buffer after this
-                    // point, will find it vacant (invalid), and produce an error.
-                    #[cfg_attr(not(feature = "trace"), expect(unused_mut))]
-                    let mut cmd_buf_data = command_buffer.take_finished();
-
                     if first_error.is_some() {
+                        command_buffer.leave_submitted_unless_claimed();
                         continue;
                     }
 
-                    #[cfg(feature = "trace")]
-                    let trace_commands = cmd_buf_data
-                        .as_mut()
-                        .ok()
-                        .and_then(|data| mem::take(&mut data.trace_commands));
+                    let validated = command_buffer.validate_for_submission(|cmd_buf_data| {
+                        #[cfg(feature = "trace")]
+                        let trace_commands = mem::take(&mut cmd_buf_data.trace_commands);
 
-                    let baked = match cmd_buf_data {
-                        Ok(cmd_buf_data) => {
-                            let res = validate_command_buffer(
-                                command_buffer,
-                                self,
-                                &cmd_buf_data,
-                                &submission.snatch_guard,
-                                &mut submission.surface_textures,
-                                &mut used_surface_textures,
-                                &mut submission.command_index_guard,
-                            );
-                            if let Err(err) = res {
-                                #[cfg(feature = "trace")]
-                                self.trace_failed_submission(
-                                    submit_index,
-                                    trace_commands,
-                                    err.to_string(),
-                                );
-                                first_error.get_or_insert(err);
-                                continue;
-                            }
-
-                            #[cfg(feature = "trace")]
-                            if let Some(commands) = trace_commands {
-                                self.trace_submission(submit_index, commands);
-                            }
-
-                            cmd_buf_data
-                                .set_acceleration_structure_dependencies(&submission.snatch_guard);
-                            cmd_buf_data.into_baked_commands()
-                        }
-                        Err(err) => {
+                        let res = validate_command_buffer(
+                            command_buffer,
+                            self,
+                            cmd_buf_data,
+                            &submission.snatch_guard,
+                            &mut submission.surface_textures,
+                            &mut used_surface_textures,
+                            &mut submission.command_index_guard,
+                        );
+                        if let Err(err) = res {
                             #[cfg(feature = "trace")]
                             self.trace_failed_submission(
                                 submit_index,
                                 trace_commands,
                                 err.to_string(),
                             );
-                            first_error.get_or_insert(err.into());
-                            continue;
+                            return Err(err);
                         }
-                    };
 
-                    baked_command_buffers.push(baked);
+                        #[cfg(feature = "trace")]
+                        if let Some(commands) = trace_commands {
+                            self.trace_submission(submit_index, commands);
+                        }
+
+                        cmd_buf_data
+                            .set_acceleration_structure_dependencies(&submission.snatch_guard);
+                        Ok(())
+                    });
+
+                    match validated {
+                        Ok(Ok(())) => claimed += 1,
+                        Ok(Err(err)) => {
+                            failed_claimed = true;
+                            first_error = Some(err);
+                        }
+                        Err(err) => {
+                            #[cfg(feature = "trace")]
+                            self.trace_failed_submission(submit_index, None, err.to_string());
+                            first_error = Some(err.into());
+                        }
+                    }
                 }
 
                 if let Some(first_error) = first_error {
+                    let failed = claimed + usize::from(failed_claimed);
+                    for command_buffer in &command_buffers[..failed] {
+                        command_buffer.leave_submitted();
+                    }
                     break 'error Err(first_error);
                 }
 
@@ -1785,8 +1787,11 @@ impl Queue {
                 // Note: locking the trackers has to be done after the storages
                 let mut trackers = self.device.trackers.lock();
 
-                for mut baked in baked_command_buffers {
+                for command_buffer in command_buffers {
                     profiling::scope!("process baked commands");
+
+                    let mut baked = command_buffer.take_claimed();
+                    taken += 1;
 
                     if let Err(e) = baked
                         .process_deferred_query_set_resolves(&self.device, &submission.snatch_guard)
@@ -1923,6 +1928,11 @@ impl Queue {
             Ok(ok) => ok,
             Err(e) => {
                 if lose_device_on_error {
+                    // The buffers claimed but not yet processed leave the
+                    // batch submitted, as the processed ones did.
+                    for command_buffer in command_buffers.get(taken..).unwrap_or_default() {
+                        command_buffer.leave_submitted();
+                    }
                     self.device.lose("submission failed");
                 }
                 return Err(Box::new((
