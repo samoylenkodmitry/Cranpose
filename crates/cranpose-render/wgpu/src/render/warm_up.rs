@@ -161,8 +161,8 @@ pub(super) fn shape_keys_from_first_screen(
         .filter_map(crate::render::ShapePipelineKey::from_bits)
 }
 
-/// The shape pipelines this build's launches drew, which its driver cache
-/// holds when it loaded.
+// The shape pipelines this build's launches drew, which its driver cache
+// holds when it loaded.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn recorded_shape_keys(
     records: &crate::pipeline_records::PipelineRecords,

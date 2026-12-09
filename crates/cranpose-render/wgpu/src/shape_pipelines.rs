@@ -186,10 +186,9 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         self.slots.warm(key);
     }
 
-    /// Trusts the loaded driver cache with `keys`, the pipelines this build's
-    /// launches drew: a draw builds each from it in the frame, a cache hit,
-    /// rather than leave its shape out until the compiler's threads built
-    /// it.
+    // A draw of one of `keys`, which the loaded driver cache holds, builds
+    // it in the frame as a cache hit rather than leave its shape out until
+    // the compiler's threads built it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn trust_cached(&mut self, keys: impl IntoIterator<Item = ShapePipelineKey>) {
         for key in keys {
