@@ -396,31 +396,29 @@ impl<'a, 's, C: FrameCommandRecorder> PassPrep<'a, 's, C> {
         });
     }
 
-    /// Draws what is held where the open chunk has got to, and keeps the
-    /// chunk open: its shapes so far paint first and the held draws above
-    /// them, while its later records, and the opaque interiors of all of
-    /// them, stay one chunk. Without an open chunk it draws what is held.
+    // Draws held items at the current chunk position and leaves the chunk open
+    // so later records share one interior draw. When no chunk is open yet,
+    // front held items emit first and any chunk opened for behind runs stays
+    // open for following shapes.
     fn draw_held(
         &mut self,
         renderer: &mut GpuRenderer,
         binding: SegmentBinding,
         scratch: &mut PassScratch,
     ) -> Option<u32> {
-        let Some(open) = self.chunk else {
-            self.flush(renderer, binding, scratch);
-            return None;
-        };
-        // The held draws, and a draw that follows, take the next record's place.
-        self.cut_paint(renderer, binding, open);
-        let base = self.depth_seq.saturating_add(renderer.open_arena_records());
+        let open_base = self.chunk.map(|open| {
+            // The held draws and a following draw take the next record's place.
+            self.cut_paint(renderer, binding, open);
+            self.depth_seq.saturating_add(renderer.open_arena_records())
+        });
         let held = self.held.take();
         let behind = held.behind;
         let glyph_cmds = &mut scratch.glyph_cmds;
-        self.push_held(renderer, binding, (held, glyph_cmds), Some(base));
+        self.push_held(renderer, binding, (held, glyph_cmds), open_base);
         if behind {
             return self.draw_behind(renderer, binding, scratch);
         }
-        self.depth.is_on().then_some(base)
+        open_base.filter(|_| self.depth.is_on())
     }
 
     // Draws what is held behind the glyphs and images, which are drawn: its

@@ -801,16 +801,14 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         compiler: &mut SpanCompiler,
         scratch: &mut PassScratch,
     ) {
-        let Some(open) = self.chunk else {
-            self.span_flush(renderer, binding, compiler, scratch);
-            return;
-        };
-        self.span_cut_paint(renderer, binding, open, compiler, scratch);
-        let base = self.depth_seq.saturating_add(renderer.open_arena_records());
+        let open_base = self.chunk.map(|open| {
+            self.span_cut_paint(renderer, binding, open, compiler, scratch);
+            self.depth_seq.saturating_add(renderer.open_arena_records())
+        });
         let held = compiler.held.take();
         let behind = held.behind;
         if let Some(cmds) = held.glyphs {
-            self.span_push_glyphs(renderer, binding, cmds, Some(base), compiler, scratch);
+            self.span_push_glyphs(renderer, binding, cmds, open_base, compiler, scratch);
         }
         if behind {
             self.span_draw_behind(renderer, binding, compiler, scratch);

@@ -136,9 +136,15 @@ fn expand_blurred_rect_applies_margin_and_clip() {
 }
 
 #[test]
-fn align_capture_to_blur_grid_expands_outward_to_coarse_block() {
+fn align_capture_to_blur_grid_expands_relative_to_anchor_and_shifts_rigidly() {
     use cranpose_ui_graphics::{RenderEffect, RuntimeShader, SubstrateSpec, TileMode};
 
+    let anchor = Rect {
+        x: 19.0,
+        y: 25.0,
+        width: 89.0,
+        height: 70.0,
+    };
     let rect = Rect {
         x: 13.0,
         y: 19.0,
@@ -151,7 +157,7 @@ fn align_capture_to_blur_grid_expands_outward_to_coarse_block() {
         edge_treatment: TileMode::Clamp,
     };
     assert_eq!(
-        align_capture_to_blur_grid(&fine, rect),
+        align_capture_to_blur_grid(&fine, anchor, rect),
         rect,
         "unit-block blur should leave capture rectangle unchanged"
     );
@@ -161,28 +167,61 @@ fn align_capture_to_blur_grid_expands_outward_to_coarse_block() {
         radius_y: 30.0,
         edge_treatment: TileMode::Clamp,
     };
+    let aligned = align_capture_to_blur_grid(&coarse, anchor, rect);
     assert_eq!(
-        align_capture_to_blur_grid(&coarse, rect),
+        aligned,
         Rect {
-            x: 12.0,
-            y: 16.0,
+            x: 11.0,
+            y: 17.0,
             width: 104.0,
-            height: 88.0,
+            height: 84.0,
         },
-        "4-pixel blur block should align all four capture edges outward"
+        "4-pixel blur block should align leading margin and span outward from anchor"
+    );
+
+    let shifted = align_capture_to_blur_grid(
+        &coarse,
+        anchor.translate(1.0, 1.0),
+        rect.translate(1.0, 1.0),
+    );
+    assert_eq!(
+        shifted,
+        aligned.translate(1.0, 1.0),
+        "shifting anchor and capture by one pixel must shift the aligned capture by one pixel"
+    );
+
+    let clipped_inside = align_capture_to_blur_grid(
+        &coarse,
+        Rect {
+            x: 10.0,
+            y: 10.0,
+            width: 100.0,
+            height: 100.0,
+        },
+        Rect {
+            x: 25.0,
+            y: 25.0,
+            width: 30.0,
+            height: 30.0,
+        },
+    );
+    assert_eq!(
+        clipped_inside,
+        Rect {
+            x: 22.0,
+            y: 22.0,
+            width: 36.0,
+            height: 36.0,
+        },
+        "captures starting past the anchor origin must stay within one block outside rect"
     );
 
     let mut shader = RuntimeShader::new("");
     shader.set_substrates(&[SubstrateSpec::Blur { radius_px: 12.0 }]);
     let substrate_effect = RenderEffect::runtime_shader(shader);
     assert_eq!(
-        align_capture_to_blur_grid(&substrate_effect, rect),
-        Rect {
-            x: 12.0,
-            y: 16.0,
-            width: 104.0,
-            height: 88.0,
-        },
-        "4-pixel substrate blur should share the same outward grid alignment"
+        align_capture_to_blur_grid(&substrate_effect, anchor, rect),
+        aligned,
+        "4-pixel substrate blur should share the same anchor-relative alignment"
     );
 }
