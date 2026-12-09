@@ -248,6 +248,7 @@ HDMI-1 connected 1920x1080+1920+0 (normal)
         scale = linux.scale_one('Xft*dpi:\t96\nXft.dpi:\t130\n')
         self.assertEqual(scale['GDK_DPI_SCALE'], '0.7385')
         self.assertEqual(scale['WINIT_X11_SCALE_FACTOR'], '1')
+        self.assertEqual(scale['CRANPOSE_FONT_SCALE'], '1')
         self.assertNotIn('GDK_DPI_SCALE', linux.scale_one(''))
 
     def test_each_present_setting_names_the_screens_it_ran(self):
