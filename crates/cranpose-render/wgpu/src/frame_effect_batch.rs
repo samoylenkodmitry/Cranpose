@@ -26,10 +26,12 @@ use crate::{
     offscreen::OffscreenTarget,
     pending_pipelines::RetainedPixels,
     render::admission_gate::{AdmissionGate, NodeGate},
+    scenes::SceneView,
 };
 
 pub(super) struct EffectWork<'a> {
     pub(super) node: usize,
+    pub(super) layer: SceneView<'a>,
     pub(super) child: &'a ChildLayer,
     pub(super) surface: SurfaceRender,
     pub(super) frame: ChildFrame,
@@ -164,28 +166,6 @@ pub(super) fn shader_atlas_batch_item(
     })
 }
 
-fn surface_source_rect(surface: &SurfaceRender) -> (u32, u32, u32, u32) {
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "surface atlas regions hold non-negative pixel origins and extents"
-    )]
-    match surface.region {
-        Some(region) => (
-            region.x as u32,
-            region.y as u32,
-            region.width as u32,
-            region.height as u32,
-        ),
-        None => (
-            0,
-            0,
-            surface.source.texture.width,
-            surface.source.texture.height,
-        ),
-    }
-}
-
 fn effect_cache_key(
     child: &ChildLayer,
     surface: &SurfaceRender,
@@ -272,7 +252,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let layer_rect = layer_pixel_rect(item.child, surface.rect, surface.scale);
         let size = surface.pixel_size();
         if !self.effect_draws_now(effect, layer_rect, size) {
-            return None;
+            let source = surface.source.clone();
+            let waiting = self.finish_surface_composite(item, source, Some(effect));
+            return Some(EffectOutcome::Composite(waiting));
         }
         if let Some(BatchedEffect::Blur(blur)) = batched_foreground_effect(effect) {
             return self.plan_blur_effect(
@@ -355,7 +337,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         blurs.push(BlurWorkItem {
             work_index,
             blur,
-            source_region: surface_source_rect(surface),
+            source_region: surface.source_rect(),
             surface_size,
             scratch_size: blur_scratch_size(
                 blur.radius_x,
@@ -419,12 +401,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         shaders: &mut Vec<ShaderWorkItem>,
         outcomes: &mut [Option<EffectOutcome>],
     ) -> Result<(), String> {
+        let mut singletons = Vec::new();
         while !remaining.is_empty() {
-            let source_ptr = Rc::as_ptr(&work[remaining[0].work_index].surface.source.texture);
+            let source_atlas = Rc::clone(&work[remaining[0].work_index].surface.source.texture);
             let mut group = Vec::with_capacity(remaining.len());
             let mut rest = Vec::new();
             for item in remaining {
-                if Rc::as_ptr(&work[item.work_index].surface.source.texture) == source_ptr {
+                if Rc::ptr_eq(&work[item.work_index].surface.source.texture, &source_atlas) {
                     group.push(item);
                 } else {
                     rest.push(item);
@@ -435,8 +418,32 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 .iter()
                 .any(|item| work[item.work_index].surface.region.is_some());
             if group.len() >= 2 || needs_region {
-                self.encode_blur_source_group(work, &group, shaders, outcomes)?;
+                self.encode_blur_source_group(work, &source_atlas, &group, shaders, outcomes)?;
+            } else {
+                singletons.extend(group);
             }
+        }
+        if singletons.len() < 2 {
+            return Ok(());
+        }
+        let inputs: Vec<_> = singletons
+            .iter()
+            .map(|item| {
+                let s = &work[item.work_index].surface.source.texture;
+                (s, (item.source_region.2, item.source_region.3))
+            })
+            .collect();
+        let mut slots: Vec<_> = singletons.into_iter().map(Some).collect();
+        for (atlas, placements) in self.pack_standalone_sources(&inputs) {
+            let group: Vec<_> = placements
+                .into_iter()
+                .filter_map(|(index, region)| {
+                    let mut item = slots[index].take()?;
+                    item.source_region = region;
+                    Some(item)
+                })
+                .collect();
+            self.encode_blur_source_group(work, &atlas, &group, shaders, outcomes)?;
         }
         Ok(())
     }
@@ -444,6 +451,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn encode_blur_source_group(
         &mut self,
         work: &[EffectWork<'_>],
+        source_atlas: &Rc<OffscreenTarget>,
         group: &[BlurWorkItem],
         shaders: &mut Vec<ShaderWorkItem>,
         outcomes: &mut [Option<EffectOutcome>],
@@ -458,10 +466,17 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
         }
         if !pure_blurs.is_empty() {
-            self.encode_pure_blur_group(work, group, &pure_blurs, outcomes)?;
+            self.encode_pure_blur_group(work, source_atlas, group, &pure_blurs, outcomes)?;
         }
         if !chain_blurs.is_empty() {
-            self.encode_chain_blur_group(work, group, &chain_blurs, shaders, outcomes)?;
+            self.encode_chain_blur_group(
+                work,
+                source_atlas,
+                group,
+                &chain_blurs,
+                shaders,
+                outcomes,
+            )?;
         }
         Ok(())
     }
@@ -469,11 +484,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn encode_pure_blur_group(
         &mut self,
         work: &[EffectWork<'_>],
+        source_atlas: &Rc<OffscreenTarget>,
         group: &[BlurWorkItem],
         indices: &[usize],
         outcomes: &mut [Option<EffectOutcome>],
     ) -> Result<(), String> {
-        let source_atlas = Rc::clone(&work[group[indices[0]].work_index].surface.source.texture);
         let admitted: Vec<(usize, Option<(NodeId, LayerRasterCacheKey)>)> = indices
             .iter()
             .map(|&i| {
@@ -483,7 +498,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .collect();
         for (sub, storage) in split_effect_storage(admitted, self.renderer.copy_free) {
             if !sub.is_empty() {
-                self.encode_pure_blur_atlas(work, &source_atlas, group, &sub, storage, outcomes)?;
+                self.encode_pure_blur_atlas(work, source_atlas, group, &sub, storage, outcomes)?;
             }
         }
         Ok(())
@@ -654,12 +669,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn encode_chain_blur_group(
         &mut self,
         work: &[EffectWork<'_>],
+        source_atlas: &Rc<OffscreenTarget>,
         group: &[BlurWorkItem],
         indices: &[usize],
         shaders: &mut Vec<ShaderWorkItem>,
         outcomes: &mut [Option<EffectOutcome>],
     ) -> Result<(), String> {
-        let source_atlas = Rc::clone(&work[group[indices[0]].work_index].surface.source.texture);
         let limit = self.renderer.surface_atlases.limit();
         let sizes: Vec<(u32, u32)> = indices.iter().map(|&i| group[i].scratch_size).collect();
         let (packer, slots) = pack_sizes(&sizes, limit, square_width(&sizes, limit));
@@ -691,7 +706,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             let passes = self.renderer.effect_renderer.encode_blur_atlas_passes(
                 self.recorder,
                 &self.renderer.device,
-                &source_atlas,
+                source_atlas,
                 &scratch,
                 &result,
                 AtlasSideWork {

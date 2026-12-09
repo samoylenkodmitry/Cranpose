@@ -402,7 +402,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         atlas: &Rc<OffscreenTarget>,
         placement: AtlasPlacement,
         key: LayerRasterCacheKey,
-        in_atlas: SurfaceRender,
+        mut in_atlas: SurfaceRender,
     ) -> SurfaceRender {
         let plan = &member.plan;
         let retained = Rc::new(
@@ -419,22 +419,15 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             dest_origin: [0, 0],
             size: [plan.width, plan.height],
         });
-        let pixels = in_atlas.pixels.clone();
         if !self.retain_source(
             child.node_id,
             key,
-            Retained::surface(Rc::clone(&retained), pixels.clone()),
+            Retained::surface(retained, in_atlas.pixels.clone()),
             None,
         ) {
             return in_atlas;
         }
-        plan.surface(
-            CompositeSource {
-                texture: retained,
-                content: SourceContent::retained(&key),
-            },
-            None,
-            pixels,
-        )
+        in_atlas.source.content = SourceContent::retained(&key);
+        in_atlas
     }
 }

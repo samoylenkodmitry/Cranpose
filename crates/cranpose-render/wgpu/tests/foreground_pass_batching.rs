@@ -10,7 +10,7 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::{
     Color, CompositingStrategy, GraphicsLayer, Point, RUNTIME_SHADER_PRELUDE_WGSL, Rect,
-    RenderEffect, RuntimeShader, ShaderPlaceholder,
+    RenderEffect, RuntimeShader, ShaderPlaceholder, TileMode,
 };
 
 use crate::{shared_test_support, support};
@@ -171,7 +171,13 @@ fn foreground_shader_cards_graph(
     support::page_graph(WIDTH, HEIGHT, children)
 }
 
-fn blur_card(index: u32, radius: f32) -> RenderNode {
+#[derive(Clone, Copy)]
+struct BlurSpec {
+    radius: f32,
+    edge: TileMode,
+}
+
+fn blur_card(index: u32, spec: BlurSpec) -> RenderNode {
     let cols = 8_u32;
     let x = 10.0 + (index % cols) as f32 * 34.0;
     let y = 10.0 + (index / cols) as f32 * 40.0;
@@ -185,7 +191,10 @@ fn blur_card(index: u32, radius: f32) -> RenderNode {
         rect(x, y, 24.0, 28.0),
         ProjectiveTransform::identity(),
         GraphicsLayer {
-            render_effect: Some(RenderEffect::blur(radius)),
+            render_effect: Some(RenderEffect::blur_with_edge_treatment(
+                spec.radius,
+                spec.edge,
+            )),
             ..GraphicsLayer::default()
         },
         vec![
@@ -385,6 +394,46 @@ fn many_foreground_shader_effect_layers_batch_content_and_effect_passes() {
     }
 }
 
+fn blur_cards_graph(bg: &RenderNode, count: u32, spec: BlurSpec) -> LayerNode {
+    let mut nodes = Vec::with_capacity(count as usize + 1);
+    nodes.push(bg.clone());
+    for i in 0..count {
+        nodes.push(blur_card(i, spec));
+    }
+    support::page_graph(WIDTH, HEIGHT, nodes)
+}
+
+fn assert_blur_cards_match_single(
+    bg: &RenderNode,
+    pixels: &[u8],
+    samples: &[u32],
+    spec: BlurSpec,
+    tolerance: u8,
+    label: &str,
+) {
+    let mut single_renderer = support::LockedRenderer::beside_locked().expect("reference GPU");
+    let cols = 8_u32;
+    for &sample in samples {
+        let single = support::page_graph(WIDTH, HEIGHT, vec![bg.clone(), blur_card(sample, spec)]);
+        let ref_frame = support::capture_graph(&mut single_renderer, &single, WIDTH, HEIGHT);
+        let card_rect = rect(
+            10.0 + (sample % cols) as f32 * 34.0,
+            10.0 + (sample / cols) as f32 * 40.0,
+            24.0,
+            28.0,
+        );
+        let got = slice_rect(pixels, WIDTH, card_rect);
+        let expected = slice_rect(&ref_frame.pixels, WIDTH, card_rect);
+        support::assert_bytes_within(
+            &format!("{label} card {sample} matches single-card unbatched render"),
+            24,
+            &got,
+            &expected,
+            tolerance,
+        );
+    }
+}
+
 #[test]
 fn many_foreground_blur_layers_batch_into_shared_passes_with_same_picture() {
     const CARDS: u32 = 32;
@@ -399,13 +448,11 @@ fn many_foreground_blur_layers_batch_into_shared_passes_with_same_picture() {
         ("small blur", 3.0_f32, 3_u32, 0_u8),
         ("large blur", 12.0_f32, 4_u32, 1_u8),
     ] {
-        let mut nodes = Vec::with_capacity(CARDS as usize + 1);
-        nodes.push(bg.clone());
-        for i in 0..CARDS {
-            nodes.push(blur_card(i, radius));
-        }
-        let graph = support::page_graph(WIDTH, HEIGHT, nodes);
-
+        let spec = BlurSpec {
+            radius,
+            edge: TileMode::default(),
+        };
+        let graph = blur_cards_graph(&bg, CARDS, spec);
         let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
         let frame = support::capture_graph(&mut renderer, &graph, WIDTH, HEIGHT);
         let first = renderer.last_frame_stats().expect("first blur frame stats");
@@ -416,33 +463,80 @@ fn many_foreground_blur_layers_batch_into_shared_passes_with_same_picture() {
             "{label}: {CARDS} blurred foreground layers should use <= {max_passes} passes (baseline={baseline} + {max_extra_passes}), got {} ({first:?})",
             first.pass_count
         );
-
-        // Verify pixel parity against single-card unbatched renders on sampled
-        // cards spanning the atlas.
-        let mut single_renderer = support::LockedRenderer::beside_locked().expect("reference GPU");
-        for sample in [0_u32, 7, 15, 24, 31] {
-            let single =
-                support::page_graph(WIDTH, HEIGHT, vec![bg.clone(), blur_card(sample, radius)]);
-            let ref_frame = support::capture_graph(&mut single_renderer, &single, WIDTH, HEIGHT);
-            let cols = 8_u32;
-            let card_rect = rect(
-                10.0 + (sample % cols) as f32 * 34.0,
-                10.0 + (sample / cols) as f32 * 40.0,
-                24.0,
-                28.0,
-            );
-            let got = slice_rect(&frame.pixels, WIDTH, card_rect);
-            let expected = slice_rect(&ref_frame.pixels, WIDTH, card_rect);
-            support::assert_bytes_within(
-                &format!("{label} card {sample} matches single-card unbatched render"),
-                24,
-                &got,
-                &expected,
-                tolerance,
-            );
-        }
-        drop(single_renderer);
+        assert_blur_cards_match_single(
+            &bg,
+            &frame.pixels,
+            &[0, 7, 15, 24, 31],
+            spec,
+            tolerance,
+            label,
+        );
     }
+}
+
+#[test]
+fn cached_foreground_blur_sources_stay_batched_on_admission_and_edge_mode_change() {
+    const CARDS: u32 = 16;
+    let _lock = support::gpu_test_lock();
+    let baseline = empty_page_passes();
+    let max_passes = baseline + 3;
+    let bg = support::solid_rect(
+        rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+        Color(0.04, 0.05, 0.07, 1.0),
+    );
+    let initial_spec = BlurSpec {
+        radius: 3.0,
+        edge: TileMode::Clamp,
+    };
+    let updated_spec = BlurSpec {
+        radius: 3.0,
+        edge: TileMode::Decal,
+    };
+    let initial = blur_cards_graph(&bg, CARDS, initial_spec);
+    let updated = blur_cards_graph(&bg, CARDS, updated_spec);
+
+    let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    for frame_idx in 0..=4 {
+        support::capture_graph(&mut renderer, &initial, WIDTH, HEIGHT);
+        let stats = renderer
+            .last_frame_stats()
+            .expect("warmup blur frame stats");
+        assert!(
+            stats.pass_count <= max_passes,
+            "warmup frame {frame_idx} should stay within <= {max_passes} passes, got {} ({stats:?})",
+            stats.pass_count
+        );
+    }
+    let settled = renderer.last_frame_stats().expect("settled blur stats");
+    assert!(
+        settled.pass_count <= baseline && settled.layer_cache_hits >= CARDS,
+        "settled blurred cards should draw from layer cache: {settled:?}"
+    );
+
+    let frame = support::capture_graph(&mut renderer, &updated, WIDTH, HEIGHT);
+    let changed = renderer.last_frame_stats().expect("updated blur stats");
+    drop(renderer);
+    assert_eq!(
+        changed.isolated_layer_renders, 0,
+        "updated blur edge mode should skip re-rendering cached card sources: {changed:?}"
+    );
+    assert!(
+        changed.layer_cache_hits >= CARDS,
+        "updated blur edge mode should reuse cached card sources: {changed:?}"
+    );
+    assert!(
+        changed.pass_count <= max_passes,
+        "updated blur over {CARDS} cached sources should use <= {max_passes} passes, got {} ({changed:?})",
+        changed.pass_count
+    );
+    assert_blur_cards_match_single(
+        &bg,
+        &frame.pixels,
+        &[0, 5, 10, 15],
+        updated_spec,
+        1,
+        "updated blur",
+    );
 }
 
 #[test]

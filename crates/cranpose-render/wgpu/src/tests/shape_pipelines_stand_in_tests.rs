@@ -53,45 +53,81 @@ fn built(list: &Mutex<Vec<ShapePipelineKey>>) -> Vec<ShapePipelineKey> {
 struct BrowserBuilder {
     built: KeyList,
     landed: KeyList,
+    awaited: KeyList,
+    settled: KeyList,
 }
 
 impl KeyedBuild for BrowserBuilder {
-    type Output = (ShapePipelineKey, KeyList);
+    type Output = (ShapePipelineKey, KeyList, KeyList, KeyList);
 
     fn build(&self, key: ShapePipelineKey) -> Self::Output {
         self.built.lock().expect("built keys").push(key);
-        (key, Arc::clone(&self.landed))
+        (
+            key,
+            Arc::clone(&self.landed),
+            Arc::clone(&self.awaited),
+            Arc::clone(&self.settled),
+        )
     }
 
-    fn landed((key, landed): &Self::Output) -> bool {
+    fn landed((key, landed, _, _): &Self::Output) -> bool {
         landed.lock().expect("landed keys").contains(key)
+    }
+
+    fn await_ready((key, landed, awaited, settled): &Self::Output) -> bool {
+        if landed.lock().expect("landed keys").contains(key)
+            || settled.lock().expect("settled keys").contains(key)
+        {
+            return true;
+        }
+        awaited.lock().expect("awaited keys").push(*key);
+        false
     }
 }
 
 /// Keys a test lists, shared with the builder that lists them.
 type KeyList = Arc<Mutex<Vec<ShapePipelineKey>>>;
 
+struct BrowserLists {
+    built: KeyList,
+    landed: KeyList,
+    awaited: KeyList,
+    settled: KeyList,
+}
+
 /// Pipelines that stand in as in a browser, with the keys built and the
 /// keys whose pipelines landed.
-fn browser_pipelines() -> (ShapePipelines<BrowserBuilder>, KeyList, KeyList) {
+fn browser_pipelines() -> (ShapePipelines<BrowserBuilder>, BrowserLists) {
     let built = Arc::new(Mutex::new(Vec::new()));
     let landed = Arc::new(Mutex::new(Vec::new()));
+    let awaited = Arc::new(Mutex::new(Vec::new()));
+    let settled = Arc::new(Mutex::new(Vec::new()));
     let pipelines = ShapePipelines::new(
         BrowserBuilder {
             built: Arc::clone(&built),
             landed: Arc::clone(&landed),
+            awaited: Arc::clone(&awaited),
+            settled: Arc::clone(&settled),
         },
         wgpu::Backend::BrowserWebGpu,
         &PipelineCompiler::inactive(),
         [],
         PipelineRecorder::default(),
     );
-    (pipelines, built, landed)
+    (
+        pipelines,
+        BrowserLists {
+            built,
+            landed,
+            awaited,
+            settled,
+        },
+    )
 }
 
 #[test]
 fn browser_draws_take_the_universal_pipeline_until_their_own_compiled_in_the_background() {
-    let (mut pipelines, list, landed) = browser_pipelines();
+    let (mut pipelines, lists) = browser_pipelines();
     let plain = fill(RunTier::Arena, false);
     let gradient = fill(RunTier::Arena, true);
     let general = plain.universal();
@@ -101,15 +137,31 @@ fn browser_draws_take_the_universal_pipeline_until_their_own_compiled_in_the_bac
     pipelines.ensure(gradient);
     pipelines.build_wanted();
     assert_eq!(
-        built(&list),
+        built(&lists.built),
         vec![general],
         "the first screen compiles one universal pipeline for both"
     );
     let drawn = |pipelines: &ShapePipelines<BrowserBuilder>, key| {
         pipelines
             .get(key)
-            .map(|((built, _), fallback)| (*built, fallback))
+            .map(|((built, _, _, _), fallback)| (*built, fallback))
     };
+    assert_eq!(
+        drawn(&pipelines, plain),
+        None,
+        "an unlanded universal pipeline stays unavailable instead of skipping draws silently"
+    );
+    assert!(pipelines.for_draw(plain).is_none());
+    assert_eq!(built(&lists.awaited), vec![general]);
+    assert_eq!(
+        pipelines
+            .pending(plain)
+            .and_then(|pending| pending.value.get().map(|(key, _, _, _)| *key)),
+        Some(general),
+        "pending shape tracking follows the compiling universal stand-in"
+    );
+
+    lists.landed.lock().expect("landed keys").push(general);
     assert_eq!(drawn(&pipelines, plain), Some((general, true)));
 
     pipelines.begin_frame();
@@ -118,7 +170,7 @@ fn browser_draws_take_the_universal_pipeline_until_their_own_compiled_in_the_bac
     pipelines.build_in_background();
     pipelines.build_wanted();
     assert_eq!(
-        built(&list),
+        built(&lists.built),
         vec![general, plain, gradient],
         "once the browser compiles in the background, each specialized one builds"
     );
@@ -127,10 +179,37 @@ fn browser_draws_take_the_universal_pipeline_until_their_own_compiled_in_the_bac
         Some((general, true)),
         "until it compiled, the universal one draws"
     );
+    assert_eq!(
+        pipelines
+            .for_draw(plain)
+            .map(|((key, _, _, _), fallback)| (*key, fallback)),
+        Some((general, true))
+    );
+    assert_eq!(
+        built(&lists.awaited),
+        vec![general],
+        "drawing with the ready universal pipeline does not mark the specialized one left out"
+    );
 
-    landed.lock().expect("landed keys").push(plain);
+    lists.landed.lock().expect("landed keys").push(plain);
     assert_eq!(drawn(&pipelines, plain), Some((plain, false)));
     assert_eq!(drawn(&pipelines, gradient), Some((general, true)));
+}
+
+#[test]
+fn settled_failed_universal_pipeline_stops_reporting_unavailable_on_draw() {
+    let (mut pipelines, lists) = browser_pipelines();
+    let plain = fill(RunTier::Arena, false);
+    let general = plain.universal();
+    pipelines.ensure(plain);
+    assert!(pipelines.for_draw(plain).is_none());
+    lists.settled.lock().expect("settled keys").push(general);
+    assert_eq!(
+        pipelines
+            .for_draw(plain)
+            .map(|((key, _, _, _), fallback)| (*key, fallback)),
+        Some((general, true))
+    );
 }
 
 // A frame that keeps the stand-ins of the frame before draws none of them
@@ -138,7 +217,8 @@ fn browser_draws_take_the_universal_pipeline_until_their_own_compiled_in_the_bac
 // told once, for a frame to draw the stand-ins again.
 #[test]
 fn a_browser_builds_what_its_first_frames_stood_in_for_though_no_frame_draws_it_again() {
-    let (mut pipelines, list, landed) = browser_pipelines();
+    let (mut pipelines, lists) = browser_pipelines();
+    let (list, landed) = (lists.built, lists.landed);
     let plain = fill(RunTier::Arena, false);
     let gradient = fill(RunTier::Arena, true);
 
@@ -173,7 +253,8 @@ fn a_browser_builds_what_its_first_frames_stood_in_for_though_no_frame_draws_it_
 
 #[test]
 fn a_browser_builds_the_universal_pipeline_for_a_recorded_first_screen() {
-    let (mut pipelines, list, _) = browser_pipelines();
+    let (mut pipelines, lists) = browser_pipelines();
+    let list = lists.built;
     let plain = fill(RunTier::Arena, false);
     pipelines.build_ahead(plain);
     assert_eq!(built(&list), vec![plain.universal()]);
