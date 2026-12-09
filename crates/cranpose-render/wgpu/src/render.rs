@@ -693,7 +693,8 @@ impl GpuRenderer {
             warm_up::warm_trig_if_recorded(&fill, &first_screen, &pipeline_compiler);
             run_store.attach_trig_fill(fill);
         }
-        let shape_pipelines = ShapePipelines::new(
+        #[cfg_attr(target_arch = "wasm32", expect(unused_mut, reason = "a web launch has no driver cache"))]
+        let mut shape_pipelines = ShapePipelines::new(
             ShapePipelineFactory {
                 device: Arc::clone(&device),
                 cache: pipeline_cache.clone(),
@@ -706,6 +707,10 @@ impl GpuRenderer {
             warm_up::shape_keys_from_first_screen(first_screen),
             recorder.clone(),
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        if device_cache.first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cached {
+            shape_pipelines.trust_cached(warm_up::recorded_shape_keys(&records));
+        }
         let layouts = (&uniform_bind_group_layout, &image_bind_group_layout);
         let [image_shader, glyph_atlas_shader, rrect_shadow_shader] =
             renderer_pipelines::overlay_shaders(&device, adapter_backend, layouts);
@@ -859,13 +864,7 @@ impl GpuRenderer {
     #[cfg(not(target_arch = "wasm32"))]
     fn warm_recent(&mut self, records: &crate::pipeline_records::PipelineRecords) {
         self.warm_fixed_pipelines(records, FixedWarmUp::AllRecorded);
-        let shapes = records
-            .shapes
-            .iter()
-            .map(|shape| shape.entry)
-            .filter(|&bits| bits != crate::arc_trig_fill::FIRST_SCREEN_KEY)
-            .filter_map(ShapePipelineKey::from_bits);
-        for key in shapes {
+        for key in warm_up::recorded_shape_keys(records) {
             self.pipelines.shape_pipelines.warm(key);
         }
         self.effect_renderer
