@@ -677,12 +677,14 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
         self.assertEqual(leg['shown_fps'], leg['fps'])
 
     def test_fractional_uncapped_leg_caps_partial_second_to_refresh_hz(self):
+        # The app draws until the harness stops it: an app that ends on a
+        # clock of its own can end before the harness reads its health,
+        # which fails the leg.
         script = (
             'import sys, time\n'
             'print("PERF first_frame 10 ms", flush=True)\n'
             'frame = 1\n'
-            'end = time.monotonic() + 2.0\n'
-            'while time.monotonic() < end:\n'
+            'while True:\n'
             '    print(f"PERF update {frame}", flush=True)\n'
             '    frame += 1\n'
         )
@@ -698,8 +700,7 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
             'import sys, time\n'
             'print("PERF first_frame 10 ms", flush=True)\n'
             'frame = 1\n'
-            'end = time.monotonic() + 2.0\n'
-            'while time.monotonic() < end:\n'
+            'while True:\n'
             '    print(f"PERF update {frame}", flush=True)\n'
             '    frame += 1\n'
         )
