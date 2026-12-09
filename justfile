@@ -1304,20 +1304,21 @@ robot-accessibility-linux binary output:
     scripts/ci/with_host_lock.sh --exclusive dbus-run-session -- scripts/a11y/linux_a11y_bus.sh xvfb-run -a python3 scripts/a11y/desktop_robot.py --binary {{quote(binary)}} --output {{quote(output)}}
 
 # Runtime robots for the Linux desktop under Xvfb: the menu bar the shell
-# draws in the window and `WindowMenuBar`, secure and Unicode text input, and
+# draws in the window and `WindowMenuBar`, windows that let go of their
+# surfaces when they leave the composition, secure and Unicode text input, and
 # navigation that restores a covered screen.
 robot-runtime-linux: _disk-guard
     cargo build --locked --profile ci -p desktop-app --features robot-app --example robot
-    for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_screens robot_window_menu_bar robot_secure_unicode_input robot_navigation_restoration; do \
+    for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_screens robot_window_menu_bar robot_window_release robot_secure_unicode_input robot_navigation_restoration; do \
         dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" target/ci/examples/robot "$runner" || exit 1; \
     done
 
 # Runtime robots for the macOS desktop, from a prebuilt robot binary: the
-# native menu bar and `WindowMenuBar`, secure and Unicode text input,
-# navigation that restores a covered screen, and recovery from a lost GPU
-# device.
+# native menu bar and `WindowMenuBar`, windows that let go of their surfaces
+# when they leave the composition, secure and Unicode text input, navigation
+# that restores a covered screen, and recovery from a lost GPU device.
 robot-runtime-macos binary:
-    for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_screens robot_window_menu_bar robot_secure_unicode_input robot_navigation_restoration robot_gpu_device_loss; do \
+    for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_screens robot_window_menu_bar robot_window_release robot_secure_unicode_input robot_navigation_restoration robot_gpu_device_loss; do \
         echo "robot: $runner"; \
         {{quote(binary)}} "$runner" || exit 1; \
     done

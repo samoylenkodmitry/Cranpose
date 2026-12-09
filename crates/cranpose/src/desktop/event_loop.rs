@@ -197,7 +197,7 @@ mod robot_driver;
 mod robot_seat;
 use held_press::{
     HandedPress, HeldPressStep, PressBelongsHere, PressToHandOver, held_press_after_step,
-    held_press_step, press_belongs_here,
+    held_press_on_screen, held_press_step, native_window_press_anchor, press_belongs_here,
 };
 use native_window_wakes::native_window_wakes;
 use primary_surface::{
@@ -433,6 +433,10 @@ impl NativeWindowSurface {
 
     fn root_id(&self) -> RootId {
         RootId::Window(self.key.node())
+    }
+
+    fn holds_press(&self) -> bool {
+        self.held_press.is_some() || self.active_drag.is_some()
     }
 }
 
@@ -992,18 +996,42 @@ impl App {
                     notify_native_window_moved(&native.events, x, y);
                 }
             }
-            if let Some(native) = self.native_windows.get_mut(&window_id) {
-                note_native_window_presented(native.state, false);
-                native.state = None;
-                if native.options.visible {
-                    native.options.visible = false;
-                    native.window.set_visible(false);
-                    if let Some(mut surface) = native_surface(app, native) {
-                        cancel_surface_input(&mut surface);
-                    }
+            let Some(native) = self.native_windows.get_mut(&window_id) else {
+                continue;
+            };
+            note_native_window_presented(native.state, false);
+            native.state = None;
+            // A window that holds the press stays, hidden, until the press
+            // ends: the window that took the press over hears its end from it.
+            if !native.holds_press() {
+                if let Some(native) = self.native_windows.remove(&window_id) {
+                    self.forget_native_window(app, &native);
+                }
+                continue;
+            }
+            if native.options.visible {
+                native.options.visible = false;
+                native.window.set_visible(false);
+                if let Some(mut surface) = native_surface(app, native) {
+                    cancel_surface_input(&mut surface);
                 }
             }
         }
+    }
+
+    // Lets go of what the loop and the shell keep for a window that is gone:
+    // its key, its surface and renderer, and its cursor.
+    fn forget_native_window(
+        &mut self,
+        app: &mut AppShell<WgpuRenderer>,
+        native: &NativeWindowSurface,
+    ) {
+        self.native_window_ids.remove(&native.key);
+        app.remove_window_surface(native.key.node());
+        self.cursors.forget(native.window.id());
+        let window = crate::DesktopWindowId::Native(native.key.node());
+        self.integration
+            .window_closed(window, app, &self.event_proxy);
     }
 
     /// What runs before the event loop waits besides the app: the macOS
@@ -1072,15 +1100,6 @@ impl App {
     ) {
         let has_requests = native_window::has_native_window_requests(&self.native_window_registry);
         if self.native_windows.is_empty() && self.closed_native_windows.is_empty() && !has_requests
-        {
-            return;
-        }
-        if !has_requests
-            && self.closed_native_windows.is_empty()
-            && self
-                .native_windows
-                .values()
-                .all(|native| !native.options.visible)
         {
             return;
         }
@@ -2605,8 +2624,14 @@ impl App {
         let relayed = self.relay_native_held_press(&mut app, &mut native, &event);
         let (keep_window, settlement) =
             self.native_window_event(&mut app, event_loop, &mut native, event);
+        let left_for_its_press = !native.options.visible
+            && !native.holds_press()
+            && !self.native_window_registry.declares(native.key);
+        if !keep_window || left_for_its_press {
+            self.forget_native_window(&mut app, &native);
+        }
         self.app = Some(app);
-        if keep_window {
+        if keep_window && !left_for_its_press {
             self.native_windows.insert(window_id, native);
             self.settle_native_window_event(event_loop, settlement.also(relayed));
         }
@@ -2635,14 +2660,7 @@ impl App {
                 trace_native_window!("event close-request key={:?}", native.key);
                 notify_native_window_close_requested(&native.events);
                 self.remember_native_window_position(native);
-                self.native_window_ids.remove(&native.key);
                 self.closed_native_windows.insert(native.key);
-                app.remove_window_surface(native.key.node());
-                self.integration.window_closed(
-                    crate::DesktopWindowId::Native(native.key.node()),
-                    app,
-                    &self.event_proxy,
-                );
                 keep_window = false;
             }
             WindowEvent::SurfaceResized(new_size) => {
@@ -3753,26 +3771,6 @@ fn physical_surface_rect_contains_pointer(
 pub(super) struct NativeWindowPointerState {
     pub(super) position: PhysicalPosition<f64>,
     pub(super) primary_down: bool,
-}
-
-fn native_window_press_anchor(
-    platform_probe: &NativeWindowPlatformProbe,
-    native: &NativeWindowSurface,
-) -> Option<PhysicalPosition<f64>> {
-    let local = native.last_cursor_physical_position?;
-    native_window_screen_pointer_physical(platform_probe, &native.window, local)
-}
-
-fn held_press_on_screen(
-    platform_probe: &NativeWindowPlatformProbe,
-    window: &Arc<dyn Window>,
-    local: PhysicalPosition<f64>,
-) -> Option<NativeWindowPointerState> {
-    let position = native_window_screen_pointer_physical(platform_probe, window, local)?;
-    Some(NativeWindowPointerState {
-        position,
-        primary_down: true,
-    })
 }
 
 fn press_to_hand_over(

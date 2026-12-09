@@ -724,6 +724,10 @@ impl NativeWindowRegistry {
         !self.windows.borrow().is_empty()
     }
 
+    pub(crate) fn declares(&self, key: NativeWindowKey) -> bool {
+        self.windows.borrow().contains_key(&key)
+    }
+
     #[cfg(test)]
     fn clear(&self) {
         self.windows.borrow_mut().clear();

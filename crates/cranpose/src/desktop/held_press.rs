@@ -1,14 +1,19 @@
 // The press of the primary pointer that one window holds while another
 // window takes it over.
 
+use std::sync::Arc;
+
 use cranpose_app_shell::RootId;
 use winit::{
     dpi::PhysicalPosition,
     event::{ElementState, WindowEvent},
-    window::WindowId as WinitWindowId,
+    window::{Window, WindowId as WinitWindowId},
 };
 
-use super::NativeWindowPointerState;
+use super::{
+    NativeWindowPlatformProbe, NativeWindowPointerState, NativeWindowSurface,
+    native_window_screen_pointer_physical,
+};
 use crate::winit_pointer::is_primary_pointer_button;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,4 +97,24 @@ pub(super) fn press_belongs_here(holder: Option<RootId>, window: RootId) -> Pres
         true => PressBelongsHere::ItsNodeMovedHere,
         false => PressBelongsHere::AskTheRectangle,
     }
+}
+
+pub(super) fn native_window_press_anchor(
+    platform_probe: &NativeWindowPlatformProbe,
+    native: &NativeWindowSurface,
+) -> Option<PhysicalPosition<f64>> {
+    let local = native.last_cursor_physical_position?;
+    native_window_screen_pointer_physical(platform_probe, &native.window, local)
+}
+
+pub(super) fn held_press_on_screen(
+    platform_probe: &NativeWindowPlatformProbe,
+    window: &Arc<dyn Window>,
+    local: PhysicalPosition<f64>,
+) -> Option<NativeWindowPointerState> {
+    let position = native_window_screen_pointer_physical(platform_probe, window, local)?;
+    Some(NativeWindowPointerState {
+        position,
+        primary_down: true,
+    })
 }
