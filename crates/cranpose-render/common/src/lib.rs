@@ -35,6 +35,7 @@ pub mod layer_paint;
 pub mod layer_shadow;
 /// Transform math of a graphics layer, re-exported from `cranpose_ui_graphics`.
 pub mod layer_transform;
+pub mod memory_budget;
 mod node_window_bounds;
 /// Lowering of draw primitives to the shape, image and text draw calls of a renderer.
 pub mod primitive_emit;

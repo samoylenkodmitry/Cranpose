@@ -56,7 +56,7 @@ fn resident_memory_bytes() -> Option<u64> {
         let pages: u64 = text.split_whitespace().nth(1)?.parse().ok()?;
         pages.checked_mul(page_size_bytes())
     }
-    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    #[cfg(any(target_os = "ios", target_os = "macos", target_os = "watchos"))]
     {
         darwin_resident_memory_bytes()
     }
@@ -64,7 +64,8 @@ fn resident_memory_bytes() -> Option<u64> {
         target_os = "linux",
         target_os = "android",
         target_os = "ios",
-        target_os = "macos"
+        target_os = "macos",
+        target_os = "watchos"
     )))]
     {
         None
@@ -72,7 +73,7 @@ fn resident_memory_bytes() -> Option<u64> {
 }
 
 fn total_memory_bytes() -> Option<u64> {
-    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    #[cfg(any(target_os = "ios", target_os = "macos", target_os = "watchos"))]
     {
         darwin_total_memory_bytes()
     }
@@ -88,6 +89,7 @@ fn total_memory_bytes() -> Option<u64> {
     #[cfg(not(any(
         target_os = "ios",
         target_os = "macos",
+        target_os = "watchos",
         all(
             target_os = "windows",
             any(feature = "desktop-shell", feature = "embed")
@@ -99,7 +101,7 @@ fn total_memory_bytes() -> Option<u64> {
 }
 
 pub(crate) fn process_memory_limit_bytes() -> Option<u64> {
-    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    #[cfg(any(target_os = "ios", target_os = "macos", target_os = "watchos"))]
     {
         tighter_limit(
             darwin_process_memory_limit_bytes(),
@@ -116,6 +118,7 @@ pub(crate) fn process_memory_limit_bytes() -> Option<u64> {
     #[cfg(not(any(
         target_os = "ios",
         target_os = "macos",
+        target_os = "watchos",
         all(
             target_os = "windows",
             any(feature = "desktop-shell", feature = "embed")
@@ -126,7 +129,7 @@ pub(crate) fn process_memory_limit_bytes() -> Option<u64> {
     }
 }
 
-#[cfg(any(target_os = "ios", target_os = "macos"))]
+#[cfg(any(target_os = "ios", target_os = "macos", target_os = "watchos"))]
 fn darwin_total_memory_bytes() -> Option<u64> {
     let mut mib = [libc::CTL_HW, libc::HW_MEMSIZE];
     let mut bytes: u64 = 0;
@@ -209,7 +212,16 @@ fn tighter_limit(first: Option<u64>, second: Option<u64>) -> Option<u64> {
     }
 }
 
-#[cfg(any(target_os = "ios", target_os = "macos"))]
+#[cfg(any(target_os = "ios", target_os = "macos", target_os = "watchos", test))]
+fn darwin_limit_from_remaining(phys_footprint: u64, remaining: i64) -> Option<u64> {
+    // XNU reports zero remaining bytes when no memory limit is set.
+    u64::try_from(remaining)
+        .ok()
+        .filter(|&rem| rem > 0)
+        .map(|rem| phys_footprint.saturating_add(rem))
+}
+
+#[cfg(any(target_os = "ios", target_os = "macos", target_os = "watchos"))]
 fn darwin_process_memory_limit_bytes() -> Option<u64> {
     use std::mem::{offset_of, size_of};
 
@@ -247,17 +259,14 @@ fn darwin_process_memory_limit_bytes() -> Option<u64> {
     // SAFETY: same bounds check and alignment handling as `phys_footprint`.
     let raw_remaining = unsafe { std::ptr::addr_of!(info.limit_bytes_remaining).read_unaligned() };
     let remaining = i64::from_ne_bytes(raw_remaining.to_ne_bytes());
-    let vm_limit = u64::try_from(remaining)
-        .ok()
-        .map(|rem| phys_footprint.saturating_add(rem))
-        .filter(|&bytes| bytes > 0);
+    let vm_limit = darwin_limit_from_remaining(phys_footprint, remaining);
     let available_limit = available_memory_bytes()
         .map(|rem| phys_footprint.saturating_add(rem))
         .filter(|&bytes| bytes > 0);
     tighter_limit(vm_limit, available_limit)
 }
 
-#[cfg(any(target_os = "ios", target_os = "macos"))]
+#[cfg(any(target_os = "ios", target_os = "macos", target_os = "watchos"))]
 fn darwin_resident_memory_bytes() -> Option<u64> {
     use mach2::{
         kern_return::KERN_SUCCESS,
@@ -323,7 +332,7 @@ fn process_cpu_time() -> Option<Duration> {
 }
 
 fn available_memory_bytes() -> Option<u64> {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "watchos"))]
     {
         unsafe extern "C" {
             fn os_proc_available_memory() -> usize;
@@ -336,7 +345,7 @@ fn available_memory_bytes() -> Option<u64> {
         let available = unsafe { os_proc_available_memory() };
         (available > 0).then_some(available as u64)
     }
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "watchos")))]
     {
         None
     }

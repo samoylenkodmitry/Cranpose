@@ -121,7 +121,7 @@ impl DeviceInfo for DefaultDeviceInfo {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "android", test))]
 fn tighter_limit(first: Option<u64>, second: Option<u64>) -> Option<u64> {
     match (first, second) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -133,19 +133,171 @@ fn tighter_limit(first: Option<u64>, second: Option<u64>) -> Option<u64> {
 #[cfg(any(target_os = "linux", target_os = "android", test))]
 const UNLIMITED_CGROUP_SENTINEL: u64 = 1 << 60;
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn cgroup_memory_limit_bytes() -> Option<u64> {
-    for path in [
-        "/sys/fs/cgroup/memory.max",
-        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
-    ] {
-        if let Ok(text) = std::fs::read_to_string(path)
-            && let Some(limit) = parse_cgroup_memory_limit(&text)
-        {
-            return Some(limit);
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+struct CgroupMount {
+    root: String,
+    point: std::path::PathBuf,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+struct CgroupMounts {
+    v2: CgroupMount,
+    v1_memory: CgroupMount,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+impl Default for CgroupMounts {
+    fn default() -> Self {
+        Self {
+            v2: CgroupMount {
+                root: "/".to_owned(),
+                point: std::path::PathBuf::from("/sys/fs/cgroup"),
+            },
+            v1_memory: CgroupMount {
+                root: "/".to_owned(),
+                point: std::path::PathBuf::from("/sys/fs/cgroup/memory"),
+            },
         }
     }
-    None
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn cgroup_memory_limit_bytes() -> Option<u64> {
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo")
+        .map(|text| cgroup_mounts_from_mountinfo(&text))
+        .unwrap_or_default();
+    match std::fs::read_to_string("/proc/self/cgroup") {
+        Ok(text) => cgroup_memory_limit_in(&text, &mounts),
+        Err(_) => cgroup_memory_limit_in("", &mounts),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn cgroup_mounts_from_mountinfo(mountinfo: &str) -> CgroupMounts {
+    let mut mounts = CgroupMounts::default();
+    let mut found_v2 = false;
+    let mut found_v1 = false;
+    for line in mountinfo.lines() {
+        let Some((head, tail)) = line.split_once(" - ") else {
+            continue;
+        };
+        let mut head_fields = head.split(' ');
+        let Some(root) = head_fields.nth(3) else {
+            continue;
+        };
+        let Some(point) = head_fields.next() else {
+            continue;
+        };
+        let mut tail_fields = tail.split(' ');
+        let Some(fs_type) = tail_fields.next() else {
+            continue;
+        };
+        let Some(super_options) = tail_fields.nth(1) else {
+            continue;
+        };
+        if fs_type == "cgroup2" && !found_v2 {
+            mounts.v2 = CgroupMount {
+                root: unescape_mount_field(root),
+                point: std::path::PathBuf::from(unescape_mount_field(point)),
+            };
+            found_v2 = true;
+        } else if fs_type == "cgroup"
+            && !found_v1
+            && super_options.split(',').any(|opt| opt == "memory")
+        {
+            mounts.v1_memory = CgroupMount {
+                root: unescape_mount_field(root),
+                point: std::path::PathBuf::from(unescape_mount_field(point)),
+            };
+            found_v1 = true;
+        }
+    }
+    mounts
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn unescape_mount_field(raw: &str) -> String {
+    raw.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn cgroup_memory_limit_in(proc_cgroup: &str, mounts: &CgroupMounts) -> Option<u64> {
+    let mut tightest = None;
+    let mut matched = false;
+    for line in proc_cgroup.lines() {
+        let mut parts = line.splitn(3, ':');
+        let (Some(hierarchy), Some(controllers), Some(cgroup_path)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let target = if hierarchy == "0" && controllers.is_empty() {
+            Some((&mounts.v2, "memory.max"))
+        } else if controllers.split(',').any(|name| name == "memory") {
+            Some((&mounts.v1_memory, "memory.limit_in_bytes"))
+        } else {
+            None
+        };
+        if let Some((mount, limit_file)) = target {
+            matched = true;
+            tightest = tighter_limit(
+                tightest,
+                cgroup_hierarchy_limit(mount, cgroup_path, limit_file),
+            );
+        }
+    }
+    if matched {
+        return tightest;
+    }
+    tighter_limit(
+        cgroup_hierarchy_limit(&mounts.v2, "/", "memory.max"),
+        cgroup_hierarchy_limit(&mounts.v1_memory, "/", "memory.limit_in_bytes"),
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn cgroup_hierarchy_limit(mount: &CgroupMount, cgroup_path: &str, limit_file: &str) -> Option<u64> {
+    use std::path::{Component, Path};
+
+    let relative = strip_mount_root(cgroup_path, &mount.root);
+    let mut segments = Vec::new();
+    for component in Path::new(relative).components() {
+        match component {
+            Component::Normal(segment) => segments.push(segment),
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir | Component::Prefix(_) => return None,
+        }
+    }
+    let mut dir = mount.point.clone();
+    dir.extend(segments.iter().copied());
+    let mut tightest = None;
+    for _ in 0..=segments.len() {
+        dir.push(limit_file);
+        if let Ok(text) = std::fs::read_to_string(&dir) {
+            tightest = tighter_limit(tightest, parse_cgroup_memory_limit(&text));
+        }
+        dir.pop();
+        dir.pop();
+    }
+    tightest
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn strip_mount_root<'a>(cgroup_path: &'a str, mount_root: &str) -> &'a str {
+    let trimmed = mount_root.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return cgroup_path;
+    }
+    if cgroup_path == trimmed {
+        return "/";
+    }
+    cgroup_path
+        .strip_prefix(trimmed)
+        .filter(|rest| rest.starts_with('/'))
+        .unwrap_or(cgroup_path)
 }
 
 #[cfg(any(target_os = "linux", target_os = "android", test))]

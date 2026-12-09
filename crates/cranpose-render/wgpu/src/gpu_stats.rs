@@ -191,7 +191,8 @@ pub struct FrameStatsSnapshot {
     pub offscreen_total_bytes: u64,
     /// Bytes of the textures the frame used for one frame only.
     pub transient_texture_bytes: u64,
-    /// Bytes of the textures kept between frames: the offscreen pool and the layer cache.
+    /// Bytes of the textures kept between frames across the offscreen pool,
+    /// the layer cache and blurred shadow surfaces.
     pub retained_texture_bytes: u64,
     /// Bytes the frame uploaded to the GPU.
     pub upload_bytes: u64,
@@ -364,6 +365,8 @@ pub struct FrameStatsSnapshot {
     /// frame, so that a text drops its earlier surface once its shadow
     /// changes. They are the texts whose blurred shadows the frame drew.
     pub shadow_surface_owners: u32,
+    /// Bytes of cached blurred shadow surfaces and idle shadow spares at the end of the frame.
+    pub shadow_surface_bytes: u64,
     /// Image textures cached at the end of the frame.
     pub image_cache_size: u32,
     /// The largest isolated layers of the frame by pixel area, largest first, in the first

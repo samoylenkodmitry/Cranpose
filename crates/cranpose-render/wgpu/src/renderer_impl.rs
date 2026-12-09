@@ -55,7 +55,8 @@ impl WgpuRenderer {
         }
         match &mut self.backend {
             PresentBackend::Sync(sync) => {
-                sync.renderer.remove_nodes(&self.frontend.unmounted_nodes);
+                sync.renderer
+                    .remove_nodes(&self.frontend.unmounted_nodes, &mut sync.submit.executor);
                 self.frontend.unmounted_nodes.clear();
             }
             #[cfg(not(target_arch = "wasm32"))]

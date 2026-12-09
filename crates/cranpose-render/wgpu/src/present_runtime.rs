@@ -306,7 +306,8 @@ impl PresentState {
                 true
             }
             PresentControl::RemoveNodes(nodes) => {
-                self.gpu_renderer.remove_nodes(&nodes);
+                self.gpu_renderer
+                    .remove_nodes(&nodes, &mut self.submit.executor);
                 true
             }
             other => self.handle_surface_control(other),

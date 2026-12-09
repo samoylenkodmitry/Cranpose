@@ -34,6 +34,7 @@ pub(crate) fn register() {
     REGISTERED.call_once(|| {
         crate::apple::mobile::init_logging();
         set_platform_device_info(Rc::new(WatchDeviceInfo));
+        crate::process_info::install();
         set_host_controller(Arc::new(WatchHost));
         set_platform_haptics(Arc::new(WatchHaptics));
         crate::apple::microphone::register();

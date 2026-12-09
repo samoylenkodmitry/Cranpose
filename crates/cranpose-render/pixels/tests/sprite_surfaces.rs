@@ -52,3 +52,70 @@ fn a_turned_draw_group_reaches_the_sprite_compositor_as_a_texture() {
         "the turned bar no longer lies across, got {across:?}"
     );
 }
+
+#[test]
+fn texture_budget_evicts_unused_textures_without_waiting_retention_window() {
+    let app_context = cranpose_ui::AppContext::new();
+    let first = SharedRenderCase::DrawScopeGroups
+        .fixtures()
+        .pop()
+        .expect("the draw groups case has a fixture");
+    let second = SharedRenderCase::FilledPath
+        .fixtures()
+        .pop()
+        .expect("the filled path case has a fixture");
+
+    let mut renderer = PixelsRenderer::new();
+    let mut frame = SpriteFrame::default();
+    *renderer.scene_mut() = first.scene;
+    app_context.enter(|| {
+        renderer.compose_sprites(&mut frame, first.width, first.height, 1.0);
+    });
+    let first_bytes = frame.texture_bytes();
+    let first_id = frame
+        .uploads()
+        .first()
+        .expect("first fixture uploads a texture")
+        .id;
+    assert!(first_bytes > 0, "first fixture retains texture bytes");
+
+    frame.set_texture_budget_bytes(first_bytes);
+    assert_eq!(
+        frame.texture_bytes(),
+        first_bytes,
+        "textures drawn in the current frame stay live under a tight budget"
+    );
+
+    *renderer.scene_mut() = second.scene;
+    app_context.enter(|| {
+        renderer.compose_sprites(&mut frame, second.width, second.height, 1.0);
+    });
+    let second_id = frame
+        .uploads()
+        .first()
+        .expect("second fixture uploads a distinct texture")
+        .id;
+    assert!(
+        frame.releases().contains(&first_id),
+        "exceeding the sprite texture budget releases prior texture {first_id} immediately"
+    );
+    assert!(
+        !frame.releases().contains(&second_id),
+        "current-frame texture {second_id} stays live"
+    );
+
+    frame.set_texture_budget_bytes(0);
+    *renderer.scene_mut() = cranpose_render_pixels::Scene::new();
+    app_context.enter(|| {
+        renderer.compose_sprites(&mut frame, second.width, second.height, 1.0);
+    });
+    assert!(
+        frame.releases().contains(&second_id),
+        "zero budget releases texture {second_id} on the next frame instead of holding it 60 frames"
+    );
+    assert_eq!(
+        frame.texture_bytes(),
+        0,
+        "retained sprite texture bytes drop to zero after evicting unused entries"
+    );
+}

@@ -403,14 +403,10 @@ impl LayerCache {
                 })
                 .map(|(key, _)| *key),
         );
-        let removed_any = !stale.is_empty();
         for key in stale.drain(..) {
             self.commit_remove(&key);
         }
         self.evict_scratch = stale;
-        if removed_any {
-            self.retired.clear();
-        }
     }
 
     fn pop_lru_entry(&mut self) -> Option<(LayerRasterCacheKey, Entry)> {

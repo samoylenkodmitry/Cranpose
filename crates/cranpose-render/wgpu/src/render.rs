@@ -543,7 +543,7 @@ pub(crate) struct GpuRenderer {
     pub(crate) window_fill: Option<(wgpu::Color, Rc<OffscreenTarget>)>,
     pub(crate) gates: admission_gate::AdmissionGates,
     transparent_sources: transparent_sources::TransparentSources,
-    shadow_surfaces: shadow_cache::ShadowSurfaces,
+    pub(crate) shadow_surfaces: ShadowSurfaces,
     pub(crate) frame_stats: gpu_stats::FrameStats,
     history: FrameHistory,
     // Whether the pipeline cache file holds the last launch's first screen.
@@ -782,7 +782,7 @@ impl GpuRenderer {
             window_fill: None,
             gates: admission_gate::AdmissionGates::default(),
             transparent_sources: transparent_sources::TransparentSources::default(),
-            shadow_surfaces: shadow_cache::ShadowSurfaces::new(),
+            shadow_surfaces: ShadowSurfaces::new(),
             frame_stats: gpu_stats::FrameStats::default(),
             history: FrameHistory::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1217,9 +1217,8 @@ impl GpuRenderer {
 
     // Notes the sizes of the caches and pools the frame left.
     pub(super) fn record_pool_sizes(&self, executor: &WgpuFrameGraphExecutor) {
-        self.frame_stats
-            .layer_cache_size
-            .set(self.layer_cache.len() as u32);
+        let stats = &self.frame_stats;
+        stats.layer_cache_size.set(self.layer_cache.len() as u32);
         self.frame_stats
             .layer_cache_bytes
             .set(self.layer_cache.bytes());
@@ -1240,6 +1239,7 @@ impl GpuRenderer {
                         .saturating_mul(COMPOSITION_BYTES_PER_PIXEL)
                 })),
         );
+        self.shadow_surfaces.record_bytes(&self.frame_stats);
         self.text.record_cache_sizes(&self.frame_stats);
         self.frame_stats
             .image_cache_size
@@ -2146,7 +2146,7 @@ pub(crate) use frame_uploads::FrameGraphSubmit;
 pub(crate) use frame_uploads::{DrawParts, FrameUploads};
 mod blurred_shadow;
 mod shadow_cache;
-pub(crate) use shadow_cache::{shadow_composite_mask, shadow_draw_bounds};
+pub(crate) use shadow_cache::{ShadowSurfaces, shadow_composite_mask, shadow_draw_bounds};
 mod shape_pipeline;
 use glyph_atlas::{
     GlyphAtlasEntry, GlyphAtlasSlotKey, GlyphSamplers, RunAtlasEntries, TEXT_GLYPH_ATLAS_MIN_SIZE,

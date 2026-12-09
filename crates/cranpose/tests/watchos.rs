@@ -588,3 +588,64 @@ fn video_capabilities_report_unavailable_on_watchos_and_pixels_renderer() {
     app.set_active(true);
     assert!(app.tick(1));
 }
+
+#[test]
+fn sprite_cache_honors_device_process_memory_limit() {
+    struct TinyLimit;
+    impl DeviceInfo for TinyLimit {
+        fn total_memory_bytes(&self) -> Option<u64> {
+            Some(8)
+        }
+    }
+
+    clear_platform_device_info();
+    set_platform_device_info(Rc::new(TinyLimit));
+    let show: Rc<std::cell::RefCell<Option<MutableState<bool>>>> =
+        Rc::new(std::cell::RefCell::new(None));
+    let show_slot = Rc::clone(&show);
+    let mut app = Application::new(120, 80, 1.0, move || {
+        let visible = remember(|| mutableStateOf(true)).with(|state| *state);
+        *show_slot.borrow_mut() = Some(visible);
+        if visible.get() {
+            Box(
+                Modifier::empty()
+                    .size_points(40.0, 20.0)
+                    .graphics_layer(|| GraphicsLayer {
+                        rotation_z: 25.0,
+                        ..GraphicsLayer::default()
+                    })
+                    .background(Color(0.9, 0.3, 0.2, 1.0)),
+                BoxSpec::default(),
+                || {},
+            );
+        }
+    })
+    .expect("valid surface");
+    app.set_active(true);
+    assert!(app.tick(1), "initial watchos frame ticks");
+    let first_id = app
+        .sprites()
+        .uploads()
+        .first()
+        .expect("rotated box uploads a sprite texture")
+        .id;
+    assert!(
+        app.last_sprites().texture_bytes() > 0,
+        "initial watchos frame reports retained texture bytes"
+    );
+
+    show.borrow().expect("visible state recorded").set(false);
+    assert!(app.tick(16_666_667), "hidden watchos frame ticks");
+    let after = app.sprites();
+    let released = after.releases().contains(&first_id);
+    let remaining_bytes = after.texture_bytes();
+    clear_platform_device_info();
+    assert!(
+        released,
+        "tight process memory limit releases unused watchos sprite texture {first_id} immediately"
+    );
+    assert_eq!(
+        remaining_bytes, 0,
+        "retained watchos sprite texture bytes drop to zero under a 1-byte budget"
+    );
+}

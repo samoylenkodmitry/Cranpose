@@ -45,6 +45,7 @@ struct StagedShadow {
     key: ShadowSurfaceCacheKey,
     target: Rc<OffscreenTarget>,
     owner: Option<ShadowOwner>,
+    shared: bool,
     pixels: RetainedPixels,
 }
 
@@ -481,6 +482,7 @@ impl FrameCacheTxn {
             key,
             target,
             owner,
+            shared: false,
             pixels,
         });
     }
@@ -489,12 +491,17 @@ impl FrameCacheTxn {
     pub(super) fn staged_shadow(
         &mut self,
         key: &ShadowSurfaceCacheKey,
+        owner: Option<ShadowOwner>,
     ) -> Option<(Rc<OffscreenTarget>, RetainedPixels)> {
         if self.staged.shadow_writes.is_empty() {
             return None;
         }
-        for staged in self.staged.shadow_writes.iter().rev() {
+        let reader_node = owner.map(super::shadow_cache::owner_node);
+        for staged in self.staged.shadow_writes.iter_mut().rev() {
             if &staged.key == key {
+                if staged.owner.map(super::shadow_cache::owner_node) != reader_node {
+                    staged.shared = true;
+                }
                 if staged.pixels.is_interim() {
                     self.staged.interim_reads += 1;
                 }
@@ -624,7 +631,7 @@ impl GpuRenderer {
         key: &ShadowSurfaceCacheKey,
         owner: Option<ShadowOwner>,
     ) -> Option<(Rc<OffscreenTarget>, RetainedPixels)> {
-        if let Some(staged) = self.frame_txn.staged_shadow(key) {
+        if let Some(staged) = self.frame_txn.staged_shadow(key, owner) {
             return Some(staged);
         }
         self.shadow_surfaces.get(key, owner)
@@ -869,10 +876,14 @@ impl GpuRenderer {
         self.shadow_surfaces
             .release_old_spares(&mut self.deferred_offscreen_releases);
         for staged in txn.shadow_writes.drain(..) {
+            let sole_owner = (!staged.shared)
+                .then(|| staged.owner.map(super::shadow_cache::owner_node))
+                .flatten();
             self.shadow_surfaces.commit_insert(
                 staged.key,
                 staged.target,
                 staged.owner,
+                sole_owner,
                 staged.pixels,
             );
         }

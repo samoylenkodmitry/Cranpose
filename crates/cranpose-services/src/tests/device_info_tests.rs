@@ -151,3 +151,79 @@ fn cgroup_memory_limit_parser_ignores_unlimited_sentinels() {
         "finite cgroup byte limit parses verbatim"
     );
 }
+
+#[test]
+fn nested_cgroup_v2_and_v1_resolve_tightest_ancestor() {
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            drop(std::fs::remove_dir_all(&self.0));
+        }
+    }
+
+    let unique = format!(
+        "cranpose-cgroup-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos())
+    );
+    let root = TempDir(std::env::temp_dir().join(unique));
+    let v2 = root.0.join("v2 root");
+    let v2_parent = v2.join("user.slice");
+    let v2_child = v2_parent.join("app.scope");
+    let v1 = root.0.join("v1mem");
+    let v1_child = v1.join("batch").join("job");
+    std::fs::create_dir_all(&v2_child).expect("create fake cgroup v2 hierarchy");
+    std::fs::create_dir_all(&v1_child).expect("create fake cgroup v1 hierarchy");
+
+    std::fs::write(v2.join("memory.max"), "536870912\n").expect("write v2 root limit");
+    std::fs::write(v2_parent.join("memory.max"), "134217728\n").expect("write v2 parent limit");
+    std::fs::write(v2_child.join("memory.max"), "max\n").expect("write v2 child max");
+    std::fs::write(v1.join("memory.limit_in_bytes"), "536870912\n").expect("write v1 root limit");
+    std::fs::write(v1_child.join("memory.limit_in_bytes"), "94371840\n")
+        .expect("write v1 child limit");
+
+    let escaped_v2 = v2.to_string_lossy().replace(' ', "\\040");
+    let escaped_v1 = v1.to_string_lossy().replace(' ', "\\040");
+    let mountinfo = format!(
+        "29 24 0:26 /container {escaped_v2} rw,nosuid - cgroup2 cgroup2 rw\n\
+         30 24 0:27 / {escaped_v1} rw,nosuid - cgroup cgroup rw,memory\n"
+    );
+    let mounts = cgroup_mounts_from_mountinfo(&mountinfo);
+
+    assert_eq!(
+        cgroup_memory_limit_in("0::/container/user.slice/app.scope\n", &mounts),
+        Some(134_217_728),
+        "unlimited child cgroup must inherit the tighter parent ancestor limit"
+    );
+
+    std::fs::write(v2_child.join("memory.max"), "67108864\n").expect("write v2 child limit");
+    assert_eq!(
+        cgroup_memory_limit_in("0::/container/user.slice/app.scope\n", &mounts),
+        Some(67_108_864),
+        "tighter child cgroup v2 limit overrides ancestor limit"
+    );
+
+    assert_eq!(
+        cgroup_memory_limit_in("4:cpu,memory:/batch/job\n", &mounts),
+        Some(94_371_840),
+        "cgroup v1 memory hierarchy resolves the process child limit"
+    );
+
+    std::fs::write(v2_child.join("memory.max"), "max\n").expect("reset v2 child to max");
+    assert_eq!(
+        cgroup_memory_limit_in(
+            "4:memory:/batch/job\n0::/container/user.slice/app.scope\n",
+            &mounts
+        ),
+        Some(94_371_840),
+        "hybrid hierarchy selects the tightest limit across v1 and v2"
+    );
+
+    assert_eq!(
+        cgroup_memory_limit_in("0::/../../outside\n", &mounts),
+        None,
+        "parent-directory traversal segments must be rejected"
+    );
+}

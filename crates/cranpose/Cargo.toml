@@ -585,14 +585,13 @@ wgpu = { workspace = true, optional = true, features = [
     "dx12",
 ] }
 
-# Both Apple targets, which share a kernel and therefore share these.
-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-# Raw Mach task-info bindings, used by `process_info.rs` to read this
-# process's resident memory: Darwin has no `/proc` for a process to read its
-# own footprint from, so the Linux/Android path's `/proc/self/statm` has no
-# Apple equivalent short of the same kernel call every Instruments memory
-# gauge uses.
+# Apple targets share the Darwin kernel and Mach task info bindings.
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "watchos"))'.dependencies]
+# Raw Mach task-info bindings used by `process_info.rs` for resident memory
+# and process memory limits because Darwin has no `/proc`.
 mach2 = "0.8.0"
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 # The decoded pictures that `PlayerSurface` draws (`apple::nv12_converter`): the IOSurface
 # of a picture's planes becomes Metal textures that wgpu samples. The versions wgpu-hal
 # already resolves.
