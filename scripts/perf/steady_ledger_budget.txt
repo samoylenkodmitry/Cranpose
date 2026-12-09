@@ -74,6 +74,10 @@
 # the fork's command buffer submission (forks/README.md) on mains ff7c05056
 # and 1e68915ef: the higher of the two runs; spreads as before. The dashboard
 # realloc row moves to the low end of the range above, 0.30.
+# The blurs-present rows come from three runs of that row on samarch-1 on
+# main 71a26ea03 with BlurBatchScratch holding the destination and scratch
+# packers across frames. Their spreads follow the GPU's completion of
+# earlier frames.
 # The shadows-present rows come from three runs of that row at the head of
 # the #2914 review fixes on main 52171fa26. Their spreads follow the GPU's
 # completion of earlier frames.
@@ -135,6 +139,11 @@ layers           realloc                      0.27       0.00
 layers           live                         0.00       0.00
 layers           copied                      48765        216
 layers           realloc_bytes                1223          0
+blurs-present    malloc                   189.93      16.95
+blurs-present    realloc                   50.92       0.20
+blurs-present    live                      11.32      23.30
+blurs-present    copied                   332398        488
+blurs-present    realloc_bytes             32106         30
 shadows-present  malloc                    2171.43      12.43
 shadows-present  realloc                     88.23       1.10
 shadows-present  live                        42.97      42.97

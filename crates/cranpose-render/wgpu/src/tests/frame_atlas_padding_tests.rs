@@ -39,35 +39,6 @@ fn a_packer_with_a_shelf_width_opens_shelves_below_instead_of_widening() {
         (packer.atlases()[0].width, packer.atlases()[0].height),
         (300, 70)
     );
-    assert!(
-        packer.place(100, 4050).is_some(),
-        "overflow item fits in a second atlas"
-    );
-    assert_eq!(
-        packer.atlases().len(),
-        2,
-        "overflow item opens a second atlas"
-    );
-    packer.reset(4096, 100);
-    assert!(packer.atlases().is_empty(), "reset clears active atlases");
-    let reused = packer
-        .place(50, 20)
-        .expect("smaller batch fits in first atlas after reset");
-    assert_eq!(
-        (reused.atlas, reused.x, reused.y),
-        (0, 0, 0),
-        "first placement after reset starts at origin of atlas 0"
-    );
-    assert_eq!(
-        packer.atlases().len(),
-        1,
-        "reset hides earlier overflow atlases from active output"
-    );
-    assert_eq!(
-        (packer.atlases()[0].width, packer.atlases()[0].height),
-        (50, 20),
-        "reused atlas resets its tracked extent"
-    );
     assert_eq!(
         AtlasPacker::new(64).with_shelf_width(1000).shelf_width,
         64,

@@ -87,6 +87,9 @@ pub struct LaunchTracker {
     pub peak_passes: u32,
     pub resting_passes: u32,
     pub settled_frame: Option<usize>,
+    pub post_settled_frames: u64,
+    pub post_settled_layer_cache_hits: u64,
+    pub last_frame_layer_cache_hits: u32,
     pub total_layer_cache_misses: u64,
     pub total_layer_cache_hits: u64,
     pub pipelines_created: u64,
@@ -123,6 +126,9 @@ impl LaunchTracker {
             peak_passes: 0,
             resting_passes: 0,
             settled_frame: None,
+            post_settled_frames: 0,
+            post_settled_layer_cache_hits: 0,
+            last_frame_layer_cache_hits: 0,
             total_layer_cache_misses: 0,
             total_layer_cache_hits: 0,
             pipelines_created: 0,
@@ -190,6 +196,13 @@ impl LaunchTracker {
             }
         }
         if outcome == StepOutcome::Presented {
+            if self.settled_frame.is_some() {
+                self.post_settled_frames = self.post_settled_frames.saturating_add(1);
+                self.post_settled_layer_cache_hits = self
+                    .post_settled_layer_cache_hits
+                    .saturating_add(u64::from(sample.layer_cache_hits));
+            }
+            self.last_frame_layer_cache_hits = sample.layer_cache_hits;
             self.peak_passes = self.peak_passes.max(sample.pass_count);
             self.total_layer_cache_misses = self
                 .total_layer_cache_misses
@@ -212,6 +225,8 @@ impl LaunchTracker {
     pub fn clear_settled_candidate(&mut self) {
         self.settled_frame = None;
         self.launch_duration_ms = None;
+        self.post_settled_frames = 0;
+        self.post_settled_layer_cache_hits = 0;
     }
 
     pub fn finish(
@@ -256,6 +271,9 @@ impl LaunchTracker {
             peak_passes: self.peak_passes,
             resting_passes: self.resting_passes,
             settled_frame: self.settled_frame.unwrap_or(0),
+            post_settled_frames: self.post_settled_frames,
+            post_settled_layer_cache_hits: self.post_settled_layer_cache_hits,
+            last_frame_layer_cache_hits: self.last_frame_layer_cache_hits,
             total_layer_cache_misses: self.total_layer_cache_misses,
             total_layer_cache_hits: self.total_layer_cache_hits,
             pipelines_created: self.pipelines_created,
@@ -284,6 +302,9 @@ pub struct LaunchReport {
     pub peak_passes: u32,
     pub resting_passes: u32,
     pub settled_frame: usize,
+    pub post_settled_frames: u64,
+    pub post_settled_layer_cache_hits: u64,
+    pub last_frame_layer_cache_hits: u32,
     pub total_layer_cache_misses: u64,
     pub total_layer_cache_hits: u64,
     pub pipelines_created: u64,
@@ -336,11 +357,15 @@ impl LaunchReport {
         write!(
             out,
             ",\"frame0_passes\":{},\"peak_passes\":{},\"resting_passes\":{},\"settled_frame\":{},\
+             \"post_settled_frames\":{},\"post_settled_layer_cache_hits\":{},\"last_frame_layer_cache_hits\":{},\
              \"total_layer_cache_misses\":{},\"total_layer_cache_hits\":{},\"pipelines_created\":{}",
             self.frame0_passes,
             self.peak_passes,
             self.resting_passes,
             self.settled_frame,
+            self.post_settled_frames,
+            self.post_settled_layer_cache_hits,
+            self.last_frame_layer_cache_hits,
             self.total_layer_cache_misses,
             self.total_layer_cache_hits,
             self.pipelines_created,

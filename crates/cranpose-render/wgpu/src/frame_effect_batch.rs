@@ -11,8 +11,9 @@ use cranpose_ui_graphics::{MAX_SUBSTRATES, Rect, RenderEffect, RenderHash, Runti
 use super::{
     AtlasPacker, AtlasPlacement, BatchedEffect, ChildFrame, CompositeSlot, CompositeSource,
     DeviceRect, FrameExecutor, ResolvedComposite, ResolvedCompositeKind, SurfaceRender,
-    flat_children::batched_foreground_effect, grid_rounded_mask, layer_pixel_rect, pack_sizes,
-    projected_child_composite, square_width,
+    flat_children::batched_foreground_effect,
+    grid_rounded_mask, layer_pixel_rect, pack_sizes_into, projected_child_composite, square_width,
+    surface_sources::{BlurBatchScratch, BlurEmitScratch, StorageBucket},
 };
 use crate::{
     collect::ChildLayer,
@@ -21,7 +22,7 @@ use crate::{
         AtlasBlurOutput, AtlasSideWork, BlurRegion, BlurSpec, CompositeSampleMode, QuadPlacement,
         ShaderCompositeBatchItem, blur_scratch_size,
     },
-    frame_graph::{FrameCommandRecorder, TextureRegionCopy, UploadMode, copy_compatible},
+    frame_graph::{FrameCommandRecorder, TextureRegionCopy, copy_compatible},
     layer_cache::Retained,
     offscreen::OffscreenTarget,
     pending_pipelines::RetainedPixels,
@@ -53,15 +54,15 @@ pub(super) enum EffectAtlasStorage {
 
 pub(super) struct BlurWorkItem {
     pub(super) work_index: usize,
-    blur: BlurSpec,
+    pub(super) blur: BlurSpec,
     pub(super) source_region: (u32, u32, u32, u32),
     surface_size: (u32, u32),
-    scratch_size: (u32, u32),
+    pub(super) scratch_size: (u32, u32),
     tail_shader: Option<Arc<RuntimeShader>>,
     cache_key: Option<(NodeId, LayerRasterCacheKey)>,
 }
 
-struct ShaderWorkItem {
+pub(super) struct ShaderWorkItem {
     work_index: usize,
     shader: Arc<RuntimeShader>,
     source: Rc<OffscreenTarget>,
@@ -87,52 +88,13 @@ struct PureBlurAtlasCtx<'a> {
     source_atlas: &'a Rc<OffscreenTarget>,
     group: &'a [BlurWorkItem],
     dest_atlas: &'a Rc<OffscreenTarget>,
+    dest_output: AtlasBlurOutput<'a>,
     storage: EffectAtlasStorage,
 }
 
 type EffectCacheKey = (NodeId, LayerRasterCacheKey);
-type AdmittedEffect = (usize, Option<EffectCacheKey>);
-type PackedEffectSlot = (usize, Option<EffectCacheKey>, AtlasPlacement);
-
-fn split_effect_storage(
-    admitted: Vec<AdmittedEffect>,
-    copy_free: UploadMode,
-) -> [(Vec<AdmittedEffect>, EffectAtlasStorage); 2] {
-    if copy_free == UploadMode::Mapped {
-        let mut kept = Vec::new();
-        let mut transient = Vec::new();
-        for item in admitted {
-            if item.1.is_some() {
-                kept.push(item);
-            } else {
-                transient.push(item);
-            }
-        }
-        [
-            (kept, EffectAtlasStorage::KeptInPlace),
-            (transient, EffectAtlasStorage::Transient),
-        ]
-    } else {
-        [
-            (Vec::new(), EffectAtlasStorage::KeptInPlace),
-            (admitted, EffectAtlasStorage::Transient),
-        ]
-    }
-}
-
-fn atlas_effect_members(
-    members_in: &[(usize, Option<EffectCacheKey>)],
-    slots: &[Option<AtlasPlacement>],
-    atlas_idx: usize,
-) -> Vec<PackedEffectSlot> {
-    let mut members = Vec::new();
-    for (&(i, cache), &slot) in members_in.iter().zip(slots) {
-        if let Some(slot) = slot.filter(|s| s.atlas == atlas_idx) {
-            members.push((i, cache, slot));
-        }
-    }
-    members
-}
+pub(super) type AdmittedEffect = (usize, Option<EffectCacheKey>);
+pub(super) type PackedEffectSlot = (usize, Option<EffectCacheKey>, AtlasPlacement);
 
 #[derive(Clone, Copy)]
 pub(super) struct ShaderAtlasSlot<'a> {
@@ -205,7 +167,6 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             std::iter::repeat_with(|| None).take(work.len()).collect();
         let mut scratch = std::mem::take(&mut self.renderer.pass_scratch.blur_batch);
         scratch.clear();
-        let mut shaders: Vec<ShaderWorkItem> = Vec::new();
         for (work_index, item) in work.iter().enumerate() {
             if let Some(effect) = item.child.effect.as_ref()
                 && let Some(outcome) = self.classify_effect_item(
@@ -213,18 +174,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     item,
                     effect,
                     &mut scratch.blurs,
-                    &mut shaders,
+                    &mut scratch.shaders,
                 )
             {
                 outcomes[work_index] = Some(outcome);
             }
         }
-        let blur_result =
-            self.run_foreground_blur_batches(&work, &mut scratch, &mut shaders, &mut outcomes);
+        let result = self
+            .run_foreground_blur_batches(&work, &mut scratch, &mut outcomes)
+            .and_then(|()| self.run_foreground_shader_batches(&work, &mut scratch, &mut outcomes));
         scratch.clear();
         self.renderer.pass_scratch.blur_batch = scratch;
-        blur_result?;
-        self.run_foreground_shader_batches(&work, &shaders, &mut outcomes)?;
+        result?;
 
         Ok(work
             .into_iter()
@@ -403,8 +364,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn run_foreground_blur_batches(
         &mut self,
         work: &[EffectWork<'_>],
-        scratch: &mut super::surface_sources::BlurBatchScratch,
-        shaders: &mut Vec<ShaderWorkItem>,
+        scratch: &mut BlurBatchScratch,
         outcomes: &mut [Option<EffectOutcome>],
     ) -> Result<(), String> {
         let single_whole =
@@ -414,7 +374,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
         while let Some((source_atlas, needs_region)) = scratch.next_source_group(work) {
             if scratch.group.len() >= 2 || needs_region {
-                self.encode_blur_source_group(work, &source_atlas, scratch, shaders, outcomes)?;
+                self.encode_blur_source_group(work, &source_atlas, scratch, outcomes)?;
             } else if !scratch.blurs.is_empty() || !scratch.singletons.is_empty() {
                 scratch.singletons.extend(scratch.group.drain(..).map(Some));
             }
@@ -436,7 +396,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         );
         for atlas_index in 0..scratch.packing.atlases.len() {
             let atlas = scratch.take_packed_group(atlas_index);
-            self.encode_blur_source_group(work, &atlas, scratch, shaders, outcomes)?;
+            self.encode_blur_source_group(work, &atlas, scratch, outcomes)?;
         }
         Ok(())
     }
@@ -445,8 +405,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         &mut self,
         work: &[EffectWork<'_>],
         source_atlas: &Rc<OffscreenTarget>,
-        scratch: &mut super::surface_sources::BlurBatchScratch,
-        shaders: &mut Vec<ShaderWorkItem>,
+        scratch: &mut BlurBatchScratch,
         outcomes: &mut [Option<EffectOutcome>],
     ) -> Result<(), String> {
         scratch.pure_blurs.clear();
@@ -459,23 +418,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
         }
         if !scratch.pure_blurs.is_empty() {
-            self.encode_pure_blur_group(
-                work,
-                source_atlas,
-                &scratch.group,
-                &scratch.pure_blurs,
-                outcomes,
-            )?;
+            self.encode_pure_blur_group(work, source_atlas, scratch, outcomes);
         }
         if !scratch.chain_blurs.is_empty() {
-            self.encode_chain_blur_group(
-                work,
-                source_atlas,
-                &scratch.group,
-                &scratch.chain_blurs,
-                shaders,
-                outcomes,
-            )?;
+            self.encode_chain_blur_group(work, source_atlas, scratch, outcomes);
         }
         Ok(())
     }
@@ -484,23 +430,24 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         &mut self,
         work: &[EffectWork<'_>],
         source_atlas: &Rc<OffscreenTarget>,
-        group: &[BlurWorkItem],
-        indices: &[usize],
+        scratch: &mut BlurBatchScratch,
         outcomes: &mut [Option<EffectOutcome>],
-    ) -> Result<(), String> {
-        let admitted: Vec<(usize, Option<(NodeId, LayerRasterCacheKey)>)> = indices
-            .iter()
-            .map(|&i| {
-                let decision = self.admit_effect_cache(group[i].cache_key, group[i].surface_size);
-                (i, decision)
-            })
-            .collect();
-        for (sub, storage) in split_effect_storage(admitted, self.renderer.copy_free) {
-            if !sub.is_empty() {
-                self.encode_pure_blur_atlas(work, source_atlas, group, &sub, storage, outcomes)?;
+    ) {
+        scratch.admitted.clear();
+        for &i in &scratch.pure_blurs {
+            let item = &scratch.group[i];
+            let decision = self.admit_effect_cache(item.cache_key, item.surface_size);
+            scratch.admitted.push((i, decision));
+        }
+        scratch.split_admitted(self.renderer.copy_free);
+        for (bucket, storage) in [
+            (StorageBucket::Kept, EffectAtlasStorage::KeptInPlace),
+            (StorageBucket::Transient, EffectAtlasStorage::Transient),
+        ] {
+            if !scratch.bucket(bucket).is_empty() {
+                self.encode_pure_blur_atlas(work, source_atlas, scratch, bucket, storage, outcomes);
             }
         }
-        Ok(())
     }
 
     pub(super) fn encode_shader_atlas(
@@ -539,17 +486,17 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     fn encode_pure_blur_scratch_atlas(
         &mut self,
-        ctx: &PureBlurAtlasCtx<'_>,
+        ctx: &mut PureBlurAtlasCtx<'_>,
         members: &[PackedEffectSlot],
         scratch_slots: &[Option<AtlasPlacement>],
-        s_atlas_idx: usize,
-        scratch_size: (u32, u32),
+        atlas_spec: (usize, (u32, u32)),
+        emit: &mut BlurEmitScratch,
         outcomes: &mut [Option<EffectOutcome>],
     ) {
-        let (sw, sh) = scratch_size;
+        let (s_atlas_idx, (sw, sh)) = atlas_spec;
         let scratch = self.acquire_transient("Foreground Blur Scratch", sw, sh);
-        let mut regions = Vec::new();
-        let mut batch_members = Vec::new();
+        emit.regions.clear();
+        emit.pure_members.clear();
         for ((i, cache, dest_slot), scratch_slot) in
             members.iter().copied().zip(scratch_slots.iter().copied())
         {
@@ -557,7 +504,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 continue;
             };
             let item = &ctx.group[i];
-            regions.push(BlurRegion {
+            emit.regions.push(BlurRegion {
                 source: item.source_region,
                 scratch: (s_slot.x, s_slot.y, item.scratch_size.0, item.scratch_size.1),
                 dest: (
@@ -569,12 +516,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 blur: item.blur,
                 read: None,
             });
-            batch_members.push((i, cache, dest_slot));
+            emit.pure_members.push((i, cache, dest_slot));
         }
-        if regions.is_empty() {
+        if emit.regions.is_empty() {
             return;
         }
-        let needs_down = regions
+        let needs_down = emit
+            .regions
             .iter()
             .any(|r| r.scratch.2 < r.source.2 || r.scratch.3 < r.source.3);
         let down = needs_down.then(|| self.acquire_transient("Foreground Blur Downsample", sw, sh));
@@ -587,14 +535,17 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             &scratch,
             result_target,
             AtlasSideWork {
-                blurs: &regions,
+                blurs: &emit.regions,
                 averages: &[],
-                blur_output: AtlasBlurOutput::Clear(ctx.dest_atlas),
+                blur_output: ctx.dest_output,
             },
         );
+        // Keep earlier scratch-atlas slices when a destination atlas spans
+        // more than one scratch pass.
+        ctx.dest_output = AtlasBlurOutput::Keep(ctx.dest_atlas);
         self.recorder.record_passes(passes);
         let pass_pixels = self.retained_pixels_since(mark);
-        for (i, admitted, dest_slot) in batch_members {
+        for &(i, cache, dest_slot) in &emit.pure_members {
             let item = &ctx.group[i];
             let entry = &ctx.work[item.work_index];
             let pixels = entry.surface.pixels.with(&pass_pixels);
@@ -603,120 +554,132 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 slot: dest_slot,
                 size: item.surface_size,
                 storage: ctx.storage,
-                admitted,
+                admitted: cache,
             };
             outcomes[item.work_index] = Some(self.finish_effect_atlas_slot(entry, spec, pixels));
         }
+    }
+
+    fn pack_and_acquire_dest_atlases(
+        &mut self,
+        storage: EffectAtlasStorage,
+        limit: u32,
+        scratch: &mut BlurBatchScratch,
+    ) {
+        let shelf = match storage {
+            EffectAtlasStorage::KeptInPlace => square_width(&scratch.dest_sizes, limit),
+            EffectAtlasStorage::Transient => self
+                .renderer
+                .surface_atlases
+                .shelf_width(&scratch.dest_sizes, limit),
+        };
+        pack_sizes_into(&scratch.dest_sizes, limit, shelf, &mut scratch.dest_pack);
+        self.acquire_effect_atlases_into(
+            &scratch.dest_pack.packer,
+            limit,
+            storage,
+            &mut scratch.dest_atlases,
+        );
     }
 
     fn encode_pure_blur_atlas(
         &mut self,
         work: &[EffectWork<'_>],
         source_atlas: &Rc<OffscreenTarget>,
-        group: &[BlurWorkItem],
-        members_in: &[(usize, Option<(NodeId, LayerRasterCacheKey)>)],
+        scratch: &mut BlurBatchScratch,
+        bucket: StorageBucket,
         storage: EffectAtlasStorage,
         outcomes: &mut [Option<EffectOutcome>],
-    ) -> Result<(), String> {
+    ) {
         let limit = self.renderer.surface_atlases.limit();
-        let dest_sizes: Vec<(u32, u32)> = members_in
-            .iter()
-            .map(|&(i, _)| group[i].surface_size)
-            .collect();
-        let dest_shelf = match storage {
-            EffectAtlasStorage::KeptInPlace => square_width(&dest_sizes, limit),
-            EffectAtlasStorage::Transient => self
-                .renderer
-                .surface_atlases
-                .shelf_width(&dest_sizes, limit),
+        let members_in = match bucket {
+            StorageBucket::Kept => &scratch.kept_admitted,
+            StorageBucket::Transient => &scratch.transient_admitted,
         };
-        let (dest_packer, dest_slots) = pack_sizes(&dest_sizes, limit, dest_shelf);
-        let dest_atlases = self.acquire_effect_atlases(&dest_packer, limit, storage);
-
-        for (atlas_idx, dest_atlas) in dest_atlases.iter().enumerate() {
-            let members = atlas_effect_members(members_in, &dest_slots, atlas_idx);
-            if members.is_empty() {
+        scratch.dest_sizes.clear();
+        scratch.dest_sizes.extend(
+            members_in
+                .iter()
+                .map(|&(i, _)| scratch.group[i].surface_size),
+        );
+        self.pack_and_acquire_dest_atlases(storage, limit, scratch);
+        for atlas_idx in 0..scratch.dest_atlases.len() {
+            scratch.collect_members(bucket, atlas_idx);
+            if scratch.members.is_empty() {
                 continue;
             }
-            let scratch_sizes: Vec<(u32, u32)> = members
-                .iter()
-                .map(|&(i, _, _)| group[i].scratch_size)
-                .collect();
-            let scratch_shelf = square_width(&scratch_sizes, limit);
-            let (scratch_packer, scratch_slots) = pack_sizes(&scratch_sizes, limit, scratch_shelf);
-            let ctx = PureBlurAtlasCtx {
+            scratch.scratch_sizes.clear();
+            scratch.scratch_sizes.extend(
+                scratch
+                    .members
+                    .iter()
+                    .map(|&(i, _, _)| scratch.group[i].scratch_size),
+            );
+            scratch.pack_scratch(limit);
+            let dest_atlas = &scratch.dest_atlases[atlas_idx];
+            let mut ctx = PureBlurAtlasCtx {
                 work,
                 source_atlas,
-                group,
+                group: &scratch.group,
                 dest_atlas,
+                dest_output: AtlasBlurOutput::Clear(dest_atlas),
                 storage,
             };
-            for (s_atlas_idx, s_atlas) in scratch_packer.atlases().iter().enumerate() {
+            for (s_atlas_idx, &extent) in scratch.scratch_extents.iter().enumerate() {
                 self.encode_pure_blur_scratch_atlas(
-                    &ctx,
-                    &members,
-                    &scratch_slots,
-                    s_atlas_idx,
-                    s_atlas.padded_size(limit),
+                    &mut ctx,
+                    &scratch.members,
+                    &scratch.scratch_pack.slots,
+                    (s_atlas_idx, extent),
+                    &mut scratch.emit,
                     outcomes,
                 );
             }
         }
-        Ok(())
+        scratch.dest_atlases.clear();
     }
 
     fn encode_chain_blur_group(
         &mut self,
         work: &[EffectWork<'_>],
         source_atlas: &Rc<OffscreenTarget>,
-        group: &[BlurWorkItem],
-        indices: &[usize],
-        shaders: &mut Vec<ShaderWorkItem>,
+        scratch: &mut BlurBatchScratch,
         outcomes: &mut [Option<EffectOutcome>],
-    ) -> Result<(), String> {
+    ) {
         let limit = self.renderer.surface_atlases.limit();
-        let sizes: Vec<(u32, u32)> = indices.iter().map(|&i| group[i].scratch_size).collect();
-        let (packer, slots) = pack_sizes(&sizes, limit, square_width(&sizes, limit));
-        for (atlas_idx, atlas_spec) in packer.atlases().iter().enumerate() {
-            let (sw, sh) = atlas_spec.padded_size(limit);
-            let scratch = self.acquire_transient("Foreground Chain Blur Scratch", sw, sh);
-            let result = self.acquire_transient("Foreground Chain Blur Result", sw, sh);
-            let mut regions = Vec::new();
-            let mut batch_members = Vec::new();
-            for (&i, slot) in indices.iter().zip(slots.iter().copied()) {
-                let Some(slot) = slot.filter(|s| s.atlas == atlas_idx) else {
-                    continue;
-                };
-                let item = &group[i];
-                let rect = (slot.x, slot.y, item.scratch_size.0, item.scratch_size.1);
-                regions.push(BlurRegion {
-                    source: item.source_region,
-                    scratch: rect,
-                    dest: rect,
-                    blur: item.blur,
-                    read: None,
-                });
-                batch_members.push((i, rect));
-            }
-            if regions.is_empty() {
+        scratch.scratch_sizes.clear();
+        scratch.scratch_sizes.extend(
+            scratch
+                .chain_blurs
+                .iter()
+                .map(|&i| scratch.group[i].scratch_size),
+        );
+        scratch.pack_scratch(limit);
+        for atlas_idx in 0..scratch.scratch_extents.len() {
+            if !scratch.fill_chain_blur_slice(atlas_idx) {
                 continue;
             }
+            let (sw, sh) = scratch.scratch_extents[atlas_idx];
+            let scratch_tex = self.acquire_transient("Foreground Chain Blur Scratch", sw, sh);
+            let result = self.acquire_transient("Foreground Chain Blur Result", sw, sh);
+            let group = &scratch.group;
+            let emit = &scratch.emit;
             let mark = self.renderer.stand_in_mark();
             let passes = self.renderer.effect_renderer.encode_blur_atlas_passes(
                 self.recorder,
                 &self.renderer.device,
                 source_atlas,
-                &scratch,
+                &scratch_tex,
                 &result,
                 AtlasSideWork {
-                    blurs: &regions,
+                    blurs: &emit.regions,
                     averages: &[],
                     blur_output: AtlasBlurOutput::Result,
                 },
             );
             self.recorder.record_passes(passes);
             let pass_pixels = self.retained_pixels_since(mark);
-            for (i, rect) in batch_members {
+            for &(i, rect) in &emit.chain_members {
                 let item = &group[i];
                 let entry = &work[item.work_index];
                 let shader = item.tail_shader.as_ref().expect("chain blur tail shader");
@@ -748,7 +711,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     });
                     outcomes[item.work_index] = Some(EffectOutcome::Composite(Some(composite)));
                 } else {
-                    shaders.push(ShaderWorkItem {
+                    scratch.shaders.push(ShaderWorkItem {
                         work_index: item.work_index,
                         shader: Arc::clone(shader),
                         source: Rc::clone(&result),
@@ -762,27 +725,33 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 }
             }
         }
-        Ok(())
     }
 
     fn run_foreground_shader_batches(
         &mut self,
         work: &[EffectWork<'_>],
-        shaders: &[ShaderWorkItem],
+        scratch: &mut BlurBatchScratch,
         outcomes: &mut [Option<EffectOutcome>],
     ) -> Result<(), String> {
-        let needs_region = shaders.iter().any(|item| item.source_region.is_some());
-        if shaders.len() < 2 && !needs_region {
+        let needs_region = scratch
+            .shaders
+            .iter()
+            .any(|item| item.source_region.is_some());
+        if scratch.shaders.len() < 2 && !needs_region {
             return Ok(());
         }
-        let admitted: Vec<(usize, Option<(NodeId, LayerRasterCacheKey)>)> = shaders
-            .iter()
-            .enumerate()
-            .map(|(i, item)| (i, self.admit_effect_cache(item.cache_key, item.dest_size)))
-            .collect();
-        for (members, storage) in split_effect_storage(admitted, self.renderer.copy_free) {
-            if !members.is_empty() {
-                self.encode_foreground_shader_atlas(work, shaders, &members, storage, outcomes)?;
+        scratch.admitted.clear();
+        for (i, item) in scratch.shaders.iter().enumerate() {
+            let decision = self.admit_effect_cache(item.cache_key, item.dest_size);
+            scratch.admitted.push((i, decision));
+        }
+        scratch.split_admitted(self.renderer.copy_free);
+        for (bucket, storage) in [
+            (StorageBucket::Kept, EffectAtlasStorage::KeptInPlace),
+            (StorageBucket::Transient, EffectAtlasStorage::Transient),
+        ] {
+            if !scratch.bucket(bucket).is_empty() {
+                self.encode_foreground_shader_atlas(work, scratch, bucket, storage, outcomes)?;
             }
         }
         Ok(())
@@ -791,32 +760,32 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn encode_foreground_shader_atlas(
         &mut self,
         work: &[EffectWork<'_>],
-        shaders: &[ShaderWorkItem],
-        members_in: &[(usize, Option<(NodeId, LayerRasterCacheKey)>)],
+        scratch: &mut BlurBatchScratch,
+        bucket: StorageBucket,
         storage: EffectAtlasStorage,
         outcomes: &mut [Option<EffectOutcome>],
     ) -> Result<(), String> {
         let limit = self.renderer.surface_atlases.limit();
-        let sizes: Vec<(u32, u32)> = members_in
-            .iter()
-            .map(|&(i, _)| shaders[i].dest_size)
-            .collect();
-        let shelf = match storage {
-            EffectAtlasStorage::KeptInPlace => square_width(&sizes, limit),
-            EffectAtlasStorage::Transient => {
-                self.renderer.surface_atlases.shelf_width(&sizes, limit)
-            }
+        let shaders = &scratch.shaders;
+        let members_in = match bucket {
+            StorageBucket::Kept => &scratch.kept_admitted,
+            StorageBucket::Transient => &scratch.transient_admitted,
         };
-        let (packer, slots) = pack_sizes(&sizes, limit, shelf);
-        let atlases = self.acquire_effect_atlases(&packer, limit, storage);
-
-        for (atlas_idx, atlas) in atlases.iter().enumerate() {
-            let members = atlas_effect_members(members_in, &slots, atlas_idx);
-            if members.is_empty() {
+        scratch.dest_sizes.clear();
+        scratch
+            .dest_sizes
+            .extend(members_in.iter().map(|&(i, _)| shaders[i].dest_size));
+        self.pack_and_acquire_dest_atlases(storage, limit, scratch);
+        for atlas_idx in 0..scratch.dest_atlases.len() {
+            scratch.collect_members(bucket, atlas_idx);
+            if scratch.members.is_empty() {
                 continue;
             }
+            let atlas = &scratch.dest_atlases[atlas_idx];
+            let shaders = &scratch.shaders;
             let atlas_size = (atlas.width, atlas.height);
-            let batch_items: Vec<ShaderCompositeBatchItem<'_>> = members
+            let batch_items: Vec<ShaderCompositeBatchItem<'_>> = scratch
+                .members
                 .iter()
                 .filter_map(|&(i, _, slot)| {
                     let item = &shaders[i];
@@ -836,7 +805,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 .collect();
             let pass_pixels =
                 self.encode_shader_atlas(atlas, "Foreground Shader Atlas Pass", &batch_items)?;
-            for (i, admitted, slot) in members {
+            for &(i, admitted, slot) in &scratch.members {
                 let item = &shaders[i];
                 let entry = &work[item.work_index];
                 let pixels = item.pixels.with(&pass_pixels);
@@ -851,33 +820,32 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     Some(self.finish_effect_atlas_slot(entry, spec, pixels));
             }
         }
+        scratch.dest_atlases.clear();
         Ok(())
     }
 
-    pub(super) fn acquire_effect_atlases(
+    pub(super) fn acquire_effect_atlases_into(
         &mut self,
         packer: &AtlasPacker,
         limit: u32,
         storage: EffectAtlasStorage,
-    ) -> Vec<Rc<OffscreenTarget>> {
-        packer
-            .atlases()
-            .iter()
-            .map(|atlas| {
-                let renderer = &mut *self.renderer;
-                match storage {
-                    EffectAtlasStorage::KeptInPlace => {
-                        let size = atlas.padded_size(limit);
-                        Rc::new(renderer.acquire_retained_surface(size.0, size.1))
-                    }
-                    EffectAtlasStorage::Transient => {
-                        let stats = &renderer.frame_stats;
-                        let atlases = &mut renderer.surface_atlases;
-                        atlases.acquire(&renderer.device, atlas, limit, stats)
-                    }
+        out: &mut Vec<Rc<OffscreenTarget>>,
+    ) {
+        out.clear();
+        out.extend(packer.atlases().iter().map(|atlas| {
+            let renderer = &mut *self.renderer;
+            match storage {
+                EffectAtlasStorage::KeptInPlace => {
+                    let size = atlas.padded_size(limit);
+                    Rc::new(renderer.acquire_retained_surface(size.0, size.1))
                 }
-            })
-            .collect()
+                EffectAtlasStorage::Transient => {
+                    let stats = &renderer.frame_stats;
+                    let atlases = &mut renderer.surface_atlases;
+                    atlases.acquire(&renderer.device, atlas, limit, stats)
+                }
+            }
+        }));
     }
 
     fn retain_effect_from_atlas(
