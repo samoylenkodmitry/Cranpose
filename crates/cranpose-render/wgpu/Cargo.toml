@@ -206,6 +206,12 @@ path = "tests/integration.rs"
 name = "renderer_startup"
 path = "tests/renderer_startup.rs"
 
+# Its own process: it counts every allocation of the process.
+[[test]]
+name = "recorder_allocations"
+path = "tests/recorder_allocations.rs"
+harness = false
+
 # Its own process: an installed font joins every renderer in the process.
 [[test]]
 name = "installed_fonts"

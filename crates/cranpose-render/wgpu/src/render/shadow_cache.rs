@@ -219,7 +219,15 @@ impl ShadowSurfaces {
     // Hands the spares an earlier frame set aside, which this frame's shadows
     // did not take, to `released`, the renderer's targets on their way back
     // to the offscreen pool.
+    #[inline]
     pub(super) fn release_old_spares(&mut self, released: &mut Vec<OffscreenTarget>) {
+        if !self.spares.is_empty() {
+            self.release_old_spares_slow(released);
+        }
+    }
+
+    #[inline(never)]
+    fn release_old_spares_slow(&mut self, released: &mut Vec<OffscreenTarget>) {
         let frame = self.frame;
         for spare in self.spares.extract_if(.., |spare| spare.since < frame) {
             if let Ok(target) = Rc::try_unwrap(spare.target) {

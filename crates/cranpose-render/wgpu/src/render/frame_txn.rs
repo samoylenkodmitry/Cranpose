@@ -631,10 +631,13 @@ impl GpuRenderer {
     }
 
     // Publishes every write staged by the frame after its GPU submission
-    // succeeded.
+    // succeeded. A frame with none still lets go of the shadow surfaces an
+    // earlier frame set aside, as one with writes does in `apply_commit`.
     #[inline]
     pub(super) fn commit_frame_txn(&mut self) {
         if !self.frame_txn.staged.has_writes {
+            self.shadow_surfaces
+                .release_old_spares(&mut self.deferred_offscreen_releases);
             return;
         }
         self.commit_frame_txn_slow();
