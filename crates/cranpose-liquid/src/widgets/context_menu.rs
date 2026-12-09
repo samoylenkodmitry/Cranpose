@@ -4,12 +4,13 @@ use cranpose_animation::{
     AnimationSpec, AnimationType, Easing, Lerp, animate_float_as_state_with_initial, spring,
 };
 use cranpose_core::{
-    MovableContent, MutableState, SideEffect, derivedStateOf, mutableStateOf, remember,
+    MovableContent, MutableState, SideEffect, State, derivedStateOf, mutableStateOf, remember,
     rememberMovableContentOf, rememberMutableStateOf,
 };
 use cranpose_macros::composable;
 use cranpose_ui::{
-    Modifier, Rect, Size,
+    Key, KeyEvent, KeyEventType, Modifier, PointerButton, PointerEventKind, PointerInputScope,
+    Rect, Size,
     widgets::{Box, BoxSpec, Popup},
 };
 use cranpose_ui_graphics::{Brush, Color, Dp, GraphicsLayer, Point, Shadow};
@@ -44,6 +45,11 @@ const CLOSE_MS: u64 = 260;
 /// content follows. Readers open the menu through the action named
 /// `reader_label`. The lifted content is the content itself, moved, so it
 /// keeps its state.
+///
+/// With a mouse and a keyboard, a secondary click opens the menu at the
+/// pointer, and the menu key or Shift+F10 opens it below the content while
+/// focus is inside it; the content stays in place. The open menu is a modal
+/// dialog: it takes focus, readers see only it, and Escape closes it.
 ///
 /// SwiftUI's `contextMenu(menuItems:)` and UIKit's
 /// `UIContextMenuInteraction`.
@@ -114,14 +120,65 @@ impl Lift {
     }
 }
 
-// The states of one context menu: whether it is open, whether the overlay
-// shows, which outlasts the menu by its closing motion, and where the
-// content stood when the long press opened it.
+// Where the open menu stands.
+#[derive(Clone, Copy, PartialEq)]
+enum Opened {
+    // Beside the content, which a long press lifted from where it stood.
+    Lifted(Rect),
+    // Below the content standing there, where the menu key opened it.
+    Below(Rect),
+    // At the point a secondary click opened it.
+    At(Point),
+}
+
+// The states of one context menu: whether it is open, and where it shows,
+// which outlasts the menu by its closing motion.
 #[derive(Clone, Copy)]
 struct MenuStates {
     open: MutableState<bool>,
-    shown: MutableState<bool>,
-    held: MutableState<Rect>,
+    shown: MutableState<Option<Opened>>,
+}
+
+impl MenuStates {
+    fn open(self, opened: Opened) {
+        self.shown.set(Some(opened));
+        self.open.set(true);
+    }
+}
+
+// Opens the menu at the pointer on a secondary click, and below the content
+// on the menu key or Shift+F10 while focus is inside it, as desktop systems
+// and browsers do, on every platform with a mouse or a keyboard. An inner
+// region's menu takes the click first.
+fn secondary_click_and_menu_key(states: MenuStates, source: MutableState<Rect>) -> Modifier {
+    Modifier::empty()
+        .pointer_input((), move |scope: PointerInputScope| async move {
+            scope
+                .await_pointer_event_scope(|events| async move {
+                    loop {
+                        let event = events.await_pointer_event().await;
+                        if event.kind == PointerEventKind::ButtonDown(PointerButton::Secondary)
+                            && !event.is_consumed()
+                        {
+                            event.consume();
+                            states.open(Opened::At(event.global_position));
+                        }
+                    }
+                })
+                .await;
+        })
+        .on_key_event(move |event: &KeyEvent| {
+            let menu_key = match event.key() {
+                Key::Menu => true,
+                Key::F10 => event.is_shift_pressed(),
+                _ => false,
+            };
+            if event.type_() != KeyEventType::KeyDown || !menu_key {
+                return false;
+            }
+            states.open(Opened::Below(source.get_non_reactive()));
+            true
+        })
 }
 
 #[composable(no_skip)]
@@ -134,68 +191,64 @@ fn ContextMenuBody(
 ) {
     let states = remember(|| MenuStates {
         open: mutableStateOf(false),
-        shown: mutableStateOf(false),
-        held: mutableStateOf(Rect::EMPTY),
+        shown: mutableStateOf(None),
     })
     .with(|states| *states);
     // Read only when the menu opens, so a scroll does not compose the region.
     let source = rememberMutableStateOf(|| Rect::EMPTY);
     let preview_size = rememberMutableStateOf(|| Size::ZERO);
     let shown = states.shown.get();
-    let held = if shown {
-        states.held.get()
-    } else {
-        Rect::EMPTY
-    };
-    let wrapper =
-        modifier
-            .report_window_rect_state(source)
-            .on_long_press(reader_label, move || {
-                states.held.set(source.get_non_reactive());
-                states.open.set(true);
-                states.shown.set(true);
-            });
-    // While the menu shows, the place the content leaves keeps its size, and
-    // content that a preview stands in for hides.
+    let wrapper = modifier
+        .report_window_rect_state(source)
+        .on_long_press(reader_label, move || {
+            states.open(Opened::Lifted(source.get_non_reactive()));
+        })
+        .then(secondary_click_and_menu_key(states, source));
+    // While a lifted menu shows, the place the content leaves keeps its
+    // size, and content that a preview stands in for hides.
     let (wrapper, in_place) = match (&lift, shown) {
-        (_, false) => (wrapper, Some(content.clone())),
-        (Lift::Content(_), true) => (wrapper.size(held.size()), None),
-        (Lift::Preview(_), true) => (
+        (Lift::Content(_), Some(Opened::Lifted(held))) => (wrapper.size(held.size()), None),
+        (Lift::Preview(_), Some(Opened::Lifted(_))) => (
             wrapper.graphics_layer_value(GraphicsLayer {
                 alpha: 0.0,
                 ..GraphicsLayer::default()
             }),
             Some(content.clone()),
         ),
+        _ => (wrapper, Some(content.clone())),
     };
     Box(wrapper, BoxSpec::default(), move || {
         if let Some(in_place) = &in_place {
             in_place.show();
         }
     });
-    if !shown {
+    let Some(opened) = shown else {
         return;
-    }
-    let laid = match lift {
-        Lift::Content(_) => held.size(),
-        Lift::Preview(_) => preview_size.get(),
     };
-    let (width, height) = (laid.width * lift.scale(), laid.height * lift.scale());
-    let centred = Rect {
-        x: held.x + (held.width - width) * 0.5,
-        y: held.y + (held.height - height) * 0.5,
-        width,
-        height,
-    };
-    let target = MenuArea::current().map_or(centred, |area| area.fit(centred));
-    LiftOverlay(states, lift, content, held, target, preview_size);
-    let gesture = rememberLiquidMenuGesture();
-    let spec =
-        LiquidMenuSpec::default().placement(LiquidMenuPlacement::BesideAnchor { gap: MENU_GAP });
     let open = states.open;
+    let progress = rememberMenuMotion(states);
+    let (anchor, placement) = match opened {
+        Opened::Lifted(held) => {
+            let target = lift_target(&lift, held, preview_size.get());
+            LiftOverlay(lift, content, held, target, preview_size, progress);
+            (target, LiquidMenuPlacement::BesideAnchor { gap: MENU_GAP })
+        }
+        Opened::Below(region) => (region, LiquidMenuPlacement::BesideAnchor { gap: MENU_GAP }),
+        Opened::At(point) => (
+            Rect {
+                x: point.x,
+                y: point.y,
+                width: 0.0,
+                height: 0.0,
+            },
+            LiquidMenuPlacement::AtPoint,
+        ),
+    };
+    let gesture = rememberLiquidMenuGesture();
+    let spec = LiquidMenuSpec::default().placement(placement);
     LiquidMenu(
         open.get(),
-        target,
+        anchor,
         spec,
         Vec::new(),
         gesture,
@@ -204,35 +257,59 @@ fn ContextMenuBody(
     );
 }
 
-// The dimmed screen and the lifted preview, which rise from `source` to
-// `target` as the menu opens and settle back as it closes.
+// The shown menu's motion: up to 1 as it opens, back to 0 as it closes. The
+// menu leaves the screen once its close, and a lifted preview's return,
+// ended.
 #[composable(no_skip)]
-fn LiftOverlay(
-    states: MenuStates,
-    lift: Lift,
-    content: MovableContent,
-    source: Rect,
-    target: Rect,
-    preview_size: MutableState<Size>,
-) {
-    let open = states.open.get();
+fn rememberMenuMotion(states: MenuStates) -> State<f32> {
+    let open = states.open;
     let progress = animate_float_as_state_with_initial(
         0.0,
-        if open { 1.0 } else { 0.0 },
-        if open {
+        if open.get() { 1.0 } else { 0.0 },
+        if open.get() {
             spring(1.0, LIFT_STIFFNESS)
         } else {
             AnimationType::Tween(AnimationSpec::tween(CLOSE_MS, Easing::EaseOut))
         },
         "context-menu-lift",
     );
-    // The overlay leaves once the close has brought the preview back.
-    let returned = derivedStateOf(move || !states.open.get() && progress.get() <= 0.0).get();
+    let returned = derivedStateOf(move || !open.get() && progress.get() <= 0.0).get();
     SideEffect(move || {
         if returned {
-            states.shown.set(false);
+            states.shown.set(None);
         }
     });
+    progress
+}
+
+// Where the lifted content lands: centred on where it stood at its lifted
+// size, inside the menu area.
+fn lift_target(lift: &Lift, held: Rect, preview: Size) -> Rect {
+    let laid = match lift {
+        Lift::Content(_) => held.size(),
+        Lift::Preview(_) => preview,
+    };
+    let (width, height) = (laid.width * lift.scale(), laid.height * lift.scale());
+    let centred = Rect {
+        x: held.x + (held.width - width) * 0.5,
+        y: held.y + (held.height - height) * 0.5,
+        width,
+        height,
+    };
+    MenuArea::current().map_or(centred, |area| area.fit(centred))
+}
+
+// The dimmed screen and the lifted preview, which rise from `source` to
+// `target` as `progress` goes from 0 to 1 and settle back as it returns.
+#[composable(no_skip)]
+fn LiftOverlay(
+    lift: Lift,
+    content: MovableContent,
+    source: Rect,
+    target: Rect,
+    preview_size: MutableState<Size>,
+    progress: State<f32>,
+) {
     let dim = Color::BLACK.with_alpha(modal_dim());
     Popup(Rect::EMPTY, Point::ZERO, move || {
         let (lift, content) = (lift.clone(), content.clone());
