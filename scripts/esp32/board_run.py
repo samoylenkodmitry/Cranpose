@@ -27,6 +27,8 @@ import sys
 import termios
 import time
 
+from sdk_locked import sdk_lock
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEMO = ROOT / "apps/esp32-demo"
 LVGL = ROOT / "benchmarks/esp32/lvgl-app"
@@ -85,9 +87,11 @@ def build_rust(app, binary, board, components, extra_sdkconfig, features, log, d
     command = ["cargo", "build", "--release", "--target", target]
     if features:
         command += ["--features", ",".join(features)]
-    run(command, app, env, log.with_suffix(".build"))
+    with sdk_lock():
+        run(command, app, env, log.with_suffix(".build"))
+        bootloader = built_bootloader(command, app, env)
     release = app / "target" / target / "release"
-    return release / binary, built_bootloader(command, app, env), demo / config["partitions"]
+    return release / binary, bootloader, demo / config["partitions"]
 
 
 def built_bootloader(command, cwd, env):
@@ -153,7 +157,8 @@ def build_lvgl(board, component, extra_sdkconfig, log):
     # writes its sdkconfig from them every time, as esp-idf-sys does for the
     # demo.
     (LVGL / f"build-{mcu}/sdkconfig").unlink(missing_ok=True)
-    run(command + ["build"], LVGL, env, log.with_suffix(".build"))
+    with sdk_lock():
+        run(command + ["build"], LVGL, env, log.with_suffix(".build"))
     build = LVGL / f"build-{mcu}"
     return build / "lvgl_bench.elf", build / "bootloader/bootloader.bin", DEMO / config["partitions"]
 

@@ -278,7 +278,7 @@ jobs:
         run: |
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:$PATH"
-          python3 scripts/esp32/sdk_locked.py scripts/esp32/setup.sh --boards-only
+          scripts/esp32/setup.sh --boards-only
       - name: Measure both boots of the board's firmware
         # Outside the job's shared lock: the recipe takes it for the build.
         shell: bash --noprofile --norc -eo pipefail {0}

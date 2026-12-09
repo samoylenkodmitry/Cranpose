@@ -74,7 +74,7 @@ fn problems_after_edit(file: &str, after: &str, from: &str, to: &str) -> String 
 
 // Each edit breaks one rule: the file, the text the edit comes after, the text
 // it replaces, its replacement, and a part of the problem that names the rule.
-const EDITS: [(&str, &str, &str, &str, &str); 28] = [
+const EDITS: [(&str, &str, &str, &str, &str); 29] = [
     (
         ".github/workflows/rust.yml",
         "concurrency:",
@@ -110,6 +110,13 @@ const EDITS: [(&str, &str, &str, &str, &str); 28] = [
         "apks: ${{ steps.apks.outcome }}",
         "apks: ${{ job.status }}",
         "cranpose-apks must output `apks`",
+    ),
+    (
+        ".github/workflows/perf-nightly.yml",
+        "Measure the APKs on the Mate",
+        " && needs.cranpose-apks.outputs.apks == 'success'",
+        "",
+        "mate must run once cranpose-apks uploaded",
     ),
     // perf-linux.yml runs only on a device's own runner, with no
     // `self-hosted` label.

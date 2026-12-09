@@ -4,6 +4,9 @@
 # the first build.
 set -euo pipefail
 
+# A setup holds the lock on the ESP-IDF tools, as their builds do.
+[ -n "${CRANPOSE_SDK_LOCKED:-}" ] || exec python3 "$(dirname "$0")/sdk_locked.py" "$0" "$@"
+
 toolchain=esp-1.100.0
 toolchain_version=1.100.0.0
 qemu_tag=esp-develop-9.2.2-20260417
