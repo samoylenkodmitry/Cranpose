@@ -415,13 +415,13 @@ impl LayoutBuilderState {
             }
             return Ok(AlignmentLines::default());
         }
-        let Some(measured_children) = composed_children else {
-            return self.place_retained_carried_children(target, placements, placed_roots);
+        let measured_children = match composed_children {
+            Some(measured) if placed_roots.is_empty() || measured.borrow().has_entries() => {
+                measured
+            }
+            _ => return self.place_retained_carried_children(target, placements, placed_roots),
         };
         if !placed_roots.is_empty() {
-            if !measured_children.borrow().has_entries() {
-                return self.place_retained_carried_children(target, placements, placed_roots);
-            }
             return self.place_carried_subcompose_children(
                 target,
                 placements,
@@ -553,7 +553,7 @@ impl LayoutBuilderState {
         Ok(alignment_lines)
     }
 
-    #[inline(never)]
+    #[inline]
     fn place_recorded_subcompose_children(
         self: &Rc<Self>,
         target: &(NodeId, Point, Constraints),
