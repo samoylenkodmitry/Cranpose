@@ -835,8 +835,8 @@ effect-launch-web backend output site="" *args: _disk-guard
     python3 scripts/a11y/web_robot.py --check "effect-launch-{{backend}}" --site "$stage" --output {{quote(output)}}
     python3 scripts/perf/effect_launch_gate.py check-report {{quote(output)}}/report.json --rows-out {{quote(output)}}/rows.txt {{args}}
 
-# Build and run the watchOS simulator CPU framebuffer many-effect-layers launch gate (#2513).
-effect-launch-watchos output="target/watchos/evidence/effect-launch" *args:
+# Build the watchOS simulator CPU framebuffer many-effect-layers launch bench (#2513).
+build-effect-launch-watchos:
     #!/usr/bin/env bash
     set -euo pipefail
     scripts/ci/rustup_locked.sh target add aarch64-apple-watchos-sim
@@ -844,6 +844,9 @@ effect-launch-watchos output="target/watchos/evidence/effect-launch" *args:
     SDKROOT="$sdk" WATCHOS_DEPLOYMENT_TARGET=10.0 \
         cargo build --locked --release --target aarch64-apple-watchos-sim \
             -p effect-layers-bench --features renderer-pixels --bin effect-layers-launch-pixels
+
+# Build and run the watchOS simulator CPU framebuffer many-effect-layers launch gate (#2513).
+effect-launch-watchos output="target/watchos/evidence/effect-launch" *args: build-effect-launch-watchos
     python3 scripts/perf/effect_launch_gate.py run-native \
         --platform watchos-sim-pixels --watchos-sim \
         --binary "${CARGO_TARGET_DIR:-target}/aarch64-apple-watchos-sim/release/effect-layers-launch-pixels" \
