@@ -782,19 +782,19 @@ fn a_relaunch_of_the_same_build_draws_what_it_recorded_from_the_driver_cache() {
 // ABI, backend and adapter key.
 const DRIVER_KEY_OFFSET: usize = 8 + 4 + 4 + 1 + 15;
 
-/// What an update of the driver or of the OS does to the compiled pipelines
-/// a cache file holds: the key of the driver's version in wgpu's header no
-/// longer matches.
+// What an update of the driver or of the OS does to the compiled pipelines
+// a cache file holds: the key of the driver's version in wgpu's header no
+// longer matches.
 fn refuse_compiled_pipelines(bytes: &mut [u8]) {
     if let Some(header) = bytes.windows(8).position(|window| window == b"WGPUPLCH") {
         bytes[header + DRIVER_KEY_OFFSET] ^= 0xff;
     }
 }
 
-/// A driver or OS update makes the driver refuse the compiled pipelines the
-/// last launch left. The launch is cold: no recorded pipeline builds in a
-/// frame as a cache hit, which would compile it there and hold the frame,
-/// and a later screen draws its stand-ins while its pipelines compile.
+// A driver or OS update makes the driver refuse the compiled pipelines the
+// last launch left. The launch is cold: no recorded pipeline builds in a
+// frame as a cache hit, which would compile it there and hold the frame,
+// and a later screen draws its stand-ins while its pipelines compile.
 #[test]
 fn a_launch_on_a_refused_driver_cache_draws_stand_ins_while_it_compiles() {
     relaunch_after_a_later_screen(|bytes| refuse_compiled_pipelines(bytes), |relaunch| {

@@ -359,7 +359,7 @@ impl SharedShader {
     /// error scope keeps that error from the device.
     #[cfg(not(target_arch = "wasm32"))]
     fn created(&self, module: naga::Module) -> Option<wgpu::ShaderModule> {
-        crate::validated::validated(&self.device, || {
+        crate::device_error_sentry::validated(&self.device, || {
             self.device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some(self.label),

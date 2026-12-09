@@ -103,8 +103,6 @@ mod test_target;
 mod text_system;
 mod texture_2d;
 mod thread_state;
-#[cfg(not(target_arch = "wasm32"))]
-mod validated;
 mod window_packets;
 
 use std::sync::Arc;

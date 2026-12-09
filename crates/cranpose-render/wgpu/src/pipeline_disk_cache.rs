@@ -196,7 +196,7 @@ fn driver_cache(
 // refuses it: wgpu validates the header it wrote, the driver's version and
 // the OS's among it, and an error scope keeps the refusal from the device.
 fn accepted_cache(device: &wgpu::Device, data: &[u8]) -> Option<wgpu::PipelineCache> {
-    crate::validated::validated(device, || {
+    crate::device_error_sentry::validated(device, || {
         // SAFETY: `data` is this build's own `get_data` output, and wgpu
         // validates its header before the driver reads it.
         #[expect(unsafe_code, reason = "wgpu takes the pipeline cache bytes on trust")]
