@@ -9,8 +9,8 @@ use cranpose_core::{
 };
 use cranpose_macros::composable;
 use cranpose_ui::{
-    Key, KeyEvent, KeyEventType, Modifier, PointerButton, PointerEventKind, PointerInputScope,
-    Rect, Size,
+    Key, KeyEvent, KeyEventType, Modifier, PointerButton, PointerButtons, PointerEvent,
+    PointerEventKind, PointerInputScope, Rect, Size,
     widgets::{Box, BoxSpec, Popup},
 };
 use cranpose_ui_graphics::{Brush, Color, Dp, GraphicsLayer, Point, Shadow};
@@ -146,6 +146,14 @@ impl MenuStates {
     }
 }
 
+// Whether `event` presses the secondary button with no other button held: the
+// first press of a gesture, as Compose's context menu detector takes it. A
+// secondary press while the primary is held leaves that press to click.
+fn starts_with_secondary_press(event: &PointerEvent) -> bool {
+    event.kind == PointerEventKind::ButtonDown(PointerButton::Secondary)
+        && event.buttons == PointerButtons::NONE.with(PointerButton::Secondary)
+}
+
 // Opens the menu at the pointer on a secondary click, and below the content
 // on the menu key or Shift+F10 while focus is inside it, as desktop systems
 // and browsers do, on every platform with a mouse or a keyboard. An inner
@@ -157,9 +165,7 @@ fn secondary_click_and_menu_key(states: MenuStates, source: MutableState<Rect>) 
                 .await_pointer_event_scope(|events| async move {
                     loop {
                         let event = events.await_pointer_event().await;
-                        if event.kind == PointerEventKind::ButtonDown(PointerButton::Secondary)
-                            && !event.is_consumed()
-                        {
+                        if starts_with_secondary_press(&event) && !event.is_consumed() {
                             event.consume();
                             states.open(Opened::At(event.global_position));
                         }

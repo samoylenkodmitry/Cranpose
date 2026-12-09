@@ -119,13 +119,15 @@ impl LiquidMenuPlacement {
                 let grows_up = area.is_some_and(|area| {
                     below + height > area.bounds.y + area.bounds.height && above >= area.bounds.y
                 });
-                let (top, edge) = if grows_up {
-                    (above, above + height)
-                } else {
-                    (below, below)
-                };
+                let top = if grows_up { above } else { below };
                 let left = area.map_or(centred, |area| beside_left(area, anchor, centred, width));
-                let bounds = fit_x(area, left, top, width, height);
+                // A menu with room on neither side moves inside the area.
+                let bounds = fit_both(area, left, top, width, height);
+                let edge = if grows_up {
+                    bounds.y + height
+                } else {
+                    bounds.y
+                };
                 MenuPlacement {
                     bounds,
                     grows_up,
@@ -204,6 +206,17 @@ fn beside_left(area: MenuArea, anchor: Rect, centred: f32, width: f32) -> f32 {
     } else {
         centred
     }
+}
+
+// The menu's bounds at `left` and `top`, moved inside the area on both axes.
+fn fit_both(area: Option<MenuArea>, left: f32, top: f32, width: f32, height: f32) -> Rect {
+    let rect = Rect {
+        x: left,
+        y: top,
+        width,
+        height,
+    };
+    area.map_or(rect, |area| area.fit(rect))
 }
 
 // The menu's bounds at `left` and `top`, moved inside the area across.
