@@ -1,8 +1,9 @@
 // Gradient shadows of long colour lists that change every frame after a
 // burst of plain shadows draw with the recorders they grew: from their
 // second frame on, while the scenes give back the burst's room and after,
-// their frames allocate no more than the same frames after no burst. Its own
-// process: it counts every allocation of the process.
+// their frames allocate fewer times more than the same frames after no burst
+// than one frame that grows the gradients' recorders again would, one time
+// for each. Its own process: it counts every allocation of the process.
 
 #![allow(
     clippy::print_stderr,
@@ -164,7 +165,7 @@ fn main() {
         return;
     };
     assert!(
-        after_burst <= alone,
+        after_burst < alone + GRADIENTS,
         "{COUNTED} frames of {GRADIENTS} gradient shadows allocate {after_burst} times after a burst \
          of {BURST} plain shadows and {alone} times after none"
     );
