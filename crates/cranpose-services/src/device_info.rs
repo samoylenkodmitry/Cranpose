@@ -164,8 +164,7 @@ impl Default for CgroupMounts {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn cgroup_memory_limit_bytes() -> Option<u64> {
     let mounts = std::fs::read_to_string("/proc/self/mountinfo")
-        .map(|text| cgroup_mounts_from_mountinfo(&text))
-        .unwrap_or_default();
+        .map_or_default(|text| cgroup_mounts_from_mountinfo(&text));
     match std::fs::read_to_string("/proc/self/cgroup") {
         Ok(text) => cgroup_memory_limit_in(&text, &mounts),
         Err(_) => cgroup_memory_limit_in("", &mounts),
