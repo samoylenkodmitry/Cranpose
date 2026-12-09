@@ -25,6 +25,7 @@ import queue
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1032,6 +1033,26 @@ def _darwin_libsystem() -> tuple[ctypes.CDLL, int]:
     return _DARWIN_LIBSYSTEM, _DARWIN_SELF_TASK
 
 
+def darwin_pid_is_zombie(pid: int) -> bool:
+    if sys.platform != "darwin" or pid <= 0:
+        return False
+    try:
+        done = subprocess.run(
+            ["/bin/ps", "-p", str(pid), "-o", "stat="],
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0 and done.stdout.strip().startswith("Z")
+
+
+def darwin_pid_is_gone(pid: int) -> bool:
+    return pid_is_dead(pid) or darwin_pid_is_zombie(pid)
+
+
 def darwin_process_audit_token(pid: int) -> tuple[str, ctypes.Array[ctypes.c_uint32] | None]:
     """Capture the Mach audit token for `pid` with status ok / gone / error."""
     if sys.platform != "darwin" or pid <= 0:
@@ -1039,7 +1060,7 @@ def darwin_process_audit_token(pid: int) -> tuple[str, ctypes.Array[ctypes.c_uin
     lib, self_task = _darwin_libsystem()
     port = ctypes.c_uint32(0)
     if lib.task_name_for_pid(self_task, pid, ctypes.byref(port)) != 0:
-        return ("gone", None) if pid_is_dead(pid) else ("error", None)
+        return ("gone", None) if darwin_pid_is_gone(pid) else ("error", None)
     try:
         token = DARWIN_AUDIT_TOKEN()
         count = ctypes.c_uint32(DARWIN_AUDIT_TOKEN_COUNT)
@@ -1047,7 +1068,7 @@ def darwin_process_audit_token(pid: int) -> tuple[str, ctypes.Array[ctypes.c_uin
             port.value, DARWIN_TASK_AUDIT_TOKEN, ctypes.byref(token), ctypes.byref(count)
         )
         if kr != 0 or count.value != DARWIN_AUDIT_TOKEN_COUNT:
-            return ("gone", None) if pid_is_dead(pid) else ("error", None)
+            return ("gone", None) if darwin_pid_is_gone(pid) else ("error", None)
         return "ok", token
     finally:
         lib.mach_port_deallocate(self_task, port.value)
@@ -1146,17 +1167,33 @@ def terminate_darwin_pid_if_staged(pid: int, expected_exe: Path) -> bool:
     return kill_and_wait_darwin_token(token)
 
 
-def darwin_comm_could_match(comm: str, expected_name: str) -> bool:
-    if not comm:
+DARWIN_MAXCOMLEN = 16
+
+
+def darwin_ucomm_could_match(ucomm: str, expected_name: str) -> bool:
+    if (
+        not ucomm
+        or expected_name.startswith(" ")
+        or not all(32 <= ord(ch) < 127 and ch != "\\" for ch in expected_name)
+    ):
         return True
-    base = Path(comm).name
-    return base == expected_name or base == expected_name[:15]
+    normalized = ucomm if expected_name.endswith(" ") else ucomm.rstrip()
+    candidates = [normalized]
+    if len(normalized) >= 2 and normalized.startswith("(") and normalized.endswith(")"):
+        candidates.append(normalized[1:-1])
+    expected_forms = {expected_name, expected_name[:DARWIN_MAXCOMLEN]}
+    return any(
+        candidate in expected_forms or Path(candidate).name in expected_forms
+        for candidate in candidates
+    )
 
 
 def terminate_abandoned_darwin_children_by_path(expected_exe: Path) -> bool:
     done = subprocess.run(
-        ["ps", "-axo", "pid=,uid=,comm="],
+        ["ps", "-wwaxo", "pid=,uid=,ucomm="],
         text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
         check=False,
         timeout=5,
@@ -1167,7 +1204,7 @@ def terminate_abandoned_darwin_children_by_path(expected_exe: Path) -> bool:
     self_uid = os.geteuid()
     all_dead = True
     for line in done.stdout.splitlines():
-        parts = line.strip().split(None, 2)
+        parts = line.rstrip("\r\n").lstrip().split(None, 2)
         if len(parts) < 2:
             continue
         try:
@@ -1175,10 +1212,10 @@ def terminate_abandoned_darwin_children_by_path(expected_exe: Path) -> bool:
             uid = int(parts[1])
         except ValueError:
             continue
-        comm = parts[2] if len(parts) == 3 else ""
+        ucomm = parts[2] if len(parts) == 3 else ""
         if pid <= 0 or pid == self_pid or uid != self_uid:
             continue
-        if not darwin_comm_could_match(comm, expected_exe.name):
+        if not darwin_ucomm_could_match(ucomm, expected_exe.name):
             continue
         if not terminate_darwin_pid_if_staged(pid, expected_exe):
             all_dead = False
@@ -1209,70 +1246,82 @@ def recover_abandoned_darwin_runs(cache_root: Path) -> None:
     """Recover staged `.app` dirs, cache entries, and children left by killed gate runs."""
     records_dir = darwin_run_records_dir(cache_root)
     unresolved_bundles: set[str] = set()
-    if records_dir.is_dir():
+    records_readable = True
+    entries: list[Path] = []
+    try:
+        records_stat = records_dir.stat()
+    except FileNotFoundError:
+        records_stat = None
+    except OSError:
+        records_stat = None
+        records_readable = False
+    if records_stat is not None and stat.S_ISDIR(records_stat.st_mode):
         try:
             entries = list(records_dir.iterdir())
         except OSError:
-            entries = []
-        for entry in entries:
-            tmp_match = DARWIN_RUN_RECORD_TMP_RE.match(entry.name)
-            if tmp_match is not None:
-                if pid_is_dead(int(tmp_match.group(3))):
-                    try:
-                        entry.unlink()
-                    except OSError:
-                        pass
-                continue
-            if not entry.name.endswith(".json"):
-                continue
-            stem = entry.name[:-5]
-            stem_match = DARWIN_BUNDLE_ID_RE.match(stem)
-            if stem_match is None:
-                continue
-            mode, stem_pid = stem_match.group(1), int(stem_match.group(2))
-            if not pid_is_dead(stem_pid):
-                continue
-            try:
-                record = json.loads(entry.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                if remove_darwin_bundle_cache(cache_root, stem):
-                    try:
-                        entry.unlink()
-                    except OSError:
-                        pass
-                continue
-            if not isinstance(record, dict):
-                continue
-            bundle_id = record.get("bundle_id")
-            gate_pid = record.get("gate_pid")
-            staged_raw = record.get("staged_dir")
-            child_pid = record.get("child_pid")
-            if bundle_id != stem or gate_pid != stem_pid or not isinstance(staged_raw, str):
-                continue
-            staged_dir = Path(staged_raw)
-            target_status, expected_exe = validated_darwin_staged_executable(
-                staged_dir, bundle_id, mode
-            )
-            child_done = target_status != "error"
-            if target_status == "ok" and expected_exe is not None:
-                if isinstance(child_pid, int) and not isinstance(child_pid, bool):
-                    child_done = terminate_darwin_pid_if_staged(child_pid, expected_exe)
-                if child_done:
-                    child_done = terminate_abandoned_darwin_children_by_path(expected_exe)
-            if not child_done:
-                unresolved_bundles.add(bundle_id)
-                continue
-            cache_gone = remove_darwin_bundle_cache(cache_root, bundle_id)
-            staged_gone = True
-            if is_safe_darwin_staged_dir(staged_dir, mode) and staged_dir.exists():
-                shutil.rmtree(staged_dir, ignore_errors=True)
-                staged_gone = not staged_dir.exists()
-            if cache_gone and staged_gone:
+            records_readable = False
+    for entry in entries:
+        tmp_match = DARWIN_RUN_RECORD_TMP_RE.match(entry.name)
+        if tmp_match is not None:
+            if pid_is_dead(int(tmp_match.group(3))):
                 try:
                     entry.unlink()
-                except FileNotFoundError:
+                except OSError:
                     pass
-    sweep_stale_darwin_bundle_caches(cache_root, unresolved_bundles)
+            continue
+        if not entry.name.endswith(".json"):
+            continue
+        stem = entry.name[:-5]
+        stem_match = DARWIN_BUNDLE_ID_RE.match(stem)
+        if stem_match is None:
+            continue
+        mode, stem_pid = stem_match.group(1), int(stem_match.group(2))
+        if not pid_is_dead(stem_pid):
+            continue
+        try:
+            record = json.loads(entry.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            unresolved_bundles.add(stem)
+            continue
+        if not isinstance(record, dict):
+            unresolved_bundles.add(stem)
+            continue
+        bundle_id = record.get("bundle_id")
+        gate_pid = record.get("gate_pid")
+        staged_raw = record.get("staged_dir")
+        child_pid = record.get("child_pid")
+        if bundle_id != stem or gate_pid != stem_pid or not isinstance(staged_raw, str):
+            unresolved_bundles.add(stem)
+            continue
+        staged_dir = Path(staged_raw)
+        target_status, expected_exe = validated_darwin_staged_executable(
+            staged_dir, bundle_id, mode
+        )
+        child_done = target_status != "error"
+        if target_status == "ok" and expected_exe is not None:
+            if isinstance(child_pid, int) and not isinstance(child_pid, bool):
+                child_done = terminate_darwin_pid_if_staged(child_pid, expected_exe)
+            if child_done:
+                child_done = terminate_abandoned_darwin_children_by_path(expected_exe)
+        if not child_done:
+            unresolved_bundles.add(bundle_id)
+            continue
+        cache_gone = remove_darwin_bundle_cache(cache_root, bundle_id)
+        staged_gone = True
+        if is_safe_darwin_staged_dir(staged_dir, mode) and staged_dir.exists():
+            shutil.rmtree(staged_dir, ignore_errors=True)
+            staged_gone = not staged_dir.exists()
+        if cache_gone and staged_gone:
+            try:
+                entry.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                unresolved_bundles.add(bundle_id)
+        else:
+            unresolved_bundles.add(bundle_id)
+    if records_readable:
+        sweep_stale_darwin_bundle_caches(cache_root, unresolved_bundles)
 
 
 def allocate_darwin_staged_dir(records_dir: Path, bundle_id: str, mode: str) -> Path:

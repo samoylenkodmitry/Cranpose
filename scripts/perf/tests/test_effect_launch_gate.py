@@ -1471,15 +1471,147 @@ raise SystemExit(gate.main())
                 self.assertFalse(cache_dir.exists(), "bundle cache survived retry recovery")
                 self.assertFalse(record_path.exists(), "run record survived retry recovery")
         finally:
-            if orphan is not None:
-                if orphan.poll() is None:
-                    orphan.kill()
+            self._cleanup_darwin_orphan(orphan, staged_dir, cache_dir, record_path)
+
+    def _darwin_cold_args(self, bench: Path) -> list[str]:
+        return [
+            "run-native",
+            "--platform",
+            "macos-metal",
+            "--metal-cache",
+            "cold",
+            "--binary",
+            str(bench),
+            "--span-secs",
+            "1",
+            "--no-compare",
+        ]
+
+    def _cleanup_darwin_orphan(
+        self,
+        orphan: subprocess.Popen[bytes] | None,
+        staged_dir: Path | None,
+        cache_dir: Path | None,
+        record_path: Path | None,
+    ) -> None:
+        if orphan is not None:
+            if orphan.poll() is None:
+                orphan.kill()
+            orphan.wait(timeout=5)
+        for path in (staged_dir, cache_dir):
+            if path is not None and path.exists():
+                shutil.rmtree(path, ignore_errors=True)
+        if record_path is not None and record_path.exists():
+            record_path.chmod(0o600)
+            record_path.unlink()
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin bundle recovery runs on macOS")
+    def test_sigkill_recovery_matches_truncated_parenthesized_ps_ucomm(self) -> None:
+        cache_dir: Path | None = None
+        staged_dir: Path | None = None
+        record_path: Path | None = None
+        orphan: subprocess.Popen[bytes] | None = None
+        decoy: subprocess.Popen[str] | None = None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                recovery_bench = write_fake_bench(root / "effect-layers-launch-ok")
+                cache_root, staged_dir, record_path, _, orphan = (
+                    self._launch_manual_darwin_staged_orphan(
+                        root, "d1d2d3d4d5", plist_exec="effect-layers-launch"
+                    )
+                )
+                cache_dir = cache_root / record_path.stem
+                record = json.loads(record_path.read_text(encoding="utf-8"))
+                record["child_pid"] = None
+                record_path.write_text(json.dumps(record), encoding="utf-8")
+                decoy = subprocess.Popen(
+                    [sys.executable, "-c", "import time; time.sleep(30)"],
+                    text=True,
+                )
+                ps_log = root / "ps_args.txt"
+                fake_bin = root / "bin"
+                fake_bin.mkdir()
+                fake_ps = fake_bin / "ps"
+                fake_ps.write_text(
+                    f"#!{sys.executable}\n"
+                    "import pathlib, subprocess, sys\n"
+                    f"pathlib.Path({str(ps_log)!r}).write_text(' '.join(sys.argv[1:]), encoding='utf-8')\n"
+                    "res = subprocess.run(['/bin/ps', *sys.argv[1:]], text=True, capture_output=True, check=False)\n"
+                    f"targets = {{{orphan.pid}, {decoy.pid}}}\n"
+                    "for line in res.stdout.splitlines():\n"
+                    "    parts = line.lstrip().split(None, 2)\n"
+                    "    if len(parts) >= 2 and parts[0].isdigit() and int(parts[0]) in targets:\n"
+                    "        print(f'{parts[0]} {parts[1]} (effect-layers-la)')\n"
+                    "    else:\n"
+                    "        print(line)\n"
+                    "sys.stderr.write(res.stderr)\n"
+                    "sys.exit(res.returncode)\n",
+                    encoding="utf-8",
+                )
+                fake_ps.chmod(0o755)
+                env = {
+                    **isolated_lock_env(root),
+                    "FAKE_DARWIN_CACHE_DIR": str(cache_root),
+                    "PATH": f"{fake_bin}:{os.environ['PATH']}",
+                }
+                recovery = run_gate(*self._darwin_cold_args(recovery_bench), env=env)
+                self.assertEqual(recovery.returncode, 0, recovery.stdout + recovery.stderr)
                 orphan.wait(timeout=5)
-            for path in (staged_dir, cache_dir):
-                if path is not None and path.exists():
-                    shutil.rmtree(path, ignore_errors=True)
-            if record_path is not None and record_path.exists():
-                record_path.unlink()
+                self.assertEqual(orphan.returncode, -signal.SIGKILL)
+                orphan = None
+                self.assertIsNone(decoy.poll(), "unrelated process sharing wrapped ucomm was killed")
+                os.kill(decoy.pid, 0)
+                self.assertIn("ucomm=", ps_log.read_text(encoding="utf-8"))
+                self.assertFalse(staged_dir.exists(), "staged dir survived wrapped-ucomm recovery")
+                self.assertFalse(cache_dir.exists(), "bundle cache survived wrapped-ucomm recovery")
+                self.assertFalse(record_path.exists(), "run record survived wrapped-ucomm recovery")
+        finally:
+            if decoy is not None:
+                if decoy.poll() is None:
+                    decoy.kill()
+                decoy.wait(timeout=5)
+            self._cleanup_darwin_orphan(orphan, staged_dir, cache_dir, record_path)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin bundle recovery runs on macOS")
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses chmod 0o000 read failure")
+    def test_sigkill_recovery_keeps_unreadable_record_and_cache_then_recovers(self) -> None:
+        cache_dir: Path | None = None
+        staged_dir: Path | None = None
+        record_path: Path | None = None
+        orphan: subprocess.Popen[bytes] | None = None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                recovery_bench = write_fake_bench(root / "effect-layers-launch-ok")
+                cache_root, staged_dir, record_path, _, orphan = (
+                    self._launch_manual_darwin_staged_orphan(
+                        root, "a2b3c4d5e6", plist_exec="effect-layers-launch"
+                    )
+                )
+                cache_dir = cache_root / record_path.stem
+                self.assertTrue(cache_dir.is_dir(), "expected staged orphan cache marker")
+                record_path.chmod(0o000)
+                env = {**isolated_lock_env(root), "FAKE_DARWIN_CACHE_DIR": str(cache_root)}
+                cli_args = self._darwin_cold_args(recovery_bench)
+                first = run_gate(*cli_args, env=env)
+                self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+                self.assertIsNone(orphan.poll(), "orphan exited while record was unreadable")
+                self.assertTrue(staged_dir.is_dir(), "staged dir removed with unreadable record")
+                self.assertTrue(cache_dir.is_dir(), "bundle cache removed with unreadable record")
+                self.assertTrue(record_path.is_file(), "unreadable run record was removed")
+
+                record_path.chmod(0o600)
+                second = run_gate(*cli_args, env=env)
+                self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+                orphan.wait(timeout=5)
+                self.assertEqual(orphan.returncode, -signal.SIGKILL)
+                orphan = None
+                self.assertFalse(staged_dir.exists(), "staged dir survived retry recovery")
+                self.assertFalse(cache_dir.exists(), "bundle cache survived retry recovery")
+                self.assertFalse(record_path.exists(), "run record survived retry recovery")
+        finally:
+            self._cleanup_darwin_orphan(orphan, staged_dir, cache_dir, record_path)
 
     @unittest.skipUnless(sys.platform == "darwin", "Darwin driver graphics accounting runs on macOS")
     def test_darwin_driver_graphics_accounting_removes_purge_swing_and_catches_leaks(self) -> None:
