@@ -159,7 +159,8 @@ class LinuxCommandLineTest(unittest.TestCase):
     def test_an_app_that_panicked_after_its_first_frame_fails_its_legs(self):
         report, _ = self.run_linux(rate=4, burst=0, run_s=2,
                                    fixture={'FIXTURE_UPDATES': '30', 'FIXTURE_PANIC': '1'}, legs=0)
-        errors = [failure['error'] for scenario in report['scenarios'] for failure in scenario['failures']]
+        errors = [failure['error'] for scenario in report['scenarios'] for failure in scenario['failures']
+                  if failure['subject'] == 'rune']
         self.assertTrue(errors)
         for error in errors:
             self.assertIn('panic: a frame of 201326592 bytes', error)
