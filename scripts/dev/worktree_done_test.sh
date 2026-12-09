@@ -196,6 +196,19 @@ check "a clean worktree with ignored notes is salvaged" "$(status_of "$DONE" --s
 check "the tarball holds the ignored notes and no build directory" \
     "$(tar -tzf "$salvage"/left-ignored-*/ignored.tar.gz | tr '\n' ' ')" "review.md "
 
+wt="$(new_worktree caller-names)"
+# The caller names the path on its command line, as `just worktree-done
+# <path>` does from another checkout; the trailing command keeps bash from
+# replacing itself with the script.
+check "a caller that names the path does not block it" \
+    "$(status_of bash -c '"$1" "$2"; exit $?' caller "$DONE" "$wt")" "0"
+check "the worktree its caller named is removed" "$(present "$wt")" "gone"
+
+wt="$(new_worktree caller-inside)"
+check "a caller standing inside the worktree still blocks it" \
+    "$(status_of bash -c 'cd "$2" && "$1" "$2"; exit $?' caller "$DONE" "$wt")" "1"
+check "the worktree its caller stands in survives" "$(present "$wt")" "present"
+
 wt="$(new_worktree same-group)"
 # No job control: the sleeper shares this shell's process group, as a build an
 # agent starts from the shell that later calls the script would.
