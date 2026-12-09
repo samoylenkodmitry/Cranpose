@@ -153,6 +153,10 @@ class SubjectParityTest(unittest.TestCase):
         self.assertEqual(sorted(failures['xilem']), [('gauntlet', 16), ('patchwork', 17)])
         self.assertIn('no frozen frame', failures['xilem'][('patchwork', 17)])
 
+    def test_captures_of_one_color_fail_rather_than_match(self):
+        failures, _, _ = self.check(lambda name, scenario: Image.new('RGB', (WIDTH, HEIGHT)), ['xilem'])
+        self.assertIn('one color', failures['xilem'][('patchwork', 17)])
+
 
 if __name__ == '__main__':
     unittest.main()

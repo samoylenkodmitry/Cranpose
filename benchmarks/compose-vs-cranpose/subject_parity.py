@@ -52,7 +52,7 @@ class ParityCheck:
                 continue
             try:
                 found[screen(args)] = self.compare(name, args)
-            except (RuntimeError, OSError, subprocess.SubprocessError) as failure:
+            except (RuntimeError, OSError, subprocess.SubprocessError, ImportError) as failure:
                 found[screen(args)] = f'its picture check failed: {failure}'
         print(f'{name}: picture check against {REFERENCE} in {time.monotonic() - started:.1f} s', flush=True)
         return {key: reason for key, reason in found.items() if reason}
@@ -65,6 +65,10 @@ class ParityCheck:
         if screen(args) not in self.references:
             self.references[screen(args)] = self.capture(REFERENCE, args)
         picture = self.capture(name, args)
+        for who, image in ((REFERENCE, self.references[screen(args)]), (name, picture)):
+            # Two captures that missed their windows look the same.
+            if all(low == high for low, high in image.getextrema()):
+                raise RuntimeError(f"{who}'s picture is one color: the capture missed its window")
         pair = compare_pair(picture, self.references[screen(args)], self.top, SHIFT, TILE, TILE_DELTA, DRIFT)
         changed = max(result[1] for result in pair)
         if changed <= MAX_CHANGED:
