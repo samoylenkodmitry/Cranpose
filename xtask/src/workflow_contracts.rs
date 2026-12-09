@@ -781,16 +781,16 @@ fn fetches_gated(job: &Yaml, uploader: &str, uploaded: &str) -> (usize, bool) {
 fn shell_path(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     let mut rest = path;
-    while let Some(start) = rest.find("${{ env.") {
-        out.push_str(&rest[..start]);
-        let name = &rest[start + "${{ env.".len()..];
-        let Some(end) = name.find(" }}") else {
-            out.push_str(&rest[start..]);
+    while let Some((before, after)) = rest.split_once("${{ env.") {
+        out.push_str(before);
+        let Some((name, tail)) = after.split_once(" }}") else {
+            out.push_str("${{ env.");
+            out.push_str(after);
             return out;
         };
         out.push('$');
-        out.push_str(&name[..end]);
-        rest = &name[end + " }}".len()..];
+        out.push_str(name);
+        rest = tail;
     }
     out.push_str(rest);
     out

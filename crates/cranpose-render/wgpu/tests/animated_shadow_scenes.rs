@@ -15,7 +15,7 @@ use crate::support;
 
 const FRAME: u32 = 160;
 // The cards, each casting its own shadow.
-const CARDS: usize = 3;
+const CARDS: u32 = 3;
 // The frames that change the shadows' colour.
 const FRAMES: i32 = 12;
 
@@ -89,10 +89,7 @@ fn animated_blurred_shadows_build_no_frame_scenes() {
         tint.set(step);
         let (built, misses) = frame(&mut shell);
         if step > 0 {
-            assert_eq!(
-                misses, CARDS as u32,
-                "frame {step} blurs each changed shadow"
-            );
+            assert_eq!(misses, CARDS, "frame {step} blurs each changed shadow");
         }
         built_by_frame.push(built);
     }

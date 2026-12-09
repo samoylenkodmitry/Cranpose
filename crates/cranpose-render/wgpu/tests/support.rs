@@ -1011,7 +1011,7 @@ pub(crate) mod clip_band {
     use cranpose_render_common::layer_transform::layer_transform_to_parent;
     use cranpose_ui_graphics::GraphicsLayer;
 
-    use super::*;
+    use super::{LayerNode, Point, ProjectiveTransform, Rect, RenderNode, Size, page_graph};
 
     pub(crate) const FRAME: u32 = 200;
     pub(crate) const CLIP_TOP: usize = 80;
@@ -1896,7 +1896,10 @@ pub(crate) fn max_channel_delta(a: &[u8], b: &[u8]) -> u8 {
 }
 
 pub(crate) mod glass_page {
-    use super::*;
+    use super::{
+        Color, LayerNode, LiquidGlassRect, LiquidGlassSpec, ProjectiveTransform, Rect,
+        RenderEffect, RenderNode, liquid_glass_effect, page_graph, striped_page,
+    };
 
     pub(crate) const FRAME_WIDTH: u32 = 240;
     pub(crate) const FRAME_HEIGHT: u32 = 120;

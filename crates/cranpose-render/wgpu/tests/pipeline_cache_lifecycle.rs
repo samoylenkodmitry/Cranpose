@@ -359,6 +359,7 @@ fn a_second_renderer_on_a_device_reads_the_cache_only_for_pipelines_the_device_l
     let reads = whole_reads();
 
     let mut second = support::LockedRenderer::on_device(&device);
+    drop(first);
     assert_eq!(
         whole_reads(),
         reads,
@@ -386,6 +387,7 @@ fn a_second_renderer_on_a_device_reads_the_cache_only_for_pipelines_the_device_l
         .capture_frame(16, 16)
         .expect("a frame with a new pipeline");
     settle();
+    drop(second);
     assert!(
         whole_reads() > reads,
         "a pipeline new to the device was never read out of its cache"

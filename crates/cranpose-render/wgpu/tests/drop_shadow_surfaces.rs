@@ -16,7 +16,7 @@ use crate::support;
 
 const FRAME: u32 = 160;
 // The cards, each casting its own shadow.
-const CARDS: usize = 3;
+const CARDS: u32 = 3;
 // The frames that change the shadows' colour.
 const FRAMES: i32 = 12;
 // Still frames after which no texture a frame let go of is held: twice the
@@ -112,7 +112,8 @@ impl Page {
     fn live_textures(&mut self) -> u64 {
         let device = self.shell.renderer().try_device().expect("a device");
         drop(device.poll(wgpu::PollType::wait_indefinitely()));
-        device.get_internal_counters().hal.textures.read() as u64
+        u64::try_from(device.get_internal_counters().hal.textures.read())
+            .expect("non-negative HAL texture count")
     }
 }
 
@@ -126,7 +127,7 @@ fn drop_shadows_that_change_every_frame_create_no_textures() {
         page.tint.set(tint);
         let stats = page.frame();
         assert_eq!(
-            stats.shadow_shape_cache_misses, CARDS as u32,
+            stats.shadow_shape_cache_misses, CARDS,
             "frame {tint} blurs each changed shadow"
         );
         if tint > 2 {
