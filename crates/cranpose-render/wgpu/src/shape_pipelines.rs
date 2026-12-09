@@ -29,6 +29,12 @@ pub(crate) trait KeyedBuild: CompilerSend + CompilerSync + 'static {
 
     fn build(&self, key: ShapePipelineKey) -> Self::Output;
 
+    // Whether inserted pipeline handles may still be compiling asynchronously
+    // until `landed` / `await_ready` report completion.
+    fn checks_readiness(&self, backend: wgpu::Backend) -> bool {
+        backend == wgpu::Backend::BrowserWebGpu
+    }
+
     /// Whether `output` draws: a pipeline the browser still compiles in the
     /// background does not yet.
     fn landed(_output: &Self::Output) -> bool {
@@ -50,6 +56,10 @@ pub(crate) trait KeyedBuild: CompilerSend + CompilerSync + 'static {
 
 impl KeyedBuild for ShapePipelineFactory {
     type Output = wgpu::RenderPipeline;
+
+    fn checks_readiness(&self, backend: wgpu::Backend) -> bool {
+        backend == wgpu::Backend::BrowserWebGpu || self.device.has_parallel_shader_compile()
+    }
 
     fn landed(pipeline: &wgpu::RenderPipeline) -> bool {
         pipeline.is_ready()
@@ -82,6 +92,8 @@ pub(crate) struct ShapePipelines<B: KeyedBuild = ShapePipelineFactory> {
     /// [`Self::build_in_background`] says the browser compiles there: see
     /// [`Self::ensure`].
     stands_in: bool,
+    // Whether pipeline readiness must be latched in preparation before draw.
+    checks_readiness: bool,
     /// Whether pipelines built now compile in the browser's background.
     background_builds: bool,
     // Whether specialized builds wait for idle periods one at a time instead
@@ -110,6 +122,7 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         recorder: crate::pipeline_recorder::PipelineRecorder,
     ) -> Self {
         let serializes_builds = factory.serializes_builds();
+        let checks_readiness = factory.checks_readiness(backend);
         let mut slots = Slots::new(compiler, factory);
         for key in first_screen {
             slots.warm(key);
@@ -117,6 +130,7 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         Self {
             slots,
             stands_in: backend == wgpu::Backend::BrowserWebGpu,
+            checks_readiness,
             background_builds: false,
             serializes_builds,
             draws_when_ready: compiler.is_active(),
@@ -144,9 +158,9 @@ impl<B: KeyedBuild> ShapePipelines<B> {
     // browser to report its landing.
     pub(crate) fn count_landings(&mut self) {
         let compiling = self.compiling.len();
-        let slots = &self.slots;
+        let slots = &mut self.slots;
         self.compiling
-            .retain(|key| !slots.get(*key).is_some_and(B::landed));
+            .retain(|key| !slots.refresh_ready(*key, B::landed));
         if self.compiling.len() != compiling {
             self.landings += 1;
         }
@@ -221,7 +235,7 @@ impl<B: KeyedBuild> ShapePipelines<B> {
             self.recorder
                 .note_shape(key.to_bits(), self.recorder.in_first_screen());
         }
-        if need.ready && (!self.stands_in || self.slots.get(key).is_some_and(B::landed)) {
+        if need.ready && (!self.checks_readiness || self.slots.refresh_ready(key, B::landed)) {
             return false;
         }
         if self.draws_when_ready && self.slots.warm_on(key, CompileLane::WarmUp).is_some() {
@@ -229,56 +243,53 @@ impl<B: KeyedBuild> ShapePipelines<B> {
             // pipelines, which have no fallback.
             return true;
         }
-        self.recorder.during_demand(|| {
-            // In the browser every specialized pipeline the first screen
-            // draws with compiles beside the others before it shows: on an
-            // Apple M5 with no Metal shader cached, the gauntlet's five
-            // shape pipelines and seven others ended their compiles 332 ms
-            // after they began; one universal pipeline in place of the five
-            // ended them after 227. Draws take it until their own compiled
-            // in the background.
-            if self.stands_in && key != key.universal() {
-                self.slots.build(key.universal());
-                self.slots.want(key);
-                return;
-            }
-            self.slots.build(key);
-        });
+        // In the browser every specialized pipeline the first screen draws
+        // with compiles beside the others before it shows: one universal
+        // pipeline stands in until each specialized build finishes in the
+        // background.
+        let target = if self.stands_in && key != key.universal() {
+            self.slots.want(key);
+            key.universal()
+        } else {
+            key
+        };
+        if self.slots.get(target).is_none() {
+            self.recorder.during_demand(|| {
+                self.slots.build(target);
+            });
+        }
+        if self.checks_readiness
+            && !self.slots.refresh_ready(target, B::await_ready)
+            && target != key
+            && need.ready
+        {
+            let _: bool = self.slots.refresh_ready(key, B::await_ready);
+        }
         false
     }
 
-    fn select<F: FnMut(&B::Output) -> bool>(
-        &self,
-        key: ShapePipelineKey,
-        mut ready: F,
-    ) -> Option<(&B::Output, bool)> {
+    #[inline]
+    fn slot_for_draw(&self, key: ShapePipelineKey) -> Option<&B::Output> {
+        if self.checks_readiness {
+            self.slots.ready(key)
+        } else {
+            self.slots.get(key)
+        }
+    }
+
+    pub(crate) fn get(&self, key: ShapePipelineKey) -> Option<(&B::Output, bool)> {
+        if let Some(pipeline) = self.slot_for_draw(key) {
+            return Some((pipeline, false));
+        }
         let stand_in = if self.stands_in {
             key.universal()
         } else {
             key.general()
         };
-        let fallback = |ready: &mut F| {
-            self.slots
-                .get(stand_in)
-                .filter(|pipeline| ready(pipeline))
-                .map(|pipeline| (pipeline, true))
-        };
-        match self.slots.get(key) {
-            Some(pipeline) if B::landed(pipeline) => Some((pipeline, false)),
-            Some(pipeline) if stand_in != key => {
-                fallback(&mut ready).or_else(|| ready(pipeline).then_some((pipeline, false)))
-            }
-            Some(pipeline) => ready(pipeline).then_some((pipeline, false)),
-            None => fallback(&mut ready),
-        }
-    }
-
-    pub(crate) fn get(&self, key: ShapePipelineKey) -> Option<(&B::Output, bool)> {
-        self.select(key, B::landed)
-    }
-
-    pub(crate) fn for_draw(&self, key: ShapePipelineKey) -> Option<(&B::Output, bool)> {
-        self.select(key, B::await_ready)
+        (stand_in != key)
+            .then(|| self.slot_for_draw(stand_in))
+            .flatten()
+            .map(|pipeline| (pipeline, true))
     }
 
     pub(crate) fn stands_in(&self) -> bool {
@@ -302,7 +313,7 @@ impl<B: KeyedBuild> ShapePipelines<B> {
 
     pub(crate) fn pending(&self, key: ShapePipelineKey) -> Option<Pending<B::Output>> {
         if self.stands_in
-            && !self.slots.get(key).is_some_and(B::landed)
+            && self.slot_for_draw(key).is_none()
             && let Some(universal) = self.slots.pending(key.universal())
         {
             return Some(universal);
@@ -347,6 +358,7 @@ pub(crate) struct Need {
 struct Entry<T> {
     value: Arc<OnceLock<T>>,
     needed: bool,
+    ready: bool,
     queued_epoch: u64,
 }
 
@@ -380,6 +392,7 @@ impl<B: KeyedBuild> Slots<B> {
         entries.entry(key).or_insert_with(|| Entry {
             value: Arc::new(OnceLock::new()),
             needed: false,
+            ready: false,
             queued_epoch: 0,
         })
     }
@@ -446,6 +459,26 @@ impl<B: KeyedBuild> Slots<B> {
 
     pub(crate) fn get(&self, key: ShapePipelineKey) -> Option<&B::Output> {
         self.entries.get(&key)?.value.get()
+    }
+
+    pub(crate) fn refresh_ready(
+        &mut self,
+        key: ShapePipelineKey,
+        check: fn(&B::Output) -> bool,
+    ) -> bool {
+        let Some(entry) = self.entries.get_mut(&key) else {
+            return false;
+        };
+        if !entry.ready && entry.value.get().is_some_and(check) {
+            entry.ready = true;
+        }
+        entry.ready
+    }
+
+    #[inline]
+    pub(crate) fn ready(&self, key: ShapePipelineKey) -> Option<&B::Output> {
+        let entry = self.entries.get(&key)?;
+        entry.ready.then(|| entry.value.get()).flatten()
     }
 
     pub(crate) fn pending(&self, key: ShapePipelineKey) -> Option<Pending<B::Output>> {

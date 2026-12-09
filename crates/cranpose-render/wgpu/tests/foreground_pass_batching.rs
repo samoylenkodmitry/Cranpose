@@ -432,6 +432,7 @@ fn assert_blur_cards_match_single(
             tolerance,
         );
     }
+    drop(single_renderer);
 }
 
 #[test]
@@ -629,4 +630,58 @@ fn nested_isolated_foreground_layers_follow_dependency_levels_not_layer_count() 
             1,
         );
     }
+}
+
+#[test]
+fn single_cached_foreground_blur_takes_no_source_copy() {
+    let _lock = support::gpu_test_lock();
+    let bg = support::solid_rect(
+        rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+        Color(0.04, 0.05, 0.07, 1.0),
+    );
+    let clamp = blur_cards_graph(
+        &bg,
+        1,
+        BlurSpec {
+            radius: 3.0,
+            edge: TileMode::Clamp,
+        },
+    );
+    let decal = blur_cards_graph(
+        &bg,
+        1,
+        BlurSpec {
+            radius: 3.0,
+            edge: TileMode::Decal,
+        },
+    );
+    let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
+    for _ in 0..4 {
+        support::capture_graph(&mut renderer, &clamp, WIDTH, HEIGHT);
+    }
+    let frame = support::capture_graph(&mut renderer, &decal, WIDTH, HEIGHT);
+    let stats = renderer.last_frame_stats().expect("frame stats");
+    assert_eq!(
+        stats.isolated_layer_renders, 0,
+        "single blur card reuses its cached standalone source: {stats:?}"
+    );
+    assert!(
+        stats.layer_cache_hits >= 1,
+        "single blur card hits the layer cache: {stats:?}"
+    );
+    assert_eq!(
+        stats.copy_count, 0,
+        "a single standalone blur must not copy into a transient source atlas: {stats:?}"
+    );
+    drop(renderer);
+    let mut reference = support::LockedRenderer::beside_locked().expect("reference GPU");
+    let expected = support::capture_graph(&mut reference, &decal, WIDTH, HEIGHT);
+    drop(reference);
+    support::assert_bytes_within(
+        "single cached blur after edge change",
+        WIDTH,
+        &frame.pixels,
+        &expected.pixels,
+        1,
+    );
 }

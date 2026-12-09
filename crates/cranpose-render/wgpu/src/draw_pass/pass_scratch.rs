@@ -27,6 +27,7 @@ pub(crate) struct PassScratch {
     pub(super) pending_retained: Vec<PendingRetained>,
     pub(super) retained_shapes: Vec<RetainedShapesBatch>,
     pub(super) retained_glyphs: Vec<RetainedGlyphsBatch>,
+    pub(crate) blur_batch: crate::frame::surface_sources::BlurBatchScratch,
     pub(super) span_held: Option<Box<SpanHeldDraws>>,
     pub(super) retained_miss: bool,
     pub(super) current_segment: u32,

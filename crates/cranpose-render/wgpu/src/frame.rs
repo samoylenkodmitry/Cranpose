@@ -4478,7 +4478,7 @@ mod stand_ins;
 mod shader_layers;
 
 #[path = "frame_surface_sources.rs"]
-mod surface_sources;
+pub(crate) mod surface_sources;
 
 #[path = "window_damage.rs"]
 mod window_damage;

@@ -467,3 +467,133 @@ fn flat_atlas_keeps_ready_members_when_sibling_pipeline_lands() {
         &built_where_needed_settled(Some(&warmup), &graph),
     );
 }
+
+fn browser_effect_cards_graph(blur_edge: cranpose_ui_graphics::TileMode) -> LayerNode {
+    let frame = Rect::from_size(Size::new(WIDTH as f32, HEIGHT as f32));
+    let mut shader = RuntimeShader::new(&format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}
+         // sampled card parity {}
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+             let atlas_size = vec2<f32>(textureDimensions(input_texture));
+             let rect = u[59u];
+             let has_rect = rect.z > 0.0 && rect.w > 0.0;
+             let safe_size = max(rect.zw, vec2<f32>(1.0));
+             let inset = vec2<f32>(0.5) / safe_size;
+             let mapped = (rect.xy + clamp(input.uv, inset, vec2<f32>(1.0) - inset) * rect.zw) / atlas_size;
+             let src = textureSampleLevel(input_texture, input_sampler, select(input.uv, mapped, has_rect), 0.0);
+             let rgb = clamp(src.rgb * 0.8 + vec3<f32>(0.05), vec3<f32>(0.0), vec3<f32>(1.0));
+             return vec4<f32>(rgb, src.a) * u[63u].z;
+         }}",
+        std::process::id()
+    ));
+    shader.set_placeholder(Some(ShaderPlaceholder {
+        color: Color(0.24, 0.29, 0.38, 1.0),
+        shape: None,
+    }));
+    shader.set_position_independent(true);
+    shader.set_batched_source(true);
+    let mut nodes = vec![support::solid_rect(frame, Color(0.07, 0.09, 0.12, 1.0))];
+    for i in 0..4usize {
+        let x = 6.0 + i as f32 * 38.0;
+        let fill = Color(0.25 + i as f32 * 0.16, 0.42, 0.72 - i as f32 * 0.1, 1.0);
+        let mut sampled = shared_test_support::layer_node(
+            rect(0.0, 0.0, 32.0, 34.0),
+            ProjectiveTransform::translation(x, 8.0),
+            GraphicsLayer {
+                render_effect: Some(RenderEffect::runtime_shader(shader.clone())),
+                ..GraphicsLayer::default()
+            },
+            vec![
+                support::solid_rect(rect(0.0, 0.0, 32.0, 34.0), fill),
+                support::text_node(300 + i, &format!("S{i}"), rect(4.0, 8.0, 24.0, 16.0), 10.0),
+            ],
+        );
+        sampled.node_id = Some(NodeId(310 + i));
+        sampled.cache_policy = CachePolicy::Offscreen;
+        nodes.push(RenderNode::Layer(Box::new(sampled)));
+
+        let blur_fill = Color(0.22, 0.68 - i as f32 * 0.12, 0.36 + i as f32 * 0.14, 1.0);
+        let mut blurred = shared_test_support::layer_node(
+            rect(0.0, 0.0, 32.0, 34.0),
+            ProjectiveTransform::translation(x, 52.0),
+            GraphicsLayer {
+                render_effect: Some(RenderEffect::blur_with_edge_treatment(3.0, blur_edge)),
+                ..GraphicsLayer::default()
+            },
+            vec![
+                support::solid_rect(rect(0.0, 0.0, 32.0, 34.0), blur_fill),
+                support::solid_rect(rect(10.0, 11.0, 12.0, 12.0), Color(0.96, 0.88, 0.46, 1.0)),
+            ],
+        );
+        blurred.node_id = Some(NodeId(320 + i));
+        blurred.cache_policy = CachePolicy::Offscreen;
+        nodes.push(RenderNode::Layer(Box::new(blurred)));
+    }
+    shared_test_support::layer_node(
+        frame,
+        ProjectiveTransform::identity(),
+        GraphicsLayer::default(),
+        nodes,
+    )
+}
+
+#[test]
+fn browser_effect_cards_match_reference_after_delayed_compile_and_cache_reuse() {
+    use cranpose_ui_graphics::TileMode;
+    let clamp_graph = browser_effect_cards_graph(TileMode::Clamp);
+    let decal_graph = browser_effect_cards_graph(TileMode::Decal);
+
+    let mut renderer = support::browser_renderer_compiling_in_background().expect("GPU required");
+    support::capture_graph(&mut renderer, &clamp_graph, WIDTH, HEIGHT);
+    let first_stats = renderer.last_frame_stats().expect("first frame stats");
+    assert!(
+        !first_stats.pipelines_settled(),
+        "browser-mode renderer starts while pipelines compile: {first_stats:?}"
+    );
+    let settled = support::capture_graph_settled(&mut renderer, &clamp_graph, WIDTH, HEIGHT);
+    renderer.compile_pipelines_in_background();
+    let mut cached = support::capture_graph_settled(&mut renderer, &clamp_graph, WIDTH, HEIGHT);
+    for _ in 0..3 {
+        cached = support::capture_graph(&mut renderer, &clamp_graph, WIDTH, HEIGHT);
+    }
+    let cached_stats = renderer.last_frame_stats().expect("cached frame stats");
+    assert!(
+        cached_stats.layer_cache_hits > 0 && cached_stats.isolated_layer_renders == 0,
+        "effect cards reuse retained cache entries after compile settles: {cached_stats:?}"
+    );
+    let decal = support::capture_graph_settled(&mut renderer, &decal_graph, WIDTH, HEIGHT);
+    let decal_stats = renderer.last_frame_stats().expect("decal frame stats");
+    assert!(
+        decal_stats.isolated_layer_renders == 0 && decal_stats.layer_cache_hits >= 4,
+        "blur edge change reuses cached standalone sources without re-rendering cards: {decal_stats:?}"
+    );
+    let clamp_again = support::capture_graph_settled(&mut renderer, &clamp_graph, WIDTH, HEIGHT);
+    drop(renderer);
+
+    let ref_clamp = built_where_needed_settled(None, &clamp_graph);
+    let ref_decal = built_where_needed_settled(None, &decal_graph);
+    support::assert_same_bytes(
+        "settled browser effect cards",
+        WIDTH,
+        &settled.pixels,
+        &ref_clamp,
+    );
+    support::assert_same_bytes(
+        "cached browser effect cards",
+        WIDTH,
+        &cached.pixels,
+        &ref_clamp,
+    );
+    support::assert_same_bytes(
+        "decal blur over cached sources",
+        WIDTH,
+        &decal.pixels,
+        &ref_decal,
+    );
+    support::assert_same_bytes(
+        "repeated clamp blur reuse",
+        WIDTH,
+        &clamp_again.pixels,
+        &ref_clamp,
+    );
+}

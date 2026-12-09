@@ -62,16 +62,20 @@ enum WebFrameStep {
     Recorded { settled: bool },
 }
 
-fn draw_web_frame(
-    ctx: &WebFrameContext<'_>,
+fn present_web_frame(
+    surface: &wgpu::Surface<'_>,
+    queue: &wgpu::Queue,
     shell: &mut AppShell<WgpuRenderer>,
-    tracker: &mut LaunchTracker,
-    settle: &mut SettleState,
-) -> Result<WebFrameStep, JsValue> {
-    let now_ms = process_elapsed_ms(ctx.performance, ctx.launch_offset_ms);
-    let frame_time_nanos = (now_ms * 1_000_000.0) as u64;
+    frame_time_nanos: u64,
+) -> Result<
+    (
+        cranpose_render_wgpu::PresentOutcome,
+        Option<cranpose_render_wgpu::RenderStatsSnapshot>,
+    ),
+    JsValue,
+> {
     shell.update_at_frame_time_nanos(frame_time_nanos);
-    let frame = match ctx.surface.get_current_texture() {
+    let frame = match surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(frame)
         | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
         other => {
@@ -93,12 +97,24 @@ fn draw_web_frame(
             "missing frame stats after presented frame",
         ));
     }
-    let outcome = step_outcome(present, stats.as_ref());
-    if outcome == StepOutcome::Presented {
-        ctx.queue.present(frame);
+    if step_outcome(present, stats.as_ref()) == StepOutcome::Presented {
+        queue.present(frame);
     } else {
         drop(frame);
     }
+    Ok((present, stats))
+}
+
+fn draw_web_frame(
+    ctx: &WebFrameContext<'_>,
+    shell: &mut AppShell<WgpuRenderer>,
+    tracker: &mut LaunchTracker,
+    settle: &mut SettleState,
+) -> Result<WebFrameStep, JsValue> {
+    let now_ms = process_elapsed_ms(ctx.performance, ctx.launch_offset_ms);
+    let frame_time_nanos = (now_ms * 1_000_000.0) as u64;
+    let (present, stats) = present_web_frame(ctx.surface, ctx.queue, shell, frame_time_nanos)?;
+    let outcome = step_outcome(present, stats.as_ref());
 
     let elapsed_ms = process_elapsed_ms(ctx.performance, ctx.launch_offset_ms) as u64;
     if elapsed_ms >= ctx.span_ms {
@@ -315,6 +331,67 @@ async fn run_web_span(
     Ok(span_elapsed_ms)
 }
 
+fn parse_backend(backend_name: &str) -> Result<(&'static str, wgpu::Backends), JsValue> {
+    match backend_name {
+        "webgpu" => Ok(("web-webgpu", wgpu::Backends::BROWSER_WEBGPU)),
+        "webgl" | "gl" => Ok(("web-webgl", wgpu::Backends::GL)),
+        other => Err(JsValue::from_str(&format!(
+            "unknown backend {other} (expected webgpu or webgl)"
+        ))),
+    }
+}
+
+// Renders the effect-layers layout with synchronous pipeline creation until
+// settled so browser verification can compare launched frames against it.
+#[wasm_bindgen]
+pub async fn render_effect_reference(
+    backend_name: String,
+    layers: usize,
+    shader_variants: usize,
+) -> Result<String, JsValue> {
+    console_error_panic_hook::set_once();
+    let (_, backends) = parse_backend(&backend_name)?;
+    let window = web_sys::window().ok_or_else(|| JsValue::from_str("no browser window"))?;
+    let phys_w = GPU_LOGICAL_WIDTH * DEFAULT_DENSITY_SCALE;
+    let phys_h = GPU_LOGICAL_HEIGHT * DEFAULT_DENSITY_SCALE;
+    let session = open_web_surface(&window, backends, phys_w, phys_h).await?;
+    let mut shell = init_effect_shell(
+        GpuTarget::on_adapter(
+            &session.adapter,
+            Arc::clone(&session.device),
+            Arc::clone(&session.queue),
+            session.format,
+        ),
+        EffectLayersSpec {
+            layers,
+            shader_variants,
+        },
+        (phys_w, phys_h),
+        FirstFrameMode::Standard,
+    );
+    let performance = window
+        .performance()
+        .ok_or_else(|| JsValue::from_str("no window.performance"))?;
+    let start_ms = performance.now();
+    let mut frames = 0u32;
+    while (performance.now() - start_ms) < 10_000.0 {
+        let (present, stats) = present_web_frame(&session.surface, &session.queue, &mut shell, 0)?;
+        if step_outcome(present, stats.as_ref()) == StepOutcome::Presented {
+            frames += 1;
+            if stats.as_ref().is_some_and(|s| s.pipelines_settled()) {
+                return Ok(format!(
+                    "{{\"backend\":\"{:?}\",\"frames\":{frames}}}",
+                    session.adapter_info.backend
+                ));
+            }
+        }
+        next_animation_frame(&window).await?;
+    }
+    Err(JsValue::from_str(
+        "reference render did not settle within 10s",
+    ))
+}
+
 #[wasm_bindgen]
 pub async fn run_effect_launch(
     backend_name: String,
@@ -330,20 +407,7 @@ pub async fn run_effect_launch(
         return Err(JsValue::from_str("span_secs must be at least 1"));
     }
 
-    let backends = match backend_name.as_str() {
-        "webgpu" => wgpu::Backends::BROWSER_WEBGPU,
-        "webgl" | "gl" => wgpu::Backends::GL,
-        other => {
-            return Err(JsValue::from_str(&format!(
-                "unknown backend {other} (expected webgpu or webgl)"
-            )));
-        }
-    };
-    let platform = if backend_name == "webgpu" {
-        "web-webgpu"
-    } else {
-        "web-webgl"
-    };
+    let (platform, backends) = parse_backend(&backend_name)?;
     let window = web_sys::window().ok_or_else(|| JsValue::from_str("no browser window"))?;
     let phys_w = GPU_LOGICAL_WIDTH * DEFAULT_DENSITY_SCALE;
     let phys_h = GPU_LOGICAL_HEIGHT * DEFAULT_DENSITY_SCALE;

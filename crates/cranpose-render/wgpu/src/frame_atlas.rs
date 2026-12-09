@@ -296,6 +296,35 @@ pub(super) fn square_width(sizes: &[(u32, u32)], limit: u32) -> u32 {
     u32::try_from(area.isqrt()).unwrap_or(limit)
 }
 
+#[derive(Default)]
+pub(super) struct PackScratch {
+    pub(super) packer: AtlasPacker,
+    order: Vec<usize>,
+    pub(super) slots: Vec<Option<AtlasPlacement>>,
+}
+
+// Packs `sizes` tallest-first into shelves up to `shelf_width`, reusing
+// `scratch`'s allocations across calls.
+pub(super) fn pack_sizes_into(
+    sizes: &[(u32, u32)],
+    limit: u32,
+    shelf_width: u32,
+    scratch: &mut PackScratch,
+) {
+    scratch.packer.reset(limit, shelf_width);
+    scratch.order.clear();
+    scratch.order.extend(0..sizes.len());
+    scratch
+        .order
+        .sort_unstable_by(|&a, &b| sizes[b].1.cmp(&sizes[a].1).then_with(|| a.cmp(&b)));
+    scratch.slots.clear();
+    scratch.slots.resize(sizes.len(), None);
+    for &pos in &scratch.order {
+        let (width, height) = sizes[pos];
+        scratch.slots[pos] = scratch.packer.place(width, height);
+    }
+}
+
 // Packs `sizes` tallest-first into shelves up to `shelf_width`, returning the
 // resulting packer and each input's placement in original index order.
 pub(super) fn pack_sizes(
@@ -303,15 +332,9 @@ pub(super) fn pack_sizes(
     limit: u32,
     shelf_width: u32,
 ) -> (AtlasPacker, Vec<Option<AtlasPlacement>>) {
-    let mut packer = AtlasPacker::new(limit).with_shelf_width(shelf_width);
-    let mut order: Vec<usize> = (0..sizes.len()).collect();
-    order.sort_unstable_by(|&a, &b| sizes[b].1.cmp(&sizes[a].1).then_with(|| a.cmp(&b)));
-    let mut slots: Vec<Option<AtlasPlacement>> = vec![None; sizes.len()];
-    for pos in order {
-        let (width, height) = sizes[pos];
-        slots[pos] = packer.place(width, height);
-    }
-    (packer, slots)
+    let mut scratch = PackScratch::default();
+    pack_sizes_into(sizes, limit, shelf_width, &mut scratch);
+    (scratch.packer, scratch.slots)
 }
 
 // The padded dimension one padding step under `value`, a padded dimension.
@@ -332,6 +355,7 @@ pub(super) fn padded_dimension(value: u32, limit: u32) -> u32 {
 /// dimension limit allows. Nothing separates neighbours: every reader of a
 /// region holds its samples to the region's own texel centers, so a
 /// neighbour's texels are never read and an atlas needs no clearing.
+#[derive(Default)]
 pub(super) struct AtlasPacker {
     limit: u32,
     shelf_width: u32,
@@ -345,6 +369,12 @@ impl AtlasPacker {
             shelf_width: limit,
             atlases: Vec::new(),
         }
+    }
+
+    pub(super) fn reset(&mut self, limit: u32, shelf_width: u32) {
+        self.limit = limit;
+        self.shelf_width = shelf_width.clamp(1, limit);
+        self.atlases.clear();
     }
 
     /// A packer whose shelves end at `width`, or at the limit when that is

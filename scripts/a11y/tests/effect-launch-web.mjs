@@ -44,7 +44,7 @@ const VARIANTS = Number(process.env.EFFECT_LAUNCH_VARIANTS ?? 16);
 const REST_FRAMES = Number(process.env.EFFECT_LAUNCH_REST_FRAMES ?? 6);
 const SPAN_SECS = Number(process.env.EFFECT_LAUNCH_SPAN_SECS ?? 10);
 const RSS_POLL_MS = 100;
-const MIN_COLORS = 8;
+const MAX_CHANNEL_DIFF = 2;
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -207,13 +207,13 @@ async function waitForTreeExit(rootPid, profileDir) {
     }
 }
 
-async function distinctCanvasColors(cdp, shotName) {
+async function captureCanvasPng(cdp, shotName) {
     const { data } = await cdp.send("Page.captureScreenshot", {
         format: "png",
         clip: { x: 0, y: 0, width: WIDTH, height: HEIGHT, scale: 0.5 },
     });
     writeFileSync(join(output, shotName), Buffer.from(data, "base64"));
-    return cdp.evaluate(`(async () => {
+    const colors = await cdp.evaluate(`(async () => {
         const img = new Image();
         img.src = 'data:image/png;base64,${data}';
         await img.decode();
@@ -222,6 +222,133 @@ async function distinctCanvasColors(cdp, shotName) {
         const px = ctx.getImageData(0, 0, img.width, img.height).data;
         return new Set(new Uint32Array(px.buffer)).size;
     })()`);
+    return { base64: data, colors };
+}
+
+async function runReferenceAndCompare(profileDir, shots) {
+    const { cdp, close, pid } = await launchChrome(
+        [`--window-size=${WIDTH},${HEIGHT}`, ...GPU_FLAGS],
+        output,
+        { profileDir, logName: "chrome-reference.log" }
+    );
+    try {
+        const pageUrl = new URL(`index.html?backend=${SPEC.arg}&start=reference`, url).href;
+        const logStart = cdp.logs.length;
+        await cdp.send("Page.navigate", { url: pageUrl });
+        await cdp.until(`location.href === ${JSON.stringify(pageUrl)} && document.readyState === 'complete'`);
+        const rawRef = await cdp.evaluate(`(async () => {
+            const mod = await import('./pkg/effect_layers_bench.js');
+            await mod.default();
+            return await mod.render_effect_reference(
+                ${JSON.stringify(SPEC.arg)},
+                ${LAYERS},
+                ${VARIANTS}
+            );
+        })()`);
+        const refMeta = JSON.parse(rawRef);
+        const refShot = await captureCanvasPng(cdp, `${SPEC.platform}-reference.png`);
+        const comparison = await cdp.evaluate(`(async () => {
+            const decode = async b64 => {
+                const img = new Image();
+                img.src = 'data:image/png;base64,' + b64;
+                await img.decode();
+                const ctx = new OffscreenCanvas(img.width, img.height).getContext('2d');
+                ctx.drawImage(img, 0, 0);
+                return ctx.getImageData(0, 0, img.width, img.height);
+            };
+            const ref = await decode(${JSON.stringify(refShot.base64)});
+            const bgR = ref.data[0], bgG = ref.data[1], bgB = ref.data[2];
+            const emptyBands = [];
+            for (const [name, y0Frac, y1Frac] of [
+                ["backdrop", 0.02, 0.08],
+                ["procedural", 0.14, 0.30],
+                ["sampled", 0.36, 0.52],
+                ["blur", 0.58, 0.66],
+            ]) {
+                const y0 = Math.floor(ref.height * y0Frac);
+                const y1 = Math.max(y0 + 1, Math.floor(ref.height * y1Frac));
+                let lit = 0;
+                for (let y = y0; y < y1; y++) {
+                    for (let x = 0; x < ref.width; x++) {
+                        const i = (y * ref.width + x) * 4;
+                        const delta = Math.max(
+                            Math.abs(ref.data[i] - bgR),
+                            Math.abs(ref.data[i + 1] - bgG),
+                            Math.abs(ref.data[i + 2] - bgB)
+                        );
+                        if (delta > 16) lit += 1;
+                    }
+                }
+                if (lit === 0) emptyBands.push(name);
+            }
+            const compare = async b64 => {
+                const got = await decode(b64);
+                if (got.width !== ref.width || got.height !== ref.height) {
+                    return { sizeMismatch: [got.width, got.height, ref.width, ref.height] };
+                }
+                let differingPixels = 0;
+                let maxChannelDiff = 0;
+                let firstDiff = null;
+                for (let y = 0; y < ref.height; y++) {
+                    for (let x = 0; x < ref.width; x++) {
+                        const i = (y * ref.width + x) * 4;
+                        const d = Math.max(
+                            Math.abs(got.data[i] - ref.data[i]),
+                            Math.abs(got.data[i + 1] - ref.data[i + 1]),
+                            Math.abs(got.data[i + 2] - ref.data[i + 2]),
+                            Math.abs(got.data[i + 3] - ref.data[i + 3])
+                        );
+                        if (d > maxChannelDiff) maxChannelDiff = d;
+                        if (d > ${MAX_CHANNEL_DIFF}) {
+                            differingPixels += 1;
+                            if (!firstDiff) {
+                                firstDiff = {
+                                    x,
+                                    y,
+                                    got: Array.from(got.data.slice(i, i + 4)),
+                                    expected: Array.from(ref.data.slice(i, i + 4)),
+                                };
+                            }
+                        }
+                    }
+                }
+                return { differingPixels, maxChannelDiff, firstDiff };
+            };
+            return {
+                emptyBands,
+                first: await compare(${JSON.stringify(shots.first)}),
+                second: await compare(${JSON.stringify(shots.second)}),
+            };
+        })()`);
+        const errors = cdp.logs
+            .slice(logStart)
+            .filter(line => FAILURE.test(line))
+            .map(line => `reference: ${line}`);
+        if (refMeta.backend !== SPEC.expected) {
+            errors.push(`reference: expected backend ${SPEC.expected}, got ${refMeta.backend}`);
+        }
+        if (comparison.emptyBands.length > 0) {
+            errors.push(`reference: empty content bands: ${comparison.emptyBands.join(", ")}`);
+        }
+        for (const startName of ["first", "second"]) {
+            const diff = comparison[startName];
+            if (diff.sizeMismatch) {
+                errors.push(`${startName}: screenshot size mismatch ${diff.sizeMismatch.join("x")}`);
+            } else if (diff.differingPixels > 0) {
+                const sample = diff.firstDiff;
+                errors.push(
+                    `${startName}: picture mismatch against synchronous reference ` +
+                    `(${diff.differingPixels} px over channel diff ${MAX_CHANNEL_DIFF}, ` +
+                    `max=${diff.maxChannelDiff}, first=(${sample.x},${sample.y}) ` +
+                    `got=[${sample.got}] expected=[${sample.expected}])`
+                );
+            }
+        }
+        return { comparison, errors };
+    } finally {
+        await close();
+        await waitForTreeExit(pid, profileDir);
+    }
 }
 
 async function runStart(startName, profileDir) {
@@ -281,8 +408,8 @@ async function runStart(startName, profileDir) {
         entry.renderer_rss_bytes = restingSnap.rendererBytes;
         entry.other_process_rss_bytes = restingSnap.otherBytes;
 
-        const colors = await distinctCanvasColors(cdp, `${SPEC.platform}-${startName}.png`);
-        entry.distinct_sample_colors = colors;
+        const shot = await captureCanvasPng(cdp, `${SPEC.platform}-${startName}.png`);
+        entry.distinct_sample_colors = shot.colors;
         try {
             const { metrics } = await cdp.send("Performance.getMetrics");
             const heap = metrics.find(m => m.name === "JSHeapUsedSize");
@@ -297,16 +424,13 @@ async function runStart(startName, profileDir) {
         if (entry.backend !== SPEC.expected) {
             errors.push(`expected backend ${SPEC.expected}, got ${entry.backend}`);
         }
-        if (colors < MIN_COLORS) {
-            errors.push(`canvas rendered only ${colors} distinct colors (min ${MIN_COLORS})`);
-        }
         if (entry.resting_footprint_bytes <= 0 || entry.peak_footprint_bytes <= 0) {
             errors.push("failed to read positive Chrome process-tree RSS");
         }
         if (entry.gpu_process_peak_rss_bytes <= 0) {
             errors.push("Chrome GPU process RSS was missing from process-tree sample");
         }
-        return { entry, errors };
+        return { entry, errors, pngBase64: shot.base64 };
     } finally {
         clearInterval(timer);
         await close();
@@ -319,9 +443,14 @@ let status = 1;
 try {
     const first = await runStart("first", profileDir);
     const second = await runStart("second", profileDir);
+    const reference = await runReferenceAndCompare(profileDir, {
+        first: first.pngBase64,
+        second: second.pngBase64,
+    });
     const allErrors = [
         ...first.errors.map(e => `first: ${e}`),
         ...second.errors.map(e => `second: ${e}`),
+        ...reference.errors,
     ];
     if (first.entry.pid === second.entry.pid) {
         allErrors.push(`first and second shared browser pid ${first.entry.pid}`);
@@ -342,7 +471,8 @@ try {
             `${(second.entry.peak_footprint_bytes / 1048576).toFixed(1)} ` +
             `gpu_rss_mib=${(first.entry.gpu_process_rss_bytes / 1048576).toFixed(1)}/` +
             `${(second.entry.gpu_process_rss_bytes / 1048576).toFixed(1)} ` +
-            `colors=${first.entry.distinct_sample_colors}/${second.entry.distinct_sample_colors}`
+            `colors=${first.entry.distinct_sample_colors}/${second.entry.distinct_sample_colors} ` +
+            `diff_max=${reference.comparison.first.maxChannelDiff}/${reference.comparison.second.maxChannelDiff}`
         );
         status = 0;
     }

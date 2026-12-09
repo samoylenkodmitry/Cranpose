@@ -51,10 +51,10 @@ pub(super) enum EffectAtlasStorage {
     Transient,
 }
 
-struct BlurWorkItem {
-    work_index: usize,
+pub(super) struct BlurWorkItem {
+    pub(super) work_index: usize,
     blur: BlurSpec,
-    source_region: (u32, u32, u32, u32),
+    pub(super) source_region: (u32, u32, u32, u32),
     surface_size: (u32, u32),
     scratch_size: (u32, u32),
     tail_shader: Option<Arc<RuntimeShader>>,
@@ -203,21 +203,27 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     ) -> Result<Vec<(usize, EffectOutcome)>, String> {
         let mut outcomes: Vec<Option<EffectOutcome>> =
             std::iter::repeat_with(|| None).take(work.len()).collect();
-        let mut blurs: Vec<BlurWorkItem> = Vec::new();
+        let mut scratch = std::mem::take(&mut self.renderer.pass_scratch.blur_batch);
+        scratch.clear();
         let mut shaders: Vec<ShaderWorkItem> = Vec::new();
-
         for (work_index, item) in work.iter().enumerate() {
-            let Some(effect) = item.child.effect.as_ref() else {
-                continue;
-            };
-            if let Some(outcome) =
-                self.classify_effect_item(work_index, item, effect, &mut blurs, &mut shaders)
+            if let Some(effect) = item.child.effect.as_ref()
+                && let Some(outcome) = self.classify_effect_item(
+                    work_index,
+                    item,
+                    effect,
+                    &mut scratch.blurs,
+                    &mut shaders,
+                )
             {
                 outcomes[work_index] = Some(outcome);
             }
         }
-
-        self.run_foreground_blur_batches(&work, blurs, &mut shaders, &mut outcomes)?;
+        let blur_result =
+            self.run_foreground_blur_batches(&work, &mut scratch, &mut shaders, &mut outcomes);
+        scratch.clear();
+        self.renderer.pass_scratch.blur_batch = scratch;
+        blur_result?;
         self.run_foreground_shader_batches(&work, &shaders, &mut outcomes)?;
 
         Ok(work
@@ -397,53 +403,40 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     fn run_foreground_blur_batches(
         &mut self,
         work: &[EffectWork<'_>],
-        mut remaining: Vec<BlurWorkItem>,
+        scratch: &mut super::surface_sources::BlurBatchScratch,
         shaders: &mut Vec<ShaderWorkItem>,
         outcomes: &mut [Option<EffectOutcome>],
     ) -> Result<(), String> {
-        let mut singletons = Vec::new();
-        while !remaining.is_empty() {
-            let source_atlas = Rc::clone(&work[remaining[0].work_index].surface.source.texture);
-            let mut group = Vec::with_capacity(remaining.len());
-            let mut rest = Vec::new();
-            for item in remaining {
-                if Rc::ptr_eq(&work[item.work_index].surface.source.texture, &source_atlas) {
-                    group.push(item);
-                } else {
-                    rest.push(item);
-                }
-            }
-            remaining = rest;
-            let needs_region = group
-                .iter()
-                .any(|item| work[item.work_index].surface.region.is_some());
-            if group.len() >= 2 || needs_region {
-                self.encode_blur_source_group(work, &source_atlas, &group, shaders, outcomes)?;
-            } else {
-                singletons.extend(group);
-            }
-        }
-        if singletons.len() < 2 {
+        let single_whole =
+            scratch.blurs.len() == 1 && work[scratch.blurs[0].work_index].surface.region.is_none();
+        if scratch.blurs.is_empty() || single_whole {
             return Ok(());
         }
-        let inputs: Vec<_> = singletons
-            .iter()
-            .map(|item| {
-                let s = &work[item.work_index].surface.source.texture;
-                (s, (item.source_region.2, item.source_region.3))
-            })
-            .collect();
-        let mut slots: Vec<_> = singletons.into_iter().map(Some).collect();
-        for (atlas, placements) in self.pack_standalone_sources(&inputs) {
-            let group: Vec<_> = placements
-                .into_iter()
-                .filter_map(|(index, region)| {
-                    let mut item = slots[index].take()?;
-                    item.source_region = region;
-                    Some(item)
-                })
-                .collect();
-            self.encode_blur_source_group(work, &atlas, &group, shaders, outcomes)?;
+        while let Some((source_atlas, needs_region)) = scratch.next_source_group(work) {
+            if scratch.group.len() >= 2 || needs_region {
+                self.encode_blur_source_group(work, &source_atlas, scratch, shaders, outcomes)?;
+            } else if !scratch.blurs.is_empty() || !scratch.singletons.is_empty() {
+                scratch.singletons.extend(scratch.group.drain(..).map(Some));
+            }
+        }
+        if scratch.singletons.len() < 2 {
+            return Ok(());
+        }
+        let singletons = &scratch.singletons;
+        self.pack_standalone_sources(
+            singletons.len(),
+            |index| {
+                let item = singletons[index].as_ref().expect("standalone blur slot");
+                (
+                    &work[item.work_index].surface.source.texture,
+                    (item.source_region.2, item.source_region.3),
+                )
+            },
+            &mut scratch.packing,
+        );
+        for atlas_index in 0..scratch.packing.atlases.len() {
+            let atlas = scratch.take_packed_group(atlas_index);
+            self.encode_blur_source_group(work, &atlas, scratch, shaders, outcomes)?;
         }
         Ok(())
     }
@@ -452,28 +445,34 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         &mut self,
         work: &[EffectWork<'_>],
         source_atlas: &Rc<OffscreenTarget>,
-        group: &[BlurWorkItem],
+        scratch: &mut super::surface_sources::BlurBatchScratch,
         shaders: &mut Vec<ShaderWorkItem>,
         outcomes: &mut [Option<EffectOutcome>],
     ) -> Result<(), String> {
-        let mut pure_blurs = Vec::new();
-        let mut chain_blurs = Vec::new();
-        for (idx, item) in group.iter().enumerate() {
+        scratch.pure_blurs.clear();
+        scratch.chain_blurs.clear();
+        for (idx, item) in scratch.group.iter().enumerate() {
             if item.tail_shader.is_some() {
-                chain_blurs.push(idx);
+                scratch.chain_blurs.push(idx);
             } else {
-                pure_blurs.push(idx);
+                scratch.pure_blurs.push(idx);
             }
         }
-        if !pure_blurs.is_empty() {
-            self.encode_pure_blur_group(work, source_atlas, group, &pure_blurs, outcomes)?;
+        if !scratch.pure_blurs.is_empty() {
+            self.encode_pure_blur_group(
+                work,
+                source_atlas,
+                &scratch.group,
+                &scratch.pure_blurs,
+                outcomes,
+            )?;
         }
-        if !chain_blurs.is_empty() {
+        if !scratch.chain_blurs.is_empty() {
             self.encode_chain_blur_group(
                 work,
                 source_atlas,
-                group,
-                &chain_blurs,
+                &scratch.group,
+                &scratch.chain_blurs,
                 shaders,
                 outcomes,
             )?;

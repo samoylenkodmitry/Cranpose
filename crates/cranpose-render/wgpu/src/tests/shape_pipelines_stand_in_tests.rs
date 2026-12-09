@@ -151,17 +151,26 @@ fn browser_draws_take_the_universal_pipeline_until_their_own_compiled_in_the_bac
         None,
         "an unlanded universal pipeline stays unavailable instead of skipping draws silently"
     );
-    assert!(pipelines.for_draw(plain).is_none());
-    assert_eq!(built(&lists.awaited), vec![general]);
     assert_eq!(
-        pipelines
-            .pending(plain)
-            .and_then(|pending| pending.value.get().map(|(key, _, _, _)| *key)),
-        Some(general),
-        "pending shape tracking follows the compiling universal stand-in"
+        built(&lists.awaited),
+        vec![general, general],
+        "readiness is awaited in preparation once per unready ensure call"
+    );
+    let awaited_after_prepare = built(&lists.awaited).len();
+    assert_eq!(drawn(&pipelines, plain), None);
+    assert_eq!(
+        built(&lists.awaited).len(),
+        awaited_after_prepare,
+        "draw lookup must not re-query pipeline readiness"
     );
 
     lists.landed.lock().expect("landed keys").push(general);
+    assert_eq!(
+        drawn(&pipelines, plain),
+        None,
+        "latched readiness updates on the next preparation pass, not per draw"
+    );
+    pipelines.ensure(plain);
     assert_eq!(drawn(&pipelines, plain), Some((general, true)));
 
     pipelines.begin_frame();
@@ -180,18 +189,13 @@ fn browser_draws_take_the_universal_pipeline_until_their_own_compiled_in_the_bac
         "until it compiled, the universal one draws"
     );
     assert_eq!(
-        pipelines
-            .for_draw(plain)
-            .map(|((key, _, _, _), fallback)| (*key, fallback)),
-        Some((general, true))
-    );
-    assert_eq!(
-        built(&lists.awaited),
-        vec![general],
+        built(&lists.awaited).len(),
+        awaited_after_prepare,
         "drawing with the ready universal pipeline does not mark the specialized one left out"
     );
 
     lists.landed.lock().expect("landed keys").push(plain);
+    pipelines.ensure(plain);
     assert_eq!(drawn(&pipelines, plain), Some((plain, false)));
     assert_eq!(drawn(&pipelines, gradient), Some((general, true)));
 }
@@ -202,11 +206,12 @@ fn settled_failed_universal_pipeline_stops_reporting_unavailable_on_draw() {
     let plain = fill(RunTier::Arena, false);
     let general = plain.universal();
     pipelines.ensure(plain);
-    assert!(pipelines.for_draw(plain).is_none());
+    assert!(pipelines.get(plain).is_none());
     lists.settled.lock().expect("settled keys").push(general);
+    pipelines.ensure(plain);
     assert_eq!(
         pipelines
-            .for_draw(plain)
+            .get(plain)
             .map(|((key, _, _, _), fallback)| (*key, fallback)),
         Some((general, true))
     );
