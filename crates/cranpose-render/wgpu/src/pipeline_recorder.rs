@@ -4,7 +4,7 @@
 //! the page instead (see [`crate::WgpuRenderer::first_screen_pipelines`]).
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use web_time::{Duration, Instant};
@@ -33,6 +33,9 @@ struct RecorderState {
     frame_drawn: AtomicBool,
     #[cfg(not(target_arch = "wasm32"))]
     has_previous: AtomicBool,
+    // How many times the records changed.
+    #[cfg(not(target_arch = "wasm32"))]
+    revision: AtomicU64,
 }
 
 /// When the first screen started: with the first frame, moved later by every
@@ -123,12 +126,16 @@ impl PipelineRecorder {
 
     /// Notes a shape pipeline drawn with, by its key's bits.
     pub(crate) fn note_shape(&self, key: u64, first_screen: bool) {
-        note(&mut self.drawn().shapes, key, first_screen);
+        if note(&mut self.drawn().shapes, key, first_screen) {
+            self.changed();
+        }
     }
 
     /// Notes a runtime shader pipeline drawn with.
     pub(crate) fn note_shader(&self, record: ShaderPipelineRecord, first_screen: bool) {
-        note(&mut self.drawn().shaders, record, first_screen);
+        if note(&mut self.drawn().shaders, record, first_screen) {
+            self.changed();
+        }
     }
 
     // Notes a runtime shader pipeline whose background warm-up finished
@@ -149,7 +156,7 @@ impl PipelineRecorder {
         warmed.push(record);
         self.state.has_warmed_shaders.store(true, Ordering::Release);
         drop(warmed);
-        note_change();
+        self.changed();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -167,7 +174,9 @@ impl PipelineRecorder {
 
     /// Notes a fixed pipeline drawn with, by its label.
     pub(crate) fn note_fixed(&self, label: &'static str, first_screen: bool) {
-        note(&mut self.drawn().fixed, label, first_screen);
+        if note(&mut self.drawn().fixed, label, first_screen) {
+            self.changed();
+        }
     }
 
     /// Notes a frame submitted: a launch closed before it keeps the last
@@ -190,7 +199,24 @@ impl PipelineRecorder {
                 !drawn.shapes.is_empty() || !drawn.shaders.is_empty() || !drawn.fixed.is_empty()
             };
         if has_records {
-            note_change();
+            self.changed();
+        }
+    }
+
+    // How many times the records changed: the cache file is behind them
+    // while this differs from the count it was written at.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn revision(&self) -> u64 {
+        self.state.revision.load(Ordering::Acquire)
+    }
+
+    // Counts a change of the records and tells the cache file's watcher; the
+    // web keeps no file.
+    fn changed(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.state.revision.fetch_add(1, Ordering::AcqRel);
+            crate::pipeline_disk_cache::note_change();
         }
     }
 
@@ -207,18 +233,19 @@ impl PipelineRecorder {
     }
 }
 
-/// Notes `entry`, drawn by the first screen or not.
-fn note<T: PartialEq>(records: &mut Vec<Recorded<T>>, entry: T, first_screen: bool) {
+/// Notes `entry`, drawn by the first screen or not; true when that changed
+/// the records.
+fn note<T: PartialEq>(records: &mut Vec<Recorded<T>>, entry: T, first_screen: bool) -> bool {
     match records.iter_mut().find(|record| record.entry == entry) {
         Some(record) if first_screen && !record.first_screen => record.first_screen = true,
-        Some(_) => return,
+        Some(_) => return false,
         None => records.push(Recorded {
             entry,
             age: 0,
             first_screen,
         }),
     }
-    note_change();
+    true
 }
 
 pub(crate) fn shader_record(
@@ -238,10 +265,4 @@ pub(crate) fn shader_record(
                 .collect()
         },
     }
-}
-
-/// Tells the cache file's watcher the records changed; the web keeps no file.
-fn note_change() {
-    #[cfg(not(target_arch = "wasm32"))]
-    crate::pipeline_disk_cache::note_change();
 }

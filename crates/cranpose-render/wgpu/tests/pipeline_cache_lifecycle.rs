@@ -11,7 +11,9 @@ use cranpose_render_common::{
     Renderer,
     graph::{CachePolicy, LayerNode, ProjectiveTransform, RenderNode},
 };
-use cranpose_render_wgpu::{CapturedFrame, pipelines_created, pipelines_created_off_frame};
+use cranpose_render_wgpu::{
+    CapturedFrame, pipeline_disk_cache::whole_reads, pipelines_created, pipelines_created_off_frame,
+};
 use cranpose_ui_graphics::{
     Brush, Color, CornerRadii, DrawPrimitive, LiquidGlassRect, LiquidGlassSpec, Rect, RenderEffect,
     Size, Stroke, liquid_glass_effect,
@@ -321,6 +323,78 @@ fn gradient_round_rect() -> LayerNode {
             None,
         )],
     )
+}
+
+#[test]
+fn a_second_renderer_on_a_device_reads_the_cache_only_for_pipelines_the_device_lacks() {
+    let _lock = support::gpu_test_lock();
+    let clock = cranpose_render_wgpu::pipeline_disk_cache::QuietClock::install();
+    let files = CacheFiles::new();
+    let cache = files.select("one-device.bin");
+    let device = support::device::HeadlessDevice::request(
+        wgpu::Backends::all(),
+        wgpu::Limits::default(),
+        "Pipeline Cache Of One Device",
+    )
+    .expect("GPU required");
+    let mut first = support::LockedRenderer::on_device(&device);
+    if !first
+        .try_device()
+        .expect("GPU initialized")
+        .features()
+        .contains(wgpu::Features::PIPELINE_CACHE)
+    {
+        eprintln!("a device's pipeline cache requires PIPELINE_CACHE support");
+        return;
+    }
+    let settle = || {
+        let (revision, _) = clock.wait_until_settled_quiet_wait();
+        clock.expire(revision);
+        clock.wait_until_persisted(revision);
+    };
+    first.scene_mut().describe(&white_square());
+    first.capture_frame(16, 16).expect("first renderer's frame");
+    settle();
+    wait_for_cache(&cache);
+    let reads = whole_reads();
+
+    let mut second = support::LockedRenderer::on_device(&device);
+    assert_eq!(
+        whole_reads(),
+        reads,
+        "a second renderer on the device loaded the cache file again"
+    );
+    let built = pipelines_created();
+    second.scene_mut().describe(&white_square());
+    second
+        .capture_frame(16, 16)
+        .expect("second renderer's frame");
+    assert!(
+        pipelines_created() > built,
+        "the second renderer builds its pipelines"
+    );
+    settle();
+    assert_eq!(
+        whole_reads(),
+        reads,
+        "the device's cache was read whole for pipelines it already held"
+    );
+
+    let written = fs::read(&cache).expect("the cache file");
+    second.scene_mut().describe(&gradient_round_rect());
+    second
+        .capture_frame(16, 16)
+        .expect("a frame with a new pipeline");
+    settle();
+    assert!(
+        whole_reads() > reads,
+        "a pipeline new to the device was never read out of its cache"
+    );
+    assert_ne!(
+        fs::read(&cache).expect("the cache file"),
+        written,
+        "a pipeline new to the device never reached the cache file"
+    );
 }
 
 #[test]

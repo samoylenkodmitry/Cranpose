@@ -1259,6 +1259,17 @@ pub trait Device: WasmNotSendSync {
         None
     }
 
+    /// Whether `cache` gained pipelines since [`Device::pipeline_cache_get_data`]
+    /// last returned its data, or since its creation. A backend that cannot
+    /// tell answers `true`.
+    #[allow(unused_variables)]
+    unsafe fn pipeline_cache_has_unsaved_data(
+        &self,
+        cache: &<Self::A as Api>::PipelineCache,
+    ) -> bool {
+        true
+    }
+
     unsafe fn create_acceleration_structure(
         &self,
         desc: &AccelerationStructureDescriptor,

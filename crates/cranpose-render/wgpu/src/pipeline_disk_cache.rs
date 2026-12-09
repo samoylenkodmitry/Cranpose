@@ -2,7 +2,10 @@ use std::{
     hash::Hasher,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use cranpose_ui_graphics::FxHasher;
@@ -12,6 +15,20 @@ use web_time::Instant;
 pub use crate::pipeline_persist::QuietClock;
 pub(crate) use crate::pipeline_persist::{PersistWatcher, note_change, spawn_persist_watcher};
 use crate::pipeline_records::{self, PipelineRecords, Recorded, ShaderPipelineRecord};
+
+static WHOLE_READS: AtomicU64 = AtomicU64::new(0);
+
+/// How many times this process has read a pipeline cache whole: each load of
+/// the cache file and each read of the driver's compiled pipelines for a
+/// write. Each read copies the whole cache, megabytes on a desktop GPU, so a
+/// count that grows with the windows an app opens names work they repeat.
+pub fn whole_reads() -> u64 {
+    WHOLE_READS.load(Ordering::Relaxed)
+}
+
+pub(crate) fn note_whole_read() {
+    WHOLE_READS.fetch_add(1, Ordering::Relaxed);
+}
 
 fn disk_cache_enabled() -> bool {
     !cranpose_core::DIAGNOSTICS.pipeline_disk_cache.equals("0")
@@ -70,7 +87,10 @@ pub(crate) enum FirstScreenPipelines {
 pub(crate) fn load(device: &wgpu::Device) -> Loaded {
     let path = file_path();
     let file = path.as_deref().and_then(|path| match std::fs::read(path) {
-        Ok(bytes) => Some(bytes),
+        Ok(bytes) => {
+            note_whole_read();
+            Some(bytes)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => {
             log::warn!("[pipeline-cache] unreadable {path:?}: {error}");

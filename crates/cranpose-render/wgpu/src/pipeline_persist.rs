@@ -49,7 +49,7 @@ fn file_matches(path: &Path, bytes: &[u8]) -> bool {
     true
 }
 
-pub(crate) fn persist(
+fn write_file(
     cache: Option<&wgpu::PipelineCache>,
     path: &Path,
     previous: &PipelineRecords,
@@ -58,7 +58,10 @@ pub(crate) fn persist(
     let started = Instant::now();
     let _guard = PERSIST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let blob = cache
-        .and_then(wgpu::PipelineCache::get_data)
+        .and_then(|cache| {
+            crate::pipeline_disk_cache::note_whole_read();
+            cache.get_data()
+        })
         .unwrap_or_default();
     // A launch closed before its first frame keeps the last launch's shapes
     // and fixed pipelines, while merging any runtime shaders whose background
@@ -466,7 +469,32 @@ struct WatcherJob {
     previous: Arc<PipelineRecords>,
     recorder: PipelineRecorder,
     written: u64,
+    // The recorder's revision the file was last written or found at.
+    records_written: Option<u64>,
     stopped: Arc<AtomicBool>,
+}
+
+impl WatcherJob {
+    // Writes the cache file, unless the driver compiled nothing since its
+    // data was read and the records are as the file keeps them: another
+    // renderer's builds of pipelines the device already holds change neither.
+    fn persist(&mut self) {
+        let records = self.recorder.revision();
+        let unsaved = self
+            .cache
+            .as_ref()
+            .is_some_and(wgpu::PipelineCache::has_unsaved_data);
+        if !unsaved && self.records_written == Some(records) {
+            return;
+        }
+        write_file(
+            self.cache.as_ref(),
+            &self.path,
+            &self.previous,
+            &self.recorder,
+        );
+        self.records_written = Some(records);
+    }
 }
 
 enum WatcherState {
@@ -541,7 +569,7 @@ fn run_watcher(mut job: WatcherJob) {
     loop {
         match CHANGES.wait_for_quiet(job.written, PERSIST_QUIET, &job.stopped) {
             Wake::Quiet(revision) => {
-                persist(job.cache.as_ref(), &job.path, &job.previous, &job.recorder);
+                job.persist();
                 job.written = revision;
                 #[cfg(feature = "test-support")]
                 if let Some(clock) = quiet_clock::active() {
@@ -550,7 +578,7 @@ fn run_watcher(mut job: WatcherJob) {
             }
             Wake::Stopped(revision) => {
                 if revision != job.written {
-                    persist(job.cache.as_ref(), &job.path, &job.previous, &job.recorder);
+                    job.persist();
                 }
                 return;
             }
@@ -589,9 +617,9 @@ impl Drop for PersistWatcher {
                     log::warn!("[pipeline-cache] persist thread panicked during shutdown");
                 }
             }
-            WatcherState::Dormant(job) => {
+            WatcherState::Dormant(mut job) => {
                 if CHANGES.revision() != job.written {
-                    persist(job.cache.as_ref(), &job.path, &job.previous, &job.recorder);
+                    job.persist();
                 }
             }
             WatcherState::Spawning | WatcherState::Done => {}
@@ -611,6 +639,7 @@ pub(crate) fn spawn_persist_watcher(
         previous,
         recorder,
         written: 0,
+        records_written: None,
         stopped: Arc::new(AtomicBool::new(false)),
     });
     Some(PersistWatcher { dormant })

@@ -2551,6 +2551,10 @@ impl crate::Device for super::Device {
         })
     }
 
+    unsafe fn pipeline_cache_has_unsaved_data(&self, cache: &super::PipelineCache) -> bool {
+        cache.dirty.load(Ordering::Acquire)
+    }
+
     fn pipeline_cache_validation_key(&self) -> Option<[u8; 16]> {
         if !available!(macos = 11.0, ios = 14.0, tvos = 14.0, visionos = 1.0)
             || !self

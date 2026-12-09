@@ -640,24 +640,19 @@ impl GpuRenderer {
         landings::configure_glass_material_folds();
 
         #[cfg(not(target_arch = "wasm32"))]
-        let crate::pipeline_disk_cache::Loaded {
-            cache: pipeline_cache,
-            records,
-            updated,
-            first_screen: first_screen_pipelines,
-        } = crate::pipeline_disk_cache::load(&device);
+        let device_cache = crate::device_pipeline_cache::DevicePipelineCache::of(&device);
+        #[cfg(not(target_arch = "wasm32"))]
+        let (pipeline_cache, records, recorder) = (
+            device_cache.cache.clone(),
+            Arc::clone(&device_cache.records),
+            device_cache.recorder.clone(),
+        );
         #[cfg(not(target_arch = "wasm32"))]
         let first_screen = warm_up::first_screen_shape_keys(&records);
         #[cfg(target_arch = "wasm32")]
-        let (pipeline_cache, first_screen): (Option<wgpu::PipelineCache>, Vec<u64>) =
-            (None, Vec::new());
+        let (pipeline_cache, first_screen) = (None::<wgpu::PipelineCache>, Vec::<u64>::new());
+        #[cfg(target_arch = "wasm32")]
         let recorder = crate::pipeline_recorder::PipelineRecorder::default();
-        #[cfg(not(target_arch = "wasm32"))]
-        let pipeline_cache_watcher = crate::pipeline_disk_cache::spawn_persist_watcher(
-            pipeline_cache.clone(),
-            Arc::clone(&records),
-            recorder.clone(),
-        );
 
         let effects_started = Instant::now();
         let pipeline_compiler =
@@ -730,9 +725,9 @@ impl GpuRenderer {
                 adapter_backend,
                 pipeline_cache,
                 #[cfg(not(target_arch = "wasm32"))]
-                _pipeline_cache_watcher: pipeline_cache_watcher,
+                recent_after_update: device_cache.updated.then(|| Arc::clone(&records)),
                 #[cfg(not(target_arch = "wasm32"))]
-                recent_after_update: updated.then(|| Arc::clone(&records)),
+                device_cache: Arc::clone(&device_cache),
                 recorder,
                 #[cfg(not(target_arch = "wasm32"))]
                 landing: pipeline_compiler.landing(),
@@ -798,7 +793,7 @@ impl GpuRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         renderer.finish_init(
             &records,
-            first_screen_pipelines,
+            device_cache.first_screen,
             setup_guard,
             init.startup_workers,
         );

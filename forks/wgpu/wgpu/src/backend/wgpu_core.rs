@@ -2197,6 +2197,10 @@ impl dispatch::PipelineCacheInterface for CorePipelineCache {
     fn get_data(&self) -> Option<Vec<u8>> {
         self.wgpu_pipeline_cache.get_data()
     }
+
+    fn has_unsaved_data(&self) -> bool {
+        self.wgpu_pipeline_cache.has_unsaved_data()
+    }
 }
 
 impl dispatch::CommandEncoderInterface for CoreCommandEncoder {

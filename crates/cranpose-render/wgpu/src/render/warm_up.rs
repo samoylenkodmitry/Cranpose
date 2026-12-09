@@ -25,7 +25,7 @@ impl RendererPipelines {
     #[inline]
     pub(crate) fn needs_background_start(&self) -> bool {
         self.compiler.has_start_pending()
-            || (self._pipeline_cache_watcher.is_some()
+            || (self.device_cache.has_watcher()
                 && !self.compiler.has_live_worker()
                 && crate::pipeline_persist::has_dirty_dormant())
     }
@@ -200,7 +200,7 @@ impl GpuRenderer {
     pub(crate) fn start_pending_background_work(&self) {
         let worker_alive = self.pipelines.compiler.start_pending_off_frame();
         if !worker_alive
-            && self.pipelines._pipeline_cache_watcher.is_some()
+            && self.pipelines.device_cache.has_watcher()
             && crate::pipeline_persist::has_dirty_dormant()
         {
             crate::pipeline_persist::activate_dormant_off_frame();
