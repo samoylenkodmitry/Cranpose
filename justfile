@@ -685,10 +685,10 @@ layout-parity out="target/layout-parity": _benchmark-python layout-parity-check
     {{benchmark_python}} benchmarks/layout-parity/compare.py --run --check-ledger --out {{out}}
 
 # The steady-frame ledger (#2247): the `malloc` and `realloc` calls, the
-# blocks left live and the bytes copied a steady frame of every bench layout,
-# and the still wall's start a layout node, against
+# blocks and the bytes left live and the bytes copied a steady frame of every
+# bench layout, and the still wall's start a layout node, against
 # scripts/perf/steady_ledger_budget.txt. It fails when a row rises past its
-# budget plus its spread (and 2% for bytes). Linux with valgrind; nightly
+# budget plus its spread (and 2% for copied bytes). Linux with valgrind; nightly
 # runs it. `--ab BASE HEAD` prints the difference a row between two commits
 # with the callgrind instructions of seven windows, reusing BASE when the host
 # measured it before (`--base BASE` measures it alone); `--host H` runs that

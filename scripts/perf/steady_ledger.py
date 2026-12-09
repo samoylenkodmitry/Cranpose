@@ -19,11 +19,14 @@ import re
 import sys
 from collections import Counter, defaultdict, deque, namedtuple
 
-# The values of a row, in the order of the printed tables.
-METRICS = ("malloc", "realloc", "live", "copied", "realloc_bytes")
-LABELS = ("malloc", "realloc", "live", "copied B", "realloc B")
+# The values of a row, in the order of the printed tables. `live` counts
+# the blocks that the window left allocated, `live_bytes` their bytes.
+METRICS = ("malloc", "realloc", "live", "live_bytes", "copied", "realloc_bytes")
+LABELS = ("malloc", "realloc", "live", "live B", "copied B", "realloc B")
 GROUP = "group:"
-BYTES = ("copied", "realloc_bytes")
+BYTES = ("live_bytes", "copied", "realloc_bytes")
+# The bytes that memcpy and `realloc` copy.
+COPIES = ("copied", "realloc_bytes")
 
 
 def tolerance(metric):
@@ -38,7 +41,7 @@ BYTES_SHARE = 0.02
 
 def slack(metric, budget):
     """How far a value may pass its budget plus its spread."""
-    return max(tolerance(metric), BYTES_SHARE * abs(budget)) if metric in BYTES else tolerance(metric)
+    return max(tolerance(metric), BYTES_SHARE * abs(budget)) if metric in COPIES else tolerance(metric)
 
 # valgrind's `--trace-malloc=yes` prints a call, then ` = ADDRESS` once it
 # returns; another thread's calls, or the bench's own lines, can come
@@ -116,17 +119,17 @@ def window_copies(full, empty, window):
             run.inside + run.cut_inside - base.cut_inside)
 
 
-TRACED = ("fresh", "realloc", "free", "realloc_bytes")
+TRACED = ("fresh", "realloc", "free", "realloc_bytes", "live_bytes")
 
 
 def trace_filter(source, sink):
     """Passes valgrind's log through and sums the allocator calls that
     `--trace-malloc=yes` prints, by phase: fresh blocks, `realloc` calls,
-    frees, and the bytes each `realloc` keeps (the smaller of the old and the
-    new size), which it copies when it moves the block. Phases are the
-    bench's `steady_frames: phase` lines; a run without them is one phase,
-    `all`. Appends one `steady_ledger trace` line a phase, so that the log
-    stays small."""
+    frees, the bytes each `realloc` keeps (the smaller of the old and the
+    new size), which it copies when it moves the block, and the bytes the
+    phase left allocated. Phases are the bench's `steady_frames: phase`
+    lines; a run without them is one phase, `all`. Appends one
+    `steady_ledger trace` line a phase, so that the log stays small."""
     sizes = {}
     counts = defaultdict(Counter)
     bucket = counts["all"]
@@ -153,21 +156,25 @@ def trace_filter(source, sink):
             elif name == "free":
                 if args != "0x0":
                     bucket["free"] += 1
-                    sizes.pop(args, None)
+                    bucket["live_bytes"] -= sizes.pop(args, 0)
             elif name == "realloc":
                 old, new = args.split(",")
+                before, size = sizes.pop(old, 0), int(new)
                 bucket["realloc"] += 1
-                bucket["realloc_bytes"] += min(sizes.pop(old, 0), int(new))
-                pending.append(int(new))
+                bucket["realloc_bytes"] += min(before, size)
+                bucket["live_bytes"] += size - before
+                pending.append(size)
             else:
                 bucket["fresh"] += 1
                 if name == "malloc":
-                    pending.append(int(args))
+                    size = int(args)
                 elif name == "calloc":
-                    count, size = args.split(",")
-                    pending.append(int(count) * int(size))
+                    count, each = args.split(",")
+                    size = int(count) * int(each)
                 else:
-                    pending.append(int(args.rsplit(" ", 1)[1]))
+                    size = int(args.rsplit(" ", 1)[1])
+                bucket["live_bytes"] += size
+                pending.append(size)
     for phase, bucket in counts.items():
         sink.write(f"steady_ledger trace {phase} "
                    + " ".join(f"{key}={bucket[key]}" for key in TRACED) + "\n")
@@ -280,6 +287,7 @@ def rows(run, frames, start_row, groups_path, tree):
                 "malloc": full["fresh"] - zero["fresh"],
                 "realloc": full["realloc"] - zero["realloc"],
                 "live": full["fresh"] - full["free"] - zero["fresh"] + zero["free"],
+                "live_bytes": full["live_bytes"] - zero["live_bytes"],
                 "copied": outside,
                 "realloc_bytes": full["realloc_bytes"] - zero["realloc_bytes"] + inside,
             }
@@ -298,7 +306,10 @@ def rows(run, frames, start_row, groups_path, tree):
             "copied": outside,
             "realloc_bytes": traced["steady"]["realloc_bytes"] + inside,
         }
-        out.extend((row, metric, values[metric] / steady) for metric in METRICS)
+        # A binary from before the window's bytes printed none.
+        if "steady_live_bytes" in counts:
+            values["live_bytes"] = counts["steady_live_bytes"]
+        out.extend((row, metric, values[metric] / steady) for metric in METRICS if metric in values)
         out.extend(instructions(row, f"{base}.instr.out", steady))
         if row == start_row:
             nodes = counts["nodes"]
@@ -313,7 +324,8 @@ def rows(run, frames, start_row, groups_path, tree):
                 "copied": started.outside,
                 "realloc_bytes": traced["start"]["realloc_bytes"] + started.inside,
             }
-            out.extend((f"{row}-start", metric, values[metric] / nodes) for metric in METRICS)
+            out.extend((f"{row}-start", metric, values[metric] / nodes)
+                       for metric in METRICS if metric in values)
             out.extend(instructions(f"{row}-start", f"{base}.instr-start.out", nodes))
             groups = load_groups(groups_path)
             calls = group_calls(f"{base}.heap.json", groups, tree)
@@ -340,7 +352,12 @@ def read_budget(path):
     return budget
 
 
-def cell(metric, value):
+def cell(metric, values):
+    """METRIC of a row's VALUES as the tables print it; `-` when the row has
+    none."""
+    if metric not in values:
+        return "-"
+    value = values[metric]
     return f"{value:.0f}" if metric in BYTES else f"{value:.2f}"
 
 
@@ -360,7 +377,8 @@ def compare(rows_path, budget_path, groups_path, phased):
     """Prints every row with its verdict; exits 1 when a value passes its
     budget plus its spread and its slack, or a row and its budget do not
     match up. The rows named in PHASED, whose scene changes in the window,
-    print their live count and leave it out of the verdict."""
+    print their live count and leave it out of the verdict; their live
+    bytes stay in it, as a budget of three runs holds the phase's spread."""
     table, budget, groups = read_rows(rows_path), read_budget(budget_path), load_groups(groups_path)
     phased = set(phased.split())
     failed = False
@@ -381,7 +399,7 @@ def compare(rows_path, budget_path, groups_path, phased):
         failed |= bool(rose)
         verdict = ("ROSE " + " ".join(rose) if rose
                    else "fell " + " ".join(fell) if fell else "ok")
-        print(f"{row:<16}" + "".join(f" {cell(m, values.get(m, 0)):>10}" for m in METRICS)
+        print(f"{row:<16}" + "".join(f" {cell(m, values):>10}" for m in METRICS)
               + f"   {verdict}")
         if any(metric.startswith(GROUP) for metric in values):
             print("  " + group_line(row, values, groups))
@@ -412,7 +430,7 @@ def spread(paths):
 
 def diff(budget_path, groups_path, base_path, head_path):
     """The head's values and head minus base a row; `*` marks a change past
-    the spread in the budget file."""
+    the spread in the budget file, `-` a value that one side lacks."""
     budget, groups = read_budget(budget_path), load_groups(groups_path)
     base, head = read_rows(base_path), read_rows(head_path)
 
@@ -429,10 +447,13 @@ def diff(budget_path, groups_path, base_path, head_path):
             continue
         line, marked = f"{row:<16}", False
         for metric in METRICS:
-            delta, past = change(row, metric)
-            marked |= past
-            sign = f"{delta:+.0f}" if metric in BYTES else f"{delta:+.2f}"
-            line += f" {cell(metric, values.get(metric, 0)):>10} {sign:>8}"
+            if metric in values and metric in base.get(row, {}):
+                delta, past = change(row, metric)
+                marked |= past
+                sign = f"{delta:+.0f}" if metric in BYTES else f"{delta:+.2f}"
+            else:
+                sign = "-"
+            line += f" {cell(metric, values):>10} {sign:>8}"
         print(line + (" *" if marked else ""))
         if any(metric.startswith(GROUP) for metric in values):
             def extra(name):

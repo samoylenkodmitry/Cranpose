@@ -484,13 +484,12 @@ fn run_case(case: BenchCase, config: &Config) {
     match config.output {
         OutputFormat::SteadyLedger => {
             std::mem::forget(shell);
-            let held = GLOBAL.stats();
             // A realloc's growth or shrink is in the allocated or
             // deallocated bytes already.
-            let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128;
+            let live_bytes = steady.bytes_allocated as i128 - steady.bytes_deallocated as i128;
             println!(
                 "steady_frames warmup={} frames={} start_malloc={} start_realloc={} \
-                 start_free={} nodes=0 malloc={} realloc={} free={} live_bytes={live_bytes}",
+                 start_free={} nodes=0 malloc={} realloc={} free={} steady_live_bytes={live_bytes}",
                 config.warmup,
                 config.frames,
                 started.allocations,

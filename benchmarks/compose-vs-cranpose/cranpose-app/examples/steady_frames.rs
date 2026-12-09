@@ -15,7 +15,8 @@
 //! then counts `--frames` frames in `steady_frames`; the gate's script sets
 //! both. It prints one line of counts: the start's `malloc`, `realloc` and
 //! `free` calls and the nodes it left, then those calls of the counted
-//! frames.
+//! frames and the heap bytes those frames left allocated
+//! (`steady_live_bytes`).
 //!
 //! Under valgrind, the stacks that hold `start` or `steady_frames` place a
 //! copy or a block in its phase. Each phase also begins with a
@@ -67,6 +68,11 @@ impl PresentSurface {
             }))
         })
         .expect("a headless wgpu adapter is required for --present-images");
+        let info = adapter.get_info();
+        eprintln!(
+            "steady_frames: adapter {:?} {} ({:?})",
+            info.backend, info.name, info.device_type
+        );
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("steady_frames present surface"),
             required_features: optional_device_features(&adapter),
@@ -284,14 +290,12 @@ fn main() {
     // The shell's teardown is no part of the counts.
     std::mem::forget(shell);
     std::mem::forget(surface);
-    // The heap bytes the process holds at the end of the counted frames.
     // stats_alloc counts a realloc's growth or shrink in the allocated or
     // deallocated bytes already; its `bytes_reallocated` repeats it.
-    let held = GLOBAL.stats();
-    let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128;
+    let live_bytes = steady.bytes_allocated as i128 - steady.bytes_deallocated as i128;
     println!(
         "steady_frames warmup={warmup} frames={frames} start_malloc={} start_realloc={} \
-         start_free={} nodes={nodes} malloc={} realloc={} free={} live_bytes={live_bytes}",
+         start_free={} nodes={nodes} malloc={} realloc={} free={} steady_live_bytes={live_bytes}",
         started.allocations,
         started.reallocations,
         started.deallocations,

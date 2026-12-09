@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # The steady-frame ledger (decision 5 of #2247): for every bench layout, the
-# `malloc` and `realloc` calls, the blocks left live, the bytes that memcpy
-# copies and the bytes that `realloc` keeps a steady frame; for the still
-# wall's start the same a layout node, and its allocator calls by group
-# (scripts/perf/steady_ledger_groups.txt). Compared with
-# scripts/perf/steady_ledger_budget.txt.
+# `malloc` and `realloc` calls, the blocks and the bytes left live, the bytes
+# that memcpy copies and the bytes that `realloc` keeps a steady frame; for
+# the still wall's start the same values a layout node except the bytes left
+# live, and its allocator calls by group (scripts/perf/steady_ledger_groups.txt).
+# Compared with scripts/perf/steady_ledger_budget.txt.
 #
 #   steady_ledger.sh                     build this checkout, measure, compare;
 #                                        exit 1 when a value rises past its
@@ -32,23 +32,23 @@
 #
 # Every fat LTO build takes ~/hotpath/fatlto.lock, one at a time a host.
 #
-# The `steady_frames` example of the bench app counts the calls with
-# stats_alloc. valgrind's DHAT in copy mode counts the bytes that memcpy
-# copies, in one run: a copy whose stack holds the example's `start` or
-# `steady_frames` belongs to that phase. A deep layout's stack can pass the
-# 500 frames that valgrind keeps; such copies count as the run's minus a run
-# with no counted frames; the starts of two runs differ a little. The bytes
-# that `realloc` copies come
-# apart: the C library's `realloc`, which valgrind replaces and DHAT does not
-# see, from the allocator calls that valgrind traces in the same run (each
-# keeps the smaller of its old and new size); the standard library's
-# `realloc` of an over-aligned block, an allocation and a memcpy, from DHAT's
-# copies under it. DHAT in heap mode places the start's calls in their
-# groups. The dashboard row runs the `framebuffer_frame` bench, the pixel
-# path of the ESP32 boards, in their 16-bit pixels under DHAT alone: a run
-# minus a run of no frames. An A/B also counts its instructions in RGBA
-# bytes, the pixels watchOS draws, as the row dashboard-rgba. Needs valgrind
-# 3.15 or newer and python3.
+# The `steady_frames` example of the bench app counts the calls and the bytes
+# left live with stats_alloc. valgrind's DHAT in copy mode counts the bytes
+# that memcpy copies, in one run: a copy whose stack holds the example's
+# `start` or `steady_frames` belongs to that phase. A deep layout's stack can
+# pass the 500 frames that valgrind keeps; such copies count as the run's
+# minus a run with no counted frames; the starts of two runs differ a little.
+# The bytes that `realloc` copies come apart: the C library's `realloc`, which
+# valgrind replaces and DHAT does not see, from the allocator calls that
+# valgrind traces in the same run (each keeps the smaller of its old and new
+# size); the standard library's `realloc` of an over-aligned block, an
+# allocation and a memcpy, from DHAT's copies under it. DHAT in heap mode
+# places the start's calls in their groups. The dashboard row runs the
+# `framebuffer_frame` bench, the pixel path of the ESP32 boards, in their
+# 16-bit pixels under DHAT alone: a run minus a run of no frames; its bytes
+# left live sum the sizes of the allocator calls that valgrind traces. An A/B
+# also counts its instructions in RGBA bytes, the pixels watchOS draws, as the
+# row dashboard-rgba. Needs valgrind 3.15 or newer and python3.
 set -euo pipefail
 
 # The measured window of every row: the frames after the start that run
@@ -97,7 +97,9 @@ readonly INSTRUCTION_ROWS=" gauntlet-t12 patchwork-t17 feed charts movable-heavy
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
 # one commit), so the comparison prints that count and leaves it out of the
-# verdict. Every other row must leave nothing live.
+# verdict. Every other row must leave nothing live. The bytes left live have
+# a budget in every row, these too: growth across frames past the spread of
+# three runs fails.
 readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 feed ticker ticker-present blurs-present blur-shader-present backdrop-hit-present backdrop-miss-present shadows-present "
 
 # What the A/Bs of all lanes on a host share: the lock that lets one fat LTO
