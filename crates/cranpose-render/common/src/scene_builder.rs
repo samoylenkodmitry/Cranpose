@@ -184,6 +184,7 @@ pub(crate) fn rebuild_from_applier(
     if let Some(record) = store.root() {
         release_for_rebuild(store, record);
     }
+    store.window_followers.clear();
     if !lower_root_into(applier, store, root) {
         store.clear();
         return false;
@@ -286,11 +287,44 @@ fn update_dirty_nodes(
         };
         nodes.retain(|&node, _| is_drawn(applier, node));
     }
-    if nodes.is_empty() {
-        GraphUpdateReport::patched(changes)
-    } else {
-        GraphUpdateReport::needs_rebuild(GraphRebuildReason::UnmatchedDirtyNodes(nodes.len()))
+    if !nodes.is_empty() {
+        return GraphUpdateReport::needs_rebuild(GraphRebuildReason::UnmatchedDirtyNodes(
+            nodes.len(),
+        ));
     }
+    if !store.window_followers.is_empty() {
+        changes |= match update_window_followers(applier, store, nodes, order) {
+            Ok(changes) => changes,
+            Err(reason) => return GraphUpdateReport::needs_rebuild(reason),
+        };
+    }
+    GraphUpdateReport::patched(changes)
+}
+
+// Reads again the layers of the nodes that follow where other nodes are in
+// the window, now that the update published every window geometry. A node
+// no longer drawn, or no longer following, leaves the followers. Out of
+// line: few frames show such a node.
+#[inline(never)]
+fn update_window_followers(
+    applier: &MemoryApplier,
+    store: &mut SceneStore,
+    nodes: &mut HashMap<NodeId, NodeUpdate>,
+    order: &mut Vec<DirtyPlace>,
+) -> Result<GraphChanges, GraphRebuildReason> {
+    let mut followers = std::mem::take(&mut store.window_followers);
+    followers.each_kept(
+        |node| {
+            store.record_of(node).is_some()
+                && read_node_data(applier, node, |data| data.modifier_slices.follows_window())
+                    .unwrap_or(false)
+        },
+        |node| {
+            nodes.insert(node, NodeUpdate::Layer);
+        },
+    );
+    store.window_followers = followers;
+    update_named_nodes(applier, store, nodes, order)
 }
 
 // Updates the root and the records of the nodes in `nodes`, taking each node

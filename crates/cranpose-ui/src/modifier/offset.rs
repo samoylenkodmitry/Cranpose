@@ -94,7 +94,10 @@ impl Modifier {
     ///
     /// Example: `Modifier::empty().offset_with(move || Point::new(drag.get(), 0.0))`
     pub fn offset_with(self, offset: impl Fn() -> Point + 'static) -> Self {
-        self.then_offset_px(OffsetPxElement::new(Rc::new(offset), true), "offset")
+        self.then_offset_px(
+            OffsetPxElement::new(Rc::new(offset), true, OffsetReads::State),
+            "offset",
+        )
     }
 
     /// [`Modifier::offset_with`] without considering layout direction:
@@ -102,7 +105,21 @@ impl Modifier {
     /// content to the right.
     pub fn absolute_offset_with(self, offset: impl Fn() -> Point + 'static) -> Self {
         self.then_offset_px(
-            OffsetPxElement::new(Rc::new(offset), false),
+            OffsetPxElement::new(Rc::new(offset), false, OffsetReads::State),
+            "absoluteOffset",
+        )
+    }
+
+    // [`Modifier::absolute_offset_with`] for an offset that reads where
+    // another node is in the window, which the scene publishes as it updates:
+    // the scene reads the offset again at the end of each update, so the
+    // content follows that node in the frame that moves it.
+    pub(crate) fn absolute_offset_following_window(
+        self,
+        offset: impl Fn() -> Point + 'static,
+    ) -> Self {
+        self.then_offset_px(
+            OffsetPxElement::new(Rc::new(offset), false, OffsetReads::WindowGeometry),
             "absoluteOffset",
         )
     }
@@ -122,11 +139,25 @@ impl Modifier {
 pub(crate) struct OffsetPxElement {
     offset: Rc<dyn Fn() -> Point>,
     rtl_aware: bool,
+    reads: OffsetReads,
+}
+
+// What an offset closure reads that moves the content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum OffsetReads {
+    // State: a change draws the layer again.
+    State,
+    // Where other nodes are in the window, as the scene published it.
+    WindowGeometry,
 }
 
 impl OffsetPxElement {
-    fn new(offset: Rc<dyn Fn() -> Point>, rtl_aware: bool) -> Self {
-        Self { offset, rtl_aware }
+    fn new(offset: Rc<dyn Fn() -> Point>, rtl_aware: bool, reads: OffsetReads) -> Self {
+        Self {
+            offset,
+            rtl_aware,
+            reads,
+        }
     }
 }
 
@@ -134,13 +165,16 @@ impl std::fmt::Debug for OffsetPxElement {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OffsetPxElement")
             .field("rtl_aware", &self.rtl_aware)
+            .field("reads", &self.reads)
             .finish_non_exhaustive()
     }
 }
 
 impl PartialEq for OffsetPxElement {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.offset, &other.offset) && self.rtl_aware == other.rtl_aware
+        Rc::ptr_eq(&self.offset, &other.offset)
+            && self.rtl_aware == other.rtl_aware
+            && self.reads == other.reads
     }
 }
 
@@ -150,6 +184,7 @@ impl Hash for OffsetPxElement {
     fn hash<H: Hasher>(&self, state: &mut H) {
         Rc::as_ptr(&self.offset).cast::<()>().hash(state);
         self.rtl_aware.hash(state);
+        self.reads.hash(state);
     }
 }
 
@@ -161,11 +196,13 @@ impl ModifierNodeElement for OffsetPxElement {
             layer: GraphicsLayerNode::new_lazy(translation(Rc::clone(&self.offset), false)),
             offset: Rc::clone(&self.offset),
             rtl_aware: self.rtl_aware,
+            reads: self.reads,
             layout_direction: LayoutDirection::Ltr,
         }
     }
 
     fn update(&self, node: &mut Self::Node) {
+        node.reads = self.reads;
         if !Rc::ptr_eq(&node.offset, &self.offset) || node.rtl_aware != self.rtl_aware {
             node.offset = Rc::clone(&self.offset);
             node.rtl_aware = self.rtl_aware;
@@ -193,12 +230,17 @@ pub(crate) struct OffsetPxNode {
     layer: GraphicsLayerNode,
     offset: Rc<dyn Fn() -> Point>,
     rtl_aware: bool,
+    reads: OffsetReads,
     layout_direction: LayoutDirection,
 }
 
 impl OffsetPxNode {
     pub(crate) fn layer(&self) -> &GraphicsLayerNode {
         &self.layer
+    }
+
+    pub(crate) fn reads(&self) -> OffsetReads {
+        self.reads
     }
 
     pub(crate) fn offset_resolver(&self) -> Rc<dyn Fn() -> Point> {

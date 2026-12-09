@@ -6,16 +6,19 @@
 //! start/end) and lets a finger drag it: a 2 dp stem spanning the line box
 //! with a 16 dp dot tangent just outside it — above the line for the start
 //! handle, below it for the end and cursor handles. It is composed inside a
-//! [`Popup`] so it draws above the field and is not clipped when it hangs
-//! outside the line. Positioning and drag→text-offset mapping are the
-//! caller's job (see `BasicTextField`); this widget only draws the lollipop
-//! and reports the window-space position of an in-progress drag.
+//! popup so it draws above the field and is not clipped when it hangs
+//! outside the line. The popup follows the field in the frame that moves it.
+//! Positioning and drag→text-offset mapping are the caller's job (see
+//! `BasicTextField`); this widget only draws the lollipop and reports the
+//! window-space position of an in-progress drag.
 
 use std::{cell::Cell, rc::Rc};
 
 use cranpose_core::remember;
 use cranpose_foundation::{PointerEvent, PointerEventKind, PointerUptime};
-use cranpose_ui_graphics::{Brush, Color, DrawScope, Point, Rect, Size, VectorPath};
+#[cfg(test)]
+use cranpose_ui_graphics::Rect;
+use cranpose_ui_graphics::{Brush, Color, DrawScope, Point, ProjectiveTransform, Size, VectorPath};
 
 use crate::{
     PointerInputScope, composable,
@@ -25,7 +28,7 @@ use crate::{
     },
     widgets::{
         box_widget::{Box, BoxSpec},
-        popup::Popup,
+        popup::PopupFollowing,
     },
 };
 
@@ -150,6 +153,80 @@ struct GlideState {
     last_nanos: u64,
 }
 
+impl GlideState {
+    // With no place yet: the first tip places it.
+    fn unplaced() -> Self {
+        Self::resting(Point::new(f32::NAN, f32::NAN))
+    }
+
+    // At rest at `at`.
+    fn resting(at: Point) -> Self {
+        Self {
+            x: at.x,
+            y: at.y,
+            vx: 0.0,
+            vy: 0.0,
+            last_nanos: 0,
+        }
+    }
+
+    // The state a handle at `tip` glides from: this one, unless it has no
+    // place yet or `tip` jumped farther than a glide covers.
+    fn toward(self, tip: Point, line_height: f32) -> Self {
+        let snap_distance = (line_height * 1.5).max(24.0);
+        let jump = ((tip.x - self.x).powi(2) + (tip.y - self.y).powi(2)).sqrt();
+        if !self.x.is_finite() || !self.y.is_finite() || jump > snap_distance {
+            Self::resting(tip)
+        } else {
+            self
+        }
+    }
+
+    // The state one draw later on the way to `tip`, and whether it still
+    // moves.
+    fn advanced(mut self, tip: Point) -> (Self, bool) {
+        let settled = self.x.is_finite()
+            && (self.x - tip.x).abs() < 0.25
+            && (self.y - tip.y).abs() < 0.25
+            && self.vx.abs() < 2.0
+            && self.vy.abs() < 2.0;
+        if settled {
+            return (Self::resting(tip), false);
+        }
+        let now_nanos = glide_clock_nanos();
+        let dt = if self.last_nanos == 0 {
+            0.0
+        } else {
+            ((now_nanos - self.last_nanos) as f32 / 1.0e9).min(0.05)
+        };
+        self.last_nanos = now_nanos;
+        if dt > 0.0 && self.x.is_finite() {
+            let omega = 40.0f32;
+            let decay = (-omega * dt).exp();
+            let sx = self.x - tip.x;
+            let sy = self.y - tip.y;
+            let cx = self.vx + omega * sx;
+            let cy = self.vy + omega * sy;
+            self.x = tip.x + (sx + cx * dt) * decay;
+            self.y = tip.y + (sy + cy * dt) * decay;
+            self.vx = (self.vx - omega * cx * dt) * decay;
+            self.vy = (self.vy - omega * cy * dt) * decay;
+        }
+        (self, true)
+    }
+
+    // How far the drawn handle sits from `tip`, in the window `placed` maps
+    // the field to.
+    fn offset_from(self, tip: Point, placed: ProjectiveTransform) -> (f32, f32) {
+        if !self.x.is_finite() {
+            return (0.0, 0.0);
+        }
+        let drawn = placed.map_point(Point::new(self.x, self.y));
+        let at = placed.map_point(tip);
+        (drawn.x - at.x, drawn.y - at.y)
+    }
+}
+
 fn glide_clock_nanos() -> u64 {
     use std::sync::OnceLock;
 
@@ -161,8 +238,11 @@ fn glide_clock_nanos() -> u64 {
 /// A finger-draggable selection/cursor handle rendered in the overlay.
 ///
 /// * `kind` — which lollipop to draw (cursor dot, selection start/end).
-/// * `tip` — window-space position of the text edge at the line BOTTOM (the
-///   caret/selection endpoint).
+/// * `tip` — position of the text edge at the line BOTTOM (the
+///   caret/selection endpoint) in the field's coordinates.
+/// * `to_window` — maps the field's coordinates to the window where the
+///   field is now; the handle reads it as the scene places it, so it moves
+///   in the frame that moves the field.
 /// * `line_height` — the line box the stem spans (up from `tip`).
 /// * `radius` / `color` — dot radius and accent fill.
 /// * `on_drag` — invoked with the current drag position (window space) on every
@@ -181,6 +261,7 @@ fn glide_clock_nanos() -> u64 {
 pub fn SelectionHandle(
     kind: HandleKind,
     tip: Point,
+    to_window: impl Fn() -> ProjectiveTransform + 'static,
     line_height: f32,
     radius: f32,
     color: Color,
@@ -190,36 +271,13 @@ pub fn SelectionHandle(
     on_tap: impl Fn() + 'static,
 ) {
     let shape = handle_shape(kind, radius, line_height);
-    let glide: Rc<Cell<GlideState>> = remember(|| {
-        Rc::new(Cell::new(GlideState {
-            x: f32::NAN,
-            y: f32::NAN,
-            vx: 0.0,
-            vy: 0.0,
-            last_nanos: 0,
-        }))
-    })
-    .with(Rc::clone);
-    {
-        let state = glide.get();
-        let snap_distance = (line_height * 1.5).max(24.0);
-        let jump = ((tip.x - state.x).powi(2) + (tip.y - state.y).powi(2)).sqrt();
-        if !state.x.is_finite() || !state.y.is_finite() || jump > snap_distance {
-            glide.set(GlideState {
-                x: tip.x,
-                y: tip.y,
-                vx: 0.0,
-                vy: 0.0,
-                last_nanos: 0,
-            });
-        }
-    }
-    let anchor = Rect {
-        x: (tip.x - shape.tip_in_box.x).round(),
-        y: (tip.y - shape.tip_in_box.y).round(),
-        width: 0.0,
-        height: 0.0,
-    };
+    let glide: Rc<Cell<GlideState>> =
+        remember(|| Rc::new(Cell::new(GlideState::unplaced()))).with(Rc::clone);
+    glide.set(glide.get().toward(tip, line_height));
+    // The glide runs in the field's coordinates, so the field moving moves
+    // the handle at once and only the caret moving in the field glides.
+    let placed = to_window();
+    let tip_in_box = shape.tip_in_box;
     let glide_tip = tip;
     let glide_for_draw = Rc::clone(&glide);
     let path_data = shape.path_data;
@@ -229,7 +287,11 @@ pub fn SelectionHandle(
     let on_long_press: Rc<dyn Fn()> = Rc::new(on_long_press);
     let on_tap: Rc<dyn Fn()> = Rc::new(on_tap);
 
-    Popup(anchor, Point { x: 0.0, y: 0.0 }, move || {
+    let at = move || {
+        let at = to_window().map_point(tip);
+        Point::new((at.x - tip_in_box.x).round(), (at.y - tip_in_box.y).round())
+    };
+    PopupFollowing(at, move || {
         let path_data = path_data.clone();
         let on_drag = Rc::clone(&on_drag);
         let on_drag_end = Rc::clone(&on_drag_end);
@@ -246,51 +308,12 @@ pub fn SelectionHandle(
                         }
                         return;
                     }
-                    let mut state = glide_for_draw.get();
-                    let settled = state.x.is_finite()
-                        && (state.x - glide_tip.x).abs() < 0.25
-                        && (state.y - glide_tip.y).abs() < 0.25
-                        && state.vx.abs() < 2.0
-                        && state.vy.abs() < 2.0;
-                    if settled {
-                        if state.last_nanos != 0 {
-                            state = GlideState {
-                                x: glide_tip.x,
-                                y: glide_tip.y,
-                                vx: 0.0,
-                                vy: 0.0,
-                                last_nanos: 0,
-                            };
-                            glide_for_draw.set(state);
-                        }
-                    } else {
-                        let now_nanos = glide_clock_nanos();
-                        let dt = if state.last_nanos == 0 {
-                            0.0
-                        } else {
-                            ((now_nanos - state.last_nanos) as f32 / 1.0e9).min(0.05)
-                        };
-                        state.last_nanos = now_nanos;
-                        if dt > 0.0 && state.x.is_finite() {
-                            let omega = 40.0f32;
-                            let decay = (-omega * dt).exp();
-                            let sx = state.x - glide_tip.x;
-                            let sy = state.y - glide_tip.y;
-                            let cx = state.vx + omega * sx;
-                            let cy = state.vy + omega * sy;
-                            state.x = glide_tip.x + (sx + cx * dt) * decay;
-                            state.y = glide_tip.y + (sy + cy * dt) * decay;
-                            state.vx = (state.vx - omega * cx * dt) * decay;
-                            state.vy = (state.vy - omega * cy * dt) * decay;
-                        }
-                        glide_for_draw.set(state);
+                    let (state, moving) = glide_for_draw.get().advanced(glide_tip);
+                    glide_for_draw.set(state);
+                    if moving {
                         crate::request_current_draw_redraw();
                     }
-                    let (dx, dy) = if state.x.is_finite() {
-                        (state.x - glide_tip.x, state.y - glide_tip.y)
-                    } else {
-                        (0.0, 0.0)
-                    };
+                    let (dx, dy) = state.offset_from(glide_tip, placed);
                     if let Ok(path) = VectorPath::parse(&path_data) {
                         scope.draw_vector_path(&path.translated(dx, dy), Brush::solid(color));
                     }

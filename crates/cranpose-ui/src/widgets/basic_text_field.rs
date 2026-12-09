@@ -15,7 +15,7 @@ use cranpose_foundation::{
         InputTransformation, OutputTransformation, TextFieldLineLimits, TextFieldState, TextRange,
     },
 };
-use cranpose_ui_graphics::{Color, Point, Rect};
+use cranpose_ui_graphics::{Color, Point, ProjectiveTransform, Rect};
 
 use crate::{
     bring_into_view::local_bring_into_view_responder,
@@ -31,15 +31,14 @@ use crate::{
     text::{AnnotatedString, TextStyle},
     text_field_decorator_node::TextFieldDecoratorElement,
     text_field_focus::{dispatch_copy, dispatch_cut, dispatch_select_all},
-    text_field_modifier_node::{
-        TextFieldElement, TextFieldHandleController, TextFieldHandleMetrics, TextFieldRefs,
-    },
+    text_field_handle_controller::{TextFieldHandleController, TextFieldHandleMetrics},
+    text_field_modifier_node::{TextFieldElement, TextFieldRefs},
     text_selection::{
         HANDLE_RADIUS, HandleGrabOffset, HandleKind, LineAffinity, selection_after_handle_drag,
     },
     widgets::{
-        CaretActionMenu, Layout, MenuAnchor, SelectionHandle, SelectionLoupe, TextSelectionMenu,
-        loupe_target_for_drag,
+        CaretActionMenu, Layout, LoupeTarget, MenuAnchor, SelectionHandle, SelectionLoupe,
+        TextSelectionMenu, loupe_target_for_drag,
     },
 };
 
@@ -160,21 +159,43 @@ fn handle_tip_local_pos(
     }
 }
 
+// Where a caret sits: the tip of its handle, at the bottom of its line, in
+// the field's coordinates and in the window, and the caret's window rect.
+struct CaretPlace {
+    local: Point,
+    tip: Point,
+    rect: Rect,
+}
+
 fn caret_window_geometry(
     text: &str,
     style: &TextStyle,
     metrics: &TextFieldHandleMetrics,
     offset: usize,
     affinity: LineAffinity,
-) -> (Point, Rect) {
-    let tip = handle_tip_local_pos(text, style, metrics, offset, affinity);
-    let bounds = metrics.local_to_window.bounds_for_rect(Rect {
-        x: tip.x,
-        y: tip.y - metrics.glyph_box.1,
+) -> CaretPlace {
+    let local = handle_tip_local_pos(text, style, metrics, offset, affinity);
+    let rect = metrics.local_to_window.bounds_for_rect(Rect {
+        x: local.x,
+        y: local.y - metrics.glyph_box.1,
         width: 2.0,
         height: metrics.glyph_box.1,
     });
-    (metrics.local_to_window.map_point(tip), bounds)
+    CaretPlace {
+        local,
+        tip: metrics.local_to_window.map_point(local),
+        rect,
+    }
+}
+
+// Maps the field's coordinates to the window where the scene places the
+// field now; `placed` until the scene placed it.
+fn field_to_window(
+    controller: &TextFieldHandleController,
+    placed: ProjectiveTransform,
+) -> impl Fn() -> ProjectiveTransform + 'static {
+    let controller = controller.clone();
+    move || controller.local_to_window_now().unwrap_or(placed)
 }
 
 /// Maps a window-space drag position back to the nearest text byte offset in
@@ -426,7 +447,7 @@ fn caret_window_rect(
     metrics: &TextFieldHandleMetrics,
     offset: usize,
 ) -> Rect {
-    caret_window_geometry(text, style, metrics, offset, LineAffinity::Upstream).1
+    caret_window_geometry(text, style, metrics, offset, LineAffinity::Upstream).rect
 }
 
 /// Consumer half of bug 2: while the field is focused, asks the nearest scroll
@@ -600,13 +621,14 @@ fn SelectionHandles(
     let end_tip_y: Rc<Cell<f32>> = remember(|| Rc::new(Cell::new(0.0f32))).with(Rc::clone);
 
     if selection.collapsed() {
-        let (tip, caret_rect) = caret_window_geometry(
+        let caret = caret_window_geometry(
             text,
             &style,
             &metrics,
             presentation.to_shown(selection.start),
             LineAffinity::Upstream,
         );
+        let to_window = field_to_window(&controller, metrics.local_to_window);
         let on_drag = drag_caret_closure(state, style.clone(), controller, Rc::clone(&drag_bias));
         let open_caret_menu = {
             let caret_menu_offset = Rc::clone(&caret_menu_offset);
@@ -619,12 +641,13 @@ fn SelectionHandles(
         let on_long_press = open_caret_menu;
         let grab_bias = Rc::clone(&drag_bias);
         let end_bias = Rc::clone(&drag_bias);
-        cursor_tip_y.set(tip.y);
+        cursor_tip_y.set(caret.tip.y);
         let tip_y = Rc::clone(&cursor_tip_y);
         SelectionHandle(
             HandleKind::Cursor,
-            tip,
-            caret_rect.height,
+            caret.local,
+            to_window,
+            caret.rect.height,
             HANDLE_RADIUS,
             handle_color,
             move |pos| {
@@ -649,9 +672,9 @@ fn SelectionHandles(
             let redo_state = state;
             CaretActionMenu(
                 MenuAnchor {
-                    center_x: tip.x,
-                    line_top: caret_rect.y,
-                    line_bottom: caret_rect.y + caret_rect.height,
+                    center_x: caret.tip.x,
+                    line_top: caret.rect.y,
+                    line_bottom: caret.rect.y + caret.rect.height,
                 },
                 drag_pos.value().is_none(),
                 can_paste,
@@ -679,10 +702,8 @@ fn SelectionHandles(
         }
     } else {
         let (start, end) = presentation.range_to_shown(selection);
-        let (start_tip, start_rect) =
-            caret_window_geometry(text, &style, &metrics, start, LineAffinity::Downstream);
-        let (end_tip, end_rect) =
-            caret_window_geometry(text, &style, &metrics, end, LineAffinity::Upstream);
+        let start = caret_window_geometry(text, &style, &metrics, start, LineAffinity::Downstream);
+        let end = caret_window_geometry(text, &style, &metrics, end, LineAffinity::Upstream);
 
         let last_dragged_start = Rc::clone(&last_dragged);
         let last_dragged_end = Rc::clone(&last_dragged);
@@ -695,12 +716,13 @@ fn SelectionHandles(
         );
         let grab_bias = Rc::clone(&drag_bias);
         let end_bias = Rc::clone(&drag_bias);
-        start_tip_y.set(start_tip.y);
+        start_tip_y.set(start.tip.y);
         let start_tip_live = Rc::clone(&start_tip_y);
         SelectionHandle(
             HandleKind::SelectionStart,
-            start_tip,
-            start_rect.height,
+            start.local,
+            field_to_window(&controller, metrics.local_to_window),
+            start.rect.height,
             HANDLE_RADIUS,
             handle_color,
             move |pos| {
@@ -731,12 +753,13 @@ fn SelectionHandles(
         );
         let grab_bias = Rc::clone(&drag_bias);
         let end_bias = Rc::clone(&drag_bias);
-        end_tip_y.set(end_tip.y);
+        end_tip_y.set(end.tip.y);
         let end_tip_live = Rc::clone(&end_tip_y);
         SelectionHandle(
             HandleKind::SelectionEnd,
-            end_tip,
-            end_rect.height,
+            end.local,
+            field_to_window(&controller, metrics.local_to_window),
+            end.rect.height,
             HANDLE_RADIUS,
             handle_color,
             move |pos| {
@@ -766,9 +789,9 @@ fn SelectionHandles(
                 None
             };
             let (center_x, caret_rect) = match last_dragged.get() {
-                Some(HandleKind::SelectionStart) => (start_tip.x, start_rect),
-                Some(HandleKind::SelectionEnd | HandleKind::Cursor) => (end_tip.x, end_rect),
-                None => ((start_tip.x + end_tip.x) * 0.5, start_rect),
+                Some(HandleKind::SelectionStart) => (start.tip.x, start.rect),
+                Some(HandleKind::SelectionEnd | HandleKind::Cursor) => (end.tip.x, end.rect),
+                None => ((start.tip.x + end.tip.x) * 0.5, start.rect),
             };
             TextSelectionMenu(
                 MenuAnchor {
@@ -804,14 +827,24 @@ fn SelectionHandles(
         }
     }
 
-    let loupe_target = drag_pos.value().and_then(|finger| {
-        let bias = drag_bias.get().map_or(0.0, |grab| grab.bias());
-        let offset = window_pos_to_offset(text, &style, &metrics, finger, bias);
-        let (_, caret_rect) =
-            caret_window_geometry(text, &style, &metrics, offset, LineAffinity::Upstream);
-        loupe_target_for_drag(finger, caret_rect.y + caret_rect.height, caret_rect.height)
-    });
-    SelectionLoupe(loupe_target);
+    let loupe = drag_loupe(drag_pos.value(), drag_bias.get(), text, &style, &metrics);
+    SelectionLoupe(loupe);
+}
+
+// Where the loupe of a handle drag with the finger at `finger` looks: at the
+// line of the caret the drag puts there. None while no drag runs.
+fn drag_loupe(
+    finger: Option<Point>,
+    grab: Option<HandleGrabOffset>,
+    text: &str,
+    style: &TextStyle,
+    metrics: &TextFieldHandleMetrics,
+) -> Option<LoupeTarget> {
+    let finger = finger?;
+    let bias = grab.map_or(0.0, |grab| grab.bias());
+    let offset = window_pos_to_offset(text, style, metrics, finger, bias);
+    let caret = caret_window_geometry(text, style, metrics, offset, LineAffinity::Upstream);
+    loupe_target_for_drag(finger, caret.rect.y + caret.rect.height, caret.rect.height)
 }
 
 fn track_handle_grab(

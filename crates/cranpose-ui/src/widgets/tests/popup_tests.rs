@@ -15,7 +15,7 @@ fn refreshing_popup_content_does_not_invalidate_the_popup_list() {
                 let id = registry.allocate_id();
                 registry.upsert(
                     id,
-                    Point::default(),
+                    PopupPosition::At(Point::default()),
                     Rc::new(|| {}),
                     Some(Rc::new(|| {})),
                     CapturedCompositionContext::default(),
@@ -27,7 +27,7 @@ fn refreshing_popup_content_does_not_invalidate_the_popup_list() {
                 let dismiss_calls = Rc::clone(&calls);
                 registry.upsert(
                     id,
-                    Point::new(10.0, 20.0),
+                    PopupPosition::At(Point::new(10.0, 20.0)),
                     Rc::new(move || content_calls.set(content_calls.get() + 1)),
                     Some(Rc::new(move || dismiss_calls.set(dismiss_calls.get() + 10))),
                     CapturedCompositionContext::default(),
@@ -40,14 +40,14 @@ fn refreshing_popup_content_does_not_invalidate_the_popup_list() {
                 let entries = registry.snapshot();
                 assert_eq!(entries.len(), 1);
                 let updated = entries[0].data.get_non_reactive();
-                assert_eq!(updated.position, Point::new(10.0, 20.0));
+                assert!(updated.position == PopupPosition::At(Point::new(10.0, 20.0)));
                 (updated.content)();
                 assert_eq!(calls.get(), 1);
                 (updated.on_dismiss.expect("updated dismiss callback"))();
                 assert_eq!(calls.get(), 11);
                 registry.upsert(
                     id,
-                    Point::default(),
+                    PopupPosition::At(Point::default()),
                     Rc::new(|| {}),
                     None,
                     CapturedCompositionContext::default(),

@@ -57,6 +57,7 @@ pub struct SceneStore {
     pub(super) journal: Journal,
     pub(super) order: ChildOrder,
     pub(crate) recordings: Recordings,
+    pub(crate) window_followers: super::window_followers::WindowFollowers,
 }
 
 /// One state of one store: what it held after one of its updates.
@@ -131,6 +132,7 @@ impl SceneStore {
             journal: Journal::default(),
             order: ChildOrder::default(),
             recordings: Recordings::default(),
+            window_followers: Default::default(),
         }
     }
 
@@ -485,6 +487,7 @@ impl SceneStore {
         self.hashes.clear();
         self.facts.clear();
         self.node_records.clear();
+        self.window_followers.clear();
         self.root = None;
         // The store takes an update of its own, which no reader read: a
         // reader of an earlier version finds its changes lost.

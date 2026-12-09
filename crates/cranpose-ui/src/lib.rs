@@ -101,6 +101,7 @@ mod tap_delay;
 pub mod text;
 mod text_field_decorator_node;
 pub mod text_field_focus;
+mod text_field_handle_controller;
 mod text_field_handler;
 mod text_field_input;
 mod text_field_modifier_node;

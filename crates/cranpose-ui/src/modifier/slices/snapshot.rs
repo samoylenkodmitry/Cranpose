@@ -18,7 +18,7 @@ use crate::{
     draw::DrawCommand,
     modifier::{
         Modifier,
-        offset::OffsetPxNode,
+        offset::{OffsetPxNode, OffsetReads},
         scroll::{MotionContextAnimatedNode, TranslatedContentContextNode},
     },
     modifier_nodes::{
@@ -516,6 +516,9 @@ fn collect_draw_node(
     }
 
     if let Some(offset_node) = as_kind::<OffsetPxNode>(any, kind) {
+        if offset_node.reads() == OffsetReads::WindowGeometry {
+            slices.rare_mut().follows_window = true;
+        }
         slices.push_placement_offset(offset_node.offset_resolver());
         layers.split_for_offset(slices);
         let layer_node = offset_node.layer();
