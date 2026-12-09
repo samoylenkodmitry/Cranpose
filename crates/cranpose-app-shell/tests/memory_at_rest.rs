@@ -186,7 +186,9 @@ fn set_viewport_after_synthetic_clock_advance_keeps_unread_scene_journal() {
             || {},
         );
     });
-    shell.update_after_exact_interval(Duration::from_millis(16));
+    // The initial rest starts once the first frame ends, on the shell's
+    // clock: the synthetic clock starts from there.
+    shell.update_after_frame_interval(Duration::from_millis(16));
     shell.update_after_exact_interval(Duration::from_millis(600));
     assert!(
         shell.frame_schedule().is_idle(),
@@ -204,7 +206,9 @@ fn set_viewport_after_synthetic_clock_advance_keeps_unread_scene_journal() {
         "synthetic update right after resize must keep unread resize journal entries"
     );
 
-    shell.update_after_exact_interval(Duration::from_millis(500));
+    // The resize restarted the rest on the shell's clock, past the synthetic
+    // one when the test ran slowly.
+    shell.update_after_frame_interval(Duration::from_millis(500));
     assert!(
         shell.frame_schedule().is_idle() && !shell.needs_update_without_frame(),
         "synthetic frame clock trims once the post-resize rest finishes"
@@ -233,7 +237,9 @@ fn alternating_frame_clock_and_update_without_frame_keeps_unread_scene_journal()
     });
     let dark = captured.borrow().expect("state initialized during build");
 
-    shell.update_after_exact_interval(Duration::from_millis(16));
+    // The initial rest starts once the first frame ends, on the shell's
+    // clock: the synthetic clock starts from there.
+    shell.update_after_frame_interval(Duration::from_millis(16));
     shell.update_after_exact_interval(Duration::from_millis(600));
     assert!(
         shell.frame_schedule().is_idle(),
