@@ -193,7 +193,10 @@ fn WearScalingListScrollScene(
         ColumnSpec::default(),
         move || {
             for _ in 0..lists {
-                let state = rememberWearScalingListState(CentreAnchor::default());
+                let state = rememberWearScalingListState(CentreAnchor {
+                    index: items / 2,
+                    offset: 0.0,
+                });
                 states_capture.borrow_mut().push(state);
                 WearScalingLazyColumn(
                     Modifier::empty().width(200.0).height(200.0),
@@ -292,6 +295,67 @@ fn steady_frames(
     }
 }
 
+fn assert_wear_scaling_window(
+    states: &[WearScalingListState],
+    completed_frames: usize,
+    phase: &str,
+) {
+    let expected_anchor = WEAR_ITEMS_PER_LIST / 2;
+    let expected_offset = if completed_frames.is_multiple_of(2) {
+        0.0
+    } else {
+        -6.0
+    };
+    let beyond_bounds = WearScalingLazyColumnSpec::default().beyond_bounds_item_count;
+    assert_eq!(
+        states.len(),
+        WEAR_LIST_COUNT,
+        "{phase}: expected {WEAR_LIST_COUNT} wear scaling lists, got {}",
+        states.len()
+    );
+    for (list_index, state) in states.iter().enumerate() {
+        let anchor = state.anchor();
+        assert_eq!(
+            anchor.index, expected_anchor,
+            "{phase}: list {list_index} drifted from anchor {expected_anchor} to {anchor:?}"
+        );
+        assert!(
+            (anchor.offset - expected_offset).abs() <= 0.01,
+            "{phase}: list {list_index} expected offset {expected_offset}, got {anchor:?}"
+        );
+        let info = state.layout_info();
+        let visible = state.visible_items();
+        let first = visible.first().expect("first visible wear item").index;
+        let last = visible.last().expect("last visible wear item").index;
+        assert!(
+            state.can_scroll_backward() && state.can_scroll_forward(),
+            "{phase}: list {list_index} reached an edge (first={first}, last={last}, info={info:?})"
+        );
+        assert_eq!(
+            info.visible,
+            visible.len(),
+            "{phase}: list {list_index} visible count mismatch ({info:?})"
+        );
+        assert!(
+            first < anchor.index && anchor.index < last,
+            "{phase}: list {list_index} anchor {} outside visible span {first}..={last}",
+            anchor.index
+        );
+        assert!(
+            first >= beyond_bounds && last + beyond_bounds < info.item_count,
+            "{phase}: list {list_index} lacks {beyond_bounds} rows beyond both edges (first={first}, last={last}, count={})",
+            info.item_count
+        );
+        assert_eq!(
+            info.composed,
+            info.visible + beyond_bounds * 2,
+            "{phase}: list {list_index} expected {beyond_bounds} unplaced measured rows past each edge (composed={}, visible={})",
+            info.composed,
+            info.visible
+        );
+    }
+}
+
 fn begin_phase(output: OutputFormat, phase: &str) {
     if output == OutputFormat::SteadyLedger {
         eprintln!("steady_frames: phase {phase}");
@@ -329,21 +393,16 @@ fn run_case(case: Case, config: &Config) {
         let started = start_region.change();
         let states = match case {
             Case::LazyRowsBounded => ScrollStates::Lazy(lazy_capture.borrow().clone()),
-            Case::WearScalingListScroll => {
-                let list_states = wear_capture.borrow().clone();
-                // Anchor near the middle so both edges keep unplaced extra rows measured.
-                for state in &list_states {
-                    state.scroll_to_item(WEAR_ITEMS_PER_LIST / 2, 0.0);
-                }
-                measure_once(&mut composition, 360.0);
-                ScrollStates::Wear(list_states)
-            }
+            Case::WearScalingListScroll => ScrollStates::Wear(wear_capture.borrow().clone()),
             Case::SubcomposeModifiers | Case::LayoutModifierChain => ScrollStates::None,
         };
 
         begin_phase(config.output, "warmup");
         for frame in 0..config.warmup {
             step_frame(&mut composition, &states, frame);
+        }
+        if let ScrollStates::Wear(list_states) = &states {
+            assert_wear_scaling_window(list_states, config.warmup, "after warmup");
         }
 
         begin_phase(config.output, "steady");
@@ -353,6 +412,9 @@ fn run_case(case: Case, config: &Config) {
         let elapsed_ns = started_at.elapsed().as_nanos();
         let steady = steady_region.change();
         begin_phase(config.output, "end");
+        if let ScrollStates::Wear(list_states) = &states {
+            assert_wear_scaling_window(list_states, config.warmup + config.frames, "after steady");
+        }
         black_box(&mut composition);
 
         match config.output {
