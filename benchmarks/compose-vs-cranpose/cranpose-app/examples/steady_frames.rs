@@ -18,6 +18,13 @@
 //! frames and the heap bytes those frames left allocated
 //! (`steady_live_bytes`).
 //!
+//! With `--present-images=N` the frames draw into N images of a headless
+//! swapchain on a GPU, and each frame waits for the GPU to finish it. A
+//! display hands a swapchain image back only after the GPU drew it, so an
+//! app never runs far ahead of its GPU; this loop has no display, and
+//! without the wait the heap holds every frame that the GPU has not yet
+//! finished.
+//!
 //! Under valgrind, the stacks that hold `start` or `steady_frames` place a
 //! copy or a block in its phase. Each phase also begins with a
 //! `steady_frames: phase NAME` line on stderr, which places the allocator
@@ -47,6 +54,7 @@ struct PresentSurface {
     presented: usize,
     force_full_repaint: bool,
     print_stats: bool,
+    device: Arc<wgpu::Device>,
 }
 
 impl PresentSurface {
@@ -103,12 +111,18 @@ impl PresentSurface {
                 (texture, view)
             })
             .collect();
-        renderer.init_gpu(GpuTarget::on_adapter(&adapter, device, queue, format));
+        renderer.init_gpu(GpuTarget::on_adapter(
+            &adapter,
+            Arc::clone(&device),
+            queue,
+            format,
+        ));
         Self {
             images,
             presented: 0,
             force_full_repaint: options.force_full_repaint,
             print_stats: options.print_stats,
+            device,
         }
     }
 
@@ -128,6 +142,9 @@ impl PresentSurface {
             .render_swapchain_image_for_tests(texture, view, index as u32, count as u32, kept)
             .expect("swapchain frame renders");
         let render_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the GPU finishes the frame");
         if self.print_stats
             && let Some(s) = shell.renderer().last_frame_stats()
         {
