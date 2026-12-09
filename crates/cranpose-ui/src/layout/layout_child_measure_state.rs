@@ -20,7 +20,7 @@ use super::{
 use crate::{
     modifier::{Point, SharedParentData, WindowPopupLayer},
     render_state::AppContext,
-    subcompose_layout::SubcomposeLayoutNode,
+    subcompose_layout::{SubcomposeLayoutNode, SubcomposeSlot},
     widgets::nodes::{
         IntrinsicKind, LayoutCells, LayoutNode, LayoutParts, NodeCache,
         node_pool_limit::KEPT_CHILD_ROOM,
@@ -240,6 +240,8 @@ pub(crate) struct LayoutChildMeasureState {
     // The child's z index, as the record last placed it or, at a bind that
     // read the child, found it.
     placed_z_index: Cell<f32>,
+    // Slot inside a subcompose parent's measured-child scratch vector.
+    pub(super) subcompose_slot: Cell<Option<SubcomposeSlot>>,
 }
 
 impl Default for LayoutChildMeasureState {
@@ -258,6 +260,7 @@ impl Default for LayoutChildMeasureState {
             in_parent: Cell::new(None),
             last_position: Cell::new(None),
             placed_z_index: Cell::new(0.0),
+            subcompose_slot: Cell::new(None),
         }
     }
 }
@@ -360,6 +363,7 @@ impl LayoutChildMeasureState {
         self.measured_constraints.set(None);
         self.read_intrinsics.set(false);
         self.force_remeasure.set(true);
+        self.subcompose_slot.set(None);
     }
 
     // Takes the record from its parent, as its node leaves the tree, and

@@ -42,7 +42,6 @@ use layout_node_data::{role_from_modifier_slices, snapshot_node_data};
 pub(crate) use layout_runtime_state::LayoutRuntimeState;
 use live_layout_node::{LiveLayoutNode, read_live_layout_node};
 use placed_children::PlacedChildren;
-use placed_root_measurements::PlacedRootMeasurements;
 pub use semantics_tree::{
     SemanticsAction, SemanticsCallback, SemanticsNode, SemanticsPlacement, SemanticsRole,
     SemanticsText, SemanticsTree,
@@ -70,7 +69,7 @@ pub use self::{
 use crate::{
     modifier::{ModifierNodeSlicesDebugStats, Point, Rect as GeometryRect, Size},
     render_state::AppContext,
-    subcompose_layout::{MeasuredChildren, PlacementRemoval, SubcomposeLayoutNode},
+    subcompose_layout::SubcomposeLayoutNode,
     widgets::nodes::{ChildPlacement, IntrinsicKind, LayoutNode, LayoutParts, LayoutState},
 };
 
@@ -1061,7 +1060,7 @@ impl LayoutBuilderState {
         constraints: Constraints,
     ) -> Result<(&'static str, MeasuredNode), NodeError> {
         enum Visit {
-            Keep(MeasuredNode, Option<Rc<MeasuredChildren>>),
+            Keep(MeasuredNode, subcompose_measure::KeptUnplaced),
             Measure(SubcomposeMeasureStart),
         }
 
@@ -1082,7 +1081,7 @@ impl LayoutBuilderState {
                             && subcompose.cache().epoch() >= self.cache_floor
                             && let Some(cached) = subcompose.cache().get_measurement(constraints)
                         {
-                            Visit::Keep(cached, subcompose.unplaced_measured())
+                            Visit::Keep(cached, subcompose_measure::KeptUnplaced::of(subcompose))
                         } else {
                             Visit::Measure(subcompose.begin_measure(constraints))
                         }
@@ -1095,12 +1094,9 @@ impl LayoutBuilderState {
             drop(applier);
             match visit {
                 Visit::Keep(cached, unplaced) => {
-                    if let Some(kept) = self.keep_subcompose_measurement(
-                        node_id,
-                        constraints,
-                        &cached,
-                        unplaced.as_deref(),
-                    )? {
+                    if let Some(kept) =
+                        self.keep_subcompose_measurement(node_id, constraints, &cached, unplaced)?
+                    {
                         return Ok(("subcompose kept", kept));
                     }
                     keep = false;
@@ -1231,6 +1227,7 @@ impl LayoutBuilderState {
             placements,
             moved_coordinators,
             invalidations,
+            composed,
         } = self.measure_subcompose_through_modifier_chain(
             &node_handle,
             &parts,
@@ -1240,7 +1237,6 @@ impl LayoutBuilderState {
             &measured_children,
         )?;
 
-        let mut alignment_lines = AlignmentLines::default();
         let cache = parts.cache();
         let layout_state = parts.layout_state();
         if moved_coordinators && layout_state.size() == size {
@@ -1253,62 +1249,13 @@ impl LayoutBuilderState {
         cache.clear_layout_dirt();
         self.mark_invalidations(node_id, invalidations);
 
-        // One borrow of the applier places every child; measuring a child
-        // the pass did not measure borrows it on its own.
-        let mut applier = (!placements.is_empty())
-            .then(|| self.applier.try_borrow_typed().ok())
-            .flatten();
-
-        // A lazy policy placed its items' roots with their measurements; the
-        // other placements are looked up.
         let placed_roots = node_handle.take_placed_roots();
-        let mut carried = PlacedRootMeasurements::new(&placed_roots);
-        for placement in &placements {
-            let looked_up;
-            let child: &MeasuredNode = if let Some(measured) = carried.next_measurement() {
-                measured
-            } else {
-                let recorded = measured_children.borrow_mut().remove(placement.node_id);
-                looked_up = if let Some(measured) = recorded {
-                    measured
-                } else {
-                    drop(applier.take());
-                    let measured = self.measure_node(placement.node_id, inner_constraints)?;
-                    applier = self.applier.try_borrow_typed().ok();
-                    measured
-                };
-                &looked_up
-            };
-            let policy_position = Point {
-                x: content_offset.x + placement.x,
-                y: content_offset.y + placement.y,
-            };
-            let retained_position = Point {
-                x: placement.x + child.offset.x,
-                y: placement.y + child.offset.y,
-            };
-            let retained = ChildPlacement::new(retained_position, placement.z_index);
-            alignment_lines.merge(
-                child
-                    .alignment_lines_for_parent()
-                    .translated(policy_position.y),
-            );
-
-            if let Some(applier) = applier.as_mut() {
-                let _ = read_live_layout_node(applier, placement.node_id, |node| {
-                    node.place(retained, node_id, &self.context);
-                    node.keep_in_parent(MeasuredChild::new(child, policy_position));
-                });
-            }
-        }
-        drop(applier);
-
-        let removal = if placed_roots.is_empty() {
-            PlacementRemoval::RemovedDuringPlacement
-        } else {
-            PlacementRemoval::FilterPlacements
-        };
-        measured_children.borrow_mut().finish(&placements, removal);
+        let alignment_lines = self.place_subcompose_children(
+            (node_id, content_offset, inner_constraints),
+            &placements,
+            &placed_roots,
+            composed.then_some(&*measured_children),
+        )?;
         node_handle.recycle_placed_roots(placed_roots);
         node_handle.recycle_placement_scratch(placements);
 
@@ -1415,7 +1362,6 @@ impl LayoutBuilderState {
         self.mark_invalidations(node_id, measurement.invalidations);
         layout_state.set_size(Some(node_id), measurement.size, &self.context);
         layout_state.set_content_offset(Some(node_id), measurement.content_offset);
-
         Ok(Some(measured))
     }
 

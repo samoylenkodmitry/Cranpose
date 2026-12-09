@@ -7,7 +7,7 @@ use cranpose_foundation::SemanticsConfiguration;
 use super::MeasuredChild;
 use crate::{
     render_state::AppContext,
-    subcompose_layout::SubcomposeLayoutNode,
+    subcompose_layout::{SubcomposeLayoutNode, SubcomposeSlot},
     widgets::nodes::{ChildPlacement, LayoutNode, LayoutParts, LayoutState, NodeCache},
 };
 
@@ -62,7 +62,7 @@ impl LiveLayoutNode<'_> {
         matches!(self, Self::Layout(node) if Node::is_virtual(*node))
     }
 
-    fn parts(&self) -> &LayoutParts {
+    pub(super) fn parts(&self) -> &LayoutParts {
         match self {
             Self::Layout(node) => node.layout_parts(),
             Self::Subcompose(node) => node.layout_parts(),
@@ -86,6 +86,10 @@ impl LiveLayoutNode<'_> {
     // Notes what the parent's measure keeps of the node.
     pub(super) fn keep_in_parent(&self, kept: MeasuredChild) {
         self.parts().record().in_parent.set(Some(kept));
+    }
+
+    pub(super) fn subcompose_slot(&self) -> Option<SubcomposeSlot> {
+        self.parts().record().subcompose_slot.get()
     }
 
     pub(super) fn parent_data(&self) -> crate::modifier::SharedParentData {
@@ -120,10 +124,12 @@ pub(super) fn read_live_layout_node<R>(
         Err(NodeError::Missing { .. }) => return Ok(None),
         Err(err) => return Err(err),
     };
-    if let Some(node) = node.downcast_ref::<LayoutNode>() {
-        return Ok(Some(read(LiveLayoutNode::Layout(node))));
-    }
-    Ok(node
-        .downcast_ref::<SubcomposeLayoutNode>()
-        .map(|node| read(LiveLayoutNode::Subcompose(node))))
+    let live = if let Some(node) = node.downcast_ref::<LayoutNode>() {
+        LiveLayoutNode::Layout(node)
+    } else if let Some(node) = node.downcast_ref::<SubcomposeLayoutNode>() {
+        LiveLayoutNode::Subcompose(node)
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(read(live)))
 }

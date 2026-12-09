@@ -3,22 +3,26 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use cranpose_core::{ApplierHost, NodeError, NodeId};
+use cranpose_core::{ApplierGuard, ApplierHost, MemoryApplier, NodeError, NodeId};
+use cranpose_foundation::lazy::LazyItemRoots;
 use cranpose_ui_layout::{AlignmentLines, Constraints, Placement};
 
 use super::{
-    KeptChildren, LayoutBuilderState, MeasuredNode,
+    KeptChildren, LayoutBuilderState, MeasuredChild, MeasuredNode,
     coordinator_chain::{CoordinatorChain, CoordinatorFrame, SubcomposeCoordinatorLeaf},
     core::Placeable,
-    live_layout_node::read_live_layout_node,
+    live_layout_node::{LiveLayoutNode, read_live_layout_node},
     placed_children::PlacedChildren,
+    placed_root_measurements::PlacedRootMeasurements,
 };
 use crate::{
     modifier::{Point, Size},
+    render_state::AppContext,
     subcompose_layout::{
-        MeasureCallbacks, MeasuredChildren, SubcomposeLayoutNode, SubcomposeLayoutNodeHandle,
+        MeasureCallbacks, MeasuredChildren, MeasuredSlots, SubcomposeLayoutNode,
+        SubcomposeLayoutNodeHandle,
     },
-    widgets::nodes::LayoutParts,
+    widgets::nodes::{ChildPlacement, LayoutParts},
 };
 
 #[derive(Clone, Copy)]
@@ -69,6 +73,7 @@ pub(super) struct SubcomposeChainMeasurement {
     pub(super) placements: Vec<Placement>,
     pub(super) moved_coordinators: bool,
     pub(super) invalidations: u8,
+    pub(super) composed: bool,
 }
 
 struct SubcomposeLeaf<'a> {
@@ -78,6 +83,7 @@ struct SubcomposeLeaf<'a> {
     measured_children: &'a MeasuredChildren,
     measure_error: &'a RefCell<Option<NodeError>>,
     measured_policy: RefCell<Option<(Constraints, cranpose_ui_layout::MeasureResult)>>,
+    composed: std::cell::Cell<bool>,
 }
 
 impl SubcomposeCoordinatorLeaf for SubcomposeLeaf<'_> {
@@ -90,7 +96,10 @@ impl SubcomposeCoordinatorLeaf for SubcomposeLeaf<'_> {
             self.measured_children,
             self.measure_error,
         ) {
-            Ok(result) => {
+            Ok((result, composed)) => {
+                if composed {
+                    self.composed.set(true);
+                }
                 let size = result.size;
                 let lines = result.alignment_lines;
                 chain.record_leaf(size, constraints);
@@ -105,6 +114,23 @@ impl SubcomposeCoordinatorLeaf for SubcomposeLeaf<'_> {
                 }
                 Placeable::value(0.0, 0.0, NodeId::default())
             }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum KeptUnplaced {
+    Empty,
+    Present,
+}
+
+impl KeptUnplaced {
+    #[inline]
+    pub(super) fn of(subcompose: &SubcomposeLayoutNode) -> Self {
+        if subcompose.unplaced_measured().is_some() {
+            Self::Present
+        } else {
+            Self::Empty
         }
     }
 }
@@ -129,7 +155,7 @@ impl LayoutBuilderState {
                 offset,
                 moved_coordinators,
             } => {
-                let result = self.subcompose_policy_result(
+                let (result, composed) = self.subcompose_policy_result(
                     node_handle,
                     node_id,
                     constraints,
@@ -148,13 +174,14 @@ impl LayoutBuilderState {
                     placements: result.placements,
                     moved_coordinators,
                     invalidations: 0,
+                    composed,
                 })
             }
             SubcomposeChainPlan::Direct {
                 offset,
                 inner_constraints,
             } => {
-                let result = self.subcompose_policy_result(
+                let (result, composed) = self.subcompose_policy_result(
                     node_handle,
                     node_id,
                     inner_constraints,
@@ -188,6 +215,7 @@ impl LayoutBuilderState {
                     placements: result.placements,
                     moved_coordinators,
                     invalidations: 0,
+                    composed,
                 })
             }
             SubcomposeChainPlan::General { density, offset } => self
@@ -217,6 +245,7 @@ impl LayoutBuilderState {
             measured_children,
             measure_error,
             measured_policy: RefCell::new(None),
+            composed: std::cell::Cell::new(false),
         };
         let frame = CoordinatorFrame::for_subcompose(density, &leaf);
         let (placeable, moved_coordinators) = {
@@ -253,6 +282,7 @@ impl LayoutBuilderState {
             placements,
             moved_coordinators,
             invalidations,
+            composed: leaf.composed.get(),
         })
     }
 
@@ -267,11 +297,11 @@ impl LayoutBuilderState {
         constraints: Constraints,
         measured_children: &MeasuredChildren,
         measure_error: &RefCell<Option<NodeError>>,
-    ) -> Result<cranpose_ui_layout::MeasureResult, NodeError> {
+    ) -> Result<(cranpose_ui_layout::MeasureResult, bool), NodeError> {
         let _reading = self.context.measure_reads.reading(node_id);
         let applier_host: Rc<dyn ApplierHost> = Rc::clone(&self.applier) as Rc<dyn ApplierHost>;
         if let Some(result) = node_handle.measure_retained(&*applier_host, node_id, constraints) {
-            return Ok(result);
+            return Ok((result, false));
         }
         let runtime_handle = {
             let mut runtime_handle = self.runtime_handle.borrow_mut();
@@ -285,21 +315,25 @@ impl LayoutBuilderState {
                 reason: "runtime handle required for subcomposition",
             })?
         };
-        node_handle.measure_with_callbacks(
+        let result = node_handle.measure_with_callbacks(
             &applier_host,
             &runtime_handle,
             node_id,
             constraints,
             MeasureCallbacks {
                 measurer: Box::new(|child_id: NodeId, child_constraints: Constraints| {
-                    match self.measure_node(child_id, child_constraints) {
+                    match self.measure_subcompose_child(
+                        child_id,
+                        child_constraints,
+                        measured_children,
+                    ) {
                         Ok(measured) => {
-                            measured_children.borrow_mut().insert(child_id, measured);
                             let size = measured.size_for_parent();
                             Placeable::value(size.width, size.height, child_id)
                                 .with_alignment_lines(measured.alignment_lines_for_parent())
                         }
                         Err(err) => {
+                            measured_children.borrow_mut().clear_last_measured();
                             let mut slot = measure_error.borrow_mut();
                             if slot.is_none() {
                                 *slot = Some(err);
@@ -309,11 +343,12 @@ impl LayoutBuilderState {
                     }
                 }),
                 retained_measure_lookup: Box::new(|child_id| {
-                    measured_children.borrow().get(child_id)
+                    measured_children.borrow().last_measured(child_id)
                 }),
                 error: measure_error,
             },
-        )
+        )?;
+        Ok((result, true))
     }
 
     pub(super) fn keep_subcompose_measurement(
@@ -321,10 +356,10 @@ impl LayoutBuilderState {
         node_id: NodeId,
         constraints: Constraints,
         cached: &MeasuredNode,
-        unplaced: Option<&MeasuredChildren>,
+        unplaced: KeptUnplaced,
     ) -> Result<Option<MeasuredNode>, NodeError> {
-        if let Some(list) = unplaced
-            && self.unplaced_subcompose_child_changed(list)?
+        if matches!(unplaced, KeptUnplaced::Present)
+            && self.unplaced_subcompose_child_changed(node_id)?
         {
             return Ok(None);
         }
@@ -348,15 +383,328 @@ impl LayoutBuilderState {
         Ok(Some(kept))
     }
 
-    fn unplaced_subcompose_child_changed(
-        &self,
-        unplaced: &MeasuredChildren,
-    ) -> Result<bool, NodeError> {
+    #[inline]
+    fn measure_subcompose_child(
+        self: &Rc<Self>,
+        node_id: NodeId,
+        constraints: Constraints,
+        measured_children: &MeasuredChildren,
+    ) -> Result<MeasuredNode, NodeError> {
+        let measured = self.measure_node(node_id, constraints)?;
+        if let Ok(mut applier) = self.applier.try_borrow_typed() {
+            let _recorded = read_live_layout_node(&mut applier, node_id, |node| {
+                record_subcompose_child_slot(measured_children, node.parts(), node_id, &measured);
+            });
+        }
+        Ok(measured)
+    }
+
+    pub(super) fn place_subcompose_children(
+        self: &Rc<Self>,
+        target: (NodeId, Point, Constraints),
+        placements: &[Placement],
+        placed_roots: &[Rc<LazyItemRoots>],
+        composed_children: Option<&MeasuredChildren>,
+    ) -> Result<AlignmentLines, NodeError> {
+        if placements.is_empty() {
+            if let Some(measured_children) = composed_children {
+                let mut measured = measured_children.borrow_mut();
+                if measured.has_entries() {
+                    measured.finish();
+                }
+            }
+            return Ok(AlignmentLines::default());
+        }
+        let Some(measured_children) = composed_children else {
+            return self.place_retained_carried_children(target, placements, placed_roots);
+        };
+        if !placed_roots.is_empty() {
+            if !measured_children.borrow().has_entries() {
+                return self.place_retained_carried_children(target, placements, placed_roots);
+            }
+            return self.place_carried_subcompose_children(
+                target,
+                placements,
+                placed_roots,
+                measured_children,
+            );
+        }
+        let mut alignment_lines = AlignmentLines::default();
+        self.place_recorded_subcompose_children(
+            &target,
+            placements,
+            measured_children,
+            &mut alignment_lines,
+        )?;
+        Ok(alignment_lines)
+    }
+
+    fn place_retained_carried_children(
+        self: &Rc<Self>,
+        target: (NodeId, Point, Constraints),
+        placements: &[Placement],
+        placed_roots: &[Rc<LazyItemRoots>],
+    ) -> Result<AlignmentLines, NodeError> {
+        let (node_id, content_offset, _) = target;
+        let mut alignment_lines = AlignmentLines::default();
+        let mut carried = PlacedRootMeasurements::new(placed_roots);
+        let Ok(mut applier) = self.applier.try_borrow_typed() else {
+            self.place_retained_carried_fallback(
+                target,
+                placements,
+                carried,
+                &mut alignment_lines,
+            )?;
+            return Ok(alignment_lines);
+        };
+        for (index, placement) in placements.iter().enumerate() {
+            let Some(child) = carried.next_measurement() else {
+                drop(applier);
+                self.place_unmeasured_subcompose_child(target, placement, &mut alignment_lines)?;
+                self.place_retained_carried_fallback(
+                    target,
+                    &placements[index + 1..],
+                    carried,
+                    &mut alignment_lines,
+                )?;
+                return Ok(alignment_lines);
+            };
+            let (policy_position, retained) =
+                subcompose_placement(content_offset, placement, child);
+            let _placed = read_live_layout_node(&mut applier, placement.node_id, |node| {
+                node.place(retained, node_id, &self.context);
+                node.keep_in_parent(MeasuredChild::new(child, policy_position));
+            });
+            merge_alignment_lines(&mut alignment_lines, child, policy_position);
+        }
+        Ok(alignment_lines)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn place_retained_carried_fallback(
+        self: &Rc<Self>,
+        target: (NodeId, Point, Constraints),
+        placements: &[Placement],
+        mut carried: PlacedRootMeasurements<'_>,
+        alignment_lines: &mut AlignmentLines,
+    ) -> Result<(), NodeError> {
+        let mut applier = self.applier.try_borrow_typed().ok();
+        for placement in placements {
+            if let Some(child) = carried.next_measurement() {
+                let (policy_position, retained) = subcompose_placement(target.1, placement, child);
+                if let Some(applier) = applier.as_mut() {
+                    let _placed = read_live_layout_node(applier, placement.node_id, |node| {
+                        node.place(retained, target.0, &self.context);
+                        node.keep_in_parent(MeasuredChild::new(child, policy_position));
+                    });
+                }
+                merge_alignment_lines(alignment_lines, child, policy_position);
+            } else {
+                drop(applier.take());
+                self.place_unmeasured_subcompose_child(target, placement, alignment_lines)?;
+                applier = self.applier.try_borrow_typed().ok();
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn place_carried_subcompose_children(
+        self: &Rc<Self>,
+        (node_id, content_offset, inner_constraints): (NodeId, Point, Constraints),
+        placements: &[Placement],
+        placed_roots: &[Rc<LazyItemRoots>],
+        measured_children: &MeasuredChildren,
+    ) -> Result<AlignmentLines, NodeError> {
+        let mut alignment_lines = AlignmentLines::default();
+        let mut applier = self.applier.try_borrow_typed().ok();
+        let mut carried = PlacedRootMeasurements::new(placed_roots);
+        let mut measured = Some(measured_children.borrow_mut());
+        for placement in placements {
+            if let Some(child) = carried.next_measurement() {
+                let (policy_position, retained) =
+                    subcompose_placement(content_offset, placement, child);
+                if let Some(applier) = applier.as_mut() {
+                    let _placed = read_live_layout_node(applier, placement.node_id, |node| {
+                        node.place(retained, node_id, &self.context);
+                        node.keep_in_parent(MeasuredChild::new(child, policy_position));
+                        if let Some(slots) = measured.as_deref_mut()
+                            && slots.has_unplaced()
+                            && let Some(slot) = node.subcompose_slot()
+                        {
+                            slots.mark_placed(slot, placement.node_id);
+                        }
+                    });
+                }
+                merge_alignment_lines(&mut alignment_lines, child, policy_position);
+                continue;
+            }
+            self.place_recorded_or_measure(
+                (&mut applier, &mut measured, measured_children),
+                (node_id, content_offset, inner_constraints),
+                placement,
+                &mut alignment_lines,
+            )?;
+        }
+        if let Some(mut measured) = measured {
+            measured.finish();
+        }
+        Ok(alignment_lines)
+    }
+
+    #[inline(never)]
+    fn place_recorded_subcompose_children(
+        self: &Rc<Self>,
+        target: &(NodeId, Point, Constraints),
+        placements: &[Placement],
+        measured_children: &MeasuredChildren,
+        alignment_lines: &mut AlignmentLines,
+    ) -> Result<(), NodeError> {
+        let Ok(mut applier) = self.applier.try_borrow_typed() else {
+            return self.place_recorded_fallback(
+                *target,
+                placements,
+                measured_children,
+                alignment_lines,
+            );
+        };
+        let mut measured = measured_children.borrow_mut();
+        for (index, placement) in placements.iter().enumerate() {
+            let placed = read_live_layout_node(&mut applier, placement.node_id, |node| {
+                let Some(child) = measured.take_placed(node.subcompose_slot(), placement.node_id)
+                else {
+                    return false;
+                };
+                apply_live_placement(
+                    &node,
+                    (target.0, target.1),
+                    placement,
+                    child,
+                    &self.context,
+                    alignment_lines,
+                );
+                true
+            })
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+            if !placed {
+                drop(measured);
+                drop(applier);
+                return self.place_recorded_fallback(
+                    *target,
+                    &placements[index..],
+                    measured_children,
+                    alignment_lines,
+                );
+            }
+        }
+        measured.finish();
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn place_recorded_fallback(
+        self: &Rc<Self>,
+        target: (NodeId, Point, Constraints),
+        placements: &[Placement],
+        measured_children: &MeasuredChildren,
+        alignment_lines: &mut AlignmentLines,
+    ) -> Result<(), NodeError> {
+        let mut applier = self.applier.try_borrow_typed().ok();
+        let mut measured = Some(measured_children.borrow_mut());
+        for placement in placements {
+            self.place_recorded_or_measure(
+                (&mut applier, &mut measured, measured_children),
+                target,
+                placement,
+                alignment_lines,
+            )?;
+        }
+        if let Some(mut measured) = measured {
+            measured.finish();
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn place_recorded_or_measure<'a, 'b>(
+        self: &'b Rc<Self>,
+        (applier, measured, measured_children): (
+            &mut Option<ApplierGuard<'b, MemoryApplier>>,
+            &mut Option<std::cell::RefMut<'a, MeasuredSlots>>,
+            &'a MeasuredChildren,
+        ),
+        target: (NodeId, Point, Constraints),
+        placement: &Placement,
+        alignment_lines: &mut AlignmentLines,
+    ) -> Result<(), NodeError> {
+        if let Some(slots) = measured.as_deref_mut() {
+            let slot = applier.as_deref_mut().and_then(|applier| {
+                read_live_layout_node(applier, placement.node_id, |node| node.subcompose_slot())
+                    .ok()
+                    .flatten()
+                    .flatten()
+            });
+            if let Some(child) = slots.take_placed(slot, placement.node_id) {
+                let (policy_position, retained) = subcompose_placement(target.1, placement, child);
+                if let Some(applier) = applier.as_deref_mut() {
+                    let _placed = read_live_layout_node(applier, placement.node_id, |node| {
+                        node.place(retained, target.0, &self.context);
+                        node.keep_in_parent(MeasuredChild::new(child, policy_position));
+                    });
+                }
+                merge_alignment_lines(alignment_lines, child, policy_position);
+                return Ok(());
+            }
+        }
+        drop(measured.take());
+        drop(applier.take());
+        self.place_unmeasured_subcompose_child(target, placement, alignment_lines)?;
+        *applier = self.applier.try_borrow_typed().ok();
+        *measured = Some(measured_children.borrow_mut());
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn place_unmeasured_subcompose_child(
+        self: &Rc<Self>,
+        (node_id, content_offset, inner_constraints): (NodeId, Point, Constraints),
+        placement: &Placement,
+        alignment_lines: &mut AlignmentLines,
+    ) -> Result<(), NodeError> {
+        let recorded = self.measure_node(placement.node_id, inner_constraints)?;
+        let (policy_position, retained) =
+            subcompose_placement(content_offset, placement, &recorded);
+        if let Ok(mut applier) = self.applier.try_borrow_typed() {
+            let _placed = read_live_layout_node(&mut applier, placement.node_id, |node| {
+                node.place(retained, node_id, &self.context);
+                node.keep_in_parent(MeasuredChild::new(&recorded, policy_position));
+            });
+        }
+        merge_alignment_lines(alignment_lines, &recorded, policy_position);
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn unplaced_subcompose_child_changed(&self, node_id: NodeId) -> Result<bool, NodeError> {
         let Ok(mut applier) = self.applier.try_borrow_typed() else {
             return Ok(true);
         };
+        let Ok(unplaced) =
+            applier.with_node::<SubcomposeLayoutNode, _>(node_id, |node| node.unplaced_measured())
+        else {
+            return Ok(true);
+        };
+        let Some(unplaced) = unplaced else {
+            return Ok(false);
+        };
         let unplaced = unplaced.borrow();
-        for &child_id in unplaced.unplaced() {
+        for child_id in unplaced.unplaced_ids() {
             let dirty =
                 read_live_layout_node(&mut applier, child_id, |node| node.cache().dirt().any())?
                     .unwrap_or(true);
@@ -366,4 +714,67 @@ impl LayoutBuilderState {
         }
         Ok(false)
     }
+}
+
+#[inline]
+fn apply_live_placement(
+    node: &LiveLayoutNode<'_>,
+    (node_id, content_offset): (NodeId, Point),
+    placement: &Placement,
+    child: &MeasuredNode,
+    context: &AppContext,
+    alignment_lines: &mut AlignmentLines,
+) {
+    let (policy_position, retained) = subcompose_placement(content_offset, placement, child);
+    node.place(retained, node_id, context);
+    node.keep_in_parent(MeasuredChild::new(child, policy_position));
+    merge_alignment_lines(alignment_lines, child, policy_position);
+}
+
+#[inline]
+fn record_subcompose_child_slot(
+    measured_children: &MeasuredChildren,
+    parts: &LayoutParts,
+    child_id: NodeId,
+    measured: &MeasuredNode,
+) {
+    let record = parts.record();
+    let current = record.subcompose_slot.get();
+    let assigned = measured_children
+        .borrow_mut()
+        .record(current, child_id, measured);
+    if assigned != current {
+        record.subcompose_slot.set(assigned);
+    }
+}
+
+fn subcompose_placement(
+    content_offset: Point,
+    placement: &Placement,
+    child: &MeasuredNode,
+) -> (Point, ChildPlacement) {
+    let policy_position = Point {
+        x: content_offset.x + placement.x,
+        y: content_offset.y + placement.y,
+    };
+    let retained_position = Point {
+        x: placement.x + child.offset.x,
+        y: placement.y + child.offset.y,
+    };
+    (
+        policy_position,
+        ChildPlacement::new(retained_position, placement.z_index),
+    )
+}
+
+fn merge_alignment_lines(
+    target: &mut AlignmentLines,
+    child: &MeasuredNode,
+    policy_position: Point,
+) {
+    target.merge(
+        child
+            .alignment_lines_for_parent()
+            .translated(policy_position.y),
+    );
 }
