@@ -260,7 +260,7 @@ fn ContextMenuBody(
 // The shown menu's motion: up to 1 as it opens, back to 0 as it closes. The
 // menu leaves the screen once its close, and a lifted preview's return,
 // ended.
-#[composable]
+#[composable(no_skip)]
 fn rememberMenuMotion(states: MenuStates) -> State<f32> {
     let open = states.open;
     let progress = animate_float_as_state_with_initial(
