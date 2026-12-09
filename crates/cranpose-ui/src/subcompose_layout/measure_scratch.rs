@@ -39,6 +39,7 @@ pub(crate) struct MeasuredSlots {
 }
 
 impl MeasuredSlots {
+    #[inline]
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
         self.placed_count = 0;
@@ -144,6 +145,12 @@ impl MeasuredSlots {
             self.placed_count = 0;
             return;
         }
+        self.retain_unplaced();
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn retain_unplaced(&mut self) {
         self.entries.retain(|entry| !entry.placed);
         self.placed_count = 0;
     }
