@@ -6,15 +6,20 @@
 // runs it and closes the menu; a tap elsewhere closes it and runs nothing;
 // the content shows exactly once in every frame of the lift and the return,
 // and comes back with its state; a custom preview lifts at its own size;
-// readers open the menu through the long press action.
+// readers open the menu through the long press action. With a mouse and a
+// keyboard, a secondary click opens the menu at the pointer and the menu key
+// or Shift+F10 opens it below the focused content, both with the content in
+// place. The open menu is a modal dialog for readers that takes focus and
+// gives it back when it closes.
 
 use std::rc::Rc;
 
-use cranpose_core::{CompositionLocalProvider, mutableStateOf, remember};
+use cranpose_core::{CompositionLocalProvider, NodeId, mutableStateOf, remember};
 use cranpose_liquid::prelude::*;
-use cranpose_testing::robot_assertions::assert_approx_eq;
+use cranpose_testing::robot_assertions::{assert_approx_eq, find_semantics_node};
 use cranpose_ui::{
-    Alignment, EdgeInsets, LayoutBox, Modifier, Point, Rect, Size, local_safe_area_insets,
+    Alignment, EdgeInsets, Key, KeyEvent, LayoutBox, Modifier, Modifiers, Point, PointerButton,
+    Rect, SemanticsNode, Size, local_safe_area_insets,
     widgets::{Box, BoxSpec, Text},
 };
 
@@ -342,4 +347,155 @@ fn readers_open_the_menu_through_the_long_press_action() {
     assert!(open.invoke(), "the tile took the long press");
     robot.wait_for_motion();
     assert!(shown(&mut robot, "Copy") > 0, "the menu opened");
+}
+
+// Presses and releases the secondary mouse button at (`x`, `y`), then runs
+// the frames it starts.
+fn secondary_click(robot: &mut Robot, x: f32, y: f32) {
+    robot.mouse_move(x, y);
+    robot
+        .shell_mut()
+        .mouse_button_pressed(PointerButton::Secondary);
+    robot
+        .shell_mut()
+        .mouse_button_released(PointerButton::Secondary);
+    robot.wait_for_motion();
+}
+
+// Presses and releases `key` with `modifiers` held, then runs the frames it
+// starts.
+fn press_key(robot: &mut Robot, key: Key, text: &str, modifiers: Modifiers) {
+    robot
+        .shell_mut()
+        .on_key_event(&KeyEvent::key_down_with_modifiers(key, text, modifiers));
+    robot.shell_mut().on_key_event(&KeyEvent::key_up(key));
+    robot.wait_for_motion();
+}
+
+fn focused(robot: &mut Robot) -> Option<NodeId> {
+    robot
+        .shell_mut()
+        .app_context()
+        .enter(cranpose_ui::active_focus_target)
+}
+
+// The ids of `node` and every node under it.
+fn subtree_ids(node: &SemanticsNode, ids: &mut Vec<NodeId>) {
+    ids.push(node.node_id);
+    for child in &node.children {
+        subtree_ids(child, ids);
+    }
+}
+
+#[test]
+fn a_secondary_click_opens_the_menu_at_the_pointer_with_the_content_in_place() {
+    let (mut robot, log) = tile(Layout::default());
+    let place = placed_text(&mut robot, "Taps 0")[0];
+    secondary_click(&mut robot, 150.0, 380.0);
+    let copy = node(&mut robot, "Copy").target_bounds();
+    assert_approx_eq(
+        copy.x,
+        150.0,
+        0.5,
+        "the menu's left edge stands at the pointer",
+    );
+    assert_approx_eq(
+        copy.y,
+        380.0 + 10.0,
+        1.0,
+        "Copy's row starts 10 points below the pointer",
+    );
+    assert_eq!(
+        placed_text(&mut robot, "Taps 0"),
+        [place],
+        "the content stays in place and takes no tap"
+    );
+    assert!(log.borrow().is_empty(), "the click ran no action");
+    tap_node(&mut robot, "Share");
+    robot.wait_for_motion();
+    assert_eq!(*log.borrow(), ["share"], "the menu's actions run");
+}
+
+#[test]
+fn near_the_window_corner_a_secondary_click_opens_the_menu_up_and_to_the_left() {
+    let (mut robot, _) = tile(Layout {
+        alignment: Alignment::BOTTOM_END,
+        ..Layout::default()
+    });
+    secondary_click(&mut robot, 370.0, 770.0);
+    let copy = node(&mut robot, "Copy").target_bounds();
+    let delete = node(&mut robot, "Delete").target_bounds();
+    assert_approx_eq(
+        copy.x + copy.width,
+        370.0,
+        0.5,
+        "the menu's right edge stands at the pointer",
+    );
+    assert_approx_eq(
+        delete.y + delete.height,
+        770.0 - 10.0,
+        1.0,
+        "Delete's row ends 10 points above the pointer",
+    );
+}
+
+#[test]
+fn the_menu_key_and_shift_f10_open_the_menu_below_the_focused_content() {
+    for (key, modifiers) in [(Key::Menu, Modifiers::NONE), (Key::F10, Modifiers::SHIFT)] {
+        let (mut robot, _) = tile(Layout::default());
+        let place = placed_text(&mut robot, "Taps 0")[0];
+        press_key(&mut robot, Key::Tab, "\t", Modifiers::NONE);
+        assert!(focused(&mut robot).is_some(), "Tab focuses the tile");
+        press_key(&mut robot, key, "", modifiers);
+        let copy = node(&mut robot, "Copy").target_bounds();
+        assert_approx_eq(
+            copy.y,
+            400.0 + TILE.height * 0.5 + 16.0 + 10.0,
+            1.0,
+            &format!("{key:?}: Copy's row starts 26 points below the tile"),
+        );
+        assert_approx_eq(
+            copy.x,
+            75.0,
+            0.5,
+            &format!("{key:?}: the menu centres under the tile"),
+        );
+        assert_eq!(
+            placed_text(&mut robot, "Taps 0"),
+            [place],
+            "{key:?}: the content stays in place"
+        );
+    }
+}
+
+#[test]
+fn the_open_menu_is_a_modal_dialog_that_takes_focus_and_gives_it_back() {
+    let (mut robot, _) = tile(Layout::default());
+    press_key(&mut robot, Key::Tab, "\t", Modifiers::NONE);
+    let before = focused(&mut robot).expect("Tab focuses the tile");
+    let open = long_press_action(&mut robot, "Photo options");
+    assert!(open.invoke(), "the tile took the long press");
+    robot.wait_for_motion();
+    let copy = node(&mut robot, "Copy").node_id;
+    let mut dialog = Vec::new();
+    {
+        let tree = robot.shell_mut().semantics_tree().expect("semantics");
+        let modal = find_semantics_node(tree.root(), &|node| node.details().is_modal)
+            .expect("readers see the open menu as a modal dialog");
+        subtree_ids(modal, &mut dialog);
+    }
+    assert!(dialog.contains(&copy), "the dialog holds the menu's rows");
+    let inside = focused(&mut robot);
+    assert!(
+        inside.is_some_and(|id| dialog.contains(&id)),
+        "focus moves into the open menu, is on {inside:?}"
+    );
+    assert_eq!(shown(&mut robot, "Taps 0"), 0, "readers see only the menu");
+    press_key(&mut robot, Key::Escape, "", Modifiers::NONE);
+    assert_eq!(shown(&mut robot, "Copy"), 0, "Escape closes the menu");
+    assert_eq!(
+        focused(&mut robot),
+        Some(before),
+        "focus comes back to the tile"
+    );
 }
