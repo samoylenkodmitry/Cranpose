@@ -1,4 +1,5 @@
 use super::*;
+use crate::text::AnnotatedString;
 
 #[test]
 fn handle_grab_bias_reads_the_live_tip_not_a_snapshot() {

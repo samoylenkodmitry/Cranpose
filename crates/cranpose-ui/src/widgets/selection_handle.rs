@@ -239,10 +239,11 @@ fn glide_clock_nanos() -> u64 {
 ///
 /// * `kind` — which lollipop to draw (cursor dot, selection start/end).
 /// * `tip` — position of the text edge at the line BOTTOM (the
-///   caret/selection endpoint) in the field's coordinates.
+///   caret/selection endpoint) in the field's coordinates as the field is
+///   now.
 /// * `to_window` — maps the field's coordinates to the window where the
-///   field is now; the handle reads it as the scene places it, so it moves
-///   in the frame that moves the field.
+///   field is now. The handle reads `tip` and `to_window` as the scene places
+///   it, so it moves in the frame that moves the field or scrolls its text.
 /// * `line_height` — the line box the stem spans (up from `tip`).
 /// * `radius` / `color` — dot radius and accent fill.
 /// * `on_drag` — invoked with the current drag position (window space) on every
@@ -260,7 +261,7 @@ fn glide_clock_nanos() -> u64 {
 #[composable]
 pub fn SelectionHandle(
     kind: HandleKind,
-    tip: Point,
+    tip: impl Fn() -> Point + 'static,
     to_window: impl Fn() -> ProjectiveTransform + 'static,
     line_height: f32,
     radius: f32,
@@ -273,12 +274,12 @@ pub fn SelectionHandle(
     let shape = handle_shape(kind, radius, line_height);
     let glide: Rc<Cell<GlideState>> =
         remember(|| Rc::new(Cell::new(GlideState::unplaced()))).with(Rc::clone);
-    glide.set(glide.get().toward(tip, line_height));
+    let glide_tip = tip();
+    glide.set(glide.get().toward(glide_tip, line_height));
     // The glide runs in the field's coordinates, so the field moving moves
     // the handle at once and only the caret moving in the field glides.
     let placed = to_window();
     let tip_in_box = shape.tip_in_box;
-    let glide_tip = tip;
     let glide_for_draw = Rc::clone(&glide);
     let path_data = shape.path_data;
     let box_size = shape.box_size;
@@ -288,7 +289,7 @@ pub fn SelectionHandle(
     let on_tap: Rc<dyn Fn()> = Rc::new(on_tap);
 
     let at = move || {
-        let at = to_window().map_point(tip);
+        let at = to_window().map_point(tip());
         Point::new((at.x - tip_in_box.x).round(), (at.y - tip_in_box.y).round())
     };
     PopupFollowing(at, move || {

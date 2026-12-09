@@ -18,6 +18,7 @@ pub mod grid;
 pub(crate) mod held_policy;
 pub mod icon;
 pub mod image;
+mod laid_caret;
 pub mod layout;
 pub mod lazy_list;
 pub mod linked_text;
