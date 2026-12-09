@@ -352,6 +352,7 @@ pub(super) struct AtlasPacker {
 }
 
 impl AtlasPacker {
+    #[cfg(test)]
     pub(super) fn new(limit: u32) -> Self {
         Self {
             limit,
@@ -373,6 +374,7 @@ impl AtlasPacker {
 
     /// A packer whose shelves end at `width`, or at the limit when that is
     /// narrower, so its atlases grow down rather than out to the limit.
+    #[cfg(test)]
     pub(super) fn with_shelf_width(self, width: u32) -> Self {
         Self {
             shelf_width: width.clamp(1, self.limit),

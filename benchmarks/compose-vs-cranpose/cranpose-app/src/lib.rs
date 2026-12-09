@@ -29,6 +29,9 @@ pub enum Scenario {
     Particles,
     Layers,
     Blurs,
+    BlurShader,
+    BackdropHit,
+    BackdropMiss,
     Shadows,
     Grid,
     GridLayer,
@@ -49,6 +52,9 @@ impl Scenario {
             "particles" => Self::Particles,
             "layers" => Self::Layers,
             "blurs" => Self::Blurs,
+            "blur_shader" => Self::BlurShader,
+            "backdrop_hit" => Self::BackdropHit,
+            "backdrop_miss" => Self::BackdropMiss,
             "shadows" => Self::Shadows,
             "grid" => Self::Grid,
             "grid_layer" => Self::GridLayer,
@@ -69,6 +75,9 @@ impl Scenario {
             Self::Particles => "Cranpose · particles",
             Self::Layers => "Cranpose · layers",
             Self::Blurs => "Cranpose · blurs",
+            Self::BlurShader => "Cranpose · blur + shader",
+            Self::BackdropHit => "Cranpose · backdrop hit",
+            Self::BackdropMiss => "Cranpose · backdrop miss",
             Self::Shadows => "Cranpose · shadows",
             Self::Grid => "Cranpose · grid",
             Self::GridLayer => "Cranpose · grid + layers",
@@ -266,41 +275,45 @@ pub fn PerfCompareApp() {
             if launch.scenario != Scenario::Workspace {
                 screens::TopBar(launch.scenario.title());
             }
-            match launch.scenario {
-                Scenario::Feed => screens::feed::FeedScreen(launch.feed),
-                Scenario::Ticker => screens::ticker::TickerScreen(launch.quotes),
-                Scenario::Particles => screens::particles::ParticlesScreen(launch.particles),
-                Scenario::Layers => screens::layers::LayersScreen(
-                    launch.opaque,
-                    launch.tile_columns,
-                    launch.tile_rows,
-                ),
-                Scenario::Blurs => {
-                    screens::blurs::BlursScreen(launch.tile_columns, launch.tile_rows);
-                }
-                Scenario::Shadows => {
-                    screens::shadows::ShadowsScreen(launch.tile_columns, launch.tile_rows);
-                }
-                Scenario::Grid | Scenario::GridLayer => screens::heavy::GridScreen(
-                    launch.scenario == Scenario::GridLayer,
-                    launch.rows,
-                    launch.columns,
-                ),
-                Scenario::Deep | Scenario::DeepLayer => screens::heavy::DeepScreen(
-                    launch.scenario == Scenario::DeepLayer,
-                    launch.depth,
-                    launch.chips,
-                ),
-                Scenario::Charts => screens::charts::ChartsScreen(launch.charts),
-                Scenario::Workspace => {
-                    screens::workspace::WorkspaceFrame(launch.workspace, launch.still)
-                }
-                Scenario::Gauntlet => screens::gauntlet::GauntletScreen(launch.gauntlet),
-                Scenario::Wall => screens::wall::WallScreen(launch.wall),
-                Scenario::Patchwork => screens::patchwork::PatchworkScreen(launch.patchwork),
-            }
+            ScenarioScreen(launch);
         },
     );
+}
+
+#[composable]
+fn ScenarioScreen(launch: Launch) {
+    match launch.scenario {
+        Scenario::Feed => screens::feed::FeedScreen(launch.feed),
+        Scenario::Ticker => screens::ticker::TickerScreen(launch.quotes),
+        Scenario::Particles => screens::particles::ParticlesScreen(launch.particles),
+        Scenario::Layers => {
+            screens::layers::LayersScreen(launch.opaque, launch.tile_columns, launch.tile_rows);
+        }
+        Scenario::Blurs => {
+            screens::blurs::BlursScreen(launch.tile_columns, launch.tile_rows);
+        }
+        Scenario::BlurShader => {
+            screens::blurs::BlurShaderScreen(launch.tile_columns, launch.tile_rows);
+        }
+        Scenario::BackdropHit => {
+            screens::blurs::BackdropHitScreen(launch.tile_columns, launch.tile_rows);
+        }
+        Scenario::BackdropMiss => {
+            screens::blurs::BackdropMissScreen(launch.tile_columns, launch.tile_rows);
+        }
+        Scenario::Shadows => {
+            screens::shadows::ShadowsScreen(launch.tile_columns, launch.tile_rows);
+        }
+        Scenario::Grid => screens::heavy::GridScreen(false, launch.rows, launch.columns),
+        Scenario::GridLayer => screens::heavy::GridScreen(true, launch.rows, launch.columns),
+        Scenario::Deep => screens::heavy::DeepScreen(false, launch.depth, launch.chips),
+        Scenario::DeepLayer => screens::heavy::DeepScreen(true, launch.depth, launch.chips),
+        Scenario::Charts => screens::charts::ChartsScreen(launch.charts),
+        Scenario::Workspace => screens::workspace::WorkspaceFrame(launch.workspace, launch.still),
+        Scenario::Gauntlet => screens::gauntlet::GauntletScreen(launch.gauntlet),
+        Scenario::Wall => screens::wall::WallScreen(launch.wall),
+        Scenario::Patchwork => screens::patchwork::PatchworkScreen(launch.patchwork),
+    }
 }
 
 #[cfg(feature = "entry")]

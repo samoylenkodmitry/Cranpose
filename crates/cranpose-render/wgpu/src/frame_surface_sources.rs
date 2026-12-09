@@ -8,18 +8,21 @@ use cranpose_render_common::raster_cache::LayerRasterCacheKey;
 use super::{
     AtlasPlacement, Beneath, CompositeSource, FrameExecutor, Page, SourceDecision, SurfacePlan,
     SurfaceRender, can_read_atlas_surface,
-    effect_batch::{AdmittedEffect, BlurWorkItem, EffectWork, PackedEffectSlot, ShaderWorkItem},
+    effect_batch::{
+        AdmittedEffect, BlurWorkItem, EffectOutcome, EffectWork, PackedEffectSlot, ShaderWorkItem,
+    },
     surface_atlas::{PackScratch, pack_sizes_into},
 };
 use crate::{
     collect::ChildLayer,
-    draw_pass::SourceContent,
+    draw_pass::{ResolvedComposite, SourceContent},
     effect_renderer::BlurRegion,
     frame_graph::{
         FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy, copy_compatible,
     },
     layer_cache::Retained,
     offscreen::OffscreenTarget,
+    pending_pipelines::RetainedPixels,
     render::admission_gate::{AdmissionGate, NodeGate},
     scenes::SceneView,
 };
@@ -87,6 +90,15 @@ pub(crate) struct BlurBatchScratch {
     pub(super) scratch_pack: PackScratch,
     pub(super) scratch_extents: Vec<(u32, u32)>,
     pub(super) members: Vec<PackedEffectSlot>,
+    pub(super) outcomes: Vec<Option<EffectOutcome>>,
+    pub(super) resolved_outcomes: Vec<(usize, EffectOutcome)>,
+    pub(super) flat_per_atlas: Vec<RetainedPixels>,
+    pub(super) kept_members: Vec<(usize, AtlasPlacement)>,
+    pub(super) kept_sources: Vec<Rc<OffscreenTarget>>,
+    pub(super) fg_node_composites: Vec<Option<ResolvedComposite>>,
+    pub(super) fg_node_pixels: Vec<RetainedPixels>,
+    pub(super) fg_level_ids: Vec<usize>,
+    pub(super) fg_surfaces: Vec<(usize, SurfaceRender)>,
     pub(super) emit: BlurEmitScratch,
     pub(super) packing: SourcePackScratch,
 }
@@ -168,6 +180,11 @@ impl BlurBatchScratch {
         self.rest.clear();
         self.singletons.clear();
         self.pure_blurs.clear();
+        self.outcomes.clear();
+        self.resolved_outcomes.clear();
+        self.flat_per_atlas.clear();
+        self.kept_members.clear();
+        self.kept_sources.clear();
         self.chain_blurs.clear();
         self.shaders.clear();
         self.admitted.clear();

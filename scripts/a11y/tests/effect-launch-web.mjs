@@ -456,19 +456,28 @@ async function runStart(startName, profileDir, options = {}) {
             errors.push("Chrome GPU process RSS was missing from process-tree sample");
         }
         if (delayAsyncPipelinesMs > 0) {
+            const minPostCachedFrames = 3;
             if (delayedPipelines <= 0) {
                 errors.push("expected delayed createRenderPipelineAsync calls on WebGPU");
             }
-            if (entry.settled_frame <= 0 || entry.total_frames <= entry.settled_frame + 1 || entry.post_settled_frames <= 0) {
+            if (
+                entry.settled_frame <= 0 ||
+                entry.total_frames < entry.settled_frame + 1 + minPostCachedFrames ||
+                entry.post_settled_frames < minPostCachedFrames
+            ) {
                 errors.push(
-                    `delayed compile presented no frame after settle ` +
+                    `delayed compile presented fewer than ${minPostCachedFrames} frames after settle ` +
                     `(settled_frame=${entry.settled_frame}, total_frames=${entry.total_frames}, post_settled_frames=${entry.post_settled_frames})`
                 );
             }
-            if (entry.post_settled_layer_cache_hits <= 0 || entry.last_frame_layer_cache_hits <= 0) {
+            if (
+                entry.post_settled_cached_frames < minPostCachedFrames ||
+                entry.post_settled_layer_cache_hits < minPostCachedFrames ||
+                entry.last_frame_layer_cache_hits <= 0
+            ) {
                 errors.push(
-                    `delayed compile captured frame lacked post-settlement layer cache hits ` +
-                    `(post_settled_hits=${entry.post_settled_layer_cache_hits}, last_frame_hits=${entry.last_frame_layer_cache_hits})`
+                    `delayed compile recorded fewer than ${minPostCachedFrames} cached post-settlement frames ` +
+                    `(post_settled_cached=${entry.post_settled_cached_frames}, post_settled_hits=${entry.post_settled_layer_cache_hits}, last_frame_hits=${entry.last_frame_layer_cache_hits})`
                 );
             }
         }
@@ -518,7 +527,7 @@ try {
         for (const err of allErrors) console.error(`FAIL (${SPEC.platform}): ${err}`);
     } else {
         const delayedSummary = delayed
-            ? ` delayed_pipelines=${delayed.delayedPipelines} delayed_settled=${delayed.entry.settled_frame}/${delayed.entry.total_frames} delayed_post_frames=${delayed.entry.post_settled_frames} delayed_post_hits=${delayed.entry.post_settled_layer_cache_hits} delayed_last_hits=${delayed.entry.last_frame_layer_cache_hits} delayed_diff_max=${reference.comparison.delayed.maxChannelDiff}`
+            ? ` delayed_pipelines=${delayed.delayedPipelines} delayed_settled=${delayed.entry.settled_frame}/${delayed.entry.total_frames} delayed_post_frames=${delayed.entry.post_settled_frames} delayed_post_cached=${delayed.entry.post_settled_cached_frames} delayed_post_hits=${delayed.entry.post_settled_layer_cache_hits} delayed_last_hits=${delayed.entry.last_frame_layer_cache_hits} delayed_diff_max=${reference.comparison.delayed.maxChannelDiff}`
             : "";
         console.log(
             `ok   (${SPEC.platform}) pids=${first.entry.pid}/${second.entry.pid} ` +

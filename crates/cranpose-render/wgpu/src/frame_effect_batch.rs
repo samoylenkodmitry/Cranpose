@@ -161,12 +161,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // atlas passes, leaving unbatched or compiling entries as fallbacks.
     pub(super) fn resolve_effect_batch(
         &mut self,
-        work: Vec<EffectWork<'_>>,
-    ) -> Result<Vec<(usize, EffectOutcome)>, String> {
-        let mut outcomes: Vec<Option<EffectOutcome>> =
-            std::iter::repeat_with(|| None).take(work.len()).collect();
+        work: &mut smallvec::SmallVec<[EffectWork<'_>; 32]>,
+        resolved: &mut Vec<(usize, EffectOutcome)>,
+    ) -> Result<(), String> {
         let mut scratch = std::mem::take(&mut self.renderer.pass_scratch.blur_batch);
         scratch.clear();
+        let mut outcomes = std::mem::take(&mut scratch.outcomes);
+        outcomes.clear();
+        outcomes.resize_with(work.len(), || None);
         for (work_index, item) in work.iter().enumerate() {
             if let Some(effect) = item.child.effect.as_ref()
                 && let Some(outcome) = self.classify_effect_item(
@@ -181,20 +183,24 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
         }
         let result = self
-            .run_foreground_blur_batches(&work, &mut scratch, &mut outcomes)
-            .and_then(|()| self.run_foreground_shader_batches(&work, &mut scratch, &mut outcomes));
+            .run_foreground_blur_batches(work, &mut scratch, &mut outcomes)
+            .and_then(|()| self.run_foreground_shader_batches(work, &mut scratch, &mut outcomes));
+        resolved.clear();
+        if result.is_ok() {
+            resolved.extend(
+                work.drain(..)
+                    .zip(outcomes.drain(..))
+                    .map(|(item, outcome)| {
+                        let outcome = outcome.unwrap_or(EffectOutcome::Fallback(item.surface));
+                        (item.node, outcome)
+                    }),
+            );
+        }
+        outcomes.clear();
+        scratch.outcomes = outcomes;
         scratch.clear();
         self.renderer.pass_scratch.blur_batch = scratch;
-        result?;
-
-        Ok(work
-            .into_iter()
-            .zip(outcomes)
-            .map(|(item, outcome)| {
-                let outcome = outcome.unwrap_or(EffectOutcome::Fallback(item.surface));
-                (item.node, outcome)
-            })
-            .collect())
+        result
     }
 
     fn classify_effect_item(
@@ -450,12 +456,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
     }
 
-    pub(super) fn encode_shader_atlas(
+    pub(super) fn encode_shader_atlas<'a, I>(
         &mut self,
         atlas: &OffscreenTarget,
         label: &'static str,
-        items: &[ShaderCompositeBatchItem<'_>],
-    ) -> Result<RetainedPixels, String> {
+        items: I,
+    ) -> Result<RetainedPixels, String>
+    where
+        I: IntoIterator<Item = ShaderCompositeBatchItem<'a>>,
+        I::IntoIter: Clone,
+    {
         let mark = self.renderer.stand_in_mark();
         let passes = self.renderer.effect_renderer.encode_shader_atlas_pass(
             self.recorder,
@@ -784,27 +794,23 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             let atlas = &scratch.dest_atlases[atlas_idx];
             let shaders = &scratch.shaders;
             let atlas_size = (atlas.width, atlas.height);
-            let batch_items: Vec<ShaderCompositeBatchItem<'_>> = scratch
-                .members
-                .iter()
-                .filter_map(|&(i, _, slot)| {
-                    let item = &shaders[i];
-                    shader_atlas_batch_item(
-                        slot,
-                        item.dest_size,
-                        atlas_size,
-                        ShaderAtlasSlot {
-                            source: item.source.as_ref(),
-                            shader: item.shader.as_ref(),
-                            layer_pixel_rect: item.layer_pixel_rect,
-                            source_region: item.source_region,
-                            source_logical_size: item.source_logical_size,
-                        },
-                    )
-                })
-                .collect();
+            let batch_items = scratch.members.iter().filter_map(|&(i, _, slot)| {
+                let item = &shaders[i];
+                shader_atlas_batch_item(
+                    slot,
+                    item.dest_size,
+                    atlas_size,
+                    ShaderAtlasSlot {
+                        source: item.source.as_ref(),
+                        shader: item.shader.as_ref(),
+                        layer_pixel_rect: item.layer_pixel_rect,
+                        source_region: item.source_region,
+                        source_logical_size: item.source_logical_size,
+                    },
+                )
+            });
             let pass_pixels =
-                self.encode_shader_atlas(atlas, "Foreground Shader Atlas Pass", &batch_items)?;
+                self.encode_shader_atlas(atlas, "Foreground Shader Atlas Pass", batch_items)?;
             for &(i, admitted, slot) in &scratch.members {
                 let item = &shaders[i];
                 let entry = &work[item.work_index];
