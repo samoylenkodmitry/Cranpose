@@ -35,8 +35,8 @@ span and the frames of each second, zero where it showed none, is marked
 fails the leg. A disturbed leg stays in the run, marked, out of the medians.
 A page's leg keeps what the page said of itself as `page`
 (`BrowserServer.page_record`); a page that loses its GPU device after its
-first frame is measured as it drew, and one that logs an uncaught error or
-whose renderer crashed, which Chrome tells through DevTools, fails the leg.
+first frame is measured as it drew, and one that logs an uncaught error
+fails the leg.
 
 Before the first leg and after the last, `FrameCount.app` reports the state of
 the main display and how often the window server composites it for a window
@@ -96,7 +96,7 @@ from pathlib import Path
 
 import versions
 from app_size import artifact_bytes
-from browser import DEVTOOLS_SWITCH, BrowserServer, RendererWatch
+from browser import BrowserServer
 from timelines import STARTS, per_second
 
 
@@ -172,7 +172,7 @@ SUMMARY = ('fps', 'first_frame_s', 'cpu_ms_per_frame', 'cpu_cores', 'server_core
 # Chrome, the engine Electron apps ship, in an app window of its own profile.
 # Its title bar is part of the window size it is given.
 CHROME_APP = [CHROME, '--user-data-dir={profile}', '--no-first-run', '--no-default-browser-check',
-              '--enable-logging=stderr', '--window-size=1280,852', DEVTOOLS_SWITCH,
+              '--enable-logging=stderr', '--window-size=1280,852',
               '--app={page}?tier={tier}&freeze={freeze}&scenario={scenario}&title={title}']
 
 # Each app's command: `{scenario}`, `{tier}`, `{freeze}`, `{page}` and
@@ -784,11 +784,6 @@ class App:
                      'PERF_TITLE': title, 'PERF_FONTS': str(stage / 'fonts'), 'PERF_CHAT': str(stage / 'chat-assets')}
         executable, arguments = command[0], command[1:]
         self.log.write_text('')
-        # Chrome tells of a page whose renderer crashed through DevTools.
-        chrome = executable == CHROME
-        if chrome:
-            RendererWatch.forget_endpoint(profile)
-        self.watch = RendererWatch(server, profile) if chrome else None
         self.started = time.monotonic()
         self.profile = None
         if '.app/Contents/MacOS/' not in executable:
@@ -805,6 +800,7 @@ class App:
         # its path: this launch's Chrome is the oldest process of its profile.
         # Every process of an earlier launch on the profile has ended: `end`
         # waits for them.
+        chrome = executable == CHROME
         self.profile = f'--user-data-dir={profile}' if chrome else None
         pattern = self.profile or executable
         deadline = time.monotonic() + 30
@@ -855,8 +851,6 @@ class App:
         """Ends the app: its process group, or the app `open` started and,
         for Chrome, every process of its profile, which the round's next
         launch must not find."""
-        if self.watch is not None:
-            self.watch.stop()
         group = '-W' not in self.process.args
         for sent in (signal.SIGTERM, signal.SIGKILL):
             try:
@@ -961,6 +955,8 @@ def read_leg(name, args, work, server, stage, label, earlier, profile, program):
         # words, whatever its window showed.
         if not app.healthy():
             raise RuntimeError(f'{name} ended or panicked in its {args.run:.0f} s run; {app.state()}')
+        if server is not None:
+            server.hear_renderer_end(app.lines())
         after, ended = processes(), time.monotonic()
         taken = usage.stop()
         clocked, clock_samples = clocks.stop()

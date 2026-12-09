@@ -665,12 +665,14 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
             '    print(f"PERF update {frame}", flush=True)\n'
             '    time.sleep(0.02)\n'
         )
-        # 1.6 s run: one whole second plus a 0.6 s partial tail that MUST hold frames.
+        # 1.6 s run: one whole second plus a 0.6 s partial tail that MUST hold
+        # frames, which the timeline keeps as its last, partial second.
         leg = self._run_measure(script, run_s=1.6, refresh_hz=200.0)
-        self.assertEqual(len(leg['fps_by_second']), 1)
+        self.assertEqual(len(leg['fps_by_second']), 2)
         tail_frames = [t for t in leg['frame_ms'] if t >= 1000.0]
         self.assertGreaterEqual(len(tail_frames), 5, f'expected tail frames in partial second: {leg["frame_ms"]}')
-        dropped_tail_shown = round(sum(leg['fps_by_second']) / leg['run_s'], 1)
+        self.assertGreaterEqual(leg['fps_by_second'][1], 5)
+        dropped_tail_shown = round(leg['fps_by_second'][0] / leg['run_s'], 1)
         self.assertGreater(leg['shown_fps'], dropped_tail_shown)
         self.assertEqual(leg['shown_fps'], leg['fps'])
 
@@ -685,7 +687,8 @@ class MeasureShownFpsIntegrationTest(unittest.TestCase):
             '    frame += 1\n'
         )
         leg = self._run_measure(script, run_s=0.6, refresh_hz=200.0)
-        self.assertEqual(leg['fps_by_second'], [])
+        # The partial second is the timeline's only one, every frame in it.
+        self.assertEqual(len(leg['fps_by_second']), 1)
         self.assertGreater(leg['fps'], 200.0)
         self.assertGreater(leg['shown_fps'], 0.0)
         self.assertLessEqual(leg['shown_fps'], 200.0)

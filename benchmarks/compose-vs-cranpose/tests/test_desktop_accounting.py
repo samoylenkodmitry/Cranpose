@@ -684,7 +684,7 @@ class LegHealthTest(unittest.TestCase):
 
             clocks = SimpleNamespace(stop=lambda: ({}, []))
             server = SimpleNamespace(base='http://127.0.0.1:9', mark=lambda: 0, heard_at=lambda *_: None,
-                                     page_record=lambda *_: None)
+                                     page_record=lambda *_: None, hear_renderer_end=lambda _: None)
             args = SimpleNamespace(tier=16, scenario='gauntlet', browser=None, run=0.5)
             with patch.multiple(desktop, framecount=framecount, processes=dict, Clocks=lambda: clocks,
                                 Usage=lambda *_: SimpleNamespace(stop=list), tree=lambda *_: {7},
