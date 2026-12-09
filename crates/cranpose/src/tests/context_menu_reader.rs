@@ -35,7 +35,9 @@ fn Tile() {
                     Modifier::empty().size_points(120.0, 48.0),
                     ButtonSpec::default(),
                     || {},
-                    || Text("Photo", Modifier::empty(), TextStyle::default()),
+                    || {
+                        Text("Photo", Modifier::empty(), TextStyle::default());
+                    },
                 );
             },
         );
