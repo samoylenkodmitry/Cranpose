@@ -1,7 +1,7 @@
-//! A focused field's cursor handle moves in the frame that moves its field:
-//! a scroll, a relayout above the field or an offset its draw reads never
-//! draws the handle, or takes a press on it, where the field was a frame
-//! before (#2782).
+// A focused field's cursor handle moves in the frame that moves its field:
+// a scroll, a relayout above the field or an offset its draw reads never
+// draws the handle, or takes a press on it, where the field was a frame
+// before (#2782).
 
 use std::{cell::Cell, rc::Rc};
 
@@ -18,16 +18,16 @@ const WINDOW: (u32, u32) = (320, 240);
 const FIELD_X: f32 = 10.0;
 const FIELD_TOP: f32 = 60.0;
 const FIELD_HEIGHT: f32 = 32.0;
-/// How far below the line's bottom the cursor handle's dot hangs.
+// How far below the line's bottom the cursor handle's dot hangs.
 const DOT_BELOW_LINE: f32 = 10.0;
-/// How far the field moves in the one frame the test watches.
+// How far the field moves in the one frame the test watches.
 const MOVE: f32 = 20.0;
 const FRAME_NANOS: u64 = 16_666_667;
-/// Layout is placed on whole pixels.
+// Layout is placed on whole pixels.
 const PIXEL: f32 = 1.0;
 
-/// A page that scrolls, with room above a field whose height `above` sets,
-/// and a field that its draw moves down by `shift`.
+// A page that scrolls, with room above a field whose height `above` sets,
+// and a field that its draw moves down by `shift`.
 struct Page {
     robot: RobotTestRule<TestRenderer>,
     scroll: ScrollState,
@@ -38,8 +38,8 @@ struct Page {
 }
 
 impl Page {
-    /// The page with its field focused by a tap at the start of its text, so
-    /// the caret shows its handle.
+    // The page with its field focused by a tap at the start of its text, so
+    // the caret shows its handle.
     fn focused() -> Self {
         let scroll = Rc::new(Cell::new(None::<ScrollState>));
         let above = Rc::new(Cell::new(None::<MutableState<f32>>));
@@ -101,10 +101,10 @@ impl Page {
         }
     }
 
-    /// Where the scene draws the cursor handle under the caret at the start
-    /// of the text and takes presses on it, at the field's place now: the
-    /// topmost target narrower than the field around the handle's dot. None
-    /// when no handle is there.
+    // Where the scene draws the cursor handle under the caret at the start
+    // of the text and takes presses on it, at the field's place now: the
+    // topmost target narrower than the field around the handle's dot. None
+    // when no handle is there.
     fn handle(&mut self) -> Option<Rect> {
         let field = self.field.get();
         let dot = Point::new(field.x, field.y + self.line_height + DOT_BELOW_LINE);
@@ -118,8 +118,8 @@ impl Page {
             .find(|rect| rect.contains(dot.x, dot.y) && rect.width < field.width)
     }
 
-    /// Runs one frame after `change` and returns how far the field and its
-    /// cursor handle moved down in it.
+    // Runs one frame after `change` and returns how far the field and its
+    // cursor handle moved down in it.
     fn one_frame(&mut self, change: impl FnOnce(&Self)) -> (f32, f32) {
         let field_before = self.field.get().y;
         let handle_before = self.handle().expect("the tap shows the cursor handle").y;
