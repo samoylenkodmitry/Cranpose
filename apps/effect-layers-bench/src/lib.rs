@@ -23,5 +23,6 @@ pub use report::{
 pub use web::run_effect_launch;
 #[cfg(any(feature = "renderer-wgpu", feature = "web"))]
 pub use wgpu_shell::{
-    FirstFrameMode, frame_sample_from_stats, init_effect_shell, step_outcome_from_stats,
+    FirstFrameMode, SettleState, StepMemory, frame_sample_from_stats, init_effect_shell,
+    record_wgpu_step, step_outcome,
 };

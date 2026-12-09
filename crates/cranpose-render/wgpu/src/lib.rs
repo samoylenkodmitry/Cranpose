@@ -486,7 +486,7 @@ impl WgpuRenderer {
         index: u32,
         images: u32,
         kept: bool,
-    ) -> Result<(), WgpuRendererError> {
+    ) -> Result<PresentOutcome, WgpuRendererError> {
         let result = self.render_frame(
             texture,
             view,
@@ -500,7 +500,7 @@ impl WgpuRenderer {
         );
         #[cfg(not(target_arch = "wasm32"))]
         self.service_pending_background_work();
-        result.map(|_| ())
+        result
     }
 
     /// Draws an image the way a surface that hands out its images cleared,
@@ -510,7 +510,7 @@ impl WgpuRenderer {
         &mut self,
         texture: &wgpu::Texture,
         view: &wgpu::TextureView,
-    ) -> Result<(), WgpuRendererError> {
+    ) -> Result<PresentOutcome, WgpuRendererError> {
         let result = self.render_frame(
             texture,
             view,
@@ -520,7 +520,7 @@ impl WgpuRenderer {
         );
         #[cfg(not(target_arch = "wasm32"))]
         self.service_pending_background_work();
-        result.map(|_| ())
+        result
     }
 
     /// Lets go of the texture that keeps the last frame for a surface whose

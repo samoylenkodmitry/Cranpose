@@ -201,7 +201,11 @@ jobs:
       - name: Many-effect-layers launch passes and footprint gate (macOS)
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-gate
+        run: |
+          scripts/ci/with_host_lock.sh --exclusive bash -eo pipefail -c '
+            just effect-launch-gate target/effect-launch
+            just effect-launch-gate target/effect-launch-warm --platform macos-metal-warm
+          '
 
   feature-tests-ui-mac:
     name: feature tests, core and UI (mac)
@@ -664,6 +668,8 @@ jobs:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Provision toolchain
         run: scripts/ci/provision_toolchain.sh
       - name: Check each feature alone

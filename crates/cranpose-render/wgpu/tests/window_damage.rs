@@ -1211,20 +1211,29 @@ fn draw(
     let device = renderer.try_device().expect("device").clone();
     let queue = renderer.try_queue_for_tests().expect("queue").clone();
     match how {
-        Draw::Untracked => renderer.render(&image.texture, &image.view, WIDTH, HEIGHT),
-        Draw::Swapchain(index, kept) => renderer.render_swapchain_image_for_tests(
-            &image.texture,
-            &image.view,
-            index,
-            u32::try_from(SWAPCHAIN_IMAGES).expect("a swapchain holds few images"),
-            kept,
-        ),
+        Draw::Untracked => {
+            renderer
+                .render(&image.texture, &image.view, WIDTH, HEIGHT)
+                .expect("the frame renders");
+        }
+        Draw::Swapchain(index, kept) => {
+            let _ = renderer
+                .render_swapchain_image_for_tests(
+                    &image.texture,
+                    &image.view,
+                    index,
+                    u32::try_from(SWAPCHAIN_IMAGES).expect("a swapchain holds few images"),
+                    kept,
+                )
+                .expect("the frame renders");
+        }
         Draw::Cleared => {
             clear(&device, &queue, image);
-            renderer.render_cleared_image_for_tests(&image.texture, &image.view)
+            let _ = renderer
+                .render_cleared_image_for_tests(&image.texture, &image.view)
+                .expect("the frame renders");
         }
     }
-    .expect("the frame renders");
     assert_eq!(renderer.device_error_count_for_tests(), 0);
     let stats = renderer.last_frame_stats().expect("frame statistics");
     (

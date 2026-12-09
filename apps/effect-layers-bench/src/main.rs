@@ -19,8 +19,9 @@ use cranpose_render_wgpu::{
 use effect_layers_bench::{
     DEFAULT_DENSITY, DEFAULT_DENSITY_SCALE, DEFAULT_LAYERS, DEFAULT_SHADER_VARIANTS,
     DEFAULT_SPAN_SECS, EffectLayersSpec, FootprintSnapshot, FramePhase, GPU_LOGICAL_HEIGHT,
-    GPU_LOGICAL_WIDTH, LaunchMetadata, LaunchTracker, StepOutcome, distinct_rgba_samples,
-    elapsed_ms_u64, has_flag, parse_arg, proc_status_footprint, str_arg,
+    GPU_LOGICAL_WIDTH, LaunchMetadata, LaunchTracker, SettleState, StepMemory, StepOutcome,
+    distinct_rgba_samples, elapsed_ms_u64, has_flag, parse_arg, proc_status_footprint,
+    record_wgpu_step, step_outcome, str_arg,
 };
 
 const SWAPCHAIN_IMAGES: usize = 3;
@@ -234,38 +235,6 @@ struct SpanOutcome {
     span_elapsed_ms: u64,
 }
 
-fn advance_span_phase(
-    phase: &mut FramePhase,
-    settled_streak: &mut usize,
-    tracker: &mut LaunchTracker,
-    stats: &RenderStatsSnapshot,
-    elapsed_ms: u64,
-    settle_target: usize,
-) {
-    match *phase {
-        FramePhase::Settling => {
-            if stats.pipelines_settled() && tracker.total_frames > 0 {
-                let frame_idx = usize::try_from(tracker.total_frames - 1)
-                    .expect("presented frame count fits in usize");
-                tracker.mark_settled_candidate(frame_idx, elapsed_ms);
-                *settled_streak += 1;
-                if *settled_streak >= settle_target {
-                    *phase = FramePhase::Resting;
-                }
-            } else {
-                *settled_streak = 0;
-                tracker.clear_settled_candidate();
-            }
-        }
-        FramePhase::Resting => {
-            assert!(
-                stats.pipelines_settled(),
-                "resting frame lost pipeline readiness: {stats:?}"
-            );
-        }
-    }
-}
-
 fn run_launch_span(
     process_start: Instant,
     shell: &mut AppShell<WgpuRenderer>,
@@ -280,8 +249,7 @@ fn run_launch_span(
     let mut slot = 0usize;
     let mut image_drawn = vec![false; images.len()];
     let mut last_presented_image = None;
-    let mut phase = FramePhase::Settling;
-    let mut settled_streak = 0usize;
+    let mut settle = SettleState::new(images.len());
     let mut last_mem_poll_ms = 0u64;
     let mut cached_gpu_bytes = 0u64;
 
@@ -291,23 +259,24 @@ fn run_launch_span(
         let (texture, view) = &images[index];
         let image_index = u32::try_from(index).expect("swapchain index fits in u32");
         let image_count = u32::try_from(images.len()).expect("swapchain length fits in u32");
-        let stats = with_autorelease_pool(|| {
+        let (present, stats) = with_autorelease_pool(|| {
             shell.update();
-            shell
+            let present = shell
                 .renderer()
                 .render_swapchain_image_for_tests(texture, view, image_index, image_count, kept)
                 .expect("swapchain frame renders");
             drop(device.poll(wgpu::PollType::Poll));
-            shell
-                .renderer()
-                .last_frame_stats()
-                .expect("frame stats after render")
+            (present, shell.renderer().last_frame_stats())
         });
         let elapsed_ms = elapsed_ms_u64(process_start.elapsed());
         if elapsed_ms >= span_ms {
             break;
         }
-        let outcome = effect_layers_bench::step_outcome_from_stats(&stats);
+        let outcome = step_outcome(present, stats.as_ref());
+        assert!(
+            present != cranpose_render_wgpu::PresentOutcome::Presented || stats.is_some(),
+            "missing frame stats after presented frame"
+        );
         let first_iteration = slot == 0;
         slot += 1;
         if outcome == StepOutcome::Presented {
@@ -315,39 +284,45 @@ fn run_launch_span(
             last_presented_image = Some(index);
         }
         let sample_memory = first_iteration
-            || (phase == FramePhase::Settling && outcome == StepOutcome::Presented)
-            || (phase == FramePhase::Resting && tracker.resting_checks() < rest_count as u64)
+            || (settle.phase == FramePhase::Settling && outcome == StepOutcome::Presented)
+            || (settle.phase == FramePhase::Resting
+                && tracker.resting_checks() < rest_count as u64)
             || elapsed_ms.saturating_sub(last_mem_poll_ms) >= MEMORY_POLL_INTERVAL_MS;
         if sample_memory {
             last_mem_poll_ms = elapsed_ms;
             if let Some((rss, hwm)) = proc_status_footprint() {
                 tracker.note_footprint_sample(rss.max(hwm));
             }
-            cached_gpu_bytes = gpu_allocated_bytes(device, Some(&stats));
+            cached_gpu_bytes = gpu_allocated_bytes(device, stats.as_ref());
         }
-        let sample = effect_layers_bench::frame_sample_from_stats(&stats, cached_gpu_bytes, 0);
-        tracker.record(&sample, phase, outcome, elapsed_ms);
-        advance_span_phase(
-            &mut phase,
-            &mut settled_streak,
+        let _ = record_wgpu_step(
             &mut tracker,
-            &stats,
+            present,
+            stats.as_ref(),
+            StepMemory {
+                gpu_allocated_bytes: cached_gpu_bytes,
+                wasm_memory_bytes: 0,
+            },
+            settle.phase,
             elapsed_ms,
-            images.len(),
         );
-        if outcome == StepOutcome::IdlePoll {
-            // Yield during unchanged polls so background compilers and the OS make progress.
+        let _ = settle
+            .advance(&mut tracker, outcome, stats.as_ref(), elapsed_ms)
+            .unwrap_or_else(|msg| panic!("{msg}: {stats:?}"));
+        if outcome != StepOutcome::Presented {
+            // Yield during idle or cancelled polls so background compilers and the OS make progress.
             std::thread::yield_now();
         }
     }
 
     let span_elapsed_ms = elapsed_ms_u64(process_start.elapsed()).max(span_ms);
     assert_eq!(
-        phase,
+        settle.phase,
         FramePhase::Resting,
-        "effect-layers-launch did not settle within {span_secs}s (presented={}, idle_polls={}, settled_streak={settled_streak}): {:?}",
+        "effect-layers-launch did not settle within {span_secs}s (presented={}, idle_polls={}, settled_streak={}): {:?}",
         tracker.total_frames,
         tracker.idle_polls,
+        settle.streak,
         shell.renderer().last_frame_stats()
     );
     assert!(
