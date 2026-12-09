@@ -1,0 +1,172 @@
+//! What a text field publishes for its selection handles: where the field
+//! is, whether its handles show, and the gesture and text state they share.
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use cranpose_core::{MutableState, mutableStateOf};
+use cranpose_foundation::text::TextFieldState;
+use cranpose_ui_graphics::ProjectiveTransform;
+
+use crate::{
+    text_field_modifier_node::PointerPressTrack,
+    text_field_presentation::{FieldPresentation, PresentationCache},
+};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct TextFieldHandleMetrics {
+    pub focused: bool,
+    pub direct_manipulation: bool,
+    /// Maps the field's local coordinates to its window.
+    pub local_to_window: ProjectiveTransform,
+    pub padding_left: f32,
+    pub padding_top: f32,
+    pub scroll_offset: f32,
+    pub line_height: f32,
+    pub glyph_box: (f32, f32),
+    pub wrap_width: Option<f32>,
+}
+
+#[derive(Clone)]
+pub struct TextFieldHandleController {
+    inner: Rc<TextFieldHandleControllerInner>,
+}
+
+impl PartialEq for TextFieldHandleController {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+struct TextFieldHandleControllerInner {
+    metrics: Cell<Option<TextFieldHandleMetrics>>,
+    activation: MutableState<u64>,
+    geometry: MutableState<u64>,
+    gesture_claim: RefCell<Option<Rc<Cell<bool>>>>,
+    press_track: Cell<Option<MutableState<Option<PointerPressTrack>>>>,
+    presentation: RefCell<Option<Rc<PresentationCache>>>,
+}
+
+impl TextFieldHandleController {
+    pub fn new() -> Self {
+        Self {
+            inner: Rc::new(TextFieldHandleControllerInner {
+                metrics: Cell::new(None),
+                activation: mutableStateOf(0u64),
+                geometry: mutableStateOf(0u64),
+                gesture_claim: RefCell::new(None),
+                press_track: Cell::new(None),
+                presentation: RefCell::new(None),
+            }),
+        }
+    }
+
+    pub(crate) fn publish(&self, metrics: TextFieldHandleMetrics) {
+        let previous = self.inner.metrics.replace(Some(metrics));
+        if previous == Some(metrics) {
+            return;
+        }
+        let was_live = previous.map(|metrics| (metrics.focused, metrics.direct_manipulation));
+        if was_live != Some((metrics.focused, metrics.direct_manipulation)) {
+            self.bump(&self.inner.activation);
+        }
+        self.bump(&self.inner.geometry);
+    }
+
+    fn bump(&self, revision: &MutableState<u64>) {
+        revision.update(|value| *value = value.wrapping_add(1));
+    }
+
+    /// The field's current handle metrics, subscribing the caller to whether
+    /// the handles are live -- to [`TextFieldHandleMetrics::focused`] and
+    /// [`TextFieldHandleMetrics::direct_manipulation`], and to nothing else.
+    ///
+    /// The rest of the metrics describe where the field sits, and a field
+    /// moves for reasons that have nothing to do with its handles: a list
+    /// scrolling under it, a bounce settling, a layout shifting by a
+    /// fraction of a pixel. A caller that only wants to know whether to emit
+    /// handles must not be recomposed by any of that, so geometry is not part
+    /// of this subscription. Use [`Self::live_metrics`] once the handles are
+    /// live and their position has to follow the field, and
+    /// [`Self::metrics_now`] outside composition.
+    pub fn metrics(&self) -> Option<TextFieldHandleMetrics> {
+        let _ = self.inner.activation.value();
+        self.inner.metrics.get()
+    }
+
+    /// The field's current handle metrics, subscribing the caller to the
+    /// field's position as well.
+    ///
+    /// For a caller that places something at the caret and has to keep it
+    /// there while the field moves. Reach for it only past a
+    /// [`TextFieldHandleMetrics::focused`] check, because every caller that
+    /// holds this subscription recomposes whenever the field moves at all.
+    pub fn live_metrics(&self) -> Option<TextFieldHandleMetrics> {
+        let _ = self.inner.geometry.value();
+        self.inner.metrics.get()
+    }
+
+    /// The field's current handle metrics, subscribing the caller to nothing.
+    ///
+    /// For gesture callbacks and effects, which run after composition and want
+    /// the position as it is now rather than as it was when their scope last
+    /// composed.
+    pub fn metrics_now(&self) -> Option<TextFieldHandleMetrics> {
+        self.inner.metrics.get()
+    }
+
+    pub(crate) fn adopt_gesture_claim(&self, claim: &Rc<Cell<bool>>) {
+        let mut slot = self.inner.gesture_claim.borrow_mut();
+        let adopted = slot.as_ref().is_some_and(|held| Rc::ptr_eq(held, claim));
+        if !adopted {
+            *slot = Some(Rc::clone(claim));
+        }
+    }
+
+    pub(crate) fn adopt_press_track(&self, press_track: MutableState<Option<PointerPressTrack>>) {
+        if self.inner.press_track.get() != Some(press_track) {
+            self.inner.press_track.set(Some(press_track));
+            self.bump(&self.inner.activation);
+        }
+    }
+
+    pub(crate) fn adopt_presentation(&self, cache: &Rc<PresentationCache>) {
+        let mut slot = self.inner.presentation.borrow_mut();
+        if !slot.as_ref().is_some_and(|held| Rc::ptr_eq(held, cache)) {
+            *slot = Some(Rc::clone(cache));
+        }
+    }
+
+    /// The field's text as shown, from the field's own cache once its node
+    /// exists.
+    pub(crate) fn presentation(&self, state: TextFieldState) -> Rc<FieldPresentation> {
+        let cache = self.inner.presentation.borrow().clone();
+        cache.unwrap_or_default().get(state)
+    }
+
+    pub fn press(&self) -> Option<PointerPressTrack> {
+        self.inner.press_track.get().and_then(|state| state.get())
+    }
+
+    pub fn claim_gesture(&self) {
+        if let Some(claim) = self.inner.gesture_claim.borrow().as_ref() {
+            claim.set(true);
+        }
+    }
+
+    pub fn gesture_claimed(&self) -> bool {
+        self.inner
+            .gesture_claim
+            .borrow()
+            .as_ref()
+            .is_some_and(|claim| claim.get())
+    }
+}
+
+impl Default for TextFieldHandleController {
+    fn default() -> Self {
+        Self::new()
+    }
+}

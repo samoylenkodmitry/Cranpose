@@ -31,9 +31,8 @@ use crate::{
     text::{AnnotatedString, TextStyle},
     text_field_decorator_node::TextFieldDecoratorElement,
     text_field_focus::{dispatch_copy, dispatch_cut, dispatch_select_all},
-    text_field_modifier_node::{
-        TextFieldElement, TextFieldHandleController, TextFieldHandleMetrics, TextFieldRefs,
-    },
+    text_field_handle_controller::{TextFieldHandleController, TextFieldHandleMetrics},
+    text_field_modifier_node::{TextFieldElement, TextFieldRefs},
     text_selection::{
         HANDLE_RADIUS, HandleGrabOffset, HandleKind, LineAffinity, selection_after_handle_drag,
     },

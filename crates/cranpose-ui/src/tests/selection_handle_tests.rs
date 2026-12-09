@@ -492,8 +492,8 @@ mod kind_restart {
 }
 
 /// The metrics a field publishes while it sits unfocused on a scrolling page.
-fn resting_metrics(origin_y: f32) -> crate::text_field_modifier_node::TextFieldHandleMetrics {
-    crate::text_field_modifier_node::TextFieldHandleMetrics {
+fn resting_metrics(origin_y: f32) -> crate::text_field_handle_controller::TextFieldHandleMetrics {
+    crate::text_field_handle_controller::TextFieldHandleMetrics {
         focused: false,
         direct_manipulation: false,
         local_to_window: cranpose_ui_graphics::ProjectiveTransform::translation(20.0, origin_y),
@@ -512,7 +512,7 @@ thread_local! {
 
 #[cranpose_macros::composable]
 fn HandleConsumer(
-    controller: crate::text_field_modifier_node::TextFieldHandleController,
+    controller: crate::text_field_handle_controller::TextFieldHandleController,
     follow_position: bool,
 ) {
     HANDLE_READS.with(|reads| reads.set(reads.get() + 1));
@@ -525,7 +525,7 @@ fn HandleConsumer(
 
 fn compositions_while_field_creeps(follow_position: bool) -> usize {
     let mut composition = Composition::new(MemoryApplier::new());
-    let controller = crate::text_field_modifier_node::TextFieldHandleController::new();
+    let controller = crate::text_field_handle_controller::TextFieldHandleController::new();
     controller.publish(resting_metrics(109.256_15));
 
     HANDLE_READS.with(|reads| reads.set(0));
