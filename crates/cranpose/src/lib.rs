@@ -201,6 +201,9 @@ mod android_input;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 mod android_symbols;
 mod app_launcher;
+#[cfg(all(test, feature = "renderer-wgpu"))]
+#[path = "tests/context_menu_reader.rs"]
+mod context_menu_reader;
 #[cfg(feature = "framebuffer")]
 pub mod framebuffer;
 #[cfg(feature = "preview")]
