@@ -226,23 +226,7 @@ fn ContextMenuBody(
         return;
     };
     let open = states.open;
-    let progress = animate_float_as_state_with_initial(
-        0.0,
-        if open.get() { 1.0 } else { 0.0 },
-        if open.get() {
-            spring(1.0, LIFT_STIFFNESS)
-        } else {
-            AnimationType::Tween(AnimationSpec::tween(CLOSE_MS, Easing::EaseOut))
-        },
-        "context-menu-lift",
-    );
-    // The menu leaves once its close, and a lifted preview's return, ended.
-    let returned = derivedStateOf(move || !open.get() && progress.get() <= 0.0).get();
-    SideEffect(move || {
-        if returned {
-            states.shown.set(None);
-        }
-    });
+    let progress = rememberMenuMotion(states);
     let (anchor, placement) = match opened {
         Opened::Lifted(held) => {
             let target = lift_target(&lift, held, preview_size.get());
@@ -271,6 +255,31 @@ fn ContextMenuBody(
         move || open.set(false),
         move |scope| actions(scope),
     );
+}
+
+// The shown menu's motion: up to 1 as it opens, back to 0 as it closes. The
+// menu leaves the screen once its close, and a lifted preview's return,
+// ended.
+#[composable]
+fn rememberMenuMotion(states: MenuStates) -> State<f32> {
+    let open = states.open;
+    let progress = animate_float_as_state_with_initial(
+        0.0,
+        if open.get() { 1.0 } else { 0.0 },
+        if open.get() {
+            spring(1.0, LIFT_STIFFNESS)
+        } else {
+            AnimationType::Tween(AnimationSpec::tween(CLOSE_MS, Easing::EaseOut))
+        },
+        "context-menu-lift",
+    );
+    let returned = derivedStateOf(move || !open.get() && progress.get() <= 0.0).get();
+    SideEffect(move || {
+        if returned {
+            states.shown.set(None);
+        }
+    });
+    progress
 }
 
 // Where the lifted content lands: centred on where it stood at its lifted
