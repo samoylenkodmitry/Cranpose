@@ -27,6 +27,11 @@ pub enum LiquidMenuPlacement {
         /// The space between the anchor and the menu, in points.
         gap: f32,
     },
+    /// With a corner at the anchor's top-left point: the menu that a
+    /// secondary click opens at the pointer, as macOS and iPadOS do. It opens
+    /// down and to the right of the point, or up or to the left where the
+    /// safe area has no room. Its rows keep their order.
+    AtPoint,
 }
 
 // Where menus and lifted previews may stand in the popup viewport.
@@ -133,8 +138,59 @@ impl LiquidMenuPlacement {
                     },
                 }
             }
+            Self::AtPoint => {
+                let (bounds, grows_up) = at_point(area, anchor.x, anchor.y, width, height);
+                MenuPlacement {
+                    bounds,
+                    grows_up,
+                    rows_up: false,
+                    source: Rect {
+                        x: anchor.x - BESIDE_SOURCE * 0.5,
+                        y: anchor.y - BESIDE_SOURCE * 0.5,
+                        width: BESIDE_SOURCE,
+                        height: BESIDE_SOURCE,
+                    },
+                }
+            }
         }
     }
+}
+
+// The bounds of a menu with a corner at (`x`, `y`): down and to the right of
+// the point, or up or to the left where the area has no room, moved inside
+// the area. Answers whether the menu grows up from its bottom edge.
+fn at_point(area: Option<MenuArea>, x: f32, y: f32, width: f32, height: f32) -> (Rect, bool) {
+    let Some(area) = area else {
+        return (
+            Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+            false,
+        );
+    };
+    let Rect {
+        x: low_x,
+        y: low_y,
+        width: room_x,
+        height: room_y,
+    } = area.bounds;
+    let left = if x + width > low_x + room_x && x - width >= low_x {
+        x - width
+    } else {
+        x
+    };
+    let grows_up = y + height > low_y + room_y && y - height >= low_y;
+    let top = if grows_up { y - height } else { y };
+    let bounds = area.fit(Rect {
+        x: left,
+        y: top,
+        width,
+        height,
+    });
+    (bounds, grows_up)
 }
 
 // A menu beside its anchor centres on it when that keeps it inside the
