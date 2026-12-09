@@ -17,6 +17,9 @@ fn shared_instance(backends: wgpu::Backends) -> wgpu::Instance {
     }
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = backends;
+    if backends.contains(wgpu::Backends::NOOP) {
+        descriptor.backend_options.noop = wgpu::NoopBackendOptions::enabled();
+    }
     let instance = wgpu::Instance::new(descriptor);
     instances.push((backends, instance.clone()));
     instance

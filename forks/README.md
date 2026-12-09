@@ -57,8 +57,8 @@ data size), one Vulkan memory allocator and naga IR shared through `Arc` below.
 `cranpose-wgpu-core` requires those, makes template modules, allocates
 `zero_buffer` lazily on first zero-fill, initializes `IndirectValidation` lazily
 on first `BufferUsages::INDIRECT` buffer, skips empty `PendingWrites` buffer
-transit encoders on `Metal` and `Noop`, lets Vulkan and Metal pipelines drop
-their shader modules, hands presented images back as they presented (and
+transit encoders on `Metal` and `Noop`, lets render pipelines drop
+their shader modules on every `wgpu-core` backend (`Vulkan` / `Metal` / `Dx12` / `Gl` / `Noop`), hands presented images back as they presented (and
 forgets them on occlusion or request), encodes a buffer copy without a heap
 list, validates each submitted command buffer where it lies, exposes the GL
 viewport limit and non-blocking GL link polling, hands each pipeline stage
@@ -484,27 +484,33 @@ game drew nothing in Brave on a Mate 20 X on github.io, while the same page on
 localhost, where the noise left 60, drew it. The GL adapter now takes at least
 60 components.
 
-### Vulkan and Metal pipelines let their shader modules go
+### Render pipelines let their shader modules go
 
 `wgpu-core` keeps every shader module a render pipeline was made from for
 as long as the pipeline lives. A `wgpu-hal` module made from WGSL or naga
-IR keeps that IR, from which it writes SPIR-V or MSL when each pipeline is
-made. Cranpose specializes and folds each stage of a pipeline into a
-module of its own. Every pipeline it kept thus held the IR of both its
-stages. A Vulkan pipeline needs none of its modules once it is made: the
-`VkShaderModule`s written for it are destroyed at once. A Metal pipeline
-holds its `MTLRenderPipelineState` and the library of each stage. It holds
-no module. On Vulkan and Metal the pipeline now lets its modules go. The
-caller's handles alone keep them.
+IR keeps that IR to translate backend shaders during pipeline creation.
+Cranpose specializes and folds each stage of a pipeline into its own
+module. Every live pipeline therefore held the IR of both stages.
+
+None of the `wgpu-hal` backends needs its shader module handles once
+`create_render_pipeline` finishes. Vulkan destroys transient
+`VkShaderModule` handles at once. Metal keeps its compiled
+`MTLRenderPipelineState` plus stage library. DX12 holds only its compiled
+`ID3D12PipelineState` with layout metadata. GLES stores its program handle
+(plus owned pending `glow::Shader` handles before link finishes) and uses a
+monotonic shader id so eviction cannot collide. Noop holds unit `Resource`
+values. Render pipelines now drop their `Arc<ShaderModule>` references on
+every `wgpu-core` backend (`Vulkan` / `Metal` / `Dx12` / `Gl` / `Noop`). The
+caller's handle alone keeps a module alive.
 
 On a Mate 20 X the gauntlet at tier 12 held 78.0 to 78.2 MB of native heap
-on a second start instead of 81.4 to 82.2 (PSS 149.8 instead of 153.3 MB),
-and 1.8 to 2.0 MB less on a first start (three launches each, paired).
-On an iPhone 17 Pro Max, Cranboard's keyboard extension, whose 37 shader
-sources weigh 2.75 MB of WGSL, held about 52 MB of heap in the IR of its
-modules. The renderer's shader cache now lets its own handles go on these
-backends too. Other backends keep the modules: their pipelines
-may need them.
+on a second start (down from 81.4 to 82.2; PSS 149.8 down from 153.3 MB).
+First starts held 1.8 to 2.0 MB less (three launches each; paired).
+On an iPhone 17 Pro Max, Cranboard's keyboard extension held about 52 MB of
+heap in module IR across 37 shader sources (2.75 MB of WGSL). The renderer's
+shader cache now releases its own module handles on every backend too.
+On WebGPU, `createRenderPipeline` and `createRenderPipelineAsync` consume the
+mapped descriptor synchronously before returning the pipeline handle.
 
 wgpu 31 defers `wgpu-hal` shader module creation for WGSL and naga inputs until
 pipeline creation. `wgpu_core::device::Device::get_internal_counters` includes
