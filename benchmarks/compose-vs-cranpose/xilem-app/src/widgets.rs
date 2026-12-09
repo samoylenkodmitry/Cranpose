@@ -520,7 +520,8 @@ impl Flow {
             }
             // As wide as the flow lets it, as a column lays out its children:
             // a code panel takes the whole width, a prompt row its spare room.
-            let context = LayoutSize::NONE;
+            // The flow's width resolves a child's stretched width.
+            let context = LayoutSize::one(Axis::Horizontal, Length::px(width.max(0.0)));
             let fit = LenDef::FitContent(Length::px(width.max(0.0)));
             let child_width = ctx.compute_length(child, fit, context, Axis::Horizontal, None);
             let child_height = ctx.compute_length(
@@ -922,6 +923,10 @@ pub fn gif_frames() -> &'static [ImageBrush] {
 /// A widget that paints a [`Picture`].
 pub struct Drawing {
     picture: Picture,
+    // A sparkline's line and the area under it, kept from frame to frame:
+    // each paint refills them and the painter's scene copies them.
+    line: BezPath,
+    area: BezPath,
 }
 
 impl Widget for Drawing {
@@ -1029,7 +1034,9 @@ impl Widget for Drawing {
                         size.height * (1.0 - f64::from(spark_value(card, index, frame))),
                     )
                 };
-                let (mut line, mut area) = (BezPath::new(), BezPath::new());
+                let (line, area) = (&mut self.line, &mut self.area);
+                line.truncate(0);
+                area.truncate(0);
                 area.move_to((0.0, size.height));
                 for index in 0..GAUNTLET_SPARK_POINTS {
                     if index == 0 {
@@ -1043,10 +1050,8 @@ impl Widget for Drawing {
                 area.close_path();
                 let fade = Gradient::new_linear((0.0, 0.0), (0.0, size.height))
                     .with_stops([color.with_alpha(0.25), color.with_alpha(0.0)]);
-                // Owned paths move into the painter's scene, which copies a
-                // borrowed one.
-                painter.fill(area, &fade).draw();
-                painter.stroke(line, &Stroke::new(stroke), color).draw();
+                painter.fill(&*area, &fade).draw();
+                painter.stroke(&*line, &Stroke::new(stroke), color).draw();
             }
         }
     }
@@ -1072,6 +1077,8 @@ impl<State: 'static> View<State, (), ViewCtx> for DrawingView {
         (
             ctx.create_pod(Drawing {
                 picture: self.picture,
+                line: BezPath::new(),
+                area: BezPath::new(),
             }),
             (),
         )
