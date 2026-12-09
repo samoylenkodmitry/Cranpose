@@ -25,7 +25,7 @@ span_secs 10
 # Linux x86_64 Vulkan: samarch-1, Intel UHD Graphics 730 (ADL-S GT1),
 # /proc/self/status VmHWM/VmRSS, 3 repeats (10 s wall-clock span).
 linux-vulkan       first  frame0_passes                      4         0
-linux-vulkan       first  peak_passes                       38         0
+linux-vulkan       first  peak_passes                       10         0
 linux-vulkan       first  resting_passes                     0         0
 linux-vulkan       first  launch_duration_ms               150         2
 linux-vulkan       first  peak_footprint_bytes       113319936    278528
@@ -88,14 +88,14 @@ macos-metal-warm   second resting_retained_bytes             0         0
 # per start (fresh profile for `first`, reused on-disk cache for `second`),
 # full Chrome process-tree VmRSS (browser + GPU + renderer + helpers), 3 repeats (10 s span).
 web-webgpu         first  frame0_passes                      4         0
-web-webgpu         first  peak_passes                       39         0
+web-webgpu         first  peak_passes                       11         0
 web-webgpu         first  resting_passes                     1         0
 web-webgpu         first  launch_duration_ms               974       223
 web-webgpu         first  peak_footprint_bytes      1238941696  24698880
 web-webgpu         first  resting_footprint_bytes   1237970944  23728128
 web-webgpu         first  resting_retained_bytes       2816000         0
 web-webgpu         second frame0_passes                      4         0
-web-webgpu         second peak_passes                       39         0
+web-webgpu         second peak_passes                       11         0
 web-webgpu         second resting_passes                     1         0
 web-webgpu         second launch_duration_ms               725         2
 web-webgpu         second peak_footprint_bytes      1033904128   3530752
@@ -103,11 +103,9 @@ web-webgpu         second resting_footprint_bytes   1033904128   3530752
 web-webgpu         second resting_retained_bytes       2816000         0
 
 # Web WebGL2: samarch-1, headless Chromium ANGLE Intel Vulkan (Gl backend),
-# separate Chrome process per start, full Chrome process-tree VmRSS, 3 repeats (10 s span);
-# first peak_passes toggles between 10 (gpu_peak 16.37 MB) and 36 (gpu_peak 12.12 MB) based on
-# ANGLE parallel blur-shader link order across exclusive repeats ([36, 10, 36]; 48107327135=10, 48129486397=36).
+# separate Chrome process per start, full Chrome process-tree VmRSS, 3 repeats (10 s span).
 web-webgl          first  frame0_passes                      4         0
-web-webgl          first  peak_passes                       36        26
+web-webgl          first  peak_passes                       10         0
 web-webgl          first  resting_passes                     1         0
 web-webgl          first  launch_duration_ms              1170         7
 web-webgl          first  peak_footprint_bytes      1225957376   4681728

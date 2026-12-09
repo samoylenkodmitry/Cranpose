@@ -690,6 +690,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             if node.child.effect.is_some() {
                 effect_work.push(EffectWork {
                     node: id,
+                    layer: node.layer,
                     child: node.child,
                     surface,
                     frame: node.frame,
@@ -700,6 +701,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             } else if node.parent.is_some() {
                 let item = EffectWork {
                     node: id,
+                    layer: node.layer,
                     child: node.child,
                     surface,
                     frame: node.frame,
@@ -757,18 +759,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             super::ThroughEffect::Tail(composite) => return Ok(Some(composite)),
             super::ThroughEffect::Source { source, waiting } => (source, waiting),
         };
-        if let Some(effect) = waiting.filter(|_| draws_nothing(node.layer.content(child))) {
-            return Ok(self.empty_layer_placeholder(
-                child,
-                effect,
-                node.frame.dest,
-                node.visible,
-                node.frame.snap,
-                node.scale,
-            ));
-        }
         let item = EffectWork {
             node: 0,
+            layer: node.layer,
             child,
             surface,
             frame: node.frame,
@@ -776,11 +769,31 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             shown: node.shown,
             scale: node.scale,
         };
-        let region = item.surface.region;
-        let mut composite = self.composite_effect_surface(&item, source, region);
-        if let Some(composite) = composite.as_mut() {
-            clip_to_placeholder(composite, waiting, node.frame.dest, node.scale);
+        Ok(self.finish_surface_composite(&item, source, waiting))
+    }
+
+    pub(super) fn finish_surface_composite(
+        &mut self,
+        item: &EffectWork<'_>,
+        source: CompositeSource,
+        waiting: Option<&RenderEffect>,
+    ) -> Option<ResolvedComposite> {
+        let child = item.child;
+        if let Some(effect) = waiting.filter(|_| draws_nothing(item.layer.content(child))) {
+            return self.empty_layer_placeholder(
+                child,
+                effect,
+                item.frame.dest,
+                item.visible,
+                item.frame.snap,
+                item.scale,
+            );
         }
-        Ok(composite)
+        let region = item.surface.region;
+        let mut composite = self.composite_effect_surface(item, source, region);
+        if let Some(composite) = composite.as_mut() {
+            clip_to_placeholder(composite, waiting, item.frame.dest, item.scale);
+        }
+        composite
     }
 }

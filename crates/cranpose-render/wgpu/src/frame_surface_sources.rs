@@ -6,29 +6,44 @@ use cranpose_core::NodeId;
 use cranpose_render_common::raster_cache::LayerRasterCacheKey;
 
 use super::{
-    Beneath, CompositeSource, FrameExecutor, Page, SourceDecision, SurfacePlan, SurfaceRender,
-    can_read_atlas_surface,
+    AtlasPlacement, Beneath, CompositeSource, FrameExecutor, Page, SourceDecision, SurfacePlan,
+    SurfaceRender, can_read_atlas_surface, pack_sizes,
 };
 use crate::{
     collect::ChildLayer,
     draw_pass::SourceContent,
-    frame_graph::{FrameCommandRecorder, FrameTextureDescriptor},
+    frame_graph::{
+        FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy, copy_compatible,
+    },
     layer_cache::Retained,
+    offscreen::OffscreenTarget,
     render::admission_gate::{AdmissionGate, NodeGate},
     scenes::SceneView,
 };
 
+pub(super) type PackedSourceAtlas = (Rc<OffscreenTarget>, Vec<(usize, (u32, u32, u32, u32))>);
+
 impl SurfaceRender {
-    pub(super) fn pixel_size(&self) -> (u32, u32) {
+    pub(super) fn source_rect(&self) -> (u32, u32, u32, u32) {
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
-            reason = "surface atlas regions hold non-negative pixel extents"
+            reason = "surface atlas regions hold non-negative pixel origins and extents"
         )]
         match self.region {
-            Some(region) => (region.width as u32, region.height as u32),
-            None => (self.source.texture.width, self.source.texture.height),
+            Some(region) => (
+                region.x as u32,
+                region.y as u32,
+                region.width as u32,
+                region.height as u32,
+            ),
+            None => (0, 0, self.source.texture.width, self.source.texture.height),
         }
+    }
+
+    pub(super) fn pixel_size(&self) -> (u32, u32) {
+        let (_, _, width, height) = self.source_rect();
+        (width, height)
     }
 }
 
@@ -213,5 +228,77 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             ),
         };
         admits && self.renderer.layer_cache.fits(width, height)
+    }
+
+    // Copies compatible standalone surfaces into shared transient atlases so
+    // effects over already-cached sources still batch with no extra passes.
+    pub(super) fn pack_standalone_sources(
+        &mut self,
+        sources: &[(&Rc<OffscreenTarget>, (u32, u32))],
+    ) -> Vec<PackedSourceAtlas> {
+        let limit = self.renderer.surface_atlases.limit();
+        let mut pending: Vec<usize> = (0..sources.len()).collect();
+        let mut packed = Vec::new();
+        while pending.len() >= 2 {
+            let prototype = sources[pending[0]].0;
+            let mut compatible = Vec::with_capacity(pending.len());
+            let mut rest = Vec::new();
+            for index in pending {
+                if copy_compatible(prototype, sources[index].0) {
+                    compatible.push(index);
+                } else {
+                    rest.push(index);
+                }
+            }
+            pending = rest;
+            if compatible.len() >= 2 {
+                self.copy_sources_into_atlases(sources, &compatible, limit, &mut packed);
+            }
+        }
+        packed
+    }
+
+    fn copy_sources_into_atlases(
+        &mut self,
+        sources: &[(&Rc<OffscreenTarget>, (u32, u32))],
+        compatible: &[usize],
+        limit: u32,
+        packed: &mut Vec<PackedSourceAtlas>,
+    ) {
+        let sizes: Vec<(u32, u32)> = compatible.iter().map(|&index| sources[index].1).collect();
+        let shelf = self.renderer.surface_atlases.shelf_width(&sizes, limit);
+        let (packer, slots) = pack_sizes(&sizes, limit, shelf);
+        for (atlas_idx, spec) in packer.atlases.iter().enumerate() {
+            let members: Vec<(usize, AtlasPlacement)> = compatible
+                .iter()
+                .copied()
+                .zip(slots.iter().copied())
+                .filter_map(|(index, slot)| {
+                    slot.filter(|slot| slot.atlas == atlas_idx)
+                        .map(|slot| (index, slot))
+                })
+                .collect();
+            if members.len() < 2 {
+                continue;
+            }
+            let (width, height) = spec.padded_size(limit);
+            let atlas = self.acquire_transient("Foreground Blur Source Atlas", width, height);
+            if !copy_compatible(sources[members[0].0].0, &atlas) {
+                continue;
+            }
+            let mut placements = Vec::with_capacity(members.len());
+            for (index, slot) in members {
+                let (source, size) = sources[index];
+                self.recorder.copy_texture_region(TextureRegionCopy {
+                    source,
+                    source_origin: [0, 0],
+                    dest: &atlas,
+                    dest_origin: [slot.x, slot.y],
+                    size: [size.0, size.1],
+                });
+                placements.push((index, (slot.x, slot.y, size.0, size.1)));
+            }
+            packed.push((atlas, placements));
+        }
     }
 }
