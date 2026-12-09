@@ -2,25 +2,25 @@
 
 use cranpose_ui_graphics::{BlendMode, RenderEffect};
 
-use crate::collect::{ChildLayer, LayerScene};
+use crate::{collect::ChildLayer, scenes::SceneView};
 
 // Whether the layer's content puts nothing on its surface.
-pub(super) fn draws_nothing(content: &LayerScene) -> bool {
-    content.scene.draw_ops.is_empty()
-        && content.scene.shadow_draws.is_empty()
-        && content.children.is_empty()
-        && content.scene.backdrop_layers.is_empty()
-        && content.scene.effect_layers.is_empty()
+pub(super) fn draws_nothing(content: SceneView<'_>) -> bool {
+    content.draw_ops().is_empty()
+        && content.shadow_draws().is_empty()
+        && content.children().is_empty()
+        && content.backdrop_layers().is_empty()
+        && content.effect_layers().is_empty()
 }
 
-// Whether the child puts nothing on its parent's surface. A mesh surface
-// does whatever its content draws: its material refracts or occludes what
-// lies behind it.
-pub(super) fn composites_nothing(child: &ChildLayer) -> bool {
+// Whether `child`, a child of `layer`, puts nothing on its parent's
+// surface. A mesh surface does whatever its content draws: its material
+// refracts or occludes what lies behind it.
+pub(super) fn composites_nothing(layer: SceneView<'_>, child: &ChildLayer) -> bool {
     child.blend_mode == BlendMode::SrcOver
         && (child.alpha == 0.0
             || (child.mesh.is_empty()
-                && draws_nothing(&child.content)
+                && draws_nothing(layer.content(child))
                 && child
                     .effect
                     .as_ref()

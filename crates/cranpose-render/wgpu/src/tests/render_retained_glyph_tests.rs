@@ -19,7 +19,8 @@ use crate::{
         },
         text_resources::TextResources,
     },
-    scene::{CompositorScene, DrawnText},
+    scene::DrawnText,
+    scenes::{SceneBank, SceneView, test_layers::WrittenLayer},
 };
 
 fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
@@ -620,7 +621,7 @@ fn filled_run(x: f32, width: f32, color: Color) -> RunDraw {
     .expect("a run with a rect")
 }
 
-fn push_label(scene: &mut CompositorScene, x: f32, color: Color, clip: Option<Rect>) {
+fn push_label(scene: &mut SceneBank, x: f32, color: Color, clip: Option<Rect>) {
     let style = TextStyle {
         span_style: cranpose_ui::text::SpanStyle {
             font_size: cranpose_ui::text::TextUnit::Sp(18.0),
@@ -670,13 +671,13 @@ fn push_label(scene: &mut CompositorScene, x: f32, color: Color, clip: Option<Re
 
 /// Draws `scene` into a 128×32 target; the target's pixels and the draws
 /// the pass issued.
-fn draw_scene(renderer: &mut GpuRenderer, scene: &CompositorScene) -> (Vec<u8>, u32) {
-    draw_scenes(renderer, &[scene])
+fn draw_scene(renderer: &mut GpuRenderer, scene: &WrittenLayer) -> (Vec<u8>, u32) {
+    draw_scenes(renderer, &[scene.view()])
 }
 
 // Draws `scenes` into one 128×32 target, each in a pass of its own over
 // the ones before; the target's pixels and the draws the passes issued.
-fn draw_scenes(renderer: &mut GpuRenderer, scenes: &[&CompositorScene]) -> (Vec<u8>, u32) {
+fn draw_scenes(renderer: &mut GpuRenderer, scenes: &[SceneView<'_>]) -> (Vec<u8>, u32) {
     let target = crate::offscreen::create_2d_texture(
         &renderer.device,
         renderer.pipelines.composition_format,
@@ -692,7 +693,7 @@ fn draw_scenes(renderer: &mut GpuRenderer, scenes: &[&CompositorScene]) -> (Vec<
     renderer.frame_stats.draw_calls.set(0);
     let passes: Vec<_> = scenes
         .iter()
-        .map(|scene| [PassSegment::plain(scene, [0.0, 0.0], 1.0)])
+        .map(|&scene| [PassSegment::plain(scene, [0.0, 0.0], 1.0)])
         .collect();
     let (device, queue) = (Arc::clone(&renderer.device), Arc::clone(&renderer.queue));
     let mut graph = WgpuFrameGraph::new(None);
@@ -744,11 +745,12 @@ fn has_text_pixels(pixels: &[u8], columns: std::ops::Range<usize>, background: &
 fn labels_between_shapes_they_do_not_touch_draw_in_one_batch() {
     let (_lock, mut renderer) = test_renderer();
     let red = Color(1.0, 0.0, 0.0, 1.0);
-    let mut scene = CompositorScene::new();
-    for x in [0.0, 64.0] {
-        scene.push_run(filled_run(x, 40.0, red));
-        push_label(&mut scene, x + 4.0, Color::WHITE, None);
-    }
+    let scene = WrittenLayer::of(|scene| {
+        for x in [0.0, 64.0] {
+            scene.push_run(filled_run(x, 40.0, red));
+            push_label(scene, x + 4.0, Color::WHITE, None);
+        }
+    });
     let (pixels, draws) = draw_scene(&mut renderer, &scene);
     let background = pixel_at(&pixels, 2, 2).to_vec();
     assert!(
@@ -771,10 +773,11 @@ fn a_shape_over_a_label_still_draws_over_it() {
     let (_lock, mut renderer) = test_renderer();
     let red = Color(1.0, 0.0, 0.0, 1.0);
     let blue = Color(0.0, 0.0, 1.0, 1.0);
-    let mut scene = CompositorScene::new();
-    scene.push_run(filled_run(0.0, 40.0, red));
-    push_label(&mut scene, 4.0, Color::WHITE, None);
-    scene.push_run(filled_run(0.0, 128.0, blue));
+    let scene = WrittenLayer::of(|scene| {
+        scene.push_run(filled_run(0.0, 40.0, red));
+        push_label(scene, 4.0, Color::WHITE, None);
+        scene.push_run(filled_run(0.0, 128.0, blue));
+    });
     let (pixels, _) = draw_scene(&mut renderer, &scene);
     let covered = pixel_at(&pixels, 20, 16).to_vec();
     for x in 0..128 {
@@ -809,22 +812,22 @@ fn dot_run(y: f32, snap: Option<SnapAnchor>, color: Color) -> RunDraw {
 }
 
 // A card, a label on it cut off below row 16, then `dot`, each when asked.
-fn card_label_dot(label: bool, dot: Option<RunDraw>) -> CompositorScene {
-    let mut scene = CompositorScene::new();
-    scene.push_run(filled_run(0.0, 40.0, Color(1.0, 0.0, 0.0, 1.0)));
-    if label {
-        let clip = Rect {
-            x: 0.0,
-            y: 0.0,
-            width: 40.0,
-            height: 16.0,
-        };
-        push_label(&mut scene, 4.0, Color::WHITE, Some(clip));
-    }
-    if let Some(dot) = dot {
-        scene.push_run(dot);
-    }
-    scene
+fn card_label_dot(label: bool, dot: Option<RunDraw>) -> WrittenLayer {
+    WrittenLayer::of(|scene| {
+        scene.push_run(filled_run(0.0, 40.0, Color(1.0, 0.0, 0.0, 1.0)));
+        if label {
+            let clip = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 40.0,
+                height: 16.0,
+            };
+            push_label(scene, 4.0, Color::WHITE, Some(clip));
+        }
+        if let Some(dot) = dot {
+            scene.push_run(dot);
+        }
+    })
 }
 
 #[test]
@@ -888,12 +891,15 @@ fn slanted_line_run(x: usize, y: usize, snap: Option<SnapAnchor>, color: Color) 
     .expect("a run with a line")
 }
 
-// The red card with a white label on it cut to `clip`, as one scene.
-fn card_and_label(clip: Rect) -> CompositorScene {
-    let mut scene = CompositorScene::new();
+// Writes the red card with a white label on it cut to `clip`.
+fn push_card_and_label(scene: &mut SceneBank, clip: Rect) {
     scene.push_run(filled_run(0.0, 40.0, Color(1.0, 0.0, 0.0, 1.0)));
-    push_label(&mut scene, 4.0, Color::WHITE, Some(clip));
-    scene
+    push_label(scene, 4.0, Color::WHITE, Some(clip));
+}
+
+// The red card with a white label on it cut to `clip`, as one scene.
+fn card_and_label(clip: Rect) -> WrittenLayer {
+    WrittenLayer::of(|scene| push_card_and_label(scene, clip))
 }
 
 #[test]
@@ -906,8 +912,7 @@ fn a_slanted_line_whose_corner_reaches_a_held_label_draws_after_it() {
         width: 128.0,
         height: 32.0,
     };
-    let mut white = CompositorScene::new();
-    white.push_run(filled_run(0.0, 128.0, Color::WHITE));
+    let white = WrittenLayer::of(|white| white.push_run(filled_run(0.0, 128.0, Color::WHITE)));
     let (white, _) = draw_scene(&mut renderer, &white);
     let (label, _) = draw_scene(&mut renderer, &card_and_label(whole));
     let (x, y) = (12..34)
@@ -921,15 +926,14 @@ fn a_slanted_line_whose_corner_reaches_a_held_label_draws_after_it() {
         ..whole
     };
     for snap in [Some(SnapAnchor::rigid(Point::default())), None] {
-        let line = || {
-            let mut scene = CompositorScene::new();
+        let line = WrittenLayer::of(|scene| scene.push_run(slanted_line_run(x, y, snap, blue)));
+        let both = WrittenLayer::of(|scene| {
+            push_card_and_label(scene, cut);
             scene.push_run(slanted_line_run(x, y, snap, blue));
-            scene
-        };
-        let mut both = card_and_label(cut);
-        both.push_run(slanted_line_run(x, y, snap, blue));
+        });
         let (pixels, _) = draw_scene(&mut renderer, &both);
-        let (in_turn, _) = draw_scenes(&mut renderer, &[&card_and_label(cut), &line()]);
+        let card = card_and_label(cut);
+        let (in_turn, _) = draw_scenes(&mut renderer, &[card.view(), line.view()]);
         assert_ne!(
             pixel_at(&in_turn, x, y),
             pixel_at(&label, x, y),
@@ -1062,9 +1066,10 @@ fn runs_under_different_clips_each_keep_their_own_pixels() {
     let (_lock, mut renderer) = test_renderer();
     let red = Color(1.0, 0.0, 0.0, 1.0);
     let blue = Color(0.0, 0.0, 1.0, 1.0);
-    let mut scene = CompositorScene::new();
-    scene.push_run(clipped_run(10.25..40.5, red));
-    scene.push_run(clipped_run(60.5..90.0, blue));
+    let scene = WrittenLayer::of(|scene| {
+        scene.push_run(clipped_run(10.25..40.5, red));
+        scene.push_run(clipped_run(60.5..90.0, blue));
+    });
     let (pixels, _) = draw_scene(&mut renderer, &scene);
     let black = pixel_at(&pixels, 0, 16).to_vec();
     let red_pixel = pixel_at(&pixels, 20, 16).to_vec();

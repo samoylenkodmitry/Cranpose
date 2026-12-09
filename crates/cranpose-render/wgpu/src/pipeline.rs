@@ -9,7 +9,6 @@ use cranpose_render_common::{
     Brush,
     graph::TextPrimitiveNode,
     layer_paint::LayerPaint,
-    layer_shadow::{ShadowLight, layer_shadow_geometry},
     layer_transform::{apply_layer_to_rect, layer_uniform_scale},
     primitive_emit::{
         DrawPrimitiveSink, ImageDrawParams, ShapeDrawParams, TextDrawParams, emit_draw_primitive,
@@ -19,15 +18,19 @@ use cranpose_ui::text::{AnnotatedString, TextDrawStyle, TextStyle, shared_plain_
 #[cfg(test)]
 use cranpose_ui::{TextOverflow, measure_text, prepare_text_layout};
 use cranpose_ui_graphics::{
-    BlendMode, Color, DrawPrimitive, GraphicsLayer, LayerShape, Point, Recorded, Rect,
-    RenderEffect, RoundedCornerShape, RuntimeShader, ShapeRecorder, TileMode,
+    BlendMode, Color, DrawPrimitive, GraphicsLayer, Point, Rect, RenderEffect, RuntimeShader,
+    TileMode,
 };
 
-use crate::scene::{
-    ClipRounding, CompositorScene, ContentContext, DrawnText, EffectLayer, ImageDraw, Placement,
-    RRectShadowDraw, RunDraw, ShadowDraw, SnapAnchor, TextDraw,
+use crate::{
+    scene::{
+        ClipRounding, ContentContext, DrawnText, EffectLayer, ImageDraw, Placement, ShadowDraw,
+        SnapAnchor, TextDraw,
+    },
+    scenes::SceneBank,
 };
 
+mod shadows;
 mod style;
 #[cfg(test)]
 mod text_bounds;
@@ -40,7 +43,9 @@ use cranpose_render_common::{
         spans_override_foreground_color,
     },
 };
-use style::{apply_layer_to_brush, apply_layer_to_color, scale_corner_radii};
+use shadows::push_shadow_primitive;
+pub(crate) use shadows::{layer_casts_shadow, push_layer_shadow};
+use style::{apply_layer_to_brush, apply_layer_to_color};
 #[cfg(test)]
 pub(crate) use text_bounds::estimate_text_style_draw_bounds;
 use text_effect::{mask_style, push_text_effect};
@@ -49,42 +54,6 @@ const GPU_TEXT_BRUSH_EFFECT_MAX_STOPS: usize = 16;
 const GPU_TEXT_BRUSH_EFFECT_FIRST_STOP_SLOT: usize = 8;
 pub(crate) const GPU_TEXT_BRUSH_EFFECT_SHADER: &str =
     cranpose_ui_graphics::framework_shaders::GPU_TEXT_BRUSH_EFFECT_WGSL;
-
-pub(crate) fn layer_casts_shadow(layer: &GraphicsLayer) -> bool {
-    layer.shadow_elevation > 0.0
-}
-
-pub(crate) fn push_layer_shadow(
-    scene: &mut CompositorScene,
-    layer: &GraphicsLayer,
-    layer_bounds: Rect,
-    transformed_bounds: Rect,
-    clip: Option<Rect>,
-    light: ShadowLight,
-) {
-    if !layer_casts_shadow(layer) {
-        return;
-    }
-    let caster = match layer.shape {
-        LayerShape::Rectangle => None,
-        LayerShape::Rounded(shape) => {
-            let scale = layer_uniform_scale(layer).max(0.1);
-            let resolved = shape.resolve(layer_bounds.width, layer_bounds.height);
-            Some(RoundedCornerShape::with_radii(scale_corner_radii(
-                resolved, scale,
-            )))
-        }
-    };
-    for (shadow, color) in layer_shadow_geometry(layer, transformed_bounds, caster, light).passes()
-    {
-        scene.push_rrect_shadow(RRectShadowDraw {
-            shadow,
-            color,
-            clip,
-            snap_anchor: None,
-        });
-    }
-}
 
 fn tile_mode_to_shader_uniform(tile_mode: TileMode) -> f32 {
     match tile_mode {
@@ -513,7 +482,7 @@ trait TextStyleDrawSink {
     fn push_effect_layer(&mut self, layer: EffectLayer);
 }
 
-impl TextStyleDrawSink for CompositorScene {
+impl TextStyleDrawSink for SceneBank {
     fn current_z(&mut self) -> usize {
         self.next_z()
     }
@@ -769,7 +738,7 @@ pub(crate) struct TextPlacement<'a> {
 }
 
 pub(crate) fn push_text_style_draws(
-    scene: &mut CompositorScene,
+    scene: &mut SceneBank,
     node: &TextPrimitiveNode,
     placement: TextPlacement<'_>,
 ) {
@@ -792,9 +761,9 @@ pub(crate) fn push_text_style_draws(
         });
         return;
     }
-    let counts = crate::collect::scene_counts(scene);
+    let mark = crate::collect::snap_mark(scene, placement.snap_anchor);
     emit_text_style_draws(scene, node, placement);
-    crate::collect::assign_snap_anchor_since(scene, counts, placement.snap_anchor);
+    crate::collect::assign_snap_anchor_since(scene, mark);
 }
 
 const DRAW_PRIMITIVE_TEXT_NODE_ID: NodeId = NodeId(0);
@@ -893,7 +862,7 @@ fn blended(primitive: DrawPrimitive, blend_mode: Option<BlendMode>) -> DrawPrimi
 pub(crate) fn push_draw_primitive(
     primitive: &DrawPrimitive,
     content: &ContentContext<'_>,
-    scene: &mut CompositorScene,
+    scene: &mut SceneBank,
     blend_mode: Option<BlendMode>,
 ) {
     let bounds = content.layer_bounds;
@@ -909,7 +878,7 @@ pub(crate) fn push_draw_primitive(
     }
 
     struct SceneEmitter<'a> {
-        scene: &'a mut CompositorScene,
+        scene: &'a mut SceneBank,
         snap_anchor: Option<SnapAnchor>,
         rounding: Option<ClipRounding>,
     }
@@ -986,105 +955,6 @@ pub(crate) fn push_draw_primitive(
         blend_mode,
         content.motion_context_animated,
     );
-}
-
-fn record_shadow_caster(
-    recorder: &mut Arc<ShapeRecorder>,
-    primitive: &DrawPrimitive,
-    layer: &GraphicsLayer,
-    blend_mode: BlendMode,
-) -> bool {
-    let Some(shape) = loose_shape(primitive, layer) else {
-        return false;
-    };
-    let recorder = Arc::make_mut(recorder);
-    let recorded = if blend_mode == BlendMode::SrcOver {
-        recorder.push_primitive(shape)
-    } else {
-        recorder.push_shape_primitive(shape, blend_mode)
-    };
-    matches!(recorded, Recorded::Shape(_))
-}
-
-fn push_shadow_primitive(
-    shadow_prim: &cranpose_ui_graphics::ShadowPrimitive,
-    layer_bounds: Rect,
-    layer: &GraphicsLayer,
-    clip: Option<Rect>,
-    snap_anchor: Option<SnapAnchor>,
-    scene: &mut CompositorScene,
-) {
-    let placement = Placement::at(
-        Point::new(layer_bounds.x, layer_bounds.y),
-        snap_anchor,
-        None,
-    );
-    match shadow_prim {
-        cranpose_ui_graphics::ShadowPrimitive::Drop {
-            shape,
-            cutout,
-            blur_radius,
-            blend_mode,
-        } => {
-            let mut shapes = scene.take_shadow_recorder();
-            if !record_shadow_caster(&mut shapes, shape, layer, *blend_mode) {
-                return;
-            }
-            let cutouts = if let Some(cutout) = cutout {
-                let mut recorder = scene.take_shadow_recorder();
-                if !record_shadow_caster(&mut recorder, cutout, layer, BlendMode::DstOut) {
-                    return;
-                }
-                RunDraw::whole(recorder, placement.clone())
-            } else {
-                None
-            };
-            scene.push_shadow_draw(ShadowDraw {
-                shapes: RunDraw::whole(shapes, placement),
-                post_blur_cutouts: cutouts,
-                texts: vec![],
-                blur_radius: *blur_radius,
-                clip,
-                rounded_clip: None,
-                z_index: 0,
-            });
-        }
-        cranpose_ui_graphics::ShadowPrimitive::Inner {
-            fill,
-            cutout,
-            blur_radius,
-            blend_mode,
-            clip_rect,
-        } => {
-            let abs_clip = Rect {
-                x: clip_rect.x + layer_bounds.x,
-                y: clip_rect.y + layer_bounds.y,
-                width: clip_rect.width,
-                height: clip_rect.height,
-            };
-            let transformed_clip = apply_layer_to_rect(abs_clip, layer_bounds, layer);
-            let Some(shadow_clip) = clip.map_or(Some(transformed_clip), |parent_clip| {
-                parent_clip.intersect(transformed_clip)
-            }) else {
-                return;
-            };
-            let mut shapes = scene.take_shadow_recorder();
-            if !record_shadow_caster(&mut shapes, fill, layer, *blend_mode)
-                || !record_shadow_caster(&mut shapes, cutout, layer, BlendMode::DstOut)
-            {
-                return;
-            }
-            scene.push_shadow_draw(ShadowDraw {
-                shapes: RunDraw::whole(shapes, placement),
-                post_blur_cutouts: None,
-                texts: vec![],
-                blur_radius: *blur_radius,
-                clip: Some(shadow_clip),
-                rounded_clip: None,
-                z_index: 0,
-            });
-        }
-    }
 }
 
 #[cfg(test)]

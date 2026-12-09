@@ -12,9 +12,7 @@ use web_time::Instant;
 #[cfg(feature = "test-support")]
 use crate::{TestImages, test_target::TestTarget};
 use crate::{
-    frame_packet::{
-        CancelReason, FramePacket, FrameSceneStorage, PresentOutcome, PresentTimings, RenderReturns,
-    },
+    frame_packet::{CancelReason, FramePacket, PresentOutcome, PresentTimings, RenderReturns},
     gpu_target::GpuRendererInit,
     render::{FrameOutput, FrameSubmit, GpuRenderer},
 };
@@ -440,10 +438,7 @@ impl PresentState {
         let displaced = match self.gpu_renderer.shows(&packet, (width, height)) {
             crate::render::ShowsResult::Shown(displaced) => {
                 self.finish_returns(RenderReturns {
-                    scene: Some(FrameSceneStorage {
-                        root: packet.root,
-                        overlay: packet.overlay,
-                    }),
+                    scene: Some(packet.scenes),
                     frame_id: packet.frame_id,
                     outcome: PresentOutcome::Unchanged,
                     recycled_damage: displaced,

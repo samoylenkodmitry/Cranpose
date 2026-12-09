@@ -13,20 +13,19 @@ use web_time::Instant;
 
 use crate::{
     collect::{
-        LayerMotion, LayerScene, LayerSceneRecycler, RetainedCollect, RetainedSkip, ShownRecord,
-        collect_overlay, collect_root,
+        LayerMotion, RetainedCollect, RetainedSkip, ShownRecord, collect_overlay, collect_root,
     },
     fill_budget::FreshFillLimit,
     frame::{
         Damage, DamageRects, DamageRectsPool, ImageContent, OwnedRects, PacketDamage, SharedRects,
     },
     frame_packet::{
-        CancelReason, FramePacket, FrameSceneStorage, MAX_FRAMES_IN_FLIGHT, PresentOutcome,
-        RenderReturns,
+        CancelReason, FramePacket, MAX_FRAMES_IN_FLIGHT, PresentOutcome, RenderReturns,
     },
     render::{frame_clear_color, instant_ms, should_log_wgpu_render_stage},
     retained_pass::RetainedCatalog,
-    scene::{Scene, SceneCapacityHint},
+    scene::Scene,
+    scenes::{FrameScenes, LayerIndex},
     target_state::{Prediction, TargetSetting, TargetState},
     window_packets::{PacketDraws, WindowPackets},
 };
@@ -53,9 +52,9 @@ pub(crate) struct RendererFrontend {
     pub(crate) dev_overlay: SceneStore,
     pub(crate) fps_overlay: Option<FpsOverlay>,
     pub(crate) inspector_overlay: Option<OverlayLayer>,
-    pub(crate) root_scene_capacity: SceneCapacityHint,
-    scene_recyclers: [LayerSceneRecycler; MAX_FRAMES_IN_FLIGHT],
-    returned_scenes: usize,
+    // The scenes of packets that came back, cleared, for the next packets
+    // to write: the scene returned last goes out first.
+    spare_scenes: Vec<FrameScenes>,
     // How a window walk of the root and one of the overlays drew each
     // record, which their targets read as the walk ends: the lists stay
     // here, as no packet in flight needs them.
@@ -168,9 +167,7 @@ impl RendererFrontend {
             dev_overlay: SceneStore::new(),
             fps_overlay: None,
             inspector_overlay: None,
-            root_scene_capacity: SceneCapacityHint::default(),
-            scene_recyclers: std::array::from_fn(|_| LayerSceneRecycler::default()),
-            returned_scenes: 0,
+            spare_scenes: Vec::with_capacity(MAX_FRAMES_IN_FLIGHT),
             root_shown: Vec::new(),
             overlay_shown: Vec::new(),
             layer_motion: LayerMotion::default(),
@@ -262,7 +259,7 @@ impl RendererFrontend {
             });
         }
         self.scene.root_layer()?;
-        self.returned_scenes = self.returned_scenes.saturating_sub(1);
+        let mut scenes = self.spare_scenes.pop().unwrap_or_default();
         // The region starts from the areas the targets drew the changed
         // records in, which their ends add the new areas to.
         let mut cull: Option<Arc<OwnedRects>> = None;
@@ -279,17 +276,17 @@ impl RendererFrontend {
             }
         }
         let mut overlay_damage = Damage::Full;
-        let overlay = self.collect_overlays(root_scale, purpose, &mut overlay_damage);
+        let overlay = self.collect_overlays(root_scale, purpose, &mut overlay_damage, &mut scenes);
         let mut damage = PacketDamage::WHOLE;
         let root = self.collect_scene(
             (width, height, root_scale),
             purpose,
-            (overlay.as_deref(), &overlay_damage),
+            (overlay, &overlay_damage),
             (&mut damage, &mut cull),
+            &mut scenes,
         );
         self.damage_pool.give_damage(overlay_damage);
         let after_root_collect = Instant::now();
-        self.scene_recyclers[self.returned_scenes].clear();
         self.frame_sequence = self.frame_sequence.wrapping_add(1);
         let scene_update = self.scene.store().version();
         let draws = PacketDraws {
@@ -319,6 +316,7 @@ impl RendererFrontend {
             renderer_epoch,
             surface_epoch,
             root_scale,
+            scenes,
             root,
             overlay,
             transparent_background: self.transparent_background,
@@ -348,27 +346,25 @@ impl RendererFrontend {
         root_scale: f32,
         purpose: PacketFor,
         damage: &mut Damage,
-    ) -> Option<Box<LayerScene>> {
+        scenes: &mut FrameScenes,
+    ) -> Option<LayerIndex> {
         let window = purpose == PacketFor::Window;
         let records = window && self.overlay_target.records();
-        let recycler = &mut self.scene_recyclers[self.returned_scenes];
         let shown = &mut self.overlay_shown;
-        let mut overlay = self.dev_overlay.root_layer().map(|overlay| {
-            collect_overlay(overlay, (root_scale, records.then_some(shown)), recycler)
+        let overlay = self.dev_overlay.root_layer().map(|overlay| {
+            collect_overlay(overlay, (root_scale, records.then_some(shown)), scenes)
         });
         if window {
             self.overlay_target.end(
                 &self.dev_overlay,
-                overlay.as_deref(),
+                overlay.map(|overlay| scenes.view(overlay)),
+                recorded(&self.overlay_shown, records && overlay.is_some()),
                 damage,
                 &mut self.damage_pool,
             );
         } else {
             self.damage_pool
                 .give_damage(std::mem::replace(damage, Damage::Full));
-        }
-        if let Some(overlay) = overlay.as_mut().filter(|_| records) {
-            self.overlay_shown = std::mem::take(&mut overlay.shown);
         }
         overlay
     }
@@ -384,9 +380,10 @@ impl RendererFrontend {
         &mut self,
         (width, height, root_scale): (u32, u32, f32),
         purpose: PacketFor,
-        (overlay, overlay_damage): (Option<&LayerScene>, &Damage),
+        (overlay, overlay_damage): (Option<LayerIndex>, &Damage),
         (damage, cull): (&mut PacketDamage, &mut Option<Arc<OwnedRects>>),
-    ) -> Box<LayerScene> {
+        scenes: &mut FrameScenes,
+    ) -> LayerIndex {
         let window = purpose == PacketFor::Window;
         let viewport = (width, height);
         damage.since = self.since();
@@ -404,7 +401,8 @@ impl RendererFrontend {
         {
             Self::drop_cull(&mut self.damage_pool, cull);
         }
-        let overlay_backdrops = overlay.is_some_and(LayerScene::contains_backdrop);
+        let overlay_backdrops =
+            overlay.is_some_and(|overlay| scenes.view(overlay).contains_backdrop());
         // Whether the walk records how it draws each record: only the first
         // walk of a window frame whose target needs updated `Shown` entries
         // does. A still full-repaint retry keeps its `Shown` table intact.
@@ -417,32 +415,36 @@ impl RendererFrontend {
         // Whether a walk of the frame ran before this one.
         let mut again = false;
         let mut repaint = DamageRects::default();
+        // A culled walk may be taken again over what the first one wrote.
+        if cull.is_some() {
+            scenes.save();
+        }
         let root = loop {
-            let mut root = self.walk_root_layer(
+            let root = self.walk_root_layer(
                 (viewport, root_scale),
                 (window, records, allow_skip),
                 cull.as_deref(),
+                scenes,
             );
             if !window {
                 break root;
             }
             let store = self.scene.store();
+            let view = scenes.view(root);
             if !again {
                 self.target.end(
                     store,
-                    Some(&root),
+                    Some(view),
+                    recorded(&self.root_shown, records),
                     &mut damage.damage,
                     &mut self.damage_pool,
                 );
                 damage
                     .damage
                     .add(overlay_damage, viewport, &mut self.damage_pool);
-                if records {
-                    self.root_shown = std::mem::take(&mut root.shown);
-                }
-            } else if root.contains_backdrop() {
+            } else if view.contains_backdrop() {
                 self.target
-                    .end_again(&root, &mut damage.damage, &mut self.damage_pool);
+                    .end_again(view, &mut damage.damage, &mut self.damage_pool);
                 damage
                     .damage
                     .add(overlay_damage, viewport, &mut self.damage_pool);
@@ -450,7 +452,7 @@ impl RendererFrontend {
             let Some(region) = cull.as_mut() else {
                 break root;
             };
-            let repainted = !(overlay_backdrops || root.contains_backdrop())
+            let repainted = !(overlay_backdrops || view.contains_backdrop())
                 && self.window.repaint(
                     next,
                     damage,
@@ -462,7 +464,7 @@ impl RendererFrontend {
             if repainted && region.covers(&repaint) {
                 break root;
             }
-            self.scene_recyclers[self.returned_scenes].recycle(root);
+            scenes.restore();
             if repainted && !again {
                 Self::grow_cull(region, &repaint);
             } else {
@@ -472,8 +474,7 @@ impl RendererFrontend {
             records = false;
         };
         if cull.is_none() {
-            self.root_scene_capacity = root.scene.capacity_hint();
-            self.backdrops = window && (overlay_backdrops || root.contains_backdrop());
+            self.backdrops = window && (overlay_backdrops || scenes.view(root).contains_backdrop());
         }
         root
     }
@@ -483,10 +484,10 @@ impl RendererFrontend {
         (viewport, root_scale): ((u32, u32), f32),
         (window, records, allow_skip): (bool, bool, RetainedSkip),
         cull: Option<&OwnedRects>,
-    ) -> Box<LayerScene> {
+        scenes: &mut FrameScenes,
+    ) -> LayerIndex {
         let store = self.scene.store();
         let root_layer = store.root_layer().expect("the scene has a root");
-        let recycler = &mut self.scene_recyclers[self.returned_scenes];
         let shown = records.then_some(&mut self.root_shown);
         match cull {
             Some(region) => {
@@ -496,9 +497,8 @@ impl RendererFrontend {
                     (store.update(), shown),
                     (Some(&culled), None),
                     &mut self.layer_motion,
-                    self.root_scene_capacity,
                     root_scale,
-                    recycler,
+                    scenes,
                 )
             }
             None => {
@@ -515,9 +515,8 @@ impl RendererFrontend {
                     (store.update(), shown),
                     (None, retained),
                     &mut self.layer_motion,
-                    self.root_scene_capacity,
                     root_scale,
-                    recycler,
+                    scenes,
                 )
             }
         }
@@ -612,11 +611,11 @@ impl RendererFrontend {
         true
     }
 
-    // Gives back at rest the room the kept layer scenes took, and the
-    // overlays' records past what they hold.
+    // Gives back at rest the room the kept scenes took, and the overlays'
+    // records past what they hold.
     pub(crate) fn trim(&mut self) {
-        for recycler in &mut self.scene_recyclers {
-            recycler.trim();
+        for scenes in &mut self.spare_scenes {
+            scenes.trim();
         }
         self.dev_overlay.trim();
     }
@@ -756,17 +755,14 @@ impl RendererFrontend {
         }
     }
 
-    // Gives the scene of a packet nothing drew back to the recyclers. The
-    // next window packet changes against what the packet changed against.
+    // Takes back the scenes of a packet nothing drew. The next window
+    // packet changes against what the packet changed against.
     pub(crate) fn recycle(&mut self, packet: FramePacket) {
         self.window
             .went_back(packet.frame_id, packet.damage, &mut self.damage_pool);
         let recycled_culled = packet.culled.and_then(SharedRects::into_arc);
         self.apply_returns(RenderReturns {
-            scene: Some(FrameSceneStorage {
-                root: packet.root,
-                overlay: packet.overlay,
-            }),
+            scene: Some(packet.scenes),
             recycled_culled,
             ..RenderReturns::default()
         });
@@ -817,21 +813,18 @@ impl RendererFrontend {
         if returns.outcome == PresentOutcome::Cancelled(CancelReason::NeedsWhole) {
             self.uncull_next = true;
         }
-        if let Some(frame) = returns.scene {
-            self.root_scene_capacity = frame.root.scene.capacity_hint();
-            if self.returned_scenes == MAX_FRAMES_IN_FLIGHT {
-                self.scene_recyclers.rotate_left(1);
-                self.returned_scenes -= 1;
-            }
-            let recycler = &mut self.scene_recyclers[self.returned_scenes];
-            recycler.clear();
-            if let Some(overlay) = frame.overlay {
-                recycler.recycle(overlay);
-            }
-            recycler.recycle(frame.root);
-            self.returned_scenes += 1;
+        if let Some(mut scenes) = returns.scene
+            && self.spare_scenes.len() < MAX_FRAMES_IN_FLIGHT
+        {
+            scenes.clear();
+            self.spare_scenes.push(scenes);
         }
     }
+}
+
+// What a walk recorded into `list`: nothing when it did not record.
+fn recorded(list: &[ShownRecord], records: bool) -> &[ShownRecord] {
+    if records { list } else { &[] }
 }
 
 #[cfg(test)]

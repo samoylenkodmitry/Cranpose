@@ -5,26 +5,25 @@ use web_time::Instant;
 #[cfg(target_arch = "wasm32")]
 use super::frame_submit::SubmitScopeGuard;
 use super::{
-    FrameSubmit, GpuRenderer, ImageTextures, LayerScene, OutputMode, OutputStep, RendererPipelines,
+    FrameSubmit, GpuRenderer, ImageTextures, OutputMode, OutputStep, RendererPipelines,
     damage_plan::FrameDamagePlan, should_log_wgpu_render_stage, text_resources::TextResources,
 };
 use crate::{
     frame::{FrameExecutor, Repaint, StandInMark},
     frame_graph::{FrameCommandRecorder, TextureRegionCopy, WgpuFrameGraphExecutor},
-    frame_packet::{
-        CancelReason, FramePacket, FrameSceneStorage, PresentOutcome, RenderReturns, SceneMotion,
-    },
+    frame_packet::{CancelReason, FramePacket, PresentOutcome, RenderReturns, SceneMotion},
     glyph_run_arena::GlyphRunArena,
     gpu_stats::FrameStats,
     offscreen::OffscreenTarget,
     retained_pass::FrameScope,
+    scenes::SceneView,
 };
 
 // What a frame draws into its page: root and overlay scenes, whole or partial.
 #[derive(Clone, Copy)]
 struct FrameDraw<'a> {
-    root: &'a LayerScene,
-    overlay: Option<&'a LayerScene>,
+    root: SceneView<'a>,
+    overlay: Option<SceneView<'a>>,
     root_scale: f32,
     clear: wgpu::Color,
     repaint: &'a Repaint,
@@ -183,6 +182,7 @@ impl GpuRenderer {
             packet.scene_motion(self.drawn_scene_update.replace(packet.scene_update));
         let clear = packet.clear_color();
         let FramePacket {
+            scenes,
             root,
             overlay,
             root_scale,
@@ -192,8 +192,8 @@ impl GpuRenderer {
         returns.recycled_culled = culled.and_then(crate::frame::SharedRects::into_arc);
         let page = Rc::clone(target.root);
         let draw = FrameDraw {
-            root: &root,
-            overlay: overlay.as_deref(),
+            root: scenes.view(root),
+            overlay: overlay.map(|overlay| scenes.view(overlay)),
             root_scale,
             clear,
             repaint,
@@ -228,7 +228,7 @@ impl GpuRenderer {
                 self.drop_unsubmitted_frame(invalidate_retained);
             }
         }
-        returns.scene = Some(FrameSceneStorage { root, overlay });
+        returns.scene = Some(scenes);
         outcome
     }
 

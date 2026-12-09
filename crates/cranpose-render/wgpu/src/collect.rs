@@ -19,15 +19,15 @@ use smallvec::SmallVec;
 use crate::{
     pipeline::{layer_casts_shadow, push_layer_shadow},
     scene::{
-        BackdropLayer, ClipRounding, CompositorScene, ContentContext, LayerRoundedClip, RunDraw,
-        SceneCapacityHint, SnapAnchor, clip_holds,
+        BackdropLayer, ClipRounding, ContentContext, LayerRoundedClip, RunDraw, SnapAnchor,
+        clip_holds,
     },
+    scenes::{FrameScenes, LayerIndex, SceneBank, SceneView, SceneWriter},
     target_state::Cull,
 };
 
 mod backdrop_space;
 mod layer_motion;
-mod layer_scene_recycler;
 mod push_content;
 mod raster_scale;
 mod retained;
@@ -37,9 +37,8 @@ mod shown;
 mod space_children;
 use backdrop_space::{detach_flat_backdrop, wrap_backdrop_in_own_space};
 pub(crate) use layer_motion::LayerMotion;
-pub(crate) use layer_scene_recycler::LayerSceneRecycler;
 use push_content::{assign_shadow_anchor, push_content};
-pub(crate) use push_content::{assign_snap_anchor_since, scene_counts};
+pub(crate) use push_content::{assign_snap_anchor_since, snap_mark};
 use raster_scale::RasterScale;
 use retained::try_collect_retained;
 pub(crate) use retained::{RetainedCollect, RetainedSkip};
@@ -58,44 +57,6 @@ pub(crate) use shown::{ShownArea, ShownRecord};
 use space_children::collect_space_children;
 
 const AFFINE_TOLERANCE: f32 = 1e-4;
-
-/// One isolated layer's content in that layer's own coordinate space: the flat
-/// z-ordered ops, the isolated children composited at their z, and the
-/// backdrop effects that read what lies beneath them at their z.
-pub(crate) struct LayerScene {
-    pub(crate) scene: CompositorScene,
-    pub(crate) children: Vec<ChildLayer>,
-    has_backdrop: bool,
-    // How a window's walk drew each record it drew in place, when the scene
-    // is a window's root.
-    pub(crate) shown: Vec<ShownRecord>,
-}
-
-impl LayerScene {
-    pub(crate) fn new(scene: CompositorScene, children: Vec<ChildLayer>) -> Self {
-        let mut layer = Self {
-            scene,
-            children,
-            has_backdrop: false,
-            shown: Vec::new(),
-        };
-        layer.refresh_backdrop_summary();
-        layer
-    }
-
-    pub(crate) fn contains_backdrop(&self) -> bool {
-        self.has_backdrop
-    }
-
-    fn refresh_backdrop_summary(&mut self) {
-        self.has_backdrop = self
-            .scene
-            .backdrop_layers
-            .iter()
-            .any(|layer| layer.alpha != 0.0)
-            || self.children.iter().any(ChildLayer::reads_backdrop);
-    }
-}
 
 /// An isolated child composited into its parent at `z_index`: its content is
 /// rendered into its own texture, then drawn with `transform`, `alpha`,
@@ -119,7 +80,8 @@ pub(crate) struct ChildLayer {
     pub(crate) content_hash: u64,
     pub(crate) cache_policy: CachePolicy,
     pub(crate) in_place: bool,
-    pub(crate) content: Box<LayerScene>,
+    // The layer of the frame's scenes that holds the child's content.
+    pub(crate) content: LayerIndex,
     // For a mesh surface in a scene: its meshes, its owner first, in the
     // scene's 3D pass in place of a composite; empty for a flat layer.
     pub(crate) mesh: MeshChildren,
@@ -166,12 +128,6 @@ pub(crate) struct MeshChild {
     pub(crate) content: Rect,
     /// The seen space the surface lies in, by its number in the scene's.
     pub(crate) seen: usize,
-}
-
-impl ChildLayer {
-    pub(crate) fn reads_backdrop(&self) -> bool {
-        (self.backdrop.is_some() && self.backdrop_alpha != 0.0) || self.content.contains_backdrop()
-    }
 }
 
 /// Where a walk stands at a layer. It is copied for every layer the walk
@@ -272,11 +228,11 @@ pub(crate) fn in_place_content_scale(scale: f32, raster_scale: f32) -> Option<f3
 /// pass: its transform only scales evenly at its raster scale, turns and
 /// moves it, nothing else about it needs a surface, and its content draws
 /// the same under a transform.
-fn can_draw_in_place(
+fn can_draw_in_place<'a>(
     layer: LayerRef<'_>,
     transform: ProjectiveTransform,
     raster_scale: f32,
-    content: &LayerScene,
+    content: impl FnOnce() -> SceneView<'a>,
 ) -> bool {
     similarity_scale(transform)
         .and_then(|scale| in_place_content_scale(scale, raster_scale))
@@ -284,7 +240,7 @@ fn can_draw_in_place(
         && !layer.needs_surface()
         && layer.backdrop().is_none()
         && rounded_clip_for_layer(layer).is_none()
-        && content_draws_in_place(content)
+        && content_draws_in_place(content())
 }
 
 /// Whether every part of a layer's content draws the same straight into a
@@ -296,8 +252,7 @@ fn can_draw_in_place(
 /// off the pixel grid is no scissor; a text's own glyphs are cut to its clip
 /// before the turn), no rounding a clip cuts into (only a scissor cuts it),
 /// and children that draw in place unclipped.
-fn content_draws_in_place(content: &LayerScene) -> bool {
-    let scene = &content.scene;
+fn content_draws_in_place(content: SceneView<'_>) -> bool {
     let whole =
         |rect: Rect, clip: Option<Rect>| clip.is_none_or(|clip| clip.intersect(rect) == Some(rect));
     let run_draws_alike = |run: &RunDraw| {
@@ -306,20 +261,20 @@ fn content_draws_in_place(content: &LayerScene) -> bool {
                 .segment_records()
                 .all(|segment| segment.blend == BlendMode::SrcOver)
     };
-    scene.backdrop_layers.is_empty()
-        && scene.effect_layers.is_empty()
-        && scene.runs.iter().all(run_draws_alike)
-        && scene.shadow_draws.iter().all(|shadow| {
+    content.backdrop_layers().is_empty()
+        && content.effect_layers().is_empty()
+        && content.runs().iter().all(run_draws_alike)
+        && content.shadow_draws().iter().all(|shadow| {
             !shadow.requires_surface()
                 && shadow.texts.iter().all(|text| whole(text.rect, text.clip))
         })
-        && scene
-            .rrect_shadows
+        && content
+            .rrect_shadows()
             .iter()
             .all(|shadow| whole(shadow.shadow.bounds, shadow.clip))
-        && scene.images.is_empty()
+        && content.images().is_empty()
         && content
-            .children
+            .children()
             .iter()
             .all(|child| child.in_place && child.clip.is_none())
 }
@@ -402,18 +357,15 @@ fn rounding_within(layer_clip: Option<Rect>, context: &WalkContext<'_>) -> Optio
 
 pub(crate) fn collect_root(
     root: LayerRef<'_>,
-    (update, shown): (SceneUpdate, Option<&mut Vec<ShownRecord>>),
+    (update, mut shown): (SceneUpdate, Option<&mut Vec<ShownRecord>>),
     (cull, retained): (Option<&Cull<'_>>, Option<RetainedCollect<'_>>),
     motion: &mut LayerMotion,
-    capacity: SceneCapacityHint,
     root_scale: f32,
-    recycler: &mut LayerSceneRecycler,
-) -> Box<LayerScene> {
-    let mut out = recycler.take(capacity);
+    scenes: &mut FrameScenes,
+) -> LayerIndex {
     let shown_space = shown.is_some().then_some(ShownSpace::ROOT);
-    if let Some(shown) = shown {
-        shown.clear();
-        out.shown = std::mem::take(shown);
+    if let Some(shown) = shown.as_deref_mut() {
+        scenes.lend_shown(shown);
     }
     let settings = WalkSettings {
         raster_scale: RasterScale::Exact(root_scale),
@@ -438,29 +390,31 @@ pub(crate) fn collect_root(
         settings: &settings,
         cull,
     };
-    collect_child(root, motion, &context, &mut out, recycler);
-    out.scene.flush_loose();
-    out.refresh_backdrop_summary();
+    let mut out = scenes.open_root();
+    collect_child(root, motion, &context, &mut out);
+    let layer = out.close();
+    if let Some(shown) = shown {
+        scenes.return_shown(shown);
+    }
     match cull {
         Some(_) => motion.end_culled_frame(root.store()),
         None => motion.end_frame(),
     }
-    out
+    layer
 }
 
 pub(crate) fn collect_overlay(
     root: LayerRef<'_>,
     (root_scale, shown): (f32, Option<&mut Vec<ShownRecord>>),
-    recycler: &mut LayerSceneRecycler,
-) -> Box<LayerScene> {
+    scenes: &mut FrameScenes,
+) -> LayerIndex {
     collect_root(
         root,
         (root.store().update(), shown),
         (None, None),
         &mut LayerMotion::default(),
-        SceneCapacityHint::default(),
         root_scale,
-        recycler,
+        scenes,
     )
 }
 
@@ -469,7 +423,7 @@ fn push_backdrop_layer(
     layer: LayerRef<'_>,
     offset: Point,
     context: &WalkContext<'_>,
-    scene: &mut CompositorScene,
+    scene: &mut SceneWriter<'_>,
 ) {
     let Some(effect) = layer.backdrop() else {
         return;
@@ -537,16 +491,15 @@ fn content_key(layer: LayerRef<'_>, translated: bool, update: SceneUpdate) -> u6
 }
 
 // The content of the layer of `visit`, walked under `settings` from the
-// origin of a surface of its own, translated or not, into a scene of its
-// own, and whether it draws text or an image. The walk records how it draws
-// each record into `shown`, the list of its parent's walk.
+// origin of a surface of its own, translated or not, into a layer beneath
+// `parent`, and whether it draws text or an image. The walk records how it
+// draws each record into the list of its parent's walk.
 fn surface_content(
     visit: &Visit<'_>,
     motion: &mut LayerMotion,
     (settings, translated): (&WalkSettings<'_>, bool),
-    shown: &mut Vec<ShownRecord>,
-    recycler: &mut LayerSceneRecycler,
-) -> (Box<LayerScene>, bool) {
+    parent: &mut SceneWriter<'_>,
+) -> (LayerIndex, bool) {
     let context = WalkContext {
         offset: Point::default(),
         visual_clip: None,
@@ -556,28 +509,22 @@ fn surface_content(
         settings,
         cull: None,
     };
-    let mut content = recycler.take(SceneCapacityHint::default());
-    std::mem::swap(&mut content.shown, shown);
-    let has_pixel_sensitive_subtree = collect_into(visit, motion, &context, &mut content, recycler);
-    std::mem::swap(&mut content.shown, shown);
-    content.scene.flush_loose();
-    content.refresh_backdrop_summary();
-    (content, has_pixel_sensitive_subtree)
+    let mut content = parent.open_child();
+    let has_pixel_sensitive_subtree = collect_into(visit, motion, &context, &mut content);
+    (content.close(), has_pixel_sensitive_subtree)
 }
 
-// The child that draws `layer` through a surface of its own, and whether
-// its content draws text or an image. The walk of its content records how
-// it draws each record into `parent`'s list when `shown` places it.
-// Pushes `layer` onto the children of `parent` as an isolated child, built
-// where it stays. Returns whether its subtree draws a pixel-sensitive draw.
-fn push_isolated_child(
+// The child that draws `layer` through a surface of its own, its content a
+// layer beneath `parent`, and whether its subtree draws text or an image.
+// The walk of its content records how it draws each record into `parent`'s
+// list when `shown` places it.
+fn isolated_child(
     layer: LayerRef<'_>,
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
     (mesh, shown): (MeshChildren, Option<ShownSpace>),
-    parent: &mut LayerScene,
-    recycler: &mut LayerSceneRecycler,
-) -> bool {
+    parent: &mut SceneWriter<'_>,
+) -> (ChildLayer, bool) {
     let visit = Visit::of(layer);
     let graphics = visit.graphics;
     let local_layer = local_content_layer_for(graphics);
@@ -616,13 +563,8 @@ fn push_isolated_child(
         shown,
         retained: None,
     };
-    let (content, has_pixel_sensitive_subtree) = surface_content(
-        &visit,
-        motion,
-        (&content_settings, translated),
-        &mut parent.shown,
-        recycler,
-    );
+    let (content, has_pixel_sensitive_subtree) =
+        surface_content(&visit, motion, (&content_settings, translated), parent);
     let transform = layer
         .transform_to_parent()
         .then(ProjectiveTransform::translation(
@@ -641,16 +583,17 @@ fn push_isolated_child(
     } else {
         GraphicsLayer::composite_alpha_8bit(graphics.alpha)
     };
-    let cacheable = cache_policy.keeps_pixels() && !content.contains_backdrop();
+    let cacheable = cache_policy.keeps_pixels() && !parent.contains_backdrop(content);
     let surface_scale = if cacheable {
         retained_scale
     } else {
         nominal_scale
     };
     motion.record_scale(layer, surface_scale, content_hash);
-    let in_place = mesh.is_empty() && can_draw_in_place(layer, transform, surface_scale, &content);
-    parent.children.push(ChildLayer {
-        z_index: parent.scene.next_z(),
+    let in_place = mesh.is_empty()
+        && can_draw_in_place(layer, transform, surface_scale, || parent.view(content));
+    let child = ChildLayer {
+        z_index: parent.bank().next_z(),
         node_id: layer.node_id(),
         local_bounds: visit.bounds,
         transform,
@@ -668,16 +611,15 @@ fn push_isolated_child(
         in_place,
         content,
         mesh,
-    });
-    has_pixel_sensitive_subtree
+    };
+    (child, has_pixel_sensitive_subtree)
 }
 
 fn collect_into(
     visit: &Visit<'_>,
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
-    out: &mut LayerScene,
-    recycler: &mut LayerSceneRecycler,
+    out: &mut SceneWriter<'_>,
 ) -> bool {
     let layer = visit.layer;
     let local_layer = local_content_layer_for(visit.graphics);
@@ -728,7 +670,7 @@ fn collect_into(
         cull: context.cull,
     };
     if context.settings.in_space || visit.graphics.space.is_some() {
-        return collect_space_children(layer, motion, (&child_context, &content), out, recycler);
+        return collect_space_children(layer, motion, (&child_context, &content), out);
     }
     let content_offset = layer.content_offset();
     if context.settings.retained.is_some()
@@ -738,7 +680,6 @@ fn collect_into(
             (context, &child_context, &content, translated),
             motion,
             out,
-            recycler,
         )
     {
         return false;
@@ -747,12 +688,10 @@ fn collect_into(
         context.settings.wants_pixel_sensitive && layer.own_draw_facts().pixel_sensitive;
     for child in layer.items() {
         has_pixel_sensitive_subtree |= match child {
-            ItemRef::Layer(child_layer) => {
-                collect_child(child_layer, motion, &child_context, out, recycler)
-            }
+            ItemRef::Layer(child_layer) => collect_child(child_layer, motion, &child_context, out),
             ItemRef::Leaf(inline) => collect_inline(inline, content_offset, &child_context, out),
             ItemRef::Draw(_) | ItemRef::Text(_) | ItemRef::Run(_) | ItemRef::Shape(_) => {
-                push_content(out, child, &content);
+                push_content(out.bank(), child, &content);
                 false
             }
         };
@@ -764,8 +703,7 @@ fn collect_child(
     child: LayerRef<'_>,
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
-    out: &mut LayerScene,
-    recycler: &mut LayerSceneRecycler,
+    out: &mut SceneWriter<'_>,
 ) -> bool {
     let Some(cull) = culled(child, context.cull) else {
         return false;
@@ -783,14 +721,7 @@ fn collect_child(
         Placement::Direct(translation) => (translation, None),
         Placement::DirectRounded(translation, radius) => (translation, Some(radius)),
         Placement::Isolated => {
-            return collect_isolated_child(
-                child,
-                motion,
-                context,
-                MeshChildren::new(),
-                out,
-                recycler,
-            );
+            return collect_isolated_child(child, motion, context, MeshChildren::new(), out);
         }
     };
     let child_offset = Point::new(
@@ -808,14 +739,14 @@ fn collect_child(
             .then(|| rigid_snap_anchor(child_bounds, &local_content_layer_for(visit.graphics)))
             .flatten()
     });
-    let shadows_from = out.scene.rrect_shadows.len();
+    let shadows_from = out.bank().shadow_mark();
     if layer_casts_shadow(visit.graphics) {
         push_direct_layer_shadow(
             child,
             (child_offset, child_bounds),
             child_anchor,
             context,
-            &mut out.scene,
+            out.bank(),
         );
     }
     record_drawn(child, context, Drawn::InPlace(shadows_from), out);
@@ -841,9 +772,9 @@ fn collect_child(
         ..*context
     };
     if visit.graphics.backdrop_effect.is_some() {
-        push_backdrop_layer(child, child_offset, &child_context, &mut out.scene);
+        push_backdrop_layer(child, child_offset, &child_context, out);
     }
-    collect_into(&visit, motion, &child_context, out, recycler)
+    collect_into(&visit, motion, &child_context, out)
 }
 
 // Collects `inline`, a node drawn in its parent's layer, under `context`,
@@ -855,7 +786,7 @@ fn collect_inline(
     inline: LayerRef<'_>,
     parent_content_offset: Point,
     context: &WalkContext<'_>,
-    out: &mut LayerScene,
+    out: &mut SceneWriter<'_>,
 ) -> bool {
     // A leaf holds no records, so the cull beneath it goes unused.
     if culled(inline, context.cull).is_none() {
@@ -896,8 +827,9 @@ fn collect_inline(
         anchor,
         motion_context_animated: inline.motion_context_animated() || translated,
     };
+    let bank = out.bank();
     for node in inline.items() {
-        push_content(out, node, &content);
+        push_content(bank, node, &content);
     }
     context.settings.wants_pixel_sensitive && inline.own_draw_facts().pixel_sensitive
 }
@@ -908,7 +840,7 @@ fn push_direct_layer_shadow(
     (child_offset, child_bounds): (Point, Rect),
     child_anchor: Option<SnapAnchor>,
     context: &WalkContext<'_>,
-    scene: &mut CompositorScene,
+    scene: &mut SceneBank,
 ) {
     let shadow_clip = resolve_clip(
         context.visual_clip,
@@ -916,7 +848,7 @@ fn push_direct_layer_shadow(
             .shadow_clip()
             .map(|clip| clip.translate(child_offset.x, child_offset.y)),
     );
-    let shadows_before = scene.rrect_shadows.len();
+    let shadows_before = scene.shadow_mark();
     push_layer_shadow(
         scene,
         child.graphics_layer(),
@@ -934,8 +866,7 @@ fn collect_isolated_child(
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
     mesh: MeshChildren,
-    out: &mut LayerScene,
-    recycler: &mut LayerSceneRecycler,
+    out: &mut SceneWriter<'_>,
 ) -> bool {
     let transform = child
         .transform_to_parent()
@@ -956,9 +887,9 @@ fn collect_isolated_child(
             .shadow_clip()
             .map(|clip| transform.bounds_for_rect(clip)),
     );
-    let shadows_before = out.scene.rrect_shadows.len();
+    let shadows_before = out.bank().shadow_mark();
     push_layer_shadow(
-        &mut out.scene,
+        out.bank(),
         child.graphics_layer(),
         child.local_bounds(),
         child_bounds,
@@ -966,13 +897,13 @@ fn collect_isolated_child(
         context.settings.light,
     );
     let shown = surface_space(child, transform, context);
-    let has_pixel_sensitive_subtree =
-        push_isolated_child(child, motion, context, (mesh, shown), out, recycler);
-    let isolated = out.children.last_mut().expect("the child just pushed");
-    wrap_backdrop_in_own_space(isolated, recycler);
-    assign_shadow_anchor(&mut out.scene, shadows_before, isolated.snap_anchor);
-    detach_flat_backdrop(isolated, &mut out.scene);
-    out.scene.next_z += 1;
+    let (mut isolated, has_pixel_sensitive_subtree) =
+        isolated_child(child, motion, context, (mesh, shown), out);
+    wrap_backdrop_in_own_space(&mut isolated, out);
+    assign_shadow_anchor(out.bank(), shadows_before, isolated.snap_anchor);
+    detach_flat_backdrop(&mut isolated, out);
+    out.push_child(isolated);
+    out.bank().advance_z();
     // A surface whose content's walk recorded how it drew each record draws
     // as in place does: a change beneath it changes what it changes there.
     let drawn = match shown {

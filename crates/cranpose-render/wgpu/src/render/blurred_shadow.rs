@@ -24,7 +24,7 @@ use crate::{
     frame_graph::FrameCommandRecorder,
     geometry::{DevicePixelBounds, translation_stable_anchored_device_pixel_bounds},
     offscreen::OffscreenTarget,
-    scene::{RunDraw, ShadowDraw},
+    scene::{RunDraw, ShadowDraw, TextDraw},
 };
 
 #[expect(
@@ -240,18 +240,19 @@ impl GpuRenderer {
             width,
             height,
         };
-        let scene = shadow_scene(
-            shadow.shapes.as_ref(),
-            &shadow.texts,
-            blur_reach(shadow.blur_radius, root_scale),
-        );
-        let segment = PassSegment::plain(&scene, offset, root_scale);
-        let drew = self.encode_pass(
+        let drew = self.encode_shadow_scene(
             frame.recorder,
             target,
-            (std::slice::from_ref(&segment), SegmentLayout::Stacked),
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-            "Shadow Source Pass",
+            (
+                shadow.shapes.as_ref(),
+                &shadow.texts,
+                blur_reach(shadow.blur_radius, root_scale),
+            ),
+            (offset, root_scale),
+            (
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                "Shadow Source Pass",
+            ),
         );
         match drew {
             Ok(true) => {}
@@ -270,20 +271,44 @@ impl GpuRenderer {
         if pixel_radius > 0.0 {
             self.blur_shadow_surface(frame, &source, &result, pixel_radius);
         }
-        if let Some(cutout_run) = &shadow.post_blur_cutouts {
-            let cutouts = shadow_scene(Some(cutout_run), &[], 0.0);
-            let segment = PassSegment::plain(&cutouts, offset, root_scale);
-            if let Err(error) = self.encode_pass(
+        if let Some(cutout_run) = &shadow.post_blur_cutouts
+            && let Err(error) = self.encode_shadow_scene(
                 frame.recorder,
                 target,
-                (std::slice::from_ref(&segment), SegmentLayout::Stacked),
-                wgpu::LoadOp::Load,
-                "Shadow Cutout Pass",
-            ) {
-                log::error!("shadow cutout pass failed: {error}");
-            }
+                (Some(cutout_run), &[], 0.0),
+                (offset, root_scale),
+                (wgpu::LoadOp::Load, "Shadow Cutout Pass"),
+            )
+        {
+            log::error!("shadow cutout pass failed: {error}");
         }
         Some(result)
+    }
+
+    // Draws `shapes` and `texts`, their clips grown by the margin, into
+    // `target` at `offset`, through the scene the shadow surfaces keep,
+    // which holds none of them after.
+    fn encode_shadow_scene<C: FrameCommandRecorder>(
+        &mut self,
+        recorder: &mut C,
+        target: PassTarget<'_>,
+        (shapes, texts, input_margin): (Option<&RunDraw>, &[TextDraw], f32),
+        (offset, root_scale): ([f32; 2], f32),
+        (load_op, label): (wgpu::LoadOp<wgpu::Color>, &'static str),
+    ) -> Result<bool, String> {
+        let mut scenes = std::mem::take(&mut self.shadow_surfaces.scenes);
+        let layer = shadow_scene(&mut scenes, shapes, texts, input_margin);
+        let segment = PassSegment::plain(scenes.view(layer), offset, root_scale);
+        let drew = self.encode_pass(
+            recorder,
+            target,
+            (std::slice::from_ref(&segment), SegmentLayout::Stacked),
+            load_op,
+            label,
+        );
+        scenes.clear();
+        self.shadow_surfaces.scenes = scenes;
+        drew
     }
 
     // Blurs `source` into `result`. A result the size of the source that

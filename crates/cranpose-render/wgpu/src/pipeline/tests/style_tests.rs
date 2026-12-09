@@ -4,6 +4,7 @@ use cranpose_ui::Brush;
 use cranpose_ui_graphics::{Color, TransformOrigin};
 
 use super::*;
+use crate::scenes::FrameScenes;
 
 #[test]
 fn apply_layer_to_rect_rotates_around_center() {
@@ -92,7 +93,8 @@ fn apply_draw_commands_scales_round_rect_radii_with_uniform_axis_scale() {
         alpha: 0.5,
         ..Default::default()
     };
-    let mut scene = CompositorScene::new();
+    let mut scenes = FrameScenes::default();
+    let mut scene = scenes.open_root();
     let bounds = Rect {
         x: 0.0,
         y: 0.0,
@@ -109,11 +111,11 @@ fn apply_draw_commands_scales_round_rect_radii_with_uniform_axis_scale() {
         },
         &layer,
         None,
-        &mut scene,
+        scene.bank(),
     );
 
-    scene.flush_loose();
-    let run = &scene.runs[0];
+    scene.bank().flush_loose();
+    let run = &scene.runs()[0];
     let record = run.tables().shapes.get(0).unwrap();
     assert_eq!(record.radii, [10.0; 4], "the record keeps the app's radii");
     assert_eq!(

@@ -1,0 +1,154 @@
+// The shadows a scene draws: the shadow a layer's elevation casts, and
+// the shadows its records draw.
+
+use std::sync::Arc;
+
+use cranpose_render_common::{
+    layer_shadow::{ShadowLight, layer_shadow_geometry},
+    layer_transform::{apply_layer_to_rect, layer_uniform_scale},
+};
+use cranpose_ui_graphics::{
+    BlendMode, DrawPrimitive, GraphicsLayer, LayerShape, Point, Recorded, Rect, RoundedCornerShape,
+    ShadowPrimitive, ShapeRecorder,
+};
+
+use super::{loose_shape, style::scale_corner_radii};
+use crate::{
+    scene::{Placement, RRectShadowDraw, RunDraw, ShadowDraw, SnapAnchor},
+    scenes::SceneBank,
+};
+
+pub(crate) fn layer_casts_shadow(layer: &GraphicsLayer) -> bool {
+    layer.shadow_elevation > 0.0
+}
+
+pub(crate) fn push_layer_shadow(
+    scene: &mut SceneBank,
+    layer: &GraphicsLayer,
+    layer_bounds: Rect,
+    transformed_bounds: Rect,
+    clip: Option<Rect>,
+    light: ShadowLight,
+) {
+    if !layer_casts_shadow(layer) {
+        return;
+    }
+    let caster = match layer.shape {
+        LayerShape::Rectangle => None,
+        LayerShape::Rounded(shape) => {
+            let scale = layer_uniform_scale(layer).max(0.1);
+            let resolved = shape.resolve(layer_bounds.width, layer_bounds.height);
+            Some(RoundedCornerShape::with_radii(scale_corner_radii(
+                resolved, scale,
+            )))
+        }
+    };
+    for (shadow, color) in layer_shadow_geometry(layer, transformed_bounds, caster, light).passes()
+    {
+        scene.push_rrect_shadow(RRectShadowDraw {
+            shadow,
+            color,
+            clip,
+            snap_anchor: None,
+        });
+    }
+}
+
+pub(super) fn record_shadow_caster(
+    recorder: &mut Arc<ShapeRecorder>,
+    primitive: &DrawPrimitive,
+    layer: &GraphicsLayer,
+    blend_mode: BlendMode,
+) -> bool {
+    let Some(shape) = loose_shape(primitive, layer) else {
+        return false;
+    };
+    let recorder = Arc::make_mut(recorder);
+    let recorded = if blend_mode == BlendMode::SrcOver {
+        recorder.push_primitive(shape)
+    } else {
+        recorder.push_shape_primitive(shape, blend_mode)
+    };
+    matches!(recorded, Recorded::Shape(_))
+}
+
+pub(super) fn push_shadow_primitive(
+    shadow_prim: &ShadowPrimitive,
+    layer_bounds: Rect,
+    layer: &GraphicsLayer,
+    clip: Option<Rect>,
+    snap_anchor: Option<SnapAnchor>,
+    scene: &mut SceneBank,
+) {
+    let placement = Placement::at(
+        Point::new(layer_bounds.x, layer_bounds.y),
+        snap_anchor,
+        None,
+    );
+    match shadow_prim {
+        ShadowPrimitive::Drop {
+            shape,
+            cutout,
+            blur_radius,
+            blend_mode,
+        } => {
+            let mut shapes = scene.take_shadow_recorder();
+            if !record_shadow_caster(&mut shapes, shape, layer, *blend_mode) {
+                return;
+            }
+            let cutouts = if let Some(cutout) = cutout {
+                let mut recorder = scene.take_shadow_recorder();
+                if !record_shadow_caster(&mut recorder, cutout, layer, BlendMode::DstOut) {
+                    return;
+                }
+                RunDraw::whole(recorder, placement.clone())
+            } else {
+                None
+            };
+            scene.push_shadow_draw(ShadowDraw {
+                shapes: RunDraw::whole(shapes, placement),
+                post_blur_cutouts: cutouts,
+                texts: vec![],
+                blur_radius: *blur_radius,
+                clip,
+                rounded_clip: None,
+                z_index: 0,
+            });
+        }
+        ShadowPrimitive::Inner {
+            fill,
+            cutout,
+            blur_radius,
+            blend_mode,
+            clip_rect,
+        } => {
+            let abs_clip = Rect {
+                x: clip_rect.x + layer_bounds.x,
+                y: clip_rect.y + layer_bounds.y,
+                width: clip_rect.width,
+                height: clip_rect.height,
+            };
+            let transformed_clip = apply_layer_to_rect(abs_clip, layer_bounds, layer);
+            let Some(shadow_clip) = clip.map_or(Some(transformed_clip), |parent_clip| {
+                parent_clip.intersect(transformed_clip)
+            }) else {
+                return;
+            };
+            let mut shapes = scene.take_shadow_recorder();
+            if !record_shadow_caster(&mut shapes, fill, layer, *blend_mode)
+                || !record_shadow_caster(&mut shapes, cutout, layer, BlendMode::DstOut)
+            {
+                return;
+            }
+            scene.push_shadow_draw(ShadowDraw {
+                shapes: RunDraw::whole(shapes, placement),
+                post_blur_cutouts: None,
+                texts: vec![],
+                blur_radius: *blur_radius,
+                clip: Some(shadow_clip),
+                rounded_clip: None,
+                z_index: 0,
+            });
+        }
+    }
+}

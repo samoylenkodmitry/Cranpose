@@ -3,13 +3,11 @@ use std::sync::Arc;
 use cranpose_render_common::scene_store::SceneVersion;
 
 use crate::{
-    collect::{ChildLayer, LayerScene},
+    collect::ChildLayer,
     fill_budget::FreshFillLimit,
     frame::{Damage, OwnedRects, PacketDamage, SharedRects},
-    scene::{
-        BackdropLayer, CompositorScene, DrawOp, EffectLayer, ImageDraw, RunDraw, ShadowDraw,
-        TextDraw,
-    },
+    scene::{BackdropLayer, DrawOp, EffectLayer, ImageDraw, RunDraw, ShadowDraw, TextDraw},
+    scenes::{FrameScenes, LayerIndex, SceneView},
     target_state::{DrawnKind, TargetDrawn},
 };
 
@@ -68,8 +66,10 @@ pub(crate) struct FramePacket {
     pub(crate) renderer_epoch: u64,
     pub(crate) surface_epoch: u64,
     pub(crate) root_scale: f32,
-    pub(crate) root: Box<LayerScene>,
-    pub(crate) overlay: Option<Box<LayerScene>>,
+    // The scenes the frame draws: the root's layers and the overlays'.
+    pub(crate) scenes: FrameScenes,
+    pub(crate) root: LayerIndex,
+    pub(crate) overlay: Option<LayerIndex>,
     pub(crate) transparent_background: bool,
     // The generation of the debug toggles at the build. The present side
     // compares frames by the value the producer culled by, so a toggle
@@ -113,32 +113,37 @@ impl FramePacket {
         }
     }
 
+    // The root's scene.
+    pub(crate) fn root(&self) -> SceneView<'_> {
+        self.scenes.view(self.root)
+    }
+
+    // The overlays' scene, when an overlay shows.
+    pub(crate) fn overlay(&self) -> Option<SceneView<'_>> {
+        self.overlay.map(|overlay| self.scenes.view(overlay))
+    }
+
     // Whether a backdrop of the packet reads the page beneath it.
     pub(crate) fn reads_page(&self) -> bool {
-        self.root.contains_backdrop()
-            || self
-                .overlay
-                .as_ref()
-                .is_some_and(|overlay| overlay.contains_backdrop())
+        self.root().contains_backdrop() || self.overlay().is_some_and(SceneView::contains_backdrop)
     }
 
     // Whether any layer, overlay, or shadow draw in the packet renders text.
     pub(crate) fn contains_text(&self) -> bool {
-        layer_contains_text(&self.root) || self.overlay.as_deref().is_some_and(layer_contains_text)
+        layer_contains_text(self.root()) || self.overlay().is_some_and(layer_contains_text)
     }
 }
 
-fn layer_contains_text(layer: &LayerScene) -> bool {
-    !layer.scene.texts.is_empty()
+fn layer_contains_text(layer: SceneView<'_>) -> bool {
+    !layer.texts().is_empty()
         || layer
-            .scene
-            .shadow_draws
+            .shadow_draws()
             .iter()
             .any(|shadow| !shadow.texts.is_empty())
         || layer
-            .children
+            .children()
             .iter()
-            .any(|child| layer_contains_text(&child.content))
+            .any(|child| layer_contains_text(layer.content(child)))
 }
 
 // How a frame's scene moved since the frame before, which on WebGL decides
@@ -152,11 +157,6 @@ pub(crate) enum SceneMotion {
     Moving,
     // A pointer is held on the app's controls.
     Held,
-}
-
-pub(crate) struct FrameSceneStorage {
-    pub(crate) root: Box<LayerScene>,
-    pub(crate) overlay: Option<Box<LayerScene>>,
 }
 
 /// Present-stage timestamps for one consumed packet, in nanoseconds on the
@@ -197,10 +197,7 @@ impl RenderReturns {
                 stand_ins: Damage::NONE,
                 landings: None,
             }),
-            scene: Some(FrameSceneStorage {
-                root: packet.root,
-                overlay: packet.overlay,
-            }),
+            scene: Some(packet.scenes),
             frame_id: packet.frame_id,
             recycled_damage,
             recycled_culled,
@@ -223,7 +220,7 @@ pub(crate) struct HeldWindow {
 
 #[derive(Default)]
 pub(crate) struct RenderReturns {
-    pub(crate) scene: Option<FrameSceneStorage>,
+    pub(crate) scene: Option<FrameScenes>,
     pub(crate) frame_id: u64,
     pub(crate) outcome: PresentOutcome,
     // How the frame went into a target that keeps its frames; `None` for a
@@ -248,10 +245,8 @@ pub(crate) struct RenderReturns {
 const _: () = {
     const fn assert_send<T: Send>() {}
     assert_send::<FramePacket>();
-    assert_send::<FrameSceneStorage>();
-    assert_send::<LayerScene>();
+    assert_send::<FrameScenes>();
     assert_send::<ChildLayer>();
-    assert_send::<CompositorScene>();
     assert_send::<RunDraw>();
     assert_send::<ImageDraw>();
     assert_send::<TextDraw>();

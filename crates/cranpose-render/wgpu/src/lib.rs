@@ -86,6 +86,7 @@ mod run_store;
 mod scene;
 mod scene_depth;
 mod scene_pass;
+mod scenes;
 mod scissor;
 mod shader_cache;
 mod shaders;

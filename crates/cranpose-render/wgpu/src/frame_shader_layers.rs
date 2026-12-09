@@ -23,6 +23,7 @@ use crate::{
     offscreen::OffscreenTarget,
     pending_pipelines::RetainedPixels,
     render::transparent_sources::TransparentInput,
+    scenes::SceneView,
 };
 
 #[expect(clippy::multiple_inherent_impl, reason = "shader layers in their file")]
@@ -97,7 +98,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // scale and composites it through its transform with linear filtering.
     pub(super) fn shader_only_child(
         &mut self,
-        child: &ChildLayer,
+        (layer, child): (SceneView<'_>, &ChildLayer),
         z: usize,
         scale: f32,
         frame: &ChildFrame,
@@ -107,10 +108,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let RenderEffect::Shader { shader } = effect else {
             return None;
         };
-        if !draws_nothing(&child.content) || !self.shader_tail_composites(child, shader) {
+        if !draws_nothing(layer.content(child)) || !self.shader_tail_composites(child, shader) {
             return None;
         }
-        let place = shader_only_place(child, effect, shader, z, scale, frame, visible)?;
+        let place = shader_only_place((layer, child), effect, shader, z, scale, frame, visible)?;
         let (layer_pixel_rect, rounded_mask) = (place.layer_pixel_rect, place.rounded_mask);
         if child.cache_policy == CachePolicy::Offscreen
             && let Some(kept) = self.kept_shader_output(child, effect, shader, &place)
@@ -346,7 +347,7 @@ pub(super) fn kept_shader_key(effect: &RenderEffect, place: &ShaderPlace) -> Lay
 }
 
 pub(super) fn shader_only_place(
-    child: &ChildLayer,
+    (layer, child): (SceneView<'_>, &ChildLayer),
     effect: &RenderEffect,
     shader: &RuntimeShader,
     z: usize,
@@ -365,7 +366,7 @@ pub(super) fn shader_only_place(
         let rect = expand_rect(child.local_bounds, padding);
         (rect.width > 0.0 && rect.height > 0.0).then_some(rect)?
     } else {
-        child_surface_rect(child, scale)?
+        child_surface_rect((layer, child), scale)?
     };
     let surface_rect = DeviceRect::from_logical(surface_logical, scale).snap_out();
     let (width, height) = surface_rect.pixel_size();
@@ -430,6 +431,8 @@ pub(super) fn composite_kept_shader(
                 grid_dest: None,
                 region,
                 pixels: RetainedPixels::Final,
+                // A shader draws the layer.
+                flat: false,
             };
             projected_child_composite(
                 child,

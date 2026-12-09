@@ -11,13 +11,11 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::{Point, Rect};
 
-use super::{
-    LayerMotion, LayerScene, LayerSceneRecycler, WalkContext, WalkSettings, collect_child,
-    collect_inline, push_content,
-};
+use super::{LayerMotion, WalkContext, WalkSettings, collect_child, collect_inline, push_content};
 use crate::{
     retained_pass::{RetainedCatalog, RetainedChunkRef, RetainedKeyBuilder, RetainedSpan},
     scene::ContentContext,
+    scenes::SceneWriter,
     target_state::{TargetSetting, TargetState},
 };
 
@@ -67,8 +65,7 @@ pub(super) fn try_collect_retained(
         bool,
     ),
     motion: &mut LayerMotion,
-    out: &mut LayerScene,
-    recycler: &mut LayerSceneRecycler,
+    out: &mut SceneWriter<'_>,
 ) -> bool {
     let Some(retained) = context.settings.retained else {
         return false;
@@ -90,7 +87,6 @@ pub(super) fn try_collect_retained(
         (child_context, content, retained),
         motion,
         out,
-        recycler,
     );
     true
 }
@@ -193,19 +189,11 @@ fn collect_range(
     content_offset: Point,
     (context, content): (&WalkContext<'_>, &ContentContext<'_>),
     motion: &mut LayerMotion,
-    out: &mut LayerScene,
-    recycler: &mut LayerSceneRecycler,
+    out: &mut SceneWriter<'_>,
 ) {
     for pos in range {
         if let Some(member) = layer.item(pos) {
-            collect_one(
-                member,
-                content_offset,
-                (context, content),
-                motion,
-                out,
-                recycler,
-            );
+            collect_one(member, content_offset, (context, content), motion, out);
         }
     }
 }
@@ -216,10 +204,10 @@ fn emit_retained_span(
     content_offset: Point,
     (key, first_record): (crate::retained_pass::RetainedChunkKey, RecordRef),
     (child_context, content): (&WalkContext<'_>, &ContentContext<'_>),
-    (motion, out, recycler): (&mut LayerMotion, &mut LayerScene, &mut LayerSceneRecycler),
+    (motion, out): (&mut LayerMotion, &mut SceneWriter<'_>),
 ) {
-    out.scene.flush_loose();
-    let op_start = out.scene.draw_ops.len();
+    out.bank().flush_loose();
+    let op_start = out.draw_ops().len();
     let before = NonFlatCounts::of(out);
     let span_settings = WalkSettings {
         retained: None,
@@ -236,12 +224,11 @@ fn emit_retained_span(
         (&span_context, content),
         motion,
         out,
-        recycler,
     );
-    out.scene.flush_loose();
-    let op_end = out.scene.draw_ops.len();
+    out.bank().flush_loose();
+    let op_end = out.draw_ops().len();
     if op_end > op_start && before == NonFlatCounts::of(out) {
-        out.scene.retained_spans.push(RetainedSpan {
+        out.push_retained_span(RetainedSpan {
             key,
             op_start,
             op_end,
@@ -260,8 +247,7 @@ fn collect_retained_items(
         RetainedCollect<'_>,
     ),
     motion: &mut LayerMotion,
-    out: &mut LayerScene,
-    recycler: &mut LayerSceneRecycler,
+    out: &mut SceneWriter<'_>,
 ) {
     let total = layer.item_count();
     let layer_mutated = layer.was_mutated();
@@ -292,14 +278,7 @@ fn collect_retained_items(
                 }
                 _ => child_context,
             };
-            collect_one(
-                item,
-                content_offset,
-                (item_context, content),
-                motion,
-                out,
-                recycler,
-            );
+            collect_one(item, content_offset, (item_context, content), motion, out);
             index += 1;
             continue;
         };
@@ -318,7 +297,6 @@ fn collect_retained_items(
                 (&plain_context, content),
                 motion,
                 out,
-                recycler,
             );
             index = group.end;
             continue;
@@ -330,7 +308,7 @@ fn collect_retained_items(
             child_context,
             retained,
         ) {
-            out.scene.push_retained_chunk(RetainedChunkRef {
+            out.bank().push_retained_chunk(RetainedChunkRef {
                 key,
                 bounds: group.bounds,
                 has_occluders,
@@ -345,7 +323,7 @@ fn collect_retained_items(
             content_offset,
             (key, group.first_record),
             (child_context, content),
-            (motion, out, recycler),
+            (motion, out),
         );
         index = group.end;
     }
@@ -362,14 +340,14 @@ struct NonFlatCounts {
 }
 
 impl NonFlatCounts {
-    fn of(out: &LayerScene) -> Self {
+    fn of(out: &mut SceneWriter<'_>) -> Self {
         Self {
-            children: out.children.len(),
-            images: out.scene.images.len(),
-            shadows: out.scene.shadow_draws.len(),
-            rrect_shadows: out.scene.rrect_shadows.len(),
-            effects: out.scene.effect_layers.len(),
-            backdrops: out.scene.backdrop_layers.len(),
+            children: out.children().len(),
+            images: out.images().len(),
+            shadows: out.shadow_draws().len(),
+            rrect_shadows: out.rrect_shadows().len(),
+            effects: out.effect_layers().len(),
+            backdrops: out.backdrop_layers().len(),
         }
     }
 }
@@ -379,18 +357,17 @@ fn collect_one(
     content_offset: Point,
     (child_context, content): (&WalkContext<'_>, &ContentContext<'_>),
     motion: &mut LayerMotion,
-    out: &mut LayerScene,
-    recycler: &mut LayerSceneRecycler,
+    out: &mut SceneWriter<'_>,
 ) {
     match item {
         ItemRef::Layer(child_layer) => {
-            collect_child(child_layer, motion, child_context, out, recycler);
+            collect_child(child_layer, motion, child_context, out);
         }
         ItemRef::Leaf(inline) => {
             collect_inline(inline, content_offset, child_context, out);
         }
         ItemRef::Draw(_) | ItemRef::Text(_) | ItemRef::Run(_) | ItemRef::Shape(_) => {
-            push_content(out, item, content);
+            push_content(out.bank(), item, content);
         }
     }
 }

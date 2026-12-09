@@ -9,27 +9,43 @@ use super::{
     rounded_clip_corners::RoundedClipCorners,
     *,
 };
+use crate::scenes::{FrameScenes, LayerIndex, SceneView};
+
+// The scenes a frame collects of a root, and the root's layer among them.
+struct Collected {
+    scenes: FrameScenes,
+    root: LayerIndex,
+}
+
+impl Collected {
+    fn root(&self) -> SceneView<'_> {
+        self.scenes.view(self.root)
+    }
+
+    // The root's last child.
+    fn child(&self) -> &ChildLayer {
+        self.root()
+            .children()
+            .last()
+            .expect("a turned layer isolates")
+    }
+}
 
 // Collects `root` written into a store of its own, as a frame collects its
 // scene's root.
-fn collect_layer(
-    root: &LayerNode,
-    motion: &mut LayerMotion,
-    capacity: SceneCapacityHint,
-    root_scale: f32,
-    recycler: &mut LayerSceneRecycler,
-) -> Box<LayerScene> {
+fn collect_layer(root: &LayerNode, motion: &mut LayerMotion, root_scale: f32) -> Collected {
     let store = SceneStore::from_layer(root);
     let layer = store.root_layer().expect("the store holds the layer");
-    collect_root(
+    let mut scenes = FrameScenes::default();
+    let root = collect_root(
         layer,
         (store.update(), None),
         (None, None),
         motion,
-        capacity,
         root_scale,
-        recycler,
-    )
+        &mut scenes,
+    );
+    Collected { scenes, root }
 }
 
 fn placement_of(layer: &LayerNode, raster_scale: RasterScale) -> Placement {
@@ -175,16 +191,10 @@ fn deferred_draws_keep_their_order_after_interleaved_children() {
         ),
     ];
     for (children, expected) in cases {
-        let collected = collect_layer(
-            &layer(children),
-            &mut LayerMotion::default(),
-            SceneCapacityHint::default(),
-            1.0,
-            &mut LayerSceneRecycler::default(),
-        );
+        let collected = collect_layer(&layer(children), &mut LayerMotion::default(), 1.0);
         let positions: Vec<_> = collected
-            .scene
-            .runs
+            .root()
+            .runs()
             .iter()
             .map(|run| run.bounds.x)
             .collect();
@@ -275,8 +285,9 @@ fn isolated_layers_snap_their_own_text_and_translating_text_descendants() {
                 ..Default::default()
             };
             let store = SceneStore::from_layer(&layer);
-            let mut parent = LayerScene::new(CompositorScene::new(), Vec::new());
-            push_isolated_child(
+            let mut scenes = FrameScenes::default();
+            let mut parent = scenes.open_root();
+            let (child, _) = isolated_child(
                 store.root_layer().expect("the store holds the layer"),
                 &mut LayerMotion::default(),
                 &WalkContext {
@@ -290,9 +301,8 @@ fn isolated_layers_snap_their_own_text_and_translating_text_descendants() {
                 },
                 (MeshChildren::new(), None),
                 &mut parent,
-                &mut LayerSceneRecycler::default(),
             );
-            assert_eq!(parent.children[0].snap_anchor.is_some(), expected);
+            assert_eq!(child.snap_anchor.is_some(), expected);
         }
     });
 }
@@ -536,26 +546,20 @@ fn shapes_of_a_rounded_layer_drawn_in_place_take_its_radius_and_nothing_else_doe
     parent
         .children
         .push(shapes_run(vec![white_rect(rect(0.0, 200.0, 50.0, 50.0))]));
-    let scene = collect_layer(
-        &parent,
-        &mut LayerMotion::default(),
-        SceneCapacityHint::default(),
-        1.0,
-        &mut LayerSceneRecycler::default(),
-    );
+    let scene = collect_layer(&parent, &mut LayerMotion::default(), 1.0);
+    let scene = scene.root();
     assert!(
-        scene.children.is_empty(),
+        scene.children().is_empty(),
         "the rounded layer composites nothing"
     );
     let radii: Vec<Option<f32>> = scene
-        .scene
-        .runs
+        .runs()
         .iter()
         .map(|run| run.placement.rounding.map(|rounding| rounding.radius))
         .collect();
     assert_eq!(radii, vec![Some(20.0), None]);
     assert_eq!(
-        scene.scene.runs[0].placement.clip,
+        scene.runs()[0].placement.clip,
         Some(rect(0.0, 0.0, 200.0, 100.0))
     );
 }
@@ -679,21 +683,15 @@ fn turned_layer(
     }
 }
 
-/// The isolated child `layer` collects into under an unturned root.
-fn collected(layer: LayerNode) -> ChildLayer {
+// What `layer` collects into under an unturned root: its isolated child
+// last.
+fn collected(layer: LayerNode) -> Collected {
     let root = LayerNode {
         size: Size::new(200.0, 200.0),
         children: vec![RenderNode::Layer(Box::new(layer))],
         ..Default::default()
     };
-    let mut scene = collect_layer(
-        &root,
-        &mut LayerMotion::default(),
-        SceneCapacityHint::default(),
-        1.0,
-        &mut LayerSceneRecycler::default(),
-    );
-    scene.children.pop().expect("a turned layer isolates")
+    collect_layer(&root, &mut LayerMotion::default(), 1.0)
 }
 
 #[test]
@@ -746,10 +744,20 @@ fn a_layer_that_scales_evenly_at_its_raster_scale_draws_in_place() {
             vec![run(vec![solid(rect(0.0, 0.0, 60.0, 40.0))])],
         ))
     };
-    assert!(scaled(ProjectiveTransform::uniform_scale(0.7)).in_place);
-    assert!(scaled(turn(20.0).then(ProjectiveTransform::uniform_scale(0.7))).in_place);
     assert!(
-        !scaled(ProjectiveTransform::uniform_scale(0.5)).in_place,
+        scaled(ProjectiveTransform::uniform_scale(0.7))
+            .child()
+            .in_place
+    );
+    assert!(
+        scaled(turn(20.0).then(ProjectiveTransform::uniform_scale(0.7)))
+            .child()
+            .in_place
+    );
+    assert!(
+        !scaled(ProjectiveTransform::uniform_scale(0.5))
+            .child()
+            .in_place,
         "a transform scaling past the layer's raster scale composites its surface"
     );
 }
@@ -764,7 +772,7 @@ fn a_layer_that_only_turns_draws_in_place() {
             solid(rect(4.0, 4.0, 8.0, 8.0)),
         ])],
     ));
-    assert!(child.in_place);
+    assert!(child.child().in_place);
 }
 
 #[test]
@@ -790,7 +798,10 @@ fn a_turned_layer_that_needs_a_surface_for_more_than_its_turn_keeps_it() {
         },
     ] {
         let child = collected(turned_layer(turn(20.0), graphics_layer.clone(), content()));
-        assert!(!child.in_place, "{graphics_layer:?} needs a surface");
+        assert!(
+            !child.child().in_place,
+            "{graphics_layer:?} needs a surface"
+        );
     }
     let scaled = collected(turned_layer(
         turn(20.0).then(ProjectiveTransform::uniform_scale(1.5)),
@@ -798,7 +809,7 @@ fn a_turned_layer_that_needs_a_surface_for_more_than_its_turn_keeps_it() {
         content(),
     ));
     assert!(
-        !scaled.in_place,
+        !scaled.child().in_place,
         "a scaled layer would resample what it draws"
     );
 }
@@ -817,7 +828,7 @@ fn content_that_blends_through_to_the_page_keeps_its_surface() {
         ])],
     ));
     assert!(
-        !child.in_place,
+        !child.child().in_place,
         "a hole punched in place would reach the pixels beneath the layer"
     );
 }
@@ -837,12 +848,10 @@ fn a_turned_layer_whose_clip_would_cut_a_turned_child_keeps_its_surface() {
         },
         vec![RenderNode::Layer(Box::new(inner.clone()))],
     ));
+    let content = clipping.root().content(clipping.child());
+    assert!(content.children()[0].in_place, "the inner layer only turns");
     assert!(
-        clipping.content.children[0].in_place,
-        "the inner layer only turns"
-    );
-    assert!(
-        !clipping.in_place,
+        !clipping.child().in_place,
         "a clip turned off the pixel grid is no scissor for the child it cuts"
     );
     let open = collected(turned_layer(
@@ -853,7 +862,7 @@ fn a_turned_layer_whose_clip_would_cut_a_turned_child_keeps_its_surface() {
             RenderNode::Layer(Box::new(inner)),
         ],
     ));
-    assert!(open.in_place);
+    assert!(open.child().in_place);
 }
 
 #[test]
@@ -879,7 +888,7 @@ fn a_turned_layer_with_an_image_keeps_its_surface() {
         vec![image],
     ));
     assert!(
-        !child.in_place,
+        !child.child().in_place,
         "an image drawn turned in place would have hard edges its filtered surface does not"
     );
 }
@@ -909,17 +918,12 @@ fn a_detached_backdrop_keeps_its_original_capture_reach_and_paint_order() {
         children: vec![RenderNode::Layer(Box::new(layer))],
         ..Default::default()
     };
-    let collected = collect_layer(
-        &root,
-        &mut LayerMotion::default(),
-        SceneCapacityHint::default(),
-        1.0,
-        &mut LayerSceneRecycler::default(),
-    );
-    let [backdrop] = collected.scene.backdrop_layers.as_slice() else {
+    let collected = collect_layer(&root, &mut LayerMotion::default(), 1.0);
+    let root = collected.root();
+    let [backdrop] = root.backdrop_layers() else {
         panic!("the isolated layer's backdrop must be batched");
     };
-    let [child] = collected.children.as_slice() else {
+    let [child] = root.children() else {
         panic!("one foreground surface");
     };
     assert!(child.backdrop.is_none());
@@ -942,16 +946,10 @@ fn draw_ops_under_clip(child: LayerNode) -> usize {
         children: vec![RenderNode::Layer(Box::new(child))],
         ..Default::default()
     };
-    collect_layer(
-        &root,
-        &mut LayerMotion::default(),
-        SceneCapacityHint::default(),
-        1.0,
-        &mut LayerSceneRecycler::default(),
-    )
-    .scene
-    .draw_ops
-    .len()
+    collect_layer(&root, &mut LayerMotion::default(), 1.0)
+        .root()
+        .draw_ops()
+        .len()
 }
 
 const ROW: Rect = rect(0.0, 0.0, 100.0, 40.0);
@@ -1020,14 +1018,8 @@ fn text_root(style: cranpose_ui::TextStyle) -> (LayerNode, Arc<cranpose_ui::Text
 #[test]
 fn a_plain_texts_draw_carries_its_nodes_style() {
     let (root, style) = text_root(cranpose_ui::TextStyle::default());
-    let scene = collect_layer(
-        &root,
-        &mut LayerMotion::default(),
-        SceneCapacityHint::default(),
-        1.0,
-        &mut LayerSceneRecycler::default(),
-    )
-    .scene;
-    assert_eq!(scene.texts.len(), 1);
-    assert!(Arc::ptr_eq(&scene.texts[0].text_style, &style));
+    let collected = collect_layer(&root, &mut LayerMotion::default(), 1.0);
+    let scene = collected.root();
+    assert_eq!(scene.texts().len(), 1);
+    assert!(Arc::ptr_eq(&scene.texts()[0].text_style, &style));
 }

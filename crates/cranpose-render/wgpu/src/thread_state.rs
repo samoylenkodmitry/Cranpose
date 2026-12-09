@@ -1,9 +1,8 @@
 use std::cell::{Cell, RefCell};
 
-use crate::{frame_graph::fence_profile::Profile, scene::SceneBuffers};
+use crate::frame_graph::fence_profile::Profile;
 
 pub(crate) struct WgpuThreadState {
-    pub(crate) scene_buffer_pool: RefCell<Vec<SceneBuffers>>,
     pub(crate) off_frame_builds: Cell<bool>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) background_frame: Cell<bool>,
@@ -19,7 +18,6 @@ pub(crate) struct WgpuThreadState {
 impl WgpuThreadState {
     const fn new() -> Self {
         Self {
-            scene_buffer_pool: RefCell::new(Vec::new()),
             off_frame_builds: Cell::new(false),
             #[cfg(not(target_arch = "wasm32"))]
             background_frame: Cell::new(false),
@@ -42,6 +40,7 @@ pub(crate) fn with<R>(f: impl FnOnce(&WgpuThreadState) -> R) -> R {
     cranpose_core::with_or_fresh(&STATE, WgpuThreadState::new, f)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn try_with<R>(f: impl FnOnce(&WgpuThreadState) -> R) -> Option<R> {
     STATE.try_with(f).ok()
 }

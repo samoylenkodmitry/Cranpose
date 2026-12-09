@@ -19,12 +19,13 @@ use cranpose_ui_graphics::{Point, Rect};
 use pixel_box::{PixelBox, PixelGrid};
 
 use crate::{
-    collect::{LayerScene, ShownArea},
+    collect::{ShownArea, ShownRecord},
     frame::{
         Capture, Damage, DamageRects, DamageRectsPool, DamageRun, DeviceRect, OwnSake, OwnedRects,
         SharedRects, collect_captures, widen,
     },
     retained_pass::{RetainedChunkKey, ShownChunks, ShownRecorded, ShownReset},
+    scenes::SceneView,
 };
 
 // The area `rect` takes in the pixels of `grid`, placed at `origin`.
@@ -66,6 +67,33 @@ struct Shown {
     // Where the origin of the record's space lay, when the target drew the
     // record in place and only moved its space there.
     origin: Option<Point>,
+}
+
+// Writes into `rows`, at each record's row, the areas that `shown` took on
+// `grid`; the rows grow to take a record. The loop is a function of its own
+// so that its registers do not depend on its caller's.
+#[inline(never)]
+fn record_shown(rows: &mut Vec<Shown>, shown: &[ShownRecord], grid: PixelGrid) {
+    for shown in shown {
+        let row = shown.record.id.index();
+        if row >= rows.len() {
+            rows.resize(row + 1, Shown::default());
+        }
+        let area = Area::of(shown.area, grid);
+        // Most records draw all they draw themselves: a leaf, and a
+        // record drawn through its own surface.
+        let own = if shown.own == shown.area {
+            area
+        } else {
+            Area::of(shown.own, grid)
+        };
+        rows[row] = Shown {
+            generation: shown.record.generation,
+            area,
+            own,
+            origin: shown.origin,
+        };
+    }
 }
 
 impl Shown {
@@ -585,13 +613,15 @@ impl TargetState {
                 && self.shown_chunks.valid_for(first, key, bounds, setting))
     }
 
-    /// Ends the frame whose collect drew `root`: keeps how it drew each
-    /// record, adds the areas the changed records are drawn in now, and
-    /// writes the frame's damage into `damage`.
+    // Ends the frame whose collect drew `root`, each record as `shown`
+    // says: keeps how it drew each record, adds the areas the changed
+    // records are drawn in now, and writes the frame's damage into
+    // `damage`.
     pub(crate) fn end(
         &mut self,
         store: &SceneStore,
-        root: Option<&LayerScene>,
+        root: Option<SceneView<'_>>,
+        shown: &[ShownRecord],
         damage: &mut Damage,
         pool: &mut DamageRectsPool,
     ) {
@@ -603,7 +633,7 @@ impl TargetState {
             }
             return;
         }
-        self.ended(store, root, damage, pool);
+        self.ended(store, root, shown, damage, pool);
         self.last_root = store.root().map(|root| store.record_ref(root));
     }
 
@@ -658,7 +688,8 @@ impl TargetState {
     fn ended(
         &mut self,
         store: &SceneStore,
-        root: Option<&LayerScene>,
+        root: Option<SceneView<'_>>,
+        shown: &[ShownRecord],
         damage: &mut Damage,
         pool: &mut DamageRectsPool,
     ) {
@@ -666,29 +697,9 @@ impl TargetState {
             pool.give_damage(std::mem::replace(damage, Damage::Full));
             return;
         };
-        let shown = root.map_or(&[][..], |root| &root.shown);
         let grid = PixelGrid::of(setting);
-        for shown in shown {
-            let row = shown.record.id.index();
-            if row >= self.shown.len() {
-                self.shown.resize(row + 1, Shown::default());
-            }
-            let area = Area::of(shown.area, grid);
-            // Most records draw all they draw themselves: a leaf, and a
-            // record drawn through its own surface.
-            let own = if shown.own == shown.area {
-                area
-            } else {
-                Area::of(shown.own, grid)
-            };
-            self.shown[row] = Shown {
-                generation: shown.record.generation,
-                area,
-                own,
-                origin: shown.origin,
-            };
-        }
-        let spans = root.map_or(&[][..], |root| &root.scene.retained_spans);
+        record_shown(&mut self.shown, shown, grid);
+        let spans = root.map_or(&[][..], SceneView::retained_spans);
         if !self.shown_chunks.is_empty() || !spans.is_empty() {
             self.finish_shown_chunks(shown, spans, setting);
         }
@@ -735,7 +746,7 @@ impl TargetState {
     #[inline(never)]
     fn finish_shown_chunks(
         &mut self,
-        shown: &[crate::collect::ShownRecord],
+        shown: &[ShownRecord],
         spans: &[crate::retained_pass::RetainedSpan],
         setting: TargetSetting,
     ) {
@@ -756,7 +767,7 @@ impl TargetState {
     // captures of `root`'s backdrops widen the damage.
     pub(crate) fn end_again(
         &mut self,
-        root: &LayerScene,
+        root: SceneView<'_>,
         damage: &mut Damage,
         pool: &mut DamageRectsPool,
     ) {
@@ -772,7 +783,7 @@ impl TargetState {
     fn write_damage(
         &mut self,
         setting: TargetSetting,
-        root: Option<&LayerScene>,
+        root: Option<SceneView<'_>>,
         damage: &mut Damage,
         pool: &mut DamageRectsPool,
     ) {

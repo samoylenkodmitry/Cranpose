@@ -14,7 +14,6 @@ use crate::{
     DebugCpuAllocationStats,
     ablation::Ablation,
     arc_trig_fill::ArcTrigFill,
-    collect::LayerScene,
     device_error_sentry::DeviceErrorSentry,
     draw_pass::{RunCalls, TrackedPass},
     effect_renderer::EffectRenderer,
@@ -24,7 +23,7 @@ use crate::{
         BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, UploadAllocatorSpec,
         UploadMode, WgpuFrameGraph, WgpuFrameGraphExecutor,
     },
-    frame_packet::{CancelReason, FramePacket, FrameSceneStorage, PresentOutcome, RenderReturns},
+    frame_packet::{CancelReason, FramePacket, PresentOutcome, RenderReturns},
     geometry::{anchored_device_rect, canonicalize_device_coordinate, snap_delta_for_anchor},
     gpu_stats::{self, gpu_stats_enabled},
     layer_cache::LayerCache,
@@ -1274,10 +1273,7 @@ impl GpuRenderer {
         reason: CancelReason,
         returns: &mut RenderReturns,
     ) {
-        returns.scene = Some(FrameSceneStorage {
-            root: packet.root,
-            overlay: packet.overlay,
-        });
+        returns.scene = Some(packet.scenes);
         returns.recycled_culled = packet.culled.and_then(crate::frame::SharedRects::into_arc);
         if returns.recycled_damage.is_none() {
             returns.recycled_damage = packet.damage.damage.into_unique_producer_arc();

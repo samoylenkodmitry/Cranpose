@@ -8,7 +8,8 @@ use crate::{
     ablation::Ablation,
     render::{segment_scene_rect, text_draw_geometry_in_rect},
     run_store::run_has_shapes,
-    scene::{CompositorScene, DrawOp, DrawOpKind, RunDraw, TextDraw},
+    scene::{DrawOp, DrawOpKind, RunDraw, TextDraw},
+    scenes::SceneView,
     scissor::scissor_in_target,
 };
 
@@ -95,7 +96,7 @@ impl<'a> OpItems<'a> {
 
     /// See [`op_item`].
     pub(super) fn of(
-        scene: &'a CompositorScene,
+        scene: SceneView<'a>,
         op: &DrawOp,
         window: Option<FirstRun>,
         (viewport_rect, root_scale, texts): (Rect, f32, Texts),
@@ -134,27 +135,27 @@ impl<'a> Iterator for OpItems<'a> {
 /// visibility tests work out their geometry and bounds, which their draws
 /// take on.
 fn op_item<'a>(
-    scene: &'a CompositorScene,
+    scene: SceneView<'a>,
     op: &DrawOp,
     window: Option<FirstRun>,
     (viewport_rect, root_scale, texts): (Rect, f32, Texts),
 ) -> OpItem<'a> {
     let item = match op.kind {
         DrawOpKind::Text(index) => {
-            let text = &scene.texts[index];
+            let text = scene.text(index);
             text_draw_geometry_in_rect(text, viewport_rect, root_scale)
                 .filter(|_| texts == Texts::Drawn)
                 .map(|geometry| Item::Text(text, geometry))
         }
         DrawOpKind::Run(index) => {
-            let run = &scene.runs[index];
+            let run = scene.run(index);
             visible_run_bounds(run, viewport_rect, root_scale)
                 .filter(|_| run_has_shapes(run))
                 .map(|bounds| Item::Run(run, window, bounds))
         }
         _ if !op_is_visible_in_rect(scene, op, viewport_rect, root_scale) => None,
         DrawOpKind::Shadow(index) => {
-            let shadow = &scene.shadow_draws[index];
+            let shadow = scene.shadow_draw(index);
             let casters = shadow.shapes.as_ref().and_then(|run| {
                 visible_run_bounds(run, viewport_rect, root_scale)
                     .map(|bounds| Item::Run(run, None, bounds))
@@ -162,10 +163,8 @@ fn op_item<'a>(
             return OpItem::Shadow(shadow.texts.iter(), casters);
         }
         DrawOpKind::Image(index) => Some(Item::Image(index)),
-        DrawOpKind::RRectShadow(index) => Some(Item::RRectShadow(&scene.rrect_shadows[index])),
-        DrawOpKind::RetainedChunk(index) => {
-            Some(Item::RetainedChunk(&scene.retained_chunks[index]))
-        }
+        DrawOpKind::RRectShadow(index) => Some(Item::RRectShadow(scene.rrect_shadow(index))),
+        DrawOpKind::RetainedChunk(index) => Some(Item::RetainedChunk(scene.retained_chunk(index))),
     };
     item.map_or(OpItem::Nothing, OpItem::Draw)
 }

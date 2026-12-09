@@ -22,8 +22,11 @@ pub(super) fn locate_span_in_segment(
     op_cursor: usize,
     comp_cursor: usize,
 ) -> Option<(usize, usize, usize)> {
-    let first_op = segment.scene.draw_ops.get(span.op_start)?;
-    let last_op = segment.scene.draw_ops.get(span.op_end.saturating_sub(1))?;
+    let first_op = segment.scene.draw_ops().get(span.op_start)?;
+    let last_op = segment
+        .scene
+        .draw_ops()
+        .get(span.op_end.saturating_sub(1))?;
     let (z_start, z_end) = (first_op.z_index, last_op.z_index);
     let ops = segment.ops;
     let start = op_cursor + ops[op_cursor..].partition_point(|op| op.z_index < z_start);
@@ -115,13 +118,13 @@ pub(super) fn first_op_ready(
     match first.kind {
         DrawOpKind::Run(index) => first_run_ready(
             renderer,
-            &run.segment.scene.runs[index],
+            run.segment.scene.run(index),
             run,
             depth,
             clip_scissor,
         ),
         DrawOpKind::Text(index) => {
-            let text = &run.segment.scene.texts[index].text;
+            let text = &run.segment.scene.text(index).text;
             if !text.static_motion() || text.gradient() {
                 return false;
             }

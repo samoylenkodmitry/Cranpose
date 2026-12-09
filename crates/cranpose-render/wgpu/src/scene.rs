@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use cranpose_core::{NodeId, collections::growth_slack::GrowthSlack};
+use cranpose_core::NodeId;
 pub use cranpose_render_common::graph_scene::{HitRegion, Scene};
 use cranpose_render_common::{
     glyph_reach::{InkSpread, glyph_part},
@@ -19,9 +19,11 @@ use cranpose_render_common::{
 };
 use cranpose_ui::{TextStyle, text::RenderString};
 use cranpose_ui_graphics::{
-    BlendMode, Color, ColorFilter, CommandRecording, DrawPrimitive, GraphicsLayer, ImageBitmap,
-    ImageSampling, Point, Recorded, Rect, RenderEffect, RenderHash, ShapeRecorder,
+    BlendMode, Color, ColorFilter, CommandRecording, GraphicsLayer, ImageBitmap, ImageSampling,
+    Point, Rect, RenderEffect, RenderHash, ShapeRecorder,
 };
+
+use crate::scenes::DrawIndex;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SnapAnchor {
@@ -308,14 +310,6 @@ impl RunDraw {
     }
 }
 
-/// The primitives a layer pushes one by one, recorded together under the
-/// placement they share until one arrives under another placement or
-/// something else takes a z between them.
-struct LooseRun {
-    recorder: ShapeRecorder,
-    placement: Placement,
-}
-
 /// A text's string as its draws carry it, with what drawing a cached glyph
 /// run reads of it and of its style on every frame: the present thread then
 /// loads neither for a text whose run it holds.
@@ -472,17 +466,17 @@ pub(crate) struct ImageDraw {
     pub motion_context_animated: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum DrawOpKind {
-    Run(usize),
-    Image(usize),
-    Text(usize),
-    Shadow(usize),
-    RRectShadow(usize),
-    RetainedChunk(usize),
+    Run(DrawIndex),
+    Image(DrawIndex),
+    Text(DrawIndex),
+    Shadow(DrawIndex),
+    RRectShadow(DrawIndex),
+    RetainedChunk(DrawIndex),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct DrawOp {
     pub z_index: usize,
     pub kind: DrawOpKind,
@@ -562,411 +556,6 @@ pub(crate) struct BackdropLayer {
     pub effect: RenderEffect,
     pub z_index: usize,
 }
-
-pub(crate) struct CompositorScene {
-    pub runs: Vec<RunDraw>,
-    loose: LooseRun,
-    pub images: Vec<ImageDraw>,
-    pub texts: Vec<TextDraw>,
-    pub shadow_draws: Vec<ShadowDraw>,
-    shadow_recorders: Vec<Arc<ShapeRecorder>>,
-    pub rrect_shadows: Vec<RRectShadowDraw>,
-    pub draw_ops: Vec<DrawOp>,
-    pub retained_chunks: Vec<crate::retained_pass::RetainedChunkRef>,
-    pub retained_spans: Vec<crate::retained_pass::RetainedSpan>,
-    pub effect_layers: Vec<EffectLayer>,
-    pub backdrop_layers: Vec<BackdropLayer>,
-    pub next_z: usize,
-    // The frames in a row whose draws took less than a quarter of the
-    // lists' room.
-    roomy_frames: u8,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SceneCapacityHint {
-    pub runs: usize,
-    pub images: usize,
-    pub texts: usize,
-    pub shadow_draws: usize,
-    pub rrect_shadows: usize,
-    pub draw_ops: usize,
-    pub effect_layers: usize,
-    pub backdrop_layers: usize,
-}
-
-const SCENE_BUFFER_POOL_LIMIT: usize = 4;
-const ROOMY_FRAMES: u8 = 8;
-const ROOM_KEPT: usize = 64 * 1024;
-
-pub(crate) struct SceneBuffers {
-    runs: Vec<RunDraw>,
-    loose: ShapeRecorder,
-    images: Vec<ImageDraw>,
-    texts: Vec<TextDraw>,
-    shadow_draws: Vec<ShadowDraw>,
-    shadow_recorders: Vec<Arc<ShapeRecorder>>,
-    rrect_shadows: Vec<RRectShadowDraw>,
-    draw_ops: Vec<DrawOp>,
-    retained_chunks: Vec<crate::retained_pass::RetainedChunkRef>,
-    retained_spans: Vec<crate::retained_pass::RetainedSpan>,
-    effect_layers: Vec<EffectLayer>,
-    backdrop_layers: Vec<BackdropLayer>,
-}
-
-// Gives back the room a burst of draws took in the lists the dropped scenes
-// of the thread left for the next.
-pub(crate) fn trim_scene_buffer_pool() {
-    crate::thread_state::with(|state| {
-        for buffers in state.scene_buffer_pool.borrow_mut().iter_mut() {
-            buffers.trim();
-        }
-    });
-}
-
-impl SceneBuffers {
-    fn trim(&mut self) {
-        self.runs.trim_growth_slack();
-        self.images.trim_growth_slack();
-        self.texts.trim_growth_slack();
-        self.shadow_draws.trim_growth_slack();
-        self.shadow_recorders.clear();
-        self.shadow_recorders.trim_growth_slack();
-        self.rrect_shadows.trim_growth_slack();
-        self.draw_ops.trim_growth_slack();
-        self.retained_chunks.trim_growth_slack();
-        self.retained_spans.trim_growth_slack();
-        self.effect_layers.trim_growth_slack();
-        self.backdrop_layers.trim_growth_slack();
-    }
-}
-
-impl Drop for CompositorScene {
-    fn drop(&mut self) {
-        crate::thread_state::try_with(|state| {
-            let Ok(mut pool) = state.scene_buffer_pool.try_borrow_mut() else {
-                return;
-            };
-            if pool.len() >= SCENE_BUFFER_POOL_LIMIT {
-                pool.remove(0);
-            }
-            // The next scene takes the room recent frames took, not the room
-            // of the largest frame the lists ever held.
-            if self.roomy() {
-                self.give_back_room();
-            }
-            self.clear();
-            pool.push(SceneBuffers {
-                runs: std::mem::take(&mut self.runs),
-                loose: std::mem::take(&mut self.loose.recorder),
-                images: std::mem::take(&mut self.images),
-                texts: std::mem::take(&mut self.texts),
-                shadow_draws: std::mem::take(&mut self.shadow_draws),
-                shadow_recorders: std::mem::take(&mut self.shadow_recorders),
-                rrect_shadows: std::mem::take(&mut self.rrect_shadows),
-                draw_ops: std::mem::take(&mut self.draw_ops),
-                retained_chunks: std::mem::take(&mut self.retained_chunks),
-                retained_spans: std::mem::take(&mut self.retained_spans),
-                effect_layers: std::mem::take(&mut self.effect_layers),
-                backdrop_layers: std::mem::take(&mut self.backdrop_layers),
-            });
-        });
-    }
-}
-
-impl CompositorScene {
-    pub(crate) fn new() -> Self {
-        Self::with_capacity(SceneCapacityHint::default())
-    }
-
-    pub(crate) fn with_capacity(hint: SceneCapacityHint) -> Self {
-        if let Some(buffers) =
-            crate::thread_state::with(|state| state.scene_buffer_pool.borrow_mut().pop())
-        {
-            return Self {
-                runs: buffers.runs,
-                loose: LooseRun {
-                    recorder: buffers.loose,
-                    placement: Placement::at(Point::default(), None, None),
-                },
-                images: buffers.images,
-                texts: buffers.texts,
-                shadow_draws: buffers.shadow_draws,
-                shadow_recorders: buffers.shadow_recorders,
-                rrect_shadows: buffers.rrect_shadows,
-                draw_ops: buffers.draw_ops,
-                retained_chunks: buffers.retained_chunks,
-                retained_spans: buffers.retained_spans,
-                effect_layers: buffers.effect_layers,
-                backdrop_layers: buffers.backdrop_layers,
-                next_z: 0,
-                roomy_frames: 0,
-            };
-        }
-        Self {
-            runs: Vec::with_capacity(hint.runs),
-            loose: LooseRun {
-                recorder: ShapeRecorder::default(),
-                placement: Placement::at(Point::default(), None, None),
-            },
-            images: Vec::with_capacity(hint.images),
-            texts: Vec::with_capacity(hint.texts),
-            shadow_draws: Vec::with_capacity(hint.shadow_draws),
-            shadow_recorders: Vec::new(),
-            rrect_shadows: Vec::with_capacity(hint.rrect_shadows),
-            draw_ops: Vec::with_capacity(hint.draw_ops),
-            retained_chunks: Vec::new(),
-            retained_spans: Vec::new(),
-            effect_layers: Vec::with_capacity(hint.effect_layers),
-            backdrop_layers: Vec::with_capacity(hint.backdrop_layers),
-            next_z: 0,
-            roomy_frames: 0,
-        }
-    }
-
-    pub(crate) fn capacity_hint(&self) -> SceneCapacityHint {
-        SceneCapacityHint {
-            runs: self.runs.len(),
-            images: self.images.len(),
-            texts: self.texts.len(),
-            shadow_draws: self.shadow_draws.len(),
-            rrect_shadows: self.rrect_shadows.len(),
-            draw_ops: self.draw_ops.len(),
-            effect_layers: self.effect_layers.len(),
-            backdrop_layers: self.backdrop_layers.len(),
-        }
-    }
-
-    // Gives back the room a burst of draws left in the lists, once eight
-    // frames in a row drew into less than a quarter of it: a scene kept
-    // while frames go on, which no rest trims, would hold for good the room
-    // of the largest frame it ever carried. Called with the frame's draws
-    // still in the lists.
-    pub(crate) fn settle_room(&mut self) {
-        if !self.roomy() {
-            self.roomy_frames = 0;
-            return;
-        }
-        self.roomy_frames += 1;
-        if self.roomy_frames < ROOMY_FRAMES {
-            return;
-        }
-        self.roomy_frames = 0;
-        self.give_back_room();
-    }
-
-    // Gives back the room past the lists' draws, past an eighth of them.
-    fn give_back_room(&mut self) {
-        self.runs.trim_growth_slack();
-        self.images.trim_growth_slack();
-        self.texts.trim_growth_slack();
-        self.shadow_draws.trim_growth_slack();
-        self.rrect_shadows.trim_growth_slack();
-        self.draw_ops.trim_growth_slack();
-        self.retained_chunks.trim_growth_slack();
-        self.retained_spans.trim_growth_slack();
-        self.effect_layers.trim_growth_slack();
-        self.backdrop_layers.trim_growth_slack();
-    }
-
-    // Whether the lists keep more than four times the room the frame's
-    // draws take, and more than `ROOM_KEPT`.
-    fn roomy(&self) -> bool {
-        let (used, kept) = self.room();
-        kept > ROOM_KEPT && kept > used.saturating_mul(4)
-    }
-
-    // The bytes the lists' draws take, and the bytes of room they keep.
-    fn room(&self) -> (usize, usize) {
-        fn bytes<T>(list: &Vec<T>) -> (usize, usize) {
-            let size = size_of::<T>();
-            (list.len() * size, list.capacity() * size)
-        }
-        [
-            bytes(&self.runs),
-            bytes(&self.images),
-            bytes(&self.texts),
-            bytes(&self.shadow_draws),
-            bytes(&self.rrect_shadows),
-            bytes(&self.draw_ops),
-            bytes(&self.effect_layers),
-            bytes(&self.backdrop_layers),
-        ]
-        .into_iter()
-        .fold((0, 0), |(used, kept), (u, k)| (used + u, kept + k))
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.runs.clear();
-        self.loose.recorder.clear();
-        self.images.clear();
-        self.texts.clear();
-        let recorder_limit = self.shadow_draws.capacity().saturating_mul(2);
-        for shadow in self.shadow_draws.drain(..) {
-            for mut run in [shadow.shapes, shadow.post_blur_cutouts]
-                .into_iter()
-                .flatten()
-            {
-                if self.shadow_recorders.len() < recorder_limit
-                    && let Some(recorder) = Arc::get_mut(&mut run.recorder)
-                {
-                    recorder.clear();
-                    self.shadow_recorders.push(run.recorder);
-                }
-            }
-        }
-        self.rrect_shadows.clear();
-        self.draw_ops.clear();
-        self.retained_chunks.clear();
-        self.retained_spans.clear();
-        self.effect_layers.clear();
-        self.backdrop_layers.clear();
-        self.next_z = 0;
-    }
-
-    pub(crate) fn next_z(&mut self) -> usize {
-        self.flush_loose();
-        self.next_z
-    }
-
-    pub(crate) fn push_loose(&mut self, primitive: DrawPrimitive, placement: Placement) {
-        if !self.loose.recorder.is_empty() && self.loose.placement != placement {
-            self.flush_loose();
-        }
-        self.loose.placement = placement;
-        if let Recorded::Other(other) = self.loose.recorder.push_primitive(primitive) {
-            unreachable!("only shapes join a loose run, not {other:?}");
-        }
-    }
-
-    #[inline]
-    pub(crate) fn flush_loose(&mut self) {
-        if !self.loose.recorder.is_empty() {
-            self.push_loose_run();
-        }
-    }
-
-    #[inline(never)]
-    fn push_loose_run(&mut self) {
-        let Some(run) = RunDraw::whole(
-            Arc::new(std::mem::take(&mut self.loose.recorder)),
-            self.loose.placement.clone(),
-        ) else {
-            return;
-        };
-        self.push_run_unflushed(run);
-    }
-
-    pub(crate) fn push_run(&mut self, run: RunDraw) {
-        self.flush_loose();
-        self.push_run_unflushed(run);
-    }
-
-    fn push_run_unflushed(&mut self, run: RunDraw) {
-        let z_index = self.next_z;
-        self.next_z += 1;
-        let index = self.runs.len();
-        self.runs.push(run);
-        self.draw_ops.push(DrawOp {
-            z_index,
-            kind: DrawOpKind::Run(index),
-        });
-    }
-
-    pub(crate) fn push_image(&mut self, draw: ImageDraw) {
-        self.flush_loose();
-        let z_index = self.next_z;
-        self.next_z += 1;
-        let index = self.images.len();
-        self.images.push(ImageDraw {
-            alpha: draw.alpha.clamp(0.0, 1.0),
-            ..draw
-        });
-        self.draw_ops.push(DrawOp {
-            z_index,
-            kind: DrawOpKind::Image(index),
-        });
-    }
-
-    pub(crate) fn push_text(&mut self, draw: TextDraw) {
-        self.flush_loose();
-        let z_index = self.next_z;
-        self.next_z += 1;
-        let index = self.texts.len();
-        self.texts.push(draw);
-        self.draw_ops.push(DrawOp {
-            z_index,
-            kind: DrawOpKind::Text(index),
-        });
-    }
-
-    pub(crate) fn take_shadow_recorder(&mut self) -> Arc<ShapeRecorder> {
-        self.shadow_recorders.pop().unwrap_or_default()
-    }
-
-    pub(crate) fn push_shadow_draw(&mut self, mut draw: ShadowDraw) {
-        self.flush_loose();
-        if !draw.requires_surface() {
-            for text in &mut draw.texts {
-                text.node_id = NodeId(usize::MAX);
-            }
-        }
-        let z_index = self.next_z;
-        self.next_z += 1;
-        let index = self.shadow_draws.len();
-        draw.z_index = z_index;
-        self.shadow_draws.push(draw);
-        self.draw_ops.push(DrawOp {
-            z_index,
-            kind: DrawOpKind::Shadow(index),
-        });
-    }
-
-    pub(crate) fn push_rrect_shadow(&mut self, draw: RRectShadowDraw) {
-        self.flush_loose();
-        let z_index = self.next_z;
-        self.next_z += 1;
-        let index = self.rrect_shadows.len();
-        self.rrect_shadows.push(draw);
-        self.draw_ops.push(DrawOp {
-            z_index,
-            kind: DrawOpKind::RRectShadow(index),
-        });
-    }
-
-    pub(crate) fn push_effect_layer(&mut self, layer: EffectLayer) {
-        self.flush_loose();
-        self.effect_layers.push(layer);
-    }
-
-    pub(crate) fn push_backdrop_layer(&mut self, mut layer: BackdropLayer) {
-        self.flush_loose();
-        layer.z_index = self.next_z;
-        self.next_z += 1;
-        self.backdrop_layers.push(layer);
-    }
-
-    pub(crate) fn push_retained_chunk(&mut self, chunk: crate::retained_pass::RetainedChunkRef) {
-        self.flush_loose();
-        let z_index = self.next_z;
-        self.next_z += 1;
-        let index = self.retained_chunks.len();
-        self.retained_chunks.push(chunk);
-        self.draw_ops.push(DrawOp {
-            z_index,
-            kind: DrawOpKind::RetainedChunk(index),
-        });
-    }
-}
-
-impl Default for CompositorScene {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(test)]
-#[path = "tests/scene_tests.rs"]
-mod tests;
 
 /// Where a layer's own primitives land: the layer's bounds and local
 /// graphics layer, the clip and anchor they inherit, and whether their
