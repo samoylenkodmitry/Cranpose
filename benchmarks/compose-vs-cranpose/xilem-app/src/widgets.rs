@@ -12,23 +12,26 @@ use perf_data::{
     spark_value,
 };
 use xilem::{
-    Blob, Color, FontWeight, ImageBrush, ImageFormat, Pod, ViewCtx, WidgetView,
+    Blob, Color, FontWeight, ImageBrush, ImageFormat, Pod, TextAlign, ViewCtx, WidgetView,
     core::{
-        AppendVec, ElementSplice, MessageContext, MessageResult, Mut, SuperElement, View,
-        ViewElement, ViewId, ViewMarker, ViewPathTracker as _, ViewSequence,
+        AppendVec, ElementSplice, MessageCtx, MessageResult, Mut, SuperElement, View, ViewElement,
+        ViewId, ViewMarker, ViewPathTracker as _, ViewSequence,
     },
     masonry::{
+        TextAlignOptions,
         accesskit::{Node, Role},
         core::{
-            AccessCtx, BoxConstraints, BrushIndex, ChildrenIds, FromDynWidget, LayoutCtx,
-            NewWidget, NoAction, PaintCtx, PropertiesMut, PropertiesRef, RegisterCtx,
-            StyleProperty, Update, UpdateCtx, Widget, WidgetMut, WidgetPod, render_text,
+            AccessCtx, BrushIndex, ChildrenIds, FromDynWidget, LayoutCtx, MeasureCtx, NewWidget,
+            NoAction, PaintCtx, PropertiesMut, PropertiesRef, RegisterCtx, StyleProperty, Update,
+            UpdateCtx, Widget, WidgetMut, WidgetPod, render_text,
         },
-        kurbo::{Affine, BezPath, Circle, Point, Rect, RoundedRect, Size, Stroke, Vec2},
-        parley::{FontStack, Layout, LineHeight},
-        peniko::{Brush, Fill, Gradient, ImageAlphaType, ImageData},
-        properties::{BoxShadow, types::UnitPoint},
-        vello::Scene,
+        imaging::Painter,
+        kurbo::{
+            Affine, Axis, BezPath, Circle, Point, Rect, RoundedRect, Shape as _, Size, Stroke, Vec2,
+        },
+        layout::{LayoutSize, LenDef, LenReq, Length, UnitPoint},
+        parley::{FontContext, Layout, LayoutContext, LineHeight},
+        peniko::{Brush, Gradient, ImageAlphaType, ImageData},
         widgets::VirtualScroll,
     },
 };
@@ -50,6 +53,28 @@ macro_rules! leaf {
             ChildrenIds::new()
         }
     };
+}
+
+// The child's own size, at most `width` wide when one is given, as the box
+// constraints of Masonry 0.4 that the app was written for let it choose: as
+// wide as its content, up to `width`, and as tall as it needs at that width.
+// Masonry's fit-content lets a row or a box take all the room instead.
+macro_rules! natural_size {
+    ($ctx:expr, $child:expr, $width:expr) => {{
+        let context = LayoutSize::NONE;
+        let content =
+            $ctx.compute_length($child, LenDef::MaxContent, context, Axis::Horizontal, None);
+        let width: Option<f64> = $width;
+        let width = width.map_or(content, |width| content.min(Length::px(width.max(0.0))));
+        let height = $ctx.compute_length(
+            $child,
+            LenDef::MaxContent,
+            context,
+            Axis::Vertical,
+            Some(width),
+        );
+        Size::new(width.get(), height.get())
+    }};
 }
 
 // ---------------------------------------------------------------- frame clock
@@ -75,16 +100,20 @@ impl Widget for FrameClock {
         }
     }
 
-    fn layout(
+    fn measure(
         &mut self,
-        _: &mut LayoutCtx<'_>,
-        _: &mut PropertiesMut<'_>,
-        bc: &BoxConstraints,
-    ) -> Size {
-        bc.min()
+        _: &mut MeasureCtx<'_>,
+        _: &PropertiesRef<'_>,
+        _: Axis,
+        _: LenReq,
+        _: Option<Length>,
+    ) -> Length {
+        Length::ZERO
     }
 
-    fn paint(&mut self, _: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, _: &mut Scene) {}
+    fn layout(&mut self, _: &mut LayoutCtx<'_>, _: &PropertiesRef<'_>, _: Size) {}
+
+    fn paint(&mut self, _: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, _: &mut Painter<'_>) {}
 
     leaf!();
 }
@@ -107,7 +136,7 @@ impl<State: 'static, F: Fn(&mut State) -> bool + 'static> View<State, (), ViewCt
     type ViewState = ();
 
     fn build(&self, ctx: &mut ViewCtx, _: &mut State) -> (Self::Element, Self::ViewState) {
-        ctx.with_leaf_action_widget(|ctx| ctx.create_pod(FrameClock))
+        (ctx.with_action_widget(|ctx| ctx.create_pod(FrameClock)), ())
     }
 
     fn rebuild(
@@ -121,13 +150,13 @@ impl<State: 'static, F: Fn(&mut State) -> bool + 'static> View<State, (), ViewCt
     }
 
     fn teardown(&self, (): &mut (), ctx: &mut ViewCtx, element: Mut<'_, Self::Element>) {
-        ctx.teardown_leaf(element);
+        ctx.teardown_action_source(element);
     }
 
     fn message(
         &self,
         (): &mut (),
-        message: &mut MessageContext,
+        message: &mut MessageCtx,
         _: Mut<'_, Self::Element>,
         state: &mut State,
     ) -> MessageResult<()> {
@@ -160,14 +189,6 @@ pub enum Hold {
     /// As big as the child, moved by `offset` and turned `radians` about its
     /// centre: only the holder's transform changes when these do.
     Turn { offset: Vec2, radians: f64 },
-    /// As big as the child, over a shadow of a box rounded by `radius`, cast
-    /// `offset_y` down in `color` and blurred by `blur`.
-    Shadow {
-        radius: f64,
-        offset_y: f64,
-        blur: f64,
-        color: Color,
-    },
 }
 
 impl Hold {
@@ -180,10 +201,31 @@ impl Hold {
             | Hold::Viewport { .. }
             | Hold::Clip
             | Hold::Align(_)
-            | Hold::Clamp { .. }
-            | Hold::Shadow { .. } => Affine::IDENTITY,
+            | Hold::Clamp { .. } => Affine::IDENTITY,
         }
     }
+
+    /// Whether the holder takes all the room its parent gives it.
+    fn fills(self) -> bool {
+        matches!(self, Hold::Viewport { .. } | Hold::Clip | Hold::Align(_))
+    }
+}
+
+/// The child's height at `width`, as tall as it needs.
+fn natural_height(
+    ctx: &mut LayoutCtx<'_>,
+    child: &mut WidgetPod<impl Widget + ?Sized>,
+    width: f64,
+) -> f64 {
+    let width = Length::px(width);
+    ctx.compute_length(
+        child,
+        LenDef::MaxContent,
+        LayoutSize::one(Axis::Horizontal, width),
+        Axis::Vertical,
+        Some(width),
+    )
+    .get()
 }
 
 /// A box holding one child, placed as its [`Hold`] says.
@@ -220,49 +262,64 @@ impl Holder {
 impl Widget for Holder {
     type Action = Height;
 
-    fn layout(
+    fn measure(
         &mut self,
-        ctx: &mut LayoutCtx<'_>,
-        _: &mut PropertiesMut<'_>,
-        bc: &BoxConstraints,
-    ) -> Size {
+        ctx: &mut MeasureCtx<'_>,
+        _: &PropertiesRef<'_>,
+        axis: Axis,
+        len_req: LenReq,
+        cross_length: Option<Length>,
+    ) -> Length {
+        let space = match len_req {
+            LenReq::FitContent(space) if self.hold.fills() => return space,
+            LenReq::FitContent(space) => Some(space),
+            LenReq::MinContent | LenReq::MaxContent => None,
+        };
+        // The child at its own length, up to the space offered, as Masonry
+        // 0.4's loose constraints let it be: Masonry's fit-content lets a
+        // row or a column take all the space.
+        let request = match len_req {
+            LenReq::MinContent => LenDef::MinContent,
+            LenReq::MaxContent | LenReq::FitContent(_) => LenDef::MaxContent,
+        };
+        let context = LayoutSize::maybe(axis.cross(), cross_length);
+        let length = ctx.compute_length(&mut self.child, request, context, axis, cross_length);
+        let length = space.map_or(length, |space| length.min(space));
+        match (self.hold, axis) {
+            (Hold::Clamp { max }, Axis::Vertical) => length.min(Length::px(max)),
+            _ => length,
+        }
+    }
+
+    fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _: &PropertiesRef<'_>, size: Size) {
         match self.hold {
             Hold::Viewport { shift } => {
-                let size = bc.max();
-                let content = BoxConstraints::new(
-                    Size::new(size.width, 0.0),
-                    Size::new(size.width, f64::INFINITY),
-                );
-                ctx.run_layout(&mut self.child, &content);
+                let height = natural_height(ctx, &mut self.child, size.width);
+                ctx.run_layout(&mut self.child, Size::new(size.width, height));
                 ctx.place_child(&mut self.child, Point::new(0.0, shift));
                 ctx.set_clip_path(size.to_rect());
-                size
             }
             Hold::Clip => {
-                let size = bc.max();
-                ctx.run_layout(&mut self.child, &BoxConstraints::tight(size));
+                ctx.run_layout(&mut self.child, size);
                 ctx.place_child(&mut self.child, Point::ORIGIN);
                 ctx.set_clip_path(size.to_rect());
-                size
             }
             Hold::Align(point) => {
-                let size = bc.max();
-                let child = ctx.run_layout(&mut self.child, &bc.loosen());
+                let natural = natural_size!(ctx, &mut self.child, Some(size.width));
+                let child = Size::new(natural.width, natural.height.min(size.height));
+                ctx.run_layout(&mut self.child, child);
                 let room = size - child;
                 let origin = point.resolve(Rect::new(0.0, 0.0, room.width, room.height));
                 ctx.place_child(&mut self.child, origin);
-                size
             }
-            Hold::Clamp { max } => {
-                let loose = BoxConstraints::new(bc.min(), Size::new(bc.max().width, f64::INFINITY));
-                let child = ctx.run_layout(&mut self.child, &loose);
-                let size = Size::new(child.width, child.height.min(max));
+            Hold::Clamp { .. } => {
+                let height = natural_height(ctx, &mut self.child, size.width);
+                ctx.run_layout(&mut self.child, Size::new(size.width, height));
                 ctx.place_child(&mut self.child, Point::ORIGIN);
                 ctx.set_clip_path(size.to_rect());
-                size
             }
-            Hold::Measure | Hold::Turn { .. } | Hold::Shadow { .. } => {
-                let size = ctx.run_layout(&mut self.child, bc);
+            Hold::Measure | Hold::Turn { .. } => {
+                ctx.run_layout(&mut self.child, size);
                 ctx.place_child(&mut self.child, Point::ORIGIN);
                 if size != self.size {
                     self.size = size;
@@ -270,32 +327,18 @@ impl Widget for Holder {
                         Hold::Measure => ctx.submit_action::<Height>(Height(size.height)),
                         // Layout cannot set a transform: the holder sets its
                         // own once the layout pass is over.
-                        Hold::Turn { .. } => ctx.mutate_self_later(move |mut this| {
+                        _ => ctx.mutate_self_later(move |mut this| {
                             let mut this = this.downcast::<Holder>();
                             let transform = this.widget.hold.transform(size);
                             this.ctx.set_transform(transform);
                         }),
-                        _ => {}
                     }
                 }
-                size
             }
         }
     }
 
-    fn paint(&mut self, ctx: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, scene: &mut Scene) {
-        if let Hold::Shadow {
-            radius,
-            offset_y,
-            blur,
-            color,
-        } = self.hold
-        {
-            let shadow = BoxShadow::new(color, (0.0, offset_y)).blur(blur);
-            let rect = RoundedRect::from_rect(ctx.size().to_rect(), radius);
-            shadow.paint(scene, Affine::IDENTITY, rect);
-        }
-    }
+    fn paint(&mut self, _: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, _: &mut Painter<'_>) {}
 
     fn register_children(&mut self, ctx: &mut RegisterCtx<'_>) {
         ctx.register_child(&mut self.child);
@@ -316,6 +359,7 @@ impl Widget for Holder {
 /// measured child reports.
 pub fn hold<State, V, F>(child: V, hold: Hold, on_height: F) -> Held<V, F>
 where
+    State: 'static,
     V: WidgetView<State, ()>,
     F: Fn(&mut State, f64) + 'static,
 {
@@ -390,13 +434,13 @@ where
             self.child
                 .teardown(child_state, ctx, Holder::child_mut(&mut element).downcast());
         });
-        ctx.teardown_leaf(element);
+        ctx.teardown_action_source(element);
     }
 
     fn message(
         &self,
         child_state: &mut Self::ViewState,
-        message: &mut MessageContext,
+        message: &mut MessageCtx,
         mut element: Mut<'_, Self::Element>,
         state: &mut State,
     ) -> MessageResult<()> {
@@ -464,12 +508,8 @@ impl Flow {
 impl Flow {
     // Lays out the children from the last one up until they fill the flow;
     // the ones before are stashed, as they lie out of view.
-    fn layout_tail(&mut self, ctx: &mut LayoutCtx<'_>, bc: &BoxConstraints, padding: f64) -> Size {
-        let size = bc.max();
-        let loose = BoxConstraints::new(
-            Size::ZERO,
-            Size::new(size.width - 2.0 * padding, f64::INFINITY),
-        );
+    fn layout_tail(&mut self, ctx: &mut LayoutCtx<'_>, size: Size, padding: f64) {
+        let width = size.width - 2.0 * padding;
         self.edges.clear();
         let mut below = padding;
         let mut full = false;
@@ -478,7 +518,9 @@ impl Flow {
             if full {
                 continue;
             }
-            let edge = below + ctx.run_layout(child, &loose).height;
+            let child_size = natural_size!(ctx, child, Some(width));
+            ctx.run_layout(child, child_size);
+            let edge = below + child_size.height;
             self.edges.push(edge);
             below = edge + self.gap;
             full = edge >= size.height;
@@ -489,39 +531,81 @@ impl Flow {
             ctx.place_child(child, Point::new(padding, base - edge));
         }
         ctx.set_clip_path(size.to_rect());
-        size
+    }
+
+    // The height of the wrapped lines at `width`, each child as wide as it
+    // needs up to it.
+    fn wrapped_height(&mut self, ctx: &mut MeasureCtx<'_>, width: Option<f64>) -> f64 {
+        let (mut x, mut y, mut line) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for child in &mut self.children {
+            let size = natural_size!(ctx, child, width);
+            if x > 0.0 && width.is_some_and(|width| x + size.width > width) {
+                y += line + self.gap;
+                (x, line) = (0.0, 0.0);
+            }
+            x += size.width + self.gap;
+            line = line.max(size.height);
+        }
+        y + line
     }
 }
 
 impl Widget for Flow {
     type Action = NoAction;
 
-    fn layout(
+    fn measure(
         &mut self,
-        ctx: &mut LayoutCtx<'_>,
-        _: &mut PropertiesMut<'_>,
-        bc: &BoxConstraints,
-    ) -> Size {
-        if let Arrange::Tail { padding } = self.arrange {
-            return self.layout_tail(ctx, bc, padding);
+        ctx: &mut MeasureCtx<'_>,
+        _: &PropertiesRef<'_>,
+        axis: Axis,
+        len_req: LenReq,
+        cross_length: Option<Length>,
+    ) -> Length {
+        match (self.arrange, axis, len_req) {
+            // A tail and a wrapping row's width take what the parent gives.
+            (Arrange::Tail { .. }, _, LenReq::FitContent(space))
+            | (Arrange::Wrap, Axis::Horizontal, LenReq::FitContent(space)) => space,
+            (Arrange::Tail { .. }, _, LenReq::MinContent | LenReq::MaxContent) => Length::ZERO,
+            (Arrange::Wrap, Axis::Horizontal, LenReq::MinContent | LenReq::MaxContent) => {
+                let context = LayoutSize::NONE;
+                let gaps = self.gap * self.children.len().saturating_sub(1) as f64;
+                let widths = self.children.iter_mut().map(|child| {
+                    ctx.compute_length(child, len_req.into(), context, axis, None)
+                        .get()
+                });
+                let length = match len_req {
+                    LenReq::MinContent => widths.fold(0.0, f64::max),
+                    _ => widths.sum::<f64>() + gaps,
+                };
+                Length::px(length)
+            }
+            (Arrange::Wrap, Axis::Vertical, _) => {
+                Length::px(self.wrapped_height(ctx, cross_length.map(Length::get)))
+            }
         }
-        let width = bc.max().width;
-        let loose = BoxConstraints::new(Size::ZERO, Size::new(width, f64::INFINITY));
+    }
+
+    fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _: &PropertiesRef<'_>, size: Size) {
+        if let Arrange::Tail { padding } = self.arrange {
+            self.layout_tail(ctx, size, padding);
+            return;
+        }
+        let width = size.width;
         let (mut x, mut y, mut line) = (0.0_f64, 0.0_f64, 0.0_f64);
         for child in &mut self.children {
-            let size = ctx.run_layout(child, &loose);
-            if x > 0.0 && x + size.width > width {
+            let child_size = natural_size!(ctx, child, Some(width));
+            ctx.run_layout(child, child_size);
+            if x > 0.0 && x + child_size.width > width {
                 y += line + self.gap;
                 (x, line) = (0.0, 0.0);
             }
             ctx.place_child(child, Point::new(x, y));
-            x += size.width + self.gap;
-            line = line.max(size.height);
+            x += child_size.width + self.gap;
+            line = line.max(child_size.height);
         }
-        bc.constrain(Size::new(width, y + line))
     }
 
-    fn paint(&mut self, _: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, _: &mut Scene) {}
+    fn paint(&mut self, _: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, _: &mut Painter<'_>) {}
 
     fn register_children(&mut self, ctx: &mut RegisterCtx<'_>) {
         for child in &mut self.children {
@@ -728,7 +812,7 @@ where
     fn message(
         &self,
         (seq_state, scratch): &mut Self::ViewState,
-        message: &mut MessageContext,
+        message: &mut MessageCtx,
         element: Mut<'_, Self::Element>,
         state: &mut State,
     ) -> MessageResult<()> {
@@ -831,23 +915,34 @@ pub struct Drawing {
 impl Widget for Drawing {
     type Action = NoAction;
 
-    fn layout(
+    fn measure(
         &mut self,
-        _: &mut LayoutCtx<'_>,
-        _: &mut PropertiesMut<'_>,
-        bc: &BoxConstraints,
-    ) -> Size {
-        let (width, height) = match self.picture {
-            Picture::Bar { width, height, .. } => (width.unwrap_or(bc.max().width), height),
-            Picture::Sparkline { height, .. } => (bc.max().width, height),
-            Picture::Charts { .. } => (bc.max().width, bc.max().height),
-            Picture::Avatar { side, .. } | Picture::Gif { side, .. } => (side, side),
+        _: &mut MeasureCtx<'_>,
+        _: &PropertiesRef<'_>,
+        axis: Axis,
+        len_req: LenReq,
+        _: Option<Length>,
+    ) -> Length {
+        let own = match (self.picture, axis) {
+            (Picture::Bar { width, .. }, Axis::Horizontal) => width,
+            (Picture::Bar { height, .. } | Picture::Sparkline { height, .. }, Axis::Vertical) => {
+                Some(height)
+            }
+            (Picture::Avatar { side, .. } | Picture::Gif { side, .. }, _) => Some(side),
+            (Picture::Sparkline { .. }, Axis::Horizontal) | (Picture::Charts { .. }, _) => None,
         };
-        bc.constrain(Size::new(width, height))
+        // Without a length of its own, a drawing takes the room it is given.
+        match (own, len_req) {
+            (Some(length), _) => Length::px(length),
+            (None, LenReq::FitContent(space)) => space,
+            (None, LenReq::MinContent | LenReq::MaxContent) => Length::ZERO,
+        }
     }
 
-    fn paint(&mut self, ctx: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, scene: &mut Scene) {
-        let size = ctx.size();
+    fn layout(&mut self, _: &mut LayoutCtx<'_>, _: &PropertiesRef<'_>, _: Size) {}
+
+    fn paint(&mut self, ctx: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, painter: &mut Painter<'_>) {
+        let size = ctx.content_box().size();
         match self.picture {
             Picture::Bar {
                 height,
@@ -857,29 +952,26 @@ impl Widget for Drawing {
                 ..
             } => {
                 let radius = height / 2.0;
-                let full = RoundedRect::from_rect(size.to_rect(), radius);
-                scene.fill(Fill::NonZero, Affine::IDENTITY, track, None, &full);
+                painter
+                    .fill(RoundedRect::from_rect(size.to_rect(), radius), track)
+                    .draw();
                 let filled = Rect::new(0.0, 0.0, size.width * share.clamp(0.0, 1.0), size.height);
-                scene.fill(
-                    Fill::NonZero,
-                    Affine::IDENTITY,
-                    fill,
-                    None,
-                    &RoundedRect::from_rect(filled, radius),
-                );
+                painter
+                    .fill(RoundedRect::from_rect(filled, radius), fill)
+                    .draw();
             }
             Picture::Gif { frame, side } => {
                 if let Some(picture) = gif_frames().get(frame) {
                     let scale = side / f64::from(picture.image.width);
-                    scene.draw_image(picture, Affine::scale(scale));
+                    painter.draw_image(picture, Affine::scale(scale));
                 }
             }
             Picture::Avatar { index, side } => {
                 if let Some(avatar) = avatars().get(index) {
                     let circle = Circle::new(size.to_rect().center(), side / 2.0);
-                    scene.push_clip_layer(Affine::IDENTITY, &circle);
-                    scene.draw_image(avatar, Affine::scale(side / f64::from(AVATAR_SIZE)));
-                    scene.pop_layer();
+                    painter.push_fill_clip(circle.to_path(0.1));
+                    painter.draw_image(avatar, Affine::scale(side / f64::from(AVATAR_SIZE)));
+                    painter.pop_clip();
                 }
             }
             Picture::Charts {
@@ -908,7 +1000,7 @@ impl Widget for Drawing {
                     }
                     let [red, green, blue] = patchwork_chart_rgb(index);
                     let color = Color::from_rgb8(red, green, blue);
-                    scene.stroke(&stroke, Affine::IDENTITY, color, None, &line);
+                    painter.stroke(&line, &stroke, color).draw();
                 }
             }
             Picture::Sparkline {
@@ -939,8 +1031,8 @@ impl Widget for Drawing {
                 area.close_path();
                 let fade = Gradient::new_linear((0.0, 0.0), (0.0, size.height))
                     .with_stops([color.with_alpha(0.25), color.with_alpha(0.0)]);
-                scene.fill(Fill::NonZero, Affine::IDENTITY, &fade, None, &area);
-                scene.stroke(&Stroke::new(stroke), Affine::IDENTITY, color, None, &line);
+                painter.fill(&area, &fade).draw();
+                painter.stroke(&line, &Stroke::new(stroke), color).draw();
             }
         }
     }
@@ -1008,7 +1100,7 @@ impl<State: 'static> View<State, (), ViewCtx> for DrawingView {
     fn message(
         &self,
         (): &mut (),
-        _: &mut MessageContext,
+        _: &mut MessageCtx,
         _: Mut<'_, Self::Element>,
         _: &mut State,
     ) -> MessageResult<()> {
@@ -1053,26 +1145,24 @@ pub struct Rich {
     content: RichText,
     layout: Layout<BrushIndex>,
     shaped: bool,
-    max_advance: Option<f32>,
+    /// The width the shaped text was last broken into lines at; none until
+    /// it is broken after shaping.
+    broken_at: Option<Option<f32>>,
 }
 
-impl Widget for Rich {
-    type Action = NoAction;
-
-    fn layout(
+impl Rich {
+    /// Shapes the text when it changed, then breaks it into lines at
+    /// `max_advance` when they differ from the last lines.
+    fn lines(
         &mut self,
-        ctx: &mut LayoutCtx<'_>,
-        _: &mut PropertiesMut<'_>,
-        bc: &BoxConstraints,
-    ) -> Size {
-        let max_advance = self.content.wrap.then_some(bc.max().width as f32);
-        let reshape = !self.shaped || ctx.fonts_changed();
-        if reshape {
+        (fonts, layouts): (&mut FontContext, &mut LayoutContext<BrushIndex>),
+        max_advance: Option<f32>,
+    ) {
+        if !self.shaped {
             let content = &self.content;
-            let (fonts, layouts) = ctx.text_contexts();
             let mut builder = layouts.ranged_builder(fonts, &content.text, 1.0, true);
             builder.push_default(StyleProperty::FontSize(content.size));
-            builder.push_default(StyleProperty::FontStack(FontStack::from(content.family)));
+            builder.push_default(StyleProperty::FontFamily(content.family.into()));
             builder.push_default(StyleProperty::FontWeight(if content.bold {
                 FontWeight::BOLD
             } else {
@@ -1085,25 +1175,59 @@ impl Widget for Rich {
             }
             builder.build_into(&mut self.layout, &content.text);
             self.shaped = true;
+            self.broken_at = None;
         }
-        if reshape || max_advance != self.max_advance {
+        if self.broken_at != Some(max_advance) {
             self.layout.break_all_lines(max_advance);
-            self.layout.align(
-                Some(self.layout.width()),
-                xilem::TextAlign::Start,
-                xilem::masonry::TextAlignOptions::default(),
-            );
-            self.max_advance = max_advance;
+            self.layout
+                .align(TextAlign::Start, TextAlignOptions::default());
+            self.broken_at = Some(max_advance);
         }
-        bc.constrain(Size::new(
-            f64::from(self.layout.width()),
-            f64::from(self.layout.height()),
-        ))
+    }
+}
+
+impl Widget for Rich {
+    type Action = NoAction;
+
+    fn update(&mut self, ctx: &mut UpdateCtx<'_>, _: &mut PropertiesMut<'_>, event: &Update) {
+        if matches!(event, Update::FontsChanged) {
+            self.shaped = false;
+            ctx.request_layout();
+        }
     }
 
-    fn paint(&mut self, _: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, scene: &mut Scene) {
+    fn measure(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        _: &PropertiesRef<'_>,
+        axis: Axis,
+        len_req: LenReq,
+        cross_length: Option<Length>,
+    ) -> Length {
+        let max_advance = match (self.content.wrap, axis, len_req) {
+            (false, _, _) | (true, Axis::Horizontal, LenReq::MaxContent) => None,
+            (true, Axis::Horizontal, LenReq::MinContent) => Some(Length::ZERO),
+            (true, Axis::Horizontal, LenReq::FitContent(space)) => Some(space),
+            (true, Axis::Vertical, _) => cross_length,
+        };
+        self.lines(
+            ctx.text_contexts(),
+            max_advance.map(|width| width.get() as f32),
+        );
+        Length::px(f64::from(match axis {
+            Axis::Horizontal => self.layout.width(),
+            Axis::Vertical => self.layout.height(),
+        }))
+    }
+
+    fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _: &PropertiesRef<'_>, size: Size) {
+        let max_advance = self.content.wrap.then_some(size.width as f32);
+        self.lines(ctx.text_contexts(), max_advance);
+    }
+
+    fn paint(&mut self, _: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, painter: &mut Painter<'_>) {
         render_text(
-            scene,
+            painter,
             Affine::IDENTITY,
             &self.layout,
             &self.content.brushes,
@@ -1134,7 +1258,7 @@ impl<State: 'static> View<State, (), ViewCtx> for RichView {
                 content: self.content.clone(),
                 layout: Layout::new(),
                 shaped: false,
-                max_advance: None,
+                broken_at: None,
             }),
             (),
         )
@@ -1162,14 +1286,12 @@ impl<State: 'static> View<State, (), ViewCtx> for RichView {
         }
     }
 
-    fn teardown(&self, (): &mut (), ctx: &mut ViewCtx, element: Mut<'_, Self::Element>) {
-        ctx.teardown_leaf(element);
-    }
+    fn teardown(&self, (): &mut (), _: &mut ViewCtx, _: Mut<'_, Self::Element>) {}
 
     fn message(
         &self,
         (): &mut (),
-        _: &mut MessageContext,
+        _: &mut MessageCtx,
         _: Mut<'_, Self::Element>,
         _: &mut State,
     ) -> MessageResult<()> {
@@ -1181,13 +1303,13 @@ impl<State: 'static> View<State, (), ViewCtx> for RichView {
 
 /// A [`VirtualScroll`] view that scrolls to item `anchor` whenever `anchor`
 /// changes: Xilem's view only scrolls to what the user's wheel reaches.
-pub fn anchored<V>(list: V, anchor: i64) -> Anchored<V> {
+pub fn anchored<V>(list: V, anchor: usize) -> Anchored<V> {
     Anchored { list, anchor }
 }
 
 pub struct Anchored<V> {
     list: V,
-    anchor: i64,
+    anchor: usize,
 }
 
 impl<V> ViewMarker for Anchored<V> {}
@@ -1199,7 +1321,7 @@ where
 {
     type Element = Pod<VirtualScroll>;
     /// The list's state and the anchor the widget was last set to.
-    type ViewState = (V::ViewState, i64);
+    type ViewState = (V::ViewState, usize);
 
     fn build(&self, ctx: &mut ViewCtx, state: &mut State) -> (Self::Element, Self::ViewState) {
         let (element, list_state) = self.list.build(ctx, state);
@@ -1217,7 +1339,7 @@ where
         self.list
             .rebuild(&prev.list, list_state, ctx, element.reborrow_mut(), state);
         if *anchor != self.anchor {
-            VirtualScroll::overwrite_anchor(&mut element, self.anchor);
+            VirtualScroll::scroll_to(&mut element, self.anchor);
             *anchor = self.anchor;
         }
     }
@@ -1234,7 +1356,7 @@ where
     fn message(
         &self,
         (list_state, _): &mut Self::ViewState,
-        message: &mut MessageContext,
+        message: &mut MessageCtx,
         element: Mut<'_, Self::Element>,
         state: &mut State,
     ) -> MessageResult<Action> {

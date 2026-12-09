@@ -9,9 +9,12 @@
 
 use perf_data::*;
 use xilem::{
-    Color, Vec2, WidgetView,
+    Color, WidgetView,
     core::memoize,
-    masonry::properties::types::{Length, UnitPoint},
+    masonry::{
+        kurbo::Vec2,
+        layout::{Dim, Length, UnitPoint},
+    },
     style::{Padding, Style as _},
     view::{
         CrossAxisAlignment, FlexExt as _, ZStackExt as _, flex_col, flex_row, label, sized_box,
@@ -54,10 +57,9 @@ pub(crate) fn wall_logic(wall: &mut Wall) -> impl WidgetView<Wall> + use<> {
     let (tile_width, tile_height) = (tier.tile_width, tier.tile_height);
     let tile = wall_cursor(wall.frame.get(), columns * rows);
     let cursor = sized_box(label(""))
-        .width(px(tile_width))
-        .height(px(tile_height))
-        .border(INK, f64::from(WALL_CURSOR_WIDTH))
-        .corner_radius(f64::from(WALL_CORNER));
+        .dims((px(tile_width), px(tile_height)))
+        .border(INK, px(WALL_CURSOR_WIDTH))
+        .corner_radius(px(WALL_CORNER));
     flex_col((
         frame_clock(Wall::advance),
         top_bar("Still wall"),
@@ -83,8 +85,8 @@ pub(crate) fn wall_logic(wall: &mut Wall) -> impl WidgetView<Wall> + use<> {
         .alignment(UnitPoint::TOP_LEFT)
         .flex(1.0),
     ))
-    .gap(px(0.0))
     .cross_axis_alignment(CrossAxisAlignment::Start)
+    .gap(px(0.0))
     .background_color(BACKGROUND)
 }
 
@@ -95,9 +97,8 @@ pub(crate) fn clock_line<State: 'static>(frame: u32) -> impl WidgetView<State> +
         Hold::Align(UnitPoint::LEFT),
         ignore_height,
     ))
-    .expand_width()
-    .height(px(WALL_CLOCK_HEIGHT))
-    .padding(Padding::horizontal(8.0))
+    .dims((Dim::Stretch, px(WALL_CLOCK_HEIGHT)))
+    .padding(Padding::horizontal(px(8.0)))
 }
 
 /// The tiles, `columns` by `rows` of them `width` by `height` points each,
@@ -121,9 +122,9 @@ pub(crate) fn tiles<State: 'static>(
             })
             .collect::<Vec<_>>(),
     )
-    .gap(px(WALL_GAP))
     .cross_axis_alignment(CrossAxisAlignment::Start)
-    .padding(f64::from(WALL_GAP))
+    .gap(px(WALL_GAP))
+    .padding(px(WALL_GAP))
 }
 
 /// A row of `columns` tiles `WALL_GAP` apart: the tile in column `column`
@@ -160,9 +161,8 @@ pub(crate) fn tile_on<State: 'static>(
         sized_box(memoize((index, text_height), |&(index, text_height)| {
             tile_parts(index, text_height)
         }))
-        .width(px(width))
-        .height(px(height))
-        .corner_radius(f64::from(WALL_CORNER))
+        .dims((px(width), px(height)))
+        .corner_radius(px(WALL_CORNER))
         .background_color(fill),
         Hold::Clamp {
             max: f64::from(height),
@@ -192,9 +192,8 @@ fn tile_parts<State: 'static>(index: usize, height: f32) -> impl WidgetView<Stat
         .alignment(UnitPoint::TOP_LEFT),
         hold(
             sized_box(label(""))
-                .width(Length::px(dot))
-                .height(Length::px(dot))
-                .corner_radius(dot / 2.0)
+                .dims((Length::px(dot), Length::px(dot)))
+                .corner_radius(Length::px(dot / 2.0))
                 .background_color(rgb(wall_dot_rgb(index))),
             at(padding, padding + label_line + (value_line - dot) / 2.0),
             ignore_height,

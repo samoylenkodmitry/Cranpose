@@ -15,9 +15,13 @@
 
 use perf_data::*;
 use xilem::{
-    AnyWidgetView, Color, Vec2, WidgetView,
+    AnyWidgetView, Color, WidgetView,
     core::memoize,
-    masonry::properties::{LineBreaking, types::UnitPoint},
+    masonry::{
+        kurbo::Vec2,
+        layout::{Dim, Length, UnitPoint},
+        properties::LineBreaking,
+    },
     style::{Padding, Style as _},
     view::{
         CrossAxisAlignment, FlexExt as _, flex_col, flex_row, sized_box, virtual_scroll, zstack,
@@ -107,20 +111,18 @@ pub(crate) fn patchwork_logic(patchwork: &mut Patchwork) -> impl WidgetView<Patc
         top_bar("Patchwork"),
         clock_line(frame),
         flex_row((patches, chat(frame, patchwork.token)))
-            .gap(px(0.0))
             .cross_axis_alignment(CrossAxisAlignment::Start)
+            .gap(px(0.0))
             .flex(1.0),
     ))
-    .gap(px(0.0))
     .cross_axis_alignment(CrossAxisAlignment::Start)
+    .gap(px(0.0))
     .background_color(BACKGROUND)
 }
 
 // A patch's own box: the patch's size, which cuts what lies past it.
 fn framed(grid: Grid, content: impl WidgetView<Patchwork>) -> impl WidgetView<Patchwork> {
-    sized_box(hold(content, Hold::Clip, ignore_height))
-        .width(px(grid.width))
-        .height(px(grid.height))
+    sized_box(hold(content, Hold::Clip, ignore_height)).dims((px(grid.width), px(grid.height)))
 }
 
 fn patch_view(patch: Patch, grid: Grid, frame: u32) -> Boxed {
@@ -187,9 +189,9 @@ fn recolor(grid: Grid, frame: u32) -> impl WidgetView<Patchwork> + use<> {
             })
             .collect::<Vec<_>>(),
     )
-    .gap(px(WALL_GAP))
     .cross_axis_alignment(CrossAxisAlignment::Start)
-    .padding(f64::from(WALL_GAP))
+    .gap(px(WALL_GAP))
+    .padding(px(WALL_GAP))
 }
 
 // Cards at the frame's places. A card is memoized on its number and sits
@@ -238,10 +240,12 @@ fn card_view(
         INK,
         true,
     ))
-    .width(px(patchwork_reorder_width(cards.columns, width)))
-    .height(px(height))
-    .padding(f64::from(wall_padding(height)))
-    .corner_radius(f64::from(WALL_CORNER))
+    .dims((
+        px(patchwork_reorder_width(cards.columns, width)),
+        px(height),
+    ))
+    .padding(px(wall_padding(height)))
+    .corner_radius(px(WALL_CORNER))
     .background_color(rgb(patchwork_card_rgb(id)));
     let rows = (0..cards.rows)
         .map(|row| {
@@ -255,8 +259,8 @@ fn card_view(
         })
         .collect::<Vec<_>>();
     flex_col((header, rows))
-        .gap(px(WALL_GAP))
         .cross_axis_alignment(CrossAxisAlignment::Start)
+        .gap(px(WALL_GAP))
 }
 
 // A wrapping row of items in the frame's order, each memoized on its number:
@@ -281,7 +285,7 @@ fn reorder(grid: Grid, frame: u32) -> impl WidgetView<Patchwork> + use<> {
             .collect::<Vec<_>>(),
         f64::from(WALL_GAP),
     ))
-    .padding(f64::from(WALL_GAP))
+    .padding(px(WALL_GAP))
 }
 
 // Nests of boxes around digits that change in turn: a row of nests is
@@ -315,26 +319,27 @@ fn deep(grid: Grid, frame: u32) -> impl WidgetView<Patchwork> + use<> {
             })
             .collect::<Vec<_>>(),
     )
-    .gap(px(WALL_GAP))
     .cross_axis_alignment(CrossAxisAlignment::Start)
-    .padding(f64::from(WALL_GAP))
+    .gap(px(WALL_GAP))
+    .padding(px(WALL_GAP))
 }
 
 // `PATCHWORK_DEPTH` boxes, each inside the one around it, around `digits`.
 fn nest(index: usize, digits: String, tiles: PatchTiles) -> impl WidgetView<Patchwork> + use<> {
-    let padding = f64::from(wall_padding(tiles.height));
+    let padding = px(wall_padding(tiles.height));
     let mut inner: Boxed = Box::new(text(digits, wall_text_size(tiles.height).0, INK, true));
     for level in (0..PATCHWORK_DEPTH).rev() {
         inner = Box::new(
             sized_box(inner)
-                .expand()
+                .dims((Dim::Stretch, Dim::Stretch))
                 .padding(padding)
                 .background_color(rgb(patchwork_deep_rgb(index, level))),
         );
     }
-    sized_box(inner)
-        .width(px(patchwork_double(tiles.width)))
-        .height(px(patchwork_double(tiles.height)))
+    sized_box(inner).dims((
+        px(patchwork_double(tiles.width)),
+        px(patchwork_double(tiles.height)),
+    ))
 }
 
 // Xilem's virtual list, scrolled to the frame's first row. A row is memoized
@@ -344,19 +349,17 @@ fn scroll(grid: Grid, frame: u32) -> impl WidgetView<Patchwork> + use<> {
     let first = patchwork_scroll_first(frame, total, grid.tiles.rows);
     let tiles = grid.tiles;
     anchored(
-        virtual_scroll(0..total as i64, move |_: &mut Patchwork, row| {
-            memoize((tiles, row), |&(tiles, row)| {
-                scroll_row(tiles, row as usize)
-            })
+        virtual_scroll(total, move |_: &mut Patchwork, row| {
+            memoize((tiles, row), |&(tiles, row)| scroll_row(tiles, row))
         }),
-        first as i64,
+        first,
     )
 }
 
 // Row `row` of the scroll patch with the gap above and left of it that the
 // other apps' lists keep.
 fn scroll_row(tiles: PatchTiles, row: usize) -> impl WidgetView<Patchwork> + use<> {
-    let gap = f64::from(WALL_GAP);
+    let gap = px(WALL_GAP);
     sized_box(tile_row(
         tiles.columns,
         tiles.width,
@@ -366,9 +369,9 @@ fn scroll_row(tiles: PatchTiles, row: usize) -> impl WidgetView<Patchwork> + use
     ))
     .padding(Padding {
         top: gap,
-        bottom: 0.0,
+        bottom: Length::ZERO,
         left: gap,
-        right: 0.0,
+        right: Length::ZERO,
     })
 }
 
@@ -384,7 +387,7 @@ fn paragraph(grid: Grid, frame: u32) -> impl WidgetView<Patchwork> + use<> {
         .line_break_mode(LineBreaking::WordWrap)
         .color(INK),
     )
-    .padding(f64::from(WALL_GAP))
+    .padding(px(WALL_GAP))
 }
 
 // Translucent tiles lying over one another, each memoized on whether it is

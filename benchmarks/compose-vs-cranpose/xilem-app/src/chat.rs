@@ -17,10 +17,11 @@ use std::sync::OnceLock;
 
 use perf_data::*;
 use xilem::{
-    AnyWidgetView, Blob, Color, ImageBrush, ImageFormat, Vec2, WidgetView,
+    AnyWidgetView, Blob, Color, ImageBrush, ImageFormat, WidgetView,
     core::memoize,
     masonry::{
-        kurbo::Point,
+        kurbo::{Point, Vec2},
+        layout::Dim,
         peniko::{Brush, Extend, Gradient, ImageAlphaType, ImageData},
     },
     style::{Padding, Style as _},
@@ -70,11 +71,10 @@ pub(crate) fn chat<State: 'static>(
     let list = tail(blocks, 8.0, 8.0);
     sized_box(
         flex_col((list.flex(1.0), status(frame, token)))
-            .gap(px(0.0))
-            .cross_axis_alignment(CrossAxisAlignment::Start),
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+            .gap(px(0.0)),
     )
-    .width(px(CHAT_WIDTH))
-    .expand_height()
+    .dims((px(CHAT_WIDTH), Dim::Stretch))
     .background_color(rgb(CHAT_BACKGROUND_RGB))
 }
 
@@ -85,9 +85,7 @@ fn status<State: 'static>(
     token: Option<ChatToken>,
 ) -> impl WidgetView<State> + use<State> {
     let spinner = hold(
-        sized_box(image(spinner().clone()))
-            .width(px(CHAT_SPINNER_SIZE))
-            .height(px(CHAT_SPINNER_SIZE)),
+        sized_box(image(spinner().clone())).dims((px(CHAT_SPINNER_SIZE), px(CHAT_SPINNER_SIZE))),
         Hold::Turn {
             offset: Vec2::ZERO,
             radians: f64::from(frame as f32 * CHAT_SPIN_DEGREES).to_radians(),
@@ -115,12 +113,11 @@ fn status<State: 'static>(
                 wrap: false,
             }),
         ))
-        .gap(px(6.0))
-        .cross_axis_alignment(CrossAxisAlignment::Center),
+        .cross_axis_alignment(CrossAxisAlignment::Center)
+        .gap(px(6.0)),
     )
-    .expand_width()
-    .height(px(CHAT_STATUS_HEIGHT))
-    .padding(Padding::horizontal(8.0))
+    .dims((Dim::Stretch, px(CHAT_STATUS_HEIGHT)))
+    .padding(Padding::horizontal(px(8.0)))
     .background_color(PANEL)
 }
 
@@ -133,21 +130,21 @@ fn written<State: 'static>(block: usize, shown: usize) -> Boxed<State> {
             FlexSpacer::Flex(1.0),
             sized_box(plain(said.to_owned(), CHAT_TEXT, false, false))
                 .padding(Padding {
-                    top: 6.0,
-                    bottom: 6.0,
-                    left: 10.0,
-                    right: 10.0,
+                    top: px(6.0),
+                    bottom: px(6.0),
+                    left: px(10.0),
+                    right: px(10.0),
                 })
-                .corner_radius(10.0)
+                .corner_radius(px(10.0))
                 .background_color(BUBBLE),
         ))),
         ChatBlock::Heading(said) => Box::new(typed(turn, said, shown, CHAT_HEADING_TEXT, true)),
         ChatBlock::Paragraph(said) => Box::new(typed(turn, said, shown, CHAT_TEXT, false)),
         ChatBlock::Code(code) => Box::new(
             sized_box(rich(highlighted(turn, code, shown)))
-                .expand_width()
-                .padding(8.0)
-                .corner_radius(6.0)
+                .width(Dim::Stretch)
+                .padding(px(8.0))
+                .corner_radius(px(6.0))
                 .background_color(PANEL),
         ),
         ChatBlock::Table(rows) => Box::new(
@@ -168,19 +165,19 @@ fn written<State: 'static>(block: usize, shown: usize) -> Boxed<State> {
                                             index == 0,
                                             false,
                                         ))
-                                        .expand_width()
+                                        .width(Dim::Stretch)
                                         .flex(1.0)
                                     })
                                     .collect::<Vec<_>>(),
                             )
                             .gap(px(0.0)),
                         )
-                        .expand_width()
+                        .width(Dim::Stretch)
                         .padding(Padding {
-                            top: 3.0,
-                            bottom: 3.0,
-                            left: 6.0,
-                            right: 6.0,
+                            top: px(3.0),
+                            bottom: px(3.0),
+                            left: px(6.0),
+                            right: px(6.0),
                         })
                         .background_color(if shaded {
                             PANEL
@@ -206,12 +203,12 @@ fn written<State: 'static>(block: usize, shown: usize) -> Boxed<State> {
                             |_: &mut State| {},
                         )
                         .background_color(BUBBLE)
-                        .corner_radius(6.0)
+                        .corner_radius(px(6.0))
                         .padding(Padding {
-                            top: 6.0,
-                            bottom: 6.0,
-                            left: 10.0,
-                            right: 10.0,
+                            top: px(6.0),
+                            bottom: px(6.0),
+                            left: px(10.0),
+                            right: px(10.0),
                         })
                     })
                     .collect::<Vec<_>>(),
