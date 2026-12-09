@@ -733,8 +733,10 @@ def framecount(pid, out, *arguments):
 
 def page_failure(page):
     """The first uncaught error a page's `record` holds, a Rust panic's among
-    them; None for no page or none."""
-    return next((said for _, said in (page or {}).get('errors', []) if said.startswith('error')), None)
+    them, however many console errors came before it; None for no page or
+    none."""
+    fatal = (page or {}).get('fatal')
+    return fatal[1] if fatal else None
 
 
 def last_words(lines):
@@ -812,6 +814,11 @@ class App:
         return f'{running}, {drew}{last_words(lines)}'
 
     def running(self):
+        """Whether the app runs. A child that ended keeps its pid until it is
+        reaped, so its exit status decides first; an app `open` started
+        ends with the `open` that waits for it."""
+        if self.process.poll() is not None:
+            return False
         try:
             os.kill(self.pid, 0)
         except OSError:
@@ -821,9 +828,10 @@ class App:
     def lines(self):
         return [line.strip() for line in self.log.read_text(errors='replace').splitlines() if line.strip()]
 
-    def starting(self):
-        """Whether the app still runs and has not panicked: an app that shows
-        no window by the end of its span is then still starting."""
+    def healthy(self):
+        """Whether the app still runs and has not panicked: a leg counts only
+        such an app, and one that shows no window by the end of its span is
+        then still starting."""
         return self.running() and not any('panicked at' in line for line in self.lines())
 
     def stop(self):
@@ -931,11 +939,14 @@ def read_leg(name, args, work, server, stage, label, earlier, profile, program):
             frames = framecount(app.pid, out, '--until', f'{launched + args.run:.3f}', '--out', str(out))
         except NoWindow as failure:
             # An app still starting at the end of its span is a slow start:
-            # its leg counts no frame. One that ended or panicked failed,
-            # with its last words.
-            if not app.starting():
+            # its leg counts no frame.
+            if not app.healthy():
                 raise RuntimeError(f'{failure}; {app.state()}') from failure
             frames = None
+        # An app that ended or panicked in its span failed, with its last
+        # words, whatever its window showed.
+        if not app.healthy():
+            raise RuntimeError(f'{name} ended or panicked in its {args.run:.0f} s run; {app.state()}')
         after, ended = processes(), time.monotonic()
         taken = usage.stop()
         clocked, clock_samples = clocks.stop()

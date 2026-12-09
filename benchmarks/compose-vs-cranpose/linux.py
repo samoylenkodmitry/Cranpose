@@ -59,9 +59,10 @@ every app, in rounds of two starts as `desktop.py` measures: the first after
 what the app keeps between launches is removed (`APP_STATE`, and Mesa's
 shader cache and Chrome's profile, which sit in a folder of the app's own),
 the second after it. A slow app runs the whole span too. An app that still
-runs at the end of its span with no first frame logged in it is a slow start:
-its leg keeps the span with every second at zero, is marked `slow_start` and
-has no first frame. An app that ends or panics in its span fails the leg.
+runs at the end of its span with no first frame logged in it, or fewer than
+two frames from its first, is a slow start: its leg keeps the span and the
+frames of each second, zero where it moved on to none, is marked `slow_start`
+and has no first frame. An app that ends or panics in its span fails the leg.
 A leg in which other processes spent more than `--max-others` cores above the
 machine's idle load is measured again, up to three times, and marked
 `disturbed` when it stays so.
@@ -1062,9 +1063,10 @@ class App:
         drew = 'drew a first frame' if self.first_frame or self.updates else 'drew no frame yet'
         return f'{running}, {drew}{desktop.last_words([line.strip() for line in self.lines if line.strip()])}'
 
-    def starting(self):
-        """Whether the app still runs and has not panicked: an app with no
-        first frame by the end of its span is then still starting."""
+    def healthy(self):
+        """Whether the app still runs and has not panicked: a leg counts only
+        such an app, and one with no first frame by the end of its span is
+        then still starting."""
         return self.process.poll() is None and not any('panicked at' in line for line in self.lines)
 
     def stop(self, work):
@@ -1180,13 +1182,6 @@ def measure(name, args, server, stage, label, home):
             raise RuntimeError(f'{name} output reader failed: {app.read_error}')
         first = app.first_frame or (app.updates[0][0] if app.updates else None) or \
             (server.heard_at('PERF first_frame', since) if paged else None)
-        # The app's state is read before the harness stops it. An app still
-        # starting at the end of its span is a slow start: its leg counts no
-        # frame. One that ended or panicked failed.
-        slow_start = first is None or first >= launched + run_s
-        if slow_start and not app.starting():
-            heard = 'no first frame' if first is None else f'its first frame {first - launched:.1f} s after its launch'
-            raise RuntimeError(f'{name} logged {heard}, past its {run_s:.0f} s run; {app.state()}')
         mine = tree(app.pid)
         mine_seen.update(mine)
         cpu = tree_ticks(mine, app.pid) / TICKS
@@ -1199,6 +1194,10 @@ def measure(name, args, server, stage, label, home):
         window, geom = window_info(app.pid, args.display, args.xauthority)
         control.finish()
         counted = page_updates_until(server, since, deadline) if paged else app.updates
+        # The app's state is read before the harness stops it: an app that
+        # ended or panicked in its span failed, with its last words.
+        if not app.healthy():
+            raise RuntimeError(f'{name} ended or panicked in its {run_s:.0f} s run; {app.state()}')
     finally:
         control.stopped.set()
         app.stop(work)
@@ -1216,6 +1215,9 @@ def measure(name, args, server, stage, label, home):
     presents = [stamp for stamp in present_times(rows, created.at) if launched <= stamp < launched + run_s] \
         if created.at else []
     updates = [(stamp, frame) for stamp, frame in counted if launched <= stamp < launched + run_s]
+    # An app with no first frame logged in its span, or fewer than two
+    # frames from its first, is a slow start, as on a Mac.
+    slow_start = first is None or sum(1 for stamp, _ in updates if stamp >= first) < 2
     wall = ended - launched
     busy = (machine_after[0] - machine_before[0]) / TICKS / wall
     cores = cpu / wall + server_cpu / wall
@@ -1249,9 +1251,9 @@ def measure(name, args, server, stage, label, home):
     leg_refresh_hz = current_refresh_hz(xrandr, geom) if xrandr is not None else getattr(args, 'refresh_hz', None)
     leg.update(update_counts(updates, launched, run_s))
     if slow_start:
-        # A slow start presented nothing its span counts: every second of it
-        # is zero.
-        leg.update(slow_start=True, fps=0.0, frames=0, fps_by_second=per_second([], launched, run_s))
+        # A slow start keeps the frames of each second, zero where it moved
+        # on to none.
+        leg['slow_start'] = True
     leg.update(present_counts(presents, launched, run_s, updates))
     leg.update(clock_readings(rows, created.at, launched, run_s, cpu_drawn=is_cpu_drawn))
     leg['display_hz'] = leg_refresh_hz
@@ -1290,9 +1292,8 @@ def shown_fps_for(updates, launched, first, run_s, refresh_hz):
 
 
 def update_counts(updates, launched, run_s):
-    """What the app's own updates say of the leg: the harness's frame rate."""
-    if not updates:
-        return {'fps': None, 'frames': None, 'frame_ms': [], 'fps_by_second': [], 'updates_skipped': None}
+    """What the app's own updates say of the leg: the harness's frame rate,
+    over every second of the span."""
     times = [stamp for stamp, _ in updates]
     frames = [frame for _, frame in updates]
     return {

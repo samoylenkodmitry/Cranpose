@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -7,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import tempfile
 import unittest
+import urllib.request
 from unittest.mock import patch
 
 
@@ -15,6 +17,7 @@ sys.path.insert(0, str(BENCHMARK))
 SPEC = importlib.util.spec_from_file_location('desktop', BENCHMARK / 'desktop.py')
 desktop = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(desktop)
+import browser  # noqa: E402  (after the benchmark's folder joins the path)
 
 WEBCONTENT = '/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/' \
              'com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent'
@@ -613,10 +616,72 @@ class SlowStartTest(unittest.TestCase):
         self.assertEqual(leg['samples']['cpu_ms_per_frame'], [None, None])
 
     def test_a_page_that_failed_before_its_first_frame_fails_the_leg(self):
-        page = {'errors': [[0.4, 'console.error a warning'], [2.1, 'error panicked at src/lib.rs:7:5']]}
+        # The page says so to the harness's server after more console errors
+        # than its record keeps.
         with tempfile.TemporaryDirectory() as folder:
-            with self.assertRaisesRegex(RuntimeError, 'its page failed: error panicked at'):
+            server = browser.BrowserServer(Path(folder))
+            started = time.monotonic()
+            for line in ['PERF page visible', *(f'PERF console.error warning {index}' for index in range(25)),
+                         'PERF error panicked at src/lib.rs:7:5']:
+                urllib.request.urlopen(urllib.request.Request(server.base, data=line.encode(), method='POST'))
+            page = server.page_record(0, started, time.monotonic())
+            server.server.shutdown()
+            with self.assertRaisesRegex(RuntimeError, 'its page failed: error panicked at src/lib.rs:7:5'):
                 desktop.account({**self.READINGS, 'name': 'web', 'page': page}, Path(folder))
+
+
+class LegHealthTest(unittest.TestCase):
+    """`read_leg` of a launch whose app is a real process, with stand-ins for
+    what the Mac's tools read: an app that ended or panicked in its span
+    fails its leg, whatever FrameCount saw of its window."""
+
+    # Two pictures with content: too few frames from the first for a start.
+    FRAMES = {'capture_start': 0.0, 'composited': 2, 'link': {'hz': 60.0, 'max_gap_ms': 17.0, 'nominal_hz': 60.0},
+              'display': {'id': 1, 'active': True, 'refresh_hz': 60.0, 'scale': 2.0}}
+
+    def read_leg(self, body, window):
+        """The readings of one launch of a program that runs `body`, its
+        span 0.5 s; FrameCount finds a window of two pictures when `window`,
+        none otherwise."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            program = root / 'app'
+            program.write_text(f'#!{sys.executable}\nimport sys, time\n{body}\n')
+            program.chmod(0o755)
+            (root / 'work').mkdir()
+
+            def framecount(pid, out, *arguments):
+                launched = float(arguments[arguments.index('--until') + 1]) - 0.5
+                time.sleep(0.5)
+                if not window:
+                    raise desktop.NoWindow(f'FrameCount: process {pid} shows no window')
+                frames = {**self.FRAMES, 'times': [launched + 0.2, launched + 0.3], 'first_content': launched + 0.2}
+                out.write_text(json.dumps(frames))
+                return frames
+
+            clocks = SimpleNamespace(stop=lambda: ({}, []))
+            server = SimpleNamespace(base='http://127.0.0.1:9', mark=lambda: 0, heard_at=lambda *_: None,
+                                     page_record=lambda *_: None)
+            args = SimpleNamespace(tier=16, scenario='gauntlet', browser=None, run=0.5)
+            with patch.multiple(desktop, framecount=framecount, processes=dict, Clocks=lambda: clocks,
+                                Usage=lambda *_: SimpleNamespace(stop=list), tree=lambda *_: {7},
+                                memory=lambda *_: {'ram_mb': 1.0}):
+                return desktop.read_leg('fyne', args, root / 'work', server, root, 'fyne-first-1', [], None,
+                                        str(program))
+
+    def test_an_app_that_panicked_after_its_window_showed_fails_the_leg(self):
+        body = "print('PERF first_frame', flush=True)\nprint(\"thread 'main' panicked at src/main.rs:3:5:\", " \
+               "flush=True)\nprint('a frame of 201326592 bytes', flush=True)\ntime.sleep(60)"
+        with self.assertRaisesRegex(RuntimeError, 'panic: a frame of 201326592 bytes'):
+            self.read_leg(body, window=True)
+
+    def test_an_app_that_exited_before_its_window_showed_fails_the_leg(self):
+        with self.assertRaisesRegex(RuntimeError, 'shows no window; the app had ended'):
+            self.read_leg("print('starting', flush=True)\nsys.exit(7)", window=False)
+
+    def test_an_app_still_starting_with_no_window_is_a_slow_start(self):
+        readings = self.read_leg('time.sleep(60)', window=False)
+        self.assertEqual((readings['frames'], readings['first_frame_logged']), (None, False))
 
 
 class AppStateTest(unittest.TestCase):

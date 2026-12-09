@@ -239,8 +239,9 @@ class BrowserServer:
         its visibility at its start and at each change, its WebGL context
         losses and restores and its WebGPU device losses, its console errors
         and uncaught errors (a Rust panic logs one; Cranpose logs a
-        `[gpu-device]` one when it loses its device), its last beat and its
-        last frame request. `hidden` says the page was hidden after it was
+        `[gpu-device]` one when it loses its device), the first uncaught
+        error apart from the first `PAGE_ERRORS_KEPT` errors kept (`fatal`),
+        its last beat and its last frame request. `hidden` says the page was hidden after it was
         shown, or never shown: a page that opens hidden while its tab comes
         up is not. None when no page spoke."""
         with self.condition:
@@ -248,7 +249,7 @@ class BrowserServer:
         if not any(line.startswith('PERF page ') for _, line in lines):
             return None
         record = {'hidden': False, 'visibility': [], 'gpu_events': [], 'errors': [], 'error_count': 0,
-                  'last_beat_s': None, 'frame_requests': 0, 'last_frame_request_s': None}
+                  'fatal': None, 'last_beat_s': None, 'frame_requests': 0, 'last_frame_request_s': None}
         for at, line in lines:
             if found := PAGE_VISIBILITY.match(line):
                 record['visibility'].append([at, found['state']])
@@ -261,9 +262,12 @@ class BrowserServer:
             elif found := PAGE_GPU_EVENT.match(line):
                 record['gpu_events'].append([at, found['event'], found['detail'][:300]])
             elif line.startswith(('PERF console.error', 'PERF error')):
+                said = [at, line[len('PERF '):][:300]]
                 record['error_count'] += 1
                 if len(record['errors']) < PAGE_ERRORS_KEPT:
-                    record['errors'].append([at, line[len('PERF '):][:300]])
+                    record['errors'].append(said)
+                if record['fatal'] is None and line.startswith('PERF error'):
+                    record['fatal'] = said
         states = [state for _, state in record['visibility']]
         shown = next((index for index, state in enumerate(states) if state == 'visible'), None)
         record['hidden'] = bool(states) and (shown is None or 'hidden' in states[shown:])
