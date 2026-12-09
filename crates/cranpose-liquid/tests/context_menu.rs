@@ -353,12 +353,9 @@ fn readers_open_the_menu_through_the_long_press_action() {
 // the frames it starts.
 fn secondary_click(robot: &mut Robot, x: f32, y: f32) {
     robot.mouse_move(x, y);
-    robot
-        .shell_mut()
-        .mouse_button_pressed(PointerButton::Secondary);
-    robot
-        .shell_mut()
-        .mouse_button_released(PointerButton::Secondary);
+    let mut surface = robot.shell_mut().primary();
+    surface.mouse_button_pressed(PointerButton::Secondary);
+    surface.mouse_button_released(PointerButton::Secondary);
     robot.wait_for_motion();
 }
 
