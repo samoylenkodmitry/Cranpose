@@ -128,7 +128,7 @@ impl OffscreenTarget {
         self.texture().format()
     }
 
-    fn matches_size(&self, width: u32, height: u32) -> bool {
+    pub(crate) fn matches_size(&self, width: u32, height: u32) -> bool {
         self.width == width && self.height == height
     }
 

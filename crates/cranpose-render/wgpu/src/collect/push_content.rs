@@ -10,7 +10,9 @@ use cranpose_ui_graphics::{Point, RecordLane};
 
 use crate::{
     pipeline::{TextPlacement, push_draw_primitive, push_text_style_draws},
-    scene::{ContentContext, Placement as RunPlacement, RunDraw, ShadowDraw, SnapAnchor},
+    scene::{
+        ContentContext, Placement as RunPlacement, RunDraw, ShadowDraw, ShadowOwner, SnapAnchor,
+    },
     scenes::{DrawsMark, SceneBank, ShadowMark},
 };
 
@@ -52,6 +54,7 @@ fn push_draw(out: &mut SceneBank, draw: &DrawPrimitiveNode, content: &ContentCon
             ..*content
         },
         out,
+        None,
         None,
     );
     assign_snap_anchor_since(out, mark);
@@ -158,8 +161,15 @@ fn push_draw_run(out: &mut SceneBank, run: &DrawRunNode, content: &ContentContex
             RecordLane::Content | RecordLane::GroupStart | RecordLane::GroupEnd => {}
             RecordLane::Others => {
                 flush_shapes(out, position, &mut shapes_from);
-                for primitive in &recording.others()[segment.range()] {
-                    push_draw_primitive(primitive, content, out, None);
+                let range = segment.range();
+                let start = range.start;
+                for (offset, primitive) in recording.others()[range].iter().enumerate() {
+                    let owner = run.command.map(|command| {
+                        let index = u32::try_from(start + offset)
+                            .expect("a command records fewer than 2^32 primitives");
+                        ShadowOwner::Command(command, index)
+                    });
+                    push_draw_primitive(primitive, content, out, None, owner);
                 }
             }
         }

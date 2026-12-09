@@ -1902,6 +1902,7 @@ fn a_text_draw_primitive_joins_the_scene_text_list_the_text_nodes_use() {
         },
         scene.bank(),
         None,
+        None,
     );
 
     assert_eq!(
@@ -1965,6 +1966,7 @@ fn text_draw_primitives_keep_their_z_order_against_the_shapes_around_them() {
                 motion_context_animated: false,
             },
             scene.bank(),
+            None,
             None,
         );
     }

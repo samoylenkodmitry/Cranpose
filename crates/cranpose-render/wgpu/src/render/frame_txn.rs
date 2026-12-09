@@ -26,6 +26,7 @@ use crate::{
     offscreen::OffscreenTarget,
     pending_pipelines::RetainedPixels,
     retained_pass::{RetainedChunk, RetainedChunkKey},
+    scene::ShadowOwner,
 };
 
 struct StagedLayerInsert {
@@ -43,7 +44,7 @@ enum LayerOp {
 struct StagedShadow {
     key: ShadowSurfaceCacheKey,
     target: Rc<OffscreenTarget>,
-    owner: Option<NodeId>,
+    owner: Option<ShadowOwner>,
     pixels: RetainedPixels,
 }
 
@@ -472,7 +473,7 @@ impl FrameCacheTxn {
         &mut self,
         key: ShadowSurfaceCacheKey,
         target: Rc<OffscreenTarget>,
-        owner: Option<NodeId>,
+        owner: Option<ShadowOwner>,
         pixels: RetainedPixels,
     ) {
         self.staged.has_writes = true;
@@ -621,7 +622,7 @@ impl GpuRenderer {
     pub(super) fn cached_shadow(
         &mut self,
         key: &ShadowSurfaceCacheKey,
-        owner: Option<NodeId>,
+        owner: Option<ShadowOwner>,
     ) -> Option<(Rc<OffscreenTarget>, RetainedPixels)> {
         if let Some(staged) = self.frame_txn.staged_shadow(key) {
             return Some(staged);
@@ -862,16 +863,15 @@ impl GpuRenderer {
 
     #[inline]
     fn commit_staged_surfaces(&mut self, txn: &mut StagedCacheWrites) {
+        self.shadow_surfaces
+            .release_old_spares(&mut self.deferred_offscreen_releases);
         for staged in txn.shadow_writes.drain(..) {
-            if let Some(replaced) = self.shadow_surfaces.commit_insert(
+            self.shadow_surfaces.commit_insert(
                 staged.key,
                 staged.target,
                 staged.owner,
                 staged.pixels,
-            ) && let Ok(target) = Rc::try_unwrap(replaced)
-            {
-                self.defer_offscreen_release(target);
-            }
+            );
         }
         if let Some(fill) = txn.window_fill.take()
             && let Some((_, previous)) = self.window_fill.replace(fill)

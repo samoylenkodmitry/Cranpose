@@ -10,7 +10,7 @@ use cranpose_ui_graphics::{BlendMode, Rect, TileMode};
 use super::{
     GpuRenderer, anchored_rect_to_device, expand_rect, intersect_device_rects,
     shadow_cache::{
-        device_pixel_bounds, shadow_composite_mask, shadow_draw_bounds, shadow_owner, shadow_scene,
+        device_pixel_bounds, shadow_composite_mask, shadow_draw_bounds, shadow_scene,
         shadow_surface_cache_key, skip_shadow_draws,
     },
 };
@@ -52,7 +52,7 @@ impl GpuRenderer {
         let source_device = surface.bounds();
         let key = matches!(surface, SurfaceBounds::Whole(_))
             .then(|| shadow_surface_cache_key(shadow, source_device, pixel_radius, root_scale));
-        let owner = shadow_owner(shadow);
+        let owner = shadow.owner;
         let content = key.map_or(SourceContent::Transient, |key| {
             SourceContent::retained(&key)
         });
@@ -225,7 +225,7 @@ impl GpuRenderer {
             (scratch_width, scratch_height)
         };
         let result = if retained {
-            Rc::new(self.acquire_retained_surface(result_width, result_height))
+            self.acquire_shadow_surface(result_width, result_height)
         } else {
             self.shadow_transient(frame, "Shadow Result", result_width, result_height)
         };
@@ -258,8 +258,8 @@ impl GpuRenderer {
             Ok(true) => {}
             Ok(false) => {
                 drop(source);
-                if retained && let Ok(target) = Rc::try_unwrap(result) {
-                    self.defer_offscreen_release(target);
+                if retained {
+                    self.shadow_surfaces.keep_spare(result);
                 }
                 return None;
             }
@@ -369,6 +369,18 @@ impl GpuRenderer {
             );
             frame.recorder.record_pass();
         }
+    }
+
+    // A retained shadow surface: the spare of its size that an owner drew
+    // over, blurred into where it lies, or else a target of the pool. The
+    // frame acquires it either way.
+    fn acquire_shadow_surface(&mut self, width: u32, height: u32) -> Rc<OffscreenTarget> {
+        let Some(spare) = self.shadow_surfaces.take_spare(width, height) else {
+            return Rc::new(self.acquire_retained_surface(width, height));
+        };
+        self.frame_stats
+            .record_offscreen_acquire(width, height, spare.format(), false);
+        spare
     }
 
     /// A transient surface of a shadow's frame, released with the frame's
