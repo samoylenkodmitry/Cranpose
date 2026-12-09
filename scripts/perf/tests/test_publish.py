@@ -248,6 +248,25 @@ class PublishPushTest(unittest.TestCase):
             self.assertEqual([entry['file'] for entry in index['runs']],
                              ['runs/earlier.json', 'runs/2026-10-05-nightly-abc123def-EVR-AL00.json'])
 
+    def test_two_jobs_of_one_host_publishing_at_once_both_land(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            origin, repo = scratch_repo(root)
+            (root / 'other.json').write_text(json.dumps({**run(), 'main': 'def456abc789'}))
+            machine = root / 'machine-gitconfig'
+            machine.write_text(SIGNING)
+            environment = {**ENV, 'GIT_CONFIG_GLOBAL': str(machine)}
+            jobs = [subprocess.Popen(['python3', 'scripts/perf/publish.py', '--run', str(root / name),
+                                      '--tree', str(root / 'tree')],
+                                     cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                     env=environment)
+                    for name in ('run.json', 'other.json')]
+            for job in jobs:
+                _, stderr = job.communicate()
+                self.assertEqual(job.returncode, 0, stderr)
+            index = json.loads(git('show', 'perf-data:index.json', cwd=origin))
+            self.assertEqual(len(index['runs']), 3, index)
+
     def push_with_token(self, root, machine_config):
         """Publishes once without a token and once with the job's, on a
         machine whose git configuration is `machine_config`, and returns the
