@@ -180,6 +180,8 @@ fn open_urls(_urls: &[String]) -> Result<(), String> {
 
 #[path = "device_loss.rs"]
 mod device_loss;
+#[path = "held_press.rs"]
+mod held_press;
 #[path = "native_frame.rs"]
 mod native_frame;
 #[path = "native_window_wakes.rs"]
@@ -193,6 +195,10 @@ mod primary_surface;
 mod robot_driver;
 #[path = "robot_seat.rs"]
 mod robot_seat;
+use held_press::{
+    HandedPress, HeldPressStep, PressBelongsHere, PressToHandOver, held_press_after_step,
+    held_press_on_screen, held_press_step, native_window_press_anchor, press_belongs_here,
+};
 use native_window_wakes::native_window_wakes;
 use primary_surface::{
     PrimarySurface, apply_primary_surface_resize, headless_requested_viewport,
@@ -427,6 +433,10 @@ impl NativeWindowSurface {
 
     fn root_id(&self) -> RootId {
         RootId::Window(self.key.node())
+    }
+
+    fn holds_press(&self) -> bool {
+        self.held_press.is_some() || self.active_drag.is_some()
     }
 }
 
@@ -986,18 +996,42 @@ impl App {
                     notify_native_window_moved(&native.events, x, y);
                 }
             }
-            if let Some(native) = self.native_windows.get_mut(&window_id) {
-                note_native_window_presented(native.state, false);
-                native.state = None;
-                if native.options.visible {
-                    native.options.visible = false;
-                    native.window.set_visible(false);
-                    if let Some(mut surface) = native_surface(app, native) {
-                        cancel_surface_input(&mut surface);
-                    }
+            let Some(native) = self.native_windows.get_mut(&window_id) else {
+                continue;
+            };
+            note_native_window_presented(native.state, false);
+            native.state = None;
+            // A window that holds the press stays, hidden, until the press
+            // ends: the window that took the press over hears its end from it.
+            if !native.holds_press() {
+                if let Some(native) = self.native_windows.remove(&window_id) {
+                    self.forget_native_window(app, &native);
+                }
+                continue;
+            }
+            if native.options.visible {
+                native.options.visible = false;
+                native.window.set_visible(false);
+                if let Some(mut surface) = native_surface(app, native) {
+                    cancel_surface_input(&mut surface);
                 }
             }
         }
+    }
+
+    // Lets go of what the loop and the shell keep for a window that is gone:
+    // its key, its surface and renderer, and its cursor.
+    fn forget_native_window(
+        &mut self,
+        app: &mut AppShell<WgpuRenderer>,
+        native: &NativeWindowSurface,
+    ) {
+        self.native_window_ids.remove(&native.key);
+        app.remove_window_surface(native.key.node());
+        self.cursors.forget(native.window.id());
+        let window = crate::DesktopWindowId::Native(native.key.node());
+        self.integration
+            .window_closed(window, app, &self.event_proxy);
     }
 
     /// What runs before the event loop waits besides the app: the macOS
@@ -1066,15 +1100,6 @@ impl App {
     ) {
         let has_requests = native_window::has_native_window_requests(&self.native_window_registry);
         if self.native_windows.is_empty() && self.closed_native_windows.is_empty() && !has_requests
-        {
-            return;
-        }
-        if !has_requests
-            && self.closed_native_windows.is_empty()
-            && self
-                .native_windows
-                .values()
-                .all(|native| !native.options.visible)
         {
             return;
         }
@@ -2599,8 +2624,14 @@ impl App {
         let relayed = self.relay_native_held_press(&mut app, &mut native, &event);
         let (keep_window, settlement) =
             self.native_window_event(&mut app, event_loop, &mut native, event);
+        let left_for_its_press = !native.options.visible
+            && !native.holds_press()
+            && !self.native_window_registry.declares(native.key);
+        if !keep_window || left_for_its_press {
+            self.forget_native_window(&mut app, &native);
+        }
         self.app = Some(app);
-        if keep_window {
+        if keep_window && !left_for_its_press {
             self.native_windows.insert(window_id, native);
             self.settle_native_window_event(event_loop, settlement.also(relayed));
         }
@@ -2629,14 +2660,7 @@ impl App {
                 trace_native_window!("event close-request key={:?}", native.key);
                 notify_native_window_close_requested(&native.events);
                 self.remember_native_window_position(native);
-                self.native_window_ids.remove(&native.key);
                 self.closed_native_windows.insert(native.key);
-                app.remove_window_surface(native.key.node());
-                self.integration.window_closed(
-                    crate::DesktopWindowId::Native(native.key.node()),
-                    app,
-                    &self.event_proxy,
-                );
                 keep_window = false;
             }
             WindowEvent::SurfaceResized(new_size) => {
@@ -3747,109 +3771,6 @@ fn physical_surface_rect_contains_pointer(
 pub(super) struct NativeWindowPointerState {
     pub(super) position: PhysicalPosition<f64>,
     pub(super) primary_down: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct HandedPress {
-    holder: WinitWindowId,
-    taker: WinitWindowId,
-}
-
-impl HandedPress {
-    fn taker_for(self, holder: WinitWindowId) -> Option<WinitWindowId> {
-        (self.holder == holder).then_some(self.taker)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum HeldPressStep {
-    Pressed(PhysicalPosition<f64>),
-    Moved(PhysicalPosition<f64>),
-    Released(PhysicalPosition<f64>),
-}
-
-impl HeldPressStep {
-    fn position(self) -> PhysicalPosition<f64> {
-        match self {
-            Self::Pressed(position) | Self::Moved(position) | Self::Released(position) => position,
-        }
-    }
-}
-
-fn held_press_step(event: &WindowEvent) -> Option<HeldPressStep> {
-    match event {
-        WindowEvent::PointerButton {
-            state: ElementState::Pressed,
-            position,
-            button,
-            ..
-        } if is_primary_pointer_button(button) => Some(HeldPressStep::Pressed(*position)),
-        WindowEvent::PointerButton {
-            state: ElementState::Released,
-            position,
-            button,
-            ..
-        } if is_primary_pointer_button(button) => Some(HeldPressStep::Released(*position)),
-        WindowEvent::PointerMoved { position, .. } => Some(HeldPressStep::Moved(*position)),
-        _ => None,
-    }
-}
-
-fn held_press_after_step(
-    held: Option<PhysicalPosition<f64>>,
-    step: HeldPressStep,
-) -> Option<PhysicalPosition<f64>> {
-    match step {
-        HeldPressStep::Pressed(position) => Some(position),
-        HeldPressStep::Moved(position) => held.map(|_| position),
-        HeldPressStep::Released(_) => None,
-    }
-}
-
-fn native_window_press_anchor(
-    platform_probe: &NativeWindowPlatformProbe,
-    native: &NativeWindowSurface,
-) -> Option<PhysicalPosition<f64>> {
-    let local = native.last_cursor_physical_position?;
-    native_window_screen_pointer_physical(platform_probe, &native.window, local)
-}
-
-fn held_press_on_screen(
-    platform_probe: &NativeWindowPlatformProbe,
-    window: &Arc<dyn Window>,
-    local: PhysicalPosition<f64>,
-) -> Option<NativeWindowPointerState> {
-    let position = native_window_screen_pointer_physical(platform_probe, window, local)?;
-    Some(NativeWindowPointerState {
-        position,
-        primary_down: true,
-    })
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct PressToHandOver {
-    pointer: NativeWindowPointerState,
-    relayed_by: Option<WinitWindowId>,
-}
-
-/// Whose the press is, as the application itself says.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PressBelongsHere {
-    /// The node that took the press now draws in this window, so the press
-    /// came here with it and the window takes it wherever it is on screen.
-    ItsNodeMovedHere,
-    /// No node of this window took the press. It may still belong here — a
-    /// gesture can be carried by a node that stays where it is, as a tab's
-    /// drag-and-drop source stays in the strip the tab was pulled out of —
-    /// so the pointer and the window's rectangle are all there is to go on.
-    AskTheRectangle,
-}
-
-fn press_belongs_here(holder: Option<RootId>, window: RootId) -> PressBelongsHere {
-    match holder == Some(window) {
-        true => PressBelongsHere::ItsNodeMovedHere,
-        false => PressBelongsHere::AskTheRectangle,
-    }
 }
 
 fn press_to_hand_over(

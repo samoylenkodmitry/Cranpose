@@ -1,6 +1,24 @@
 use super::*;
 
 #[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct RuntimeLeakDebugStats {
+    pub applier_stats: MemoryApplierDebugStats,
+    pub live_node_heap_bytes: usize,
+    pub recycled_node_heap_bytes: usize,
+    pub slot_table_heap_bytes: usize,
+    pub pass_stats: CompositionPassDebugStats,
+    pub slot_stats: SlotTableDebugStats,
+    pub runtime_stats: RuntimeDebugStats,
+    pub state_arena_stats: StateArenaDebugStats,
+    pub recompose_scope_stats: RecomposeScopeRegistryDebugStats,
+    pub snapshot_v2_stats: SnapshotV2DebugStats,
+    pub snapshot_pinning_stats: SnapshotPinningDebugStats,
+    pub window_surfaces: usize,
+}
+
+#[cfg(any(test, feature = "test-support"))]
 type SubcomposeScopeIds = Vec<(NodeId, Vec<(u64, Vec<usize>)>)>;
 #[cfg(any(test, feature = "test-support"))]
 type SlotGroupEntry = (usize, cranpose_core::Key, Option<usize>, usize);
@@ -136,6 +154,11 @@ where
             recompose_scope_stats: debug_recompose_scope_registry_stats(),
             snapshot_v2_stats: debug_snapshot_v2_stats(),
             snapshot_pinning_stats: debug_snapshot_pinning_stats(),
+            window_surfaces: self
+                .surfaces
+                .iter()
+                .filter(|surface| matches!(surface.id, RootId::Window(_)))
+                .count(),
         }
     }
 

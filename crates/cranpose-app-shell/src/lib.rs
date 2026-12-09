@@ -67,6 +67,8 @@ pub use frame_rate_boost::FrameRateBoost;
 pub use frame_rate_preference::FrameRatePreference;
 pub use frame_scheduler::FrameScheduler;
 pub use pointer_event_time::PointerEventTime;
+#[cfg(any(test, feature = "test-support"))]
+pub use shell_debug::RuntimeLeakDebugStats;
 use shell_frame::Composed;
 #[cfg(test)]
 use shell_frame::build_draw_refresh_scope;
@@ -256,23 +258,6 @@ impl FrameSchedule {
             driver.clear_wake();
         }
     }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug)]
-pub struct RuntimeLeakDebugStats {
-    pub applier_stats: MemoryApplierDebugStats,
-    pub live_node_heap_bytes: usize,
-    pub recycled_node_heap_bytes: usize,
-    pub slot_table_heap_bytes: usize,
-    pub pass_stats: CompositionPassDebugStats,
-    pub slot_stats: SlotTableDebugStats,
-    pub runtime_stats: RuntimeDebugStats,
-    pub state_arena_stats: StateArenaDebugStats,
-    pub recompose_scope_stats: RecomposeScopeRegistryDebugStats,
-    pub snapshot_v2_stats: SnapshotV2DebugStats,
-    pub snapshot_pinning_stats: SnapshotPinningDebugStats,
 }
 
 impl ShellApp {

@@ -210,6 +210,14 @@ impl DesktopCursors {
         true
     }
 
+    // Forgets the window `id`, which is gone.
+    pub(crate) fn forget(&mut self, id: WindowId) {
+        self.applied.remove(&id);
+        self.shown_once.remove(&id);
+        #[cfg(target_os = "macos")]
+        self.held.remove(&id);
+    }
+
     /// The pointer moved over, or into, the window `id`.
     pub(crate) fn pointer_moved(&mut self, id: WindowId) {
         #[cfg(target_os = "macos")]
