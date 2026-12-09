@@ -1714,7 +1714,7 @@ impl GpuRenderer {
         let mut records_bound = true;
         for (position, draw) in planned.enumerate() {
             let key = draw.key;
-            let Some((pipeline, fallback)) = self.pipelines.shape_pipelines.for_draw(key) else {
+            let Some((pipeline, fallback)) = self.pipelines.shape_pipelines.get(key) else {
                 let mesh = meshes.and_then(|(meshes, depth)| {
                     let range = meshes.ranges.get(position)?.clone()?;
                     Some((range, meshes, self.pipelines.mesh_pipeline(depth)?))

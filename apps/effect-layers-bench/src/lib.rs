@@ -20,7 +20,7 @@ pub use report::{
     proc_status_footprint,
 };
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
-pub use web::run_effect_launch;
+pub use web::{render_effect_reference, run_effect_launch};
 #[cfg(any(feature = "renderer-wgpu", feature = "web"))]
 pub use wgpu_shell::{
     FirstFrameMode, SettleState, StepMemory, frame_sample_from_stats, init_effect_shell,

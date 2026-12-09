@@ -1,13 +1,15 @@
 // A child's surface: from the layer cache, or rendered and kept there.
 
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 use cranpose_core::NodeId;
 use cranpose_render_common::raster_cache::LayerRasterCacheKey;
 
 use super::{
     AtlasPlacement, Beneath, CompositeSource, FrameExecutor, Page, SourceDecision, SurfacePlan,
-    SurfaceRender, can_read_atlas_surface, pack_sizes,
+    SurfaceRender, can_read_atlas_surface,
+    effect_batch::{BlurWorkItem, EffectWork},
+    surface_atlas::{PackScratch, pack_sizes_into},
 };
 use crate::{
     collect::ChildLayer,
@@ -21,7 +23,89 @@ use crate::{
     scenes::SceneView,
 };
 
-pub(super) type PackedSourceAtlas = (Rc<OffscreenTarget>, Vec<(usize, (u32, u32, u32, u32))>);
+// Reused scratch storage for packing standalone blur sources into transient
+// atlases without per-frame or per-miss temporary vectors.
+#[derive(Default)]
+pub(super) struct SourcePackScratch {
+    pending: Vec<usize>,
+    compatible: Vec<usize>,
+    rest: Vec<usize>,
+    sizes: Vec<(u32, u32)>,
+    members: Vec<(usize, AtlasPlacement)>,
+    pack: PackScratch,
+    pub(super) atlases: Vec<(Rc<OffscreenTarget>, Range<usize>)>,
+    pub(super) placements: Vec<(usize, (u32, u32, u32, u32))>,
+}
+
+impl SourcePackScratch {
+    fn clear_outputs(&mut self) {
+        self.atlases.clear();
+        self.placements.clear();
+    }
+}
+
+// Reused scratch storage for grouping foreground blur items across frames.
+#[derive(Default)]
+pub(crate) struct BlurBatchScratch {
+    pub(super) blurs: Vec<BlurWorkItem>,
+    pub(super) group: Vec<BlurWorkItem>,
+    pub(super) rest: Vec<BlurWorkItem>,
+    pub(super) singletons: Vec<Option<BlurWorkItem>>,
+    pub(super) pure_blurs: Vec<usize>,
+    pub(super) chain_blurs: Vec<usize>,
+    pub(super) packing: SourcePackScratch,
+}
+
+impl BlurBatchScratch {
+    pub(super) fn clear(&mut self) {
+        self.blurs.clear();
+        self.group.clear();
+        self.rest.clear();
+        self.singletons.clear();
+        self.pure_blurs.clear();
+        self.chain_blurs.clear();
+        self.packing.clear_outputs();
+    }
+
+    // Moves every blur item sharing the next queued source texture into `group`
+    // and returns that texture together with whether any member reads a region.
+    pub(super) fn next_source_group(
+        &mut self,
+        work: &[EffectWork<'_>],
+    ) -> Option<(Rc<OffscreenTarget>, bool)> {
+        let source_atlas = Rc::clone(&work[self.blurs.first()?.work_index].surface.source.texture);
+        self.group.clear();
+        self.rest.clear();
+        let mut needs_region = false;
+        for item in self.blurs.drain(..) {
+            let surface = &work[item.work_index].surface;
+            if Rc::ptr_eq(&surface.source.texture, &source_atlas) {
+                needs_region |= surface.region.is_some();
+                self.group.push(item);
+            } else {
+                self.rest.push(item);
+            }
+        }
+        std::mem::swap(&mut self.blurs, &mut self.rest);
+        Some((source_atlas, needs_region))
+    }
+
+    // Loads packed atlas slot `atlas_index` from `singletons` into `group`.
+    pub(super) fn take_packed_group(&mut self, atlas_index: usize) -> Rc<OffscreenTarget> {
+        let (atlas, range) = (
+            Rc::clone(&self.packing.atlases[atlas_index].0),
+            self.packing.atlases[atlas_index].1.clone(),
+        );
+        self.group.clear();
+        for &(index, region) in &self.packing.placements[range] {
+            if let Some(mut item) = self.singletons[index].take() {
+                item.source_region = region;
+                self.group.push(item);
+            }
+        }
+        atlas
+    }
+}
 
 impl SurfaceRender {
     pub(super) fn source_rect(&self) -> (u32, u32, u32, u32) {
@@ -231,64 +315,78 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     }
 
     // Copies compatible standalone surfaces into shared transient atlases so
-    // effects over already-cached sources still batch with no extra passes.
-    pub(super) fn pack_standalone_sources(
+    // effects over already-cached sources still batch with no extra passes,
+    // storing the packed atlases and index ranges inside `scratch`.
+    pub(super) fn pack_standalone_sources<'a>(
         &mut self,
-        sources: &[(&Rc<OffscreenTarget>, (u32, u32))],
-    ) -> Vec<PackedSourceAtlas> {
+        count: usize,
+        source_at: impl Fn(usize) -> (&'a Rc<OffscreenTarget>, (u32, u32)),
+        scratch: &mut SourcePackScratch,
+    ) {
+        scratch.clear_outputs();
+        if count < 2 {
+            return;
+        }
         let limit = self.renderer.surface_atlases.limit();
-        let mut pending: Vec<usize> = (0..sources.len()).collect();
-        let mut packed = Vec::new();
-        while pending.len() >= 2 {
-            let prototype = sources[pending[0]].0;
-            let mut compatible = Vec::with_capacity(pending.len());
-            let mut rest = Vec::new();
-            for index in pending {
-                if copy_compatible(prototype, sources[index].0) {
-                    compatible.push(index);
+        scratch.pending.clear();
+        scratch.pending.extend(0..count);
+        while scratch.pending.len() >= 2 {
+            let prototype = source_at(scratch.pending[0]).0;
+            scratch.compatible.clear();
+            scratch.rest.clear();
+            for &index in &scratch.pending {
+                if copy_compatible(prototype, source_at(index).0) {
+                    scratch.compatible.push(index);
                 } else {
-                    rest.push(index);
+                    scratch.rest.push(index);
                 }
             }
-            pending = rest;
-            if compatible.len() >= 2 {
-                self.copy_sources_into_atlases(sources, &compatible, limit, &mut packed);
+            std::mem::swap(&mut scratch.pending, &mut scratch.rest);
+            if scratch.compatible.len() >= 2 {
+                self.copy_sources_into_atlases(&source_at, limit, scratch);
             }
         }
-        packed
     }
 
-    fn copy_sources_into_atlases(
+    fn copy_sources_into_atlases<'a>(
         &mut self,
-        sources: &[(&Rc<OffscreenTarget>, (u32, u32))],
-        compatible: &[usize],
+        source_at: &impl Fn(usize) -> (&'a Rc<OffscreenTarget>, (u32, u32)),
         limit: u32,
-        packed: &mut Vec<PackedSourceAtlas>,
+        scratch: &mut SourcePackScratch,
     ) {
-        let sizes: Vec<(u32, u32)> = compatible.iter().map(|&index| sources[index].1).collect();
-        let shelf = self.renderer.surface_atlases.shelf_width(&sizes, limit);
-        let (packer, slots) = pack_sizes(&sizes, limit, shelf);
-        for (atlas_idx, spec) in packer.atlases.iter().enumerate() {
-            let members: Vec<(usize, AtlasPlacement)> = compatible
-                .iter()
-                .copied()
-                .zip(slots.iter().copied())
-                .filter_map(|(index, slot)| {
-                    slot.filter(|slot| slot.atlas == atlas_idx)
-                        .map(|slot| (index, slot))
-                })
-                .collect();
-            if members.len() < 2 {
+        scratch.sizes.clear();
+        scratch
+            .sizes
+            .extend(scratch.compatible.iter().map(|&index| source_at(index).1));
+        let shelf = self
+            .renderer
+            .surface_atlases
+            .shelf_width(&scratch.sizes, limit);
+        pack_sizes_into(&scratch.sizes, limit, shelf, &mut scratch.pack);
+        for (atlas_idx, spec) in scratch.pack.packer.atlases.iter().enumerate() {
+            scratch.members.clear();
+            scratch.members.extend(
+                scratch
+                    .compatible
+                    .iter()
+                    .copied()
+                    .zip(scratch.pack.slots.iter().copied())
+                    .filter_map(|(index, slot)| {
+                        slot.filter(|slot| slot.atlas == atlas_idx)
+                            .map(|slot| (index, slot))
+                    }),
+            );
+            if scratch.members.len() < 2 {
                 continue;
             }
             let (width, height) = spec.padded_size(limit);
             let atlas = self.acquire_transient("Foreground Blur Source Atlas", width, height);
-            if !copy_compatible(sources[members[0].0].0, &atlas) {
+            if !copy_compatible(source_at(scratch.members[0].0).0, &atlas) {
                 continue;
             }
-            let mut placements = Vec::with_capacity(members.len());
-            for (index, slot) in members {
-                let (source, size) = sources[index];
+            let start = scratch.placements.len();
+            for &(index, slot) in &scratch.members {
+                let (source, size) = source_at(index);
                 self.recorder.copy_texture_region(TextureRegionCopy {
                     source,
                     source_origin: [0, 0],
@@ -296,9 +394,13 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     dest_origin: [slot.x, slot.y],
                     size: [size.0, size.1],
                 });
-                placements.push((index, (slot.x, slot.y, size.0, size.1)));
+                scratch
+                    .placements
+                    .push((index, (slot.x, slot.y, size.0, size.1)));
             }
-            packed.push((atlas, placements));
+            scratch
+                .atlases
+                .push((atlas, start..scratch.placements.len()));
         }
     }
 }
