@@ -293,8 +293,9 @@ PINS = {
                  cargo_update('tauri-app')),
     'dioxus': Pin(['dioxus-app/Cargo.toml'], r'dioxus = \{ version = "([^"]+)"', lambda: crates_io('dioxus'),
                   cargo_update('dioxus-app')),
-    'xilem': Pin(['xilem-app/Cargo.toml'], r'xilem = \{ version = "([^"]+)"', lambda: crates_io('xilem'),
-                 cargo_update('xilem-app')),
+    # Masonry's winit crate is released with Xilem, at the same version.
+    'xilem': Pin(['xilem-app/Cargo.toml'], r'(?:xilem|masonry_winit) = (?:\{ version = )?"([^"]+)"',
+                 lambda: crates_io('xilem'), cargo_update('xilem-app')),
     'electron': Pin(['electron-app/package.json'], r'"electron": "([^"]+)"', lambda: npm('electron'),
                     npm_lock('electron-app')),
     'freya': Pin(['freya-app/Cargo.toml'], r'freya = \{ version = "([^"]+)"', lambda: crates_io('freya'),

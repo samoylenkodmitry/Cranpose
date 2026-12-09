@@ -29,7 +29,7 @@ use xilem::{
         kurbo::{
             Affine, Axis, BezPath, Circle, Point, Rect, RoundedRect, Shape as _, Size, Stroke, Vec2,
         },
-        layout::{LayoutSize, LenDef, LenReq, Length, SizeDef, UnitPoint},
+        layout::{LayoutSize, LenDef, LenReq, Length, UnitPoint},
         parley::{FontContext, Layout, LayoutContext, LineHeight},
         peniko::{Brush, Gradient, ImageAlphaType, ImageData},
         widgets::VirtualScroll,
@@ -53,6 +53,28 @@ macro_rules! leaf {
             ChildrenIds::new()
         }
     };
+}
+
+// The child's own size, at most `width` wide when one is given, as the box
+// constraints of Masonry 0.4 that the app was written for let it choose: as
+// wide as its content, up to `width`, and as tall as it needs at that width.
+// Masonry's fit-content lets a row or a box take all the room instead.
+macro_rules! natural_size {
+    ($ctx:expr, $child:expr, $width:expr) => {{
+        let context = LayoutSize::NONE;
+        let content =
+            $ctx.compute_length($child, LenDef::MaxContent, context, Axis::Horizontal, None);
+        let width: Option<f64> = $width;
+        let width = width.map_or(content, |width| content.min(Length::px(width.max(0.0))));
+        let height = $ctx.compute_length(
+            $child,
+            LenDef::MaxContent,
+            context,
+            Axis::Vertical,
+            Some(width),
+        );
+        Size::new(width.get(), height.get())
+    }};
 }
 
 // ---------------------------------------------------------------- frame clock
@@ -248,10 +270,21 @@ impl Widget for Holder {
         len_req: LenReq,
         cross_length: Option<Length>,
     ) -> Length {
-        if let (true, LenReq::FitContent(space)) = (self.hold.fills(), len_req) {
-            return space;
-        }
-        let length = ctx.redirect_measurement(&mut self.child, axis, cross_length);
+        let space = match len_req {
+            LenReq::FitContent(space) if self.hold.fills() => return space,
+            LenReq::FitContent(space) => Some(space),
+            LenReq::MinContent | LenReq::MaxContent => None,
+        };
+        // The child at its own length, up to the space offered, as Masonry
+        // 0.4's loose constraints let it be: Masonry's fit-content lets a
+        // row or a column take all the space.
+        let request = match len_req {
+            LenReq::MinContent => LenDef::MinContent,
+            LenReq::MaxContent | LenReq::FitContent(_) => LenDef::MaxContent,
+        };
+        let context = LayoutSize::maybe(axis.cross(), cross_length);
+        let length = ctx.compute_length(&mut self.child, request, context, axis, cross_length);
+        let length = space.map_or(length, |space| length.min(space));
         match (self.hold, axis) {
             (Hold::Clamp { max }, Axis::Vertical) => length.min(Length::px(max)),
             _ => length,
@@ -272,7 +305,8 @@ impl Widget for Holder {
                 ctx.set_clip_path(size.to_rect());
             }
             Hold::Align(point) => {
-                let child = ctx.compute_size(&mut self.child, SizeDef::fit(size), size.into());
+                let natural = natural_size!(ctx, &mut self.child, Some(size.width));
+                let child = Size::new(natural.width, natural.height.min(size.height));
                 ctx.run_layout(&mut self.child, child);
                 let room = size - child;
                 let origin = point.resolve(Rect::new(0.0, 0.0, room.width, room.height));
@@ -484,7 +518,7 @@ impl Flow {
             if full {
                 continue;
             }
-            let child_size = fitted_size(ctx, child, width);
+            let child_size = natural_size!(ctx, child, Some(width));
             ctx.run_layout(child, child_size);
             let edge = below + child_size.height;
             self.edges.push(edge);
@@ -504,44 +538,16 @@ impl Flow {
     fn wrapped_height(&mut self, ctx: &mut MeasureCtx<'_>, width: Option<f64>) -> f64 {
         let (mut x, mut y, mut line) = (0.0_f64, 0.0_f64, 0.0_f64);
         for child in &mut self.children {
-            let space = width.map_or(LenDef::MaxContent, |width| {
-                LenDef::FitContent(Length::px(width))
-            });
-            let context = LayoutSize::maybe(Axis::Horizontal, width.map(Length::px));
-            let child_width = ctx.compute_length(child, space, context, Axis::Horizontal, None);
-            let child_height = ctx.compute_length(
-                child,
-                LenDef::MaxContent,
-                context,
-                Axis::Vertical,
-                Some(child_width),
-            );
-            let child_width = child_width.get();
-            if x > 0.0 && width.is_some_and(|width| x + child_width > width) {
+            let size = natural_size!(ctx, child, width);
+            if x > 0.0 && width.is_some_and(|width| x + size.width > width) {
                 y += line + self.gap;
                 (x, line) = (0.0, 0.0);
             }
-            x += child_width + self.gap;
-            line = line.max(child_height.get());
+            x += size.width + self.gap;
+            line = line.max(size.height);
         }
         y + line
     }
-}
-
-/// The child's size: as wide as it needs up to `width`, as tall as it needs
-/// at that width.
-fn fitted_size(
-    ctx: &mut LayoutCtx<'_>,
-    child: &mut WidgetPod<impl Widget + ?Sized>,
-    width: f64,
-) -> Size {
-    let room = Size::new(width.max(0.0), 0.0);
-    let fit = SizeDef::fit(room).with(Axis::Vertical, LenDef::MaxContent);
-    ctx.compute_size(
-        child,
-        fit,
-        LayoutSize::one(Axis::Horizontal, Length::px(room.width)),
-    )
 }
 
 impl Widget for Flow {
@@ -587,7 +593,7 @@ impl Widget for Flow {
         let width = size.width;
         let (mut x, mut y, mut line) = (0.0_f64, 0.0_f64, 0.0_f64);
         for child in &mut self.children {
-            let child_size = fitted_size(ctx, child, width);
+            let child_size = natural_size!(ctx, child, Some(width));
             ctx.run_layout(child, child_size);
             if x > 0.0 && x + child_size.width > width {
                 y += line + self.gap;

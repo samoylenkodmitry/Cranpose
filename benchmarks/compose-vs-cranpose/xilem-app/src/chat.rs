@@ -74,8 +74,7 @@ pub(crate) fn chat<State: 'static>(
             .cross_axis_alignment(CrossAxisAlignment::Start)
             .gap(px(0.0)),
     )
-    .width(px(CHAT_WIDTH))
-    .height(Dim::Stretch)
+    .dims((px(CHAT_WIDTH), Dim::Stretch))
     .background_color(rgb(CHAT_BACKGROUND_RGB))
 }
 
@@ -86,9 +85,7 @@ fn status<State: 'static>(
     token: Option<ChatToken>,
 ) -> impl WidgetView<State> + use<State> {
     let spinner = hold(
-        sized_box(image(spinner().clone()))
-            .width(px(CHAT_SPINNER_SIZE))
-            .height(px(CHAT_SPINNER_SIZE)),
+        sized_box(image(spinner().clone())).dims((px(CHAT_SPINNER_SIZE), px(CHAT_SPINNER_SIZE))),
         Hold::Turn {
             offset: Vec2::ZERO,
             radians: f64::from(frame as f32 * CHAT_SPIN_DEGREES).to_radians(),
@@ -119,8 +116,7 @@ fn status<State: 'static>(
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .gap(px(6.0)),
     )
-    .width(Dim::Stretch)
-    .height(px(CHAT_STATUS_HEIGHT))
+    .dims((Dim::Stretch, px(CHAT_STATUS_HEIGHT)))
     .padding(Padding::horizontal(px(8.0)))
     .background_color(PANEL)
 }

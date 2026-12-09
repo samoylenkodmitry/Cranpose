@@ -57,8 +57,7 @@ pub(crate) fn wall_logic(wall: &mut Wall) -> impl WidgetView<Wall> + use<> {
     let (tile_width, tile_height) = (tier.tile_width, tier.tile_height);
     let tile = wall_cursor(wall.frame.get(), columns * rows);
     let cursor = sized_box(label(""))
-        .width(px(tile_width))
-        .height(px(tile_height))
+        .dims((px(tile_width), px(tile_height)))
         .border(INK, px(WALL_CURSOR_WIDTH))
         .corner_radius(px(WALL_CORNER));
     flex_col((
@@ -98,8 +97,7 @@ pub(crate) fn clock_line<State: 'static>(frame: u32) -> impl WidgetView<State> +
         Hold::Align(UnitPoint::LEFT),
         ignore_height,
     ))
-    .width(Dim::Stretch)
-    .height(px(WALL_CLOCK_HEIGHT))
+    .dims((Dim::Stretch, px(WALL_CLOCK_HEIGHT)))
     .padding(Padding::horizontal(px(8.0)))
 }
 
@@ -163,8 +161,7 @@ pub(crate) fn tile_on<State: 'static>(
         sized_box(memoize((index, text_height), |&(index, text_height)| {
             tile_parts(index, text_height)
         }))
-        .width(px(width))
-        .height(px(height))
+        .dims((px(width), px(height)))
         .corner_radius(px(WALL_CORNER))
         .background_color(fill),
         Hold::Clamp {
@@ -195,8 +192,7 @@ fn tile_parts<State: 'static>(index: usize, height: f32) -> impl WidgetView<Stat
         .alignment(UnitPoint::TOP_LEFT),
         hold(
             sized_box(label(""))
-                .width(Length::px(dot))
-                .height(Length::px(dot))
+                .dims((Length::px(dot), Length::px(dot)))
                 .corner_radius(Length::px(dot / 2.0))
                 .background_color(rgb(wall_dot_rgb(index))),
             at(padding, padding + label_line + (value_line - dot) / 2.0),

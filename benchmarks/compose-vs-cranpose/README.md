@@ -1176,13 +1176,11 @@ Linux MangoHud / Chrome trace / DRM `fdinfo`):
   Intel GPU render work (`5,441.7 ms`) with no hang or panic — building and
   drawing 234,784 Go `canvas.Object` instances exceeds 35 s for the first frame.
 - **Xilem** (`0.5` / `masonry_winit 0.5.0` / Vello `0.12` / wgpu `30.0.2`):
-  draws `gauntlet:11` and `patchwork:9` on Linux and `gauntlet:16` and
-  `patchwork:17` on macm3. Masonry 0.4 asked wgpu for its default limits,
-  whose `128 MiB` `max_storage_buffer_binding_size` Vello's `201,326,592 B`
-  scene buffer of `wall:20` passed, and it panicked. The app now asks for the
-  adapter's limits (`WgpuLimits::Adapter`), and the wall draws: its first frame
-  comes at `12.8 s` on macm3 and at `32 s` on a loaded samarch-1, after the
-  run's 10 s.
+  draws `gauntlet:11` and `patchwork:9` on Linux, and `gauntlet:16`,
+  `patchwork:17` and `wall:20` on macm3, where the wall's first frame comes at
+  `8.7 s`. Vello's scene buffer of `wall:20` holds `201,326,592 B`, past
+  wgpu's default `128 MiB` storage binding size, so the app asks for the
+  adapter's limits (`WgpuLimits::Adapter`).
 - **Avalonia, Flutter, and Freya**: `avalonia` (Skia / OpenGL) and `flutter`
   (Impeller OpenGL ES on Linux) log full MangoHud presents on `gauntlet:11` and
   `patchwork:9`; on `wall:20` their slow frame times (`0.1–0.2 fps`) yield 0

@@ -97,8 +97,7 @@ fn top_bar<State: 'static>(title: &'static str) -> impl WidgetView<State> + use<
         Hold::Align(UnitPoint::LEFT),
         ignore_height,
     ))
-    .width(Dim::Stretch)
-    .height(px(56.0))
+    .dims((Dim::Stretch, px(56.0)))
     .padding(Padding::horizontal(px(16.0)))
     .background_color(TOP_BAR)
 }
@@ -558,8 +557,7 @@ fn layer_cells(layer: usize, rows: usize) -> impl WidgetView<App> + use<> {
                             Hold::Align(UnitPoint::CENTER),
                             ignore_height,
                         ))
-                        .width(px(22.0))
-                        .height(px(22.0))
+                        .dims((px(22.0), px(22.0)))
                         .corner_radius(px(4.0))
                         .background_color(palette(layer_cell_color(layer, cell)))
                     })

@@ -122,9 +122,7 @@ pub(crate) fn patchwork_logic(patchwork: &mut Patchwork) -> impl WidgetView<Patc
 
 // A patch's own box: the patch's size, which cuts what lies past it.
 fn framed(grid: Grid, content: impl WidgetView<Patchwork>) -> impl WidgetView<Patchwork> {
-    sized_box(hold(content, Hold::Clip, ignore_height))
-        .width(px(grid.width))
-        .height(px(grid.height))
+    sized_box(hold(content, Hold::Clip, ignore_height)).dims((px(grid.width), px(grid.height)))
 }
 
 fn patch_view(patch: Patch, grid: Grid, frame: u32) -> Boxed {
@@ -242,8 +240,10 @@ fn card_view(
         INK,
         true,
     ))
-    .width(px(patchwork_reorder_width(cards.columns, width)))
-    .height(px(height))
+    .dims((
+        px(patchwork_reorder_width(cards.columns, width)),
+        px(height),
+    ))
     .padding(px(wall_padding(height)))
     .corner_radius(px(WALL_CORNER))
     .background_color(rgb(patchwork_card_rgb(id)));
@@ -331,15 +331,15 @@ fn nest(index: usize, digits: String, tiles: PatchTiles) -> impl WidgetView<Patc
     for level in (0..PATCHWORK_DEPTH).rev() {
         inner = Box::new(
             sized_box(inner)
-                .width(Dim::Stretch)
-                .height(Dim::Stretch)
+                .dims((Dim::Stretch, Dim::Stretch))
                 .padding(padding)
                 .background_color(rgb(patchwork_deep_rgb(index, level))),
         );
     }
-    sized_box(inner)
-        .width(px(patchwork_double(tiles.width)))
-        .height(px(patchwork_double(tiles.height)))
+    sized_box(inner).dims((
+        px(patchwork_double(tiles.width)),
+        px(patchwork_double(tiles.height)),
+    ))
 }
 
 // Xilem's virtual list, scrolled to the frame's first row. A row is memoized
