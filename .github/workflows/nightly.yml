@@ -635,8 +635,8 @@ jobs:
         run: just test-player-memory
 
   # Each feature of the framework crates built alone (cargo-hack, ~13 min on
-  # macOS). Kept on self-hosted macOS with `mutants` on `cranpose-linux` so both
-  # pools finish under an hour without hitting hosted macos-15 queue timeouts.
+  # macOS). Runs on both macOS and Linux so platform-gated feature breaks on
+  # either host fail the nightly.
   features:
     name: each feature alone (macOS)
     needs: decide
@@ -655,9 +655,29 @@ jobs:
       - name: Check each feature alone
         run: just features
 
+  # Linux counterpart of `features` (~12 min on samarch-1). `llvm-lines` runs on
+  # macOS below to balance the Linux runner minutes inside the 1-hour cap.
+  features-linux:
+    name: each feature alone (linux)
+    needs: decide
+    if: needs.decide.outputs.run == 'true'
+    runs-on: [self-hosted, Linux, cranpose-linux]
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision toolchain
+        run: scripts/ci/provision_toolchain.sh
+      - name: Check each feature alone
+        run: just features
+
   # The generic functions that copy most IR into the desktop binary, as a
   # report. Runs on self-hosted macOS (~5.5 min against ~10.7 min on Linux) so
-  # the Linux pool stays clear for GPU and web jobs inside the 1-hour nightly cap.
+  # `features-linux` fits on the Linux pool inside the 1-hour nightly cap.
   llvm-lines:
     name: largest generic functions (macOS)
     needs: decide

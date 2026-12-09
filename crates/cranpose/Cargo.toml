@@ -63,8 +63,9 @@ renderer-wgpu-gles = [
     "renderer-wgpu",
     "cranpose-render-wgpu/backend-gles",
 ]
-# Desktop with both display-server backends. Size-sensitive apps can pick
-# just one via desktop-x11 / desktop-wayland.
+# Desktop with both display-server backends. Size-sensitive Linux apps can use
+# desktop-x11 to leave out Wayland. desktop-wayland omits Cranpose's extra X11
+# helpers. winit keeps its target-gated X11 backend as the Unix base.
 desktop = ["desktop-x11", "desktop-wayland"]
 desktop-x11 = [
     "desktop-shell",
@@ -99,6 +100,7 @@ desktop-shell = [
     "dep:zbus",
     "cranpose-platform-desktop-winit",
     "dep:winit",
+    "winit/x11",
     "dep:accesskit",
     "cranpose-services/uri-native",
     "cranpose-services/file-picker-native",

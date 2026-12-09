@@ -16,8 +16,9 @@ assert_eq!((position.x, position.y), (320.0, 240.0));
 ```
 
 The adapter provides `pointer_event` and `scroll_delta` alongside coordinate
-conversion. Cargo enables X11 and Wayland by default; app authors can choose
-`desktop-x11` or `desktop-wayland` on `cranpose`. See the
+conversion. Cargo enables X11 and Wayland by default. The target-gated X11
+backend stays active as the Unix base when default features are disabled. App
+authors can choose `desktop-x11` or `desktop-wayland` on `cranpose`. See the
 [`DesktopWinitPlatform` API](https://docs.rs/cranpose-platform-desktop-winit/latest/cranpose_platform_desktop_winit/struct.DesktopWinitPlatform.html),
 the [desktop shell](https://github.com/samoylenkodmitry/Cranpose/tree/main/crates/cranpose/src)
 and the [crate source](https://github.com/samoylenkodmitry/Cranpose/tree/main/crates/cranpose-platform/desktop-winit).

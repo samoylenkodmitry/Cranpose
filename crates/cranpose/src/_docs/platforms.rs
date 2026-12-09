@@ -14,7 +14,9 @@
 //! ## Desktop
 //!
 //! The `desktop` feature selects both X11 and Wayland on Linux. Use
-//! `desktop-x11` or `desktop-wayland` for one backend. When both are present,
+//! `desktop-x11` to leave out Wayland. Use `desktop-wayland` to prefer Wayland
+//! and omit extra X11 helpers (winit keeps its target-gated X11 backend as the
+//! Unix base). When both `desktop-x11` and `desktop-wayland` are present,
 //! a reachable X display takes precedence; `env -u DISPLAY` selects Wayland
 //! for a single launch. Native window position and drag behavior depend on the
 //! display protocol.
