@@ -72,7 +72,8 @@ impl Page {
         let mut shell = AppShell::new(renderer, location_key(file!(), line!(), column!()), {
             move || {
                 let tint = cranpose_core::remember(|| mutableStateOf(tint)).with(|tint| *tint);
-                let narrow = cranpose_core::remember(|| mutableStateOf(false)).with(|narrow| *narrow);
+                let narrow =
+                    cranpose_core::remember(|| mutableStateOf(false)).with(|narrow| *narrow);
                 *remembered_by_app.borrow_mut() = Some((tint, narrow));
                 Cards(tint, narrow);
             }
@@ -81,7 +82,14 @@ impl Page {
         shell.set_buffer_size(FRAME, FRAME);
         shell.update();
         let (tint, narrow) = (*remembered.borrow()).expect("the page remembers its states");
-        Some((lock, Self { shell, tint, narrow }))
+        Some((
+            lock,
+            Self {
+                shell,
+                tint,
+                narrow,
+            },
+        ))
     }
 
     fn capture(&mut self) -> CapturedFrame {
@@ -158,7 +166,10 @@ fn a_shadow_blurred_into_a_surface_set_aside_draws_what_a_fresh_surface_draws() 
     let Some((reused, stats)) = reused_last_frame() else {
         return;
     };
-    assert_eq!(stats.offscreen_news, 0, "the last frame reuses its surfaces");
+    assert_eq!(
+        stats.offscreen_news, 0,
+        "the last frame reuses its surfaces"
+    );
     let Some((_lock, mut fresh)) = Page::open(FRAMES) else {
         return;
     };
