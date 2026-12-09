@@ -75,7 +75,7 @@ pub struct RuntimeShader {
     source_hash: u64,
     uniforms: RuntimeShaderUniforms,
     specialization: Option<Arc<ShaderSpecialization>>,
-    input_padding: f32,
+    pub(crate) padding: crate::effect_capture_rect::ShaderPadding,
     output_padding: f32,
     batched_source: bool,
     position_independent: bool,
@@ -380,7 +380,7 @@ impl RuntimeShader {
             source_hash,
             uniforms: RuntimeShaderUniforms::new(),
             specialization: None,
-            input_padding: 0.0,
+            padding: crate::effect_capture_rect::ShaderPadding::default(),
             output_padding: 0.0,
             batched_source: false,
             position_independent: false,
@@ -517,32 +517,39 @@ impl RuntimeShader {
         }
     }
 
-    /// Declares how far the shader may sample outside its effect rect, in
-    /// logical pixels. Backdrop rendering uses this to capture enough input
-    /// around refractive and displacement shaders.
+    /// Declares outward sample padding in logical pixels.
     pub fn set_input_padding(&mut self, padding: f32) {
-        self.input_padding = if padding.is_finite() {
-            padding.max(0.0)
-        } else {
-            0.0
-        };
+        self.padding.outward = crate::effect_capture_rect::nonnegative_finite(padding);
     }
 
-    /// Returns the declared input padding in logical pixels.
+    /// Declares inward sample reach toward the layer interior in logical pixels.
+    pub fn set_inward_input_padding(&mut self, padding: f32) {
+        self.padding.inward = crate::effect_capture_rect::nonnegative_finite(padding);
+    }
+
+    /// Returns the declared inward sample reach in logical pixels.
+    pub fn inward_input_padding(&self) -> f32 {
+        self.padding.inward
+    }
+
+    /// Declares outward sample padding in device pixels.
+    pub fn set_device_input_padding(&mut self, padding: f32) {
+        self.padding.device = crate::effect_capture_rect::nonnegative_finite(padding);
+    }
+
+    /// Returns the declared outward sample padding in device pixels.
+    pub fn device_input_padding(&self) -> f32 {
+        self.padding.device
+    }
+
+    /// Returns the total declared input padding bound.
     pub fn input_padding(&self) -> f32 {
-        self.input_padding
+        self.padding.total()
     }
 
-    /// Declares how far the shader WRITES outside its effect rect, in logical
-    /// pixels. Backdrop compositing widens its scissor by this amount so
-    /// SDF-driven coverage (rim glow, wobble, glued neighbor shapes) can
-    /// extend past the node bounds instead of being clipped to them.
+    /// Declares how far the shader writes outside its rect in logical pixels.
     pub fn set_output_padding(&mut self, padding: f32) {
-        self.output_padding = if padding.is_finite() {
-            padding.max(0.0)
-        } else {
-            0.0
-        };
+        self.output_padding = crate::effect_capture_rect::nonnegative_finite(padding);
     }
 
     /// Returns the declared output padding in logical pixels.
@@ -809,7 +816,7 @@ impl PartialEq for RuntimeShader {
                 .iter()
                 .zip(other.overrides())
                 .all(|(a, b)| a.0 == b.0 && a.1.to_bits() == b.1.to_bits())
-            && self.input_padding.to_bits() == other.input_padding.to_bits()
+            && self.padding.same_bits(other.padding)
             && self.output_padding.to_bits() == other.output_padding.to_bits()
             && self.batched_source == other.batched_source
             && self.position_independent == other.position_independent

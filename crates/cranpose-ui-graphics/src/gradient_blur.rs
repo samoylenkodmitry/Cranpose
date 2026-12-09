@@ -109,7 +109,7 @@ pub fn gradient_blur_effect(
     shader.set_float(3, profile.ramp_start);
     shader.set_float(4, profile.ramp_end.max(profile.ramp_start + f32::EPSILON));
     let wide_radius_px = start_radius_px.max(end_radius_px);
-    shader.set_input_padding(wide_radius_px.ceil());
+    shader.set_device_input_padding(wide_radius_px.ceil());
     shader.set_batched_source(true);
     // The renderer blurs the capture by each level's share of the wide
     // radius, widest first.

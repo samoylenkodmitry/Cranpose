@@ -37,7 +37,9 @@ use crate::{
     geometry::{SegmentTransform, snap_delta_for_anchor},
     layer_cache::{Retained, RetainedContent},
     offscreen::OffscreenTarget,
-    opaque_prefix::{OpaquePrefix, PageFill, PrefixContext, opaque_prefix, page_fill_color},
+    opaque_prefix::{
+        OpaquePrefix, PageFill, PrefixContext, opaque_cover_z, opaque_prefix, page_fill_color,
+    },
     pending_pipelines::RetainedPixels,
     render::{
         GpuRenderer,
@@ -490,6 +492,7 @@ struct LayerPass<'a> {
     blockers: Vec<Blocker>,
     excluded: Vec<(usize, usize)>,
     stages: ResolveStages<'a>,
+    pub(super) start_z: usize,
     drawn_z: usize,
     load_op: Option<wgpu::LoadOp<wgpu::Color>>,
     segments: usize,
@@ -580,23 +583,6 @@ fn draw_op_z(op: &DrawOp) -> usize {
 
 fn composite_z(composite: &ResolvedComposite) -> usize {
     composite.z_index
-}
-
-fn backdrop_cache_keys_use_pending(pass: &LayerPass<'_>) -> bool {
-    !cranpose_core::DIAGNOSTICS.no_backdrop_cache.flag()
-        && matches!(pass.beneath.base, wgpu::LoadOp::Clear(_))
-        && pass
-            .beneath
-            .source
-            .as_ref()
-            .is_none_or(|source| matches!(source.base, wgpu::LoadOp::Clear(_)))
-        && !matches!(
-            pass.beneath.page,
-            Some(PageBase {
-                placement: PagePlacement::Projected { .. },
-                ..
-            })
-        )
 }
 
 impl<'scene> LayerPass<'scene> {
@@ -1075,8 +1061,8 @@ fn plan_backdrop<'a>(
         ),
         None => None,
     };
-    let padding = backdrop.effect.input_padding() * scale;
-    let expanded = visible.expand(padding.ceil());
+    let layer_rect = DeviceRect::from_logical(rect, scale);
+    let expanded = expanded_backdrop_rect(&backdrop.effect, visible, Some(layer_rect), scale);
     let capture_bounds = capture_bounds.unwrap_or(expanded);
     let reach = match backdrop.reach {
         Some(reach) => DeviceRect::from_logical(reach.translate(snap.x, snap.y), scale)
@@ -1090,7 +1076,7 @@ fn plan_backdrop<'a>(
         node_id: backdrop.node_id,
         key: None,
         capture_rect,
-        layer_rect: DeviceRect::from_logical(rect, scale),
+        layer_rect,
         visible,
         effect: &backdrop.effect,
         rounded_mask: backdrop
@@ -1814,7 +1800,11 @@ fn substrate_size(spec: SubstrateSpec, (width, height): (u32, u32)) -> (u32, u32
 /// the slot of the atlas that receives it when the shader reads the atlas;
 /// a shader after a blur reads its input in the result texture and finds
 /// the substrate there.
-use stage_plan::{AtlasView, CaptureScratch, StageLayout, StagePlanScratch};
+use stage_plan::{
+    AtlasView, CaptureScratch, StageLayout, StagePlanScratch, atlas_independent,
+    backdrop_cache_keys_use_pending, expanded_backdrop_rect, hash_beneath, item_cache_signature,
+    to_rect,
+};
 
 /// What a stage renders beside its capture atlas: the texture holding the
 /// blurred regions, per atlas member the downscaled slot its blur wrote,
@@ -2388,6 +2378,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             blockers: Vec::new(),
             excluded: Vec::new(),
             stages: ResolveStages::default(),
+            start_z: 0,
             drawn_z: 0,
             load_op: Some(load_op),
             segments: 0,
@@ -2422,9 +2413,15 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let (layer, scale) = (pass.layer, pass.scale);
         let window = pass.window();
         let capture_bounds = pass.capture_bounds();
+        let cover_z =
+            capture_bounds.map_or(0, |cover| opaque_cover_z(layer, to_rect(cover), scale));
+        (pass.start_z, pass.drawn_z) = (cover_z, cover_z);
         self.resolve_foreground_batches(pass)?;
 
-        for (z, event) in layer_events(layer) {
+        for (z, event) in layer_events(layer)
+            .into_iter()
+            .filter(|(z, _)| *z >= cover_z)
+        {
             self.end_scene_before(pass, &event)?;
             match event {
                 Event::Backdrop(index) => {
@@ -2822,9 +2819,19 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                         z: item.z,
                         rect: item.capture_rect,
                     }));
-                plan.plan(&pending[start..end], limit, shelf_width);
-                let items = self.take_uncached(pass, &mut pending[start..end], &mut plan.layout);
+                let slice = &mut pending[start..end];
+                let independent = slice.iter().all(|item| atlas_independent(item));
+                let layout = if independent {
+                    None
+                } else {
+                    plan.plan(slice, limit, shelf_width);
+                    Some(&mut plan.layout)
+                };
+                let items = self.take_uncached(pass, slice, layout, limit);
                 if !items.is_empty() {
+                    if independent {
+                        plan.plan(items, limit, shelf_width);
+                    }
                     if diagnose {
                         log_stage(stage, items);
                     }
@@ -2848,7 +2855,8 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         &mut self,
         pass: &mut LayerPass<'_>,
         items: &'a mut [PendingBackdrop<'scene>],
-        layout: &mut StageLayout,
+        mut layout: Option<&mut StageLayout>,
+        limit: u32,
     ) -> &'a [PendingBackdrop<'scene>] {
         let cache_keys_use_pending = backdrop_cache_keys_use_pending(pass);
         if cache_keys_use_pending
@@ -2859,12 +2867,8 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
             ensure_sorted_by_key(&mut pass.pending, composite_z);
         }
         for (index, item) in items.iter_mut().enumerate() {
-            item.key = self.backdrop_cache_key(
-                pass,
-                item,
-                layout.signature(index),
-                cache_keys_use_pending,
-            );
+            let signature = item_cache_signature(item, layout.as_deref(), index, limit);
+            item.key = self.backdrop_cache_key(pass, item, signature, cache_keys_use_pending);
         }
         let mut kept = 0;
         for index in 0..items.len() {
@@ -2872,12 +2876,16 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
                 Some(composite) => pass.pending.push(composite),
                 None => {
                     items.swap(kept, index);
-                    layout.swap_slots(kept, index);
+                    if let Some(layout) = layout.as_deref_mut() {
+                        layout.swap_slots(kept, index);
+                    }
                     kept += 1;
                 }
             }
         }
-        layout.truncate_slots(kept);
+        if let Some(layout) = layout {
+            layout.truncate_slots(kept);
+        }
         &items[..kept]
     }
 
@@ -2895,27 +2903,11 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         }
         let scale = pass.scale;
         let mut hasher = capture_hasher();
-        hash_base(pass.beneath.base, &mut hasher);
-        if let Some(segment) = pass.beneath.source.as_ref() {
-            hash_base(segment.base, &mut hasher);
-            let ops = filtered_ops(segment.scene.draw_ops(), segment.z_end, &[]);
-            let window = capture_window(
-                item.capture_rect
-                    .translated(Point::new(-segment.placement[0], -segment.placement[1])),
-            );
-            hash_capture_ops(segment.scene, &ops, window, scale, &mut hasher);
-            let drawn = &segment.drawn[..segment
-                .drawn
-                .partition_point(|composite| composite.z_index < segment.z_end)];
-            let pending = &segment.pending[..segment
-                .pending
-                .partition_point(|composite| composite.z_index < segment.z_end)];
-            if !hash_capture_composites(drawn, pending, window, &mut hasher) {
-                return None;
-            }
+        if !hash_beneath(pass, item.capture_rect, scale, &mut hasher) {
+            return None;
         }
         let window = capture_window(item.capture_rect);
-        let ops = filtered_ops(pass.layer.draw_ops(), item.z, &[]);
+        let ops = filtered_ops_in_range(pass.layer.draw_ops(), pass.start_z, item.z, &[]);
         hash_capture_ops(pass.layer, &ops, window, scale, &mut hasher);
         let pending_end = pass
             .pending
@@ -3143,8 +3135,8 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         else {
             return Ok(None);
         };
-        let padding = (backdrop.input_padding() * scale).ceil();
-        let expanded = visible.expand(padding);
+        let expanded =
+            expanded_backdrop_rect(backdrop, visible, frame.translation.map(|_| dest), scale);
         let capture_rect = expanded
             .intersect(pass.capture_bounds().unwrap_or(expanded))
             .unwrap_or(visible)

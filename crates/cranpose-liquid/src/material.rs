@@ -8,19 +8,20 @@ use std::{cell::RefCell, sync::OnceLock};
 use cranpose_ui::{Modifier, current_density};
 use cranpose_ui_graphics::{
     Color, GLASS_ACTIVITY_UNIFORM, GLASS_ADAPTIVE_FROST_UNIFORM, GLASS_ADAPTIVE_TONE_UNIFORM,
-    GLASS_BLUR_RADIUS_UNIFORM, GLASS_DISPERSION_UNIFORM, GLASS_EDGE_REFRACTION_REACH_UNIFORM,
-    GLASS_EDGE_RETURN_DEPTH_UNIFORM, GLASS_EDGE_SPECTRUM_UNIFORM, GLASS_EFFECT_DENSITY_UNIFORM,
-    GLASS_FACE_LIGHTING_OFF_UNIFORM, GLASS_FACE_RESPONSE_UNIFORM, GLASS_FOLD_DEPTH_UNIFORM,
+    GLASS_BLUR_RADIUS_UNIFORM, GLASS_CONTOUR_HIGHLIGHT_UNIFORM, GLASS_DISPERSION_UNIFORM,
+    GLASS_EDGE_REFRACTION_REACH_UNIFORM, GLASS_EDGE_RETURN_DEPTH_UNIFORM,
+    GLASS_EDGE_SPECTRUM_UNIFORM, GLASS_EFFECT_DENSITY_UNIFORM, GLASS_FACE_LIGHTING_OFF_UNIFORM,
+    GLASS_FACE_RESPONSE_UNIFORM, GLASS_FACE_TONE_UNIFORM, GLASS_FOLD_DEPTH_UNIFORM,
     GLASS_INNER_SHADOW_UNIFORM, GLASS_KEY_FILL_UNIFORM, GLASS_LAYER_CLIPPED_UNIFORM,
     GLASS_LAYERED_RETURN_UNIFORM, GLASS_LIGHT_DIRECTION_UNIFORM, GLASS_MENISCUS_ABSORPTION_UNIFORM,
     GLASS_OPTICAL_PROJECTION_UNIFORM, GLASS_OPTICAL_ZOOM_ANCHOR_UNIFORM,
     GLASS_OPTICAL_ZOOM_UNIFORM, GLASS_PHYSICAL_REFRACTION_DEPTH_ENABLED_UNIFORM,
     GLASS_PHYSICAL_REFRACTION_DEPTH_UNIFORM, GLASS_REFRACTION_CURVE_UNIFORM,
     GLASS_REFRACTION_MODE_UNIFORM, GLASS_RESTING_EDGE_SHARPNESS_UNIFORM,
-    GLASS_RESTING_TINT_UNIFORM, GLASS_TOUCH_RADIUS_UNIFORM, GLASS_TRANSMISSION_REFRACTION_UNIFORM,
-    GraphicsLayer, LIQUID_GLASS_WGSL, LayerShape, PlaceholderShape, Rect, RenderEffect,
-    RoundedCornerShape, RuntimeShader, TileMode, liquid_glass_placeholder,
-    liquid_glass_runtime_effect, specialize_liquid_glass,
+    GLASS_RESTING_TINT_UNIFORM, GLASS_SPECULAR_HIGHLIGHT_UNIFORM, GLASS_TOUCH_RADIUS_UNIFORM,
+    GLASS_TRANSMISSION_REFRACTION_UNIFORM, GraphicsLayer, LIQUID_GLASS_WGSL, LayerShape,
+    PlaceholderShape, Rect, RenderEffect, RoundedCornerShape, RuntimeShader, TileMode,
+    liquid_glass_placeholder, liquid_glass_runtime_effect, specialize_liquid_glass,
 };
 
 use crate::{
@@ -1561,21 +1562,21 @@ impl ResolvedGlass {
             self.set_shadow_uniforms(&mut shader, dynamics, activity)
         };
         let morph_pad = dynamics.morph.as_ref().map_or(0.0, GlassMorph::field_reach);
-        shader.set_input_padding(if content_mask {
-            0.0
+        if content_mask {
+            shader.set_input_padding(0.0);
         } else {
-            (self.input_padding()
-                + if refraction_mode > 2.5 {
-                    refraction_reach + spectrum_reach
-                } else if refraction_mode >= 1.5 {
-                    refraction_reach * (26.5 / 9.0) + spectrum_reach
-                } else {
-                    refraction_reach
-                }
-                + morph_pad
-                + wcksrd_blur_radius / density)
-                * projection.0.max(projection.1).max(1.0)
-        });
+            crate::glass_padding::apply(
+                &mut shader,
+                &crate::glass_padding::PaddingInput {
+                    dynamics,
+                    projection,
+                    refraction: (refraction_mode, refraction_reach, spectrum_reach),
+                    fold_depth: self.fold_depth,
+                    optical_zoom: self.optical_zoom,
+                    extra_pad: morph_pad + wcksrd_blur_radius / density,
+                },
+            );
+        }
         if let Some(morph) = dynamics.morph.as_ref() {
             let support =
                 morph_output_support(morph, activity, morph_pad, shadow_reach, shadow_offset);
@@ -1619,9 +1620,7 @@ impl ResolvedGlass {
 
     fn set_backdrop_uniforms(&self, shader: &mut RuntimeShader, density: f32, content_mask: bool) {
         if let Some(values) = self.face_tone.and_then(GlassFaceTone::uniforms) {
-            for (index, value) in values.into_iter().enumerate() {
-                shader.set_float(cranpose_ui_graphics::GLASS_FACE_TONE_UNIFORM + index, value);
-            }
+            set_shader_floats(shader, GLASS_FACE_TONE_UNIFORM, &values);
         }
         if let Some(amount) = self.tint_amount {
             shader.set_float(
@@ -1647,9 +1646,7 @@ impl ResolvedGlass {
             .edge_spectrum
             .and_then(|spectrum| spectrum.uniforms().map(|values| (spectrum, values)));
         if let Some((spectrum, values)) = spectrum {
-            for (index, value) in values.into_iter().enumerate() {
-                shader.set_float(GLASS_EDGE_SPECTRUM_UNIFORM + index, value);
-            }
+            set_shader_floats(shader, GLASS_EDGE_SPECTRUM_UNIFORM, &values);
             spectrum.capture_reach()
         } else {
             40.787 * self.dispersion
@@ -1661,12 +1658,7 @@ impl ResolvedGlass {
             .specular_highlight
             .and_then(GlassSpecularHighlight::uniforms)
         {
-            for (index, value) in values.into_iter().enumerate() {
-                shader.set_float(
-                    cranpose_ui_graphics::GLASS_SPECULAR_HIGHLIGHT_UNIFORM + index,
-                    value,
-                );
-            }
+            set_shader_floats(shader, GLASS_SPECULAR_HIGHLIGHT_UNIFORM, &values);
         }
         shader.set_float(
             cranpose_ui_graphics::GLASS_CONTACT_LIGHT_UNIFORM,
@@ -1699,35 +1691,26 @@ impl ResolvedGlass {
             f32::from(self.clip && !self.clips_in_shader()),
         );
         if let Some(values) = self.key_fill.and_then(GlassKeyFill::uniforms) {
-            for (index, value) in values.into_iter().enumerate() {
-                shader.set_float(GLASS_KEY_FILL_UNIFORM + index, value);
-            }
+            set_shader_floats(shader, GLASS_KEY_FILL_UNIFORM, &values);
         }
         if let Some(values) = self.face_response.and_then(GlassFaceResponse::uniforms) {
-            for (index, value) in values.into_iter().enumerate() {
-                shader.set_float(GLASS_FACE_RESPONSE_UNIFORM + index, value);
-            }
+            set_shader_floats(shader, GLASS_FACE_RESPONSE_UNIFORM, &values);
         }
         if let Some(values) = self
             .contour_highlight
             .and_then(GlassContourHighlight::uniforms)
         {
-            for (index, value) in values.into_iter().enumerate() {
-                shader.set_float(
-                    cranpose_ui_graphics::GLASS_CONTOUR_HIGHLIGHT_UNIFORM + index,
-                    value,
-                );
-            }
+            set_shader_floats(shader, GLASS_CONTOUR_HIGHLIGHT_UNIFORM, &values);
         }
         if let Some(values) = self.inner_shadow.and_then(GlassShadow::uniforms) {
-            for (index, value) in values.into_iter().enumerate() {
-                shader.set_float(GLASS_INNER_SHADOW_UNIFORM + index, value);
-            }
+            set_shader_floats(shader, GLASS_INNER_SHADOW_UNIFORM, &values);
         }
     }
+}
 
-    fn input_padding(&self) -> f32 {
-        2.0
+fn set_shader_floats(shader: &mut RuntimeShader, base: usize, values: &[f32]) {
+    for (index, value) in values.iter().enumerate() {
+        shader.set_float(base + index, *value);
     }
 }
 

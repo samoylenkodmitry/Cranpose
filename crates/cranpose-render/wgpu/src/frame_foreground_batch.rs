@@ -174,6 +174,12 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     // Resolves isolated foreground layers bottom-up by dependency level into
     // shared surface, kept-shader, and effect atlas passes ahead of their z.
+    fn skip_direct_child(pass: &LayerPass<'_>, child: &ChildLayer) -> bool {
+        child.z_index < pass.start_z
+            || !child.mesh.is_empty()
+            || composites_nothing(pass.layer, child)
+    }
+
     pub(super) fn resolve_foreground_batches(
         &mut self,
         pass: &mut LayerPass<'_>,
@@ -189,7 +195,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let mut isolated_nested = 0usize;
         let mut direct_candidates = 0usize;
         for child in layer.children() {
-            if !child.mesh.is_empty() || composites_nothing(layer, child) {
+            if Self::skip_direct_child(pass, child) {
                 continue;
             }
             direct_candidates += 1;
@@ -237,12 +243,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             nodes.reserve(node_cap);
         }
         for (index, child) in layer.children().iter().enumerate() {
-            self.plan_direct_child(
-                pass,
-                (index, child, scale, &target, nesting, scope),
-                &mut resolved,
-                &mut nodes,
-            );
+            if !Self::skip_direct_child(pass, child) {
+                self.plan_direct_child(
+                    pass,
+                    (index, child, scale, &target, nesting, scope),
+                    &mut resolved,
+                    &mut nodes,
+                );
+            }
         }
 
         let run = if nodes.is_empty() {
