@@ -68,13 +68,6 @@ impl ShaderSource {
 
 const MODULE_LABEL: &str = "runtime-shader module";
 
-// Whether a pipeline of `backend` lets go of its shader modules once it is
-// made (the wgpu fork's rule): there a module the cache keeps holds its
-// naga IR for nothing, a megabyte or more for a large shader.
-fn pipelines_drop_modules(backend: wgpu::Backend) -> bool {
-    matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Metal)
-}
-
 #[derive(Clone)]
 struct PipelineFactory {
     device: wgpu::Device,
@@ -392,13 +385,13 @@ impl ShaderPipelineCache {
     }
 
     fn note_module_out(&mut self, source: u64) {
-        if pipelines_drop_modules(self.factory.backend) && !self.modules_out.contains(&source) {
+        if !self.modules_out.contains(&source) {
             self.modules_out.push(source);
         }
     }
 
-    // Ends a frame: the sources whose module is made let it go, where
-    // pipelines let theirs go. A later build parses the source again.
+    // Ends a frame: sources whose module is built drop it. A later build parses
+    // the source again.
     pub(crate) fn end_frame(&mut self) {
         let sources = &mut self.sources;
         self.modules_out.retain(|hash| {

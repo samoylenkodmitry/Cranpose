@@ -1,8 +1,7 @@
-// A runtime shader's module holds the naga IR of its source: a megabyte or
-// more for a large shader. On a backend whose pipelines let their modules
-// go once made (Vulkan and Metal), a screen of many runtime shaders keeps
-// no module of theirs once its pipelines are built: a page of twelve such
-// shaders leaves as many live shader modules as a page of two.
+// A runtime shader's module holds the naga IR of its source (a megabyte or
+// more for a large shader). Every shipped backend lets render pipelines drop
+// their shader modules once created. A screen of twelve runtime shaders leaves
+// the same live shader module count as a screen of two.
 
 use cranpose_render_common::graph::{LayerNode, ProjectiveTransform, RenderNode};
 use cranpose_ui_graphics::{
@@ -90,9 +89,6 @@ fn warmed_up_runtime_shaders_keep_no_shader_module() {
     let _lock = support::gpu_test_lock();
     let mut renderer =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
-    if !keeps_no_modules(&renderer) {
-        return;
-    }
     let drawn = page(0..2);
     let two = modules_after(&mut renderer, &drawn);
     request_shader_warm_ups((20..32).map(shader));
@@ -149,21 +145,58 @@ fn look(red: bool) -> LayerNode {
     support::page_graph(SIZE, SIZE, vec![RenderNode::Layer(Box::new(cell))])
 }
 
-// Whether `renderer`'s pipelines let their shader modules go: on Vulkan and
-// Metal.
-fn keeps_no_modules(renderer: &support::LockedRenderer) -> bool {
-    let backend = renderer
-        .try_device()
-        .expect("a device")
-        .adapter_info()
-        .backend;
-    matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Metal)
+#[test]
+fn noop_render_pipeline_drops_shader_module() {
+    let adapter = support::device::headless_adapter(wgpu::Backends::NOOP).expect("noop adapter");
+    assert_eq!(adapter.get_info().backend, wgpu::Backend::Noop);
+    let (device, _queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("noop device");
+    let before = device.get_internal_counters().hal.shader_modules.read();
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("noop-drop-probe"),
+        source: wgpu::ShaderSource::Wgsl(
+            "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
+             @fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }"
+                .into(),
+        ),
+    });
+    assert_eq!(
+        device.get_internal_counters().hal.shader_modules.read(),
+        before + 1,
+        "creating a shader module raises the live counter on Noop"
+    );
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("noop-drop-pipeline"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    drop(module);
+    let after = device.get_internal_counters().hal.shader_modules.read();
+    drop(pipeline);
+    assert_eq!(
+        after, before,
+        "a live Noop render pipeline must release its shader module"
+    );
 }
 
 fn assert_modules_do_not_grow(mut renderer: support::LockedRenderer) {
-    if !keeps_no_modules(&renderer) {
-        return;
-    }
     let two = modules_after(&mut renderer, &page(0..2));
     let device = renderer.try_device().expect("a device");
     let probe = device.create_shader_module(wgpu::ShaderModuleDescriptor {

@@ -5593,27 +5593,17 @@ impl Device {
                 flags |= pipeline::PipelineFlags::WRITES_STENCIL;
             }
         }
-        // A Vulkan or Metal pipeline needs none of its shader modules once
-        // it is made. A module made from naga IR keeps that IR in memory.
-        // There the pipeline lets its modules go. The caller's handles
-        // alone keep them.
-        let shader_modules = if matches!(self.backend(), wgt::Backend::Vulkan | wgt::Backend::Metal) {
-            ArrayVec::new()
-        } else {
-            let mut shader_modules = ArrayVec::new();
-            match desc.vertex {
-                pipeline::RenderPipelineVertexProcessor::Vertex(vertex) => {
-                    shader_modules.push(vertex.stage.module)
-                }
-                pipeline::RenderPipelineVertexProcessor::Mesh(task, mesh) => {
-                    if let Some(task) = task {
-                        shader_modules.push(task.stage.module);
-                    }
-                    shader_modules.push(mesh.stage.module);
-                }
-            }
-            shader_modules.extend(desc.fragment.map(|f| f.stage.module));
-            shader_modules
+        // No `wgpu-hal` render pipeline needs its shader modules after
+        // creation (Vulkan / Metal / DX12 / GLES / Noop finish consuming stage
+        // inputs inside `create_render_pipeline`). Releasing them here frees
+        // deferred naga IR once the caller drops its handle.
+        let shader_modules = match self.backend() {
+            wgt::Backend::Vulkan
+            | wgt::Backend::Metal
+            | wgt::Backend::Dx12
+            | wgt::Backend::Gl
+            | wgt::Backend::Noop => ArrayVec::new(),
+            wgt::Backend::BrowserWebGpu => unreachable!(),
         };
 
         let pipeline = pipeline::RenderPipeline {
