@@ -693,11 +693,7 @@ impl GpuRenderer {
             warm_up::warm_trig_if_recorded(&fill, &first_screen, &pipeline_compiler);
             run_store.attach_trig_fill(fill);
         }
-        #[cfg_attr(
-            target_arch = "wasm32",
-            expect(unused_mut, reason = "a web launch has no driver cache")
-        )]
-        let mut shape_pipelines = ShapePipelines::new(
+        let shape_pipelines = ShapePipelines::new(
             ShapePipelineFactory {
                 device: Arc::clone(&device),
                 cache: pipeline_cache.clone(),
@@ -710,10 +706,6 @@ impl GpuRenderer {
             warm_up::shape_keys_from_first_screen(first_screen),
             recorder.clone(),
         );
-        #[cfg(not(target_arch = "wasm32"))]
-        if device_cache.first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cached {
-            shape_pipelines.trust_cached(warm_up::recorded_shape_keys(&records));
-        }
         let layouts = (&uniform_bind_group_layout, &image_bind_group_layout);
         let [image_shader, glyph_atlas_shader, rrect_shadow_shader] =
             renderer_pipelines::overlay_shaders(&device, adapter_backend, layouts);
@@ -832,10 +824,13 @@ impl GpuRenderer {
         if !records.fixed.is_empty() {
             self.warm_fixed_pipelines(records, FixedWarmUp::for_first_screen(first_screen));
         }
-        if first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cached
-            && !records.shaders.is_empty()
-        {
-            self.effect_renderer.trust_cached_shaders(records);
+        if first_screen == crate::pipeline_disk_cache::FirstScreenPipelines::Cached {
+            self.pipelines
+                .shape_pipelines
+                .trust_cached(warm_up::recorded_shape_keys(records));
+            if !records.shaders.is_empty() {
+                self.effect_renderer.trust_cached_shaders(records);
+            }
         }
         if !has_first_screen {
             return;
