@@ -105,6 +105,7 @@ from typing import NamedTuple
 from app_size import artifact_bytes
 import desktop
 import versions
+from subject_parity import PARITY_FREEZE, ParityCheck
 from timelines import STARTS, per_second
 
 HERE = Path(__file__).resolve().parent
@@ -992,18 +993,18 @@ class App:
     """One app started through `mangohud`, its output read by a thread that
     stamps each `PERF update` line as it arrives."""
 
-    def __init__(self, name, args, server, stage, label, home, folder):
+    def __init__(self, name, args, server, stage, label, home, folder, freeze=0):
         self.name = name
         self.log = stage / f'{label}.log'
         profile = home / 'profile'
         page = f'{server.base}/index.html' if server else ''
         title = versions.window_title(name, args.scenario, args.tier)
-        values = {'scenario': args.scenario, 'tier': args.tier, 'freeze': 0, 'page': page,
+        values = {'scenario': args.scenario, 'tier': args.tier, 'freeze': freeze, 'page': page,
                   'profile': profile, 'title': urllib.parse.quote(title)}
         command = ['mangohud', *(str(part).format(**values) for part in APPS[name])]
         environment = {**os.environ, **args.scale, 'MESA_SHADER_CACHE_DIR': str(home / 'mesa-shader-cache'),
                        'XAUTHORITY': args.xauthority, 'DISPLAY': args.display,
-                       'PERF_SCENARIO': args.scenario, 'PERF_TIER': str(args.tier), 'PERF_FREEZE': '0',
+                       'PERF_SCENARIO': args.scenario, 'PERF_TIER': str(args.tier), 'PERF_FREEZE': str(freeze),
                        'PERF_TITLE': title,
                        'PERF_FONTS': str(stage / 'fonts'), 'PERF_CHAT': str(stage / 'chat-assets'),
                        'PERF_UPDATES': '1', 'MANGOHUD_CONFIG': mangohud_config(folder, args.present)}
@@ -1474,24 +1475,65 @@ def measure_starts(name, args, server, stage, round_index, idle, home, screen):
         screen['legs'] += [{'subject': name, 'round': round_index, 'start': start, **leg} for leg in measured]
 
 
+# How long a picture of the parity check waits for its app's frozen frame.
+PICTURE_WAIT_S = 60.0
+
+
+def picture(name, args, server, stage):
+    """The window of `name` frozen on `PARITY_FREEZE` of the screen `args`
+    names, as a Pillow image."""
+    from PIL import Image  # pictures alone need Pillow
+    label = f'parity-{args.key}-{name}'
+    folder = stage / f'{label}-mangohud'
+    folder.mkdir(parents=True, exist_ok=True)
+    app = App(name, args, server, stage, label, stage / f'home-{label}', folder, freeze=PARITY_FREEZE)
+    try:
+        deadline = time.monotonic() + PICTURE_WAIT_S
+        while not any('PERF frozen' in line for line in app.lines):
+            if app.process.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError(f'{name} showed no frozen frame {PARITY_FREEZE}; {app.state()}')
+            time.sleep(0.05)
+        # The frozen frame reaches the screen with the next present.
+        time.sleep(0.5)
+        window, _, env = _visible_window(app.pid, args.display, args.xauthority)
+        if window is None:
+            raise RuntimeError(f'{name} shows no window on {args.display}')
+        out = stage / f'{label}.png'
+        subprocess.run(['import', '-window', window, str(out)], env=env, check=True, capture_output=True)
+        return Image.open(out).convert('RGB')
+    finally:
+        args.output.mkdir(parents=True, exist_ok=True)
+        app.stop(args.output)
+
+
 def measure_screens(screens, apps, server, stage, sizes=None):
     """Every app's rounds on every screen, `screens` holding each screen's
     arguments: one app at a time under the host lock, on all its screens, so
-    CI jobs on the host take the lock between apps. Each screen's report, and
-    how long each app held the lock at most."""
+    CI jobs on the host take the lock between apps. Before its first round,
+    a subject of the parity check draws each screen frozen beside Cranpose;
+    a screen whose picture differs fails its legs there. Each screen's
+    report, and how long each app held the lock at most."""
     first = screens[0]
     found = {args.key: {'legs': [], 'failures': []} for args in screens}
     held = {}
+    check = ParityCheck(lambda name, args: picture(name, args, server, stage), first.output)
+    refused = {}
     for round_index in range(first.rounds):
         for name in apps:
             with desktop.host_lock(first.host_lock):
                 taken = time.monotonic()
+                drawn = [args for args in screens if desktop.shows(name, args.scenario)]
+                if name not in refused:
+                    refused[name] = check.failures(name, drawn)
                 idle = quiet_idle(first.max_idle, first.max_idle_wait)
                 print(f'round {round_index + 1} {name}: the machine idles at {idle:.2f} cores', flush=True)
                 home = stage / f'home-{name}-{round_index + 1}'
-                for args in screens:
-                    if desktop.shows(name, args.scenario):
-                        measure_starts(name, args, server, stage, round_index, idle, home, found[args.key])
+                for args in drawn:
+                    if reason := refused[name].get((args.scenario, args.tier)):
+                        found[args.key]['failures'] += [{'subject': name, 'round': round_index, 'start': start,
+                                                         'error': reason} for start in STARTS]
+                        continue
+                    measure_starts(name, args, server, stage, round_index, idle, home, found[args.key])
                 held[name] = max(held.get(name, 0.0), round(time.monotonic() - taken, 1))
     return [screen_report(args, apps, found[args.key], sizes=sizes) for args in screens], held
 

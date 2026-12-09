@@ -97,6 +97,7 @@ from pathlib import Path
 import versions
 from app_size import artifact_bytes
 from browser import BrowserServer
+from subject_parity import PARITY_FREEZE, ParityCheck
 from timelines import STARTS, per_second
 
 
@@ -1074,6 +1075,7 @@ def percentile(ordered, share):
 
 def picture(name, args, work, server, stage):
     """The window frozen on frame `args.freeze`."""
+    work.mkdir(parents=True, exist_ok=True)
     app = App(name, args, args.freeze, work, server, stage)
     try:
         wait_for(app.log, 'PERF frozen', args.timeout)
@@ -1444,15 +1446,26 @@ def measure_screens(screens, apps, server, stage, window):
     found = [(args, {'legs': [], 'failures': []}) for args in screens]
     max_idle = getattr(first, 'max_idle', MAX_IDLE_OTHERS)
     max_idle_wait = getattr(first, 'max_idle_wait', MAX_IDLE_WAIT_S)
+    check = ParityCheck(lambda name, args: picture(name, argparse.Namespace(**{**vars(args), 'freeze': PARITY_FREEZE}),
+                                                   args.output, server, stage),
+                        first.output.parent, TITLE_BAR_PIXELS)
+    refused = {}
     for round_index in range(first.rounds):
         for name in apps:
             with host_lock(getattr(first, 'host_lock', False)):
+                if name not in refused:
+                    refused[name] = check.failures(name, [args for args in screens if shows(name, args.scenario)])
                 idle, idle_waited = quiet_idle(max_idle, max_idle_wait)
                 print(f'round {round_index + 1} {name}: the machine idles at {idle:.2f} cores', flush=True)
                 for args, screen in found:
-                    if shows(name, args.scenario):
-                        idle, idle_waited = measure_starts(name, args, server, stage, round_index, idle,
-                                                           idle_waited, screen)
+                    if not shows(name, args.scenario):
+                        continue
+                    if reason := refused[name].get((args.scenario, args.tier)):
+                        screen['failures'] += [{'subject': name, 'round': round_index, 'start': start,
+                                                'error': reason} for start in STARTS]
+                        continue
+                    idle, idle_waited = measure_starts(name, args, server, stage, round_index, idle,
+                                                       idle_waited, screen)
     return [screen_entry(args, apps, screen, window) for args, screen in found]
 
 

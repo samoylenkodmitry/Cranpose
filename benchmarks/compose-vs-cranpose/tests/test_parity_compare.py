@@ -1,13 +1,17 @@
 import random
 import sys
+import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
 BENCHMARK = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BENCHMARK))
 from parity import compare, compare_pair  # noqa: E402
+import subject_parity  # noqa: E402
 
 WIDTH, HEIGHT, HEADER = 540, 1000, 120
 SCROLL = 300
@@ -89,6 +93,65 @@ class ParityCompareTest(unittest.TestCase):
     def test_other_colors_are_changed(self):
         swapped = scene(97, color=lambda rgb: (rgb[2], rgb[1], rgb[0]))
         self.assertGreater(changed(scene(100), swapped), GATE)
+
+
+class SubjectParityTest(unittest.TestCase):
+    """`ParityCheck`, the step the harnesses run once a run for each
+    subject before its legs, on pictures a stand-in takes."""
+
+    SCREENS = [SimpleNamespace(scenario='patchwork', tier=17), SimpleNamespace(scenario='gauntlet', tier=16)]
+
+    def check(self, pictures, subjects):
+        """The failures of each subject in `subjects` and the pictures taken,
+        `pictures(name, scenario)` drawing each."""
+        taken = []
+
+        def capture(name, args):
+            taken.append((name, args.scenario))
+            return pictures(name, args.scenario)
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(subject_parity, 'PARITY_SUBJECTS', set(subjects)):
+            check = subject_parity.ParityCheck(capture, Path(folder))
+            failures = {name: check.failures(name, self.SCREENS) for name in subjects}
+            saved = sorted(path.name for path in Path(folder).iterdir())
+        return failures, taken, saved
+
+    def test_a_subject_drawing_the_same_scenes_passes(self):
+        failures, _, saved = self.check(lambda name, scenario: scene(100), ['xilem'])
+        self.assertEqual((failures, saved), ({'xilem': {}}, []))
+
+    def test_a_subject_missing_an_element_fails_that_screen_with_the_pictures_beside_the_result(self):
+        missing = scene(100, blocks=lambda row, block: row % 2 or block > 1)
+
+        def pictures(name, scenario):
+            return missing if (name, scenario) == ('xilem', 'patchwork') else scene(100)
+
+        failures, _, saved = self.check(pictures, ['xilem'])
+        self.assertEqual(list(failures['xilem']), [('patchwork', 17)])
+        self.assertIn('parity-patchwork-t17-xilem.png', failures['xilem'][('patchwork', 17)])
+        self.assertEqual(saved, ['parity-patchwork-t17-xilem.png'])
+
+    def test_cranpose_draws_each_screen_once_for_every_subject(self):
+        _, taken, _ = self.check(lambda name, scenario: scene(100), ['xilem', 'egui'])
+        self.assertEqual([shot for shot in taken if shot[0] == 'cranpose'],
+                         [('cranpose', 'patchwork'), ('cranpose', 'gauntlet')])
+
+    def test_a_subject_outside_the_check_draws_nothing(self):
+        taken = []
+        check = subject_parity.ParityCheck(lambda name, args: taken.append(name), Path('unused'))
+        self.assertEqual(check.failures('fyne', self.SCREENS), {})
+        self.assertEqual(taken, [])
+
+    def test_a_subject_that_cannot_draw_its_picture_fails_its_screens(self):
+        def pictures(name, scenario):
+            if name == 'xilem':
+                raise RuntimeError('xilem showed no frozen frame 120')
+            return scene(100)
+
+        failures, _, _ = self.check(pictures, ['xilem'])
+        self.assertEqual(sorted(failures['xilem']), [('gauntlet', 16), ('patchwork', 17)])
+        self.assertIn('no frozen frame', failures['xilem'][('patchwork', 17)])
 
 
 if __name__ == '__main__':
